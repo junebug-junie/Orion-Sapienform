@@ -4,36 +4,55 @@
 Default: only keys we routinely change during feature work (memory graph, autonomy, goal archive).
 Use --all-keys to mirror every example key (skips host-specific overrides below).
 
-Default overwrite behavior:
-- A key missing from local .env but present in .env_example is always auto-added.
-  There is no existing value to clobber, so this is safe.
-- A key that already exists in local .env with a value that differs from
-  .env_example is treated as a possible *intentional* deployment-specific
-  override (e.g. a live backend flipped on for real, a host-specific tuning
-  value) and is NOT silently overwritten. It is reported as "diverged" so an
-  operator can review it by hand.
-- Pass --force to restore the old behavior and overwrite diverged keys too
-  (use this when a key's meaning genuinely changed upstream and every host's
-  local value should follow .env_example).
+What a run does:
+- A key missing from local .env but present in .env_example is added. There is
+  no existing value to clobber.
+- A key that already exists in local .env with a different value is a possible
+  *intentional* host override. It is NOT overwritten. It is reported as
+  "diverged" so an operator can review it.
+- To overwrite a live value, name it: `--force-keys KEY[,KEY] <service> ...`.
+  Each named key is overwritten from .env_example, even outside the default key
+  list. It refuses NEVER_SYNC_KEYS, and it refuses to replace a non-empty live
+  value with an empty or CHANGE_ME-style value. An overwrite runs only from a
+  branch that contains origin/main (stale-template guard; per-command override
+  ORION_ALLOW_STALE_ENV_OVERWRITE=1, logged to <backup-dir>/overrides.log).
+- Bare `--force` is gone (it overwrote every diverged key at once and flattened
+  live values more than once). It exits 2 and prints the --force-keys command.
+- Every write is backed up first to <backup-dir>/<service>.env.<UTC stamp>
+  (dir 0700, file 0600, newest 30 kept per service). No backup, no write.
+- Writes hold an flock on ~/.orion/env-sync.lock, re-read each .env under the
+  lock, and replace the file atomically (temp file + os.replace, mode kept).
+- `--check` writes nothing and prints no values. It exits 1 when a key this
+  branch added or changed in any .env_example (since the merge-base with
+  origin/main) is missing from or differs in the live .env, or when an in-scope
+  key is missing. Other divergence is a count, not a failure. Exit 2 means the
+  check could not run fully.
 
-NEVER_SYNC_KEYS keys are excluded from sync entirely (even with --force) and
-are a separate, stricter mechanism from the diverged/--force behavior above.
+NEVER_SYNC_KEYS keys are excluded from sync entirely, including --force-keys.
 """
 
 from __future__ import annotations
 
 import argparse
+import fcntl
+import os
 import re
+import stat
 import subprocess
 import sys
+import tempfile
+import time
+from contextlib import contextmanager
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from pathlib import Path
+from typing import Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
 
 
-def main_worktree_root(start: Path | None = None) -> Path:
+def main_worktree_root(start: Path | None = None, *, timeout: float = 10.0) -> Path:
     """Where the live `.env` files actually live.
 
     `.env` is gitignored, so it exists ONLY in the primary checkout -- never in a
@@ -63,7 +82,7 @@ def main_worktree_root(start: Path | None = None) -> Path:
             cwd=base,
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=timeout,
             check=True,
         ).stdout.strip()
     except (subprocess.SubprocessError, OSError):
@@ -720,9 +739,9 @@ def example_value_is_host_placeholder(key: str, value: str) -> bool:
     return False
 
 
-def parse_kv(path: Path) -> dict[str, str]:
+def parse_kv_text(text: str) -> dict[str, str]:
     out: dict[str, str] = {}
-    for line in path.read_text(encoding="utf-8").splitlines():
+    for line in text.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
             continue
@@ -732,19 +751,36 @@ def parse_kv(path: Path) -> dict[str, str]:
     return out
 
 
+def parse_kv(path: Path) -> dict[str, str]:
+    return parse_kv_text(path.read_text(encoding="utf-8"))
+
+
 @dataclass
 class SyncResult:
-    """Result of syncing one service's .env from its .env_example.
+    """Result of planning (and maybe writing) one service's .env from its .env_example.
 
-    updated: keys actually written (missing keys auto-added, plus diverged
-        keys overwritten only when force=True).
+    updated: report lines for keys written (missing keys added; diverged keys
+        overwritten when named in force_keys, or when the library-level
+        force=True is passed).
     diverged: keys that exist locally with a value different from
-        .env_example and were left untouched (force=False). Informational —
-        not an error.
+        .env_example and were left untouched. Informational, not an error.
+    skipped: "skip <service>: no .env" style notes (not writes).
+    refused: --force-keys requests that were refused (never-sync key, key not
+        in the template, empty/placeholder over a live value). Any refusal
+        stops the whole run before it writes.
+    overwritten: key names whose existing live value is replaced.
+    checked: key names this run compared for the service.
+    original_bytes / new_text: the live file before, and the text to write.
     """
 
     updated: list[str] = field(default_factory=list)
     diverged: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+    refused: list[str] = field(default_factory=list)
+    overwritten: list[str] = field(default_factory=list)
+    checked: list[str] = field(default_factory=list)
+    original_bytes: bytes | None = None
+    new_text: str | None = None
 
 
 # Matched against whole "_"-separated key segments so MAX_TOKENS stays visible.
@@ -771,6 +807,171 @@ def display_value(key: str, value: str) -> str:
     return repr(_URL_USERINFO_RE.sub(r"\g<head>***\g<at>", value))
 
 
+_PLACEHOLDER_RE = re.compile(r"change[_-]?me|replace[_-]?me|^<[^>]*>$|^x+$", re.IGNORECASE)
+
+
+def is_placeholder_value(value: str) -> bool:
+    """Empty, or a template stand-in (CHANGE_ME, REPLACE_ME, <your-key>, xxx)."""
+    v = value.strip().strip("'\"").strip()
+    return not v or bool(_PLACEHOLDER_RE.search(v))
+
+
+def plan_file(
+    env_path: Path,
+    example_path: Path,
+    *,
+    all_keys: bool,
+    force: bool = False,
+    force_keys: frozenset[str] | set[str] = frozenset(),
+) -> SyncResult:
+    """Read-only: what a sync of one service would write. Nothing touches disk."""
+    name = env_path.parent.name
+    if not example_path.is_file():
+        return SyncResult(skipped=[f"skip {name}: no .env_example"])
+    if not env_path.is_file():
+        return SyncResult(skipped=[f"skip {name}: no .env"])
+
+    example = parse_kv(example_path)
+    res = SyncResult()
+    desired = {
+        k: v
+        for k, v in example.items()
+        if should_sync_key(k, all_keys=all_keys) and not example_value_is_host_placeholder(k, v)
+    }
+    raw = env_path.read_bytes()
+    text = env_path.read_text(encoding="utf-8")
+    live = parse_kv_text(text)
+
+    forced: dict[str, str] = {}
+    for key in sorted(force_keys):
+        if key in NEVER_SYNC_KEYS:
+            res.refused.append(f"{name}: {key} is in NEVER_SYNC_KEYS; edit the live .env by hand")
+        elif key not in example:
+            res.refused.append(f"{name}: {key} is not in {name}/.env_example")
+        elif example_value_is_host_placeholder(key, example[key]):
+            res.refused.append(f"{name}: {key} template value is a host placeholder")
+        elif (
+            key in live
+            and not is_placeholder_value(live[key])
+            and is_placeholder_value(example[key])
+            and live[key] != example[key]
+        ):
+            res.refused.append(
+                f"{name}: {key} would replace a non-empty live value with an empty or "
+                f"placeholder value ({display_value(key, example[key])}); edit it by hand"
+            )
+        else:
+            forced[key] = example[key]
+
+    res.checked = sorted(set(desired) | set(forced))
+    if not desired and not forced:
+        return res
+
+    seen: set[str] = set()
+    out_lines: list[str] = []
+    for line in text.splitlines(keepends=True):
+        stripped = line.rstrip("\n")
+        keep = line if line.endswith("\n") else line + "\n"
+        m = KEY_LINE.match(stripped)
+        if not m:
+            out_lines.append(keep)
+            continue
+        key, old = m.group(1), m.group(2)
+        seen.add(key)
+        want = forced.get(key, desired.get(key))
+        if want is None or want == old:
+            out_lines.append(keep)
+        elif key in forced or force:
+            res.updated.append(f"{name}: {key} {display_value(key, old)} -> {display_value(key, want)}")
+            if key not in res.overwritten:
+                res.overwritten.append(key)
+            out_lines.append(f"{key}={want}\n")
+        else:
+            res.diverged.append(
+                f"{name}: {key} local={display_value(key, old)} example={display_value(key, want)}"
+            )
+            out_lines.append(keep)
+
+    missing = [k for k in {**desired, **forced} if k not in seen]
+    if missing:
+        out_lines.append("\n# synced from .env_example\n")
+        for key in missing:
+            want = forced.get(key, desired.get(key, ""))
+            res.updated.append(f"{name}: +{key}={display_value(key, want)}")
+            out_lines.append(f"{key}={want}\n")
+
+    res.original_bytes = raw
+    res.new_text = "".join(out_lines) if res.updated else None
+    return res
+
+
+def atomic_write(path: Path, text: str) -> None:
+    """Replace `path` in one step: temp file in the same directory, old mode, os.replace.
+    A symlinked .env is written through to its target."""
+    path = Path(os.path.realpath(path))
+    st = path.stat()
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.chmod(tmp, stat.S_IMODE(st.st_mode))
+        try:
+            os.chown(tmp, st.st_uid, st.st_gid)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
+BACKUP_KEEP = 30
+_BACKUP_STAMP = "%Y%m%dT%H%M%SZ"
+
+
+def _backup_re(service: str) -> re.Pattern[str]:
+    return re.compile(rf"^{re.escape(service)}\.env\.\d{{8}}T\d{{6}}Z(-\d+)?$")
+
+
+def backup_env(service: str, data: bytes, backup_dir: Path, *, keep: int = BACKUP_KEEP) -> Path:
+    """Write the pre-write bytes to <backup_dir>/<service>.env.<UTC stamp> (0600 in a 0700 dir),
+    then prune to the newest `keep`. Raises OSError on any failure: the caller must not write then."""
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(backup_dir, 0o700)
+    base = f"{service}.env.{datetime.now(timezone.utc).strftime(_BACKUP_STAMP)}"
+    path, n = backup_dir / base, 0
+    while True:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            break
+        except FileExistsError:
+            n += 1
+            path = backup_dir / f"{base}-{n:02d}"
+    try:
+        view = memoryview(data)
+        while view:
+            view = view[os.write(fd, view):]
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+    os.chmod(path, 0o600)
+    if path.read_bytes() != data:
+        raise OSError(f"backup {path} does not match the live file")
+    pat = _backup_re(service)
+    olds = sorted(p for p in backup_dir.iterdir() if pat.match(p.name))
+    for old in olds[:-keep] if keep > 0 else []:
+        try:
+            old.unlink()
+        except OSError:
+            pass
+    return path
+
+
 def sync_file(
     env_path: Path,
     example_path: Path,
@@ -778,64 +979,331 @@ def sync_file(
     dry_run: bool,
     all_keys: bool,
     force: bool = False,
+    force_keys: frozenset[str] | set[str] = frozenset(),
+    backup_dir: Path | None = None,
 ) -> SyncResult:
-    name = env_path.parent.name
-    if not example_path.is_file():
-        return SyncResult(updated=[f"skip {name}: no .env_example"])
-    if not env_path.is_file():
-        return SyncResult(updated=[f"skip {name}: no .env"])
+    """Plan one service and, unless dry_run or a refusal, write it (atomically).
 
-    desired = {
-        k: v
-        for k, v in parse_kv(example_path).items()
-        if should_sync_key(k, all_keys=all_keys) and not example_value_is_host_placeholder(k, v)
-    }
-    if not desired:
-        return SyncResult()
+    Library entry point (tests and other scripts). `main()` does the same per
+    service under the lock, with the stale-branch guard and a mandatory backup.
+    Here the backup is taken only when `backup_dir` is given.
+    """
+    res = plan_file(env_path, example_path, all_keys=all_keys, force=force, force_keys=force_keys)
+    if res.new_text is not None and not dry_run and not res.refused:
+        if backup_dir is not None:
+            backup_env(env_path.parent.name, res.original_bytes or b"", backup_dir)
+        atomic_write(env_path, res.new_text)
+    return res
 
-    lines = env_path.read_text(encoding="utf-8").splitlines(keepends=True)
-    seen: set[str] = set()
-    updated: list[str] = []
-    diverged: list[str] = []
-    out_lines: list[str] = []
 
-    for raw in lines:
-        stripped = raw.rstrip("\n")
-        m = KEY_LINE.match(stripped)
-        if not m:
-            out_lines.append(raw if raw.endswith("\n") else raw + "\n")
+# --- git helpers (stale-template guard, branch-changed keys) -----------------
+
+
+class EnvCheckError(RuntimeError):
+    """The check could not run (git error, timeout, no origin/main)."""
+
+
+ORIGIN_MAIN = "refs/remotes/origin/main"
+FETCH_TIMEOUT_S = 10.0
+STALE_OVERRIDE_ENV = "ORION_ALLOW_STALE_ENV_OVERWRITE"
+
+
+def _git(root: Path, *args: str, timeout: float = 10.0) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    return subprocess.run(
+        ["git", *args], cwd=root, capture_output=True, text=True, timeout=max(0.1, timeout), env=env
+    )
+
+
+def _origin_main_age(root: Path) -> str:
+    try:
+        r = _git(root, "reflog", "show", "-n1", "--date=unix", "--format=%gd", ORIGIN_MAIN, timeout=5)
+        m = re.search(r"@\{(\d+)\}", r.stdout)
+        if r.returncode == 0 and m:
+            hours = (time.time() - int(m.group(1))) / 3600
+            return f"cached origin/main, last updated {hours:.1f} h ago"
+        r = _git(root, "log", "-1", "--format=%ct", ORIGIN_MAIN, timeout=5)
+        hours = (time.time() - int(r.stdout.strip())) / 3600
+        return f"cached origin/main, its newest commit is {hours:.1f} h old (ref update time unknown)"
+    except (subprocess.SubprocessError, OSError, ValueError):
+        return "cached origin/main, age unknown"
+
+
+def stale_template_refusal(template_root: Path, *, fetch_timeout: float = FETCH_TIMEOUT_S) -> str | None:
+    """None when this branch contains origin/main (its .env_example is not older than main's).
+    Otherwise the refusal text. Fetches first; falls back to the cached ref and prints its age."""
+    try:
+        fetched = _git(template_root, "fetch", "--quiet", "origin", "main", timeout=fetch_timeout).returncode == 0
+    except (subprocess.SubprocessError, OSError):
+        fetched = False
+    try:
+        has_ref = _git(template_root, "rev-parse", "--verify", "--quiet", ORIGIN_MAIN).returncode == 0
+    except (subprocess.SubprocessError, OSError):
+        has_ref = False
+    if not has_ref:
+        return (
+            "Refusing to overwrite: there is no origin/main ref here, so the script cannot tell "
+            "whether this branch's .env_example is older than main's."
+        )
+    if not fetched:
+        print(f"note: git fetch origin main failed or timed out; using {_origin_main_age(template_root)}.")
+    try:
+        r = _git(template_root, "merge-base", "--is-ancestor", ORIGIN_MAIN, "HEAD")
+    except (subprocess.SubprocessError, OSError) as exc:
+        return f"Refusing to overwrite: git merge-base failed ({type(exc).__name__})."
+    if r.returncode == 0:
+        return None
+    if r.returncode == 1:
+        return (
+            "Refusing to overwrite: this branch does not contain origin/main, so its .env_example "
+            "may be older than main's and would push old values into the live .env. "
+            "Rebase on origin/main first (git fetch origin && git rebase origin/main)."
+        )
+    return f"Refusing to overwrite: git merge-base failed: {r.stderr.strip()[:200]}"
+
+
+def log_stale_override(backup_dir: Path, service: str, keys: list[str]) -> Path:
+    """One line per overridden service: UTC time, service, key names. Never values."""
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(backup_dir, 0o700)
+    path = backup_dir / "overrides.log"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        os.write(fd, f"{stamp}\t{STALE_OVERRIDE_ENV}=1\t{service}\t{','.join(keys)}\n".encode())
+    finally:
+        os.close(fd)
+    return path
+
+
+def branch_changed_keys(template_root: Path, *, timeout_s: float = 10.0) -> dict[str, list[str]]:
+    """Keys this branch added or changed in any services/<svc>/.env_example, compared with the
+    merge-base of HEAD and origin/main (working tree, so uncommitted edits and new files count).
+    Raises EnvCheckError when git cannot answer within `timeout_s` in total."""
+    deadline = time.monotonic() + timeout_s
+
+    def run(*args: str) -> subprocess.CompletedProcess[str]:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise EnvCheckError("git timed out")
+        try:
+            return _git(template_root, *args, timeout=left)
+        except subprocess.TimeoutExpired as exc:
+            raise EnvCheckError("git timed out") from exc
+        except (subprocess.SubprocessError, OSError) as exc:
+            raise EnvCheckError(f"git failed: {type(exc).__name__}") from exc
+
+    mb = run("merge-base", ORIGIN_MAIN, "HEAD")
+    if mb.returncode != 0:
+        raise EnvCheckError(f"no merge-base with origin/main ({mb.stderr.strip()[:160] or 'no origin/main ref'})")
+    base = mb.stdout.strip()
+    spec = "services/*/.env_example"
+    diff = run("diff", "--name-only", base, "--", spec)
+    others = run("ls-files", "--others", "--exclude-standard", "--", spec)
+    if diff.returncode != 0 or others.returncode != 0:
+        raise EnvCheckError(f"git diff failed: {(diff.stderr or others.stderr).strip()[:160]}")
+    out: dict[str, list[str]] = {}
+    for rel in sorted(set(diff.stdout.split("\n") + others.stdout.split("\n")) - {""}):
+        parts = rel.split("/")
+        new_path = template_root / rel
+        if len(parts) != 3 or not new_path.is_file():
             continue
-        key, old = m.group(1), m.group(2)
-        seen.add(key)
-        if key in desired and desired[key] != old:
-            if force:
-                updated.append(
-                    f"{name}: {key} {display_value(key, old)} -> {display_value(key, desired[key])}"
-                )
-                out_lines.append(f"{key}={desired[key]}\n")
-            else:
-                diverged.append(
-                    f"{name}: {key} local={display_value(key, old)} "
-                    f"example={display_value(key, desired[key])}"
-                )
-                out_lines.append(raw if raw.endswith("\n") else raw + "\n")
-        else:
-            out_lines.append(raw if raw.endswith("\n") else raw + "\n")
-
-    missing = [k for k in desired if k not in seen]
-    if missing:
-        out_lines.append("\n# synced from .env_example\n")
-        for key in missing:
-            updated.append(f"{name}: +{key}={display_value(key, desired[key])}")
-            out_lines.append(f"{key}={desired[key]}\n")
-
-    if updated and not dry_run:
-        env_path.write_text("".join(out_lines), encoding="utf-8")
-    return SyncResult(updated=updated, diverged=diverged)
+        new = parse_kv(new_path)
+        shown = run("show", f"{base}:{rel}")
+        old = parse_kv_text(shown.stdout) if shown.returncode == 0 else {}
+        keys = [k for k, v in new.items() if old.get(k) != v]
+        if keys:
+            out[parts[1]] = keys
+    return out
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
+@dataclass
+class CheckReport:
+    branch_keys: dict[str, list[str]] = field(default_factory=dict)
+    branch_missing: list[str] = field(default_factory=list)
+    branch_differs: list[str] = field(default_factory=list)
+    branch_not_compared: list[str] = field(default_factory=list)
+    scope_missing: list[str] = field(default_factory=list)
+    untouched_diverged: int = 0
+    cannot_check: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+    checked: set[tuple[str, str]] = field(default_factory=set)
+
+    @property
+    def failed(self) -> bool:
+        return bool(self.branch_missing or self.branch_differs or self.scope_missing)
+
+
+def check_branch_keys(
+    template_root: Path, env_root: Path, report: CheckReport, *, timeout_s: float = 10.0
+) -> None:
+    """Case (a): every key this branch added/changed must be in the live .env with the template value."""
+    try:
+        report.branch_keys = branch_changed_keys(template_root, timeout_s=timeout_s)
+    except EnvCheckError as exc:
+        report.errors.append(f"could not find the keys this branch changed: {exc}")
+        return
+    for svc, keys in report.branch_keys.items():
+        env_path = env_root / "services" / svc / ".env"
+        if not env_path.is_file():
+            report.cannot_check.append(f"{svc}: no live .env at {env_path}")
+            continue
+        live = parse_kv(env_path)
+        example = parse_kv(template_root / "services" / svc / ".env_example")
+        for key in keys:
+            if key in NEVER_SYNC_KEYS or example_value_is_host_placeholder(key, example.get(key, "")):
+                report.branch_not_compared.append(f"{svc}: {key}")
+                continue
+            report.checked.add((svc, key))
+            if key not in live:
+                report.branch_missing.append(f"{svc}: {key}")
+            elif live[key] != example.get(key):
+                report.branch_differs.append(f"{svc}: {key}")
+
+
+def check_scope(
+    names: list[str], template_root: Path, env_root: Path, report: CheckReport, *, all_keys: bool
+) -> None:
+    """Case (b): in-scope keys missing from the live .env. Divergence on keys the branch did not
+    touch is only counted."""
+    touched = {(s, k) for s, ks in report.branch_keys.items() for k in ks}
+    for name in names:
+        res = plan_file(
+            env_root / "services" / name / ".env",
+            template_root / "services" / name / ".env_example",
+            all_keys=all_keys,
+        )
+        if res.skipped:
+            continue
+        report.checked.update((name, k) for k in res.checked)
+        for line in res.updated:
+            m = re.match(rf"^{re.escape(name)}: \+([A-Za-z_][A-Za-z0-9_]*)=", line)
+            if m and (name, m.group(1)) not in touched:
+                report.scope_missing.append(f"{name}: {m.group(1)}")
+        for line in res.diverged:
+            key = line.split(" ", 2)[1]
+            if (name, key) not in touched:
+                report.untouched_diverged += 1
+
+
+def unchecked_summary(template_root: Path, env_root: Path, checked: set[tuple[str, str]], *, default_scope: bool) -> str:
+    """The honest last line: how much this run looked at, and how much it did not."""
+    unchecked: dict[str, int] = {}
+    for example in sorted((template_root / "services").glob("*/.env_example")):
+        svc = example.parent.name
+        if not (env_root / "services" / svc / ".env").is_file():
+            continue
+        n = sum(1 for k in parse_kv(example) if (svc, k) not in checked)
+        if n:
+            unchecked[svc] = n
+    services = {s for s, _ in checked}
+    line = f"Checked {len(checked)} keys in {len(services)} services."
+    k, j = sum(unchecked.values()), len(unchecked)
+    if not k:
+        return line + " Not checked: none."
+    where = "outside the default list" if default_scope else "outside this run's services and keys"
+    return line + f" Not checked: {k} keys in {j} services ({where}). Use --all-keys to see them."
+
+
+# --- lock ---------------------------------------------------------------------
+
+LOCK_WAIT_ENV = "ORION_ENV_SYNC_LOCK_WAIT_S"
+
+
+class LockBusy(RuntimeError):
+    pass
+
+
+@contextmanager
+def env_lock(path: Path, wait_s: float) -> Iterator[None]:
+    """Exclusive flock for a writing run. Dies with the process, so it cannot go stale."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    try:
+        deadline = time.monotonic() + wait_s
+        while True:
+            try:
+                fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() >= deadline:
+                    raise LockBusy(f"another env sync holds {path}") from None
+                time.sleep(0.05)
+        yield
+    finally:
+        os.close(fd)
+
+
+# --- CLI ----------------------------------------------------------------------
+
+DEFAULT_BACKUP_DIR = Path.home() / ".orion" / "env-backups"
+DEFAULT_LOCK_FILE = Path.home() / ".orion" / "env-sync.lock"
+SCRIPT = "python3 scripts/sync_local_env_from_example.py"
+
+
+def _print_lines(title: str, lines: list[str]) -> None:
+    if lines:
+        print(title)
+        for line in lines:
+            print(f"  {line}")
+
+
+def run_force_stub(names: list[str], template_root: Path, env_root: Path, *, all_keys: bool) -> int:
+    print(
+        "--force is gone: it overwrote every diverged key at once and has flattened live values.\n"
+        "Name each key to overwrite instead (a backup is taken first):\n"
+        f"  {SCRIPT} --force-keys KEY[,KEY...] <service> [<service> ...]",
+        file=sys.stderr,
+    )
+    diverged: list[str] = []
+    for name in names:
+        res = plan_file(
+            env_root / "services" / name / ".env",
+            template_root / "services" / name / ".env_example",
+            all_keys=all_keys,
+        )
+        diverged.extend(res.diverged)
+    if diverged:
+        print("Diverged keys in this scope (local value differs from .env_example):", file=sys.stderr)
+        for line in diverged:
+            print(f"  {line}", file=sys.stderr)
+    else:
+        print("No diverged keys in this scope.", file=sys.stderr)
+    return 2
+
+
+def run_check(names: list[str], template_root: Path, env_root: Path, *, all_keys: bool, default_scope: bool) -> int:
+    report = CheckReport()
+    check_branch_keys(template_root, env_root, report)
+    check_scope(names, template_root, env_root, report, all_keys=all_keys)
+    n_branch = sum(len(v) for v in report.branch_keys.values())
+    print(f"Keys this branch added or changed in .env_example: {n_branch} in {len(report.branch_keys)} services.")
+    _print_lines("FAIL branch key missing from the live .env:", report.branch_missing)
+    _print_lines("FAIL branch key differs in the live .env:", report.branch_differs)
+    _print_lines("FAIL in-scope key missing from the live .env:", report.scope_missing)
+    _print_lines("Not compared (never-sync or host placeholder):", report.branch_not_compared)
+    _print_lines("Could not check:", report.cannot_check + report.errors)
+    if report.untouched_diverged:
+        print(
+            f"Diverged on keys this branch did not touch: {report.untouched_diverged} "
+            "(not a failure; run without --check to list them)."
+        )
+    if report.failed:
+        svcs = sorted({x.split(":", 1)[0] for x in report.branch_missing + report.branch_differs + report.scope_missing})
+        print(
+            f"Fix: {SCRIPT} --force-keys <KEY,...> <service> (adds a missing key, replaces a differing one),"
+            f" for: {', '.join(svcs)}"
+        )
+    print(unchecked_summary(template_root, env_root, report.checked, default_scope=default_scope))
+    if report.failed:
+        return 1
+    if report.cannot_check or report.errors:
+        return 2
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("services", nargs="*", help=f"Default: {', '.join(DEFAULT_SERVICES)}")
     parser.add_argument("--dry-run", action="store_true")
     parser.add_argument(
@@ -843,76 +1311,150 @@ def main() -> int:
         action="store_true",
         help="Sync every .env_example key (still skips NEVER_SYNC_KEYS)",
     )
+    parser.add_argument("--force", action="store_true", help="Removed. Exits 2 and prints the --force-keys command.")
     parser.add_argument(
-        "--force",
-        action="store_true",
-        help=(
-            "Overwrite local .env values that diverge from .env_example instead of "
-            "just reporting them. Use when a key's meaning genuinely changed upstream. "
-            "NEVER_SYNC_KEYS are still excluded even with --force."
-        ),
+        "--force-keys",
+        default="",
+        metavar="A,B",
+        help="Overwrite exactly these keys from .env_example (needs explicit service names). "
+        "Refuses NEVER_SYNC_KEYS and an empty/placeholder value over a live value.",
     )
-    args = parser.parse_args()
+    parser.add_argument("--check", action="store_true", help="Read-only gate; prints no values. Exit 0/1, 2 = could not check.")
+    parser.add_argument("--env-root", default=None, help="Root whose services/*/.env are the live files (default: primary checkout)")
+    parser.add_argument("--backup-dir", default=None, help=f"Backup directory (default: {DEFAULT_BACKUP_DIR})")
+    parser.add_argument("--lock-file", default=None, help=f"Lock file (default: {DEFAULT_LOCK_FILE})")
+    args = parser.parse_args(argv)
 
-    services_dir = ROOT / "services"
+    template_root = ROOT
+    services_dir = template_root / "services"
     # `.env_example` comes from THIS worktree (the branch's template); `.env`
     # comes from the primary checkout, which is the only place it exists.
-    env_root = main_worktree_root()
+    env_root = Path(args.env_root).resolve() if args.env_root else main_worktree_root()
     env_services_dir = env_root / "services"
-    if env_root != ROOT:
-        print(f"reading live .env from primary checkout: {env_root}")
-    names = args.services or list(DEFAULT_SERVICES)
-    all_updated: list[str] = []
-    all_diverged: list[str] = []
-    skipped_missing_env = 0
-    for name in names:
-        svc = services_dir / name
-        if not svc.is_dir():
-            print(f"unknown service: {name}", file=sys.stderr)
-            return 1
-        result = sync_file(
-            env_services_dir / name / ".env",
-            svc / ".env_example",
-            dry_run=args.dry_run,
-            all_keys=args.all_keys,
-            force=args.force,
-        )
-        if any(u.endswith(": no .env") for u in result.updated):
-            skipped_missing_env += 1
-        all_updated.extend(result.updated)
-        all_diverged.extend(result.diverged)
-
-    # A run where EVERY service lacked a .env is not a clean run -- it is the
-    # silent no-op this script used to perform from a linked worktree. Fail
-    # loudly rather than reporting success, so the "env parity is
-    # non-negotiable" gate cannot pass by having checked nothing.
-    if names and skipped_missing_env == len(names):
+    backup_dir = Path(args.backup_dir) if args.backup_dir else DEFAULT_BACKUP_DIR
+    lock_file = Path(args.lock_file) if args.lock_file else DEFAULT_LOCK_FILE
+    if env_root != template_root:
+        print(f"reading live .env from: {env_root}")
+    force_keys = frozenset(k.strip() for k in args.force_keys.split(",") if k.strip())
+    if force_keys and not args.services and not args.force:
         print(
-            f"ERROR: no .env found for any of the {len(names)} services under "
-            f"{env_services_dir}. Nothing was checked, so this is NOT a pass. "
-            "If this is a fresh host, create the .env files first; otherwise the "
-            "primary-checkout path resolved wrongly.",
+            "--force-keys needs explicit service names (a key like LOG_LEVEL exists in many services):\n"
+            f"  {SCRIPT} --force-keys {','.join(sorted(force_keys))} <service> [<service> ...]",
             file=sys.stderr,
         )
-        return 1
+        return 2
+    names = args.services or list(DEFAULT_SERVICES)
+    for name in names:
+        if not (services_dir / name).is_dir():
+            print(f"unknown service: {name}", file=sys.stderr)
+            return 1
 
-    if not all_updated and not all_diverged:
-        print("No changes needed (feature keys already match .env_example).")
+    if args.force:
+        return run_force_stub(names, template_root, env_root, all_keys=args.all_keys)
+    if args.check:
+        if force_keys:
+            print("--check is read-only; drop --force-keys.", file=sys.stderr)
+            return 2
+        return run_check(names, template_root, env_root, all_keys=args.all_keys, default_scope=not args.services and not args.all_keys)
+
+    def plan_all() -> list[tuple[str, SyncResult]]:
+        return [
+            (
+                name,
+                plan_file(
+                    env_services_dir / name / ".env",
+                    services_dir / name / ".env_example",
+                    all_keys=args.all_keys,
+                    force_keys=force_keys,
+                ),
+            )
+            for name in names
+        ]
+
+    def finish(plans: list[tuple[str, SyncResult]], backups: list[tuple[str, Path]]) -> int:
+        all_updated = [u for _, r in plans for u in r.updated]
+        all_diverged = [d for _, r in plans for d in r.diverged]
+        all_skipped = [s for _, r in plans for s in r.skipped]
+        _print_lines("Would update:" if args.dry_run else "Updated:", all_updated)
+        _print_lines(
+            "Diverged (not changed; local value differs from .env_example. Review it, or name it "
+            "with --force-keys KEY <service>):",
+            all_diverged,
+        )
+        _print_lines("Skipped:", all_skipped)
+        for name, path in backups:
+            live = env_services_dir / name / ".env"
+            print(f"backup: {path}\n  restore: cp {path} {live}")
+        checked = {(n, k) for n, r in plans if not r.skipped for k in r.checked}
+        print(unchecked_summary(template_root, env_root, checked, default_scope=not args.services and not args.all_keys))
         return 0
 
-    if all_updated:
-        prefix = "Would update" if args.dry_run else "Updated"
-        print(prefix + ":")
-        for line in all_updated:
-            print(f"  {line}")
-    if all_diverged:
-        print(
-            "Diverged (not changed — local value differs from .env_example, "
-            "review manually or pass --force):"
-        )
-        for line in all_diverged:
-            print(f"  {line}")
-    return 0
+    def all_missing_env(plans: list[tuple[str, SyncResult]]) -> bool:
+        # A run where EVERY service lacked a .env is not a clean run -- it is the
+        # silent no-op this script used to perform from a linked worktree. Fail
+        # loudly rather than reporting success, so the "env parity is
+        # non-negotiable" gate cannot pass by having checked nothing.
+        if names and all(any(s.endswith(": no .env") for s in r.skipped) for _, r in plans):
+            print(
+                f"ERROR: no .env found for any of the {len(names)} services under "
+                f"{env_services_dir}. Nothing was checked, so this is NOT a pass. "
+                "If this is a fresh host, create the .env files first; otherwise the "
+                "primary-checkout path resolved wrongly.",
+                file=sys.stderr,
+            )
+            return True
+        return False
+
+    def refused(plans: list[tuple[str, SyncResult]]) -> bool:
+        lines = [x for _, r in plans for x in r.refused]
+        if lines:
+            print("Refused (nothing was written):", file=sys.stderr)
+            for line in lines:
+                print(f"  {line}", file=sys.stderr)
+        return bool(lines)
+
+    if args.dry_run:
+        plans = plan_all()
+        if all_missing_env(plans):
+            return 1
+        if refused(plans):
+            return 1
+        return finish(plans, [])
+
+    wait_s = float(os.environ.get(LOCK_WAIT_ENV) or 60)
+    try:
+        with env_lock(lock_file, wait_s):
+            plans = plan_all()   # every .env is (re-)read under the lock
+            if all_missing_env(plans) or refused(plans):
+                return 1
+            writes = [(n, r) for n, r in plans if r.new_text is not None]
+            overwrites = [(n, r.overwritten) for n, r in writes if r.overwritten]
+            if overwrites:
+                why = stale_template_refusal(template_root)
+                if why and os.environ.get(STALE_OVERRIDE_ENV) == "1":
+                    for name, keys in overwrites:
+                        log_path = log_stale_override(backup_dir, name, keys)
+                    print(f"{STALE_OVERRIDE_ENV}=1: overwriting anyway; logged to {log_path}.\n  ({why})")
+                elif why:
+                    print(
+                        f"{why}\nNothing was written. Override for one command only: "
+                        f"{STALE_OVERRIDE_ENV}=1 {SCRIPT} ...",
+                        file=sys.stderr,
+                    )
+                    return 1
+            backups: list[tuple[str, Path]] = []
+            try:
+                for name, res in writes:
+                    backups.append((name, backup_env(name, res.original_bytes or b"", backup_dir)))
+            except OSError as exc:
+                print(f"Backup failed ({exc}); nothing was written.", file=sys.stderr)
+                return 1
+            for name, res in writes:
+                atomic_write(env_services_dir / name / ".env", res.new_text or "")
+    except LockBusy as exc:
+        print(f"{exc}; waited {wait_s:g} s. Nothing was written. Retry when it finishes.", file=sys.stderr)
+        return 1
+    return finish(plans, backups)
 
 
 if __name__ == "__main__":

@@ -739,3 +739,82 @@ def test_the_gate_hook_refuses_ready_until_orion_was_answered_and_takes_the_over
     # The kill switch.
     proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr create --fill"), extra_env={"ORION_PR_DRAFT_GATE": "0"})
     assert proc.stdout == ""
+
+
+# --- the draft gate's env check (2026-11-29) -------------------------------------------------------
+# gh pr create is refused only when this branch added/changed a key in a services/*/.env_example that the
+# live .env lacks. Every other way the check can fail lets the command through with a warning.
+
+_GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _git(cwd, *args):
+    subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, env=_GIT_ENV, check=True,
+                   capture_output=True)
+
+
+@pytest.fixture()
+def env_repo(tmp_path):
+    """upstream main with services/svc/.env_example; a clone on feat/x whose live .env sits in its own
+    services/svc/.env (a standalone clone is its own primary checkout)."""
+    up = tmp_path / "upstream"
+    (up / "services" / "svc").mkdir(parents=True)
+    (up / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\n")
+    (up / ".gitignore").write_text(".env\n")
+    _git(up, "init", "-q", "-b", "main")
+    _git(up, "add", "-A")
+    _git(up, "commit", "-qm", "base")
+    work = tmp_path / "work"
+    _git(tmp_path, "clone", "-q", str(up), str(work))
+    _git(work, "switch", "-qc", "feat/x")
+    (work / "services" / "svc" / ".env").write_text("ZZ_OLD=2\n")
+    return work
+
+
+def test_env_gate_refuses_create_only_for_missing_branch_keys(env_repo):
+    warnings: list[str] = []
+    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None and warnings == []   # no template change
+    (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\nZZ_TOKEN=secretexample\n")
+    why = gate.env_example_gate(str(env_repo), warnings=warnings)
+    assert why and "svc: ZZ_NEW" in why and "svc: ZZ_TOKEN" in why and "--force-keys ZZ_NEW,ZZ_TOKEN svc" in why
+    assert "secretexample" not in why
+    # Present but different: a warning, never a refusal.
+    (env_repo / "services" / "svc" / ".env").write_text("ZZ_OLD=2\nZZ_NEW=2\nZZ_TOKEN=livesecret\n")
+    warnings.clear()
+    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None
+    assert len(warnings) == 1 and "svc: ZZ_NEW" in warnings[0] and "livesecret" not in warnings[0]
+
+
+def test_env_gate_fails_open_when_the_check_cannot_run(env_repo, tmp_path):
+    (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    (env_repo / "services" / "svc" / ".env").unlink()   # no live .env
+    warnings: list[str] = []
+    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None
+    assert "could not run fully" in warnings[0] and "no live .env" in warnings[0]
+    _git(env_repo, "remote", "remove", "origin")   # git cannot find origin/main
+    _git(env_repo, "update-ref", "-d", "refs/remotes/origin/main")
+    warnings.clear()
+    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None and "origin/main" in warnings[0]
+    warnings.clear()
+    assert gate.env_example_gate(str(tmp_path / "not-a-repo"), warnings=warnings) is None and warnings
+    # A git that hangs still returns inside the budget.
+    warnings.clear()
+    started = time.monotonic()
+    assert gate.env_example_gate(str(env_repo), warnings=warnings, budget_s=0.0) is None
+    assert time.monotonic() - started < 5 and warnings
+
+
+def test_the_gate_hook_runs_the_env_check_on_a_drafted_create(world, hub, env_repo):
+    (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    proc, took = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"))
+    denied, why = _denied(proc)
+    assert proc.returncode == 0 and denied and "svc: ZZ_NEW" in why and took < 15
+    (env_repo / "services" / "svc" / ".env").write_text("ZZ_OLD=2\nZZ_NEW=1\n")
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"))
+    assert proc.returncode == 0 and proc.stdout == ""
+    # Fails open: a warning (systemMessage), not a deny.
+    (env_repo / "services" / "svc" / ".env").unlink()
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"))
+    out = json.loads(proc.stdout)
+    assert "hookSpecificOutput" not in out and "Env check could not run fully" in out["systemMessage"]

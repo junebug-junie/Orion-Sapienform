@@ -30,6 +30,7 @@ import os
 import re
 import shlex
 import sys
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -237,9 +238,54 @@ def report_override(lib: Any, target: str, *, where: str, repo: str, session_id:
         lib.log(f"pr_draft_gate override_report_failed err={type(exc).__name__}")
 
 
-def check(command: str, *, cwd: str, lib: Any, now: datetime, session_id: str = "manual") -> str | None:
+ENV_GATE_BUDGET_S = 8.0
+
+
+def env_example_gate(where: str, *, warnings: list[str], budget_s: float = ENV_GATE_BUDGET_S) -> str | None:
+    """Refusal text when this branch added or changed a key in a `services/*/.env_example` and the live
+    `.env` lacks it (sync_local_env_from_example.py --check, case a, missing keys only). Fails OPEN:
+    when the check cannot run (git error, timeout, no origin/main, no live .env) it appends a warning and
+    returns None. Never writes. Git calls share one time budget, so the hook cannot hang the command."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+        import sync_local_env_from_example as envsync
+
+        deadline = time.monotonic() + budget_s
+        top = envsync._git(Path(where), "rev-parse", "--show-toplevel", timeout=min(3.0, budget_s))
+        if top.returncode != 0:
+            raise RuntimeError(f"not a git worktree: {where}")
+        root = Path(top.stdout.strip())
+        if not (root / "services").is_dir():
+            return None   # not this repo: nothing to check
+        env_root = envsync.main_worktree_root(root, timeout=max(0.1, min(3.0, deadline - time.monotonic())))
+        report = envsync.CheckReport()
+        envsync.check_branch_keys(root, env_root, report, timeout_s=max(0.1, deadline - time.monotonic()))
+    except Exception as exc:  # noqa: BLE001 -- fail open
+        warnings.append(f"Env check could not run ({type(exc).__name__}: {str(exc)[:160]}); gh pr create goes "
+                        "ahead unchecked. Run make env-check by hand.")
+        return None
+    if report.errors or report.cannot_check:
+        warnings.append("Env check could not run fully (" + "; ".join(report.errors + report.cannot_check)[:300]
+                        + "); gh pr create goes ahead. Run make env-check by hand.")
+    if report.branch_differs:
+        warnings.append("This branch changed these .env_example values and the live .env differs: "
+                        + ", ".join(report.branch_differs) + ". Check they are intended.")
+    if not report.branch_missing:
+        return None
+    services = sorted({m.split(":", 1)[0] for m in report.branch_missing})
+    keys = sorted({m.split(": ", 1)[1] for m in report.branch_missing})
+    return ("This branch added keys to .env_example that the live .env does not have: "
+            + ", ".join(report.branch_missing) + ". Sync them first: python3 scripts/sync_local_env_from_example.py "
+            + f"--force-keys {','.join(keys)} {' '.join(services)} (adds missing keys; a backup is taken), then "
+            "make env-check, then run gh pr create again.")
+
+
+def check(command: str, *, cwd: str, lib: Any, now: datetime, session_id: str = "manual",
+          warnings: list[str] | None = None) -> str | None:
     """The refusal text for ``command``, or None when it may run. ``cwd``: where a bare ``gh pr ready``
-    looks up the current branch's PR (a ``cd X`` earlier in the command line wins)."""
+    looks up the current branch's PR (a ``cd X`` earlier in the command line wins). ``warnings``: non-blocking
+    notes (the env check failing open) are appended here."""
+    warnings = [] if warnings is None else warnings
     if undrafted_create(command):
         return ("Pull requests open as drafts (CLAUDE.md, Orion review). Run the same command with --draft. "
                 "Mark it ready with `gh pr ready <n>` after you answered Orion's first review.")
@@ -247,6 +293,13 @@ def check(command: str, *, cwd: str, lib: Any, now: datetime, session_id: str = 
         cmds = gh_pr_commands(command)
     except ValueError:
         return None
+    for c in cmds:
+        if c["verb"] != "create" or _is_help(c["args"]):
+            continue
+        where = c["cd"] if c["cd"] and Path(c["cd"]).is_absolute() else (cwd or str(lib.REPO_ROOT))
+        refusal = env_example_gate(where, warnings=warnings)
+        if refusal:
+            return refusal
     for c in cmds:
         args = c["args"]
         if c["verb"] != "ready" or "--undo" in args or _is_help(args):
@@ -309,12 +362,17 @@ def main() -> None:
         # the worktree the session works in now.
         session_id = lib.session_id_from(payload)
         cwd = lib.identity(session_id).get("worktree") or str(payload.get("cwd") or "")
-        reason = check(command, cwd=cwd, lib=lib, now=datetime.now(timezone.utc), session_id=session_id)
+        warnings: list[str] = []
+        reason = check(command, cwd=cwd, lib=lib, now=datetime.now(timezone.utc), session_id=session_id,
+                       warnings=warnings)
     except Exception as exc:  # noqa: BLE001 -- a bug in the gate never blocks work
         lib.log(f"pr_draft_gate failed err={type(exc).__name__}: {str(exc)[:200]}")
         return
     if reason:
         _deny(reason)
+    elif warnings:
+        lib.log(f"pr_draft_gate env_check_warning {' | '.join(warnings)[:300]!r}")
+        sys.stdout.write(json.dumps({"systemMessage": "pr_draft_gate: " + " ".join(warnings)}))
 
 
 if __name__ == "__main__":

@@ -56,7 +56,7 @@ Do not destroy graphify graphs!
 
 Do not leave dangling work when tying it off is straightforward.
 
-> Long-form procedures live in `docs/agent-contract/` and load on demand: backfill-protocol, docker-deploy, pr-report-template, completion-status, subagent-preamble, confusion-protocol, touched-file-checklist, git-worktree-hooks, design-mode, graphify-details.
+> Long-form procedures live in `docs/agent-contract/` and load on demand: backfill-protocol, docker-deploy, pr-report-template, completion-status, subagent-preamble, confusion-protocol, touched-file-checklist, git-worktree-hooks, design-mode, graphify-details, response-style-examples. `tests/test_agent_contract_docs.py` keeps this list equal to the directory.
 
 ## 0A. Hard architectural mandates
 
@@ -219,7 +219,7 @@ If a task goes sideways, inspect the context that was used before blaming the mo
 
 ### Design mode
 
-Required output headings: Arsonist summary, Current architecture, Missing questions, Proposed schema / API changes, Files likely to touch, Non-goals, Acceptance checks, Recommended next patch. Template: `docs/agent-contract/design-mode.md`.
+Required output headings: Arsonist summary, Current architecture, Missing questions, Proposed schema / API changes, Files likely to touch, Non-goals, Acceptance checks, Recommended next patch. The canonical template is `docs/agent-contract/design-mode.md`; this list mirrors it and a test keeps them equal.
 
 ### Implementation mode
 
@@ -760,7 +760,7 @@ End every task with exactly one status: `DONE`, `DONE_WITH_CONCERNS`, `BLOCKED`,
 
 ## 20. Copy-paste subagent task preamble
 
-Preamble to paste into a coding subagent prompt: `docs/agent-contract/subagent-preamble.md`. Prefer the `orion-repo-agent` agent type, which already carries these conventions.
+Preamble to paste into a coding subagent prompt: `docs/agent-contract/subagent-preamble.md`. The `orion-repo-agent` agent type is told to read `CLAUDE.md` and the matching `docs/agent-contract/` file before acting; for any other agent type, paste this preamble. `CLAUDE.md` is the single source of truth for subagent rules.
 
 ## 21. Juniper-facing response style
 

@@ -296,7 +296,8 @@ def check(command: str, *, cwd: str, lib: Any, now: datetime, session_id: str = 
     for c in cmds:
         if c["verb"] != "create" or _is_help(c["args"]):
             continue
-        where = c["cd"] if c["cd"] and Path(c["cd"]).is_absolute() else (cwd or str(lib.REPO_ROOT))
+        base = cwd or str(lib.REPO_ROOT)
+        where = str(Path(base) / os.path.expanduser(c["cd"])) if c["cd"] else base   # absolute cd wins in the join
         refusal = env_example_gate(where, warnings=warnings)
         if refusal:
             return refusal

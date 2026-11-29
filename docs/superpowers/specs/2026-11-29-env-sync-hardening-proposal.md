@@ -21,6 +21,13 @@ Each claim below is checked against the code in this branch.
 - **No lock, no atomic write.** Whole-file read (line 796), whole-file `write_text` (line 833). Two concurrent runs can lose each other's additions. A crash mid-write can leave a half file.
 - **Small bug:** "skip X: no .env" is stored in the `updated` list (lines 784-786), so it prints under "Updated:".
 
+## Decisions (Juniper, 2026-11-29: "whatever is most robust")
+
+1. **`--check` is a gate.** `scripts/hooks/pr_draft_gate.py` runs `--check` when a PR diff touches any `.env_example`, and refuses `gh pr create` only when a key this branch added or changed is missing from the live `.env`. If the check itself cannot run (no live `.env`, git error), the hook prints a warning and lets the command through. A `make env-check` target runs the same check by hand.
+2. **Direct edits to a live `.env` are not locked.** The lock and backup cover script runs only. A guard for direct edits is a separate follow-up ticket, not part of this patch.
+3. **The stale-branch guard has a per-command, logged override**, `ORION_ALLOW_STALE_ENV_OVERWRITE=1`, matching the repo's other `ORION_ALLOW_*` escape hatches. Every use appends a line (timestamp, service, keys) to `~/.orion/env-backups/overrides.log`. There is no config-file or default-on override.
+4. **`CLAUDE.md` lines are deferred.** PR #4022 is rewriting the same Implementation-mode steps. The two-line rule lands in a follow-up after #4022 merges.
+
 ## Missing questions
 
 1. Should `--check` run automatically? `make agent-check` does not exist (`Makefile:46-52` says so). CI cannot run it, because CI has no live `.env`.

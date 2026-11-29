@@ -680,3 +680,14 @@ def test_render_checkin_omits_live_repair_pressure_line_when_unavailable(
     output = render_checkin_context(cfg)
 
     assert "Live repair pressure" not in output
+
+
+def test_compact_checkin_caps_sections_and_full_keeps_everything() -> None:
+    import agent_board_lib as lib
+
+    rows = [f"- item {i} " + "x" * 400 for i in range(12)]
+    out = lib._compact(rows, label="items")
+    assert len(out) == lib.COMPACT_MAX_ITEMS + 1
+    assert all(len(l) <= lib.COMPACT_MAX_LINE or "omitted" in l for l in out)
+    assert "7 more items omitted" in out[-1]
+    assert lib._compact(rows[:3], label="items") == [l[: lib.COMPACT_MAX_LINE - 3] + "..." for l in rows[:3]]

@@ -34,6 +34,8 @@ Do not destroy graphify graphs!
 
 Do not leave dangling work when tying it off is straightforward.
 
+> Long-form procedures live in `docs/agent-contract/` and load on demand: backfill-protocol, docker-deploy, pr-report-template, completion-status, subagent-preamble, confusion-protocol, touched-file-checklist, git-worktree-hooks, design-mode, graphify-details.
+
 ## 0A. Hard architectural mandates
 
 These are Orion religious rules. Treat them as constraints, not vibes.
@@ -195,27 +197,8 @@ If a task goes sideways, inspect the context that was used before blaming the mo
 
 ### Design mode
 
-Use this when Juniper asks for architecture, spec, direction, critique, or planning.
+Required output headings: Arsonist summary, Current architecture, Missing questions, Proposed schema / API changes, Files likely to touch, Non-goals, Acceptance checks, Recommended next patch. Template: `docs/agent-contract/design-mode.md`.
 
-Required output:
-
-```markdown
-## Arsonist summary
-
-## Current architecture
-
-## Missing questions
-
-## Proposed schema / API changes
-
-## Files likely to touch
-
-## Non-goals
-
-## Acceptance checks
-
-## Recommended next patch
-```
 ### Implementation mode
 
 Use this when Juniper asks to build, fix, wire, update, or ship.
@@ -290,49 +273,10 @@ git worktree add ../Orion-Sapienform-<short-task-name> -b <type>/<short-task-nam
 cd ../Orion-Sapienform-<short-task-name>
 ```
 
-This is enforced, not just advised. A `pre-commit` hook refuses commits made from the shared/primary checkout — plain git, not tied to any specific tool or subscription, so it fires the same way for this session, a different agent, or a human's own terminal. If a commit gets blocked here, that is the hook working as intended, not a bug: redo the work in a worktree instead of reaching for a workaround. Escape hatch for a genuinely intentional exception, set consciously per command, never as a habit:
-
-```bash
-ORION_ALLOW_SHARED_CHECKOUT_WRITE=1 git commit ...
-```
-
-Already have uncommitted work sitting in the shared checkout when you realize this? `git stash` is shared across every worktree of a repo, not per-worktree — `git stash -u` here, create the worktree, `git stash pop` there.
-
-New clone, or a worktree where the hook doesn't seem to be firing? Run `scripts/install_git_safety_hooks.sh .` once — hooks live in the shared common git dir, so this protects every worktree of the repo, not just the one it's run from. Full rationale and the incident that prompted this: `docs/superpowers/pr-reports/2026-07-14-agent-git-safety-hooks-pr.md`.
-
-The `pre-commit` hook only gates `git commit` — it can't stop `git clean -fd`/`git reset --hard`/`git checkout|switch --force` in the shared checkout, since those destroy uncommitted files *before* any commit happens. Two more layers cover that: `scripts/hooks/destructive_git_guard.py` (a Claude Code PreToolUse hook, live for any session using this repo's `.claude/settings.json`) and `scripts/git_hooks/orion-git-shim` (vendor-neutral — a system-wide `git` replacement installed earlier in PATH than the real binary, catches any caller doing a normal PATH lookup, not just Claude Code). The shim is opt-in per repo (a marker file, not a blanket policy) — run `scripts/install_orion_git_shim.sh .` once to both install the shim on PATH and opt this repo in. Same `ORION_ALLOW_SHARED_CHECKOUT_WRITE=1` escape hatch as the commit hook. Neither layer implements section 13's blanket approval rule for these commands — see that section for what's actually covered versus not.
-
-This repo actually has three worktree location conventions in live use, not one — worth knowing when you're trying to figure out where a piece of work already lives, or why `git worktree list` shows paths that don't look like the pattern above:
-
-- **`../Orion-Sapienform-<name>`** (sibling directory) — the pattern shown above, the only one this file documented until a live worktree-count audit turned up the other two. Use `scripts/new_worktree.sh <type> <name>` to create one; it also warns if a worktree mentioning the same name already exists under either convention below.
-- **`.worktrees/<name>`** (nested inside the main checkout, gitignored) — driven by other tooling in this environment, not by anything in `scripts/`. Left alone; not something a manual `git worktree add` should imitate.
-- **`.claude/worktrees/agent-<id>`** — Claude Code's own `isolation: "worktree"` Agent-tool feature, auto-created per dispatched agent when that option is used. Also left alone.
-
-Regardless of which convention created it, `git worktree list` sees all of them, and so does this repo's cleanup tooling — `make worktree-status` (add `BASE=<branch>` to compare against something other than `origin/main`), `make worktree-status-stale` (merged worktrees with no open PR — the actual prune candidates), and `make prune-merged-worktrees` (dry-run by default; `YES=1` to actually remove — never force-removes a worktree with uncommitted changes, and never touches the branch itself, only the worktree directory). A `post-merge` hook (installed by the same `scripts/install_git_safety_hooks.sh` above) prints a one-line reminder of how many worktrees are now prunable after every merge, and a `SessionStart` hook does the same at the top of every session.
-
-**Uncommitted worktree work is not unprotected, but it is not committed either — commit real work yourself, don't rely on this.** A `Stop` hook (`scripts/hooks/stop_worktree_wip_snapshot.py`, throttled to once per 5 minutes across every concurrent session, and itself returning near-instantly by handing the actual scan to a detached background process) snapshots every dirty worktree's current content — tracked and untracked, respecting `.gitignore` — into a hidden `refs/orion-wip/<branch>/latest` ref via `write-tree`/`commit-tree` plumbing. This never touches the real index, working tree, HEAD, or the branch itself — it cannot appear in `git log`, a PR diff, or interrupt a half-finished edit, because it only fires at a genuine turn boundary (Stop), never on a mid-session timer. Recover from one with `git -C <worktree> show refs/orion-wip/<branch>/latest:<path>` (one file) or `git -C <worktree> checkout refs/orion-wip/<branch>/latest -- .` (the whole snapshot, staged on top of the current working tree — verified live: this is a PLAIN commit, not stash-shaped, so `git stash apply` on it fails with "not a stash-like commit"; `git checkout <commit> -- .` is the form that actually works on any commit). This exists purely as a last-resort safety net after a real near-miss (2026-08-18: ~1,000 lines of real work sitting uncommitted in an already-merged-branch worktree, discovered only right before a main pull/deploy) — it is not a substitute for committing and pushing real work as you go.
-
-### Agent workspace board
-
-Concurrent agents should keep the host-local board current:
-
-```bash
-python3 scripts/agent_board.py checkin
-python3 scripts/agent_board.py heartbeat --summary "Working on the agent board implementation; current risk is hook wiring." --task "Wire Claude and Cursor hooks"
-python3 scripts/agent_board.py add --kind finding --severity should --summary "Review found a collision risk in hook ordering." --files scripts/hooks/session_start_agent_board.py
-python3 scripts/agent_board.py checkout
-```
-
-The live board is `~/.orion/agent-board.jsonl`, protected by a lock, created with owner-only permissions, and intentionally not committed. `checkin` shows this-worktree items, global blockers/Juniper escalations, other active/stale worktrees, and disclosure-only collision warnings from explicit `--files`, dirty git paths, and shared `services/<name>` paths. Track current-worktree items by default; if the item belongs elsewhere, set an explicit scope note.
-
-Manual `checkin`/`heartbeat`/`add`/`checkout` calls above are still the right tool for anything with real content (a finding, a blocker, an explicit task handoff). But a passive reminder to run them by hand does not reliably work: a live session read a stop-hook banner saying "no open board items are recorded for this worktree" across roughly 20 consecutive turns and never acted on it until asked directly, because there was no cost to ignoring it. Two automatic, best-effort heartbeats now ride on habits that are already universal instead of depending on an agent noticing a banner:
-
-- **`scripts/git_hooks/post-commit`** (installed by `scripts/install_git_safety_hooks.sh`) heartbeats the board with the commit's own subject line after every commit, in every worktree. Because `post-commit` is a hook name real tooling in this repo already uses (`graphify hook install`'s knowledge-graph rebuild hook), the installer appends its block to any existing foreign `post-commit` hook rather than overwriting it the way `pre-commit`/`post-merge` do — confirmed live: a naive overwrite silently disabled graphify's rebuild-on-commit the first time this shipped. Each fragment is wrapped in its own subshell (`( ... ) || true`), since a plain `exit` in either script would otherwise terminate the whole concatenated file — also confirmed live, since graphify's own hook calls `exit 0` for any commit made from a linked worktree. `install_git_safety_hooks.sh` is safe to re-run: its own block is bounded by explicit BEGIN/END markers, so a refresh finds both ends of it and preserves whatever content sits on either side — including content another tool's installer appended after ours on a later run.
-- **`scripts/safe_docker_build.sh`** heartbeats before every docker compose invocation it wraps (build, up, config, logs — the wrapper has no reliable way to distinguish read-only from mutating compose args, and announcing a read-only check is cheap), naming the service and task as `deploy:<service>`. This is the collision surface with the most direct incident history (section 8's shared-checkout deploy story) and the most direct match to a live report of concurrent agents hitting real collisions on similar topics.
-
-Both heartbeats are best-effort and never fail the commit or the build they ride on — a board write error is swallowed, not surfaced as a failure of the underlying git/docker operation.
-
-**A separate, previously-undiscovered bug in `scripts/hooks/session_start_agent_board.py`/`session_stop_agent_board.py`** (the Claude-Code-specific SessionStart/Stop hooks, distinct from the git hooks above): confirmed live that these run with a process `cwd` fixed to wherever the session originally started (its own stdin payload's `cwd` field reported the shared/primary checkout even while real git work had been happening in a linked worktree for many turns) — it does not track `cd` calls a Bash tool makes mid-session, so `git rev-parse --show-toplevel` from that same fixed cwd resolved to the same wrong worktree every time, and `render_checkin_context` was additionally *writing* a spurious presence row under that wrong path on every SessionStart. Fixed with `agent_board_lib.resolve_current_identity()`: both hooks now read `session_id` from their own stdin payload and look up the most recently heartbeated presence row tagged with that same session_id instead of trusting their own cwd — `scripts/git_hooks/post-commit` and `scripts/safe_docker_build.sh` tag their heartbeats with `$CLAUDE_CODE_SESSION_ID` (inherited from the Claude Code Bash tool's own subprocess environment) precisely so this lookup has something real to find. Falls back to the old cwd-based resolution when no matching session_id is on the board yet (e.g. the very first hook fire in a session, before any git-hook-driven heartbeat has landed).
+Hooks enforce this: the `pre-commit` hook refuses commits in the shared checkout, and destructive-git guards cover `clean`/`reset --hard`/force checkout there. Escape hatch, per command and conscious only: `ORION_ALLOW_SHARED_CHECKOUT_WRITE=1`. New clone or silent hook: `scripts/install_git_safety_hooks.sh .`. `git stash` is shared across all worktrees: use it only to move uncommitted work from the shared checkout into a new worktree, never to park work.
+Create worktrees with `scripts/new_worktree.sh <type> <name>`. Clean up with `make worktree-status`, `make prune-merged-worktrees`. Commit real work yourself; a Stop hook snapshots dirty worktrees to `refs/orion-wip/*` only as a safety net.
+Concurrent agents keep the board current: `python3 scripts/agent_board.py checkin | heartbeat | add | checkout`. Board is `~/.orion/agent-board.jsonl`, host-local, never committed.
+Three worktree location conventions, hook internals, recovery commands, and board details: `docs/agent-contract/git-worktree-hooks.md`.
 
 ### Ticket board (GitHub Issues)
 
@@ -576,48 +520,14 @@ If `git status` shows `.env` staged or unstaged as a tracked file, stop and fix 
 
 ## 8. Docker readiness
 
-If the change affects runtime behavior, config read at boot, dependencies, ports, health checks, workers, Redis, or compose wiring, run the affected Docker build or service smoke.
+If a change affects runtime behavior, boot-time config, dependencies, ports, health checks, workers, Redis, or compose wiring, run the affected Docker build or smoke.
+- Build and deploy only through `scripts/safe_docker_build.sh <service> <args...>`, not raw `docker compose`.
+- Builds may run in worktrees. `up` (live deploy) runs only from the clean primary `main` checkout synced with `origin/main`. The wrapper refuses anything else.
+- The wrapper also refuses `up` while a migration the service needs is unapplied. It prints the apply command.
+- Do not run `sudo` restart commands. Print them for Juniper.
+- If Docker cannot run here, say so and run non-Docker checks.
 
-Run docker compose builds/deploys through `scripts/safe_docker_build.sh <service_name> <args...>` instead of calling `docker compose` directly. Builds and read-only compose operations may run in worktrees. Live deployments (`up`) must run from the clean primary `main` checkout synchronized with `origin/main`; the wrapper refuses deployment from linked worktrees, feature branches, dirty main, or stale main. This makes the deployed source unambiguous while preserving worktree isolation for development. A post-pull rebuild run (`scripts/rebuild_services_from_git_diff.sh`) pins every `up` to the commit it started on (`ORION_DEPLOY_PINNED_HEAD`), so a PR merging mid-run no longer refuses the remaining services: main must still equal that commit and may be behind `origin/main`, never ahead of or diverged from it. Each completed run in the primary checkout records its head and its failed services in `~/.orion/post_pull_deployed_head`; the next run diffs from that head when it is older than `ORIG_HEAD` (a pull whose rebuild never ran) and retries the failed services. Runs take a lock (`~/.orion/post_pull_rebuild.lock`): a second run waits for the first, at most `ORION_REBUILD_LOCK_WAIT_S` (default 2 h). The wrapper applies the `--env-file`/`-f` pattern below automatically.
-
-The wrapper also refuses `up` while a SQL migration the service needs is unapplied (read-only check against the live DB; an unreachable DB reads as UNKNOWN and also refuses). A migration declares its consumers with a header line `-- ORION-MIGRATION-REQUIRED-BY: <svc>, <svc>` (or `none <reason>`; CI requires one on every new `manual_migration_*.sql`, and `-- DESTRUCTIVE` files are never dependencies). The refusal names the exact `docker exec ... psql` apply command; it never applies anything itself. Conscious per-command override: `ORION_ALLOW_UNAPPLIED_MIGRATION=1`. The post-pull rebuild (`scripts/rebuild_services_from_git_diff.sh`) applies a changed migration *before* its rebuilds when it is NOT APPLIED, has a valid REQUIRED-BY header, is not rollback/`-- DESTRUCTIVE`, and every statement is on an additive-DDL allowlist (create table/index/sequence, add column/constraint, ...) -- only from the clean primary main checkout synced with origin/main, with `lock_timeout=10s`, in filename order, stopping at the first file that fails or needs a human (`scripts/apply_post_pull_migrations.py`; log `~/.orion/applied_migrations.log`; kill switch `ORION_POST_PULL_APPLY_MIGRATIONS=0`). A running backup (a `pg_dump`/`pg_dumpall` session inside a transaction in `pg_stat_activity`) is waited for, never out-waited by raising `lock_timeout`: the first pass defers files behind it, every other rebuild proceeds, then the applier waits for the backup (max `ORION_MIGRATION_BACKUP_MAX_WAIT_S`, default 90 min), applies, and rebuilds the consumers the gate refused (`git pull` blocks until then); a `lock_timeout` is retried (3x, backoff) only when `pg_blocking_pids` shows the blocker was a backup and the file ran in one transaction -- any other blocker fails and holds as before. Anything else is still applied by hand.
-
-After a successful post-pull rebuild run (also when nothing needed a rebuild), the same clean primary main run resets Orion's FCC sandbox (`/mnt/orion-fcc/repo`) to `origin/main` through the Hub container's existing rescue-then-reset sync (`scripts/sync_fcc_sandbox_after_deploy.sh`, which runs `python3 -m orion.fcc.sandbox_sync`). Orion's turns import the sandbox's `orion/` before the image's, so a deploy is not live for Orion's own CLIs (dig, body atlas) until the sandbox moves. It never touches the tree during a turn: it waits up to 2 min for the turn lock (`ORION_SANDBOX_SYNC_WAIT_S`), and when a long turn outlasts that, a detached retry waits up to 90 min more (`ORION_SANDBOX_SYNC_RETRY_WAIT_S`) and logs its own `SANDBOX_SYNC retry` line (one pending retry at a time). `git pull` waits at most the first ~2 min. It never fails the run, and logs one `SANDBOX_SYNC ok|skipped|failed` line to `~/.orion/post_pull_rebuild.log`. Kill switch `ORION_POST_PULL_SANDBOX_SYNC=0`. Check it: `git -C /mnt/orion-fcc/repo log -1 --oneline`.
-
-The same rebuild does not recreate `orion-hub` or `orion-harness-governor` while Juniper's chat turn is in flight: it builds the image first, then waits until Hub's `/api/runtime-activity` shows no `source == "chat"` turn running or queued (`scripts/wait_for_chat_turns_idle.py`, max `ORION_REBUILD_CHAT_DRAIN_WAIT_S`, default 600 s), then runs `up -d --no-build`. It never fails the run: a timeout or an unreachable Hub logs a `CHAT_DRAIN` line and the restart goes ahead. Durable-run turns are not waited for; they retry. The wait is skipped when the `up` would be refused anyway (`ORION_SAFE_BUILD_PREFLIGHT_ONLY=1 scripts/safe_docker_build.sh <svc> up ...` runs every refusal check and stops before compose). Kill switch `ORION_REBUILD_CHAT_DRAIN=0`. Design for the full fix (chat as a durable run): `docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md`.
-
-The examples below show the equivalent raw `docker compose` invocation for reference (e.g. for one-off `logs`/`ps` commands the wrapper doesn't need to cover) — prefer the wrapper for anything that builds or brings services up.
-
-Example pattern:
-
-```bash
-docker compose \
-  --env-file .env \
-  --env-file services/orion-bus/.env \
-  -f services/orion-bus/docker-compose.yml \
-  build
-```
-
-Then run the smallest meaningful runtime check.
-
-Examples:
-
-```bash
-docker compose \
-  --env-file .env \
-  --env-file services/<service_name>/.env \
-  -f services/<service_name>/docker-compose.yml \
-  up -d --build
-
-curl -fsS http://localhost:<port>/health
-docker compose -f services/<service_name>/docker-compose.yml logs --tail=100
-```
-
-If Docker cannot be run in the current environment, say that plainly and run deterministic non-Docker checks instead.
-
-If containers must be restarted for env/config changes to take effect, report exact restart commands.
-
-Do not run `sudo` restart commands yourself. Print them for Juniper.
+Post-pull rebuild, migration auto-apply, chat-drain, FCC sandbox sync, locks, kill switches, and raw compose examples: `docs/agent-contract/docker-deploy.md`.
 
 ## 9. Frontend, templates, and static assets
 
@@ -766,131 +676,20 @@ If touching production, state the exact action and wait for confirmation.
 
 ## 14. Background jobs and backfills
 
-Long-running write jobs require the backfill protocol.
+Long-running write jobs follow the backfill protocol. Short form:
+1. Snapshot the rows that will change to `/tmp/<job-name>/`. If more than 100k rows or 100MB, stop and ask Juniper.
+2. Write a monitor script. Progress goes to `/tmp/<job-name>/progress.log`.
+3. On completion write `/tmp/<job-name>/report.md` and `before_after.csv`.
 
-Before modifying data:
-
-1. Identify the target rows or objects.
-2. Snapshot what will change to `/tmp/<job-name>/`.
-3. If the snapshot would exceed 100k rows or 100MB, stop and ask Juniper.
-4. Start the job only after snapshot safety is resolved.
-
-Monitoring is deterministic. Write a small monitor script that reads real job state and emits progress.
-
-Progress log path:
-
-```text
-/tmp/<job-name>/progress.log
-```
-
-Print:
-
-```bash
-tail -f /tmp/<job-name>/progress.log
-```
-
-Each progress line includes:
-
-```text
-event title
-percent done
-ETA
-rows processed / total
-rate
-error count
-anomalies
-```
-
-On completion, write:
-
-```text
-/tmp/<job-name>/report.md
-/tmp/<job-name>/before_after.csv
-```
-
-Final report must include:
-
-- verdict
-- measurable outcome
-- before/after examples
-- error count
-- whether it needs another pass
-- exact files written under `/tmp/`
-
-Read-only background analysis does not need a data snapshot, but it still needs monitoring.
+Required line fields, final report contents, and examples: `docs/agent-contract/backfill-protocol.md`. Read-only background analysis needs monitoring but no snapshot.
 
 ## 15. Confusion protocol
 
-Stop and ask Juniper when there is high-stakes ambiguity.
-
-Examples:
-
-- two plausible architectures with real trade-offs
-- destructive operation with unclear scope
-- production-touching action
-- request contradicts an existing Orion pattern
-- missing context would materially change the patch
-
-When stopping, provide:
-
-```markdown
-## Ambiguity
-
-## Option A
-
-## Option B
-
-## Recommendation
-
-## Exact question for Juniper
-```
-
-Do not use the confusion protocol for routine implementation details, obvious fixes, or small reversible choices.
+Stop and ask Juniper on high-stakes ambiguity: two plausible architectures, unclear destructive scope, production-touching action, a request that contradicts an existing pattern. Not for routine choices. Answer shape (Ambiguity / Option A / Option B / Recommendation / Exact question): `docs/agent-contract/confusion-protocol.md`.
 
 ## 16. Orion-specific touched-file checklist
 
-For every task, check whether these need updates.
-
-### Service code
-
-```text
-services/<service_name>/app/
-services/<service_name>/settings.py
-services/<service_name>/requirements.txt
-services/<service_name>/README.md
-services/<service_name>/tests/
-services/<service_name>/evals/
-```
-
-### Config
-
-```text
-.env
-.env_example
-services/<service_name>/.env
-services/<service_name>/.env_example
-services/<service_name>/docker-compose.yml
-services/<service_name>/Dockerfile
-```
-
-### Contracts
-
-```text
-orion/bus/channels.yaml
-orion/schemas/registry.py
-orion/schemas/
-```
-
-### Runtime and docs
-
-```text
-scripts/
-docs/
-Makefile
-README.md
-```
-
-Only update what the task requires. But if one of these surfaces is affected, update it in the same changeset.
+For every task, check whether service code, config (`.env_example`, compose), contracts (`channels.yaml`, `registry.py`) or docs need updates. Full list: `docs/agent-contract/touched-file-checklist.md`. Only update what the task requires.
 
 ## 17. Recommended local gates
 
@@ -933,196 +732,15 @@ The point is simple: agents should run one command and get told what is wrong.
 
 ## 18. PR description template
 
-Every implementation ends with a Markdown PR report.
-
-Use this exact shape:
-
-```markdown
-## Summary
-
-What changed in 3-6 bullets.
-
-## Outcome moved
-
-Metric, workflow step, behavior, or failure mode improved.
-
-## Current architecture
-
-What the touched system looked like before this patch.
-
-## Architecture touched
-
-Services, contracts, config paths, and runtime seams changed.
-
-## Files changed
-
-- `path`: why it changed
-
-## Schema / bus / API changes
-
-- Added:
-- Removed:
-- Renamed:
-- Behavior changed:
-- Compatibility notes:
-
-## Env/config changes
-
-- Added keys:
-- Removed keys:
-- Renamed keys:
-- `.env_example` updated:
-- local `.env` synced with `python scripts/sync_local_env_from_example.py`:
-- skipped keys requiring operator action:
-
-## Tests run
-
-```text
-<commands and results>
-```
-
-## Evals run
-
-```text
-<commands and results>
-```
-
-## Docker/build/smoke checks
-
-```text
-<commands and results>
-```
-
-## Review findings fixed
-
-- Finding:
-  - Fix:
-  - Evidence:
-
-## Restart required
-
-```bash
-<exact commands>
-```
-
-If no restart is required:
-
-```text
-No restart required.
-```
-
-## Risks / concerns
-
-- Severity:
-- Concern:
-- Mitigation:
-
-## PR link
-
-<link>
-```
+Every implementation ends with a Markdown PR report in the exact shape in `docs/agent-contract/pr-report-template.md`. Commit the report as a file. Open the PR as a draft.
 
 ## 19. Completion status
 
-End every task with exactly one status.
-
-### DONE
-
-Use only when:
-
-- implementation is complete
-- tests passed
-- evals passed or eval gap is explicitly handled
-- review ran
-- material review findings are fixed
-- branch is committed
-- branch is pushed
-- PR report is provided
-- restart commands are listed
-
-### DONE_WITH_CONCERNS
-
-Use when the task is complete but material concerns remain.
-
-Include:
-
-```markdown
-## Concerns
-
-- Severity:
-- Issue:
-- Impact:
-- Proposed follow-up:
-```
-
-### BLOCKED
-
-Use when work cannot continue.
-
-Include:
-
-```markdown
-## Blocker
-
-## What I tried
-
-## Evidence
-
-## Needed to unblock
-```
-
-### NEEDS_CONTEXT
-
-Use when missing information is required before continuing.
-
-Include:
-
-```markdown
-## Needed context
-
-## Why it matters
-
-## Exact question
-```
-
-Never say “partially done.”
+End every task with exactly one status: `DONE`, `DONE_WITH_CONCERNS`, `BLOCKED`, or `NEEDS_CONTEXT`. Never say "partially done". Criteria and the required block for each: `docs/agent-contract/completion-status.md`.
 
 ## 20. Copy-paste subagent task preamble
 
-Use this when launching a coding subagent:
-
-```markdown
-You are working in `Orion-Sapienform`.
-
-Use a clean branch or worktree. Inspect before editing. Keep the patch thin and service-bounded.
-
-Rules:
-
-- New branch, commit as you go.
-- Do not stage or commit `.env`.
-- If you update any `.env_example`, also sync local `.env` by running `python scripts/sync_local_env_from_example.py` from repo root.
-- Update `settings.py`, Docker compose, requirements, README, tests, and evals as needed.
-- Update `orion/bus/channels.yaml` and `orion/schemas/registry.py` if this changes bus/schema/API contracts.
-- Do not bleed unrelated files into the branch.
-- Bring up or validate affected Docker services when runtime behavior changes.
-- For frontend/template changes, check rendered template, linked static asset, and UI interaction coverage.
-- Run the relevant tests and evals.
-- Run the code review skill in a subagent and fix all material findings.
-- Commit, push, and produce a Markdown PR description. Open the PR as a draft; mark it ready after answering Orion's first review.
-
-Env parity is non-negotiable:
-
-If a service env key is added, removed, renamed, or changes meaning, update the service `.env_example` and sync local `.env` in the same session. Do not ask Juniper to hand-edit unless the key is intentionally skipped by the sync script.
-
-Final response must include:
-
-- status
-- PR description
-- tests/evals run
-- review findings fixed
-- restart commands
-- PR link
-```
+Preamble to paste into a coding subagent prompt: `docs/agent-contract/subagent-preamble.md`. Prefer the `orion-repo-agent` agent type, which already carries these conventions.
 
 ## 21. Juniper-facing response style
 
@@ -1195,9 +813,10 @@ Rules:
 - For codebase questions, first run `graphify query "<question>"` when graphify-out/graph.json exists. Use `graphify path "<A>" "<B>"` for relationships and `graphify explain "<concept>"` for focused concepts. These return a scoped subgraph, usually much smaller than GRAPH_REPORT.md or raw grep output.
 - If graphify-out/wiki/index.md exists, use it for broad navigation instead of raw source browsing.
 - Read graphify-out/GRAPH_REPORT.md only for broad architecture review or when query/path/explain do not surface enough context.
-- On historical branches still tracking graphs, a `pre-commit` gate backstops this: if `graphify-out/graph.json` is staged and its node count dropped more than 10% versus HEAD, the commit is refused (`scripts/check_graph_node_loss.py`, installed by `scripts/install_git_safety_hooks.sh`). The wrapper guards the *command*; this guards the *artifact*, so it fires however the damage happened -- a bare `graphify update`, another tool, a human's terminal, an agent not running under Claude Code, or a bypassed wrapper. That matters because the 2026-07-14 incident was committed and merged to main before anyone caught it, and as of 2026-08-14 the destructive update still recurs several times a day. Threshold override: `GRAPHIFY_COMMIT_MAX_NODE_LOSS_PCT`. Escape hatch for a genuine full re-extraction, set consciously per command: `ORION_ALLOW_GRAPH_SHRINK=1 git commit ...`. Verified against the real 43MB artifact: gutting it 28306 -> 2475 nodes is refused at 91.26% loss, and a commit that does not touch the graph is unaffected (whole pre-commit runs in 0.40s). None of this fixes the underlying graphify bug, which is still unroot-caused -- it contains the damage.
-- After modifying code, run `scripts/safe_graphify_update.sh` (NOT `graphify update .` directly) to keep the graph current (AST-only, no API cost). A real incident (2026-07-14) found `graphify update .` can silently shrink the graph by ~95% while its own log output claims to have "kept" the old nodes -- that got committed and merged to main before being caught. The wrapper compares node count before/after and auto-restores if the drop exceeds a threshold (default 10%, override with `GRAPHIFY_UPDATE_MAX_NODE_LOSS_PCT`), so a destructive run restores the previous local bundle. **ROOT-CAUSED 2026-09-06 (PR: fix/graphify-scan-scope).** graphify 0.9.15 applies a nested `.gitignore`'s *unanchored* patterns to the entire remaining directory walk, not just that file's subtree. `services/orion-hub/tests/e2e/artifacts/.gitignore` held a bare `*`, so every directory os.walk visited after it was pruned, the scanner reported **0 code files at repo root** (4,433 once fixed), and the incremental path's AST-ownership rule evicted every code node it no longer 'owned' -- while its own log said "kept 26,564 node(s)". The ignore is now the anchored `/*` form (same meaning to git), `tests/test_gitignore_no_bare_catchall.py` refuses any tracked bare catch-all, and `scripts/check_graphify_scan_scope.py` (run by the wrapper before every refresh) refuses a hollow scan outright instead of catching the wipe after the fact. First clean refresh: 28,306 -> 74,860 nodes. If the wrapper still refuses, read its message -- it now names which layer tripped.
-- Before running semantic (LLM) extraction (`/graphify` Part B, on docs/papers/images) at repo scope, run `python3 scripts/graphify_seed_semantic_cache.py` from repo root FIRST — every time, in every fresh worktree. graphify's semantic pass skips a file only if it has a matching entry in the local, unversioned cache at `graphify-out/cache/semantic/`, keyed by content hash (`graphify.cache.check_semantic_cache`). That cache is gitignored (it is a local cache file — CLAUDE.md section 2 says never commit those) and does not exist in a fresh worktree until seeded. Without it, a full-repo semantic run will re-dispatch subagents to re-extract every document/paper/image file already represented in `graph.json` (362 files as of 2026-07-16, including the whole `docs/` corpus from PR #1074). Not destructive (`build_merge()`'s dedup-by-id keeps the existing node and drops the wasted re-extraction), just a real token/time cost worth skipping. The seed script reconstructs cache entries directly from `graph.json`'s existing nodes/edges/hyperedges, so it needs no LLM, touches no network, and runs in well under a second — cheap enough to run unconditionally before every semantic pass rather than something to remember to skip. Do not commit the resulting `graphify-out/cache/` directory (an earlier version of this repo did exactly that in PR #1076, in direct violation of section 2's "never commit local cache files" rule; it was reverted and gitignored shortly after).
+
+- Pre-commit node-loss gate, `scripts/safe_graphify_update.sh` (never bare `graphify update .`), and the semantic-cache seed (`python3 scripts/graphify_seed_semantic_cache.py` before any semantic pass, every fresh worktree) are mandatory. Incident history and thresholds: `docs/agent-contract/graphify-details.md`.
+
 - Before starting new work or opening a PR, run `graphify prs --worktrees` to see the live worktree → branch → PR mapping, and `graphify prs --conflicts` to check whether an open PR shares graph communities with what you're about to touch (merge-order risk, not just file-level collision). This is read-only reporting, safe to run any time.
-- When a `graphify query`/`path`/`explain` result turns out useful, wrong, or needed correction, record it: `graphify save-result --question "Q" --answer "A" --nodes Foo Bar --outcome useful|dead_end|corrected`. Run `graphify reflect --if-stale` occasionally to aggregate recorded outcomes into `graphify-out/reflections/LESSONS.md` (cheap no-op if nothing changed). This only builds real value if actually used consistently — an unused save-result is just as inert as an unread report.
-- Not installed: MCP server mode. Considered and deliberately skipped — persistent tool-schema context cost for every session outweighed the benefit over the PreToolUse nudge approach already in place.
+
+- Record useful/wrong query results with `graphify save-result`; MCP server mode is deliberately not installed. Details: `docs/agent-contract/graphify-details.md`.
+

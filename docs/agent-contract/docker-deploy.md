@@ -1,0 +1,46 @@
+# Docker readiness and deploy mechanics (CLAUDE.md section 8)
+
+Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+
+If the change affects runtime behavior, config read at boot, dependencies, ports, health checks, workers, Redis, or compose wiring, run the affected Docker build or service smoke.
+
+Run docker compose builds/deploys through `scripts/safe_docker_build.sh <service_name> <args...>` instead of calling `docker compose` directly. Builds and read-only compose operations may run in worktrees. Live deployments (`up`) must run from the clean primary `main` checkout synchronized with `origin/main`; the wrapper refuses deployment from linked worktrees, feature branches, dirty main, or stale main. This makes the deployed source unambiguous while preserving worktree isolation for development. A post-pull rebuild run (`scripts/rebuild_services_from_git_diff.sh`) pins every `up` to the commit it started on (`ORION_DEPLOY_PINNED_HEAD`), so a PR merging mid-run no longer refuses the remaining services: main must still equal that commit and may be behind `origin/main`, never ahead of or diverged from it. Each completed run in the primary checkout records its head and its failed services in `~/.orion/post_pull_deployed_head`; the next run diffs from that head when it is older than `ORIG_HEAD` (a pull whose rebuild never ran) and retries the failed services. Runs take a lock (`~/.orion/post_pull_rebuild.lock`): a second run waits for the first, at most `ORION_REBUILD_LOCK_WAIT_S` (default 2 h). The wrapper applies the `--env-file`/`-f` pattern below automatically.
+
+The wrapper also refuses `up` while a SQL migration the service needs is unapplied (read-only check against the live DB; an unreachable DB reads as UNKNOWN and also refuses). A migration declares its consumers with a header line `-- ORION-MIGRATION-REQUIRED-BY: <svc>, <svc>` (or `none <reason>`; CI requires one on every new `manual_migration_*.sql`, and `-- DESTRUCTIVE` files are never dependencies). The refusal names the exact `docker exec ... psql` apply command; it never applies anything itself. Conscious per-command override: `ORION_ALLOW_UNAPPLIED_MIGRATION=1`. The post-pull rebuild (`scripts/rebuild_services_from_git_diff.sh`) applies a changed migration *before* its rebuilds when it is NOT APPLIED, has a valid REQUIRED-BY header, is not rollback/`-- DESTRUCTIVE`, and every statement is on an additive-DDL allowlist (create table/index/sequence, add column/constraint, ...) -- only from the clean primary main checkout synced with origin/main, with `lock_timeout=10s`, in filename order, stopping at the first file that fails or needs a human (`scripts/apply_post_pull_migrations.py`; log `~/.orion/applied_migrations.log`; kill switch `ORION_POST_PULL_APPLY_MIGRATIONS=0`). A running backup (a `pg_dump`/`pg_dumpall` session inside a transaction in `pg_stat_activity`) is waited for, never out-waited by raising `lock_timeout`: the first pass defers files behind it, every other rebuild proceeds, then the applier waits for the backup (max `ORION_MIGRATION_BACKUP_MAX_WAIT_S`, default 90 min), applies, and rebuilds the consumers the gate refused (`git pull` blocks until then); a `lock_timeout` is retried (3x, backoff) only when `pg_blocking_pids` shows the blocker was a backup and the file ran in one transaction -- any other blocker fails and holds as before. Anything else is still applied by hand.
+
+After a successful post-pull rebuild run (also when nothing needed a rebuild), the same clean primary main run resets Orion's FCC sandbox (`/mnt/orion-fcc/repo`) to `origin/main` through the Hub container's existing rescue-then-reset sync (`scripts/sync_fcc_sandbox_after_deploy.sh`, which runs `python3 -m orion.fcc.sandbox_sync`). Orion's turns import the sandbox's `orion/` before the image's, so a deploy is not live for Orion's own CLIs (dig, body atlas) until the sandbox moves. It never touches the tree during a turn: it waits up to 2 min for the turn lock (`ORION_SANDBOX_SYNC_WAIT_S`), and when a long turn outlasts that, a detached retry waits up to 90 min more (`ORION_SANDBOX_SYNC_RETRY_WAIT_S`) and logs its own `SANDBOX_SYNC retry` line (one pending retry at a time). `git pull` waits at most the first ~2 min. It never fails the run, and logs one `SANDBOX_SYNC ok|skipped|failed` line to `~/.orion/post_pull_rebuild.log`. Kill switch `ORION_POST_PULL_SANDBOX_SYNC=0`. Check it: `git -C /mnt/orion-fcc/repo log -1 --oneline`.
+
+The same rebuild does not recreate `orion-hub` or `orion-harness-governor` while Juniper's chat turn is in flight: it builds the image first, then waits until Hub's `/api/runtime-activity` shows no `source == "chat"` turn running or queued (`scripts/wait_for_chat_turns_idle.py`, max `ORION_REBUILD_CHAT_DRAIN_WAIT_S`, default 600 s), then runs `up -d --no-build`. It never fails the run: a timeout or an unreachable Hub logs a `CHAT_DRAIN` line and the restart goes ahead. Durable-run turns are not waited for; they retry. The wait is skipped when the `up` would be refused anyway (`ORION_SAFE_BUILD_PREFLIGHT_ONLY=1 scripts/safe_docker_build.sh <svc> up ...` runs every refusal check and stops before compose). Kill switch `ORION_REBUILD_CHAT_DRAIN=0`. Design for the full fix (chat as a durable run): `docs/superpowers/specs/2026-11-25-durable-chat-turns-design.md`.
+
+The examples below show the equivalent raw `docker compose` invocation for reference (e.g. for one-off `logs`/`ps` commands the wrapper doesn't need to cover) — prefer the wrapper for anything that builds or brings services up.
+
+Example pattern:
+
+```bash
+docker compose \
+  --env-file .env \
+  --env-file services/orion-bus/.env \
+  -f services/orion-bus/docker-compose.yml \
+  build
+```
+
+Then run the smallest meaningful runtime check.
+
+Examples:
+
+```bash
+docker compose \
+  --env-file .env \
+  --env-file services/<service_name>/.env \
+  -f services/<service_name>/docker-compose.yml \
+  up -d --build
+
+curl -fsS http://localhost:<port>/health
+docker compose -f services/<service_name>/docker-compose.yml logs --tail=100
+```
+
+If Docker cannot be run in the current environment, say that plainly and run deterministic non-Docker checks instead.
+
+If containers must be restarted for env/config changes to take effect, report exact restart commands.
+
+Do not run `sudo` restart commands yourself. Print them for Juniper.

@@ -647,3 +647,69 @@ def test_lifecycle_add_diverge_check_force_keys_check_restore(tmp_path, monkeypa
     newest = sorted((tmp_path / "bk").glob("svc.env.*"))[-1]
     shutil.copyfile(newest, _env(live, "svc"))                          # the printed restore: cp <backup> <live>
     assert _env(live, "svc").read_bytes() == pre_write
+
+
+# --- review findings (2026-11-29) -------------------------------------------------------------
+
+
+def test_check_passes_a_branch_credential_key_the_host_filled_in(tmp_path, monkeypatch, capsys):
+    """Template ships ZZ_API_TOKEN empty; the operator pasted the real value. --force-keys refuses to
+    flatten it, so --check must not demand it either, or the check could never pass."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_API_TOKEN=\nZZ_DB_PASS=CHANGE_ME\n")
+    live = _live(tmp_path, {"svc": f"ZZ_OLD=1\nZZ_API_TOKEN={SECRET}\nZZ_DB_PASS=hunter2\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    assert SECRET not in out and "hunter2" not in out
+    _env(live, "svc").write_text("ZZ_OLD=1\nZZ_DB_PASS=hunter2\n")   # missing entirely: still a failure
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and "svc: ZZ_API_TOKEN" in out
+
+
+def test_an_indented_live_key_is_seen_and_never_duplicated(tmp_path):
+    svc = tmp_path / "svc"
+    svc.mkdir()
+    (svc / ".env_example").write_text("ZZ_A=new\n")
+    (svc / ".env").write_text("  ZZ_A=old\n")
+    res = sync_file(svc / ".env", svc / ".env_example", dry_run=False, all_keys=True)
+    assert res.updated == [] and any("ZZ_A" in d for d in res.diverged)
+    assert (svc / ".env").read_text() == "  ZZ_A=old\n"
+
+
+def test_dry_run_force_keys_reports_the_stale_branch_refusal(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": "ZZ_ALPHA=new\n"})
+    (up / "README.md").write_text("main moved on\n")
+    _g(up, "add", "-A")
+    _g(up, "commit", "-qm", "main moves")
+    live = _live(tmp_path, {"svc": "ZZ_ALPHA=old\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--dry-run", "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 1 and "does not contain origin/main" in out and "ZZ_ALPHA=old" in _env(live, "svc").read_text()
+
+
+def test_override_is_logged_only_after_the_backup_succeeds(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": "ZZ_ALPHA=new\n"})
+    (up / "README.md").write_text("main moved on\n")
+    _g(up, "add", "-A")
+    _g(up, "commit", "-qm", "main moves")
+    live = _live(tmp_path, {"svc": "ZZ_ALPHA=old\n"})
+    monkeypatch.setenv("ORION_ALLOW_STALE_ENV_OVERWRITE", "1")
+    monkeypatch.setattr(sync_mod, "backup_env", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 1 and "Backup failed" in out
+    assert not (tmp_path / "bk" / "overrides.log").exists() and "ZZ_ALPHA=old" in _env(live, "svc").read_text()
+
+
+def test_a_failed_write_names_what_was_written_and_how_to_restore(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"a": "ZZ_ADD=1\n", "b": "ZZ_ADD=1\n"})
+    live = _live(tmp_path, {"a": "X=1\n", "b": "X=1\n"})
+    real = sync_mod.atomic_write
+
+    def flaky(path, text):
+        if path.parent.name == "b":
+            raise OSError("disk full")
+        real(path, text)
+
+    monkeypatch.setattr(sync_mod, "atomic_write", flaky)
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "a", "b")
+    assert code == 1 and "Write failed for b" in out and "Written before it: a." in out
+    assert out.count("restore: cp ") == 2 and _env(live, "b").read_text() == "X=1\n"

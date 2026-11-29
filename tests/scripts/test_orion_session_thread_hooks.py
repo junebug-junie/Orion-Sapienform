@@ -818,3 +818,24 @@ def test_the_gate_hook_runs_the_env_check_on_a_drafted_create(world, hub, env_re
     proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"))
     out = json.loads(proc.stdout)
     assert "hookSpecificOutput" not in out and "Env check could not run fully" in out["systemMessage"]
+
+
+def test_env_gate_kills_a_hanging_git_inside_its_budget(env_repo, tmp_path, monkeypatch):
+    """A git that hangs (here: a wrapper whose child keeps the pipes open, like ssh under a fetch)."""
+    fake = tmp_path / "hangbin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nsleep 30\n")
+    (fake / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    warnings: list[str] = []
+    started = time.monotonic()
+    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None
+    assert time.monotonic() - started < gate.ENV_GATE_BUDGET_S + 2 and "could not run" in warnings[0]
+
+
+def test_env_gate_follows_a_relative_cd(env_repo):
+    from datetime import datetime, timezone
+    (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    why = gate.check("cd work && gh pr create --draft --fill", cwd=str(env_repo.parent), lib=lib,
+                     now=datetime.now(timezone.utc))
+    assert why and "svc: ZZ_NEW" in why

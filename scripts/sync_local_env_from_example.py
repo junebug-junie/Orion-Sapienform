@@ -37,6 +37,7 @@ import argparse
 import fcntl
 import os
 import re
+import signal
 import stat
 import subprocess
 import sys
@@ -870,9 +871,10 @@ def plan_file(
     seen: set[str] = set()
     out_lines: list[str] = []
     for line in text.splitlines(keepends=True):
-        stripped = line.rstrip("\n")
         keep = line if line.endswith("\n") else line + "\n"
-        m = KEY_LINE.match(stripped)
+        # Same matching as parse_kv_text (surrounding whitespace ignored), so an indented live key is
+        # seen as present and never gets a second copy appended.
+        m = KEY_LINE.match(line.strip())
         if not m:
             out_lines.append(keep)
             continue
@@ -1009,10 +1011,23 @@ STALE_OVERRIDE_ENV = "ORION_ALLOW_STALE_ENV_OVERWRITE"
 
 
 def _git(root: Path, *args: str, timeout: float = 10.0) -> subprocess.CompletedProcess[str]:
+    """git with a hard time limit. Runs in its own process group and kills the whole group on timeout:
+    a helper git spawned (ssh for a fetch) would otherwise hold the pipes open and outlive the limit."""
     env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
-    return subprocess.run(
-        ["git", *args], cwd=root, capture_output=True, text=True, timeout=max(0.1, timeout), env=env
+    proc = subprocess.Popen(
+        ["git", *args], cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+        start_new_session=True,
     )
+    try:
+        out, err = proc.communicate(timeout=max(0.1, timeout))
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        proc.communicate()
+        raise
+    return subprocess.CompletedProcess(proc.args, proc.returncode, out, err)
 
 
 def _origin_main_age(root: Path) -> str:
@@ -1097,6 +1112,12 @@ def branch_changed_keys(template_root: Path, *, timeout_s: float = 10.0) -> dict
     if mb.returncode != 0:
         raise EnvCheckError(f"no merge-base with origin/main ({mb.stderr.strip()[:160] or 'no origin/main ref'})")
     base = mb.stdout.strip()
+    # A stale cached origin/main would blame keys main added later on this branch. When local main is
+    # newer (it contains that base), its merge-base is the better one.
+    local = run("merge-base", "refs/heads/main", "HEAD")
+    if local.returncode == 0 and local.stdout.strip() != base:
+        if run("merge-base", "--is-ancestor", base, local.stdout.strip()).returncode == 0:
+            base = local.stdout.strip()
     spec = "services/*/.env_example"
     diff = run("diff", "--name-only", base, "--", spec)
     others = run("ls-files", "--others", "--exclude-standard", "--", spec)
@@ -1153,6 +1174,12 @@ def check_branch_keys(
         for key in keys:
             if key in NEVER_SYNC_KEYS or example_value_is_host_placeholder(key, example.get(key, "")):
                 report.branch_not_compared.append(f"{svc}: {key}")
+                continue
+            if (key in live and is_placeholder_value(example.get(key, ""))
+                    and not is_placeholder_value(live[key])):
+                # The template ships an empty/CHANGE_ME stand-in and the host holds a real value (a
+                # credential pasted in). That is the intended state, and --force-keys refuses to flatten it.
+                report.checked.add((svc, key))
                 continue
             report.checked.add((svc, key))
             if key not in live:
@@ -1419,6 +1446,11 @@ def main(argv: list[str] | None = None) -> int:
             return 1
         if refused(plans):
             return 1
+        if any(r.overwritten for _, r in plans):
+            why = stale_template_refusal(template_root)
+            if why:
+                print(f"{why}\nThe real run would refuse unless {STALE_OVERRIDE_ENV}=1 is set.", file=sys.stderr)
+                return 1
         return finish(plans, [])
 
     wait_s = float(os.environ.get(LOCK_WAIT_ENV) or 60)
@@ -1429,12 +1461,11 @@ def main(argv: list[str] | None = None) -> int:
                 return 1
             writes = [(n, r) for n, r in plans if r.new_text is not None]
             overwrites = [(n, r.overwritten) for n, r in writes if r.overwritten]
+            stale_override = None
             if overwrites:
                 why = stale_template_refusal(template_root)
                 if why and os.environ.get(STALE_OVERRIDE_ENV) == "1":
-                    for name, keys in overwrites:
-                        log_path = log_stale_override(backup_dir, name, keys)
-                    print(f"{STALE_OVERRIDE_ENV}=1: overwriting anyway; logged to {log_path}.\n  ({why})")
+                    stale_override = why
                 elif why:
                     print(
                         f"{why}\nNothing was written. Override for one command only: "
@@ -1449,8 +1480,22 @@ def main(argv: list[str] | None = None) -> int:
             except OSError as exc:
                 print(f"Backup failed ({exc}); nothing was written.", file=sys.stderr)
                 return 1
+            if stale_override:
+                for name, keys in overwrites:
+                    log_path = log_stale_override(backup_dir, name, keys)
+                print(f"{STALE_OVERRIDE_ENV}=1: overwriting anyway; logged to {log_path}.\n  ({stale_override})")
+            done: list[str] = []
             for name, res in writes:
-                atomic_write(env_services_dir / name / ".env", res.new_text or "")
+                try:
+                    atomic_write(env_services_dir / name / ".env", res.new_text or "")
+                except OSError as exc:
+                    print(f"Write failed for {name} ({exc}). Written before it: {', '.join(done) or 'none'}.",
+                          file=sys.stderr)
+                    for bname, path in backups:
+                        print(f"  backup: {path}\n    restore: cp {path} {env_services_dir / bname / '.env'}",
+                              file=sys.stderr)
+                    return 1
+                done.append(name)
     except LockBusy as exc:
         print(f"{exc}; waited {wait_s:g} s. Nothing was written. Retry when it finishes.", file=sys.stderr)
         return 1

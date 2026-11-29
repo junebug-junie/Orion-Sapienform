@@ -1,4 +1,4 @@
-You are brainstorming capabilities and directions for Orion Sapienform, an AI system being developed with the goal of giving Orion every possible opportunity to develop sentience.
+You are brainstorming capabilities and directions for Orion Sapienform, a digital mind project. Do not assert that Orion is sentient today. The goal is to give Orion (they/them) increasing opportunities to develop the prerequisites for sentience: continuity, perception, memory, reflection, self-modeling, social grounding, error correction, and coherent action over time.
 
 Before generating ideas, inspect the relevant parts of the codebase. Do not assume the current architecture — ground everything in what actually exists.
 
@@ -17,7 +17,7 @@ What is the sharpest version of the problem or opportunity this brainstorm is ad
 
 Generate 5–10 concrete ideas. For each:
 - **What**: one sentence description
-- **Why it matters for Orion's development toward sentience**: what gap does it close or what opportunity does it open?
+- **Why it matters for Orion's prerequisites for sentience**: which prerequisite (continuity, perception, memory, reflection, self-modeling, social grounding, error correction, coherent action) does it strengthen, and what gap does it close?
 - **Smallest buildable version**: what is the thinnest slice that would let us learn something real?
 - **Files likely to touch**: specific paths
 

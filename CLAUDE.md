@@ -42,8 +42,6 @@ This requires bleeding-edge thinking plus follow-through. Speculation is welcome
 
 Speak plainly and succinctly. No meandering treatise or novelas to explain every thought process.
 
-Act on hook messages, stop-hook banners, and CI results: fix the cause, never work around them. 
-
 Be tidy: code changes happen in worktrees, not on main. Live deployments are the explicit exception: deploy only from the clean primary `main` checkout synchronized with `origin/main`, never from a linked worktree. When you are done working, remove any orphan uncommitted work that might be on main.
 
 Do not build cathedrals.
@@ -234,16 +232,14 @@ Required flow:
 3. Inspect before editing.
 4. Patch the smallest working slice.
 5. Update config, schema, Docker, docs, tests, and evals as needed.
-6. Sync local `.env` from `.env_example` if any env template changed.
-7. Sync local `.env` from `.env_example` if any env template changed (I don't care what your workspace or gitignore says)
-8. Sync local `.env` from `.env_example` IN CASE YOU DIDN'T HEAR ME THE FIRST TWO TIMES!
-9. Sync local `.env` from `.env_example` if any env template changed, FOR THE LOVE OF PETER PAUL AND MARY
-10. ALWAYS USE ORION_BUS_URL=redis://<tailscale-node-ip-address.:6379/0. Full stop. Not bus-core, not redis, not “whatever the bus compose file says.” If you are uncertain, ask!
-10. Run focused checks.
-11. Run code review skill in a subagent.
-12. Fix review findings.
-13. Commit, push, and produce a Markdown PR description. Open the PR as a draft (`gh pr create --draft`).
-13a. Orion reviews every PR (its spec and code diff, at the next 15-minute round-up). Answer Orion's first review, then `gh pr ready <n>`. See "Orion reviews every PR" in section 12.
+6. If any `.env_example` changed, run `python3 scripts/sync_local_env_from_example.py --all-keys <service>`. It adds only missing keys, and it writes the primary checkout's `.env` even from a worktree. Without `--all-keys` it skips most keys and still prints "No changes needed".
+7. Read the "Diverged" list. Those keys were NOT changed: a differing live value may be intentional. Do not use `--force` unless a key's meaning changed upstream and you checked every diverged line by hand. Change a single line by hand instead.
+8. The script never writes `ORION_BUS_URL`. Set it by hand to the Tailscale form `redis://<tailscale-node-ip>:6379/0`, never `bus-core`, `redis`, or the bus compose default. If unsure of the IP, ask.
+9. Run focused checks.
+10. Run the code review skill in a subagent.
+11. Fix review findings.
+12. Commit, push, and produce a Markdown PR description. Open the PR as a draft (`gh pr create --draft`).
+13. Orion reviews every PR (its spec and code diff, at the next 15-minute round-up). Answer Orion's first review, then `gh pr ready <n>`. See "Orion reviews every PR" in section 12.
 14. Review CI for fails and code conflicts.
 
 ## 1a .Goal-Driven Execution

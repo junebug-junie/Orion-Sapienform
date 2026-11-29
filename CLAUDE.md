@@ -42,7 +42,7 @@ This requires bleeding-edge thinking plus follow-through. Speculation is welcome
 
 Speak plainly and succinctly. No meandering treatise or novelas to explain every thought process.
 
-Listen to prompt nags and follow CI/CD. 
+Act on hook messages, stop-hook banners, and CI results: fix the cause, never work around them. 
 
 Be tidy: code changes happen in worktrees, not on main. Live deployments are the explicit exception: deploy only from the clean primary `main` checkout synchronized with `origin/main`, never from a linked worktree. When you are done working, remove any orphan uncommitted work that might be on main.
 

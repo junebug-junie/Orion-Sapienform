@@ -1,6 +1,6 @@
 ## Summary
 
-- Adds one hard rule to `response_policy` in `orion_identity.yaml`: when Juniper says she lost the thread, Orion restates the same idea another way with a concrete example, keeps the claim, and does not simplify turns where she has not said this.
+- Adds one hard rule to `response_policy` in `orion_identity.yaml`: "If Juniper says she lost you, restate the same claim another way with one concrete example. Only then; never simplify ahead of time." (133 chars; the injection path cuts policy lines at 140 chars and keeps 10.)
 - Lives in `response_policy`, not `juniper_relationship`: the 2026-10-14 identity-card design keeps response_policy as authored rules, and the 2026-11-13 core pages replace the relationship block.
 - No personality-graph change, no new model call, no global plain-English rule.
 
@@ -15,12 +15,12 @@ Orion has an explicit repair move for "I lost you" that fires only on her signal
 ## Files changed
 
 - `orion/cognition/personality/orion_identity.yaml`: the rule.
-- `tests/test_identity_context.py`: rule is in policy, not relationship; reaches RESPONSE POLICY in the prompt block.
+- `services/orion-cortex-exec/tests/test_repair_rule_policy_cap.py`: rule survives `_inject_identity_context` whole and reaches RESPONSE POLICY in the prompt.
 
 ## Tests run
 
 ```
-pytest tests/test_identity_context.py orion/harness/tests/test_core_page_relationship_block.py services/orion-cortex-exec/tests/test_chat_stance_self_definition.py  -> pass
+pytest test_repair_rule_policy_cap.py tests/test_identity_context.py test_chat_stance_self_definition.py -> 19 passed
 tests/test_chat_general_prompt.py: 2 failures, identical on clean main (jinja 'metadata' undefined) -- not caused by this patch
 ```
 
@@ -30,8 +30,16 @@ None. UNVERIFIED: whether the model actually changes behavior on "I lost you" an
 
 ## Restart required
 
-Orion's identity file is read from the repo at runtime; confirm the cortex-exec image/mount picks it up (rebuild via the post-pull flow if the file is baked in).
+cortex-exec (and cortex-orch, hub) COPY `orion/` into the image; no compose mount. cortex-exec needs a rebuild (post-pull flow). UNVERIFIED live until a turn shows the rule under RESPONSE POLICY.
 
 ## Risks / concerns
 
 - Severity: low. Concern: the identity YAML is slated for retirement (2026-10-14 design); this rule must move to `response_policy.yaml` then. Mitigation: it sits in the block that design keeps.
+
+## Review findings fixed
+
+- Finding (Opus 5.5 review): first wording (~230 chars) was cut at 140 chars by `chat_stance.py` `_unique`, losing the "do not simplify" clause; test skipped that step.
+  - Fix: 133-char rule with trigger and limit up front; test goes through `_inject_identity_context`.
+  - Evidence: new test passes; before the fix the probe showed the cut at "...Keep the origin".
+- Finding: "asks what you meant" over-triggered and sat near "Do not ask for clarification". Fix: keyed to "lost you" only.
+- Known: the rule sits at policy line 9 of 10 and pushes out the last "Avoid phrase" line (7 of 8 were already cut on main). The mind run (`mind_runtime.py:527`) only sees the first 6 policy lines, so it does not see this rule.

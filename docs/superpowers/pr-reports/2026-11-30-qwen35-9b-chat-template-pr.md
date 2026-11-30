@@ -76,6 +76,9 @@ Post-deploy smoke: same request, plus a two-system request, must return 200. UNV
 - Finding: README and patch docstring said "every request the old template accepted" renders byte-identical; the test covers a matrix of 6 shapes.
   - Fix: reworded both to "each accepted shape in the test matrix".
   - Evidence: README.md, qwen35_9b_template_patch.py docstring.
+- Finding (CI): test_qwen35_fast_profile.py failed in CI because an earlier test had already loaded settings with the image default config path (/app/config), so the template file did not resolve.
+  - Fix: the test sets settings.llm_profiles_config_path directly.
+  - Evidence: CI's exact test list, run locally with LLM_PROFILE_NAME=ci: 226 passed.
 - No material correctness findings. Reviewer traced empty system, list content, image-in-system, tool-after-system, developer role, and no-user think placement.
 
 ## Restart required

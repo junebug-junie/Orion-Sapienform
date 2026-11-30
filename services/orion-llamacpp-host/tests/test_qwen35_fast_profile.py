@@ -38,6 +38,8 @@ def test_qwen35_shared_launch_has_ten_32k_slots_and_no_thinking_lockout(monkeypa
     })
     monkeypatch.setattr(main, "_get_llama_server_build", lambda _bin: 10398)
     monkeypatch.setattr(settings, "llamacpp_model_path_override", None)
+    # settings may already be loaded by an earlier test with the image default (/app/config).
+    monkeypatch.setattr(settings, "llm_profiles_config_path", str(root / "config/llm_profiles.yaml"))
     cmd, _env = main.build_llama_server_cmd_and_env(profile)
     assert _value(cmd, "-m") == "/models/gguf/Qwen3.5-9B-UD-Q5_K_XL.gguf"
     assert _value(cmd, "--ctx-size") == "327680"

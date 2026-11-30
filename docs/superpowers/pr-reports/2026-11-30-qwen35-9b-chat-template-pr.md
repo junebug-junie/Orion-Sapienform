@@ -27,6 +27,7 @@ Measured benefit today: none. Since 2026-11-20 the fast seat served 32,446 quick
 - `services/orion-llamacpp-host/tests/test_qwen35_9b_chat_template.py`: old template refuses the bad shapes; new one renders them; old-good shapes byte-identical; late system still refused.
 - `services/orion-llamacpp-host/tests/test_qwen35_fast_profile.py`: launch command now carries `--chat-template-file`.
 - `.github/workflows/orion-gpu-pool-tests.yml`: runs both 9B test files in CI.
+- `orion/gpu_pool/tests/test_fast_seat_down_spills.py`: a down fast seat spills fast/metacog to the agent seat (real pool config).
 - `services/orion-llamacpp-host/README.md`: notes the 9B override.
 
 ## Schema / bus / API changes
@@ -106,12 +107,13 @@ scripts/safe_docker_build.sh orion-llamacpp-host --compose-file docker-compose.a
 - Concern: the override hides the GGUF's own template. Until #4058 lands (target 2026-12-14), nothing notices a re-downloaded GGUF whose template changed; this applies to Bonsai too. A llama-server bump does not change the GGUF's template, but it can change how our file renders: re-run the pre-swap probe on any LLAMACPP_IMAGE_TAG change.
 - Concern: agent-deep (vLLM on hecate) can serve fast/metacog as a last fallback, and its template was not checked (hecate was off). UNVERIFIED.
 - Concern: a request with no instruction at all (only empty system messages) still 500s, on purpose.
-- Issues opened: #4057 (verify-live: the post-deploy checks), #4058 (follow-up: boot-time check that the GGUF's own template still matches the fixture). Issues closed: none. Relates to #4038, #4044.
+- Issues opened: #4057 (verify-live: the post-deploy checks), #4058 (follow-up: template drift at boot and as a standing pool signal), #4060 (verify-live, needs-juniper: agent-deep two-shape gate before hecate takes fast/metacog). Issues closed: none. Relates to #4038, #4044.
 
 ## Orion review (round 1) answered
 
 - Real flag probe and launcher path check ran in the live image on circe. Real llama.cpp render matched Python on 24/24 shapes in a CPU-only scratch container. System-only and two-system completions returned 200.
 - Round 2: the "No user query found" raise is kept for requests with no instruction at all (only empty leading system/developer messages); tested in jinja2 and in the real engine. Real-entrypoint boot (python3 -m app.main) on circe CPU: healthy, /props sha256 aaa684b7... (8512 bytes) equals the shipped file, 200/200 on system-only and two-system, 500 on empty-system.
+- Round 3: a real tool-call completion on the patched template (CPU boot, real entrypoint) returns a parsed tool_calls entry, same as the embedded template; chat_template_caps identical; the system-only tool request 500s on the embedded template and parses on the patched one. New test orion/gpu_pool/tests/test_fast_seat_down_spills.py: with the real config/gpu_pool.yaml and the fast seat down, fast and metacog at all four priorities borrow the Strata agent seat. Rollback trigger written in #4057. Standing template-drift signal scoped into #4058; agent-deep gate is #4060.
 - 4k profile now carries the template; test_template_and_gguf_move_together guards it.
 - 30-day journal on llamacpp-fast: 8 template 500s, all from 2026-11-30 probes.
 

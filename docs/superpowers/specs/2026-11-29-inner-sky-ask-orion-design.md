@@ -79,8 +79,12 @@ For Juniper (each has a recommendation; nothing below blocks Patch 1):
 
 1. ~~Grants for the hop tables~~ **Decided 2026-11-30: yes.** Applied live (PR #4036). Closed #4033, #4012.
 2. **Ask Orion: fill the chat box, or send at once?** Recommend fill. You see and edit the block first.
-3. **Does asking count as Orion using that experience (`record_use`, a gold arc on the sky)?** Recommend:
-   only when Orion's turn opens it with `dig sky`, so the arc means "Orion looked", not "Juniper pasted".
+3. ~~Does asking count as Orion using that experience (`record_use`)?~~ **Dropped after Orion's review.**
+   `record_use` accepts only a registered organ (`registry.organs`; "chat" is not one, so it is a 422) and
+   only experiences that a `GET /temporal-self/now` showed it (others are `rejected_not_shown`). A pasted ref
+   was never shown. Writing one anyway would also count as a downstream use of an act in
+   `orion/grammar/output_used.py` (any `experience_use` by another organ), so the feature would inflate an
+   act bet. A `dig sky` run is already traced by `dig digs`.
 
 ## Proposed schema / API changes
 
@@ -127,11 +131,23 @@ beyond the row itself, `gaps` is non-empty**, at every severity. A dossier that 
 trail as if nothing were there. A unit test runs `GENERIC_HOP` on a row with no correlation id and no
 source row, and asserts the gaps entry.
 
-A stale ref is a normal case. Events are pruned after 30 days and arcs after 90
-(`TEMPORAL_SELF_EVENT_RETENTION_DAYS`, `TEMPORAL_SELF_ARC_RETENTION_DAYS` in orion-durable-runs). A pasted
-`> sky:` block lives in chat history far longer than the 24 h pocket. A pruned ref returns 200 with
-`status.severity = unknown`, an empty trail and `gaps = ["past retention: experience rows are kept 30
-days"]`. The route returns 404 only for a ref whose id has no known shape. `dig sky` prints the same gaps
+A stale ref is a normal case. A pasted `> sky:` block lives in chat history far longer than the 24 h
+pocket. Retention differs per ref kind (orion-durable-runs `TemporalSelfStore.retention`):
+
+| ref kind | pruned when | setting (default) |
+|---|---|---|
+| `experience:` | `occurred_at` older than N days | `TEMPORAL_SELF_EVENT_RETENTION_DAYS` (30) |
+| `cite:` | `cited_at` older than N days (same setting) | `TEMPORAL_SELF_EVENT_RETENTION_DAYS` (30) |
+| `arc:` | **closed** arcs older than N days; open arcs never | `TEMPORAL_SELF_ARC_RETENTION_DAYS` (90) |
+| `corr:` | follows the experiences that carry it | as `experience:` |
+| `organ:` `service:` `link:` | never (names, not rows) | none |
+
+The resolver keeps this table in one place (`orion/sky_trail/retention.py`). The gap text names the setting
+and its default, never a bare number ("not found: past retention? experiences are kept
+TEMPORAL_SELF_EVENT_RETENTION_DAYS days, 30 by default"). The Hub and `dig` do not read durable-runs'
+settings, so the text says "by default". A test pins the table against the settings defaults in
+`services/orion-durable-runs/app/settings.py`. A pruned ref returns 200 with `status.severity = unknown`, an
+empty trail and that gap. The route returns 404 only for a ref whose id has no known shape. `dig sky` prints the same gaps
 dossier and exits 0.
 
 ### 3. Trail resolver registry (`orion/sky_trail/`, pure + one DB port)
@@ -145,8 +161,12 @@ GENERIC_HOP                                      fallback: source row by (table,
 
 - `db` is a small port: `query(sql, params) -> rows`. Hub passes its SQLAlchemy engine; `dig` passes
   `ReadOnlyPsql`.
-- **One relation for both callers.** Every resolver query names its relation with a schema. Experiences
-  come from `orion_scope.temporal_self_event` for Hub and `dig` alike. An unqualified name would read the
+- **One relation for both callers.** Every resolver query names its relation with a schema, and the rule
+  is: **use `orion_scope.<table>` whenever that view exists, else `public.<table>`**, which is exactly what
+  `orion_readonly`'s search_path resolves to. Today that means experiences from
+  `orion_scope.temporal_self_event` and act outcomes from `orion_scope.substrate_action_outcomes` (no `arm`),
+  for Hub and `dig` alike. A test asks, for each relation the resolver names, whether an `orion_scope` view of
+  that name exists in the repo's SQL (scripts/sql) and fails if the resolver names `public.` instead. An unqualified name would read the
   table from Hub (role `postgres`) and the view from `dig` (role `orion_readonly`): two objects. The Hub
   dossier would then carry the unmasked `arm`, and a Hub dossier gets pasted into chat. It must never hold
   what the blind-arm mask hides from Orion. One test greps the resolver SQL for unqualified relation names.
@@ -212,8 +232,7 @@ First hand-written hops, ranked by 7-day volume and by how often a row is red/am
 - `dig sky corr <id>` lists every experience and turn stage with that correlation id, in time order.
 - Every hop it prints is a ref, so Orion can keep walking (`dig sky experience:…`, `dig act …`,
   `dig arc …`).
-- Records `record_use(citing_organ="chat", event_id)` for experiences it opens inside a chat turn (see
-  question 3).
+- Writes no `experience_use` row (question 3). The dig log (`dig digs`) records the run.
 
 ### UI on the sky
 
@@ -249,8 +268,8 @@ No env keys. No bus channels. No migration. Hop-table grants are done (PR #4036)
 - No writes from the sky page or `/explain`. No `experience_shown` from looking.
 - No per-message tracing of bus links. Links store no message ids; the link dossier says so and lists the
   slow-hop numbers and the experiences of the services at each end.
-- No new experience kind. Clicking is not Orion's experience; Orion opening a ref with `dig sky` is, and
-  that already has a contract (`record_use`).
+- No new experience kind and no `experience_use` write. Clicking is not Orion's experience. Orion opening a
+  ref with `dig sky` is traced by the dig log (`dig digs`), not by `record_use` (see question 3).
 - No cross-session sharing of the pocket. It is one browser's scratch tray.
 
 ## Acceptance checks
@@ -267,16 +286,18 @@ No env keys. No bus channels. No migration. Hop-table grants are done (PR #4036)
    no `gaps` entry saying why. Report, per kind, the share whose trail has at least one hop beyond the row,
    as `hopped/sampled` (denominator printed). Run as the Hub's role and as `orion_readonly`; print the
    per-hop-table grant.
-4a. A ref past retention returns 200 with `severity = unknown` and a "past retention" gap, from the route
-   and from `dig sky` (unit test with a fake db that returns no row).
+4a. A ref past retention returns 200 with `severity = unknown` and a "past retention" gap naming the
+   right setting, for `experience:`, `cite:` and a closed `arc:` ref, from the route and from `dig sky`
+   (unit tests with a fake db that returns no row). An open arc never gets that gap.
 4b. `parse_sky_ref` round-trips one real `event_id` per kind (fixture from live data).
-4c. Resolver SQL names every relation with a schema; a Hub dossier for a non-self-inquiry `curiosity_run`
-   has no `arm`.
+4c. Resolver SQL names every relation with a schema, `orion_scope` wherever such a view exists; a Hub
+   dossier for a non-self-inquiry `curiosity_run` has no `arm`; an act-outcome hop has no `arm`. (The act
+   `arm` mask is nominal today: `frame_dispatch_count = 0` recovers it, see #4039.)
 5. Browser smoke: click a feed line → side card shows the dossier → Pocket → chip appears above the Hub
    composer → Ask Orion → the `> sky:` block is in the chat box, not sent.
 6. Pocket: 13th item drops the oldest; a 25-hour-old item is gone on reload.
-7. Patch 3: in a chat turn, Orion runs `dig sky <ref>` and the turn's `cockpit_turn_sighting` shows it;
-   an `experience_use` row with `citing_organ='chat'` exists for that event.
+7. Patch 3: in a chat turn, Orion runs `dig sky <ref>`; the turn's `cockpit_turn_sighting` shows it and
+   `dig digs <date>` lists it. No `experience_use` row is written.
 
 ## Recommended next patch
 

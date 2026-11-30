@@ -95,6 +95,6 @@ scripts/safe_docker_build.sh orion-llamacpp-host -f services/orion-llamacpp-host
 
 ## PR link
 
-(filled in after creation)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4056
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -7,7 +7,7 @@
 
 ## Outcome moved
 
-Any caller can now send a system-only or two-system request to a 9B lane without a 500. Before, this bug was fixed caller by caller (#3299, #3313).
+Measured benefit today: none. Since 2026-11-20 the fast seat served 32,446 quick/metacog calls (llm_call_usage, pool_role=fast). It logged 6 upstream_http_5xx, and all 6 were one session's probes on 2026-11-30 at 04:09 and 04:12 (holder http:openai, no verb). The llamacpp-fast journal has the same 6 plus 2 direct-to-seat probes at 04:52. No real call hit this in 10 days. This fixes a known hazard that has bitten callers twice before (#3299, #3313): the next caller that sends a system-only step gets an answer, not a 500.
 
 ## Current architecture
 
@@ -68,7 +68,7 @@ None. The jinja2 render tests are the gate. The real-engine render is the post-d
 ```text
 Pre-merge on circe (live image orion-llamacpp-host:0.1.0, b10398, CPU-only scratch container, removed after):
 - --help lists --chat-template-file and --jinja; launcher resolves /app/config/chat_templates/qwen3.5-9b.jinja for both 9B profiles.
-- /apply-template render equals the Python render on 24/24 shapes.
+- /apply-template render equals the Python render on 24/24 shapes; the 8 instruction-free requests are refused (6 by the template, 2 by the server's own 400 for a message with no content key).
 - system-only and two-system /v1/chat/completions: 200, 200.
 Live 500 reproduced before the patch (issue #4038 comment):
 POST localhost:8210/v1/chat/completions {"model":"quick","messages":[{"role":"system","content":"Reply: ready"}]} -> 500
@@ -88,8 +88,14 @@ Post-deploy smoke: same request, plus a two-system request, must return 200. UNV
 ## Restart required
 
 ```bash
-# on circe, from the clean primary main checkout after merge (config is baked into the image):
-scripts/safe_docker_build.sh orion-llamacpp-host -f services/orion-llamacpp-host/docker-compose.atlas-workers.yml up -d --build llamacpp-fast
+# on circe, from the clean primary main checkout synced with origin/main, after merge
+docker tag orion-llamacpp-host:0.1.0 orion-llamacpp-host:pre-4056
+scripts/safe_docker_build.sh orion-llamacpp-host --compose-file docker-compose.atlas-workers.yml build atlas-fast
+# pre-swap boot probe of the NEW image (CPU, spare port, no bus), real entrypoint; must be healthy,
+# /props sha256 aaa684b7..., and system-only + two-system completions 200 (issue #4057):
+docker run -d --name tmpl-probe -p 127.0.0.1:18099:8080 -v /mnt/telemetry/llm-cache:/models:ro -e LLM_PROFILES_CONFIG_PATH=/app/config/llm_profiles.yaml -e LLM_PROFILE_NAME=qwen35-9b-udq5kxl-v100-32gb-circe-shared-32k -e ORION_BUS_URL=redis://127.0.0.1:1/0 -e LLAMACPP_HOST_OVERRIDE=0.0.0.0 -e LLAMACPP_PORT_OVERRIDE=8080 -e LLAMACPP_CTX_SIZE_OVERRIDE=4096 -e LLAMACPP_N_PARALLEL_OVERRIDE=1 -e LLAMACPP_N_GPU_LAYERS_OVERRIDE=0 -e LLAMACPP_THREADS_OVERRIDE=16 orion-llamacpp-host:0.1.0
+scripts/safe_docker_build.sh orion-llamacpp-host --compose-file docker-compose.atlas-workers.yml up -d atlas-fast
+# rollback, no build: docker tag orion-llamacpp-host:pre-4056 orion-llamacpp-host:0.1.0, then the same up -d atlas-fast
 ```
 
 ## Risks / concerns
@@ -97,12 +103,15 @@ scripts/safe_docker_build.sh orion-llamacpp-host -f services/orion-llamacpp-host
 - Severity: low
 - Concern: tests render with Python jinja2, not llama.cpp's template engine (b10398). Bonsai runs the same constructs live on b10750.
 - Mitigation: fail-closed boot on a missing file or flag; post-deploy smoke above. If the server rejects the template, remove the one `chat_template_file` line and rebuild.
-- Concern: the historical 4k profile is not patched. No compose file or env selects it.
+- Concern: the override hides the GGUF's own template. Until #4058 lands (target 2026-12-14), nothing notices a re-downloaded GGUF whose template changed; this applies to Bonsai too. A llama-server bump does not change the GGUF's template, but it can change how our file renders: re-run the pre-swap probe on any LLAMACPP_IMAGE_TAG change.
+- Concern: agent-deep (vLLM on hecate) can serve fast/metacog as a last fallback, and its template was not checked (hecate was off). UNVERIFIED.
+- Concern: a request with no instruction at all (only empty system messages) still 500s, on purpose.
 - Issues opened: #4057 (verify-live: the post-deploy checks), #4058 (follow-up: boot-time check that the GGUF's own template still matches the fixture). Issues closed: none. Relates to #4038, #4044.
 
 ## Orion review (round 1) answered
 
 - Real flag probe and launcher path check ran in the live image on circe. Real llama.cpp render matched Python on 24/24 shapes in a CPU-only scratch container. System-only and two-system completions returned 200.
+- Round 2: the "No user query found" raise is kept for requests with no instruction at all (only empty leading system/developer messages); tested in jinja2 and in the real engine. Real-entrypoint boot (python3 -m app.main) on circe CPU: healthy, /props sha256 aaa684b7... (8512 bytes) equals the shipped file, 200/200 on system-only and two-system, 500 on empty-system.
 - 4k profile now carries the template; test_template_and_gguf_move_together guards it.
 - 30-day journal on llamacpp-fast: 8 template 500s, all from 2026-11-30 probes.
 

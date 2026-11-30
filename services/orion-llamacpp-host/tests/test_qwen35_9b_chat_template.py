@@ -174,6 +174,30 @@ def test_two_leading_systems_merge_in_order():
     assert out.startswith("<|im_start|>system\nYou are Orion.\nSelf-study context.<|im_end|>\n<|im_start|>user\ngo<|im_end|>\n")
 
 
+# No user turn and no instruction text: still a 500, on purpose (an instruction-free completion is noise).
+INSTRUCTION_FREE = {
+    "empty_system": [{"role": "system", "content": ""}],
+    "whitespace_system": [{"role": "system", "content": "  \n "}],
+    "system_without_content_key": [{"role": "system"}],
+    "two_empty_systems": [{"role": "system", "content": ""}, {"role": "developer", "content": None}],
+}
+
+
+@pytest.mark.parametrize("shape", sorted(INSTRUCTION_FREE))
+@pytest.mark.parametrize("tools", [None, TOOLS])
+def test_a_request_with_no_instruction_at_all_is_still_refused(shape, tools):
+    with pytest.raises(jinja2.exceptions.TemplateError, match="No user query found in messages."):
+        _render(SHIPPED, INSTRUCTION_FREE[shape], tools=tools)
+
+
+def test_an_empty_system_with_later_turns_still_renders():
+    # Not instruction-free: the assistant/tool turns carry the context, as before the patch (where
+    # a user turn existed) and as Bonsai/Q4 do.
+    msgs = [{"role": "system", "content": ""}, {"role": "assistant", "content": "", "tool_calls": [CALL]},
+            {"role": "tool", "content": "file body"}]
+    assert _render(SHIPPED, msgs).endswith("<think>\n\n</think>\n\n")
+
+
 @pytest.mark.parametrize("late_role", ["system", "developer"])
 def test_a_system_message_after_a_user_turn_is_still_refused(late_role):
     msgs = [{"role": "user", "content": "hi"}, {"role": late_role, "content": "late"}]

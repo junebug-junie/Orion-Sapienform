@@ -38,3 +38,28 @@ def test_hop_tables_are_granted_and_the_whole_file_is_one_transaction():
     assert "GRANT SELECT ON public.temporal_self_arc TO orion_readonly;" in BODY
     assert BODY.strip().startswith("BEGIN;") and BODY.strip().endswith("COMMIT;")
     assert "temporal_self_event" not in BODY  # served by the 2026-11-18 blind-arm view; never re-grant the table
+
+
+def _migration_columns() -> set[str]:
+    """Columns of substrate_action_outcomes as the services/orion-sql-db migrations build it."""
+    root = Path(__file__).resolve().parents[1] / "services/orion-sql-db"
+    cols: set[str] = set()
+    drops: set[str] = set()
+    for f in sorted(root.glob("*.sql")):
+        s = f.read_text()
+        for m in re.finditer(r"CREATE TABLE IF NOT EXISTS substrate_action_outcomes\s*\((.*?)\n\);", s, re.S):
+            for line in m.group(1).splitlines():
+                w = line.strip().split()
+                if w and re.fullmatch(r"[a-z_]+", w[0]) and w[0] not in ("primary", "unique", "constraint", "check", "foreign"):
+                    cols.add(w[0])
+        for m in re.finditer(r"ALTER TABLE (?:IF EXISTS )?substrate_action_outcomes\s+(.*?);", s, re.S):
+            cols.update(re.findall(r"ADD COLUMN IF NOT EXISTS\s+([a-z_]+)", m.group(1)))
+            drops.update(re.findall(r"DROP COLUMN IF EXISTS\s+([a-z_]+)", m.group(1)))
+    return cols - drops
+
+
+def test_view_lists_every_table_column_but_arm():
+    """Drift gate: a migration that adds a column fails here until the view decides about it."""
+    table = _migration_columns()
+    assert len(table) >= 20, "parser found too few columns; the migration layout changed"
+    assert set(_view_columns()) == table - {"arm"}

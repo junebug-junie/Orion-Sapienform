@@ -1,0 +1,1 @@
+smoke test for #4065, close me

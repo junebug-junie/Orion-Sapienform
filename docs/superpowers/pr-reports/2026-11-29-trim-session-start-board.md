@@ -1,6 +1,6 @@
 ## Summary
 
-- SessionStart agent-board context shrinks from 73.9 KB to a few KB (measured on one host's live board; see Tests).
+- SessionStart agent-board context shrinks from 73.9 KB to ~4.3 KB (measured on one host's live board; see Tests).
 - "This worktree" notes and other-worktree presence are capped at 5 rows of 160 chars. Only active worktrees are listed; stale ones are one count line.
 - Global strip (blockers, Juniper escalations) and collision warnings are never capped or truncated.
 - `agent_board.py checkin` (manual) still prints the full board.
@@ -27,7 +27,7 @@ None. No env changes.
 
 ```text
 pytest tests/scripts/test_agent_board_lib.py tests/scripts/test_session_agent_board_hooks.py -q  -> 42 passed
-hook run against this host's live board: 73954 B -> see commit message for final figure (measured on one host; bounded by the caps, not a fixed 1 KB)
+hook run against this host's live board: 73954 B -> 4309 B (one host; the uncapped global strip is most of it; bounded by the caps, not a fixed size)
 new: 12 active + 40 stale worktrees, 8 notes, 7 escalations -> compact < 6000 B, full far larger; hook-level test pins compact=True and manual checkin full
 ```
 

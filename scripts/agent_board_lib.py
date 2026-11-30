@@ -615,7 +615,21 @@ def fetch_live_repair_pressure() -> tuple[float, str] | None:
         return None
 
 
-def render_checkin_context(config: BoardConfig, *, session_id: str | None = None) -> str:
+COMPACT_MAX_ITEMS = 5
+COMPACT_MAX_LINE = 160
+
+
+def _compact(lines: list[str], *, label: str) -> list[str]:
+    """Cap a section for SessionStart: first N lines, each truncated, plus an omitted count."""
+    out = [l if len(l) <= COMPACT_MAX_LINE else l[: COMPACT_MAX_LINE - 3] + "..." for l in lines[:COMPACT_MAX_ITEMS]]
+    if len(lines) > COMPACT_MAX_ITEMS:
+        out.append(f"- ...{len(lines) - COMPACT_MAX_ITEMS} more {label} omitted (full list: python3 scripts/agent_board.py checkin)")
+    return out
+
+
+def render_checkin_context(
+    config: BoardConfig, *, session_id: str | None = None, compact: bool = False
+) -> str:
     identity = resolve_current_identity(config, session_id=session_id)
     live = live_worktree_paths()
     state = reconcile_closed_worktrees(config, live_paths=live)
@@ -631,15 +645,21 @@ def render_checkin_context(config: BoardConfig, *, session_id: str | None = None
 
     lines.append("This worktree:")
     current_items = _open_items_for(state, current)
+    if compact:
+        # Most severe first so the 5-row cap never hides a blocker/should behind notes.
+        order = {"blocker": 0, "should": 1, "note": 2}
+        current_items = sorted(current_items, key=lambda i: order.get(str(i.get("severity")), 3))
     if current_items:
-        for item in current_items:
-            lines.append(f"- {item['severity']}/{item['kind']}: {item['summary']}")
+        rows = [f"- {item['severity']}/{item['kind']}: {item['summary']}" for item in current_items]
+        lines.extend(_compact(rows, label="items") if compact else rows)
     else:
         lines.append("- No open items for this worktree.")
 
     lines.append("Global strip:")
     global_items = _global_items(state)
     if global_items:
+        # Never capped or truncated, even in compact mode: blockers and Juniper
+        # escalations are small and a hidden one costs more than its bytes.
         for item in global_items:
             lines.append(f"- {item['severity']}/{item['kind']}: {item['summary']} ({item['worktree_path']})")
     else:
@@ -651,18 +671,28 @@ def render_checkin_context(config: BoardConfig, *, session_id: str | None = None
         if path != current and row.get("status") in {"active", "stale"}
     ]
     if others:
-        for row in others:
-            lines.append(
-                f"- {row.get('status')} {row.get('worktree_path')} "
-                f"{row.get('branch', '')}: {row.get('thread_summary', '')} "
-                f"| task: {row.get('current_task', '')}".rstrip()
-            )
+        if compact:
+            stale = sum(1 for r in others if r.get("status") == "stale")
+            others = [r for r in others if r.get("status") == "active"]
+        rows = [
+            f"- {row.get('status')} {row.get('worktree_path')} "
+            f"{row.get('branch', '')}: {row.get('thread_summary', '')} "
+            f"| task: {row.get('current_task', '')}".rstrip()
+            for row in others
+        ]
+        if compact:
+            lines.extend(_compact(rows, label="active worktrees"))
+            if stale:
+                lines.append(f"- {stale} stale worktree{'s' if stale != 1 else ''} omitted (full list: python3 scripts/agent_board.py checkin)")
+        else:
+            lines.extend(rows)
     else:
         lines.append("- No other active or stale worktrees on the board.")
 
     collisions = detect_collisions(state, current)
     if collisions:
         lines.append("Collision warnings:")
+        # Never capped or truncated: the overlapping paths are the point.
         for warning in collisions:
             lines.append(f"- {warning}")
 

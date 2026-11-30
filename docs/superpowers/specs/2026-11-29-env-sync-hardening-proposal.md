@@ -23,14 +23,16 @@ Each claim below is checked against the code in this branch.
 
 ## Decisions (Juniper, 2026-11-29: "whatever is most robust")
 
-1. **`--check` is a gate.** `scripts/hooks/pr_draft_gate.py` runs `--check` when a PR diff touches any `.env_example`, and refuses `gh pr create` only when a key this branch added or changed is missing from the live `.env`. If the check itself cannot run (no live `.env`, git error), the hook prints a warning and lets the command through. A `make env-check` target runs the same check by hand.
+1. **`--check` is a gate, and the hook wiring is in this PR's build patch** (not a later one). `scripts/hooks/pr_draft_gate.py` runs `--check` when a PR diff touches any `.env_example`, and refuses `gh pr create` and `gh pr ready` when a key this branch added or changed is missing from the live `.env`. The hook also appends one line per run to `~/.orion/env-backups/check.log` (timestamp, branch, exit code). That line is the live proof the gate ran.
+   - **Paths the hook cannot see.** GitHub MCP PR tools and plain `git push` bypass a Bash hook. Two covers: (a) `pre-push` git hook runs `--check` when the pushed diff touches an `.env_example` (the repo already installs git hooks, `scripts/install_git_safety_hooks.sh`); (b) the same check as a `make env-check` target. MCP PR creation stays uncovered. UNVERIFIED whether a hook can match MCP tool names; check before build, and if it can, add the matcher.
+   - **Check that cannot run is a refusal, not a warning.** If no live `.env` is found (for example in `/mnt/orion-fcc/repo`), `--check` exits 2 with: "no live .env at <root>; pass --env-root". The root is the primary checkout, found the same way the sync script finds it today (git common dir). This is the 2026-07-31 lesson: "skipped" must never read as "passed". A git error also exits 2. The only exit 0 is: every key the branch touched was compared and matched.
 2. **Direct edits to a live `.env` are not locked.** The lock and backup cover script runs only. A guard for direct edits is a separate follow-up ticket, not part of this patch.
 3. **The stale-branch guard has a per-command, logged override**, `ORION_ALLOW_STALE_ENV_OVERWRITE=1`, matching the repo's other `ORION_ALLOW_*` escape hatches. Every use appends a line (timestamp, service, keys) to `~/.orion/env-backups/overrides.log`. There is no config-file or default-on override.
 4. **`CLAUDE.md` lines are deferred.** PR #4022 is rewriting the same Implementation-mode steps. The two-line rule lands in a follow-up after #4022 merges.
 
 ## Missing questions
 
-1. Should `--check` run automatically? `make agent-check` does not exist (`Makefile:46-52` says so). CI cannot run it, because CI has no live `.env`.
+1. Answered in decision 1: `--check` runs from the draft-PR hook and a `pre-push` hook. CI cannot run it, because CI has no live `.env`. `make agent-check` does not exist (`Makefile:46-52` says so).
 2. The lock only covers sync runs. A session using the Edit tool on a live `.env` does not take it. Is that acceptable?
 3. What `--check` would flag today. In default scope: 0 missing, 11 diverged. Examples: `orion-kev:KEV_GPU_DEVICE_ID`, `orion-curiosity-peer:ORION_CURIOSITY_GRAPH_HOST`, `orion-durable-runs:DURABLE_RUNS_GRAPH_HOST`. These look like deliberate host values. A check that fails on all divergence would fail every day. Nobody would trust it.
 
@@ -39,6 +41,7 @@ Each claim below is checked against the code in this branch.
 No bus, schema or env-key changes. CLI changes only:
 
 1. **`--force-keys A,B`** overwrites exactly those keys. It needs explicit service names as arguments, because a key like `LOG_LEVEL` exists in many services. It refuses a key in `NEVER_SYNC_KEYS`. It works even when the key is outside the prefix list, because naming the key is the decision. It refuses to replace a non-empty live value with an empty value or a `CHANGE_ME` value. That rule protects credentials nobody has listed yet.
+1a. **List/object values need a superset.** For a key whose live value parses as a JSON list or object (or a comma list), `--force-keys` refuses when the template value lacks a member the live value has. It prints the missing members. This is the `SQL_WRITER_SUBSCRIBE_CHANNELS` shape (live four channels longer than a stale template, in the other direction it would shorten a working contract). Escape: edit by hand.
 2. **`--force`** stays only as a stub. It exits 2 and prints the diverged keys plus the `--force-keys` command to use instead.
 3. **Stale-template guard.** Any overwrite first runs `git fetch origin main` (10 s timeout), then `git merge-base --is-ancestor origin/main HEAD`. Exit 0 (branch contains main) goes ahead. Exit 1 refuses: "rebase on origin/main first". If the fetch fails (no network), use the cached `origin/main` ref and print its age. If there is no `origin/main` ref, refuse. Adding missing keys does not need the guard, because adding cannot destroy a value.
 4. **Backup before any write**, adds included. Path: `~/.orion/env-backups/<service>.env.<UTC YYYYmmddTHHMMSSZ>`. Directory 0700, file 0600, because `.env` holds secrets. Keep the newest 30 per service; prune older. Print the path and the restore command (`cp -p <backup> <live .env>`).
@@ -47,7 +50,8 @@ No bus, schema or env-key changes. CLI changes only:
    - a key this branch added or changed in any `.env_example` (diff against the merge-base with `origin/main`) is missing from the live `.env` or differs there; or
    - an in-scope key is missing.
    Divergence on keys the branch did not touch is printed as a count, not a failure. This avoids an allowlist or a "keep" marker. Today's data does not justify either: all 11 divergences are untouched keys. It also fixes the prefix blind spot for exactly the keys you changed, whatever their prefix.
-7. **Honest summary.** Every run ends with "Checked N keys in M services. Not checked: K keys in J services (outside the default list). Use `--all-keys` to see them." Replace "No changes needed" with that line.
+6a. **Relation to `check_env_template_parity.py`.** It sits beside it. The parity script stays the deploy-time gate (`safe_docker_build.sh`) and keeps its BLOCK/WARN split. `--check` answers a different question: did *this branch's* change reach the live `.env`. It does not replace the parity script. Neither sees inside a value for drift. `--check` compares the live value to the template value for touched keys only, so a touched list key that is four members short fails. A key the branch never touched with a short list is not caught by either; the audit sweep (below) covers today's instances.
+7. **Honest summary.** Every run ends with "Checked N keys in M services. Not checked: K keys in J services (outside the default list). Use `--all-keys` to see them." Replace "No changes needed" with that line. "Not checked" counts services with a template but no live `.env` too, listed by name. Census command (read-only, key names only): `for t in services/*/.env_example; do s=$(dirname $t); grep -Ec '^[A-Za-z_][A-Za-z0-9_]*=' $t; done` and `ls services/*/.env_example | wc -l` (today: 91 templates; the earlier "89" counted services with both files).
 8. **`--env-root PATH`** and **`--backup-dir PATH`** (defaults: primary checkout, `~/.orion/env-backups`). These are test seams for the live proof below.
 
 **CLAUDE.md, Implementation mode.** Steps 6-9 shrink to two lines:
@@ -66,6 +70,14 @@ Section 7's command block changes the same way.
 
 Migration: old PR reports are history. Leave them unchanged. No live instruction file tells anyone to use `--force` (grep of `*.md`, `*.py`, `*.sh`, Makefile and workflows). The `--force` stub is the migration: a pasted old command fails and prints the new one.
 
+## One-shot audit sweep (done before the build patch is called done)
+
+Read-only. For the keys named in the 2026-09-03 and 2026-09-08 PR reports (`HUB_AITOWN_ADMIN_KEY` and four others, two emptied URLs), print each live value's *shape only* (empty / placeholder / length / host part) next to the template's. Any empty or placeholder live value for a key the template fills is fixed by hand and listed in the build PR report. The sweep output goes in the PR report, no values.
+
+## CLAUDE.md window
+
+Until the CLAUDE.md rewrite lands (after #4022), line 235 still says `--all-keys <service>`. That stays valid: it is the add-only path, and the new lock and backup apply to it (one backup per service actually written, not per service visited; a run that changes nothing writes no backup). The build PR's script `--help` and first-run output print the new rules, so a session that obeys today's line still sees them. Expected backups: only for services with changes, not 91 per run.
+
 ## Non-goals
 
 - No `agent-check` target, no restore subcommand, no versioning of `.env`.
@@ -79,19 +91,22 @@ New tests, in the existing `tmp_path` style:
 - `test_force_keys_overwrites_only_named_key`: two diverged keys, one named; the other is unchanged.
 - `test_force_keys_refuses_never_sync_key`
 - `test_force_keys_refuses_empty_or_change_me_over_live_value`
-- `test_overwrite_refused_when_branch_lacks_origin_main`: a real git repo pair in `tmp_path`, as in the existing worktree tests.
+- `test_overwrite_refused_when_branch_lacks_origin_main`: a real bare "origin" repo plus a clone in `tmp_path`; the test pushes a new commit to origin, so the real `git fetch` and real `git merge-base --is-ancestor` run. No mocked exit code.
 - `test_backup_written_0600_before_add_and_pruned_to_cap`
 - `test_check_writes_nothing_and_never_prints_secret_values`
 - `test_check_fails_on_branch_changed_key_and_passes_on_untouched_divergence`
 - `test_summary_reports_unchecked_key_count`
-- `test_concurrent_runs_keep_both_additions`: two processes, two different new keys; both land.
+- `test_concurrent_runs_keep_both_additions`: two real `subprocess.Popen` runs started together, each adding a different new key. A barrier file makes both hold the lock window open until both started, so `flock` is truly contended. Both keys land. A control assertion shows the test fails if the lock call is removed.
+- `test_force_keys_refuses_list_missing_live_members`
+- `test_check_exits_2_when_no_live_env`: root with a template and no `.env`; exit 2, not 0.
+- `test_backup_not_written_when_nothing_changes`
 - **Lifecycle test:** add a key, then diverge it by hand, then `--check` fails, then `--force-keys` fixes it, then `--check` passes. Finally copy the backup over the live file and assert it matches the pre-write bytes exactly.
 
 Live proof, never the real `.env`: build `/tmp/env-sync-proof/services/orion-hub/.env` from the template plus one hand edit (no secrets). Run with `--env-root /tmp/env-sync-proof --backup-dir /tmp/env-sync-proof/bk`. Show the add, the refusal of bare `--force`, the `--force-keys` overwrite, the backup's mode, and `cmp` after restore. Delete the directory after.
 
 ## Recommended next patch
 
-One PR, about 200 lines of script and 200 lines of tests: items 1-8 above, the CLAUDE.md lines and the Makefile target. A later patch can run `--check` from `scripts/hooks/pr_draft_gate.py` when a diff touches `.env_example`. That would make the rule a gate instead of a reminder.
+One PR, about 200 lines of script and 200 lines of tests: items 1-8 above, the CLAUDE.md lines and the Makefile target. The hook wiring (draft-PR hook plus `pre-push`) is in this patch, not a later one, so the rule is a gate from day one.
 
 ### Side item: `~/.claude/RTK.md`
 
@@ -101,7 +116,8 @@ Its last line, "Refer to CLAUDE.md for full command reference.", points at nothi
 
 - **Rollback:** `git revert` the PR. No data or schema changes. Backups stay in `~/.orion/env-backups`.
 - **A bad write still happens:** restore from the printed backup path.
-- **The guard blocks an urgent fix:** edit the live `.env` by hand. No new override variable.
+- **The guard blocks an urgent fix:** use `ORION_ALLOW_STALE_ENV_OVERWRITE=1` for that one command (logged, decision 3), or edit the live `.env` by hand.
 - **Fetch hangs:** the 10 s timeout falls back to the cached ref and prints its age.
 - **The backup directory fills or is unwritable:** the script refuses to write. It never writes without a backup.
 - **Backup secrecy:** 0600 files in a 0700 directory, same exposure as the live `.env`.
+- **Backups cannot be resurrected by a sweep.** `~/.orion` is on the root volume (`ubuntu--vg-ubuntu--lv`), not on `/mnt/storage-warm` or `/mnt/storage-lukewarm`. Build step 0: confirm no sync/replication job covers `~/.orion` (grep `scripts/` and systemd units for `.orion`). Test: prune a backup, then confirm it stays gone after the next run. The restore command prints the backup's age, and refuses a backup older than the newest `overrides.log` entry for that service.

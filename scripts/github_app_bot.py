@@ -56,6 +56,14 @@ def _jwt_module():
     return jwt
 
 
+def _write_private(path: Path, text: str) -> None:
+    """Create or replace `path` with mode 600 from the start (never briefly readable by others)."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    os.fchmod(fd, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+
+
 def _call(method: str, path: str, token: str | None = None, body: dict | None = None) -> dict:
     req = urllib.request.Request(API + path, method=method,
                                  data=json.dumps(body).encode() if body is not None else None)
@@ -90,8 +98,8 @@ def register() -> None:
                 code = urllib.parse.parse_qs(u.query)["code"][0]
                 data = _call("POST", f"/app-manifests/{code}/conversions")
                 HOME.mkdir(parents=True, exist_ok=True)
-                KEY_PEM.write_text(data["pem"]); KEY_PEM.chmod(0o600)
-                APP_JSON.write_text(json.dumps({"id": data["id"], "slug": data["slug"]})); APP_JSON.chmod(0o600)
+                _write_private(KEY_PEM, data["pem"])
+                _write_private(APP_JSON, json.dumps({"id": data["id"], "slug": data["slug"]}))
                 self.send_response(200); self.end_headers()
                 self.wfile.write(b"App created. Return to the terminal.")
                 done.set()
@@ -131,7 +139,7 @@ def token() -> str:
     inst = _call("GET", f"/repos/{_repo()}/installation", token=_app_jwt())
     t = _call("POST", f"/app/installations/{inst['id']}/access_tokens", token=_app_jwt())
     exp = _expiry_epoch(t["expires_at"])
-    CACHE.write_text(json.dumps({"token": t["token"], "expires_at": exp})); CACHE.chmod(0o600)
+    _write_private(CACHE, json.dumps({"token": t["token"], "expires_at": exp}))
     return t["token"]
 
 

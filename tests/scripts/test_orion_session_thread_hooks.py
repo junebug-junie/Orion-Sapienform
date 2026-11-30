@@ -170,6 +170,7 @@ def _bash(command, response="https://github.com/o/r/pull/3456\n"):
     "gh -R o/r pr create --fill",
     "gh --repo o/r pr create --fill",
     "gh --repo=o/r pr create --fill",
+    "exec gh pr create --draft --fill",
 ])
 def test_pr_create_commands_match(command):
     assert lib.PR_CREATE_RE.search(command)

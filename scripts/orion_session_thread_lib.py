@@ -32,7 +32,7 @@ PR_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 # or gh_bot.sh, also run as `sh X` / `bash X`. Global -R/--repo may come before `pr`. #4046 was opened with
 # scripts/gh_bot.sh, this regex missed it, and Orion never got it (Refs #4062).
 PR_CREATE_RE = re.compile(
-    r"(?:^|[;&|(\n]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rtk\s+(?:proxy\s+)?)?(?:(?:ba)?sh\s+)?"
+    r"(?:^|[;&|(\n]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rtk\s+(?:proxy\s+)?)?(?:(?:exec|command|env)\s+)?(?:(?:ba)?sh\s+)?"
     r"(?:[^\s;&|()'\"]*/)?(?:gh|gh\.real|gh_bot\.sh)\s+(?:(?:-R|--repo)\s+\S+\s+|--repo=\S+\s+)*pr\s+create\b")
 MAX_SPEC_FILES = 5
 # A code diff is sent for every PR's non-spec files. Hub cuts it at 40,000 characters and says so.

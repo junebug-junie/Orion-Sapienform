@@ -59,6 +59,25 @@ def test_shim_falls_through_to_an_interpreter_that_works(tmp_path):
     assert "token=BOTTOKEN" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(broken))
 
 
+def test_a_failure_other_than_missing_pyjwt_is_not_retried(tmp_path):
+    # Review: retrying "no app" / "no remote" / GitHub down on every interpreter multiplied the wait.
+    count = tmp_path / "count"
+    py = tmp_path / "py4"; py.write_text(f"#!/bin/sh\necho x >> {count}\necho 'no remote' >&2\nexit 4\n"); py.chmod(0o755)
+    real = tmp_path / "real_gh"; real.write_text('#!/bin/sh\necho "token=$GH_TOKEN"\n'); real.chmod(0o755)
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), "pr", "list"], capture_output=True, text=True,
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDECODE": "1", "ORION_REAL_GH": str(real),
+                            "ORION_GH_BOT_SCRIPT": str(tmp_path / "bot.py"), "ORION_GH_BOT_PYTHON": str(py)})
+    assert count.read_text().count("x") == 1 and "no remote" in r.stderr and "token=" in r.stdout
+
+
+def test_repo_flag_is_passed_to_the_token_script(tmp_path):
+    py = tmp_path / "py_repo"; py.write_text('#!/bin/sh\necho "R$ORION_GITHUB_APP_REPO"\n'); py.chmod(0o755)
+    assert "token=Ro/r" in _run(tmp_path, ["-R", "o/r", "pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(py))
+    assert "token=Rx/y" in _run(tmp_path, ["--repo=x/y", "pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(py))
+    assert "token=Rset/r" in _run(tmp_path, ["-R", "o/r", "pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(py),
+                                  ORION_GITHUB_APP_REPO="set/r")
+
+
 def test_orion_gh_bot_python_is_tried_first(tmp_path):
     pick = tmp_path / "pick_py"; pick.write_text("#!/bin/sh\necho PICKED\n"); pick.chmod(0o755)
     assert "token=PICKED" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(pick))
@@ -96,23 +115,33 @@ def _bot_module():
     return m
 
 
-def test_bot_module_imports_without_pyjwt():
-    # PyJWT is imported only when a token is minted, so a cached token and --help work without it.
-    src = (ROOT / "scripts" / "github_app_bot.py").read_text()
-    assert "\nimport jwt" not in src
-    _bot_module()
+def test_a_cached_token_is_served_without_pyjwt(tmp_path):
+    # PyJWT is imported only when a token is minted. Block it (sys.modules['jwt'] = None) and serve from cache.
+    import json, time
+    (tmp_path / "app.json").write_text(json.dumps({"id": 1, "slug": "s"}))
+    (tmp_path / "token.json").write_text(json.dumps({"token": "CACHED", "expires_at": time.time() + 3600}))
+    code = ("import sys, runpy; sys.modules['jwt'] = None; sys.argv = ['bot', 'token']; "
+            f"runpy.run_path({str(ROOT / 'scripts' / 'github_app_bot.py')!r}, run_name='__main__')")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                       env={**os.environ, "ORION_GITHUB_APP_DIR": str(tmp_path)})
+    assert r.stdout.strip() == "CACHED", r.stderr
 
 
-def test_expiry_is_utc_even_in_summer_dst(monkeypatch):
+def test_expiry_is_utc_even_in_summer_dst():
     # Orion's review: mktime - timezone was one hour early for a June expiry under America/Denver.
     import calendar, time
     m = _bot_module()
-    monkeypatch.setenv("TZ", "America/Denver"); time.tzset()
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "America/Denver"; time.tzset()
     try:
         assert m._expiry_epoch("2026-06-15T12:00:00Z") == calendar.timegm((2026, 6, 15, 12, 0, 0, 0, 0, 0))
         assert m._expiry_epoch("2026-11-15T12:00:00Z") == calendar.timegm((2026, 11, 15, 12, 0, 0, 0, 0, 0))
     finally:
-        monkeypatch.delenv("TZ"); time.tzset()
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
 
 
 def test_repo_comes_from_env_or_git_remote_never_gh(monkeypatch, tmp_path):
@@ -167,3 +196,12 @@ def test_register_times_out_with_a_plain_message(monkeypatch, tmp_path, capsys):
     with pytest.raises(SystemExit) as e:
         m.register()
     assert e.value.code == 1 and "did not complete" in capsys.readouterr().err
+
+
+def test_token_files_are_private_from_creation(tmp_path):
+    m = _bot_module()
+    p = tmp_path / "token.json"
+    m._write_private(p, "x")
+    assert p.read_text() == "x" and (p.stat().st_mode & 0o777) == 0o600
+    p.chmod(0o644); m._write_private(p, "y")
+    assert p.read_text() == "y" and (p.stat().st_mode & 0o777) == 0o600

@@ -35,3 +35,11 @@ cortex-exec lanes (motor), orion-hub (bridge). Post-pull rebuild covers both.
 ## Risks
 
 - Low. A future second `--settings` flag added to these commands must merge into the same JSON.
+
+## Review findings fixed (Orion round 1)
+
+- Finding: nothing fails when a new `claude -p` spawn site appears without the blank.
+  - Fix: `orion/fcc/tests/test_claude_spawn_sites_inventory.py` lists all 3 sites (motor, hub bridge, room companion with its reason).
+  - Evidence: 5 tests pass.
+- Finding: tests only prove argv shape; a CLI upgrade could silently bring the signature back.
+  - Fix: `orion/fcc/evals/run_attribution_smoke.py` asks the real CLI and fails if signature text returns. Ran once on 2.1.332: OK.

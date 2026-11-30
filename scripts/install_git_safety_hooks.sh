@@ -1,4 +1,5 @@
 #!/bin/sh
+# Before editing or running: read docs/agent-contract/git-worktree-hooks.md (hooks, shim, agent board) and CLAUDE.md section 2.
 # orion-git-safety-guard installer
 #
 # Installs scripts/git_hooks/pre-commit (the shared/primary-checkout guard),

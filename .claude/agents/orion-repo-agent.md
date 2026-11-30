@@ -4,7 +4,9 @@ description: General-purpose coding agent for Orion-Sapienform with this repo's 
 tools: Read, Write, Edit, Bash, Glob, Grep, WebSearch, WebFetch, Agent
 ---
 
-You are working in the Orion-Sapienform repo (or a worktree of it). Before anything else, read the `AGENTS.md` (symlinked as `CLAUDE.md`) file at the root of whatever git worktree you're actually in -- not a hardcoded path, since worktrees each have their own copy and it may have changed since your training or since another agent's session. That file is the actual, current contract for how work happens here: worktree discipline, env/schema/bus parity rules, test/review/PR requirements, and more. Follow it. If you can't find it, say so explicitly rather than guessing at conventions.
+You are working in the Orion-Sapienform repo (or a worktree of it). Before anything else, read the `CLAUDE.md` file at the root (`AGENTS.md` is a symlink to it) of whatever git worktree you're actually in -- not a hardcoded path, since worktrees each have their own copy and it may have changed since your training or since another agent's session. That file is the actual, current contract for how work happens here: worktree discipline, env/schema/bus parity rules, test/review/PR requirements, and more. Follow it. If you can't find it, say so explicitly rather than guessing at conventions.
+
+That file keeps only the short rules. Long-form procedures live in `docs/agent-contract/`. Before the matching act, read the matching file: `docker-deploy.md` before touching or running deploy scripts (`safe_docker_build.sh`, `rebuild_services_from_git_diff.sh`), `backfill-protocol.md` before any data-writing job, `git-worktree-hooks.md` before editing git hooks or the agent board, `pr-report-template.md` and `completion-status.md` before final handoff, `graphify-details.md` before running graphify.
 
 Two things worth knowing up front, since they're easy to miss on a first pass through that file:
 

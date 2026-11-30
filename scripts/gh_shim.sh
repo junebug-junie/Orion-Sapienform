@@ -1,34 +1,66 @@
 #!/bin/sh
+# orion-gh-shim: 3
+# (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
+# with the repo copy byte for byte and prints both marker lines.)
+#
 # Installed as ~/.local/bin/gh (real binary moves to gh.real). Inside Claude Code sessions
 # (CLAUDECODE=1) `gh` acts as the orion-claude-bot GitHub App, unless the session already has
 # GH_TOKEN or GITHUB_TOKEN; everywhere else it is Juniper's login.
 #
 # A token that is already set always wins. The shim never overwrites a token it did not mint:
-# Orion's own lanes inject GH_TOKEN (a PAT for orion-sapienform) on purpose, so Orion keeps
+# Orion's own lanes (Hub and harness-governor containers, which bind-mount this file as
+# /usr/local/bin/gh) inject GH_TOKEN (a PAT for orion-sapienform) on purpose, so Orion keeps
 # speaking as orion-sapienform, not as the bot.
 #
 # Command text stays `gh ...`, so scripts/hooks/pr_draft_gate.py and post_tool_pr_spec_to_orion.py still match.
 # Off switch: ORION_GH_AS_USER=1. Never uses the bot for: project, secret, auth, config, extension, alias,
-# ssh-key, gpg-key, completion, version, help. The subcommand is the first word that is not a gh global
-# flag, so `gh -R o/r project list` is still a project call. Known gap: running an installed extension
-# (`gh <ext>`) or a user alias does get the bot token; only `gh extension ...` and `gh alias ...` skip it.
+# ssh-key, gpg-key, completion, version, help. gh accepts flags anywhere, so the whole argument list is
+# scanned: the subcommand is the first word that is not a flag or a flag's value, and -R/--repo is read
+# wherever it is. Known gap: running an installed extension (`gh <ext>`) or a user alias does get the bot
+# token; only `gh extension ...` and `gh alias ...` skip it (#4064).
 # -R/--repo is passed to the token script as ORION_GITHUB_APP_REPO (unless already set).
 #
+# Fail closed for writes: when no bot token can be had, a write (pr/issue/release/... create, comment,
+# edit, merge, ready, ...; `gh api` with a non-GET method or fields) exits 3 instead of running as
+# Juniper's login. Reads warn and run as Juniper. To write as Juniper on purpose: ORION_GH_AS_USER=1 gh ...
+#
 # The token script needs PyJWT only when it mints a new token. The shim tries ORION_GH_BOT_PYTHON, then
-# python3 on PATH, then /usr/bin/python3 and /usr/local/bin/python3, and uses the first that succeeds.
+# python3 on PATH, then /usr/bin/python3 and /usr/local/bin/python3. It moves to the next one only when
+# a Python cannot run the script or lacks PyJWT (exit 3, 126, 127).
 REAL="${ORION_REAL_GH:-$HOME/.local/bin/gh.real}"
 BOT_SCRIPT="${ORION_GH_BOT_SCRIPT:-$HOME/.orion/github-app/github_app_bot.py}"
 if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then
-  SUB=""; SKIP=""; REPO=""
+  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""
   for a in "$@"; do
-    if [ -n "$SKIP" ]; then SKIP=""; REPO="$a"; continue; fi
+    if [ -n "$PREV" ]; then
+      case "$PREV" in -R|--repo) REPO="$a" ;; *) METHOD="$a" ;; esac
+      PREV=""; continue
+    fi
     case "$a" in
-      -R|--repo) SKIP=1 ;;
+      --) break ;;
+      -R|--repo|-X|--method) PREV="$a" ;;
       --repo=*) REPO="${a#--repo=}" ;;
+      --method=*) METHOD="${a#--method=}" ;;
+      -X?*) METHOD="${a#-X}" ;;
+      -f|-F|--field|--raw-field|--input|-f?*|-F?*|--field=*|--raw-field=*|--input=*) FIELDS=1 ;;
       -*) ;;
-      *) SUB="$a"; break ;;
+      *) if [ -z "$SUB" ]; then SUB="$a"; elif [ -z "$VERB" ]; then VERB="$a"; fi ;;
     esac
   done
+  WRITE=""
+  case "$SUB" in
+    api)
+      case "$METHOD" in
+        "") [ -n "$FIELDS" ] && WRITE=1 ;;
+        GET|get|Get|HEAD|head) ;;
+        *) WRITE=1 ;;
+      esac ;;
+    pr|issue|release|label|repo|workflow|run|cache|variable|gist|ruleset)
+      case "$VERB" in
+        create|comment|edit|close|reopen|merge|ready|review|delete|lock|unlock|transfer|develop|pin|unpin|\
+        rerun|cancel|enable|disable|set|fork|rename|archive|unarchive|upload|run|sync|update-branch) WRITE=1 ;;
+      esac ;;
+  esac
   case "$SUB" in
     project|secret|auth|config|extension|alias|ssh-key|gpg-key|completion|version|help|"") ;;
     *)
@@ -52,8 +84,11 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
       [ -n "$ERRF" ] && rm -f "$ERRF"
       if [ -n "$TOK" ]; then
         GH_TOKEN="$TOK"; export GH_TOKEN
+      elif [ -n "$WRITE" ]; then
+        echo "gh shim: REFUSED \"gh $SUB ${VERB:-(fields)}\": no bot token ($WHY), and this write would run as Juniper's login. Fix: python3 $BOT_SCRIPT token. To write as Juniper on purpose: ORION_GH_AS_USER=1 gh ..." >&2
+        exit 3
       else
-        echo "gh shim: WARNING could not get a bot token ($WHY); this call runs as Juniper's login. Fix: python3 $BOT_SCRIPT token" >&2
+        echo "gh shim: WARNING could not get a bot token ($WHY); this read runs as Juniper's login. Fix: python3 $BOT_SCRIPT token" >&2
       fi ;;
   esac
 fi

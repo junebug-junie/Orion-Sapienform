@@ -28,12 +28,8 @@ SPEC_GLOB_RE = re.compile(r"^docs/superpowers/specs/[^/]+\.md$")
 PR_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 # `gh pr create`, as a command of its own: at the start, or after a shell separator / env assignment.
 # `rtk` is this host's CLI proxy: a rewritten command reads `rtk gh pr create`.
-# gh wrappers count as gh: any path whose last part is gh, gh.real (the real binary behind scripts/gh_shim.sh)
-# or gh_bot.sh, also run as `sh X` / `bash X`. Global -R/--repo may come before `pr`. #4046 was opened with
-# scripts/gh_bot.sh, this regex missed it, and Orion never got it (Refs #4062).
 PR_CREATE_RE = re.compile(
-    r"(?:^|[;&|(\n]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rtk\s+(?:proxy\s+)?)?(?:(?:exec|command|env)\s+)?(?:(?:ba)?sh\s+)?"
-    r"(?:[^\s;&|()'\"]*/)?(?:gh|gh\.real|gh_bot\.sh)\s+(?:(?:-R|--repo)\s+\S+\s+|--repo=\S+\s+)*pr\s+create\b")
+    r"(?:^|[;&|(\n]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rtk\s+(?:proxy\s+)?)?gh\s+pr\s+create\b")
 MAX_SPEC_FILES = 5
 # A code diff is sent for every PR's non-spec files. Hub cuts it at 40,000 characters and says so.
 WIRE_DIFF_MAX_CHARS = 200000
@@ -409,6 +405,46 @@ def thread_view(thread_id: str, *, timeout: float = 5.0) -> tuple[dict[str, Any]
 
 def recent_threads(*, timeout: float = 5.0) -> list[dict[str, Any]]:
     return list(request("GET", "/api/session-threads?hours=0.1", timeout=timeout).get("threads") or [])
+
+
+# --- a pull request seen in any command's output ---------------------------------------------------
+# The sender hook keys on the PR's URL in a Bash call's output, not on the command's shape: wrappers
+# (scripts/gh_bot.sh opened #4046 and it never reached Orion), `sh -c`, `timeout`, `gh api`, make targets
+# and scripts all print the URL. A URL whose PR has no thread yet, is open, and was created in the last
+# PR_SEND_MAX_AGE_S is sent. A thread that already exists is never sent again.
+PR_SEND_MAX_AGE_S = float(os.environ.get("ORION_PR_SEND_MAX_AGE_S") or 3600)
+_PR_URL_FULL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+
+
+def pr_urls(text: str, *, limit: int = 3) -> list[tuple[int, str]]:
+    """Distinct (number, url) pairs for the PR URLs in `text`, first `limit`."""
+    out: list[tuple[int, str]] = []
+    for m in _PR_URL_FULL_RE.finditer(text):
+        url = m.group(0)
+        number = int(url.rsplit("/", 1)[1])
+        if all(n != number for n, _ in out):
+            out.append((number, url))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def threads_for_pr(number: int, *, timeout: float = 3.0) -> list[dict[str, Any]]:
+    """Hub's threads for PR `number`. Raises when Hub cannot answer."""
+    return list(request("GET", f"/api/session-threads?pr={int(number)}", timeout=timeout).get("threads") or [])
+
+
+def pr_is_new_and_open(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 5.0) -> bool:
+    """True when the PR is OPEN and was created less than PR_SEND_MAX_AGE_S ago."""
+    from datetime import datetime, timezone
+    out = _run(["gh", "pr", "view", ref, "--json", "state,createdAt"], cwd=cwd, timeout=timeout)
+    try:
+        data = json.loads(out or "{}")
+        created = datetime.fromisoformat(str(data.get("createdAt")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    age = (datetime.now(timezone.utc) - created).total_seconds()
+    return data.get("state") == "OPEN" and 0 <= age <= PR_SEND_MAX_AGE_S
 
 
 RECEIPT_THREAD_RE = re.compile(r"\bthread ([A-Za-z0-9_-]{6,})")

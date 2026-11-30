@@ -132,14 +132,25 @@ def _expiry_epoch(expires_at: str) -> float:
 
 
 def token() -> str:
+    """An installation token for the repo (_repo()). The cache holds one entry per repo, so a token minted
+    for one repo is never served for another (an installation token covers only its installation)."""
+    repo = _repo()
+    cache: dict = {}
     if CACHE.exists():
-        c = json.loads(CACHE.read_text())
-        if c["expires_at"] - time.time() > 300:
+        try:
+            cache = json.loads(CACHE.read_text())
+        except ValueError:
+            cache = {}
+        if not isinstance(cache, dict) or "token" in cache:   # the old single-entry format: start over
+            cache = {}
+        c = cache.get(repo)
+        if isinstance(c, dict) and c.get("expires_at", 0) - time.time() > 300:
             return c["token"]
-    inst = _call("GET", f"/repos/{_repo()}/installation", token=_app_jwt())
+    inst = _call("GET", f"/repos/{repo}/installation", token=_app_jwt())
     t = _call("POST", f"/app/installations/{inst['id']}/access_tokens", token=_app_jwt())
-    exp = _expiry_epoch(t["expires_at"])
-    _write_private(CACHE, json.dumps({"token": t["token"], "expires_at": exp}))
+    cache = {k: v for k, v in cache.items() if isinstance(v, dict) and v.get("expires_at", 0) > time.time()}
+    cache[repo] = {"token": t["token"], "expires_at": _expiry_epoch(t["expires_at"])}
+    _write_private(CACHE, json.dumps(cache))
     return t["token"]
 
 

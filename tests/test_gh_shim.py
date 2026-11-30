@@ -1,6 +1,8 @@
 """gh shim: bot token only inside Claude Code sessions with no token already set, never for user-only subcommands
 (even after global flags); hooks still match. Also the token script's repo lookup, expiry math and errors."""
 import os, stat, subprocess, sys
+
+import pytest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -119,11 +121,11 @@ def test_a_cached_token_is_served_without_pyjwt(tmp_path):
     # PyJWT is imported only when a token is minted. Block it (sys.modules['jwt'] = None) and serve from cache.
     import json, time
     (tmp_path / "app.json").write_text(json.dumps({"id": 1, "slug": "s"}))
-    (tmp_path / "token.json").write_text(json.dumps({"token": "CACHED", "expires_at": time.time() + 3600}))
+    (tmp_path / "token.json").write_text(json.dumps({"o/r": {"token": "CACHED", "expires_at": time.time() + 3600}}))
     code = ("import sys, runpy; sys.modules['jwt'] = None; sys.argv = ['bot', 'token']; "
             f"runpy.run_path({str(ROOT / 'scripts' / 'github_app_bot.py')!r}, run_name='__main__')")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                       env={**os.environ, "ORION_GITHUB_APP_DIR": str(tmp_path)})
+                       env={**os.environ, "ORION_GITHUB_APP_DIR": str(tmp_path), "ORION_GITHUB_APP_REPO": "o/r"})
     assert r.stdout.strip() == "CACHED", r.stderr
 
 
@@ -205,3 +207,90 @@ def test_token_files_are_private_from_creation(tmp_path):
     assert p.read_text() == "x" and (p.stat().st_mode & 0o777) == 0o600
     p.chmod(0o644); m._write_private(p, "y")
     assert p.read_text() == "y" and (p.stat().st_mode & 0o777) == 0o600
+
+
+# --- review of #4065: whole-argv -R, fail closed on writes, cache per repo, installer drift check ----
+
+def _nobot(tmp_path, args, **env):
+    bot = tmp_path / "nobot.py"; bot.write_text("import sys\nprint('down', file=sys.stderr)\nraise SystemExit(1)\n")
+    real = tmp_path / "real_gh"; real.write_text('#!/bin/sh\necho "ran token=$GH_TOKEN"\n'); real.chmod(0o755)
+    base = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDECODE": "1", "ORION_REAL_GH": str(real),
+            "ORION_GH_BOT_SCRIPT": str(bot)}
+    base.update(env)
+    return subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), *args], env=base, capture_output=True, text=True)
+
+
+def test_repo_flag_anywhere_reaches_the_token_script(tmp_path):
+    py = tmp_path / "py_repo"; py.write_text('#!/bin/sh\necho "R$ORION_GITHUB_APP_REPO"\n'); py.chmod(0o755)
+    assert "token=Rother/repo" in _run(tmp_path, ["pr", "create", "--fill", "-R", "other/repo"], CLAUDECODE="1",
+                                       ORION_GH_BOT_PYTHON=str(py))
+    assert "token=Rx/y" in _run(tmp_path, ["pr", "list", "--repo=x/y"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(py))
+
+
+def test_user_only_subcommand_with_repo_after_it_still_skips_bot(tmp_path):
+    assert "token= " in _run(tmp_path, ["project", "list", "-R", "o/r"], CLAUDECODE="1")
+
+
+@pytest.mark.parametrize("args", [
+    ["pr", "create", "--draft", "--fill"], ["-R", "o/r", "pr", "create", "--fill"], ["pr", "comment", "12", "-b", "x"],
+    ["issue", "create", "-t", "x"], ["pr", "ready", "12"], ["pr", "merge", "12"],
+    ["api", "-X", "POST", "/repos/o/r/pulls"], ["api", "--method=PATCH", "/repos/o/r/pulls/1"], ["api", "-XDELETE", "/x"],
+    ["api", "/repos/o/r/issues", "-f", "title=x"],
+])
+def test_a_write_without_a_bot_token_is_refused(tmp_path, args):
+    r = _nobot(tmp_path, args)
+    assert r.returncode == 3 and "REFUSED" in r.stderr and "ORION_GH_AS_USER=1" in r.stderr and "ran" not in r.stdout
+
+
+@pytest.mark.parametrize("args", [["pr", "list"], ["pr", "view", "12"], ["api", "/repos/o/r/pulls"],
+                                  ["api", "-X", "GET", "/repos/o/r/pulls", "-f", "state=open"], ["issue", "list"]])
+def test_a_read_without_a_bot_token_warns_and_runs_as_juniper(tmp_path, args):
+    r = _nobot(tmp_path, args)
+    assert r.returncode == 0 and "WARNING" in r.stderr and "ran token=" in r.stdout
+
+
+def test_the_escape_hatch_writes_as_juniper(tmp_path):
+    r = _nobot(tmp_path, ["pr", "create", "--fill"], ORION_GH_AS_USER="1")
+    assert r.returncode == 0 and "ran token=" in r.stdout and r.stderr == ""
+
+
+def test_shim_carries_a_version_marker():
+    assert (ROOT / "scripts" / "gh_shim.sh").read_text().splitlines()[1].startswith("# orion-gh-shim: ")
+
+
+def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
+    binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_text("#!/bin/sh\nold shim\n")
+    inode = (binp / "gh").stat().st_ino
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app)}
+    inst = str(ROOT / "scripts" / "install_gh_shim.sh")
+    chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
+    assert chk.returncode == 1 and "DRIFT" in chk.stderr
+    r = subprocess.run(["sh", inst], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    # Same inode: a single-file bind mount (Hub, harness-governor: /usr/local/bin/gh) sees the new text.
+    assert (binp / "gh").stat().st_ino == inode
+    assert (binp / "gh").read_bytes() == (ROOT / "scripts" / "gh_shim.sh").read_bytes()
+    chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
+    assert chk.returncode == 0 and "installed: # orion-gh-shim:" in chk.stdout
+
+
+def test_token_cache_is_per_repo(tmp_path, monkeypatch):
+    import json, time
+    m = _bot_module()
+    monkeypatch.setattr(m, "CACHE", tmp_path / "token.json")
+    minted = []
+    def fake_call(method, path, token=None, body=None):
+        if path.endswith("/installation"):
+            return {"id": path}
+        minted.append(path)
+        return {"token": f"T{len(minted)}", "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))}
+    monkeypatch.setattr(m, "_call", fake_call)
+    monkeypatch.setattr(m, "_app_jwt", lambda: "jwt")
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "a/one")
+    assert m.token() == "T1" and m.token() == "T1"
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "b/two")
+    assert m.token() == "T2"   # never the first repo's token
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "a/one")
+    assert m.token() == "T1" and len(minted) == 2
+    assert set(json.loads((tmp_path / "token.json").read_text())) == {"a/one", "b/two"}

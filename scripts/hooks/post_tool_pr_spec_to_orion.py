@@ -3,8 +3,11 @@
 the session Hub's receipt. Every pull request is sent (Juniper 2026-11-25: "all submitted prs get
 orion's review").
 
-Fires only for `gh pr create` whose output holds the pull request's URL (so `--help`, a dry run or a
-failed create send nothing). POSTs the PR's design spec files (docs/superpowers/specs/*.md) and its
+Fires on any Bash call whose output holds a pull request's URL, whatever the command looked like
+(a wrapper such as scripts/gh_bot.sh, `sh -c`, `gh api`, a make target). It sends the PR when Hub has no
+thread for it yet and either the command was `gh pr create` or the PR is open and less than an hour old
+(ORION_PR_SEND_MAX_AGE_S). A PR that already has a thread is never sent again. `--help`, a dry run or a
+failed create print no PR URL and send nothing. Hub's own backfill (#4066) is the second net. POSTs the PR's design spec files (docs/superpowers/specs/*.md) and its
 code diff (every other file, `gh pr diff`) to Hub (ORION_HUB_URL, default http://localhost:8080). Hub
 holds the message and answers with a receipt; Orion reads it at the next round-up (every 15 min).
 
@@ -37,43 +40,58 @@ def main() -> None:
     except Exception:  # noqa: BLE001
         pass
     command = str((payload.get("tool_input") or {}).get("command") or "")
-    if "gh" not in command or "pr" not in command:
+    response = json.dumps(payload.get("tool_response") or "")
+    if "/pull/" not in response:
         return   # the cheap exit: almost every Bash call
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import orion_session_thread_lib as lib
 
-    if not lib.hooks_enabled() or not lib.PR_CREATE_RE.search(command):
+    if not lib.hooks_enabled():
         return
+    created = bool(lib.PR_CREATE_RE.search(command))
     try:
         session_id = lib.session_id_from(payload)
-        ident = lib.identity(session_id)
-        # The PR's own URL in the tool's output is the proof a PR was made (or already exists). Without
-        # it (`--help`, `--dry-run`, an echoed string, a failed create) nothing is sent.
-        found = lib.PR_URL_RE.search(json.dumps(payload.get("tool_response") or ""))
-        if not found:
-            lib.log(f"pr_spec_hook no_pr_url_in_output session={session_id}")
-            return
-        if "already exists" in json.dumps(payload.get("tool_response") or ""):
+        if created and "already exists" in response:
             # `gh pr create` on a branch that already has a PR: nothing new was opened. A re-send would add a
             # session turn (spending one of Orion's rounds) with nothing new in it.
             lib.log(f"pr_spec_hook pr_already_exists session={session_id}")
             return
-        ref = found.group(1)
-        pr = lib.pr_info(ref, cwd=ident["worktree"] or lib.REPO_ROOT, timeout=8.0)
-        if pr is None:
-            lib.log(f"pr_spec_hook pr_not_found ref={ref} session={session_id}")
+        urls = lib.pr_urls(response, limit=1 if created else 3)
+        if not urls:
+            lib.log(f"pr_spec_hook no_pr_url_in_output session={session_id}")
             return
-        message = lib.build_pr_message(pr, session_id=session_id, worktree=ident["worktree"], diff_timeout=8.0)
-        if message is None:
-            lib.log(f"pr_spec_hook nothing_to_send pr={pr['number']} session={session_id}")
-            return   # no spec, and gh gave no diff: nothing for Orion
-        resp = lib.send(message, timeout=5.0)
-        lib.log(f"pr_spec_hook sent pr={pr['number']} thread={(resp.get('thread') or {}).get('thread_id')}")
-        sys.stdout.write(json.dumps({"hookSpecificOutput": {
-            "hookEventName": "PostToolUse", "additionalContext": lib.receipt_line(resp)}}, ensure_ascii=False))
+        ident = None
+        receipts = []
+        for number, url in urls:
+            try:
+                if lib.threads_for_pr(number):
+                    continue   # Orion already has this PR: never send it twice
+            except Exception as exc:  # noqa: BLE001 -- Hub down: only a fresh create is worth trying
+                if not created:
+                    lib.log(f"pr_spec_hook thread_lookup_failed pr={number} err={type(exc).__name__}")
+                    continue
+            if ident is None:
+                ident = lib.identity(session_id)
+            cwd = ident["worktree"] or lib.REPO_ROOT
+            if not created and not lib.pr_is_new_and_open(url, cwd=cwd, timeout=5.0):
+                continue   # an old or closed PR seen in some output: Hub's backfill owns those
+            pr = lib.pr_info(url, cwd=cwd, timeout=8.0)
+            if pr is None:
+                lib.log(f"pr_spec_hook pr_not_found ref={url} session={session_id}")
+                continue
+            message = lib.build_pr_message(pr, session_id=session_id, worktree=ident["worktree"], diff_timeout=8.0)
+            if message is None:
+                lib.log(f"pr_spec_hook nothing_to_send pr={pr['number']} session={session_id}")
+                continue   # no spec, and gh gave no diff: nothing for Orion
+            resp = lib.send(message, timeout=5.0)
+            how = "create" if created else "url"
+            lib.log(f"pr_spec_hook sent pr={pr['number']} via={how} thread={(resp.get('thread') or {}).get('thread_id')}")
+            receipts.append(lib.receipt_line(resp))
+        if receipts:
+            sys.stdout.write(json.dumps({"hookSpecificOutput": {
+                "hookEventName": "PostToolUse", "additionalContext": "\n".join(receipts)}}, ensure_ascii=False))
     except Exception as exc:  # noqa: BLE001 -- Hub down, old Hub, no gh: silent for the session
         lib.log(f"pr_spec_hook failed err={type(exc).__name__}: {str(exc)[:200]}")
-
 
 if __name__ == "__main__":
     try:

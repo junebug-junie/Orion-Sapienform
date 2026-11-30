@@ -70,15 +70,14 @@ Answered by investigation, not asked:
   `orion_scope.temporal_self_event` first. That view has SELECT, all 16 columns the dossier needs, and every
   row (80,500 rows, 33 kinds at check time). It hides `payload_json.arm` except on self-inquiry curiosity
   runs: the blind-experiment mask. Per-hop grants, checked live: `gpu_pool_events`,
-  `cockpit_turn_sighting`, `experience_use`, `durable_run_workflow` readable; `reading_durable_turn`,
-  `temporal_self_arc`, `substrate_action_outcomes` **not** readable. So `dig sky` can open the GPU-wait
-  example, but its "which reading run" hop comes back as a gap until that grant exists (#4033).
+  `cockpit_turn_sighting`, `experience_use`, `durable_run_workflow` readable. `reading_durable_turn` and
+  `temporal_self_arc` were not, and are granted since 2026-11-30 (#4033, PR #4036, applied live).
+  `substrate_action_outcomes` is readable through the view `orion_scope.substrate_action_outcomes`, which
+  leaves out `arm` (a randomized-holdback experiment arm) (#4012). The resolver queries that view.
 
 For Juniper (each has a recommendation; nothing below blocks Patch 1):
 
-1. **Grant `orion_readonly` SELECT on `reading_durable_turn` and `temporal_self_arc` (#4033), and on
-   `substrate_action_outcomes` (#4012)?** Recommend yes, as `orion_scope` views if a column needs masking.
-   `temporal_self_event` needs no grant (see above).
+1. ~~Grants for the hop tables~~ **Decided 2026-11-30: yes.** Applied live (PR #4036). Closed #4033, #4012.
 2. **Ask Orion: fill the chat box, or send at once?** Recommend fill. You see and edit the block first.
 3. **Does asking count as Orion using that experience (`record_use`, a gold arc on the sky)?** Recommend:
    only when Orion's turn opens it with `dig sky`, so the arc means "Orion looked", not "Juniper pasted".
@@ -242,7 +241,7 @@ orion/harness/... chat tool note                             one line (Patch 3)
 services/orion-hub/README.md, orion/dig/README.md            docs
 ```
 
-No env keys. No bus channels. No migration. Grants for unreadable hop tables: #4033, #4012.
+No env keys. No bus channels. No migration. Hop-table grants are done (PR #4036).
 
 ## Non-goals
 

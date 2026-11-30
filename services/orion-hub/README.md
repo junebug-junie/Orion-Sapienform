@@ -465,8 +465,9 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   Any PR with no thread gets the thread the hook would have sent: same spec files and code diff
   (`orion/session_threads/pr_message.py`, shared with the hook), with a first line that says why it is late
   (`meta.backfill_reason`: `missed_intake` or `merged_before_review`; the prompt labels it). A PR younger
-  than 10 minutes is left to its hook. At most 3 per run, oldest first. A PR that has a thread is never
-  touched, so a closed thread is never reopened. After that it is a normal thread: same round-up, same
+  than 10 minutes is left to its hook. At most 3 per run, oldest first; a PR whose GitHub reads fail 3
+  runs is skipped until Hub restarts, so it never blocks newer ones. A PR that has a thread is never
+  touched (also when a hook's thread lands mid-run), so a closed thread is never reopened. After that it is a normal thread: same round-up, same
   3 rounds, comments only on open PRs. Failures are logged (`session_pr_backfill_*`); the round-up goes on.
   `GET /api/debug/session-threads` shows `backfill.last_run`.
 - **Lookup by PR.** `GET /api/session-threads?pr=<n>` returns that pull request's thread (the draft

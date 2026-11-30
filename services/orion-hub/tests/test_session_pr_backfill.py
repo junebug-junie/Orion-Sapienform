@@ -43,8 +43,9 @@ class _Client:
 class FakeReader:
     """GitHub for the backfill: ``prs`` as candidate_prs returns them; every PR has one code file and one spec."""
 
-    def __init__(self, prs, *, ready=None, fail_list=False, fail_files=()):
+    def __init__(self, prs, *, ready=None, fail_list=False, fail_files=(), on_files=None):
         self.prs = list(prs)
+        self.on_files = on_files
         self._ready = ready
         self.fail_list = fail_list
         self.fail_files = set(fail_files)
@@ -57,14 +58,17 @@ class FakeReader:
     def client(self):
         return _Client()
 
-    async def candidate_prs(self, client):
+    async def candidate_prs(self, client, closed_since=None):
         self.list_calls += 1
+        self.closed_since = closed_since
         if self.fail_list:
             raise RuntimeError("github down")
         return [dict(p) for p in self.prs]
 
     async def files(self, client, number):
         self.file_calls.append(number)
+        if self.on_files is not None:
+            await self.on_files(number)
         if number in self.fail_files:
             raise RuntimeError("files 500")
         return [{"path": "services/x.py", "additions": 1, "deletions": 1},
@@ -146,6 +150,49 @@ def test_never_two_threads_for_one_pr_and_a_hook_thread_is_never_touched(mode, m
             assert (await thread_of(w, n))["thread_id"] == before[n]["thread_id"]
         _, turns = await state(w, before[4046]["thread_id"])
         assert [t["speaker"] for t in turns] == ["session", "hub"]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_thread_a_hook_opens_while_the_backfill_reads_github_wins(mode, monkeypatch):
+    async def scenario(w):
+        async def hook_lands(number):   # the hook (or a hand send) gets there while the run reads GitHub
+            await send_pr(w, pr=number, session="sess-A", branch="fix/thing-4046")
+
+        with_backfill(w, FakeReader([pr(w.clock.now, 4046)], on_files=hook_lands))
+        tick = await w.loop.tick()
+        assert tick["backfill"]["sent"] == []
+        thread = await thread_of(w, 4046)
+        assert thread["session_id"] == "sess-A" and thread["worktree"] == "/wt/a" and thread["status"] == "held"
+        _, turns = await state(w, thread["thread_id"])
+        assert [t["speaker"] for t in turns] == ["session", "hub"] and not turns[0]["meta"].get("backfill")
+        # The store's own guard (the race past intake's precheck): create_only never touches an existing thread.
+        got = await srl.add_message(w.pool, thread_id=None, source_ref="pr:4046", kind="pr_spec", title="late",
+                                    session_id=bfm.SESSION_ID, session_name=None, worktree=None, branch="x",
+                                    pr_number=4046, pr_url=None, spec_paths=[], body="b", meta={},
+                                    receipt=lambda tid: "r", create_only=True)
+        assert got is None
+        again, turns2 = await state(w, thread["thread_id"])
+        assert again["session_id"] == "sess-A" and again["branch"] == "fix/thing-4046" and len(turns2) == 2
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_closed_thread_is_never_reopened(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w, pr=4046))["thread"]["thread_id"]
+        if w.store is not None:
+            w.store.threads[tid]["status"] = "closed"
+        else:
+            await w.pool.execute("UPDATE orion_session_thread SET status = 'closed' WHERE thread_id = $1", tid)
+        loop = w.make_loop()
+        got = await loop.intake(session_id=bfm.SESSION_ID, title="t", body="late", pr_number=4046,
+                                backfill_reason="missed_intake")
+        assert got["thread_exists"] is True
+        thread, turns = await state(w, tid)
+        assert thread["status"] == "closed" and len(turns) == 2
 
     run(mode, monkeypatch, scenario)
 
@@ -263,6 +310,25 @@ def test_failures_are_soft_and_the_roundup_goes_on(mode, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_a_pr_that_keeps_failing_never_blocks_newer_ones(mode, monkeypatch):
+    async def scenario(w):
+        now = w.clock.now
+        reader = FakeReader([pr(now, 101, age=timedelta(hours=5)), pr(now, 102, age=timedelta(hours=1))],
+                            fail_files={101})
+        bf = bfm.PrBackfill(reader=reader, max_per_run=1, clock=w.clock)
+        out = await bf.run(w.loop, w.pool)
+        assert [s["pr"] for s in out["sent"]] == [102] and out["errors"] == 1
+        for _ in range(bfm.MAX_PR_FAILURES):
+            out = await bf.run(w.loop, w.pool)
+        assert out["given_up"] == [101]
+        calls = len(reader.file_calls)
+        await bf.run(w.loop, w.pool)
+        assert len(reader.file_calls) == calls   # given up: GitHub is not read for it again
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_a_full_hub_stops_the_run_and_the_next_run_tries_again(mode, monkeypatch):
     async def scenario(w):
         monkeypatch.setattr(core, "MAX_HELD_THREADS", 1)
@@ -277,7 +343,7 @@ def test_a_full_hub_stops_the_run_and_the_next_run_tries_again(mode, monkeypatch
 
 def test_a_slow_github_is_cut_at_the_run_budget(monkeypatch):
     class Slow(FakeReader):
-        async def candidate_prs(self, client):
+        async def candidate_prs(self, client, closed_since=None):
             await asyncio.sleep(5)
 
     monkeypatch.setattr(bfm, "RUN_BUDGET_SEC", 0.05)
@@ -341,6 +407,33 @@ def test_github_reader_reads_prs_files_diff_and_spec_text(monkeypatch):
     assert bfm.GitHubPrReader("o/r", token_provider=lambda: "").ready() == "no_token"
     assert bfm.GitHubPrReader("../evil", token_provider=lambda: "tok").ready() == "bad_repo"
     assert reader.ready() is None
+
+
+def test_closed_prs_are_paged_until_the_merged_window(monkeypatch):
+    import httpx
+
+    pages = []
+    recent, old = "2026-11-30T06:00:00Z", "2026-11-20T06:00:00Z"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.params["state"] == "open":
+            return httpx.Response(200, json=[])
+        page = int(request.url.params["page"])
+        pages.append(page)
+        stamp = recent if page == 1 else old
+        return httpx.Response(200, json=[{"number": page * 1000 + i, "state": "closed", "head": {},
+                                          "created_at": stamp, "updated_at": stamp} for i in range(100)])
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    reader = bfm.GitHubPrReader("o/r", token_provider=lambda: "tok")
+
+    async def go():
+        async with reader.client() as client:
+            return await reader.candidate_prs(client, closed_since=datetime(2026, 11, 28, tzinfo=timezone.utc))
+
+    prs = asyncio.run(go())
+    assert pages == [1, 2] and len(prs) == 200   # page 2 already reached past the window: no page 3
 
 
 # --- the shared message ------------------------------------------------------------------------

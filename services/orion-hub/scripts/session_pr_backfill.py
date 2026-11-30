@@ -39,8 +39,12 @@ REASON_MISSED = "missed_intake"
 REASON_MERGED = "merged_before_review"
 _REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
 _MAX_FILE_PAGES = 3
-# One run's whole budget (GitHub reads included): it runs inside the round-up tick.
-RUN_BUDGET_SEC = 120.0
+# One run's whole budget (GitHub reads included): it runs on the round-up tick.
+RUN_BUDGET_SEC = 60.0
+# A PR whose GitHub reads failed this many runs is skipped until Hub restarts (logged each time it fails).
+MAX_PR_FAILURES = 3
+# Closed PRs are listed newest-updated first, 100 a page; pages are read until one is older than the window.
+_MAX_CLOSED_PAGES = 3
 
 
 def _parse_time(value: Any) -> Optional[datetime]:
@@ -88,15 +92,21 @@ class GitHubPrReader:
 
         return httpx.AsyncClient(timeout=self.timeout_sec)
 
-    async def candidate_prs(self, client) -> List[Dict[str, Any]]:
-        """Open pull requests and recently closed ones (newest 100 of each), as
-        ``{number, title, url, branch, head_sha, created_at, merged_at, state}``."""
+    async def candidate_prs(self, client, *, closed_since: Optional[datetime] = None) -> List[Dict[str, Any]]:
+        """Open pull requests (newest 100) and closed ones updated since ``closed_since`` (up to 300), as
+        ``{number, title, url, branch, head_sha, created_at, updated_at, merged_at, state}``."""
         out: List[Dict[str, Any]] = []
-        for params in ({"state": "open", "per_page": 100, "sort": "created", "direction": "desc"},
-                       {"state": "closed", "per_page": 100, "sort": "updated", "direction": "desc"}):
+        pages = [({"state": "open", "per_page": 100, "sort": "created", "direction": "desc"}, 1)] + [
+            ({"state": "closed", "per_page": 100, "sort": "updated", "direction": "desc", "page": p}, p)
+            for p in range(1, _MAX_CLOSED_PAGES + 1)]
+        for params, page in pages:
+            if page > 1 and (closed_since is None or not out or out[-1].get("updated_at") is None
+                             or out[-1]["updated_at"] < closed_since):
+                break   # the last closed page already reached past the window (or the window is unknown)
             resp = await self._get(client, "/pulls", params=params)
             resp.raise_for_status()
-            for pull in resp.json() or []:
+            rows = resp.json() or []
+            for pull in rows:
                 if not isinstance(pull, dict) or not pull.get("number"):
                     continue
                 head = pull.get("head") or {}
@@ -104,7 +114,10 @@ class GitHubPrReader:
                             "url": str(pull.get("html_url") or ""), "branch": str(head.get("ref") or ""),
                             "head_sha": str(head.get("sha") or ""), "state": str(pull.get("state") or ""),
                             "created_at": _parse_time(pull.get("created_at")),
+                            "updated_at": _parse_time(pull.get("updated_at")),
                             "merged_at": _parse_time(pull.get("merged_at"))})
+            if params["state"] == "closed" and len(rows) < 100:
+                break
         return out
 
     async def files(self, client, number: int) -> List[Dict[str, Any]]:
@@ -118,6 +131,8 @@ class GitHubPrReader:
                      "deletions": int(f.get("deletions") or 0)} for f in rows if isinstance(f, dict)]
             if len(rows) < 100:
                 break
+        else:
+            logger.info("session_pr_backfill_file_list_cut pr=%s files=%s", number, len(out))
         return out
 
     async def diff(self, client, number: int) -> Optional[str]:
@@ -164,10 +179,12 @@ class PrBackfill:
         self.enabled = enabled
         self.interval_sec = max(60.0, float(interval_sec))
         self.max_per_run = max(1, int(max_per_run))
-        self.merged_hours = float(merged_hours)
-        self.open_max_age_days = float(open_max_age_days)
+        # At least an hour / a day: a zero here would silently switch half the backfill off.
+        self.merged_hours = max(1.0, float(merged_hours))
+        self.open_max_age_days = max(1.0, float(open_max_age_days))
         self._clock = clock
         self._last_run_at: Optional[datetime] = None
+        self._failures: Dict[int, int] = {}
         self.last_run: Dict[str, Any] = {}
 
     def due(self) -> bool:
@@ -211,7 +228,7 @@ class PrBackfill:
             return {"skipped": why}
         now = self._clock()
         async with self.reader.client() as client:
-            prs = await self.reader.candidate_prs(client)
+            prs = await self.reader.candidate_prs(client, closed_since=now - timedelta(hours=self.merged_hours))
             wanted = {}
             for pr in prs:
                 reason = self.reason_for(pr, now)
@@ -223,12 +240,21 @@ class PrBackfill:
             missing = sorted((n for n in wanted if n not in have), key=lambda n: (wanted[n][0]["created_at"], n))
             sent: List[Dict[str, Any]] = []
             errors = 0
-            for number in missing[: self.max_per_run]:
+            attempts = 0
+            for number in missing:
+                # A PR that keeps failing is skipped after MAX_PR_FAILURES runs (until Hub restarts), and one
+                # run tries at most 2 x max_per_run PRs: a failing old PR never blocks every newer one.
+                if len(sent) >= self.max_per_run or attempts >= 2 * self.max_per_run:
+                    break
+                if self._failures.get(number, 0) >= MAX_PR_FAILURES:
+                    continue
+                attempts += 1
                 pr, reason = wanted[number]
                 try:
                     message = await self._message(client, pr, reason)
                     if message is None:
                         logger.info("session_pr_backfill_empty pr=%s", number)
+                        self._failures[number] = MAX_PR_FAILURES   # nothing to send will not change
                         continue
                     result = await loop.intake(**message, backfill_reason=reason)
                 except ValueError as exc:   # session_roundup_loop.IntakeRefused
@@ -242,13 +268,19 @@ class PrBackfill:
                     logger.warning("session_pr_backfill_pr_failed pr=%s err=%s:%s", number, type(exc).__name__,
                                    str(exc)[:200])
                     errors += 1
+                    self._failures[number] = self._failures.get(number, 0) + 1
                     continue
                 thread = (result or {}).get("thread") or {}
-                logger.info("session_pr_backfill_sent pr=%s reason=%s thread=%s duplicate=%s", number, reason,
-                            thread.get("thread_id"), bool((result or {}).get("duplicate")))
+                if (result or {}).get("thread_exists"):
+                    # A hook or a hand send opened the thread while this run read GitHub: theirs stands.
+                    logger.info("session_pr_backfill_thread_exists pr=%s", number)
+                    continue
+                logger.info("session_pr_backfill_sent pr=%s reason=%s thread=%s", number, reason,
+                            thread.get("thread_id"))
                 sent.append({"pr": number, "reason": reason, "thread_id": thread.get("thread_id")})
         return {"checked": len(prs), "missing": len(missing), "sent": sent, "errors": errors,
-                "left": max(0, len(missing) - len(sent))}
+                "left": max(0, len(missing) - len(sent)), "given_up": sorted(n for n in missing
+                                                                         if self._failures.get(n, 0) >= MAX_PR_FAILURES)}
 
     async def _message(self, client, pr: Dict[str, Any], reason: str) -> Optional[Dict[str, Any]]:
         number = int(pr["number"])

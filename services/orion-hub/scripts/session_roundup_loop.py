@@ -156,8 +156,12 @@ async def intake_precheck(pool, *, thread_id: Optional[str], source_ref: str) ->
 async def add_message(pool, *, thread_id: Optional[str], source_ref: str, kind: str, title: str, session_id: str,
                       session_name: Optional[str], worktree: Optional[str], branch: Optional[str],
                       pr_number: Optional[int], pr_url: Optional[str], spec_paths: List[str], body: str,
-                      meta: Dict[str, Any], receipt: Callable[[str], str]) -> Optional[Dict[str, Any]]:
+                      meta: Dict[str, Any], receipt: Callable[[str], str],
+                      create_only: bool = False) -> Optional[Dict[str, Any]]:
     """One session message and Hub's receipt for it, in one transaction.
+
+    ``create_only`` (Hub's backfill): only a NEW thread; None when ``source_ref`` already has one (a hook
+    or a hand send got there first), so an existing thread is never re-held or re-owned.
 
     ``thread_id`` given: a turn on that thread (None when it does not exist). Otherwise the thread
     for ``source_ref``, created when new. The thread goes back to ``held`` (a thread in a submitted
@@ -176,14 +180,17 @@ async def add_message(pool, *, thread_id: Optional[str], source_ref: str, kind: 
                     "INSERT INTO orion_session_thread (thread_id, source_ref, kind, title, session_id, session_name, "
                     "worktree, branch, pr_number, pr_url, spec_paths) "
                     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb) "
+                    + ("ON CONFLICT (source_ref) DO NOTHING " if create_only else
                     "ON CONFLICT (source_ref) DO UPDATE SET title = EXCLUDED.title, session_id = EXCLUDED.session_id, "
                     "session_name = EXCLUDED.session_name, worktree = EXCLUDED.worktree, branch = EXCLUDED.branch, "
                     "pr_url = EXCLUDED.pr_url, spec_paths = EXCLUDED.spec_paths, "
                     "status = CASE WHEN orion_session_thread.status = 'reading' THEN 'reading' ELSE 'held' END, "
-                    "status_reason = NULL, roundup_failures = 0, updated_at = now() "
-                    f"RETURNING {_THREAD_COLUMNS}",
+                    "status_reason = NULL, roundup_failures = 0, updated_at = now() ")
+                    + f"RETURNING {_THREAD_COLUMNS}",
                     _new_id(), source_ref, kind, title, session_id, session_name, worktree, branch, pr_number,
                     pr_url, json.dumps(spec_paths))
+                if rec is None:   # create_only and the thread exists: nothing written
+                    return None
             thread = _thread(rec)
             turn = _turn(await conn.fetchrow(
                 "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, session_id, meta, created_at) "
@@ -690,6 +697,10 @@ class SessionRoundupLoop:
         existing = before["thread"]
         if thread_id and existing is None:
             return None
+        create_only = bool(backfill_reason)
+        if create_only and (existing is not None or thread_id):
+            # Hub's backfill only ever opens a NEW thread: a thread a session made is never re-held or re-owned.
+            return {"thread": existing, "turn": None, "receipt": None, "duplicate": True, "thread_exists": True}
         now = self._clock()
         next_at = core.next_roundup_at(now, self.interval_sec)
         if existing is not None and before["last_digest"] == digest:
@@ -714,8 +725,11 @@ class SessionRoundupLoop:
             receipt=lambda tid: core.receipt_text(thread_id=tid, next_at=next_at, roundup_enabled=self.enabled,
                                                   cut_notes=notes, tz_name=self.tz_name,
                                                   answer_phase=bool(before["answer_phase"]),
-                                                  reading_now=bool(existing and existing["status"] == core.STATUS_READING)))
+                                                  reading_now=bool(existing and existing["status"] == core.STATUS_READING)),
+            create_only=create_only)
         if result is None:
+            if create_only:   # a hook's thread appeared after the precheck: it wins, nothing was written
+                return {"thread": None, "turn": None, "receipt": None, "duplicate": True, "thread_exists": True}
             return None
         thread = result["thread"]
         self._push_turn(thread, result["turn"])
@@ -745,11 +759,12 @@ class SessionRoundupLoop:
             return self.last_tick
         async with self._lock:
             result = await self._tick(pool)
-            if self._backfill is not None:
-                # After the round's step: a PR found now waits for the next bucket like any new message.
-                backfilled = await self._backfill.maybe_run(self, pool)
-                if backfilled is not None:
-                    result = {**result, "backfill": backfilled}
+        if self._backfill is not None:
+            # After the round's step and outside its lock (GitHub reads take seconds; intake takes no lock).
+            # A PR found now waits for the next bucket like any new message.
+            backfilled = await self._backfill.maybe_run(self, pool)
+            if backfilled is not None:
+                result = {**result, "backfill": backfilled}
         self.last_tick = {"at": self._clock().isoformat(), **result}
         return self.last_tick
 

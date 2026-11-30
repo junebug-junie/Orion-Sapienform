@@ -71,7 +71,9 @@ class FakeStore:
         return out
 
     async def add_message(self, pool, *, thread_id, source_ref, kind, title, session_id, session_name, worktree, branch,
-                          pr_number, pr_url, spec_paths, body, meta, receipt):
+                          pr_number, pr_url, spec_paths, body, meta, receipt, create_only=False):
+        if create_only and not thread_id and any(t["source_ref"] == source_ref for t in self.threads.values()):
+            return None
         if thread_id:
             thread = self.threads.get(thread_id)
             if thread is None:

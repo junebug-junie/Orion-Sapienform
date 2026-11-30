@@ -28,8 +28,12 @@ SPEC_GLOB_RE = re.compile(r"^docs/superpowers/specs/[^/]+\.md$")
 PR_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 # `gh pr create`, as a command of its own: at the start, or after a shell separator / env assignment.
 # `rtk` is this host's CLI proxy: a rewritten command reads `rtk gh pr create`.
+# gh wrappers count as gh: any path whose last part is gh, gh.real (the real binary behind scripts/gh_shim.sh)
+# or gh_bot.sh, also run as `sh X` / `bash X`. Global -R/--repo may come before `pr`. #4046 was opened with
+# scripts/gh_bot.sh, this regex missed it, and Orion never got it (Refs #4062).
 PR_CREATE_RE = re.compile(
-    r"(?:^|[;&|(\n]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rtk\s+(?:proxy\s+)?)?gh\s+pr\s+create\b")
+    r"(?:^|[;&|(\n]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rtk\s+(?:proxy\s+)?)?(?:(?:ba)?sh\s+)?"
+    r"(?:[^\s;&|()'\"]*/)?(?:gh|gh\.real|gh_bot\.sh)\s+(?:(?:-R|--repo)\s+\S+\s+|--repo=\S+\s+)*pr\s+create\b")
 MAX_SPEC_FILES = 5
 # A code diff is sent for every PR's non-spec files. Hub cuts it at 40,000 characters and says so.
 WIRE_DIFF_MAX_CHARS = 200000

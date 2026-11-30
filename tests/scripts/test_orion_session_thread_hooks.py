@@ -159,6 +159,17 @@ def _bash(command, response="https://github.com/o/r/pull/3456\n"):
     "GH_TOKEN=abc gh pr create --fill",
     "rtk gh pr create --fill",
     "git push &&\ngh  pr   create --fill",
+    # gh wrappers and global flags (#4046 was opened with scripts/gh_bot.sh and never reached Orion; Refs #4062).
+    "scripts/gh_bot.sh pr create --draft --fill",
+    "./scripts/gh_bot.sh pr create --draft --fill",
+    "cd /wt && /mnt/scripts/Orion-Sapienform/scripts/gh_bot.sh pr create --draft --fill",
+    "sh scripts/gh_bot.sh pr create --fill",
+    "~/.local/bin/gh.real pr create --fill",
+    "gh.real pr create --fill",
+    "/usr/bin/gh pr create --fill",
+    "gh -R o/r pr create --fill",
+    "gh --repo o/r pr create --fill",
+    "gh --repo=o/r pr create --fill",
 ])
 def test_pr_create_commands_match(command):
     assert lib.PR_CREATE_RE.search(command)
@@ -168,6 +179,8 @@ def test_pr_create_commands_match(command):
     "gh pr view 12 --json files", "gh pr edit 12 --body x", "gh pr checks", "gh pr list",
     "echo 'run gh pr create later'", "rg 'gh pr create' scripts/", "git commit -m 'docs: gh pr create hook'",
     "gh issue create --title 'pr create fails'",
+    "echo 'scripts/gh_bot.sh pr create'", "scripts/gh_bot.sh pr view 12", "ghx pr create --fill",
+    "rg 'scripts/gh_bot.sh pr create' docs/",
 ])
 def test_other_commands_do_not_match(command):
     assert not lib.PR_CREATE_RE.search(command)
@@ -623,6 +636,12 @@ def _denied(proc):
     ("/usr/bin/gh pr create --fill", True),
     ("(gh pr create --fill)", True),
     ("git push &&\ngh pr create --fill", True),
+    # gh wrappers are gh too (Refs #4062).
+    ("scripts/gh_bot.sh pr create --fill", True),
+    ("scripts/gh_bot.sh pr create --draft --fill", False),
+    ("sh scripts/gh_bot.sh pr create --fill", True),
+    ("~/.local/bin/gh.real -R o/r pr create --fill", True),
+    ("echo 'scripts/gh_bot.sh pr create'", False),
 ])
 def test_pull_requests_open_as_drafts(command, refused):
     assert gate.undrafted_create(command) is refused
@@ -637,6 +656,8 @@ def test_pull_requests_open_as_drafts(command, refused):
     ("gh -R o/r pr ready 12", ["12"]),
     ("(gh pr ready 12)", ["12"]),
     ("cd /wt && rtk gh pr ready", [""]),
+    ("scripts/gh_bot.sh pr ready 12", ["12"]),
+    ("/home/u/.local/bin/gh.real -R o/r pr ready 12", ["12"]),
 ])
 def test_only_real_gh_pr_ready_commands_are_gated(command, ready):
     assert [gate.ready_target(c["args"]) for c in gate.gh_pr_commands(command) if c["verb"] == "ready"] == ready

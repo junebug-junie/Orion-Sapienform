@@ -1,4 +1,5 @@
-"""gh shim: bot token only inside Claude Code sessions, never for user-only subcommands; hooks still match."""
+"""gh shim: bot token only inside Claude Code sessions with no token already set, never for user-only subcommands
+(even after global flags); hooks still match. Also the token script's repo lookup, expiry math and errors."""
 import os, stat, subprocess, sys
 from pathlib import Path
 
@@ -33,6 +34,46 @@ def test_user_only_subcommands_skip_bot(tmp_path):
         assert "token= " in _run(tmp_path, [sub, "x"], CLAUDECODE="1")
 
 
+def test_global_flags_before_a_user_only_subcommand_still_skip_bot(tmp_path):
+    # Orion's review of #4046, finding 1: `gh -R o/r project list` got the bot token.
+    for args in (["-R", "o/r", "project", "list"], ["--repo", "o/r", "auth", "status"], ["--repo=o/r", "secret", "list"],
+                 ["-R", "o/r", "config", "get", "x"], ["--help"], []):
+        assert "token= " in _run(tmp_path, args, CLAUDECODE="1"), args
+
+
+def test_global_flags_before_a_bot_subcommand_still_get_bot(tmp_path):
+    for args in (["-R", "o/r", "pr", "create", "--fill"], ["--repo=o/r", "pr", "list"], ["-R", "project", "pr", "list"]):
+        assert "token=BOTTOKEN" in _run(tmp_path, args, CLAUDECODE="1"), args
+
+
+def test_an_injected_token_always_wins(tmp_path):
+    # Orion's lanes inject GH_TOKEN (a PAT for orion-sapienform); the shim never overwrites a token it did not mint.
+    assert "token=ORIONPAT" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", GH_TOKEN="ORIONPAT")
+    out = _run(tmp_path, ["pr", "list"], CLAUDECODE="1", GITHUB_TOKEN="ORIONPAT")
+    assert "BOTTOKEN" not in out
+
+
+def test_shim_falls_through_to_an_interpreter_that_works(tmp_path):
+    broken = tmp_path / "broken_py"; broken.write_text("#!/bin/sh\necho 'no jwt' >&2\nexit 3\n"); broken.chmod(0o755)
+    # ORION_GH_BOT_PYTHON fails (like a python3 without PyJWT); python3 on PATH succeeds.
+    assert "token=BOTTOKEN" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(broken))
+
+
+def test_orion_gh_bot_python_is_tried_first(tmp_path):
+    pick = tmp_path / "pick_py"; pick.write_text("#!/bin/sh\necho PICKED\n"); pick.chmod(0o755)
+    assert "token=PICKED" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(pick))
+
+
+def test_failed_token_warning_names_the_reason(tmp_path):
+    bot = tmp_path / "nojwt.py"
+    bot.write_text("import sys\nprint('github_app_bot: PyJWT is not installed', file=sys.stderr)\nraise SystemExit(3)\n")
+    real = tmp_path / "real_gh"; real.write_text('#!/bin/sh\necho ran\n'); real.chmod(0o755)
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), "pr", "list"], capture_output=True, text=True,
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDECODE": "1", "ORION_REAL_GH": str(real),
+                            "ORION_GH_BOT_SCRIPT": str(bot)})
+    assert "PyJWT" in r.stderr and "WARNING" in r.stderr and "ran" in r.stdout
+
+
 def test_failed_token_warns_and_runs(tmp_path):
     real = tmp_path / "real_gh"; real.write_text('#!/bin/sh\necho ran\n'); real.chmod(0o755)
     r = subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), "pr", "list"], capture_output=True, text=True,
@@ -44,3 +85,85 @@ def test_failed_token_warns_and_runs(tmp_path):
 def test_draft_gate_still_matches_plain_gh():
     import pr_draft_gate
     assert pr_draft_gate.gh_pr_commands("gh pr create --title x")[0]["verb"] == "create"
+
+
+# --- scripts/github_app_bot.py ---------------------------------------------------------------------
+
+def _bot_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("github_app_bot_t", ROOT / "scripts" / "github_app_bot.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+def test_bot_module_imports_without_pyjwt():
+    # PyJWT is imported only when a token is minted, so a cached token and --help work without it.
+    src = (ROOT / "scripts" / "github_app_bot.py").read_text()
+    assert "\nimport jwt" not in src
+    _bot_module()
+
+
+def test_expiry_is_utc_even_in_summer_dst(monkeypatch):
+    # Orion's review: mktime - timezone was one hour early for a June expiry under America/Denver.
+    import calendar, time
+    m = _bot_module()
+    monkeypatch.setenv("TZ", "America/Denver"); time.tzset()
+    try:
+        assert m._expiry_epoch("2026-06-15T12:00:00Z") == calendar.timegm((2026, 6, 15, 12, 0, 0, 0, 0, 0))
+        assert m._expiry_epoch("2026-11-15T12:00:00Z") == calendar.timegm((2026, 11, 15, 12, 0, 0, 0, 0, 0))
+    finally:
+        monkeypatch.delenv("TZ"); time.tzset()
+
+
+def test_repo_comes_from_env_or_git_remote_never_gh(monkeypatch, tmp_path):
+    m = _bot_module()
+    calls = []
+    real_run = m.subprocess.run
+    monkeypatch.setattr(m.subprocess, "run", lambda args, **kw: (calls.append(args), real_run(args, **kw))[1])
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "o/r")
+    assert m._repo() == "o/r" and calls == []
+    monkeypatch.delenv("ORION_GITHUB_APP_REPO")
+    for url in ("git@github.com:junebug-junie/Orion-Sapienform.git", "https://github.com/junebug-junie/Orion-Sapienform",
+                "ssh://git@github.com/junebug-junie/Orion-Sapienform.git"):
+        d = tmp_path / str(abs(hash(url))); d.mkdir()
+        real_run(["git", "init", "-q", str(d)], check=True)
+        real_run(["git", "-C", str(d), "remote", "add", "origin", url], check=True)
+        monkeypatch.chdir(d)
+        assert m._repo() == "junebug-junie/Orion-Sapienform", url
+    assert all(c[0] == "git" for c in calls)
+
+
+def test_repo_without_a_github_remote_names_the_fix(monkeypatch, tmp_path, capsys):
+    import pytest
+    m = _bot_module()
+    monkeypatch.delenv("ORION_GITHUB_APP_REPO", raising=False)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        m._repo()
+    assert e.value.code == 4 and "ORION_GITHUB_APP_REPO" in capsys.readouterr().err
+
+
+def test_missing_pyjwt_names_itself(monkeypatch, capsys):
+    import builtins, pytest
+    m = _bot_module()
+    real_import = builtins.__import__
+    def fake(name, *a, **kw):
+        if name == "jwt":
+            raise ImportError("no jwt")
+        return real_import(name, *a, **kw)
+    monkeypatch.setattr(builtins, "__import__", fake)
+    with pytest.raises(SystemExit) as e:
+        m._jwt_module()
+    assert e.value.code == 3 and "PyJWT" in capsys.readouterr().err
+
+
+def test_register_times_out_with_a_plain_message(monkeypatch, tmp_path, capsys):
+    import pytest
+    m = _bot_module()
+    monkeypatch.setattr(m, "APP_JSON", tmp_path / "app.json")
+    monkeypatch.setattr(m, "PORT", 0)
+    monkeypatch.setattr(m.webbrowser, "open", lambda url: None)
+    monkeypatch.setattr(m.threading.Event, "wait", lambda self, timeout=None: False)
+    with pytest.raises(SystemExit) as e:
+        m.register()
+    assert e.value.code == 1 and "did not complete" in capsys.readouterr().err

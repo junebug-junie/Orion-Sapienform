@@ -6,15 +6,18 @@
   install    prints the page where the app is installed on this repo.
   token      prints a short-lived (1 h) installation token. Cached until 5 min before expiry.
 
-Used by scripts/gh_shim.sh (installed by scripts/install_gh_shim.sh) so plain `gh` acts as the bot in Claude sessions.
+Used by scripts/gh_shim.sh (installed by scripts/install_gh_shim.sh) so plain `gh` acts as the bot in Claude
+sessions, unless the session already has GH_TOKEN or GITHUB_TOKEN (an injected token always wins).
 The official Claude app cannot do this: its key stays with Anthropic.
+
+Dependency: PyJWT with crypto (`pip install 'PyJWT[crypto]'`, declared in requirements-dev.txt). It is imported
+only when a new token is minted; without it `token` exits 3 and names PyJWT and the interpreter.
+Repo: ORION_GITHUB_APP_REPO (owner/name), else the GitHub `origin` remote of the current directory.
 """
 from __future__ import annotations
 
-import argparse, http.server, json, os, subprocess, sys, threading, time, urllib.parse, urllib.request, webbrowser
+import argparse, calendar, http.server, json, os, re, subprocess, sys, threading, time, urllib.parse, urllib.request, webbrowser
 from pathlib import Path
-
-import jwt  # PyJWT
 
 HOST = os.environ.get("ORION_GITHUB_APP_HOST", "127.0.0.1")  # set to the Tailscale IP when the host is headless
 HOME = Path(os.environ.get("ORION_GITHUB_APP_DIR", Path.home() / ".orion" / "github-app"))
@@ -26,10 +29,31 @@ PERMISSIONS = {"contents": "write", "pull_requests": "write", "issues": "write",
                "actions": "read", "checks": "read", "statuses": "read", "metadata": "read"}
 
 
+_REMOTE_RE = re.compile(r"github\.com[:/]([^/\s]+)/([^/\s]+?)(?:\.git)?/?$")
+
+
 def _repo() -> str:
-    out = subprocess.run(["gh", "repo", "view", "--json", "nameWithOwner", "-q", ".nameWithOwner"],
-                         capture_output=True, text=True, check=True).stdout.strip()
-    return out
+    """owner/name for the installation lookup. Never calls gh: gh is the shim, and the shim calls this."""
+    env = os.environ.get("ORION_GITHUB_APP_REPO", "").strip()
+    if env:
+        return env
+    url = subprocess.run(["git", "remote", "get-url", "origin"], capture_output=True, text=True).stdout.strip()
+    m = _REMOTE_RE.search(url)
+    if not m:
+        print(f"github_app_bot: no GitHub origin remote here ({url or 'none'}); set ORION_GITHUB_APP_REPO=owner/name",
+              file=sys.stderr)
+        raise SystemExit(4)
+    return f"{m.group(1)}/{m.group(2)}"
+
+
+def _jwt_module():
+    try:
+        import jwt  # PyJWT
+    except ImportError:
+        print(f"github_app_bot: PyJWT is not installed for {sys.executable}. "
+              f"Fix: {sys.executable} -m pip install 'PyJWT[crypto]'", file=sys.stderr)
+        raise SystemExit(3)
+    return jwt
 
 
 def _call(method: str, path: str, token: str | None = None, body: dict | None = None) -> dict:
@@ -45,7 +69,7 @@ def _call(method: str, path: str, token: str | None = None, body: dict | None = 
 def _app_jwt() -> str:
     app = json.loads(APP_JSON.read_text())
     now = int(time.time())
-    return jwt.encode({"iat": now - 60, "exp": now + 540, "iss": str(app["id"])},
+    return _jwt_module().encode({"iat": now - 60, "exp": now + 540, "iss": str(app["id"])},
                       KEY_PEM.read_text(), algorithm="RS256")
 
 
@@ -80,7 +104,10 @@ def register() -> None:
     url = f"http://{HOST}:{PORT}/"
     print(f"Open {url} and click 'Create GitHub App'.")
     webbrowser.open(url)
-    done.wait(600); srv.shutdown()
+    finished = done.wait(600); srv.shutdown()
+    if not finished or not APP_JSON.exists():
+        print("The browser step did not complete within 10 minutes. Run register again.", file=sys.stderr)
+        raise SystemExit(1)
     app = json.loads(APP_JSON.read_text())
     print(f"Created app '{app['slug']}' (id {app['id']}). Key saved to {KEY_PEM}.")
     install()
@@ -91,6 +118,11 @@ def install() -> None:
     print(f"Install it on the repo here: https://github.com/apps/{app['slug']}/installations/new")
 
 
+def _expiry_epoch(expires_at: str) -> float:
+    """GitHub's UTC timestamp as epoch seconds. calendar.timegm reads it as UTC; mktime would shift it by DST."""
+    return float(calendar.timegm(time.strptime(expires_at, "%Y-%m-%dT%H:%M:%SZ")))
+
+
 def token() -> str:
     if CACHE.exists():
         c = json.loads(CACHE.read_text())
@@ -98,7 +130,7 @@ def token() -> str:
             return c["token"]
     inst = _call("GET", f"/repos/{_repo()}/installation", token=_app_jwt())
     t = _call("POST", f"/app/installations/{inst['id']}/access_tokens", token=_app_jwt())
-    exp = time.mktime(time.strptime(t["expires_at"], "%Y-%m-%dT%H:%M:%SZ")) - time.timezone
+    exp = _expiry_epoch(t["expires_at"])
     CACHE.write_text(json.dumps({"token": t["token"], "expires_at": exp})); CACHE.chmod(0o600)
     return t["token"]
 

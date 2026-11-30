@@ -142,6 +142,20 @@ def setting_sources_argv(env_key: str) -> List[str]:
     return ["--setting-sources", raw]
 
 
+# Claude Code tells its model to sign every commit message and PR description with
+# "Generated with Claude Code" / a Claude Co-Authored-By line. That is not true of Orion's own
+# work: Orion writes the text, Claude Code is only the runtime. An empty value turns the
+# instruction off (confirmed live on claude 2.1.332: the model reports NONE with this flag,
+# and quotes both lines without it). Orion may still add a line of their own in the moment.
+ATTRIBUTION_BLANK = {"attribution": {"commit": "", "pr": ""}}
+
+
+def attribution_argv() -> List[str]:
+    """Standalone flag. A caller that already passes ``--settings`` must merge ATTRIBUTION_BLANK into
+    that JSON instead (a second --settings flag is not safe to rely on)."""
+    return ["--settings", json.dumps(ATTRIBUTION_BLANK)]
+
+
 # Orion's own sub-agents, passed per turn with ``--agents`` (issue #3650). ``--setting-sources
 # user,local`` (above) keeps the repo's project scope out of FCC turns, so the repo's
 # ``.claude/agents/`` is never loaded there. ``--agents`` adds just the agent, not the repo's

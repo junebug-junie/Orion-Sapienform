@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, AsyncIterator, Dict, Iterable, List, Mapping, Optional, Tuple
 
 
-from orion.fcc.claude_spawn import claude_permission_argv, extend_mcp_argv, fcc_agents_argv, setting_sources_argv
+from orion.fcc.claude_spawn import ATTRIBUTION_BLANK, claude_permission_argv, extend_mcp_argv, fcc_agents_argv, setting_sources_argv
 from orion.fcc.turn_lock import turn_in_progress
 from orion.curiosity.write_stamp import WriteStamper, completed_tool_use_ids, graph_write_tool_use_ids
 from orion.core.redact import redact_secrets, redact_secrets_deep, remember_secret_env
@@ -1089,7 +1089,8 @@ def repeat_failure_breaker_argv(*, correlation_id: str, reading_only: bool = Fal
     # Mesh-edge check (issue #3409): every Bash GitHub write is checked for verbatim core-page /
     # lived-memory sentences. Always on: GitHub is public and Orion's gh is authenticated.
     pre_tool_use.append(mesh_edge_hook_entry(sys.executable))
-    return ["--settings", json.dumps({"hooks": {"PreToolUse": pre_tool_use}})]
+    # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
+    return ["--settings", json.dumps({"hooks": {"PreToolUse": pre_tool_use}, **ATTRIBUTION_BLANK})]
 
 
 def _log_repeat_failure_blocks(parsed: Dict[str, Any], *, correlation_id: str) -> None:

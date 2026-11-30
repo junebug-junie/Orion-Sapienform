@@ -54,10 +54,6 @@ No eval harness covers queue wait. Live check after deploy (below) is the proof.
 
 Not run (worktree). Deploy is from primary main after merge.
 
-## Review findings fixed
-
-- Pending code review.
-
 ## Restart required
 
 After merge, from primary `main`: rebuild and restart `orion-hub` and `orion-durable-runs` with `scripts/safe_docker_build.sh`.
@@ -70,7 +66,15 @@ Live check (UNVERIFIED until then): in the next round-up's run history, `run.acc
 - Concern: `system` priority round-ups can take a seat ahead of queued background work (curiosity, reading) on the agent lane. One run per 15 minutes at most, only when a thread is held.
 - Concern: a 27B review turn already running is never preempted, so wait can still be one full turn long.
 - Concern: GPU gpu1 is not in this family's `lanes`; not changed here.
+- Concern (review): Tier 1 acts that carry gpu_slot_s_by_lane feed tier1_reserved_share (orion/physiology/choice.py:334,377). The round-up now raises the Tier 1 lane reserve a little, so Tier 2 bidders see slightly less free capacity. Size UNVERIFIED. Tier weights normalize inside a tier (weights.py), so the tier means shift too. intention_promise_age_replay.py:46 holds a 0.538 weight measured at Tier 2; not re-measured.
 - Mitigation: revert the two lines.
+
+## Review findings fixed
+
+- Finding: stale "TIER 2 IS THE DESIGN'S DEFAULT" comment sat above the new Tier 1 note.
+  - Fix: trimmed.
+  - Evidence: families.yaml diff.
+- Review confirmed: system priority is shed less than background under heat (shed.py:56-68); no other test or config pins tier 2 / background for this family.
 
 ## PR link
 

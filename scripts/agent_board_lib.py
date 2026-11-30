@@ -645,6 +645,10 @@ def render_checkin_context(
 
     lines.append("This worktree:")
     current_items = _open_items_for(state, current)
+    if compact:
+        # Most severe first so the 5-row cap never hides a blocker/should behind notes.
+        order = {"blocker": 0, "should": 1, "note": 2}
+        current_items = sorted(current_items, key=lambda i: order.get(str(i.get("severity")), 3))
     if current_items:
         rows = [f"- {item['severity']}/{item['kind']}: {item['summary']}" for item in current_items]
         lines.extend(_compact(rows, label="items") if compact else rows)
@@ -679,7 +683,7 @@ def render_checkin_context(
         if compact:
             lines.extend(_compact(rows, label="active worktrees"))
             if stale:
-                lines.append(f"- {stale} stale worktrees omitted (full list: python3 scripts/agent_board.py checkin)")
+                lines.append(f"- {stale} stale worktree{'s' if stale != 1 else ''} omitted (full list: python3 scripts/agent_board.py checkin)")
         else:
             lines.extend(rows)
     else:

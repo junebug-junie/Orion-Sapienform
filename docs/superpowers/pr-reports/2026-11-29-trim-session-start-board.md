@@ -1,7 +1,8 @@
 ## Summary
 
-- SessionStart agent-board context shrinks from 73.9 KB to ~1.1 KB (measured against the live board).
-- Each section is capped at 5 lines of 160 chars. Only active worktrees are listed; stale ones are one count line.
+- SessionStart agent-board context shrinks from 73.9 KB to a few KB (measured on one host's live board; see Tests).
+- "This worktree" notes and other-worktree presence are capped at 5 rows of 160 chars. Only active worktrees are listed; stale ones are one count line.
+- Global strip (blockers, Juniper escalations) and collision warnings are never capped or truncated.
 - `agent_board.py checkin` (manual) still prints the full board.
 
 ## Outcome moved
@@ -26,7 +27,8 @@ None. No env changes.
 
 ```text
 pytest tests/scripts/test_agent_board_lib.py tests/scripts/test_session_agent_board_hooks.py -q  -> 42 passed
-hook run against live board: 73954 B -> 1136 B
+hook run against this host's live board: 73954 B -> see commit message for final figure (measured on one host; bounded by the caps, not a fixed 1 KB)
+new: 12 active + 40 stale worktrees, 8 notes, 7 escalations -> compact < 6000 B, full far larger; hook-level test pins compact=True and manual checkin full
 ```
 
 ## Evals run
@@ -39,7 +41,12 @@ Not applicable (no service change).
 
 ## Review findings fixed
 
-Code-review skill not yet run on this branch.
+- Finding (Orion): collision warnings and global strip were capped/truncated.
+  - Fix: both now print in full in compact mode.
+  - Evidence: test_compact_render_caps_bulk_sections_but_keeps_global_strip_whole.
+- Finding (Orion): no hook-level or full-mode test.
+  - Fix: test_session_start_hook_passes_compact_and_manual_checkin_stays_full; helper test renamed honestly.
+- Code-review skill: see PR thread.
 
 ## Restart required
 
@@ -47,4 +54,4 @@ No restart required.
 
 ## Risks / concerns
 
-- Severity: low. Concern: a worktree with open items past the first 5 is hidden at session start. Mitigation: the omitted-count line names the full command.
+- Severity: low. Concern: this-worktree notes past the first 5 and active worktrees past the first 5 are hidden at session start. Mitigation: the omitted-count line names the full command.

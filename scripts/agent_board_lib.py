@@ -654,8 +654,10 @@ def render_checkin_context(
     lines.append("Global strip:")
     global_items = _global_items(state)
     if global_items:
-        rows = [f"- {item['severity']}/{item['kind']}: {item['summary']} ({item['worktree_path']})" for item in global_items]
-        lines.extend(_compact(rows, label="items") if compact else rows)
+        # Never capped or truncated, even in compact mode: blockers and Juniper
+        # escalations are small and a hidden one costs more than its bytes.
+        for item in global_items:
+            lines.append(f"- {item['severity']}/{item['kind']}: {item['summary']} ({item['worktree_path']})")
     else:
         lines.append("- No global blockers or Juniper escalations.")
 
@@ -686,8 +688,9 @@ def render_checkin_context(
     collisions = detect_collisions(state, current)
     if collisions:
         lines.append("Collision warnings:")
-        rows = [f"- {warning}" for warning in collisions]
-        lines.extend(_compact(rows, label="warnings") if compact else rows)
+        # Never capped or truncated: the overlapping paths are the point.
+        for warning in collisions:
+            lines.append(f"- {warning}")
 
     live_repair_pressure = fetch_live_repair_pressure()
     if live_repair_pressure is not None:

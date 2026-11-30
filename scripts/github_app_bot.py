@@ -16,9 +16,10 @@ from pathlib import Path
 
 import jwt  # PyJWT
 
+HOST = os.environ.get("ORION_GITHUB_APP_HOST", "127.0.0.1")  # set to the Tailscale IP when the host is headless
 HOME = Path(os.environ.get("ORION_GITHUB_APP_DIR", Path.home() / ".orion" / "github-app"))
 APP_JSON, KEY_PEM, CACHE = HOME / "app.json", HOME / "key.pem", HOME / "token.json"
-PORT = 8765
+PORT = int(os.environ.get("ORION_GITHUB_APP_PORT", "48765"))
 API = "https://api.github.com"
 APP_NAME = os.environ.get("ORION_GITHUB_APP_NAME", "orion-claude")
 PERMISSIONS = {"contents": "write", "pull_requests": "write", "issues": "write",
@@ -50,7 +51,7 @@ def _app_jwt() -> str:
 
 def register() -> None:
     manifest = {"name": APP_NAME, "url": "https://github.com/junebug-junie/Orion-Sapienform",
-                "redirect_url": f"http://localhost:{PORT}/callback", "public": False,
+                "redirect_url": f"http://{HOST}:{PORT}/callback", "public": False,
                 "default_permissions": PERMISSIONS, "hook_attributes": {"active": False, "url": "https://example.invalid"}}
     page = ("<html><body><form id=f method=post action='https://github.com/settings/apps/new'>"
             f"<input type=hidden name=manifest value='{json.dumps(manifest).replace(chr(39), '&#39;')}'>"
@@ -74,9 +75,9 @@ def register() -> None:
                 self.send_response(200); self.send_header("Content-Type", "text/html"); self.end_headers()
                 self.wfile.write(page.encode())
 
-    srv = http.server.HTTPServer(("127.0.0.1", PORT), H)
+    srv = http.server.HTTPServer((HOST, PORT), H)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = f"http://localhost:{PORT}/"
+    url = f"http://{HOST}:{PORT}/"
     print(f"Open {url} and click 'Create GitHub App'.")
     webbrowser.open(url)
     done.wait(600); srv.shutdown()

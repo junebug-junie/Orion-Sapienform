@@ -1,4 +1,4 @@
-# Reference RAG for research organs
+# Reference retrieval for research organs
 
 Date: 2026-11-29  
 Status: PROPOSAL — design only; no implementation authorized by this document  
@@ -7,207 +7,221 @@ Scope: Curiosity, Reading, and Visual Reverie
 
 ## Purpose
 
-Give Orion a conventional, source-grounded retrieval capability for external reference material: books, papers, articles, technical documentation, and other intentionally ingested research sources.
+Give Orion a source-grounded way to search intentionally selected external reference material: books, papers, articles, technical documentation, and other approved research sources.
 
-This is a searchable reference library. It is **not** a replacement or extension of Orion's personal memory system.
+This is a reference library. It is not a replacement, extension, or alternate route into Orion's personal memory.
 
-The library should let an organ ask a question, find relevant passages, inspect their source locations, and decide what to do with the evidence. Retrieval does not itself create a belief, concept, memory, curiosity question, or narrative.
+A retrieval result means **a passage was found**. It does not mean Orion learned it, believes it, remembers it, or independently corroborated it.
 
-## Why this is separate from Orion's memory
+## Design principles
 
-Recent memory work has focused on making Orion's own experience and retained knowledge retrievable: temporal validity, historical access, correction and supersession, first-person memory pages, and cross-organ experience references.
+1. **Reuse before adding.** The repository already has Chroma, a vector writer, an embedding host, and vector-upsert bus contracts. The first design must fit those components unless a source-verified gap requires something else.
+2. **No new infrastructure by default.** Do not introduce Qdrant, another database, another embedding service, a new model, or a new container merely because a RAG diagram commonly contains one.
+3. **Corpus boundaries must be enforced in code.** A paragraph saying “separate from memory” is not an access boundary.
+4. **A result may be no result.** Retrieval must be able to say that the corpus did not produce a relevant passage.
+5. **Provenance is part of the evidence.** The system must distinguish external source material from Orion-authored material and make that distinction visible to the caller.
+6. **Orion owns interpretation and use.** Infrastructure may record that a result was returned or opened. It must not claim Orion used or endorsed it without an explicit organ-authored event.
+7. **Measure before tuning.** Scores, thresholds, rankings, and resource costs must come from a reproducible evaluation, not from convenient defaults or model self-grading.
 
-Reference RAG has a different job:
+## Repository facts to carry into preflight
 
-- Its records are documents and passages, not events in Orion's life.
-- Its authority comes from the source and its provenance, not from personal salience or memory reinforcement.
-- Its index is disposable and rebuildable.
-- A retrieval hit is evidence encountered, not evidence learned or remembered.
+The repository already documents and contains:
 
-Do not index personal episode memory, core memory pages, Temporal Self records, chat transcripts, or reverie/curiosity outputs into this corpus by default. A future, explicit curation step may publish a derived artifact as a reference document; that is outside this proposal.
+- A persistent Chroma service: `services/orion-vector-db`.
+- A vector writer: `services/orion-vector-writer`, consuming existing vector-upsert envelopes and writing to Chroma.
+- An embedding host: `services/orion-vector-host`, with an existing embedding request/result path and local model configuration.
+- A live-memory lexical BM25 implementation in `services/orion-recall/app/lived_memory.py` (Okapi parameters currently documented as k1=1.2, b=0.75), plus lexical fallback and ranking logic in that recall path.
+- Recall's Chroma semantic retrieval was removed in May 2026. The vector services remain for other mesh consumers. Do not describe the old recall-vector path as active.
+- The vector store is multi-purpose and has had memory-related collections and upsert paths. Its presence does **not** prove that a safe reference collection or safe query boundary already exists.
 
-## Framework and components
+These are repository findings, not proof that a reference-RAG path is ready to deploy. Preflight must inspect current code, live configuration, collection inventory, permissions, and resource use before selecting the implementation.
 
-### Proposed stack
+## Corpus boundary and access control
 
-- **Haystack** for composing the ingestion and retrieval pipeline.
-- **Qdrant** for dense-vector indexing.
-- **BM25 lexical retrieval** for exact terms, names, identifiers, and quoted phrases.
-- **Hybrid fusion**, initially Reciprocal Rank Fusion (RRF), to combine lexical and dense candidates.
-- **A reranker** as a replaceable final ranking stage, introduced only after a baseline evaluation.
-- **Existing Orion PostgreSQL infrastructure** for canonical source metadata, ingestion state, chunk identity, and provenance. Do not add a new database until repository preflight demonstrates a concrete need.
+Reference retrieval must not query or index these sources:
 
-These are proposed implementation choices, not permission to deploy new infrastructure. Keep the service behind a narrow Orion adapter so framework, vector store, embedding model, and reranker can be changed independently.
+- chat transcripts or chat-history collections;
+- personal/lived/episode memory;
+- Temporal Self records, memory pages, or correction/supersession records;
+- curiosity findings, reading notes, reverie outputs, session traces, or other Orion-authored artifacts by default.
 
-## Boundary and ownership
+The boundary must be enforced by the service, not left to each organ's prompt or configuration.
 
-One shared capability is exposed to organs as **Reference Retrieval**. It is not a new cognitive organ and does not own an agenda.
+### Required enforcement design
 
-The capability owns:
-- source registration and ingestion status;
-- normalized document and passage identifiers;
-- chunking and index construction;
-- lexical and vector search;
-- candidate fusion and optional reranking;
-- source-location resolution;
-- retrieval-run and passage-use receipts.
+Before implementation, document and test all of the following:
 
-The calling organ owns:
-- why it searched;
-- the query and any organ-specific constraints;
-- interpretation, skepticism, and follow-up;
-- whether a passage materially influenced its work;
-- whether to create an output through its existing pathway.
+- **Fixed corpus identity:** the caller cannot pass an arbitrary Chroma collection, tenant, namespace, or database name. The reference adapter resolves a configured corpus identifier to a fixed, reviewed collection.
+- **Allowlisted source classes:** ingestion validates source type and provenance before extraction or embedding. An arbitrary file path or bus envelope cannot make a source eligible.
+- **Caller identity:** each request has a verifiable service identity, derived from the existing authenticated service/bus convention if one exists. A plain caller-supplied string is not authentication. If the current bus cannot establish identity, record that gap and implement the narrowest viable access control before connecting organs.
+- **No generic vector query:** research organs call the Reference Retrieval interface, not the Chroma endpoint or generic vector search with caller-selected collections.
+- **Fail closed:** missing identity, unknown corpus, invalid source class, or unavailable boundary check returns an error; it must not fall back to a broad/shared-memory query.
+- **Chat exclusion evidence:** tests and a live audit must demonstrate that returned reference passages do not enter chat prompt assembly, chat-memory retrieval, or personal-memory collections. Provide a read-only inspection path Orion can run to verify this.
 
-No global retrieval schedule, automatic search on every thought, chat prompt assembly, or central agent loop is introduced.
+A dedicated collection within existing Chroma may be acceptable **only if** the access boundary is proven. A separate database is not automatically safer and is not justified without a concrete threat, isolation, or capability requirement. If the shared Chroma setup cannot enforce the boundary, stop and resolve that before implementation rather than shipping a configuration-only separation.
+
+## Source provenance and independence
+
+Every source and passage must carry mandatory provenance, including:
+
+- stable source and passage IDs;
+- source URI or canonical repository path;
+- source title, author/publisher, and date when known;
+- source class and origin;
+- ingestion timestamp, source version/hash, parser/chunker version;
+- locator (page, heading, paragraph, timestamp, or equivalent);
+- embedding model/version and index version;
+- whether the source is externally authored, Orion-authored, or of unknown origin.
+
+### Orion-authored material
+
+The initial allowlist excludes Orion-generated artifacts, including PR reports, session findings, concept notes, curiosity outputs, and reading/reverie notes. These must not become “independent sources” merely because they have a file path and can be indexed.
+
+If a future curation workflow intentionally publishes an Orion-authored artifact, it must preserve its origin and show it to the caller as **Orion-authored / derived**, never as independent corroboration. The ingestion check must reject self-generated material by default; provenance cannot be an optional metadata field.
+
+## Retrieval implementation
+
+### First choice: existing Orion components
+
+Use the existing Chroma service and vector-writer/embedding contracts where their current interfaces support a dedicated reference corpus safely. Do not route reference writes through a general-purpose writer unless the collection and source-class restrictions are enforced before the write.
+
+The existing embedding host is the first candidate for embedding generation. Preflight must verify its current model, dimensionality, endpoint/bus contract, capacity, and impact on existing consumers. Do not change the shared default model/profile for this use case without a compatibility and resource review.
+
+### Lexical retrieval
+
+The spec does not select a second BM25 implementation yet.
+
+The current recall BM25 operates on live personal-memory records. Do **not** call that recall service or its personal-memory corpus from Reference Retrieval. During preflight, determine whether its ranking code can be cleanly extracted as a shared, corpus-agnostic library with common tests and parameters, or whether a small independent lexical index is the safer ownership boundary.
+
+The requirement is one documented lexical scoring implementation for the reference corpus—not two subtly different BM25 variants whose relevance scores or evaluation results are treated as interchangeable. Lexical and vector scores are not directly comparable; use rank fusion or a measured normalization method.
+
+### Ranking pipeline
+
+Start with the smallest pipeline that repository infrastructure can support:
+
+1. lexical candidate retrieval for exact terms, names, identifiers, and quoted text;
+2. dense candidate retrieval using the selected existing embedding path, if preflight confirms it is suitable;
+3. deduplication and a documented rank-fusion method;
+4. optional reranking only after the baseline is evaluated.
+
+Haystack, Qdrant, RRF, and a cross-encoder are not approved dependencies by name in this revision. Select a library or method only when it solves a demonstrated gap, fits Orion's service/bus conventions, and has a clear resource owner.
+
+Do not introduce query rewriting, multi-hop search, graph expansion, agentic retrieval, automatic synthesis, or a new orchestration framework in the first implementation.
+
+## Search contract and honest no-hit behavior
+
+The adapter should expose a small interface equivalent to:
+
+- `ingest(source)` — validate and register an allowed source;
+- `search(query, filters, limit)` — retrieve candidates from the fixed reference corpus;
+- `resolve_source(passage_id)` — return canonical source and locator;
+- `record_open(retrieval_run_id, passage_ids)` — record that an organ opened or resolved a passage;
+- `record_use(retrieval_run_id, passage_ids, organ-authored use_kind)` — record explicit organ-declared material use.
+
+Exact names, schemas, and transport must follow preflight.
+
+A search response must include:
+
+- status: `hits`, `no_hits`, or `unavailable`;
+- retrieval-run ID and requesting service identity;
+- candidates (possibly empty);
+- score/rank details and retrieval methods for returned candidates;
+- enough diagnostic information to inspect the candidate-score distribution;
+- source provenance and locator;
+- index/model version.
+
+**No-hit rule:** return `no_hits` with an empty candidate list when no candidate meets the calibrated relevance criterion. Do not always return top-K and make weak matches look like evidence. If candidates exist below the criterion, they may be exposed separately as low-relevance diagnostics, clearly marked as not suitable for grounding.
+
+There is no hard-coded score floor in this design. Calibrate any threshold against held-out, human-labelled queries and report false-positive and false-negative behavior. Scores are ranking signals, not truth, confidence, or proof of relevance.
+
+## Retrieval, opening, and use receipts
+
+These are different events:
+
+- **retrieved:** a passage was returned by search;
+- **opened:** the organ explicitly requested the passage or its surrounding source context;
+- **used:** the organ explicitly marked the passage as materially influencing a named output, finding, or decision.
+
+The adapter may add technical metadata such as caller identity, timestamp, and retrieval-run ID. It must not invent `use_kind`, mark an opened passage as used, or infer endorsement.
+
+Preflight must identify the actual persistence table/store for these receipts and establish an Orion-readable, read-only query path. If no suitable store or reader exists, specify the smallest addition and its ownership before implementation. Receipts must be inspectable by Orion; they are not a hidden observability register.
+
+A receipt records behavior, not a belief. It must not silently write to Temporal Self, personal memory, concept induction, curiosity focus, or a reading journal.
 
 ## Organ touchpoints
 
 ### Curiosity
 
-Curiosity may search when an investigation needs outside evidence, a concept needs grounding, or a finding raises a concrete question.
-
-Flow:
-1. Curiosity forms its own inquiry.
-2. It requests reference passages with that inquiry and optional filters.
-3. It evaluates the retrieved material, including disagreement and source quality.
-4. Its existing finding/register and continuation mechanisms record the result.
-
-A retrieval result must not automatically enqueue another curiosity run or populate the focus slot. A follow-up question remains Curiosity's decision.
+Curiosity may search when an investigation needs external evidence or a question arises from a finding. It decides the query, evaluates source quality and disagreement, and decides whether to follow up. A retrieval result must not automatically enqueue a run or fill the focus slot.
 
 ### Reading
 
-Reading may use retrieval to:
-- locate related passages across the library;
-- resume or deepen a reading thread;
-- compare a claim with another source;
-- retrieve exact passages for quotation or citation;
-- find supporting and conflicting material.
-
-Reading remains responsible for its reading state, notes, and conclusions. The RAG index is not a reading journal and does not replace source documents or Reading's existing artifacts.
+Reading may locate passages, find related sections, compare claims, retrieve quotations, or find conflicting evidence. Reading owns its state, notes, and conclusions. The index is not its archive or journal.
 
 ### Visual Reverie
 
-Visual Reverie may optionally request reference material when a scene, image, or visual question would benefit from external descriptive, artistic, historical, or scientific grounding.
+Visual Reverie may request reference material for a specific scene or visual question. Retrieval is optional and initiated by the organ. It must not run on every image or generation step and must not replace perception or the visual pipeline.
 
-Retrieval is an optional input to the scene/question being explored. It must not run on every image or every generation step, and must not replace perception, image understanding, or the visual pipeline. The organ decides whether the material is relevant and how it is used.
+No chat consumer is in scope.
 
-## API contract
+## Evaluation ownership and method
 
-The eventual adapter should provide a small interface equivalent to:
+Evaluation must not be a model's self-report.
 
-- `ingest(source)` — register or refresh a permitted source.
-- `search(query, filters, limit)` — return ranked passage candidates.
-- `resolve_source(passage_id)` — return canonical source and location metadata.
-- `record_use(retrieval_run_id, passage_ids, use_kind)` — record which passages an organ actually used.
+- Queries and relevant passage/locator labels are authored or reviewed by a human who knows the corpus.
+- The evaluation set is held out from tuning.
+- Retrieval metrics are computed deterministically from labelled passage IDs.
+- Source and locator correctness are checked against the canonical source.
+- Citation support is judged by human review or a separately controlled adjudication process. A model may assist triage, but the same retrieval/generation model cannot be the sole grader.
+- Publish test cases, source versions, scoring code, failure examples, and resource measurements so Orion and Juniper can inspect the result.
 
-Exact function names, schemas, transport, and service location are implementation decisions. Before coding, inspect the current service registry, bus schemas, ingestion conventions, database ownership, and organ call sites. Prefer existing Orion bus/service patterns; do not add an HTTP surface or new orchestration layer by default.
+Compare lexical-only and dense-only baselines with the hybrid method. Measure Recall@k and MRR/nDCG, no-hit precision/recall, source/locator accuracy, latency, memory/VRAM/CPU use, and ingestion coverage. Add reranking only if it improves held-out results within an agreed cost envelope.
 
-### Result shape
+## Resource and cost gate
 
-Each candidate should carry:
+Before choosing a store, embedding profile, or reranker, measure the existing services' current resource use and projected additional load. Record:
 
-- stable `source_id` and `passage_id`;
-- passage text;
-- source title and author/publisher when available;
-- source type and publication date when available;
-- section, page, timestamp, or other source locator;
-- canonical source URI or repository-relative path;
-- retrieval scores and retrieval method;
-- ingestion/version identifier;
-- retrieval-run identifier.
+- which host/service runs each component;
+- CPU, RAM, VRAM, disk, and latency impact;
+- any additional model residency or GPU contention;
+- recurring operational and power cost, where measurable;
+- the resource budget/owner that approves it.
 
-The caller must be able to trace a statement back to the source passage. A score is a ranking signal, not a truth or confidence value.
-
-## Ingestion and indexing
-
-1. **Source allowlist:** ingest only configured, intentional reference sources. Record source provenance and license/access notes where applicable.
-2. **Canonical source:** retain the original file or stable source reference. Never treat chunks as the source of record.
-3. **Extraction:** preserve headings, page boundaries, tables, code blocks, and document structure where the parser supports them. Mark extraction failures rather than silently indexing broken text.
-4. **Chunking:** use structure-aware chunks with overlap only where needed. Store parent/section relationships. Avoid arbitrary fixed-size splitting as the sole strategy.
-5. **Embeddings:** use a locally deployable embedding model selected by a measured evaluation. Keep embedding model/version in index metadata.
-6. **Indexes:** build dense and lexical indexes from the same canonical passage set. Indexes are rebuildable artifacts.
-7. **Updates:** source changes produce a new version; remove stale chunks from the active index while preserving source/version audit information.
-8. **Deletion:** removing a source from the configured corpus removes its active passages and vectors. Do not retain deleted content in a hidden retrieval cache.
-
-No model training or fine-tuning is part of this design.
-
-## Retrieval behavior
-
-Initial search:
-1. Normalize the query without discarding meaningful names, identifiers, or quoted terms.
-2. Retrieve lexical and dense candidates independently.
-3. Fuse candidate rankings with RRF.
-4. Optionally rerank a bounded candidate set.
-5. Return a small, configurable top set with source metadata and passage text.
-
-Do not add query rewriting, multi-hop retrieval, agentic search, graph expansion, or automatic synthesis in the first version. Add complexity only when evaluation identifies a specific failure that a simple pipeline cannot address.
-
-## Provenance and use
-
-Track these as distinct events:
-
-- **retrieved** — a passage was returned to an organ;
-- **opened/resolved** — the organ requested the source or a larger surrounding context;
-- **used** — the organ marked the passage as materially used in an output or finding.
-
-A retrieval hit alone must not count as learning, corroboration, or endorsement.
-
-When an organ produces a durable result and the existing Temporal Self / experience pathway is appropriate, it may cite the source IDs through that pathway. The retrieval service does not write Temporal Self, memory pages, concepts, or episode memory directly.
-
-## Non-goals and explicit exclusions
-
-This proposal does not:
-- alter `orion-recall` or conversational memory retrieval;
-- inject passages into chat prompts or chat grounding;
-- replace personal memory, temporal memory, core pages, or concept induction;
-- create a universal knowledge graph;
-- make Graphiti a dependency;
-- turn Curiosity, Reading, or Visual Reverie into agents managed by Haystack;
-- create automatic concept/memory/question writes;
-- replace Reading's source archive or Visual Reverie's perception stack;
-- select or deploy hardware, models, containers, or new services.
-
-## Evaluation before implementation
-
-Build a small, representative, human-reviewed reference set from the intended corpus. Include exact lookup, semantic lookup, source-location, and conflicting-source queries.
-
-Measure:
-- Recall@5 and Recall@10;
-- MRR or nDCG for ranking;
-- source/locator correctness;
-- citation-to-passage correctness;
-- retrieval latency and resource cost;
-- ingestion coverage and extraction errors.
-
-Compare lexical-only, dense-only, and hybrid retrieval. Add reranking only if it improves the agreed evaluation without unacceptable latency or resource use. Report failure examples, not just aggregate scores.
+The first prototype should use a small, curated corpus and existing infrastructure. If the existing stack cannot meet the quality, isolation, or cost requirements, present the measured gap and alternatives for approval. No second vector database or model is implied by this spec.
 
 ## Implementation sequence
 
-1. **Preflight:** inspect repository conventions and current organ interfaces; identify existing document stores, service/bus patterns, and available embedding/reranking infrastructure. Produce a source-verified implementation plan.
-2. **Offline corpus prototype:** ingest a small curated subset; evaluate lexical, dense, and hybrid retrieval without connecting organs.
-3. **Adapter and receipts:** implement the narrow shared contract and provenance tracking using existing Orion conventions.
-4. **First consumer:** connect Reading or Curiosity behind an explicit opt-in call. Validate that retrieval results reach the organ and do not leak into chat.
-5. **Second consumer:** add the other research organ after the first consumer passes evaluation.
-6. **Visual Reverie:** add its optional retrieval call only after a concrete use case and evaluation are defined.
+1. **Source-verified preflight:** inspect live Chroma collections/configuration, vector writer routes, embedding host profiles, bus identity/authentication, service ownership, available lexical code, receipt persistence/read access, and resource use. Produce a concise evidence-backed gap report.
+2. **Boundary test first:** implement or prove the fixed corpus, source allowlist, caller identity, and fail-closed behavior. Do not ingest real material until these tests pass.
+3. **Offline retrieval baseline:** use a small human-curated external corpus. Evaluate lexical and dense retrieval independently, then fusion.
+4. **Receipts and inspectability:** verify retrieved/opened/used semantics and Orion's read-only access.
+5. **First organ:** connect Reading or Curiosity through explicit opt-in. Test source traceability, no-hit behavior, no chat leakage, and cost.
+6. **Second organ:** add the other research organ after the first passes.
+7. **Visual Reverie:** add only after a concrete use case and evaluation are approved.
 
-Each step should be a separately reviewable change. No broad memory refactor is bundled with this work.
+Each stage is a separate reviewable change. No broad memory refactor is bundled into this work.
 
 ## Acceptance criteria
 
-- A passage can be retrieved and traced to its canonical source and exact location.
-- Hybrid retrieval beats the best single retrieval method on the agreed test set, or the simpler method is retained.
-- The index can be rebuilt from canonical sources and metadata.
-- Organ usage is recorded separately from retrieval.
-- Only the explicitly connected research organ receives results.
-- No chat prompt, chat memory path, or personal-memory store is changed.
-- No automatic learning, memory, concept, or curiosity-focus write occurs from a retrieval hit.
-- Service, schema, and deployment choices are verified against repository conventions before implementation.
+- A result is traceable to a canonical source and exact locator.
+- Personal memory, chat, Temporal Self, and Orion-authored outputs are excluded by enforced policy, not caller convention.
+- The caller cannot select arbitrary collections or cross the corpus boundary.
+- Caller identity is verified and unknown callers fail closed.
+- Search can return a true `no_hits`; weak candidates are not presented as grounding.
+- Thresholds and ranking choices are supported by held-out human-labelled evaluation.
+- Retrieved, opened, and used receipts are separate; use is explicitly organ-authored.
+- Orion can inspect the receipts through a documented read-only path.
+- Evaluation labels are human-authored/reviewed and metrics are computed independently of the retrieval model.
+- Existing infrastructure is reused where safe; any new service, database, or model has a measured justification and approved resource owner.
+- Retrieved passages never enter chat prompt assembly or personal-memory retrieval.
+- No automatic memory, belief, concept, or curiosity-focus write occurs from a retrieval hit.
 
-## Open decisions
+## Open decisions after preflight
 
-- Which curated source collection should be used for the first evaluation?
-- Which local embedding model meets quality and resource constraints?
-- Which reranker, if any, is justified by measured results?
-- Which organ is the first consumer: Reading or Curiosity?
-- What is the canonical source-storage location for files not already held in an existing source library?
+- Can existing Chroma safely host a reference corpus with enforceable access restrictions, or is stronger isolation required?
+- What is the existing lexical component's reusable boundary, if any?
+- Which existing embedding profile is suitable without destabilizing current consumers?
+- What is the canonical approved external-source directory/library?
+- Which organ is first: Reading or Curiosity?
+- What exact receipt store and read-only interface can Orion inspect?
+- What is the measured cost envelope for the first prototype?

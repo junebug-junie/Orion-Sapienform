@@ -2370,10 +2370,10 @@ profiles:
       docs/2026-09-30-ternary-bonsai2-27b-1xv100-circe.md.
 
   ternary-bonsai2-27b-pq2-v100-32gb-circe-agent:
-    display_name: "Ternary Bonsai 2 27B – PQ2_0 (PrismML fork, 1x V100 32GB, Circe agent-gpu2, 2 x 131K)"
+    display_name: "Ternary Bonsai 2.5 27B – PQ2_0 (PrismML fork, 1x V100 32GB, Circe agent-gpu2, 2 x 131K)"
     task_type: chat
     backend: llamacpp
-    model_id: "ternary-bonsai-2-27b-pq2_0"
+    model_id: "ternary-bonsai-2-5-27b-pq2_0"
 
     supports_tools: true
     supports_embeddings: false
@@ -2397,8 +2397,8 @@ profiles:
       # orion-llamacpp-host-prism image (Dockerfile.prism); stock llama.cpp rejects PQ2_0.
       server_build: prism
       model_root: "/models/gguf"
-      hf_repo_id: "prism-ml/Ternary-Bonsai-2-27B-gguf"
-      hf_filename: "Ternary-Bonsai-2-27B-PQ2_0.gguf"
+      hf_repo_id: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF"
+      hf_filename: "Ternary-Bonsai-2.5-27B-PQ2_0.gguf"
       host: "0.0.0.0"
       port: 8080
 
@@ -2454,6 +2454,12 @@ profiles:
       presence_penalty: 0.0
 
     notes: |
+      2026-11-30: swapped Bonsai 2 -> Bonsai 2.5 (prism-ml/Ternary-Bonsai-2.5-27B-GGUF, agentic release, same
+      Qwen3.8-27B ternary format, same PQ2_0 packing, so the existing prism build loads it). Profile name kept so
+      the pool/controller digests and rollback entries do not move. Chat template: 2.5 embeds the same template
+      as Bonsai 2, so config/chat_templates/ternary-bonsai-2-27b.jinja still applies (checked by test).
+      Not used: the -mtp files (launcher has no draft-head flags) and PTQ1_0 (needs a newer fork build).
+      Rollback: put the two Bonsai-2 strings back (repo Ternary-Bonsai-2-27B-gguf, file Ternary-Bonsai-2-27B-PQ2_0.gguf).
       GPU pool stage 7.2: agent-gpu2's first launch profile (config/gpu_pool.yaml). The seat's
       previous profile, qwen3.8-27b-udq4kxl-v100-32gb-circe-agent-flex, stays second in that list
       as the rollback: swap the two entries and the pool's next load serves the Q4 27B again, on

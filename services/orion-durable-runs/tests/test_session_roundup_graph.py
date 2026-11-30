@@ -117,7 +117,7 @@ def test_admission_runtime_registers_the_roundup():
     assert detail["line"] == "session_roundup" and detail["turn_correlation_id"] == "c-1"
 
 
-def test_its_own_act_family_tier_2_and_shadow_bids():
+def test_its_own_act_family_tier_1_and_shadow_bids():
     family = run_acts.run_act_family({"workflow": SESSION_ROUNDUP_WORKFLOW, "brief": dict(BRIEF)})
     assert (family.actor, family.verb) == ("durable.session_roundup", "ask")
     assert family.actor != run_acts.FAMILIES["consult_orion_turn"].actor
@@ -128,4 +128,4 @@ def test_its_own_act_family_tier_2_and_shadow_bids():
     import yaml
 
     doc = yaml.safe_load((Path(__file__).resolve().parents[3] / "config/physiology/families.yaml").read_text())
-    assert doc["families"]["durable.session_roundup"]["tier"] == 2
+    assert doc["families"]["durable.session_roundup"]["tier"] == 1

@@ -34,7 +34,7 @@ def test_qwen35_shared_launch_has_ten_32k_slots_and_no_thinking_lockout(monkeypa
     monkeypatch.setattr(main, "_get_supported_llama_server_flags", lambda _bin: {
         "--jinja", "--reasoning", "--reasoning-format", "--chat-template-kwargs",
         "--reasoning-budget", "--flash-attn", "--no-context-shift", "--n-predict",
-        "--temp", "--top-k", "--top-p", "--min-p", "--presence-penalty",
+        "--temp", "--top-k", "--top-p", "--min-p", "--presence-penalty", "--chat-template-file",
     })
     monkeypatch.setattr(main, "_get_llama_server_build", lambda _bin: 10398)
     monkeypatch.setattr(settings, "llamacpp_model_path_override", None)
@@ -47,3 +47,4 @@ def test_qwen35_shared_launch_has_ten_32k_slots_and_no_thinking_lockout(monkeypa
     assert _value(cmd, "--reasoning-format") == "deepseek"
     assert json.loads(_value(cmd, "--chat-template-kwargs")) == {"enable_thinking": False}
     assert "--reasoning-budget" not in cmd
+    assert _value(cmd, "--chat-template-file") == str(root / "config/chat_templates/qwen3.5-9b.jinja")

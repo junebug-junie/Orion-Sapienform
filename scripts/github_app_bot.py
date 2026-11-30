@@ -6,7 +6,7 @@
   install    prints the page where the app is installed on this repo.
   token      prints a short-lived (1 h) installation token. Cached until 5 min before expiry.
 
-Use through scripts/gh_bot.sh, which runs `gh` with that token.
+Used by scripts/gh_shim.sh (installed by scripts/install_gh_shim.sh) so plain `gh` acts as the bot in Claude sessions.
 The official Claude app cannot do this: its key stays with Anthropic.
 """
 from __future__ import annotations

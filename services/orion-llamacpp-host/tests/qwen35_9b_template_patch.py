@@ -8,8 +8,8 @@ config/chat_templates/qwen3.5-9b.jinja. Same two fixes as the Bonsai patch
    leading system messages were an HTTP 500 ('System message must be at the beginning.').
    A system message after a user turn is still refused.
 
-Every request the embedded template already accepted renders byte-identical
-(tests/test_qwen35_9b_chat_template.py checks this).
+Request shapes the embedded template already accepted render byte-identical
+(tests/test_qwen35_9b_chat_template.py checks its test matrix).
 
 Fixture: the live /props chat_template of llamacpp-fast on circe (b10398,
 /models/gguf/Qwen3.5-9B-UD-Q5_K_XL.gguf, no template override), 2026-11-30.

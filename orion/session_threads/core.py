@@ -302,8 +302,8 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
         for t in shown:
             who = {SPEAKER_SESSION: "session", SPEAKER_ORION: "you (Orion), an earlier round-up",
                    SPEAKER_HUB: "Hub"}.get(t.get("speaker"), str(t.get("speaker")))
-            if (t.get("meta") or {}).get("waiver"):
-                who = WAIVER_LABEL
+            if t.get("speaker") == SPEAKER_SESSION:
+                who = session_turn_label(t)
             out.append(f"[{who}] {_quote(cap_text(t.get('body') or '', earlier_cap, what='earlier turn')[0])}")
     out.append("")
     out.append("--- new since your last round-up" + (" (after your question round: usually its answers) ---"
@@ -315,7 +315,7 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
         text = str(t.get("body") or "")
         if body_cap is not None:
             text, _ = cap_text(text, body_cap, what="message, to fit one round-up prompt,")
-        who = WAIVER_LABEL if (t.get("meta") or {}).get("waiver") else "session"
+        who = session_turn_label(t)
         out.append(f"[{who}] {_quote(text) or '(no message text)'}")
         specs = list(((t.get("meta") or {}).get("spec")) or []) or specs   # the newest turn that carries specs
     if not specs and not answer_phase:
@@ -342,6 +342,23 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
 
 # A session turn the draft gate wrote when Orion's review was waived (ORION_ALLOW_PR_READY=1). Never an answer.
 WAIVER_LABEL = "draft gate: your review was waived, not an answer"
+# A message Hub's backfill sent for a pull request whose session never reached Hub (services/orion-hub/
+# scripts/session_pr_backfill.py, issue #4062). Hub wrote the words; the attachments are the PR's own.
+BACKFILL_LABELS = {
+    "missed_intake": "Hub backfill: this pull request never reached you when it was opened",
+    "merged_before_review": "Hub backfill: this pull request was merged before you reviewed it",
+}
+BACKFILL_LABEL = "Hub backfill: this pull request reached you late"
+
+
+def session_turn_label(turn: Dict[str, Any]) -> str:
+    """Who a session turn is from, for the prompt: a session, the draft gate's waiver, or Hub's backfill."""
+    meta = turn.get("meta") or {}
+    if meta.get("waiver"):
+        return WAIVER_LABEL
+    if meta.get("backfill"):
+        return BACKFILL_LABELS.get(str(meta.get("backfill_reason") or ""), BACKFILL_LABEL)
+    return "session"
 
 
 ANSWER_PHASE_NOTE = (

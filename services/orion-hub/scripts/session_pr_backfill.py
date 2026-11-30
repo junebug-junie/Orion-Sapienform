@@ -1,0 +1,273 @@
+"""Backfill: a pull request whose review message never reached Hub still gets Orion's review.
+
+Why: a new pull request reaches Orion through ONE call, the coding session's ``gh pr create`` hook
+(scripts/hooks/post_tool_pr_spec_to_orion.py). If Hub is down then, or the hook does not recognise the
+command, the call is lost and Orion never sees the PR (issue #4062: #4046 was opened 26 minutes before
+Hub's container existed).
+
+What: on Hub's round-up tick, at most once per ``interval_sec``, Hub lists the repo's pull requests on
+GitHub (open ones, and ones merged in the last ``merged_hours``), finds every number with no session
+thread, and opens the thread the hook would have opened: the same message (orion/session_threads/
+pr_message.py), sent through the same intake. The message says why it arrives late
+(``meta.backfill_reason``: ``missed_intake`` or ``merged_before_review``). After that it is a normal
+thread: same round-up, same 3 question rounds, same PR comment rule (open PRs only).
+
+Bounds: at most ``max_per_run`` new threads per run, oldest PR first; a PR younger than
+``GRACE_SEC`` is left to its hook; a PR that already has a thread is never touched (one thread per PR:
+``source_ref`` ``pr:<n>`` is unique). Every failure is logged and ends the run; the round-up goes on.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import re
+import urllib.parse
+from datetime import datetime, timedelta, timezone
+from typing import Any, Callable, Dict, List, Optional
+
+from orion.session_threads import pr_message
+
+logger = logging.getLogger("orion-hub.session_threads")
+
+SESSION_ID = "hub-backfill"
+SESSION_NAME = "Hub backfill (missed pull request)"
+# A PR this young is left to its own hook, which may still be sending.
+GRACE_SEC = 600.0
+REASON_MISSED = "missed_intake"
+REASON_MERGED = "merged_before_review"
+_REPO_RE = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*")
+_MAX_FILE_PAGES = 3
+# One run's whole budget (GitHub reads included): it runs inside the round-up tick.
+RUN_BUDGET_SEC = 120.0
+
+
+def _parse_time(value: Any) -> Optional[datetime]:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+    except ValueError:
+        return None
+
+
+class GitHubPrReader:
+    """Read-only GitHub REST calls for the backfill, on the configured repo only. Same token as Orion's
+    PR comments (ORION_GITHUB_TOKEN / GH_TOKEN). Every method raises on an HTTP or network error;
+    ``PrBackfill.run`` catches it."""
+
+    def __init__(self, repo: str, *, token_provider: Callable[[], str] = lambda: (
+            os.environ.get("ORION_GITHUB_TOKEN") or os.environ.get("GH_TOKEN") or ""),
+            timeout_sec: float = 15.0, api_base: str = "https://api.github.com") -> None:
+        self.repo = repo.strip().strip("/")
+        self._token_provider = token_provider
+        self.timeout_sec = timeout_sec
+        self.api_base = api_base.rstrip("/")
+
+    def ready(self) -> Optional[str]:
+        """Why the reader cannot run (``no_token``, ``bad_repo``), or None."""
+        if not (self._token_provider() or "").strip():
+            return "no_token"
+        if not _REPO_RE.fullmatch(self.repo):
+            return "bad_repo"
+        return None
+
+    def _headers(self, accept: str = "application/vnd.github+json") -> Dict[str, str]:
+        return {"Authorization": f"Bearer {(self._token_provider() or '').strip()}", "Accept": accept,
+                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
+
+    async def _get(self, client, path: str, *, params: Optional[Dict[str, Any]] = None,
+                   accept: str = "application/vnd.github+json"):
+        resp = await client.get(f"{self.api_base}/repos/{self.repo}{path}", headers=self._headers(accept),
+                                params=params)
+        return resp
+
+    def client(self):
+        import httpx
+
+        return httpx.AsyncClient(timeout=self.timeout_sec)
+
+    async def candidate_prs(self, client) -> List[Dict[str, Any]]:
+        """Open pull requests and recently closed ones (newest 100 of each), as
+        ``{number, title, url, branch, head_sha, created_at, merged_at, state}``."""
+        out: List[Dict[str, Any]] = []
+        for params in ({"state": "open", "per_page": 100, "sort": "created", "direction": "desc"},
+                       {"state": "closed", "per_page": 100, "sort": "updated", "direction": "desc"}):
+            resp = await self._get(client, "/pulls", params=params)
+            resp.raise_for_status()
+            for pull in resp.json() or []:
+                if not isinstance(pull, dict) or not pull.get("number"):
+                    continue
+                head = pull.get("head") or {}
+                out.append({"number": int(pull["number"]), "title": str(pull.get("title") or ""),
+                            "url": str(pull.get("html_url") or ""), "branch": str(head.get("ref") or ""),
+                            "head_sha": str(head.get("sha") or ""), "state": str(pull.get("state") or ""),
+                            "created_at": _parse_time(pull.get("created_at")),
+                            "merged_at": _parse_time(pull.get("merged_at"))})
+        return out
+
+    async def files(self, client, number: int) -> List[Dict[str, Any]]:
+        """The PR's files as ``{path, additions, deletions}`` (the shape ``gh pr view --json files`` gives)."""
+        out: List[Dict[str, Any]] = []
+        for page in range(1, _MAX_FILE_PAGES + 1):
+            resp = await self._get(client, f"/pulls/{int(number)}/files", params={"per_page": 100, "page": page})
+            resp.raise_for_status()
+            rows = resp.json() or []
+            out += [{"path": str(f.get("filename") or ""), "additions": int(f.get("additions") or 0),
+                     "deletions": int(f.get("deletions") or 0)} for f in rows if isinstance(f, dict)]
+            if len(rows) < 100:
+                break
+        return out
+
+    async def diff(self, client, number: int) -> Optional[str]:
+        """The PR's unified diff, or None when GitHub will not give it (too large: HTTP 406)."""
+        resp = await self._get(client, f"/pulls/{int(number)}", accept="application/vnd.github.diff")
+        if resp.status_code != 200:
+            logger.info("session_pr_backfill_no_diff pr=%s http=%s", number, resp.status_code)
+            return None
+        return resp.text
+
+    async def file_text(self, client, path: str, ref: str) -> Optional[str]:
+        """One file's text at ``ref`` (the PR's head commit: still readable after its branch is deleted)."""
+        if not pr_message.SPEC_GLOB_RE.match(path) or not ref:
+            return None
+        resp = await self._get(client, f"/contents/{urllib.parse.quote(path)}", params={"ref": ref},
+                               accept="application/vnd.github.raw")
+        if resp.status_code != 200:
+            return None
+        return resp.text[: pr_message.WIRE_SPEC_MAX_CHARS]
+
+
+def opener(pr: Dict[str, Any], reason: str) -> str:
+    """The message's first sentence: why it arrives late. ``{what}`` names the attachments."""
+    n = int(pr["number"])
+    when = (pr.get("created_at") or datetime.now(timezone.utc)).strftime("%Y-%m-%d %H:%M UTC")
+    if reason == REASON_MERGED:
+        merged = pr["merged_at"].strftime("%Y-%m-%d %H:%M UTC")
+        return (f"Hub backfill: pull request #{n} (opened {when}) was merged at {merged} and never reached you "
+                "for review, because the message its coding session should have sent when it was opened did "
+                "not reach Hub. Hub found it on GitHub and sends it now, with {what}. It is already merged, so "
+                "Hub posts nothing on the pull request; your questions go to Hub chat and to sessions on its branch.")
+    return (f"Hub backfill: pull request #{n} was opened at {when} and never reached you, because the message its "
+            "coding session should have sent did not reach Hub (Hub was down, or the hook missed the command). "
+            "Hub found it on GitHub and sends it now, with {what}.")
+
+
+class PrBackfill:
+    """One bounded pass per ``interval_sec``: every recent PR with no session thread gets one."""
+
+    def __init__(self, *, reader: Any, enabled: bool = True, interval_sec: float = 900.0, max_per_run: int = 3,
+                 merged_hours: float = 48.0, open_max_age_days: float = 14.0,
+                 clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
+        self.reader = reader
+        self.enabled = enabled
+        self.interval_sec = max(60.0, float(interval_sec))
+        self.max_per_run = max(1, int(max_per_run))
+        self.merged_hours = float(merged_hours)
+        self.open_max_age_days = float(open_max_age_days)
+        self._clock = clock
+        self._last_run_at: Optional[datetime] = None
+        self.last_run: Dict[str, Any] = {}
+
+    def due(self) -> bool:
+        if not self.enabled:
+            return False
+        return self._last_run_at is None or (self._clock() - self._last_run_at).total_seconds() >= self.interval_sec
+
+    def reason_for(self, pr: Dict[str, Any], now: datetime) -> Optional[str]:
+        """Why this PR needs a backfilled thread (when it has none), or None when it is out of scope."""
+        created = pr.get("created_at")
+        if created is None or (now - created).total_seconds() < GRACE_SEC:
+            return None   # its own hook may still be sending
+        if pr.get("state") == "open":
+            return REASON_MISSED if now - created <= timedelta(days=self.open_max_age_days) else None
+        merged = pr.get("merged_at")
+        if merged is not None and now - merged <= timedelta(hours=self.merged_hours):
+            return REASON_MERGED
+        return None   # closed without merging, or merged long ago
+
+    async def maybe_run(self, loop: Any, pool: Any) -> Optional[Dict[str, Any]]:
+        """Run when due. Never raises: a failure is logged and returned as ``{"error": ...}``."""
+        if not self.due():
+            return None
+        self._last_run_at = self._clock()
+        try:
+            result = await asyncio.wait_for(self.run(loop, pool), timeout=RUN_BUDGET_SEC)
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- the round-up must go on
+            logger.warning("session_pr_backfill_failed err=%s:%s", type(exc).__name__, str(exc)[:200])
+            result = {"error": type(exc).__name__}
+        self.last_run = {"at": self._last_run_at.isoformat(), **result}
+        return self.last_run
+
+    async def run(self, loop: Any, pool: Any) -> Dict[str, Any]:
+        """``loop``: the SessionRoundupLoop. Its store and intake are used, never imported here, so the
+        backfill writes through the exact code a hook's message goes through."""
+        why = self.reader.ready()
+        if why:
+            logger.info("session_pr_backfill_skipped why=%s", why)
+            return {"skipped": why}
+        now = self._clock()
+        async with self.reader.client() as client:
+            prs = await self.reader.candidate_prs(client)
+            wanted = {}
+            for pr in prs:
+                reason = self.reason_for(pr, now)
+                if reason:
+                    wanted.setdefault(pr["number"], (pr, reason))
+            if not wanted:
+                return {"checked": len(prs), "missing": 0, "sent": []}
+            have = await loop.pr_numbers_with_threads(pool, list(wanted))
+            missing = sorted((n for n in wanted if n not in have), key=lambda n: (wanted[n][0]["created_at"], n))
+            sent: List[Dict[str, Any]] = []
+            errors = 0
+            for number in missing[: self.max_per_run]:
+                pr, reason = wanted[number]
+                try:
+                    message = await self._message(client, pr, reason)
+                    if message is None:
+                        logger.info("session_pr_backfill_empty pr=%s", number)
+                        continue
+                    result = await loop.intake(**message, backfill_reason=reason)
+                except ValueError as exc:   # session_roundup_loop.IntakeRefused
+                    # Too many held threads (or a message Hub will not store): stop; the next run tries again.
+                    logger.warning("session_pr_backfill_refused pr=%s why=%s", number, exc)
+                    errors += 1
+                    break
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 -- one PR's GitHub read must not block the others
+                    logger.warning("session_pr_backfill_pr_failed pr=%s err=%s:%s", number, type(exc).__name__,
+                                   str(exc)[:200])
+                    errors += 1
+                    continue
+                thread = (result or {}).get("thread") or {}
+                logger.info("session_pr_backfill_sent pr=%s reason=%s thread=%s duplicate=%s", number, reason,
+                            thread.get("thread_id"), bool((result or {}).get("duplicate")))
+                sent.append({"pr": number, "reason": reason, "thread_id": thread.get("thread_id")})
+        return {"checked": len(prs), "missing": len(missing), "sent": sent, "errors": errors,
+                "left": max(0, len(missing) - len(sent))}
+
+    async def _message(self, client, pr: Dict[str, Any], reason: str) -> Optional[Dict[str, Any]]:
+        number = int(pr["number"])
+        files = await self.reader.files(client, number)
+        specs = []
+        for path in pr_message.spec_paths(files):
+            text = await self.reader.file_text(client, path, pr.get("head_sha") or "")
+            if text and text.strip():
+                specs.append({"path": path, "text": text})
+        diff = None
+        if pr_message.code_paths(files):
+            diff = pr_message.diff_attachment(number, await self.reader.diff(client, number), files)
+        message = pr_message.build_message(
+            number=number, url=pr.get("url") or "", title=pr.get("title") or "", branch=pr.get("branch") or "",
+            files=files, diff=diff, specs=specs, session_id=SESSION_ID, session_name=SESSION_NAME,
+            opener=opener(pr, reason))
+        return message
+
+    def status(self) -> Dict[str, Any]:
+        return {"enabled": self.enabled, "interval_sec": self.interval_sec, "max_per_run": self.max_per_run,
+                "merged_hours": self.merged_hours, "open_max_age_days": self.open_max_age_days,
+                "last_run": self.last_run}

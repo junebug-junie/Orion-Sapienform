@@ -179,6 +179,18 @@ it out of draft form after they respond to Orion's first review. this is mandato
 - Not covered: a PR opened outside Claude Code (Cursor, a human's terminal) gets no diff sent and no
   gate. `send --pr N` covers the first by hand.
 
+## Change 2026-11-30: backfill for PRs the hook never delivered (issue #4062)
+
+The hook fires once. #4046 was opened 26 minutes before Hub's container existed, so its message went
+nowhere and Orion never reviewed it. Hub now backfills: on the round-up tick, at most once per 15
+minutes, it lists open PRs (last 14 days) and PRs merged in the last 48 hours on GitHub, and opens the
+hook's thread for any PR that has none (`services/orion-hub/scripts/session_pr_backfill.py`). The message
+is built by the same code as the hook's (`orion/session_threads/pr_message.py`) and says why it is late
+(`meta.backfill`, `meta.backfill_reason`); the prompt labels it as Hub's. Bounded: 3 per run, a PR younger
+than 10 minutes is left to its hook, a PR with any thread is never touched. Flag:
+`HUB_SESSION_PR_BACKFILL_ENABLED` (default on). Acceptance: a PR opened while Hub is down has a thread
+within one backfill interval of Hub coming back, and Orion's questions at the round-up after that.
+
 ## Files likely to touch
 
 - `orion/session_threads/core.py` (pure rules), `orion/schemas/session_roundup_run.py`,

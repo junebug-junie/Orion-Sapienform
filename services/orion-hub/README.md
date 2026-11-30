@@ -458,6 +458,17 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   "nothing here needs an answer". Question-like lines Orion wrote anyway are counted in the log line
   `session_thread_questions_dropped`. A new PR or note gets its own rounds. Before its last round, the
   prompt tells Orion how many rounds are left on the thread.
+- **Backfill** (`scripts/session_pr_backfill.py`, issue #4062). The hook is the fast path, and it fires once:
+  if Hub is down when a PR is opened, or the hook misses the command, Orion never hears of the PR. So on
+  the round-up tick, at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC`, Hub lists the repo's open PRs
+  (opened in the last 14 days) and PRs merged in the last 48 hours on GitHub (read-only, Orion's token).
+  Any PR with no thread gets the thread the hook would have sent: same spec files and code diff
+  (`orion/session_threads/pr_message.py`, shared with the hook), with a first line that says why it is late
+  (`meta.backfill_reason`: `missed_intake` or `merged_before_review`; the prompt labels it). A PR younger
+  than 10 minutes is left to its hook. At most 3 per run, oldest first. A PR that has a thread is never
+  touched, so a closed thread is never reopened. After that it is a normal thread: same round-up, same
+  3 rounds, comments only on open PRs. Failures are logged (`session_pr_backfill_*`); the round-up goes on.
+  `GET /api/debug/session-threads` shows `backfill.last_run`.
 - **Lookup by PR.** `GET /api/session-threads?pr=<n>` returns that pull request's thread (the draft
   gate hook reads it).
 - **Back to the session.** `GET /api/session-threads/pending?session_id=&branch=` returns Orion's turns
@@ -497,6 +508,11 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | `HUB_SESSION_ROUNDUP_GITHUB_REPO` | `junebug-junie/Orion-Sapienform` | the only repo Hub comments on |
 | `HUB_SESSION_ROUNDUP_DURABLE_URL` | `http://127.0.0.1:8124` | orion-durable-runs' HTTP API |
 | `HUB_SESSION_ROUNDUP_TZ` | `America/Denver` | the second clock in the receipt |
+| `HUB_SESSION_PR_BACKFILL_ENABLED` | `true` | `false`: only the hook sends PRs to Orion; a PR opened while Hub is down is never reviewed |
+| `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` | `900` | how often Hub reads GitHub for PRs with no thread |
+| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `3` | how many missed PRs one run sends; the rest wait for the next run |
+| `HUB_SESSION_PR_BACKFILL_MERGED_HOURS` | `48` | how far back a merged PR still gets a late review |
+| `HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS` | `14` | an open PR older than this is not backfilled |
 
 The round-up also needs the curiosity turn loop (`HUB_CURIOSITY_INVESTIGATION_ENABLED` and
 `HUB_CURIOSITY_KICKOFF_VIA_CORTEX`), like consults: that loop serves the durable run's turn.

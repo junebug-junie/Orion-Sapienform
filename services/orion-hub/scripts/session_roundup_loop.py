@@ -212,6 +212,15 @@ async def threads_for_pr(pool, pr_number: int) -> List[Dict[str, Any]]:
     return [_thread(r) for r in rows]
 
 
+async def pr_numbers_with_threads(pool, pr_numbers: Sequence[int]) -> set:
+    """The pull request numbers among ``pr_numbers`` that already have a thread (the backfill skips them)."""
+    if not pr_numbers:
+        return set()
+    rows = await pool.fetch("SELECT pr_number FROM orion_session_thread WHERE source_ref = ANY($1::text[])",
+                            [f"pr:{int(n)}" for n in pr_numbers])
+    return {int(r["pr_number"]) for r in rows if r["pr_number"] is not None}
+
+
 async def get_thread(pool, thread_id: str) -> Optional[Dict[str, Any]]:
     rec = await pool.fetchrow(f"SELECT {_THREAD_COLUMNS} FROM orion_session_thread WHERE thread_id = $1", thread_id)
     return _thread(rec) if rec else None
@@ -574,8 +583,11 @@ class SessionRoundupLoop:
         prompt_max_chars: int = 100000,
         tz_name: str = "America/Denver",
         clock: Callable[[], datetime] = _now,
+        backfill: Any = None,
     ) -> None:
         self.enabled = enabled
+        # scripts/session_pr_backfill.PrBackfill: opens the thread a PR's hook never delivered (issue #4062).
+        self._backfill = backfill
         self._pool_provider = pool_provider
         self._durable = durable_client
         self._connections_provider = connections_provider
@@ -628,9 +640,11 @@ class SessionRoundupLoop:
     async def intake(self, *, session_id: str, title: str, body: str, spec: Sequence[Dict[str, str]] = (),
                      session_name: Optional[str] = None, worktree: Optional[str] = None, branch: Optional[str] = None,
                      pr_number: Optional[int] = None, pr_url: Optional[str] = None,
-                     thread_id: Optional[str] = None, waiver: bool = False) -> Optional[Dict[str, Any]]:
+                     thread_id: Optional[str] = None, waiver: bool = False,
+                     backfill_reason: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Store one session message with Hub's receipt and show both. None: ``thread_id`` unknown.
         ``waiver``: the draft gate's record that Orion's review was waived (``meta.waiver``).
+        ``backfill_reason``: Hub's backfill sent it, not a session (``meta.backfill``; the prompt says so).
         Raises ``ValueError`` for a message with nothing in it. No GPU, no model."""
         pool = self._pool_provider()
         if pool is None:
@@ -695,7 +709,8 @@ class SessionRoundupLoop:
             session_name=core.one_line(session_name, 200) or None, worktree=core.one_line(worktree, 500) or None,
             branch=core.one_line(branch, 300) or None, pr_number=int(pr_number) if pr_number else None,
             pr_url=core.one_line(pr_url, 300) or None, spec_paths=[s["path"] for s in specs], body=body_text,
-            meta={**({"spec": specs} if specs else {}), "digest": digest, **({"waiver": True} if waiver else {})},
+            meta={**({"spec": specs} if specs else {}), "digest": digest, **({"waiver": True} if waiver else {}),
+                  **({"backfill": True, "backfill_reason": core.one_line(backfill_reason, 60)} if backfill_reason else {})},
             receipt=lambda tid: core.receipt_text(thread_id=tid, next_at=next_at, roundup_enabled=self.enabled,
                                                   cut_notes=notes, tz_name=self.tz_name,
                                                   answer_phase=bool(before["answer_phase"]),
@@ -713,6 +728,10 @@ class SessionRoundupLoop:
         return {**result, "duplicate": False, "next_roundup_at": next_at, "roundup_enabled": self.enabled,
                 "answer_phase": bool(before["answer_phase"])}
 
+    async def pr_numbers_with_threads(self, pool, pr_numbers: Sequence[int]) -> set:
+        """For the backfill (scripts/session_pr_backfill.py): which of these PRs already have a thread."""
+        return await pr_numbers_with_threads(pool, pr_numbers)
+
     # -- the tick -------------------------------------------------------------------------------
 
     async def tick(self) -> Dict[str, Any]:
@@ -726,6 +745,11 @@ class SessionRoundupLoop:
             return self.last_tick
         async with self._lock:
             result = await self._tick(pool)
+            if self._backfill is not None:
+                # After the round's step: a PR found now waits for the next bucket like any new message.
+                backfilled = await self._backfill.maybe_run(self, pool)
+                if backfilled is not None:
+                    result = {**result, "backfill": backfilled}
         self.last_tick = {"at": self._clock().isoformat(), **result}
         return self.last_tick
 
@@ -1075,4 +1099,5 @@ class SessionRoundupLoop:
         now = self._clock()
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "pr_comments": self.pr_comments,
                 "prompt_max_chars": self.prompt_max_chars, "budget_chars": self.budget_chars,
-                "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick}
+                "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
+                "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False}}

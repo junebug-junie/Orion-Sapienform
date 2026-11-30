@@ -856,7 +856,7 @@ class SessionRoundupLoop:
                 ),
                 # The deadline bounds one round: a run still waiting or retrying then is failed by
                 # durable-runs, and the threads go back to held. Fixed per bucket, so a resubmit is identical.
-                admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="background",
+                admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="system",
                                                 deadline_at=bucket + timedelta(seconds=self.run_deadline_sec)),
             )
         except Exception as exc:  # noqa: BLE001 -- a brief that cannot be built would jam every tick

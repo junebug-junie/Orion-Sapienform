@@ -188,7 +188,7 @@ def test_lifecycle_message_roundup_questions_reply_second_roundup(mode, monkeypa
         assert rid1 == "session-roundup-" + core.bucket_start(w.clock.now, 3600).strftime("%Y%m%dT%H%M")
         [sub] = w.durable.submits
         assert sub["run_id"] == rid1 and sub["thread_ids"] == [tid] and sub["resource"] == "llm.route.agent"
-        assert sub["priority"] == "background" and sub["session_id"] == f"orion_{rid1}"
+        assert sub["priority"] == "system" and sub["session_id"] == f"orion_{rid1}"
         assert sub["deadline_at"] == core.bucket_start(w.clock.now, 3600) + timedelta(seconds=10800)
         assert SPEC.strip() in sub["prompt"] and f"## thread:{tid}" in sub["prompt"] and "Please read the spec." in sub["prompt"]
         assert "Hub received this message" not in sub["prompt"]   # Hub's receipt is not shown to Orion

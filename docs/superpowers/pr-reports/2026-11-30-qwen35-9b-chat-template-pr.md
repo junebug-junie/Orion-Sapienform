@@ -66,7 +66,11 @@ None. The jinja2 render tests are the gate. The real-engine render is the post-d
 ## Docker/build/smoke checks
 
 ```text
-Not run. Live 500 reproduced before the patch (issue #4038 comment):
+Pre-merge on circe (live image orion-llamacpp-host:0.1.0, b10398, CPU-only scratch container, removed after):
+- --help lists --chat-template-file and --jinja; launcher resolves /app/config/chat_templates/qwen3.5-9b.jinja for both 9B profiles.
+- /apply-template render equals the Python render on 24/24 shapes.
+- system-only and two-system /v1/chat/completions: 200, 200.
+Live 500 reproduced before the patch (issue #4038 comment):
 POST localhost:8210/v1/chat/completions {"model":"quick","messages":[{"role":"system","content":"Reply: ready"}]} -> 500
 Post-deploy smoke: same request, plus a two-system request, must return 200. UNVERIFIED until deploy.
 ```
@@ -94,7 +98,13 @@ scripts/safe_docker_build.sh orion-llamacpp-host -f services/orion-llamacpp-host
 - Concern: tests render with Python jinja2, not llama.cpp's template engine (b10398). Bonsai runs the same constructs live on b10750.
 - Mitigation: fail-closed boot on a missing file or flag; post-deploy smoke above. If the server rejects the template, remove the one `chat_template_file` line and rebuild.
 - Concern: the historical 4k profile is not patched. No compose file or env selects it.
-- Issues opened: none. Issues closed: none. Relates to #4038, #4044.
+- Issues opened: #4057 (verify-live: the post-deploy checks), #4058 (follow-up: boot-time check that the GGUF's own template still matches the fixture). Issues closed: none. Relates to #4038, #4044.
+
+## Orion review (round 1) answered
+
+- Real flag probe and launcher path check ran in the live image on circe. Real llama.cpp render matched Python on 24/24 shapes in a CPU-only scratch container. System-only and two-system completions returned 200.
+- 4k profile now carries the template; test_template_and_gguf_move_together guards it.
+- 30-day journal on llamacpp-fast: 8 template 500s, all from 2026-11-30 probes.
 
 ## PR link
 

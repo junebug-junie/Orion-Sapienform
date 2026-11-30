@@ -232,6 +232,8 @@ profiles:
       reasoning_format: "deepseek"
       chat_template_kwargs:
         enable_thinking: false
+      # Same GGUF as the shared-32k profile below, so the same patched template.
+      chat_template_file: "chat_templates/qwen3.5-9b.jinja"
       temperature: 0.7
       top_k: 20
       top_p: 0.8

@@ -114,10 +114,28 @@ def test_shipped_template_is_the_embedded_one_plus_only_the_documented_edits():
     assert SHIPPED.read_text(encoding="utf-8") == build_shipped_template(EMBEDDED.read_text(encoding="utf-8"))
 
 
+GGUF = "Qwen3.5-9B-UD-Q5_K_XL.gguf"  # the file the fixture template was read from
+
+
 def test_live_9b_profile_points_at_the_shipped_template():
     profiles = yaml.safe_load((REPO / "config" / "llm_profiles.yaml").read_text())["profiles"]
     rel = profiles[LIVE_PROFILE]["llamacpp"]["chat_template_file"]
     assert (REPO / "config" / rel).resolve() == SHIPPED.resolve()
+
+
+def test_template_and_gguf_move_together():
+    """Every profile on this GGUF uses the patched template, and the patched template is used only
+    with this GGUF. A one-line profile flip cannot land on the unpatched template, and a model swap
+    forces a fixture refresh (README: Chat template override)."""
+    profiles = yaml.safe_load((REPO / "config" / "llm_profiles.yaml").read_text())["profiles"]
+    on_gguf = {n for n, p in profiles.items() if (p.get("llamacpp") or {}).get("hf_filename") == GGUF}
+    on_template = {
+        n for n, p in profiles.items()
+        if (p.get("llamacpp") or {}).get("chat_template_file")
+        and (REPO / "config" / p["llamacpp"]["chat_template_file"]).resolve() == SHIPPED.resolve()
+    }
+    assert LIVE_PROFILE in on_gguf
+    assert on_gguf == on_template
 
 
 @pytest.mark.parametrize("shape", sorted(REFUSED))

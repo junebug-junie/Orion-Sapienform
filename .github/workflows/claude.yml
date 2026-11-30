@@ -13,10 +13,14 @@ on:
   pull_request_review:
     types: [submitted]
   issues:
-    types: [opened, assigned]
+    types: [opened]
 
 jobs:
   claude:
+    # One job per PR/issue at a time; a second @claude waits instead of racing the first.
+    concurrency:
+      group: claude-${{ github.event.issue.number || github.event.pull_request.number }}
+      cancel-in-progress: false
     if: |
       (github.event_name == 'issue_comment' && contains(github.event.comment.body, '@claude') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
       (github.event_name == 'pull_request_review_comment' && contains(github.event.comment.body, '@claude') && contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association)) ||
@@ -30,13 +34,16 @@ jobs:
       issues: write
       actions: read
       checks: read
-      id-token: write
+      id-token: write   # the action trades this OIDC token for the Claude GitHub App token (claude[bot] identity)
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 1
-      - uses: anthropics/claude-code-action@v1
+      - uses: anthropics/claude-code-action@4411a9e9b0283becf4b924f7bce360fd7756c78c # v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          # Public repo: anyone can comment, and the agent reads the whole thread. So no general shell:
+          # file tools plus read-only git. It cannot run env/printenv or curl, so it cannot echo the token.
           claude_args: |
+            --allowedTools "Edit,Read,Write,Glob,Grep,Bash(git status:*),Bash(git diff:*),Bash(git log:*),Bash(git add:*),Bash(git commit:*)"
             --append-system-prompt "Repo rules (CLAUDE.md): open PRs as drafts, never merge, never force-push, never commit secrets or .env files. Answer in short plain words; lead with the answer."

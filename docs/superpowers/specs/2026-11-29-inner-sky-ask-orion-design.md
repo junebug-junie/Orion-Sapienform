@@ -142,13 +142,16 @@ pocket. Retention differs per ref kind (orion-durable-runs `TemporalSelfStore.re
 | `corr:` | follows the experiences that carry it | as `experience:` |
 | `organ:` `service:` `link:` | never (names, not rows) | none |
 
-The resolver keeps this table in one place (`orion/sky_trail/retention.py`). The gap text names the setting
-and its default, never a bare number ("not found: past retention? experiences are kept
-TEMPORAL_SELF_EVENT_RETENTION_DAYS days, 30 by default"). The Hub and `dig` do not read durable-runs'
-settings, so the text says "by default". A test pins the table against the settings defaults in
-`services/orion-durable-runs/app/settings.py`. A pruned ref returns 200 with `status.severity = unknown`, an
-empty trail and that gap. The route returns 404 only for a ref whose id has no known shape. `dig sky` prints the same gaps
-dossier and exits 0.
+The resolver keeps this table in one place (`orion/sky_trail/retention.py`), but it does not quote a day
+count. It reads the boundary from the data it can already see: the oldest row still kept
+(`min(occurred_at)` from `orion_scope.temporal_self_event`, index scan, ~20 ms live; `min(cited_at)` from
+`experience_use`; `min(began_at)` of closed arcs from `temporal_self_arc`). Gap text: "not found. The
+oldest experience still kept is from 2026-10-31; older ones are deleted, so this one was probably pruned."
+That stays true when someone changes the retention setting or restores an older database. The setting
+name appears only as a pointer ("retention: TEMPORAL_SELF_EVENT_RETENTION_DAYS in orion-durable-runs"),
+never as a number. A pruned ref returns 200 with `status.severity = unknown`, an empty trail and that gap.
+The route returns 404 only for a ref whose id has no known shape. `dig sky` prints the same gaps dossier
+and exits 0.
 
 ### 3. Trail resolver registry (`orion/sky_trail/`, pure + one DB port)
 
@@ -171,6 +174,16 @@ GENERIC_HOP                                      fallback: source row by (table,
   dossier would then carry the unmasked `arm`, and a Hub dossier gets pasted into chat. It must never hold
   what the blind-arm mask hides from Orion. One test greps the resolver SQL for unqualified relation names.
   Another asserts a Hub dossier for a non-self-inquiry `curiosity_run` has no `arm`.
+- **Blind filter on what a dossier prints.** The view is not the only guard. `facts` and `row` pass through
+  one denylist, `BLIND_COLUMNS: dict[table, set[column]]` in `orion/sky_trail/blind.py`, applied to every
+  hop, generic ones included (the generic hop fetches the source row by `(source_table, source_ref)`, and
+  `action_outcome` rows point at `substrate_action_outcomes`). Until #4039 is decided it holds
+  `substrate_action_outcomes: {arm, frame_dispatch_count}` (`frame_dispatch_count` recovers the arm: 0 on all 17
+  holdback rows, 1 on all 14 dispatched `self_regulate` rows), plus `payload_json.arm` on experience rows.
+  A dossier that dropped a column lists it in `gaps` ("hidden: experiment blind"), so the omission is
+  visible. This is defence for what gets pasted into chat; Orion can still read
+  `frame_dispatch_count` through the view directly, which is why #4039 stays a real decision. Patch 1 does
+  not wait on #4039: whichever way it goes, only this set changes.
 - **A hop the role cannot read is a gap, not an error.** `permission denied` on a hop table becomes a
   `gaps` entry naming the table ("no read grant on reading_durable_turn"). The live eval prints, per hop
   table, `has_table_privilege('orion_readonly', ...)`, so the Hub/`dig` difference is visible.
@@ -291,8 +304,11 @@ No env keys. No bus channels. No migration. Hop-table grants are done (PR #4036)
    (unit tests with a fake db that returns no row). An open arc never gets that gap.
 4b. `parse_sky_ref` round-trips one real `event_id` per kind (fixture from live data).
 4c. Resolver SQL names every relation with a schema, `orion_scope` wherever such a view exists; a Hub
-   dossier for a non-self-inquiry `curiosity_run` has no `arm`; an act-outcome hop has no `arm`. (The act
-   `arm` mask is nominal today: `frame_dispatch_count = 0` recovers it, see #4039.)
+   dossier for a non-self-inquiry `curiosity_run` has no `arm`; an `action_outcome` dossier (the generic hop included) has neither `arm` nor
+   `frame_dispatch_count` in `facts` or `row`, and its `gaps` says a column was hidden. A test changes
+   `BLIND_COLUMNS` and sees the dossier follow.
+4d. The "past retention" gap names the oldest kept date read from the data, never a configured number
+   (unit test: a fake db whose oldest row is 2026-10-31 yields that date in the gap text).
 5. Browser smoke: click a feed line → side card shows the dossier → Pocket → chip appears above the Hub
    composer → Ask Orion → the `> sky:` block is in the chat box, not sent.
 6. Pocket: 13th item drops the oldest; a 25-hour-old item is gone on reload.

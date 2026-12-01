@@ -71,7 +71,7 @@ Before: act surprise was the KL of a posterior update. It was about 0.001 nats f
 ## Schema / bus / API changes
 
 - Added: none (the column is B0's). `GET /acts/{id}` returns `surprise_kind`. The `action_outcome` Temporal Self payload gains `act_id` (the row's `dispatch_id`, which equals `grammar_acts.act_id` on every act row: 942 of 942 in 3 days) and `signal_id`; its now label ends with `, act_id <id>`. Payloads are free-form dicts (`TemporalSelfEventV1.payload: dict[str, Any]`) and every reader reads by key, so no forbid model rejects the new keys.
-- Removed: `HungerSurpriseV1.source_p90` / `source_n` (B0's one-release deploy bridge). Deploy durable-runs before orion-mind: a B mind rejects a B0 durable-runs payload that still carries them.
+- Removed: `HungerSurpriseV1.source_p90` / `source_n` (B0's one-release deploy bridge). Deploy order matters both ways: a pre-B0 mind requires the fields and a B mind rejects them. So #4086 must be live in both services (durable-runs, then orion-mind) before this PR's durable-runs goes up; then durable-runs B, then orion-mind B.
 - Renamed: none.
 - Behavior changed: `surprise_nats` on a graded act close is -ln q(y), not KL. `GET /act/ledger` `mean_surprise_nats` averages surprisal rows only.
 - Compatibility notes: rows before the switch keep KL with `surprise_kind` NULL. Readers that split on the kind (hunger, the replay, the reports above) read them as KL.
@@ -135,6 +135,13 @@ Code review ran in a subagent on this diff. No material findings. Minor ones fix
 - Q3, provenance: the need text (B0's `chance_words`) now says "the act ledger's estimate for this kind of act gave what happened a X% chance", never "stated". Q3, actionability: the `action_outcome` payload carries `act_id` and `signal_id`, and the label shows the act id, so a wake resolves to the act (`GET /acts/{id}`). `object_ref` is not added: it is not on `substrate_action_outcomes`, and the act id already reaches it.
 - Q4, wake share under B (replay with wakes, 10-19..11-30): 77 wakes, 1.83 a day, 7.6% of the 24/day budget; burst days 10-25 (11), 10-27 (10), 11-26 (10), each one family. The miscalibration guard Orion proposed was replayed against `substrate_self_monitor_history`: it removes 7 of 77 wakes and none of the burst days (retro_watch turned miscalibrated on 11-27, a day late). So it is not added here; the burst problem is filed as #4110 with two options.
 - Q8: B removes B0's bridge fields (above).
+
+### Review findings fixed (round 1 change, d981bf92d)
+
+- Finding: removing the bridge fields is safe only if the B0 mind already runs; shipping #4086 and #4103 in one rebuild could put a pre-B0 mind next to a B durable-runs.
+  - Fix: deploy order written above (B0 in both services first).
+  - Evidence: reviewer's read of origin/main `HungerSurpriseV1` (fields required there).
+- No other material findings: payload keys are read by name everywhere (arcs, day letter, hunger, output_used); no golden file or hash covers the payload; stored rows keep their old payload on conflict.
 
 ## Restart required
 

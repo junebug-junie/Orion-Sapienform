@@ -4,7 +4,8 @@
 #
 # Installs scripts/git_hooks/pre-commit (the shared/primary-checkout guard),
 # scripts/git_hooks/post-merge (the worktree-hygiene nudge), and
-# scripts/git_hooks/post-commit (the agent-board heartbeat nudge) into the
+# scripts/git_hooks/post-commit (the agent-board heartbeat nudge) and
+# scripts/git_hooks/pre-push (the env-sync check, an extra layer) into the
 # correct git hooks directory for a repo -- respecting core.hooksPath when
 # it's configured, and resolving linked-worktree hook locations correctly
 # (hooks live in the shared/common git dir, not per-worktree).
@@ -79,7 +80,7 @@ fi
 # Validate all source hooks exist BEFORE any mutation (mkdir -p below) --
 # failing here must not leave a side effect like a freshly-created, empty
 # custom hooks directory behind.
-for _hook_name in pre-commit post-merge post-commit; do
+for _hook_name in pre-commit post-merge post-commit pre-push; do
     if [ ! -f "$SCRIPT_DIR/git_hooks/$_hook_name" ]; then
         echo "[install-git-safety-hooks] ERROR: source hook not found at $SCRIPT_DIR/git_hooks/$_hook_name" >&2
         exit 1
@@ -265,6 +266,79 @@ install_post_commit_hook() {
     echo "[install-git-safety-hooks] appended orion git-safety post-commit hook block to existing $DEST_HOOK (existing hook content preserved, not backed up or replaced)"
 }
 
+_emit_pre_push_block() {
+    # Our pre-push fragment. A pre-push hook reads the pushed refs on stdin,
+    # and so does any other pre-push hook in the same file (Git LFS: `git lfs
+    # pre-push "$@"` -- live on this repo's primary checkout). So the block
+    # saves stdin to a file, runs our check on it in a subshell (an `exit`
+    # there ends only the subshell), refuses the push on a non-zero exit, and
+    # hands the same refs to whatever follows. $1 = source hook file path.
+    echo "$MARKER (pre-push) BEGIN"
+    echo '_orion_pp_in=$(mktemp) || exit 1'
+    echo 'cat > "$_orion_pp_in"'
+    echo "("
+    tail -n +2 "$1"
+    echo ') < "$_orion_pp_in" || { _orion_rc=$?; rm -f "$_orion_pp_in"; exit "$_orion_rc"; }'
+    echo 'exec < "$_orion_pp_in"'
+    echo 'rm -f "$_orion_pp_in"'
+    echo "$MARKER (pre-push) END"
+}
+
+install_pre_push_hook() {
+    # pre-push gets its own path too: Git LFS installs a pre-push hook, and
+    # overwriting it (install_one_hook) would break LFS pushes. Our block goes
+    # first, right after the shebang; any other content follows unchanged. A
+    # refresh removes our old BEGIN..END block and puts the current one back.
+    local SOURCE_HOOK="$SCRIPT_DIR/git_hooks/pre-push"
+    local DEST_HOOK="$HOOKS_DIR/pre-push"
+    local MARKER="# orion-git-safety-guard"
+    local REST VERB FIRST
+
+    if [ -L "$DEST_HOOK" ]; then
+        echo "[install-git-safety-hooks] ERROR: $DEST_HOOK is a symlink (-> $(readlink "$DEST_HOOK" 2>/dev/null || echo '?'))." >&2
+        echo "  Refusing to write through it. Remove the symlink or point it at" >&2
+        echo "  $SOURCE_HOOK yourself, then re-run this script." >&2
+        exit 1
+    fi
+
+    REST=$(mktemp)
+    VERB="installed"
+    if [ -f "$DEST_HOOK" ]; then
+        if grep -qF "$MARKER (pre-push) BEGIN" "$DEST_HOOK"; then
+            VERB="refreshed"
+        else
+            VERB="merged with the existing"
+        fi
+        awk -v b="$MARKER (pre-push) BEGIN" -v e="$MARKER (pre-push) END" \
+            '$0==b {skip=1; next} $0==e {skip=0; next} !skip {print}' "$DEST_HOOK" > "$REST.all"
+        FIRST=$(head -n 1 "$REST.all")
+        case "$FIRST" in
+            "#!/bin/sh"|"#!/usr/bin/env sh"|"#!/bin/sh "*)
+                tail -n +2 "$REST.all" > "$REST" ;;
+            "#!"*)
+                # Another interpreter (bash, python): do not run its body under sh. Keep it whole
+                # as pre-push.orion-chained and hand it the same refs from our block.
+                cp -p "$DEST_HOOK" "$HOOKS_DIR/pre-push.orion-chained"
+                chmod +x "$HOOKS_DIR/pre-push.orion-chained"
+                echo 'exec "$(dirname "$0")/pre-push.orion-chained" "$@"' > "$REST"
+                echo "[install-git-safety-hooks] existing pre-push uses $FIRST; kept whole as pre-push.orion-chained and called from ours" >&2
+                ;;
+            *) cp "$REST.all" "$REST" ;;
+        esac
+        rm -f "$REST.all"
+    fi
+    {
+        echo "#!/bin/sh"
+        _emit_pre_push_block "$SOURCE_HOOK"
+        cat "$REST"
+    } > "$DEST_HOOK.tmp"
+    rm -f "$REST"
+    mv "$DEST_HOOK.tmp" "$DEST_HOOK"
+    chmod +x "$DEST_HOOK"
+    echo "[install-git-safety-hooks] $VERB orion git-safety pre-push hook at $DEST_HOOK (other pre-push content kept after our block)"
+}
+
 install_one_hook pre-commit
 install_one_hook post-merge
 install_post_commit_hook
+install_pre_push_hook

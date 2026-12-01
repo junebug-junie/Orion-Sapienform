@@ -112,6 +112,6 @@ scripts/safe_docker_build.sh orion-mind up -d
 
 ## PR link
 
-(filled after creation)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4086
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -9,8 +9,8 @@ Tables (``services/orion-sql-db/manual_migration_memory_page_guard_v1.sql``):
   Written by orion-durable-runs right after it publishes the version.
 - ``memory_page_review``: one row each time Juniper reviews a page version (Hub page view). The
   newest review is the guard's fixed anchor.
-- ``memory_page_fold_attempt``: one row per real fold attempt that spent an LLM call (folded,
-  rejected, llm_failed, publish_failed), with error kinds and pin counts, never page text. A night
+- ``memory_page_fold_attempt``: one row per real fold attempt that tried the LLM call (folded,
+  rejected, llm_failed, publish_failed, error), with error kinds and pin counts, never page text. A night
   whose attempts were all pin-rejected leaves rows here and no guard row, so "no guard row" is never
   ambiguous; the fold also reads today's count back after a restart (the attempt budget).
 """

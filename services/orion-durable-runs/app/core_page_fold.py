@@ -102,6 +102,9 @@ class FoldResult:
     # A real attempt that spent an LLM call: stored in memory_page_fold_attempt (attempt_error: why not).
     attempted: bool = False
     attempt_error: str | None = None
+    # The read of her verified quotes failed: tonight's pin fell back to the stricter rule (any quote a
+    # source holds is pinned), so it may over-pin, never under-pin.
+    her_words_error: str | None = None
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -125,6 +128,8 @@ class CorePageFolder:
         self._attempts: dict[date, int] = {}
         # The Denver date whose stored attempt count (memory_page_fold_attempt) was read back.
         self._attempts_restored: date | None = None
+        # The real attempt this tick counted, if any: stored even when the tick raises after counting it.
+        self._inflight: FoldResult | None = None
         # The Denver date this process last published a page. orion-sql-writer writes the row
         # asynchronously; a slow or rejecting writer must not make the next tick fold again.
         self._folded_on: date | None = None
@@ -152,7 +157,17 @@ class CorePageFolder:
         """One decision. ``force``: skip the window / once-a-day / no-change gates (manual trigger).
         ``dry_run``: fold and check, publish nothing, count no attempt."""
         async with self._lock:
-            result = await self._tick(dry_run=dry_run, force=force)
+            self._inflight = None
+            try:
+                result = await self._tick(dry_run=dry_run, force=force)
+            except Exception as exc:
+                # The attempt was counted in memory; store it too, or a restart would hand it back.
+                pending = self._inflight
+                if pending is not None and pending.attempted:
+                    pending.decision, pending.error = "error", f"{type(exc).__name__}: {exc}"[:300]
+                    await self._record_attempt(pending)
+                    self.last = pending
+                raise
             if not dry_run:
                 if result.attempted:
                     await self._record_attempt(result)
@@ -232,6 +247,7 @@ class CorePageFolder:
         if not dry_run:
             self._attempts = {today: self._attempts.get(today, 0) + 1}
             result.attempted = True
+            self._inflight = result
         started = time.monotonic()
         try:
             reply = await self.call_llm(prompt)
@@ -286,18 +302,20 @@ class CorePageFolder:
 
     async def _with_her_words(self, sources: list, result: FoldResult) -> list:
         """Episode sources with their verified chat_prompt evidence quotes (Juniper's own words), so the
-        pin holds only her words. Unreadable: the sources stay as they are (an episode quote is then not
-        pinned that night) and the reason is noted."""
+        pin holds only her words. Unreadable: fail closed, never open. Each episode source's whole text
+        counts as hers tonight (the rule before speakers were checked), so a quote of hers cannot slip
+        out unpinned; at worst a phrase of Orion's is pinned for one night. The reason is noted."""
         ids = episode_ids(src.ref for src in sources)
         if not ids:
             return sources
         try:
             async with self.pool.connection() as conn:
                 rows = [dict(r) for r in await (await conn.execute(PROMPT_QUOTES_SQL, {"ids": ids})).fetchall()]
-        except Exception as exc:  # noqa: BLE001 -- the pin weakens for a night; the fold goes on
-            result.guard_error = f"prompt_quotes: {type(exc).__name__}: {exc}"[:300]
-            logger.warning("core_page_fold_prompt_quotes_unreadable page=%s %s", self.spec.concept_id, result.guard_error)
-            return sources
+        except Exception as exc:  # noqa: BLE001 -- fail closed: over-pin for a night, never under-pin
+            result.her_words_error = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("core_page_fold_prompt_quotes_unreadable page=%s %s", self.spec.concept_id,
+                           result.her_words_error)
+            return with_prompt_quotes(sources, {src.ref: [src.text] for src in sources})
         return with_prompt_quotes(sources, prompt_quotes_from_rows(rows))
 
     async def _guard(self, stored_text: str, version: int, now: datetime, pins: PinCheck,

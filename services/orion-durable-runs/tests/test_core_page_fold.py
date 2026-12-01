@@ -726,6 +726,41 @@ def test_a_quote_only_orions_memory_holds_is_not_pinned(monkeypatch):
     assert "are pinned" not in h.calls[0]
 
 
+def test_an_unreadable_her_words_query_fails_closed(monkeypatch):
+    # Review finding: a failed evidence read must not let her quote slip out unpinned.
+    _with_quote_source(monkeypatch)
+
+    class Broken(FakePool):
+        @asynccontextmanager
+        async def connection(self):
+            async with FakePool.connection(self) as conn:
+                real = conn.execute
+
+                async def execute(sql, params=None):
+                    if "FROM episode_memory_evidence" in sql:
+                        raise RuntimeError("db away")
+                    return await real(sql, params)
+                conn.execute = execute
+                yield conn
+
+    result = Harness(pool=Broken(current=PREV_WITH_QUOTE, top=3), answer=GOOD).tick()
+    assert result.decision == "rejected" and result.errors == ["dropped_pinned_quote: 1 of 1"]
+    assert "db away" in result.her_words_error and result.guard_error is None
+
+
+def test_an_attempt_that_raises_after_counting_is_still_stored():
+    pool = FakePool()
+    h = Harness(pool=pool)
+
+    def boom(*a, **k):
+        raise RuntimeError("check crashed")
+    h.folder.spec = __import__("dataclasses").replace(h.folder.spec, check=boom)
+    with pytest.raises(RuntimeError):
+        h.tick()
+    assert [(r["decision"]) for r in pool.attempt_rows] == ["error"]
+    assert h.folder.health()["decision"] == "error"
+
+
 def test_her_quote_written_without_quotation_marks_is_rejected(monkeypatch):
     # Q3: the words survive, the quotation marks do not: that is the smoothing the pin is for.
     _with_quote_source(monkeypatch)

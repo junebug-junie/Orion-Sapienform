@@ -176,18 +176,19 @@ def page_sentences(content: str) -> list[PageSentence]:
     for line in (content or "").splitlines():
         if not line.strip():
             continue
+        line_start = len(out)   # a cite never reaches back across a line (as in fold.check_page)
         for piece in split_sentences(line):
             # "... sentence. [refs] Next sentence [refs2]." splits after the period, so the piece starts
             # with the cite of the sentence before: it belongs there, not to this one (live page:origin
             # v7, 2026-11-24: her quote read as cited to the next sentence's record).
             lead = _LEADING_CITES.match(piece)
-            if lead and out:
+            if lead and len(out) > line_start:
                 out[-1].refs.extend(_cite_refs(lead.group(0)))
                 piece = piece[lead.end():]
             refs = _cite_refs(piece)
             text = _clean(_STORED_CITE.sub("", piece)).strip()
             if not _norm(text):
-                if out:   # "... sentence. [refs]": the cite belongs to the sentence before
+                if len(out) > line_start:   # "... sentence. [refs]": the cite belongs to the sentence before
                     out[-1].refs.extend(refs)
                 continue
             out.append(PageSentence(text=text, refs=refs))
@@ -283,6 +284,8 @@ def pins_for(previous: str | None, sources: Iterable[PinSource], vetoes: Sequenc
         if _norm(quote) in quote_vetoes:
             out.vetoed.append(quote)
         elif not any(_holds(s.text, quote) for s in srcs):
+            # Her verified words are always inside their record's text, and check_page refuses a quote its
+            # cited record does not hold (unsupported_quote), so "no text holds it" is "no record can back it".
             out.released.append(quote)
         elif not any(_hers(s, quote) for s in srcs):
             out.not_hers.append(quote)

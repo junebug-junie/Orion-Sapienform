@@ -31,12 +31,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from orion.memory.pages.fold import PageSource, juniper_words  # noqa: E402
-from orion.memory.pages.guard_sql import (  # noqa: E402
-    PROMPT_QUOTES_SQL, episode_ids, prompt_quotes_from_rows, with_prompt_quotes,
-)
 from orion.memory.pages.guard import guard_report, page_refs, pin_check  # noqa: E402
 from orion.memory.pages.guard_sql import (  # noqa: E402
-    HISTORY_SQL, RECORD_SQL, REVIEWED_SQL, history_params, ids_by_kind, records_from_rows, versions_from_rows,
+    HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_SQL, episode_ids, history_params, ids_by_kind,
+    prompt_quotes_from_rows, records_from_rows, versions_from_rows, with_prompt_quotes,
 )
 
 

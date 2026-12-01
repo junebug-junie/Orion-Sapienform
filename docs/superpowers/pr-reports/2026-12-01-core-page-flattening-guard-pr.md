@@ -7,6 +7,7 @@
 - Everything else is a flag, never a block: `steady_shrink`, `uncorrected_cite_loss`, `anchor_claims_missing`, `large_rewrite`, `pinned_quote_released`. Flags are stored per version in a new table, `memory_page_fold_guard`.
 - A re-cite (the same sentence, word for word, now resting on another record) is counted, not flagged.
 - A read-only replay script runs the guard over every live version.
+- Orion's review (10 questions) tightened it: a pin is only Juniper's own words (by where the record came from, and for a memory its verified chat_prompt evidence quote), it counts as kept only quoted and cited, every real attempt is stored (`memory_page_fold_attempt`) so a pin-rejected night is visible and a restart keeps the budget, and Orion can read the three tables (hand-applied grant).
 
 ## Outcome moved
 
@@ -18,7 +19,7 @@ What the replay says about the live pages today (`scripts/core_page_guard_replay
 |---|---|---|---|
 | page:juniper | 14 | v14 | uncorrected_cite_loss (1 cite lost since v1) |
 | page:origin | 14 | v14 | none |
-| page:lately | 10 | v10 | uncorrected_cite_loss (2), pinned_quote_released (its one quote's record left the 7-day window) |
+| page:lately | 10 | v10 | uncorrected_cite_loss (2). Its one quote's record left the 7-day window: released, counted, not flagged (rolling-window page) |
 
 - No page shows `steady_shrink`. page:juniper's 3670 -> 3517 char drop (v1 -> v3, issue comment) was cites, not words: the text without cites held at 1734 chars, and is 1767 at v14.
 - Dropped cites are mostly re-cites: 23 of 26 on page:juniper and 33 of 38 on page:origin across all versions.
@@ -42,7 +43,9 @@ What the replay says about the live pages today (`scripts/core_page_guard_replay
 - `orion/memory/pages/fold.py`: unchanged behavior (a retry-note change was added and then reverted in the review round).
 - `services/orion-durable-runs/app/core_page_fold.py`: pin note in the prompt, pin gate, guard read and write, `guard`/`guard_error`/`pinned_quotes` on the result.
 - `services/orion-durable-runs/app/settings.py`, `.env_example`, `docker-compose.yml`, `README.md`: `CORE_PAGE_PIN_QUOTES`.
-- `services/orion-sql-db/manual_migration_memory_page_guard_v1.sql`: the two tables.
+- `services/orion-sql-db/manual_migration_memory_page_guard_v1.sql`: the three tables (`memory_page_fold_attempt` added in Orion's review round).
+- `scripts/sql/2026-12-01_grant_orion_readonly_memory_page_guard.sql`: `orion_readonly` SELECT on the three tables. Applied by hand after the migration (GRANT is not on the auto-apply allowlist).
+- `orion/memory/pages/fold.py`: `PageSource.juniper_words`, `juniper_words()`, `FoldSpec.rolling_window`. `juniper.py`, `origin.py`, `lately.py`: set her words on person facts, stances, chat prompts; page:lately is a rolling window.
 - `scripts/core_page_guard_replay.py`: read-only replay over live versions (counts only).
 - `orion/memory/pages/evals/guard_drift.py`: drift eval on made-up pages.
 - Tests: `orion/memory/pages/tests/test_core_page_guard.py`, `test_core_page_guard_replay.py`, `test_guard_drift_eval.py`, `services/orion-durable-runs/tests/test_core_page_fold.py`.
@@ -51,7 +54,7 @@ What the replay says about the live pages today (`scripts/core_page_guard_replay
 
 ## Schema / bus / API changes
 
-- Added: tables `memory_page_fold_guard`, `memory_page_review`.
+- Added: tables `memory_page_fold_guard`, `memory_page_review`, `memory_page_fold_attempt`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: a fold that drops a pinned quote is rejected (`dropped_pinned_quote: N of M`, counts only).
@@ -78,9 +81,9 @@ What the replay says about the live pages today (`scripts/core_page_guard_replay
 ## Tests run
 
 ```text
-.venv/bin/python -m pytest -q -p no:cacheprovider orion/memory/pages/tests            -> 142 passed
+.venv/bin/python -m pytest -q -p no:cacheprovider orion/memory/pages/tests            -> 154 passed
 (services/orion-durable-runs, PYTHONPATH=<wt>:<wt>/services/orion-durable-runs)
-.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py      -> 31 passed
+.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py      -> 38 passed
 .venv/bin/python -m pytest -q -p no:cacheprovider tests                              -> 1124 passed, 158 skipped (before the review round)
 scripts/apply_post_pull_migrations.py --dry-run <migration>                           -> would apply (single transaction)
 scripts/check_migration_required_by.py                                                -> OK
@@ -92,8 +95,12 @@ check_definition_drift --gate / check_integration_seam / check_async_routes_not_
 
 ```text
 .venv/bin/python -m orion.memory.pages.evals.guard_drift
-  guard: 3 of 3 drift scenarios caught, 0 of 3 false flags
-  previous-version-only check: 1 of 3 caught, 1 of 3 false flags (it flags honest corrections)
+  guard: 4 of 4 drift scenarios caught, 0 of 4 false flags
+  previous-version-only check: 1 of 4 caught, 1 of 4 false flags (it flags honest corrections)
+Dry-run folds, live sources, worktree code, nothing published (2026-12-01):
+  page:origin would_write (1 pinned, 0 dropped, no flags); page:lately would_write (no pins, no flags);
+  page:juniper 1 would_write (1 pinned, 0 dropped; flags uncorrected_cite_loss, anchor_claims_missing)
+  and 3 refused by the existing number check before the pin ran. 0 pin rejections.
 POSTGRES_URI=... scripts/core_page_guard_replay.py --live-sources   -> table above (read-only)
 ```
 
@@ -102,6 +109,21 @@ POSTGRES_URI=... scripts/core_page_guard_replay.py --live-sources   -> table abo
 ```text
 Not run. No image dependency changed. The live fold path is UNVERIFIED until the first fold after deploy.
 ```
+
+## Orion's review, round 1 (thread 828cdcfa5daf)
+
+1. Orion reads the tables: grant file added (hand-applied after the migration).
+2. A pin-rejected night is now stored: `memory_page_fold_attempt` (decision, error kinds, pin counts). Restart reads today's count back.
+3. A pin is kept only inside quotation marks under a cite that holds it as her words. New eval scenario: her quote as plain prose is caught.
+4. Speaker check: her words come from person facts, stances, chat prompts, and a memory's verified `chat_prompt` evidence quotes. Live: page:juniper had 2 quotes; 1 is hers (pinned), 1 is Orion's wording (not pinned).
+5. Pin ships ON. A correction releases a pin by superseding its record; the quote veto is #4112 (stacked).
+6. Anchor stays v1 until Juniper reviews (Hub view, #4108). No timer: a machine-moved anchor would let drift become the baseline.
+7. Re-cite support is not checked. Word overlap cannot judge it (old and new records both hold a median 9% of the sentence's words). Ticket #4143.
+8. No contradiction: a looked-up ref with no row is gone since EPOCH; only kinds with no lookup have no entry. Test added.
+9. "correctly" never matched (word boundaries). The guard now uses a narrower rule: a supersede link, or "corrected"/"correction" with its ending.
+10. Six dry-run folds on live data, nothing published: 0 pin rejections. page:lately's aged-out quote no longer flags.
+
+Found while answering: the guard's sentence splitter gave a cite written after the period (`... ". [ref] Next`) to the next sentence. On page:origin v7, v8, v12, v13 that made her quote read as wrongly cited. Fixed; replay now shows 0 of 37 stored changes would be refused.
 
 ## Review findings fixed
 
@@ -134,6 +156,9 @@ scripts/safe_docker_build.sh orion-durable-runs up -d
 ```
 
 ## Risks / concerns
+
+- Severity: low. Concern: if the evidence read fails, the pin falls back to the stricter rule for that night (it may pin a phrase of Orion's, never miss one of hers). Noted in `her_words_error`.
+- Issues opened: #4143 (re-cite support check).
 
 - Severity: medium. Concern: a model that cannot keep a pinned quote spends the night's 3 attempts and the page stays at yesterday's version. Mitigation: the pin is in the prompt and in the retry note; the old page stays live; `CORE_PAGE_PIN_QUOTES=false` turns the gate off.
 - Severity: low. Concern: claim matching uses word overlap, not meaning, so a true paraphrase reads as missing (a false flag, never a silent loss).

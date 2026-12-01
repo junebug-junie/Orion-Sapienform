@@ -51,6 +51,11 @@ def test_page_sentences_attach_a_trailing_cite_to_the_sentence_before():
     assert page_refs(" ".join(FULL))[:2] == ["person_fact:f1", "episode_memory:m1"]
 
 
+def test_a_cite_never_reaches_back_across_a_line():
+    out = page_sentences("Biscuit naps [stance:a].\n[stance:b] He barks.")
+    assert [(s.text, s.refs) for s in out] == [("Biscuit naps.", ["stance:a"]), ("He barks.", ["stance:b"])]
+
+
 def test_a_cite_after_the_period_belongs_to_the_sentence_before():
     # Live shape (page:origin v7): '... "her words". [stance:a] Next sentence. [stance:b]'
     out = page_sentences('She said "the garden is where I think best". [stance:a] Biscuit naps. [stance:b] '

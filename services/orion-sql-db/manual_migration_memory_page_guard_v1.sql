@@ -8,8 +8,8 @@
 -- memory_page_review: one row each time Juniper reviews a page version in the Hub page view. The newest
 --   review of a page is the guard's fixed anchor; with none, the anchor is the page's first version.
 --   Reader: orion-durable-runs (orion/memory/pages/guard_sql.py REVIEWED_SQL). Writer: Hub page view.
--- memory_page_fold_attempt: one row per real fold attempt that spent an LLM call (folded, rejected,
---   llm_failed, publish_failed). error_kinds holds the check's error kinds only (never page text), so a
+-- memory_page_fold_attempt: one row per real fold attempt that tried the LLM call (folded, rejected,
+--   llm_failed, publish_failed, error). error_kinds holds the check's error kinds only (never page text), so a
 --   night rejected for a dropped pinned quote reads 'dropped_pinned_quote' here and has no guard row.
 --   Writer and reader: orion-durable-runs (ATTEMPT_INSERT_SQL; ATTEMPTS_TODAY_SQL restores the day's
 --   attempt budget after a restart).

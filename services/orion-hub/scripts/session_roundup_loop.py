@@ -77,6 +77,7 @@ OVERDUE_GRACE_SEC = 1800.0
 MIN_PROMPT_CHARS = 8000
 BUDGET_RESTORE_SEC = 86400.0
 SWEEP_EVERY_SEC = 300.0     # how often the sweep lists open pull requests (one GitHub call)
+SWEEP_LIST_LIMIT = 50       # open pull requests read per pass (newest first); a full page is logged, not hidden
 SWEEP_MAX_PER_PASS = 3      # at most this many pull requests sent per pass: a backlog never floods one round
 UNPARSED_REASON = "orion_reply_unparsed"
 
@@ -540,13 +541,14 @@ class GitHubCommenter:
         return {"Authorization": f"Bearer {token}", "Accept": accept,
                 "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
 
-    async def open_pulls(self, *, limit: int = 50, timeout_sec: float = 10.0) -> Optional[List[Dict[str, Any]]]:
+    async def open_pulls(self, *, limit: int = SWEEP_LIST_LIMIT, timeout_sec: float = 10.0) -> Optional[List[Dict[str, Any]]]:
         """The newest open pull requests of the configured repo (number, title, url, branch, created_at,
         body). None when Hub cannot tell (no token, an API error). Read-only; never raises."""
         import httpx
 
         headers = self._read_headers()
         if headers is None:
+            logger.warning("session_thread_open_pulls_unavailable why=no_github_token_or_bad_repo")
             return None
         try:
             async with httpx.AsyncClient(timeout=min(self.timeout_sec, timeout_sec)) as client:
@@ -554,6 +556,7 @@ class GitHubCommenter:
                                         params={"state": "open", "sort": "created", "direction": "desc",
                                                 "per_page": int(limit)})
             if resp.status_code != 200:
+                logger.warning("session_thread_open_pulls_unavailable why=http_%s", resp.status_code)
                 return None
             return [{"number": int(p["number"]), "title": str(p.get("title") or ""), "url": str(p.get("html_url") or ""),
                      "branch": str(((p.get("head") or {}).get("ref")) or ""), "created_at": str(p.get("created_at") or ""),
@@ -815,21 +818,34 @@ class SessionRoundupLoop:
             return []
         self._last_sweep = now
         pulls = await lister()
+        if pulls is None:
+            return []   # the reason was logged where it happened (no token, an HTTP error)
         if not pulls:
+            logger.info("session_thread_sweep_pass listed=0")
             return []
+        if len(pulls) >= SWEEP_LIST_LIMIT:
+            logger.warning("session_thread_sweep_list_full listed=%s: older open pull requests are not seen", len(pulls))
         sent: List[int] = []
+        seen = {"too_young": 0, "too_old": 0, "bad_date": 0, "has_thread": 0, "capped": 0}
         for pull in sorted(pulls, key=lambda p: p["created_at"]):
-            if len(sent) >= SWEEP_MAX_PER_PASS:
-                break
             try:
                 created = datetime.fromisoformat(str(pull["created_at"]).replace("Z", "+00:00"))
             except ValueError:
+                seen["bad_date"] += 1
                 continue
             age = (now - created).total_seconds()
-            if age < self.sweep_min_age_sec or age > self.sweep_max_age_sec:
+            if age < self.sweep_min_age_sec:
+                seen["too_young"] += 1
+                continue
+            if age > self.sweep_max_age_sec:
+                seen["too_old"] += 1
                 continue
             number = int(pull["number"])
             if await threads_for_pr(pool, number):
+                seen["has_thread"] += 1
+                continue
+            if len(sent) >= SWEEP_MAX_PER_PASS:
+                seen["capped"] += 1
                 continue
             diff = await self._commenter.pull_diff(number)
             note = (f"Pull request #{number} was open {int(age // 60)} minutes with no message to you, so Hub "
@@ -851,6 +867,8 @@ class SessionRoundupLoop:
                 continue
             logger.info("session_thread_sweep_sent pr=%s age_min=%s diff=%s", number, int(age // 60), bool(diff))
             sent.append(number)
+        logger.info("session_thread_sweep_pass listed=%s sent=%s %s", len(pulls), len(sent),
+                    " ".join(f"{k}={v}" for k, v in seen.items()))
         return sent
 
     async def _tick(self, pool) -> Dict[str, Any]:

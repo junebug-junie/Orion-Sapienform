@@ -1518,6 +1518,37 @@ def test_the_sweep_never_overwrites_a_thread_the_hook_made_while_it_fetched_the_
     run(mode, monkeypatch, scenario)
 
 
+def test_every_sweep_pass_says_what_it_did_and_a_full_page_or_a_bad_date_is_not_hidden(monkeypatch, caplog):
+    import logging
+
+    async def scenario(w):
+        caplog.set_level(logging.INFO, logger=srl.logger.name)
+        w.commenter.pulls = [_pull(w, n, age_min=30) for n in range(100, 100 + srl.SWEEP_LIST_LIMIT)]
+        w.commenter.pulls.append({**_pull(w, 99, age_min=30), "created_at": "not-a-date"})
+        await w.loop.tick()
+        text = caplog.text
+        assert "session_thread_sweep_list_full" in text            # 51 listed: the page is full
+        assert "bad_date=1" in text and "capped=" in text and f"sent={srl.SWEEP_MAX_PER_PASS}" in text
+        assert await srl.threads_for_pr(w.pool, 99) == []           # an unreadable date is skipped, never sent
+
+    run("fake", monkeypatch, scenario)
+
+
+def test_the_sweep_logs_when_github_is_unavailable_so_it_reads_differently_from_nothing_to_send(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger=srl.logger.name)
+    assert asyncio.run(srl.GitHubCommenter("o/r", token_provider=lambda: "").open_pulls()) is None
+    assert "session_thread_open_pulls_unavailable why=no_github_token" in caplog.text
+
+    async def scenario(w):
+        caplog.clear()
+        await w.loop.tick()   # GitHub lists no pull requests
+        assert "session_thread_sweep_pass listed=0" in caplog.text
+
+    run("fake", monkeypatch, scenario)
+
+
 def test_the_sweep_can_be_switched_off_and_a_github_failure_never_stops_the_tick(monkeypatch):
     async def scenario(w):
         w.commenter.pulls = [_pull(w, 41, age_min=30)]

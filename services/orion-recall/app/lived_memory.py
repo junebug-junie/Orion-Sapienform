@@ -344,16 +344,19 @@ def _ended(rec: LivedRecord, now: datetime) -> bool:
 _PAST_AUX = re.compile(r"\b(?:did|was|were|had)(?:n['’]?t)?\b", re.I)
 # A clause break inside a sentence: a comma, semicolon, colon or dash.
 _CLAUSE_BREAK = re.compile(r"\s*(?:[,;:]|\s[-–—]+\s|[–—])\s*")
-# The words a question clause starts with.
-_ASK_START = re.compile(
-    r"(?:who|whom|whose|what|when|where|why|how|which|is|are|am|isn['’]?t|aren['’]?t|do|does|don['’]?t|"
-    r"did|didn['’]?t|can|could|will|would|should|has|have|had|was|were|wasn['’]?t|weren['’]?t)\b", re.I)
+# A question clause starts with a question word, or (a yes/no question) with an auxiliary.
+_WH_START = re.compile(r"(?:who|whom|whose|what|when|where|why|how|which)\b", re.I)
+_AUX_START = re.compile(
+    r"(?:is|are|am|isn['’]?t|aren['’]?t|do|does|don['’]?t|did|didn['’]?t|can|could|will|would|should|"
+    r"has|have|had|was|were|wasn['’]?t|weren['’]?t)\b", re.I)
 
 
 def asking_part(message: str) -> str:
     """The words that ask: each question sentence (ending in "?") from its first clause that starts
-    like a question. "I was thinking - where is Biscuit now?" asks "where is Biscuit now?". A message
-    with no "?" is all asking part."""
+    with a question word, else from its last clause that starts with an auxiliary. "I was thinking -
+    where is Biscuit now?" asks "where is Biscuit now?"; "Was thinking, is she home?" asks "is she
+    home?"; "where did she stay, where is she now?" asks both, so it is not present tense. A
+    message with no "?" is all asking part."""
     t = str(message or "")
     questions = _QUESTION.findall(t)
     if not questions:
@@ -361,24 +364,22 @@ def asking_part(message: str) -> str:
     parts = []
     for q in questions:
         clauses = [c for c in _CLAUSE_BREAK.split(q.strip()) if c]
-        # The last clause that starts like a question: "Was thinking, where is she?" asks the second.
-        starts = [i for i, c in enumerate(clauses) if _ASK_START.match(c)]
-        parts.append(" ".join(clauses[starts[-1] if starts else 0:]))
+        wh = [i for i, c in enumerate(clauses) if _WH_START.match(c)]
+        aux = [i for i, c in enumerate(clauses) if _AUX_START.match(c)]
+        parts.append(" ".join(clauses[wh[0] if wh else (aux[-1] if aux else 0):]))
     return " ".join(parts)
 
 
 def asks_present(message: str, window: TimeWindow | None, now: datetime, tz: str = DEFAULT_TZ) -> bool:
-    """A present-tense question: ended rows yield to current ones (#3968). True when any time the
-    message names reaches today ("today", "this week"; a window that ended before today is the
-    past) and neither the message's recall ask nor its asking part is in the past tense. When the
-    message asks a question, only a time in the asking part counts: "she was ill yesterday, how is
-    she now?" asks about now."""
-    ask = asking_part(message)
-    if ask != str(message or ""):
-        window = parse_time_window(ask, now, tz)
+    """A present-tense question: ended rows yield to current ones (#3968). True when the time window
+    recall serves (``window``, read from the whole message) reaches today ("today", "this week"; a
+    window that ended before today is the past) and neither the message's recall ask nor its asking
+    part is in the past tense. The window is the same one the window rules use, so a past window
+    ("she was ill yesterday, how is she now?") never meets the yield: the window rules order that
+    turn, and the yield stays off rather than run on a pool those rules already cut."""
     if window is not None and ends_before_today(window, now, tz):
         return False
-    return not asks_about_past(message) and not _PAST_AUX.search(ask)
+    return not asks_about_past(message) and not _PAST_AUX.search(asking_part(message))
 
 
 def ended_yield(kept: Sequence[Scored], *, now: datetime,

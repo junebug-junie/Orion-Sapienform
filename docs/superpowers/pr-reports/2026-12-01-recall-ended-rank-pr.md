@@ -1,7 +1,7 @@
 ## Summary
 
 - On a present-tense message, an ended memory ("true then, not now: ended <date>") no longer takes a slot ahead of a current memory about the same referent (issue #3968).
-- "Present tense" means: any time window the message names reaches today (a window that ended before today is the past), the message does not ask Orion to remember, and the part that asks has no past-tense auxiliary (did / was / were / had). "The part that asks" is each question sentence from its last question-like clause, so a past-tense aside ("I was thinking - where is she now?") does not switch the rule off. A message with no "?" is all asking part.
+- "Present tense" means: any time window the message names reaches today (a window that ended before today is the past), the message does not ask Orion to remember, and the part that asks has no past-tense auxiliary (did / was / were / had). "The part that asks" is each question sentence from its first clause that starts with a question word (else its last clause that starts with an auxiliary), so a past-tense aside ("I was thinking - where is she now?") does not switch the rule off, and a message that asks about both the past and the present ("where did she stay, where is she now?") is not present tense. The window is the one recall serves, read from the whole message, so a past window anywhere switches the rule off and it never runs on a pool the window rules already cut. A message with no "?" is all asking part.
 - "Same referent" means: the two episode memories share a non-hub referent in the referent graph (`episode_memory_referent`, hubs over 30 memories excluded, as link-following already does).
 - The ended row is not dropped. It sorts right after the current row it shares a referent with. Near the `max_lines` cut it can lose its slot to that current row.
 - An ended row that shares no referent with a current row that cleared the bar keeps its place: it may be the only memory of that thing.
@@ -117,6 +117,7 @@ scripts/safe_docker_build.sh orion-recall up -d   # after merge, from the primar
 - Concern: ended rows whose current rival has no referent edge (person facts, stances) are not demoted. The issue's "small penalty" fallback was not added, because without a shared referent the ended row may be the only memory of that thing.
 - Mitigation: `present_tense` is in the recall debug trace; the live count of affected rows is small (7).
 - Concern: ended rows whose only referent is a hub (3 of 11 live) get no yield. Opened #4135.
+- Post-deploy acceptance check: #4148 (verify-live).
 - Issues: Fixes #3968. Opened #4135. Commented on #3569 (pre-existing failing tests).
 
 ## PR link

@@ -107,7 +107,13 @@ def test_at_the_exact_end_time_the_row_still_counts_as_current():
     ("Was thinking, where is Biscuit now?", True),
     ("Had a long day, is Biscuit home?", True),
     # Only a time in the asking part counts.
-    ("Biscuit was at the vet yesterday, how is she now?", True),
+    # The yield reads the same window recall serves (Orion review r2 Q2): a past window anywhere
+    # switches it off, so it never runs on a pool the window rules already cut.
+    ("Biscuit was at the vet yesterday, how is she now?", False),
+    # A message that asks about the past and the present is not present tense (r2 Q3).
+    ("Where did Biscuit stay, and where is she now?", False),
+    ("Where did Biscuit stay, where is she now?", False),
+    ("Where did Biscuit stay? Where is she now?", False),
     ("Where was Biscuit yesterday?", False),
 ])
 def test_present_tense_reaches_today_and_asks_in_the_present(message, present):
@@ -159,6 +165,14 @@ def test_the_degraded_path_yields_and_traces_it():
     out = asyncio.run(r.degraded_now("Where is Biscuit staying with the sitter cottage these days", reason="timeout"))
     assert [s.rec.record_id for s in out.chosen] == ["home"]
     assert trace_of(out.debug)["ended_yield"] == {"graph": "loaded", "moved": ["episode_memory:trip"]}
+
+
+def test_a_past_window_outside_the_ask_keeps_the_yield_off(no_dense):
+    # Orion review r2 Q2: the yield and the window rules read one window. A past window named in an
+    # aside switches the yield off, so it never runs on a pool the window rules already cut.
+    out = asyncio.run(_reader().recall("Biscuit stayed with the sitter yesterday, where is she staying now?"))
+    assert out.debug["present_tense"] is False
+    assert "ended_yield" not in trace_of(out.debug)
 
 
 # --- what the recall trace keeps (Orion review Q1, Q10) -----------------------------------------

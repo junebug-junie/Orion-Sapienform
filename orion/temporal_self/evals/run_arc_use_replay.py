@@ -6,17 +6,22 @@ now)". Week = Monday 00:00Z to Monday 00:00Z (--week-start).
 
 * A = acts with act_downstream_use.used true, started in the week, window_closed.
 * B = acts started in the week, window_closed, whose output event (the old four link paths: act_downstream_use
-  .output_ref, matched exactly on temporal_self_event source_table || ':' || source_ref) has a chat use with
+  .output_ref, matched exactly on temporal_self_event source_table || ':' || source_ref) has a stance arc use (any
+  organ: the stance runs on chat, reading, curiosity and other turns, and each files its cites under its own organ;
+  the old measure counted every stance decision too; citing_ref 'thought_decision:<corr>|arc:<id>') with
   cited_at at or after both the act's start and the event's occurred_at, and at or before the act's window_end.
 * Pass when: (1) |A| >= 20; (2) Jaccard(A, B) >= 0.90 and, per family among painting, retro leisure, dream cycle,
   |B| >= |A| - 1; (3) every act in A - B or B - A is explained by arc rewriting: its output event is absent (A - B)
-  or present (B - A) in the experience_shown.event_ids of chat's decisions in its window. An act whose output event
+  or present (B - A) in the experience_shown.event_ids of the stance's arc reads in its window. An act whose output event
   was shown but not used (lost to the cap) is not explained.
 
 Two modes:
 
-* --mode live (the rule itself, for the first full week after patch 7d is live): B from experience_use rows
-  citing_organ = 'chat'.
+* --mode live (the rule itself, for the first full week after patch 7d is live): B from stance arc uses.
+
+Retention deadline: temporal_self_event and experience_use keep 30 days (TEMPORAL_SELF_EVENT_RETENTION_DAYS). Run a
+week's live replay after its last act window has closed (week start + about 11 days) and before week start + 29 days;
+past that, the week's first events and uses are gone and the replay undercounts both sides.
 * --mode simulate (before patch 7d is live, e.g. the 2026-11-16 week): B from chat uses rebuilt from
   thought_decision.day_citations.cited_valid and the arcs' CURRENT evidence (the same pure code the route runs:
   orion.temporal_self.now.arc_events / record_arc_use, at most --cap events per decision). Caveat: current arcs,
@@ -64,11 +69,11 @@ WHERE d.started_at >= %(lo)s AND d.started_at < %(hi)s
 """
 CHAT_USES_SQL = """
 SELECT event_id, cited_at FROM experience_use
-WHERE citing_organ = 'chat' AND cited_at >= %(lo)s AND cited_at <= %(hi)s
+WHERE citing_ref LIKE 'thought_decision:%%|arc:%%' AND cited_at >= %(lo)s AND cited_at <= %(hi)s
 """
 CHAT_SHOWN_SQL = """
 SELECT shown_id, shown_at, event_ids FROM experience_shown
-WHERE reader_organ = 'chat' AND shown_at >= %(lo)s AND shown_at <= %(hi)s
+WHERE reader_run_ref LIKE 'thought_decision:%%' AND shown_at >= %(lo)s AND shown_at <= %(hi)s
 """
 DECISIONS_SQL = """
 SELECT correlation_id, created_at, day_citations->'cited_valid' AS cited

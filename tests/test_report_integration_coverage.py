@@ -60,11 +60,14 @@ def test_via_arc_is_its_own_line_so_one_arc_cite_reads_as_one_decision():
     """Integration patch 7d: chat's arc-expanded uses are counted as uses, decisions and arcs."""
     rep = rep_mod.build_report(kind_counts={"reading_turn": 2}, uses=[], cites_made={"chat": 12}, reads={},
                                lo=LO, hi=HI, registry=load_organs(), missing_tables=[], via_arc={"chat": (12, 1, 2)},
-                               arc_reads={"chat": (40, 39)})
+                               arc_reads={"chat": (40, 39, 1)}, stance=(45, 3))
     assert rep["via_arc"] == [{"organ": "chat", "uses": 12, "decisions": 1, "arcs": 2, "arc_reads": 40,
-                               "arc_reads_no_use": 39}]
+                               "arc_reads_no_use": 39, "arc_reads_capped": 1}]
     assert "via arc: chat 12 uses from 1 decisions citing 2 arcs" in rep_mod.render(rep)
-    assert "40 arc reads, 39 with no use (not now reads)" in rep_mod.render(rep)
+    assert "40 arc reads, 39 with no use, 1 hit the 12-use cap (not now reads)" in rep_mod.render(rep)
+    assert "not that the reply used each experience" in rep_mod.render(rep)
+    assert "stance: 45 decisions shown arcs (3 cited one); 40 arc reads stored" in rep_mod.render(rep)
+    assert "BROKEN" not in rep_mod.render(rep)
     by = {o["organ"]: o for o in rep["organs"]}
     assert by["chat"]["now_reads"] == 0  # chat does not read the now
     plain = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
@@ -78,5 +81,18 @@ def test_via_arc_sql_counts_only_arc_cites():
     assert "position('|arc:' IN citing_ref) > 0" in VIA_ARC_SQL
     # the chat stance's arc reads are not now reads (they run against real Postgres in
     # services/orion-durable-runs/tests/test_arc_use_postgres.py)
-    assert "NOT (s.reader_organ = 'chat' AND s.reader_run_ref LIKE 'thought_decision:%%')" in NOW_READS_SQL
-    assert "s.reader_organ = 'chat' AND s.reader_run_ref LIKE 'thought_decision:%%'" in ARC_READS_SQL
+    assert "COALESCE(s.reader_run_ref, '') NOT LIKE 'thought_decision:%%'" in NOW_READS_SQL
+    assert "COALESCE(s.reader_run_ref, '') LIKE 'thought_decision:%%'" in ARC_READS_SQL
+
+
+def test_decisions_that_saw_arcs_with_nothing_stored_read_as_broken_not_quiet():
+    """Orion's review q9: a failing post (durable-runs not deployed, 404s) must not look like a quiet week."""
+    broken = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
+                                  registry=load_organs(), missing_tables=[], stance=(120, 9))
+    assert "stance: 120 decisions shown arcs (9 cited one); 0 arc reads stored -- BROKEN?" in rep_mod.render(broken)
+    quiet = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
+                                 registry=load_organs(), missing_tables=[], stance=(0, 0))
+    assert "BROKEN" not in rep_mod.render(quiet)
+    unreadable = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
+                                      registry=load_organs(), missing_tables=[], stance=None)
+    assert "stance:" not in rep_mod.render(unreadable)

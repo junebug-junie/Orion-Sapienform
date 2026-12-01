@@ -89,15 +89,22 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
 
 ## Decisions (recommended)
 
-1. **Chat is the citing organ.** `citing_organ = 'chat'`. No new `chat_stance` organ: the stance is the
-   chat turn's decision step, and an organ name must belong to one producer set (organs.yaml rule). The
-   Prime-block read stays as it is (logged, not stored); this patch does not touch it.
+1. **The turn's own organ is the citing organ** (changed 2026-12-01, Orion's review of #4097, q6). The stance
+   runs on every unified turn, not only Juniper's chat. Live week 2026-11-24..12-01: 1,677 stance decisions, 263
+   of them Hub chat turns; the rest are readings (714), curiosity runs (326, 195 of them self-sense evals), PR field
+   notes (149), reminiscences, day letters, roundups. Of the 255 arc-citing decisions 2026-11-16..12-01, only 94
+   were chat. So Hub sends the turn's workflow label (`StanceReactRequestV1.turn_workflow`, the
+   harness_turn_trace.workflow value) and the server maps it to an organ
+   (`orion.temporal_self.now.stance_reader_organ`); an unknown label is refused, never guessed as chat. No new
+   `chat_stance` organ. The Prime-block read stays as it is (logged, not stored; open gap #4121).
 2. **One arc read = one `experience_shown` row.** Per stance decision whose day cue showed arcs, the
    server writes a shown row: `reader_organ='chat'`, `reader_run_ref='thought_decision:<correlation_id>'`,
    `event_ids` = events behind the **shown** arcs, resolved at that moment, `advances_cursor=false`,
    closed at once. Then `record_use` runs over the events behind the **cited** arcs. "Only a shown id
    counts" holds, because a cited arc is always a shown arc (`gate_day_citations` already enforces that).
-   A decision that cites nothing still writes the closed shown row ("read and cited nothing").
+   A decision that cites nothing still writes the closed shown row ("read and cited nothing"), unless its shown
+   arcs held no experience at all: then nothing is written (`stored=false`), so binding and attention arcs never
+   make an empty "read, cited nothing" row.
 3. **What counts as used: only `temporal_self_event` rows**, matched exactly on
    `source_table || ':' || source_ref` against the arc's `evidence_refs`. Not `related_refs` (those name
    inputs, not the experience), not fuzzy time matches for physiology refs.
@@ -175,7 +182,7 @@ A reviewer reads it. Making chat a real now reader is a separate question (it wo
 
 ## Metric quality gate (this re-sources weight (a))
 
-1. **Provenance.** `experience_use` rows with `citing_organ='chat'` come only from the new route, which
+1. **Provenance.** `experience_use` rows whose `citing_ref` starts `thought_decision:` come only from the new route, which
    calls `record_use` against a shown row it wrote in the same request. Arc cites come from
    `gate_day_citations` (code, not the model's claim).
 2. **Independence.** Same quantity as `act_downstream_use` (a later decision cited the output), not a new
@@ -187,7 +194,7 @@ A reviewer reads it. Making chat a real now reader is a separate question (it wo
    means no chat uses, a true zero, same known limit as the old measure ("gated on Juniper chatting").
 5. **Existing mechanism.** Reuses `record_use`, `experience_shown`, `experience_use`, `day_citations`,
    `temporal_self_arc`. No new table.
-6. **Reversibility.** Flag off stops new rows. Rows are tagged (`citing_organ='chat'`, `citing_ref` prefix
+6. **Reversibility.** Flag off stops new rows. Rows are tagged (`citing_ref` prefix
    `thought_decision:`), so a reader can exclude them without deleting anything. They age out with the
    30-day `experience_use` retention.
 
@@ -200,7 +207,7 @@ A reviewer reads it. Making chat a real now reader is a separate question (it wo
 - **Privacy boundary.** None new. The rows hold ids already in Orion's own tables; no message text.
 - **Trace that proves it worked.** Log line `arc_use corr=<id> shown_arcs=N cited_arcs=M uses=K over_cap=J`
   in orion-thought, the route's own log in durable-runs, and
-  `SELECT count(*) FROM experience_use WHERE citing_organ='chat' AND cited_at > now() - interval '1 day'` > 0
+  `SELECT count(*) FROM experience_use WHERE citing_ref LIKE 'thought_decision:%|arc:%' AND cited_at > now() - interval '1 day'` > 0
   on a day Juniper chats.
 - **Dangerous failure mode.** Switching weight (a) before the chat site is live and proven: painting and
   retro leisure read 0 use and lose bids, silently, at up to 0.1 weight per day. Second: widening (a) to
@@ -218,7 +225,8 @@ running then.
 
 - A = acts with `act_downstream_use.used` true, started in the week, `window_closed`.
 - B = acts started in the week whose output event (old four link paths, exact `source_table:source_ref`
-  match) has an `experience_use` row with `citing_organ='chat'`, `cited_at` at or after both the act's
+  match) has a stance arc use (`citing_ref` `thought_decision:<corr>|arc:<id>`, any citing organ: the old measure
+  also counted every stance decision, whatever the turn), `cited_at` at or after both the act's
   start and the event's `occurred_at`, and at or before the act's `window_end`.
 - **Pass** when all hold:
   1. |A| >= 20 (else the week is too quiet; take the next week).
@@ -227,6 +235,13 @@ running then.
      present (B - A) in the `experience_shown.event_ids` of the decisions in its window. An act lost to
      `rejected_over_cap` is **not** explained.
 - Fail: nothing switches; post the diff on #3429.
+- **The weight switch is blocked until a `--mode live` run passes** (#4093). The `--mode simulate` 53/53 of
+  2026-12-01 only proves the arithmetic on the old loop's own inputs (the arcs' current evidence); live proves
+  the stored rows (arcs as they were at decision time, the deployed route, the organ attribution, the cap).
+- **Retention deadline.** `temporal_self_event` and `experience_use` keep 30 days
+  (`TEMPORAL_SELF_EVENT_RETENTION_DAYS`; `experience_use` is cut on `cited_at`). Run a week's live replay after its
+  last act window closes (week start + about 11 days) and before week start + 29 days. Past that the week's first
+  events and uses are deleted and both A and B undercount. A missed deadline means taking the next week.
 
 ## Non-goals
 

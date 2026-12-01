@@ -1430,42 +1430,56 @@ async def temporal_self_now_use(body: dict):
 
 @app.post("/temporal-self/arcs/use")
 async def temporal_self_arcs_use(body: dict):
-    """Integration patch 7d: one chat stance decision's arc read and its arc cites (``ArcCitesV1``) become Orion's
-    experience use. The shown row (``experience_shown``, reader ``chat``, run ref ``thought_decision:<corr>``) holds the
+    """Integration patch 7d: one stance decision's arc read and its arc cites (``ArcCitesV1``) become Orion's experience
+    use. The citing organ is the turn's own organ, from ``turn_workflow`` (orion.temporal_self.now.stance_reader_organ:
+    a reading turn's cites are reading's, a curiosity run's are curiosity's, Juniper's chat is chat's); an unmapped
+    label is a 422, never guessed. The shown row (``experience_shown``, run ref ``thought_decision:<corr>``) holds the
     experiences behind the SHOWN arcs, resolved now, written closed with ``advances_cursor=false``; the experiences
     behind the CITED arcs become ``experience_use`` rows (at most ARC_USE_MAX_EVENTS, round robin across cited arcs,
-    newest first; citing_ref ``<run ref>|arc:<id>``). A cited arc that was not shown is a 422. Idempotent per decision
-    and per (shown_id, event_id). Off with the now (TEMPORAL_SELF_NOW_ENABLED=false: 404)."""
+    newest first; citing_ref ``<run ref>|arc:<id>``). Shown arcs that hold no experience write nothing
+    (``stored=false``). A cited arc that was not shown is a 422. Idempotent per decision and per (shown_id, event_id).
+    Off with the now (TEMPORAL_SELF_NOW_ENABLED=false: 404)."""
     from datetime import datetime, timezone
 
     from pydantic import ValidationError
 
-    from orion.schemas.temporal_self import ArcCitesV1
-    from orion.temporal_self.now import arc_events, arc_shown_id, record_arc_use
+    from orion.integration.organs import load_organs
+    from orion.schemas.temporal_self import ArcCitesV1, ArcUseResultV1
+    from orion.temporal_self.now import arc_events, arc_shown_id, record_arc_use, stance_reader_organ
 
     store = _now_store()
     try:
         req = ArcCitesV1.model_validate(body)
     except ValidationError as exc:  # no context: a model validator's ValueError is not JSON
         raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
+    organ = stance_reader_organ(req.turn_workflow)
+    if organ is None or organ not in load_organs().organs:
+        raise HTTPException(422, f"turn workflow {req.turn_workflow!r} maps to no registered organ "
+                                 "(orion.temporal_self.now.STANCE_WORKFLOW_ORGAN)")
     arcs, events = await _now_read(store.arc_evidence(req.shown_arc_ids))
     shown = arc_events([(a, arcs.get(a, [])) for a in req.shown_arc_ids], events)
     cited = arc_events([(a, arcs.get(a, [])) for a in req.cited_arc_ids], events)
     at = datetime.now(timezone.utc)
-    shown_id = arc_shown_id(req.reader_organ, req.reader_run_ref)
+    shown_id = arc_shown_id(organ, req.reader_run_ref)
+    if not shown.event_ids:
+        # No experience behind any shown arc (binding keepalive refs, broadcast log refs): nothing was read, so no
+        # "read and cited nothing" row.
+        result = ArcUseResultV1(shown_id=shown_id, citing_organ=organ, stored=False,
+                                arcs_without_events=list(cited.without_events))
+    else:
+        def decide(row: dict, already_used: list[str]):
+            return record_arc_use(shown_id=shown_id, reader_organ=row["reader_organ"],
+                                  shown_event_ids=list(row["event_ids"] or []), cited=cited,
+                                  decision_ref=req.reader_run_ref, cited_at=at, already_used=already_used)
 
-    def decide(row: dict, already_used: list[str]):
-        return record_arc_use(shown_id=shown_id, reader_organ=row["reader_organ"],
-                              shown_event_ids=list(row["event_ids"] or []), cited=cited,
-                              decision_ref=req.reader_run_ref, cited_at=at, already_used=already_used)
-
-    result = await _now_read(store.record_arc_use(shown_id=shown_id, reader_organ=req.reader_organ,
-                                                  reader_run_ref=req.reader_run_ref, event_ids=shown.event_ids,
-                                                  shown_at=at, decide=decide))
-    logger.info("arc_use_recorded run_ref=%s shown_id=%s shown_arcs=%d cited_arcs=%d shown_events=%d uses=%d "
-                "arcs_without_events=%d not_shown=%d over_cap=%d", req.reader_run_ref, shown_id,
-                len(req.shown_arc_ids), len(req.cited_arc_ids), result.shown_events, len(result.uses),
-                len(result.arcs_without_events), len(result.rejected_not_shown), len(result.rejected_over_cap))
+        result = await _now_read(store.record_arc_use(shown_id=shown_id, reader_organ=organ,
+                                                      reader_run_ref=req.reader_run_ref, event_ids=shown.event_ids,
+                                                      shown_at=at, decide=decide))
+    logger.info("arc_use_recorded run_ref=%s workflow=%s organ=%s shown_id=%s stored=%s shown_arcs=%d cited_arcs=%d "
+                "shown_events=%d uses=%d arcs_without_events=%d not_shown=%d over_cap=%d", req.reader_run_ref,
+                req.turn_workflow, organ, shown_id, result.stored, len(req.shown_arc_ids), len(req.cited_arc_ids),
+                result.shown_events, len(result.uses), len(result.arcs_without_events),
+                len(result.rejected_not_shown), len(result.rejected_over_cap))
     return result.model_dump(mode="json")
 
 

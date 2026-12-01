@@ -67,7 +67,7 @@ def routes(monkeypatch):
 
 
 def _post(client, **kw):
-    body = {"reader_organ": "chat", "reader_run_ref": "thought_decision:corr-1", "shown_arc_ids": [A1, A2, A3],
+    body = {"turn_workflow": "chat", "reader_run_ref": "thought_decision:corr-1", "shown_arc_ids": [A1, A2, A3],
             "cited_arc_ids": [A1, A2]} | kw
     return client.post("/temporal-self/arcs/use", json=body)
 
@@ -114,8 +114,29 @@ def test_a_retry_of_the_same_decision_is_idempotent(routes):
 def test_refusals_and_the_flag(routes, monkeypatch):
     main, client, db = routes
     assert _post(client, cited_arc_ids=["d" * 16]).status_code == 422  # cited, never shown
-    assert _post(client, reader_organ="prime").status_code == 422
+    assert _post(client, turn_workflow="external_room").status_code == 422  # unmapped: never guessed as chat
+    assert _post(client, turn_workflow=None).status_code == 422
     assert _post(client, shown_arc_ids=[], cited_arc_ids=[]).status_code == 422
     assert db.shown_rows == {} and db.use_rows == {}
     monkeypatch.setattr(main._settings, "temporal_self_now_enabled", False)
     assert _post(client).status_code == 404
+
+
+def test_cites_are_filed_under_the_turns_own_organ(routes):
+    """The stance runs on readings and curiosity runs too (live: 84% of decisions are not Hub chat)."""
+    _main, client, db = routes
+    body = _post(client, turn_workflow="curiosity_investigation", reader_run_ref="thought_decision:corr-9").json()
+    assert body["citing_organ"] == "curiosity" and body["stored"] is True
+    (row,) = db.shown_rows.values()
+    assert row["reader_organ"] == "curiosity"
+    assert {u["citing_organ"] for u in db.use_rows.values()} == {"curiosity"}
+    assert _post(client, turn_workflow="world_pulse_read_stage2",
+                 reader_run_ref="thought_decision:corr-10").json()["citing_organ"] == "reading"
+
+
+def test_shown_arcs_with_no_experience_write_nothing(routes):
+    """No empty shell: a decision shown only binding/attention arcs read no experience, so no 'cited nothing' row."""
+    _main, client, db = routes
+    body = _post(client, shown_arc_ids=[A3], cited_arc_ids=[A3]).json()
+    assert body["stored"] is False and body["uses"] == [] and body["arcs_without_events"] == [A3]
+    assert db.shown_rows == {} and db.use_rows == {}

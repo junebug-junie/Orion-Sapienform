@@ -13,6 +13,7 @@ def test_guard_catches_slow_drift_pairwise_misses_and_never_flags_honest_change(
     assert by["quote_dropped"]["pin_rejected_night"] == 3 and by["quote_dropped"]["pairwise_first_night"] is None
     # Honest corrections and cite churn never raise a guard flag; pairwise flags the corrections.
     assert out["guard_false_flags"] == 0 and out["pairwise_false_flags"] == 1
-    assert out["guard_caught"] == 2 and out["drift_total"] == 3
-    # Known miss, kept visible: a claim rewritten under the same cite.
-    assert by["claim_reworded_same_cite"]["guard_first_night"] is None
+    assert out["guard_caught"] == 3 and out["drift_total"] == 3 and out["pairwise_caught"] == 1
+    # A claim rewritten into other words under the same cite: missing once few of its words remain.
+    assert by["claim_reworded_same_cite"]["guard_first_night"] == 3
+    assert by["claim_reworded_same_cite"]["pairwise_first_night"] is None

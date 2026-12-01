@@ -41,7 +41,7 @@ from orion.memory.pages.fold import (
     with_retry_note,
 )
 from orion.memory.pages.guard import (
-    GuardReport, PageVersion, PinCheck, guard_report, page_refs, pin_check, pin_note, pins_for,
+    GuardReport, PageVersion, PinCheck, guard_report, page_refs, pin_check, pin_note, pin_retry_note, pins_for,
 )
 from orion.memory.pages.guard_sql import (
     GUARD_UPSERT_SQL, HISTORY_SQL, RECORD_SQL, REVIEWED_SQL, guard_row, history_params, ids_by_kind,
@@ -49,6 +49,12 @@ from orion.memory.pages.guard_sql import (
 )
 
 logger = logging.getLogger("orion-durable-runs.core_page_fold")
+
+try:
+    from psycopg.errors import UndefinedTable as _UndefinedTable
+except ImportError:  # pragma: no cover -- psycopg is in requirements; tests without it fake the error
+    class _UndefinedTable(Exception):  # type: ignore[no-redef]
+        pass
 
 ZONE = ZoneInfo("America/Denver")
 SELF_CONCEPT_CHANNEL = "orion:self_concept:history:write"
@@ -209,13 +215,12 @@ class CorePageFolder:
             pins = pin_check(current.content if current else None, check.stored_text, source_texts)
             if pins.dropped:
                 # The one gate of the flattening guard: Juniper's quoted words never silently leave a page.
+                # Counts only: the quotes are Juniper's words and must not reach logs or /health.
                 result.decision = "rejected"
-                result.errors = [f"dropped_pinned_quote: {q}" for q in pins.dropped]
+                result.errors = [f"dropped_pinned_quote: {len(pins.dropped)} of {len(pins.pinned)}"]
                 if not dry_run:
-                    fresh = retry_note(result.errors)
-                    self._retry_note = (today, fresh) if fresh else None
-                logger.warning("core_page_fold_rejected %s", json.dumps(
-                    {**result.as_dict(with_text=False), "errors": [f"dropped_pinned_quote: {len(pins.dropped)}"]}))
+                    self._retry_note = (today, pin_retry_note(len(pins.dropped)))
+                logger.warning("core_page_fold_rejected %s", json.dumps(result.as_dict(with_text=False)))
                 return result
         version = top_version + 1
         result.version = version
@@ -247,12 +252,12 @@ class CorePageFolder:
                     [dict(r) for r in await (await conn.execute(HISTORY_SQL, params)).fetchall()])
                 try:
                     reviewed_row = await (await conn.execute(REVIEWED_SQL, params)).fetchone()
-                except Exception:  # noqa: BLE001 -- review table not migrated yet: anchor falls back to v1
+                except _UndefinedTable:   # review table not migrated yet: the anchor falls back to v1
                     await conn.rollback()
                     reviewed_row = None
                 refs = [r for v in history for r in page_refs(v.content)] + page_refs(stored_text)
                 rows: list[dict] = []
-                for kind, ids in ids_by_kind(refs).items():
+                for kind, ids in ids_by_kind(refs, queryable=True).items():
                     rows.extend(dict(r) for r in await (await conn.execute(RECORD_SQL[kind], {"ids": ids})).fetchall())
         except Exception as exc:  # noqa: BLE001 -- flags are not gates
             result.guard_error = f"{type(exc).__name__}: {exc}"[:300]

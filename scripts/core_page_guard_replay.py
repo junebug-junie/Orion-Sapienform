@@ -44,7 +44,7 @@ def load(conn, concept_id: str):
         versions = versions_from_rows(cur.fetchall())
         refs = [r for v in versions for r in page_refs(v.content)]
         rows = []
-        for kind, ids in ids_by_kind(refs).items():
+        for kind, ids in ids_by_kind(refs, queryable=True).items():
             cur.execute(RECORD_SQL[kind], {"ids": ids})
             rows.extend(cur.fetchall())
     reviewed = None

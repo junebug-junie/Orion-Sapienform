@@ -13,6 +13,7 @@ Tables (``services/orion-sql-db/manual_migration_memory_page_guard_v1.sql``):
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 
@@ -37,12 +38,12 @@ RECORD_SQL: dict[str, str] = {
         "SELECT 'episode_memory:' || memory_id::text AS ref, statement AS text, created_at, "
         "CASE WHEN status = 'active' AND confirmation_state <> 'rejected' THEN NULL "
         "ELSE coalesce(invalid_at, updated_at, created_at) END AS gone_at "
-        "FROM episode_memory WHERE memory_id::text = ANY(%(ids)s)"
+        "FROM episode_memory WHERE memory_id = ANY(%(ids)s::uuid[])"
     ),
     STANCE_KIND: (
         "SELECT 'stance:' || crystallization_id::text AS ref, summary AS text, created_at, "
         "CASE WHEN status = 'active' THEN NULL ELSE coalesce(updated_at, created_at) END AS gone_at "
-        "FROM memory_crystallizations WHERE crystallization_id::text = ANY(%(ids)s)"
+        "FROM memory_crystallizations WHERE crystallization_id = ANY(%(ids)s::uuid[])"
     ),
 }
 
@@ -69,12 +70,21 @@ def versions_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[PageVersion]:
     return sorted(out, key=lambda v: v.version)
 
 
-def ids_by_kind(refs: Iterable[str]) -> dict[str, list[str]]:
-    """``["episode_memory:<id>", ...]`` -> ``{kind: [ids]}`` for the kinds RECORD_SQL can look up."""
+# Kinds whose id column is a uuid: compared as uuid so the primary-key index serves the lookup.
+_UUID_KINDS = (EPISODE_MEMORY_KIND, STANCE_KIND)
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def ids_by_kind(refs: Iterable[str], *, queryable: bool = False) -> dict[str, list[str]]:
+    """``["episode_memory:<id>", ...]`` -> ``{kind: [ids]}`` for the kinds RECORD_SQL can look up.
+    ``queryable``: leave out ids that are not uuids for the uuid kinds (they cannot exist, and one bad
+    id would make the uuid cast fail the whole query)."""
     out: dict[str, list[str]] = {}
     for ref in dict.fromkeys(refs):
         kind, _, rid = ref.partition(":")
         if kind in RECORD_SQL and rid:
+            if queryable and kind in _UUID_KINDS and not _UUID.match(rid):
+                continue
             out.setdefault(kind, []).append(rid)
     return out
 

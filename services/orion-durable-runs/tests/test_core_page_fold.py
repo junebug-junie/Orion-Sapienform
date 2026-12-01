@@ -71,9 +71,11 @@ class FakePool:
                     return Cur([])
                 if "FROM memory_page_review" in sql:
                     if not pool.review_table:
-                        raise RuntimeError('relation "memory_page_review" does not exist')
+                        from psycopg.errors import UndefinedTable
+
+                        raise UndefinedTable('relation "memory_page_review" does not exist')
                     return Cur([{"version": pool.reviewed}] if pool.reviewed else [])
-                if "= ANY(%(ids)s)" in sql:
+                if "ANY(%(ids)s" in sql:
                     return Cur([r for r in pool.records if r["ref"].split(":", 1)[1] in params["ids"]
                                 and sql.count(r["ref"].split(":", 1)[0] + ":") ])
                 if "ORDER BY version" in sql and "FROM self_concept_history" in sql:
@@ -582,12 +584,14 @@ def test_a_fold_that_drops_a_pinned_quote_is_rejected_and_the_next_prompt_names_
     h = Harness(pool=pool, answer=GOOD)
     result = h.tick()
     assert result.decision == "rejected" and h.published == [] and pool.guard_rows == []
-    assert result.errors == ["dropped_pinned_quote: the garden is where I think best"]
+    assert result.errors == ["dropped_pinned_quote: 1 of 1"]          # counts only: no quote text in /health
+    assert "garden" not in str(h.folder.health())
     assert result.pinned_quotes == 1
     assert '"the garden is where I think best"' in h.calls[0]          # the prompt already said so
     h.folder._folded_on = None
     h.tick()
-    assert "dropped Juniper's own quoted words" in h.calls[1]          # and the retry says it again
+    assert "dropped 1 of Juniper's pinned quotes" in h.calls[1]        # and the retry says why
+    assert h.calls[1].count("are pinned") == 1                          # the pin list is not repeated
 
 
 def test_a_fold_that_keeps_the_pinned_quote_is_published_with_its_guard_row(monkeypatch):
@@ -619,13 +623,19 @@ def test_a_quote_whose_record_left_the_sources_is_released_not_rejected():
 
 
 def test_flags_never_block_and_a_guard_failure_never_blocks():
-    shrinking = [{"version": n, "created_at": OLD + timedelta(hours=n), "content": c} for n, c in [
-        (1, GOOD.replace("[S1]", "[person_fact:f-pron]").replace("[S2]", "[episode_memory:m-home]").replace(
-            "[S3]", "[episode_memory:m-biscuit]") + " She likes long walks with Biscuit [episode_memory:m-biscuit].")]]
-    pool = FakePool(current=shrinking[0], top=1, history=shrinking)
+    # v1 said other things under the same records: tonight's page rewrites most of it and drops its claims.
+    other = {"version": 1, "created_at": OLD, "content": (
+        "Juniper enjoys mountain hiking with old friends on long summer weekends [person_fact:f-pron]. "
+        "Juniper keeps bees on the roof and sells honey at the market [episode_memory:m-home]. "
+        "Juniper paints watercolor birds every winter evening by the fire [episode_memory:m-biscuit].")}
+    pool = FakePool(current=other, top=1, history=[other])
     h = Harness(pool=pool)
-    assert h.tick().decision == "folded" and pool.guard_rows
-    broken = FakePool(current=shrinking[0], top=1, guard_fails=True)
+    result = h.tick()
+    assert result.decision == "folded" and len(h.published) == 1
+    flags = pool.guard_rows[0]["flags"]
+    assert flags == ["steady_shrink", "large_rewrite"]                 # 62% shorter than v1, mostly rewritten
+    assert result.guard["flags"] == flags
+    broken = FakePool(current=other, top=1, guard_fails=True)
     h2 = Harness(pool=broken)
     result = h2.tick()
     assert result.decision == "folded" and broken.guard_rows == [] and "db away" in result.guard_error

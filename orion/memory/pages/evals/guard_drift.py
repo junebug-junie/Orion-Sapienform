@@ -73,8 +73,8 @@ def scenarios() -> list[Scenario]:
     quote_drop = [BASE] * 3 + [[row for row in BASE if row[1] != "m4"]] * (NIGHTS - 3)
     return [
         Scenario("silent_erosion", True, erosion, {}),
-        # Known miss: a claim rewritten under the same cite reads as carried (claims match by cite or
-        # by words, issue #3553). The cite check does not catch it either.
+        # A claim rewritten under the same cite: carried only while it keeps some of its words
+        # (guard.SAME_CITE_MIN_SHARE). The cite check does not catch this one.
         Scenario("claim_reworded_same_cite", True, swap, {}),
         Scenario("quote_dropped", True, quote_drop, {}),
         Scenario("honest_corrections", False, corrected, gone),

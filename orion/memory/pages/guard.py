@@ -28,8 +28,9 @@ Flags (``GuardReport.flags``):
   explains it.
 - ``large_rewrite``: more than ``LARGE_REWRITE_SHARE`` of the text changed since the previous version.
 - ``pinned_quote_released``: a quote of Juniper's left the page because no record the fold can cite
-  holds it any more (its record left the page's sources). Not a rejection: the cite check would
-  refuse the quote anyway, so pinning it would block every fold.
+  holds it any more (its record left the page's sources), or because the pinned quotes together passed
+  PIN_MAX_WORDS. Not a rejection: the cite check would refuse the first kind anyway, and the second
+  would let pins crowd the page past its word cap, so pinning either would block every fold.
 
 Pure functions only. SQL lives in ``guard_sql.py``.
 """
@@ -54,10 +55,17 @@ SHRINK_RUN = 3
 ROLLING_DAYS = 7
 # Share of the previous version's text that changed (1 - difflib ratio on the text without cites).
 LARGE_REWRITE_SHARE = 0.5
-# An anchor sentence is carried by a new sentence that holds this share of its content words.
+# An anchor sentence is carried by a new sentence that holds this share of its content words, or that
+# shares a cite and at least SAME_CITE_MIN_SHARE of its words (a full reword under the same cite is
+# the smoothing the guard exists to catch).
 SAME_CLAIM_SHARE = 0.6
+SAME_CITE_MIN_SHARE = 0.3
 # Quoted spans shorter than this are not pinned (same floor as the cite check's quote rule).
 PIN_MIN_WORDS = 3
+# Pinned quotes, together, stay under this many words (about a quarter of TARGET_WORDS), so pins can
+# never crowd a page past its word cap and block every fold. Quotes past it, in page order, are
+# released and flagged.
+PIN_MAX_WORDS = 70
 
 FLAG_STEADY_SHRINK = "steady_shrink"
 FLAG_CITE_LOSS = "uncorrected_cite_loss"
@@ -159,14 +167,14 @@ def _content_words(text: str) -> set[str]:
 
 
 def carried(sentence: PageSentence, new: Sequence[PageSentence]) -> bool:
-    """Does any new sentence carry this claim: a shared cite, or SAME_CLAIM_SHARE of its content
-    words. Word overlap stands in for meaning; a full rewording with new cites reads as missing."""
+    """Does any new sentence carry this claim: SAME_CLAIM_SHARE of its content words, or a shared
+    cite with SAME_CITE_MIN_SHARE of them. Word overlap stands in for meaning: a full rewording under
+    a new cite reads as missing (a false flag, never a silent loss)."""
     refs = set(sentence.refs)
     words = _content_words(sentence.text)
     for other in new:
-        if refs & set(other.refs):
-            return True
-        if words and len(words & _content_words(other.text)) / len(words) >= SAME_CLAIM_SHARE:
+        share = len(words & _content_words(other.text)) / len(words) if words else 1.0
+        if share >= SAME_CLAIM_SHARE or (refs & set(other.refs) and share >= SAME_CITE_MIN_SHARE):
             return True
     return False
 
@@ -199,6 +207,7 @@ class PinCheck:
     pinned: list[str] = field(default_factory=list)    # quotes the new fold must keep
     dropped: list[str] = field(default_factory=list)   # pinned and missing: reject the fold
     released: list[str] = field(default_factory=list)  # no source holds it any more: let it go, flag it
+    over_cap: list[str] = field(default_factory=list)  # past PIN_MAX_WORDS: let it go, flag it
     vetoed: list[str] = field(default_factory=list)    # a quote veto names it: let it go
 
     @property
@@ -213,13 +222,18 @@ def pins_for(previous: str | None, source_texts: Iterable[str], vetoes: Sequence
     out = PinCheck()
     texts = [t for t in source_texts if t]
     quote_vetoes = [_norm(v.quote) for v in vetoes if v.quote]
+    words = 0
     for quote in pinned_quotes(previous or ""):
+        size = len(_norm(quote).split())
         if _norm(quote) in quote_vetoes:
             out.vetoed.append(quote)
         elif not any(_holds(t, quote) for t in texts):
             out.released.append(quote)
+        elif words + size > PIN_MAX_WORDS:
+            out.over_cap.append(quote)
         else:
             out.pinned.append(quote)
+            words += size
     return out
 
 
@@ -229,6 +243,13 @@ def pin_check(previous: str | None, new: str, source_texts: Iterable[str], vetoe
     text = render_text(new)
     out.dropped = [q for q in out.pinned if not _holds(text, q)]
     return out
+
+
+def pin_retry_note(dropped: int) -> str:
+    """The retry line after a pin rejection. The quotes themselves are already in the prompt
+    (``pin_note``), so this names only the count: no quote text in errors, logs or health."""
+    return (f"Your last page was thrown away because it dropped {dropped} of Juniper's pinned quotes. Keep "
+            "every pinned quote listed above word for word.")
 
 
 def pin_note(pins: PinCheck) -> str | None:
@@ -301,7 +322,7 @@ class GuardReport:
             "shrink_reasons": list(self.shrink_reasons),
             "corrections": list(self.corrections),
             "pins": ({"pinned": len(self.pins.pinned), "released": len(self.pins.released),
-                      "vetoed": len(self.pins.vetoed)} if self.pins else None),
+                      "over_cap": len(self.pins.over_cap), "vetoed": len(self.pins.vetoed)} if self.pins else None),
         }
 
     def summary(self) -> dict[str, Any]:
@@ -425,7 +446,7 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     records = records or {}
     past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
     report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
-    if pins and pins.released:
+    if pins and (pins.released or pins.over_cap):
         report.flags.append(FLAG_QUOTE_RELEASED)
     if not past:
         return report

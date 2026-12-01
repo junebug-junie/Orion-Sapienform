@@ -814,8 +814,13 @@ Follow-up: #3553.
   counted, not flagged. Replay over the live versions on 2026-12-01: 23 of 26 dropped cites on
   page:juniper and 33 of 38 on page:origin were re-cites. Length is measured without cites: page:juniper's
   3670 -> 3517 chars (v1 -> v3) was cites; its text held at 1734 chars.
-- **Claims match by cite or by words**, not by embedding. Known miss: a sentence rewritten under the same
-  cite reads as carried (`orion/memory/pages/evals/guard_drift.py`).
+- **Claims match by words, or by cite plus some words**, not by embedding. A sentence rewritten into other
+  words under the same cite reads as missing. Known limit: a true paraphrase with new words and new cites
+  reads as missing too (a false flag, never a silent loss).
+- **Pins have a budget.** Pinned quotes together stay under 70 words, so they can never crowd a page past
+  its word cap. Quotes past it are released and flagged.
+- **Eval** (`orion/memory/pages/evals/guard_drift.py`, made-up pages): the guard catches 3 of 3 drift
+  scenarios with 0 of 3 false flags. A previous-version-only check catches 1 of 3 and false-flags 1 of 3.
 
 ### Outside models and the mesh edge
 

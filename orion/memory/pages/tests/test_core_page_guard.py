@@ -198,3 +198,29 @@ def test_the_guard_row_holds_flags_and_no_page_text():
     row = guard_row(report, entry_id="e-4", computed_at=T0)
     assert row["flags"] == report.flags and row["prev_version"] == 3 and row["fixed_anchor_version"] == 1
     assert "terrier" not in row["detail"] and "garden" not in row["detail"]
+
+
+
+def test_pins_past_the_word_budget_are_released_not_kept_forever():
+    long_q = " ".join(["word"] * 40)
+    page = (f'She said "{long_q} one" [episode_memory:m1]. She said "{long_q} two" [episode_memory:m2]. '
+            'She said "the garden is where I think best" [episode_memory:m4].')
+    pins = pins_for(page, [f"{long_q} one", f"{long_q} two", QUOTE_SOURCE])
+    assert len(pins.pinned) == 2 and len(pins.over_cap) == 1          # 41 + 7 words kept, the second 41 is over 70
+    assert pins.pinned[1] == "the garden is where I think best"
+    assert FLAG_QUOTE_RELEASED in guard_report(CID, v(2, FULL), [v(1, FULL)], pins=pins).flags
+
+
+def test_a_full_reword_under_the_same_cite_is_a_missing_claim():
+    smoothed = [S_PRON, "Biscuit is a lovely part of her life [episode_memory:m1]."] + FULL[2:]
+    report = guard_report(CID, v(2, smoothed), [v(1, FULL)])
+    assert [m["refs"] for m in report.previous.claims_missing] == [["episode_memory:m1"]]
+    light = [S_PRON, "Biscuit is her small terrier dog [episode_memory:m1]."] + FULL[2:]
+    assert guard_report(CID, v(2, light), [v(1, FULL)]).previous.claims_missing == []
+
+
+def test_only_uuid_ids_are_queried_for_uuid_kinds():
+    good = "episode_memory:5f1c2a99-0000-4000-8000-000000000001"
+    refs = [good, "episode_memory:m1", "person_fact:f1"]
+    assert ids_by_kind(refs, queryable=True) == {"episode_memory": [good.split(":")[1]], "person_fact": ["f1"]}
+    assert records_from_rows(refs, [])["episode_memory:m1"].gone_at == EPOCH

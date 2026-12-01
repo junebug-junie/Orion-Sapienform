@@ -49,7 +49,9 @@ def _scan_sql(text: str, found: dict[str, set[str]], where: str) -> None:
 def stated_p_tables() -> dict[str, set[str]]:
     """table -> files that define a stated-chance column on it."""
     found: dict[str, set[str]] = {}
-    sql = (list(ROOT.glob("services/*/*.sql")) + list(ROOT.glob("services/*/sql/*.sql"))
+    # every .sql under services/ (any depth: orion-topic-foundry keeps its migrations in app/storage/),
+    # scripts/sql/ (hand-applied DDL) and orion/ (Orion's review of #4100)
+    sql = (list(ROOT.glob("services/**/*.sql")) + list(ROOT.glob("scripts/**/*.sql"))
            + list(ROOT.glob("orion/**/*.sql")))
     for path in sorted(sql):
         _scan_sql(path.read_text(errors="ignore"), found, str(path.relative_to(ROOT)))

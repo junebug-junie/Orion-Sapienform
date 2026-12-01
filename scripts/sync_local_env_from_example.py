@@ -48,7 +48,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Iterator
 
 ROOT = Path(__file__).resolve().parents[1]
 KEY_LINE = re.compile(r"^([A-Za-z_][A-Za-z0-9_]*)=(.*)$")
@@ -1078,32 +1078,64 @@ def stale_template_refusal(template_root: Path, *, fetch_timeout: float = FETCH_
     return f"Refusing to overwrite: git merge-base failed: {r.stderr.strip()[:200]}"
 
 
-def log_override(backup_dir: Path, what: str, service: str, keys: list[str]) -> Path:
-    """One line per waived guard: UTC time, what was waived, service, key names. Never values."""
+def log_override(backup_dir: Path, what: str, service: str, keys: list[str], branch: str = "") -> Path:
+    """One line per waived guard: UTC time, what was waived, service, key names, branch. Never values."""
     backup_dir.mkdir(parents=True, exist_ok=True)
     os.chmod(backup_dir, 0o700)
     path = backup_dir / "overrides.log"
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        os.write(fd, f"{stamp}\t{what}\t{service}\t{','.join(keys)}\n".encode())
+        os.write(fd, f"{stamp}\t{what}\t{service}\t{','.join(keys)}\t{branch or '?'}\n".encode())
     finally:
         os.close(fd)
     return path
 
 
-def log_stale_override(backup_dir: Path, service: str, keys: list[str]) -> Path:
-    """One line per overridden service: UTC time, service, key names. Never values."""
-    backup_dir.mkdir(parents=True, exist_ok=True)
-    os.chmod(backup_dir, 0o700)
-    path = backup_dir / "overrides.log"
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+def log_stale_override(backup_dir: Path, service: str, keys: list[str], branch: str = "") -> Path:
+    """One line per overridden service: UTC time, service, key names, branch. Never values."""
+    return log_override(backup_dir, f"{STALE_OVERRIDE_ENV}=1", service, keys, branch)
+
+
+LIVE_VALUE_WAIVERS = ("--allow-untouched", f"{STALE_OVERRIDE_ENV}=1")   # waivers that overwrite live values
+
+
+def waiver_text(entries: list[tuple[str, str, list[str]]]) -> str:
+    """Orion-facing record of live-value waivers: what was waived, service and key names. Never values."""
+    parts = [f"{what} on {service} ({', '.join(keys)})" for what, service, keys in entries]
+    return ("env sync overwrote live .env values with a guard waived: " + "; ".join(parts)
+            + ". Backups are in ~/.orion/env-backups.")
+
+
+def _thread_lib() -> Any:
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import orion_session_thread_lib as lib   # noqa: PLC0415
+
+    return lib
+
+
+def report_live_waivers(template_root: Path, entries: list[tuple[str, str, list[str]]]) -> str:
+    """Post live-value waivers to Orion's thread for this branch's PR, so a 09-03-shape overwrite is seen
+    where Orion and Juniper read. Best effort: never fails the sync. Returns a line saying where it went.
+    With no PR thread yet, the ready gate posts the branch's waivers when the PR is marked ready."""
     try:
-        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        os.write(fd, f"{stamp}\t{STALE_OVERRIDE_ENV}=1\t{service}\t{','.join(keys)}\n".encode())
-    finally:
-        os.close(fd)
-    return path
+        lib = _thread_lib()
+        if not lib.hooks_enabled():
+            return "Not posted to Orion (ORION_SESSION_THREADS_HOOKS=0); it is in overrides.log."
+        pr = lib.pr_info("", cwd=template_root, timeout=8.0)
+        thread = None
+        if pr is not None:
+            number = int(pr["number"])
+            thread = next((t for t in lib.threads_for_pr(number, timeout=4.0)
+                           if int(t.get("pr_number") or 0) == number), None)
+        if thread is None:
+            return ("No PR thread for this branch yet: the waiver is in overrides.log, and the draft gate posts it "
+                    "to Orion when the PR is marked ready.")
+        lib.reply(str(thread["thread_id"]), f"[env sync] {waiver_text(entries)} This is a record, not a question.",
+                  session_id=lib.session_id_from(None), timeout=4.0, waiver=True)
+        return f"Posted to Orion's thread {thread['thread_id']} (PR #{pr['number']})."
+    except Exception as exc:  # noqa: BLE001 -- Hub or gh down: the log and the session-start note still hold it
+        return f"Could not post to Orion ({type(exc).__name__}); the waiver is in overrides.log."
 
 
 def branch_changed_keys(template_root: Path, *, timeout_s: float = 10.0) -> dict[str, list[str]]:
@@ -1615,11 +1647,15 @@ def main(argv: list[str] | None = None) -> int:
             except OSError as exc:
                 print(f"Backup failed ({exc}); nothing was written.", file=sys.stderr)
                 return 1
+            branch = _head(template_root)[0]
+            waived: list[tuple[str, str, list[str]]] = []
             for name, keys in allowed_untouched.items():   # logged only once the backups exist
-                log_override(backup_dir, "--allow-untouched", name, keys)
+                log_override(backup_dir, "--allow-untouched", name, keys, branch)
+                waived.append(("--allow-untouched", name, keys))
             if stale_override:
                 for name, keys in overwrites:
-                    log_path = log_stale_override(backup_dir, name, keys)
+                    log_path = log_stale_override(backup_dir, name, keys, branch)
+                    waived.append((f"{STALE_OVERRIDE_ENV}=1", name, keys))
                 print(f"{STALE_OVERRIDE_ENV}=1: overwriting anyway; logged to {log_path}.\n  ({stale_override})")
             done: list[str] = []
             for name, res in writes:
@@ -1631,11 +1667,15 @@ def main(argv: list[str] | None = None) -> int:
                     for bname, path in backups:
                         print(f"  backup: {path}\n    restore: cp {path} {env_services_dir / bname / '.env'}",
                               file=sys.stderr)
+                    if waived:
+                        print(report_live_waivers(template_root, waived), file=sys.stderr)
                     return 1
                 done.append(name)
     except LockBusy as exc:
         print(f"{exc}; waited {wait_s:g} s. Nothing was written. Retry when it finishes.", file=sys.stderr)
         return 1
+    if waived:   # outside the lock: Hub may be slow
+        print(report_live_waivers(template_root, waived))
     return finish(plans, backups)
 
 

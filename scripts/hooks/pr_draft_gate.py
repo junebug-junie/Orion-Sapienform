@@ -249,6 +249,40 @@ def report_override(lib: Any, target: str, *, where: str, repo: str, session_id:
         lib.log(f"pr_draft_gate override_report_failed err={type(exc).__name__}")
 
 
+def branch_waivers(branch: str, before: datetime | None, log_path: Path | None = None) -> list[tuple[str, str, list[str]]]:
+    """Live-value waivers (--allow-untouched, stale-branch overwrite) that env sync logged for this branch
+    before 'before' (the PR thread's creation): those had no thread to post to when they happened."""
+    envsync = _envsync()
+    path = log_path or envsync.DEFAULT_BACKUP_DIR / "overrides.log"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        p = line.split("\t")
+        if len(p) < 5 or p[4] != branch or p[1] not in envsync.LIVE_VALUE_WAIVERS:
+            continue
+        when = _when(p[0].replace("Z", "+00:00"))
+        if before is None or (when is not None and when < before):
+            out.append((p[1], p[2], [k for k in p[3].split(",") if k]))
+    return out
+
+
+def report_branch_waivers(lib: Any, thread: dict[str, Any], branch: str, *, session_id: str) -> None:
+    """Post this branch's pre-thread live-value waivers to Orion when its PR is marked ready. Best effort."""
+    try:
+        entries = branch_waivers(branch, _when(thread.get("created_at"))) if branch else []
+        if not entries:
+            return
+        lib.reply(str(thread["thread_id"]),
+                  f"{WAIVER_PREFIX} {_envsync().waiver_text(entries)} This is a record, not a question.",
+                  session_id=session_id, timeout=4.0, waiver=True)
+        lib.log(f"pr_draft_gate branch_waivers_reported thread={thread['thread_id']} n={len(entries)}")
+    except Exception as exc:  # noqa: BLE001
+        lib.log(f"pr_draft_gate branch_waivers_report_failed err={type(exc).__name__}")
+
+
 ENV_GATE_BUDGET_S = 8.0
 NO_ENV_CHECK_OVERRIDE = "ORION_ALLOW_PR_NO_ENV_CHECK"
 GH_FILES_CAP = 100   # gh pr view --json files lists at most this many
@@ -356,8 +390,9 @@ def env_check_refusal(facts: dict[str, Any] | None, *, label: str, override: boo
     if facts["error"]:
         return f"The env check gate could not tell whether {label} changes an .env_example ({facts['error']}). " + fix
     return (f"{label} changes {', '.join(facts['touched'][:6])}, and ~/.orion/env-backups/check.log has no ok line "
-            f"for its HEAD {facts['sha'][:12]} written against the live .env files in {root or 'the primary checkout'}, "
-            "so nobody confirmed the live .env matches. " + fix)
+            f"for its HEAD {facts['sha'][:12]} written against the live .env files in {root or 'the primary checkout'} "
+            "on this host, so nobody confirmed the live .env matches. (An ok line without env_root=, written before "
+            "2026-12-01, no longer counts.) " + fix)
 
 
 def _override_set(env: dict[str, str], name: str) -> bool:
@@ -400,6 +435,15 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
     if _override_set(env, "ORION_ALLOW_PR_READY"):
         lib.log(f"pr_draft_gate override target={target!r}")
         report_override(lib, target, where=where, repo=repo, session_id=session_id)
+        if pr is not None:
+            try:
+                number = int(pr["number"])
+                thread = next((t for t in lib.threads_for_pr(number, timeout=4.0)
+                               if int(t.get("pr_number") or 0) == number), None)
+                if thread is not None:
+                    report_branch_waivers(lib, thread, str(pr.get("headRefName") or ""), session_id=session_id)
+            except Exception as exc:  # noqa: BLE001
+                lib.log(f"pr_draft_gate branch_waivers_report_failed err={type(exc).__name__}")
         return None
     if pr is None:
         return (f"The draft gate could not find the pull request ({target or 'current branch'}) with gh pr view, "
@@ -431,6 +475,7 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
         return (f"PR #{number} stays a draft: {why} Answer Orion with "
                 "python3 scripts/orion_session_thread.py reply --thread <id> --pr <n> --body-file <file>, "
                 f"then run gh pr ready again. Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
+    report_branch_waivers(lib, thread, str(pr.get("headRefName") or ""), session_id=session_id)
     return None
 
 

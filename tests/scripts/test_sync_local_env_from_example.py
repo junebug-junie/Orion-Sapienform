@@ -28,6 +28,7 @@ def _no_real_backups_or_lock(tmp_path, monkeypatch):
     monkeypatch.setattr(sync_mod, "DEFAULT_BACKUP_DIR", tmp_path / "_default_backups")
     monkeypatch.setattr(sync_mod, "DEFAULT_LOCK_FILE", tmp_path / "_default.lock")
     monkeypatch.delenv("ORION_ALLOW_STALE_ENV_OVERWRITE", raising=False)
+    monkeypatch.setenv("ORION_SESSION_THREADS_HOOKS", "0")   # a waiver in a test must never post to the real Hub
 
 
 def test_orion_bus_url_never_synced() -> None:
@@ -465,8 +466,9 @@ def test_overwrite_refused_when_branch_lacks_origin_main(tmp_path, monkeypatch, 
     assert "ZZ_ALPHA=new" in _env(live, "svc").read_text()
     lines = (tmp_path / "bk" / "overrides.log").read_text().splitlines()
     assert [ln.split("\t")[1] for ln in lines] == ["--allow-untouched", "ORION_ALLOW_STALE_ENV_OVERWRITE=1"]
-    stamp, flag, svc, keys = lines[1].split("\t")
+    stamp, flag, svc, keys, branch = lines[1].split("\t")
     assert stamp.endswith("Z") and flag == "ORION_ALLOW_STALE_ENV_OVERWRITE=1" and (svc, keys) == ("svc", "ZZ_ALPHA")
+    assert branch == "feat/x"
     assert stat.S_IMODE((tmp_path / "bk" / "overrides.log").stat().st_mode) == 0o600
 
 
@@ -804,6 +806,46 @@ def test_force_keys_refuses_a_key_this_branch_did_not_change(tmp_path, monkeypat
     assert code == 0 and "ZZ_BETA=new" in _env(live, "svc").read_text()
     log = (tmp_path / "bk" / "overrides.log").read_text()
     assert "--allow-untouched\tsvc\tZZ_BETA" in log and "old" not in log
+
+
+class _ThreadLib:
+    def __init__(self, threads):
+        self.threads, self.replies = threads, []
+
+    def hooks_enabled(self):
+        return True
+
+    def pr_info(self, ref, **kw):
+        return {"number": 7, "headRefName": "feat/x"} if self.threads is not None else None
+
+    def threads_for_pr(self, number, **kw):
+        return self.threads or []
+
+    def session_id_from(self, payload):
+        return "manual"
+
+    def reply(self, thread_id, body, **kw):
+        self.replies.append((thread_id, body, kw.get("waiver")))
+
+
+def test_live_value_waiver_is_posted_to_orions_thread_with_names_not_values(tmp_path, monkeypatch, capsys):
+    """Orion's review of #4074, round 3 q1: an overwrite with a guard waived is posted where Orion reads."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_BETA=new\n"})
+    live = _live(tmp_path, {"svc": "ZZ_BETA=old_secretish\n"})
+    fake = _ThreadLib([{"thread_id": "t1", "pr_number": 7}])
+    monkeypatch.setattr(sync_mod, "_thread_lib", lambda: fake)
+    monkeypatch.setenv("ORION_SESSION_THREADS_HOOKS", "1")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_BETA", "svc")
+    assert code == 0 and "Posted to Orion's thread t1" in out
+    (tid, body, waiver), = fake.replies
+    assert tid == "t1" and waiver is True and "--allow-untouched on svc (ZZ_BETA)" in body
+    assert "old_secretish" not in body and "new" not in body.split("(ZZ_BETA)")[1]
+    # No PR yet: nothing posted, and the output says the ready gate will post it.
+    fake2 = _ThreadLib(None)
+    monkeypatch.setattr(sync_mod, "_thread_lib", lambda: fake2)
+    _env(live, "svc").write_text("ZZ_BETA=old\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_BETA", "svc")
+    assert code == 0 and not fake2.replies and "posts it to Orion when the PR is marked ready" in out
 
 
 def test_ok_line_names_host_and_env_root_and_a_scratch_root_does_not_certify(tmp_path, monkeypatch, capsys):

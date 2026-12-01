@@ -56,8 +56,10 @@ def env_overrides_note(log_path: Path | None = None, *, now: float | None = None
     path = log_path or Path.home() / ".orion" / "env-backups" / "overrides.log"
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-    except OSError:
+    except FileNotFoundError:
         return ""
+    except OSError as exc:   # a permission miss must not read as "no waivers"
+        return f"env-sync overrides.log not readable ({type(exc).__name__}): recent waivers cannot be shown."
     cutoff = (now or time.time()) - hours * 3600
     recent = []
     for line in lines:
@@ -73,6 +75,24 @@ def env_overrides_note(log_path: Path | None = None, *, now: float | None = None
     return f"env-sync waivers in the last {hours:g} h ({len(recent)}): " + "; ".join(recent[-5:]) + "."
 
 
+def check_log_note(log_path: Path | None = None) -> str:
+    """A warning when check.log holds ok lines only from before env_root= was recorded: those no longer
+    count for the PR gate, and the refusal's nearest escape is the blanket env-check waiver."""
+    path = log_path or Path.home() / ".orion" / "env-backups" / "check.log"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return f"env-sync check.log not readable ({type(exc).__name__}): the PR env gate will refuse."
+    oks = [ln for ln in lines if len(ln.split()) >= 4 and ln.split()[3] == "ok"]
+    old = [ln for ln in oks if " env_root=" not in ln]
+    if not old or len(old) < len(oks):
+        return ""
+    return (f"check.log has {len(old)} ok lines from before env_root= was recorded; they no longer count. "
+            "Run make env-check on your branch before an env PR (not ORION_ALLOW_PR_NO_ENV_CHECK).")
+
+
 def main() -> None:
     try:
         worktrees, merged_set = mergeable_worktrees()
@@ -85,7 +105,7 @@ def main() -> None:
         f"(candidates for: python3 scripts/prune_merged_worktrees.py)."
     )
 
-    for note in (pre_push_note(), env_overrides_note()):
+    for note in (pre_push_note(), env_overrides_note(), check_log_note()):
         if note:
             summary += " " + note
 

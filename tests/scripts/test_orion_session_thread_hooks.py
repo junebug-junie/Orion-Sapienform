@@ -1197,3 +1197,46 @@ def test_session_start_shows_recent_env_waivers(tmp_path):
     note = ssw.env_overrides_note(log, now=now)
     assert "ORION_ALLOW_STALE_ENV_OVERWRITE=1 orion-hub HUB_PORT" in note and "old" not in note and "(1)" in note
     assert ssw.env_overrides_note(tmp_path / "absent.log", now=now) == ""
+    # Unreadable is said, never silent (Orion's review of #4074, round 3 q1).
+    assert "not readable" in ssw.env_overrides_note(tmp_path, now=now)
+
+
+def test_session_start_warns_when_every_ok_line_predates_env_root(tmp_path):
+    """Orion's review of #4074, round 3 q3: old ok lines stop counting at merge; say so at session start."""
+    sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
+    import session_start_worktree_summary as ssw
+    log = tmp_path / "check.log"
+    log.write_text("2026-11-30T00:00:00Z main abc ok\n2026-11-30T00:01:00Z main abd ok\n")
+    note = ssw.check_log_note(log)
+    assert "2 ok lines" in note and "make env-check" in note
+    with log.open("a") as fh:
+        fh.write("2026-12-01T00:00:00Z main abe ok host=h env_root=/r\n")
+    assert ssw.check_log_note(log) == ""
+    assert ssw.check_log_note(tmp_path / "absent.log") == ""
+
+
+def test_ready_posts_branch_waivers_that_predate_the_pr_thread(tmp_path, monkeypatch):
+    """Orion's review of #4074, round 3 q1: a waiver logged before the PR had a thread reaches Orion at ready."""
+    import sync_local_env_from_example as envsync
+    log = tmp_path / "overrides.log"
+    log.write_text("2026-12-01T01:00:00Z\t--allow-untouched\torion-hub\tHUB_X\tfeat/x\n"
+                   "2026-12-01T01:00:00Z\t--allow-untouched\torion-hub\tHUB_Y\tfeat/other\n"
+                   "2026-12-01T05:00:00Z\tORION_ALLOW_STALE_ENV_OVERWRITE=1\torion-hub\tHUB_Z\tfeat/x\n"
+                   "2026-12-01T01:00:00Z\tORION_ALLOW_PR_NO_ENV_CHECK=1\tPR #1\tabc\n")
+    monkeypatch.setattr(envsync, "DEFAULT_BACKUP_DIR", tmp_path)
+    from datetime import datetime, timezone
+    before = datetime(2026, 12, 1, 3, tzinfo=timezone.utc)
+    assert gate.branch_waivers("feat/x", before) == [("--allow-untouched", "orion-hub", ["HUB_X"])]
+
+    class L:
+        replies = []
+
+        def reply(self, tid, body, **kw):
+            self.replies.append((tid, body, kw.get("waiver")))
+
+        def log(self, line):
+            pass
+    fake = L()
+    gate.report_branch_waivers(fake, {"thread_id": "t9", "created_at": before.isoformat()}, "feat/x", session_id="s")
+    (tid, body, waiver), = fake.replies
+    assert tid == "t9" and waiver and "orion-hub (HUB_X)" in body and "HUB_Z" not in body

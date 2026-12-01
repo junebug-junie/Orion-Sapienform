@@ -133,6 +133,13 @@ Code review ran in a subagent. No blocking bug. Fixed:
   - Fix: `--check` skips absent default services, and an unknown named service exits 2.
   - Evidence: `test_pre_push_refuses_a_push_whose_env_example_key_is_not_in_the_live_env`.
 
+- Orion round 3, q1: the two waivers that overwrite live values (`--allow-untouched`, the stale-branch overwrite) reached only overrides.log and the session-start note.
+  - Fix: env sync posts them to Orion's thread for the branch's PR (service and key names, never values). With no PR thread yet, overrides.log now records the branch, and the draft gate posts that branch's earlier waivers when the PR is marked ready. An unreadable overrides.log now says "not readable" at session start instead of nothing.
+  - Evidence: `test_live_value_waiver_is_posted_to_orions_thread_with_names_not_values`, `test_ready_posts_branch_waivers_that_predate_the_pr_thread`, `test_session_start_shows_recent_env_waivers`.
+- Orion round 3, q3: every old ok line stops counting at merge, and the refusal's nearest escape was the blanket waiver.
+  - Fix: the session-start summary says when every ok line predates env_root and points to `make env-check`. The refusal text says old lines no longer count. It fires on this host today ("2 ok lines from before env_root").
+  - Evidence: `test_session_start_warns_when_every_ok_line_predates_env_root`; run against the real check.log.
+
 ## Restart required
 
 ```text
@@ -149,9 +156,10 @@ The session-start summary reminds the next session until that is done.
 - Severity: low. Concern: `orion-lane-door` and `orion-office-env` have a template but no live `.env` on this host. Any PR touching their `.env_example` reads as cannot-run, so it needs Juniper's `ORION_ALLOW_PR_NO_ENV_CHECK=1`. The same holds for a brand-new service until its `.env` exists. This is the spec's "cannot run blocks" rule working as written.
 - Severity: low. Concern: a later failing `--check` does not cancel an earlier `ok` for the same sha (exit 1 writes no line). Mitigation: the `ok` names the exact commit. A new commit needs a new check.
 - Severity: low. Concern: the spec's "restore refuses a backup older than the newest override" is not built. There is no restore command (spec non-goal), only a printed `cp` line.
-- Severity: low. Concern: PR #4065 (open) also edits `pr_draft_gate.py`. Whichever merges second needs a rebase.
+- Severity: medium. Concern: an ok line is per host. `host=` is recorded but not compared, and check.log lives in each host's `~/.orion`. A session that runs start to finish on a secondary host certifies the PR against that host's `.env`, not the primary host's. So "the live .env matches" means "on the host where the check ran". Mitigation: today sessions run on the primary host (athena). A named primary host or per-host key marker belongs with #4080.
+- Severity: medium. Concern: coverage is per lane. The gate binds Claude Code sessions that load this repo's project hooks: the Bash `gh` path (including the `gh.real` and `gh_bot.sh` wrappers) and, once proven, the GitHub MCP tools. It does not bind headless FCC turns started with `--setting-sources` (they load no project hooks; #4054), and it does not bind anything that calls the GitHub API directly. The backstop for all lanes is #4055.
 - Side item from the spec: `~/.claude/RTK.md` already ends "Run `rtk --help` for the full command list." Nothing to do.
-- Issues opened: #4073. Issues closed: none.
+- Issues opened: #4073, #4079, #4080, #4081 (verify-live: hook install, fresh `make env-check`, live ready refusal, live MCP refusal). Issues closed: none.
 
 ## PR link
 

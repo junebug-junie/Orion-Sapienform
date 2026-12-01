@@ -129,6 +129,10 @@ A new producer of experience is any of: a new family in `config/physiology/famil
 
 `scripts/check_integration_seam.py` enforces this in CI. Do not argue with it in prose; fix the registry or write the exemption.
 
+### Cortex routing gate
+
+Code that asks a model for text goes through cortex: a `CortexClientRequest` on `orion:cortex:request`, or a `CortexExecRequestPayload` on `orion:cortex:exec:request*`. Then the call is a traced verb on the bus. A direct call to orion-llm-gateway, a model server, or Claude needs an entry in `config/integration/cortex_routing.yaml` with a reason. A new entry must be `decided`, never `unreviewed`. A reviewer reads every new `decided` entry. `scripts/check_cortex_routing.py` enforces this in CI; `--report` prints who uses cortex and who does not.
+
 ### Runtime truth beats config truth
 
 Config being set is not proof. Code existing is not proof. A container starting is not proof.

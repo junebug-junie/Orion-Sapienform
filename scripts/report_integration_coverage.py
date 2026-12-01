@@ -102,11 +102,13 @@ def render(rep: Mapping[str, Any]) -> str:
     for v in rep.get("via_arc") or []:
         lines.append(f"via arc: {v['organ']} {v['uses']} uses from {v['decisions']} decisions citing {v['arcs']} arcs "
                      f"(included in its cites above); {v['arc_reads']} arc reads, {v['arc_reads_no_use']} with no use, "
-                     f"{v['arc_reads_capped']} hit the 12-use cap (not now reads). An arc use means the stance named the "
+                     f"{v['arc_reads_capped']} reached the 12-use cap (not now reads). An arc use means the stance named the "
                      f"arc, not that the reply used each experience in it")
     sc = rep.get("stance_cue")
     if sc is not None:
-        gap = sc["decisions_shown_arcs"] > 0 and sc["arc_reads_stored"] == 0
+        # Only a decision that CITED an arc must leave a row behind; one shown only binding/attention arcs stores
+        # nothing by design. (A citing decision whose cited arcs all hold no experience is the rare false alarm.)
+        gap = sc["decisions_citing"] > 0 and sc["arc_reads_stored"] == 0
         lines.append(f"stance: {sc['decisions_shown_arcs']} decisions shown arcs ({sc['decisions_citing']} cited one); "
                      f"{sc['arc_reads_stored']} arc reads stored"
                      + (" -- BROKEN? decisions saw arcs but nothing was stored (check orion-thought arc_use_failed)"

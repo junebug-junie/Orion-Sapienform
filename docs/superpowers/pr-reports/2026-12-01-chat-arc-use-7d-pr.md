@@ -100,6 +100,25 @@ No Docker build run. No deploy (task scope). Postgres SQL proven on an isolated 
 
 ## Review findings fixed
 
+Orion's first review (thread b1a6864bc5a8, 9 questions), fixed in 49a14316f and the commit after it:
+
+- Finding (q6, material): the stance runs on every unified turn. Live week 2026-11-24..12-01: 1,677 stance decisions, 263 of them Hub chat; the rest readings (714), curiosity runs (326), PR field notes (149) and others. Filing every arc cite as `chat` would credit chat with other organs' reading.
+  - Fix: Hub sets `StanceReactRequestV1.turn_workflow` (the harness workflow label); orion-thought forwards it; the route files cites under `stance_reader_organ(turn_workflow)` and refuses unknown labels. No label: no post.
+  - Evidence: `test_every_live_turn_workflow_maps_to_its_own_registered_organ` (every live label), `test_cites_are_filed_under_the_turns_own_organ`, `tests/test_stance_turn_workflow.py`.
+- Finding (q2): output_used path (a) would grade arc-spread cites. Live: 0 output_used acts ever; replay of the 2026-11-16 week: 0 painting/dream/retro acts would flip; 7 chat-reply hits were all already used via path (b).
+  - Fix: path (a) ignores `|arc:` cites, same rule as Prime hunger (#4120).
+  - Evidence: `services/orion-sql-writer/tests/test_output_used_acts_integration.py::test_an_arc_spread_cite_is_not_a_use` on Postgres; it fails with the clause removed.
+- Finding (q3): readers branch on citing_ref / run ref strings. Fix: `ARC_RUN_REF_PREFIX` / `ARC_CITE_MARK` constants and a test pinning every SQL that uses them. Column question moved to #4120.
+- Finding (q4): over-cap drops visible only in logs. Fix: the coverage report counts arc reads that reached 12 uses per organ. Measured: 6 of 156 citing decisions over cap; dropped events older; 0 used acts lost.
+- Finding (q5): empty-shell rows. Fix: shown arcs with no experience write nothing (`stored=false`). Evidence: `test_shown_arcs_with_no_experience_write_nothing`.
+- Finding (q7): the exemption hid the Prime-block gap. Fix: the reason names it as an open gap; #4121 opened.
+- Finding (q8): an arc use is not proof the reply used each experience. Fix: caveat on `ArcUseResultV1`, the coverage via-arc line, and the dig organs page ("via arc:<id>").
+- Finding (q9): a failing post looked like a quiet week. Fix: the coverage report prints stance decisions vs arc reads stored and flags `BROKEN?` when citing decisions stored nothing.
+- Finding (q1): simulate is not live. Fix: #4093 now blocks the weight switch until a `--mode live` replay passes; the 11-to-29-day retention window is written in the spec, #4093 and the replay script.
+- Second review subagent (on 49a14316f): no material issues. Fixed: spec question 1 and the weight table now say weight (a) counts own-organ arc uses (retro leisure, dream); `BROKEN?` only when a citing decision stored nothing; "reached the 12-use cap" wording; explicit `curiosity_outreach` row.
+
+First-round review (before Orion):
+
 - Finding: chat's ~1,400 weekly arc reads would show as "now reads, cited nothing" in the coverage report and the dig organs page, which Orion reads about itself.
   - Fix: `NOW_READS_SQL` leaves out chat rows whose run ref starts `thought_decision:`; `ArcCitesV1` now requires that prefix; arc reads get their own count on the "via arc" line (`ARC_READS_SQL`).
   - Evidence: `test_arc_use_store_on_postgres` runs both SQLs on Postgres: now reads `{"prime": 1}`, arc reads `{"chat": (1, 0)}`.
@@ -125,8 +144,9 @@ No Docker build run. No deploy (task scope). Postgres SQL proven on an isolated 
 ## Restart required
 
 ```bash
-# After merge, from the clean primary main checkout synced with origin/main (durable-runs first, then thought):
+# After merge, from the clean primary main checkout synced with origin/main. Order: durable-runs, Hub, thought.
 scripts/safe_docker_build.sh orion-durable-runs up -d
+scripts/safe_docker_build.sh orion-hub up -d
 scripts/safe_docker_build.sh orion-thought up -d
 ```
 
@@ -144,7 +164,7 @@ scripts/safe_docker_build.sh orion-thought up -d
 - Severity: low
   - Concern: merge order. Open drafts touch the same files: #4090 (orion-thought settings, .env_example, temporal_self_cue.py, README, organs.yaml), #4092 (organs.yaml, durable-runs README), #4087 (registry.py).
   - Mitigation: whichever merges second rebases; the overlaps are additive blocks.
-- Issues opened: #4093 (verify-live, patch 7d live proof + step-3 replay), #4094 (design, widen weight (a) to reading and Prime: Juniper's answer 4).
+- Issues opened: #4093 (verify-live, patch 7d live proof + step-3 replay; now gates the weight switch on a live pass), #4094 (design, widen weight (a) to reading and Prime: Juniper's answer 4), #4121 (follow-up, Prime block now lines stored nowhere). Commented on #4120 (arc exclusion in both readers; column vs string markers).
 - Issues closed: none. Part of #3429 (stays open for the weight switch and the kill).
 
 ## PR link

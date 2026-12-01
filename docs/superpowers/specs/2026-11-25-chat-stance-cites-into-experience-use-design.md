@@ -86,6 +86,10 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
    "new, today" is what a switch would read if made now. The two bottom rows link because their act row
    itself is an event (`temporal_self_event.source_table = 'grammar_acts'`, kinds `reading_turn`,
    `prime_thought`). With n = 306 against kappa 30, reading's 0.04 would dominate its target.
+   The "not own organ" column was computed when every arc cite was chat's. Since 2026-12-01 cites are filed under
+   the turn's organ (decision 1), so a retro commentary turn (play) citing a retro leisure arc, or a dream day turn
+   citing dream arcs, is an own-organ cite. Weight (a) must count stance arc uses from any organ, the act's own
+   included (question 1); only the integration metric drops self-use.
 
 ## Decisions (recommended)
 
@@ -98,7 +102,7 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
    (`orion.temporal_self.now.stance_reader_organ`); an unknown label is refused, never guessed as chat. No new
    `chat_stance` organ. The Prime-block read stays as it is (logged, not stored; open gap #4121).
 2. **One arc read = one `experience_shown` row.** Per stance decision whose day cue showed arcs, the
-   server writes a shown row: `reader_organ='chat'`, `reader_run_ref='thought_decision:<correlation_id>'`,
+   server writes a shown row: `reader_organ` = the turn's organ, `reader_run_ref='thought_decision:<correlation_id>'`,
    `event_ids` = events behind the **shown** arcs, resolved at that moment, `advances_cursor=false`,
    closed at once. Then `record_use` runs over the events behind the **cited** arcs. "Only a shown id
    counts" holds, because a cited arc is always a shown arc (`gate_day_citations` already enforces that).
@@ -121,8 +125,11 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
 ## Missing questions (defaults in brackets)
 
 1. Does a chat cite of chat's own turn count for weight (a)? [Yes, for weight (a) only: it keeps the old
-   meaning, and only `hub.chat_reply` is affected, which is Tier 0 and never bids. The integration metric
-   still excludes self-use, as `use_rate` does today.]
+   meaning. The integration metric still excludes self-use, as `use_rate` does today.] Updated 2026-12-01 with
+   decision 1's organ attribution: weight (a) counts stance arc uses from ANY organ, the act's own included
+   (retro commentary citing retro leisure, dream day citing dream), because the old measure counted every stance
+   decision whatever the turn; the step-3 replay's B does exactly this. A weight source that drops own-organ uses
+   would take credit from retro leisure and dream that the replay never checked.
 2. Do arc-expanded uses count in the integration metric the same as a direct cite? [Yes, they count
    (the parent spec said the arc path becomes a site), but `citing_ref` carries the arc
    (`thought_decision:<corr>|arc:<id>`) and the coverage report shows "via arc" as its own line, so one arc

@@ -64,7 +64,7 @@ def test_via_arc_is_its_own_line_so_one_arc_cite_reads_as_one_decision():
     assert rep["via_arc"] == [{"organ": "chat", "uses": 12, "decisions": 1, "arcs": 2, "arc_reads": 40,
                                "arc_reads_no_use": 39, "arc_reads_capped": 1}]
     assert "via arc: chat 12 uses from 1 decisions citing 2 arcs" in rep_mod.render(rep)
-    assert "40 arc reads, 39 with no use, 1 hit the 12-use cap (not now reads)" in rep_mod.render(rep)
+    assert "40 arc reads, 39 with no use, 1 reached the 12-use cap (not now reads)" in rep_mod.render(rep)
     assert "not that the reply used each experience" in rep_mod.render(rep)
     assert "stance: 45 decisions shown arcs (3 cited one); 40 arc reads stored" in rep_mod.render(rep)
     assert "BROKEN" not in rep_mod.render(rep)
@@ -93,6 +93,10 @@ def test_decisions_that_saw_arcs_with_nothing_stored_read_as_broken_not_quiet():
     quiet = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
                                  registry=load_organs(), missing_tables=[], stance=(0, 0))
     assert "BROKEN" not in rep_mod.render(quiet)
+    # shown only arcs with no experience behind them, none cited: nothing to store, not broken
+    empty = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
+                                 registry=load_organs(), missing_tables=[], stance=(80, 0))
+    assert "BROKEN" not in rep_mod.render(empty)
     unreadable = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
                                       registry=load_organs(), missing_tables=[], stance=None)
     assert "stance:" not in rep_mod.render(unreadable)

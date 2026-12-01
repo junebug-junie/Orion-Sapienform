@@ -19,8 +19,9 @@ CORE_PAGE_FOLD_END_HOUR_LOCAL):
    ``rejected`` with the check's errors; the next tick in the window tries again.
 
 The manual trigger (``POST /core-pages/<slug>/fold``) runs step 4 now, at any hour; ``dry_run``
-returns the page and its check without publishing. Attempt counts live in memory: a restart can
-spend at most one more day's worth.
+returns the page and its check without publishing. Every real attempt that spends an LLM call is
+stored (``memory_page_fold_attempt``: decision, error kinds, pin counts; no page text), and the
+first tick of a Denver day reads that day's count back, so a restart does not reset the budget.
 """
 from __future__ import annotations
 
@@ -44,8 +45,9 @@ from orion.memory.pages.guard import (
     GuardReport, PageVersion, PinCheck, guard_report, page_refs, pin_check, pin_note, pin_retry_note, pins_for,
 )
 from orion.memory.pages.guard_sql import (
-    GUARD_UPSERT_SQL, HISTORY_SQL, RECORD_SQL, REVIEWED_SQL, guard_row, history_params, ids_by_kind,
-    records_from_rows, versions_from_rows,
+    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_SQL,
+    episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows, records_from_rows,
+    versions_from_rows, with_prompt_quotes,
 )
 
 logger = logging.getLogger("orion-durable-runs.core_page_fold")
@@ -96,6 +98,10 @@ class FoldResult:
     guard: dict[str, Any] | None = None
     guard_error: str | None = None
     pinned_quotes: int = 0
+    pins_dropped: int = 0
+    # A real attempt that spent an LLM call: stored in memory_page_fold_attempt (attempt_error: why not).
+    attempted: bool = False
+    attempt_error: str | None = None
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -117,6 +123,8 @@ class CorePageFolder:
         self.now = now or (lambda: datetime.now(timezone.utc))
         self.last: FoldResult | None = None
         self._attempts: dict[date, int] = {}
+        # The Denver date whose stored attempt count (memory_page_fold_attempt) was read back.
+        self._attempts_restored: date | None = None
         # The Denver date this process last published a page. orion-sql-writer writes the row
         # asynchronously; a slow or rejecting writer must not make the next tick fold again.
         self._folded_on: date | None = None
@@ -146,8 +154,39 @@ class CorePageFolder:
         async with self._lock:
             result = await self._tick(dry_run=dry_run, force=force)
             if not dry_run:
+                if result.attempted:
+                    await self._record_attempt(result)
                 self.last = result
             return result
+
+    async def _restore_attempts(self, today: date) -> None:
+        """Once per Denver day: today's stored attempt count, so a restart keeps the budget."""
+        if self._attempts_restored == today:
+            return
+        try:
+            async with self.pool.connection() as conn:
+                row = await (await conn.execute(ATTEMPTS_TODAY_SQL, {"cid": self.spec.concept_id, "day": today})).fetchone()
+        except Exception as exc:  # noqa: BLE001 -- table not migrated or DB away: the in-memory count stands
+            logger.warning("core_page_fold_attempts_unreadable page=%s %s", self.spec.concept_id,
+                           f"{type(exc).__name__}: {exc}"[:200])
+            return
+        self._attempts_restored = today
+        stored = int((row or {}).get("n") or 0)
+        if stored > self._attempts.get(today, 0):
+            self._attempts = {today: stored}
+
+    async def _record_attempt(self, result: FoldResult) -> None:
+        at = datetime.fromisoformat(result.at)
+        row = {"attempt_id": str(uuid.uuid4()), "concept_id": self.spec.concept_id, "attempted_at": at,
+               "local_date": at.astimezone(ZONE).date(), "decision": result.decision,
+               "error_kinds": error_kinds(result.errors), "pinned_quotes": result.pinned_quotes,
+               "pins_dropped": result.pins_dropped, "version": result.version if result.decision == "folded" else None}
+        try:
+            async with self.pool.connection() as conn:
+                await conn.execute(ATTEMPT_INSERT_SQL, row)
+        except Exception as exc:  # noqa: BLE001 -- the attempt happened; only its record is lost
+            result.attempt_error = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("core_page_fold_attempt_store_failed page=%s %s", self.spec.concept_id, result.attempt_error)
 
     async def _tick(self, *, dry_run: bool, force: bool) -> FoldResult:
         now = self.now()
@@ -170,6 +209,7 @@ class CorePageFolder:
             if self._folded_on == today or (written_at is not None and written_at.astimezone(ZONE).date() == today):
                 result.decision = "done_today"
                 return result
+            await self._restore_attempts(today)
             if self._attempts.get(today, 0) >= int(s.core_page_fold_max_attempts_per_day):
                 result.decision = "attempts_spent"
                 return result
@@ -183,13 +223,15 @@ class CorePageFolder:
             return result
         handles = handle_map(sources)
         note = self._retry_note[1] if self._retry_note and self._retry_note[0] == today else None
-        source_texts = [src.text for src in sources]
         pin_quotes = bool(getattr(s, "core_page_pin_quotes", True))
-        pins = pins_for(current.content if current else None, source_texts) if pin_quotes else PinCheck()
+        if pin_quotes:
+            sources = await self._with_her_words(sources, result)
+        pins = pins_for(current.content if current else None, sources) if pin_quotes else PinCheck()
         result.pinned_quotes = len(pins.pinned)
         prompt = with_retry_note(with_retry_note(self.spec.prompt(sources, current), pin_note(pins)), note)
         if not dry_run:
             self._attempts = {today: self._attempts.get(today, 0) + 1}
+            result.attempted = True
         started = time.monotonic()
         try:
             reply = await self.call_llm(prompt)
@@ -212,7 +254,8 @@ class CorePageFolder:
             logger.warning("core_page_fold_rejected %s", json.dumps(result.as_dict(with_text=False)))
             return result
         if pin_quotes:
-            pins = pin_check(current.content if current else None, check.stored_text, source_texts)
+            pins = pin_check(current.content if current else None, check.stored_text, sources)
+            result.pins_dropped = len(pins.dropped)
             if pins.dropped:
                 # The one gate of the flattening guard: Juniper's quoted words never silently leave a page.
                 # Counts only: the quotes are Juniper's words and must not reach logs or /health.
@@ -241,6 +284,22 @@ class CorePageFolder:
         logger.info("core_page_folded %s", json.dumps(result.as_dict(with_text=False)))
         return result
 
+    async def _with_her_words(self, sources: list, result: FoldResult) -> list:
+        """Episode sources with their verified chat_prompt evidence quotes (Juniper's own words), so the
+        pin holds only her words. Unreadable: the sources stay as they are (an episode quote is then not
+        pinned that night) and the reason is noted."""
+        ids = episode_ids(src.ref for src in sources)
+        if not ids:
+            return sources
+        try:
+            async with self.pool.connection() as conn:
+                rows = [dict(r) for r in await (await conn.execute(PROMPT_QUOTES_SQL, {"ids": ids})).fetchall()]
+        except Exception as exc:  # noqa: BLE001 -- the pin weakens for a night; the fold goes on
+            result.guard_error = f"prompt_quotes: {type(exc).__name__}: {exc}"[:300]
+            logger.warning("core_page_fold_prompt_quotes_unreadable page=%s %s", self.spec.concept_id, result.guard_error)
+            return sources
+        return with_prompt_quotes(sources, prompt_quotes_from_rows(rows))
+
     async def _guard(self, stored_text: str, version: int, now: datetime, pins: PinCheck,
                      result: FoldResult, source_refs: set[str]) -> GuardReport | None:
         """Flags for the new version against the previous one, the fixed anchor (last reviewed
@@ -266,7 +325,8 @@ class CorePageFolder:
         reviewed = (reviewed_row or {}).get("version") if reviewed_row else None
         report = guard_report(self.spec.concept_id, PageVersion(version=version, content=stored_text, created_at=now),
                               history, reviewed_version=int(reviewed) if reviewed is not None else None,
-                              records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs)
+                              records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs,
+                              rolling_window=bool(getattr(self.spec, "rolling_window", False)))
         result.guard = report.summary()
         return report
 

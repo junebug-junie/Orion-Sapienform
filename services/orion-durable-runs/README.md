@@ -912,8 +912,11 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   text) and `core_page_folds` (the same, per page slug).
 - **Flattening guard (#3553):** before a page is published, the fold checks it against the previous
   version. A fold that drops a pinned quote of Juniper's words is rejected (`dropped_pinned_quote`). A quote
-  is pinned while a record in the fold's sources still holds it and no quote veto names it. The next
-  prompt names the quote. Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
+  is pinned while a record in the fold's sources holds it as her own words (a person fact, a stance, her chat
+  prompt, or a memory's verified `chat_prompt` evidence quote) and no quote veto names it. It counts as kept
+  only inside quotation marks, under a cite that holds it. The next prompt names the quote. Every real
+  attempt is stored in `memory_page_fold_attempt` (decision, error kinds, pin counts; no page text), and the
+  day's count is read back after a restart. Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
   `memory_page_fold_guard` row per version (migration `manual_migration_memory_page_guard_v1.sql`). Each
   row holds drift flags against the previous version, the fixed anchor (the last version Juniper reviewed in
   `memory_page_review`, else v1) and the 7-day rolling anchor. Flags never stop a fold. A failed guard read

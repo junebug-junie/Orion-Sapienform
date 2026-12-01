@@ -8,6 +8,13 @@
 -- memory_page_review: one row each time Juniper reviews a page version in the Hub page view. The newest
 --   review of a page is the guard's fixed anchor; with none, the anchor is the page's first version.
 --   Reader: orion-durable-runs (orion/memory/pages/guard_sql.py REVIEWED_SQL). Writer: Hub page view.
+-- memory_page_fold_attempt: one row per real fold attempt that spent an LLM call (folded, rejected,
+--   llm_failed, publish_failed). error_kinds holds the check's error kinds only (never page text), so a
+--   night rejected for a dropped pinned quote reads 'dropped_pinned_quote' here and has no guard row.
+--   Writer and reader: orion-durable-runs (ATTEMPT_INSERT_SQL; ATTEMPTS_TODAY_SQL restores the day's
+--   attempt budget after a restart).
+-- Orion's read access (orion_readonly) is a separate hand-applied file, since GRANT is not on the
+--   post-pull auto-apply allowlist: scripts/sql/2026-12-01_grant_orion_readonly_memory_page_guard.sql.
 -- Additive only.
 
 CREATE TABLE IF NOT EXISTS memory_page_fold_guard (
@@ -33,3 +40,16 @@ CREATE TABLE IF NOT EXISTS memory_page_review (
     reviewer     text NOT NULL DEFAULT 'juniper'
 );
 CREATE INDEX IF NOT EXISTS idx_memory_page_review_concept ON memory_page_review (concept_id, reviewed_at);
+
+CREATE TABLE IF NOT EXISTS memory_page_fold_attempt (
+    attempt_id     text PRIMARY KEY,
+    concept_id     text NOT NULL,
+    attempted_at   timestamptz NOT NULL,
+    local_date     date NOT NULL,
+    decision       text NOT NULL,
+    error_kinds    text[] NOT NULL DEFAULT '{}',
+    pinned_quotes  integer NOT NULL DEFAULT 0,
+    pins_dropped   integer NOT NULL DEFAULT 0,
+    version        integer
+);
+CREATE INDEX IF NOT EXISTS idx_memory_page_fold_attempt_day ON memory_page_fold_attempt (concept_id, local_date);

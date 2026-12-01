@@ -9,6 +9,10 @@ Tables (``services/orion-sql-db/manual_migration_memory_page_guard_v1.sql``):
   Written by orion-durable-runs right after it publishes the version.
 - ``memory_page_review``: one row each time Juniper reviews a page version (Hub page view). The
   newest review is the guard's fixed anchor.
+- ``memory_page_fold_attempt``: one row per real fold attempt that spent an LLM call (folded,
+  rejected, llm_failed, publish_failed), with error kinds and pin counts, never page text. A night
+  whose attempts were all pin-rejected leaves rows here and no guard row, so "no guard row" is never
+  ambiguous; the fold also reads today's count back after a restart (the attempt budget).
 """
 from __future__ import annotations
 
@@ -17,7 +21,11 @@ import re
 from datetime import datetime
 from typing import Any, Iterable, Mapping
 
-from orion.memory.pages.fold import EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND
+from dataclasses import replace
+
+from orion.memory.pages.fold import (
+    EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND, PageSource, juniper_words,
+)
 from orion.memory.pages.guard import EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState
 
 HISTORY_SQL = (
@@ -31,18 +39,21 @@ REVIEWED_SQL = (
 # One query per cited kind. gone_at: when the record stopped being servable; NULL while it is.
 RECORD_SQL: dict[str, str] = {
     PERSON_FACT_KIND: (
-        "SELECT 'person_fact:' || f.fact_id AS ref, f.value_text AS text, f.created_at, f.removed_at AS gone_at "
+        "SELECT 'person_fact:' || f.fact_id AS ref, f.value_text AS text, f.created_at, f.removed_at AS gone_at, "
+        "false AS corrects "
         "FROM person_fact f WHERE f.fact_id = ANY(%(ids)s)"
     ),
     EPISODE_MEMORY_KIND: (
         "SELECT 'episode_memory:' || memory_id::text AS ref, statement AS text, created_at, "
         "CASE WHEN status = 'active' AND confirmation_state <> 'rejected' THEN NULL "
-        "ELSE coalesce(invalid_at, updated_at, created_at) END AS gone_at "
+        "ELSE coalesce(invalid_at, updated_at, created_at) END AS gone_at, "
+        "(supersedes_memory_id IS NOT NULL) AS corrects "
         "FROM episode_memory WHERE memory_id = ANY(%(ids)s::uuid[])"
     ),
     STANCE_KIND: (
         "SELECT 'stance:' || crystallization_id::text AS ref, summary AS text, created_at, "
-        "CASE WHEN status = 'active' THEN NULL ELSE coalesce(updated_at, created_at) END AS gone_at "
+        "CASE WHEN status = 'active' THEN NULL ELSE coalesce(updated_at, created_at) END AS gone_at, "
+        "false AS corrects "
         "FROM memory_crystallizations WHERE crystallization_id = ANY(%(ids)s::uuid[])"
     ),
 }
@@ -58,6 +69,53 @@ ON CONFLICT (concept_id, version) DO UPDATE SET
     rolling_anchor_version = EXCLUDED.rolling_anchor_version, detail = EXCLUDED.detail,
     guard_version = EXCLUDED.guard_version, computed_at = EXCLUDED.computed_at
 """
+
+
+# Juniper's own words inside an episode memory: the evidence quotes checked against her chat prompt
+# (the same evidence the supersede path calls juniper_quoted). Only a quote one of these holds is pinned.
+PROMPT_QUOTES_SQL = (
+    "SELECT memory_id::text AS memory_id, quote FROM episode_memory_evidence "
+    "WHERE memory_id = ANY(%(ids)s::uuid[]) AND source_kind = 'chat_prompt' AND verified"
+)
+
+
+def episode_ids(refs: Iterable[str]) -> list[str]:
+    """Queryable episode_memory ids among ``refs`` (uuids only, as RECORD_SQL)."""
+    return ids_by_kind(refs, queryable=True).get(EPISODE_MEMORY_KIND, [])
+
+
+def prompt_quotes_from_rows(rows: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """Rows of PROMPT_QUOTES_SQL -> ``{"episode_memory:<id>": [quote, ...]}``."""
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        quote = str(r.get("quote") or "").strip()
+        if quote:
+            out.setdefault(f"{EPISODE_MEMORY_KIND}:{r['memory_id']}", []).append(quote)
+    return out
+
+
+def with_prompt_quotes(sources: Iterable[PageSource], quotes: Mapping[str, list[str]]) -> list[PageSource]:
+    """Episode sources with their verified prompt quotes as ``juniper_words``; other sources unchanged."""
+    return [replace(s, juniper_words=juniper_words(s.kind, s.text, quotes.get(s.ref, ())))
+            if s.kind == EPISODE_MEMORY_KIND else s for s in sources]
+
+
+ATTEMPT_INSERT_SQL = """
+INSERT INTO memory_page_fold_attempt (attempt_id, concept_id, attempted_at, local_date, decision, error_kinds,
+    pinned_quotes, pins_dropped, version)
+VALUES (%(attempt_id)s, %(concept_id)s, %(attempted_at)s, %(local_date)s, %(decision)s, %(error_kinds)s,
+    %(pinned_quotes)s, %(pins_dropped)s, %(version)s)
+ON CONFLICT (attempt_id) DO NOTHING
+"""
+ATTEMPTS_TODAY_SQL = (
+    "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s"
+)
+
+
+def error_kinds(errors: Iterable[str]) -> list[str]:
+    """Check errors -> their kinds only ("uncited: <sentence>" -> "uncited"): errors can quote page
+    text, and the attempt row must hold none."""
+    return sorted({str(e).split(":", 1)[0].strip() for e in errors if str(e).strip()})
 
 
 def versions_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[PageVersion]:
@@ -94,7 +152,8 @@ def records_from_rows(refs: Iterable[str], rows: Iterable[Mapping[str, Any]]) ->
     (deleted). Kinds with no lookup (self_concept_history, chat_history_log) are left out: the guard
     reads a missing entry as servable."""
     found = {str(r["ref"]): RecordState(ref=str(r["ref"]), text=str(r.get("text") or ""),
-                                        created_at=r.get("created_at"), gone_at=r.get("gone_at"))
+                                        created_at=r.get("created_at"), gone_at=r.get("gone_at"),
+                                        corrects=bool(r.get("corrects")))
              for r in rows}
     out: dict[str, RecordState] = {}
     for kind, ids in ids_by_kind(refs).items():

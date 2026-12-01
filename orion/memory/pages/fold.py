@@ -23,7 +23,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 from datetime import date, datetime, timezone
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterable, Mapping, Sequence
 
 PRODUCED_BY = "core_page_fold"
 WORD_CAP = 350
@@ -65,6 +65,21 @@ _LEADING_PUNCT = re.compile(r"^[\s.,;:!?)]+")
 _LIST_OR_HEADING = re.compile(r"^\s*(?:[-*•#]|\d+[.)])")
 # Abbreviations whose period does not end a sentence.
 _ABBREVIATIONS = ("dr.", "mr.", "mrs.", "ms.", "st.", "e.g.", "i.e.")
+def juniper_words(kind: str, text: str, prompt_quotes: Iterable[str] = ()) -> tuple[str, ...]:
+    """The text of a record that is Juniper's own words, decided by where the record came from, never
+    by what it looks like. A person fact is her words verbatim (every person_fact voice is an answer,
+    edit, profile or reason she wrote); a stance is her message to Orion; a chat turn's caller passes
+    only her prompt, never the answer. An episode memory is Orion's own wording: only its verified
+    ``chat_prompt`` evidence quotes (episode_memory_evidence, checked against her prompt) are hers,
+    whatever its voice. Everything else (self-definitions) holds none."""
+    if kind == EPISODE_MEMORY_KIND:
+        return tuple(q.strip() for q in prompt_quotes if q and q.strip())
+    text = (text or "").strip()
+    if text and kind in (PERSON_FACT_KIND, STANCE_KIND, CHAT_KIND):
+        return (text,)
+    return ()
+
+
 # Rows that correct something: a page keeps them in the prompt, whatever its row cap.
 CORRECTION_RE = re.compile(r"\bcorrect(?:ed|ion|ing|s)?\b|\b(?:is|was|are) not an?\b|\bnot an? \w+[,.]", re.IGNORECASE)
 
@@ -76,6 +91,10 @@ class PageSource:
     text: str
     label: str               # one-line provenance shown to the model
     when: date | None = None
+    # The parts of this record that are Juniper's own words (``juniper_words``). Only a quote one of
+    # these holds is pinned as hers by the flattening guard (guard.py): a quote of Orion's stays unpinned.
+    # Episode memories get theirs from verified chat_prompt evidence (guard_sql.with_prompt_quotes).
+    juniper_words: tuple[str, ...] = ()
 
 
 @dataclass
@@ -496,6 +515,9 @@ class FoldSpec:
     sources: Callable[[Mapping[str, list[dict]]], list[PageSource]]
     prompt: Callable[[Sequence[PageSource], "CurrentPage | None"], str]
     check: Callable[[str, Mapping[str, PageSource]], PageCheck]
+    # The page's sources are a time window (page:lately): records age out of them every night, so a
+    # pinned quote that leaves with its record is the page working, not flattening (guard flag rule).
+    rolling_window: bool = False
 
     def history_row(self, check: PageCheck, *, version: int, now: datetime | None = None):
         return history_row(check, concept_id=self.concept_id, version=version, now=now)

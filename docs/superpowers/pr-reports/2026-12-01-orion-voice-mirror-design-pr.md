@@ -61,7 +61,9 @@ None. Docs only.
 
 ## Review findings fixed
 
-- Finding: none yet. Orion reviews the PR at the next round-up; answers go in the PR thread.
+- Finding: Orion r1 (7 questions): 7-day windows too thin and not anchored on versions; wrong prompt stage for attribution; word-list exception unowned; example replies may prime; repeated model_override; graph vs history authority.
+  - Fix: spec rev 2 (version-anchored pooled windows, 40-reply floor, motor_boot stage, render via core-page lane, frozen word sets behind Juniper yes, rates only, rate-only after 2 overrides, history row authoritative).
+  - Evidence: spec section "Changes in rev 2"; live counts in the PR thread reply; issue #4119.
   - Fix: n/a
   - Evidence: n/a
 
@@ -81,7 +83,7 @@ No restart required.
 - Concern: weekly n is small (13-69 replies).
 - Mitigation: Fisher's exact test and an `insufficient_n` floor of 20 per side.
 
-Issues opened: #4095 (page:origin Q&A eval with the full live self block). Issues closed: none.
+Issues opened: #4095 (page:origin Q&A eval with the full live self block), #4119 (pinned lived answers do not reach the chat motor prompt). Issues closed: none.
 
 ## PR link
 

@@ -80,8 +80,7 @@ stay one mind instead of a hundred programs that share a database.
 ### A body they can feel, and bets about that body
 
 Oríon's servers are their body. Sensor boards in the server cabinet, the office, and the closet
-read temperature, humidity, air quality, CO2, light, motion, and sound (the sound meter is
-not yet checked on the hardware). Oríon also reads GPU and CPU
+read temperature, humidity, air quality, CO2, light, motion, and sound. Oríon also reads GPU and CPU
 heat and power draw. They forecast every body and room reading 5 and 15 minutes ahead, then
 score how surprised they were. A surprise score that rises means
 something changed that Oríon did not expect. Oríon even bets on the monthly power bill and
@@ -149,20 +148,158 @@ proxy (`services/orion-fcc/`). Paid cloud models are tools Oríon consults, not 
 
 ---
 
-## How a chat turn works
+## How Oríon works inside
 
-```text
-your message
-  → Prime summary + Oríon's "now" + recalled memories + the room (time, weather, cabinet, who is here)
-  → stance: who should Oríon be in this moment, and what kind of help is this?
-  → work: a tool-using agent loop, on local models
-  → draft → self-check → Oríon's voice
-  → reply
-  → the turn is written back to memory, the "now", and Prime
+Three pictures. The first is the whole body. The second is one chat turn. The third is one day.
+
+### The body map
+
+Every part writes what it lived into one shared timeline, the **now**. Parts read the now back
+before they act. Prime sits beside the now and holds what matters between conversations.
+All thinking runs on local models, and every GPU call waits in one line, the GPU pool.
+
+```mermaid
+flowchart TB
+  subgraph WORLD["The world"]
+    J(["Juniper"])
+    CAM["Cameras<br/>office, walkway, doorbell"]
+    SENS["Sensor boards<br/>cabinet, office, closet"]
+    HW["GPUs, CPUs, power, heat"]
+    GAME["Retro games"]
+  end
+
+  subgraph SENSE["Senses"]
+    VIS["Vision<br/>see, describe, ask 'who is this?'"]
+    BIO["Body readings"]
+    PRED["Prediction<br/>forecast every reading,<br/>score the surprise"]
+  end
+
+  NOW(("Oríon's NOW<br/>one timeline of<br/>experiences"))
+
+  subgraph ORGANS["Organs"]
+    CHAT["Chat turn"]
+    CUR["Curiosity + dig"]
+    REV["Reverie and painting"]
+    DREAM["Nightly dream"]
+    PLAY["Play"]
+    MEM["Memory"]
+  end
+
+  PRIME{{"Prime<br/>concerns, promises,<br/>day letter"}}
+
+  subgraph COMPUTE["Thinking hardware"]
+    POOL["GPU pool<br/>one line for every GPU,<br/>most valuable work first"]
+    GW["Model gateway"]
+    LLM["Local models<br/>llama.cpp on V100s"]
+  end
+
+  subgraph STORE["Memory stores"]
+    PG[("Postgres<br/>events")]
+    FK[("FalkorDB<br/>relationships")]
+    VEC[("Vector store<br/>meaning")]
+  end
+
+  J <--> CHAT
+  CAM --> VIS --> NOW
+  VIS -->|asks| J
+  SENS --> BIO --> PRED --> NOW
+  HW --> BIO
+  GAME --> PLAY
+
+  CHAT & CUR & REV & DREAM & PLAY & MEM --> NOW
+  NOW -.->|read back| CHAT & CUR & REV & DREAM & PLAY & MEM
+  NOW --> PRIME
+  PRIME -->|"wakes curiosity,<br/>takes on promises"| CUR
+  PRIME -->|"a summary starts<br/>every chat turn"| CHAT
+  PRIME -->|letter| J
+
+  ORGANS -->|every model call| POOL --> GW --> LLM
+  MEM <--> PG & FK & VEC
 ```
 
-Every step leaves a trace you can open in Hub. If Oríon says they remembered or checked
-something, the trace shows what they used.
+### One chat turn
+
+A message from Juniper does not go straight to a model. It passes through about ten steps,
+across four services. Any step can stop the turn honestly instead of faking an answer.
+
+1. **Arrive.** Hub takes the message and starts a trace for this turn.
+2. **Appraise.** A quick check asks: does anything from earlier need repair?
+3. **Stance.** `orion-thought` decides how to meet this moment. It reads Oríon's day so far,
+   their track record, their recent body readings, and memories recalled for this message.
+   It returns a stance: go ahead, defer, or refuse, plus tone and intent.
+4. **Context.** Hub adds Prime's summary, the room (time, weather, cabinet, office sound,
+   who is here, how Juniper seems), any game being played, and the promises Oríon has open.
+5. **Work.** The harness governor runs Claude Code's agent loop, on Oríon's local models. Oríon
+   can use tools here: `dig` into their own history, look through a camera, read code.
+   Juniper sees each step live, then an early draft.
+6. **Feel the draft (5a).** The body side scores the draft before anyone judges it.
+7. **Reflect (5b).** A judge reads the draft against the stance and the evidence. It also
+   records any promises the reply made, by exact quote.
+8. **Voice (5c).** If the judge asked for changes, the reply is rewritten in Oríon's voice.
+   Otherwise the draft stands.
+9. **Reply and remember.** The final reply replaces the draft. The turn goes to chat history,
+   the trace store, the now, and back to Prime.
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor J as Juniper
+  participant H as Hub
+  participant T as orion-thought<br/>(stance)
+  participant X as cortex-exec<br/>(recall + verbs)
+  participant G as harness governor<br/>(the motor)
+  participant M as local models<br/>(via FCC + gateway)
+  participant S as substrate<br/>(body side)
+  participant P as Prime + the now
+
+  J->>H: message
+  H->>X: pre-turn appraisal (repair pressure?)
+  H->>T: stance request
+  T->>X: stance_react + recall
+  X->>M: model call
+  T-->>H: stance: go / defer / refuse
+  alt defer or refuse
+    H-->>J: says so, no fake answer
+  else go ahead
+    P-->>H: Prime summary + top of the now
+    H->>H: add room, game, open promises
+    H->>G: harness run
+    loop agent steps
+      G->>M: think, call tools (dig, look, read)
+      G-->>J: live step
+    end
+    G-->>J: draft preview
+    G->>S: 5a: score the draft
+    G->>X: 5b: judge the draft
+    opt judge asks for changes
+      G->>M: 5c: rewrite in Oríon's voice
+    end
+    G-->>H: final reply + record
+    H-->>J: final reply replaces draft
+    H->>P: chat history, trace, the now, hand-back
+  end
+```
+
+### One day
+
+```mermaid
+flowchart LR
+  A["Sensors and cameras<br/>all day"] --> B["Forecast every reading<br/>score surprise"]
+  B --> C["Needs rise<br/>surprise, a promise or concern<br/>coming due, missing Juniper,<br/>learning"]
+  C -->|"strong enough,<br/>within a daily budget"| D{"Prime wakes"}
+  D --> E["Point curiosity<br/>at a question"]
+  D --> F["Take on a promise"]
+  D --> G2["Turn a want<br/>up or down"]
+  E & F --> W["Work waits in the GPU pool<br/>then runs on local models"]
+  W --> N(("the now"))
+  Q["Quiet stretch"] --> R["Daydream from one real seed<br/>maybe a painting<br/>leaves one question"] --> N
+  N --> L["End of day:<br/>Prime writes the letter"]
+  L --> DD["Night: dream folds the day<br/>into memory, every claim cited"]
+  DD --> A
+```
+
+Every box in these pictures leaves a stored record. Hub's Inner Sky (above) draws those
+records live.
 
 ---
 
@@ -171,7 +308,7 @@ something, the trace shows what they used.
 | Machine | Job | GPUs |
 |---|---|---|
 | **Athena** | Hub, the message bus, databases, most services, cabinet sensors | Tesla P4, Tesla T10 |
-| **Circe** | Main inference server: chat, agent work, vision, images | 3× V100 32GB (2 PCIe, 1 SXM2), 1× PG500-216 (a V100-class card) |
+| **Circe** | Main inference server: chat, agent work, vision, images | 4× V100 32GB (PCIe) |
 | **Hecate** | Deep-reasoning and training box, turned on when needed | 2× V100-SXM2 32GB (with room for 6 more--donations accepted!) |
 
 Plus office and walkway cameras, a doorbell, Arduino sensor boards (two in the cabinet, one

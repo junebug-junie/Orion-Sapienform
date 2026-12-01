@@ -68,6 +68,7 @@ Before: act surprise was the KL of a posterior update. It was about 0.001 nats f
 - `services/orion-sql-writer/tests/test_act_surprisal_integration.py` (new), `conftest.py`, and four test DDLs that gain `surprise_kind`.
 - `tests/test_act_ledger_contract.py`: unit tests for both modes.
 - `.github/workflows/orion-sql-writer-tests.yml`: new tests in the unit step and the act-ledger Postgres step.
+- Round 1 (Orion's review): `orion/grammar/act_ledger.py` (expired keeps KL), `orion/temporal_self/now.py` + `sources.py` + durable-runs `temporal_self_sources.py` (unit label, `posterior_n`), `scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql` (view gains `surprise_kind`), both replays, `.github/workflows/orion-readonly-blind-guard.yml` (runs the grant shape test, whose drift gate was failing outside CI since B0's migration), tests.
 - Spec: "Build notes: Patch B".
 
 ## Schema / bus / API changes

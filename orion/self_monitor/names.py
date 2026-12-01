@@ -27,6 +27,9 @@ _EXACT: dict[str, str] = {
     "vision.same_person": "guesses that two camera faces are the same person",
     "vision.same_person.handoff": "guesses that a person crossed from one camera to the next",
     "act.hub.world_pulse_read.look": "world-pulse reads",
+    # One doer, two bets (adapters.SIGNAL_FACULTY_NAMES, #4098): did Juniper react to a line, was a line delivered.
+    "act.hub.retro_commentary.say": "game lines I say to Juniper",
+    "act.hub.retro_commentary.say.delivered": "game lines delivered to a guest or an unnamed player",
     "act.topic_foundry.run.maintain": "topic-foundry maintenance runs",
     "act.aitown.session.play": "AI Town sessions",
     "forecast.energy.bill_kwh": "power-bill kWh forecast ranges",

@@ -122,10 +122,16 @@ def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
                 " verb varchar NOT NULL, object_ref text, correlation_id varchar, opened_at timestamptz,"
                 " outcome_value double precision, outcome_note text, surprise_nats double precision,"
                 " closed_at timestamptz)")
-            await conn.execute(
-                "INSERT INTO grammar_acts (act_id, actor, verb, object_ref, opened_at, outcome_value, outcome_note,"
-                " surprise_nats, closed_at) VALUES ('act_t', 'prime', 'infer', 'prime_thought:1', %s, 1, 'woke', 0.01,"
-                " %s)", (at - timedelta(seconds=20), at))
+            await conn.execute("CREATE TABLE IF NOT EXISTS world_pulse_read_seed (seed_id text PRIMARY KEY,"
+                               " request_id uuid, title text NOT NULL DEFAULT '', created_at timestamptz DEFAULT now())")
+            # One row for each grammar_acts-backed kind: a Prime thought, a reading, an intention closing.
+            for act_id, actor, verb, ref in (("act_t", "prime", "infer", "prime_thought:1"),
+                                             ("act_r", "hub.world_pulse_read", "look", "https://example.org/a"),
+                                             ("act_i", "prime", "make", "intention:c1")):
+                await conn.execute(
+                    "INSERT INTO grammar_acts (act_id, trace_id, actor, verb, object_ref, opened_at, outcome_value,"
+                    " outcome_note, surprise_nats, closed_at) VALUES (%s, 't', %s, %s, %s, %s, 1, 'done', 0.01, %s)",
+                    (act_id, actor, verb, ref, at - timedelta(seconds=20), at))
             await conn.execute(
                 "INSERT INTO substrate_action_outcomes (id, dispatch_id, dispatch_kind, target_id, observed_at,"
                 " created_at, claim_upheld, surprise_nats) VALUES (1, 'act_1', 'act:make', 'actions.journal', %s, %s,"
@@ -133,10 +139,13 @@ def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
         reader = SourceReader(pool, "America/Denver")
         _, events = await reader.read(AS_OF - timedelta(hours=1), AS_OF, ticks=False,
                                       kinds={"action_outcome", "prime_thought", "reading_turn", "intention_close"})
+        # Every one of the four rewritten queries ran (a skipped query would leave its kind out) ...
+        assert sorted(e.source_kind for e in events) == ["action_outcome", "intention_close", "prime_thought",
+                                                         "reading_turn"]
+        # ... and each read the missing column as NULL: no surprise_kind key in any payload.
+        assert all("surprise_kind" not in e.payload for e in events)
         [e] = [e for e in events if e.source_kind == "action_outcome"]
-        assert "surprise_kind" not in e.payload and e.payload["surprise_nats"] == pytest.approx(0.2)
-        [t] = [e for e in events if e.source_kind == "prime_thought"]
-        assert "surprise_kind" not in t.payload
+        assert e.payload["surprise_nats"] == pytest.approx(0.2)
         # Once the column exists, the real value is read.
         async with pool.connection() as conn:
             await conn.execute("ALTER TABLE substrate_action_outcomes ADD COLUMN surprise_kind text")

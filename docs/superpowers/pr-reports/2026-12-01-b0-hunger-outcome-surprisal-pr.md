@@ -114,6 +114,9 @@ Not run before merge. After merge: post-pull applies the migration, then rebuild
   - Fix: deploy order written above (durable-runs first is safe; the list is empty).
   - Evidence: the reviewer's trace through `prime_loop.py` `_read_hunger_inputs`.
 
+- Finding (review of the round-1 commit): the missing-column Postgres test asked for `reading_turn`, but its schema had no `world_pulse_read_seed`, so that query was skipped without a word and its rewritten SQL never ran.
+  - Fix: the test creates the seed table and one row for each of the four kinds, and asserts all four kinds came back with no `surprise_kind`.
+  - Evidence: `tests/test_prime_hunger_sql_postgres.py` 2 passed on a throwaway postgres:16.
 - Orion round 1 (8 questions): the PG test, the n_paths guard, truthful wording, wake share, lifetime reach, split skip counts, live cadence, and the deploy seam. Answers and commits are in session thread 03367676a364. Payload `act_id` / `signal_id` and removing the bridge fields land in Patch B (#4103).
 
 ## Restart required

@@ -37,6 +37,10 @@ class FakeConn:
 
     async def fetch(self, sql, *args):
         self.db.calls.append(sql)
+        if "memory_page_fold_attempt" in sql:
+            if not self.db.attempt_table:
+                raise _missing("memory_page_fold_attempt")
+            return self.db.attempts
         if "memory_page_fold_guard" in sql:
             if not self.db.guard_table:
                 raise _missing("memory_page_fold_guard")
@@ -68,8 +72,10 @@ class FakeConn:
 
 
 class FakePool:
-    def __init__(self, *, guard_table=True, review_table=True, guards=None, broken=False):
+    def __init__(self, *, guard_table=True, review_table=True, guards=None, broken=False, attempts=None,
+                 attempt_table=True):
         self.guard_table, self.review_table, self.broken = guard_table, review_table, broken
+        self.attempts, self.attempt_table = attempts or [], attempt_table
         self.guards = guards or []
         self.reviews: list[dict] = []
         self.calls: list[str] = []
@@ -94,6 +100,20 @@ def test_list_shows_every_page_and_the_newest_flags():
     assert set(pages) == {"juniper", "origin", "lately", "anchor"}
     assert pages["juniper"]["latest_flags"] == ["steady_shrink"] and pages["origin"]["versions"] == 0
     assert pages["anchor"]["reviewable"] is False
+    assert pages["juniper"]["latest_guarded"] is True and pages["origin"]["latest_guarded"] is False
+
+
+def test_no_guard_row_at_the_newest_version_reads_as_no_reading_with_the_last_attempt():
+    # Orion's review of #4108 (Q2): an empty flag list must not look like an all-clear.
+    pool = FakePool(guards=[{"concept_id": "page:juniper", "version": 2, "flags": []}],
+                    attempts=[{"concept_id": "page:juniper", "decision": "rejected",
+                               "error_kinds": ["dropped_pinned_quote"], "attempted_at": T0}])
+    juniper = {p["slug"]: p for p in run(mp.list_pages(_req(pool)))["pages"]}["juniper"]
+    assert juniper["latest_flags"] == [] and juniper["latest_guarded"] is False
+    assert juniper["latest_attempt"]["decision"] == "rejected"
+    assert juniper["latest_attempt"]["error_kinds"] == ["dropped_pinned_quote"]
+    missing = run(mp.list_pages(_req(FakePool(attempt_table=False))))
+    assert "memory_page_fold_attempt_unavailable" in missing["notes"]
 
 
 def test_page_renders_without_the_guard_tables_and_says_so():

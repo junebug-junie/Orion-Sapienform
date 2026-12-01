@@ -494,15 +494,24 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
                       claims_missing=missing, claims_explained=explained)
 
 
-def fixed_anchor(history: Sequence[PageVersion], reviewed_version: int | None) -> tuple[PageVersion | None, str | None]:
-    """The last version Juniper reviewed, else the first version."""
-    if not history:
+def anchor_version(versions: Iterable[int], reviewed_version: int | None) -> tuple[int | None, str | None]:
+    """THE fixed-anchor rule, shared by the guard (``fixed_anchor``) and the Hub page view
+    (``page_view.fixed_anchor_version``): the newest review's version if the fold wrote it, else the
+    first version the fold wrote. Only the newest review counts (guard_sql.REVIEWED_SQL)."""
+    have = sorted(set(versions))
+    if not have:
         return None, None
-    if reviewed_version is not None:
-        for v in history:
-            if v.version == reviewed_version:
-                return v, ANCHOR_REVIEWED
-    return history[0], ANCHOR_FIRST
+    if reviewed_version is not None and reviewed_version in have:
+        return reviewed_version, ANCHOR_REVIEWED
+    return have[0], ANCHOR_FIRST
+
+
+def fixed_anchor(history: Sequence[PageVersion], reviewed_version: int | None) -> tuple[PageVersion | None, str | None]:
+    """The last version Juniper reviewed, else the first version (``anchor_version``)."""
+    version, kind = anchor_version((v.version for v in history), reviewed_version)
+    if version is None:
+        return None, None
+    return next(v for v in history if v.version == version), kind
 
 
 def rolling_anchor(history: Sequence[PageVersion], at: datetime, days: int = ROLLING_DAYS) -> PageVersion | None:

@@ -171,7 +171,13 @@ def test_helpers() -> None:
     expr = ("[api.shortRef('episode_memory:5f1c2a99-x'), api.shortRef('person_fact:f1'), api.flagText('steady_shrink'),"
             " api.reviewRequest('juniper', 4).url, api.countsLine({added: 1, removed: 2, recited: 3, same: 4}),"
             " api.reviewLabel({reviewed: true, is_anchor: false}), api.reviewLabel({reviewed: false}),"
-            " api.noDiffLine({version: 1}, {fixed_anchor_version: 3, versions: []}, 'anchor')]")
+            " api.noDiffLine({version: 1}, {fixed_anchor_version: 3, versions: []}, 'anchor'),"
+            " api.shortRef('self_concept_history:self-definition:5e00ee5c62fe'),"
+            " api.tabLabel({slug: 'origin', latest_version: 14, latest_flags: [], reviewable: true, latest_guarded: false}),"
+            " api.tabTitle({slug: 'origin', latest_version: 14, latest_flags: [], reviewable: true, latest_guarded: false,"
+            "   latest_attempt: {decision: 'rejected', error_kinds: ['dropped_pinned_quote']}}),"
+            " api.tabLabel({slug: 'origin', latest_version: 14, latest_flags: [], reviewable: true, latest_guarded: true}),"
+            " api.tabLabel({slug: 'anchor', latest_version: 1, latest_flags: [], reviewable: false})]")
     script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -182,3 +188,7 @@ def test_helpers() -> None:
     assert got[4] == "1 added, 2 removed, 3 re-cited, 4 unchanged"
     assert got[5] == "Reviewed before: make it the anchor again" and got[6] == "I read this version: mark it reviewed"
     assert got[7] == "This version is older than the anchor (v3)."
+    assert got[8] == "self-definition 5e00ee"                    # not "self-d" (Orion's #4108 review, Q3)
+    assert got[9] == "Origin (v14) ?"                            # no guard reading is not an all-clear (Q2)
+    assert got[10].startswith("No guard reading") and "rejected (dropped_pinned_quote)" in got[10]
+    assert got[11] == "Origin (v14)" and got[12] == "Anchor (v1)"

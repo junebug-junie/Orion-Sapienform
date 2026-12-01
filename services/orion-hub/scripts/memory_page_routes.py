@@ -1,0 +1,154 @@
+"""Orion's memory pages in the Hub (issue #3588): every version, its diffs, cites and guard flags.
+
+Spec: docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md, "Corrections,
+not approval". Juniper reads each version of page:juniper, page:origin, page:lately and page:anchor,
+with a sentence diff to the previous version and to the fixed anchor, and the flattening guard's
+flags (memory_page_fold_guard, issue #3553) beside the diff.
+
+- ``GET  /api/memory-pages``: the pages, with version counts, the newest version and its flags.
+- ``GET  /api/memory-pages/{slug}``: every version of one page (``orion/memory/pages/page_view.py``).
+- ``POST /api/memory-pages/{slug}/versions/{version}/review``: Juniper read this version and did not
+  veto it. The newest review is the guard's fixed anchor from the next fold on.
+
+Pages are never edited here. Same asyncpg pool as the People card (``app.state.memory_pg_pool``).
+The guard and review tables are optional reads: before their migration
+(``manual_migration_memory_page_guard_v1.sql``) the view still shows every version, without flags.
+Text from the database is rendered by static/js/memory-pages.js with textContent only.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request
+
+from orion.memory.pages.page_view import MAX_VERSIONS, PAGE_SLUGS, REVIEWABLE, page_view
+
+from scripts import ask_routes
+
+logger = logging.getLogger("orion-hub.memory-pages")
+
+router = APIRouter(prefix="/api/memory-pages", tags=["memory-pages"])
+
+_SUMMARY_SQL = """
+SELECT concept_id, count(*) AS versions, max(version) AS latest_version, max(created_at) AS latest_at
+FROM self_concept_history WHERE concept_id = ANY($1::text[]) GROUP BY concept_id
+"""
+_VERSIONS_SQL = """
+SELECT version, content, created_at, produced_by FROM self_concept_history
+WHERE concept_id = $1 ORDER BY version DESC LIMIT $2
+"""
+_FIRST_SQL = """
+SELECT version, content, created_at, produced_by FROM self_concept_history
+WHERE concept_id = $1 AND version = ANY($2::int[])
+"""
+_GUARD_SQL = """
+SELECT version, flags, detail, fixed_anchor_version, fixed_anchor_kind FROM memory_page_fold_guard
+WHERE concept_id = $1
+"""
+_LATEST_FLAGS_SQL = """
+SELECT DISTINCT ON (concept_id) concept_id, version, flags FROM memory_page_fold_guard
+WHERE concept_id = ANY($1::text[]) ORDER BY concept_id, version DESC
+"""
+_REVIEWS_SQL = "SELECT version, reviewed_at FROM memory_page_review WHERE concept_id = $1 ORDER BY reviewed_at DESC"
+_VERSION_EXISTS_SQL = "SELECT 1 FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
+_INSERT_REVIEW_SQL = "INSERT INTO memory_page_review (review_id, concept_id, version) VALUES ($1, $2, $3)"
+
+
+def _slug(slug: str) -> str:
+    key = str(slug or "").strip().lower()
+    if key not in PAGE_SLUGS:
+        raise HTTPException(status_code=404, detail="unknown_page")
+    return key
+
+
+async def _optional(conn: Any, sql: str, *args: Any, notes: list[str], name: str) -> list[dict[str, Any]]:
+    """Rows from a table that may not be migrated yet: empty plus a note on any error."""
+    try:
+        return [dict(r) for r in await conn.fetch(sql, *args)]
+    except Exception as exc:  # noqa: BLE001 -- missing table before the migration; the page still shows
+        logger.warning("memory_pages_optional_read_failed table=%s error=%s", name, exc)
+        notes.append(f"{name}_unavailable")
+        return []
+
+
+@router.get("")
+async def list_pages(request: Request) -> dict[str, Any]:
+    pool = ask_routes._pool(request)
+    ids = list(PAGE_SLUGS.values())
+    notes: list[str] = []
+    try:
+        async with pool.acquire() as conn:
+            rows = {r["concept_id"]: dict(r) for r in await conn.fetch(_SUMMARY_SQL, ids)}
+            flags = {r["concept_id"]: r for r in await _optional(conn, _LATEST_FLAGS_SQL, ids, notes=notes,
+                                                                 name="memory_page_fold_guard")}
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("memory_pages_list_failed error=%s", exc)
+        raise HTTPException(status_code=503, detail="memory_pages_unavailable") from exc
+    pages = []
+    for slug, cid in PAGE_SLUGS.items():
+        r = rows.get(cid) or {}
+        f = flags.get(cid) or {}
+        pages.append({
+            "slug": slug, "concept_id": cid, "versions": int(r.get("versions") or 0),
+            "latest_version": r.get("latest_version"),
+            "latest_at": r["latest_at"].isoformat() if r.get("latest_at") else None,
+            "latest_flags": list(f.get("flags") or []) if f.get("version") == r.get("latest_version") else [],
+            "reviewable": slug in REVIEWABLE,
+        })
+    return {"ok": True, "pages": pages, "notes": notes}
+
+
+@router.get("/{slug}")
+async def get_page(slug: str, request: Request) -> dict[str, Any]:
+    key = _slug(slug)
+    cid = PAGE_SLUGS[key]
+    pool = ask_routes._pool(request)
+    notes: list[str] = []
+    try:
+        async with pool.acquire() as conn:
+            rows = [dict(r) for r in await conn.fetch(_VERSIONS_SQL, cid, MAX_VERSIONS)]
+            reviews = await _optional(conn, _REVIEWS_SQL, cid, notes=notes, name="memory_page_review")
+            guards = await _optional(conn, _GUARD_SQL, cid, notes=notes, name="memory_page_fold_guard")
+            # The fixed anchor may be older than the newest MAX_VERSIONS: fetch it (and v1) too.
+            have = {int(r["version"]) for r in rows}
+            want = sorted({1, *(int(r["version"]) for r in reviews[:1])} - have)
+            if want:
+                rows.extend(dict(r) for r in await conn.fetch(_FIRST_SQL, cid, want))
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("memory_pages_read_failed page=%s error=%s", cid, exc)
+        raise HTTPException(status_code=503, detail="memory_pages_unavailable") from exc
+    view = page_view(key, rows, guard_rows=guards, reviews=reviews)
+    view["ok"] = True
+    view["notes"] = notes
+    view["truncated"] = len(have) >= MAX_VERSIONS
+    return view
+
+
+@router.post("/{slug}/versions/{version}/review")
+async def review_version(slug: str, version: int, request: Request) -> dict[str, Any]:
+    """Juniper read this version and did not veto it: it becomes the guard's fixed anchor."""
+    key = _slug(slug)
+    if key not in REVIEWABLE:
+        raise HTTPException(status_code=400, detail="page_not_reviewable")
+    cid = PAGE_SLUGS[key]
+    pool = ask_routes._pool(request)
+    review_id = str(uuid.uuid4())
+    try:
+        async with pool.acquire() as conn:
+            if await conn.fetchrow(_VERSION_EXISTS_SQL, cid, int(version)) is None:
+                raise HTTPException(status_code=404, detail="unknown_version")
+            await conn.execute(_INSERT_REVIEW_SQL, review_id, cid, int(version))
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- table missing (migration) or DB away: not saved, say so
+        logger.warning("memory_page_review_failed page=%s version=%s error=%s", cid, version, exc)
+        raise HTTPException(status_code=503, detail="review_not_saved") from exc
+    logger.info("memory_page_reviewed page=%s version=%s review_id=%s", cid, version, review_id)
+    return {"ok": True, "concept_id": cid, "version": int(version), "review_id": review_id}

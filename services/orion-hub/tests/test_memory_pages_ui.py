@@ -1,0 +1,177 @@
+"""Memory pages card (issue #3588): routes mounted, template wired, and the interaction in node.
+
+The JS runs in node with a minimal fake DOM and a payload built by the real
+orion.memory.pages.page_view, so the server shape and the page agree. Covers the page tabs,
+the version list, the diff toggle (previous vs anchor) and the review button. Made-up pages only.
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import subprocess
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+HUB_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = HUB_ROOT.parents[1]
+for p in (str(REPO_ROOT), str(HUB_ROOT)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from orion.memory.pages.page_view import page_view  # noqa: E402
+
+JS = HUB_ROOT / "static" / "js" / "memory-pages.js"
+T0 = datetime(2026, 11, 15, 8, tzinfo=timezone.utc)
+V1 = ("Juniper uses she/her [person_fact:f1]. Biscuit is her dog [episode_memory:m1]. "
+      'She says "the garden is where I think best" [episode_memory:m4].')
+V2 = ("Juniper uses she/her [person_fact:f1]. Biscuit is her dog [episode_memory:m7]. "
+      'She says "the garden is where I think best" [episode_memory:m4]. She rides to the lake [episode_memory:m5].')
+V3 = "Juniper uses she/her [person_fact:f1]. Biscuit is her dog [episode_memory:m7]. She rides to the lake [episode_memory:m5]."
+
+
+def test_routes_are_mounted_on_the_hub_app() -> None:
+    from scripts import memory_page_routes as mp
+
+    main = (HUB_ROOT / "scripts" / "main.py").read_text()
+    assert "from scripts.memory_page_routes import router as memory_page_router" in main
+    assert "app.include_router(memory_page_router)" in main
+    assert {r.path for r in mp.router.routes} == {
+        "/api/memory-pages", "/api/memory-pages/{slug}", "/api/memory-pages/{slug}/versions/{version}/review"}
+
+
+def test_template_mounts_the_card_after_people_and_loads_the_script() -> None:
+    html = (HUB_ROOT / "templates" / "index.html").read_text()
+    assert html.index('id="peopleCard"') < html.index('id="memoryPagesCard"') < html.index('id="ekgDrawer"')
+    for node_id in ("memoryPagesStatus", "memoryPagesTabs", "memoryPagesVersions", "memoryPagesDetail"):
+        assert f'id="{node_id}"' in html
+    assert '<script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>' in html
+    assert ".innerHTML" not in JS.read_text()
+
+
+def _payload() -> dict:
+    rows = [{"version": n, "content": c, "created_at": T0 + timedelta(days=n), "produced_by": "core_page_fold"}
+            for n, c in ((1, V1), (2, V2), (3, V3))]
+    guard = {"version": 3, "flags": ["anchor_claims_missing"], "fixed_anchor_version": 1,
+             "fixed_anchor_kind": "first_version",
+             "detail": {"fixed_anchor": {"version": 1, "change_pct": -3.2, "claims_missing": [{"index": 2, "refs": ["episode_memory:m4"]}],
+                                         "cites_dropped_uncorrected": [], "cites_recited": ["episode_memory:m1"]}}}
+    view = page_view("juniper", rows, guard_rows=[guard])
+    view.update(ok=True, notes=[], truncated=False)
+    return json.loads(json.dumps(view))
+
+
+DRIVER = r"""
+function el(tag) {
+  const node = {tag, children: [], dataset: {}, style: {}, handlers: {}, _text: "", className: "", disabled: false,
+    appendChild(c) { c.parent = node; node.children.push(c); return c; },
+    removeChild(c) { node.children = node.children.filter(x => x !== c); return c; },
+    get firstChild() { return node.children[0] || null; },
+    addEventListener(k, f) { node.handlers[k] = f; },
+    set textContent(v) { node._text = String(v); node.children = []; },
+    get textContent() { return node._text + node.children.map(c => c.textContent).join(""); },
+  };
+  return node;
+}
+const ids = {};
+["memoryPagesStatus", "memoryPagesTabs", "memoryPagesVersions", "memoryPagesDetail"].forEach(i => ids[i] = el("div"));
+const doc = {createElement: el, getElementById: (id) => ids[id] || null};
+function all(n, out) { out = out || []; out.push(n); n.children.forEach(c => all(c, out)); return out; }
+const PAGE = __PAGE__;
+const posts = [];
+let reviewed = false;
+const fetchFn = async (url, init) => {
+  if (init && init.method === "POST") { posts.push(url); reviewed = true; return {ok: true, status: 200, json: async () => ({ok: true})}; }
+  if (url === "/api/memory-pages") return {ok: true, status: 200, json: async () => ({ok: true, notes: [], pages: [
+    {slug: "juniper", concept_id: "page:juniper", versions: 3, latest_version: 3, latest_flags: ["anchor_claims_missing"], reviewable: true},
+    {slug: "anchor", concept_id: "page:anchor", versions: 1, latest_version: 1, latest_flags: [], reviewable: false}]})};
+  if (url === "/api/memory-pages/juniper") {
+    const page = JSON.parse(JSON.stringify(PAGE));
+    if (reviewed) { page.versions[1].reviewed = true; page.fixed_anchor_version = 2; page.fixed_anchor_kind = "reviewed"; }
+    return {ok: true, status: 200, json: async () => page};
+  }
+  return {ok: false, status: 404, json: async () => ({})};
+};
+const api = require(__JS__);
+const tick = () => new Promise(r => setTimeout(r, 0));
+(async () => {
+  const ui = api.mount(doc, fetchFn);
+  await tick(); await tick();
+  const out = {};
+  out.tabs = ids.memoryPagesTabs.children.map(b => b.textContent);
+  await ids.memoryPagesTabs.children[0].handlers.click();
+  await tick();
+  out.versions = ids.memoryPagesVersions.children.map(b => b.dataset.version);
+  const detail = () => all(ids.memoryPagesDetail);
+  const ops = () => detail().filter(n => n.dataset.op).map(n => n.dataset.op);
+  out.open = ui.state.version;
+  out.prevOps = ops();
+  out.flags = detail().filter(n => n.dataset.flag).map(n => n.dataset.flag);
+  out.status = ids.memoryPagesStatus.textContent;
+  const toggle = (m) => detail().find(n => n.dataset.diffToggle === m);
+  toggle("anchor").handlers.click();
+  out.anchorMode = detail().find(n => n.dataset.diffMode).dataset.diffMode;
+  out.anchorOps = ops();
+  out.anchorCites = detail().filter(n => n.dataset.op === "removed").map(n => n.textContent);
+  toggle("prev").handlers.click();
+  out.backMode = detail().find(n => n.dataset.diffMode).dataset.diffMode;
+  await ids.memoryPagesVersions.children[1].handlers.click();
+  out.open2 = ui.state.version;
+  const review = detail().find(n => n.dataset.action === "review");
+  out.reviewText = review.textContent;
+  await review.handlers.click();
+  await tick();
+  out.posts = posts;
+  out.afterReviewOpen = ui.state.version;
+  out.afterReview = detail().find(n => n.dataset.action === "review").textContent;
+  out.afterStatus = ids.memoryPagesStatus.textContent;
+  process.stdout.write(JSON.stringify(out));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+def _run() -> dict:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    script = DRIVER.replace("__PAGE__", json.dumps(_payload())).replace("__JS__", json.dumps(str(JS)))
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    return json.loads(proc.stdout)
+
+
+def test_tabs_versions_diff_toggle_and_review_interaction() -> None:
+    out = _run()
+    assert out["tabs"] == ["Juniper (v3) ⚠", "Anchor (v1)"]
+    assert out["versions"] == ["3", "2", "1"]                          # newest first
+    assert out["open"] == 3                                            # the newest opens
+    assert out["prevOps"] == ["same", "same", "removed", "same"]       # v3 vs v2: the quote sentence left
+    assert out["flags"] == ["anchor_claims_missing"]
+    assert "Anchor: v1 (first version)" in out["status"]
+    assert out["anchorMode"] == "anchor"
+    assert out["anchorOps"] == ["same", "recited", "removed", "added"]  # v3 vs v1
+    assert "memory m4" in out["anchorCites"][0]                        # the removed sentence keeps its cite
+    assert out["backMode"] == "prev"
+    assert out["open2"] == 2 and out["reviewText"].startswith("I read this version")
+    assert out["posts"] == ["/api/memory-pages/juniper/versions/2/review"]
+    assert out["afterReviewOpen"] == 2 and out["afterReview"] == "Reviewed"
+    assert "Anchor: v2 (you reviewed it)" in out["afterStatus"]
+
+
+def test_helpers() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    expr = ("[api.shortRef('episode_memory:5f1c2a99-x'), api.shortRef('person_fact:f1'), api.flagText('steady_shrink'),"
+            " api.reviewRequest('juniper', 4).url, api.countsLine({added: 1, removed: 2, recited: 3, same: 4})]")
+    script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got[0] == "memory 5f1c2a" and got[1] == "fact f1"
+    assert got[2].startswith("The page has been getting shorter")
+    assert got[3] == "/api/memory-pages/juniper/versions/4/review"
+    assert got[4] == "1 added, 2 removed, 3 re-cited, 4 unchanged"

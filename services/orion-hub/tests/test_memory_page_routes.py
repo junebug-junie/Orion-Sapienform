@@ -1,0 +1,117 @@
+"""Memory pages routes (issue #3588) against a fake asyncpg pool. Made-up pages only."""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from contextlib import asynccontextmanager
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+from fastapi import HTTPException
+
+HUB_ROOT = Path(__file__).resolve().parents[1]
+REPO_ROOT = HUB_ROOT.parents[1]
+for p in (str(REPO_ROOT), str(HUB_ROOT)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from scripts import memory_page_routes as mp  # noqa: E402
+
+T0 = datetime(2026, 11, 15, 8, tzinfo=timezone.utc)
+ROWS = [{"version": n, "content": f"Biscuit is her dog, day {n} [episode_memory:m{n}].", "created_at": T0 + timedelta(days=n),
+         "produced_by": "core_page_fold"} for n in (3, 2, 1)]
+
+
+class FakeConn:
+    def __init__(self, db):
+        self.db = db
+
+    async def fetch(self, sql, *args):
+        self.db.calls.append(sql)
+        if "memory_page_fold_guard" in sql:
+            if not self.db.guard_table:
+                raise RuntimeError('relation "memory_page_fold_guard" does not exist')
+            return self.db.guards
+        if "FROM memory_page_review" in sql:
+            if not self.db.review_table:
+                raise RuntimeError('relation "memory_page_review" does not exist')
+            return list(reversed(self.db.reviews))
+        if "GROUP BY concept_id" in sql:
+            return [{"concept_id": "page:juniper", "versions": 3, "latest_version": 3, "latest_at": T0}]
+        if "ORDER BY version DESC LIMIT" in sql:
+            return [r for r in ROWS][: args[1]]
+        if "version = ANY" in sql:
+            return [r for r in ROWS if r["version"] in args[1]]
+        raise AssertionError(sql)
+
+    async def fetchrow(self, sql, *args):
+        return {"?column?": 1} if any(r["version"] == args[1] for r in ROWS) else None
+
+    async def execute(self, sql, *args):
+        if not self.db.review_table:
+            raise RuntimeError('relation "memory_page_review" does not exist')
+        self.db.reviews.append({"version": args[2], "reviewed_at": T0 + timedelta(days=9)})
+
+
+class FakePool:
+    def __init__(self, *, guard_table=True, review_table=True, guards=None):
+        self.guard_table, self.review_table = guard_table, review_table
+        self.guards = guards or []
+        self.reviews: list[dict] = []
+        self.calls: list[str] = []
+
+    @asynccontextmanager
+    async def acquire(self):
+        yield FakeConn(self)
+
+
+def _req(pool):
+    return SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(memory_pg_pool=pool)))
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+def test_list_shows_every_page_and_the_newest_flags():
+    pool = FakePool(guards=[{"concept_id": "page:juniper", "version": 3, "flags": ["steady_shrink"]}])
+    out = run(mp.list_pages(_req(pool)))
+    pages = {p["slug"]: p for p in out["pages"]}
+    assert set(pages) == {"juniper", "origin", "lately", "anchor"}
+    assert pages["juniper"]["latest_flags"] == ["steady_shrink"] and pages["origin"]["versions"] == 0
+    assert pages["anchor"]["reviewable"] is False
+
+
+def test_page_renders_without_the_guard_tables_and_says_so():
+    out = run(mp.get_page("juniper", _req(FakePool(guard_table=False, review_table=False))))
+    assert [v["version"] for v in out["versions"]] == [1, 2, 3]
+    assert out["notes"] == ["memory_page_review_unavailable", "memory_page_fold_guard_unavailable"]
+    assert out["fixed_anchor_version"] == 1 and out["versions"][2]["guard"] is None
+
+
+def test_review_marks_a_version_and_moves_the_anchor():
+    pool = FakePool()
+    saved = run(mp.review_version("juniper", 2, _req(pool)))
+    assert saved["ok"] and saved["version"] == 2
+    out = run(mp.get_page("juniper", _req(pool)))
+    assert out["fixed_anchor_version"] == 2 and out["fixed_anchor_kind"] == "reviewed"
+
+
+def test_review_refuses_unknown_pages_versions_and_the_anchor_page():
+    pool = FakePool()
+    with pytest.raises(HTTPException) as e:
+        run(mp.review_version("juniper", 99, _req(pool)))
+    assert e.value.status_code == 404
+    with pytest.raises(HTTPException) as e:
+        run(mp.review_version("anchor", 1, _req(pool)))
+    assert e.value.status_code == 400
+    with pytest.raises(HTTPException) as e:
+        run(mp.get_page("nope", _req(pool)))
+    assert e.value.status_code == 404
+    with pytest.raises(HTTPException) as e:
+        run(mp.review_version("juniper", 2, _req(FakePool(review_table=False))))
+    assert e.value.status_code == 503
+    assert pool.reviews == []

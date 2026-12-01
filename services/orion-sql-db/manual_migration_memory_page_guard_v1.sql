@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs
+-- ORION-MIGRATION-REQUIRED-BY: orion-durable-runs, orion-hub
 -- Core memory pages: flattening guard (issue #3553) and the review marker it anchors on (#3588).
 -- Spec: docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md, "Flattening guard".
 --

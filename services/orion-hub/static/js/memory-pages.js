@@ -1,0 +1,244 @@
+(function (global) {
+  // "Orion's memory pages" card (issue #3588,
+  // docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md).
+  // Every version of page:juniper, page:origin, page:lately and page:anchor from
+  // GET /api/memory-pages/<slug> (scripts/memory_page_routes.py). Opening a version shows its
+  // sentences with their cites, a diff to the previous version or to the fixed anchor (toggle),
+  // and the flattening guard's flags (issue #3553). "Mark reviewed" tells the next fold this
+  // version is the one to measure drift against.
+  //
+  // Rendered with textContent only, never innerHTML: page text comes from the database.
+
+  const FLAG_TEXT = {
+    steady_shrink: "The page has been getting shorter, and no correction explains it.",
+    uncorrected_cite_loss: "A record the page rested on was dropped, though the record still stands.",
+    anchor_claims_missing: "Something the anchor version said is gone, and nothing corrected it.",
+    large_rewrite: "More than half of the text changed since the previous version.",
+    pinned_quote_released: "A quote of your words left the page because its record left the page's sources.",
+  };
+  const OP_MARK = { same: " ", recited: "~", added: "+", removed: "−" };
+  const OP_CLASS = {
+    same: "text-gray-300",
+    recited: "text-sky-300",
+    added: "text-emerald-300",
+    removed: "text-rose-300 line-through",
+  };
+
+  function el(doc, tag, cls, text) {
+    const node = doc.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined && text !== null) node.textContent = String(text);
+    return node;
+  }
+
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function flagText(flag) {
+    return FLAG_TEXT[flag] || flag;
+  }
+
+  // "episode_memory:5f1c..." -> "memory 5f1c2a"; ids are long uuids, the kind tells her what it is.
+  function shortRef(ref) {
+    const s = String(ref || "");
+    const i = s.indexOf(":");
+    if (i < 0) return s;
+    const kind = s.slice(0, i);
+    const id = s.slice(i + 1);
+    const name = { episode_memory: "memory", person_fact: "fact", stance: "message",
+                   self_concept_history: "self-definition", chat_history_log: "chat" }[kind] || kind;
+    return name + " " + id.slice(0, 6);
+  }
+
+  function versionLine(v) {
+    const day = v.created_at ? String(v.created_at).slice(0, 10) : "";
+    return "v" + v.version + (day ? " · " + day : "") + " · " + v.chars + " chars · " + v.cites + " cites";
+  }
+
+  // The rows the diff shows. mode "prev" or "anchor"; with no diff (v1, or the anchor itself) the
+  // version's own sentences, all "same".
+  function diffRows(version, mode) {
+    const ops = mode === "anchor" ? version.diff_anchor : version.diff_prev;
+    if (!ops) {
+      return (version.sentences || []).map(function (s) { return { op: "same", text: s.text, refs: s.refs || [] }; });
+    }
+    return ops.map(function (o) {
+      return { op: o.op, text: o.text, refs: o.refs || [], refsBefore: o.refs_before || null };
+    });
+  }
+
+  function countsLine(counts) {
+    if (!counts) return "";
+    return counts.added + " added, " + counts.removed + " removed, " + counts.recited + " re-cited, " +
+      counts.same + " unchanged";
+  }
+
+  function reviewRequest(slug, version) {
+    return { url: "/api/memory-pages/" + encodeURIComponent(slug) + "/versions/" + Number(version) + "/review",
+             method: "POST" };
+  }
+
+  function renderDiff(doc, version, mode) {
+    const box = el(doc, "div", "space-y-1");
+    box.dataset.diffMode = mode;
+    diffRows(version, mode).forEach(function (row) {
+      const line = el(doc, "div", "text-sm " + (OP_CLASS[row.op] || ""));
+      line.dataset.op = row.op;
+      line.appendChild(el(doc, "span", "font-mono text-gray-500 mr-1", OP_MARK[row.op] || " "));
+      line.appendChild(el(doc, "span", "", row.text));
+      const cites = el(doc, "div", "text-[11px] text-gray-500 font-mono ml-4");
+      let refsText = row.refs.length ? "cites: " + row.refs.map(shortRef).join(", ") : "no cites";
+      if (row.refsBefore) refsText += "  (was: " + row.refsBefore.map(shortRef).join(", ") + ")";
+      cites.textContent = refsText;
+      line.appendChild(cites);
+      box.appendChild(line);
+    });
+    return box;
+  }
+
+  function renderGuard(doc, version) {
+    const box = el(doc, "div", "text-xs space-y-1");
+    const g = version.guard;
+    if (!g) {
+      box.appendChild(el(doc, "div", "text-gray-500", "No guard reading for this version."));
+      return box;
+    }
+    if (!g.flags.length) box.appendChild(el(doc, "div", "text-emerald-400", "No drift flags."));
+    g.flags.forEach(function (f) {
+      const row = el(doc, "div", "text-amber-300", "⚠ " + flagText(f));
+      row.dataset.flag = f;
+      box.appendChild(row);
+    });
+    const a = g.fixed_anchor;
+    if (a) {
+      box.appendChild(el(doc, "div", "text-gray-400",
+        "Against the anchor (v" + a.version + "): " + (a.change_pct > 0 ? "+" : "") + a.change_pct + "% length, " +
+        a.cites_lost + " cites lost, " + a.cites_recited + " re-cited, " + a.claims_missing + " claims missing"));
+    }
+    return box;
+  }
+
+  function mount(doc, fetchFn) {
+    const status = doc.getElementById("memoryPagesStatus");
+    const tabs = doc.getElementById("memoryPagesTabs");
+    const list = doc.getElementById("memoryPagesVersions");
+    const detail = doc.getElementById("memoryPagesDetail");
+    if (!status || !tabs || !list || !detail) return null;
+    const state = { slug: null, page: null, version: null, mode: "prev" };
+
+    async function getJson(url) {
+      const resp = await fetchFn(url);
+      const body = await resp.json();
+      if (!resp.ok || !body || !body.ok) throw new Error("status " + resp.status);
+      return body;
+    }
+
+    async function loadList() {
+      try {
+        const body = await getJson("/api/memory-pages");
+        clear(tabs);
+        body.pages.forEach(function (p) {
+          const label = p.slug.charAt(0).toUpperCase() + p.slug.slice(1) +
+            (p.latest_version ? " (v" + p.latest_version + ")" : "") + (p.latest_flags.length ? " ⚠" : "");
+          const b = el(doc, "button", "px-2 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs text-gray-200", label);
+          b.dataset.slug = p.slug;
+          b.addEventListener("click", function () { loadPage(p.slug); });
+          tabs.appendChild(b);
+        });
+        status.textContent = "Pick a page to see its versions.";
+      } catch (_e) {
+        status.textContent = "Could not load Orion's memory pages.";
+      }
+    }
+
+    async function loadPage(slug, keepVersion) {
+      try {
+        state.page = await getJson("/api/memory-pages/" + encodeURIComponent(slug));
+        state.slug = slug;
+      } catch (_e) {
+        status.textContent = "Could not load that page.";
+        return;
+      }
+      const page = state.page;
+      status.textContent = page.concept_id + ": " + page.versions.length + " versions. Anchor: v" +
+        page.fixed_anchor_version + (page.fixed_anchor_kind === "reviewed" ? " (you reviewed it)" : " (first version)");
+      clear(list);
+      page.versions.slice().reverse().forEach(function (v) {
+        const row = el(doc, "button", "block w-full text-left text-xs px-2 py-1 rounded hover:bg-gray-800 text-gray-300");
+        row.dataset.version = String(v.version);
+        let text = versionLine(v);
+        if (v.reviewed) text += " · reviewed";
+        if (v.guard && v.guard.flags.length) text += " · ⚠ " + v.guard.flags.length;
+        row.textContent = text;
+        row.addEventListener("click", function () { openVersion(v.version); });
+        list.appendChild(row);
+      });
+      const last = page.versions[page.versions.length - 1];
+      openVersion(keepVersion || (last ? last.version : null));
+    }
+
+    function openVersion(number) {
+      const page = state.page;
+      const v = page && page.versions.find(function (x) { return x.version === number; });
+      clear(detail);
+      if (!v) return;
+      state.version = v.version;
+      detail.appendChild(el(doc, "div", "text-sm font-semibold text-white", versionLine(v)));
+      const toggle = el(doc, "div", "flex gap-2 my-2");
+      const modes = [["prev", "Changes since the previous version"],
+                     ["anchor", "Changes since the anchor (v" + page.fixed_anchor_version + ")"]];
+      modes.forEach(function (m) {
+        const b = el(doc, "button", "px-2 py-1 rounded border text-xs " +
+          (state.mode === m[0] ? "border-sky-500 text-sky-300" : "border-gray-700 text-gray-400"), m[1]);
+        b.dataset.diffToggle = m[0];
+        b.addEventListener("click", function () { state.mode = m[0]; openVersion(v.version); });
+        toggle.appendChild(b);
+      });
+      detail.appendChild(toggle);
+      const counts = state.mode === "anchor" ? v.diff_anchor_counts : v.diff_prev_counts;
+      detail.appendChild(el(doc, "div", "text-[11px] text-gray-500 mb-1",
+        counts ? countsLine(counts) : (state.mode === "anchor" ? "This is the anchor version." : "First version.")));
+      detail.appendChild(renderDiff(doc, v, state.mode));
+      detail.appendChild(renderGuard(doc, v));
+      if (page.reviewable) {
+        const review = el(doc, "button", "mt-2 px-2 py-1 rounded border border-emerald-700 text-xs text-emerald-300",
+          v.reviewed ? "Reviewed" : "I read this version: mark it reviewed");
+        review.dataset.action = "review";
+        review.disabled = !!v.reviewed;
+        review.addEventListener("click", function () { markReviewed(v.version); });
+        detail.appendChild(review);
+      }
+    }
+
+    async function markReviewed(version) {
+      const req = reviewRequest(state.slug, version);
+      let ok = false;
+      try {
+        const resp = await fetchFn(req.url, { method: req.method });
+        ok = !!(resp && resp.ok);
+      } catch (_e) {
+        ok = false;
+      }
+      if (!ok) {
+        status.textContent = "That did not save. Please try again.";
+        return;
+      }
+      await loadPage(state.slug, version);
+    }
+
+    loadList();
+    return { loadList: loadList, loadPage: loadPage, openVersion: openVersion, markReviewed: markReviewed,
+             state: state };
+  }
+
+  const api = { flagText: flagText, shortRef: shortRef, versionLine: versionLine, diffRows: diffRows,
+                countsLine: countsLine, reviewRequest: reviewRequest, mount: mount };
+  global.OrionMemoryPages = api;
+  if (typeof module !== "undefined" && module.exports) module.exports = api;
+  if (typeof document !== "undefined" && typeof global.fetch === "function") {
+    const start = function () { api.mount(document, global.fetch.bind(global)); };
+    if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", start);
+    else start();
+  }
+})(typeof window !== "undefined" ? window : globalThis);

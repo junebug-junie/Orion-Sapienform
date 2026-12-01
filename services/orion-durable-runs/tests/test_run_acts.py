@@ -100,6 +100,25 @@ def test_a_non_completed_terminal_closes_at_zero_with_the_reason(status):
     assert event.act.outcome.note == f"{status}: gpu_pool_unavailable:deadline"
 
 
+@pytest.mark.parametrize("status,last_error,ran", [
+    # #4125: the run's own structured terminal state says it could not run -> ran False on the close.
+    ("cancelled", None, False),
+    ("failed", "workflow_deadline", False),
+    ("failed", "retry_skipped_insufficient_time: RpcPublishedToNobody: no listener", False),
+    ("failed", "HarnessStepFailed: harness_step_failed:turn:rpc:RpcNoListener", False),
+    # Anything else is not said (None): today's behaviour, the miss is surprisal.
+    ("failed", "deterministic: ValueError: bad brief", None),
+    ("failed", "gpu_pool_unavailable:deadline", None),
+    ("completed", None, None),
+])
+def test_close_says_ran_false_only_from_the_runs_terminal_state(status, last_error, ran):
+    state = _state(last_error=last_error) if last_error else _state()
+    event = closed_event(FAMILIES["self_inquiry"], state, status=status, opened_at=T0, grant_entry_id="g",
+                         closed_at=T0 + timedelta(seconds=5))
+    assert event.act.outcome.ran is ran
+    assert run_acts.run_could_not_run(status, last_error) is (ran is False)
+
+
 def test_a_run_deadline_later_than_the_family_horizon_extends_it():
     deadline = T0 + timedelta(hours=18)
     state = _state("journal.compose", None, admission={"deadline_at": deadline.isoformat().replace("+00:00", "Z")})

@@ -259,6 +259,23 @@ def opened_event(family: RunActFamily, state: dict[str, Any], *, opened_at: date
                             session_id=_session(state), at=opened_at)
 
 
+# last_error codes the runner itself writes when a run never got to do its work (#4125). Each is a fixed code or an
+# exception class name the runner puts first, not free text: "workflow_deadline" (every admitted graph's deadline
+# check), "retry_skipped_insufficient_time: ..." and "<ExceptionClass>: ..." (admitted_graph.failed_attempt).
+_NOT_RUN_ERRORS = ("workflow_deadline",)
+_NOT_RUN_ERROR_PREFIXES = ("retry_skipped_insufficient_time:", "HarnessStepFailed:")
+
+
+def run_could_not_run(status: str, last_error: Any) -> bool:
+    """True when a run's terminal state says its act could not run (ActOutcomeV1.ran False): cancelled, or failed on
+    the deadline, on a retry with no time left, or on a harness turn that failed. Any other failure is not said."""
+    if status == "cancelled":
+        return True
+    if status != "failed" or not isinstance(last_error, str):
+        return False
+    return last_error in _NOT_RUN_ERRORS or last_error.startswith(_NOT_RUN_ERROR_PREFIXES)
+
+
 def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, opened_at: datetime,
                  grant_entry_id: str, closed_at: datetime) -> GrammarEventV1:
     act = build_run_act(family, state, opened_at=opened_at, grant_entry_id=grant_entry_id)
@@ -274,6 +291,7 @@ def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, op
     return act_closed_event(
         act, produced=produced, source_service=SOURCE_SERVICE,
         source_component=f"durable_run.{family.family}.act", note=note,
+        ran=False if run_could_not_run(status, error) else None,
         cost=ActCostV1(seconds=round(wall, 3)) if wall >= 0 else None,
         correlation_id=str(state.get("correlation_id") or "") or None,
         session_id=_session(state), at=closed_at)

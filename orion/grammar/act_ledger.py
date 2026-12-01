@@ -38,7 +38,8 @@ docs/superpowers/specs/2026-11-25-shared-bet-primitives-design.md Primitive 3):
 floored at 0.01; "kl" is the old Bayesian KL of the posterior update. Each
 graded close writes which one in ``surprise_kind`` on grammar_acts and
 substrate_action_outcomes. A graded close the clock wrote because no outcome was
-reported keeps "kl" (outcome_unreported). A close that is not graded (void, unobservable,
+reported keeps "kl" (outcome_unreported), and so does a close whose producer said the act
+could not run (ActOutcomeV1.ran is False, #4125). A close that is not graded (void, unobservable,
 not_graded) has neither.
 
 All SQL is plain ``text()`` so the module runs on any SQLAlchemy session or
@@ -121,14 +122,18 @@ def outcome_unreported(source: str, signal_id: str | None) -> bool:
 
 
 def act_surprise_nats(predicted: float, value: float, kl_nats: float, source: str = "producer",
-                      signal_id: str | None = None) -> tuple[float, str]:
+                      signal_id: str | None = None, ran: bool | None = None) -> tuple[float, str]:
     """(surprise_nats, surprise_kind) for one graded close under ACT_SURPRISE.
 
     An unreported close (``outcome_unreported``) keeps the KL (kind 'kl') even under "surprisal": -ln q(y) of the
     clock's 0 would be a loud surprise about an outcome nobody saw. The grade itself (outcome row, posterior update)
     is unchanged. Every reader of outcome surprise (Prime hunger, GET /act/ledger) reads only kind 'surprisal', so
-    these closes never wake anything. KL, not NULL: substrate_action_outcomes.surprise_nats is NOT NULL."""
-    if ACT_SURPRISE == "surprisal" and not outcome_unreported(source, signal_id):
+    these closes never wake anything. KL, not NULL: substrate_action_outcomes.surprise_nats is NOT NULL.
+
+    A close whose producer said the act could not run (``ran is False``: no seat, deadline, cancel, failed harness
+    turn; #4125) is treated the same way: the 0 stays as the grade, but a bet that never got to run is not a surprise
+    about the world. ``ran`` None (not said) keeps today's behaviour."""
+    if ACT_SURPRISE == "surprisal" and ran is not False and not outcome_unreported(source, signal_id):
         return outcome_surprisal(predicted, value >= 1.0, ACT_SURPRISE_Q_FLOOR), "surprisal"
     return kl_nats, "kl"
 
@@ -679,7 +684,8 @@ def close_act(
         prior = _load_posterior_for_update(conn, kind, act.actor, exp.signal_id)
         predicted = predicted_at_open if predicted_at_open is not None else prior.mean
         posterior, kl_nats, _ = score_act_outcome(prior, value)
-        nats, surprise_kind = act_surprise_nats(predicted, value, kl_nats, outcome.source, exp.signal_id)
+        nats, surprise_kind = act_surprise_nats(predicted, value, kl_nats, outcome.source, exp.signal_id,
+                                                ran=outcome.ran)
         error = value - predicted
         if exp.direction == "increase":
             upheld = value == 1.0

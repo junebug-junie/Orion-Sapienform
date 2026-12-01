@@ -50,3 +50,28 @@ def test_calibrated_family_reads_calibrated():
     rows = [{"actor": "a", "verb": "make", "predicted": 0.5, "value": i % 2, "kl": 0.1} for i in range(40)]
     fam = replay.summarize(rows)["families"]["a.make"]
     assert fam["mean_excess"] == 0.0 and fam["reads"] == "calibrated"
+
+
+def test_a_close_that_could_not_run_never_passes_a_bar():
+    # #4125: the act never got to run. The close event says so (ran False), or for an older row the producer's own
+    # note shape says what it would send today. Either way close_act keeps the KL, so no bar sees it.
+    rows = [
+        {"actor": "thought.painting", "verb": "make", "predicted": 0.99, "value": 0, "source": "producer", "ran": False},
+        {"actor": "hub.retro_watch", "verb": "look", "predicted": 0.95, "value": 0, "source": "producer",
+         "note": "look no_seat: pool:deadline"},
+        {"actor": "durable.session_roundup", "verb": "ask", "predicted": 0.97, "value": 0, "source": "producer",
+         "note": "failed: retry_skipped_insufficient_time: RpcPublishedToNobody: no listener"},
+        {"actor": "durable.pr_field_note", "verb": "make", "predicted": 0.99, "value": 0, "source": "producer",
+         "note": "cancelled"},
+    ]
+    out = replay.summarize(rows)
+    assert out["not_run_kept_kl"]["n"] == 4 and out["over_ln10"]["misses"] == 0 and out["over_ln2"]["n"] == 0
+
+
+def test_a_failure_the_producer_does_not_call_not_run_stays_a_miss():
+    rows = [{"actor": "durable.session_roundup", "verb": "ask", "predicted": 0.97, "value": 0, "source": "producer",
+             "note": "failed: deterministic: ValueError: bad brief"},
+            {"actor": "hub.retro_watch", "verb": "look", "predicted": 0.95, "value": 0, "source": "producer",
+             "note": "look failed: no_frames:1"}]
+    out = replay.summarize(rows)
+    assert out["not_run_kept_kl"]["n"] == 0 and out["over_ln10"]["misses"] == 2

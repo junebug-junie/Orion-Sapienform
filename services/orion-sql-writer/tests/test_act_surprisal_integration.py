@@ -47,8 +47,8 @@ def _open_make(session, key, *, predicted=None, signal_id="artifact_produced", a
     return act
 
 
-def _close(session, act, value, *, source="producer", note=""):
-    outcome = ActOutcomeV1(value=value, observed_at=datetime.now(timezone.utc), source=source, note=note)
+def _close(session, act, value, *, source="producer", note="", ran=None):
+    outcome = ActOutcomeV1(value=value, observed_at=datetime.now(timezone.utc), source=source, note=note, ran=ran)
     return close_act(session, None, act=act, outcome=outcome, close_event_id=f"close:{act.act_id}")
 
 
@@ -170,3 +170,26 @@ def test_output_used_made_close_defers_with_no_surprise_and_unobservable_stays_v
     void = _row(session, unseen.act_id)
     assert void["outcome_note"] == UNOBSERVABLE_NOTE
     assert void["surprise_nats"] is None and void["surprise_kind"] is None
+
+
+def test_a_close_that_could_not_run_is_graded_but_keeps_its_kl(session):
+    # #4125: the producer said the act could not run (no seat, deadline, cancel). Still a graded 0 (outcome row, posterior
+    # update), but the surprise stays the KL, so Prime's hunger never wakes on it.
+    act = _open_make(session, "no-seat", predicted=0.95, actor="hub.retro_watch", verb="look")
+    result = _close(session, act, 0.0, note="look no_seat: pool:deadline", ran=False)
+    row = _row(session, act.act_id)
+    assert result.closed and row["outcome_value"] == 0.0
+    assert row["surprise_kind"] == "kl" and row["surprise_nats"] < math.log(2.0)
+    out = _outcome(session, act.act_id)
+    assert out is not None and out["surprise_kind"] == "kl"
+
+
+def test_ran_false_through_the_bus_event_keeps_kl_and_unsaid_ran_stays_surprisal(session):
+    said = _open_make(session, "bus-no-run", predicted=0.95)
+    unsaid = _open_make(session, "bus-miss", predicted=0.95)
+    for act, ran in ((said, False), (unsaid, None)):
+        apply_grammar_trace_batch(session, [act_closed_event(act, produced=False, ran=ran, source_service="orion-thought",
+                                                             source_component="t")])
+    assert _row(session, said.act_id)["surprise_kind"] == "kl"
+    miss = _row(session, unsaid.act_id)
+    assert miss["surprise_kind"] == "surprisal" and miss["surprise_nats"] >= LN10

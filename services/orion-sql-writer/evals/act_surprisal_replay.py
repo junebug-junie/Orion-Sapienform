@@ -14,7 +14,10 @@ same function close_act uses (orion.grammar.act_ledger.act_surprise_nats with AC
 A graded close is one with an outcome row (close_act writes substrate_action_outcomes only for a graded close: void,
 unobservable and not_graded closes have none), a stated p and a 0/1 outcome. An unreported close (the clock closed it
 because nobody reported an outcome: orion.grammar.act_ledger.outcome_unreported) keeps its KL in close_act, so it is
-counted in ``expired_kept_kl`` and in its family's calibration, never over a bar. Read-only.
+counted in ``expired_kept_kl`` and in its family's calibration, never over a bar. A close whose producer said the act
+could not run (ActOutcomeV1.ran False, #4125) keeps its KL the same way and is counted in ``not_run_kept_kl``. Rows
+closed before producers sent ``ran`` are given the value the producer would send today (``replay_ran``): that
+reconstruction reads the producer's own fixed note shape and lives only in this eval, never in a producer. Read-only.
 
 Run:
   PYTHONPATH=. python services/orion-sql-writer/evals/act_surprisal_replay.py            # bundled fixture
@@ -45,16 +48,45 @@ MIN_FAMILY_N = 30
 LIVE_SQL = """
 SELECT coalesce(json_agg(json_build_object('actor', actor, 'verb', verb, 'predicted', predicted,
   'value', outcome_value, 'kl', surprise_nats, 'kind', to_jsonb(grammar_acts) ->> 'surprise_kind',
-  'source', outcome_source, 'signal', signal_id)), '[]')
+  'source', outcome_source, 'signal', signal_id, 'note', outcome_note,
+  'ran', (SELECT ge.event_json -> 'act' -> 'outcome' -> 'ran' FROM grammar_events ge
+          WHERE ge.event_id = grammar_acts.close_event_id LIMIT 1))), '[]')
 FROM grammar_acts
 WHERE closed_at > now() - make_interval(days => {days}) AND outcome_row_id IS NOT NULL
   AND predicted IS NOT NULL AND outcome_value IN (0, 1)"""
+
+
+# What the producers send as ran=False today (#4125), restated for rows closed before they sent it. Each producer
+# writes its note from the same structured state it now reads (services/orion-hub/scripts/retro_watch.py _seated's
+# no-seat branch; services/orion-durable-runs/app/run_acts.py run_could_not_run on status and last_error).
+_DURABLE_NOT_RUN_ERRORS = ("workflow_deadline",)
+_DURABLE_NOT_RUN_PREFIXES = ("retry_skipped_insufficient_time:", "HarnessStepFailed:")
+
+
+def replay_ran(row: dict[str, Any]) -> bool | None:
+    """The row's ran: what the close event said, else what its producer would say today; None = not said."""
+    if row.get("ran") is not None:
+        return bool(row["ran"])
+    if str(row.get("source") or "") != "producer":
+        return None
+    note = str(row.get("note") or "")
+    if row.get("actor") == "hub.retro_watch" and note.startswith("look no_seat:"):
+        return False
+    if str(row.get("actor") or "").startswith("durable."):
+        status, _, error = note.partition(": ")
+        if status == "cancelled" and not error:
+            return False
+        if status == "failed" and (error in _DURABLE_NOT_RUN_ERRORS or error.startswith(_DURABLE_NOT_RUN_PREFIXES)):
+            return False
+    return None
 
 
 def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     fam: dict[str, dict[str, Any]] = defaultdict(lambda: {"n": 0, "hits": 0, "s": [], "kl": [], "excess": [], "var": []})
     over10 = {"misses": 0, "hits": 0, "own_thought": 0, "families": defaultdict(int)}
     expired_kl = 0  # unreported closes (outcome_unreported): close_act keeps their KL, so no surprisal, no bar
+    not_run_kl = 0  # closes whose act could not run (ran False, #4125): KL too
+    not_run_fams: dict[str, int] = defaultdict(int)
     over2_n = 0
     over2_fams: set[str] = set()
     n = 0
@@ -77,6 +109,10 @@ def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         n += 1
         if outcome_unreported(str(r.get("source") or ""), r.get("signal")):
             expired_kl += 1
+            continue
+        if replay_ran(r) is False:
+            not_run_kl += 1
+            not_run_fams[key] += 1
             continue
         if s >= LN2:
             over2_n += 1
@@ -106,6 +142,7 @@ def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     return {
         "graded": n,
         "expired_kept_kl": expired_kl,
+        "not_run_kept_kl": {"n": not_run_kl, "families": dict(not_run_fams)},
         "over_ln10": {**over10, "families": dict(over10["families"])},
         "over_ln2": {"n": over2_n, "share": round(over2_n / n, 4) if n else None, "families": len(over2_fams)},
         "families": families,

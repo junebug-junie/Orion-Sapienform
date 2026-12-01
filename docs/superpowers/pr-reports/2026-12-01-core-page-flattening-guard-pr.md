@@ -1,0 +1,146 @@
+# PR report: core-page flattening guard (#3553)
+
+## Summary
+
+- The nightly core-page fold now checks each new page against three earlier versions: the previous one, a fixed anchor (the last version Juniper reviewed, else v1), and the oldest version in the last 7 days.
+- One gate: a fold that drops a pinned quote of Juniper's words is rejected and retried. A quote stays pinned while a record in tonight's sources still holds it, no quote veto names it, and the pinned quotes together stay under 70 words.
+- Everything else is a flag, never a block: `steady_shrink`, `uncorrected_cite_loss`, `anchor_claims_missing`, `large_rewrite`, `pinned_quote_released`. Flags are stored per version in a new table, `memory_page_fold_guard`.
+- A re-cite (the same sentence, word for word, now resting on another record) is counted, not flagged.
+- A read-only replay script runs the guard over every live version.
+
+## Outcome moved
+
+Before: slow drift across nightly folds was invisible, and nothing kept Juniper's quoted words on a page. After: each version carries its drift flags, and a quote of hers can leave a page only when its record leaves, a pin budget is hit, or she vetoes it.
+
+What the replay says about the live pages today (`scripts/core_page_guard_replay.py --live-sources`, newest version with tonight's real sources):
+
+| page | versions | newest | flags on newest |
+|---|---|---|---|
+| page:juniper | 14 | v14 | uncorrected_cite_loss (1 cite lost since v1) |
+| page:origin | 14 | v14 | none |
+| page:lately | 10 | v10 | uncorrected_cite_loss (2), pinned_quote_released (its one quote's record left the 7-day window) |
+
+- No page shows `steady_shrink`. page:juniper's 3670 -> 3517 char drop (v1 -> v3, issue comment) was cites, not words: the text without cites held at 1734 chars, and is 1767 at v14.
+- Dropped cites are mostly re-cites: 23 of 26 on page:juniper and 33 of 38 on page:origin across all versions.
+- 0 unexplained missing claims against v1 on page:juniper and page:origin. page:lately's 11 v1 sentences that left are all explained by their records leaving its window.
+- No fold so far would have been rejected by the pin.
+
+## Current architecture
+
+`services/orion-durable-runs/app/core_page_fold.py` folds `page:juniper`, `page:origin` and `page:lately` once a night, one LLM call each, through the cite check in `orion/memory/pages/fold.py`. A passing page is published to orion-sql-writer as the next `self_concept_history` version. Nothing compared versions.
+
+## Architecture touched
+
+- orion-durable-runs fold tick: pin gate before publish; guard read before publish; guard row written after publish.
+- New pure module `orion/memory/pages/guard.py` and its SQL in `guard_sql.py`.
+- New Postgres tables `memory_page_fold_guard` (writer: orion-durable-runs) and `memory_page_review` (reader: the guard; writer: the Hub page view, #3588).
+
+## Files changed
+
+- `orion/memory/pages/guard.py`: comparisons, flags, pin gate (pure).
+- `orion/memory/pages/guard_sql.py`: history, record-state, review and upsert SQL; row mapping.
+- `orion/memory/pages/fold.py`: unchanged behavior (a retry-note change was added and then reverted in the review round).
+- `services/orion-durable-runs/app/core_page_fold.py`: pin note in the prompt, pin gate, guard read and write, `guard`/`guard_error`/`pinned_quotes` on the result.
+- `services/orion-durable-runs/app/settings.py`, `.env_example`, `docker-compose.yml`, `README.md`: `CORE_PAGE_PIN_QUOTES`.
+- `services/orion-sql-db/manual_migration_memory_page_guard_v1.sql`: the two tables.
+- `scripts/core_page_guard_replay.py`: read-only replay over live versions (counts only).
+- `orion/memory/pages/evals/guard_drift.py`: drift eval on made-up pages.
+- Tests: `orion/memory/pages/tests/test_core_page_guard.py`, `test_core_page_guard_replay.py`, `test_guard_drift_eval.py`, `services/orion-durable-runs/tests/test_core_page_fold.py`.
+- `docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md`: "Built" note under Flattening guard.
+- `.github/workflows/core-memory-pages-tests.yml`: replay script path.
+
+## Schema / bus / API changes
+
+- Added: tables `memory_page_fold_guard`, `memory_page_review`.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: a fold that drops a pinned quote is rejected (`dropped_pinned_quote: N of M`, counts only).
+- Compatibility notes: no bus schema change. The guard read and write never stop a fold: before the migration the guard row write fails and is logged as `guard_error`; the review read falls back to v1 on a missing table only.
+
+## Env/config changes
+
+- Added keys: `CORE_PAGE_PIN_QUOTES=true` (orion-durable-runs).
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: yes.
+- local `.env` synced with `python scripts/sync_local_env_from_example.py --all-keys orion-durable-runs`: yes (+CORE_PAGE_PIN_QUOTES). Diverged list was two existing keys, unchanged.
+- skipped keys requiring operator action: none.
+
+## Metric gate (flags are telemetry on the page, not inputs to cognition)
+
+1. Provenance: every flag is computed in `guard.py` from stored `self_concept_history` versions and the cited records' status columns (`person_fact.removed_at`, `episode_memory.status/confirmation_state/invalid_at`, `memory_crystallizations.status`).
+2. Independence: shrink is length; cite loss is refs; missing claims is sentences; large rewrite is text similarity. Shrink and large rewrite can co-fire on a big cut; they are shown side by side, not summed.
+3. Theory anchor: the spec's flattening guard and Juniper's #3553 comments (fixed anchor, cumulative drift).
+4. Live data: replay above. Not degenerate: flags are off on most versions, on for real cite drops, and `uncorrected_cite_loss` was always-on before re-cites were split out (fixed here).
+5. Existing mechanism: none compared page versions (#3553, #3588).
+6. Reversibility: drop the table, set `CORE_PAGE_PIN_QUOTES=false`. No consumer in cognition.
+
+## Tests run
+
+```text
+.venv/bin/python -m pytest -q -p no:cacheprovider orion/memory/pages/tests            -> 142 passed
+(services/orion-durable-runs, PYTHONPATH=<wt>:<wt>/services/orion-durable-runs)
+.venv/bin/python -m pytest -q -p no:cacheprovider tests/test_core_page_fold.py      -> 31 passed
+.venv/bin/python -m pytest -q -p no:cacheprovider tests                              -> 1124 passed, 158 skipped (before the review round)
+scripts/apply_post_pull_migrations.py --dry-run <migration>                           -> would apply (single transaction)
+scripts/check_migration_required_by.py                                                -> OK
+check_env_template_parity / check_env_key_single_source / check_metric_lineage --gate /
+check_definition_drift --gate / check_integration_seam / check_async_routes_not_blocking -> PASS
+```
+
+## Evals run
+
+```text
+.venv/bin/python -m orion.memory.pages.evals.guard_drift
+  guard: 3 of 3 drift scenarios caught, 0 of 3 false flags
+  previous-version-only check: 1 of 3 caught, 1 of 3 false flags (it flags honest corrections)
+POSTGRES_URI=... scripts/core_page_guard_replay.py --live-sources   -> table above (read-only)
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run. No image dependency changed. The live fold path is UNVERIFIED until the first fold after deploy.
+```
+
+## Review findings fixed
+
+- Finding: pinned quotes could pile up past the 350-word cap and block every fold.
+  - Fix: `PIN_MAX_WORDS = 70`; quotes past it are released and flagged.
+  - Evidence: `test_pins_past_the_word_budget_are_released_not_kept_forever`.
+- Finding: a sentence reworded into generic prose under the same cite counted as kept.
+  - Fix: a shared cite also needs 30% of the sentence's content words.
+  - Evidence: `test_a_full_reword_under_the_same_cite_is_a_missing_claim`; eval 2/3 -> 3/3 caught; replay unchanged (0 missing claims on juniper/origin).
+- Finding: the "flags never block" test raised no flag.
+  - Fix: the test now folds over a rewritten v1 and asserts `steady_shrink` and `large_rewrite` with decision `folded`.
+  - Evidence: `test_flags_never_block_and_a_guard_failure_never_blocks`.
+- Finding: dropped quote text reached `/health` through `errors`.
+  - Fix: errors hold counts only; the retry note names the count; the quotes are only in the prompt.
+  - Evidence: test asserts the quote is not in `health()`.
+- Finding: the review-table fallback caught every error.
+  - Fix: catches `psycopg.errors.UndefinedTable` only.
+- Finding: the pin instruction was repeated on retry.
+  - Fix: the retry note no longer lists quotes.
+- Finding: `memory_id::text = ANY(...)` could not use the primary key.
+  - Fix: `memory_id = ANY(%(ids)s::uuid[])`; non-uuid ids are skipped before the query.
+- Not changed: "cite-loss flag can't clear on its own until a review exists." Juniper's #3553 comment asks for cumulative flags against the fixed anchor; the Hub review (#3588, stacked PR) resets it. With live sources it fires on page:juniper only (1 cite).
+
+## Restart required
+
+After merge, from the clean primary main checkout (the post-pull step applies the migration first):
+
+```bash
+scripts/safe_docker_build.sh orion-durable-runs up -d
+```
+
+## Risks / concerns
+
+- Severity: medium. Concern: a model that cannot keep a pinned quote spends the night's 3 attempts and the page stays at yesterday's version. Mitigation: the pin is in the prompt and in the retry note; the old page stays live; `CORE_PAGE_PIN_QUOTES=false` turns the gate off.
+- Severity: low. Concern: claim matching uses word overlap, not meaning, so a true paraphrase reads as missing (a false flag, never a silent loss).
+- Severity: low. Concern: `uncorrected_cite_loss` against v1 stays on page:juniper until Juniper reviews a version (#3588).
+- Live fold path: UNVERIFIED until the first night after deploy (check `memory_page_fold_guard` gets a row per page).
+- Issues: works toward #3553 (the Hub half is #3588, stacked PR). No issues opened or closed.
+
+## PR link
+
+(filled after `gh pr create`)

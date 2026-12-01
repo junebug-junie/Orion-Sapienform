@@ -407,6 +407,75 @@ def recent_threads(*, timeout: float = 5.0) -> list[dict[str, Any]]:
     return list(request("GET", "/api/session-threads?hours=0.1", timeout=timeout).get("threads") or [])
 
 
+# --- a pull request seen in any command's output ---------------------------------------------------
+# The sender hook keys on the PR's URL in a Bash call's output, not on the command's shape: wrappers
+# (scripts/gh_bot.sh opened #4046 and it never reached Orion), `sh -c`, `timeout`, `gh api`, make targets
+# and scripts all print the URL. A URL whose PR has no thread yet, is open, and was created in the last
+# PR_SEND_MAX_AGE_S is sent. A thread that already exists is never sent again.
+PR_SEND_MAX_AGE_S = float(os.environ.get("ORION_PR_SEND_MAX_AGE_S") or 3600)
+_PR_URL_FULL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+
+
+def pr_urls(text: str, *, limit: int = 3) -> list[tuple[int, str]]:
+    """Distinct (number, url) pairs for the PR URLs in `text`, first `limit`."""
+    out: list[tuple[int, str]] = []
+    for m in _PR_URL_FULL_RE.finditer(text):
+        url = m.group(0)
+        number = int(url.rsplit("/", 1)[1])
+        if all(n != number for n, _ in out):
+            out.append((number, url))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def threads_for_pr(number: int, *, timeout: float = 3.0) -> list[dict[str, Any]]:
+    """Hub's threads for PR `number`. Raises when Hub cannot answer."""
+    return list(request("GET", f"/api/session-threads?pr={int(number)}", timeout=timeout).get("threads") or [])
+
+
+_NOT_NEW_PATH = Path(os.environ.get("ORION_PR_NOT_NEW_CACHE", "~/.orion/session_threads_not_new_prs.json")).expanduser()
+
+
+def _not_new() -> set[str]:
+    try:
+        return set(json.loads(_NOT_NEW_PATH.read_text(encoding="utf-8")))
+    except Exception:  # noqa: BLE001 -- missing or unreadable: start empty
+        return set()
+
+
+def _remember_not_new(url: str) -> None:
+    try:
+        seen = sorted(_not_new() | {url})[-2000:]
+        _NOT_NEW_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _NOT_NEW_PATH.write_text(json.dumps(seen), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def pr_is_new_open_and_ours(url: str, *, branch: str, cwd: str | Path = REPO_ROOT, timeout: float = 5.0) -> bool:
+    """True when the PR is OPEN, was created less than PR_SEND_MAX_AGE_S ago, and its head branch is
+    `branch` (this session's branch: a session that merely views another session's new PR never adopts it;
+    Hub's backfill owns that case). A PR that fails for a reason that cannot change (closed, old, another
+    branch) is remembered, so a grep over docs full of old PR links costs one gh call per link, ever."""
+    from datetime import datetime, timezone
+    if not branch or url in _not_new():
+        return False
+    out = _run(["gh", "pr", "view", url, "--json", "state,createdAt,headRefName"], cwd=cwd, timeout=timeout)
+    if out is None:
+        return False   # gh failed: maybe a moment; do not remember
+    try:
+        data = json.loads(out or "{}")
+        created = datetime.fromisoformat(str(data.get("createdAt")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    age = (datetime.now(timezone.utc) - created).total_seconds()
+    ok = data.get("state") == "OPEN" and 0 <= age <= PR_SEND_MAX_AGE_S and data.get("headRefName") == branch
+    if not ok:
+        _remember_not_new(url)
+    return ok
+
+
 RECEIPT_THREAD_RE = re.compile(r"\bthread ([A-Za-z0-9_-]{6,})")
 
 

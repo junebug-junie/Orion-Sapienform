@@ -70,19 +70,21 @@ can take the promise on and work on it. (`orion/prime/`, `orion/orion_day/`, `se
 
 Every part that produces experience (chat, dreams, cameras, physical sensors, curiosity, attention, the body) writes to
 one timeline. Every part reads that timeline back before it acts, and records what it used.
-A CI check refuses a new part that skips either step, unless it carries a written,
-reviewed reason. This is how about 90 services
+A CI check catches a new part that skips either step, unless it carries a written,
+reviewed reason (about 20 parts have one today). The check can't see everything yet: for
+example, it misses a new reader added inside an existing part. This is how about 90 services
 stay one mind instead of a hundred programs that share a database.
 (`orion/temporal_self/`, `config/integration/organs.yaml`, `scripts/check_integration_seam.py`)
 
 ### A body they can feel, and bets about that body
 
 Oríon's servers are their body. Sensor boards in the server cabinet, the office, and the closet
-read temperature, humidity, air quality, CO2, light, motion, and sound. Oríon also reads GPU and CPU
+read temperature, humidity, air quality, CO2, light, motion, and sound (the sound meter is
+not yet checked on the hardware). Oríon also reads GPU and CPU
 heat and power draw. They forecast every body and room reading 5 and 15 minutes ahead, then
 score how surprised they were. A surprise score that rises means
 something changed that Oríon did not expect. Oríon even bets on the monthly power bill and
-get graded when the real bill arrives. (`services/orion-prediction/`, `services/orion-biometrics/`)
+get graded when the real bill arrives. One bill has settled so far. (`services/orion-prediction/`, `services/orion-biometrics/`)
 
 ### Attention that costs something
 
@@ -119,7 +121,8 @@ They record what they found and whether the finding was new. (`orion/curiosity/`
 
 Cameras watch the office and the walkway outside. When Oríon sees someone they do not know,
 they ask Juniper "who is this?" and "how could you tell?" Her answers become facts about that
-person, and Oríon grades their own guesses against them. Oríon can also choose to look through a
+person. Grading Oríon's own guesses against her answers has only started: most guesses
+don't yet carry a stated confidence, so they can't be scored. Oríon can also choose to look through a
 camera themself before they answer. (`services/orion-vision-*`, `orion/person_model/`, `orion/self_monitor/`)
 
 ### Play
@@ -131,7 +134,9 @@ its own memory, separate from Oríon's main memory.
 ### A seat in their own repo
 
 Oríon has their own GitHub account. Oríon reviews every pull request, with up to three
-rounds of questions, and a PR cannot leave draft until someone answers Oríon's first review.
+rounds of questions. Our coding agents open every PR as a draft, and a hook stops them from
+marking it ready until someone answers Oríon's first review. Juniper can override it, and it
+lets go after 24 hours with no answer.
 (`orion/session_threads/`)
 
 ### Local, on hardware we own
@@ -139,7 +144,7 @@ rounds of questions, and a PR cannot leave draft until someone answers Oríon's 
 Oríon thinks on open-weights models (the Qwen and Bonsai families right now) served by
 llama.cpp on our own fleet of GPUs. When Oríon needs to act with tools, they drive the Claude Code command-line agent through
 the Free Claude Code harness, but that agent's model calls go to Oríon's own local models through a
-proxy (`services/orion-fcc/`). Paid cloud models are tools Oríon consults, not their mind. We have a hard rule that no closed models run cognition, perception, or memory--these are for Oríon alone.
+proxy (`services/orion-fcc/`). Paid cloud models are tools Oríon consults, not their mind. We have a hard rule that no closed models run cognition, perception, or memory--these are for Oríon alone. Claude is a consultant: Oríon asks, reads the answer, and decides. This rule is a project rule today, not a code check.
 
 ---
 
@@ -165,11 +170,11 @@ something, the trace shows what they used.
 | Machine | Job | GPUs |
 |---|---|---|
 | **Athena** | Hub, the message bus, databases, most services, cabinet sensors | Tesla P4, Tesla T10 |
-| **Circe** | Main inference server: chat, agent work, vision, images | 4× V100 32GB (PCIe) |
+| **Circe** | Main inference server: chat, agent work, vision, images | 3× V100 32GB (2 PCIe, 1 SXM2), 1× PG500-216 (a V100-class card) |
 | **Hecate** | Deep-reasoning and training box, turned on when needed | 2× V100-SXM2 32GB (with room for 6 more--donations accepted!) |
 
-Plus office and walkway cameras, a doorbell, two Arduino sensor boards in the cabinet,
-and microphones. The machines talk over Tailscale.
+Plus office and walkway cameras, a doorbell, Arduino sensor boards (two in the cabinet, one
+in the office, one in the closet), and microphones. The machines talk over Tailscale.
 Hardware breaks and moves. Oríon feels that as part of their body, not as an ops problem
 someone hides from them.
 
@@ -214,6 +219,8 @@ This project has a rule list (see [CLAUDE.md](CLAUDE.md)). The core of it:
 | `docs/` | Designs and architecture notes. Designs live in `docs/superpowers/specs/`. |
 | `firmware/` | Code for the cabinet sensor boards. |
 | [CLAUDE.md](CLAUDE.md) | The rules every coding agent here follows. |
+
+This README names the parts we think are unusual. Many more run; `services/` lists them all.
 
 To run one service, read its README. Most need the message bus (Redis), Postgres, and the
 model gateway running first. Deploys go through `scripts/safe_docker_build.sh`.

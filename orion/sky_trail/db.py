@@ -39,7 +39,9 @@ class SkyDb(Protocol):
 
 def wrap_json(sql: str) -> str:
     # array_to_json, not json_agg: json_agg puts newlines between elements, which psql -A prints as lines.
-    return f"SELECT coalesce(array_to_json(array_agg(t)), '[]'::json) AS rows FROM ({sql.strip().rstrip(';')}) t"
+    # The alias must not clash with a column name: array_agg(t) over a column named t aggregates the column.
+    return (f"SELECT coalesce(array_to_json(array_agg(sky_row_)), '[]'::json) AS rows "
+            f"FROM ({sql.strip().rstrip(';')}) sky_row_")
 
 
 def raise_for(message: str) -> None:

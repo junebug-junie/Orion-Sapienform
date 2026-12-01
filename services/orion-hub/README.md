@@ -472,10 +472,13 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   (`?pr=N`, list, pending) carry `backfill_reason` when Hub opened the thread. A PR that has a thread is never
   touched (also when a hook's thread lands mid-run), so a closed thread is never reopened. After that it is a normal thread: same round-up, same
   3 rounds, comments only on open PRs. Failures are logged (`session_pr_backfill_*`); the round-up goes on.
-  `GET /api/debug/session-threads` shows `backfill.health` (ok / error / skipped / never), `last_run`,
-  `last_error`, `pr_failures` and `given_up`. Log lines: `session_pr_backfill_run` (a pass), `_sent`,
-  `_failed` (whole run, timeout included), `_pr_failed`, `_refused`, `_skipped`, `_thread_exists`, `_bare`,
-  `_no_diff`, `_list_cut`, `_file_list_cut`. Kill switch: `HUB_SESSION_PR_BACKFILL_ENABLED=false` and restart.
+  `GET /api/debug/session-threads` shows `backfill.health` (ok / error / github_unavailable / never),
+  `last_run`, `last_error`, `pr_failures` and `given_up`. Log lines: every pass that read GitHub logs
+  `session_pr_backfill_run listed= sent= missing= too_young= too_old= bad_date= not_merged= has_thread= capped=
+  errors= given_up=`; `_empty_list` (GitHub listed nothing); `_github_unavailable why=no_token|bad_repo|http_N|<error>`
+  (reads differently from nothing to send); `_failed` (anything else, timeout included); per PR `_sent`,
+  `_pr_failed`, `_refused`, `_thread_exists`, `_bare`, `_no_diff`, `_file_list_cut`; `_list_cut` (5 pages full).
+  GitHub is read at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` (the tick is 120 s). Kill switch: `HUB_SESSION_PR_BACKFILL_ENABLED=false` and restart.
 - **Lookup by PR.** `GET /api/session-threads?pr=<n>` returns that pull request's thread (the draft
   gate hook reads it).
 - **Back to the session.** `GET /api/session-threads/pending?session_id=&branch=` returns Orion's turns

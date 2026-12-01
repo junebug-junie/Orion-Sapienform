@@ -1,6 +1,7 @@
 # PR report: backfill Orion's review for PRs the hook never delivered
 
 Fixes #4062
+Fixes #4043
 
 ## Summary
 
@@ -131,6 +132,17 @@ Settings load from the live hub .env: True 900.0 3 48.0 14.0
   - A PR with no readable files gets a bare thread instead of being given up. Test: `test_a_pr_with_no_readable_files_still_gets_a_bare_thread`.
 - Finding (named, kept): the hook's message for a PR with code files but no diff now says "was opened with no attachment." instead of "was opened with ." Every other hook message is byte-identical (reviewer compared old and new with stubbed gh).
 
+## After-merge acceptance (run after deploy, not before)
+
+1. `curl -s localhost:8080/api/debug/session-threads`: `backfill.health == "ok"`, `last_run.listed > 0`.
+2. Hub log: `session_pr_backfill_run listed=... sent=...` about every 15 min (a quiet pass reads differently from `session_pr_backfill_github_unavailable`).
+3. `curl -s "localhost:8080/api/session-threads?pr=4046"` shows a thread with `backfill_reason=merged_before_review` (window ends 2026-12-02 07:11 UTC), then #4061 one run later.
+4. Live smoke for verify-live #4075, the same day as the deploy: one throwaway draft docs PR opened with `ORION_SESSION_THREADS_HOOKS=0`. The issue was written for the closed sweep (#4070); with #4066 the names differ:
+   - log `session_pr_backfill_sent pr=<n> reason=missed_intake`, expected 10 to 27 min after opening (10 min grace, up to 15 min between runs, 2 min tick);
+   - thread `session_id = hub-backfill`, `source_ref = pr:<n>` (via `?pr=<n>`);
+   - after the next round-up, Orion's comment on the PR and `session_roundup_applied` in the Hub log.
+   Close the PR after.
+
 ## Restart required
 
 ```bash
@@ -145,7 +157,8 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Severity: low. Concern: the first run after deploy may find several open PRs from the last 14 days with no thread. Mitigation: 3 per run, held-thread cap still applies.
 - Severity: low. Concern: `scripts/orion_session_thread_lib.py` is also being edited by the hook-parser fix for #4046; a small merge conflict near the top constants is possible.
 - Severity: low. Concern: post-merge findings issues get only the `follow-up` label and are not added to the project board. Ticket #4072.
-- Issues opened: #4071 (round-up prompt cut does not name dropped files), #4072 (post-merge issues skip area label and board). Issues closed: #4062 (on merge).
+- Issues opened: #4071 (round-up prompt cut does not name dropped files), #4072 (post-merge issues skip area label and board), #4076 (nothing wakes the PR author's session for a backfilled thread; Orion's questions reach the PR comment, Hub chat, and the next prompt of a session on the branch). Issues closed: #4062 and #4043 (on merge). Verify-live: #4075 (after deploy).
+- Ported from the closed duplicate #4070: one summary log line per pass with skip counts, and distinct lines for GitHub unavailable and an empty list. Cadence checked: GitHub is read at most once per 15 min on the 120 s tick (test_the_backfill_reads_github_at_most_once_per_interval_on_a_120s_tick).
 - #4065 also edits `scripts/orion_session_thread_lib.py`: `git merge-tree` against its head merges clean. It does not touch Hub's token: Hub reads `ORION_GITHUB_TOKEN` (then `GH_TOKEN`, which compose sets to the same PAT).
 
 ## PR link

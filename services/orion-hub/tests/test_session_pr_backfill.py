@@ -387,7 +387,7 @@ def test_failures_are_soft_and_the_roundup_goes_on(mode, monkeypatch):
         # No token: GitHub is never called.
         reader3 = FakeReader([pr(w.clock.now, 4048)], ready="no_token")
         out = await bfm.PrBackfill(reader=reader3, clock=w.clock).maybe_run(w.loop, w.pool)
-        assert out["skipped"] == "no_token" and reader3.list_calls == 0
+        assert out["unavailable"] == "no_token" and reader3.list_calls == 0
         # Switched off: never runs.
         off = bfm.PrBackfill(reader=reader3, enabled=False, clock=w.clock)
         assert await off.maybe_run(w.loop, w.pool) is None and reader3.list_calls == 0
@@ -587,3 +587,92 @@ def test_a_session_is_told_hub_opened_the_thread():
            "backfill_reason": "missed_intake"}
     assert "Hub opened this thread, not a session" in lib.pending_text([row])
     assert "Hub opened this thread" not in lib.pending_text([{**row, "backfill_reason": None}])
+
+
+def _caplog_world(caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger=bfm.logger.name)
+
+
+def test_every_pass_says_what_it_did_and_a_bad_date_is_not_hidden(caplog):
+    _caplog_world(caplog)
+    now = datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc)
+
+    class Loop:
+        def __init__(self):
+            self.sent = []
+
+        async def pr_numbers_with_threads(self, pool, numbers):
+            return {5}
+
+        async def intake(self, **m):
+            self.sent.append(m["pr_number"])
+            return {"thread": {"thread_id": f"t{m['pr_number']}"}}
+
+    prs = [pr(now, 1, age=timedelta(hours=3)), pr(now, 2, age=timedelta(hours=2)),          # missing, oldest first
+           pr(now, 3, age=timedelta(minutes=2)),                                            # too young
+           pr(now, 4, age=timedelta(days=30)),                                              # too old (open)
+           pr(now, 5),                                                                      # has a thread
+           {**pr(now, 6), "created_at": None},                                              # unreadable date
+           pr(now, 7, state="closed"),                                                      # closed, not merged
+           pr(now, 8, age=timedelta(days=9), state="closed", merged_ago=timedelta(days=8))]  # merged too long ago
+    loop = Loop()
+    out = asyncio.run(bfm.PrBackfill(reader=FakeReader(prs), max_per_run=1, clock=lambda: now).maybe_run(loop, None))
+    assert loop.sent == [1] and out["seen"] == {"too_young": 1, "too_old": 2, "bad_date": 1, "not_merged": 1,
+                                                 "has_thread": 1, "capped": 1}
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("session_pr_backfill_run"))
+    assert ("listed=8 sent=[1] missing=2 too_young=1 too_old=2 bad_date=1 not_merged=1 has_thread=1 capped=1 "
+            "errors=0 given_up=[]") == line.split("session_pr_backfill_run ", 1)[1]
+
+
+def test_github_unavailable_reads_differently_from_nothing_to_send(caplog, monkeypatch):
+    import httpx
+
+    _caplog_world(caplog)
+    now = datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc)
+
+    class Loop:
+        async def pr_numbers_with_threads(self, pool, numbers):
+            return set()
+
+    # No token: GitHub is never called, and it is not "nothing to send".
+    bf = bfm.PrBackfill(reader=bfm.GitHubPrReader("o/r", token_provider=lambda: ""), clock=lambda: now)
+    asyncio.run(bf.maybe_run(Loop(), None))
+    assert "session_pr_backfill_github_unavailable why=no_token" in caplog.text
+    assert bf.status()["health"] == "github_unavailable" and "session_pr_backfill_run" not in caplog.text
+
+    # An HTTP error from the list.
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(
+        transport=httpx.MockTransport(lambda request: httpx.Response(403, json={})), **kw))
+    caplog.clear()
+    bf2 = bfm.PrBackfill(reader=bfm.GitHubPrReader("o/r", token_provider=lambda: "tok"), clock=lambda: now)
+    asyncio.run(bf2.maybe_run(Loop(), None))
+    assert "session_pr_backfill_github_unavailable why=http_403" in caplog.text
+    assert bf2.status()["last_error"]["unavailable"] == "http_403"
+
+    # An empty list is a pass that says so.
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(
+        transport=httpx.MockTransport(lambda request: httpx.Response(200, json=[])), **kw))
+    caplog.clear()
+    bf3 = bfm.PrBackfill(reader=bfm.GitHubPrReader("o/r", token_provider=lambda: "tok"), clock=lambda: now)
+    asyncio.run(bf3.maybe_run(Loop(), None))
+    assert "session_pr_backfill_empty_list" in caplog.text and "session_pr_backfill_run listed=0" in caplog.text
+    assert bf3.status()["health"] == "ok"
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_backfill_reads_github_at_most_once_per_interval_on_a_120s_tick(mode, monkeypatch):
+    async def scenario(w):
+        reader = FakeReader([])
+        with_backfill(w, reader, interval_sec=900)
+        for _ in range(7):                     # 7 ticks of 120 s = 14 min: one GitHub read
+            await w.loop.tick()
+            w.clock.advance(seconds=120)
+        assert reader.list_calls == 1
+        w.clock.advance(seconds=120)
+        await w.loop.tick()                    # 16 min after the first: the second read
+        assert reader.list_calls == 2
+
+    run(mode, monkeypatch, scenario)

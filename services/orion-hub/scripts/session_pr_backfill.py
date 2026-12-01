@@ -47,6 +47,11 @@ MAX_PR_FAILURES = 3
 _MAX_PAGES = 5
 
 
+class GitHubUnavailable(RuntimeError):
+    """GitHub could not be read (no token, bad repo, an HTTP error, a network error). Logged as
+    ``session_pr_backfill_github_unavailable why=...``, so it never reads like "nothing to send"."""
+
+
 def _parse_time(value: Any) -> Optional[datetime]:
     if not value:
         return None
@@ -100,9 +105,13 @@ class GitHubPrReader:
         out: List[Dict[str, Any]] = []
         for state, sort in (("open", "created"), ("closed", "updated")):
             for page in range(1, _MAX_PAGES + 1):
-                resp = await self._get(client, "/pulls", params={"state": state, "per_page": 100, "sort": sort,
-                                                                 "direction": "desc", "page": page})
-                resp.raise_for_status()
+                try:
+                    resp = await self._get(client, "/pulls", params={"state": state, "per_page": 100, "sort": sort,
+                                                                     "direction": "desc", "page": page})
+                except Exception as exc:  # noqa: BLE001 -- network: GitHub unavailable, not an empty list
+                    raise GitHubUnavailable(f"{type(exc).__name__}") from exc
+                if resp.status_code != 200:
+                    raise GitHubUnavailable(f"http_{resp.status_code}")
                 rows = [p for p in (resp.json() or []) if isinstance(p, dict) and p.get("number")]
                 for pull in rows:
                     head = pull.get("head") or {}
@@ -197,17 +206,26 @@ class PrBackfill:
             return False
         return self._last_run_at is None or (self._clock() - self._last_run_at).total_seconds() >= self.interval_sec
 
+    def classify(self, pr: Dict[str, Any], now: datetime) -> str:
+        """``missed_intake`` / ``merged_before_review`` (in scope), or why not: ``bad_date`` (no readable
+        created date), ``too_young`` (its hook may still be sending), ``too_old`` (open past the age limit, or
+        merged before the window), ``not_merged`` (closed without merging)."""
+        created = pr.get("created_at")
+        if created is None:
+            return "bad_date"
+        if (now - created).total_seconds() < GRACE_SEC:
+            return "too_young"
+        if pr.get("state") == "open":
+            return REASON_MISSED if now - created <= timedelta(days=self.open_max_age_days) else "too_old"
+        merged = pr.get("merged_at")
+        if merged is None:
+            return "not_merged"
+        return REASON_MERGED if now - merged <= timedelta(hours=self.merged_hours) else "too_old"
+
     def reason_for(self, pr: Dict[str, Any], now: datetime) -> Optional[str]:
         """Why this PR needs a backfilled thread (when it has none), or None when it is out of scope."""
-        created = pr.get("created_at")
-        if created is None or (now - created).total_seconds() < GRACE_SEC:
-            return None   # its own hook may still be sending
-        if pr.get("state") == "open":
-            return REASON_MISSED if now - created <= timedelta(days=self.open_max_age_days) else None
-        merged = pr.get("merged_at")
-        if merged is not None and now - merged <= timedelta(hours=self.merged_hours):
-            return REASON_MERGED
-        return None   # closed without merging, or merged long ago
+        kind = self.classify(pr, now)
+        return kind if kind in (REASON_MISSED, REASON_MERGED) else None
 
     async def maybe_run(self, loop: Any, pool: Any) -> Optional[Dict[str, Any]]:
         """Run when due. Never raises: a failure is logged and returned as ``{"error": ...}``."""
@@ -218,17 +236,24 @@ class PrBackfill:
             result = await asyncio.wait_for(self.run(loop, pool), timeout=RUN_BUDGET_SEC)
         except asyncio.CancelledError:
             raise
+        except GitHubUnavailable as exc:
+            logger.warning("session_pr_backfill_github_unavailable why=%s", exc)
+            result = {"unavailable": str(exc)}
         except Exception as exc:  # noqa: BLE001 -- the round-up must go on
             logger.warning("session_pr_backfill_failed err=%s:%s", type(exc).__name__, str(exc)[:200])
             result = {"error": type(exc).__name__}
         self.last_run = {"at": self._last_run_at.isoformat(), **result}
-        if "error" in result:
+        if "error" in result or "unavailable" in result:
             self.last_error = self.last_run
-        elif "skipped" not in result:
+        else:
             self.last_ok_at = self.last_run["at"]
-            logger.info("session_pr_backfill_run checked=%s missing=%s sent=%s errors=%s left=%s given_up=%s",
-                        result.get("checked"), result.get("missing"), [s["pr"] for s in result.get("sent") or []],
-                        result.get("errors", 0), result.get("left", 0), result.get("given_up") or [])
+            seen = result.get("seen") or {}
+            logger.info("session_pr_backfill_run listed=%s sent=%s missing=%s too_young=%s too_old=%s bad_date=%s "
+                        "not_merged=%s has_thread=%s capped=%s errors=%s given_up=%s", result.get("checked"),
+                        [s["pr"] for s in result.get("sent") or []], result.get("missing", 0),
+                        *(seen.get(k, 0) for k in ("too_young", "too_old", "bad_date", "not_merged", "has_thread",
+                                                   "capped")),
+                        result.get("errors", 0), result.get("given_up") or [])
         return self.last_run
 
     async def run(self, loop: Any, pool: Any) -> Dict[str, Any]:
@@ -236,19 +261,24 @@ class PrBackfill:
         backfill writes through the exact code a hook's message goes through."""
         why = self.reader.ready()
         if why:
-            logger.info("session_pr_backfill_skipped why=%s", why)
-            return {"skipped": why}
+            raise GitHubUnavailable(why)   # no_token / bad_repo
         now = self._clock()
         async with self.reader.client() as client:
             prs = await self.reader.candidate_prs(client, closed_since=now - timedelta(hours=self.merged_hours))
+            seen = {k: 0 for k in ("too_young", "too_old", "bad_date", "not_merged", "has_thread", "capped")}
             wanted = {}
             for pr in prs:
-                reason = self.reason_for(pr, now)
-                if reason:
-                    wanted.setdefault(pr["number"], (pr, reason))
+                kind = self.classify(pr, now)
+                if kind in (REASON_MISSED, REASON_MERGED):
+                    wanted.setdefault(pr["number"], (pr, kind))
+                else:
+                    seen[kind] += 1
+            if not prs:
+                logger.info("session_pr_backfill_empty_list")
             if not wanted:
-                return {"checked": len(prs), "missing": 0, "sent": []}
+                return {"checked": len(prs), "missing": 0, "sent": [], "seen": seen}
             have = await loop.pr_numbers_with_threads(pool, list(wanted))
+            seen["has_thread"] = len(have)
             missing = sorted((n for n in wanted if n not in have), key=lambda n: (wanted[n][0]["created_at"], n))
             sent: List[Dict[str, Any]] = []
             errors = 0
@@ -286,7 +316,9 @@ class PrBackfill:
                 logger.info("session_pr_backfill_sent pr=%s reason=%s thread=%s", number, reason,
                             thread.get("thread_id"))
                 sent.append({"pr": number, "reason": reason, "thread_id": thread.get("thread_id")})
-        return {"checked": len(prs), "missing": len(missing), "sent": sent, "errors": errors,
+        seen["capped"] = max(0, len(missing) - len(sent) - errors
+                             - sum(1 for n in missing if self._failures.get(n, 0) >= MAX_PR_FAILURES))
+        return {"checked": len(prs), "missing": len(missing), "sent": sent, "errors": errors, "seen": seen,
                 "left": max(0, len(missing) - len(sent)), "given_up": sorted(n for n in missing
                                                                          if self._failures.get(n, 0) >= MAX_PR_FAILURES)}
 
@@ -319,9 +351,10 @@ class PrBackfill:
     def status(self) -> Dict[str, Any]:
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "max_per_run": self.max_per_run,
                 "merged_hours": self.merged_hours, "open_max_age_days": self.open_max_age_days,
-                # ok: the last run finished; error: it raised; skipped: no token / bad repo; never: not run yet.
+                # ok: the last run finished; error: it raised; github_unavailable: no token, bad repo, an HTTP or
+                # network error; never: not run yet.
                 "health": ("never" if not self.last_run else "error" if "error" in self.last_run
-                           else "skipped" if "skipped" in self.last_run else "ok"),
+                           else "github_unavailable" if "unavailable" in self.last_run else "ok"),
                 "last_run": self.last_run, "last_ok_at": self.last_ok_at, "last_error": self.last_error,
                 # Per-PR GitHub read failures since Hub started; a PR at MAX_PR_FAILURES is given up on.
                 "pr_failures": {str(n): c for n, c in sorted(self._failures.items())},

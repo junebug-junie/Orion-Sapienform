@@ -46,6 +46,7 @@ class FakePool:
         self.history = history if history is not None else ([current] if current else [])
         self.reviewed, self.records, self.guard_fails, self.review_table = reviewed, records or [], guard_fails, review_table
         self.vetoes, self.veto_table = vetoes or [], veto_table
+        self.last_attempt_before = None
         self.guard_rows: list[dict] = []
         self.attempt_rows: list[dict] = []
         self.attempts_today, self.attempt_table = attempts_today, attempt_table
@@ -76,12 +77,19 @@ class FakePool:
                         from psycopg.errors import UndefinedTable
 
                         raise UndefinedTable('relation "memory_page_veto" does not exist')
-                    if "veto_newest" in sql:
-                        return Cur([{"veto_newest": max((v["created_at"] for v in pool.vetoes), default=None)}])
-                    return Cur(list(pool.vetoes))
+                    if "veto_newest" in sql:   # greatest(created_at, coalesce(revoked_at, created_at)), all rows
+                        times = [max(v["created_at"], v.get("revoked_at") or v["created_at"]) for v in pool.vetoes]
+                        return Cur([{"veto_newest": max(times, default=None)}])
+                    return Cur([v for v in pool.vetoes if not v.get("revoked_at")])
                 if "INSERT INTO memory_page_fold_guard" in sql:
                     pool.guard_rows.append(dict(params))
                     return Cur([])
+                if "last_attempt" in sql:
+                    if not pool.attempt_table:
+                        from psycopg.errors import UndefinedTable
+
+                        raise UndefinedTable('relation "memory_page_fold_attempt" does not exist')
+                    return Cur([{"last_attempt": pool.last_attempt_before}])
                 if "memory_page_fold_attempt" in sql:
                     if not pool.attempt_table:
                         from psycopg.errors import UndefinedTable
@@ -829,4 +837,19 @@ def test_a_fresh_veto_is_a_change_the_fold_answers():
     assert Harness(pool=quiet).tick().decision == "no_new_sources"
     veto = {**DOG_VETO_ROW, "created_at": OLD + timedelta(hours=1)}
     after = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2, vetoes=[veto])
-    assert Harness(pool=after).tick().decision != "no_new_sources"
+    result = Harness(pool=after).tick()
+    assert result.decision == "rejected" and result.errors == ["vetoed_claim_returned: 1"]   # GOOD says it again
+    # Undoing an old veto is a change too: the claim may come back.
+    undone = {**DOG_VETO_ROW, "created_at": OLD - timedelta(hours=2), "revoked_at": OLD + timedelta(hours=1)}
+    pool = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2, vetoes=[undone])
+    assert Harness(pool=pool).tick().decision == "folded"
+
+
+def test_a_veto_gets_one_night_of_tries_not_every_night():
+    # Review finding: a claim the model keeps saying must not spend every night's attempts forever.
+    current = {"version": 2, "content": "Page [person_fact:f-pron].", "created_at": OLD}
+    veto = {**DOG_VETO_ROW, "created_at": OLD + timedelta(hours=1)}
+    pool = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2, vetoes=[veto])
+    pool.last_attempt_before = OLD + timedelta(hours=2)        # an earlier night already tried with this veto
+    h = Harness(pool=pool)
+    assert h.tick().decision == "no_new_sources" and h.calls == []

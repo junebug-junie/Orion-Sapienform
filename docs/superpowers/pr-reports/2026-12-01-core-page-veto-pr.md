@@ -88,7 +88,7 @@ Not run. No dependency change. Live path UNVERIFIED until deploy and a first rea
 ## Orion's review, round 1 (thread 089000d8f53f)
 
 1. self:definition and other pages do not read vetoes. That is a scope choice for Juniper: ticket #4145 (needs-juniper).
-2. A veto set or undone now counts as a change (`VETO_NEWEST_SQL`), so the next nightly fold answers it. Once a Denver day still holds: a veto set after tonight's fold waits for tomorrow night.
+2. A veto set or undone now counts as a change (`VETO_NEWEST_SQL`), so the next nightly fold answers it. Once a Denver day still holds: a veto set after tonight's fold waits for tomorrow night. A veto gets one night of tries (up to 3 attempts); after a night has tried with it, only new sources start another fold (`LAST_ATTEMPT_BEFORE_SQL`), so a claim the model keeps saying cannot spend every night.
 3. Real prose, real dry runs (one in-memory claim veto on a real sentence, nothing stored, nothing published): 3 of 4 folds left the claim out on the first try; 1 said it again and that attempt was refused. That is one attempt of three, not all three.
 4. The Hub tab shows "✕" when the newest fold attempt came after the newest version and was refused, with the reason (e.g. vetoed_claim_returned). Veto errors list only the kinds that happened.
 5. #4109 (recall vs vetoes) lands after this stack. Until then a veto changes the page only. Live proof needs #4109 plus a chat turn that no longer gets the claim: UNVERIFIED.
@@ -135,7 +135,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d
 
 ## Risks / concerns
 
-- Issues opened in Orion's round: #4145 (veto scope, needs-juniper). Related: #4143, #4144 (from #4105/#4108 rounds), #4109 (recall).
+- Issues opened in Orion's round: #4145 (veto scope, needs-juniper); from its code review: #4146 (refused-page errors carry page text into logs and /health; older than this stack). Related: #4143, #4144 (from #4105/#4108 rounds), #4109 (recall).
 
 - Severity: medium. Concern: an active veto plus a model that keeps restating it can spend the night's 3 attempts; the page then stays at yesterday's version. Mitigation: the prompt lists vetoes; Undo in the Hub; no veto can make a fold impossible by construction (quote sentences and nested quotes do not gate).
 - Severity: low. Concern: word overlap is not meaning: a determined rewording passes, and two different claims that share 75% of their words collide.

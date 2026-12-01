@@ -47,7 +47,7 @@ from orion.memory.pages.guard import (
 )
 from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_SQL,
-    VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
+    LAST_ATTEMPT_BEFORE_SQL, VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
     records_from_rows, versions_from_rows, vetoes_from_rows, with_prompt_quotes,
 )
 
@@ -160,10 +160,21 @@ class CorePageFolder:
             except _UndefinedTable:   # memory_page_veto not migrated yet: no vetoes
                 await conn.rollback()
                 veto_rows, veto_newest = [], None
+            veto_at = _aware((veto_newest or {}).get("veto_newest"))
+            if veto_at is not None:
+                try:
+                    tried = await (await conn.execute(LAST_ATTEMPT_BEFORE_SQL, {
+                        "cid": self.spec.concept_id, "day": self.now().astimezone(ZONE).date()})).fetchone()
+                except _UndefinedTable:   # attempt table not migrated yet: the veto still counts
+                    await conn.rollback()
+                    tried = None
+                last_try = _aware((tried or {}).get("last_attempt"))
+                if last_try is not None and last_try >= veto_at:
+                    veto_at = None   # an earlier night already tried with this veto: wait for new sources
         self._vetoes = vetoes_from_rows(veto_rows)
-        # A veto set or undone since the current version is a change to fold, like a new source.
-        changed = [t for t in (_aware((newest or {}).get("newest")), _aware((veto_newest or {}).get("veto_newest")))
-                   if t is not None]
+        # A veto set or undone since the current version is a change to fold, like a new source, for one
+        # Denver night of tries (CORE_PAGE_FOLD_MAX_ATTEMPTS_PER_DAY); after that only new sources count.
+        changed = [t for t in (_aware((newest or {}).get("newest")), veto_at) if t is not None]
         return (rows, dict(current) if current else None, max(changed) if changed else None,
                 int((top or {}).get("v") or 0))
 

@@ -45,6 +45,12 @@ VETO_NEWEST_SQL = (
     "SELECT max(greatest(created_at, coalesce(revoked_at, created_at))) AS veto_newest FROM memory_page_veto "
     "WHERE concept_id = %(cid)s"
 )
+# The newest real attempt on an earlier Denver day: a veto older than it has had its night of tries, so
+# it stops counting as a change (a claim the model keeps saying must not spend every night's attempts).
+LAST_ATTEMPT_BEFORE_SQL = (
+    "SELECT max(attempted_at) AS last_attempt FROM memory_page_fold_attempt "
+    "WHERE concept_id = %(cid)s AND local_date < %(day)s"
+)
 REVIEWED_SQL = (
     "SELECT version FROM memory_page_review WHERE concept_id = %(cid)s ORDER BY reviewed_at DESC LIMIT 1"
 )

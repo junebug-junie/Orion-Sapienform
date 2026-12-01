@@ -184,7 +184,17 @@ def test_helpers() -> None:
             "   error_kinds: ['vetoed_claim_returned'], attempted_at: '2026-12-02T08:00:00+00:00'}}),"
             " api.tabTitle({slug: 'juniper', latest_version: 14, latest_at: '2026-12-01T08:00:00+00:00', latest_flags: [],"
             "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'rejected',"
-            "   error_kinds: ['vetoed_claim_returned'], attempted_at: '2026-12-02T08:00:00+00:00'}})]")
+            "   error_kinds: ['vetoed_claim_returned'], attempted_at: '2026-12-02T08:00:00+00:00'}}),"
+            " api.tabLabel({slug: 'juniper', latest_version: 14, latest_at: '2026-12-01T08:00:00+00:00', latest_flags: [],"
+            "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'folded', attempted_at: '2026-12-02T08:00:00+00:00'}}),"
+            " api.tabLabel({slug: 'juniper', latest_version: 14, latest_at: '2026-12-03T08:00:00+00:00', latest_flags: [],"
+            "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'rejected', attempted_at: '2026-12-02T08:00:00+00:00'}}),"
+            " api.tabLabel({slug: 'juniper', latest_version: 14, latest_at: '2026-12-01T08:00:00+00:00', latest_flags: [],"
+            "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'rejected', attempted_at: null}}),"
+            " api.tabTitle({slug: 'juniper', latest_version: 14, latest_at: '2026-12-01T08:00:00+00:00', latest_flags: [],"
+            "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'llm_failed', attempted_at: '2026-12-02T08:00:00+00:00'}}),"
+            " api.tabTitle({slug: 'lately', latest_version: null, latest_flags: [], reviewable: true,"
+            "   latest_attempt: {decision: 'rejected', error_kinds: [], attempted_at: '2026-12-02T08:00:00+00:00'}})]")
     script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -202,6 +212,9 @@ def test_helpers() -> None:
     # Orion's review of #4112 (Q4): a refused fold after the newest version is not a quiet night.
     assert got[13] == "Juniper (v14) ✕"
     assert "refused: rejected (vetoed_claim_returned)" in got[14] and "not moved since v14" in got[14]
+    assert got[15] == got[16] == got[17] == "Juniper (v14)"      # folded / older than the version / no time: no ✕
+    assert "did not fold: llm_failed" in got[18] and "refused" not in got[18]
+    assert "has no version yet" in got[19] and "vnull" not in got[19]
 
 
 

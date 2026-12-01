@@ -61,12 +61,17 @@
     return !!(p.reviewable && p.latest_version && !p.latest_guarded && !(p.latest_flags || []).length);
   }
 
-  // The newest fold attempt came after the newest version and did not fold (a veto or a pinned quote
-  // refused it): the page has stopped moving, which must not look like a quiet night.
-  function refused(p) {
+  // The newest fold attempt came after the newest version and did not fold. "rejected" (a veto, a
+  // pinned quote or the cite check refused the page) is marked ✕: the page has stopped moving, which
+  // must not look like a quiet night. Other outcomes (llm_failed, publish_failed, error) are named, not marked.
+  function unfolded(p) {
     const a = p.latest_attempt;
     if (!a || a.decision === "folded" || !a.attempted_at) return false;
     return !p.latest_at || Date.parse(a.attempted_at) > Date.parse(p.latest_at);
+  }
+
+  function refused(p) {
+    return unfolded(p) && p.latest_attempt.decision === "rejected";
   }
 
   function attemptText(a) {
@@ -79,8 +84,9 @@
   }
 
   function tabTitle(p) {
-    const stopped = refused(p) ? " The last fold attempt was refused: " + attemptText(p.latest_attempt) +
-      ". The page has not moved since v" + p.latest_version + "." : "";
+    const since = p.latest_version ? "The page has not moved since v" + p.latest_version + "." : "The page has no version yet.";
+    const stopped = !unfolded(p) ? "" : (refused(p) ? " The last fold attempt was refused: " : " The last fold attempt did not fold: ") +
+      attemptText(p.latest_attempt) + ". " + since;
     return tabTitleBase(p) + stopped;
   }
 
@@ -88,7 +94,7 @@
     if ((p.latest_flags || []).length) return "The guard flagged the newest version: " + p.latest_flags.map(flagText).join(" ");
     if (!noReading(p)) return p.reviewable && p.latest_guarded ? "The guard read the newest version: no flags." : "";
     const a = p.latest_attempt;
-    return "No guard reading for the newest version." + (a && !refused(p) ? " Last fold attempt: " + attemptText(a) + "." : "");
+    return "No guard reading for the newest version." + (a && !unfolded(p) ? " Last fold attempt: " + attemptText(a) + "." : "");
   }
 
   function versionLine(v) {

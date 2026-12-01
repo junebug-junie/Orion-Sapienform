@@ -24,6 +24,8 @@ real winning history, derived later from these records, not asserted here.
 from __future__ import annotations
 
 
+from typing import Optional
+
 from pydantic import Field
 
 from orion.core.schemas.drives import GraphReadyArtifact, ProposalStatus
@@ -53,3 +55,12 @@ class FieldGoalProvenanceV1(GraphReadyArtifact):
     # Reuses goal_context.py's existing _ACTIVE_STATES vocabulary unchanged -- no new status
     # vocabulary for this producer.
     proposal_status: ProposalStatus = "proposed"
+    # Act consequence bets Patch 2 (#3953): how much repeated failure discounts this target, 0..0.8. Stamped by the
+    # producer from the sql-writer's goal-episode verdicts (field_goal_episode.failure_discount_after, decayed;
+    # orion/attention/field_attention/goal_verdict.py). It never changes `priority` (the field's measurement);
+    # goal_context ranks by priority * (1 - failure_discount) once its shadow constant is off. None = no discount.
+    # ADDITIVE on an extra="forbid" model: every reader of orion:memory:goals:proposed (orion-sql-writer,
+    # orion-substrate-runtime, orion-spark-concept-induction, orion-world-pulse) must run this schema before the
+    # producer sends the key. The producer omits the key when it is None, so an undiscounted goal is byte-identical
+    # to before.
+    failure_discount: Optional[float] = Field(default=None, ge=0.0, le=0.8)

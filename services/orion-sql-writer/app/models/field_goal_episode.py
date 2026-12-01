@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 
-from sqlalchemy import Column, DateTime, Float, Index, Integer, JSON, String, func
+from sqlalchemy import Column, DateTime, Float, Index, Integer, JSON, String, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 
 from app.db import Base
@@ -27,6 +27,10 @@ class FieldGoalEpisodeSQL(Base):
     __table_args__ = (
         Index("ix_field_goal_episode_first_ts", "first_ts"),
         Index("ix_field_goal_episode_target_last_ts", "field_target_id", "last_ts"),
+        # Patch 2 (#3953): manual_migration_field_goal_episode_verdict_v1.sql builds these CONCURRENTLY.
+        Index("ix_field_goal_episode_target_verdict_at", "field_target_id", "verdict_at",
+              postgresql_where=text("verdict_at IS NOT NULL")),
+        Index("ix_field_goal_episode_verdict_at", "verdict_at", postgresql_where=text("verdict_at IS NOT NULL")),
     )
 
     episode_id = Column(String, primary_key=True)
@@ -42,6 +46,15 @@ class FieldGoalEpisodeSQL(Base):
     first_envelope_id = Column(String, nullable=True)
     received_at_first = Column(DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now())
     updated_at = Column(DateTime(timezone=True), nullable=False, default=_utcnow, server_default=func.now())
+    # Patch 2 (#3953), app/field_goal_verdict.py: the episode's verdict once every serving act settled. NULL = no
+    # verdict yet, or no act served it. Never mirrored into proposal_status.
+    verdict = Column(String, nullable=True)
+    verdict_at = Column(DateTime(timezone=True), nullable=True)
+    acts_n = Column(Integer, nullable=True)
+    acts_used_n = Column(Integer, nullable=True)
+    # The target's failure discount right after this verdict (orion/attention/field_attention/goal_verdict.py).
+    failure_discount_after = Column(Float, nullable=True)
+    verdict_detail_json = Column(_JSONB, nullable=True)
 
 
 class FieldGoalEpisodeArtifactSQL(Base):

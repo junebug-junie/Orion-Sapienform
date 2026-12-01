@@ -60,6 +60,8 @@ on:
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_office_session_v1.sql"
+      - "services/orion-sql-db/manual_migration_field_goal_episode_v1.sql"   # goal_episode source (Patch 2, #3953)
+      - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
       - "orion/self_monitor/**"
@@ -240,6 +242,8 @@ on:
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_office_session_v1.sql"
+      - "services/orion-sql-db/manual_migration_field_goal_episode_v1.sql"   # goal_episode source (Patch 2, #3953)
+      - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
       - "orion/self_monitor/**"

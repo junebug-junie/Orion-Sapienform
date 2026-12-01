@@ -1190,6 +1190,48 @@ def personality_choice(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEvent
     )
 
 
+GOAL_VERDICT_WORDS = {"completed": "an act of mine landed", "failed": "none of my acts landed",
+                      "void": "no verdict, Juniper is rarely there at that hour"}
+
+
+def _minutes(a: Any, b: Any) -> int | None:
+    lo, hi = as_utc(a), as_utc(b)
+    if lo is None or hi is None:
+        return None
+    return max(0, round((hi - lo).total_seconds() / 60.0))
+
+
+def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One goal episode that got its verdict: a field_goal_episode row with verdict_at (act consequence bets Patch 2,
+    orion-sql-writer app/field_goal_verdict.py). Time: verdict_at (verdicts wait for every serving act's horizon, so
+    they land minutes to days after the want ended; first_ts / last_ts ride in the payload). Label: what Orion
+    wanted, for how long, how many acts served it, and the verdict. Verdict: completed | failed | void. Refs: the
+    serving acts and the episode's first goal announcement. No magnitude: salience NULL."""
+    verdict = row.get("verdict")
+    if row.get("verdict_at") is None or verdict not in GOAL_VERDICT_WORDS:
+        return None
+    target = " ".join(str(row.get("field_target_id") or "").split()) or "a target"
+    mins = _minutes(row.get("first_ts"), row.get("last_ts"))
+    acts_n, used_n = row.get("acts_n"), row.get("acts_used_n")
+    span = f" for {mins} min" if mins is not None else ""
+    served = f"; {acts_n} act(s) served it, {used_n or 0} landed" if isinstance(acts_n, int) else ""
+    label = f"I wanted {target}{span}{served}: {verdict} ({GOAL_VERDICT_WORDS[verdict]})"
+    detail = _json(row.get("verdict_detail_json")) or {}
+    acts = detail.get("acts") if isinstance(detail, Mapping) else None
+    act_refs = [f"act:{a['act_id']}" for a in (acts or []) if isinstance(a, Mapping) and a.get("act_id")]
+    first = row.get("first_artifact_id")
+    refs = act_refs + ([f"field_goal:{first}"] if first else [])
+    return _event(
+        kind="goal_episode", table="field_goal_episode", ref=row.get("episode_id"),
+        at=row.get("verdict_at"), tz_name=tz_name, subject_ref=None, related_refs=refs,
+        label=clip(label), verdict=verdict,
+        payload={"field_target_id": row.get("field_target_id"), "first_ts": _iso(row.get("first_ts")),
+                 "last_ts": _iso(row.get("last_ts")), "acts_n": acts_n, "acts_used_n": used_n,
+                 "failure_discount_after": _finite(row.get("failure_discount_after")),
+                 "reason": detail.get("reason") if isinstance(detail, Mapping) else None},
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "chat_turn": chat_turn,
     "curiosity_run": curiosity_run,
@@ -1224,6 +1266,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "intention_close": intention_close,
     "day_letter": day_letter,
     "personality_choice": personality_choice,
+    "goal_episode": goal_episode,
 }
 
 
@@ -1236,9 +1279,10 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 # A row of these tables is never arc evidence (orion-sql-writer act_downstream_use ARC_SOURCE_TABLES).
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
-                                   "personality_choice"})
+                                   "personality_choice", "goal_episode"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
-                                    "dream_day", "reverie_question", "orion_day_letter", "personality_evidence"})
+                                    "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
+                                    "field_goal_episode"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

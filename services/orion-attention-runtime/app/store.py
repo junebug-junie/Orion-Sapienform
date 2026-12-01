@@ -662,6 +662,32 @@ class AttentionRuntimeStore:
             )
             return PrecisionEwmaBaseline()
 
+    # Act consequence bets Patch 2 (#3953): the latest non-void goal-episode verdict per target, written by
+    # orion-sql-writer app/field_goal_verdict.py (index ix_field_goal_episode_target_verdict_at). Void verdicts carry
+    # the state but do not restart its 72 h halving clock, so they are not read here. One grader pass writes several
+    # verdicts with the same verdict_at, so the episode's end breaks the tie (as the grader does).
+    _GOAL_FAILURE_DISCOUNTS_SQL = text(
+        """
+        SELECT DISTINCT ON (field_target_id) field_target_id, failure_discount_after, verdict_at
+          FROM field_goal_episode
+         WHERE verdict IN ('completed', 'failed') AND verdict_at IS NOT NULL
+         ORDER BY field_target_id, verdict_at DESC, last_ts DESC
+        """
+    )
+
+    def load_goal_failure_discounts(self) -> dict[str, tuple[float, datetime]]:
+        """target -> (stored failure_discount_after, verdict_at) of its latest non-void verdict. The caller decays it
+        (orion/attention/field_attention/goal_verdict.py effective_discount). Degrades to {} on any DB error (before
+        manual_migration_field_goal_episode_verdict_v1.sql the columns are missing): no discount, never a crash."""
+        try:
+            with self._engine.connect() as conn:
+                rows = conn.execute(self._GOAL_FAILURE_DISCOUNTS_SQL).mappings().all()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("goal_failure_discounts_load_failed error=%s", type(exc).__name__)
+            return {}
+        return {str(r["field_target_id"]): (float(r["failure_discount_after"] or 0.0), r["verdict_at"])
+                for r in rows if r["verdict_at"] is not None}
+
     def load_node_dominance_streak(self) -> DominanceStreak:
         """Real, persisted node-target goal-provenance dominance streak
         (`orion.attention.field_attention.goal_provenance.DominanceStreak`),

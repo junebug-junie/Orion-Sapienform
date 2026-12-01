@@ -140,6 +140,9 @@ _DB_DEPENDENT_MODULES = {
     # 2026-11-25 (act consequence bets Patch 1a, output_used): 11 ERRORS (KeyError on the URI) with no database,
     # measured in CI run 45674711408; runs in sql-writer-integration.
     "test_output_used_acts_integration",
+    # 2026-12-01 (act consequence bets Patch 2, goal episode verdicts): its fixture skips with no database; listed so
+    # a set-but-unreachable URI skips it too. Runs in sql-writer-integration.
+    "test_field_goal_verdict_integration",
 }
 
 _TESTS_DIR = Path(__file__).resolve().parent

@@ -12,6 +12,7 @@ from orion.attention.field_attention.candidate_precision_weighted import (
     NODE_TARGET_PREDICTION_ERROR_EWMA_ALPHA,
     NODE_TARGET_PREDICTION_ERROR_MIN_VARIANCE,
 )
+from orion.attention.field_attention.goal_verdict import EPISODE_GAP, effective_discount
 from orion.attention.field_attention.goal_provenance import (
     qualified_node_targets,
     DominanceStreak,
@@ -427,6 +428,7 @@ class AttentionRuntimeWorker:
         if not should_emit or winner is None:
             return None
         goal = FieldGoalProvenanceV1(
+            failure_discount=self._goal_failure_discount(winner.target_id, datetime.now(timezone.utc)),
             subject="attention",
             model_layer="field_attention",
             entity_id=winner.target_id,
@@ -510,20 +512,75 @@ class AttentionRuntimeWorker:
             logger.exception(failure_event)
             return False
 
+    # Act consequence bets Patch 2 (#3953): the failure discount per target is read from field_goal_episode at most
+    # once a minute (one indexed query), never per announcement. A restart reads it again; no verdict row = none.
+    _GOAL_DISCOUNT_REFRESH = timedelta(seconds=60)
+
+    def _goal_failure_discount(self, target_id: str, now: datetime) -> float | None:
+        """The target's failure discount (stored state, halved per 72 h without a verdict), or None. It is stamped on
+        the announcement only; priority stays the field's measurement. Never raises."""
+        try:
+            at = getattr(self, "_goal_discounts_at", None)
+            if at is None or now - at >= self._GOAL_DISCOUNT_REFRESH:
+                rows = self._store.load_goal_failure_discounts()
+                self._goal_discounts = rows if isinstance(rows, dict) else {}
+                self._goal_discounts_at = now
+            row = getattr(self, "_goal_discounts", {}).get(target_id)
+            if not row:
+                return None
+            discount = effective_discount(row[0], row[1], now)
+            return round(discount, 4) if discount > 0 else None
+        except Exception:  # noqa: BLE001 -- a discount read must not cost the goal
+            logger.debug("goal_failure_discount_failed", exc_info=True)
+            return None
+
+    def _goal_episode_started(self, goal: FieldGoalProvenanceV1) -> bool:
+        """True when this published goal starts a new want: another target, or the 10-min gap passed (the sql-writer's
+        fold rule). The first goal after a restart counts as a start."""
+        prev = getattr(self, "_last_published_goal", None)
+        self._last_published_goal = (goal.field_target_id, goal.ts)
+        return prev is None or prev[0] != goal.field_target_id or goal.ts - prev[1] > EPISODE_GAP
+
+    def _read_goal_now(self, goal: FieldGoalProvenanceV1) -> None:
+        """Integration gate: read the now once per new goal episode and close it with its cites (app/goal_now.py),
+        in the background so a slow durable-runs never delays the goal."""
+        url = str(getattr(self._settings, "attention_durable_runs_url", "") or "").strip()
+        if not url:
+            return
+        from app.goal_now import read_goal_now
+
+        tasks = getattr(self, "_goal_now_tasks", None)
+        if tasks is None:
+            tasks = self._goal_now_tasks = set()
+        task = asyncio.create_task(asyncio.to_thread(
+            read_goal_now, url, artifact_id=goal.artifact_id, target_id=goal.field_target_id))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
     async def _publish_goal(self, goal: FieldGoalProvenanceV1) -> None:
+        payload = goal.model_dump(mode="json")
+        if payload.get("failure_discount") is None:
+            # An undiscounted goal stays byte-identical to before Patch 2 (consumer-first: readers are extra=forbid).
+            payload.pop("failure_discount", None)
         published = await self._publish_envelope(
             kind=goal.kind,
             channel=self._settings.channel_goal_proposal,
-            payload=goal.model_dump(mode="json"),
+            payload=payload,
             log_label="attention_runtime_goal_provenance",
             failure_event="field_goal_provenance_publish_failed",
         )
         if published:
             logger.info(
                 "field_goal_provenance_published artifact_id=%s field_target_id=%s "
-                "salience=%.3f streak=%d",
+                "salience=%.3f streak=%d failure_discount=%s",
                 goal.artifact_id,
                 goal.field_target_id,
                 goal.salience_score,
                 self._node_streak.count,
+                goal.failure_discount,
             )
+            try:
+                if self._goal_episode_started(goal):
+                    self._read_goal_now(goal)
+            except Exception:  # noqa: BLE001 -- the now read is a side read; the goal is already out
+                logger.debug("goal_now_schedule_failed", exc_info=True)

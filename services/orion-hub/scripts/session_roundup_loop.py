@@ -402,6 +402,14 @@ async def requeue_unparsed(pool, *, thread_id: str, roundup_id: str, body: Optio
     return _thread(thread), (_turn(rec) if rec is not None else None), hub, created
 
 
+async def set_post_merge_issue_url(pool, turn_id: str, url: str) -> None:
+    """The findings issue of a merged PR's post-merge check, kept in the turn's meta (``pr_comment_url`` holds
+    only a real comment on a pull request)."""
+    await pool.execute(
+        "UPDATE orion_session_turn SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{post_merge_issue_url}', "
+        "to_jsonb($2::text)) WHERE turn_id = $1", turn_id, url)
+
+
 async def set_pr_comment_url(pool, turn_id: str, url: str) -> None:
     await pool.execute("UPDATE orion_session_turn SET pr_comment_url = $2 WHERE turn_id = $1", turn_id, url)
 
@@ -1123,7 +1131,7 @@ class SessionRoundupLoop:
     async def _file_findings(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer,
                              *, area: str = "area:infra") -> bool:
         """Orion's findings on a merged PR as one GitHub issue (once: the URL is kept on the turn). Never fails the round."""
-        if (self._commenter is None or not thread.get("pr_number") or turn.get("pr_comment_url")
+        if (self._commenter is None or not thread.get("pr_number") or (turn.get("meta") or {}).get("post_merge_issue_url")
                 or not hasattr(self._commenter, "open_issue")):
             return False
         try:
@@ -1132,7 +1140,7 @@ class SessionRoundupLoop:
             url = await self._commenter.open_issue(title, body, labels=["follow-up", area])
             if not url:
                 return False
-            await set_pr_comment_url(pool, turn["turn_id"], url)
+            await set_post_merge_issue_url(pool, turn["turn_id"], url)
             logger.info("session_thread_post_merge_issue thread=%s pr=%s url=%s", thread["thread_id"],
                         thread["pr_number"], url)
             return True

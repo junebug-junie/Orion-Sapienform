@@ -15,7 +15,7 @@ from scripts import session_roundup_loop as srl
 
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
-                   "set_pr_comment_url", "pending_for", "mark_delivered")
+                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered")
 
 
 class Clock:
@@ -201,6 +201,9 @@ class FakeStore:
                                  meta={"reply_unparsed": True, "reason": reason[:300],
                                        **({} if body is not None else {"reply_not_stored": True})})
         return dict(thread), (dict(turn) if turn is not None else None), hub, created
+
+    async def set_post_merge_issue_url(self, pool, turn_id, url):
+        next(u for u in self.turns if u["turn_id"] == turn_id)["meta"]["post_merge_issue_url"] = url
 
     async def set_pr_comment_url(self, pool, turn_id, url):
         next(u for u in self.turns if u["turn_id"] == turn_id)["pr_comment_url"] = url

@@ -120,6 +120,7 @@ def test_a_pr_the_hook_never_delivered_gets_a_thread_with_its_diff_and_spec(mode
         assert meta["backfill"] is True and meta["backfill_reason"] == "missed_intake"
         # The same shape the hook sends: the code diff first (spec file filtered out of it), then the spec.
         assert [s.get("kind", "") for s in meta["spec"]] == ["diff", ""]
+        assert meta["spec"][0]["text"].startswith("gh pr diff 4046 at head sha-4046 ")   # the commit it was read at
         assert "services/x.py" in meta["spec"][0]["text"] and SPEC_PATH not in meta["spec"][0]["text"].split("\n\n", 1)[1]
         assert meta["spec"][1]["path"] == SPEC_PATH and meta["spec"][1]["text"] == SPEC_TEXT.strip()
         assert turns[0]["body"].startswith("Hub backfill: pull request #4046 was opened at")
@@ -313,7 +314,8 @@ def test_a_merged_pr_says_so_and_orion_is_told_it_is_merged(mode, monkeypatch):
         thread2, turns2 = await state(w, thread["thread_id"])
         orion = [t for t in turns2 if t["speaker"] == "orion"]
         assert thread2["status"] == "closed" and orion[-1]["meta"]["post_merge_findings"] is True
-        assert orion[-1]["pr_comment_url"].endswith("/issues/9001")
+        assert orion[-1]["meta"]["post_merge_issue_url"].endswith("/issues/9001")
+        assert orion[-1]["pr_comment_url"] is None   # no comment exists on a merged PR
         assert core.in_answer_phase(orion)   # one round only: a later session reply gets a closing note
         # Never handed to a session as questions: a session on the branch sees a closing note.
         rows = await srl.pending_for(w.pool, session_id="sess-Z", branch="fix/thing-4037")

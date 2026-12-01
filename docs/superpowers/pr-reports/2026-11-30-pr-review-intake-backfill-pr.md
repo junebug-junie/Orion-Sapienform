@@ -53,7 +53,7 @@ Failure mode closed: a PR opened while Hub is down, or with a command the hook d
 - Added: thread turn meta keys `backfill` (bool), `backfill_reason` (`missed_intake` | `merged_before_review`), `post_merge_findings` (Orion turn). Thread rows from `?pr=N`, the list and `/pending` carry `backfill_reason` (read from the first session turn). No table change, no migration.
 - Removed: none
 - Renamed: none
-- Behavior changed: `GET /api/debug/session-threads` adds a `backfill` block: `health` (ok / error / skipped / never), `last_run`, `last_ok_at`, `last_error`, `pr_failures`, `given_up`. Hub may open a GitHub issue (post-merge findings) with Orion's token.
+- Behavior changed: `GET /api/debug/session-threads` adds a `backfill` block: `health` (ok / error / github_unavailable / never), `last_run` (`listed`, `missing`, `sent`, `errors`, `seen`, `left`, `given_up`), `last_ok_at`, `last_error`, `pr_failures`, `given_up`. A merged PR's findings issue URL is kept in the Orion turn's `meta.post_merge_issue_url` (`pr_comment_url` stays only for real PR comments). Hub may open a GitHub issue (post-merge findings) with Orion's token.
 - Compatibility notes: no bus channel or schema registry change. The integration gate is unchanged (no new organ, family, workflow or channel): `check_integration_seam: OK`.
 
 ## Env/config changes
@@ -86,9 +86,9 @@ check_integration_seam: OK; env template parity: PASS; no blocking calls inside 
 
 Dry run against real GitHub (worktree code, Hub's token, thread existence from the live Hub API,
 no writes; /tmp/claude-1000/-mnt-scripts-Orion-Sapienform/183d0676-152a-4281-9179-6fd94e6795ff/scratchpad/dry_backfill.py):
-  max_per_run=3: checked=108 missing=2 would send #4046 (merged_before_review, diff of 4 files,
+  max_per_run=3: listed=108 missing=2 would send #4046 (merged_before_review, diff of 4 files,
                  10592 chars) and #4061 (missed_intake, its design spec, 17204 chars)
-  max_per_run=1: checked=109 missing=2 sent=[4046] left=1 errors=0 given_up=[]  health=ok
+  max_per_run=1: listed=109 missing=2 sent=[4046] left=1 errors=0 given_up=[]  health=ok
                  (#4061 goes on the next run, 15 min later)
 
 ## Evals run
@@ -137,8 +137,8 @@ Settings load from the live hub .env: True 900.0 3 48.0 14.0
 
 1. `curl -s localhost:8080/api/debug/session-threads`: `backfill.health == "ok"`, `last_run.listed > 0`.
 2. Hub log: `session_pr_backfill_run listed=... sent=...` about every 15 min (a quiet pass reads differently from `session_pr_backfill_github_unavailable`).
-3. `curl -s "localhost:8080/api/session-threads?pr=4046"` shows a thread with `backfill_reason=merged_before_review` (window ends 2026-12-02 07:11 UTC), then #4061 one run later.
-4. Live smoke for verify-live #4075, the same day as the deploy: one throwaway draft docs PR opened with `ORION_SESSION_THREADS_HOOKS=0`. The issue was written for the closed sweep (#4070); with #4066 the names differ:
+3. `curl -s "localhost:8080/api/session-threads?pr=4046"` shows a thread with `session_id=hub-backfill`, `backfill_reason=merged_before_review` (window ends 2026-12-02 07:11 UTC); after its round-up, Hub logs `session_thread_post_merge_issue` and the Orion turn has `meta.post_merge_issue_url` (or Orion answered NO QUESTIONS). #4061 gets its thread one run (900 s) later.
+4. Live smoke for verify-live #4075 (retargeted to #4066's names), the same day as the deploy, and the substitute if the deploy slips past 2026-12-02 07:11 UTC: one throwaway draft docs PR opened with `ORION_SESSION_THREADS_HOOKS=0`. No Hub stop. Run by the coordinating session:
    - log `session_pr_backfill_sent pr=<n> reason=missed_intake`, expected 10 to 27 min after opening (10 min grace, up to 15 min between runs, 2 min tick);
    - thread `session_id = hub-backfill`, `source_ref = pr:<n>` (via `?pr=<n>`);
    - after the next round-up, Orion's comment on the PR and `session_roundup_applied` in the Hub log.
@@ -155,13 +155,14 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 
 ## Risks / concerns
 
-- Severity: low. Concern: the live path is UNVERIFIED. Nothing is deployed. Mitigation: after deploy, `curl -s localhost:8080/api/debug/session-threads` must show `backfill.last_run` with `checked > 0`, and `curl -s "localhost:8080/api/session-threads?pr=4046"` must show a thread (#4046 is in the 48 h window until 2026-12-02 07:11 UTC; #4061 is open and goes one run later).
-- Severity: low. Concern: needs `ORION_GITHUB_TOKEN` in Hub (already used for PR comments). With no token the run logs `session_pr_backfill_skipped why=no_token` and does nothing.
+- Severity: low. Concern: the live path is UNVERIFIED. Nothing is deployed. Mitigation: after deploy, `curl -s localhost:8080/api/debug/session-threads` must show `backfill.health == "ok"` and `backfill.last_run.listed > 0`, and `curl -s "localhost:8080/api/session-threads?pr=4046"` must show a thread (#4046 is in the 48 h window until 2026-12-02 07:11 UTC; #4061 is open and goes one run later).
+- Severity: low. Concern: needs `ORION_GITHUB_TOKEN` in Hub (already used for PR comments). With no token the run logs `session_pr_backfill_github_unavailable why=no_token`, health reads `github_unavailable`, and it does nothing.
 - Severity: low. Concern: the first run after deploy may find several open PRs from the last 14 days with no thread. Mitigation: 3 per run, held-thread cap still applies.
 - Severity: low. Concern: `scripts/orion_session_thread_lib.py` is also being edited by the hook-parser fix for #4046; a small merge conflict near the top constants is possible.
 - Severity: low. Concern: post-merge findings issues get `follow-up` and an area label (`area:hub` when the diff touches services/orion-hub, else `area:infra`) but are not added to the project board: Hub's token is a classic PAT with `repo` scope only (checked: `X-OAuth-Scopes: repo`), and Projects v2 needs `project`. #4072 stays open for the board part.
 - Severity: medium. Concern: the draft gate is client-side. #4061 was opened by Orion's own FCC turn (author orion-sapienform, not draft at creation), which runs Claude with project hooks off, so neither the gate nor the spec hook ran (#4054). #4046 was opened through scripts/gh_bot.sh (#4065) and marked ready from the GitHub web page. The backfill catches such PRs after the fact; it does not restore the pre-merge hold.
 - Issues opened: #4071 (round-up prompt cut does not name dropped files), #4072 (post-merge issues skip area label and board), #4076 (nothing wakes the PR author's session for a backfilled thread; Orion's questions reach the PR comment, Hub chat, and the next prompt of a session on the branch). Issues closed: #4062 and #4043 (on merge). Verify-live: #4075 (after deploy).
+- Round 3 of Orion's review: `last_run` uses `listed` (as the log line); the findings issue URL moved to `meta.post_merge_issue_url`; the diff header names the head commit it was taken at (`gh pr diff N at head <sha>`), for the hook and the backfill. Stale attachments after a push: #4021. A route back into Orion's own lane for FCC-authored PRs: #4054.
 - Round 2 of Orion's review: the round-up logs which threads and PR numbers wait for the next round (`session_roundup_left_held ... prs=`), and the round prompt's own cut now names the diff files it drops (#4071, fixed here).
 - Ported from the closed duplicate #4070: one summary log line per pass with skip counts, and distinct lines for GitHub unavailable and an empty list. Cadence checked: GitHub is read at most once per 15 min on the 120 s tick (test_the_backfill_reads_github_at_most_once_per_interval_on_a_120s_tick).
 - #4065 also edits `scripts/orion_session_thread_lib.py`: `git merge-tree` against its head merges clean. It does not touch Hub's token: Hub reads `ORION_GITHUB_TOKEN` (then `GH_TOKEN`, which compose sets to the same PAT).

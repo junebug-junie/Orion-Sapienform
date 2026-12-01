@@ -69,16 +69,19 @@ def filter_diff(diff: str) -> Tuple[str, List[str]]:
     return "".join(kept), skipped
 
 
-def diff_attachment(number: int, raw_diff: Optional[str], files: Sequence[Dict[str, Any]] = ()) -> Optional[str]:
+def diff_attachment(number: int, raw_diff: Optional[str], files: Sequence[Dict[str, Any]] = (), *,
+                    head_sha: str = "") -> Optional[str]:
     """The PR's code diff for Orion: a file list, then the diff of every non-spec, non-noise file. None
     when there is no diff or nothing is left. Every code file with its +/- counts goes at the top, so a
-    diff Hub cuts (it keeps the head) still names every file."""
+    diff Hub cuts (it keeps the head) still names every file. ``head_sha``: the commit the diff was taken
+    at, named in the header, so a review of a branch that moved on says which code it read."""
     if not raw_diff:
         return None
     diff, skipped = filter_diff(raw_diff)
     if not diff.strip():
         return None
-    head = f"gh pr diff {int(number)} (design spec files are attached separately)"
+    head = f"gh pr diff {int(number)}" + (f" at head {head_sha[:12]}" if head_sha else "") + \
+        " (design spec files are attached separately)"
     listed = [f for f in (files or []) if isinstance(f, dict) and f.get("path") and not SPEC_GLOB_RE.match(str(f["path"]))]
     if listed:
         head += "\nFiles changed:\n" + "\n".join(

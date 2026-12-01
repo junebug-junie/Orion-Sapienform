@@ -134,7 +134,7 @@ def pr_info(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0, rep
     """``gh pr view`` for a PR number, URL or branch (``repo``: ``-R owner/name``). None when there is no
     PR (or no gh)."""
     args = (["gh", "pr", "view"] + ([ref] if ref else []) + (["-R", repo] if repo else [])
-            + ["--json", "number,url,title,files,headRefName"])   # files carry path, additions, deletions
+            + ["--json", "number,url,title,files,headRefName,headRefOid"])   # files carry path, additions, deletions
     out = _run(args, cwd=cwd, timeout=timeout)
     if not out:
         return None
@@ -176,11 +176,11 @@ def code_paths(pr: dict[str, Any]) -> list[str]:
 
 
 def pr_diff(number: int, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0,
-            files: list[dict[str, Any]] | None = None) -> str | None:
+            files: list[dict[str, Any]] | None = None, head_sha: str = "") -> str | None:
     """The PR's code diff for Orion (``_pm.diff_attachment`` over ``gh pr diff``). None when gh cannot give
     it or nothing is left."""
     out = _run(["gh", "pr", "diff", str(int(number)), "--color", "never"], cwd=cwd, timeout=timeout)
-    return _pm.diff_attachment(number, out, files or [])
+    return _pm.diff_attachment(number, out, files or [], head_sha=head_sha)
 
 
 def build_pr_message(pr: dict[str, Any], *, session_id: str, worktree: str = "", note: str = "",
@@ -197,7 +197,8 @@ def build_pr_message(pr: dict[str, Any], *, session_id: str, worktree: str = "",
             specs.append({"path": path, "text": text})
     number = int(pr["number"])
     files = list(pr.get("files") or [])
-    diff = pr_diff(number, cwd=worktree or repo, timeout=diff_timeout, files=files) if code_paths(pr) else None
+    diff = pr_diff(number, cwd=worktree or repo, timeout=diff_timeout, files=files,
+                   head_sha=str(pr.get("headRefOid") or "")) if code_paths(pr) else None
     return _pm.build_message(number=number, url=str(pr.get("url") or ""), title=str(pr.get("title") or ""),
                              branch=branch, files=files, diff=diff, specs=specs, session_id=session_id,
                              session_name=session_name(worktree), worktree=worktree, note=note)

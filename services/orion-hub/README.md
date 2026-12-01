@@ -473,7 +473,9 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   touched (also when a hook's thread lands mid-run), so a closed thread is never reopened. After that it is a normal thread: same round-up, same
   3 rounds, comments only on open PRs. Failures are logged (`session_pr_backfill_*`); the round-up goes on.
   `GET /api/debug/session-threads` shows `backfill.health` (ok / error / github_unavailable / never),
-  `last_run`, `last_error`, `pr_failures` and `given_up`. Log lines: every pass that read GitHub logs
+  `last_run` (`listed`, `missing`, `sent`, `errors`, `seen`, `left`, `given_up`), `last_error`, `pr_failures` and
+  `given_up`. The diff header names the head commit it was read at. A findings issue URL is kept in the Orion
+  turn's `meta.post_merge_issue_url`, never in `pr_comment_url`. Log lines: every pass that read GitHub logs
   `session_pr_backfill_run listed= sent= missing= too_young= too_old= bad_date= not_merged= has_thread= capped=
   errors= given_up=`; `_empty_list` (GitHub listed nothing); `_github_unavailable why=no_token|bad_repo|http_N|<error>`
   (reads differently from nothing to send); `_failed` (anything else, timeout included); per PR `_sent`,

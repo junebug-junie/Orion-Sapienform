@@ -249,7 +249,7 @@ class PrBackfill:
             self.last_ok_at = self.last_run["at"]
             seen = result.get("seen") or {}
             logger.info("session_pr_backfill_run listed=%s sent=%s missing=%s too_young=%s too_old=%s bad_date=%s "
-                        "not_merged=%s has_thread=%s capped=%s errors=%s given_up=%s", result.get("checked"),
+                        "not_merged=%s has_thread=%s capped=%s errors=%s given_up=%s", result.get("listed"),
                         [s["pr"] for s in result.get("sent") or []], result.get("missing", 0),
                         *(seen.get(k, 0) for k in ("too_young", "too_old", "bad_date", "not_merged", "has_thread",
                                                    "capped")),
@@ -276,7 +276,7 @@ class PrBackfill:
             if not prs:
                 logger.info("session_pr_backfill_empty_list")
             if not wanted:
-                return {"checked": len(prs), "missing": 0, "sent": [], "seen": seen}
+                return {"listed": len(prs), "missing": 0, "sent": [], "seen": seen}
             have = await loop.pr_numbers_with_threads(pool, list(wanted))
             seen["has_thread"] = len(have)
             missing = sorted((n for n in wanted if n not in have), key=lambda n: (wanted[n][0]["created_at"], n))
@@ -318,7 +318,7 @@ class PrBackfill:
                 sent.append({"pr": number, "reason": reason, "thread_id": thread.get("thread_id")})
         seen["capped"] = max(0, len(missing) - len(sent) - errors
                              - sum(1 for n in missing if self._failures.get(n, 0) >= MAX_PR_FAILURES))
-        return {"checked": len(prs), "missing": len(missing), "sent": sent, "errors": errors, "seen": seen,
+        return {"listed": len(prs), "missing": len(missing), "sent": sent, "errors": errors, "seen": seen,
                 "left": max(0, len(missing) - len(sent)), "given_up": sorted(n for n in missing
                                                                          if self._failures.get(n, 0) >= MAX_PR_FAILURES)}
 
@@ -332,7 +332,8 @@ class PrBackfill:
                 specs.append({"path": path, "text": text})
         diff = None
         if pr_message.code_paths(files):
-            diff = pr_message.diff_attachment(number, await self.reader.diff(client, number), files)
+            diff = pr_message.diff_attachment(number, await self.reader.diff(client, number), files,
+                                              head_sha=pr.get("head_sha") or "")
         message = pr_message.build_message(
             number=number, url=pr.get("url") or "", title=pr.get("title") or "", branch=pr.get("branch") or "",
             files=files, diff=diff, specs=specs, session_id=SESSION_ID, session_name=SESSION_NAME,

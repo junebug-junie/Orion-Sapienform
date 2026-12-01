@@ -12,7 +12,9 @@ same function close_act uses (orion.grammar.act_ledger.act_surprise_nats with AC
                standard error (acceptance 3b: within 2 SE of 0 reads calibrated, above reads stale or wrong)
 
 A graded close is one with an outcome row (close_act writes substrate_action_outcomes only for a graded close: void,
-unobservable and not_graded closes have none), a stated p and a 0/1 outcome. Read-only.
+unobservable and not_graded closes have none), a stated p and a 0/1 outcome. A graded ``expired`` close (the clock
+closed it; nobody reported an outcome) keeps its KL in close_act, so it is counted in ``expired_kept_kl`` and in its
+family's calibration, never over a bar. Read-only.
 
 Run:
   PYTHONPATH=. python services/orion-sql-writer/evals/act_surprisal_replay.py            # bundled fixture
@@ -42,7 +44,8 @@ MIN_FAMILY_N = 30
 
 LIVE_SQL = """
 SELECT coalesce(json_agg(json_build_object('actor', actor, 'verb', verb, 'predicted', predicted,
-  'value', outcome_value, 'kl', surprise_nats, 'kind', to_jsonb(grammar_acts) ->> 'surprise_kind')), '[]')
+  'value', outcome_value, 'kl', surprise_nats, 'kind', to_jsonb(grammar_acts) ->> 'surprise_kind',
+  'source', outcome_source)), '[]')
 FROM grammar_acts
 WHERE closed_at > now() - make_interval(days => {days}) AND outcome_row_id IS NOT NULL
   AND predicted IS NOT NULL AND outcome_value IN (0, 1)"""
@@ -51,6 +54,7 @@ WHERE closed_at > now() - make_interval(days => {days}) AND outcome_row_id IS NO
 def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
     fam: dict[str, dict[str, Any]] = defaultdict(lambda: {"n": 0, "hits": 0, "s": [], "kl": [], "excess": [], "var": []})
     over10 = {"misses": 0, "hits": 0, "own_thought": 0, "families": defaultdict(int)}
+    expired_kl = 0  # graded expired closes: close_act keeps their KL (act_surprise_nats), so no surprisal, no bar
     over2_n = 0
     over2_fams: set[str] = set()
     n = 0
@@ -71,6 +75,9 @@ def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         # for p outside that range, where the calm variance is near 0 either way.
         f["var"].append(bet_terms(p, hit, ACT_SURPRISE_Q_FLOOR).calm_var)
         n += 1
+        if r.get("source") == "expired":
+            expired_kl += 1
+            continue
         if s >= LN2:
             over2_n += 1
             over2_fams.add(key)
@@ -98,6 +105,7 @@ def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         families[key] = out
     return {
         "graded": n,
+        "expired_kept_kl": expired_kl,
         "over_ln10": {**over10, "families": dict(over10["families"])},
         "over_ln2": {"n": over2_n, "share": round(over2_n / n, 4) if n else None, "families": len(over2_fams)},
         "families": families,

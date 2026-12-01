@@ -55,7 +55,9 @@ SELECT coalesce(json_agg(json_build_object('act_id', act_id, 'actor', actor, 've
   'at', closed_at, 'predicted', predicted, 'value', outcome_value) ORDER BY closed_at), '[]')
 FROM grammar_acts
 WHERE closed_at > %(lo)s AND closed_at <= %(hi)s AND predicted IS NOT NULL AND outcome_row_id IS NOT NULL
-  AND outcome_value IN (0, 1)"""
+  AND outcome_value IN (0, 1)
+  -- Patch B (Orion's review of #4103, question 6): an expired close keeps its KL, so hunger never reads it.
+  AND outcome_source IS DISTINCT FROM 'expired'"""
 FORECASTS_SQL = """
 SELECT coalesce(json_agg(json_build_object('event_id', event_id, 'at', occurred_at, 's', surprise_nats)
   ORDER BY occurred_at), '[]')
@@ -111,6 +113,8 @@ def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUN
     first_pick: dict[str, datetime] = {}
     seen_full_only: dict[str, bool] = {}
     full_reads = reads = 0
+    # Orion's review of #4103, question 2: full-cap reads where one act family holds every place.
+    one_family_full: Counter = Counter()
     now = start
     while now <= end:
         lo_i, hi_i = bisect.bisect_right(times, now - LOOKBACK), bisect.bisect_right(times, now)
@@ -119,6 +123,9 @@ def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUN
         full = len(window) > cap
         reads += 1
         full_reads += full
+        fams = {r.get("family") for r in picked}
+        if full and len(fams) == 1:
+            one_family_full[next(iter(fams))] += 1
         ids = {r["event_id"] for r in picked}
         for r in window:
             if r["occurred_at"] <= start:
@@ -133,7 +140,7 @@ def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUN
     # 24 h lookback, or died unseen (every read that saw it had a full cap and picked others).
     died_unseen = [r["event_id"] for r in in_range if r["event_id"] not in first_pick]
     return {"over": in_range, "first_pick": first_pick, "reads": reads, "full_reads": full_reads, "missed": missed,
-            "died_unseen": died_unseen}
+            "died_unseen": died_unseen, "one_family_full": dict(one_family_full.most_common())}
 
 
 def simulate_wakes(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUNGER_SURPRISES_CAP,
@@ -221,14 +228,22 @@ def main(argv: list[str]) -> int:
     rows = rows_from(acts, forecasts)
     result = simulate(rows, start, end)
     weeks = report(rows, result)
+    by_fam = {r["event_id"]: r["family"] for r in rows}
     wakes = wake_report(simulate_wakes(rows, start, end), start, end)
     counts = [w["candidates"] for w in weeks.values()]
+    # Orion's review of #4103, question 9: act volume moves week to week (retro play alone went 5 -> 494 graded closes
+    # between the weeks of 11-16 and 11-23), so the count is also given per 1,000 graded closes that week.
+    closes = Counter(week_of(_t(a["at"])) for a in acts if start < _t(a["at"]) <= end)
+    per_1000 = {k: round(1000.0 * w["candidates"] / closes[k], 2) if closes.get(k) else None for k, w in weeks.items()}
     print(json.dumps({"window": [start.isoformat(), end.isoformat()], "bar_nats": round(SURPRISE_BAR_NATS, 4),
                       "cap": HUNGER_SURPRISES_CAP, "graded_act_closes": len(acts),
                       "forecast_rows": len(forecasts), "reads": result["reads"], "reads_cap_full": result["full_reads"],
                       "over_bar_rows": len(result["over"]), "reached_hunger_once": len(result["first_pick"]),
                       "died_unseen": len(result["died_unseen"]),
-                      "candidates_per_week": counts, "weeks": weeks, "wakes": wakes}, indent=1))
+                      "died_unseen_by_family": dict(Counter(by_fam[e] for e in result["died_unseen"]).most_common()),
+                      "reads_cap_full_one_family": result["one_family_full"],
+                      "candidates_per_week": counts, "graded_closes_per_week": dict(sorted(closes.items())),
+                      "candidates_per_1000_closes": per_1000, "weeks": weeks, "wakes": wakes}, indent=1))
     ok = not result["missed"]
     print(f"{'PASS' if ok else 'FAIL'} every_over_bar_row_reaches_hunger: missed={len(result['missed'])} "
           f"(reads with a full cap: {result['full_reads']} of {result['reads']}; lifetime: "

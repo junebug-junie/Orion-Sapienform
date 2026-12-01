@@ -9,6 +9,8 @@ Stacked on #4086. Merge #4086 first.
 - A close that is not graded writes no surprise: void, unobservable, not_graded, and the output_used "I made it" close that waits for the resolver.
 - The switch is one code constant, `ACT_SURPRISE = "surprisal"` in `orion/grammar/act_ledger.py`. No env flag. Setting it to `"kl"` brings back the old KL path, which a test keeps alive.
 - Readers that average surprise now keep the two units apart (`GET /act/ledger`, `report_action_value.py`).
+- An `expired` close (the clock closed it; nobody reported what happened) is still graded, but keeps the KL with `surprise_kind = 'kl'`. So an act nobody saw never reads as a loud surprise (Orion's review, question 6).
+- The now labels each act outcome's surprise unit, and for a surprisal how many closes the chance rests on. Orion's read-only view gains `surprise_kind` (#4102).
 
 ## Outcome moved
 
@@ -152,6 +154,19 @@ scripts/safe_docker_build.sh orion-sql-writer up -d --build
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ```
 
+After the migration is applied, re-apply the read-only grant file so Orion's view has `surprise_kind` (#4102):
+
+```bash
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql
+```
+
+Post-deploy check (Orion's review, question 6): closes by source and unit since the writer restarted. Expect `expired` rows only with `kl`, `producer`/`resolver` graded rows with `surprisal`, and no rows left open past a day:
+
+```sql
+select outcome_source, surprise_kind, count(*) from grammar_acts where closed_at > '<restart time>' group by 1, 2;
+select count(*) from grammar_acts where closed_at is null and opened_at < now() - interval '1 day';
+```
+
 ## Risks / concerns
 
 - Severity: medium
@@ -162,12 +177,23 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Concern: stale p (#4010) makes always-winning families read underconfident. It costs about 0.3 nats per hit, below both hunger bars.
 - Mitigation: none here; #4010 owns p formation.
 
-- Severity: low
-- Concern: Prime's hunger will now see real act misses: about 20 a week at today's rate, in bursts (`hub.retro_watch.look` 12 of 17 misses).
-- Mitigation: intended by the design (Juniper's answer 1). Hunger's cap of 10 and the B0 replay's weekly ranges bound it.
+- Severity: medium
+- Concern: the act misses Prime's hunger will see are, today, all acts that could not run: 17 of 17 over-bar misses in 7 days are a GPU-seat deadline (12, one 70-minute incident), a workflow deadline, a harness failure or a cancel. No structured field separates "could not run" from "ran and missed", so this PR does not filter them.
+- Mitigation: decision filed for Juniper, #4125. Bursts by family: #4110. Hunger's cap of 10 bounds one read.
 
 - UNVERIFIED: live path. Acceptance checks 3b, 4b, 5 and 8 run after deploy.
-- Issues opened: #4102. Issues closed: none.
+- Issues opened: #4102, #4125. Issues closed: none (#4102 closes after the grant file is re-applied live).
+
+## Orion's review of #4103, round 1 (2026-12-01)
+
+- Q1 (17 of 17 over-bar misses are execution failures): confirmed live. No structured field separates them (`ActOutcomeV1`: value, observed_at, source, note; all 17 `source = producer`). Not filtered here; decision filed, #4125 (needs Juniper).
+- Q2/Q3 (one incident fills the cap; displacement): replay now prints full-cap reads owned by one family (315 of 538) and rows that died unseen by family (0). Data added to #4110.
+- Q4 (no band at ln 10): answered, no change. Recorded in the spec's round-1 build notes.
+- Q5 (whose chance): the now's act label names the basis, "the ledger's chance (a pooled estimate, N closes)" or "a cold-start guess", from the row's `posterior_n`. The need text already says "the act ledger's estimate for this kind of act".
+- Q6 (expired closes): fixed. An expired close keeps the KL (`surprise_kind = 'kl'`); the grade is unchanged. Post-deploy count above.
+- Q7 (#4102): fixed here. The view gains `surprise_kind` (re-apply the grant file after the migration), and the now's label names the unit for every act outcome.
+- Q8 (`GET /act/ledger` consumers): none in the repo, and 0 requests in the writer's access log since it started 11-26 (1,509 other GETs). Nothing reads a missing mean as zero.
+- Q9 (window numbers): reconciled in the spec's round-1 build notes; the replay prints candidates per 1,000 graded closes.
 
 ## PR link
 

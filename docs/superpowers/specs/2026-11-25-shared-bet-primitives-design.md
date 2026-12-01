@@ -450,3 +450,40 @@ Built as designed. Stacked on B0 (#4086).
   `hub.retro_commentary.say` lines stated at 0.088-0.092 that Juniper engaged with; the bar treats an unlikely hit as
   news, as intended. Misses: `hub.retro_watch.look` 12, `durable.session_roundup.ask` 3, `durable.pr_field_note.make` 2.
   Acceptance 3a: 275 closes (12.9%) reach ln 2, from 14 families.
+
+## Build notes: Patch B, Orion's review round 1 (2026-12-01)
+
+- **Expired closes keep their KL** (question 6). A graded close whose `outcome_source` is `expired` (the clock closed it
+  at the horizon; nobody reported an outcome) writes `surprise_kind = 'kl'` and the KL, not -ln q(y). The grade (outcome
+  row, posterior update) is unchanged. Live 10-20..12-01: all 147 graded expired closes were "no producer close within
+  horizon" on `artifact_produced`, max simulated surprisal 4.18 nats. This also covers the deploy case: an act left open
+  while the writer could not close it, later closed by the resolver, never becomes a surprise. KL, not NULL, because
+  `substrate_action_outcomes.surprise_nats` is NOT NULL. Both replays skip expired rows.
+- **Execution failures are not separable yet** (question 1). 17 of the 17 over-bar misses in the 7 days to 12-01 are an
+  act that could not run (GPU seat deadline, workflow deadline, harness failure, cancelled). No structured field tells
+  them apart from a bet that ran and missed: `ActOutcomeV1` has only value, observed_at, source and note, and all 17 are
+  `source = producer`. Matching note text is not allowed, so B leaves them in. Design decision filed for Juniper (see the
+  PR report).
+- **Unit label in the now** (question 7, #4102). An `action_outcome` label ends with what its surprise is:
+  "-ln of the ledger's chance (a pooled estimate, N closes)", "a cold-start guess" at n <= 1, or "KL of a belief
+  update" (no kind: a row before the switch, or the cooling act). N is the row's `posterior_n`. The grant file
+  `scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql` adds `surprise_kind` to Orion's read-only view;
+  re-apply it after the migration.
+- **Window numbers reconciled** (question 9). Weeks are ISO weeks (Monday 00:00Z).
+  - Spec "26, 4, 11, 1, 11" (measured 11-25): weeks of 10-26..11-23, the last one only two days old, and Prime's own
+    thought act still counted.
+  - B0 report "21, 4, 11, 1, 26": whole weeks 10-26..11-29, Prime's own thought act dropped (5 rows in the 10-26 week).
+  - Now (12-01, expired closes dropped): 14, 21, 4, 10, 1, 26 for the six weeks 10-19..11-29. Graded closes per week:
+    364, 1,675, 1,484, 1,498, 1,308, 2,125. Per 1,000 graded closes: 38.5, 12.5, 2.7, 6.7, 0.8, 12.2.
+  - 1,490 (spec, 7 days to 11-25), 2,121 and 2,129 (two B runs on 12-01 at 11:47Z and 11:21Z), 2,162 (Orion, 16:29Z),
+    2,176 (12-01 17:33Z): rolling 7-day windows read at different times. The jump is retro play: `hub.retro_watch.look`
+    went from 5 to 494 graded closes and `hub.retro_commentary.say` from 0 to 128 between the weeks of 11-16 and 11-23.
+  - The replay now prints `candidates_per_1000_closes` beside the count. Acceptance 4a's live rate is read against
+    both, because the count moves with play volume.
+- **Per-cause collapse** (questions 2 and 3): not changed here; data added to #4110. Over 10-19..11-29, 538 of 12,097
+  replayed reads had a full cap; in 315 of them one family held every place (`hub.retro_watch.look` 274,
+  `hub.outreach.say` 41). No over-bar row died unseen (76 of 76 reached hunger at least once), so the 11-28 thumbs-up
+  rows were never displaced; the 11-26 seat burst (21:18-22:27Z) left the 24 h lookback about 3 hours before the first one (11-28 01:16Z).
+- **No band around ln 10** (question 4). `hub.retro_commentary.say` on `juniper_replied` is stamped 0.09-0.75 in 7 days,
+  most rows 0.10-0.14, so its thumbs-up wakes will come and go as the estimate drifts across 0.10. That is expected; a
+  hysteresis band would need a design decision and is not added.

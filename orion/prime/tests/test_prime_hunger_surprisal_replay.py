@@ -44,6 +44,18 @@ def test_simulate_reaches_every_row_unless_the_cap_was_full_at_every_read():
                                     "by_family": {"f": 5}}}
 
 
+def test_full_cap_reads_owned_by_one_family_are_counted():
+    """Orion's review of #4103, question 2: one incident (one family's burst) can hold every place in the cap."""
+    burst = [{"event_id": f"b{i}", "source_kind": "action_outcome", "occurred_at": T,
+              "surprise_nats": 3.0 - 0.01 * i, "family": "hub.retro_watch.look"} for i in range(3)]
+    r = rp.simulate(burst, T - timedelta(hours=1), T + timedelta(hours=2), cap=2)
+    assert r["full_reads"] > 0 and r["one_family_full"] == {"hub.retro_watch.look": r["full_reads"]}
+    mixed = burst + [{"event_id": "j", "source_kind": "action_outcome", "occurred_at": T, "surprise_nats": 2.99,
+                      "family": "hub.retro_commentary.say"}]
+    m = rp.simulate(mixed, T - timedelta(hours=1), T + timedelta(hours=2), cap=3)
+    assert m["full_reads"] > 0 and m["one_family_full"] == {}  # 3.0, 2.99 (other family), 2.99: two families
+
+
 def test_lifetime_reach_names_the_starved_row_and_wakes_spend_the_budget():
     """Orion's review of #4086, question 5: with more over-bar rows in a day than the cap, the smallest one can lose
     every read and die unseen; the replay must say so. Question 4: wakes, not reach."""

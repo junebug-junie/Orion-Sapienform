@@ -219,6 +219,16 @@ def test_act_surprise_is_the_surprisal_of_the_stated_p():
     assert act_ledger.act_surprise_nats(1.0, 1.0, kl_nats=0.3)[0] == 0.0
 
 
+def test_an_expired_close_keeps_its_kl_and_never_reads_as_surprisal():
+    # Orion's review of #4103, question 6: the clock closed it at the horizon, nobody reported an outcome. -ln q(y)
+    # of that 0 at p = 0.99 would be a 4.6-nat surprise about an outcome nobody saw.
+    from orion.grammar import act_ledger
+
+    assert act_ledger.act_surprise_nats(0.99, 0.0, kl_nats=0.02, source="expired") == (0.02, "kl")
+    for source in ("producer", "resolver"):
+        assert act_ledger.act_surprise_nats(0.99, 0.0, kl_nats=0.02, source=source)[1] == "surprisal"
+
+
 def test_kl_path_still_exists_when_act_surprise_is_not_surprisal(monkeypatch):
     from orion.grammar import act_ledger
 

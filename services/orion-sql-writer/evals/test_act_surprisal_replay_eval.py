@@ -19,6 +19,16 @@ def test_fixture_counts_misses_hits_and_own_thought_apart():
     assert out["families"]["hub.retro_watch.look"]["mean_s"] == round(-math.log(0.05), 4)
 
 
+def test_an_expired_close_never_passes_a_bar():
+    # The clock closed it at the horizon with no report: close_act keeps the KL, so the bar never sees it
+    # (Orion's review of #4103, question 6). It still counts in its family's calibration.
+    rows = [{"actor": "hub.retro_watch", "verb": "look", "predicted": 0.99, "value": 0, "kl": 0.01,
+             "source": "expired"}]
+    out = replay.summarize(rows)
+    assert out["expired_kept_kl"] == 1 and out["over_ln10"]["misses"] == 0 and out["over_ln2"]["n"] == 0
+    assert out["families"]["hub.retro_watch.look"]["n"] == 1
+
+
 def test_a_confident_unlikely_hit_passes_the_bar():
     rows = [{"actor": "prime", "verb": "predict", "predicted": 0.05, "value": 1, "kl": None}]
     assert replay.summarize(rows)["over_ln10"]["hits"] == 1

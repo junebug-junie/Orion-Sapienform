@@ -119,6 +119,23 @@ def test_kl_path_still_runs_when_act_surprise_is_not_surprisal(session, monkeypa
     assert _outcome(session, act.act_id)["surprise_kind"] == "kl"
 
 
+def test_expired_close_is_graded_but_keeps_its_kl(session):
+    # Orion's review of #4103, question 6: an act the clock closed at its horizon (no producer close) is still a graded
+    # 0 (outcome row, posterior update), but its surprise stays the KL, so hunger and GET /act/ledger never read it.
+    t0 = datetime.now(timezone.utc) - timedelta(seconds=HORIZON + EXPIRY_GRACE_SEC + 60)
+    act = build_act(actor="thought.painting", verb="make", key="timeout", signal_id="artifact_produced",
+                    horizon_sec=float(HORIZON), basis="deadline")
+    apply_grammar_trace_batch(session, [act_opened_event(act, source_service="orion-thought", source_component="t",
+                                                         at=t0)])
+    session.execute(text("UPDATE grammar_acts SET predicted = 0.99 WHERE act_id = :a"), {"a": act.act_id})
+    resolve_due_acts(session)
+    row = _row(session, act.act_id)
+    assert row["outcome_source"] == "expired" and row["outcome_value"] == 0.0
+    assert row["surprise_kind"] == "kl" and row["surprise_nats"] < math.log(2.0)
+    out = _outcome(session, act.act_id)
+    assert out is not None and out["surprise_kind"] == "kl"
+
+
 def test_void_close_gets_no_surprise(session):
     act = _open_make(session, "void", predicted=0.95)
     _close(session, act, 0.0, source="expired", note=VOID_NOTE)

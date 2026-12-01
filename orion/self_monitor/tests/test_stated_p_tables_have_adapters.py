@@ -4,6 +4,9 @@ The list of tables is derived from the code, not written by hand: every ``CREATE
 SQL migrations and in Python DDL strings, and every SQLAlchemy model, is scanned for a column named like a
 stated chance. Each such table must be read by a source in ``orion.self_monitor.collect.SOURCES`` or carry a
 written reason in ``catalog.NOT_GRADED_STATED_P``. A new bet table with neither fails here.
+
+CI: the self-monitor workflow runs on SQL and SQLAlchemy model changes; a new table defined only in a Python
+DDL string elsewhere is caught on the next self-monitor run.
 """
 
 from __future__ import annotations
@@ -46,7 +49,9 @@ def _scan_sql(text: str, found: dict[str, set[str]], where: str) -> None:
 def stated_p_tables() -> dict[str, set[str]]:
     """table -> files that define a stated-chance column on it."""
     found: dict[str, set[str]] = {}
-    for path in sorted(ROOT.glob("services/*/*.sql")):
+    sql = (list(ROOT.glob("services/*/*.sql")) + list(ROOT.glob("services/*/sql/*.sql"))
+           + list(ROOT.glob("orion/**/*.sql")))
+    for path in sorted(sql):
         _scan_sql(path.read_text(errors="ignore"), found, str(path.relative_to(ROOT)))
     py = list(ROOT.glob("services/*/app/**/*.py")) + list(ROOT.glob("orion/**/*.py"))
     for path in sorted(py):

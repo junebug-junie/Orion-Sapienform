@@ -13,6 +13,8 @@ on:
       - "orion/temporal_self/**"
       # test_stated_p_tables_have_adapters.py scans every DDL for a new stated-chance table
       - "services/*/*.sql"
+      - "services/*/sql/*.sql"
+      - "orion/**/*.sql"
       - "services/*/app/**/models*.py"
       - "services/*/app/models/**"
       - "services/orion-thought/app/self_track_record_cue.py"
@@ -36,6 +38,8 @@ on:
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
       - "services/*/*.sql"
+      - "services/*/sql/*.sql"
+      - "orion/**/*.sql"
       - "services/*/app/**/models*.py"
       - "services/*/app/models/**"
       - "services/orion-thought/app/self_track_record_cue.py"

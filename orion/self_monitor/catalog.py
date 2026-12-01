@@ -39,6 +39,11 @@ NOT_GRADED_STATED_P: dict[str, str] = {
     "topic_foundry_edges": "topic-model edge confidence, never settled",
     "vision_events": "detector confidence of a camera event, never settled",
     "world_pulse_digest_item": "confidence attached to a news digest item, never settled",
+    "memory_crystallizations": "confidence in a crystallized memory, never settled by an outcome",
+    "memory_crystallization_links": "confidence in a memory link, never settled by an outcome",
+    "memory_crystallization_claims": "confidence in a crystallized claim, never settled by an outcome",
+    "memory_cards": "confidence in a memory card (text label), never settled by an outcome",
+    "memory_concept_relation_decisions": "confidence in a concept-relation decision, never settled by an outcome",
 }
 
 UNGRADEABLE: tuple[Ungradeable, ...] = (

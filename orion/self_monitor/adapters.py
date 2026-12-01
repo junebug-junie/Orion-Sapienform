@@ -51,7 +51,9 @@ Vocabulary found live (2026-11-03, 7 days), kept here so a reader can check the 
   was served (always ``reachable_activity_logit`` today, column ``p``). The untyped-hour mask: when the Claude
   typing log did not cover the 6 h before the origin, the activity model did not run and ``p`` is the state
   model's ``p_state`` (``forecast``); the replay eval leaves those hours out of the activity model's grade,
-  and so does this adapter (``p == p_state``; 5 of 483 settled hours on 2026-12-01).
+  and so does this adapter (``p == p_state``; 5 of 483 settled hours on 2026-12-01). The same equality also
+  drops the other hours where the activity model did not run (no messages yet, no known hour with a message,
+  the logistic fit failed): each serves ``p_state`` as ``p``.
 """
 
 from __future__ import annotations

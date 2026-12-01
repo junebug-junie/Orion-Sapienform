@@ -122,9 +122,23 @@ def test_keys_that_keep_opening_side_by_side_are_not_a_switch() -> None:
     f = "act.hub.retro_commentary.say"
     bets = [_bet(i, "upheld" if i % 10 == 0 else "refuted", jr, 120 - i, faculty=f) for i in range(100)]
     bets += [_bet(i, "upheld", ap, 60 - i, faculty=f) for i in range(SERIES_CUTOVER + 5)]
-    assert series_break(bets, now=NOW, window_days=7) == (frozenset(), None)
+    held, note = series_break(bets, now=NOW, window_days=7)
+    assert held == frozenset() and note.startswith("belief keys open side by side, blended")
     (rec,) = reduce_bets(bets, now=NOW)
-    assert rec.n_graded == len(bets) and rec.model_dump() == reduce_faculty(f, bets, now=NOW).model_dump()
+    plain = reduce_faculty(f, bets, now=NOW).model_dump()
+    assert rec.n_graded == len(bets)
+    assert rec.model_dump() == {**plain, "reasons": [*plain["reasons"], note]}
+
+
+def test_thin_old_keys_blend_instead_of_going_unknown_before_the_cutover() -> None:
+    # review 2026-12-01: 4 old graded + 25 new graded read "unknown" (too few) for days in a slow faculty
+    old = _old(4, 1.0)
+    new = _new(25, 0.3)
+    rec = _record(old + new)
+    assert rec.gradeability == "graded" and rec.n_graded == 29
+    assert any("older keys down to 4 graded, blended" in r for r in rec.reasons)
+    # once the new key has its 30, it is graded alone as usual
+    assert _record(old + _new(SERIES_CUTOVER, 0.3)).n_graded == SERIES_CUTOVER
 
 
 def test_other_faculties_are_untouched_by_one_faculty_switching() -> None:

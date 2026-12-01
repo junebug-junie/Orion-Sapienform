@@ -43,10 +43,13 @@ than one ``belief_key`` in the window, the newest key is the one whose first ``m
 keep opening side by side are two live bet families, not a switch (live 2026-12-01: a retro line said to
 Juniper bets ``juniper_replied``, one said to a guest bets ``artifact_produced``, both under
 ``act.hub.retro_commentary.say``); they blend as before, and a cut-over to one of them would silently drop
-the other. The grade keeps reading the older keys until the newest has ``SERIES_CUTOVER``
+the other. (Known limit: a rare family whose earlier bets aged out while the frequent one paused reads as
+the newest key; it needs ``SERIES_CUTOVER`` graded bets in the window before that can drop anything.) The grade keeps reading the older keys until the newest has ``SERIES_CUTOVER``
 graded bets (upheld/refuted, settled by the world or Juniper) in the window, then reads only the newest.
 Bets of the series not being graded still count as executed attempts, so a new signal whose acts fail to
-run still shows as ``broken``. No new row type, no hand-written timestamp. When the old key's bets age out
+run still shows as ``broken``. The streak fields still count every bet (only a failed-to-start streak is read). If
+the older keys fall below ``MIN_GRADED`` graded bets before the cut-over, both series blend instead, so a
+slow faculty is not ``unknown`` for days. No new row type, no hand-written timestamp. When the old key's bets age out
 of the window, one key is left and the faculty reduces as before.
 
 Held status (``advance`` / ``advance_carry``): a new candidate replaces the held status only after it has held for
@@ -331,11 +334,18 @@ def series_break(fbets: Sequence[SettledBetV1], *, now: datetime,
         return frozenset(), None
     newest = max(first, key=lambda k: (first[k], k))
     if any(last[k] >= first[newest] for k in last if k != newest):
-        return frozenset(), None  # keys open side by side: two live families, not a switch
+        # keys open side by side: two live families, not a switch; blended, and said so
+        return frozenset(), f"belief keys open side by side, blended: {', '.join(sorted(first))}"
     n_new = sum(1 for b in inside if b.belief_key == newest and _is_graded(b))
-    cut = n_new >= SERIES_CUTOVER
-    held = frozenset(b.bet_id for b in inside if (b.belief_key == newest) != cut)
+    n_old = sum(1 for b in inside if b.belief_key != newest and _is_graded(b))
     since = first[newest].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    cut = n_new >= SERIES_CUTOVER
+    if not cut and n_old < MIN_GRADED:
+        # The older keys have aged below the graded minimum: grading them alone would read "unknown" for days
+        # in a slow faculty. Blend (the reading before the switch existed) until the new key has enough.
+        return frozenset(), (f"series break: {newest} since {since}; {n_new}/{SERIES_CUTOVER} new graded bets, "
+                             f"older keys down to {n_old} graded, blended")
+    held = frozenset(b.bet_id for b in inside if (b.belief_key == newest) != cut)
     which = "new key only" if cut else "older keys until the new key has enough"
     return held, (f"series break: {newest} since {since}; {n_new}/{SERIES_CUTOVER} new graded bets, "
                   f"grading {which}")

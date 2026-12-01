@@ -527,8 +527,8 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `900` | how long a message is held; a thread is read at most once per bucket |
 | `HUB_SESSION_ROUNDUP_TICK_SEC` | `120` | how often Hub checks for a due round or a finished run |
 | `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` | `3` | most rounds in flight at once (one agent GPU seat each); `1` = one at a time |
-| `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `4320` | Orion's turn budget per attempt: up to an hour of tool-loop time + ~6 min warm-up + the 330 s finalize reserve + 30 s grace. The prompt tells Orion the rough minutes. Max 7200 |
-| `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` | `18000` | a round unfinished this long after its bucket started is failed by durable-runs; 30 min later Hub stops waiting for it. Fits three 72-min attempts |
+| `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `1800` | Orion's turn budget per attempt; the prompt tells Orion the rough minutes (attempt - 30 s grace - 6 min warm-up - 330 s finalize reserve). Max 7200. Goes to 4320 (an hour of tool-loop time) once durable-runs and Hub run the 7200 cap |
+| `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` | `10800` | a round unfinished this long after its bucket started is failed by durable-runs; 30 min later Hub stops waiting for it. Goes to 18000 (three 72-min attempts) with the 4320 attempt |
 | `HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS` | `100000` | lower: fewer threads per round, more left held |
 | `HUB_SESSION_ROUNDUP_PR_COMMENTS` | `true` | `false`: nothing is posted on GitHub |
 | `HUB_SESSION_ROUNDUP_GITHUB_REPO` | `junebug-junie/Orion-Sapienform` | the only repo Hub comments on |

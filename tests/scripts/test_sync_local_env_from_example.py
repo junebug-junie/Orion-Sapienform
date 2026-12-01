@@ -1,7 +1,14 @@
 from __future__ import annotations
 
+import fcntl
+import os
+import shutil
+import stat
+import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -13,6 +20,15 @@ from sync_local_env_from_example import (  # noqa: E402
     should_sync_key,
     sync_file,
 )
+
+
+@pytest.fixture(autouse=True)
+def _no_real_backups_or_lock(tmp_path, monkeypatch):
+    """main() backs up and locks under ~/.orion by default. No test may touch the real ones."""
+    monkeypatch.setattr(sync_mod, "DEFAULT_BACKUP_DIR", tmp_path / "_default_backups")
+    monkeypatch.setattr(sync_mod, "DEFAULT_LOCK_FILE", tmp_path / "_default.lock")
+    monkeypatch.delenv("ORION_ALLOW_STALE_ENV_OVERWRITE", raising=False)
+    monkeypatch.setenv("ORION_SESSION_THREADS_HOOKS", "0")   # a waiver in a test must never post to the real Hub
 
 
 def test_orion_bus_url_never_synced() -> None:
@@ -322,3 +338,525 @@ def test_world_settlement_key_reaches_local_env_after_the_move_to_sql_writer() -
     keys = sync_mod.parse_kv(ROOT / "services" / "orion-sql-writer" / ".env_example")
     assert "SQL_WRITER_WORLD_SETTLEMENT_INTERVAL_SEC" in keys
     assert should_sync_key("SQL_WRITER_WORLD_SETTLEMENT_INTERVAL_SEC", all_keys=False)
+
+
+# --- env sync hardening (2026-11-29) -----------------------------------------
+#
+# Blanket --force flattened live values twice (2026-09-03, 2026-09-08). Now:
+# named --force-keys, a stale-branch guard, a backup before every write, a lock
+# and an atomic write, and a read-only --check that fails only on keys this
+# branch changed. Spec: docs/superpowers/specs/2026-11-29-env-sync-hardening-proposal.md
+
+GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com",
+           "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_TERMINAL_PROMPT": "0"}
+SCRIPT = ROOT / "scripts" / "sync_local_env_from_example.py"
+SECRET = "ghp_LIVEsecretVALUE123"
+
+
+def _g(cwd: Path, *args: str) -> str:
+    return subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, env=GIT_ENV, check=True,
+                          capture_output=True, text=True).stdout
+
+
+def _repo(tmp_path: Path, templates: dict[str, str], *, remote: bool = True) -> tuple[Path, Path]:
+    """An upstream repo on main holding the templates, and a clone on branch feat/x (contains origin/main).
+    remote=False: a plain repo with no origin at all."""
+    up = tmp_path / "upstream"
+    for svc, text in templates.items():
+        (up / "services" / svc).mkdir(parents=True)
+        (up / "services" / svc / ".env_example").write_text(text, encoding="utf-8")
+    _g(up, "init", "-q", "-b", "main")
+    _g(up, "add", "-A")
+    _g(up, "commit", "-qm", "base")
+    if not remote:
+        return up, up
+    work = tmp_path / "work"
+    _g(tmp_path, "clone", "-q", str(up), str(work))
+    _g(work, "switch", "-qc", "feat/x")
+    return up, work
+
+
+def _live(tmp_path: Path, envs: dict[str, str]) -> Path:
+    root = tmp_path / "live"
+    for svc, text in envs.items():
+        (root / "services" / svc).mkdir(parents=True, exist_ok=True)
+        (root / "services" / svc / ".env").write_text(text, encoding="utf-8")
+    return root
+
+
+def _run(monkeypatch, capsys, root: Path, live: Path, tmp_path: Path, *argv: str) -> tuple[int, str]:
+    monkeypatch.setattr(sync_mod, "ROOT", root)
+    code = sync_mod.main([*argv, "--env-root", str(live), "--backup-dir", str(tmp_path / "bk"),
+                          "--lock-file", str(tmp_path / "env-sync.lock")])
+    out = capsys.readouterr()
+    return code, out.out + out.err
+
+
+def _env(live: Path, svc: str) -> Path:
+    return live / "services" / svc / ".env"
+
+
+def test_force_flag_exits_with_force_keys_usage(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"svc": f"ZZ_LEVEL=info\nZZ_GH_TOKEN=ghp_EXAMPLE\n"})
+    live = _live(tmp_path, {"svc": f"ZZ_LEVEL=debug\nZZ_GH_TOKEN={SECRET}\n"})
+    before = _env(live, "svc").read_bytes()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force", "--all-keys", "svc")
+    assert code == 2
+    assert "--force-keys KEY" in out and "svc: ZZ_LEVEL" in out and "svc: ZZ_GH_TOKEN" in out
+    assert SECRET not in out and "ghp_EXAMPLE" not in out
+    assert _env(live, "svc").read_bytes() == before and not (tmp_path / "bk").exists()
+
+
+def test_force_keys_overwrites_only_named_key(tmp_path, monkeypatch, capsys):
+    # Keys outside every sync prefix: naming the key is the decision.
+    assert not should_sync_key("ZZ_ALPHA", all_keys=False)
+    _, work = _repo(tmp_path, {"svc": "ZZ_ALPHA=new\nZZ_BETA=new\n"})
+    live = _live(tmp_path, {"svc": "# keep me\nZZ_ALPHA=old\nZZ_BETA=old\n"})
+    os.chmod(_env(live, "svc"), 0o640)
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_ALPHA")
+    assert code == 2 and "needs explicit service names" in out   # no services named
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == "# keep me\nZZ_ALPHA=new\nZZ_BETA=old\n"
+    assert stat.S_IMODE(_env(live, "svc").stat().st_mode) == 0o640   # mode kept across os.replace
+    assert "backup: " in out and "restore: cp " in out
+    assert len(list((tmp_path / "bk").glob("svc.env.*"))) == 1
+
+
+def test_force_keys_refuses_never_sync_key(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"svc": "ORION_BUS_URL=redis://1.2.3.4:6379/0\nZZ_ALPHA=new\n"})
+    live = _live(tmp_path, {"svc": "ORION_BUS_URL=redis://100.92.216.81:6379/0\nZZ_ALPHA=old\n"})
+    before = _env(live, "svc").read_bytes()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ORION_BUS_URL,ZZ_ALPHA", "svc")
+    assert code == 1 and "ORION_BUS_URL is in NEVER_SYNC_KEYS" in out and "nothing was written" in out
+    assert _env(live, "svc").read_bytes() == before and not (tmp_path / "bk").exists()
+
+
+@pytest.mark.parametrize("template_value", ["", "CHANGE_ME", "'changeme'", "<your-key>", "REPLACE_ME"])
+def test_force_keys_refuses_empty_or_change_me_over_live_value(tmp_path, monkeypatch, capsys, template_value):
+    _, work = _repo(tmp_path, {"svc": f"ZZ_ADMIN_KEY={template_value}\nZZ_EMPTY_LIVE={template_value}\n"})
+    live = _live(tmp_path, {"svc": f"ZZ_ADMIN_KEY={SECRET}\nZZ_EMPTY_LIVE=\n"})
+    before = _env(live, "svc").read_bytes()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_ADMIN_KEY", "svc")
+    assert code == 1 and "ZZ_ADMIN_KEY would replace a non-empty live value" in out
+    assert SECRET not in out and _env(live, "svc").read_bytes() == before
+    # A placeholder over an EMPTY live value destroys nothing: allowed.
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_EMPTY_LIVE", "svc")
+    assert code == 0, out
+    assert sync_mod.parse_kv(_env(live, "svc"))["ZZ_ADMIN_KEY"] == SECRET
+
+
+def test_overwrite_refused_when_branch_lacks_origin_main(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": "ZZ_ALPHA=new\nZZ_ADD=1\n"})
+    (up / "README.md").write_text("main moved on\n")
+    _g(up, "add", "-A")
+    _g(up, "commit", "-qm", "main moves")   # feat/x no longer contains origin/main after the fetch
+    live = _live(tmp_path, {"svc": "ZZ_ALPHA=old\n"})
+    before = _env(live, "svc").read_bytes()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 1 and "does not contain origin/main" in out and "Rebase on origin/main" in out
+    assert _env(live, "svc").read_bytes() == before and not (tmp_path / "bk").exists()
+    # Adding a missing key needs no guard: adding cannot destroy a value.
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0 and "ZZ_ADD=1" in _env(live, "svc").read_text() and "ZZ_ALPHA=old" in _env(live, "svc").read_text()
+    # The per-command override writes, and logs time, service and key names (no values).
+    monkeypatch.setenv("ORION_ALLOW_STALE_ENV_OVERWRITE", "1")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 0, out
+    assert "ZZ_ALPHA=new" in _env(live, "svc").read_text()
+    lines = (tmp_path / "bk" / "overrides.log").read_text().splitlines()
+    assert [ln.split("\t")[1] for ln in lines] == ["--allow-untouched", "ORION_ALLOW_STALE_ENV_OVERWRITE=1"]
+    stamp, flag, svc, keys, branch = lines[1].split("\t")
+    assert stamp.endswith("Z") and flag == "ORION_ALLOW_STALE_ENV_OVERWRITE=1" and (svc, keys) == ("svc", "ZZ_ALPHA")
+    assert branch == "feat/x"
+    assert stat.S_IMODE((tmp_path / "bk" / "overrides.log").stat().st_mode) == 0o600
+
+
+def test_overwrite_uses_cached_origin_main_when_fetch_fails_and_refuses_with_no_ref(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": "ZZ_ALPHA=new\n"})
+    shutil.move(str(up), str(tmp_path / "gone"))   # fetch fails; the cached ref is still an ancestor
+    live = _live(tmp_path, {"svc": "ZZ_ALPHA=old\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 0, out
+    assert "git fetch origin main failed or timed out; using cached origin/main" in out
+    # No origin at all: refuse.
+    lone = tmp_path / "lone"
+    lone.mkdir()
+    _, plain = _repo(lone, {"svc": "ZZ_ALPHA=newer\n"}, remote=False)
+    code, out = _run(monkeypatch, capsys, plain, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 1 and "no origin/main ref" in out and "ZZ_ALPHA=new\n" in _env(live, "svc").read_text()
+
+
+def test_backup_written_0600_before_add_and_pruned_to_cap(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"svc": "ZZ_ADD=1\n", "other": "ZZ_ADD=1\n"})
+    live = _live(tmp_path, {"svc": "A=1\r\nB=2", "other": "ZZ_ADD=1\n"})   # odd bytes: CRLF, no final newline
+    before = _env(live, "svc").read_bytes()
+    bk = tmp_path / "bk"
+    bk.mkdir()
+    olds = [bk / f"svc.env.2020010{d}T000000Z" for d in range(1, 10)] + \
+           [bk / f"svc.env.202002{d:02d}T000000Z" for d in range(1, 23)]
+    for p in olds:   # 31 older backups
+        p.write_text("old")
+    (bk / "other.env.20200101T000000Z").write_text("keep")
+    (bk / "svc-extra.env.20200101T000000Z").write_text("keep")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0, out
+    mine = sorted(p for p in bk.iterdir() if p.name.startswith("svc.env."))
+    assert len(mine) == 30
+    newest = mine[-1]
+    assert newest.read_bytes() == before                     # the exact pre-write bytes
+    assert stat.S_IMODE(newest.stat().st_mode) == 0o600
+    assert stat.S_IMODE(bk.stat().st_mode) == 0o700
+    assert olds[0] not in mine and olds[1] not in mine       # the two oldest pruned (31 + 1 new - 30)
+    assert (bk / "other.env.20200101T000000Z").exists() and (bk / "svc-extra.env.20200101T000000Z").exists()
+    assert f"backup: {newest}" in out and f"restore: cp {newest} {_env(live, 'svc')}" in out
+
+
+def test_no_write_when_the_backup_fails(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"svc": "ZZ_ADD=1\n"})
+    live = _live(tmp_path, {"svc": "A=1\n"})
+    (tmp_path / "bk").write_text("a file where the backup dir should be")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 1 and "Backup failed" in out and "nothing was written" in out
+    assert _env(live, "svc").read_text() == "A=1\n"
+
+
+def test_check_writes_nothing_and_never_prints_secret_values(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"svc": "ZZ_GH_TOKEN=ghp_OLDexample\nZZ_LEVEL=info\n"})
+    (work / "services" / "svc" / ".env_example").write_text(
+        "ZZ_GH_TOKEN=ghp_NEWexampleVALUE\nZZ_LEVEL=info\nZZ_NEW_API_KEY=example-key-789\n")
+    live = _live(tmp_path, {"svc": f"ZZ_GH_TOKEN={SECRET}\nZZ_LEVEL=debug\n"})
+    before = _env(live, "svc").read_bytes()
+    mtime = _env(live, "svc").stat().st_mtime_ns
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "--all-keys", "svc")
+    assert code == 1
+    for secret in (SECRET, "ghp_NEWexampleVALUE", "ghp_OLDexample", "example-key-789", "debug", "'info'"):
+        assert secret not in out
+    assert "svc: ZZ_GH_TOKEN" in out and "svc: ZZ_NEW_API_KEY" in out
+    assert _env(live, "svc").read_bytes() == before and _env(live, "svc").stat().st_mtime_ns == mtime
+    assert not (tmp_path / "bk").exists() and not (tmp_path / "env-sync.lock").exists()
+
+
+def test_check_fails_on_branch_changed_key_and_passes_on_untouched_divergence(tmp_path, monkeypatch, capsys):
+    in_scope = f"{sync_mod.SYNC_PREFIXES[0]}HARDENING_PROBE"
+    assert should_sync_key(in_scope, all_keys=False)
+    _, work = _repo(tmp_path, {"svc": f"ZZ_OLD=1\n{in_scope}=1\n"})
+    live = _live(tmp_path, {"svc": f"ZZ_OLD=2\n{in_scope}=1\n"})
+    template = work / "services" / "svc" / ".env_example"
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    # ZZ_OLD is out of default scope, so this run never compared it; an all-keys check counts it.
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "--all-keys", "svc")
+    assert code == 0 and "Diverged on keys this branch did not touch: 1" in out
+    template.write_text(f"ZZ_OLD=1\n{in_scope}=1\nZZ_BRANCH_NEW=5\n")   # uncommitted branch edit counts
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and "FAIL branch key missing from the live .env:\n  svc: ZZ_BRANCH_NEW" in out
+    _env(live, "svc").write_text(f"ZZ_OLD=2\n{in_scope}=1\nZZ_BRANCH_NEW=6\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and "FAIL branch key differs in the live .env:\n  svc: ZZ_BRANCH_NEW" in out
+    _env(live, "svc").write_text(f"ZZ_OLD=2\n{in_scope}=1\nZZ_BRANCH_NEW=5\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    # Case (b): an in-scope key missing from the live .env fails even when the branch did not touch it.
+    _env(live, "svc").write_text("ZZ_OLD=2\nZZ_BRANCH_NEW=5\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and f"FAIL in-scope key missing from the live .env:\n  svc: {in_scope}" in out
+
+
+def test_check_exits_2_when_it_cannot_find_branch_keys(tmp_path, monkeypatch, capsys):
+    _, plain = _repo(tmp_path, {"svc": "ZZ_A=1\n"}, remote=False)
+    live = _live(tmp_path, {"svc": "ZZ_A=1\n"})
+    code, out = _run(monkeypatch, capsys, plain, live, tmp_path, "--check", "svc")
+    assert code == 2 and "could not find the keys this branch changed" in out
+
+
+def test_summary_reports_unchecked_key_count(tmp_path, monkeypatch, capsys):
+    in_scope = f"{sync_mod.SYNC_PREFIXES[0]}HARDENING_PROBE"
+    _, work = _repo(tmp_path, {"svc": f"{in_scope}=1\nZZ_A=1\nZZ_B=1\n", "other": "ZZ_C=1\nZZ_D=1\n",
+                               "no-live-env": "ZZ_E=1\n"})
+    live = _live(tmp_path, {"svc": f"{in_scope}=1\n", "other": "ZZ_C=1\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "svc")
+    assert code == 0
+    assert "No changes needed" not in out
+    assert ("Checked 1 keys in 1 services. Not checked: 5 keys in 3 services "
+            "(outside this run's services and keys). Name a service (add --all-keys for all its keys) to check it. "
+            "Of those, 1 services have a template but no live .env: no-live-env.") in out
+    # The "skip <svc>: no .env" note is a skip, not an update (it used to print under "Updated:").
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "svc", "no-live-env")
+    assert "Updated:" not in out and "Skipped:\n  skip no-live-env: no .env" in out
+    res = sync_file(live / "services" / "no-live-env" / ".env", work / "services" / "no-live-env" / ".env_example",
+                    dry_run=False, all_keys=True)
+    assert res.updated == [] and res.skipped == ["skip no-live-env: no .env"]
+
+
+def _branch_copy(tmp_path: Path, name: str, template: str) -> Path:
+    """A second 'worktree': its own copy of the script and its own template, so ROOT differs."""
+    root = tmp_path / name
+    (root / "scripts").mkdir(parents=True)
+    shutil.copy(SCRIPT, root / "scripts" / SCRIPT.name)
+    (root / "services" / "svc").mkdir(parents=True)
+    (root / "services" / "svc" / ".env_example").write_text(template)
+    return root
+
+
+def _cli(root: Path, live: Path, tmp_path: Path, *argv: str, env: dict | None = None) -> subprocess.Popen:
+    return subprocess.Popen(
+        [sys.executable, str(root / "scripts" / SCRIPT.name), *argv, "--env-root", str(live),
+         "--backup-dir", str(tmp_path / "bk"), "--lock-file", str(tmp_path / "env-sync.lock")],
+        env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1", **(env or {})},
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+
+
+def test_concurrent_runs_keep_both_additions(tmp_path):
+    live = _live(tmp_path, {"svc": "BASE=1\n"})
+    n = 6   # two is the contract; six makes a lost update far likelier if the lock ever breaks
+    roots = [_branch_copy(tmp_path, f"branch{i}", f"BASE=1\nZZ_NEW_{i}=v{i}\n") for i in range(n)]
+    procs = [_cli(r, live, tmp_path, "--all-keys", "svc") for r in roots]
+    outs = [p.communicate(timeout=60)[0] for p in procs]
+    assert all(p.returncode == 0 for p in procs), outs
+    final = sync_mod.parse_kv(_env(live, "svc"))
+    assert final["BASE"] == "1" and all(final[f"ZZ_NEW_{i}"] == f"v{i}" for i in range(n)), final
+    assert len(list((tmp_path / "bk").glob("svc.env.*"))) == n   # one backup per write, none overwritten
+
+
+def test_a_held_lock_makes_a_writing_run_wait_then_refuse(tmp_path):
+    live = _live(tmp_path, {"svc": "BASE=1\n"})
+    root = _branch_copy(tmp_path, "branch", "BASE=1\nZZ_NEW=1\n")
+    lock = tmp_path / "env-sync.lock"
+    with open(lock, "w") as fh:
+        fcntl.flock(fh, fcntl.LOCK_EX)
+        proc = _cli(root, live, tmp_path, "--all-keys", "svc", env={"ORION_ENV_SYNC_LOCK_WAIT_S": "0.3"})
+        out = proc.communicate(timeout=30)[0]
+    assert proc.returncode == 1 and "another env sync holds" in out
+    assert _env(live, "svc").read_text() == "BASE=1\n"
+
+
+def test_lifecycle_add_diverge_check_force_keys_check_restore(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"svc": "ZZ_KEEP=1\n"})
+    live = _live(tmp_path, {"svc": "ZZ_KEEP=1\n"})
+    template = work / "services" / "svc" / ".env_example"
+    template.write_text("ZZ_KEEP=1\nZZ_FEATURE_FLAG=on\n")              # the branch adds a key
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and "svc: ZZ_FEATURE_FLAG" in out
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_FEATURE_FLAG", "svc")   # add
+    assert code == 0 and sync_mod.parse_kv(_env(live, "svc"))["ZZ_FEATURE_FLAG"] == "on"
+    _env(live, "svc").write_text(_env(live, "svc").read_text().replace("ZZ_FEATURE_FLAG=on", "ZZ_FEATURE_FLAG=off"))
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")                       # diverged by hand
+    assert code == 1 and "FAIL branch key differs in the live .env:\n  svc: ZZ_FEATURE_FLAG" in out
+    pre_write = _env(live, "svc").read_bytes()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_FEATURE_FLAG", "svc")   # fix
+    assert code == 0, out
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    newest = sorted((tmp_path / "bk").glob("svc.env.*"))[-1]
+    shutil.copyfile(newest, _env(live, "svc"))                          # the printed restore: cp <backup> <live>
+    assert _env(live, "svc").read_bytes() == pre_write
+
+
+# --- review findings (2026-11-29) -------------------------------------------------------------
+
+
+def test_check_passes_a_branch_credential_key_the_host_filled_in(tmp_path, monkeypatch, capsys):
+    """Template ships ZZ_API_TOKEN empty; the operator pasted the real value. --force-keys refuses to
+    flatten it, so --check must not demand it either, or the check could never pass."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_API_TOKEN=\nZZ_DB_PASS=CHANGE_ME\n")
+    live = _live(tmp_path, {"svc": f"ZZ_OLD=1\nZZ_API_TOKEN={SECRET}\nZZ_DB_PASS=hunter2\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    assert SECRET not in out and "hunter2" not in out
+    _env(live, "svc").write_text("ZZ_OLD=1\nZZ_DB_PASS=hunter2\n")   # missing entirely: still a failure
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and "svc: ZZ_API_TOKEN" in out
+
+
+def test_an_indented_live_key_is_seen_and_never_duplicated(tmp_path):
+    svc = tmp_path / "svc"
+    svc.mkdir()
+    (svc / ".env_example").write_text("ZZ_A=new\n")
+    (svc / ".env").write_text("  ZZ_A=old\n")
+    res = sync_file(svc / ".env", svc / ".env_example", dry_run=False, all_keys=True)
+    assert res.updated == [] and any("ZZ_A" in d for d in res.diverged)
+    assert (svc / ".env").read_text() == "  ZZ_A=old\n"
+
+
+def test_dry_run_force_keys_reports_the_stale_branch_refusal(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": "ZZ_ALPHA=new\n"})
+    (up / "README.md").write_text("main moved on\n")
+    _g(up, "add", "-A")
+    _g(up, "commit", "-qm", "main moves")
+    live = _live(tmp_path, {"svc": "ZZ_ALPHA=old\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--dry-run", "--allow-untouched", "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 1 and "does not contain origin/main" in out and "ZZ_ALPHA=old" in _env(live, "svc").read_text()
+
+
+def test_override_is_logged_only_after_the_backup_succeeds(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": "ZZ_ALPHA=new\n"})
+    (up / "README.md").write_text("main moved on\n")
+    _g(up, "add", "-A")
+    _g(up, "commit", "-qm", "main moves")
+    live = _live(tmp_path, {"svc": "ZZ_ALPHA=old\n"})
+    monkeypatch.setenv("ORION_ALLOW_STALE_ENV_OVERWRITE", "1")
+    monkeypatch.setattr(sync_mod, "backup_env", lambda *a, **k: (_ for _ in ()).throw(OSError("disk full")))
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 1 and "Backup failed" in out
+    assert not (tmp_path / "bk" / "overrides.log").exists() and "ZZ_ALPHA=old" in _env(live, "svc").read_text()
+
+
+def test_a_failed_write_names_what_was_written_and_how_to_restore(tmp_path, monkeypatch, capsys):
+    _, work = _repo(tmp_path, {"a": "ZZ_ADD=1\n", "b": "ZZ_ADD=1\n"})
+    live = _live(tmp_path, {"a": "X=1\n", "b": "X=1\n"})
+    real = sync_mod.atomic_write
+
+    def flaky(path, text):
+        if path.parent.name == "b":
+            raise OSError("disk full")
+        real(path, text)
+
+    monkeypatch.setattr(sync_mod, "atomic_write", flaky)
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "a", "b")
+    assert code == 1 and "Write failed for b" in out and "Written before it: a." in out
+    assert out.count("restore: cp ") == 2 and _env(live, "b").read_text() == "X=1\n"
+
+
+def test_check_records_ok_only_on_a_pass_and_cannot_run_on_exit_2(tmp_path, monkeypatch, capsys):
+    """The draft-PR gate keys on these lines: `<utc> <branch> <head-sha> ok` only on exit 0."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    live = _live(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    log = tmp_path / "bk" / "check.log"
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    _g(work, "commit", "-qam", "new key")
+    head = _g(work, "rev-parse", "HEAD").strip()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and not log.exists()                         # a failure writes no line
+    _env(live, "svc").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    assert log.read_text().splitlines()[-1].split()[1:4] == ["feat/x", head, "ok"]
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    assert sync_mod.check_log_has_ok(head, log) and not sync_mod.check_log_has_ok("0" * 40, log)
+    _env(live, "svc").unlink()                                    # no live .env: cannot run
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 2 and log.read_text().splitlines()[-1].split()[3] == "cannot-run"
+    assert not sync_mod.check_log_has_ok("", log) and not sync_mod.check_log_has_ok(head, tmp_path / "absent.log")
+
+
+def test_a_pruned_backup_stays_gone_after_the_next_run(tmp_path, monkeypatch, capsys):
+    """Spec rollback section: a pruned backup must not come back (no sweep or sync resurrects it)."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_A=1\n"})
+    live = _live(tmp_path, {"svc": "B=1\n"})
+    bk = tmp_path / "bk"
+    bk.mkdir()
+    olds = [bk / f"svc.env.2020{m:02d}01T000000Z" for m in range(1, 13)] + \
+           [bk / f"svc.env.2021{m:02d}01T000000Z" for m in range(1, 13)] + \
+           [bk / f"svc.env.2022{m:02d}01T000000Z" for m in range(1, 7)]
+    for p in olds:   # exactly the cap
+        p.write_text("old")
+    assert len(olds) == sync_mod.BACKUP_KEEP
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0, out
+    assert not olds[0].exists()
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_A=1\nZZ_B=1\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0 and not olds[0].exists() and not olds[1].exists()
+    assert len([p for p in bk.iterdir() if p.name.startswith("svc.env.")]) == sync_mod.BACKUP_KEEP
+
+
+def test_check_with_uncommitted_template_edits_records_dirty_not_ok(tmp_path, monkeypatch, capsys):
+    """The ok line names HEAD; a pass that read uncommitted edits must not certify HEAD."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    live = _live(tmp_path, {"svc": "ZZ_OLD=1\nZZ_NEW=1\n"})
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0 and "uncommitted .env_example edits" in out
+    log = tmp_path / "bk" / "check.log"
+    head = _g(work, "rev-parse", "HEAD").strip()
+    assert log.read_text().split()[3] == "dirty" and not sync_mod.check_log_has_ok(head, log)
+    _g(work, "commit", "-qam", "new key")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    head = _g(work, "rev-parse", "HEAD").strip()
+    assert code == 0 and sync_mod.check_log_has_ok(head, log)
+
+
+def test_check_scoped_to_one_service_still_covers_every_template_the_branch_touched(tmp_path, monkeypatch, capsys):
+    """Orion's review of #4074, q3: naming services narrows the scope check only; branch keys are always compared."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n", "other": "ZZ_X=1\n"})
+    live = _live(tmp_path, {"svc": "ZZ_OLD=1\n", "other": "ZZ_X=1\n"})
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    _g(work, "commit", "-qam", "svc key")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "other")
+    assert code == 1 and "svc: ZZ_NEW" in out and not (tmp_path / "bk" / "check.log").exists()
+
+
+def test_force_keys_refuses_a_key_this_branch_did_not_change(tmp_path, monkeypatch, capsys):
+    """Orion's review of #4074, round 2 q1: naming a key is the decision only for keys this branch changed."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_ALPHA=new\nZZ_BETA=new\n"})
+    live = _live(tmp_path, {"svc": "ZZ_ALPHA=old\nZZ_BETA=old\n"})
+    before = _env(live, "svc").read_bytes()
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 1 and "did not change" in out and "svc: ZZ_ALPHA" in out
+    assert _env(live, "svc").read_bytes() == before and not (tmp_path / "bk").exists()
+    # A key this branch changed goes through without the flag.
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_ALPHA=newer\nZZ_BETA=new\n")
+    _g(work, "commit", "-qam", "alpha")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_ALPHA", "svc")
+    assert code == 0 and "ZZ_ALPHA=newer" in _env(live, "svc").read_text()
+    # --allow-untouched works and is logged.
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_BETA", "svc")
+    assert code == 0 and "ZZ_BETA=new" in _env(live, "svc").read_text()
+    log = (tmp_path / "bk" / "overrides.log").read_text()
+    assert "--allow-untouched\tsvc\tZZ_BETA" in log and "old" not in log
+
+
+class _ThreadLib:
+    def __init__(self, threads):
+        self.threads, self.replies = threads, []
+
+    def hooks_enabled(self):
+        return True
+
+    def pr_info(self, ref, **kw):
+        return {"number": 7, "headRefName": "feat/x"} if self.threads is not None else None
+
+    def threads_for_pr(self, number, **kw):
+        return self.threads or []
+
+    def session_id_from(self, payload):
+        return "manual"
+
+    def reply(self, thread_id, body, **kw):
+        self.replies.append((thread_id, body, kw.get("waiver")))
+
+
+def test_live_value_waiver_is_posted_to_orions_thread_with_names_not_values(tmp_path, monkeypatch, capsys):
+    """Orion's review of #4074, round 3 q1: an overwrite with a guard waived is posted where Orion reads."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_BETA=new\n"})
+    live = _live(tmp_path, {"svc": "ZZ_BETA=old_secretish\n"})
+    fake = _ThreadLib([{"thread_id": "t1", "pr_number": 7}])
+    monkeypatch.setattr(sync_mod, "_thread_lib", lambda: fake)
+    monkeypatch.setenv("ORION_SESSION_THREADS_HOOKS", "1")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_BETA", "svc")
+    assert code == 0 and "Posted to Orion's thread t1" in out
+    (tid, body, waiver), = fake.replies
+    assert tid == "t1" and waiver is True and "--allow-untouched on svc (ZZ_BETA)" in body
+    assert "old_secretish" not in body and "new" not in body.split("(ZZ_BETA)")[1]
+    # No PR yet: nothing posted, and the output says the ready gate will post it.
+    fake2 = _ThreadLib(None)
+    monkeypatch.setattr(sync_mod, "_thread_lib", lambda: fake2)
+    _env(live, "svc").write_text("ZZ_BETA=old\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--allow-untouched", "--force-keys", "ZZ_BETA", "svc")
+    assert code == 0 and not fake2.replies and "posts it to Orion when the PR is marked ready" in out
+
+
+def test_ok_line_names_host_and_env_root_and_a_scratch_root_does_not_certify(tmp_path, monkeypatch, capsys):
+    """Orion's review of #4074, round 2 q4: an ok minted against a made-up .env must not pass the gate."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    scratch = _live(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    code, out = _run(monkeypatch, capsys, work, scratch, tmp_path, "--check", "svc")
+    assert code == 0, out
+    log = tmp_path / "bk" / "check.log"
+    line = log.read_text().splitlines()[-1]
+    head = _g(work, "rev-parse", "HEAD").strip()
+    assert " host=" in line and line.endswith(f"env_root={scratch.resolve()}")
+    assert sync_mod.check_log_has_ok(head, log, env_root=scratch)
+    assert not sync_mod.check_log_has_ok(head, log, env_root=work)   # the gate asks for the primary checkout

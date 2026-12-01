@@ -38,7 +38,7 @@ from orion.memory.pages.fold import (  # noqa: F401 -- re-exported: page:juniper
     current_page_from_row, handle_map, misgendered_sentences, quote_is_open, quoted_spans, render_text,
     source_lines, split_sentences,
 )
-from orion.memory.pages.fold import length_rule
+from orion.memory.pages.fold import juniper_words, length_rule
 from orion.memory.pages import fold as _fold
 
 PAGE_JUNIPER = "page:juniper"
@@ -91,7 +91,7 @@ def sources_from_rows(person_rows: Iterable[Mapping[str, Any]],
         out.append(PageSource(
             ref=f"{PERSON_FACT_KIND}:{row['fact_id']}", kind=PERSON_FACT_KIND, text=text,
             label=f"People page, Juniper's own words about {name} ({category})",
-            when=_as_date(row.get("created_at"))))
+            when=_as_date(row.get("created_at")), juniper_words=juniper_words(PERSON_FACT_KIND, text)))
     episodes = [dict(r) for r in episode_rows if str(r.get("statement") or "").strip()]
     happened = [r for r in episodes if r.get("purpose") == "happened"]
     drop = {id(r) for r in happened[:-max_happened]} if max_happened >= 0 and len(happened) > max_happened else set()

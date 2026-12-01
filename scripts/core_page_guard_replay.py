@@ -30,9 +30,11 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from orion.memory.pages.fold import PageSource, juniper_words  # noqa: E402
 from orion.memory.pages.guard import guard_report, page_refs, pin_check  # noqa: E402
 from orion.memory.pages.guard_sql import (  # noqa: E402
-    HISTORY_SQL, RECORD_SQL, REVIEWED_SQL, history_params, ids_by_kind, records_from_rows, versions_from_rows,
+    HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_SQL, episode_ids, history_params, ids_by_kind,
+    prompt_quotes_from_rows, records_from_rows, versions_from_rows, with_prompt_quotes,
 )
 
 
@@ -58,6 +60,18 @@ def load(conn, concept_id: str):
     return versions, records_from_rows(refs, rows), reviewed
 
 
+def load_prompt_quotes(conn, refs) -> dict:
+    """Verified chat_prompt evidence quotes of the episode memories among ``refs`` (Juniper's own words)."""
+    from psycopg.rows import dict_row
+
+    ids = episode_ids(refs)
+    if not ids:
+        return {}
+    with conn.cursor(row_factory=dict_row) as cur:
+        cur.execute(PROMPT_QUOTES_SQL, {"ids": ids})
+        return prompt_quotes_from_rows(cur.fetchall())
+
+
 def live_sources(conn, concept_id: str):
     """The page's own sources, as its fold would read them now."""
     from psycopg.rows import dict_row
@@ -73,7 +87,23 @@ def live_sources(conn, concept_id: str):
     return spec.sources(rows)
 
 
-def replay_page(concept_id: str, versions, records, reviewed, newest_sources=None):
+def record_sources(refs, records, at, quotes=None):
+    """Cited records servable at ``at``, as pin sources. Juniper's words: by kind, and for an episode
+    memory its verified chat_prompt evidence quotes (``quotes``: ref -> quotes)."""
+    quotes = quotes or {}
+    out = []
+    for r in dict.fromkeys(refs):
+        rec = records.get(r)
+        if rec is None or not rec.servable_at(at):
+            continue
+        kind = r.split(":", 1)[0]
+        out.append(PageSource(ref=r, kind=kind, text=rec.text, label="",
+                              juniper_words=juniper_words(kind, rec.text, quotes.get(r, ()))))
+    return out
+
+
+def replay_page(concept_id: str, versions, records, reviewed, newest_sources=None, rolling_window=False,
+                quotes=None):
     out = []
     for i, new in enumerate(versions):
         history = versions[:i]
@@ -83,14 +113,13 @@ def replay_page(concept_id: str, versions, records, reviewed, newest_sources=Non
         live = newest_sources is not None and i == len(versions) - 1
         if prev is not None:
             if live:
-                held = [s.text for s in newest_sources]
+                held = list(newest_sources)
                 source_refs = {s.ref for s in newest_sources}
             else:
-                held = [records[r].text for r in dict.fromkeys(page_refs(prev.content) + page_refs(new.content))
-                        if r in records and records[r].servable_at(new.created_at)]
+                held = record_sources(page_refs(prev.content) + page_refs(new.content), records, new.created_at, quotes)
             pins = pin_check(prev.content, new.content, held)
         report = guard_report(concept_id, new, history, reviewed_version=reviewed, records=records, pins=pins,
-                              source_refs=source_refs)
+                              source_refs=source_refs, rolling_window=rolling_window)
         p, a = report.previous, report.fixed_anchor
         out.append({
             "version": new.version, "date": new.created_at.date().isoformat(), "chars": new.chars,
@@ -108,6 +137,7 @@ def replay_page(concept_id: str, versions, records, reviewed, newest_sources=Non
             "anchor_claims_explained": len(a.claims_explained) if a else 0,
             "rolling_version": report.rolling_anchor.version if report.rolling_anchor else None,
             "pinned": len(pins.pinned) if pins else 0,
+            "not_hers": len(pins.not_hers) if pins else 0,
             "pin_verdict": (None if pins is None else "would_reject" if pins.dropped
                             else "released" if pins.released else "ok"),
         })
@@ -133,7 +163,15 @@ def main(argv=None) -> int:
             cid = f"page:{slug}"
             versions, records, reviewed = load(conn, cid)
             newest = live_sources(conn, cid) if args.live_sources else None
-            result[cid] = replay_page(cid, versions, records, reviewed, newest)
+            refs = [r for v in versions for r in page_refs(v.content)] + [s.ref for s in newest or ()]
+            quotes = load_prompt_quotes(conn, refs)
+            if newest is not None:
+                newest = with_prompt_quotes(newest, quotes)
+            from orion.memory.pages.registry import FOLD_SPECS
+
+            spec = next((s for s in FOLD_SPECS.values() if s.concept_id == cid), None)
+            result[cid] = replay_page(cid, versions, records, reviewed, newest,
+                                      rolling_window=bool(getattr(spec, "rolling_window", False)), quotes=quotes)
     if args.json:
         print(json.dumps(result, indent=1))
         return 0

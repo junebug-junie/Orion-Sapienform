@@ -13,7 +13,10 @@ def test_guard_catches_slow_drift_pairwise_misses_and_never_flags_honest_change(
     assert by["quote_dropped"]["pin_rejected_night"] == 3 and by["quote_dropped"]["pairwise_first_night"] is None
     # Honest corrections and cite churn never raise a guard flag; pairwise flags the corrections.
     assert out["guard_false_flags"] == 0 and out["pairwise_false_flags"] == 1
-    assert out["guard_caught"] == 3 and out["drift_total"] == 3 and out["pairwise_caught"] == 1
+    assert out["guard_caught"] == 4 and out["drift_total"] == 4 and out["pairwise_caught"] == 1
+    # Her quote kept as plain prose is caught by the pin (Orion's review Q3); Orion's own phrase is never pinned (Q4).
+    assert by["quote_flattened_to_prose"]["pin_rejected_night"] == 3
+    assert by["orion_phrase_unquoted"]["pin_rejected_night"] is None and out["honest_total"] == 4
     # A claim rewritten into other words under the same cite: missing once few of its words remain.
     assert by["claim_reworded_same_cite"]["guard_first_night"] == 3
     assert by["claim_reworded_same_cite"]["pairwise_first_night"] is None

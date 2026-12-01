@@ -1,0 +1,132 @@
+"""Act surprisal replay (shared bet primitives Patch B, docs/superpowers/specs/2026-11-25-shared-bet-primitives-design.md
+Primitive 3, acceptance 3 and 4).
+
+Question: once close_act writes surprise_nats = -ln q(y) (q = the p the act stated at open, floored at 0.01) instead
+of the posterior KL, what does act surprise look like? Replays every graded act close of the last N days through the
+same function close_act uses (orion.grammar.act_ledger.act_surprise_nats with ACT_SURPRISE = "surprisal") and reports:
+
+  over_ln10    closes at or above Prime hunger's bar s >= ln 10 (stated chance of what happened <= 10 %), split
+               into misses and hits; Prime's own thought act (prime.infer) is listed apart, hunger never reads it
+  over_ln2     closes with s >= ln 2 and the families they come from (acceptance 3a: >= 1 % from >= 3 families)
+  families     per actor.verb: n, hits, mean surprisal, mean old KL, and for n >= 30 the mean excess (s - H) with its
+               standard error (acceptance 3b: within 2 SE of 0 reads calibrated, above reads stale or wrong)
+
+A graded close is one with an outcome row (close_act writes substrate_action_outcomes only for a graded close: void,
+unobservable and not_graded closes have none), a stated p and a 0/1 outcome. Read-only.
+
+Run:
+  PYTHONPATH=. python services/orion-sql-writer/evals/act_surprisal_replay.py            # bundled fixture
+  PYTHONPATH=. python services/orion-sql-writer/evals/act_surprisal_replay.py --live --days 7
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import subprocess
+import sys
+from collections import defaultdict
+from pathlib import Path
+from typing import Any, Iterable
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+
+from orion.grammar.act_ledger import ACT_SURPRISE_Q_FLOOR  # noqa: E402
+from orion.prediction.surprisal import bernoulli_entropy, bet_terms, outcome_surprisal  # noqa: E402
+
+LN10 = math.log(10.0)
+LN2 = math.log(2.0)
+MIN_FAMILY_N = 30
+
+LIVE_SQL = """
+SELECT coalesce(json_agg(json_build_object('actor', actor, 'verb', verb, 'predicted', predicted,
+  'value', outcome_value, 'kl', surprise_nats)), '[]')
+FROM grammar_acts
+WHERE closed_at > now() - make_interval(days => {days}) AND outcome_row_id IS NOT NULL
+  AND predicted IS NOT NULL AND outcome_value IN (0, 1)"""
+
+
+def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    fam: dict[str, dict[str, Any]] = defaultdict(lambda: {"n": 0, "hits": 0, "s": [], "kl": [], "excess": [], "var": []})
+    over10 = {"misses": 0, "hits": 0, "own_thought": 0, "families": defaultdict(int)}
+    over2_n = 0
+    over2_fams: set[str] = set()
+    n = 0
+    for r in rows:
+        hit = float(r["value"]) >= 1.0
+        p = float(r["predicted"])
+        s = outcome_surprisal(p, hit, ACT_SURPRISE_Q_FLOOR)
+        key = f"{r['actor']}.{r['verb']}"
+        f = fam[key]
+        f["n"] += 1
+        f["hits"] += int(hit)
+        f["s"].append(s)
+        if r.get("kl") is not None:
+            f["kl"].append(float(r["kl"]))
+        f["excess"].append(s - bernoulli_entropy(min(1.0, max(0.0, p))))
+        f["var"].append(bet_terms(p, hit, ACT_SURPRISE_Q_FLOOR).calm_var)
+        n += 1
+        if s >= LN2:
+            over2_n += 1
+            over2_fams.add(key)
+        if s >= LN10:
+            if key == "prime.infer":
+                over10["own_thought"] += 1
+            elif hit:
+                over10["hits"] += 1
+            else:
+                over10["misses"] += 1
+            over10["families"][key] += 1
+    families = {}
+    for key, f in sorted(fam.items(), key=lambda kv: -kv[1]["n"]):
+        out = {"n": f["n"], "hits": f["hits"], "mean_s": round(sum(f["s"]) / f["n"], 4),
+               "mean_kl": round(sum(f["kl"]) / len(f["kl"]), 4) if f["kl"] else None}
+        if f["n"] >= MIN_FAMILY_N:
+            # The SE is the calm one: under calibration each bet's excess has mean 0 and variance q(1-q)logit(q)^2
+            # (orion.prediction.surprisal.bet_terms), so mean excess / SE is the fold's z. A sample SE would read an
+            # all-hit family as wildly miscalibrated just because its excess never varies.
+            m = sum(f["excess"]) / f["n"]
+            se = math.sqrt(sum(f["var"])) / f["n"]
+            out["mean_excess"] = round(m, 4)
+            out["excess_se"] = round(se, 4)
+            out["reads"] = "calibrated" if abs(m) <= 2 * se else ("stale_or_wrong" if m > 0 else "underconfident")
+        families[key] = out
+    return {
+        "graded": n,
+        "over_ln10": {**over10, "families": dict(over10["families"])},
+        "over_ln2": {"n": over2_n, "share": round(over2_n / n, 4) if n else None, "families": len(over2_fams)},
+        "families": families,
+    }
+
+
+def live_rows(days: int) -> list[dict[str, Any]]:
+    sql = LIVE_SQL.format(days=int(days))
+    raw = subprocess.run(
+        ["docker", "exec", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-Atc",
+         "SET default_transaction_read_only = on; " + sql],
+        check=True, capture_output=True, text=True).stdout
+    return json.loads(raw.strip().splitlines()[-1])
+
+
+FIXTURE = [
+    {"actor": "actions.journal", "verb": "make", "predicted": 0.7, "value": 1, "kl": 0.001},
+    {"actor": "hub.retro_watch", "verb": "look", "predicted": 0.95, "value": 0, "kl": 0.02},
+    {"actor": "prime", "verb": "predict", "predicted": 0.12, "value": 1, "kl": 0.05},
+    {"actor": "prime", "verb": "infer", "predicted": 0.97, "value": 0, "kl": 0.01},
+]
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    ap.add_argument("--live", action="store_true")
+    ap.add_argument("--days", type=int, default=7)
+    args = ap.parse_args(argv)
+    rows = live_rows(args.days) if args.live else FIXTURE
+    print(json.dumps(summarize(rows), indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

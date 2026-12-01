@@ -32,17 +32,17 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
-import math
 import subprocess
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
+from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
 from orion.prime.hunger import SURPRISE_BAR_NATS, is_own_thought_act, pick_surprises
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 
-Q_FLOOR = 0.01  # Patch B: q floored at 0.01, so one miss is at most 4.6 nats
+Q_FLOOR = OUTCOME_Q_FLOOR  # Patch B: q floored at 0.01, so one miss is at most 4.6 nats
 LOOKBACK = timedelta(hours=24)  # services/orion-durable-runs/app/main.py HUNGER_SURPRISE_LOOKBACK_HOURS
 READ_EVERY = timedelta(minutes=5)
 OWN_KINDS = frozenset({"prime_thought"})  # organs.yaml: prime's temporal_sources
@@ -63,8 +63,7 @@ WHERE source_kind = 'prediction_surprise' AND surprise_nats IS NOT NULL
 
 def act_surprisal(predicted: float, value: float) -> float:
     """Patch B's act surprise: -ln q(y), q = the p the act stated at open, floored at Q_FLOOR."""
-    q = float(predicted) if float(value) >= 1.0 else 1.0 - float(predicted)
-    return -math.log(max(q, Q_FLOOR))
+    return outcome_surprisal(predicted, float(value) >= 1.0, Q_FLOOR)
 
 
 def act_kinds(actor: str, verb: str, object_ref: str) -> list[str]:

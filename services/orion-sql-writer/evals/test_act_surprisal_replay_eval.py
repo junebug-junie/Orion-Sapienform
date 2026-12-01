@@ -1,0 +1,38 @@
+"""The act surprisal replay counts what Prime hunger's ln 10 bar would see (shared bet primitives Patch B)."""
+from __future__ import annotations
+
+import math
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import act_surprisal_replay as replay  # noqa: E402
+
+
+def test_fixture_counts_misses_hits_and_own_thought_apart():
+    out = replay.summarize(replay.FIXTURE)
+    assert out["graded"] == 4
+    # retro_watch missed at 0.95 (-ln 0.05 = 3.0), prime.predict hit at 0.12 (2.1), prime.infer missed at 0.97 (3.5).
+    assert out["over_ln10"]["misses"] == 1 and out["over_ln10"]["hits"] == 0 and out["over_ln10"]["own_thought"] == 1
+    assert out["over_ln2"]["n"] == 3 and out["over_ln2"]["families"] == 3
+    assert out["families"]["hub.retro_watch.look"]["mean_s"] == round(-math.log(0.05), 4)
+
+
+def test_a_confident_unlikely_hit_passes_the_bar():
+    rows = [{"actor": "prime", "verb": "predict", "predicted": 0.05, "value": 1, "kl": None}]
+    assert replay.summarize(rows)["over_ln10"]["hits"] == 1
+
+
+def test_all_hit_family_at_its_stated_p_is_not_read_as_miscalibrated():
+    # 40 hits at p = 0.98: excess is a constant -0.08, but under calibration a 0.98 bet misses 1 in 50, so 40 hits
+    # is ordinary. The calm SE (not the sample SE, which is 0 here) must say so.
+    rows = [{"actor": "d", "verb": "ask", "predicted": 0.98, "value": 1, "kl": 0.0} for _ in range(40)]
+    assert replay.summarize(rows)["families"]["d.ask"]["reads"] == "calibrated"
+
+
+def test_calibrated_family_reads_calibrated():
+    # 40 bets at p = 0.5, half hit: excess is exactly 0.
+    rows = [{"actor": "a", "verb": "make", "predicted": 0.5, "value": i % 2, "kl": 0.1} for i in range(40)]
+    fam = replay.summarize(rows)["families"]["a.make"]
+    assert fam["mean_excess"] == 0.0 and fam["reads"] == "calibrated"

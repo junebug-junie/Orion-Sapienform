@@ -200,3 +200,27 @@ def test_v1_reader_model_rejects_v2_fields_which_is_why_producers_wait():
 
     with pytest.raises(ValidationError):
         ActCostV1.model_validate({"seconds": 1.0, "gpu_slot_s_by_lane": {"fast": 1.0}})
+
+
+# --- shared bet primitives Patch B: act surprise is -ln q(y) -----------------------------------------------
+
+
+def test_act_surprise_is_the_surprisal_of_the_stated_p():
+    import math
+
+    from orion.grammar import act_ledger
+
+    assert act_ledger.ACT_SURPRISE == "surprisal" and act_ledger.ACT_SURPRISE_Q_FLOOR == 0.01
+    assert act_ledger.act_surprise_nats(0.9, 1.0, kl_nats=0.3) == (-math.log(0.9), "surprisal")
+    s, kind = act_ledger.act_surprise_nats(0.9, 0.0, kl_nats=0.3)
+    assert s == pytest.approx(-math.log(0.1)) and kind == "surprisal"
+    # Floor: one miss costs at most -ln 0.01 = 4.6 nats; the floor is below only, so a sure hit costs 0.
+    assert act_ledger.act_surprise_nats(1.0, 0.0, kl_nats=0.3)[0] == -math.log(0.01)
+    assert act_ledger.act_surprise_nats(1.0, 1.0, kl_nats=0.3)[0] == 0.0
+
+
+def test_kl_path_still_exists_when_act_surprise_is_not_surprisal(monkeypatch):
+    from orion.grammar import act_ledger
+
+    monkeypatch.setattr(act_ledger, "ACT_SURPRISE", "kl")
+    assert act_ledger.act_surprise_nats(0.9, 0.0, kl_nats=0.3) == (0.3, "kl")

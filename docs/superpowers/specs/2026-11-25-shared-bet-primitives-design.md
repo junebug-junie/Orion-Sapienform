@@ -431,3 +431,22 @@ Built as designed, with one addition and one file name change.
 - **Replay result (5 whole weeks, 10-26..11-30, ln 10 bar, cap 10):** 21, 4, 11, 1 and 26 candidates a week, all
   `action_outcome`. Bursts by family: `actions.journal.make` 11 of 21 (10-26 week), `hub.retro_watch.look` 19 of 26
   (11-23 week). The cap was full on 384 of 10,081 reads, and no row over the bar was ever left out (`missed = 0`).
+
+
+## Build notes: Patch B (2026-12-01)
+
+Built as designed. Stacked on B0 (#4086).
+
+- `close_act` writes `surprise_nats = -ln q(y)` for a graded close, from the code constant `ACT_SURPRISE = "surprisal"`
+  (`orion/grammar/act_ledger.py`), and `surprise_kind` on `grammar_acts` and `substrate_action_outcomes`. The
+  math is one shared function, `orion.prediction.surprisal.outcome_surprisal`; the B0 replay now imports it too.
+  The floor is below only: q(y) is raised to 0.01, so a miss costs at most 4.6 nats and a sure hit costs 0.
+- Ungraded closes (void, unobservable, not_graded) and the output_used "I made it" deferral write neither column.
+  Acceptance 8 ("every new act row has surprise_kind") is read as every graded row.
+- The migration's REQUIRED-BY header now names `orion-sql-writer` too: every close names the column, so the writer
+  must not start before it exists. Live 12-01: the column does not exist yet.
+- **7-day replay** (`services/orion-sql-writer/evals/act_surprisal_replay.py --live --days 7`, 12-01 11:21Z, 2,129
+  graded closes): 20 closes reach s >= ln 10, 17 misses and 3 hits. The design's replay said 12 and 0. The 3 hits are
+  `hub.retro_commentary.say` lines stated at 0.088-0.092 that Juniper engaged with; the bar treats an unlikely hit as
+  news, as intended. Misses: `hub.retro_watch.look` 12, `durable.session_roundup.ask` 3, `durable.pr_field_note.make` 2.
+  Acceptance 3a: 275 closes (12.9%) reach ln 2, from 14 families.

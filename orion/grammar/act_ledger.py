@@ -28,9 +28,17 @@ This module is the writer side, called by orion-sql-writer:
 
 Two notions of "how wrong" live on a closed act, on purpose: ``error`` is the
 outcome minus the ``predicted`` stamped at OPEN (what the act expected when it
-started), while ``surprise_nats`` and the posterior update use the belief current
-at CLOSE (the conjugate update must start from the latest belief). For long
-horizons (outreach, 10 h) the two beliefs can differ.
+started), while the posterior update uses the belief current at CLOSE (the
+conjugate update must start from the latest belief). For long horizons
+(outreach, 10 h) the two beliefs can differ.
+
+``surprise_nats`` is set by ACT_SURPRISE (shared bet primitives Patch B,
+docs/superpowers/specs/2026-11-25-shared-bet-primitives-design.md Primitive 3):
+"surprisal" is -ln q(y), q = the p the act stated at open (``predicted``),
+floored at 0.01; "kl" is the old Bayesian KL of the posterior update. Each
+graded close writes which one in ``surprise_kind`` on grammar_acts and
+substrate_action_outcomes. A close that is not graded (void, unobservable,
+not_graded) has neither.
 
 All SQL is plain ``text()`` so the module runs on any SQLAlchemy session or
 connection; the caller owns the transaction.
@@ -53,6 +61,7 @@ from orion.autonomy.prediction import (
     score_act_outcome,
 )
 from orion.autonomy.contrast import baseline_bin
+from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
 from orion.regulation.juniper_turns import JUNIPER_INGRESS_PREDICATE, JUNIPER_TURN_PREDICATE
 from orion.schemas.grammar import ActCostV2, ActExpectV1, ActOutcomeV1, ActV1, GrammarEventV1
 from orion.grammar.act_cost_ids import (
@@ -92,6 +101,20 @@ from orion.grammar.reply_base_rate import applies as reply_base_rate_applies
 logger = logging.getLogger("orion.grammar.act_ledger")
 
 ACT_EVENT_KINDS = frozenset({"act_opened", "act_closed"})
+
+# What a graded act close writes as surprise_nats (shared bet primitives Patch B). A code constant, not an env
+# flag, so no two closers can disagree; rollback is a one-line revert to "kl".
+#   "surprisal": -ln q(y), q = the p stated at open, floored at OUTCOME_Q_FLOOR (one miss <= 4.6 nats).
+#   "kl":        the Bayesian KL of the effect-posterior update (orion.autonomy.prediction.bayesian_surprise_nats).
+ACT_SURPRISE = "surprisal"
+ACT_SURPRISE_Q_FLOOR = OUTCOME_Q_FLOOR
+
+
+def act_surprise_nats(predicted: float, value: float, kl_nats: float) -> tuple[float, str]:
+    """(surprise_nats, surprise_kind) for one graded close under ACT_SURPRISE."""
+    if ACT_SURPRISE == "surprisal":
+        return outcome_surprisal(predicted, value >= 1.0, ACT_SURPRISE_Q_FLOOR), "surprisal"
+    return kl_nats, "kl"
 
 # How long past its horizon a producer-reported act may still be closed by its
 # producer before the resolver records it as not produced. Covers bus + writer
@@ -616,6 +639,7 @@ def close_act(
         note = f"late:{(observed_at - horizon_at).total_seconds():.0f}s {note}"
     error = None
     nats = None
+    surprise_kind = None
     outcome_row_id = None
     exp = act.expect
     # A camera ask Orion withdrew (attention patch 4a) is not a grade: no outcome row, no posterior update.
@@ -637,7 +661,8 @@ def close_act(
         kind = act_dispatch_kind(act.verb)
         prior = _load_posterior_for_update(conn, kind, act.actor, exp.signal_id)
         predicted = predicted_at_open if predicted_at_open is not None else prior.mean
-        posterior, nats, _ = score_act_outcome(prior, value)
+        posterior, kl_nats, _ = score_act_outcome(prior, value)
+        nats, surprise_kind = act_surprise_nats(predicted, value, kl_nats)
         error = value - predicted
         if exp.direction == "increase":
             upheld = value == 1.0
@@ -654,7 +679,7 @@ def close_act(
                     dispatch_kind, target_id, signal_id, direction,
                     arm, baseline_bin, frame_dispatch_count,
                     observed_at, baseline, observed_after, observed_delta,
-                    predicted_delta, prediction_error, surprise_nats,
+                    predicted_delta, prediction_error, surprise_nats, surprise_kind,
                     posterior_mean, posterior_variance, posterior_n,
                     co_predictors, latency_ms, claim_upheld
                 ) VALUES (
@@ -662,7 +687,7 @@ def close_act(
                     :dispatch_kind, :target_id, :signal_id, :direction,
                     'dispatched', :baseline_bin, 1,
                     :observed_at, :baseline, :value, :delta,
-                    :predicted, :error, :nats,
+                    :predicted, :error, :nats, :surprise_kind,
                     :pm, :pv, :pn,
                     0, :latency_ms, :upheld
                 )
@@ -686,6 +711,7 @@ def close_act(
                 "predicted": predicted,
                 "error": error,
                 "nats": nats,
+                "surprise_kind": surprise_kind,
                 "pm": posterior.mean,
                 "pv": posterior.variance,
                 "pn": posterior.n,
@@ -733,7 +759,7 @@ def close_act(
             """
             UPDATE grammar_acts SET
                 outcome_value = :value, outcome_source = :source, outcome_note = :note,
-                error = :error, surprise_nats = :nats, outcome_row_id = :row_id,
+                error = :error, surprise_nats = :nats, surprise_kind = :surprise_kind, outcome_row_id = :row_id,
                 closed_at = :closed_at, close_event_id = :close_event_id,
                 cost_json = COALESCE(CAST(:cost_json AS jsonb), cost_json),
                 updated_at = :now
@@ -746,6 +772,7 @@ def close_act(
             "note": note[:500],
             "error": error,
             "nats": nats,
+            "surprise_kind": surprise_kind,
             "row_id": outcome_row_id,
             "closed_at": observed_at,
             "close_event_id": close_event_id,

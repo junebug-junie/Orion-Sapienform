@@ -159,9 +159,9 @@ Run the replay eval. Ship the discount (flip `GOAL_FAILURE_DISCOUNT_SHADOW` to F
 
 ### Issues
 
-- Opened: see the PR description (verify-live ticket for the 7-day shadow check).
+- Opened: #4107 (verify-live: verdicts land live, then the go / no-go call on the shadow discount).
 - Closed: none.
 
 ## PR link
 
-(filled in after `gh pr create`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4106

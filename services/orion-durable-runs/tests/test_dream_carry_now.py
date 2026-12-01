@@ -148,24 +148,14 @@ def test_flag_off_reads_nothing():
     assert all(not r.now for r in dream.calls if r.step == "text")
 
 
-def test_runtime_wiring_follows_the_flag_and_reads_as_an_inspection_read(monkeypatch):
-    """The wired read names the carry (dream_carry:<run>) and passes since=, so the server stores it with
-    advances_cursor=false: a carry never moves the dream organ's cursor, which dream.day reads from."""
+def _runtime(enabled=True, last=None):
     from types import SimpleNamespace
 
+    return SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=enabled), now=lambda: AT, pool=object())
+
+
+def _mock_http(monkeypatch, seen):
     import httpx
-
-    from app.admission_runtime import AdmissionRuntime
-    from app.dream_carry_graph import NOW_LOOKBACK
-
-    clock = lambda: AT  # noqa: E731
-    on = AdmissionRuntime._carry_now_deps(SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=True),
-                                                          now=clock))
-    off = AdmissionRuntime._carry_now_deps(SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=False),
-                                                           now=clock))
-    assert set(on) == {"read_now", "close_now"} and off == {}
-
-    seen = []
 
     def handler(request):
         seen.append(request)
@@ -175,13 +165,76 @@ def test_runtime_wiring_follows_the_flag_and_reads_as_an_inspection_read(monkeyp
 
     real = httpx.AsyncClient
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
-    view = asyncio.run(on["read_now"](RUN))
-    assert view.shown_id == "shown-1"
+
+
+def test_runtime_wiring_follows_the_flag_and_reads_as_an_inspection_read(monkeypatch):
+    """The wired read names the carry (dream_carry:<run>) and passes since=, so the server stores it with
+    advances_cursor=false: a carry never moves the dream organ's cursor, which dream.day reads from."""
+    from app import dream_day_store as store
+    from app.admission_runtime import AdmissionRuntime
+    from app.dream_carry_graph import NOW_LOOKBACK
+
+    async def no_last(pool):
+        return None
+
+    monkeypatch.setattr(store, "last_carry_read", no_last)
+    on = AdmissionRuntime._carry_now_deps(_runtime())
+    assert set(on) == {"read_now", "close_now"} and AdmissionRuntime._carry_now_deps(_runtime(False)) == {}
+    seen = []
+    _mock_http(monkeypatch, seen)
+    assert asyncio.run(on["read_now"](RUN)).shown_id == "shown-1"
     params = dict(seen[0].url.params)
     assert params["organ"] == "dream" and params["run_ref"] == f"dream_carry:{RUN}"
     assert datetime.fromisoformat(params["since"]) == AT - NOW_LOOKBACK
     asyncio.run(on["close_now"]("shown-1", [], now_run_ref(RUN)))
     assert seen[1].method == "POST" and seen[1].url.path == "/temporal-self/now/use"
+
+
+def test_a_carry_reads_from_the_previous_closed_carry_read(monkeypatch):
+    """Orion's review q7: consecutive carries must not be shown the same top items. since = the later of 24 h ago
+    and the previous closed carry read; a store failure falls back to the 24 h window."""
+    from app import dream_day_store as store
+    from app.admission_runtime import AdmissionRuntime
+    from app.dream_carry_graph import NOW_LOOKBACK
+
+    last = AT - timedelta(hours=7)
+
+    async def recent(pool):
+        return last
+
+    async def broken(pool):
+        raise RuntimeError("db down")
+
+    seen = []
+    _mock_http(monkeypatch, seen)
+    monkeypatch.setattr(store, "last_carry_read", recent)
+    asyncio.run(AdmissionRuntime._carry_now_deps(_runtime())["read_now"](RUN))
+    assert datetime.fromisoformat(dict(seen[-1].url.params)["since"]) == last
+    monkeypatch.setattr(store, "last_carry_read", broken)
+    asyncio.run(AdmissionRuntime._carry_now_deps(_runtime())["read_now"](RUN))
+    assert datetime.fromisoformat(dict(seen[-1].url.params)["since"]) == AT - NOW_LOOKBACK
+
+
+def test_an_old_orion_dream_refusing_the_now_costs_no_carry():
+    """Orion's review q1: durable-runs deployed before orion-dream. The old orion-dream answers hop 0 terminal
+    (invalid_request, extra field `now`). The carry asks for hop 0 again without the now and makes every hop; the
+    read is never closed (its model never saw it)."""
+    now = Now()
+    refusal = ("terminal", {"reason": "invalid_request: 1 validation error for DreamCarryStepRequestV1\nnow\n  "
+                                      "Extra inputs are not permitted"})
+    dream = Dream(text=[refusal, ("done", {})])
+    result = _run(dream, now)
+    assert result["status"] == "completed" and len(result["hops"]) == 6 and result["dream_id"] == "dream-42"
+    hop0 = [r for r in dream.calls if r.step == "text" and r.hop_index == 0]
+    assert len(hop0) == 2 and hop0[0].now and not hop0[1].now
+    assert result["now_status"] == "refused" and now.closes == []
+
+
+def test_a_terminal_hop_zero_for_another_reason_still_stops():
+    now = Now()
+    dream = Dream(text=[("terminal", {"reason": "reply_unparseable x3 at hop 0"})])
+    result = _run(dream, now)
+    assert len([r for r in dream.calls if r.step == "text"]) == 1 and now.closes == []
 
 
 def test_the_day_dream_read_still_uses_its_cursor(monkeypatch):
@@ -209,3 +262,33 @@ def test_settings_ship_the_flag_on():
     assert Settings.model_fields["dream_carry_now_enabled"].default is True
     env = (Path(__file__).parents[1] / ".env_example").read_text()
     assert "DREAM_CARRY_NOW_ENABLED=true" in env
+
+
+def test_last_carry_read_reads_only_closed_carry_reads():
+    from app import dream_day_store as store
+
+    seen = []
+
+    class Conn:
+        async def execute(self, sql, params):
+            seen.append((sql, params))
+
+            class R:
+                async def fetchone(self_inner):
+                    return {"at": datetime(2026, 12, 1, 7, 0)}
+            return R()
+
+    class Pool:
+        def connection(self):
+            class Ctx:
+                async def __aenter__(self_inner):
+                    return Conn()
+
+                async def __aexit__(self_inner, *a):
+                    return False
+            return Ctx()
+
+    at = asyncio.run(store.last_carry_read(Pool()))
+    assert at == datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc)
+    sql, params = seen[0]
+    assert "closed_at IS NOT NULL" in sql and "dream!_carry:%%" in sql and params == {"o": "dream"}

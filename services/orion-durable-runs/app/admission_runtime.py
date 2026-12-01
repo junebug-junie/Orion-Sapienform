@@ -458,9 +458,19 @@ class AdmissionRuntime:
         from app import dream_day_store as store
         from app.dream_carry_graph import NOW_LOOKBACK, now_run_ref
 
-        # An explicit since= read: it never moves the dream organ's cursor, which dream.day reads from.
-        return {"read_now": lambda run_id: store.read_now(run_id, run_ref=now_run_ref(run_id),
-                                                          since=self.now() - NOW_LOOKBACK),
+        async def read_now(run_id: str):
+            # An explicit since= read: it never moves the dream organ's cursor, which dream.day reads from. since is
+            # the later of 24 h ago and the previous closed carry read, so carries do not repeat each other's items.
+            since = self.now() - NOW_LOOKBACK
+            try:
+                last = await store.last_carry_read(self.pool)
+            except Exception:  # noqa: BLE001 -- no previous read known: the 24 h window
+                last = None
+            if last is not None and last > since:
+                since = last
+            return await store.read_now(run_id, run_ref=now_run_ref(run_id), since=since)
+
+        return {"read_now": read_now,
                 "close_now": lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref)}
 
     def _dream_day_judge(self, runner):

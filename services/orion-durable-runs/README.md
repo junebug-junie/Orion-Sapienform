@@ -356,9 +356,12 @@ hop stage: retry_wait -> same stage;  deadline / terminal -> finish_dream (parti
   submit dedupes on the deterministic child run id.
 - **Orion's now** (#3972, `DREAM_CARRY_NOW_ENABLED`, default true): just before hop 0 the carry reads
   `GET /temporal-self/now?organ=dream` once (`app/dream_day_store.py read_now`, `reader_run_ref
-  dream_carry:<run_id>`, `since` = 24 h ago) and checkpoints `now_shown_id` and the items. The explicit
-  `since` makes it an inspection read: it never moves the dream organ's cursor, so carries never shrink
-  dream.day's window. Hop 0 alone is shown the items; its `now_cites` are checkpointed, kept to the shown
+  dream_carry:<run_id>`, `since` = the later of 24 h ago and the previous closed carry read) and checkpoints
+  `now_shown_id` and the items. The explicit `since` makes it an inspection read: it never moves the dream
+  organ's cursor, so carries never shrink dream.day's window, and consecutive carries are not shown the same items
+  (`evals/dream_carry_now_live_read.py`, read-only). An orion-dream older than #3972 refuses `now`
+  (`invalid_request`): hop 0 is asked again without it (`dream_carry_now_refused_by_orion_dream`,
+  `now_status=refused`, read never closed), so deploy order costs no carry. Hop 0 alone is shown the items; its `now_cites` are checkpointed, kept to the shown
   ids. When the run ends at finish (done, terminal, or past its grace), the cites (possibly none) go to
   `POST /temporal-self/now/use` (`record_cites`, citing ref `dream_carry:<run_id>`), which closes the read.
   A read whose hop 0 never came back stays open. The now unavailable -> the carry runs as before; a failed

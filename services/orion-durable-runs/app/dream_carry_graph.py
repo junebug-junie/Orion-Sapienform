@@ -29,14 +29,16 @@ Contract: orion/schemas/dream_carry.py.
   that made no hop at all has nothing to write and fails instead (no empty dream).
 * Hops already in the checkpoint are never redone: the next hop index is ``len(hops)``.
 * **Orion's now** (#3972, ``DREAM_CARRY_NOW_ENABLED``): ``next_hop`` reads GET /temporal-self/now?organ=dream once,
-  just before hop 0 is requested (``reader_run_ref = dream_carry:<run_id>``, an explicit ``since`` of NOW_LOOKBACK:
+  just before hop 0 is requested (``reader_run_ref = dream_carry:<run_id>``, an explicit ``since``: the later of
+  NOW_LOOKBACK ago and the previous closed carry read, so carries do not repeat each other;
   an inspection read that never moves the dream organ's cursor, so carries never shrink dream.day's window), and
   checkpoints ``now_shown_id`` and the items. Hop 0's request carries the items; its result's ``now_cites`` (kept
   again to the shown ids) are checkpointed. When the run ends at finish (done, terminal or past its grace), the
   cites (possibly none) are posted to /temporal-self/now/use, which closes the read. Only a run whose hop 0 came
   back closes (the model answered having seen the now); otherwise the read stays open ("shown, never closed").
   A crash between the GET and the checkpoint re-reads: the first row stays open (rare, harmless to any cursor).
-  The now unavailable -> the carry runs as before; a failed close never fails the run.
+  The now unavailable -> the carry runs as before; a failed close never fails the run. An orion-dream older than
+  #3972 refuses ``now`` (invalid_request): hop 0 is asked again without it (now_status=refused, never closed).
 """
 from __future__ import annotations
 
@@ -77,8 +79,12 @@ logger = logging.getLogger("orion-durable-runs.dream_carry")
 
 # The reader_run_ref / citing_ref prefix of a carry's read of the now (#3972).
 NOW_RUN_REF_PREFIX = "dream_carry"
-# How far back a carry's now looks (the endpoint's own default window for a reader with no cursor).
+# How far back a carry's now looks at most (the endpoint's own default window for a reader with no cursor). A carry
+# reads from the later of this and its previous closed carry read (app/admission_runtime.py _carry_now_deps), so
+# consecutive carries are shown what is new since the last one, not the same day's top items again.
 NOW_LOOKBACK = timedelta(hours=24)
+# orion-dream's answer to a request it cannot validate (app/carry_listener.py _invalid_result).
+INVALID_REQUEST = "invalid_request"
 
 # How often a waiting image hop re-reads its child's terminal fact (one indexed row read).
 CHILD_POLL_SEC = 30.0
@@ -173,7 +179,8 @@ class DreamCarryState(TypedDict, total=False):
     dream_id: str | None
     started_at: str | None
     finished_at: str | None
-    # Orion's now (#3972): read once before hop 0, carried to finish. now_status: ok | unavailable.
+    # Orion's now (#3972): read once before hop 0, carried to finish. now_status: ok | unavailable | refused
+    # (an orion-dream older than #3972 refused the field; hop 0 asked again without it, read never closed).
     now_status: str | None
     now_shown_id: str | None
     now_items: list        # DreamDayNowItemV1 dumps, what hop 0 is shown
@@ -366,7 +373,7 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
         shown read. Closes it. Only when hop 0 came back (the model answered having seen the now); otherwise the read
         stays open. Never raises: a failed close is recorded, never a failed run."""
         shown_id = state.get("now_shown_id")
-        if carry.close_now is None or not shown_id or state.get("now_closed"):
+        if carry.close_now is None or not shown_id or state.get("now_closed") or state.get("now_status") != "ok":
             return {}
         if not any((h or {}).get("index") == 0 and (h or {}).get("kind") == "text" for h in state.get("hops") or []):
             return {}
@@ -483,6 +490,14 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
             return retry(state, "resource_request", result.reason or "retry", result.retry_after_sec,
                          **released, **calls)
         released = await admission.release(state, "terminal")
+        if idx == 0 and state.get("now_items") and str(result.reason or "").startswith(INVALID_REQUEST):
+            # An orion-dream that predates #3972 (extra="forbid") refuses the `now` field. Ask for hop 0 again
+            # without it, so a durable-runs deployed first never costs a sleep its carry. The read stays open
+            # (the model never saw it) and is never closed (now_status != "ok").
+            logger.warning("dream_carry_now_refused_by_orion_dream run=%s reason=%s: hop 0 asked again without the now",
+                           state["run_id"], str(result.reason)[:200])
+            return retry(state, "resource_request", f"now_refused: {result.reason}", MIN_BACKOFF_SEC,
+                         **released, **calls, now_status="refused", now_items=[], now_cites=[])
         return {**released, **calls, **_stop(f"text hop {idx}: {result.reason or 'terminal'}")}
 
     # --- image hop: a child reverie.visual run, nothing held -------------------------------------

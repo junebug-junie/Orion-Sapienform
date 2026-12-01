@@ -137,3 +137,47 @@ def test_local_normalize_cite_matches_the_temporal_self_one():
     assert EXPERIENCE_PREFIX == ts_now.EXPERIENCE_PREFIX
     for raw in ["experience:a:b", "[experience:a:b]", " a:b ", "[ experience:x ]", "", None]:
         assert normalize_cite(raw) == ts_now.normalize_cite(raw)
+
+
+def test_an_echoed_label_reaches_the_published_dream_without_its_tag():
+    """Orion's review q6: the model may echo a now label into its passage. Labels are code-written (at most 200
+    characters, orion.temporal_self.now.now_label); what the published dream may carry is that text, never a tag."""
+    from app.carry import FinishLedger, handle_finish, handle_text
+
+    label = NOW[1].label
+
+    async def llm(prompt, lease, timeout):
+        return json.dumps({"passage": f"I dreamed: {label} [experience:{NOW[1].event_id}].",
+                           "image_prompt": "a desk lamp", "cites": [NOW[1].event_id]})
+
+    text = asyncio.run(handle_text(_req(now=NOW), llm))
+    published = []
+
+    async def publish(dream):
+        published.append(dream)
+
+    image = DreamCarryHopV1(kind="image", index=1, sha256="a" * 64, caption="a lamp")
+    fin = DreamCarryStepRequestV1(run_id="dream-carry-run1", correlation_id="c-2", step="finish",
+                                  brief=DreamCarryBriefV1(trigger_id="manual:x"), hops=[text.hop, image])
+    assert asyncio.run(handle_finish(fin, publish, FinishLedger())).status == "done"
+    narrative = published[0].narrative
+    assert label in narrative and "experience:" not in narrative and NOW[1].event_id not in narrative
+
+
+def test_no_outside_model_path_reads_published_dreams():
+    """A carried dream can now quote now labels, so dreams inherit the now's rule: local models only
+    (orion/temporal_self/tests/test_now_privacy_boundary.py). None of the modules that build an outside-model
+    prompt may read the dreams table or the dream readers."""
+    import ast
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[3]
+    src = (repo / "orion/temporal_self/tests/test_now_privacy_boundary.py").read_text()
+    tree = ast.parse(src)
+    modules = next(ast.literal_eval(n.value) for n in tree.body
+                   if isinstance(n, ast.Assign) and getattr(n.targets[0], "id", "") == "OUTSIDE_MODEL_MODULES")
+    assert modules
+    markers = ("FROM dreams", "from dreams", "introspect_dreams", "dream_routes", "/dreams", "dream_search")
+    for rel in modules:
+        text = (repo / rel).read_text()
+        assert not [m for m in markers if m in text], rel

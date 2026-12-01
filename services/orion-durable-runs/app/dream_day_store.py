@@ -149,6 +149,21 @@ async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[s
         return TemporalNowV1.model_validate(resp.json())
 
 
+LAST_CARRY_READ_SQL = """
+SELECT max(shown_at) AS at FROM experience_shown
+ WHERE reader_organ = %(o)s AND reader_run_ref LIKE 'dream!_carry:%%' ESCAPE '!' AND closed_at IS NOT NULL
+"""
+
+
+async def last_carry_read(pool: Any) -> Optional[datetime]:
+    """The newest CLOSED dream.carry read's cut-off (#3972): the next carry reads from here, so consecutive carries
+    are not shown the same experiences. None when there is none."""
+    async with pool.connection() as conn:
+        row = await (await conn.execute(LAST_CARRY_READ_SQL, {"o": ORGAN})).fetchone()
+    at = (row or {}).get("at") if isinstance(row, dict) else (row[0] if row else None)
+    return at if at is None or at.tzinfo else at.replace(tzinfo=timezone.utc)
+
+
 async def record_cites(shown_id: str, cites: list[str], citing_ref: str, *, base_url: str = SELF_URL) -> dict[str, Any]:
     """The run's cites (possibly none), checked by ``record_use`` against the shown row (the use endpoint). The post
     closes the read (#3498)."""

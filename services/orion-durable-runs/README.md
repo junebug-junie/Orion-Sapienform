@@ -599,8 +599,13 @@ bucket's first round and `session-roundup-<utc bucket start>-r<k>` for its k-th 
 (`app/harness_smoke_graph.py` `build_session_roundup_graph`): one turn in the round's own session
 (`orion_<run id>`), lookup not required (the spec text is in the prompt). Hub reads the reply from
 `GET /runs/{run_id}` (`harness_steps.turn.text`). A failed attempt is retried by the shared policy. A cut-short
-turn is NOT retried: the run completes with the cut-short text and its code, and Hub holds the threads for the
-next hour. The run carries an admission deadline (its hour + 3 h). Run act: `ask:durable.session_roundup`
+attempt is retried WITH its findings (`retry_cut_short`, as consults do, 2026-12-01), and so is a failed attempt
+whose harness sent back an unfinished draft (`debug.partial_draft`): the retry's prompt starts with what the
+earlier attempts found. The last attempt keeps the honest cut-short text; Hub never posts it and points the
+threads' next round at this run. A turn whose Hub vanished mid-reply (a Hub redeploy, `RpcNoListener` while
+awaiting the reply) is re-sent up to 2 times without spending an attempt (`SESSION_ROUNDUP_IN_FLIGHT_RESENDS`,
+#4127): nothing leaves Hub until it applies a completed run. The run carries an admission deadline (its bucket +
+`HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`, 5 h); an attempt is up to 72 min (`brief.timeout_sec` <= 7200). Run act: `ask:durable.session_roundup`
 (`app/run_acts.py`), its own family, tier 2 (design default), shadow bids (not in `BINDING_FAMILIES`).
 Contract: `orion/schemas/session_roundup_run.py`. Deploy order: orion-sql-writer, orion-actions,
 orion-cortex-orch, then orion-durable-runs, then orion-hub last.

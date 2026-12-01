@@ -798,6 +798,25 @@ smoothed away:
 
 Follow-up: #3553.
 
+**Built (#3553, 2026-12-01).** `orion/memory/pages/guard.py`, run by the fold tick.
+
+- **The pin is the one gate.** Every quote of 3+ words on the previous version is Juniper's words. It
+  stays pinned while a record in tonight's sources still holds it. Only a quote veto unpins it. A fold
+  that drops a pinned quote is rejected and retried with the quote named. A quote whose record left
+  the sources (page:lately's window) is released and flagged, because the cite check would refuse it.
+- **Three comparisons.** The previous version; the fixed anchor (last version in `memory_page_review`,
+  else v1); the oldest version in the last 7 days.
+- **Flags, stored per version in `memory_page_fold_guard`:** `steady_shrink` (3 shorter folds in a row,
+  or 10%+ shorter than the fixed anchor, with no correction or veto in that window),
+  `uncorrected_cite_loss`, `anchor_claims_missing`, `large_rewrite` (over half the text changed since the
+  previous version), `pinned_quote_released`.
+- **Re-cites are not loss.** A dropped cite whose sentence stayed word for word under another cite is
+  counted, not flagged. Replay over the live versions on 2026-12-01: 23 of 26 dropped cites on
+  page:juniper and 33 of 38 on page:origin were re-cites. Length is measured without cites: page:juniper's
+  3670 -> 3517 chars (v1 -> v3) was cites; its text held at 1734 chars.
+- **Claims match by cite or by words**, not by embedding. Known miss: a sentence rewritten under the same
+  cite reads as carried (`orion/memory/pages/evals/guard_drift.py`).
+
 ### Outside models and the mesh edge
 
 - **Claude consult briefs are an exception to Decision 4.** A consult brief goes to an

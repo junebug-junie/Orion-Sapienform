@@ -1,0 +1,477 @@
+"""Flattening guard for Orion's core pages (issue #3553).
+
+Spec: docs/superpowers/specs/2026-11-13-core-memory-pages-and-concept-growth-design.md, Recall rev 2,
+"Flattening guard", "Corrections, not approval", "Vetoes attach to the claim".
+
+The nightly fold rewrites each page from scratch. Each night's change can look small while the page
+slowly loses what it held. This module compares a new fold against three earlier versions:
+
+- the **previous** version (what changed tonight);
+- the **fixed anchor**: the last version Juniper reviewed (``memory_page_review``), or v1 until she
+  has reviewed one. Cumulative drift is measured here, so total loss stays bounded;
+- the **rolling anchor**: the oldest version in the last 7 days (recent movement).
+
+It raises flags. Flags never stop a fold (Decision 1: no approval gate). The one gate is the pin: a
+fold that drops a pinned verbatim quote of Juniper's is rejected (``pin_check``).
+
+Flags (``GuardReport.flags``):
+
+- ``steady_shrink``: the page got shorter on 3+ folds in a row, or is 10%+ shorter than the fixed
+  anchor, with no correction or veto in that window.
+- ``uncorrected_cite_loss``: a cite dropped (tonight, or since the fixed anchor) while its record is
+  still servable, the fold could still cite it, no veto names it, and the sentence that carried it
+  changed or left. A re-cite (the same sentence, word for word, now resting on another record) is
+  counted in the detail but does not raise the flag: no words left the page. Live 2026-12-01, 23 of
+  26 dropped cites on page:juniper and 33 of 38 on page:origin were re-cites.
+- ``anchor_claims_missing``: a sentence of the fixed anchor that no sentence of the new version
+  carries (same cite, or most of its words), and no correction, supersede, removed record or veto
+  explains it.
+- ``large_rewrite``: more than ``LARGE_REWRITE_SHARE`` of the text changed since the previous version.
+- ``pinned_quote_released``: a quote of Juniper's left the page because no record the fold can cite
+  holds it any more (its record left the page's sources). Not a rejection: the cite check would
+  refuse the quote anyway, so pinning it would block every fold.
+
+Pure functions only. SQL lives in ``guard_sql.py``.
+"""
+
+from __future__ import annotations
+
+import difflib
+import re
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from typing import Any, Collection, Iterable, Mapping, Sequence
+
+from orion.memory.pages.fold import (
+    CORRECTION_RE, _STORED_CITE, _clean, _norm, quoted_spans, render_text, split_sentences,
+)
+
+GUARD_VERSION = 1
+# A fold this much shorter than the fixed anchor, with no correction or veto since, is a shrink.
+SHRINK_VS_ANCHOR = 0.10
+# This many shorter folds in a row, with no correction or veto in the run, is a shrink.
+SHRINK_RUN = 3
+ROLLING_DAYS = 7
+# Share of the previous version's text that changed (1 - difflib ratio on the text without cites).
+LARGE_REWRITE_SHARE = 0.5
+# An anchor sentence is carried by a new sentence that holds this share of its content words.
+SAME_CLAIM_SHARE = 0.6
+# Quoted spans shorter than this are not pinned (same floor as the cite check's quote rule).
+PIN_MIN_WORDS = 3
+
+FLAG_STEADY_SHRINK = "steady_shrink"
+FLAG_CITE_LOSS = "uncorrected_cite_loss"
+FLAG_CLAIMS_MISSING = "anchor_claims_missing"
+FLAG_LARGE_REWRITE = "large_rewrite"
+FLAG_QUOTE_RELEASED = "pinned_quote_released"
+FLAGS = (FLAG_STEADY_SHRINK, FLAG_CITE_LOSS, FLAG_CLAIMS_MISSING, FLAG_LARGE_REWRITE, FLAG_QUOTE_RELEASED)
+
+ANCHOR_REVIEWED = "reviewed"
+ANCHOR_FIRST = "first_version"
+
+EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
+_STOP = frozenset(
+    "a an the and or but of to in on at for with by from as is are was were be been being it its this that "
+    "these those i me my we our you your she her hers he him his they them their what which who whom when "
+    "where why how not no so than then there here also very just about into over after before".split())
+
+
+def _aware(value: datetime | None) -> datetime | None:
+    if value is None:
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+@dataclass(frozen=True)
+class PageVersion:
+    version: int
+    content: str            # stored text, cites in place ("... [episode_memory:<id>].")
+    created_at: datetime
+
+    @property
+    def chars(self) -> int:
+        return len(render_text(self.content))
+
+
+@dataclass(frozen=True)
+class RecordState:
+    """One cited record as the guard needs it. ``gone_at``: when it stopped being servable (removed,
+    superseded, rejected); None while it is servable. A record with no row at all is gone since
+    ``EPOCH``: it explains a loss, but it is not a correction inside any window."""
+
+    ref: str
+    text: str = ""
+    created_at: datetime | None = None
+    gone_at: datetime | None = None
+
+    def servable_at(self, at: datetime) -> bool:
+        gone = _aware(self.gone_at)
+        return gone is None or gone > _aware(at)
+
+
+@dataclass(frozen=True)
+class Veto:
+    """A veto Juniper set on a page sentence (``memory_page_veto``, Hub page view). ``refs``: the cites
+    of the vetoed claim. ``quote``: set only on a quote veto, the quoted span it names."""
+
+    created_at: datetime
+    refs: tuple[str, ...] = ()
+    quote: str | None = None
+    claim: str = ""
+
+
+@dataclass
+class PageSentence:
+    text: str
+    refs: list[str] = field(default_factory=list)
+
+
+def page_sentences(content: str) -> list[PageSentence]:
+    """A stored page -> its sentences (cites removed) with the refs each one cites."""
+    out: list[PageSentence] = []
+    for line in (content or "").splitlines():
+        if not line.strip():
+            continue
+        for piece in split_sentences(line):
+            refs: list[str] = []
+            for m in _STORED_CITE.finditer(piece):
+                inner = m.group(0).strip()[1:-1]
+                refs.extend(r.strip() for r in re.split(r"[,;]", inner) if r.strip())
+            text = _clean(_STORED_CITE.sub("", piece)).strip()
+            if not _norm(text):
+                if out:   # "... sentence. [refs]": the cite belongs to the sentence before
+                    out[-1].refs.extend(refs)
+                continue
+            out.append(PageSentence(text=text, refs=refs))
+    return out
+
+
+def page_refs(content: str) -> list[str]:
+    seen: dict[str, None] = {}
+    for s in page_sentences(content):
+        for r in s.refs:
+            seen.setdefault(r, None)
+    return list(seen)
+
+
+def _content_words(text: str) -> set[str]:
+    return {w for w in _norm(text).split() if len(w) > 2 and w not in _STOP}
+
+
+def carried(sentence: PageSentence, new: Sequence[PageSentence]) -> bool:
+    """Does any new sentence carry this claim: a shared cite, or SAME_CLAIM_SHARE of its content
+    words. Word overlap stands in for meaning; a full rewording with new cites reads as missing."""
+    refs = set(sentence.refs)
+    words = _content_words(sentence.text)
+    for other in new:
+        if refs & set(other.refs):
+            return True
+        if words and len(words & _content_words(other.text)) / len(words) >= SAME_CLAIM_SHARE:
+            return True
+    return False
+
+
+def similarity(a: str, b: str) -> float:
+    return difflib.SequenceMatcher(None, render_text(a), render_text(b), autojunk=False).ratio()
+
+
+# --------------------------------------------------------------------------- pin (the one gate)
+
+
+def pinned_quotes(content: str) -> list[str]:
+    """Double-quoted spans of PIN_MIN_WORDS+ words on a page, in order, once each. Every such quote
+    is Juniper's words: the fold prompts allow quotation marks only around her words."""
+    seen: dict[str, str] = {}
+    for s in page_sentences(content):
+        for span in quoted_spans(s.text):
+            key = _norm(span)
+            if len(key.split()) >= PIN_MIN_WORDS:
+                seen.setdefault(key, span)
+    return list(seen.values())
+
+
+def _holds(text: str, quote: str) -> bool:
+    return f" {_norm(quote)} " in f" {_norm(text)} "
+
+
+@dataclass
+class PinCheck:
+    pinned: list[str] = field(default_factory=list)    # quotes the new fold must keep
+    dropped: list[str] = field(default_factory=list)   # pinned and missing: reject the fold
+    released: list[str] = field(default_factory=list)  # no source holds it any more: let it go, flag it
+    vetoed: list[str] = field(default_factory=list)    # a quote veto names it: let it go
+
+    @property
+    def ok(self) -> bool:
+        return not self.dropped
+
+
+def pins_for(previous: str | None, source_texts: Iterable[str], vetoes: Sequence[Veto] = ()) -> PinCheck:
+    """Which quotes of the previous version are pinned for the next fold. A quote is pinned while a
+    record the fold can cite still holds it, unless a quote veto names that span. A veto of the
+    surrounding claim does not unpin it (spec amendment 2026-11-18)."""
+    out = PinCheck()
+    texts = [t for t in source_texts if t]
+    quote_vetoes = [_norm(v.quote) for v in vetoes if v.quote]
+    for quote in pinned_quotes(previous or ""):
+        if _norm(quote) in quote_vetoes:
+            out.vetoed.append(quote)
+        elif not any(_holds(t, quote) for t in texts):
+            out.released.append(quote)
+        else:
+            out.pinned.append(quote)
+    return out
+
+
+def pin_check(previous: str | None, new: str, source_texts: Iterable[str], vetoes: Sequence[Veto] = ()) -> PinCheck:
+    """``pins_for`` plus the verdict: a pinned quote missing from ``new`` is dropped (reject)."""
+    out = pins_for(previous, source_texts, vetoes)
+    text = render_text(new)
+    out.dropped = [q for q in out.pinned if not _holds(text, q)]
+    return out
+
+
+def pin_note(pins: PinCheck) -> str | None:
+    """The prompt line that tells the model which quotes it must keep."""
+    if not pins.pinned:
+        return None
+    quoted = "; ".join(f'"{q}"' for q in pins.pinned)
+    return ("Juniper's own words on my current page are pinned. Keep each of these word for word, inside "
+            f"double quotation marks, cited to the record that holds it: {quoted}. A page that drops one is "
+            "thrown away.")
+
+
+# --------------------------------------------------------------------------- flags
+
+
+@dataclass
+class Comparison:
+    """The new version measured against one earlier version."""
+
+    role: str                  # previous | fixed_anchor | rolling_anchor
+    version: int
+    chars_before: int
+    chars_after: int
+    similarity: float
+    cites_dropped: list[str] = field(default_factory=list)
+    cites_dropped_uncorrected: list[str] = field(default_factory=list)
+    cites_recited: list[str] = field(default_factory=list)       # dropped, but its sentence stayed word for word
+    cites_left_sources: list[str] = field(default_factory=list)  # dropped, record no longer offered to the fold
+    claims_missing: list[dict[str, Any]] = field(default_factory=list)      # unexplained
+    claims_explained: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def change_pct(self) -> float:
+        if not self.chars_before:
+            return 0.0
+        return round(100.0 * (self.chars_after - self.chars_before) / self.chars_before, 1)
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"role": self.role, "version": self.version, "chars_before": self.chars_before,
+                "chars_after": self.chars_after, "change_pct": self.change_pct,
+                "similarity": round(self.similarity, 3), "cites_dropped": list(self.cites_dropped),
+                "cites_dropped_uncorrected": list(self.cites_dropped_uncorrected),
+                "cites_recited": list(self.cites_recited), "cites_left_sources": list(self.cites_left_sources),
+                "claims_missing": list(self.claims_missing), "claims_explained": list(self.claims_explained)}
+
+
+@dataclass
+class GuardReport:
+    concept_id: str
+    version: int
+    flags: list[str] = field(default_factory=list)
+    previous: Comparison | None = None
+    fixed_anchor: Comparison | None = None
+    fixed_anchor_kind: str | None = None
+    rolling_anchor: Comparison | None = None
+    shrink_run: int = 0
+    shrink_reasons: list[str] = field(default_factory=list)
+    corrections: list[dict[str, Any]] = field(default_factory=list)
+    pins: PinCheck | None = None
+
+    def detail(self) -> dict[str, Any]:
+        """What the guard row stores (refs and sentence indexes, never page text)."""
+        return {
+            "guard_version": GUARD_VERSION,
+            "previous": self.previous.as_dict() if self.previous else None,
+            "fixed_anchor": self.fixed_anchor.as_dict() if self.fixed_anchor else None,
+            "fixed_anchor_kind": self.fixed_anchor_kind,
+            "rolling_anchor": self.rolling_anchor.as_dict() if self.rolling_anchor else None,
+            "shrink_run": self.shrink_run,
+            "shrink_reasons": list(self.shrink_reasons),
+            "corrections": list(self.corrections),
+            "pins": ({"pinned": len(self.pins.pinned), "released": len(self.pins.released),
+                      "vetoed": len(self.pins.vetoed)} if self.pins else None),
+        }
+
+    def summary(self) -> dict[str, Any]:
+        """Counts only: what logs and health show."""
+        def _c(c: Comparison | None) -> dict[str, Any] | None:
+            return None if c is None else {
+                "version": c.version, "change_pct": c.change_pct, "similarity": round(c.similarity, 3),
+                "cites_lost": len(c.cites_dropped_uncorrected), "cites_recited": len(c.cites_recited),
+                "claims_missing": len(c.claims_missing)}
+        return {"version": self.version, "flags": list(self.flags), "previous": _c(self.previous),
+                "fixed_anchor": _c(self.fixed_anchor), "fixed_anchor_kind": self.fixed_anchor_kind,
+                "rolling_anchor": _c(self.rolling_anchor), "shrink_run": self.shrink_run}
+
+
+def _vetoes_by(vetoes: Sequence[Veto], at: datetime) -> list[Veto]:
+    return [v for v in vetoes if _aware(v.created_at) <= _aware(at)]
+
+
+def corrections_between(refs: Iterable[str], records: Mapping[str, RecordState], vetoes: Sequence[Veto],
+                        start: datetime, end: datetime) -> list[dict[str, Any]]:
+    """What corrected the page in (start, end]: a cited record that stopped being servable, a cited
+    record that is itself a correction ("Juniper corrected me ..."), or a veto."""
+    start, end = _aware(start), _aware(end)
+    out: list[dict[str, Any]] = []
+    for ref in dict.fromkeys(refs):
+        rec = records.get(ref)
+        if rec is None:
+            continue
+        gone = _aware(rec.gone_at)
+        if gone is not None and start < gone <= end:
+            out.append({"kind": "record_gone", "ref": ref})
+        made = _aware(rec.created_at)
+        if made is not None and start < made <= end and CORRECTION_RE.search(rec.text or ""):
+            out.append({"kind": "correction", "ref": ref})
+    for v in vetoes:
+        if start < _aware(v.created_at) <= end:
+            out.append({"kind": "veto", "refs": list(v.refs), "quote": bool(v.quote)})
+    return out
+
+
+def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping[str, RecordState],
+            vetoes: Sequence[Veto] = (), source_refs: Collection[str] | None = None) -> Comparison:
+    """``source_refs``: the refs the fold was offered (live fold only). A dropped record outside them
+    left the page's sources (a rolling window, a cap): the fold could not have kept it."""
+    at = _aware(after.created_at)
+    active = _vetoes_by(vetoes, at)
+    vetoed_refs = {r for v in active for r in v.refs}
+    vetoed_claims = {_norm(v.claim) for v in active if v.claim}
+    new_refs = set(page_refs(after.content))
+    dropped = [r for r in page_refs(before.content) if r not in new_refs]
+
+    def servable(ref: str) -> bool:
+        rec = records.get(ref)
+        return True if rec is None else rec.servable_at(at)
+
+    def offered(ref: str) -> bool:
+        return source_refs is None or ref in source_refs
+
+    new_sentences = page_sentences(after.content)
+    kept_words = {_norm(s.text) for s in new_sentences if s.refs}
+    old_sentences = page_sentences(before.content)
+    uncorrected, recited, left = [], [], []
+    for ref in dropped:
+        if not servable(ref) or ref in vetoed_refs:
+            continue
+        if not offered(ref):
+            left.append(ref)
+        elif all(_norm(s.text) in kept_words for s in old_sentences if ref in s.refs):
+            recited.append(ref)
+        else:
+            uncorrected.append(ref)
+    missing: list[dict[str, Any]] = []
+    explained: list[dict[str, Any]] = []
+    for i, sentence in enumerate(old_sentences):
+        if not sentence.refs or carried(sentence, new_sentences):
+            continue
+        entry = {"index": i, "refs": list(sentence.refs)}
+        reasons = set()
+        if any(r in vetoed_refs for r in sentence.refs) or _norm(sentence.text) in vetoed_claims:
+            reasons.add("veto")
+        if all(not servable(r) for r in sentence.refs):
+            reasons.add("record_gone")
+        elif all(not servable(r) or not offered(r) for r in sentence.refs):
+            reasons.add("left_sources")
+        if reasons:
+            explained.append({**entry, "why": sorted(reasons)})
+        else:
+            missing.append(entry)
+    return Comparison(role=role, version=before.version, chars_before=before.chars, chars_after=after.chars,
+                      similarity=similarity(before.content, after.content), cites_dropped=dropped,
+                      cites_dropped_uncorrected=uncorrected, cites_recited=recited, cites_left_sources=left,
+                      claims_missing=missing, claims_explained=explained)
+
+
+def fixed_anchor(history: Sequence[PageVersion], reviewed_version: int | None) -> tuple[PageVersion | None, str | None]:
+    """The last version Juniper reviewed, else the first version."""
+    if not history:
+        return None, None
+    if reviewed_version is not None:
+        for v in history:
+            if v.version == reviewed_version:
+                return v, ANCHOR_REVIEWED
+    return history[0], ANCHOR_FIRST
+
+
+def rolling_anchor(history: Sequence[PageVersion], at: datetime, days: int = ROLLING_DAYS) -> PageVersion | None:
+    """The oldest earlier version written in the last ``days`` days; the previous one if none is."""
+    if not history:
+        return None
+    since = _aware(at) - timedelta(days=days)
+    inside = [v for v in history if _aware(v.created_at) >= since]
+    return inside[0] if inside else history[-1]
+
+
+def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersion], *,
+                 reviewed_version: int | None = None, records: Mapping[str, RecordState] | None = None,
+                 vetoes: Sequence[Veto] = (), pins: PinCheck | None = None,
+                 source_refs: Collection[str] | None = None) -> GuardReport:
+    """Flags for ``new`` against the earlier versions ``history`` (any order; only versions below
+    ``new.version`` count)."""
+    records = records or {}
+    past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
+    report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
+    if pins and pins.released:
+        report.flags.append(FLAG_QUOTE_RELEASED)
+    if not past:
+        return report
+    prev = past[-1]
+    anchor, kind = fixed_anchor(past, reviewed_version)
+    rolling = rolling_anchor(past, new.created_at)
+    report.previous = compare("previous", prev, new, records, vetoes, source_refs)
+    report.fixed_anchor = compare("fixed_anchor", anchor, new, records, vetoes, source_refs)
+    report.fixed_anchor_kind = kind
+    report.rolling_anchor = compare("rolling_anchor", rolling, new, records, vetoes, source_refs)
+
+    chain = past + [new]
+    run = 0
+    for older, newer in zip(reversed(chain[:-1]), reversed(chain[1:])):
+        if newer.chars < older.chars:
+            run += 1
+        else:
+            break
+    report.shrink_run = run
+
+    def refs_since(start: PageVersion) -> list[str]:
+        return [r for v in chain if v.version >= start.version for r in page_refs(v.content)]
+
+    def note(fixes: list[dict[str, Any]]) -> None:
+        for f in fixes:
+            if f not in report.corrections:
+                report.corrections.append(f)
+
+    if run >= SHRINK_RUN:
+        start = chain[-1 - run]
+        fixes = corrections_between(refs_since(start), records, vetoes, start.created_at, new.created_at)
+        note(fixes)
+        if not fixes:
+            report.shrink_reasons.append(f"{run}_folds_shorter")
+    if anchor.chars and (anchor.chars - new.chars) / anchor.chars >= SHRINK_VS_ANCHOR:
+        fixes = corrections_between(refs_since(anchor), records, vetoes, anchor.created_at, new.created_at)
+        note(fixes)
+        if not fixes:
+            report.shrink_reasons.append("shorter_than_anchor")
+    if report.shrink_reasons:
+        report.flags.append(FLAG_STEADY_SHRINK)
+    if report.previous.cites_dropped_uncorrected or report.fixed_anchor.cites_dropped_uncorrected:
+        report.flags.append(FLAG_CITE_LOSS)
+    if report.fixed_anchor.claims_missing:
+        report.flags.append(FLAG_CLAIMS_MISSING)
+    if 1.0 - report.previous.similarity > LARGE_REWRITE_SHARE:
+        report.flags.append(FLAG_LARGE_REWRITE)
+    report.flags = [f for f in FLAGS if f in report.flags]
+    return report

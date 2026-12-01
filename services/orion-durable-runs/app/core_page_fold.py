@@ -40,6 +40,13 @@ from orion.memory.pages.fold import (
     CURRENT_PAGE_SQL, MAX_VERSION_SQL, PRODUCED_BY, FoldSpec, current_page_from_row, handle_map, retry_note,
     with_retry_note,
 )
+from orion.memory.pages.guard import (
+    GuardReport, PageVersion, PinCheck, guard_report, page_refs, pin_check, pin_note, pins_for,
+)
+from orion.memory.pages.guard_sql import (
+    GUARD_UPSERT_SQL, HISTORY_SQL, RECORD_SQL, REVIEWED_SQL, guard_row, history_params, ids_by_kind,
+    records_from_rows, versions_from_rows,
+)
 
 logger = logging.getLogger("orion-durable-runs.core_page_fold")
 
@@ -78,6 +85,11 @@ class FoldResult:
     latency_ms: int | None = None
     model: str | None = None
     error: str | None = None
+    # Flattening guard (#3553): flags and anchor comparisons for the new version (counts only), or
+    # the reason the guard could not run. Flags never stop a fold; a dropped pinned quote does.
+    guard: dict[str, Any] | None = None
+    guard_error: str | None = None
+    pinned_quotes: int = 0
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -165,7 +177,11 @@ class CorePageFolder:
             return result
         handles = handle_map(sources)
         note = self._retry_note[1] if self._retry_note and self._retry_note[0] == today else None
-        prompt = with_retry_note(self.spec.prompt(sources, current), note)
+        source_texts = [src.text for src in sources]
+        pin_quotes = bool(getattr(s, "core_page_pin_quotes", True))
+        pins = pins_for(current.content if current else None, source_texts) if pin_quotes else PinCheck()
+        result.pinned_quotes = len(pins.pinned)
+        prompt = with_retry_note(with_retry_note(self.spec.prompt(sources, current), pin_note(pins)), note)
         if not dry_run:
             self._attempts = {today: self._attempts.get(today, 0) + 1}
         started = time.monotonic()
@@ -189,8 +205,21 @@ class CorePageFolder:
                 self._retry_note = (today, fresh) if fresh else None
             logger.warning("core_page_fold_rejected %s", json.dumps(result.as_dict(with_text=False)))
             return result
+        if pin_quotes:
+            pins = pin_check(current.content if current else None, check.stored_text, source_texts)
+            if pins.dropped:
+                # The one gate of the flattening guard: Juniper's quoted words never silently leave a page.
+                result.decision = "rejected"
+                result.errors = [f"dropped_pinned_quote: {q}" for q in pins.dropped]
+                if not dry_run:
+                    fresh = retry_note(result.errors)
+                    self._retry_note = (today, fresh) if fresh else None
+                logger.warning("core_page_fold_rejected %s", json.dumps(
+                    {**result.as_dict(with_text=False), "errors": [f"dropped_pinned_quote: {len(pins.dropped)}"]}))
+                return result
         version = top_version + 1
         result.version = version
+        report = await self._guard(check.stored_text, version, now, pins, result, {src.ref for src in sources})
         if dry_run:
             result.decision = "would_write"
             return result
@@ -202,8 +231,50 @@ class CorePageFolder:
         self._folded_on = today
         self._retry_note = None
         result.decision = "folded"
+        if report is not None:
+            await self._store_guard(report, row.entry_id, now, result)
         logger.info("core_page_folded %s", json.dumps(result.as_dict(with_text=False)))
         return result
+
+    async def _guard(self, stored_text: str, version: int, now: datetime, pins: PinCheck,
+                     result: FoldResult, source_refs: set[str]) -> GuardReport | None:
+        """Flags for the new version against the previous one, the fixed anchor (last reviewed
+        version, else v1) and the 7-day rolling anchor. Never stops the fold: a failure is noted."""
+        params = history_params(self.spec.concept_id)
+        try:
+            async with self.pool.connection() as conn:
+                history = versions_from_rows(
+                    [dict(r) for r in await (await conn.execute(HISTORY_SQL, params)).fetchall()])
+                try:
+                    reviewed_row = await (await conn.execute(REVIEWED_SQL, params)).fetchone()
+                except Exception:  # noqa: BLE001 -- review table not migrated yet: anchor falls back to v1
+                    await conn.rollback()
+                    reviewed_row = None
+                refs = [r for v in history for r in page_refs(v.content)] + page_refs(stored_text)
+                rows: list[dict] = []
+                for kind, ids in ids_by_kind(refs).items():
+                    rows.extend(dict(r) for r in await (await conn.execute(RECORD_SQL[kind], {"ids": ids})).fetchall())
+        except Exception as exc:  # noqa: BLE001 -- flags are not gates
+            result.guard_error = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("core_page_guard_unreadable page=%s %s", self.spec.concept_id, result.guard_error)
+            return None
+        reviewed = (reviewed_row or {}).get("version") if reviewed_row else None
+        report = guard_report(self.spec.concept_id, PageVersion(version=version, content=stored_text, created_at=now),
+                              history, reviewed_version=int(reviewed) if reviewed is not None else None,
+                              records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs)
+        result.guard = report.summary()
+        return report
+
+    async def _store_guard(self, report: GuardReport, entry_id: str, now: datetime, result: FoldResult) -> None:
+        try:
+            async with self.pool.connection() as conn:
+                await conn.execute(GUARD_UPSERT_SQL, guard_row(report, entry_id=entry_id, computed_at=now))
+        except Exception as exc:  # noqa: BLE001 -- the page is published; only the flags row is lost
+            result.guard_error = f"store: {type(exc).__name__}: {exc}"[:300]
+            logger.warning("core_page_guard_store_failed page=%s %s", self.spec.concept_id, result.guard_error)
+            return
+        if report.flags:
+            logger.warning("core_page_guard_flags %s", json.dumps(report.summary()))
 
     async def run_forever(self, stop: asyncio.Event) -> None:
         await run_folders_forever([self], stop)

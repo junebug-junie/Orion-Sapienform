@@ -39,8 +39,13 @@ def settings(**kw):
 
 
 class FakePool:
-    def __init__(self, *, current=None, newest=NOW - timedelta(hours=2), top=0):
+    def __init__(self, *, current=None, newest=NOW - timedelta(hours=2), top=0, history=None, reviewed=None,
+                 records=None, guard_fails=False, review_table=True):
         self.current, self.newest, self.top = current, newest, top
+        self.history = history if history is not None else ([current] if current else [])
+        self.reviewed, self.records, self.guard_fails, self.review_table = reviewed, records or [], guard_fails, review_table
+        self.guard_rows: list[dict] = []
+        self.rollbacks = 0
 
     @asynccontextmanager
     async def connection(self):
@@ -57,7 +62,24 @@ class FakePool:
                 return self._rows[0] if self._rows else None
 
         class Conn:
+            async def rollback(self):
+                pool.rollbacks += 1
+
             async def execute(self, sql, params=None):
+                if "INSERT INTO memory_page_fold_guard" in sql:
+                    pool.guard_rows.append(dict(params))
+                    return Cur([])
+                if "FROM memory_page_review" in sql:
+                    if not pool.review_table:
+                        raise RuntimeError('relation "memory_page_review" does not exist')
+                    return Cur([{"version": pool.reviewed}] if pool.reviewed else [])
+                if "= ANY(%(ids)s)" in sql:
+                    return Cur([r for r in pool.records if r["ref"].split(":", 1)[1] in params["ids"]
+                                and sql.count(r["ref"].split(":", 1)[0] + ":") ])
+                if "ORDER BY version" in sql and "FROM self_concept_history" in sql:
+                    if pool.guard_fails:
+                        raise RuntimeError("db away")
+                    return Cur(list(pool.history))
                 if "AS newest" in sql:
                     return Cur([{"newest": pool.newest}])
                 if "FROM person_fact f" in sql:
@@ -535,3 +557,91 @@ def test_the_retry_note_is_for_today_only_real_attempts_and_the_last_reject():
     assert "Your last page was" in calls[-1]
     assert asyncio.run(folder.tick_once()).decision == "rejected"
     assert "Your last page was" not in calls[-1]
+
+
+
+# --------------------------------------------------------------------------- flattening guard (#3553)
+
+QUOTE_EPISODE = {"memory_id": "m-quote", "purpose": "about_juniper", "confirmation_state": "confirmed", "at": OLD,
+                 "statement": "Juniper said 'the garden is where I think best' while we talked."}
+WITH_QUOTE = GOOD + ' She says "the garden is where I think best" [S4].'
+PREV_WITH_QUOTE = {"version": 3, "created_at": OLD,
+                   "content": 'Juniper uses she/her [person_fact:f-pron]. She says "the garden is where I think best" '
+                              '[episode_memory:m-quote].'}
+
+
+def _with_quote_source(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys.modules[__name__], "EPISODES", EPISODES + [QUOTE_EPISODE])
+
+
+def test_a_fold_that_drops_a_pinned_quote_is_rejected_and_the_next_prompt_names_it(monkeypatch):
+    _with_quote_source(monkeypatch)
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3)
+    h = Harness(pool=pool, answer=GOOD)
+    result = h.tick()
+    assert result.decision == "rejected" and h.published == [] and pool.guard_rows == []
+    assert result.errors == ["dropped_pinned_quote: the garden is where I think best"]
+    assert result.pinned_quotes == 1
+    assert '"the garden is where I think best"' in h.calls[0]          # the prompt already said so
+    h.folder._folded_on = None
+    h.tick()
+    assert "dropped Juniper's own quoted words" in h.calls[1]          # and the retry says it again
+
+
+def test_a_fold_that_keeps_the_pinned_quote_is_published_with_its_guard_row(monkeypatch):
+    _with_quote_source(monkeypatch)
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3)
+    h = Harness(pool=pool, answer=WITH_QUOTE)
+    result = h.tick()
+    assert result.decision == "folded" and result.version == 4
+    ((row,),) = [pool.guard_rows]
+    assert row["concept_id"] == PAGE_JUNIPER and row["version"] == 4 and row["prev_version"] == 3
+    assert row["entry_id"] == h.published[0][2].entry_id
+    assert row["fixed_anchor_version"] == 3 and row["fixed_anchor_kind"] == "first_version"
+    assert result.guard["version"] == 4 and result.guard_error is None
+
+
+def test_pin_check_off_lets_the_fold_drop_the_quote(monkeypatch):
+    _with_quote_source(monkeypatch)
+    h = Harness(pool=FakePool(current=PREV_WITH_QUOTE, top=3), answer=GOOD, core_page_pin_quotes=False)
+    assert h.tick().decision == "folded"
+    assert "are pinned" not in h.calls[0]
+
+
+def test_a_quote_whose_record_left_the_sources_is_released_not_rejected():
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3)      # m-quote is not among this fold's sources
+    h = Harness(pool=pool, answer=GOOD)
+    result = h.tick()
+    assert result.decision == "folded"
+    assert "pinned_quote_released" in pool.guard_rows[0]["flags"]
+
+
+def test_flags_never_block_and_a_guard_failure_never_blocks():
+    shrinking = [{"version": n, "created_at": OLD + timedelta(hours=n), "content": c} for n, c in [
+        (1, GOOD.replace("[S1]", "[person_fact:f-pron]").replace("[S2]", "[episode_memory:m-home]").replace(
+            "[S3]", "[episode_memory:m-biscuit]") + " She likes long walks with Biscuit [episode_memory:m-biscuit].")]]
+    pool = FakePool(current=shrinking[0], top=1, history=shrinking)
+    h = Harness(pool=pool)
+    assert h.tick().decision == "folded" and pool.guard_rows
+    broken = FakePool(current=shrinking[0], top=1, guard_fails=True)
+    h2 = Harness(pool=broken)
+    result = h2.tick()
+    assert result.decision == "folded" and broken.guard_rows == [] and "db away" in result.guard_error
+
+
+def test_review_table_missing_falls_back_to_v1_and_reviewed_version_is_the_anchor():
+    hist = [{"version": n, "created_at": OLD + timedelta(hours=n), "content": "Page [person_fact:f-pron]."} for n in (1, 2)]
+    pool = FakePool(current=hist[-1], top=2, history=hist, review_table=False)
+    Harness(pool=pool).tick()
+    assert pool.rollbacks == 1 and pool.guard_rows[0]["fixed_anchor_version"] == 1
+    pool2 = FakePool(current=hist[-1], top=2, history=hist, reviewed=2)
+    Harness(pool=pool2).tick()
+    assert pool2.guard_rows[0]["fixed_anchor_version"] == 2 and pool2.guard_rows[0]["fixed_anchor_kind"] == "reviewed"
+
+
+def test_a_dry_run_reports_flags_and_writes_no_guard_row():
+    pool = FakePool()
+    result = Harness(pool=pool).tick(dry_run=True)
+    assert result.decision == "would_write" and result.guard is not None and pool.guard_rows == []

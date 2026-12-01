@@ -535,6 +535,10 @@ class Settings(BaseSettings):
     core_page_fold_max_tokens: int = Field(3000, ge=500, le=16384, alias="CORE_PAGE_FOLD_MAX_TOKENS")
     # Folds (LLM calls) per Denver day, failed ones included; a pass ends the day.
     core_page_fold_max_attempts_per_day: int = Field(3, ge=1, le=10, alias="CORE_PAGE_FOLD_MAX_ATTEMPTS_PER_DAY")
+    # Flattening guard (#3553): a fold that drops a pinned verbatim quote of Juniper's (one a record the
+    # fold can cite still holds, and no quote veto names) is rejected. false = the quote check is off;
+    # the drift flags (memory_page_fold_guard) are still written.
+    core_page_pin_quotes: bool = Field(True, alias="CORE_PAGE_PIN_QUOTES")
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

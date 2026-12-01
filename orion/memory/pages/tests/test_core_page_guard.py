@@ -1,0 +1,200 @@
+"""Core-page flattening guard (issue #3553). Made-up fixtures only (a dog named Biscuit)."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+from orion.memory.pages.guard import (
+    ANCHOR_FIRST, ANCHOR_REVIEWED, EPOCH, FLAG_CITE_LOSS, FLAG_CLAIMS_MISSING, FLAG_LARGE_REWRITE,
+    FLAG_QUOTE_RELEASED, FLAG_STEADY_SHRINK, PageVersion, RecordState, Veto, guard_report, page_refs,
+    page_sentences, pin_check, pin_note, pins_for, rolling_anchor,
+)
+from orion.memory.pages.guard_sql import guard_row, ids_by_kind, records_from_rows
+
+T0 = datetime(2026, 11, 15, 8, 0, tzinfo=timezone.utc)
+CID = "page:juniper"
+
+S_PRON = "Juniper uses she/her [person_fact:f1]."
+S_DOG = "Biscuit is her dog, a small terrier who naps in the sun [episode_memory:m1]."
+S_TEA = "She drinks mint tea every morning before work [episode_memory:m2]."
+S_GARDEN = "She grows tomatoes and basil in a garden behind the house [episode_memory:m3]."
+S_QUOTE = 'She once told me "the garden is where I think best" [episode_memory:m4].'
+S_BIKE = "She rides her bike to the lake on Sundays when the weather is kind [episode_memory:m5]."
+FULL = [S_PRON, S_DOG, S_TEA, S_GARDEN, S_QUOTE, S_BIKE]
+
+
+def v(n, sentences, day=None):
+    return PageVersion(version=n, content=" ".join(sentences), created_at=T0 + timedelta(days=(n - 1) if day is None else day))
+
+
+def rec(ref, text="", gone=None, made=T0 - timedelta(days=30)):
+    return RecordState(ref=ref, text=text, created_at=made, gone_at=gone)
+
+
+QUOTE_SOURCE = "Juniper said the garden is where I think best."
+
+
+# --------------------------------------------------------------------------- parsing
+
+
+def test_page_sentences_attach_a_trailing_cite_to_the_sentence_before():
+    out = page_sentences("She likes tea [person_fact:f1]. Biscuit is a dog. [episode_memory:m1, person_fact:f2]")
+    assert [s.text for s in out] == ["She likes tea.", "Biscuit is a dog."]
+    assert out[1].refs == ["episode_memory:m1", "person_fact:f2"]
+    assert page_refs(" ".join(FULL))[:2] == ["person_fact:f1", "episode_memory:m1"]
+
+
+# --------------------------------------------------------------------------- pin gate
+
+
+def test_a_fold_that_drops_a_pinned_quote_is_rejected():
+    prev = " ".join(FULL)
+    new = " ".join(s for s in FULL if s is not S_QUOTE)
+    pins = pin_check(prev, new, [QUOTE_SOURCE])
+    assert pins.pinned == ["the garden is where I think best"]
+    assert pins.dropped == pins.pinned and not pins.ok
+
+
+def test_a_kept_quote_passes_even_when_the_sentence_around_it_changes():
+    new = 'Juniper says "the garden is where I think best", and I believe her [episode_memory:m4].'
+    assert pin_check(" ".join(FULL), new, [QUOTE_SOURCE]).ok
+
+
+def test_a_quote_no_source_holds_any_more_is_released_not_rejected():
+    pins = pin_check(" ".join(FULL), S_PRON, ["something else entirely"])
+    assert pins.ok and pins.released == ["the garden is where I think best"]
+
+
+def test_only_a_quote_veto_unpins_her_words_a_claim_veto_does_not():
+    claim_veto = Veto(created_at=T0, refs=("episode_memory:m4",), claim="She once told me the garden is where I think best.")
+    assert pins_for(" ".join(FULL), [QUOTE_SOURCE], [claim_veto]).pinned == ["the garden is where I think best"]
+    quote_veto = Veto(created_at=T0, quote="the garden is where I think best")
+    pins = pin_check(" ".join(FULL), S_PRON, [QUOTE_SOURCE], [quote_veto])
+    assert pins.ok and pins.vetoed == ["the garden is where I think best"]
+
+
+def test_short_quotes_are_not_pinned_and_the_prompt_names_pinned_ones():
+    assert pins_for('She calls Biscuit "the boss" [episode_memory:m1].', ["the boss"]).pinned == []
+    note = pin_note(pins_for(" ".join(FULL), [QUOTE_SOURCE]))
+    assert '"the garden is where I think best"' in note and "thrown away" in note
+
+
+# --------------------------------------------------------------------------- flags
+
+
+def test_an_unchanged_page_raises_no_flags():
+    history = [v(1, FULL), v(2, FULL)]
+    report = guard_report(CID, v(3, FULL), history)
+    assert report.flags == [] and report.previous.similarity == 1.0
+    assert report.fixed_anchor_kind == ANCHOR_FIRST and report.fixed_anchor.version == 1
+
+
+def test_slow_erosion_flags_shrink_and_missing_claims_against_the_anchor():
+    history = [v(1, FULL), v(2, FULL[:5]), v(3, FULL[:4])]
+    report = guard_report(CID, v(4, FULL[:3]), history)
+    assert report.shrink_run == 3
+    assert FLAG_STEADY_SHRINK in report.flags and "3_folds_shorter" in report.shrink_reasons
+    assert "shorter_than_anchor" in report.shrink_reasons
+    assert FLAG_CLAIMS_MISSING in report.flags
+    assert [m["refs"] for m in report.fixed_anchor.claims_missing] == [
+        ["episode_memory:m3"], ["episode_memory:m4"], ["episode_memory:m5"]]
+    assert FLAG_CITE_LOSS in report.flags
+    # Tonight alone only one sentence left: the pairwise check would barely notice.
+    assert len(report.previous.claims_missing) == 1
+
+
+def test_a_shrink_explained_by_a_correction_is_not_flagged():
+    history = [v(1, FULL), v(2, FULL[:5]), v(3, FULL[:4])]
+    records = {"episode_memory:m3": rec("episode_memory:m3", gone=T0 + timedelta(days=1, hours=1)),
+               "episode_memory:m4": rec("episode_memory:m4", gone=T0 + timedelta(days=1, hours=1)),
+               "episode_memory:m5": rec("episode_memory:m5", gone=T0 + timedelta(days=1, hours=1))}
+    report = guard_report(CID, v(4, FULL[:3]), history, records=records)
+    assert FLAG_STEADY_SHRINK not in report.flags and FLAG_CLAIMS_MISSING not in report.flags
+    assert FLAG_CITE_LOSS not in report.flags
+    assert {c["kind"] for c in report.corrections} == {"record_gone"}
+    assert {tuple(e["why"]) for e in report.fixed_anchor.claims_explained} == {("record_gone",)}
+
+
+def test_a_new_correction_record_in_the_window_explains_a_shrink():
+    history = [v(1, FULL), v(2, FULL[:5]), v(3, FULL[:4])]
+    fix = rec("episode_memory:m9", text="Juniper corrected me that Biscuit is a terrier, not a poodle.",
+              made=T0 + timedelta(days=2, hours=1))
+    new = v(4, FULL[:3] + ["Biscuit is a terrier [episode_memory:m9]."])
+    report = guard_report(CID, new, history, records={"episode_memory:m9": fix})
+    assert "3_folds_shorter" not in report.shrink_reasons
+    assert {"kind": "correction", "ref": "episode_memory:m9"} in report.corrections
+
+
+def test_a_recited_sentence_is_not_cite_loss():
+    recited = [S_PRON, S_DOG.replace("episode_memory:m1", "episode_memory:m7")] + FULL[2:]
+    report = guard_report(CID, v(2, recited), [v(1, FULL)])
+    assert report.previous.cites_dropped == ["episode_memory:m1"]
+    assert report.previous.cites_recited == ["episode_memory:m1"]
+    assert FLAG_CITE_LOSS not in report.flags and report.flags == []
+
+
+def test_cite_loss_needs_a_servable_record_the_fold_could_still_cite():
+    dropped = [s for s in FULL if s is not S_BIKE]
+    assert FLAG_CITE_LOSS in guard_report(CID, v(2, dropped), [v(1, FULL)]).flags
+    gone = {"episode_memory:m5": rec("episode_memory:m5", gone=T0 + timedelta(hours=3))}
+    assert FLAG_CITE_LOSS not in guard_report(CID, v(2, dropped), [v(1, FULL)], records=gone).flags
+    offered = set(page_refs(" ".join(dropped)))
+    report = guard_report(CID, v(2, dropped), [v(1, FULL)], source_refs=offered)
+    assert FLAG_CITE_LOSS not in report.flags and report.previous.cites_left_sources == ["episode_memory:m5"]
+    veto = Veto(created_at=T0 + timedelta(hours=2), refs=("episode_memory:m5",))
+    assert FLAG_CITE_LOSS not in guard_report(CID, v(2, dropped), [v(1, FULL)], vetoes=[veto]).flags
+
+
+def test_a_claim_carried_by_its_words_under_a_new_cite_is_not_missing():
+    reworded = FULL[:5] + ["She rides her bike to the lake on Sundays [episode_memory:m8]."]
+    report = guard_report(CID, v(2, reworded), [v(1, FULL)])
+    assert report.previous.claims_missing == []
+
+
+def test_the_fixed_anchor_is_the_last_reviewed_version():
+    history = [v(1, FULL), v(2, FULL[:5]), v(3, FULL[:5])]
+    report = guard_report(CID, v(4, FULL[:5]), history, reviewed_version=2)
+    assert report.fixed_anchor_kind == ANCHOR_REVIEWED and report.fixed_anchor.version == 2
+    assert FLAG_CLAIMS_MISSING not in report.flags   # the bike sentence left before her review
+    unknown = guard_report(CID, v(4, FULL[:5]), history, reviewed_version=99)
+    assert unknown.fixed_anchor_kind == ANCHOR_FIRST and FLAG_CLAIMS_MISSING in unknown.flags
+
+
+def test_rolling_anchor_is_the_oldest_version_in_seven_days():
+    history = [v(1, FULL, day=0), v(2, FULL, day=5), v(3, FULL, day=9)]
+    assert rolling_anchor(history, T0 + timedelta(days=11)).version == 2
+    assert rolling_anchor(history[:1], T0 + timedelta(days=30)).version == 1
+
+
+def test_a_large_rewrite_is_flagged_not_blocked():
+    other = ["Juniper uses she/her and likes long quiet evenings with friends at home [person_fact:f1].",
+             "Biscuit, a terrier, barks at every mail truck that passes by the window [episode_memory:m1]."]
+    report = guard_report(CID, v(2, other), [v(1, FULL)])
+    assert FLAG_LARGE_REWRITE in report.flags
+
+
+def test_a_released_quote_is_flagged():
+    pins = pin_check(" ".join(FULL), " ".join(FULL[:4]), [])
+    assert FLAG_QUOTE_RELEASED in guard_report(CID, v(2, FULL[:4]), [v(1, FULL)], pins=pins).flags
+
+
+def test_first_version_has_no_comparisons():
+    report = guard_report(CID, v(1, FULL), [])
+    assert report.flags == [] and report.previous is None and report.detail()["previous"] is None
+
+
+# --------------------------------------------------------------------------- SQL rows
+
+
+def test_a_looked_up_record_with_no_row_is_gone_and_unknown_kinds_are_left_out():
+    refs = ["episode_memory:m1", "person_fact:f1", "chat_history_log:c1", "self_concept_history:e1"]
+    assert ids_by_kind(refs) == {"episode_memory": ["m1"], "person_fact": ["f1"]}
+    out = records_from_rows(refs, [{"ref": "person_fact:f1", "text": "she/her", "created_at": T0, "gone_at": None}])
+    assert out["person_fact:f1"].servable_at(T0) and out["episode_memory:m1"].gone_at == EPOCH
+    assert "chat_history_log:c1" not in out
+
+
+def test_the_guard_row_holds_flags_and_no_page_text():
+    report = guard_report(CID, v(4, FULL[:3]), [v(1, FULL), v(2, FULL[:5]), v(3, FULL[:4])])
+    row = guard_row(report, entry_id="e-4", computed_at=T0)
+    assert row["flags"] == report.flags and row["prev_version"] == 3 and row["fixed_anchor_version"] == 1
+    assert "terrier" not in row["detail"] and "garden" not in row["detail"]

@@ -910,6 +910,15 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   passing page. Offline from the host: `scripts/core_page_dry_run.py --page juniper|origin|lately`.
 - **Health:** `/health` -> `core_page_fold` (page:juniper's last decision, version, check; never the page
   text) and `core_page_folds` (the same, per page slug).
+- **Flattening guard (#3553):** before a page is published, the fold checks it against the previous
+  version. A fold that drops a pinned quote of Juniper's words is rejected (`dropped_pinned_quote`). A quote
+  is pinned while a record in the fold's sources still holds it and no quote veto names it. The next
+  prompt names the quote. Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
+  `memory_page_fold_guard` row per version (migration `manual_migration_memory_page_guard_v1.sql`). Each
+  row holds drift flags against the previous version, the fixed anchor (the last version Juniper reviewed in
+  `memory_page_review`, else v1) and the 7-day rolling anchor. Flags never stop a fold. A failed guard read
+  or write is logged and noted in `guard_error`; the page still ships. Logic: `orion/memory/pages/guard.py`.
+  Read-only replay over live versions: `scripts/core_page_guard_replay.py --live-sources`.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.
 - **`page:origin` "how I came to be" (issue #3462, 2026-11-19):** the same tick folds a second page

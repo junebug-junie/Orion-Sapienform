@@ -438,6 +438,8 @@ def length_rule() -> str:
 
 _OVER_CAP = re.compile(r"^over_cap: (\d+) words > (\d+)$")
 _UNBACKED_NUMBER = re.compile(r"^unbacked_number: (\S+) in: ")
+# The flattening guard's one gate (orion/memory/pages/guard.py, issue #3553).
+_DROPPED_QUOTE = re.compile(r"^dropped_pinned_quote: (.+)$", re.DOTALL)
 
 
 def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
@@ -462,6 +464,11 @@ def retry_note(errors: Sequence[str], sentence_count: int = 0) -> str | None:
                          "the least important sentences; keep every sentence cited.")
             break
     numbers = list(dict.fromkeys(m.group(1) for m in (_UNBACKED_NUMBER.match(str(e)) for e in errors) if m))
+    quotes = list(dict.fromkeys(m.group(1) for m in (_DROPPED_QUOTE.match(str(e)) for e in errors) if m))
+    if quotes:
+        notes.append("Your last page was thrown away because it dropped Juniper's own quoted words. Keep each of "
+                     "these word for word, inside double quotation marks, cited to the record that holds it: "
+                     + "; ".join(f'"{q}"' for q in quotes) + ".")
     if numbers:
         notes.append(f"Your last page was thrown away because a sentence used a number that no record it cites "
                      f"holds: {', '.join(numbers)}. Cite the record that holds the number, or leave the number out.")

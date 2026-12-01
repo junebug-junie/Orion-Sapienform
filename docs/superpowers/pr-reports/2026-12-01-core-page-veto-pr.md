@@ -85,6 +85,20 @@ check_migration_required_by / check_async_routes_not_blocking / check_integratio
 Not run. No dependency change. Live path UNVERIFIED until deploy and a first real veto.
 ```
 
+## Orion's review, round 1 (thread 089000d8f53f)
+
+1. self:definition and other pages do not read vetoes. That is a scope choice for Juniper: ticket #4145 (needs-juniper).
+2. A veto set or undone now counts as a change (`VETO_NEWEST_SQL`), so the next nightly fold answers it. Once a Denver day still holds: a veto set after tonight's fold waits for tomorrow night.
+3. Real prose, real dry runs (one in-memory claim veto on a real sentence, nothing stored, nothing published): 3 of 4 folds left the claim out on the first try; 1 said it again and that attempt was refused. That is one attempt of three, not all three.
+4. The Hub tab shows "✕" when the newest fold attempt came after the newest version and was refused, with the reason (e.g. vetoed_claim_returned). Veto errors list only the kinds that happened.
+5. #4109 (recall vs vetoes) lands after this stack. Until then a veto changes the page only. Live proof needs #4109 plus a chat turn that no longer gets the claim: UNVERIFIED.
+6. Per page today; per claim is the same decision as 1 (#4145).
+7. Intended: an anchor is a version Juniper accepts as the baseline, so a version holding something she vetoed cannot be one.
+8. A replay over real pairs cannot be committed (private text). The dry runs in 3 are the real-prose check; Orion's own replay found 0 cross-blocks in 49 sentences.
+9. Order: #4105, then #4108, then #4112. The post-pull step applies the guard migration, then the veto migration (filename order). The grant file is applied by hand after both.
+10. The prompt now lists a claim or quote once, however many versions it was vetoed on. No expiry or cap: a cap would hide a veto the gate still enforces.
+11. The button and migration header now say what the gate does: refused when one sentence repeats most (75%) of the claim's words; a claim in new words can pass.
+
 ## Review findings fixed
 
 - Finding (blocker): a claim veto on a sentence that is mostly her pinned quote rejected every fold.
@@ -120,6 +134,8 @@ scripts/safe_docker_build.sh orion-durable-runs up -d
 ```
 
 ## Risks / concerns
+
+- Issues opened in Orion's round: #4145 (veto scope, needs-juniper). Related: #4143, #4144 (from #4105/#4108 rounds), #4109 (recall).
 
 - Severity: medium. Concern: an active veto plus a model that keeps restating it can spend the night's 3 attempts; the page then stays at yesterday's version. Mitigation: the prompt lists vetoes; Undo in the Hub; no veto can make a fold impossible by construction (quote sentences and nested quotes do not gate).
 - Severity: low. Concern: word overlap is not meaning: a determined rewording passes, and two different claims that share 75% of their words collide.

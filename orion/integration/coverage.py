@@ -38,8 +38,9 @@ GROUP BY citing_organ
 """
 # Stance arc reads (integration patch 7d): one closed shown row per stance decision whose shown arcs held an
 # experience, under the turn's own organ (run ref "thought_decision:<corr>", ARC_RUN_REF_PREFIX). Not now reads:
-# counted next to the via-arc line. capped: reads whose cites filled ARC_USE_MAX_EVENTS (12), so events were dropped
-# (rejected_over_cap is logged, not stored; this count survives the log).
+# counted next to the via-arc line. capped: reads that reached ARC_USE_MAX_EVENTS (12) uses, so events may have been
+# dropped (exactly 12 events behind the cited arcs also counts; rejected_over_cap is logged, not stored, and this
+# count survives the log).
 ARC_READS_SQL = """
 SELECT s.reader_organ, count(*) AS reads,
   count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_no_use,

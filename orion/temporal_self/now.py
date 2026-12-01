@@ -635,7 +635,8 @@ STANCE_WORKFLOW_ORGAN: tuple[tuple[str, str], ...] = (
     ("reading", "reading"),
     ("world_pulse_read", "reading"),       # also world_pulse_read_stage2 (prefix)
     ("curiosity_self_sense_eval", "metacognition"),  # durable.self_sense_eval, workflow self_sense_eval
-    ("curiosity", "curiosity"),            # curiosity_investigation, _self_inquiry, _self_fit, _outreach (prefix)
+    ("curiosity_outreach", "curiosity"),   # a curiosity run's own outreach step (endogenous_outreach is chat's)
+    ("curiosity", "curiosity"),            # curiosity_investigation, _self_inquiry, _self_fit (prefix)
     ("pr_field_note", "memory"),
     ("reminiscence", "memory"),            # reminiscence_<hop> (prefix)
     ("dream_day", "dream"),

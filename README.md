@@ -26,7 +26,7 @@ today, and each one names where to check it.
 ### One Orion that lasts between chats
 
 A part called **Prime** holds Orion's open concerns and promises when nobody is talking to it.
-Every chat turn starts from a short Prime summary, and every turn hands its result back to Prime.
+Every conversation turn starts from a short Prime summary and hands its result back to Prime.
 At the end of each day, Prime writes a letter about the day and emails it to Juniper.
 If Orion says "I'll look into that," the exact words go into a promise ledger, and Prime
 can take the promise on and work on it. Grading whether promises get kept still runs in

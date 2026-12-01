@@ -8,11 +8,16 @@ Pure rules (caps, the round-up bucket, receipt, prompt, parser, PR comment text)
    attachment with ``kind: "diff"``). Hub stores it as a
    ``session`` turn, stores its own receipt as a ``hub`` turn, and shows both in Hub chat. The receipt
    is Hub's, never Orion's, and says Orion has NOT read the message. No GPU.
-2. **The round-up** (``tick``): every bucket (``HUB_SESSION_ROUNDUP_INTERVAL_SEC``, 15 min by default) Hub takes every held thread
-   whose message arrived before the bucket started and submits ONE durable run
-   (``session_roundup.orion_turn``, run id ``session-roundup-<utc bucket start>``) whose prompt holds them
-   all. No held thread: nothing is submitted. The threads are marked ``reading`` BEFORE the submit,
-   so a Hub restart finds the round and never submits a second one for the same bucket.
+2. **The round-up** (``tick``): every bucket (``HUB_SESSION_ROUNDUP_INTERVAL_SEC``, 15 min by default) Hub takes the held
+   threads whose message arrived before the bucket started and submits durable runs
+   (``session_roundup.orion_turn``), oldest threads first, each prompt holding as many threads as fit. Up to
+   ``HUB_SESSION_ROUNDUP_MAX_CONCURRENT`` rounds are in flight at once (one agent GPU lease each), and each round in
+   flight is polled on its own, so one slow or failed round never holds up another. Run id
+   ``session-roundup-<utc bucket start>`` for a bucket's first round, ``...-r<k>`` for its k-th; an id once used
+   (on a thread or a turn) is never used again. No held thread: nothing is submitted. The threads are marked
+   ``reading`` BEFORE the submit, so a Hub restart finds each round by its id and resubmits that same id
+   (durable-runs keeps the run it has). A ``reading`` thread is never selected, so no thread is in two rounds,
+   and a thread is read at most once a bucket.
 3. **Orion's reply** is cut into one section per thread by code and stored as an ``orion`` turn on
    each thread. A reply with no usable section for a thread is marked ``unparsed`` and ``requeued``:
    it is sent nowhere, it does NOT use one of the thread's question rounds, and the thread is read again
@@ -251,7 +256,12 @@ async def threads_with_status(pool, status: str) -> List[Dict[str, Any]]:
 
 
 async def roundup_exists(pool, roundup_id: str) -> bool:
-    rec = await pool.fetchrow("SELECT 1 AS x FROM orion_session_thread WHERE last_roundup_id = $1 LIMIT 1", roundup_id)
+    """A round-up id already used: on a thread (the round in flight, or its last round), or on a turn (a round whose
+    threads have moved on keeps its id on Orion's and Hub's turns). An id once used is never used again: its durable
+    run exists, and a 409 would adopt that old run for new threads."""
+    rec = await pool.fetchrow(
+        "SELECT 1 AS x FROM orion_session_thread WHERE last_roundup_id = $1 "
+        "UNION ALL SELECT 1 AS x FROM orion_session_turn WHERE roundup_id = $1 LIMIT 1", roundup_id)
     return rec is not None
 
 
@@ -633,8 +643,12 @@ class SessionRoundupLoop:
         tz_name: str = "America/Denver",
         clock: Callable[[], datetime] = _now,
         backfill: Any = None,
+        max_concurrent: int = 3,
     ) -> None:
         self.enabled = enabled
+        # The most rounds in flight at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT). Each round holds one agent-class
+        # GPU lease; rounds past the free seats wait in the GPU pool's queue.
+        self.max_concurrent = max(1, int(max_concurrent))
         # scripts/session_pr_backfill.PrBackfill: opens the thread a PR's hook never delivered (issue #4062).
         self._backfill = backfill
         self._pool_provider = pool_provider
@@ -652,6 +666,9 @@ class SessionRoundupLoop:
         # BUDGET_RESTORE_SEC after the last such refusal (the refusal can be brief: a role away) or on restart.
         self.budget_chars = self.prompt_max_chars
         self._budget_cut_at: Optional[datetime] = None
+        # The budget each round in flight was built to (this process only): a sizing refusal of a round built
+        # BEFORE another round's refusal already cut the budget does not cut it a second time.
+        self._round_budget: Dict[str, int] = {}
         self.tz_name = tz_name
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -796,7 +813,7 @@ class SessionRoundupLoop:
     # -- the tick -------------------------------------------------------------------------------
 
     async def tick(self) -> Dict[str, Any]:
-        """Advance the round in flight, or start this bucket's round. One thing per tick."""
+        """Advance every round in flight, then start new rounds while fewer than ``max_concurrent`` are in flight."""
         pool = self._pool_provider()
         if pool is None:
             self.last_tick = {"at": self._clock().isoformat(), "skipped": "no_pool"}
@@ -815,49 +832,86 @@ class SessionRoundupLoop:
         self.last_tick = {"at": self._clock().isoformat(), **result}
         return self.last_tick
 
+    async def _in_flight(self, pool) -> List[str]:
+        """The rounds in flight: every round-up id a ``reading`` thread carries (a thread is in one round at most)."""
+        return sorted({t["last_roundup_id"] for t in await threads_with_status(pool, core.STATUS_READING)
+                       if t.get("last_roundup_id")})
+
     async def _tick(self, pool) -> Dict[str, Any]:
+        from orion.schemas.session_roundup_run import session_roundup_bucket, session_roundup_run_id
+
         if self._budget_cut_at is not None and (self._clock() - self._budget_cut_at).total_seconds() >= BUDGET_RESTORE_SEC:
             logger.info("session_roundup_budget_restored budget=%s", self.prompt_max_chars)
             self.budget_chars, self._budget_cut_at = self.prompt_max_chars, None
-        reading = await threads_with_status(pool, core.STATUS_READING)
-        if reading:
-            # One round at a time: the next bucket's round waits for this one to end.
-            roundup_id = sorted({t["last_roundup_id"] or "" for t in reading})[0]
-            return await self._poll(pool, roundup_id)
+        results: List[Dict[str, Any]] = []
+        # Every round in flight advances on its own: one round's failure or slow run never blocks another.
+        for roundup_id in await self._in_flight(pool):
+            try:
+                results.append(await self._poll(pool, roundup_id))
+            except Exception as exc:  # noqa: BLE001 -- the next round still gets its step
+                logger.exception("session_roundup_poll_failed roundup=%s", roundup_id)
+                results.append({"waiting": roundup_id, "for": f"poll_error:{type(exc).__name__}"})
+        in_flight = await self._in_flight(pool)
+        if len(in_flight) >= self.max_concurrent:
+            return self._tick_result(results, in_flight, {"skipped": "at_capacity"})
         held = await threads_with_status(pool, core.STATUS_HELD)
         if not held:
-            return {"skipped": "nothing_held"}
+            return self._tick_result(results, in_flight, {"skipped": "nothing_held"})
         turns = await thread_turns(pool, [t["thread_id"] for t in held])
         # The clock is taken AFTER the read: a message stored while the read ran is newer than a
         # clock taken before it, and "arrived before this bucket started" would be judged on a stale now.
         now = self._clock()
         start = core.bucket_start(now, self.interval_sec)
         due = [c for c in self._candidates(held, turns) if c[1] and c[1][0]["created_at"] < start]
-        if not due:
-            return {"skipped": "nothing_due", "held": len(held), "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat()}
-        from orion.schemas.session_roundup_run import session_roundup_run_id
-
-        roundup_id = session_roundup_run_id(start)
-        if await roundup_exists(pool, roundup_id):
-            return {"skipped": "roundup_already_ran_this_hour", "roundup_id": roundup_id, "due": len(due)}
-        due.sort(key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
-        selection = core.select_for_prompt(due, budget_chars=self.budget_chars, nonce=fence_nonce(roundup_id))
-        if not selection.sections:
-            logger.warning("session_roundup_nothing_fits roundup=%s due=%s budget=%s", roundup_id, len(due),
-                           self.budget_chars)
-            return {"skipped": "nothing_fits", "due": len(due)}
-        if selection.left_held:
-            # Threads that did not fit this round's prompt: read next round. Named, so a late review is traceable.
+        # A thread is read at most once a bucket: one whose round of THIS bucket failed waits for the next one.
+        fresh = [c for c in due if session_roundup_bucket(c[0].get("last_roundup_id") or "") != start]
+        if not fresh:
+            skip = {"skipped": "roundup_already_ran_this_hour", "due": len(due)} if due else {
+                "skipped": "nothing_due", "held": len(held),
+                "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat()}
+            return self._tick_result(results, in_flight, skip)
+        due = sorted(fresh, key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
+        slot = 1
+        # Up to max_concurrent rounds at once, each with the oldest threads that fit its prompt. A thread in a
+        # round is ``reading``, so it is never selected for a second round while the first is in flight.
+        while due and len(in_flight) < self.max_concurrent:
+            while await roundup_exists(pool, session_roundup_run_id(start, slot)):
+                slot += 1
+            roundup_id = session_roundup_run_id(start, slot)
+            selection = core.select_for_prompt(due, budget_chars=self.budget_chars, nonce=fence_nonce(roundup_id))
+            if not selection.sections:
+                logger.warning("session_roundup_nothing_fits roundup=%s due=%s budget=%s", roundup_id, len(due),
+                               self.budget_chars)
+                results.append({"skipped": "nothing_fits", "due": len(due)})
+                break
+            chosen = set(selection.thread_ids)
+            await mark_round(pool, roundup_id, selection.thread_ids,
+                             [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
+            in_flight.append(roundup_id)
+            due = [c for c in due if c[0]["thread_id"] not in chosen]
+            logger.info("session_roundup_started roundup=%s threads=%s left_held=%s in_flight=%s", roundup_id,
+                        len(chosen), len(due), len(in_flight))
+            result = {"started": roundup_id, "left_held": [c[0]["thread_id"] for c in due],
+                      **await self._submit(pool, roundup_id)}
+            results.append(result)
+            if str(result.get("for") or "").startswith("durable_runs"):
+                break   # durable-runs is not answering: no more rounds this tick
+        if due:
+            # Threads no round could take this tick (the cap, or durable-runs down): read by a later round.
             prs = {c[0]["thread_id"]: c[0].get("pr_number") for c in due}
-            logger.info("session_roundup_left_held roundup=%s threads=%s prs=%s", roundup_id,
-                        ",".join(selection.left_held),
-                        ",".join(str(prs[t]) for t in selection.left_held if prs.get(t)) or "-")
-        chosen = set(selection.thread_ids)
-        await mark_round(pool, roundup_id, selection.thread_ids,
-                         [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
-        logger.info("session_roundup_started roundup=%s threads=%s left_held=%s", roundup_id, len(chosen),
-                    len(selection.left_held))
-        return {"started": roundup_id, "left_held": selection.left_held, **await self._submit(pool, roundup_id)}
+            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s", ",".join(prs),
+                        ",".join(str(p) for p in prs.values() if p) or "-", len(in_flight))
+        return self._tick_result(results, in_flight, {})
+
+    def _tick_result(self, results: List[Dict[str, Any]], in_flight: Sequence[str],
+                     idle: Dict[str, Any]) -> Dict[str, Any]:
+        """One tick's summary: the FIRST step taken (a round polled or started), every step under ``rounds``,
+        and the rounds in flight. No step taken: ``idle`` (why nothing started)."""
+        base = {**results[0], "rounds": results} if results else dict(idle)
+        started = [r["started"] for r in results if r.get("started")]
+        if started:
+            base["started_rounds"] = started
+        return {**base, "in_flight": len(in_flight)}
 
     @staticmethod
     def _candidates(threads: Sequence[Dict[str, Any]], turns: Sequence[Dict[str, Any]], *,
@@ -917,7 +971,7 @@ class SessionRoundupLoop:
         from orion.schemas.durable_run import DurableRunRequestV1
         from orion.schemas.resource_admission import ResourceRequirementV1
         from orion.schemas.session_roundup_run import (
-            SESSION_ROUNDUP_WORKFLOW, SessionRoundupBriefV1, session_roundup_session_id,
+            SESSION_ROUNDUP_WORKFLOW, SessionRoundupBriefV1, session_roundup_bucket, session_roundup_session_id,
         )
 
         threads, cands = await self._round(pool, roundup_id)
@@ -934,7 +988,9 @@ class SessionRoundupLoop:
             return {"skipped": "nothing_fits", "roundup_id": roundup_id}
         titles = "; ".join(core.one_line(c[0].get("title"), 120) for c in cands if c[0]["thread_id"] in selection.thread_ids)
         try:
-            bucket = datetime.strptime(roundup_id.rsplit("-", 1)[1], "%Y%m%dT%H%M").replace(tzinfo=timezone.utc)
+            bucket = session_roundup_bucket(roundup_id)
+            if bucket is None:
+                raise ValueError(f"not a round-up id: {roundup_id}")
             request = DurableRunRequestV1(
                 run_id=roundup_id, workflow=SESSION_ROUNDUP_WORKFLOW,
                 correlation_id=str(uuid.uuid5(uuid.NAMESPACE_URL, f"orion:session_roundup:{roundup_id}")),
@@ -952,6 +1008,7 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001 -- a brief that cannot be built would jam every tick
             logger.warning("session_roundup_brief_invalid roundup=%s err=%s", roundup_id, str(exc)[:300])
             return await self._fail(pool, roundup_id, f"brief_invalid:{type(exc).__name__}")
+        self._round_budget[roundup_id] = self.budget_chars
         try:
             code, body = await self._durable.submit(request.model_dump(mode="json"))
         except Exception as exc:  # noqa: BLE001 -- durable-runs down: the next tick submits again
@@ -1018,13 +1075,15 @@ class SessionRoundupLoop:
 
     def _overdue_sec(self, roundup_id: str) -> Optional[float]:
         """Seconds past the round's deadline plus grace (negative: not yet). None: id not a bucket."""
-        try:
-            bucket = datetime.strptime(roundup_id.rsplit("-", 1)[1], "%Y%m%dT%H%M").replace(tzinfo=timezone.utc)
-        except (IndexError, ValueError):
+        from orion.schemas.session_roundup_run import session_roundup_bucket
+
+        bucket = session_roundup_bucket(roundup_id)
+        if bucket is None:
             return None
         return (self._clock() - bucket).total_seconds() - self.run_deadline_sec - OVERDUE_GRACE_SEC
 
     async def _apply(self, pool, roundup_id: str, text: str, *, model: Optional[str]) -> Dict[str, Any]:
+        self._round_budget.pop(roundup_id, None)
         threads, cands = await self._round(pool, roundup_id)
         if not threads:
             return {"skipped": "round_already_applied", "roundup_id": roundup_id}
@@ -1152,7 +1211,15 @@ class SessionRoundupLoop:
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
         strike = not core.is_body_refusal(reason)
         refusal_text_for = lambda n: core.body_refusal_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
-        if core.is_sizing_refusal(reason) and self.budget_chars > MIN_PROMPT_CHARS:
+        built = self._round_budget.pop(roundup_id, self.budget_chars)
+        if core.is_sizing_refusal(reason) and built > self.budget_chars:
+            # Another round's refusal already cut the budget below what this round was built to: no strike,
+            # no second cut. The next round is built to the cut budget.
+            strike = False
+            budget = self.budget_chars
+            refusal_text_for = lambda n: core.sizing_refusal_text(  # noqa: E731
+                reason=reason, budget_chars=budget, next_at=next_at, tz_name=self.tz_name)
+        elif core.is_sizing_refusal(reason) and self.budget_chars > MIN_PROMPT_CHARS:
             # Hub built a prompt too big for the lane: Hub's sizing, not the thread's. Shrink and retry; a
             # refusal at the floor budget is a strike (Hub cannot shrink further).
             self.budget_chars = core.shrunk_budget(self.budget_chars, reason, floor=MIN_PROMPT_CHARS)
@@ -1200,5 +1267,6 @@ class SessionRoundupLoop:
         now = self._clock()
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "pr_comments": self.pr_comments,
                 "prompt_max_chars": self.prompt_max_chars, "budget_chars": self.budget_chars,
+                "max_concurrent": self.max_concurrent,
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False}}

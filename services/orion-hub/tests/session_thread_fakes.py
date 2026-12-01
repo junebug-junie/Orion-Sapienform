@@ -126,7 +126,8 @@ class FakeStore:
         return sorted(rows, key=lambda t: (t["updated_at"], t["thread_id"]))
 
     async def roundup_exists(self, pool, roundup_id):
-        return any(t["last_roundup_id"] == roundup_id for t in self.threads.values())
+        return (any(t["last_roundup_id"] == roundup_id for t in self.threads.values())
+                or any(u["roundup_id"] == roundup_id for u in self.turns))
 
     async def mark_round(self, pool, roundup_id, thread_ids, turn_ids):
         for tid in thread_ids:

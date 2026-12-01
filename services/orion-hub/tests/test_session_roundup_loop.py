@@ -294,7 +294,7 @@ def test_no_held_thread_means_no_run(mode, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", BOTH)
-def test_one_round_per_hour_even_across_a_restart(mode, monkeypatch):
+def test_a_restart_never_resubmits_or_reuses_a_rounds_id(mode, monkeypatch):
     async def scenario(w):
         tid = (await send_pr(w))["thread"]["thread_id"]
         w.clock.to_next_hour()
@@ -307,13 +307,17 @@ def test_one_round_per_hour_even_across_a_restart(mode, monkeypatch):
         assert (await loop2.tick())["applied"] == rid
         # Applying twice (a crash after the turn was stored) never stores a second turn.
         assert (await loop2._apply(w.pool, rid, answer((tid, "1. q?")), model=None))["skipped"] == "round_already_applied"
-        # Another message in the same hour, and another restart: no second round this hour.
-        await send_pr(w, pr=3999, branch="feat/z")
+        # Another message, and another restart: the answered thread is not read again this bucket, and the
+        # finished round's id is never used again. (On Postgres the message's real timestamp is before the test
+        # clock's bucket, so it is already due and gets a round of its own, under a new id; on the fake it waits.)
+        tid2 = (await send_pr(w, pr=3999, branch="feat/z"))["thread"]["thread_id"]
         loop3 = w.make_loop()
         for _ in range(3):
             w.clock.advance(minutes=5)
-            assert (await loop3.tick())["skipped"] in ("roundup_already_ran_this_hour", "nothing_due")
-        assert w.durable.new_runs == [rid]
+            await loop3.tick()
+        assert w.durable.new_runs[0] == rid and rid not in w.durable.new_runs[1:]
+        assert all(s["thread_ids"] == [tid2] for s in w.durable.submits[1:])
+        assert len(w.durable.new_runs) == (2 if w.mode == "pg" else 1)
         _, turns = await state(w, tid)
         assert [t["speaker"] for t in turns].count("orion") == 1
 
@@ -638,7 +642,9 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
         await w.loop.tick()
         assert w.durable.submits[1]["thread_ids"] == [ids[2]] and (await state(w, ids[2]))[0]["status"] == "asked"
 
-    run(mode, monkeypatch, scenario, prompt_max_chars=9300)
+    # One round at a time: the third thread waits for a later round (with more rounds it gets its own, see
+    # test_parallel_rounds_take_disjoint_threads_and_respect_the_cap).
+    run(mode, monkeypatch, scenario, prompt_max_chars=9300, max_concurrent=1)
 
 
 # --- review findings (2026-11-15) ----------------------------------------------------------------
@@ -699,12 +705,13 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.advance(minutes=40)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:paused" and tick["strike"] is True
-        thread, _ = await state(w, tid)
         # Paused is not waiting for the pool: a strike, as before (a hung run must not retry for ever).
-        assert thread["status"] == "held" and thread["roundup_failures"] == 1
+        assert tick["rounds"][0]["threads"] == 1
+        # The overdue round was of an older bucket, so the same tick reads the thread again in this bucket.
+        [rid2] = tick["started_rounds"]
+        assert rid2 != rid and (await state(w, tid))[0]["roundup_failures"] == 1
         # An abandoned run is final too.
-        w.clock.to_next_hour()
-        w.durable.replies = [{"status": "abandoned", "error": "retired"}]
+        w.durable.runs[rid2] = {"status": "abandoned", "error": "retired"}
         assert (await w.loop.tick())["why"] == "orion_run_abandoned:retired"
         thread, _ = await state(w, tid)
         assert thread["roundup_failures"] == 2   # abandoned is the run's own end: a strike
@@ -716,7 +723,9 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:waiting_resource" and tick["strike"] is False
         thread, _ = await state(w, tid)
-        assert thread["status"] == "held" and thread["roundup_failures"] == 2
+        # Count unchanged; the thread was held and, its round being of an older bucket, read again at once.
+        assert thread["roundup_failures"] == 2
+        assert thread["status"] == "reading" and thread["last_roundup_id"] == tick["started_rounds"][0] != rid
 
     run(mode, monkeypatch, scenario)
 
@@ -1436,3 +1445,158 @@ def test_the_budget_cut_follows_the_lanes_window_and_comes_back_a_day_later(monk
         assert w.loop.budget_chars == 100000
 
     run("fake", monkeypatch, scenario)
+
+
+# --- parallel rounds (HUB_SESSION_ROUNDUP_MAX_CONCURRENT, 2026-12-01) ------------------------------------
+
+
+async def _send_many(w, n, *, spec_chars=5000):
+    """n threads, oldest first, each too big to share a 9300-char prompt: one thread per round."""
+    ids = []
+    for i in range(n):
+        ids.append((await send_pr(w, pr=700 + i, session=f"sess-{i}", branch=f"feat/p{i}",
+                                  spec="s" * spec_chars))["thread"]["thread_id"])
+        w.clock.advance(seconds=1)
+    return ids
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_parallel_rounds_take_disjoint_threads_and_respect_the_cap(mode, monkeypatch):
+    async def scenario(w):
+        ids = await _send_many(w, 4)
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        bucket = core.bucket_start(w.clock.now, 3600).strftime("%Y%m%dT%H%M")
+        # Three rounds at once (the cap), one thread each, oldest first; the fourth thread waits.
+        assert tick["started_rounds"] == [f"session-roundup-{bucket}", f"session-roundup-{bucket}-r2",
+                                          f"session-roundup-{bucket}-r3"]
+        assert [s["thread_ids"] for s in w.durable.submits] == [[ids[0]], [ids[1]], [ids[2]]]
+        assert tick["in_flight"] == 3
+        statuses = [(await state(w, t))[0] for t in ids]
+        assert [t["status"] for t in statuses] == ["reading", "reading", "reading", "held"]
+        assert len({t["last_roundup_id"] for t in statuses[:3]}) == 3
+        # At the cap: the next tick polls all three and starts nothing.
+        tick = await w.loop.tick()
+        assert len(tick["rounds"]) == 3 and "started_rounds" not in tick and len(w.durable.submits) == 3
+        # A thread in a round in flight is never selected again, even with a new message and a new bucket.
+        await w.loop.intake(session_id="sess-0", title="more", body="One more thing.", thread_id=ids[0])
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        assert "started_rounds" not in tick and len(w.durable.submits) == 3
+        # One round ends: a seat frees and the waiting thread gets its own round in the same tick.
+        w.durable.finish(tick["rounds"][1]["waiting"], answer((ids[1], "1. Why?")))
+        tick = await w.loop.tick()
+        assert tick["in_flight"] == 3 and len(tick["started_rounds"]) == 1
+        assert w.durable.submits[-1]["thread_ids"] == [ids[3]]
+        assert (await state(w, ids[1]))[0]["status"] == "asked"
+        assert all(ids[0] not in s["thread_ids"] for s in w.durable.submits[1:])
+
+    run(mode, monkeypatch, scenario, prompt_max_chars=9300)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_max_concurrent_one_keeps_rounds_serial(mode, monkeypatch):
+    async def scenario(w):
+        ids = await _send_many(w, 2)
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        assert tick["started_rounds"] == [tick["started"]] and len(w.durable.submits) == 1
+        assert tick["left_held"] == [ids[1]]
+        tick = await w.loop.tick()
+        assert tick["for"] == "orion_run:running" and len(w.durable.submits) == 1
+        assert w.loop.status()["max_concurrent"] == 1
+
+    run(mode, monkeypatch, scenario, prompt_max_chars=9300, max_concurrent=1)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_restart_resubmits_each_round_in_flight_under_its_own_id(mode, monkeypatch):
+    async def scenario(w):
+        ids = await _send_many(w, 2)
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        rid1, rid2 = tick["started_rounds"]
+        first = {s["run_id"]: s for s in w.durable.submits}
+        # Hub restarts. Round 2 was marked but its submit never reached durable-runs (a crash in between).
+        del w.durable.runs[rid2]
+        w.loop = w.make_loop()
+        tick = await w.loop.tick()
+        assert "started_rounds" not in tick and tick["in_flight"] == 2
+        # Same ids, same threads, same deadline; no third run, no thread in two rounds.
+        assert w.durable.new_runs == [rid1, rid2]
+        resub = w.durable.submits[-1]
+        assert resub["run_id"] == rid2 and resub["thread_ids"] == first[rid2]["thread_ids"] == [ids[1]]
+        assert resub["deadline_at"] == first[rid2]["deadline_at"]
+        # Again: both runs exist now, so nothing is submitted at all.
+        n = len(w.durable.submits)
+        w.loop = w.make_loop()
+        await w.loop.tick()
+        assert len(w.durable.submits) == n and w.durable.new_runs == [rid1, rid2]
+
+    run(mode, monkeypatch, scenario, prompt_max_chars=9300)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_one_failed_round_does_not_block_the_other(mode, monkeypatch):
+    async def scenario(w):
+        ids = await _send_many(w, 3)
+        w.clock.to_next_hour()
+        rid1, rid2, rid3 = (await w.loop.tick())["started_rounds"]
+        # Round 1 fails, round 2 completes, round 3's read raises: each is handled on its own.
+        w.durable.runs[rid1] = {"status": "failed", "error": "boom"}
+        w.durable.finish(rid2, answer((ids[1], "1. Why?")))
+        real_get = w.durable.get_run
+
+        async def flaky(run_id):
+            if run_id == rid3:
+                raise RuntimeError("read failed")
+            return await real_get(run_id)
+
+        w.durable.get_run = flaky
+        tick = await w.loop.tick()
+        by_round = {r.get("failed") or r.get("applied") or r.get("waiting"): r for r in tick["rounds"]}
+        assert by_round[rid1]["why"] == "orion_run_failed:boom" and by_round[rid2]["asked"] == 1
+        assert by_round[rid3]["for"].startswith("durable_runs:")
+        t1, t2, t3 = [(await state(w, t))[0] for t in ids]
+        assert (t1["status"], t1["roundup_failures"]) == ("held", 1)
+        assert t2["status"] == "asked" and t3["status"] == "reading"
+        # The failed thread is read at most once a bucket: no new round for it until the next one.
+        assert "started_rounds" not in tick
+        w.durable.get_run = real_get
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        assert [s["thread_ids"] for s in w.durable.submits[3:]] == [[ids[0]]]
+
+    run(mode, monkeypatch, scenario, prompt_max_chars=9300)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_two_sizing_refusals_in_flight_cut_the_budget_once(mode, monkeypatch):
+    async def scenario(w):
+        await _send_many(w, 2, spec_chars=25000)
+        w.clock.to_next_hour()
+        rid1, rid2 = (await w.loop.tick())["started_rounds"]
+        for rid in (rid1, rid2):
+            w.durable.runs[rid] = {"status": "failed", "error": "gpu_pool_unavailable:min_ctx_exceeds_class"}
+        tick = await w.loop.tick()
+        # Both rounds were built to 40000 chars: the first refusal halves it, the second does not halve it again.
+        assert [r["strike"] for r in tick["rounds"]] == [False, False]
+        assert w.loop.budget_chars == 20000
+
+    run(mode, monkeypatch, scenario, prompt_max_chars=40000)
+
+
+def test_roundup_run_ids_per_slot_parse_back_to_their_bucket():
+    from orion.schemas.session_roundup_run import session_roundup_bucket, session_roundup_run_id
+
+    b = datetime(2026, 12, 1, 17, 15, tzinfo=timezone.utc)
+    assert session_roundup_run_id(b) == "session-roundup-20261201T1715"
+    assert session_roundup_run_id(b, 2) == "session-roundup-20261201T1715-r2"
+    assert session_roundup_run_id(b, 12) == "session-roundup-20261201T1715-r12"
+    for slot in (1, 2, 3, 12):
+        assert session_roundup_bucket(session_roundup_run_id(b, slot)) == b
+    for bad in ("", "session-roundup-x", "session-roundup-20261201T1715-r1", "session-roundup-20261201T1715-2",
+                "consult-20261201T1715"):
+        assert session_roundup_bucket(bad) is None
+    with pytest.raises(ValueError):
+        session_roundup_run_id(b, 0)

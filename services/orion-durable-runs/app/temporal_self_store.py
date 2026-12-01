@@ -382,10 +382,13 @@ WHERE e.event_id = ANY(%(ids)s) AND e.source_kind <> ALL(%(own)s)
 # orion.prime.hunger.is_outcome_surprisal) of at least %(bar)s nats (ln 10). The two-pass cap runs in Python
 # (orion.prime.hunger.pick_surprises); %(scan)s only bounds the read. skipped: rows in the window that carry surprise
 # but are not outcome surprisals (KL act closes, the cooling act), counted for the log line, never read.
-_HUNGER_OUTCOME = "(e.source_kind = ANY(%(outcome_kinds)s) OR e.payload_json->>'surprise_kind' = 'surprisal')"
+# coalesce: a row with no surprise_kind key must read FALSE, not NULL, or NOT (...) drops it from the skipped count.
+_HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
+                   " OR coalesce(e.payload_json->>'surprise_kind', '') = 'surprisal')")
 # orion.prime.hunger.is_own_thought_act: Prime's own thought act (action_outcome act:infer by prime) never wakes it.
-_HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome' AND e.payload_json->>'dispatch_kind' = 'act:infer'"
-                       " AND e.payload_json->>'target_id' = 'prime')")
+_HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
+                       " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
+                       " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
 HUNGER_SURPRISES_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
 FROM temporal_self_event e

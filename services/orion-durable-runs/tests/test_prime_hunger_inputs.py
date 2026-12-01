@@ -97,13 +97,16 @@ def test_hunger_sql_reads_only_outcome_surprisals_over_the_bar_and_never_prime_o
 
     sql = " ".join(HUNGER_SURPRISES_SQL.split())
     assert "e.surprise_nats >= %(bar)s" in sql
-    assert "(e.source_kind = ANY(%(outcome_kinds)s) OR e.payload_json->>'surprise_kind' = 'surprisal')" in sql
-    assert ("NOT (e.source_kind = 'action_outcome' AND e.payload_json->>'dispatch_kind' = 'act:infer'"
-            " AND e.payload_json->>'target_id' = 'prime')") in sql
+    outcome = ("(e.source_kind = ANY(%(outcome_kinds)s) OR coalesce(e.payload_json->>'surprise_kind', '') = "
+               "'surprisal')")
+    assert outcome in sql
+    assert ("NOT (e.source_kind = 'action_outcome' AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
+            " AND coalesce(e.payload_json->>'target_id', '') = 'prime')") in sql
     assert "NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id)" in sql
     assert "p90" not in sql and "percentile" not in sql
     skipped = " ".join(HUNGER_SKIPPED_SQL.split())
-    assert "AND NOT (e.source_kind = ANY(%(outcome_kinds)s) OR e.payload_json->>'surprise_kind' = 'surprisal')" in skipped
+    # A KL row has no surprise_kind key: without coalesce, NOT (false OR NULL) is NULL and the row is never counted.
+    assert "AND NOT " + outcome in skipped
 
 
 def test_hunger_refuses_an_unknown_organ_and_obeys_the_now_flag(routes, monkeypatch):

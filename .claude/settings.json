@@ -118,6 +118,16 @@
         ]
       },
       {
+        "matcher": "mcp__.*github.*__(create_pull_request|update_pull_request|merge_pull_request)",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pr_draft_gate.py\"",
+            "timeout": 45
+          }
+        ]
+      },
+      {
         "matcher": "Read|Glob",
         "hooks": [
           {

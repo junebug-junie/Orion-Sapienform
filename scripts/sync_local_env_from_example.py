@@ -1216,9 +1216,12 @@ def check_scope(
 def unchecked_summary(template_root: Path, env_root: Path, checked: set[tuple[str, str]], *, default_scope: bool) -> str:
     """The honest last line: how much this run looked at, and how much it did not."""
     unchecked: dict[str, int] = {}
+    no_env: list[str] = []
     for example in sorted((template_root / "services").glob("*/.env_example")):
         svc = example.parent.name
         if not (env_root / "services" / svc / ".env").is_file():
+            no_env.append(svc)
+            unchecked[svc] = len(parse_kv(example))
             continue
         n = sum(1 for k in parse_kv(example) if (svc, k) not in checked)
         if n:
@@ -1229,7 +1232,10 @@ def unchecked_summary(template_root: Path, env_root: Path, checked: set[tuple[st
     if not k:
         return line + " Not checked: none."
     where = "outside the default list" if default_scope else "outside this run's services and keys"
-    return line + f" Not checked: {k} keys in {j} services ({where}). Use --all-keys to see them."
+    line += f" Not checked: {k} keys in {j} services ({where}). Use --all-keys to see them."
+    if no_env:
+        line += f" Of those, {len(no_env)} services have a template but no live .env: {', '.join(no_env)}."
+    return line
 
 
 # --- lock ---------------------------------------------------------------------
@@ -1299,7 +1305,62 @@ def run_force_stub(names: list[str], template_root: Path, env_root: Path, *, all
     return 2
 
 
-def run_check(names: list[str], template_root: Path, env_root: Path, *, all_keys: bool, default_scope: bool) -> int:
+CHECK_LOG_NAME = "check.log"
+
+
+def _head(template_root: Path) -> tuple[str, str]:
+    """(branch, HEAD sha) of the template checkout; '?' for anything git cannot answer."""
+    try:
+        sha = _git(template_root, "rev-parse", "HEAD", timeout=5)
+        br = _git(template_root, "rev-parse", "--abbrev-ref", "HEAD", timeout=5)
+    except (subprocess.SubprocessError, OSError):
+        return "?", "?"
+    return (br.stdout.strip() or "?") if br.returncode == 0 else "?", (sha.stdout.strip() or "?") if sha.returncode == 0 else "?"
+
+
+def record_check(backup_dir: Path, template_root: Path, outcome: str) -> Path:
+    """Append `<utc> <branch> <head-sha> <outcome>` to <backup_dir>/check.log. The draft-PR gate reads it:
+    a PR whose diff touches an .env_example is refused unless the log holds an `ok` line for its HEAD sha."""
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(backup_dir, 0o700)
+    path = backup_dir / CHECK_LOG_NAME
+    branch, sha = _head(template_root)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, f"{stamp} {branch} {sha} {outcome}\n".encode())
+    finally:
+        os.close(fd)
+    return path
+
+
+def check_log_has_ok(sha: str, log_path: Path | None = None) -> bool:
+    """True when check.log holds an `ok` line for exactly this HEAD sha. A missing log reads False."""
+    path = log_path or (DEFAULT_BACKUP_DIR / CHECK_LOG_NAME)
+    if not sha or sha == "?":
+        return False
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return False
+    return any(len(p) >= 4 and p[2] == sha and p[3] == "ok" for p in (ln.split() for ln in lines))
+
+
+def run_check(names: list[str], template_root: Path, env_root: Path, *, all_keys: bool, default_scope: bool,
+              backup_dir: Path | None = None) -> int:
+    code = _run_check(names, template_root, env_root, all_keys=all_keys, default_scope=default_scope)
+    if code == 1:
+        return code
+    try:
+        path = record_check(backup_dir or DEFAULT_BACKUP_DIR, template_root, "ok" if code == 0 else "cannot-run")
+    except OSError as exc:
+        print(f"Could not record the result in check.log ({exc}). The draft-PR gate will refuse.", file=sys.stderr)
+        return 2
+    print(f"recorded: {path} ({'ok' if code == 0 else 'cannot-run'} for this HEAD)")
+    return code
+
+
+def _run_check(names: list[str], template_root: Path, env_root: Path, *, all_keys: bool, default_scope: bool) -> int:
     report = CheckReport()
     check_branch_keys(template_root, env_root, report)
     check_scope(names, template_root, env_root, report, all_keys=all_keys)
@@ -1371,10 +1432,17 @@ def main(argv: list[str] | None = None) -> int:
         )
         return 2
     names = args.services or list(DEFAULT_SERVICES)
+    if args.check and not args.services:
+        # A default service with no directory in this checkout (an older branch, a test repo) is not a
+        # mismatch: --check skips it, so exit 1 keeps meaning "the live .env differs".
+        absent = [n for n in names if not (services_dir / n).is_dir()]
+        if absent:
+            print(f"note: {len(absent)} default services have no directory here; not checked: {', '.join(absent)}")
+        names = [n for n in names if n not in absent]
     for name in names:
         if not (services_dir / name).is_dir():
             print(f"unknown service: {name}", file=sys.stderr)
-            return 1
+            return 2 if args.check else 1
 
     if args.force:
         return run_force_stub(names, template_root, env_root, all_keys=args.all_keys)
@@ -1382,7 +1450,8 @@ def main(argv: list[str] | None = None) -> int:
         if force_keys:
             print("--check is read-only; drop --force-keys.", file=sys.stderr)
             return 2
-        return run_check(names, template_root, env_root, all_keys=args.all_keys, default_scope=not args.services and not args.all_keys)
+        return run_check(names, template_root, env_root, all_keys=args.all_keys,
+                         default_scope=not args.services and not args.all_keys, backup_dir=backup_dir)
 
     def plan_all() -> list[tuple[str, SyncResult]]:
         return [

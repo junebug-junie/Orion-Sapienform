@@ -130,7 +130,7 @@ def _pr(world, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
         "headRefName": "feat/thing", "files": [{"path": p, "additions": 3, "deletions": 1} for p in files]}))
 
 
-def _run(script, world, hub_url, payload=None, args=(), extra_env=None):
+def _run(script, world, hub_url, payload=None, args=(), extra_env=None, cwd=None):
     env = {**os.environ, "ORION_HUB_URL": hub_url, "ORION_AGENT_BOARD_PATH": str(world["board"]),
            "ORION_SESSION_THREADS_LOG": str(world["log"]), "GH_PR_JSON": str(world["pr_json"]),
            "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
@@ -139,7 +139,7 @@ def _run(script, world, hub_url, payload=None, args=(), extra_env=None):
     env.pop("ORION_SESSION_THREADS_HOOKS", None)
     env.update(extra_env or {})
     started = time.monotonic()
-    proc = subprocess.run([sys.executable, str(script), *args], cwd=world["repo"], env=env,
+    proc = subprocess.run([sys.executable, str(script), *args], cwd=cwd or world["repo"], env=env,
                           input=json.dumps(payload) if payload is not None else "", capture_output=True, text=True,
                           timeout=40)
     return proc, time.monotonic() - started
@@ -876,17 +876,17 @@ def test_the_gate_hook_refuses_ready_until_orion_was_answered_and_takes_the_over
     assert proc.stdout == ""
 
 
-# --- the draft gate's env check (2026-11-29) -------------------------------------------------------
-# gh pr create is refused only when this branch added/changed a key in a services/*/.env_example that the
-# live .env lacks. Every other way the check can fail lets the command through with a warning.
+# --- the draft gate's env check (spec 2026-11-29 env-sync hardening, decision 1) ----------------------
+# When the PR's diff touches an .env_example, create and ready are refused unless check.log holds an `ok`
+# line for the PR's HEAD sha. Cannot-run, a missing log and a missing line all refuse. Merge is refused.
 
 _GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
             "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_TERMINAL_PROMPT": "0"}
 
 
 def _git(cwd, *args):
-    subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, env=_GIT_ENV, check=True,
-                   capture_output=True)
+    return subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, env=_GIT_ENV, check=True,
+                          capture_output=True, text=True).stdout.strip()
 
 
 @pytest.fixture()
@@ -907,70 +907,199 @@ def env_repo(tmp_path):
     return work
 
 
-def test_env_gate_refuses_create_only_for_missing_branch_keys(env_repo):
-    warnings: list[str] = []
-    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None and warnings == []   # no template change
-    (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\nZZ_TOKEN=secretexample\n")
-    why = gate.env_example_gate(str(env_repo), warnings=warnings)
-    assert why and "svc: ZZ_NEW" in why and "svc: ZZ_TOKEN" in why and "--force-keys ZZ_NEW,ZZ_TOKEN svc" in why
-    assert "secretexample" not in why
-    # Present but different: a warning, never a refusal.
-    (env_repo / "services" / "svc" / ".env").write_text("ZZ_OLD=2\nZZ_NEW=2\nZZ_TOKEN=livesecret\n")
-    warnings.clear()
-    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None
-    assert len(warnings) == 1 and "svc: ZZ_NEW" in warnings[0] and "livesecret" not in warnings[0]
+@pytest.fixture()
+def envsync(tmp_path, monkeypatch):
+    """The sync module the gate imports, with its backup dir (check.log, overrides.log) in tmp_path."""
+    mod = gate._envsync()
+    monkeypatch.setattr(mod, "DEFAULT_BACKUP_DIR", tmp_path / "env-backups")
+    return mod
 
 
-def test_env_gate_fails_open_when_the_check_cannot_run(env_repo, tmp_path):
+def _commit_template(repo, text="ZZ_OLD=1\nZZ_NEW=1\n"):
+    (repo / "services" / "svc" / ".env_example").write_text(text)
+    _git(repo, "commit", "-qam", "template")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _create(repo, prefix=""):
+    from datetime import datetime, timezone
+    return gate.check(f"cd {repo} && {prefix}gh pr create --draft --fill", cwd=str(repo), lib=lib,
+                      now=datetime.now(timezone.utc))
+
+
+def test_env_gate_refuses_create_until_check_log_has_ok_for_this_head(env_repo, envsync, tmp_path):
+    assert _create(env_repo) is None                                   # no .env_example change: nothing to gate
     (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
-    (env_repo / "services" / "svc" / ".env").unlink()   # no live .env
-    warnings: list[str] = []
-    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None
-    assert "could not run fully" in warnings[0] and "no live .env" in warnings[0]
-    _git(env_repo, "remote", "remove", "origin")   # git cannot find origin/main
-    _git(env_repo, "update-ref", "-d", "refs/remotes/origin/main")
-    warnings.clear()
-    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None and "origin/main" in warnings[0]
-    warnings.clear()
-    assert gate.env_example_gate(str(tmp_path / "not-a-repo"), warnings=warnings) is None and warnings
-    # A git that hangs still returns inside the budget.
-    warnings.clear()
-    started = time.monotonic()
-    assert gate.env_example_gate(str(env_repo), warnings=warnings, budget_s=0.0) is None
-    assert time.monotonic() - started < 5 and warnings
+    assert _create(env_repo) is None                                   # uncommitted: not in the PR
+    sha = _commit_template(env_repo)
+    why = _create(env_repo)
+    assert why and "services/svc/.env_example" in why and sha[:12] in why and "--check" in why
+    assert "ORION_ALLOW_PR_NO_ENV_CHECK=1" in why
+    log = envsync.DEFAULT_BACKUP_DIR / "check.log"
+    # A cannot-run line, and an ok line for an older sha, do not count.
+    envsync.record_check(envsync.DEFAULT_BACKUP_DIR, env_repo, "cannot-run")
+    log.write_text(log.read_text() + "2026-12-01T00:00:00Z feat/x 0123456789abcdef ok\n")
+    assert _create(env_repo)
+    # The line --check writes on exit 0 lets it through.
+    envsync.record_check(envsync.DEFAULT_BACKUP_DIR, env_repo, "ok")
+    assert log.read_text().splitlines()[-1].split()[1:] == ["feat/x", sha, "ok"]
+    assert _create(env_repo) is None
+    # A new commit needs a new check.
+    _commit_template(env_repo, "ZZ_OLD=1\nZZ_NEW=2\n")
+    assert _create(env_repo)
 
 
-def test_the_gate_hook_runs_the_env_check_on_a_drafted_create(world, hub, env_repo):
-    (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
-    proc, took = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"))
-    denied, why = _denied(proc)
-    assert proc.returncode == 0 and denied and "svc: ZZ_NEW" in why and took < 15
-    (env_repo / "services" / "svc" / ".env").write_text("ZZ_OLD=2\nZZ_NEW=1\n")
-    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"))
-    assert proc.returncode == 0 and proc.stdout == ""
-    # Fails open: a warning (systemMessage), not a deny.
-    (env_repo / "services" / "svc" / ".env").unlink()
-    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"))
-    out = json.loads(proc.stdout)
-    assert "hookSpecificOutput" not in out and "Env check could not run fully" in out["systemMessage"]
+def test_env_gate_override_is_logged(env_repo, envsync):
+    sha = _commit_template(env_repo)
+    assert _create(env_repo, prefix="ORION_ALLOW_PR_NO_ENV_CHECK=1 ") is None
+    line = (envsync.DEFAULT_BACKUP_DIR / "overrides.log").read_text().splitlines()[-1]
+    assert "ORION_ALLOW_PR_NO_ENV_CHECK=1" in line and sha in line
 
 
-def test_env_gate_kills_a_hanging_git_inside_its_budget(env_repo, tmp_path, monkeypatch):
+def test_env_gate_cannot_run_refuses(env_repo, envsync, tmp_path):
+    _commit_template(env_repo)
+    _git(env_repo, "remote", "remove", "origin")                       # git cannot find origin/main
+    why = _create(env_repo)
+    assert why and "could not tell" in why and "origin/main" in why
+    # Not a checkout of this repo (no git, or no services/): nothing to gate.
+    assert gate.local_env_facts(str(tmp_path / "not-a-repo")) is None
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _git(plain, "init", "-q")
+    assert gate.local_env_facts(str(plain)) is None
+
+
+def test_env_gate_kills_a_hanging_git_inside_its_budget(env_repo, tmp_path, monkeypatch, envsync):
     """A git that hangs (here: a wrapper whose child keeps the pipes open, like ssh under a fetch)."""
     fake = tmp_path / "hangbin"
     fake.mkdir()
     (fake / "git").write_text("#!/bin/sh\nsleep 30\n")
     (fake / "git").chmod(0o755)
     monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
-    warnings: list[str] = []
     started = time.monotonic()
-    assert gate.env_example_gate(str(env_repo), warnings=warnings) is None
-    assert time.monotonic() - started < gate.ENV_GATE_BUDGET_S + 2 and "could not run" in warnings[0]
+    facts = gate.local_env_facts(str(env_repo), budget_s=1.0)
+    assert time.monotonic() - started < 5
+    # A hang at the first git call reads as "not this repo" (rev-parse gave nothing); any later hang is an
+    # error that refuses. Either way the hook returns inside its budget.
+    assert facts is None or facts["error"]
 
 
-def test_env_gate_follows_a_relative_cd(env_repo):
+def test_env_gate_follows_a_relative_cd(env_repo, envsync):
     from datetime import datetime, timezone
-    (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    _commit_template(env_repo)
     why = gate.check("cd work && gh pr create --draft --fill", cwd=str(env_repo.parent), lib=lib,
                      now=datetime.now(timezone.utc))
-    assert why and "svc: ZZ_NEW" in why
+    assert why and "services/svc/.env_example" in why
+
+
+def test_env_gate_reads_the_head_branch_of_gh_pr_create(env_repo, envsync):
+    from datetime import datetime, timezone
+    _commit_template(env_repo)
+    _git(env_repo, "switch", "-q", "main")
+    now = datetime.now(timezone.utc)
+    assert gate.check(f"cd {env_repo} && gh pr create --draft --fill", cwd=str(env_repo), lib=lib, now=now) is None
+    assert gate.check(f"cd {env_repo} && gh pr create --draft --head feat/x --fill", cwd=str(env_repo), lib=lib,
+                      now=now)
+
+
+def test_the_gate_hook_runs_the_env_check_on_a_drafted_create(world, hub, env_repo, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    _commit_template(env_repo)
+    proc, took = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"),
+                      extra_env={"HOME": str(home)})
+    denied, why = _denied(proc)
+    assert proc.returncode == 0 and denied and "check.log has no ok line" in why and took < 15
+    # The ok line, written where the hook's HOME points, lets it through.
+    gate._envsync().record_check(home / ".orion" / "env-backups", env_repo, "ok")
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"),
+                   extra_env={"HOME": str(home)})
+    assert proc.returncode == 0 and proc.stdout == ""
+
+
+def test_the_gate_hook_refuses_ready_for_an_env_pr_without_an_ok_line(world, hub, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    sha = "ab" * 20
+    world["pr_json"].write_text(json.dumps({
+        "number": 3456, "url": "https://github.com/o/r/pull/3456", "title": "feat: thing", "headRefName": "feat/thing",
+        "headRefOid": sha, "files": [{"path": "services/svc/.env_example", "additions": 1, "deletions": 0}]}))
+    env = {"HOME": str(home), "ORION_PR_READY_WAIT_H": "24"}
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"), extra_env=env)
+    denied, why = _denied(proc)
+    assert denied and "PR #3456 changes services/svc/.env_example" in why
+    # ORION_ALLOW_PR_READY waives Orion's review, not the env check.
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("ORION_ALLOW_PR_READY=1 gh pr ready 3456"), extra_env=env)
+    assert _denied(proc)[0]
+    # With the ok line the env check passes and the Orion-review rule decides (no thread yet: refused, sent).
+    (home / ".orion" / "env-backups").mkdir(parents=True)
+    (home / ".orion" / "env-backups" / "check.log").write_text(f"2026-12-01T00:00:00Z feat/thing {sha} ok\n")
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"), extra_env=env)
+    denied, why = _denied(proc)
+    assert denied and "Orion had no thread" in why
+
+
+@pytest.mark.parametrize("command", ["gh pr merge 3456 --squash", "cd /x && gh pr merge", "rtk gh pr merge 12 -m"])
+def test_merge_is_refused(command):
+    from datetime import datetime, timezone
+    why = gate.check(command, cwd="/tmp", lib=lib, now=datetime.now(timezone.utc))
+    assert why and "Juniper merges" in why
+
+
+def test_merge_help_is_not_refused():
+    from datetime import datetime, timezone
+    assert gate.check("gh pr merge --help", cwd="/tmp", lib=lib, now=datetime.now(timezone.utc)) is None
+
+
+def _mcp(tool, **tool_input):
+    return {"session_id": "sess-A", "hook_event_name": "PreToolUse", "tool_name": f"mcp__github__{tool}",
+            "tool_input": {"owner": "o", "repo": "r", **tool_input}}
+
+
+def test_the_gate_hook_covers_the_github_mcp_pr_tools(world, hub, env_repo, tmp_path):
+    """The deterministic half of the MCP proof: the script refuses MCP payloads. Whether Claude Code's
+    matcher fires on a live MCP call is checked live (PR report)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home)}
+    _commit_template(env_repo)
+    # The hook resolves the session's worktree from its own cwd when the agent board has no entry.
+    payload = _mcp("create_pull_request", head="feat/x", base="main", title="t")
+    proc, _ = _run(GATE_HOOK, world, hub.url, payload, extra_env=env, cwd=env_repo)
+    denied, why = _denied(proc)
+    assert denied and "draft: true" in why
+    # draft create that touches an .env_example with no ok line: refused.
+    payload["tool_input"]["draft"] = True
+    proc, _ = _run(GATE_HOOK, world, hub.url, payload, extra_env=env, cwd=env_repo)
+    denied, why = _denied(proc)
+    assert denied and "check.log has no ok line" in why
+    gate._envsync().record_check(home / ".orion" / "env-backups", env_repo, "ok")
+    proc, _ = _run(GATE_HOOK, world, hub.url, payload, extra_env=env, cwd=env_repo)
+    assert proc.stdout == ""
+    # merge: refused. update with draft=false: the ready rules (no Orion thread yet: refused).
+    proc, _ = _run(GATE_HOOK, world, hub.url, _mcp("merge_pull_request", pullNumber=3456), extra_env=env)
+    assert _denied(proc)[0] and "Juniper merges" in _denied(proc)[1]
+    _pr(world)
+    proc, _ = _run(GATE_HOOK, world, hub.url, _mcp("update_pull_request", pullNumber=3456, draft=False), extra_env=env)
+    denied, why = _denied(proc)
+    assert denied and "PR #3456" in why
+    # Other MCP calls and other updates pass untouched.
+    for p in (_mcp("update_pull_request", pullNumber=3456, title="x"), _mcp("get_pull_request", pullNumber=3456),
+              _mcp("create_pull_request_review", pullNumber=3456)):
+        proc, _ = _run(GATE_HOOK, world, hub.url, p, extra_env=env)
+        assert proc.stdout == "", p["tool_name"]
+
+
+def test_settings_register_the_gate_for_the_mcp_pr_tools():
+    import re
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    entries = [e for e in settings["hooks"]["PreToolUse"]
+               if any("pr_draft_gate.py" in h.get("command", "") for h in e["hooks"])]
+    matchers = [e["matcher"] for e in entries]
+    assert "Bash" in matchers
+    mcp = [m for m in matchers if m != "Bash"]
+    assert len(mcp) == 1
+    for name in ("mcp__github__create_pull_request", "mcp__github__update_pull_request",
+                 "mcp__github__merge_pull_request"):
+        assert re.fullmatch(mcp[0], name), name
+    assert not re.fullmatch(mcp[0], "mcp__github__get_pull_request")

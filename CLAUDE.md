@@ -232,8 +232,8 @@ Required flow:
 3. Inspect before editing.
 4. Patch the smallest working slice.
 5. Update config, schema, Docker, docs, tests, and evals as needed.
-6. If any `.env_example` changed, run `python3 scripts/sync_local_env_from_example.py --all-keys <service>`. It adds only missing keys, and it writes the primary checkout's `.env` even from a worktree. Without `--all-keys` it skips most keys and still prints "No changes needed".
-7. Read the "Diverged" list. Those keys were NOT changed: a differing live value may be intentional. Do not use `--force` unless a key's meaning changed upstream and you checked every diverged line by hand. Change a single line by hand instead.
+6. If you changed any `.env_example`, run `python3 scripts/sync_local_env_from_example.py --all-keys <service>` (adds new keys; it writes the primary checkout's `.env` even from a worktree), then `--check` (must exit 0; `gh pr create`/`ready` refuse without its ok line for your HEAD).
+7. To change an existing live value, name it: `--force-keys KEY <service>`, from a branch that contains `origin/main`. The script backs up first. Bare `--force` is gone.
 8. The script never writes `ORION_BUS_URL`. Set it by hand to the Tailscale form `redis://<tailscale-node-ip>:6379/0`, never `bus-core`, `redis`, or the bus compose default. If unsure of the IP, ask.
 9. Run focused checks.
 10. Run the code review skill in a subagent.
@@ -518,7 +518,9 @@ Rules:
 After changing any `.env_example`, run from repo root:
 
 ```bash
-python scripts/sync_local_env_from_example.py
+python3 scripts/sync_local_env_from_example.py --all-keys <service>   # adds missing keys (backup first)
+python3 scripts/sync_local_env_from_example.py --check                # must exit 0 (or: make env-check)
+python3 scripts/sync_local_env_from_example.py --force-keys KEY <service>   # only to replace a live value
 ```
 
 Known skip-list keys that may require manual operator handling:

@@ -248,7 +248,7 @@ def test_a_write_without_a_bot_token_is_refused(tmp_path, args):
 
 @pytest.mark.parametrize("args", [["pr", "list"], ["pr", "view", "12"], ["api", "/repos/o/r/pulls"],
                                   ["api", "-X", "GET", "/repos/o/r/pulls", "-f", "state=open"], ["issue", "list"],
-                                  ["-R", "o/r", "pr", "checks", "12"], ["run", "view", "1", "--log"], ["search", "prs", "x"],
+                                  ["-R", "o/r", "pr", "checks", "12"], ["co", "123"], ["run", "view", "1", "--log"], ["search", "prs", "x"],
                                   ["api", "-H", "Accept: x", "/repos/o/r"], ["status"],
                                   # Orion's round 2 on #4065: these are reads.
                                   ["--exclude", "foo", "pr", "list"], ["pr", "checkout", "12"],
@@ -272,17 +272,20 @@ def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
     binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"
     (binp / "gh.real").write_text("real"); (binp / "gh").write_text("#!/bin/sh\nold shim\n")
     inode = (binp / "gh").stat().st_ino
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app)}
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app),
+           "ORION_GH_SHIM_EXPECT_WORKTREE": "1"}
     inst = str(ROOT / "scripts" / "install_gh_shim.sh")
     chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
     assert chk.returncode == 1 and "DRIFT" in chk.stderr
     r = subprocess.run(["sh", inst], env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "refused" in r.stderr   # a worktree, not the primary checkout on main
+    r = subprocess.run(["sh", inst, "--force-from-here"], env=env, capture_output=True, text=True)
     assert r.returncode == 0, r.stderr
     # Same inode: a single-file bind mount (Hub, harness-governor: /usr/local/bin/gh) sees the new text.
     assert (binp / "gh").stat().st_ino == inode
     assert (binp / "gh").read_bytes() == (ROOT / "scripts" / "gh_shim.sh").read_bytes()
     chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
-    assert chk.returncode == 0 and "installed: # orion-gh-shim:" in chk.stdout
+    assert chk.returncode == 0 and "installed:   # orion-gh-shim:" in chk.stdout
 
 
 def test_token_cache_is_per_repo(tmp_path, monkeypatch):
@@ -337,13 +340,14 @@ def test_shim_with_a_not_allowed_repo_refuses_writes_and_lets_reads_run(tmp_path
 
 def test_session_start_check_is_silent_when_in_sync_or_not_installed_and_warns_on_drift(tmp_path):
     binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app)}
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app),
+           "ORION_GH_SHIM_EXPECT_WORKTREE": "1"}
     inst = str(ROOT / "scripts" / "install_gh_shim.sh")
     run = lambda: subprocess.run(["sh", inst, "--session-start"], env=env, capture_output=True, text=True)
     r = run(); assert r.returncode == 0 and r.stdout == ""          # no shim on this host
     (binp / "gh.real").write_text("real"); (binp / "gh").write_text("#!/bin/sh\nold\n")
     r = run(); assert r.returncode == 0 and "gh shim DRIFT" in r.stdout
-    subprocess.run(["sh", inst], env=env, check=True, capture_output=True)
+    subprocess.run(["sh", inst, "--force-from-here"], env=env, check=True, capture_output=True)
     r = run(); assert r.returncode == 0 and r.stdout == ""
 
 
@@ -351,3 +355,49 @@ def test_session_start_check_is_silent_when_in_sync_or_not_installed_and_warns_o
 def test_help_never_needs_a_token_and_is_never_refused(tmp_path, args):
     r = _nobot(tmp_path, args)
     assert r.returncode == 0 and "ran token=" in r.stdout and "REFUSED" not in r.stderr
+
+
+def test_check_compares_with_origin_main_not_this_checkout(tmp_path):
+    # Orion's round 3: an old worktree must neither downgrade the shim nor cry drift wrongly.
+    binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"; app.mkdir()
+    show = lambda f: subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:scripts/{f}"], capture_output=True).stdout
+    main_shim = show("gh_shim.sh")
+    if not main_shim:
+        pytest.skip("no origin/main here")
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_bytes(main_shim)
+    (app / "github_app_bot.py").write_bytes(show("github_app_bot.py"))
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app)}
+    inst = str(ROOT / "scripts" / "install_gh_shim.sh")
+    chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
+    assert chk.returncode == 0, chk.stdout + chk.stderr
+    r = subprocess.run(["sh", inst, "--session-start"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout == ""
+    assert (binp / "gh").read_bytes() == main_shim   # --session-start never installs
+
+
+def _shim_top_level_commands():
+    import re
+    text = (ROOT / "scripts" / "gh_shim.sh").read_text()
+    block = text[text.index("Every top-level gh command"):text.index(') SUB="$a"')]
+    return set(re.findall(r"[a-z][a-z-]*", block.split("\n", 1)[1])) | {"co"}
+
+
+def test_every_top_level_gh_command_is_classified():
+    # A gh upgrade that adds a command must fail here, not drift silently (Orion's round 3 on #4065).
+    import re, shutil
+    real = os.path.expanduser("~/.local/bin/gh.real")
+    gh = real if os.path.exists(real) else None
+    if gh is None:
+        pytest.skip("gh.real is absent on this host")
+    out = subprocess.run([gh, "help"], capture_output=True, text=True).stdout
+    commands, section = set(), ""
+    for line in out.splitlines():
+        if line and not line.startswith(" "):
+            section = line.strip()
+        elif section.endswith("COMMANDS"):
+            m = re.match(r"\s+([a-z][a-z-]*):", line)
+            if m:
+                commands.add(m.group(1))
+    assert len(commands) > 20
+    missing = commands - _shim_top_level_commands()
+    assert not missing, f"add these gh commands to the shim's command list: {sorted(missing)}"

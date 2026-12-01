@@ -13,6 +13,9 @@ The official Claude app cannot do this: its key stays with Anthropic.
 Dependency: PyJWT with crypto (`pip install 'PyJWT[crypto]'`, declared in requirements-dev.txt). It is imported
 only when a new token is minted; without it `token` exits 3 and names PyJWT and the interpreter.
 Repo: ORION_GITHUB_APP_REPO (owner/name), else the GitHub `origin` remote of the current directory.
+Only repos in ORION_GITHUB_APP_REPOS (comma list; default DEFAULT_REPOS below, on purpose) get a token.
+These are host-only keys (set in the shell that runs gh), not service .env keys: no .env_example holds
+them and the env-sync checks do not cover them. Full list: the header of scripts/gh_shim.sh.
 """
 from __future__ import annotations
 

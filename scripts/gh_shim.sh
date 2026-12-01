@@ -1,5 +1,5 @@
 #!/bin/sh
-# orion-gh-shim: 5
+# orion-gh-shim: 6
 # (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
 # with the repo copy byte for byte and prints both marker lines.)
 #
@@ -31,6 +31,16 @@
 # graphql query also needs the token. Reads warn and run as Juniper.
 # To write as Juniper on purpose: ORION_GH_AS_USER=1 gh ...
 #
+# Host-only env keys (read on the host or in the shell that runs gh; NOT service .env keys, so they are
+# not in any .env_example and the env-sync checks do not cover them; all optional):
+#   ORION_GH_AS_USER=1      run as Juniper's login (off switch)
+#   ORION_GH_BOT_PYTHON     interpreter tried first for the token script
+#   ORION_GH_BOT_SCRIPT     token script path (default ~/.orion/github-app/github_app_bot.py)
+#   ORION_REAL_GH           real gh binary (default ~/.local/bin/gh.real)
+#   ORION_GITHUB_APP_REPO   repo to mint for (default: -R, else the git origin remote)
+#   ORION_GITHUB_APP_REPOS  allowlist of repos that get a bot token (default in code: this repo, intended)
+#   ORION_PR_SEND_MAX_AGE_S (hooks, not the shim) how young a PR seen in output must be to be sent
+#
 # The token script needs PyJWT only when it mints a new token. The shim tries ORION_GH_BOT_PYTHON, then
 # python3 on PATH, then /usr/bin/python3 and /usr/local/bin/python3. It moves to the next one only when
 # a Python cannot run the script or lacks PyJWT (exit 3, 126, 127).
@@ -58,9 +68,12 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
       *)
         if [ -z "$SUB" ]; then
           case "$a" in
+            # gh's built-in aliases map to their real command (gh alias list: co -> pr checkout).
+            co) SUB="pr"; VERB="checkout" ;;
+            # Every top-level gh command. tests/test_gh_shim.py checks this list against `gh help`.
             pr|issue|api|repo|release|run|workflow|label|gist|search|browse|status|cache|variable|secret|project|\
-            auth|config|extension|alias|ssh-key|gpg-key|codespace|org|ruleset|attestation|co|completion|help|\
-            version|agent-task|preview) SUB="$a" ;;
+            auth|config|extension|alias|ssh-key|gpg-key|codespace|org|ruleset|attestation|completion|help|\
+            version|agent-task|preview|copilot) SUB="$a" ;;
             *) ;;   # not a gh command: a stray flag's value; keep looking
           esac
         elif [ -z "$VERB" ]; then VERB="$a"; fi ;;

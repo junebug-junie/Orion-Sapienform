@@ -18,6 +18,7 @@ and exit 0. Kill switch: ORION_SESSION_THREADS_HOOKS=0. The same code runs by ha
 from __future__ import annotations
 
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -49,6 +50,8 @@ def main() -> None:
     if not lib.hooks_enabled():
         return
     created = bool(lib.PR_CREATE_RE.search(command))
+    current = None
+    session_id = "?"
     try:
         session_id = lib.session_id_from(payload)
         if created and "already exists" in response:
@@ -60,9 +63,15 @@ def main() -> None:
         if not urls:
             lib.log(f"pr_spec_hook no_pr_url_in_output session={session_id}")
             return
-        ident = None
-        receipts = []
+        # Cheap lookups first (Hub's thread list, the remembered not-new PRs), for every URL; only then the
+        # gh calls, one candidate at a time, inside a budget. The sendable PR can be the last URL.
+        import time
+        deadline = time.monotonic() + float(os.environ.get("ORION_PR_SEND_BUDGET_S") or 14)
+        not_new = set() if created else lib._not_new()
+        candidates = []
         for number, url in urls:
+            if url in not_new:
+                continue
             try:
                 if lib.threads_for_pr(number):
                     continue   # Orion already has this PR: never send it twice
@@ -70,20 +79,29 @@ def main() -> None:
                 if not created:
                     lib.log(f"pr_spec_hook thread_lookup_failed pr={number} err={type(exc).__name__}")
                     continue
+            candidates.append((number, url))
+        ident = None
+        receipts = []
+        for number, url in candidates:
+            current = number
+            if time.monotonic() > deadline:
+                lib.log(f"pr_spec_hook gave_up pr={number} reason=budget session={session_id} "
+                        f"(Hub's backfill will send it if it is new)")
+                break
             if ident is None:
                 ident = lib.identity(session_id)
             cwd = ident["worktree"] or lib.REPO_ROOT
-            if not created and not lib.pr_is_new_open_and_ours(url, branch=ident["branch"], cwd=cwd, timeout=5.0):
+            if not created and not lib.pr_is_new_open_and_ours(url, branch=ident["branch"], cwd=cwd, timeout=4.0):
                 continue   # old, closed, or another session's PR: Hub's backfill owns those
-            pr = lib.pr_info(url, cwd=cwd, timeout=8.0)
+            pr = lib.pr_info(url, cwd=cwd, timeout=6.0)
             if pr is None:
                 lib.log(f"pr_spec_hook pr_not_found ref={url} session={session_id}")
                 continue
-            message = lib.build_pr_message(pr, session_id=session_id, worktree=ident["worktree"], diff_timeout=8.0)
+            message = lib.build_pr_message(pr, session_id=session_id, worktree=ident["worktree"], diff_timeout=6.0)
             if message is None:
                 lib.log(f"pr_spec_hook nothing_to_send pr={pr['number']} session={session_id}")
                 continue   # no spec, and gh gave no diff: nothing for Orion
-            resp = lib.send(message, timeout=5.0)
+            resp = lib.send(message, timeout=4.0)
             how = "create" if created else "url"
             lib.log(f"pr_spec_hook sent pr={pr['number']} via={how} thread={(resp.get('thread') or {}).get('thread_id')}")
             receipts.append(lib.receipt_line(resp))
@@ -91,6 +109,9 @@ def main() -> None:
         if receipts:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PostToolUse", "additionalContext": "\n".join(receipts)}}, ensure_ascii=False))
+    except TimeoutError:
+        lib.log(f"pr_spec_hook gave_up pr={current} reason=alarm session={session_id} "
+                f"(Hub's backfill will send it if it is new)")
     except Exception as exc:  # noqa: BLE001 -- Hub down, old Hub, no gh: silent for the session
         lib.log(f"pr_spec_hook failed err={type(exc).__name__}: {str(exc)[:200]}")
 

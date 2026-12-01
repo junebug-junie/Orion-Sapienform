@@ -144,6 +144,16 @@ Issues opened: #4063, #4064. Issues closed: none. Refs #4062.
 - Ticket #4077 (verify-live): install after merge and prove each hop.
 - Tests: 163 passed.
 
+## Round 4: Orion's third (last) review
+
+- Installer refuses to install unless run from the primary checkout on main (`--force-from-here` overrides). `--check` and `--session-start` compare with origin/main's copy, from any checkout. `--session-start` never installs.
+- `gh co` maps to `pr checkout` (a read). A test reads `gh help` and fails when gh gains a top-level command the shim does not know.
+- Sender: cheap Hub lookups run for every URL before any gh call; a time budget logs `gave_up pr=N` (budget or alarm) instead of a vague failure.
+- Host-only env keys listed in the shim header and the token script docstring.
+- Tickets: #4082 (merged_unanswered), #4083 (needs-juniper: section 12 wording). #4077 is now a standing check.
+- Merge order: #4066 first, then #4065.
+- Tests: 168 passed.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4065

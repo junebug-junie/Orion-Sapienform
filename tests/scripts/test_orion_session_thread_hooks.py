@@ -313,6 +313,27 @@ def test_only_one_pr_is_sent_per_call(world, hub):
     assert proc.returncode == 0 and len(hub.posts()) == 1
 
 
+def test_three_urls_with_the_sendable_one_last_still_sends_it(world, hub):
+    # Orion's round 3 on #4065: cheap thread lookups run for every URL before any gh call.
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    _thread(hub, thread_id="t3454", pr_number=3454)
+    _thread(hub, thread_id="t3455", pr_number=3455)
+    out = ("https://github.com/o/r/pull/3454\nhttps://github.com/o/r/pull/3455\nhttps://github.com/o/r/pull/3456\n")
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./scripts/open_pr.sh", response=out))
+    assert proc.returncode == 0, proc.stderr
+    [msg] = hub.posts()
+    assert msg["pr_number"] == 3456
+    assert "pull/3454" not in world["gh_log"].read_text() and "pull/3455" not in world["gh_log"].read_text()
+
+
+def test_a_spent_budget_logs_which_pr_it_gave_up_on(world, hub):
+    _fresh_pr(world)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./scripts/open_pr.sh"), extra_env={"ORION_PR_SEND_BUDGET_S": "-1"})
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
+    assert "pr_spec_hook gave_up pr=3456 reason=budget" in world["log"].read_text()
+
+
 def test_a_url_seen_while_hub_is_down_is_skipped_quickly(world, hub):
     _fresh_pr(world)
     proc, took = _run(SEND_HOOK, world, "http://127.0.0.1:9", _bash(PR_4046_COMMAND))

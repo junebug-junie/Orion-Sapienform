@@ -1,0 +1,44 @@
+"""One relation per table for both callers.
+
+Rule: use ``orion_scope.<table>`` whenever that view exists, else ``public.<table>``. That is what
+orion_readonly's search_path (``orion_scope, public``) resolves an unqualified name to. Naming the schema means
+the Hub (role postgres) reads the same object as ``dig sky`` (role orion_readonly), so a Hub dossier never
+holds what the blind views hide from Orion. ``tests/test_relations.py`` keeps SCOPED_VIEWS equal to the views
+created in scripts/sql and greps the resolver SQL for unqualified names.
+"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+SCOPED_VIEWS = frozenset({
+    "temporal_self_event",
+    "substrate_action_outcomes",
+    "memory_crystallizations",
+    "memory_concept_relation_decisions",
+})
+_IDENT_RE = re.compile(r"[a-z_][a-z0-9_]{0,62}")
+_VIEW_RE = re.compile(r"CREATE\s+(?:OR\s+REPLACE\s+)?VIEW\s+orion_scope\.(\w+)", re.IGNORECASE)
+_DROP_RE = re.compile(r"^\s*DROP\s+VIEW\s+(?:IF\s+EXISTS\s+)?orion_scope\.(\w+)", re.IGNORECASE | re.MULTILINE)
+
+
+def is_ident(name: str) -> bool:
+    return bool(_IDENT_RE.fullmatch(name or ""))
+
+
+def rel(table: str) -> str:
+    if not is_ident(table):
+        raise ValueError(f"not a plain table name: {table!r}")
+    return f"orion_scope.{table}" if table in SCOPED_VIEWS else f"public.{table}"
+
+
+def scoped_views_in_sql(sql_dir: Path) -> set[str]:
+    """Views ``scripts/sql`` creates in orion_scope and does not later drop (rollback comments are ignored)."""
+    made: set[str] = set()
+    for path in sorted(sql_dir.glob("*.sql")):
+        body = "\n".join(line for line in path.read_text(encoding="utf-8").splitlines()
+                         if not line.lstrip().startswith("--"))
+        made |= set(_VIEW_RE.findall(body))
+        made -= set(_DROP_RE.findall(body))
+    return made

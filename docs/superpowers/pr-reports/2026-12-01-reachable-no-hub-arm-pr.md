@@ -31,7 +31,7 @@ orion-prediction only, plus one additive column. No bus, no consumer, no env.
 
 ## Schema / bus / API changes
 
-- Added: column `prediction_reachable_forecast.p_no_hub` (nullable); `grade.hub_vs_no_hub` in `GET /reachable`.
+- Added: columns `prediction_reachable_forecast.p_no_hub` (real) and `fit` (jsonb: Hub window version, arm, typing coverage, both arms' coefficients), both nullable; `grade.hub_vs_no_hub` (all / cold / hub_on, full days only, hub-on and tie counts) in `GET /reachable`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: Hub windows shifted 5 min earlier; feature names kept.
@@ -49,7 +49,8 @@ orion-prediction only, plus one additive column. No bus, no consumer, no env.
 ## Tests run
 
 ```text
-cd services/orion-prediction && PYTHONPATH=../..:. python -m pytest tests/test_reachable.py -q   -> 29 passed
+cd services/orion-prediction && PYTHONPATH=../..:. python -m pytest tests/test_reachable.py -q   -> 31 passed
+write path: v1+v2 migrations on a throwaway Postgres container, insert_reachable + reachable_rows round-trip p_no_hub and fit (prediction image)
 full tests/ with the repo venv: 622 passed, 27 failed; the same 27 (test_backtest, test_causal,
 test_closet_heat_balance, test_events, test_heat_balance) fail identically on main with this venv.
 CI is the gate for those.
@@ -62,8 +63,10 @@ scripts/apply_post_pull_migrations.py --dry-run v2.sql -> would apply (single tr
 evals/run_reachable_replay_eval.py --days 25 on live data, new code (read-only):
  all hours vs base: gap -0.189, SE 0.053, P 0.9992; cold vs base: gap -0.042, SE 0.027, P 0.94
  hub_paired (11-11 07:00Z .. 12-01 11:00Z, 21 days, spill fix on):
-   all  (484 h): hub 0.344 vs no-hub 0.360, gap -0.024, SE 0.012, P(hub better) 0.96
-   cold (330 h): hub 0.251 vs no-hub 0.268, gap -0.021, SE 0.010, P 0.97
+   all  (490 h): hub 0.340 vs no-hub 0.356, gap -0.019, SE 0.009, P(hub better) 0.97
+   cold (333 h): hub 0.249 vs no-hub 0.266, gap -0.019, SE 0.009, P 0.97
+   hub-on hours only (163): gap -0.019, SE 0.023, P 0.78
+ forecast() on live data with both fits: 0.05-0.06 s
  In-sample, so not the test. The live read is.
 ```
 

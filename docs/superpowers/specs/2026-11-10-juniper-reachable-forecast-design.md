@@ -236,18 +236,37 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   the sensor, 0 at every live origin), and dropping it would credit any change in her message rate
   since the summer to the Hub. Review caught this; with it dropped, the replay gap below was about twice
   as large.
-- `verdict()["hub_vs_no_hub"]`: all and cold, mean log loss, daily gap (hub - no hub), SE, P(hub
-  better), first_origin. Only rows that carry `p_no_hub` count, so the clock starts at deploy. The gap
-  and P are shown from 14 days with the arm (`HUB_MIN_DAYS`); before that, only counts.
+- `verdict()["hub_vs_no_hub"]`: all, cold and hub_on (hours with a looking input on), mean log loss,
+  daily gap (hub - no hub, nats), SE, P(hub better), first_origin, hub-on hour count, tie count. Only
+  rows that carry `p_no_hub` count, so the clock starts at deploy. Only full local days count (>= 20
+  graded hours); stub days (deploy day, outages) are dropped and counted, so a 2-hour day cannot weigh
+  as much as a full one.
+- Gap and P are shown only with >= 14 full days, a message hour, and >= 20 hub-on hours. Below that,
+  counts only. Reason: if the Hub sensor goes silent, both arms converge and P drifts to 0.5 for a
+  reason that is not predictive value (#3926 tracks detecting that).
+- Each row stores `fit` (jsonb): Hub window version (`v2`; rows before #3945 are v1 and never pooled,
+  since they have no `p_no_hub`), arm (rules / state_fallback / prior; the last two are ties by
+  construction), typing_log_covered, and both arms' fitted coefficients. At 2026-12-01 17Z the live fit
+  read: bias -3.94 with Hub vs -3.19 without; hub_unknown -0.19 vs -0.98. Without the looking columns,
+  the era flag and intercept absorb the Hub's average lift. That is where a gap outside hub-on hours
+  comes from.
 - Spill fix (a) is live in the same patch: both Hub windows end 5 min before the origin,
   [h-20m, h-5m) and [h-65m, h-20m).
 - Replay with the spill fix, same origins with and without Hub inputs, 2026-11-11 07:00Z to 12-01
-  11:00Z (21 days, 484 hours): all hours gap -0.024, SE 0.012, P 0.96; cold hours (330) gap -0.021,
-  SE 0.010, P 0.97. These are in-sample for a rule Juniper chose after seeing Hub data, so they are not
+  17:00Z (21 days, 490 hours): all hours gap -0.019, SE 0.009, P 0.97; cold hours (333) gap -0.019,
+  SE 0.009, P 0.97. Hub-on hours only (163): gap -0.019, SE 0.023, P 0.78. The hub-on subset is noisy
+  because most of its hours are mid-conversation. These are in-sample for a rule Juniper chose after seeing Hub data, so they are not
   the test. The test is the live read.
 - Read schedule (unchanged, pre-registered 2026-11-25): 14 and 28 live days after deploy; the 28-day
   read is final. P(hub better) below 0.5 on all hours means the Hub inputs may not be cited as helping.
   They stay in either way.
+- Power, stated before the read: the replay's cold gap is about -0.02 nats/day. At 14 live days the
+  SE is about 0.02, so a cold P anywhere from about 0.5 to 0.9 is expected even if that gain is real.
+  A cold P near 0.5 at day 14 does not mean "the Hub does not help in cold hours".
+- Outreach during the read: endogenous outreach is live (20 of 112 messages in the 14 days to 12-01
+  were replies to outreach). A notification can make her open the Hub and then reply, so some Hub lift
+  may be outreach-driven. The clock does not restart; the 28-day read reports reply-to-outreach hours
+  separately (#3944).
 
 ## Files
 

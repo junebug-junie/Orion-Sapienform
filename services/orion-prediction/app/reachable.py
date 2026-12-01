@@ -134,6 +134,9 @@ HUB_REACH = HUB_GAP + HUB_BACK               # how far before the origin the hub
 HUB_LOOKING = ("hub_lt15m", "hub_15_60m")
 _NO_HUB = np.array([f not in HUB_LOOKING for f in FEATURES])
 HUB_MIN_DAYS = 14                            # the first pre-registered live read (#3945); none shown before
+HUB_MIN_ON_HOURS = 20                        # fewer hours with a looking input on: the Hub barely ran, no P
+FULL_DAY_HOURS = 20                          # a local day with fewer graded hours is a stub (deploy day, outage)
+HUB_WINDOW = "v2:[h-20m,h-5m),[h-65m,h-20m)" # stored per row: v1 rows (before #3945) used [h-15m,h),[h-60m,h-15m)
 COVERED_FRAC = 0.9                           # share of the prior 6 h the typing log must cover
 CALIBRATION_BINS = (0.0, 0.02, 0.05, 0.15, 0.4, 1.0)
 _HOUR_NS = 3_600_000_000_000
@@ -295,6 +298,7 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     out = {"origin": origin, "window_end": origin + WINDOW, "hours_since": hours_since, "state_bucket": bucket,
            "local_hour": datetime.fromtimestamp(o_ns / 1e9, tz=LOCAL_TZ).hour, "n_messages": int(len(ts)),
            "features": {k: bool(v) for k, v in zip(FEATURES, x0)}}
+    out["fit"] = {"hub_window": HUB_WINDOW, "arm": "prior", "typing_log_covered": None}
     if not len(ts):
         p0 = PRIOR_POS / PRIOR_HOURS
         return {**out, "p": p0, "p_state": p0, "p_baseline": p0, "p_no_hub": p0}
@@ -318,6 +322,7 @@ def forecast(messages: Sequence[datetime], origin: datetime,
         known = cov(hours - six, hours) >= COVERED_FRAC * six / 1e9
         origin_known = bool(cov(np.array([o_ns - six]), np.array([o_ns]))[0] >= COVERED_FRAC * six / 1e9)
     out["typing_log_covered"] = origin_known
+    out["fit"] = {**out["fit"], "arm": "state_fallback", "typing_log_covered": origin_known}
     fallback = {"p": p_state, "p_state": p_state, "p_baseline": base, "p_no_hub": p_state}
     if not origin_known or y[known].sum() == 0:
         return {**out, **fallback}
@@ -329,6 +334,11 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     # its own fit fails it reads None, never the served p: a copy would grade as a tie.
     b2 = fit_logit(X[known][:, _NO_HUB], y[known], w[known], _PRIOR_MEAN[_NO_HUB], _PRIOR_STRENGTH[_NO_HUB])
     p_no_hub = None if b2 is None else float(expit(b2[0] + x0[_NO_HUB] @ b2[1:]))
+    # Both arms' fitted coefficients, so a reader can see where the gap comes from (intercept and
+    # hub_unknown shift when the looking columns leave; Orion's review of #4099).
+    coef = lambda b, names: {"bias": round(float(b[0]), 4), **{k: round(float(v), 4) for k, v in zip(names, b[1:])}}  # noqa: E731
+    out["fit"] = {**out["fit"], "arm": "rules", "coef": coef(beta, FEATURES),
+                  "coef_no_hub": None if b2 is None else coef(b2, [f for f in FEATURES if f not in HUB_LOOKING])}
     return {**out, "p": p, "p_state": p_state, "p_baseline": base, "p_no_hub": p_no_hub}
 
 
@@ -378,26 +388,47 @@ def _subset_verdict(rows: Sequence[dict]) -> dict:
     return out
 
 
+def _hub_on(r: dict) -> bool:
+    f = r.get("features") or {}
+    return bool(f.get("hub_lt15m") or f.get("hub_15_60m"))
+
+
 def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
-    """The served p (with the hub inputs) against p_no_hub on the same settled hours, all and cold.
-    Only rows that carry p_no_hub (issued after #3945) count. The gap is hub - no hub per local day
-    (negative = the hub inputs help); prob_better = P(hub better). No line is drawn here: the read
-    schedule and the 0.5 bar live in the spec."""
+    """The served p (with the hub inputs) against p_no_hub on the same settled hours.
+
+    Only rows that carry p_no_hub (issued after #3945, so all on the v2 Hub windows) count, and only
+    full local days (>= FULL_DAY_HOURS graded hours): a 2-hour deploy-day stub would otherwise weigh as
+    much as a full day. Subsets: all, cold, and hub_on (hours with a looking input on: where a real Hub
+    effect has to live; outside them the two arms differ only by refit). The gap is hub - no hub per
+    local day in nats (negative = the hub inputs help); prob_better = P(hub better). Gap and P appear
+    only from HUB_MIN_DAYS days, with a message hour and HUB_MIN_ON_HOURS hub-on hours: a silent Hub
+    sensor makes both arms converge and P drift to 0.5 for a reason that is not predictive value.
+    n_tied counts hours where the two arms are equal by construction (state fallback)."""
     paired = [r for r in rows if r.get("p_no_hub") is not None]
+    per_day: dict = {}
+    for r in paired:
+        per_day.setdefault(r["origin"].astimezone(LOCAL_TZ).date(), []).append(r)
+    full = [r for d, rs in per_day.items() if len(rs) >= FULL_DAY_HOURS for r in rs]
+    n_on_all = sum(1 for r in full if _hub_on(r))
+    per_day_full = {d for d, rs in per_day.items() if len(rs) >= FULL_DAY_HOURS}
 
     def one(sub):
         hub, nohub = _day_means(sub, "p"), _day_means(sub, "p_no_hub")
         days = sorted(hub)
         ll = lambda key: float(np.mean([log_loss(r[key], r["happened"], P_CLIP) for r in sub])) if sub else None  # noqa: E731
         out = {"n_hours": len(sub), "n_days": len(days), "n_hours_with_message": sum(1 for r in sub if r["happened"]),
+               "n_hours_hub_on": sum(1 for r in sub if _hub_on(r)), "n_tied": sum(1 for r in sub if r["p"] == r["p_no_hub"]),
                "first_origin": min(r["origin"] for r in sub) if sub else None,
                "log_loss": {"hub": ll("p"), "no_hub": ll("p_no_hub")},
                "gap_per_day": None, "gap_se": None, "prob_better": None}
-        if len(days) >= HUB_MIN_DAYS and out["n_hours_with_message"]:
+        if len(days) >= 2 and out["n_hours_with_message"] and len(per_day_full) >= HUB_MIN_DAYS \
+                and n_on_all >= HUB_MIN_ON_HOURS:
             out.update(_gap(np.array([hub[d] for d in days]), np.array([nohub[d] for d in days])))
         return out
 
-    return {"all": one(paired), "cold": one([r for r in paired if r["state_bucket"] >= COLD_BUCKET])}
+    return {"n_partial_days_dropped": len(per_day) - len(per_day_full), "hub_window": HUB_WINDOW,
+            "all": one(full), "cold": one([r for r in full if r["state_bucket"] >= COLD_BUCKET]),
+            "hub_on": one([r for r in full if _hub_on(r)])}
 
 
 def calibration(rows: Sequence[dict], key: str = "p") -> list[dict]:

@@ -10,7 +10,9 @@ rule cannot change any other turn), so the reranker load stays small.
 
 Limits: the pool is today's snapshot (a candidate corrected or deleted since is missing and is
 counted), the window bonus uses the occurred-at test only (no as-of rows), and ranking runs on
-the persisted searches, not a new rewrite.
+the persisted searches, not a new rewrite. ``replay_order_equals_live_injected`` compares the
+pre-re-check order with the ids live served after its re-check and window rules, so a few
+mismatches are expected even when nothing is wrong.
 
     .venv/bin/python services/orion-recall/evals/run_ended_yield_replay_eval.py \
         --dsn postgresql://USER:PASS@127.0.0.1:55432/conjourney --rerank-url http://127.0.0.1:8320/rerank
@@ -97,7 +99,7 @@ async def replay(dsn: str, rerank_url: str, days: int, min_fit: float, max_lines
             kw = dict(min_fit=min_fit, max_lines=max_lines, now=now, in_window=in_window)
             off = [s.rec.doc_id for s in lm.rank(reranked, **kw)]
             on = [s.rec.doc_id for s in lm.rank(reranked, present=present, refs_of=refs, **kw)]
-            c["replay_equals_live_injected"] += off == (tr.get("injected_ids") or [])
+            c["replay_order_equals_live_injected"] += off == (tr.get("injected_ids") or [])
             c["rule_changes_order"] += on != off
             c["rule_changes_selected_ids"] += set(on) != set(off)
     return dict(c)

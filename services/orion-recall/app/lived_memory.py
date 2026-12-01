@@ -361,18 +361,24 @@ def asking_part(message: str) -> str:
     parts = []
     for q in questions:
         clauses = [c for c in _CLAUSE_BREAK.split(q.strip()) if c]
-        start = next((i for i, c in enumerate(clauses) if _ASK_START.match(c)), 0)
-        parts.append(" ".join(clauses[start:]))
+        # The last clause that starts like a question: "Was thinking, where is she?" asks the second.
+        starts = [i for i, c in enumerate(clauses) if _ASK_START.match(c)]
+        parts.append(" ".join(clauses[starts[-1] if starts else 0:]))
     return " ".join(parts)
 
 
 def asks_present(message: str, window: TimeWindow | None, now: datetime, tz: str = DEFAULT_TZ) -> bool:
     """A present-tense question: ended rows yield to current ones (#3968). True when any time the
     message names reaches today ("today", "this week"; a window that ended before today is the
-    past) and neither the message's recall ask nor its asking part is in the past tense."""
+    past) and neither the message's recall ask nor its asking part is in the past tense. When the
+    message asks a question, only a time in the asking part counts: "she was ill yesterday, how is
+    she now?" asks about now."""
+    ask = asking_part(message)
+    if ask != str(message or ""):
+        window = parse_time_window(ask, now, tz)
     if window is not None and ends_before_today(window, now, tz):
         return False
-    return not asks_about_past(message) and not _PAST_AUX.search(asking_part(message))
+    return not asks_about_past(message) and not _PAST_AUX.search(ask)
 
 
 def ended_yield(kept: Sequence[Scored], *, now: datetime,
@@ -399,7 +405,8 @@ def ended_yield(kept: Sequence[Scored], *, now: datetime,
     out = sorted(kept, key=lambda s: (-capped.get(id(s), s.score), id(s) in capped, s.rec.doc_id))
     if moved is not None:
         before = {id(s): i for i, s in enumerate(kept)}
-        moved.extend(s.rec.doc_id for i, s in enumerate(out) if id(s) in capped and i > before[id(s)])
+        moved.extend(s.rec.doc_id for i, s in enumerate(out)
+                     if id(s) in capped and i > before[id(s)] and s.rec.doc_id not in moved)
     return out
 
 
@@ -1269,6 +1276,8 @@ class LivedMemoryRecall:
             except Exception as exc:  # noqa: BLE001 -- unverified rows are never served
                 out.debug["recheck_error"] = type(exc).__name__
                 chosen = []
+            if refs_of is not None:  # a row found ended at the re-check yields too, as in recall()
+                chosen = ended_yield(chosen, now=now, refs_of=refs_of, moved=moved)
         out.chosen = chosen
         out.lines = [render_line(s.rec) for s in chosen]
         timings["total"] = int((time.perf_counter() - started) * 1000)
@@ -1290,7 +1299,8 @@ class LivedMemoryRecall:
         pool: List[Scored] = []
         if out.reranked:
             # Same ended-row yield as the strong hits recall() chose (#3968), so both lists agree.
-            g = self._graph if out.debug.get("present_tense") else None
+            # Only when recall() itself ran the yield with a loaded graph.
+            g = self._graph if (out.debug.get("ended_yield") or {}).get("graph") == "loaded" else None
             above = rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=max_hits, now=self._clock(),
                          present=g is not None, refs_of=(lambda d: g.refs_of.get(d, ())) if g is not None else None)
             more_strong = [s for s in above if s.rec.doc_id not in taken]

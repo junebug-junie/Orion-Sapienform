@@ -104,6 +104,11 @@ def test_at_the_exact_end_time_the_row_still_counts_as_current():
     ("We were at the park all day. Is Biscuit home?", True),
     ("Where was Biscuit, at the sitter?", False),
     ("I was thinking, did Biscuit stay at the sitter?", False),
+    ("Was thinking, where is Biscuit now?", True),
+    ("Had a long day, is Biscuit home?", True),
+    # Only a time in the asking part counts.
+    ("Biscuit was at the vet yesterday, how is she now?", True),
+    ("Where was Biscuit yesterday?", False),
 ])
 def test_present_tense_reaches_today_and_asks_in_the_present(message, present):
     assert asks_present(message, parse_time_window(message, NOW), NOW) is present
@@ -144,6 +149,16 @@ def test_the_exact_word_fallback_yields_too():
     moved: List[str] = []
     out = lexical_fallback([trip, home], lex, toks, set(), max_lines=1, now=NOW, refs_of=refs_of, moved=moved)
     assert _ids(out) == ["home"] and moved == [trip.doc_id]
+
+
+def test_the_degraded_path_yields_and_traces_it():
+    # Orion review Q9: degraded_now (the reranker ran out of time) applies the same rule.
+    r = _reader()
+    r.cfg = LivedMemoryConfig(**{**r.cfg.__dict__, "max_lines": 1})
+    asyncio.run(r.snapshot(force=True))
+    out = asyncio.run(r.degraded_now("Where is Biscuit staying with the sitter cottage these days", reason="timeout"))
+    assert [s.rec.record_id for s in out.chosen] == ["home"]
+    assert trace_of(out.debug)["ended_yield"] == {"graph": "loaded", "moved": ["episode_memory:trip"]}
 
 
 # --- what the recall trace keeps (Orion review Q1, Q10) -----------------------------------------

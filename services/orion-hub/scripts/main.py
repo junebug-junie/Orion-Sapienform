@@ -1240,6 +1240,10 @@ async def startup_event():
                     run_deadline_sec=settings.HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC,
                     prompt_max_chars=settings.HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS,
                     tz_name=settings.HUB_SESSION_ROUNDUP_TZ,
+                    # A PR thread's diff is refreshed to the PR's head at round time (issue #4021).
+                    diff_reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
+                    # Only for the prompt's "about N minutes of working time" line.
+                    finalize_reserve_sec=settings.HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC,
                     # A PR whose hook never reached Hub still gets a thread (issue #4062).
                     backfill=PrBackfill(
                         reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),

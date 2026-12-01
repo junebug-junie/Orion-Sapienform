@@ -189,7 +189,8 @@ def test_lifecycle_message_roundup_questions_reply_second_roundup(mode, monkeypa
         [sub] = w.durable.submits
         assert sub["run_id"] == rid1 and sub["thread_ids"] == [tid] and sub["resource"] == "llm.route.agent"
         assert sub["priority"] == "system" and sub["session_id"] == f"orion_{rid1}"
-        assert sub["deadline_at"] == core.bucket_start(w.clock.now, 3600) + timedelta(seconds=10800)
+        assert sub["deadline_at"] == core.bucket_start(w.clock.now, 3600) + timedelta(seconds=18000)
+        assert sub["timeout_sec"] == 4320.0   # up to an hour of tool-loop time per review (2026-12-01)
         assert SPEC.strip() in sub["prompt"] and f"## thread:{tid}" in sub["prompt"] and "Please read the spec." in sub["prompt"]
         assert "Hub received this message" not in sub["prompt"]   # Hub's receipt is not shown to Orion
         assert (await state(w, tid))[0]["status"] == "reading"
@@ -380,8 +381,8 @@ def test_three_failed_rounds_in_a_row_leave_the_thread_failed_and_a_new_message_
     async def scenario(w):
         tid = (await send_pr(w))["thread"]["thread_id"]
         frames(w)
-        w.durable.replies = [RuntimeError("timeout"), "", {"status": "completed", "harness_steps": {
-            "turn": {"text": "[Cut short - not a finished answer.]\n- found x", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        # (A cut-short round is no longer a strike: its work is carried, see test_a_cut_short_round_*.)
+        w.durable.replies = [RuntimeError("timeout"), "", RuntimeError("boom")]
         reasons = []
         for n in (1, 2, 3):
             w.clock.to_next_hour()
@@ -393,9 +394,9 @@ def test_three_failed_rounds_in_a_row_leave_the_thread_failed_and_a_new_message_
             assert turns[0]["roundup_id"] is None   # the message is unread again
             # Same hour after the failure: no second try.
             assert (await w.loop.tick())["skipped"] in ("roundup_already_ran_this_hour", "nothing_held")
-        assert reasons == ["orion_run_failed:timeout", "orion_run_completed_empty", "orion_turn_cut_short"]
+        assert reasons == ["orion_run_failed:timeout", "orion_run_completed_empty", "orion_run_failed:boom"]
         thread, turns = await state(w, tid)
-        assert "Hub stopped trying" in turns[-1]["body"] and thread["status_reason"] == "orion_turn_cut_short"
+        assert "Hub stopped trying" in turns[-1]["body"] and thread["status_reason"] == "orion_run_failed:boom"
         assert not any(t["speaker"] == "orion" for t in turns)   # a failed round never stores Orion's turn
         assert [f["speaker"] for f in frames(w)] == ["hub", "hub", "hub"]
         # It stays failed: later hours submit nothing.
@@ -715,7 +716,7 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "paused"}
-        w.clock.advance(hours=3)
+        w.clock.advance(hours=5)
         assert (await w.loop.tick())["for"] == "orion_run:paused"   # inside deadline + grace: wait
         w.clock.advance(minutes=40)
         tick = await w.loop.tick()
@@ -734,7 +735,7 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "waiting_resource"}
-        w.clock.advance(hours=3, minutes=40)
+        w.clock.advance(hours=5, minutes=40)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:waiting_resource" and tick["strike"] is False
         thread, _ = await state(w, tid)
@@ -1649,3 +1650,132 @@ def test_durable_runs_down_starts_no_round(monkeypatch):
         assert (await w.loop.tick())["started_rounds"]
 
     run("fake", monkeypatch, scenario)
+
+# --- cut-short work is carried, never thrown away; time line; current diff; recon (2026-12-01) -----------
+
+
+CUT = "[Cut short - not a finished answer.]\n- found: the budget math in core.py:545 is off by one"
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_cut_short_round_is_no_strike_and_the_next_round_continues_from_it(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": CUT, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        rid1 = tick["failed"]
+        assert tick["why"] == "orion_turn_cut_short" and tick["strike"] is False
+        thread, turns = await state(w, tid)
+        assert thread["status"] == "held" and thread["roundup_failures"] == 0
+        hub = turns[-1]
+        assert hub["speaker"] == "hub" and hub["meta"]["carry_run_id"] == rid1 and "continues from it" in hub["body"]
+        assert not any(t["speaker"] == "orion" for t in turns)   # never stored, never posted
+        assert w.commenter.posts == [] if hasattr(w.commenter, "posts") else True
+        # The next round starts from the cut round's work (read back from its durable run).
+        w.durable.replies = [answer((tid, "1. Is the off-by-one in core.py:545 covered by a test?"))]
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        sub = w.durable.submits[-1]
+        assert sub["run_id"] != rid1 and core.CARRY_NOTE in sub["prompt"] and "off by one" in sub["prompt"]
+        assert sub["prompt"].index(core.CARRY_NOTE) < sub["prompt"].index(f"## thread:{tid}")
+        assert tick["asked"] == 1
+        _, turns = await state(w, tid)
+        orion = [t for t in turns if t["speaker"] == "orion"][-1]
+        assert orion["meta"]["resumed_from"] == rid1
+        # Once answered, nothing is carried any more.
+        assert core.carry_pointers(turns, [tid], w.clock.now) == {}
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_prompt_tells_orion_roughly_how_much_working_time_it_has(mode, monkeypatch):
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        # 4320 - 30 grace - 360 warm-up - 330 finalize reserve = 3600 s.
+        assert w.loop.work_minutes() == 60
+        assert "you have about 60 minutes of working time" in w.durable.submits[-1]["prompt"]
+    run(mode, monkeypatch, scenario)
+
+
+class FakeDiffReader:
+    """GitHubPrReader's read calls for the round's diff refresh."""
+
+    def __init__(self, head, diff):
+        self.head, self.diff_text, self.calls = head, diff, []
+
+    def ready(self):
+        return None
+
+    def client(self):
+        reader = self
+
+        class _C:
+            async def __aenter__(self):
+                return reader
+
+            async def __aexit__(self, *a):
+                return False
+        return _C()
+
+    async def head_sha(self, client, number):
+        self.calls.append(("head", number))
+        return self.head
+
+    async def files(self, client, number):
+        self.calls.append(("files", number))
+        return [{"path": "app/x.py", "additions": 2, "deletions": 1}]
+
+    async def diff(self, client, number):
+        self.calls.append(("diff", number))
+        return self.diff_text
+
+
+OLD_DIFF = "gh pr diff 3456 at head aaaaaaaaaaaa (design spec files are attached separately)\n\ndiff --git a/app/x.py b/app/x.py\n+old line\n"
+NEW_RAW = "diff --git a/app/x.py b/app/x.py\n--- a/app/x.py\n+++ b/app/x.py\n+new line after the fix\n"
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_round_shows_the_pr_diff_at_its_current_head(mode, monkeypatch):
+    async def scenario(w):
+        reader = FakeDiffReader("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "new line after the fix" in prompt and "+old line" not in prompt
+        assert "current head bbbbbbbbbbbb" in prompt and "at head bbbbbbbbbbbb" in prompt
+        _, turns = await state(w, tid)   # the stored attachment is untouched
+        assert any(OLD_DIFF.strip() in str(s.get("text")) for t in turns for s in (t.get("meta") or {}).get("spec") or [])
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_diff_already_at_the_head_is_not_fetched_again(mode, monkeypatch):
+    async def scenario(w):
+        reader = FakeDiffReader("aaaaaaaaaaaa0000000000000000000000000000", NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert reader.calls == [("head", 3456)]
+        assert "+old line" in w.durable.submits[-1]["prompt"]
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_recon_runs_on_a_tick_and_is_on_the_status(mode, monkeypatch):
+    async def scenario(w):
+        await send_pr(w)
+        await w.loop.tick()
+        recon = w.loop.status()["recon"]
+        assert recon["alert"] is False and recon["counts"]["pending"] == 1
+    run(mode, monkeypatch, scenario)

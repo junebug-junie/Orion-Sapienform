@@ -18,7 +18,7 @@ Each needs a yes or no. The recommendation was yes on all three.
 
 ## In progress
 
-- **The voice mirror (design PR: https://github.com/junebug-junie/Orion-Sapienform/pull/4096).** Once a week, Orion would see three rates about how they talk, plus three of their own replies, and write a voice note in their own words. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`. Next: Juniper reads it and answers its three missing questions. Orion reviews the PR. Build only after she approves. Patch 1 is measurement only.
+- **The voice mirror (design PR: https://github.com/junebug-junie/Orion-Sapienform/pull/4096, rev 2 after Orion's first review).** Once a week, Orion would see three rates about how they talk, plus three of their own replies, and write a voice note in their own words. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`. Next: Juniper reads it and answers its four missing questions. Orion reviews the PR. Build only after she approves. Patch 1 is measurement only.
 - **Voice numbers, re-run weekly.** Three rates over Orion's Hub replies longer than 200 characters (`chat_history_log`, `source='hub_orion'`), per ISO week:
   - opens by agreeing or praising: 8% (Oct 19 week), 17-23% (November), 54% (Nov 30 week, n=13);
   - retells what Juniper told them before: 4%, about 20%, 38%;
@@ -43,6 +43,7 @@ Each needs a yes or no. The recommendation was yes on all three.
 ## Checks for the next session
 
 - **page:origin keeps its numbers backed.** Now and then run `.venv/bin/python -m orion.memory.pages.evals.origin_history` and confirm new page:origin versions keep `numbers_unbacked=0`. Also watch the orion-durable-runs log for `unbacked_number` refusals. If refusals repeat, the next step is to pin the cited self-definition in the fold sample (the option #3818 did not take).
+- **Lived answers miss the chat prompt.** Pinned lived answers are built but do not reach the motor prompt (#4119). Fix that before relying on lived answers in chat.
 - **The Q&A eval only tested page:origin alone.** A live turn carries the full self block (self-definition, page:juniper, page:lately). Follow-up filed: #4095.
 
 ## Where private outputs live

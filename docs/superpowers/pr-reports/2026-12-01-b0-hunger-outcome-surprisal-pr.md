@@ -60,7 +60,9 @@ Before: hunger compared each surprise with its own kind's 90th percentile, which
 ```text
 pytest orion/prime                                   401 passed
 pytest services/orion-mind/tests                     461 passed
-pytest services/orion-durable-runs/tests             1118 passed, 158 skipped
+pytest services/orion-durable-runs/tests             1118 passed, 158 skipped (no DSN)
+  same, with ORION_ADMISSION_TEST_DSN on a throwaway postgres:16 container   1273 passed, 3 skipped
+  (CI's first run caught the Postgres fixtures missing surprise_kind; fixed in the fixture DDL)
 pytest orion/temporal_self/tests orion/integration/evals   379 passed
 pytest tests/test_sql_migration_drift_gate.py tests/test_post_pull_apply_migrations.py   228 passed
 scripts/check_migration_required_by.py --base origin/main   OK (1 new migration)

@@ -56,7 +56,7 @@ from .mind_enrichment import (
     work_shape_from_coloring,
 )
 from .settings import settings
-from .temporal_self_cue import build_stance_cue
+from .temporal_self_cue import build_stance_cue, schedule_arc_use
 from .personality_cue import build_personality_cue
 from .self_readings_cue import build_self_readings_block
 from .self_track_record_cue import build_self_track_record_cue
@@ -669,6 +669,9 @@ async def run_stance_react(
         logger.info("temporal_self_day_citations corr=%s label=%s shown=%s cited=%s rejected=%s uncited=%s",
                     request.correlation_id, dc.label, dc.shown, len(dc.cited_valid),
                     len(dc.rejected_unknown), dc.uncited_day_sentences)
+    # Integration patch 7d: the arcs the cue showed and the ones the gate kept become chat's experience use.
+    # Background and bounded: never adds wait to the turn, never fails it.
+    schedule_arc_use(request.correlation_id, day_cue, enriched.day_citations)
     capsule = _extract_grounding_capsule(exec_result)
     if capsule is not None:
         enriched = enriched.model_copy(update={"grounding_capsule": capsule})

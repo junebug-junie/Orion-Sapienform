@@ -1428,6 +1428,47 @@ async def temporal_self_now_use(body: dict):
     return result.model_dump(mode="json")
 
 
+@app.post("/temporal-self/arcs/use")
+async def temporal_self_arcs_use(body: dict):
+    """Integration patch 7d: one chat stance decision's arc read and its arc cites (``ArcCitesV1``) become Orion's
+    experience use. The shown row (``experience_shown``, reader ``chat``, run ref ``thought_decision:<corr>``) holds the
+    experiences behind the SHOWN arcs, resolved now, written closed with ``advances_cursor=false``; the experiences
+    behind the CITED arcs become ``experience_use`` rows (at most ARC_USE_MAX_EVENTS, round robin across cited arcs,
+    newest first; citing_ref ``<run ref>|arc:<id>``). A cited arc that was not shown is a 422. Idempotent per decision
+    and per (shown_id, event_id). Off with the now (TEMPORAL_SELF_NOW_ENABLED=false: 404)."""
+    from datetime import datetime, timezone
+
+    from pydantic import ValidationError
+
+    from orion.schemas.temporal_self import ArcCitesV1
+    from orion.temporal_self.now import arc_events, arc_shown_id, record_arc_use
+
+    store = _now_store()
+    try:
+        req = ArcCitesV1.model_validate(body)
+    except ValidationError as exc:  # no context: a model validator's ValueError is not JSON
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
+    arcs, events = await _now_read(store.arc_evidence(req.shown_arc_ids))
+    shown = arc_events([(a, arcs.get(a, [])) for a in req.shown_arc_ids], events)
+    cited = arc_events([(a, arcs.get(a, [])) for a in req.cited_arc_ids], events)
+    at = datetime.now(timezone.utc)
+    shown_id = arc_shown_id(req.reader_organ, req.reader_run_ref)
+
+    def decide(row: dict, already_used: list[str]):
+        return record_arc_use(shown_id=shown_id, reader_organ=row["reader_organ"],
+                              shown_event_ids=list(row["event_ids"] or []), cited=cited,
+                              decision_ref=req.reader_run_ref, cited_at=at, already_used=already_used)
+
+    result = await _now_read(store.record_arc_use(shown_id=shown_id, reader_organ=req.reader_organ,
+                                                  reader_run_ref=req.reader_run_ref, event_ids=shown.event_ids,
+                                                  shown_at=at, decide=decide))
+    logger.info("arc_use_recorded run_ref=%s shown_id=%s shown_arcs=%d cited_arcs=%d shown_events=%d uses=%d "
+                "arcs_without_events=%d not_shown=%d over_cap=%d", req.reader_run_ref, shown_id,
+                len(req.shown_arc_ids), len(req.cited_arc_ids), result.shown_events, len(result.uses),
+                len(result.arcs_without_events), len(result.rejected_not_shown), len(result.rejected_over_cap))
+    return result.model_dump(mode="json")
+
+
 @app.get("/temporal-self/integration")
 async def temporal_self_integration(hours: float = 24.0):
     """The integration metric (experience use rate) over the last ``hours`` (max 30 days): the share of

@@ -260,6 +260,12 @@ Logs: `temporal_self_cue corr=... chars=... arcs=... fetch_ms=...`,
 `temporal_self_cue_skipped corr=... reason=stale|wrong_day|fetch_failed|invalid_frame|disabled`,
 `temporal_self_day_citations corr=... label=...`. Kill switch: `TEMPORAL_SELF_STANCE_CUE_ENABLED=false`.
 
+Integration patch 7d: after a decision whose cue showed arcs, a background task posts the shown arc ids and the
+arc ids the citation gate kept (`day_citations.cited_valid`) to durable-runs `POST /temporal-self/arcs/use`. The
+experiences behind the cited arcs become chat's `experience_use` rows (at most 12 per decision). Bounded to 3 s,
+never adds wait to the turn and never fails it. Logs: `arc_use corr=... shown_arcs=N cited_arcs=M uses=K
+over_cap=J`, or `arc_use_failed corr=... status=|err=`. Kill switch: `TEMPORAL_SELF_ARC_USE_ENABLED=false`.
+
 ## Personality read-back for stance_react (personality graph, spec rev 2)
 
 What Orion keeps coming back to, in Orion's own words, read back as a record, not an instruction.

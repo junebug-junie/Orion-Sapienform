@@ -26,6 +26,16 @@ RATE_CITES_MADE_SQL = """
 SELECT citing_organ, count(*) AS n FROM experience_use
 WHERE cited_at >= %(lo)s AND cited_at < %(hi)s GROUP BY citing_organ
 """
+# Integration patch 7d: uses that came through an arc cite (the chat stance, POST /temporal-self/arcs/use; citing_ref
+# "<decision ref>|arc:<id>"). Shown as its own line so one arc cite reads as one decision, not up to 12 uses.
+VIA_ARC_SQL = """
+SELECT citing_organ, count(*) AS uses,
+  count(DISTINCT split_part(citing_ref, '|arc:', 1)) AS decisions,
+  count(DISTINCT split_part(citing_ref, '|arc:', 2)) AS arcs
+FROM experience_use
+WHERE cited_at >= %(lo)s AND cited_at < %(hi)s AND position('|arc:' IN citing_ref) > 0
+GROUP BY citing_organ
+"""
 # Now reads per reader organ in the window, split three ways (#3498): cited (a valid use), closed with no cite
 # ("read the now and cited nothing": the reader's model ran and used none of it), and not closed (the model never
 # saw it: a refusal, a timeout, a preempted turn; a reader that does not close; or a turn still running at report

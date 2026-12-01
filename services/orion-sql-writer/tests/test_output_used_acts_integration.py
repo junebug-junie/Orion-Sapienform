@@ -121,10 +121,10 @@ def _experience(session, corr, *, kind="visual_run"):
     return eid
 
 
-def _cite(session, event_id, *, at, organ="reverie"):  # thought.painting's organ is "painting"
+def _cite(session, event_id, *, at, organ="reverie", ref="r"):  # thought.painting's organ is "painting"
     session.execute(text("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) "
-                         "VALUES (:u, :e, :o, 'r', 's', :at)"),
-                    {"u": uuid.uuid4().hex, "e": event_id, "o": organ, "at": at})
+                         "VALUES (:u, :e, :o, :r, 's', :at)"),
+                    {"u": uuid.uuid4().hex, "e": event_id, "o": organ, "r": ref, "at": at})
 
 
 def _downstream(session, act_id, *, status, used=None, first_use_at=None):
@@ -225,6 +225,18 @@ def test_a_cite_by_the_acts_own_organ_is_not_a_use(session):
     _cite(session, _experience(session, "c-self"), at=t0 + timedelta(minutes=1), organ="painting")
     assert resolve_due_acts(session).closed_output_used == 0
     assert _row(session, act.act_id)["closed_at"] is None
+
+
+def test_a_code_written_reverie_seed_cite_is_not_a_use(session):
+    """#4090 review: a reverie cite code wrote from an exact id match (citing_ref '...|seed:<ref>') grades nothing."""
+    t0 = datetime.now(timezone.utc) - timedelta(minutes=10)
+    act = _open(session, "seeded", at=t0, corr="c-seeded")
+    eid = _experience(session, "c-seeded")
+    _cite(session, eid, at=t0 + timedelta(minutes=1), ref="reverie_question:q1|seed:episode_memory:x")
+    assert resolve_due_acts(session).closed_output_used == 0
+    assert _row(session, act.act_id)["closed_at"] is None
+    _cite(session, eid, at=t0 + timedelta(minutes=2), ref="reverie_question:q1")
+    assert resolve_due_acts(session).closed_output_used == 1
 
 
 def test_failed_producer_close_keeps_its_failure_note(session):

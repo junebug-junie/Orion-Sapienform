@@ -11,7 +11,9 @@ with value 1 only records that the output exists; the act stays open. The resolv
   organs.yaml`` says both: an organ's ``families`` are act actors, its ``temporal_sources`` are its
   experience kinds. One turn's correlation_id also carries other organs' rows (attention_row, gpu_wait,
   chat_turn), so without the kind match a cite of the turn's attention row would credit every act on the
-  turn. (b) the act's ``act_downstream_use`` row with ``used``.
+  turn. A reverie cite code wrote from an exact id match (``citing_ref`` "...|seed:<ref>", services/orion-thought/
+  app/reverie.py SEED_CITE_MARK) is not a use there: no model attested it. (b) the act's ``act_downstream_use`` row
+  with ``used``.
 * **unused** (0, ``expired``) at the horizon, when the output was observable: an experience of the act's
   own organ landed with its correlation_id, or its downstream-use row is ``linked``.
 * **unobservable** (void, never graded) at the horizon, when neither link path exists: no reader's
@@ -148,6 +150,7 @@ DUE_OUTPUT_USED_SQL = text(
                   JOIN experience_use eu ON eu.event_id = e.event_id
                  WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
                    AND eu.cited_at >= a.start_at
+                   AND position('|seed:' IN eu.citing_ref) = 0
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL
                 SELECT d.first_use_at AS t, d.site AS site

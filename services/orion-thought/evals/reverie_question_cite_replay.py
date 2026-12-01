@@ -7,10 +7,17 @@ would have matched by exact id (orion/temporal_self/now.py ``held_lookup`` / ``h
 orion-durable-runs' NOW_HELD_SQL), and which of them code would have cited (``seed_grounded_cites`` against the
 question's own stored refs). It writes nothing.
 
-Approximation, said plainly: the server gives held rows at most NOW_MAX_HELD seats and NOW_MAX_PER_ORGAN per organ;
-the replay applies both caps but not the competition with ordinary rows, so it is an upper bound on held seats.
+It also measures the LOSS (Orion's review of #4090): a held row that was not already shown takes a seat, so when
+the read was full (NOW_MAX_ITEMS) the last shown rows drop out. Those are counted by source kind.
 
-    python services/orion-thought/evals/reverie_question_cite_replay.py [--days 7] [--show 20]
+Approximation, said plainly: the server gives held rows at most NOW_MAX_HELD seats and NOW_MAX_PER_ORGAN per organ;
+the replay applies both caps but not the competition with ordinary rows, so it is an upper bound on held seats, and
+"dropped" assumes the displaced rows are the last of the stored order (build_now's order; per-organ caps can move it).
+
+After deploy, ``--live-seed-cites`` counts what the running code actually wrote: experience_use rows of reverie whose
+citing_ref carries "|seed:" (code-written), and plain ones (model-made), per reverie_question in the window.
+
+    python services/orion-thought/evals/reverie_question_cite_replay.py [--days 7] [--show 20] [--live-seed-cites]
 
 DSN: ``REVERIE_CITE_REPLAY_DSN`` (default the host-published athena Postgres, localhost:55432).
 """
@@ -32,7 +39,9 @@ sys.path.insert(0, str(_HERE.parent))
 
 ROWS_SQL = """
 SELECT q.question_id, q.created_at, q.seed_kind, q.seed_refs, q.refs, q.cites, q.question, q.refused_reason,
-       s.shown_at, s.event_ids
+       s.shown_at, s.event_ids,
+       (SELECT array_agg(e.source_kind ORDER BY i.n) FROM unnest(s.event_ids) WITH ORDINALITY i(eid, n)
+          LEFT JOIN temporal_self_event e ON e.event_id = i.eid) AS shown_kinds
 FROM reverie_question q
 JOIN experience_shown s ON s.reader_organ = 'reverie' AND s.reader_run_ref = 'reverie_question:' || q.question_id
 WHERE q.created_at > now() - make_interval(days => :days)
@@ -58,6 +67,7 @@ class Replayed:
     stored_cites: list[str]
     would_cite: list[str] = field(default_factory=list)
     matched: list[str] = field(default_factory=list)  # held seats the server would have given
+    dropped_kinds: list[str] = field(default_factory=list)  # shown rows a new held seat would push out
 
 
 def held_seats(matches: Sequence[Mapping[str, Any]], lookup: Mapping[str, Any], organ_of: Mapping[str, str],
@@ -81,7 +91,7 @@ def held_seats(matches: Sequence[Mapping[str, Any]], lookup: Mapping[str, Any], 
 
 
 def replay_row(row: Mapping[str, Any], matches: Sequence[Mapping[str, Any]], organ_of: Mapping[str, str], *,
-               max_held: int = 3, max_per_organ: int = 2) -> Replayed:
+               max_held: int = 3, max_per_organ: int = 2, max_items: int = 12) -> Replayed:
     """One stored question, re-cited by today's code over the rows the held read would have matched. Pure."""
     from app.reverie import merge_cites, seed_grounded_cites, seed_held_refs
     from orion.temporal_self.now import held_lookup, held_refs_of
@@ -99,6 +109,11 @@ def replay_row(row: Mapping[str, Any], matches: Sequence[Mapping[str, Any]], org
         if srefs:
             now_seed_refs[str(m["event_id"])] = srefs
     out.matched = list(now_seed_refs)
+    shown = list(row.get("event_ids") or [])
+    new_seats = sum(1 for m in seats if str(m["event_id"]) not in set(shown))
+    overflow = max(0, len(shown) + new_seats - max_items)
+    kinds = list(row.get("shown_kinds") or [None] * len(shown))
+    out.dropped_kinds = [str(k or "?") for k in kinds[len(shown) - overflow:]] if overflow else []
     if out.asked:
         grounded = seed_grounded_cites(refs, now_seed_refs, list(now_seed_refs))
         out.would_cite = merge_cites(grounded, out.stored_cites)
@@ -115,20 +130,37 @@ def summarize(results: Sequence[Replayed]) -> dict[str, Any]:
         k["asked"] += int(r.asked)
         k["cited_before"] += int(bool(r.stored_cites))
         k["cited_after"] += int(bool(r.would_cite))
+    dropped: Counter[str] = Counter(k for r in results for k in r.dropped_kinds)
     return {"reads": len(results), "cited_before": sum(bool(r.stored_cites) for r in results),
-            "cited_after": sum(bool(r.would_cite) for r in results), "by_kind": by_kind}
+            "cited_after": sum(bool(r.would_cite) for r in results), "by_kind": by_kind,
+            "reads_losing_rows": sum(bool(r.dropped_kinds) for r in results), "dropped": dict(dropped.most_common())}
+
+
+LIVE_SQL = """
+SELECT q.seed_kind, count(*) AS questions,
+       count(*) FILTER (WHERE q.question IS NOT NULL AND q.refused_reason IS NULL AND cardinality(q.refs) > 0)
+         AS accepted,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM experience_use u WHERE u.citing_organ = 'reverie'
+         AND u.citing_ref LIKE 'reverie_question:' || q.question_id || '|seed:%')) AS with_seed_cite,
+       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM experience_use u WHERE u.citing_organ = 'reverie'
+         AND u.citing_ref = 'reverie_question:' || q.question_id)) AS with_model_cite
+FROM reverie_question q WHERE q.created_at > now() - make_interval(days => :days)
+GROUP BY q.seed_kind ORDER BY q.seed_kind
+"""
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--show", type=int, default=20)
+    ap.add_argument("--live-seed-cites", action="store_true", help="count what deployed code wrote (post-deploy)")
     args = ap.parse_args()
 
     from sqlalchemy import create_engine, text
 
     from orion.integration.organs import load_organs
     from orion.schemas.temporal_self import NOW_MAX_PER_ORGAN
+    from orion.schemas.temporal_self import NOW_MAX_ITEMS
     from orion.temporal_self.now import NOW_MAX_HELD, held_lookup
 
     from app.reverie import seed_held_refs
@@ -138,6 +170,14 @@ def main() -> int:
     dsn = os.getenv("REVERIE_CITE_REPLAY_DSN", "postgresql://postgres:postgres@localhost:55432/conjourney")
     eng = create_engine(dsn)
     results: list[Replayed] = []
+    if args.live_seed_cites:
+        with eng.connect() as c:
+            c.execute(text("SET TRANSACTION READ ONLY"))
+            for r in c.execute(text(LIVE_SQL), {"days": args.days}):
+                m = r._mapping
+                print(f"{m['seed_kind']}: questions={m['questions']} accepted={m['accepted']} "
+                      f"with_seed_cite={m['with_seed_cite']} with_model_cite={m['with_model_cite']}")
+        return 0
     with eng.connect() as c:
         c.execute(text("SET TRANSACTION READ ONLY"))
         rows = [dict(r._mapping) for r in c.execute(text(ROWS_SQL), {"days": args.days})]
@@ -147,12 +187,13 @@ def main() -> int:
                 "lo": row["shown_at"] - timedelta(hours=24), "as_of": row["shown_at"], "own": own, "keys": keys,
             })] if keys else []
             results.append(replay_row(row, matches, registry.organ_of, max_held=NOW_MAX_HELD,
-                                      max_per_organ=NOW_MAX_PER_ORGAN))
+                                      max_per_organ=NOW_MAX_PER_ORGAN, max_items=NOW_MAX_ITEMS))
     s = summarize(results)
     print(f"reverie reads={s['reads']} cited_before={s['cited_before']} cited_after={s['cited_after']}")
     for kind, k in sorted(s["by_kind"].items()):
         print(f"  {kind}: reads={k['reads']} asked={k['asked']} cited_before={k['cited_before']} "
               f"cited_after={k['cited_after']}")
+    print(f"  loss: reads losing shown rows={s['reads_losing_rows']} dropped by kind={s['dropped']}")
     shown = 0
     for r in results:
         new = [c for c in r.would_cite if c not in r.stored_cites]

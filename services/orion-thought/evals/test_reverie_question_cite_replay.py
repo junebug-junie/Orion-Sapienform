@@ -49,11 +49,59 @@ def test_replay_cites_grounded_rows_only():
                      [mem_ep], ORGAN_OF),
     ]
     got = {x.question_id: x.would_cite for x in results}
-    assert got == {"q1": [mem_ep["event_id"], dream["event_id"]], "q2": [fac["event_id"]], "q3": [], "q4": [],
-                   "q5": []}
+    # q2: a lost bet's faculty is not held (#4090 review), so its status change is not cited.
+    assert got == {"q1": [mem_ep["event_id"], dream["event_id"]], "q2": [], "q3": [], "q4": [], "q5": []}
     s = r.summarize(results)
     print(f"replay fixture cited_before={s['cited_before']} cited_after={s['cited_after']} reads={s['reads']}")
-    assert s["cited_after"] == 2 and s["cited_before"] == 0
+    assert s["cited_after"] == 1 and s["cited_before"] == 0
+
+
+def _server_held_sql() -> str:
+    import ast
+    from pathlib import Path
+
+    src = (Path(__file__).resolve().parents[2] / "orion-durable-runs/app/temporal_self_store.py").read_text()
+    for node in ast.parse(src).body:
+        if isinstance(node, ast.Assign) and any(getattr(t, "id", "") == "NOW_HELD_SQL" for t in node.targets):
+            return node.value.value
+    raise AssertionError("NOW_HELD_SQL not found in orion-durable-runs temporal_self_store.py")
+
+
+def _where(sql: str) -> str:
+    """The WHERE clause, binds normalized (psycopg %(x)s / ::text[] -> sqlalchemy :x / CAST), whitespace collapsed."""
+    import re
+
+    body = sql.split("WHERE", 1)[1].split("ORDER BY", 1)[0]
+    body = re.sub(r"%\((\w+)\)s::text\[\]", r"CAST(:\1 AS text[])", body)
+    body = re.sub(r"%\((\w+)\)s", r":\1", body)
+    return " ".join(body.split())
+
+
+def test_the_replay_matches_rows_exactly_as_the_server_does():
+    """#4090 review: the replay's HELD_SQL is a copy of the server's NOW_HELD_SQL; pin the WHERE clause."""
+    assert _where(replay().HELD_SQL) == _where(_server_held_sql())
+
+
+def test_dropped_rows_are_counted_when_a_held_seat_fills_a_full_read():
+    r = replay()
+    mem_ep = _ev("memory_episode:new", "memory_episode", related=[MEM])
+    shown = [f"x{i}" for i in range(12)]
+    row = {**_row("q1", "far_memory", [MEM, OLD], [MEM]), "event_ids": shown,
+           "shown_kinds": ["gpu_wait"] * 11 + ["attention_row"]}
+    out = r.replay_row(row, [mem_ep], ORGAN_OF)
+    assert out.dropped_kinds == ["attention_row"]
+    not_full = r.replay_row({**row, "event_ids": shown[:8], "shown_kinds": ["gpu_wait"] * 8}, [mem_ep], ORGAN_OF)
+    assert not_full.dropped_kinds == []
+    already = r.replay_row({**row, "event_ids": shown[:11] + ["memory_episode:new"]}, [mem_ep], ORGAN_OF)
+    assert already.dropped_kinds == []
+
+
+def test_seed_cite_mark_matches_the_output_used_guard():
+    """A code-written reverie cite must never grade an output_used act (orion/grammar/output_used.py)."""
+    from orion.grammar.output_used import DUE_OUTPUT_USED_SQL
+
+    mark = importlib.import_module("app.reverie").SEED_CITE_MARK
+    assert f"position('{mark}' IN eu.citing_ref) = 0" in str(DUE_OUTPUT_USED_SQL)
 
 
 def test_held_seats_respect_the_caps():

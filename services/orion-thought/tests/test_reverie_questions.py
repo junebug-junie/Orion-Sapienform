@@ -254,6 +254,7 @@ REF = "self_bet_bin:more_steps_than_usual:0.1-0.2"
 
 
 def check(answer, **kw):
+    kw.setdefault("open_texts", [])
     return rev().check_question(answer, seed=_seed(), **kw)
 
 
@@ -285,7 +286,7 @@ def test_machinery_words_are_refused():
 
 def test_too_long_unparseable_and_none_reason():
     assert check({"question": "x" * 301, "refs": [REF]})["refused_reason"] == "too_long"
-    assert rev().check_question(None, seed=_seed())["refused_reason"] == "unparseable"
+    assert rev().check_question(None, seed=_seed(), open_texts=[])["refused_reason"] == "unparseable"
     assert check({"question": None, "none_reason": None})["refused_reason"] == "unparseable"
     none = check({"question": None, "none_reason": "Too few bets to tell."})
     assert none["refused_reason"] is None and none["none_reason"] == "Too few bets to tell."
@@ -434,6 +435,7 @@ def test_the_poll_holds_the_seed_refs_and_cites_the_shown_row_it_grew_from(clean
     q = asyncio.run(clean_state.run_reverie_once(f.deps()))
     assert f.now_refs == (REF,)
     assert q.cites == ["e1"] and f.persisted[0].cites == ["e1"] and f.uses == [("s1", ["e1"])]
+    assert f.persisted[0].seed_cites == ["e1"]  # code wrote it; the model named none
 
 
 def test_engaged_arousal_writes_nothing(clean_state):

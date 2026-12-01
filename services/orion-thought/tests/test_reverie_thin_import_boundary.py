@@ -30,7 +30,7 @@ def test_importing_and_using_the_reverie_does_not_load_substrate_or_requests() -
         "seed=s.lost_bet_seeds(rows, spent_refs=set())[0]\n"
         "req=r.build_question_plan_request(seed, correlation_id='c1')\n"
         "assert req.plan.verb_name == 'reverie_question'\n"
-        "out=r.check_question({'question':'q?','refs':seed.refs}, seed=seed)\n"
+        "out=r.check_question({'question':'q?','refs':seed.refs}, seed=seed, open_texts=[])\n"
         "assert out['refused_reason'] is None\n"
         "sub=[m for m in sys.modules if m.startswith('orion.substrate')]\n"
         "assert not sub, sub\n"

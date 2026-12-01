@@ -108,7 +108,9 @@ REVERIE_QUESTION_MAX_TOKENS = 1024
 FOCUS_RPC_TIMEOUT_SEC = 10.0
 FOCUS_INVOCATION_CONTEXT = "reverie"
 LIVED_MEMORY_COLLECTION = "orion_lived_memory"
-SELF_BET_BIN_PREFIX = "self_bet_bin:"  # reverie_seeds.lost_bet_seeds: self_bet_bin:<faculty>:<span>
+# A code-written cite's citing_ref is "reverie_question:<id>|seed:<seed ref>" (experience_use); a model-made cite's
+# is "reverie_question:<id>". orion/grammar/output_used.py does not count a "|seed:" use as an act's output used.
+SEED_CITE_MARK = "|seed:"
 
 
 class ReverieLlmUnavailable(RuntimeError):
@@ -171,26 +173,17 @@ class NowCue:
 def seed_held_refs(seed_refs: Sequence[str]) -> dict[str, str]:
     """The refs reverie holds when it reads the now (``held=``), each mapped to the seed ref it stands for. Pure.
 
-    Every seed ref holds itself: the server matches it exactly against a row's own ids (event id, source ref,
-    correlation id, subject ref, related refs), and its long tail id too (``episode_memory:<uuid>`` matches the
-    ``memory_episode`` row of that memory and a dream day that names it). A lost bet's ref
-    (``self_bet_bin:<faculty>:<span>``) also holds ``faculty:<faculty>``: the self-monitor's status change of that
-    same faculty carries it as its subject. Nothing else: no text, no word list.
-
-    Known looseness, accepted: ``faculty:<faculty>`` matches ANY status change of that faculty in the server's 24 h
-    held window, not only one tied to this bet (still the same faculty's track record). And the server also matches
-    the ref's tail when it is 12+ chars (orion/temporal_self/now.py HELD_TAIL_MIN), so a row whose id is exactly the
-    bare faculty name, or its last ``:`` segment, would match too; none existed live on 2026-12-01."""
+    Every seed ref holds itself, and only itself: the server matches it exactly against a row's own ids (event id,
+    source ref, correlation id, subject ref, related refs), and its long tail id too (``episode_memory:<uuid>`` matches
+    the ``memory_episode`` row of that memory and a dream day that names it). No derived refs: a lost bet's faculty
+    (``faculty:<faculty>``) is NOT held, because a status change of that faculty carries no link to the bet's own
+    bin and would match any change of the faculty in the server's 24 h window (Orion's review of #4090). No text,
+    no word list."""
     out: dict[str, str] = {}
     for raw in seed_refs:
         ref = str(raw or "").strip()
-        if not ref:
-            continue
-        out.setdefault(ref, ref)
-        if ref.startswith(SELF_BET_BIN_PREFIX):
-            faculty = ref[len(SELF_BET_BIN_PREFIX):].rsplit(":", 1)[0].strip()
-            if faculty and faculty != ref[len(SELF_BET_BIN_PREFIX):]:
-                out.setdefault(f"faculty:{faculty}", ref)
+        if ref:
+            out.setdefault(ref, ref)
     return out
 
 
@@ -235,18 +228,36 @@ async def record_reverie_now_use(cue: NowCue, question: ReverieQuestionV1) -> No
     timeout) is never closed, so the next reverie is offered the same experiences. Never raises."""
     if not cue.shown_id:
         return
+    base_ref = f"reverie_question:{question.question_id}"
+    model_cites = [c for c in question.cites if c not in question.seed_cites]
+    stored = 0
     try:
         from .temporal_self_cue import post_now_use
 
-        result = await post_now_use(cue.shown_id, list(question.cites), f"reverie_question:{question.question_id}",
-                                    settings.reverie_now_fetch_timeout_sec, correlation_id=question.correlation_id or "")
+        # The model's own cites (possibly none) first: this post closes the read.
+        result = await post_now_use(cue.shown_id, model_cites, base_ref, settings.reverie_now_fetch_timeout_sec,
+                                    correlation_id=question.correlation_id or "")
+        if result is None:
+            logger.warning("reverie_now_use_failed q=%s err=post_returned_none", question.question_id)
+            return
+        stored += len(result.get("uses") or [])
+        # Code-written cites, one post per seed ref, citing_ref "<ref>|seed:<seed ref>" (the arc-use convention of
+        # #4097), so every reader of experience_use can tell them from a cite the model made.
+        by_ref: dict[str, list[str]] = {}
+        for c in question.seed_cites:
+            ref = next((r for r in cue.seed_refs_by_event.get(c, ()) if r in question.refs), None)
+            if ref:
+                by_ref.setdefault(ref, []).append(c)
+        for ref, cites in by_ref.items():
+            seeded = await post_now_use(cue.shown_id, cites, f"{base_ref}{SEED_CITE_MARK}{ref}"[:300],
+                                        settings.reverie_now_fetch_timeout_sec,
+                                        correlation_id=question.correlation_id or "")
+            stored += len((seeded or {}).get("uses") or [])
     except Exception as exc:  # noqa: BLE001
         logger.warning("reverie_now_use_failed q=%s err=%s", question.question_id, type(exc).__name__)
         return
-    if result is not None:
-        grounded = sum(1 for c in question.cites if c in cue.seed_refs_by_event)
-        logger.info("reverie_now_use q=%s shown_id=%s cited=%d seed_grounded=%d stored=%d", question.question_id,
-                    cue.shown_id, len(question.cites), grounded, len(result.get("uses") or []))
+    logger.info("reverie_now_use q=%s shown_id=%s cited=%d seed_cites=%d stored=%d", question.question_id,
+                cue.shown_id, len(question.cites), len(question.seed_cites), stored)
 
 
 # --- the question call --------------------------------------------------------------------------------
@@ -317,24 +328,27 @@ def check_question(
     *,
     seed: ReverieSeedV1,
     now_event_ids: Sequence[str] = (),
-    open_texts: Sequence[str] | None = (),
+    open_texts: Sequence[str] | None,
     now_seed_refs: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Code's check of the model's answer (pure). Returns the ReverieQuestionV1 fields it decides:
-    question, why, refs, cites, none_reason, refused_reason, refused_detail.
+    question, why, refs, cites, seed_cites, none_reason, refused_reason, refused_detail.
+
+    ``open_texts`` is required: the open questions the duplicate check compares against (an empty list means
+    "read, none open"); None means they could not be read, and a question is refused ``open_texts_unreadable``.
 
     Cites are of two grounded kinds, both only ever ids the now showed: ids the model named, and (for an ACCEPTED
     question only) the shown rows the server matched to one of the question's refs by exact id (``now_seed_refs``:
     shown event id -> seed refs, NowCue.seed_refs_by_event). The question grew from that material, so it grew from
     the experience the material is. A seed ref the question does not name cites nothing; no accepted question, no
-    seed-grounded cite. Seed-grounded first, then the model's, at most MAX_EXPERIENCE_CITES.
-    ``open_texts=None``: the open questions could not be read, so a question is refused as unchecked.
+    seed-grounded cite. Seed-grounded first, then the model's, at most MAX_EXPERIENCE_CITES. ``seed_cites`` names the
+    cites code wrote that the model did not name itself (stored on the row and posted with a ``|seed:`` citing_ref).
 
     Refusals, in order: unparseable; too_long; no_refs / ref_not_in_seed; machinery_words (the structural
     vocabulary check orion/reverie/semantic_lift.py infra_vocabulary_hit); near_duplicate (word-set Jaccard
     >= 0.6 against any open text). A refused question keeps its (clipped) text so the refusal is readable."""
-    out: dict[str, Any] = {"question": None, "why": None, "refs": [], "cites": [], "none_reason": None,
-                           "refused_reason": None, "refused_detail": None}
+    out: dict[str, Any] = {"question": None, "why": None, "refs": [], "cites": [], "seed_cites": [],
+                           "none_reason": None, "refused_reason": None, "refused_detail": None}
     if answer is None:
         out["refused_reason"] = "unparseable"
         return out
@@ -371,14 +385,16 @@ def check_question(
         out["refused_reason"] = "machinery_words"
         return out
     if open_texts is None:
-        out["refused_reason"], out["refused_detail"] = "near_duplicate", "open questions unreadable; unchecked"
+        out["refused_reason"], out["refused_detail"] = "open_texts_unreadable", "duplicate check could not run"
         return out
     dup = next((t for t in open_texts if is_near_duplicate(question, t)), None)
     if dup is not None:
         out["refused_reason"], out["refused_detail"] = "near_duplicate", dup[:300]
         return out
     # Accepted: the question grew from its named refs, so it cites the shown rows about them.
-    out["cites"] = merge_cites(seed_grounded_cites(out["refs"], now_seed_refs or {}, now_event_ids), out["cites"])
+    model_cites = list(out["cites"])
+    out["cites"] = merge_cites(seed_grounded_cites(out["refs"], now_seed_refs or {}, now_event_ids), model_cites)
+    out["seed_cites"] = [c for c in out["cites"] if c not in model_cites]
     return out
 
 

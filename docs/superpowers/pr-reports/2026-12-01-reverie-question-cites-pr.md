@@ -3,7 +3,6 @@
 ## Summary
 
 - The reverie now read (`GET /temporal-self/now?organ=reverie`) now holds the seed's refs (`held=`, the exact-id match the server already has from #3783). Rows about the seed's material rank first and come back marked.
-- A lost bet's ref (`self_bet_bin:<faculty>:<span>`) also holds `faculty:<faculty>`, so the self-monitor's status change of that same faculty can match.
 - Code (`check_question`) cites a shown row the server matched to a ref the ACCEPTED question names. Model-named cites still count only when shown. No accepted question, no seed-grounded cite. Cap stays 3.
 - The rendered now marks matched lines `(about: <ref>)`, and the prompt says what that mark means.
 - New read-only replay `services/orion-thought/evals/reverie_question_cite_replay.py` re-cites recent live rows with today's code.
@@ -11,10 +10,10 @@
 
 ## Outcome moved
 
-Reverie reads that close with a cite, replayed over the last 8 days of live rows (56 reads): **5 before, 16 after**.
+Reverie reads that close with a cite, replayed over the last 8 days of live rows (56 reads): **5 before, 14 after** (16 in the first revision; the faculty hold was dropped after Orion's review). Loss: 11 of 56 reads would lose shown rows to held seats, 14 rows total, spread over 10 kinds (action_outcome 3, reading_turn 3, one each of 8 others).
 
 - far_memory: 4 -> 13 of 27 (the `memory_episode` row of the memory the reverie turns over, and dream days that name it)
-- lost_bet: 0 -> 2 of 15 (status changes of the faculty whose bet it lost)
+- lost_bet: 0 -> 0 of 15 (faculty hold dropped: no experience links to the bet's bin; #4115)
 - absence: 1 -> 1 of 14 (no experience carries the expectation id; filed #4089)
 
 ## Current architecture
@@ -101,6 +100,22 @@ experience_use rows with citing_organ='reverie' for memory_episode:/dream_day:/f
 
 ## Review findings fixed
 
+Orion's first review (thread 2f12a9e3ecc7), round 2 commit:
+
+- Finding: the row could not tell a code-written cite from a model cite.
+  - Fix: `ReverieQuestionV1.seed_cites` (additive, in question_json) and code-written cites posted with citing_ref `reverie_question:<id>|seed:<ref>`.
+  - Evidence: `test_the_close_posts_model_cites_then_code_cites_with_a_seed_mark`.
+- Finding: the prompt promised free cites for naming refs.
+  - Fix: sentence removed; test asserts it stays out.
+- Finding: a code cite could grade an output_used act.
+  - Fix: `DUE_OUTPUT_USED_SQL` ignores `|seed:` uses; Postgres test in orion-sql-writer; cross-check test of the mark.
+- Finding: faculty hold matched any status change.
+  - Fix: dropped (#4115).
+- Finding: "near_duplicate" reused for unreadable open questions; default open_texts=() skipped the check silently.
+  - Fix: new refusal `open_texts_unreadable`; `open_texts` is now required.
+- Finding: replay HELD_SQL a hand copy; no loss measured.
+  - Fix: test pins its WHERE clause to the server's NOW_HELD_SQL; replay counts dropped rows by kind; `--live-seed-cites` for post-deploy.
+
 - Finding: refused questions (machinery_words, near_duplicate, open questions unreadable) still got seed-grounded cites.
   - Fix: seed-grounded cites are added only on the accepted path; the "open questions unreadable" refusal moved into `check_question` (`open_texts=None`); the replay counts only accepted rows.
   - Evidence: new assertions in `test_a_question_with_no_grounding_produces_no_cite` and replay fixture row q5.
@@ -123,7 +138,7 @@ scripts/safe_docker_build.sh orion-thought up -d   # from the clean primary main
 - Concern: held rows take up to 3 of reverie's 12 now seats, so a few unrelated salient rows drop out of reverie's view on reads with a match.
 - Mitigation: `ORION_REVERIE_NOW_HELD_ENABLED=false` restores the old read.
 - Concern: live path UNVERIFIED (not deployed).
-- Issues opened: #4089 (absence seeds cannot ground a cite). Issues closed: none. Answers the rate finding on #3429 (left open).
+- Issues opened: #4089 (absence seeds cannot ground a cite), #4114 (hunger should ignore |seed: after #4097), #4115 (lost-bet grounding), #4116 (NOW_HELD_SQL Postgres test), #4117 (verify-live: >= 40% of accepted far_memory questions carry a |seed: cite over 7 days). Issues closed: none. Answers the rate finding on #3429 (left open).
 
 ## PR link
 

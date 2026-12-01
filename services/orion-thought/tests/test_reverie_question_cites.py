@@ -35,6 +35,11 @@ def _far_seed():
                                  thread_key=f"far_memory:{MEM_A}:{MEM_B}")
 
 
+def chk(answer, **kw):
+    kw.setdefault("open_texts", [])
+    return rev().check_question(answer, **kw)
+
+
 def _q(refs, cites=()):
     return {"question": "Does the intake fix change how the hub loader keeps state?", "why": "two memories meet",
             "refs": list(refs), "cites": list(cites), "none_reason": None}
@@ -43,16 +48,10 @@ def _q(refs, cites=()):
 # --- the held refs ------------------------------------------------------------------------------------
 
 
-def test_seed_held_refs_hold_each_ref_and_a_lost_bets_faculty():
+def test_seed_held_refs_hold_each_ref_and_nothing_derived():
+    """Orion's review of #4090: a lost bet's faculty is not held (any status change of the faculty would match)."""
     held = rev().seed_held_refs([MEM_A, BET, " ", MEM_A])
-    assert held == {MEM_A: MEM_A, BET: BET, "faculty:turn.self.fetches_outside": BET}
-    # A faculty name that itself carries ":" keeps it; only the span is cut.
-    retro = "self_bet_bin:body.retro:zelda.engage:0.8-0.9"
-    assert rev().seed_held_refs([retro])["faculty:body.retro:zelda.engage"] == retro
-
-
-def test_a_bet_ref_without_a_span_holds_only_itself():
-    assert rev().seed_held_refs(["self_bet_bin:oddref"]) == {"self_bet_bin:oddref": "self_bet_bin:oddref"}
+    assert held == {MEM_A: MEM_A, BET: BET}
 
 
 # --- check_question: grounded cites only ---------------------------------------------------------------
@@ -60,13 +59,13 @@ def test_a_bet_ref_without_a_span_holds_only_itself():
 
 def test_a_question_built_from_a_shown_now_item_cites_it():
     """The server matched shown row m1 to MEM_A; the question names MEM_A; the model cited nothing."""
-    out = rev().check_question(_q([MEM_A]), seed=_far_seed(), now_event_ids=["m1", "x2"],
+    out = chk(_q([MEM_A]), seed=_far_seed(), now_event_ids=["m1", "x2"],
                                now_seed_refs={"m1": (MEM_A,)})
-    assert out["refused_reason"] is None and out["cites"] == ["m1"]
+    assert out["refused_reason"] is None and out["cites"] == ["m1"] and out["seed_cites"] == ["m1"]
 
 
 def test_an_id_not_shown_is_rejected():
-    out = rev().check_question(_q([MEM_A], cites=["experience:ghost"]), seed=_far_seed(), now_event_ids=["x2"],
+    out = chk(_q([MEM_A], cites=["experience:ghost"]), seed=_far_seed(), now_event_ids=["x2"],
                                now_seed_refs={"m1": (MEM_A,)})
     assert out["cites"] == []
 
@@ -74,31 +73,33 @@ def test_an_id_not_shown_is_rejected():
 def test_a_question_with_no_grounding_produces_no_cite():
     r = rev()
     # Names a ref, but nothing shown is about it and the model named nothing.
-    assert r.check_question(_q([MEM_A]), seed=_far_seed(), now_event_ids=["x2"], now_seed_refs={})["cites"] == []
+    assert chk(_q([MEM_A]), seed=_far_seed(), now_event_ids=["x2"], now_seed_refs={})["cites"] == []
     # The shown row is about the OTHER seed ref, which the question does not name.
-    assert r.check_question(_q([MEM_A]), seed=_far_seed(), now_event_ids=["m2"],
+    assert chk(_q([MEM_A]), seed=_far_seed(), now_event_ids=["m2"],
                             now_seed_refs={"m2": (MEM_B,)})["cites"] == []
     # No question (a none_reason, a refusal before the ref check): no seed-grounded cite.
-    none = r.check_question({"question": None, "none_reason": "thin material"}, seed=_far_seed(),
+    none = chk({"question": None, "none_reason": "thin material"}, seed=_far_seed(),
                             now_event_ids=["m1"], now_seed_refs={"m1": (MEM_A,)})
     assert none["cites"] == []
     # A refused question (never asked) gets no seed-grounded cite either.
-    refused = r.check_question({**_q([MEM_A]), "question": "Why does the coalition keep winning the substrate?"},
+    refused = chk({**_q([MEM_A]), "question": "Why does the coalition keep winning the substrate?"},
                                seed=_far_seed(), now_event_ids=["m1"], now_seed_refs={"m1": (MEM_A,)})
     assert refused["refused_reason"] == "machinery_words" and refused["cites"] == []
-    unchecked = r.check_question(_q([MEM_A]), seed=_far_seed(), now_event_ids=["m1"], now_seed_refs={"m1": (MEM_A,)},
+    unchecked = chk(_q([MEM_A]), seed=_far_seed(), now_event_ids=["m1"], now_seed_refs={"m1": (MEM_A,)},
                                  open_texts=None)
-    assert unchecked["refused_reason"] == "near_duplicate" and unchecked["cites"] == []
-    stray = r.check_question(_q([MEM_A, "episode_memory:elsewhere"]), seed=_far_seed(), now_event_ids=["m1"],
+    assert unchecked["refused_reason"] == "open_texts_unreadable" and unchecked["cites"] == []
+    stray = chk(_q([MEM_A, "episode_memory:elsewhere"]), seed=_far_seed(), now_event_ids=["m1"],
                              now_seed_refs={"m1": (MEM_A,)})
     assert stray["refused_reason"] == "ref_not_in_seed" and stray["cites"] == []
 
 
 def test_seed_grounded_cites_come_first_then_the_models_capped_at_three():
-    out = rev().check_question(_q([MEM_A, MEM_B], cites=["experience:c1", "experience:m1", "experience:c2"]),
+    out = chk(_q([MEM_A, MEM_B], cites=["experience:c1", "experience:m1", "experience:c2"]),
                                seed=_far_seed(), now_event_ids=["m1", "m2", "c1", "c2"],
                                now_seed_refs={"m1": (MEM_A,), "m2": (MEM_B,)})
     assert out["cites"] == ["m1", "m2", "c1"]
+    # m1 was also named by the model: only m2 is code's own.
+    assert out["seed_cites"] == ["m2"]
 
 
 # --- the read: held refs go out, held_refs come back mapped to seed refs ------------------------------------
@@ -139,9 +140,9 @@ def _wire(monkeypatch, *, held_enabled=True):
 def test_the_read_holds_the_seed_refs_and_maps_matches_back(monkeypatch):
     r, seen = _wire(monkeypatch)
     cue = asyncio.run(r.build_reverie_now_cue("c1", run_ref="reverie_question:q1", seed_refs=[MEM_A, BET]))
-    assert seen and seen[0].url.params.get_list("held") == [MEM_A, BET, "faculty:turn.self.fetches_outside"]
-    assert cue.seed_refs_by_event == {"memory_episode:d7bfe389-d6ed-587f-a8fe-fd6319e8607b": (MEM_A,),
-                                      "faculty_status_changed:turn.self.fetches_outside:x": (BET,)}
+    assert seen and seen[0].url.params.get_list("held") == [MEM_A, BET]
+    # A held_refs value reverie never held (the server's business, not ours) maps to nothing.
+    assert cue.seed_refs_by_event == {"memory_episode:d7bfe389-d6ed-587f-a8fe-fd6319e8607b": (MEM_A,)}
     assert f"(about: {MEM_A})" in cue.now_block and "gpu_wait:1] waited" in cue.now_block
 
 
@@ -156,3 +157,34 @@ def test_the_prompt_explains_the_about_marker():
 
     text = (Path(__file__).resolve().parents[3] / "orion/cognition/prompts/reverie_question.j2").read_text()
     assert '"(about: <ref>)"' in text
+    # No promise of free cites: refs are named for what the question is about, never to earn a cite (#4090 review).
+    assert "code cites it for you" not in text
+
+
+def test_open_texts_is_required():
+    import pytest
+
+    with pytest.raises(TypeError):
+        rev().check_question(_q([MEM_A]), seed=_far_seed())
+
+
+def test_the_close_posts_model_cites_then_code_cites_with_a_seed_mark(monkeypatch):
+    from app import temporal_self_cue as cue_mod
+
+    r = rev()
+    posts = []
+
+    async def fake_post(shown_id, cites, citing_ref, timeout_sec, *, correlation_id=""):
+        posts.append((shown_id, list(cites), citing_ref))
+        return {"uses": [{"event_id": c} for c in cites]}
+
+    monkeypatch.setattr(cue_mod, "post_now_use", fake_post)
+    seed = _far_seed()
+    fields = chk(_q([MEM_A], cites=["experience:c1"]), seed=seed, now_event_ids=["m1", "c1"],
+                 now_seed_refs={"m1": (MEM_A,)})
+    q = r.ReverieQuestionV1(question_id="q1", thread_id="t", thread_key=seed.thread_key, seed_kind="far_memory",
+                            seed_refs=list(seed.refs), **fields)
+    cue = r.NowCue(shown_id="s1", shown_event_ids=("m1", "c1"), seed_refs_by_event={"m1": (MEM_A,)})
+    asyncio.run(r.record_reverie_now_use(cue, q))
+    assert q.seed_cites == ["m1"] and "seed_cites" in q.model_dump()
+    assert posts == [("s1", ["c1"], "reverie_question:q1"), ("s1", ["m1"], f"reverie_question:q1|seed:{MEM_A}")]

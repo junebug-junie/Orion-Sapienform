@@ -45,6 +45,7 @@ After: one click gives the real story. Worked live example, `experience:gpu_wait
 - `orion/harness/working_notes.py`: the `> sky:` line in the chat prompt.
 - Tests: `orion/sky_trail/tests/*` (live-exported event_id fixture), `orion/dig/tests/test_sky_cmd.py`, Hub route and page tests, `inner-sky-core.test.js`.
 - Evals: `services/orion-hub/evals/run_sky_dossier_eval.py` (live), `evals/inner_sky_pocket_browser.cjs` + `inner_sky_pocket_server.py` (browser smoke).
+- `services/orion-hub/static/catalog/orion-abilities.json`: a `dig-sky` entry (the catalog test requires one per dig command; CI caught it).
 - Docs: Hub README, dig README, the spec (copied from #4028).
 
 ## Schema / bus / API changes

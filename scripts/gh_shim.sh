@@ -45,7 +45,8 @@
 # python3 on PATH, then /usr/bin/python3 and /usr/local/bin/python3. It moves to the next one only when
 # a Python cannot run the script or lacks PyJWT (exit 3, 126, 127).
 REAL="${ORION_REAL_GH:-$HOME/.local/bin/gh.real}"
-if [ -z "$ORION_REAL_GH" ] && [ ! -x "$REAL" ] && [ -x "$(dirname "$0")/gh.real" ]; then
+if [ -z "$ORION_REAL_GH" ] && ! { [ -f "$REAL" ] && [ -x "$REAL" ]; } && [ -f "$(dirname "$0")/gh.real" ] \
+    && [ -x "$(dirname "$0")/gh.real" ]; then
   # Orion's containers (Hub, harness-governor) bind-mount this shim as /usr/local/bin/gh and the host's real
   # binary beside it as /usr/local/bin/gh.real; their HOME (/root) has no ~/.local/bin (issue #4113).
   REAL="$(dirname "$0")/gh.real"
@@ -132,7 +133,7 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
       fi ;;
   esac
 fi
-if [ ! -x "$REAL" ]; then
+if ! { [ -f "$REAL" ] && [ -x "$REAL" ]; }; then
   echo "gh shim: no real gh binary at $REAL (nor $(dirname "$0")/gh.real). Install it: scripts/install_gh_shim.sh, or set ORION_REAL_GH." >&2
   exit 127
 fi

@@ -424,6 +424,19 @@ async def requeue_unparsed(pool, *, thread_id: str, roundup_id: str, body: Optio
     return _thread(thread), (_turn(rec) if rec is not None else None), hub, created
 
 
+async def add_hub_line(pool, *, thread_id: str, body: str, meta: Dict[str, Any]) -> Tuple[Dict[str, Any], Dict[str, Any]]:
+    """One Hub line on a thread (the recon's overdue alert). Hub's words, never Orion's. Returns (thread, turn)."""
+    async with pool.acquire() as conn:
+        async with conn.transaction():
+            turn = await conn.fetchrow(
+                "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, meta, created_at) "
+                f"VALUES ($1, $2, 'hub', $3, $4::jsonb, clock_timestamp()) RETURNING {_TURN_COLUMNS}",
+                _new_id(), thread_id, body, json.dumps(meta))
+            thread = await conn.fetchrow(f"SELECT {_THREAD_COLUMNS} FROM orion_session_thread WHERE thread_id = $1",
+                                         thread_id)
+    return _thread(thread), _turn(turn)
+
+
 async def set_post_merge_issue_url(pool, turn_id: str, url: str) -> None:
     """The findings issue of a merged PR's post-merge check, kept in the turn's meta (``pr_comment_url`` holds
     only a real comment on a pull request)."""
@@ -1044,12 +1057,17 @@ class SessionRoundupLoop:
             return cands
         from orion.session_threads import pr_message
 
-        out = []
         try:
-            client_cm = reader.client()
-        except Exception:  # noqa: BLE001
+            return await self._refresh_diffs(reader, cands)
+        except Exception as exc:  # noqa: BLE001 -- the attached diffs stay
+            logger.warning("session_roundup_diff_refresh_failed err=%s", type(exc).__name__)
             return cands
-        async with client_cm as client:
+
+    async def _refresh_diffs(self, reader, cands):
+        from orion.session_threads import pr_message
+
+        out = []
+        async with reader.client() as client:
             for thread, new, earlier in cands:
                 number = thread.get("pr_number")
                 if not number or thread.get("pr_state") == "closed":
@@ -1063,7 +1081,7 @@ class SessionRoundupLoop:
                     continue
                 try:
                     head = await reader.head_sha(client, int(number))
-                    was = _DIFF_HEAD_RE.search(str(old.get("text") or ""))
+                    was = _DIFF_HEAD_RE.search(str(old.get("text") or "").split("\n", 1)[0])   # the header line only
                     if not head or (was and head.startswith(was.group(1))):
                         out.append((thread, new, earlier))
                         continue
@@ -1095,13 +1113,14 @@ class SessionRoundupLoop:
                             [swap if t is shown else t for t in earlier]))
         return out
 
-    async def _carried(self, pool, roundup_id: str, thread_ids: Sequence[str]) -> List[Tuple[str, str]]:
-        """(earlier round-up id, its cut-short text) for the round's threads, oldest first (core.carry_pointers).
-        The text is read back from that round's durable run; one that cannot be read is skipped (logged)."""
+    async def _carried(self, pool, roundup_id: str, thread_ids: Sequence[str]) -> List[Tuple[str, str, set]]:
+        """(earlier round-up id, its cut-short text, the threads pointing at it) for the given threads, oldest first
+        (core.carry_pointers). The text is read back from that round's durable run; one that cannot be read is
+        skipped (logged)."""
         if not thread_ids:
             return []
         pointers = core.carry_pointers(await thread_turns(pool, thread_ids), thread_ids, self._clock())
-        out: List[Tuple[str, str]] = []
+        out: List[Tuple[str, str, set]] = []
         from orion.schemas.session_roundup_run import SESSION_ROUNDUP_STEP_KEY
 
         for rid in sorted(set(pointers.values())):
@@ -1115,9 +1134,7 @@ class SessionRoundupLoop:
             if not text.strip():
                 logger.warning("session_roundup_carry_unreadable roundup=%s from=%s err=%s", roundup_id, rid, err)
                 continue
-            out.append((rid, text))
-            logger.info("session_roundup_resumed roundup=%s from=%s threads=%s chars=%s", roundup_id, rid,
-                        ",".join(t for t, r in pointers.items() if r == rid), len(text))
+            out.append((rid, text, {t for t, r in pointers.items() if r == rid}))
         return out
 
     async def _maybe_recon(self, pool) -> Optional[Dict[str, Any]]:
@@ -1145,6 +1162,16 @@ class SessionRoundupLoop:
                 report["pending"], len(report["carry_pending"]), len(report["carry_expired"]),
                 ",".join(r["thread_id"] for r in report["overdue"] + report["stuck"]) or "-")
         (logger.warning if report["alert"] else logger.info)(line, *args)
+        for row in report["overdue"]:
+            if row.get("alerted"):
+                continue   # one Hub line per overdue message, not one an hour
+            try:
+                thread, turn = await add_hub_line(
+                    pool, thread_id=row["thread_id"], body=core.overdue_text(age_sec=row["age_sec"]),
+                    meta={"recon_overdue": True, "age_sec": row["age_sec"]})
+                self._push_turn(thread, turn)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("session_roundup_recon_line_failed thread=%s err=%s", row["thread_id"], type(exc).__name__)
         return self.last_recon["counts"]
 
     async def _round(self, pool, roundup_id: str):
@@ -1174,10 +1201,18 @@ class SessionRoundupLoop:
         cands = await self._with_current_diffs(await self._with_pr_states(cands))
         # Earlier cut-short rounds these threads continue from: the pointer is on the threads' Hub lines, the work
         # on that round's durable run (GET /runs/<id>). Its text comes out of this round's budget.
-        carried = await self._carried(pool, roundup_id, [c[0]["thread_id"] for c in cands])
-        carry_chars = len(core.carried_block(carried, nonce=nonce))
-        selection = core.select_for_prompt(cands, budget_chars=max(MIN_PROMPT_CHARS, self.budget_chars - carry_chars),
-                                           nonce=nonce)
+        # Capped so the threads always keep at least MIN_PROMPT_CHARS (the carry shrinks, never the floor rises).
+        carry_room = max(0, min(core.CARRY_MAX_CHARS, self.budget_chars - MIN_PROMPT_CHARS - len(core.CARRY_NOTE) - 400))
+        carries = await self._carried(pool, roundup_id, [c[0]["thread_id"] for c in cands])
+        carry_chars = len(core.carried_block([(r, t) for r, t, _ in carries], nonce=nonce, max_chars=carry_room))
+        selection = core.select_for_prompt(cands, budget_chars=self.budget_chars - carry_chars, nonce=nonce)
+        # Only the carried work of threads this round actually took (first fit may leave some held).
+        chosen_ids = set(selection.thread_ids)
+        carried = [(r, t) for r, t, tids in carries if tids & chosen_ids]
+        for r, t, tids in carries:
+            if tids & chosen_ids:
+                logger.info("session_roundup_resumed roundup=%s from=%s threads=%s chars=%s", roundup_id, r,
+                            ",".join(sorted(tids & chosen_ids)), len(t))
         if selection.left_held:
             await release_threads(pool, roundup_id, selection.left_held)
         if not selection.sections:
@@ -1193,7 +1228,7 @@ class SessionRoundupLoop:
                 brief=SessionRoundupBriefV1(
                     roundup="session_roundup.orion_turn", roundup_id=roundup_id, thread_ids=selection.thread_ids,
                     prompt=core.roundup_prompt(selection.sections, nonce=nonce, work_minutes=self.work_minutes(),
-                                               carried=carried),
+                                               carried=carried, carry_max_chars=carry_room),
                     session_id=session_roundup_session_id(roundup_id), retrieval_query=titles[:1000] or None,
                     timeout_sec=self.orion_timeout_sec,
                 ),

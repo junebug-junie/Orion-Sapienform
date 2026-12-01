@@ -431,3 +431,21 @@ def test_orions_containers_mount_the_real_gh_beside_the_shim():
     for compose in ("services/orion-hub/docker-compose.yml", "services/orion-harness-governor/docker-compose.yml"):
         text = (ROOT / compose).read_text()
         assert "/.local/bin/gh.real:/usr/local/bin/gh.real:ro" in text, compose
+
+
+def test_a_directory_named_gh_real_is_not_a_gh(tmp_path):
+    # Docker creates a missing bind source as a directory: the shim must not try to exec it.
+    shim, real, env = _container_layout(tmp_path)
+    real.unlink(); real.mkdir()
+    r = subprocess.run([str(shim), "pr", "diff", "1"], env=env, capture_output=True, text=True)
+    assert r.returncode == 127 and "no real gh binary" in r.stderr
+
+
+def test_installer_refuses_when_gh_real_is_a_directory(tmp_path):
+    home = tmp_path / "home"; binp = home / ".local" / "bin"; binp.mkdir(parents=True)
+    (binp / "gh.real").mkdir()
+    real = binp / "gh"; real.write_bytes(b"\x7fELF fake real gh"); real.chmod(0o755)
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "install_gh_shim.sh"), "--force-from-here"],
+                       env={"PATH": os.environ["PATH"], "HOME": str(home)}, capture_output=True, text=True)
+    assert r.returncode == 1 and "not a file" in r.stderr
+    assert real.read_bytes() == b"\x7fELF fake real gh", "the real gh was overwritten"

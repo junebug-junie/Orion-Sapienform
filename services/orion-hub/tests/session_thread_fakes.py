@@ -15,7 +15,7 @@ from scripts import session_roundup_loop as srl
 
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
-                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered")
+                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered", "add_hub_line")
 
 
 class Clock:
@@ -61,6 +61,9 @@ class FakeStore:
                     meta=copy.deepcopy(meta or {}), created_at=self.clock.now)
         self.turns.append(turn)
         return dict(turn)
+
+    async def add_hub_line(self, pool, *, thread_id, body, meta):
+        return dict(self.threads[thread_id]), self._add_turn(thread_id, "hub", body, meta=meta)
 
     async def intake_precheck(self, pool, *, thread_id, source_ref):
         thread = self.threads.get(thread_id) if thread_id else next(

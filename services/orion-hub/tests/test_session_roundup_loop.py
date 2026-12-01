@@ -641,7 +641,7 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
     async def scenario(w):
         ids = []
         for i in range(3):
-            ids.append((await send_pr(w, pr=30 + i, branch=f"feat/{i}", spec="s" * 2400))["thread"]["thread_id"])
+            ids.append((await send_pr(w, pr=30 + i, branch=f"feat/{i}", spec="s" * 2200))["thread"]["thread_id"])
             w.clock.advance(seconds=1)
         w.clock.to_next_hour()
         with caplog.at_level("INFO", logger="orion-hub.session_threads"):
@@ -1672,7 +1672,7 @@ def test_a_cut_short_round_is_no_strike_and_the_next_round_continues_from_it(mod
         hub = turns[-1]
         assert hub["speaker"] == "hub" and hub["meta"]["carry_run_id"] == rid1 and "continues from it" in hub["body"]
         assert not any(t["speaker"] == "orion" for t in turns)   # never stored, never posted
-        assert w.commenter.posts == [] if hasattr(w.commenter, "posts") else True
+        assert w.commenter.posts == []   # cut-short text never reaches GitHub
         # The next round starts from the cut round's work (read back from its durable run).
         w.durable.replies = [answer((tid, "1. Is the off-by-one in core.py:545 covered by a test?"))]
         w.clock.to_next_hour()
@@ -1778,4 +1778,20 @@ def test_the_recon_runs_on_a_tick_and_is_on_the_status(mode, monkeypatch):
         await w.loop.tick()
         recon = w.loop.status()["recon"]
         assert recon["alert"] is False and recon["counts"]["pending"] == 1
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_overdue_message_gets_one_hub_line_from_the_recon(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.down = True   # no round can run: the message waits
+        w.clock.advance(hours=7)
+        await w.loop.tick()
+        assert w.loop.status()["recon"]["alert"] is True
+        w.clock.advance(hours=2)   # the next hourly recon: still overdue, no second line
+        await w.loop.tick()
+        _, turns = await state(w, tid)
+        lines = [t for t in turns if (t.get("meta") or {}).get("recon_overdue")]
+        assert len(lines) == 1 and lines[0]["speaker"] == "hub" and "no answer from Orion" in lines[0]["body"]
     run(mode, monkeypatch, scenario)

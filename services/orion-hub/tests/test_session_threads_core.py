@@ -126,9 +126,10 @@ def test_a_later_round_shows_the_earlier_turns_clipped_and_the_spec_again():
 def test_selection_is_oldest_first_and_leaves_the_rest_held():
     cands = [(_thread(f"t{i}"), [_turn("m", spec_text="s" * 3000)], []) for i in range(4)]
     one = len(core.thread_section(*cands[0]))
-    sel = core.select_for_prompt(cands, budget_chars=len(core.roundup_prompt([("x" * 12, "")])) + 200 + 2 * (one + 30))
+    head = len(core.roundup_prompt([("x" * 12, "")], work_minutes=999))   # the overhead counts the time line
+    sel = core.select_for_prompt(cands, budget_chars=head + 200 + 2 * (one + 30))
     assert sel.thread_ids == ["t0", "t1"] and sel.left_held == ["t2", "t3"] and sel.cut_thread is None
-    assert len(core.roundup_prompt(sel.sections)) <= len(core.roundup_prompt([("x" * 12, "")])) + 200 + 2 * (one + 30)
+    assert len(core.roundup_prompt(sel.sections, work_minutes=60)) <= head + 200 + 2 * (one + 30)
 
 
 def test_a_thread_too_big_alone_is_cut_and_read_not_starved():
@@ -552,7 +553,7 @@ def test_first_fit_keeps_age_order_inside_the_prompt():
     cands = [(_thread("a"), [_turn("m", spec_text="s" * 6000)], []), (_thread("b"), [_turn("m", spec_text="s" * 9000)], []),
              (_thread("c"), [_turn("m")], [])]
     one = len(core.thread_section(*cands[0]))
-    sel = core.select_for_prompt(cands, budget_chars=len(core.roundup_prompt([("x" * 12, "")])) + 200 + one + 3000)
+    sel = core.select_for_prompt(cands, budget_chars=len(core.roundup_prompt([("x" * 12, "")], work_minutes=999)) + 200 + one + 3000)
     assert sel.thread_ids == ["a", "c"] and sel.left_held == ["b"]
 
 
@@ -571,8 +572,10 @@ def test_carry_pointer_is_the_newest_failure_line_until_an_answer_comes():
     turns = [{"thread_id": "t1", "seq": 1, "speaker": "session", "created_at": NOW, "meta": {}},
              _hub_fail(2, "session-roundup-A", NOW)]
     assert core.carry_pointers(turns, ["t1"], NOW + timedelta(hours=1)) == {"t1": "session-roundup-A"}
-    # A newer failure without a carry replaces it (that round had no cut-short work to give).
-    assert core.carry_pointers(turns + [_hub_fail(3, "x", NOW, carry=False)], ["t1"], NOW) == {}
+    # A later failure of another kind (no carry) does not erase the cut-short work still waiting.
+    assert core.carry_pointers(turns + [_hub_fail(3, "x", NOW, carry=False)], ["t1"], NOW) == {"t1": "session-roundup-A"}
+    # A newer cut-short round replaces it (its run already continued from the older one).
+    assert core.carry_pointers(turns + [_hub_fail(3, "session-roundup-B", NOW)], ["t1"], NOW) == {"t1": "session-roundup-B"}
     # An answer after it settles it; a re-queued unparsed reply does not.
     requeued = {"thread_id": "t1", "seq": 3, "speaker": "orion", "created_at": NOW, "meta": {"requeued": True}}
     assert core.carry_pointers(turns + [requeued], ["t1"], NOW) == {"t1": "session-roundup-A"}

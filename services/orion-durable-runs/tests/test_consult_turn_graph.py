@@ -205,3 +205,22 @@ def test_the_motor_ends_a_timed_out_turn_as_finished_so_a_retry_is_a_fresh_sessi
 
     src = inspect.getsource(fcc_motor._record_session_end)
     assert "STATE_COMPLETED" in src and "timeout, stall" in src
+
+
+def test_a_consult_turns_unfinished_draft_is_not_carried():
+    # carry_drafts is the round-up's only: a consult retry is unchanged by it.
+    class DraftWorld(World):
+        async def turn(self, req):
+            if len(self.turns) == 0:
+                self.turns.append(req)
+                return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=False,
+                                             error="no_final_frame", debug={"partial_draft": "a consult draft"})
+            return await super().turn(req)
+
+    async def scenario():
+        world, saver = DraftWorld(replies=[LONG]), InMemorySaver()
+        world.grant()
+        await asyncio.wait_for(_graph(world, saver).ainvoke(_initial(), CFG), 2)
+        snap = await _graph(world, saver).aget_state(CFG)
+        assert snap.next == ("retry_wait",) and not snap.values.get("cut_short_text")
+    asyncio.run(scenario())

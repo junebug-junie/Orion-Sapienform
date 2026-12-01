@@ -6,8 +6,9 @@
   // sentences with their cites, a diff to the previous version or to the fixed anchor (toggle),
   // and the flattening guard's flags (issue #3553). "Mark reviewed" tells the next fold this
   // version is the one to measure drift against. "Veto" rejects one sentence's claim (or one quote
-  // of her words in it); the next fold must not say it again in any words. A vetoed version cannot
-  // be marked reviewed.
+  // of her words in it); the next fold is refused if one sentence repeats most of the claim's words
+  // (guard.veto_check: 75% of its words outside quotes). A claim reworded in new words can pass. A
+  // vetoed version cannot be marked reviewed.
   //
   // Rendered with textContent only, never innerHTML: page text comes from the database.
 
@@ -60,17 +61,34 @@
     return !!(p.reviewable && p.latest_version && !p.latest_guarded && !(p.latest_flags || []).length);
   }
 
+  // The newest fold attempt came after the newest version and did not fold (a veto or a pinned quote
+  // refused it): the page has stopped moving, which must not look like a quiet night.
+  function refused(p) {
+    const a = p.latest_attempt;
+    if (!a || a.decision === "folded" || !a.attempted_at) return false;
+    return !p.latest_at || Date.parse(a.attempted_at) > Date.parse(p.latest_at);
+  }
+
+  function attemptText(a) {
+    return a.decision + ((a.error_kinds || []).length ? " (" + a.error_kinds.join(", ") + ")" : "");
+  }
+
   function tabLabel(p) {
     return p.slug.charAt(0).toUpperCase() + p.slug.slice(1) + (p.latest_version ? " (v" + p.latest_version + ")" : "") +
-      ((p.latest_flags || []).length ? " ⚠" : noReading(p) ? " ?" : "");
+      ((p.latest_flags || []).length ? " ⚠" : noReading(p) ? " ?" : "") + (refused(p) ? " ✕" : "");
   }
 
   function tabTitle(p) {
+    const stopped = refused(p) ? " The last fold attempt was refused: " + attemptText(p.latest_attempt) +
+      ". The page has not moved since v" + p.latest_version + "." : "";
+    return tabTitleBase(p) + stopped;
+  }
+
+  function tabTitleBase(p) {
     if ((p.latest_flags || []).length) return "The guard flagged the newest version: " + p.latest_flags.map(flagText).join(" ");
     if (!noReading(p)) return p.reviewable && p.latest_guarded ? "The guard read the newest version: no flags." : "";
     const a = p.latest_attempt;
-    return "No guard reading for the newest version." + (a ? " Last fold attempt: " + a.decision +
-      ((a.error_kinds || []).length ? " (" + a.error_kinds.join(", ") + ")" : "") + "." : "");
+    return "No guard reading for the newest version." + (a && !refused(p) ? " Last fold attempt: " + attemptText(a) + "." : "");
   }
 
   function versionLine(v) {
@@ -336,7 +354,8 @@
 
     async function veto(version, index, quote) {
       const ask = quote ? "Veto this quote of your words? The next fold will leave it out." :
-        "Veto this claim? The next fold will not say it again, in any words.";
+        "Veto this claim? The next fold is told to leave it out, and is refused if one sentence repeats most " +
+        "of its words. A claim said again in new words can still get through.";
       if (typeof global.confirm === "function" && !global.confirm(ask)) return false;
       return post(vetoRequest(state.slug, version, index, quote), version);
     }

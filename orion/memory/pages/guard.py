@@ -419,9 +419,10 @@ def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> Vet
 
 
 def veto_note(vetoes: Sequence[Veto]) -> str | None:
-    """The prompt lines that tell the model what Juniper vetoed."""
-    claims = [v.claim for v in vetoes if v.claim and not v.quote]
-    quotes = [v.quote for v in vetoes if v.quote]
+    """The prompt lines that tell the model what Juniper vetoed. The same claim or quote vetoed on several
+    versions is one line: vetoes stack per version, the prompt must not."""
+    claims = list({_norm(v.claim): v.claim for v in vetoes if v.claim and not v.quote}.values())
+    quotes = list({_norm(v.quote): v.quote for v in vetoes if v.quote}.values())
     lines: list[str] = []
     if claims:
         lines.append("Juniper vetoed these claims on my page. Do not say them again, in any words, even if a "

@@ -76,6 +76,8 @@ class FakePool:
                         from psycopg.errors import UndefinedTable
 
                         raise UndefinedTable('relation "memory_page_veto" does not exist')
+                    if "veto_newest" in sql:
+                        return Cur([{"veto_newest": max((v["created_at"] for v in pool.vetoes), default=None)}])
                     return Cur(list(pool.vetoes))
                 if "INSERT INTO memory_page_fold_guard" in sql:
                     pool.guard_rows.append(dict(params))
@@ -696,7 +698,7 @@ def test_a_fold_that_says_a_vetoed_claim_again_is_rejected_and_the_prompt_names_
     h = Harness(pool=pool)                                   # GOOD still says "Our Biscuit is a dog [S3]."
     result = h.tick()
     assert result.decision == "rejected" and h.published == [] and result.vetoes == 1
-    assert result.errors == ["vetoed_claim_returned: 1", "vetoed_quote_returned: 0"]
+    assert result.errors == ["vetoed_claim_returned: 1"]
     assert "Juniper vetoed these claims" in h.calls[0] and "- Our Biscuit is a dog." in h.calls[0]
     h.folder._folded_on = None
     h.tick()
@@ -818,3 +820,13 @@ def test_her_quote_written_without_quotation_marks_is_rejected(monkeypatch):
     prose = GOOD + " She says the garden is where I think best [S4]."
     result = Harness(pool=FakePool(current=PREV_WITH_QUOTE, top=3), answer=prose).tick()
     assert result.decision == "rejected" and result.errors == ["dropped_pinned_quote: 1 of 1"]
+
+
+def test_a_fresh_veto_is_a_change_the_fold_answers():
+    # Orion's review of #4112 (Q2): a veto alone must not wait for an unrelated record to change.
+    current = {"version": 2, "content": "Page [person_fact:f-pron].", "created_at": OLD}
+    quiet = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2)
+    assert Harness(pool=quiet).tick().decision == "no_new_sources"
+    veto = {**DOG_VETO_ROW, "created_at": OLD + timedelta(hours=1)}
+    after = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2, vetoes=[veto])
+    assert Harness(pool=after).tick().decision != "no_new_sources"

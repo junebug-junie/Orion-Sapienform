@@ -39,6 +39,12 @@ VETO_SQL = (
     "SELECT created_at, refs, quote, claim FROM memory_page_veto "
     "WHERE concept_id = %(cid)s AND revoked_at IS NULL ORDER BY created_at"
 )
+# The newest veto activity on a page (a veto set or undone): a change the fold must answer, like a new
+# source. Without it a veto waits, live in the prompt, for some unrelated record to change.
+VETO_NEWEST_SQL = (
+    "SELECT max(greatest(created_at, coalesce(revoked_at, created_at))) AS veto_newest FROM memory_page_veto "
+    "WHERE concept_id = %(cid)s"
+)
 REVIEWED_SQL = (
     "SELECT version FROM memory_page_review WHERE concept_id = %(cid)s ORDER BY reviewed_at DESC LIMIT 1"
 )

@@ -178,7 +178,13 @@ def test_helpers() -> None:
             " api.tabTitle({slug: 'origin', latest_version: 14, latest_flags: [], reviewable: true, latest_guarded: false,"
             "   latest_attempt: {decision: 'rejected', error_kinds: ['dropped_pinned_quote']}}),"
             " api.tabLabel({slug: 'origin', latest_version: 14, latest_flags: [], reviewable: true, latest_guarded: true}),"
-            " api.tabLabel({slug: 'anchor', latest_version: 1, latest_flags: [], reviewable: false})]")
+            " api.tabLabel({slug: 'anchor', latest_version: 1, latest_flags: [], reviewable: false}),"
+            " api.tabLabel({slug: 'juniper', latest_version: 14, latest_at: '2026-12-01T08:00:00+00:00', latest_flags: [],"
+            "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'rejected',"
+            "   error_kinds: ['vetoed_claim_returned'], attempted_at: '2026-12-02T08:00:00+00:00'}}),"
+            " api.tabTitle({slug: 'juniper', latest_version: 14, latest_at: '2026-12-01T08:00:00+00:00', latest_flags: [],"
+            "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'rejected',"
+            "   error_kinds: ['vetoed_claim_returned'], attempted_at: '2026-12-02T08:00:00+00:00'}})]")
     script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -193,6 +199,9 @@ def test_helpers() -> None:
     assert got[9] == "Origin (v14) ?"                            # no guard reading is not an all-clear (Q2)
     assert got[10].startswith("No guard reading") and "rejected (dropped_pinned_quote)" in got[10]
     assert got[11] == "Origin (v14)" and got[12] == "Anchor (v1)"
+    # Orion's review of #4112 (Q4): a refused fold after the newest version is not a quiet night.
+    assert got[13] == "Juniper (v14) ✕"
+    assert "refused: rejected (vetoed_claim_returned)" in got[14] and "not moved since v14" in got[14]
 
 
 

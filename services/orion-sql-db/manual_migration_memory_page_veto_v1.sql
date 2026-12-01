@@ -5,7 +5,7 @@
 -- memory_page_veto: one row per vetoed claim (a page sentence) or vetoed quote of Juniper's words.
 --   Writer: the Hub page view (services/orion-hub/scripts/memory_page_routes.py). Reader: orion-durable-runs'
 --   nightly fold (orion/memory/pages/guard_sql.py VETO_SQL), which rejects a page that says a vetoed claim
---   again in any words or holds a vetoed quote. claim is the sentence as shown (cites removed); refs its
+--   again (one sentence holding 75% of its words outside quotes) or holds a vetoed quote. claim is the sentence as shown (cites removed); refs its
 --   cites; quote is set only on a quote veto. Undo sets revoked_at (never deleted).
 -- Additive only.
 

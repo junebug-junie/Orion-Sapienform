@@ -47,7 +47,7 @@ from orion.memory.pages.guard import (
 )
 from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_SQL,
-    VETO_SQL, episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
+    VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
     records_from_rows, versions_from_rows, vetoes_from_rows, with_prompt_quotes,
 )
 
@@ -156,12 +156,16 @@ class CorePageFolder:
             top = await (await conn.execute(MAX_VERSION_SQL, params)).fetchone()
             try:   # last: a missing table must not cut the reads above short
                 veto_rows = [dict(r) for r in await (await conn.execute(VETO_SQL, params)).fetchall()]
+                veto_newest = await (await conn.execute(VETO_NEWEST_SQL, params)).fetchone()
             except _UndefinedTable:   # memory_page_veto not migrated yet: no vetoes
                 await conn.rollback()
-                veto_rows = []
+                veto_rows, veto_newest = [], None
         self._vetoes = vetoes_from_rows(veto_rows)
-        return (rows, dict(current) if current else None,
-                _aware((newest or {}).get("newest")), int((top or {}).get("v") or 0))
+        # A veto set or undone since the current version is a change to fold, like a new source.
+        changed = [t for t in (_aware((newest or {}).get("newest")), _aware((veto_newest or {}).get("veto_newest")))
+                   if t is not None]
+        return (rows, dict(current) if current else None, max(changed) if changed else None,
+                int((top or {}).get("v") or 0))
 
     async def tick_once(self, *, dry_run: bool = False, force: bool = False) -> FoldResult:
         """One decision. ``force``: skip the window / once-a-day / no-change gates (manual trigger).
@@ -288,7 +292,9 @@ class CorePageFolder:
             # Vetoes attach to the claim (spec "Vetoes attach to the claim"): the fold must honor every one.
             returned = len(vetoed.claims) + len(vetoed.quotes)
             result.decision = "rejected"
-            result.errors = [f"vetoed_claim_returned: {len(vetoed.claims)}", f"vetoed_quote_returned: {len(vetoed.quotes)}"]
+            # Only the kinds that happened: the attempt row and the Hub read these kinds back.
+            result.errors = [f"{kind}: {n}" for kind, n in (("vetoed_claim_returned", len(vetoed.claims)),
+                                                            ("vetoed_quote_returned", len(vetoed.quotes))) if n]
             if not dry_run:
                 self._retry_note = (today, veto_retry_note(returned))
             logger.warning("core_page_fold_rejected %s", json.dumps(result.as_dict(with_text=False)))

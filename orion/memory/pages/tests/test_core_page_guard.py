@@ -405,3 +405,9 @@ def test_record_rows_carry_supersede():
     out = records_from_rows(["episode_memory:m1"], [{"ref": "episode_memory:m1", "text": "t", "created_at": T0,
                                                      "gone_at": None, "corrects": True}])
     assert out["episode_memory:m1"].corrects
+
+
+def test_the_same_vetoed_claim_on_several_versions_is_one_prompt_line():
+    # Orion's review of #4112 (Q10): vetoes stack per version; the prompt does not.
+    twice = [DOG_VETO, Veto(created_at=T0 + timedelta(days=1), refs=("episode_memory:m1",), claim=DOG_VETO.claim)]
+    assert veto_note(twice).count("Biscuit is her dog") == 1

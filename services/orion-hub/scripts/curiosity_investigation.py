@@ -852,6 +852,10 @@ REPLY_DEADLINE_PAYLOAD_KEY = "harness_reply_deadline_monotonic"
 def held_turn_fcc_budget_sec(turn_timeout_sec: float, reserve_sec: float) -> float:
     """The motor's budget for a held turn: the turn's limit minus the finalize reserve.
 
+    An upper bound only: `_generate` also sends the reserve (`harness_finalize_reserve_sec`), and
+    `turn_orchestrator._held_turn_budgets` takes it again from the time really left when the motor
+    starts, after the pre-turn appraisal and the thought (issue #4126).
+
     durable-runs stops the attempt and releases the run's GPU hold at the turn's limit
     (`brief.timeout_sec`), and Hub stops waiting at the same limit. A motor given the
     whole limit is still running when the hold goes, so finalize's LLM calls fail with
@@ -5100,6 +5104,12 @@ class CuriosityInvestigation:
                 turn_timeout, self.held_turn_finalize_reserve_sec
             )
             payload[REPLY_DEADLINE_PAYLOAD_KEY] = started + turn_timeout
+            # Issue #4126: the reserve is taken again from what is REALLY left when the motor starts
+            # (turn_orchestrator._held_turn_budgets, after the pre-turn appraisal and the thought, which
+            # took 60-350 s on round-ups). Without it a motor that ran to its fixed budget left finalize
+            # seconds, the turn came back with no final frame, and the whole attempt was thrown away.
+            if self.held_turn_finalize_reserve_sec > 0:
+                payload["harness_finalize_reserve_sec"] = self.held_turn_finalize_reserve_sec
         appraisal = None
         if parent_run_id and source in (INVESTIGATION_TAG, SELF_INQUIRY_TAG):
             appraisal = self._mind_appraisal_by_run_id.get(parent_run_id)
@@ -5207,11 +5217,13 @@ class CuriosityInvestigation:
                     "harness_step_count": other.get("partial"),
                     "elapsed_sec": elapsed,
                 }
-            return "", {
-                "error": error,
-                "frame_type": frame_type,
-                "elapsed_sec": elapsed,
-            }
+            out = {"error": error, "frame_type": frame_type, "elapsed_sec": elapsed}
+            draft = salvage_urgent_draft(other) if frame_type == "turn_error" else ""
+            if draft and not looks_like_error_text(draft):
+                # Never the turn's answer (text stays ""): the unfinished draft rides on the failure so a
+                # durable run that carries cut-short work (session_roundup.orion_turn) hands it to its retry.
+                out["partial_draft"] = draft[:8000]
+            return "", out
         if final.get("context_overflow"):
             return "", {"error": "context_overflow", "elapsed_sec": elapsed}
         text = str(final.get("llm_response") or "").strip()

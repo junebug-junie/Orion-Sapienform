@@ -1,0 +1,48 @@
+"""What a dossier must not print: experiment arms Orion is blind to.
+
+The orion_scope views are one guard. This is the second, on the dossier itself, because a Hub dossier gets
+pasted into chat. Applied to ``row`` and ``facts`` on every hop, the generic one included. A dossier that
+hid something lists it in ``gaps``, so the omission is visible.
+
+* substrate_action_outcomes: ``arm`` (a randomized holdback), and ``frame_dispatch_count``, which recovers the
+  arm (0 on all 17 holdback rows, 1 on all 14 dispatched self_regulate rows). Until #4039 is decided.
+* dream_hypothesis: ``arm`` (the dream experiment). orion_readonly can still read this column directly.
+* temporal_self_event: ``payload_json.arm``, except on self-inquiry curiosity runs (mirrors the view).
+"""
+
+from __future__ import annotations
+
+from typing import Any, Mapping
+
+BLIND_COLUMNS: dict[str, frozenset[str]] = {
+    "substrate_action_outcomes": frozenset({"arm", "frame_dispatch_count"}),
+    "dream_hypothesis": frozenset({"arm"}),
+    "temporal_self_event": frozenset({"payload_json.arm"}),
+}
+HIDDEN_GAP = "hidden: experiment blind ({cols} on {table})"
+
+
+def keeps_arm(kind: Any, payload: Any) -> bool:
+    """The one arm the view shows: a self-inquiry curiosity run's (that arm is the line itself, not a blind)."""
+    return kind == "curiosity_run" and isinstance(payload, Mapping) and payload.get("arm") == "self_inquiry"
+
+
+def scrub(table: str, fields: Mapping[str, Any], *, keep: frozenset[str] = frozenset()) -> tuple[dict[str, Any], list[str]]:
+    """(fields without the blind columns, the columns dropped). ``keep`` exempts named columns."""
+    out = dict(fields)
+    hidden: list[str] = []
+    for col in sorted(BLIND_COLUMNS.get(table, frozenset()) - keep):
+        top, dot, sub = col.partition(".")
+        if dot:
+            inner = out.get(top)
+            if isinstance(inner, Mapping) and sub in inner:
+                out[top] = {k: v for k, v in inner.items() if k != sub}
+                hidden.append(col)
+        elif top in out:
+            del out[top]
+            hidden.append(col)
+    return out, hidden
+
+
+def hidden_gap(table: str, hidden: list[str]) -> str:
+    return HIDDEN_GAP.format(cols=", ".join(hidden), table=table)

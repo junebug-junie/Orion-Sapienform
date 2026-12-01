@@ -17,7 +17,7 @@ for p in (str(REPO_ROOT), str(HUB_ROOT)):
         sys.path.insert(0, p)
 
 from scripts import inner_sky_routes as isr  # noqa: E402
-from scripts import inner_sky_verdicts as isv  # noqa: E402
+from orion.sky_trail import verdicts as isv  # noqa: E402
 
 ORGAN_OF = {"vision_percept": "camera", "gpu_wait": "body", "curiosity_run": "curiosity", "prime_thought": "prime"}
 T = datetime(2026, 11, 25, 1, 0, tzinfo=timezone.utc)

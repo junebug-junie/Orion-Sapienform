@@ -1,0 +1,374 @@
+"""Per-source-table walks from one experience to the rows behind it.
+
+``HOPS[source_table]`` is a hand-written walk; every other table gets ``GENERIC_HOP`` (the source row by its
+primary key, same-correlation siblings, the arc of its subject). ``GENERIC_OK`` names each experience kind that
+is fine with the generic hop, with one reason. ``uncovered_kinds()`` is the CI coverage check: a new adapter in
+``orion/temporal_self/sources.py`` or ``history_sources.py`` must get a hop or a written reason.
+"""
+
+from __future__ import annotations
+
+import inspect
+import json
+import re
+from dataclasses import dataclass, field
+from typing import Any, Callable, Iterable, Mapping, Optional
+
+from orion.schemas.sky_dossier import SkyFactV1, SkyHopV1, SkyRowV1
+from orion.sky_trail.blind import hidden_gap, scrub
+from orion.sky_trail.db import NoGrant, NoRelation, SkyDb
+from orion.sky_trail.relations import is_ident, rel
+
+MAX_FIELD_CHARS = 2048
+DETAIL_CHARS = 300
+MAX_RELATED = 5
+# The source row's own words for what happened, in the order they are trusted.
+DETAIL_FIELDS = ("reason", "trigger_reason", "detail", "last_error", "error", "unknown_reason", "stage2_error",
+                 "why", "summary")
+_TYPE_RE = re.compile(r"[a-z][a-z0-9 _()]{0,40}")
+
+
+@dataclass
+class HopResult:
+    trail: list[SkyHopV1] = field(default_factory=list)
+    facts: list[SkyFactV1] = field(default_factory=list)
+    row: Optional[SkyRowV1] = None
+    gaps: list[str] = field(default_factory=list)
+    plain: list[str] = field(default_factory=list)
+    title: Optional[str] = None
+    detail: Optional[str] = None
+
+
+Hop = Callable[[Mapping[str, Any], SkyDb], HopResult]
+
+
+# --- small helpers ---------------------------------------------------------------------------------------------
+
+def clip_value(value: Any, limit: int = MAX_FIELD_CHARS) -> Any:
+    if isinstance(value, (dict, list)):
+        text = json.dumps(value, default=str)
+        return value if len(text) <= limit else text[:limit] + f"... (clipped, {len(text)} chars)"
+    if isinstance(value, str) and len(value) > limit:
+        return value[:limit] + f"... (clipped, {len(value)} chars)"
+    return value
+
+
+def duration_words(ms: Any) -> str:
+    try:
+        sec = float(ms) / 1000.0
+    except (TypeError, ValueError):
+        return "an unknown time"
+    if sec < 1:
+        return f"{sec * 1000:.0f} ms"
+    if sec < 60:
+        return f"{sec:.1f} s"
+    m, s = divmod(int(round(sec)), 60)
+    if m < 60:
+        return f"{m} min {s} s" if s else f"{m} min"
+    h, m = divmod(m, 60)
+    return f"{h} h {m} min"
+
+
+def detail_of(fields: Mapping[str, Any]) -> Optional[str]:
+    for name in DETAIL_FIELDS:
+        value = fields.get(name)
+        if value in (None, "", [], {}):
+            continue
+        text = value if isinstance(value, str) else json.dumps(value, default=str)
+        text = " ".join(text.split())
+        return text if len(text) <= DETAIL_CHARS else text[: DETAIL_CHARS - 3] + "..."
+    return None
+
+
+def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], list[str]]:
+    """The row an experience came from, by the table's one-column primary key, clipped and blind-filtered."""
+    if not is_ident(table):
+        return None, [f"source table {table!r} is not a plain table name"]
+    keys = db.query(
+        "SELECT a.attname AS col, format_type(a.atttypid, a.atttypmod) AS typ "
+        "FROM pg_catalog.pg_index i JOIN pg_catalog.pg_attribute a "
+        "ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
+        "WHERE i.indrelid = to_regclass(:tbl) AND i.indisprimary",
+        {"tbl": f"public.{table}"},
+    )
+    if not keys:
+        exists = db.query("SELECT to_regclass(:tbl) IS NOT NULL AS ok", {"tbl": f"public.{table}"})
+        if not (exists and exists[0].get("ok")):
+            return None, [f"{table} is not a stored table (this kind comes from a live snapshot), so there is no "
+                          "source row to open"]
+        return None, [f"{table} has no primary key, so its row cannot be found by source_ref"]
+    if len(keys) > 1:
+        return None, [f"{table} has a {len(keys)}-column key; source_ref alone cannot find its row"]
+    col, typ = str(keys[0]["col"]), str(keys[0]["typ"])
+    if not is_ident(col) or not _TYPE_RE.fullmatch(typ):
+        return None, [f"{table} key {col!r} of type {typ!r} is not one this resolver can query"]
+    try:
+        rows = db.query(f'SELECT * FROM {rel(table)} WHERE "{col}" = CAST(:ref AS {typ}) LIMIT 1', {"ref": ref})
+    except NoGrant as exc:
+        return None, [f"no read grant on {exc.table}"]
+    except NoRelation:
+        return None, [f"{table} is not readable here"]
+    except Exception as exc:  # noqa: BLE001 - a bad cast (ref of the wrong shape) is a gap, not a crash
+        return None, [f"source row {table}.{col}={ref} could not be read ({str(exc)[:120]})"]
+    if not rows:
+        return None, [f"source row {table}.{col}={ref} is gone (deleted or pruned)"]
+    fields, hidden = scrub(table, rows[0])
+    gaps = [hidden_gap(table, hidden)] if hidden else []
+    return SkyRowV1(table=table, key=f"{col}={ref}", fields={k: clip_value(v) for k, v in fields.items()}), gaps
+
+
+def corr_hop(corr: Any, event_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:
+    if not corr:
+        return [], ["no correlation id on this row"]
+    counts = db.query(
+        f"SELECT (SELECT count(*) FROM {rel('temporal_self_event')} WHERE correlation_id = :c AND event_id <> :e) AS n",
+        {"c": str(corr), "e": event_id},
+    )
+    n = int((counts[0] or {}).get("n") or 0) if counts else 0
+    stages, gaps = 0, []
+    try:
+        got = db.query(f"SELECT count(*) AS m FROM {rel('cockpit_turn_sighting')} WHERE correlation_id = :c",
+                       {"c": str(corr)})
+        stages = int((got[0] or {}).get("m") or 0) if got else 0
+    except NoGrant as exc:
+        gaps.append(f"no read grant on {exc.table}")
+    if not n and not stages:
+        return [], gaps + [f"correlation id {corr} is on no other experience and no turn stage"]
+    return [SkyHopV1(ref=f"corr:{corr}", relation="same correlation",
+                     label=f"{n} other experiences and {stages} turn stages share this correlation id",
+                     source="temporal_self_event.correlation_id, cockpit_turn_sighting")], gaps
+
+
+def arc_hop(subject_ref: Any, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:
+    if not subject_ref:
+        return [], []
+    try:
+        rows = db.query(
+            f"SELECT arc_id, kind, status FROM {rel('temporal_self_arc')} WHERE subject_ref = :s "
+            "ORDER BY began_at DESC LIMIT 1", {"s": str(subject_ref)})
+    except NoGrant as exc:
+        return [], [f"no read grant on {exc.table}"]
+    if not rows:
+        return [], []
+    r = rows[0]
+    return [SkyHopV1(ref=f"arc:{r['arc_id']}", relation="part of arc", label=f"{r['kind']} arc ({r['status']})",
+                     source="temporal_self_arc.subject_ref")], []
+
+
+def related_hops(related: Any) -> list[SkyHopV1]:
+    refs = related if isinstance(related, list) else []
+    hops = []
+    for r in refs[:MAX_RELATED]:
+        text = str(r)
+        hint = f" (dig {text.split(':', 1)[0]} {text.split(':', 1)[1]})" if text.split(":", 1)[0] in ("act", "arc") \
+            and ":" in text else ""
+        hops.append(SkyHopV1(ref=None, relation="related", label=text + hint, source="temporal_self_event.related_refs"))
+    return hops
+
+
+# --- the generic hop -------------------------------------------------------------------------------------------
+
+def generic_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    out = HopResult()
+    out.row, gaps = source_row(str(ev.get("source_table") or ""), str(ev.get("source_ref") or ""), db)
+    out.gaps += gaps
+    if out.row is not None:
+        out.detail = detail_of(out.row.fields)
+    trail, gaps = corr_hop(ev.get("correlation_id"), str(ev.get("event_id") or ""), db)
+    out.trail += trail
+    out.gaps += gaps
+    trail, gaps = arc_hop(ev.get("subject_ref"), db)
+    out.trail += trail
+    out.gaps += gaps
+    out.trail += related_hops(ev.get("related_refs"))
+    return out
+
+
+GENERIC_HOP: Hop = generic_hop
+
+
+# --- gpu_pool_events: who waited, for what, and who held the card -----------------------------------------------
+
+_URL_RE = re.compile(r"url=(\S+)")
+_REQUESTED_BY_RE = re.compile(r"'requested_by': '([^']+)'")
+TOP_HOLDERS = 3
+
+
+def _reading_of(run_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[SkyFactV1], list[str]]:
+    try:
+        rows = db.query(f"SELECT request_json FROM {rel('reading_durable_turn')} WHERE run_id = :r", {"r": run_id})
+    except NoGrant as exc:
+        return [], [], [f"no read grant on {exc.table}"]
+    if not rows:
+        return [], [], [f"no reading_durable_turn row for {run_id}"]
+    req = rows[0].get("request_json") or {}
+    brief = req.get("brief") or {} if isinstance(req, Mapping) else {}
+    prompt = str(brief.get("prompt") or "")
+    url = brief.get("retrieval_query") or (m.group(1) if (m := _URL_RE.search(prompt)) else None)
+    who = m.group(1) if (m := _REQUESTED_BY_RE.search(prompt)) else None
+    facts = [SkyFactV1(name="reading url", value=url, source="reading_durable_turn.request_json")] if url else []
+    if who:
+        facts.append(SkyFactV1(name="requested by", value=who, source="reading_durable_turn.request_json"))
+    label = f"reading {url or '(no url in the request)'}" + (f" (asked by {who})" if who else "")
+    gaps = [] if who else ["the reading request does not say who asked for it"]
+    return [SkyHopV1(ref=None, relation="requested by", label=label, source="reading_durable_turn.request_json")], \
+        facts, gaps
+
+
+def _holders_during(role: str, start: float, end: float, self_holder: str, db: SkyDb) -> list[tuple[str, str, float]]:
+    """(holder, priority, seconds held inside [start, end]) for every release of this role's cards in the wait."""
+    rows = db.query(
+        f"SELECT holder, priority, extract(epoch FROM generated_at) AS t, held_ms FROM {rel('gpu_pool_events')} "
+        "WHERE event = 'released' AND role = :role "
+        "AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
+        {"role": role, "start": start, "end": end},
+    )
+    total: dict[tuple[str, str], float] = {}
+    for r in rows:
+        if r.get("holder") == self_holder or r.get("held_ms") is None or r.get("t") is None:
+            continue
+        t, held = float(r["t"]), float(r["held_ms"]) / 1000.0
+        overlap = min(t, end) - max(t - held, start)
+        if overlap > 0:
+            key = (str(r.get("holder")), str(r.get("priority") or "?"))
+            total[key] = total.get(key, 0.0) + overlap
+    return sorted(((h, p, s) for (h, p), s in total.items()), key=lambda x: -x[2])
+
+
+def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
+    out = generic_hop(ev, db)
+    if out.row is None:
+        return out
+    f = out.row.fields
+    holder, event = str(f.get("holder") or "?"), str(f.get("event") or "?")
+    role, cards, priority = str(f.get("role") or "?"), f.get("cards") or [], str(f.get("priority") or "?")
+    waited = f.get("waited_ms")
+    card_words = ", ".join(str(c) for c in cards) if isinstance(cards, list) else str(cards)
+    src = "gpu_pool_events"
+    out.facts += [
+        SkyFactV1(name="holder", value=holder, source=f"{src}.holder"),
+        SkyFactV1(name="event", value=event, source=f"{src}.event"),
+        SkyFactV1(name="priority", value=priority, source=f"{src}.priority"),
+        SkyFactV1(name="role / cards", value=f"{role} / {card_words}", source=f"{src}.role, {src}.cards"),
+    ]
+    if waited is not None:
+        out.facts.append(SkyFactV1(name="waited", value=duration_words(waited), source=f"{src}.waited_ms"))
+    if f.get("reason"):
+        out.facts.append(SkyFactV1(name="reason", value=f.get("reason"), source=f"{src}.reason"))
+
+    who = f"{holder} ({priority})"
+    if holder.startswith("durable-runs:"):
+        run_id = holder.split(":", 1)[1]
+        try:
+            runs = db.query(f"SELECT workflow, terminal FROM {rel('durable_run_workflow')} WHERE run_id = :r", {"r": run_id})
+        except NoGrant as exc:
+            runs = []
+            out.gaps.append(f"no read grant on {exc.table}")
+        if runs:
+            wf, term = runs[0].get("workflow"), runs[0].get("terminal") or "not finished"
+            out.trail.append(SkyHopV1(ref=None, relation="the waiting run", label=f"durable run {run_id}: {wf}, {term}",
+                                      source="durable_run_workflow"))
+            out.facts.append(SkyFactV1(name="durable run", value=f"{wf} ({term})", source="durable_run_workflow"))
+            if wf == "reading.turn":
+                who = f"A {priority} reading run"
+        if run_id.startswith("reading-"):
+            trail, facts, gaps = _reading_of(run_id, db)
+            out.trail += trail
+            out.facts += facts
+            out.gaps += gaps
+
+    wait_words = duration_words(waited)
+    if event == "granted":
+        subject = who.split(" (")[0][:60].removeprefix("A ")
+        out.title = f"{subject[:1].upper()}{subject[1:]} waited {wait_words} for a GPU"
+        out.plain.append(f"{who} waited {wait_words} for the {role} GPU ({card_words}), then got it.")
+        out.plain.append("\"Granted\" means it worked; nothing failed.")
+        try:
+            end = float(ev.get("at") or 0.0)
+            start = end - float(waited or 0.0) / 1000.0
+            held = _holders_during(role, start, end, holder, db) if waited and float(waited) >= 1000 else []
+        except NoGrant as exc:
+            held = []
+            out.gaps.append(f"no read grant on {exc.table}")
+        for h, p, s in held[:TOP_HOLDERS]:
+            out.trail.append(SkyHopV1(ref=None, relation="held the card",
+                                      label=f"{h} ({p}) held it {duration_words(s * 1000)} of the wait",
+                                      source="gpu_pool_events released rows inside the wait"))
+        if priority == "background" and any(p == "system" for _, p, _ in held):
+            out.plain.append("Background work waits behind system work by design.")
+    else:
+        out.title = f"GPU pool: {holder} {event}"
+        reason = f" Reason: {f.get('reason')}." if f.get("reason") else ""
+        out.plain.append(f"The GPU pool recorded \"{event}\" for {who} on the {role} GPU ({card_words}).{reason}")
+    return out
+
+
+HOPS: dict[str, Hop] = {
+    "gpu_pool_events": gpu_pool_hop,
+}
+
+_SNAPSHOT = "built from a live state snapshot (no stored source row); same-correlation and arc hops cover it"
+_GENERIC = "the source row by its key plus same-correlation and arc hops answer what it is"
+GENERIC_OK: dict[str, str] = {
+    "chat_turn": "the corr: hop opens every turn stage of the chat (cockpit_turn_sighting)",
+    "curiosity_run": _GENERIC,
+    "visual_run": _GENERIC,
+    "visual_deferral": _GENERIC,
+    "dream_cycle": _GENERIC,
+    "dream_hypothesis": "source row is dream_hypothesis; its arm column is hidden by blind.py",
+    "action_outcome": "source row comes through orion_scope.substrate_action_outcomes; arm columns hidden by blind.py",
+    "metacog_observation": "source row trigger_reason/summary gives status.detail; corr: hop opens the turn",
+    "consolidation_window_close": _GENERIC,
+    "attention_row": "the corr: hop opens the chat turn it came from",
+    "attention_loop_raised": "the corr: hop opens the chat turn it came from",
+    "attention_loop_verdict": _GENERIC,
+    "field_dominance_run": _GENERIC,
+    "vision_percept": _GENERIC,
+    "memory_episode": _GENERIC,
+    "presence_transition": _GENERIC,
+    "arousal_transition": _SNAPSHOT,
+    "retro_play": _GENERIC,
+    "retro_look": _GENERIC,
+    "street_event": _GENERIC,
+    "body_binding": _SNAPSHOT,
+    "faculty_status_changed": _SNAPSHOT,
+    "office_session": _GENERIC,
+    "reading_turn": "the corr: hop opens the reading turn's stages",
+    "prediction_surprise": _GENERIC,
+    "prime_thought": _GENERIC,
+    "experiment_result": _GENERIC,
+    "dream_day": _GENERIC,
+    "reverie_question": _GENERIC,
+    "intention_close": _GENERIC,
+    "day_letter": _GENERIC,
+    "personality_choice": _GENERIC,
+    "reverie_chain": "retired kind (history rows only); generic hop",
+    "expectation_verdict": "retired kind (history rows only); generic hop",
+}
+
+_TABLE_RE = re.compile(r"""table=["'](\w+)["']""")
+
+
+def adapter_tables(fn: Callable[..., Any]) -> set[str]:
+    """The source tables an adapter names (``_event(..., table="x")``), read from its code."""
+    try:
+        return set(_TABLE_RE.findall(inspect.getsource(fn)))
+    except (OSError, TypeError):
+        return set()
+
+
+def uncovered_kinds(registries: Iterable[Mapping[str, Callable[..., Any]]] | None = None) -> list[str]:
+    """Kinds with neither a hand-written hop for every table they name nor a GENERIC_OK reason."""
+    if registries is None:
+        from orion.temporal_self.history_sources import HISTORY_ADAPTERS
+        from orion.temporal_self.sources import ADAPTERS
+
+        registries = (ADAPTERS, HISTORY_ADAPTERS)
+    missing = []
+    for reg in registries:
+        for kind, fn in reg.items():
+            tables = adapter_tables(fn)
+            if kind in GENERIC_OK or (tables and tables <= set(HOPS)):
+                continue
+            missing.append(kind)
+    return sorted(missing)

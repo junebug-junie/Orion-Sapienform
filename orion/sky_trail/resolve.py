@@ -1,0 +1,452 @@
+"""``resolve(ref, db) -> SkyDossierV1``: one registry for every kind of thing on the Inner Sky.
+
+Deterministic: facts from rows, sentences from templates, no model. A hop the role cannot read, a row past
+retention, a link with no message ids: each becomes a ``gaps`` entry, never an error and never an empty trail
+shown as if nothing were there.
+"""
+
+from __future__ import annotations
+
+import time
+from datetime import datetime, timezone
+from typing import Any, Callable, Iterable, Mapping, Optional, get_args
+from zoneinfo import ZoneInfo
+
+from orion.schemas.sky_dossier import SkyDossierV1, SkyFactV1, SkyHopV1, SkyRowV1, SkyStatusV1
+from orion.sky_trail.blind import hidden_gap, keeps_arm, scrub
+from orion.sky_trail.db import NoGrant, SkyDb
+from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, detail_of
+from orion.sky_trail.refs import SkyRef, check_shape, parse_sky_ref
+from orion.sky_trail.relations import rel
+from orion.sky_trail.retention import retention_gap
+from orion.sky_trail.verdicts import rule_of
+
+ZONE = ZoneInfo("America/Denver")
+MAX_PAYLOAD_FACTS = 12
+CORR_EXPERIENCES = 30
+CORR_STAGES = 40
+ORGAN_RECENT = 8
+ARC_RECENT = 8
+DETAIL_KEYS = ("reason", "detail", "error", "why", "summary")
+
+GraphRead = Callable[[], Mapping[str, Any]]
+
+
+def _epoch(value: Any) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    if isinstance(value, datetime):
+        return (value if value.tzinfo else value.replace(tzinfo=timezone.utc)).timestamp()
+    text = str(value).strip().replace(" ", "T", 1)
+    if len(text) > 3 and text[-3] in "+-" and text[-2:].isdigit():
+        text += ":00"
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    return (dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)).timestamp()
+
+
+def clock(epoch: Optional[float]) -> str:
+    if epoch is None:
+        return "an unknown time"
+    dt = datetime.fromtimestamp(epoch, ZONE)
+    return dt.strftime("%Y-%m-%d %-I:%M %p %Z")
+
+
+def _words(kind: str) -> str:
+    return kind.replace("_", " ")
+
+
+class _Ctx:
+    def __init__(self, db: SkyDb, organ_of: Mapping[str, str], organs: Iterable[str], graph: Optional[GraphRead],
+                 read_at: float) -> None:
+        self.db, self.organ_of, self.organs, self.graph, self.read_at = db, organ_of, tuple(organs), graph, read_at
+
+
+def _dossier(ref: SkyRef, ctx: _Ctx, **kw: Any) -> SkyDossierV1:
+    gaps = list(dict.fromkeys(kw.pop("gaps", [])))  # keep order, drop repeats
+    trail = kw.pop("trail", [])
+    if not trail and not gaps:
+        gaps = ["nothing links this to another row"]
+    return SkyDossierV1(ref=str(ref), dig=f"dig sky {ref}", read_at=ctx.read_at, gaps=gaps, trail=trail, **kw)
+
+
+def _not_found(ref: SkyRef, ctx: _Ctx, what: str, extra_gaps: list[str] | None = None) -> SkyDossierV1:
+    return _dossier(ref, ctx, title=f"{what} not found", plain=f"No {what} with id {ref.id} is stored now.",
+                    status=SkyStatusV1(severity="unknown", rule="not found"),
+                    gaps=[retention_gap(ref.kind, ctx.db), *(extra_gaps or [])])
+
+
+def _no_grant(ref: SkyRef, ctx: _Ctx, table: str) -> SkyDossierV1:
+    return _dossier(ref, ctx, title=f"{ref.kind} could not be read", plain=f"This reader has no grant on {table}.",
+                    status=SkyStatusV1(severity="unknown", rule="no read grant"), gaps=[f"no read grant on {table}"])
+
+
+# --- experience ------------------------------------------------------------------------------------------------
+
+EVENT_COLUMNS = ("event_id, extract(epoch FROM occurred_at) AS at, source_kind, source_table, source_ref, "
+                 "correlation_id, subject_ref, related_refs, label, verdict, payload_json, salience")
+
+
+def _experience_facts(ev: Mapping[str, Any], organ: str) -> list[SkyFactV1]:
+    t = "temporal_self_event"
+    facts = [
+        SkyFactV1(name="kind", value=ev.get("source_kind"), source=f"{t}.source_kind"),
+        SkyFactV1(name="organ", value=organ, source="config/integration/organs.yaml"),
+        SkyFactV1(name="when", value=clock(_epoch(ev.get("at"))), source=f"{t}.occurred_at"),
+        SkyFactV1(name="verdict", value=ev.get("verdict"), source=f"{t}.verdict"),
+        SkyFactV1(name="salience", value=ev.get("salience"), source=f"{t}.salience"),
+        SkyFactV1(name="source", value=f"{ev.get('source_table')}:{ev.get('source_ref')}",
+                  source=f"{t}.source_table, {t}.source_ref"),
+    ]
+    for name in ("correlation_id", "subject_ref"):
+        if ev.get(name):
+            facts.append(SkyFactV1(name=name.replace("_", " "), value=ev.get(name), source=f"{t}.{name}"))
+    payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
+    for k, v in list(payload.items())[:MAX_PAYLOAD_FACTS]:
+        if v in (None, "", [], {}):
+            continue
+        facts.append(SkyFactV1(name=f"payload.{k}", value=clip_value(v, 300), source=f"{t}.payload_json"))
+    return facts
+
+
+def _resolve_experience(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    from orion.temporal_self.now import now_label
+
+    try:
+        rows = ctx.db.query(f"SELECT {EVENT_COLUMNS} FROM {rel('temporal_self_event')} WHERE event_id = :id",
+                            {"id": ref.id})
+    except NoGrant as exc:
+        return _no_grant(ref, ctx, exc.table)
+    if not rows:
+        return _not_found(ref, ctx, "experience")
+    raw = rows[0]
+    kind = str(raw.get("source_kind") or "")
+    payload = raw.get("payload_json") if isinstance(raw.get("payload_json"), Mapping) else {}
+    ev, hidden = scrub("temporal_self_event", raw,
+                       keep=frozenset({"payload_json.arm"}) if keeps_arm(kind, payload) else frozenset())
+    gaps = [hidden_gap("temporal_self_event", hidden)] if hidden else []
+    organ = ctx.organ_of.get(kind, "unregistered")
+    hop = HOPS.get(str(ev.get("source_table") or ""), GENERIC_HOP)
+    res: HopResult = hop(ev, ctx.db)
+    payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
+    label = now_label(kind, ev.get("label"), ev.get("verdict"), payload)
+    severity, rule = rule_of(ev.get("verdict"))
+    detail = res.detail or detail_of({k: payload.get(k) for k in DETAIL_KEYS})
+    if severity in ("red", "amber") and not detail:
+        gaps.append("no reason text on the source row or in the experience payload")
+    at = _epoch(ev.get("at"))
+    plain = res.plain or [f"{organ.capitalize()} recorded a {_words(kind)} at {clock(at)}: {label}."]
+    if ev.get("verdict") and not res.plain:
+        plain.append(f"Its own verdict was \"{ev.get('verdict')}\", which reads {severity}.")
+    facts = _experience_facts(ev, organ) + res.facts
+    row = res.row or SkyRowV1(table="temporal_self_event", key=f"event_id={ref.id}",
+                              fields={k: clip_value(v) for k, v in ev.items()})
+    title = res.title or (label[:1].upper() + label[1:])[:160]
+    return _dossier(ref, ctx, title=title, plain=" ".join(plain), at=at,
+                    status=SkyStatusV1(severity=severity, rule=rule, detail=detail),
+                    facts=facts, trail=res.trail, row=row, gaps=gaps + res.gaps)
+
+
+# --- cite ------------------------------------------------------------------------------------------------------
+
+def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    try:
+        rows = ctx.db.query(
+            "SELECT use_id, event_id, citing_organ, citing_ref, shown_id, extract(epoch FROM cited_at) AS at "
+            f"FROM {rel('experience_use')} WHERE use_id = :id", {"id": ref.id})
+    except NoGrant as exc:
+        return _no_grant(ref, ctx, exc.table)
+    if not rows:
+        return _not_found(ref, ctx, "citation")
+    u = rows[0]
+    at = _epoch(u.get("at"))
+    event_id, organ, citing = str(u["event_id"]), str(u["citing_organ"]), str(u.get("citing_ref") or "")
+    trail = [SkyHopV1(ref=f"experience:{event_id}", relation="cited experience", label=event_id,
+                      source="experience_use.event_id")]
+    gaps: list[str] = []
+    found = ctx.db.query(f"SELECT 1 AS ok FROM {rel('temporal_self_event')} WHERE event_id = :e", {"e": citing}) \
+        if citing else []
+    if found:
+        trail.append(SkyHopV1(ref=f"experience:{citing}", relation="cited by", label=f"{organ}: {citing}",
+                              source="experience_use.citing_ref"))
+    elif citing:
+        trail.append(SkyHopV1(ref=None, relation="cited by", label=f"{organ}: {citing}",
+                              source="experience_use.citing_ref"))
+    src = "experience_use"
+    facts = [SkyFactV1(name="citing organ", value=organ, source=f"{src}.citing_organ"),
+             SkyFactV1(name="cited at", value=clock(at), source=f"{src}.cited_at"),
+             SkyFactV1(name="citing ref", value=citing, source=f"{src}.citing_ref"),
+             SkyFactV1(name="shown id", value=u.get("shown_id"), source=f"{src}.shown_id")]
+    return _dossier(ref, ctx, title=f"{organ.capitalize()} used an experience", at=at,
+                    plain=f"{organ.capitalize()} cited the experience {event_id} at {clock(at)}, while working on "
+                          f"{citing or 'an unnamed piece of work'}.",
+                    status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
+                    trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
+                                              fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)
+
+
+# --- corr ------------------------------------------------------------------------------------------------------
+
+def _resolve_corr(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    from orion.temporal_self.now import now_label
+
+    gaps: list[str] = []
+    try:
+        evs = ctx.db.query(
+            f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, label, verdict, payload_json "
+            f"FROM {rel('temporal_self_event')} WHERE correlation_id = :c ORDER BY occurred_at LIMIT {CORR_EXPERIENCES}",
+            {"c": ref.id})
+    except NoGrant as exc:
+        evs, gaps = [], [f"no read grant on {exc.table}"]
+    try:
+        stages = ctx.db.query(
+            "SELECT seq, stage, status, visor_line, extract(epoch FROM ts AT TIME ZONE 'UTC') AS at "
+            f"FROM {rel('cockpit_turn_sighting')} WHERE correlation_id = :c ORDER BY seq LIMIT {CORR_STAGES}",
+            {"c": ref.id})
+    except NoGrant as exc:
+        stages = []
+        gaps.append(f"no read grant on {exc.table}")
+    if not evs and not stages:
+        return _not_found(ref, ctx, "correlation", gaps)
+    trail: list[SkyHopV1] = []
+    times: list[float] = []
+    for e in evs:
+        kind = str(e.get("source_kind") or "")
+        payload = e.get("payload_json") if isinstance(e.get("payload_json"), Mapping) else {}
+        label = now_label(kind, e.get("label"), e.get("verdict"), payload)
+        trail.append(SkyHopV1(ref=f"experience:{e['event_id']}", relation="experience",
+                              label=f"{clock(_epoch(e.get('at')))} {label}"[:200],
+                              source="temporal_self_event.correlation_id"))
+        if (t := _epoch(e.get("at"))) is not None:
+            times.append(t)
+    for s in stages:
+        trail.append(SkyHopV1(ref=None, relation="turn stage",
+                              label=f"{s.get('seq')}. {s.get('stage')}: {s.get('status')} {s.get('visor_line') or ''}"[:200],
+                              source="cockpit_turn_sighting"))
+        if (t := _epoch(s.get("at"))) is not None:
+            times.append(t)
+    if len(evs) >= CORR_EXPERIENCES or len(stages) >= CORR_STAGES:
+        gaps.append(f"list cut at {CORR_EXPERIENCES} experiences / {CORR_STAGES} stages")
+    t0, t1 = (min(times), max(times)) if times else (None, None)
+    return _dossier(ref, ctx, title=f"Everything with correlation {ref.id[:8]}", at=t0,
+                    plain=f"{len(evs)} experiences and {len(stages)} turn stages share this correlation id, "
+                          f"from {clock(t0)} to {clock(t1)}.",
+                    status=SkyStatusV1(severity="normal", rule="a correlation has no verdict of its own"),
+                    facts=[SkyFactV1(name="experiences", value=len(evs), source="temporal_self_event"),
+                           SkyFactV1(name="turn stages", value=len(stages), source="cockpit_turn_sighting")],
+                    trail=trail, gaps=gaps)
+
+
+# --- organ -----------------------------------------------------------------------------------------------------
+
+def _resolve_organ(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    from orion.temporal_self.now import now_label
+
+    kinds = sorted(k for k, o in ctx.organ_of.items() if o == ref.id)
+    if not kinds:
+        return _dossier(ref, ctx, title=f"{ref.id} (no experience kinds)",
+                        plain=f"{ref.id} is a registered organ with no experience kind of its own.",
+                        status=SkyStatusV1(severity="normal", rule="an organ has no verdict"),
+                        gaps=["this organ emits no experiences, so there is nothing to list"])
+    try:
+        recent = ctx.db.query(
+            f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, label, verdict, payload_json "
+            f"FROM {rel('temporal_self_event')} WHERE source_kind = ANY(:kinds) "
+            f"ORDER BY occurred_at DESC LIMIT {ORGAN_RECENT}", {"kinds": kinds})
+        count = ctx.db.query(
+            f"SELECT count(*) AS n FROM {rel('temporal_self_event')} WHERE source_kind = ANY(:kinds) "
+            "AND occurred_at > now() - interval '24 hours'", {"kinds": kinds})
+    except NoGrant as exc:
+        return _no_grant(ref, ctx, exc.table)
+    n = int((count[0] or {}).get("n") or 0) if count else 0
+    trail = []
+    for e in recent:
+        kind = str(e.get("source_kind") or "")
+        payload = e.get("payload_json") if isinstance(e.get("payload_json"), Mapping) else {}
+        trail.append(SkyHopV1(ref=f"experience:{e['event_id']}", relation="recent experience",
+                              label=f"{clock(_epoch(e.get('at')))} {now_label(kind, e.get('label'), e.get('verdict'), payload)}"[:200],
+                              source="temporal_self_event"))
+    last = _epoch(recent[0].get("at")) if recent else None
+    gaps = [] if recent else ["no experience of this organ is stored now"]
+    return _dossier(ref, ctx, title=f"Organ {ref.id}", at=last,
+                    plain=f"{ref.id.capitalize()} is a part of Orion. It records {', '.join(_words(k) for k in kinds)}. "
+                          f"In the last 24 h it recorded {n} experiences; the latest at {clock(last)}.",
+                    status=SkyStatusV1(severity="normal", rule="an organ has no verdict"),
+                    facts=[SkyFactV1(name="kinds", value=kinds, source="config/integration/organs.yaml"),
+                           SkyFactV1(name="experiences, last 24 h", value=n, source="temporal_self_event")],
+                    trail=trail, gaps=gaps)
+
+
+# --- service and link (bus synapse graph) ----------------------------------------------------------------------
+
+def _graph(ctx: _Ctx) -> tuple[Optional[Mapping[str, Any]], Optional[str]]:
+    if ctx.graph is None:
+        return None, "the bus graph (FalkorDB) is not read here; the Hub's Inner Sky shows its numbers"
+    try:
+        return ctx.graph(), None
+    except Exception as exc:  # noqa: BLE001 - a down graph is a gap
+        return None, f"the bus graph could not be read ({str(exc)[:120]})"
+
+
+def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    body, why = _graph(ctx)
+    gaps = ["services store no experience rows; their dossier is the bus graph's counts"]
+    facts: list[SkyFactV1] = []
+    trail: list[SkyHopV1] = []
+    at = None
+    if body is None:
+        gaps.append(why or "")
+        plain = f"{ref.id} is a service on the bus."
+    else:
+        svc = next((s for s in body.get("services") or [] if s.get("id") == ref.id), None)
+        if svc is None:
+            gaps.append("not seen on the bus graph")
+            plain = f"{ref.id} is not on the bus graph."
+        else:
+            at = svc.get("last")
+            facts += [SkyFactV1(name="messages published (lifetime)", value=svc.get("n"), source="orion_bus_synapse PUBLISHES.count"),
+                      SkyFactV1(name="last published", value=clock(at), source="orion_bus_synapse PUBLISHES.last_seen_epoch")]
+            for link in body.get("links") or []:
+                if ref.id in (link.get("a"), link.get("b")):
+                    trail.append(SkyHopV1(ref=f"link:{link['a']}->{link['b']}", relation="bus link",
+                                          label=f"{link['a']} -> {link['b']}: {link.get('n')} hops"
+                                                + (" (slow now)" if link.get("slow") else ""),
+                                          source="orion_bus_synapse CAUSALLY_FOLLOWED_BY"))
+            plain = f"{ref.id} has published {svc.get('n')} messages in total; the last at {clock(at)}."
+    return _dossier(ref, ctx, title=f"Service {ref.id}", plain=plain, at=at,
+                    status=SkyStatusV1(severity="normal", rule="a service has no verdict"), facts=facts,
+                    trail=trail[:12], gaps=gaps)
+
+
+def _resolve_link(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    a, b = ref.link_ends
+    body, why = _graph(ctx)
+    gaps = ["links store no per-message ids, so no single message can be opened"]
+    trail = [SkyHopV1(ref=f"service:{a}", relation="from", label=a, source="link id"),
+             SkyHopV1(ref=f"service:{b}", relation="to", label=b, source="link id")]
+    facts: list[SkyFactV1] = []
+    severity, rule, at = "normal", "latest hop within its usual time", None
+    if body is None:
+        gaps.append(why or "")
+        severity, rule = "unknown", "bus graph not read"
+        plain = f"A cause-and-effect link on the bus: {a} then {b}."
+    else:
+        link = next((l for l in body.get("links") or [] if l.get("a") == a and l.get("b") == b), None)
+        if link is None:
+            gaps.append("not seen on the bus graph in the last day")
+            severity, rule = "unknown", "link not seen"
+            plain = f"No link {a} -> {b} was seen on the bus in the last day."
+        else:
+            at = link.get("last")
+            src = "orion_bus_synapse CAUSALLY_FOLLOWED_BY"
+            facts += [SkyFactV1(name="hops (lifetime)", value=link.get("n"), source=f"{src}.count"),
+                      SkyFactV1(name="last hop", value=clock(at), source=f"{src}.last_seen_epoch"),
+                      SkyFactV1(name="latest hop z-score", value=link.get("z"), source=f"{src}.latency_zscore")]
+            if link.get("slow"):
+                severity, rule = "amber", "latest hop slower than z 3 (slow link)"
+            plain = (f"A message from {a} was followed by one from {b} {link.get('n')} times. "
+                     f"The last hop was at {clock(at)}" + (", and it was slow for this link." if link.get("slow") else "."))
+    return _dossier(ref, ctx, title=f"Link {a} -> {b}", plain=plain, at=at,
+                    status=SkyStatusV1(severity=severity, rule=rule), facts=facts, trail=trail, gaps=gaps)
+
+
+# --- arc -------------------------------------------------------------------------------------------------------
+
+def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
+    from orion.temporal_self.now import now_label
+
+    try:
+        rows = ctx.db.query(
+            "SELECT arc_id, kind, subject_ref, extract(epoch FROM began_at) AS began, "
+            "extract(epoch FROM ended_at) AS ended, status, attention_returns, arc_json->>'subject_label' AS subject_label "
+            f"FROM {rel('temporal_self_arc')} WHERE arc_id = :id", {"id": ref.id})
+    except NoGrant as exc:
+        return _no_grant(ref, ctx, exc.table)
+    if not rows:
+        return _not_found(ref, ctx, "arc")
+    a = rows[0]
+    began, ended = _epoch(a.get("began")), _epoch(a.get("ended"))
+    subject = a.get("subject_label") or a.get("subject_ref")
+    trail: list[SkyHopV1] = []
+    gaps: list[str] = []
+    try:
+        evs = ctx.db.query(
+            f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, label, verdict, payload_json "
+            f"FROM {rel('temporal_self_event')} WHERE subject_ref = :s ORDER BY occurred_at DESC LIMIT {ARC_RECENT}",
+            {"s": str(a.get("subject_ref"))})
+    except NoGrant as exc:
+        evs, gaps = [], [f"no read grant on {exc.table}"]
+    for e in evs:
+        kind = str(e.get("source_kind") or "")
+        payload = e.get("payload_json") if isinstance(e.get("payload_json"), Mapping) else {}
+        trail.append(SkyHopV1(ref=f"experience:{e['event_id']}", relation="experience in this arc",
+                              label=f"{clock(_epoch(e.get('at')))} {now_label(kind, e.get('label'), e.get('verdict'), payload)}"[:200],
+                              source="temporal_self_event.subject_ref"))
+    if not evs and not gaps:
+        gaps.append("no stored experience names this arc's subject")
+    status = str(a.get("status") or "?")
+    end_words = f", ended {clock(ended)}" if ended else ""
+    src = "temporal_self_arc"
+    return _dossier(ref, ctx, title=f"{str(a.get('kind')).capitalize()} arc: {subject}"[:160], at=began,
+                    plain=f"A {a.get('kind')} arc on {subject} began {clock(began)}{end_words}. It is {status}; "
+                          f"attention came back to it {a.get('attention_returns') or 0} times.",
+                    status=SkyStatusV1(severity="normal", rule=f"arc {status}"),
+                    facts=[SkyFactV1(name="kind", value=a.get("kind"), source=f"{src}.kind"),
+                           SkyFactV1(name="subject", value=a.get("subject_ref"), source=f"{src}.subject_ref"),
+                           SkyFactV1(name="status", value=status, source=f"{src}.status"),
+                           SkyFactV1(name="attention returns", value=a.get("attention_returns"),
+                                     source=f"{src}.attention_returns")],
+                    trail=trail, gaps=gaps,
+                    row=SkyRowV1(table=src, key=f"arc_id={ref.id}", fields={k: clip_value(v) for k, v in a.items()}))
+
+
+RESOLVERS: dict[str, Callable[[SkyRef, _Ctx], SkyDossierV1]] = {
+    "experience": _resolve_experience,
+    "cite": _resolve_cite,
+    "corr": _resolve_corr,
+    "organ": _resolve_organ,
+    "service": _resolve_service,
+    "link": _resolve_link,
+    "arc": _resolve_arc,
+}
+
+
+def known_experience_kinds() -> set[str]:
+    from orion.schemas.temporal_self import TemporalSourceKind
+
+    return set(get_args(TemporalSourceKind))
+
+
+def resolve(ref_text: str, db: SkyDb, *, organ_of: Optional[Mapping[str, str]] = None,
+            organs: Optional[Iterable[str]] = None, graph: Optional[GraphRead] = None,
+            now: Optional[float] = None) -> SkyDossierV1:
+    """Raises SkyRefError (not a ref: 400) or SkyRefUnknown (no such shape: 404); everything else is a dossier."""
+    if organ_of is None or organs is None:
+        from orion.integration.organs import load_organs
+
+        reg = load_organs()
+        organ_of = reg.organ_of if organ_of is None else organ_of
+        organs = reg.organs if organs is None else organs
+    ref = parse_sky_ref(ref_text)
+    check_shape(ref, experience_kinds=known_experience_kinds(), organs=organs)
+    ctx = _Ctx(db, organ_of, organs, graph, time.time() if now is None else now)
+    return RESOLVERS[ref.kind](ref, ctx)
+
+
+def dossier_lines(d: SkyDossierV1) -> list[str]:
+    """The dossier as short lines (``dig sky``, chat paste): title, status, plain, facts, trail, gaps."""
+    lines = [f"{d.title}  [{d.status.severity}: {d.status.rule}]", d.plain]
+    if d.status.detail:
+        lines.append(f"detail: {d.status.detail}")
+    for f in d.facts:
+        lines.append(f"  {f.name}: {f.value}  ({f.source})")
+    for h in d.trail:
+        lines.append(f"  -> {h.relation}: {h.label}" + (f"  [dig sky {h.ref}]" if h.ref else ""))
+    for g in d.gaps:
+        lines.append(f"  gap: {g}")
+    lines.append(f"read {datetime.fromtimestamp(d.read_at, ZONE).date().isoformat()}; ref {d.ref}")
+    return lines

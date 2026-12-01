@@ -32,7 +32,7 @@ from orion.integration.organs import load_organs
 from orion.temporal_self.now import now_label
 
 from app.settings import settings
-from scripts.inner_sky_verdicts import severity_of
+from orion.sky_trail.verdicts import severity_of
 from scripts.self_brain_routes import _engine as _pg_engine
 
 logger = logging.getLogger("orion-hub.inner-sky")

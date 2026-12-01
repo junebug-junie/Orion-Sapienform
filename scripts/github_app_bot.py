@@ -21,7 +21,9 @@ from pathlib import Path
 
 HOST = os.environ.get("ORION_GITHUB_APP_HOST", "127.0.0.1")  # set to the Tailscale IP when the host is headless
 HOME = Path(os.environ.get("ORION_GITHUB_APP_DIR", Path.home() / ".orion" / "github-app"))
-APP_JSON, KEY_PEM, CACHE = HOME / "app.json", HOME / "key.pem", HOME / "token.json"
+# Per-repo token cache. A new file name, not token.json: an older installed copy of this script reads
+# token.json as one flat entry, and both must work side by side until scripts/install_gh_shim.sh runs.
+APP_JSON, KEY_PEM, CACHE = HOME / "app.json", HOME / "key.pem", HOME / "tokens-by-repo.json"
 PORT = int(os.environ.get("ORION_GITHUB_APP_PORT", "48765"))
 API = "https://api.github.com"
 APP_NAME = os.environ.get("ORION_GITHUB_APP_NAME", "orion-claude")
@@ -141,10 +143,10 @@ def token() -> str:
             cache = json.loads(CACHE.read_text())
         except ValueError:
             cache = {}
-        if not isinstance(cache, dict) or "token" in cache:   # the old single-entry format: start over
+        if not isinstance(cache, dict):
             cache = {}
         c = cache.get(repo)
-        if isinstance(c, dict) and c.get("expires_at", 0) - time.time() > 300:
+        if isinstance(c, dict) and c.get("token") and c.get("expires_at", 0) - time.time() > 300:
             return c["token"]
     inst = _call("GET", f"/repos/{repo}/installation", token=_app_jwt())
     t = _call("POST", f"/app/installations/{inst['id']}/access_tokens", token=_app_jwt())

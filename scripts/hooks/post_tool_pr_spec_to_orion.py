@@ -5,8 +5,8 @@ orion's review").
 
 Fires on any Bash call whose output holds a pull request's URL, whatever the command looked like
 (a wrapper such as scripts/gh_bot.sh, `sh -c`, `gh api`, a make target). It sends the PR when Hub has no
-thread for it yet and either the command was `gh pr create` or the PR is open and less than an hour old
-(ORION_PR_SEND_MAX_AGE_S). A PR that already has a thread is never sent again. `--help`, a dry run or a
+thread for it yet and either the command was `gh pr create` or the PR is open, less than an hour old
+(ORION_PR_SEND_MAX_AGE_S) and on this session's branch. At most one PR is sent per call. A PR that already has a thread is never sent again. `--help`, a dry run or a
 failed create print no PR URL and send nothing. Hub's own backfill (#4066) is the second net. POSTs the PR's design spec files (docs/superpowers/specs/*.md) and its
 code diff (every other file, `gh pr diff`) to Hub (ORION_HUB_URL, default http://localhost:8080). Hub
 holds the message and answers with a receipt; Orion reads it at the next round-up (every 15 min).
@@ -73,8 +73,8 @@ def main() -> None:
             if ident is None:
                 ident = lib.identity(session_id)
             cwd = ident["worktree"] or lib.REPO_ROOT
-            if not created and not lib.pr_is_new_and_open(url, cwd=cwd, timeout=5.0):
-                continue   # an old or closed PR seen in some output: Hub's backfill owns those
+            if not created and not lib.pr_is_new_open_and_ours(url, branch=ident["branch"], cwd=cwd, timeout=5.0):
+                continue   # old, closed, or another session's PR: Hub's backfill owns those
             pr = lib.pr_info(url, cwd=cwd, timeout=8.0)
             if pr is None:
                 lib.log(f"pr_spec_hook pr_not_found ref={url} session={session_id}")
@@ -87,6 +87,7 @@ def main() -> None:
             how = "create" if created else "url"
             lib.log(f"pr_spec_hook sent pr={pr['number']} via={how} thread={(resp.get('thread') or {}).get('thread_id')}")
             receipts.append(lib.receipt_line(resp))
+            break   # one send per call, so its receipt is printed well inside the hook's time budget
         if receipts:
             sys.stdout.write(json.dumps({"hookSpecificOutput": {
                 "hookEventName": "PostToolUse", "additionalContext": "\n".join(receipts)}}, ensure_ascii=False))

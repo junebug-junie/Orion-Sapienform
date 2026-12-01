@@ -61,8 +61,9 @@ def _thread_for_pr(lib, pr_number: int, *, armed_at: datetime, session_id: str =
         try:
             if session_id and first:
                 first = False
+                # created_at, not updated_at: an old thread Orion just answered is still old.
                 old = [t for t in lib.threads_for_pr(pr_number)
-                       if (_when(t.get("updated_at")) or armed_at) < armed_at - timedelta(seconds=60)]
+                       if (_when(t.get("created_at")) or armed_at) < armed_at - timedelta(seconds=60)]
                 if old:
                     return ""
             for thread in lib.recent_threads():
@@ -91,8 +92,12 @@ def _armed_thread(lib, payload: dict, command: str) -> str:
         return ""
     if lib.PR_CREATE_RE.search(command):
         return _thread_for_pr(lib, int(found.group(1)), armed_at=datetime.now(timezone.utc))
-    return _thread_for_pr(lib, int(found.group(1)), armed_at=datetime.now(timezone.utc),
-                          session_id=lib.session_id_from(payload))
+    for number, _url in lib.pr_urls(response, limit=3):   # the same URLs the sender hook looks at
+        thread_id = _thread_for_pr(lib, number, armed_at=datetime.now(timezone.utc),
+                                   session_id=lib.session_id_from(payload))
+        if thread_id:
+            return thread_id
+    return ""
 
 
 def _row(thread: dict, turn: dict) -> dict:

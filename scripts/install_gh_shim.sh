@@ -29,7 +29,9 @@ if [ ! -e "$BIN/gh.real" ]; then
 fi
 mkdir -p "$APPDIR"; cp "$DIR/github_app_bot.py" "$APPDIR/github_app_bot.py"
 if [ -f "$BIN/gh" ]; then
-  cat "$DIR/gh_shim.sh" > "$BIN/gh"   # same inode: bind mounts see the new text
+  # Same inode, so bind mounts see the new text. Copy to a temp file first so the truncate-and-refill
+  # window is one short local write. A gh call that starts inside that window can still misread the file.
+  cp "$DIR/gh_shim.sh" "$BIN/gh.tmp.$$"; cat "$BIN/gh.tmp.$$" > "$BIN/gh"; rm -f "$BIN/gh.tmp.$$"
 else
   cp "$DIR/gh_shim.sh" "$BIN/gh"
 fi

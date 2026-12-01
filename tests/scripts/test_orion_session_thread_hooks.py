@@ -133,7 +133,8 @@ def _pr(world, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
 def _run(script, world, hub_url, payload=None, args=(), extra_env=None):
     env = {**os.environ, "ORION_HUB_URL": hub_url, "ORION_AGENT_BOARD_PATH": str(world["board"]),
            "ORION_SESSION_THREADS_LOG": str(world["log"]), "GH_PR_JSON": str(world["pr_json"]),
-           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}"}
+           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
+           "ORION_PR_NOT_NEW_CACHE": str(world["log"].parent / "not_new.json")}
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("ORION_SESSION_THREADS_HOOKS", None)
     env.update(extra_env or {})
@@ -292,6 +293,26 @@ def test_an_old_or_closed_pr_seen_in_output_is_left_to_hubs_backfill(world, hub,
     assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
 
 
+def test_a_new_pr_on_another_branch_is_never_adopted_and_is_checked_once(world, hub):
+    # A session viewing another session's new PR must not take it over (review of #4065, round 2).
+    _fresh_pr(world)
+    data = json.loads(world["pr_json"].read_text()); data["headRefName"] = "feat/someone-else"
+    world["pr_json"].write_text(json.dumps(data))
+    for _ in range(2):
+        proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr view 3456"))
+        assert proc.returncode == 0 and proc.stdout == ""
+    assert hub.posts() == []
+    assert world["gh_log"].read_text().count("state,createdAt,headRefName") == 1   # remembered: one gh call ever
+
+
+def test_only_one_pr_is_sent_per_call(world, hub):
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./open_two.sh", response="https://github.com/o/r/pull/3456\n"
+                                                                              "https://github.com/o/r/pull/3457\n"))
+    assert proc.returncode == 0 and len(hub.posts()) == 1
+
+
 def test_a_url_seen_while_hub_is_down_is_skipped_quickly(world, hub):
     _fresh_pr(world)
     proc, took = _run(SEND_HOOK, world, "http://127.0.0.1:9", _bash(PR_4046_COMMAND))
@@ -439,7 +460,7 @@ def _now_iso():
 
 def _thread(hub, thread_id="abc123def", pr_number=3456, turns=()):
     hub.threads[thread_id] = {"thread": {"thread_id": thread_id, "title": "feat: thing", "pr_number": pr_number,
-                                         "updated_at": _now_iso()},
+                                         "updated_at": _now_iso(), "created_at": _now_iso()},
                               "turns": [{"turn_id": "s1", "seq": 1, "speaker": "session", "meta": {}}, *turns]}
     return hub.threads[thread_id]
 
@@ -557,7 +578,8 @@ def test_the_waiter_does_not_arm_on_another_sessions_thread_or_an_old_one_seen_i
     t["thread"]["session_id"] = "sess-OTHER"
     proc, _ = _wait(world, hub, _bash("gh pr view 3456"))
     assert proc.returncode == 0 and hub.views == 0
-    t["thread"].update(session_id="sess-A", updated_at="2026-01-01T00:00:00+00:00")
+    # An old thread Orion answered a moment ago: updated now, created long ago. Still old.
+    t["thread"].update(session_id="sess-A", created_at="2026-01-01T00:00:00+00:00")
     proc, took = _wait(world, hub, _bash("gh pr view 3456"))
     assert proc.returncode == 0 and hub.views == 0 and took < 2
 

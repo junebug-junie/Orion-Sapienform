@@ -124,6 +124,18 @@ Re-run it after this merges and `main` is pulled. It copies the new shim to `~/.
 
 Issues opened: #4063, #4064. Issues closed: none. Refs #4062.
 
+## Round 2: Orion's review of this PR
+
+- The sender hook now keys on the PR link in any Bash output, not on how the command looks. It sends when Hub has no thread for the PR and either the command was `gh pr create` or the PR is open, under an hour old, and on this session's branch. It never sends a PR twice and sends at most one per call. Old or other-branch PRs are remembered, so each costs one `gh` call ever. The `gh pr create` regex is back to main's text (the draft gate keeps its own parser), so this PR no longer conflicts with #4066.
+- The answer waiter arms the same way, only on this session's new thread (old = `created_at` over a minute ago).
+- The literal command that opened #4046 (`scripts/gh_bot.sh pr create --draft ...`) is a test fixture. `gh_bot.sh` existed only on the #4046 branch (commit bd5e69ab5) and was replaced by `gh_shim.sh` before merge.
+- Shim: scans all arguments (`-R` anywhere; flag values never read as the subcommand). Fails closed: with no bot token, anything not a known read exits 3. Escape hatch `ORION_GH_AS_USER=1`. Version marker line `# orion-gh-shim: 4`.
+- Installer writes the shim in place (same inode). Hub and harness-governor bind-mount host `~/.local/bin/gh` as `/usr/local/bin/gh`, so the old rename-based install would have left containers on the old file. `install_gh_shim.sh --check` compares installed and repo bytes.
+- Token cache is per repo, in a new file `tokens-by-repo.json` so an older installed copy keeps working until reinstall.
+- Live smoke: draft PR #4069 opened by running the shim by path; Hub thread a8b7f42757c9 created; waiter armed; PR closed and branch deleted.
+- Tickets opened: #4067 (`gh api POST /pulls` skips the draft gate), #4068 (empty `ORION_GITHUB_TOKEN` fails silently).
+- Tests: 149 passed (`tests/test_gh_shim.py`, `tests/scripts/test_orion_session_thread_hooks.py`).
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4065

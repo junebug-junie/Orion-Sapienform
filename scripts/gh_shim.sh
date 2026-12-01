@@ -1,5 +1,5 @@
 #!/bin/sh
-# orion-gh-shim: 3
+# orion-gh-shim: 4
 # (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
 # with the repo copy byte for byte and prints both marker lines.)
 #
@@ -20,9 +20,12 @@
 # token; only `gh extension ...` and `gh alias ...` skip it (#4064).
 # -R/--repo is passed to the token script as ORION_GITHUB_APP_REPO (unless already set).
 #
-# Fail closed for writes: when no bot token can be had, a write (pr/issue/release/... create, comment,
-# edit, merge, ready, ...; `gh api` with a non-GET method or fields) exits 3 instead of running as
-# Juniper's login. Reads warn and run as Juniper. To write as Juniper on purpose: ORION_GH_AS_USER=1 gh ...
+# Fail closed for writes: when no bot token can be had, anything not known to be a read exits 3 instead
+# of running as Juniper's login. Known reads: verbs list, view, status, diff, checks, download, watch,
+# clone, ls, get, show, log(s), verify; subcommands browse, search, status; `gh api` with GET/HEAD or no
+# method and no fields. `gh api` with -f/-F counts as a write (gh sends it as POST), so a read-only
+# graphql query also needs the token. Reads warn and run as Juniper.
+# To write as Juniper on purpose: ORION_GH_AS_USER=1 gh ...
 #
 # The token script needs PyJWT only when it mints a new token. The shim tries ORION_GH_BOT_PYTHON, then
 # python3 on PATH, then /usr/bin/python3 and /usr/local/bin/python3. It moves to the next one only when
@@ -33,16 +36,19 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
   SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""
   for a in "$@"; do
     if [ -n "$PREV" ]; then
-      case "$PREV" in -R|--repo) REPO="$a" ;; *) METHOD="$a" ;; esac
+      case "$PREV" in -R|--repo) REPO="$a" ;; -X|--method) METHOD="$a" ;; esac
       PREV=""; continue
     fi
     case "$a" in
       --) break ;;
       -R|--repo|-X|--method) PREV="$a" ;;
+      # Flags whose value is a separate word: skip the value so it is never read as the subcommand or verb.
+      -H|--header|--hostname|-q|--jq|-t|--template|-p|--preview|-L|--limit|--json|--cache) PREV="$a" ;;
+      -f|-F|--field|--raw-field|--input) FIELDS=1; PREV="$a" ;;
       --repo=*) REPO="${a#--repo=}" ;;
       --method=*) METHOD="${a#--method=}" ;;
       -X?*) METHOD="${a#-X}" ;;
-      -f|-F|--field|--raw-field|--input|-f?*|-F?*|--field=*|--raw-field=*|--input=*) FIELDS=1 ;;
+      -f?*|-F?*|--field=*|--raw-field=*|--input=*) FIELDS=1 ;;
       -*) ;;
       *) if [ -z "$SUB" ]; then SUB="$a"; elif [ -z "$VERB" ]; then VERB="$a"; fi ;;
     esac
@@ -55,10 +61,12 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
         GET|get|Get|HEAD|head) ;;
         *) WRITE=1 ;;
       esac ;;
-    pr|issue|release|label|repo|workflow|run|cache|variable|gist|ruleset)
+    browse|search|status) ;;
+    label) [ "$VERB" = list ] || WRITE=1 ;;   # `gh label clone` copies labels INTO this repo: a write
+    *)
       case "$VERB" in
-        create|comment|edit|close|reopen|merge|ready|review|delete|lock|unlock|transfer|develop|pin|unpin|\
-        rerun|cancel|enable|disable|set|fork|rename|archive|unarchive|upload|run|sync|update-branch) WRITE=1 ;;
+        list|view|status|diff|checks|download|watch|clone|ls|get|show|log|logs|verify|"") ;;
+        *) WRITE=1 ;;
       esac ;;
   esac
   case "$SUB" in

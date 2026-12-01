@@ -121,7 +121,7 @@ def test_a_cached_token_is_served_without_pyjwt(tmp_path):
     # PyJWT is imported only when a token is minted. Block it (sys.modules['jwt'] = None) and serve from cache.
     import json, time
     (tmp_path / "app.json").write_text(json.dumps({"id": 1, "slug": "s"}))
-    (tmp_path / "token.json").write_text(json.dumps({"o/r": {"token": "CACHED", "expires_at": time.time() + 3600}}))
+    (tmp_path / "tokens-by-repo.json").write_text(json.dumps({"o/r": {"token": "CACHED", "expires_at": time.time() + 3600}}))
     code = ("import sys, runpy; sys.modules['jwt'] = None; sys.argv = ['bot', 'token']; "
             f"runpy.run_path({str(ROOT / 'scripts' / 'github_app_bot.py')!r}, run_name='__main__')")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
@@ -236,6 +236,9 @@ def test_user_only_subcommand_with_repo_after_it_still_skips_bot(tmp_path):
     ["issue", "create", "-t", "x"], ["pr", "ready", "12"], ["pr", "merge", "12"],
     ["api", "-X", "POST", "/repos/o/r/pulls"], ["api", "--method=PATCH", "/repos/o/r/pulls/1"], ["api", "-XDELETE", "/x"],
     ["api", "/repos/o/r/issues", "-f", "title=x"],
+    # Verbs not on any list are writes (review round 2): fail closed, not open.
+    ["pr", "revert", "12"], ["release", "delete-asset", "v1", "a.zip"], ["repo", "deploy-key", "add", "k.pub"],
+    ["label", "clone", "o/src"], ["codespace", "create"], ["pr", "-R", "o/r", "create"],
 ])
 def test_a_write_without_a_bot_token_is_refused(tmp_path, args):
     r = _nobot(tmp_path, args)
@@ -243,7 +246,9 @@ def test_a_write_without_a_bot_token_is_refused(tmp_path, args):
 
 
 @pytest.mark.parametrize("args", [["pr", "list"], ["pr", "view", "12"], ["api", "/repos/o/r/pulls"],
-                                  ["api", "-X", "GET", "/repos/o/r/pulls", "-f", "state=open"], ["issue", "list"]])
+                                  ["api", "-X", "GET", "/repos/o/r/pulls", "-f", "state=open"], ["issue", "list"],
+                                  ["-R", "o/r", "pr", "checks", "12"], ["run", "view", "1", "--log"], ["search", "prs", "x"],
+                                  ["api", "-H", "Accept: x", "/repos/o/r"], ["status"]])
 def test_a_read_without_a_bot_token_warns_and_runs_as_juniper(tmp_path, args):
     r = _nobot(tmp_path, args)
     assert r.returncode == 0 and "WARNING" in r.stderr and "ran token=" in r.stdout
@@ -278,7 +283,8 @@ def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
 def test_token_cache_is_per_repo(tmp_path, monkeypatch):
     import json, time
     m = _bot_module()
-    monkeypatch.setattr(m, "CACHE", tmp_path / "token.json")
+    assert m.CACHE.name == "tokens-by-repo.json"   # never the old flat token.json an older install reads
+    monkeypatch.setattr(m, "CACHE", tmp_path / "tokens-by-repo.json")
     minted = []
     def fake_call(method, path, token=None, body=None):
         if path.endswith("/installation"):
@@ -293,4 +299,9 @@ def test_token_cache_is_per_repo(tmp_path, monkeypatch):
     assert m.token() == "T2"   # never the first repo's token
     monkeypatch.setenv("ORION_GITHUB_APP_REPO", "a/one")
     assert m.token() == "T1" and len(minted) == 2
-    assert set(json.loads((tmp_path / "token.json").read_text())) == {"a/one", "b/two"}
+    assert set(json.loads((tmp_path / "tokens-by-repo.json").read_text())) == {"a/one", "b/two"}
+
+
+def test_the_refusal_names_the_api_path_not_a_flag_value(tmp_path):
+    r = _nobot(tmp_path, ["api", "-H", "Accept: x", "-f", "a=b", "/repos/o/r/issues"])
+    assert r.returncode == 3 and '"gh api /repos/o/r/issues"' in r.stderr

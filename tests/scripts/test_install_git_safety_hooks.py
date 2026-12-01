@@ -328,3 +328,102 @@ def test_post_commit_hook_tags_heartbeat_with_claude_session_id_when_set(tmp_pat
 
     raw_events = board.read_text(encoding="utf-8")
     assert '"session_id": "sess-xyz-789"' in raw_events
+
+
+# --- pre-push (env-sync gate's extra layer, spec 2026-11-29) ---------------------------------------
+
+LFS_LIKE = "#!/bin/sh\ncat > \"$(dirname \"$0\")/lfs-saw-stdin\"\necho lfs-ran \"$@\" >&2\n"
+
+
+def test_pre_push_is_installed_and_keeps_an_existing_lfs_hook(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    hooks = repo / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    (hooks / "pre-push").write_text(LFS_LIKE, encoding="utf-8")
+    (hooks / "pre-push").chmod(0o755)
+    proc = _run_installer(repo)
+    assert proc.returncode == 0, proc.stderr
+    text = (hooks / "pre-push").read_text(encoding="utf-8")
+    assert text.startswith("#!/bin/sh\n# orion-git-safety-guard (pre-push) BEGIN")
+    assert text.count("echo lfs-ran") == 1 and not (hooks / "pre-push.pre-orion-safety.bak").exists()
+    # A refresh replaces our block and keeps one copy of everything.
+    proc = _run_installer(repo)
+    assert proc.returncode == 0 and "refreshed orion git-safety pre-push" in proc.stdout
+    assert (hooks / "pre-push").read_text(encoding="utf-8") == text
+    # Our block runs (no services/ here, so it exits 0 early) and the LFS part still gets the refs on stdin.
+    refs = "refs/heads/x 1111 refs/heads/x 0000\n"
+    run = subprocess.run([str(hooks / "pre-push"), "origin", "url"], cwd=repo, input=refs, text=True,
+                         capture_output=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert "lfs-ran origin url" in run.stderr and (hooks / "lfs-saw-stdin").read_text() == refs
+
+
+def test_pre_push_fresh_install_runs_alone(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    assert _run_installer(repo).returncode == 0
+    hook = repo / ".git" / "hooks" / "pre-push"
+    assert os.access(hook, os.X_OK)
+    run = subprocess.run([str(hook), "origin", "url"], cwd=repo, input="", text=True, capture_output=True,
+                         timeout=30)
+    assert run.returncode == 0, run.stderr
+
+
+def _g(cwd: Path, *args: str) -> str:
+    env = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+           "GIT_COMMITTER_EMAIL": "t@example.com"}
+    return subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, env=env, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+def test_pre_push_refuses_a_push_whose_env_example_key_is_not_in_the_live_env(tmp_path: Path) -> None:
+    import shutil
+    up = tmp_path / "up"
+    (up / "services" / "svc").mkdir(parents=True)
+    (up / "scripts").mkdir()
+    shutil.copy(ROOT / "scripts" / "sync_local_env_from_example.py", up / "scripts")
+    (up / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\n")
+    (up / ".gitignore").write_text(".env\n")
+    _g(up, "init", "-q", "-b", "main")
+    _g(up, "add", "-A")
+    _g(up, "commit", "-qm", "base")
+    work = tmp_path / "work"
+    _g(tmp_path, "clone", "-q", str(up), str(work))
+    _g(work, "switch", "-qc", "feat/x")
+    (work / "services" / "svc" / ".env").write_text("ZZ_OLD=1\n")
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    _g(work, "commit", "-qam", "new key")
+    head = _g(work, "rev-parse", "HEAD")
+    home = tmp_path / "home"
+    home.mkdir()
+    hook = ROOT / "scripts" / "git_hooks" / "pre-push"
+    env = {**os.environ, "HOME": str(home)}
+    env.pop("ORION_ALLOW_PR_NO_ENV_CHECK", None)
+    refs = f"refs/heads/feat/x {head} refs/heads/feat/x {'0' * 40}\n"
+    run = subprocess.run(["sh", str(hook), "origin", "url"], cwd=work, input=refs, text=True, capture_output=True,
+                         env=env, timeout=60)
+    assert run.returncode == 1 and "refused" in run.stderr and "svc: ZZ_NEW" in run.stderr
+    (work / "services" / "svc" / ".env").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    run = subprocess.run(["sh", str(hook), "origin", "url"], cwd=work, input=refs, text=True, capture_output=True,
+                         env=env, timeout=60)
+    assert run.returncode == 0, run.stderr
+    log = (home / ".orion" / "env-backups" / "check.log").read_text().split()
+    assert log[1:] == ["feat/x", head, "ok"]
+    # The skip, for one push.
+    (work / "services" / "svc" / ".env").write_text("ZZ_OLD=1\n")
+    run = subprocess.run(["sh", str(hook), "origin", "url"], cwd=work, input=refs, text=True, capture_output=True,
+                         env={**env, "ORION_ALLOW_PR_NO_ENV_CHECK": "1"}, timeout=60)
+    assert run.returncode == 0 and "skipped" in run.stderr
+
+
+def test_session_start_warns_when_the_pre_push_block_is_missing(tmp_path: Path) -> None:
+    sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
+    sys.path.insert(0, str(ROOT / "scripts"))
+    import session_start_worktree_summary as ssw
+
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    assert "pre-push env check not installed" in ssw.pre_push_note(repo)
+    assert _run_installer(repo).returncode == 0
+    assert ssw.pre_push_note(repo) == ""

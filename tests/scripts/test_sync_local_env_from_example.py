@@ -575,8 +575,9 @@ def test_summary_reports_unchecked_key_count(tmp_path, monkeypatch, capsys):
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "svc")
     assert code == 0
     assert "No changes needed" not in out
-    assert ("Checked 1 keys in 1 services. Not checked: 4 keys in 2 services "
-            "(outside this run's services and keys). Use --all-keys to see them.") in out
+    assert ("Checked 1 keys in 1 services. Not checked: 5 keys in 3 services "
+            "(outside this run's services and keys). Use --all-keys to see them. "
+            "Of those, 1 services have a template but no live .env: no-live-env.") in out
     # The "skip <svc>: no .env" note is a skip, not an update (it used to print under "Updated:").
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "svc", "no-live-env")
     assert "Updated:" not in out and "Skipped:\n  skip no-live-env: no .env" in out
@@ -713,3 +714,45 @@ def test_a_failed_write_names_what_was_written_and_how_to_restore(tmp_path, monk
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "a", "b")
     assert code == 1 and "Write failed for b" in out and "Written before it: a." in out
     assert out.count("restore: cp ") == 2 and _env(live, "b").read_text() == "X=1\n"
+
+
+def test_check_records_ok_only_on_a_pass_and_cannot_run_on_exit_2(tmp_path, monkeypatch, capsys):
+    """The draft-PR gate keys on these lines: `<utc> <branch> <head-sha> ok` only on exit 0."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    live = _live(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    log = tmp_path / "bk" / "check.log"
+    head = _g(work, "rev-parse", "HEAD").strip()
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1 and not log.exists()                         # a failure writes no line
+    _env(live, "svc").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    assert log.read_text().splitlines()[-1].split()[1:] == ["feat/x", head, "ok"]
+    assert stat.S_IMODE(log.stat().st_mode) == 0o600
+    assert sync_mod.check_log_has_ok(head, log) and not sync_mod.check_log_has_ok("0" * 40, log)
+    _env(live, "svc").unlink()                                    # no live .env: cannot run
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 2 and log.read_text().splitlines()[-1].split()[3] == "cannot-run"
+    assert not sync_mod.check_log_has_ok("", log) and not sync_mod.check_log_has_ok(head, tmp_path / "absent.log")
+
+
+def test_a_pruned_backup_stays_gone_after_the_next_run(tmp_path, monkeypatch, capsys):
+    """Spec rollback section: a pruned backup must not come back (no sweep or sync resurrects it)."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_A=1\n"})
+    live = _live(tmp_path, {"svc": "B=1\n"})
+    bk = tmp_path / "bk"
+    bk.mkdir()
+    olds = [bk / f"svc.env.2020{m:02d}01T000000Z" for m in range(1, 13)] + \
+           [bk / f"svc.env.2021{m:02d}01T000000Z" for m in range(1, 13)] + \
+           [bk / f"svc.env.2022{m:02d}01T000000Z" for m in range(1, 7)]
+    for p in olds:   # exactly the cap
+        p.write_text("old")
+    assert len(olds) == sync_mod.BACKUP_KEEP
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0, out
+    assert not olds[0].exists()
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_A=1\nZZ_B=1\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0 and not olds[0].exists() and not olds[1].exists()
+    assert len([p for p in bk.iterdir() if p.name.startswith("svc.env.")]) == sync_mod.BACKUP_KEEP

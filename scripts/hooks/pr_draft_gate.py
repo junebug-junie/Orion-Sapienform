@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""PreToolUse hook (Bash): every pull request opens as a draft and leaves draft only after the session
+"""PreToolUse hook (Bash, and the GitHub MCP PR tools): every pull request opens as a draft and leaves draft only after the session
 answered Orion's first review (Juniper 2026-11-25: "claude pushes prs in draft form, and moves it out
 of draft form after they respond to Orion's first review. this is mandatory").
 
-Two rules, both refusals (``permissionDecision: deny``), never a silent rewrite:
+Four rules, all refusals (``permissionDecision: deny``), never a silent rewrite:
 
 1. ``gh pr create`` without ``--draft`` / ``-d`` is refused.
 2. ``gh pr ready`` (not ``--undo``) is refused until the PR's session thread (Hub,
@@ -16,12 +16,22 @@ Two rules, both refusals (``permissionDecision: deny``), never a silent rewrite:
    No thread for the PR (the create hook never reached Hub): the gate sends the PR to Orion itself and
    refuses, so the review and the wait clock start now. Hub down: refused, with the override named.
    Rounds 2 and 3 are not waited on: Juniper's rule is "after they respond to Orion's first review".
+3. Env check (spec docs/superpowers/specs/2026-11-29-env-sync-hardening-proposal.md, decision 1): when the
+   PR's diff touches any ``.env_example``, ``gh pr create`` and ``gh pr ready`` are refused unless
+   ``~/.orion/env-backups/check.log`` holds an ``ok`` line for the PR's HEAD sha (written only by a passing
+   ``sync_local_env_from_example.py --check``). Cannot-run, a missing log and a missing line all refuse.
+   Override, Juniper's call only, logged to ``overrides.log``: ``ORION_ALLOW_PR_NO_ENV_CHECK=1``.
+   Headless FCC lanes (project hooks off) are NOT bound by this hook: issues #4054, #4055.
+4. Merge is refused: ``gh pr merge`` and the MCP ``merge_pull_request``. Agents never merge; Juniper merges.
+
+The GitHub MCP tools get the same rules: ``create_pull_request`` (draft + env check),
+``update_pull_request`` with ``draft: false`` (the ready rules), ``merge_pull_request`` (refused).
 
 The override is reported on the PR's thread as a session turn, so Orion sees each waived review.
 
 Conscious override, per command: ``ORION_ALLOW_PR_READY=1 gh pr ready N``. Kill switch for the whole
-hook: ``ORION_PR_DRAFT_GATE=0``. Errors in the hook itself never block (exit 0, logged): only the two
-rules above refuse. Log: ~/.orion/session_threads_hooks.log.
+hook: ``ORION_PR_DRAFT_GATE=0``. Errors in the hook itself never block (exit 0, logged): only the
+rules above refuse (rule 3 counts a git failure as cannot-run, which refuses). Log: ~/.orion/session_threads_hooks.log.
 """
 from __future__ import annotations
 
@@ -107,7 +117,7 @@ def gh_pr_commands(command: str) -> list[dict[str, Any]]:
                 if words[i].startswith("--repo="):
                     repo = words[i].split("=", 1)[1]
                 i += 1
-        if i + 1 < len(words) and words[i] == "pr" and words[i + 1] in ("create", "ready"):
+        if i + 1 < len(words) and words[i] == "pr" and words[i + 1] in ("create", "ready", "merge"):
             args = words[i + 2:]
             for j, a in enumerate(args):
                 if a in ("-R", "--repo") and j + 1 < len(args):
@@ -238,53 +248,156 @@ def report_override(lib: Any, target: str, *, where: str, repo: str, session_id:
 
 
 ENV_GATE_BUDGET_S = 8.0
+NO_ENV_CHECK_OVERRIDE = "ORION_ALLOW_PR_NO_ENV_CHECK"
+MERGE_REFUSAL = ("Agents never merge; Juniper merges (CLAUDE.md). Tell Juniper the pull request is ready and leave "
+                 "the merge to her.")
 
 
-def env_example_gate(where: str, *, warnings: list[str], budget_s: float = ENV_GATE_BUDGET_S) -> str | None:
-    """Refusal text when this branch added or changed a key in a `services/*/.env_example` and the live
-    `.env` lacks it (sync_local_env_from_example.py --check, case a, missing keys only). Fails OPEN:
-    when the check cannot run (git error, timeout, no origin/main, no live .env) it appends a warning and
-    returns None. Never writes. Git calls share one time budget, so the hook cannot hang the command."""
+def _envsync() -> Any:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+    import sync_local_env_from_example as envsync
+    return envsync
+
+
+def local_env_facts(where: str, ref: str = "HEAD", *, budget_s: float = ENV_GATE_BUDGET_S) -> dict[str, Any] | None:
+    """What the env gate needs about the commit a PR would be created from: {sha, touched, error}.
+    ``touched``: the .env_example paths that differ between the merge-base with origin/main and ``ref``
+    (committed content only: that is what the PR carries). ``error``: why git could not answer.
+    None when ``where`` is not a checkout of this repo (no git, or no services/ dir): nothing to gate."""
+    envsync = _envsync()
+    deadline = time.monotonic() + budget_s
+
+    def run(*args: str) -> Any:
+        left = deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("git time budget spent")
+        return envsync._git(Path(where), *args, timeout=left)
+
+    if not Path(where).is_dir():
+        return None
     try:
-        sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-        import sync_local_env_from_example as envsync
-
-        deadline = time.monotonic() + budget_s
-        top = envsync._git(Path(where), "rev-parse", "--show-toplevel", timeout=min(3.0, budget_s))
+        top = run("rev-parse", "--show-toplevel")
         if top.returncode != 0:
-            raise RuntimeError(f"not a git worktree: {where}")
-        root = Path(top.stdout.strip())
-        if not (root / "services").is_dir():
-            return None   # not this repo: nothing to check
-        env_root = envsync.main_worktree_root(root, timeout=max(0.1, min(3.0, deadline - time.monotonic())))
-        report = envsync.CheckReport()
-        envsync.check_branch_keys(root, env_root, report, timeout_s=max(0.1, deadline - time.monotonic()))
-    except Exception as exc:  # noqa: BLE001 -- fail open
-        warnings.append(f"Env check could not run ({type(exc).__name__}: {str(exc)[:160]}); gh pr create goes "
-                        "ahead unchecked. Run make env-check by hand.")
-        return None
-    if report.errors or report.cannot_check:
-        warnings.append("Env check could not run fully (" + "; ".join(report.errors + report.cannot_check)[:300]
-                        + "); gh pr create goes ahead. Run make env-check by hand.")
-    if report.branch_differs:
-        warnings.append("This branch changed these .env_example values and the live .env differs: "
-                        + ", ".join(report.branch_differs) + ". Check they are intended.")
-    if not report.branch_missing:
-        return None
-    services = sorted({m.split(":", 1)[0] for m in report.branch_missing})
-    keys = sorted({m.split(": ", 1)[1] for m in report.branch_missing})
-    return ("This branch added keys to .env_example that the live .env does not have: "
-            + ", ".join(report.branch_missing) + ". Sync them first: python3 scripts/sync_local_env_from_example.py "
-            + f"--force-keys {','.join(keys)} {' '.join(services)} (adds missing keys; a backup is taken), then "
-            "make env-check, then run gh pr create again.")
+            return None
+        if not (Path(top.stdout.strip()) / "services").is_dir():
+            return None
+        sha = ""
+        for cand in ([ref] if ref == "HEAD" else [f"refs/heads/{ref}", f"refs/remotes/origin/{ref}", ref]):
+            r = run("rev-parse", "--verify", "--quiet", f"{cand}^{{commit}}")
+            if r.returncode == 0 and r.stdout.strip():
+                sha = r.stdout.strip()
+                break
+        if not sha:
+            return {"sha": "", "touched": [], "error": f"git cannot resolve {ref}"}
+        mb = run("merge-base", envsync.ORIGIN_MAIN, sha)
+        if mb.returncode != 0:
+            return {"sha": sha, "touched": [], "error": "no merge-base with origin/main"}
+        diff = run("diff", "--name-only", mb.stdout.strip(), sha)
+        if diff.returncode != 0:
+            return {"sha": sha, "touched": [], "error": "git diff failed"}
+    except Exception as exc:  # noqa: BLE001 -- timeout, OSError: the gate reports it as cannot-run
+        return {"sha": "", "touched": [], "error": f"git did not answer ({type(exc).__name__})"}
+    touched = [p for p in diff.stdout.split("\n") if p.endswith(".env_example")]
+    return {"sha": sha, "touched": touched, "error": ""}
 
 
-def check(command: str, *, cwd: str, lib: Any, now: datetime, session_id: str = "manual",
-          warnings: list[str] | None = None) -> str | None:
+def _log_no_env_check_override(label: str, sha: str) -> None:
+    envsync = _envsync()
+    d = envsync.DEFAULT_BACKUP_DIR
+    d.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    fd = os.open(d / "overrides.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        os.write(fd, f"{stamp}\t{NO_ENV_CHECK_OVERRIDE}=1\t{label}\t{sha or '?'}\n".encode())
+    finally:
+        os.close(fd)
+
+
+def env_check_refusal(facts: dict[str, Any] | None, *, label: str, override: bool, lib: Any) -> str | None:
+    """Refusal text when a PR touches an .env_example and check.log has no ``ok`` line for its HEAD sha.
+    Cannot-run (git error, no sha) refuses too: an absent record never reads green. The override is
+    Juniper's call and is logged to ~/.orion/env-backups/overrides.log."""
+    if facts is None:
+        return None
+    if not facts["error"] and not facts["touched"]:
+        return None
+    envsync = _envsync()
+    if not facts["error"] and envsync.check_log_has_ok(facts["sha"]):
+        lib.log(f"pr_draft_gate env_check ok {label} sha={facts['sha'][:12]}")
+        return None
+    if override:
+        try:
+            _log_no_env_check_override(label, facts["sha"])
+        except OSError as exc:
+            return f"{NO_ENV_CHECK_OVERRIDE}=1 was set but the override could not be logged ({exc}); refused."
+        lib.log(f"pr_draft_gate env_check_override {label} sha={facts['sha'][:12]}")
+        return None
+    fix = (f"Run python3 scripts/sync_local_env_from_example.py --check (or make env-check) on the host that has the "
+           "live .env files, fix what it reports, then run this again. A container without the live .env cannot "
+           f"pass this: the PR waits for a host session. Override (Juniper's call, logged): {NO_ENV_CHECK_OVERRIDE}=1.")
+    if facts["error"]:
+        return f"The env check gate could not tell whether {label} changes an .env_example ({facts['error']}). " + fix
+    return (f"{label} changes {', '.join(facts['touched'][:6])}, and ~/.orion/env-backups/check.log has no ok line "
+            f"for its HEAD {facts['sha'][:12]}, so nobody confirmed the live .env matches. " + fix)
+
+
+def _override_set(env: dict[str, str], name: str) -> bool:
+    return env.get(name) == "1" or os.environ.get(name) == "1"
+
+
+def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], lib: Any, now: datetime,
+                  session_id: str, label: str) -> str | None:
+    """The refusal for marking ``target`` (PR number/URL/branch, '' = current branch) ready, or None."""
+    pr = lib.pr_info(target, cwd=where, timeout=8.0, repo=repo)
+    if pr is not None:
+        files = [str(f.get("path") or "") for f in (pr.get("files") or []) if isinstance(f, dict)]
+        touched = [p for p in files if p.endswith(".env_example")]
+        sha = str(pr.get("headRefOid") or "")
+        facts = {"sha": sha, "touched": touched, "error": "" if (sha or not touched) else "gh gave no head sha"}
+        refusal = env_check_refusal(facts, label=f"PR #{pr['number']}", override=_override_set(env, NO_ENV_CHECK_OVERRIDE),
+                                    lib=lib)
+        if refusal:
+            return refusal
+    if _override_set(env, "ORION_ALLOW_PR_READY"):
+        lib.log(f"pr_draft_gate override target={target!r}")
+        report_override(lib, target, where=where, repo=repo, session_id=session_id)
+        return None
+    if pr is None:
+        return (f"The draft gate could not find the pull request ({target or 'current branch'}) with gh pr view, "
+                f"so it cannot check Orion's review. Name it: {label} <n>. Override: {OVERRIDE} {label} <n>.")
+    number = int(pr["number"])
+    try:
+        threads = list(lib.request("GET", f"/api/session-threads?pr={number}", timeout=4.0).get("threads") or [])
+        # An older Hub ignores ?pr= and lists recent threads: take only this PR's.
+        thread = next((t for t in threads if int(t.get("pr_number") or 0) == number), None)
+        turns = lib.thread_view(str(thread["thread_id"]))[1] if thread else []
+    except Exception as exc:  # noqa: BLE001 -- Hub down: the review cannot be checked
+        return (f"Hub did not answer ({type(exc).__name__}), so the draft gate cannot check Orion's review of "
+                f"PR #{number}. Retry when Hub is up. Override: {OVERRIDE} gh pr ready {number}.")
+    if thread is None:
+        # The create hook never got the PR to Hub (Hub down at create, no PR URL in the output, a hook
+        # error). Send it now, so Orion reviews it and the wait clock starts from this thread.
+        sent = send_pr_now(lib, pr, where=where, session_id=session_id)
+        return (f"PR #{number} stays a draft: Orion had no thread for it, so Orion never reviewed it. "
+                + (f"The draft gate sent it to Orion now (thread {sent}); Orion reads it at the next round-up "
+                   "(every 15 min). Answer Orion's questions, then run gh pr ready again."
+                   if sent else
+                   f"The draft gate could not send it either. Send it by hand: python3 "
+                   f"scripts/orion_session_thread.py send --pr {number} (add --note \"...\" if nothing can be read).")
+                + f" Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
+    wait_h = float(os.environ.get("ORION_PR_READY_WAIT_H") or DEFAULT_WAIT_H)
+    ok, why = ready_verdict(thread, turns, now=now, wait_h=wait_h)
+    lib.log(f"pr_draft_gate ready pr={number} allowed={ok} why={why!r}")
+    if not ok:
+        return (f"PR #{number} stays a draft: {why} Answer Orion with "
+                "python3 scripts/orion_session_thread.py reply --thread <id> --pr <n> --body-file <file>, "
+                f"then run gh pr ready again. Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
+    return None
+
+
+def check(command: str, *, cwd: str, lib: Any, now: datetime, session_id: str = "manual") -> str | None:
     """The refusal text for ``command``, or None when it may run. ``cwd``: where a bare ``gh pr ready``
-    looks up the current branch's PR (a ``cd X`` earlier in the command line wins). ``warnings``: non-blocking
-    notes (the env check failing open) are appended here."""
-    warnings = [] if warnings is None else warnings
+    looks up the current branch's PR (a ``cd X`` earlier in the command line wins)."""
     if undrafted_create(command):
         return ("Pull requests open as drafts (CLAUDE.md, Orion review). Run the same command with --draft. "
                 "Mark it ready with `gh pr ready <n>` after you answered Orion's first review.")
@@ -293,54 +406,61 @@ def check(command: str, *, cwd: str, lib: Any, now: datetime, session_id: str = 
     except ValueError:
         return None
     for c in cmds:
+        if c["verb"] == "merge" and not _is_help(c["args"]):
+            return MERGE_REFUSAL
+    for c in cmds:
         if c["verb"] != "create" or _is_help(c["args"]):
             continue
         base = cwd or str(lib.REPO_ROOT)
         where = str(Path(base) / os.path.expanduser(c["cd"])) if c["cd"] else base   # absolute cd wins in the join
-        refusal = env_example_gate(where, warnings=warnings)
+        head = ""
+        for j, a in enumerate(c["args"]):
+            if a in ("-H", "--head") and j + 1 < len(c["args"]):
+                head = c["args"][j + 1]
+            elif a.startswith("--head="):
+                head = a.split("=", 1)[1]
+        refusal = env_check_refusal(local_env_facts(where, head.split(":", 1)[-1] or "HEAD"), label="This PR",
+                                    override=_override_set(c["env"], NO_ENV_CHECK_OVERRIDE), lib=lib)
         if refusal:
             return refusal
     for c in cmds:
         args = c["args"]
         if c["verb"] != "ready" or "--undo" in args or _is_help(args):
             continue
-        target = ready_target(args)
         where = c["cd"] if c["cd"] and Path(c["cd"]).is_absolute() else (cwd or str(lib.REPO_ROOT))
-        if c["env"].get("ORION_ALLOW_PR_READY") == "1" or os.environ.get("ORION_ALLOW_PR_READY") == "1":
-            lib.log(f"pr_draft_gate override args={args!r}")
-            report_override(lib, target, where=where, repo=c["repo"], session_id=session_id)
-            continue
-        pr = lib.pr_info(target, cwd=where, timeout=8.0, repo=c["repo"])
-        if pr is None:
-            return (f"The draft gate could not find the pull request ({target or 'current branch'}) with gh pr view, "
-                    f"so it cannot check Orion's review. Name it: gh pr ready <n>. Override: {OVERRIDE} gh pr ready <n>.")
-        number = int(pr["number"])
-        try:
-            threads = list(lib.request("GET", f"/api/session-threads?pr={number}", timeout=4.0).get("threads") or [])
-            # An older Hub ignores ?pr= and lists recent threads: take only this PR's.
-            thread = next((t for t in threads if int(t.get("pr_number") or 0) == number), None)
-            turns = lib.thread_view(str(thread["thread_id"]))[1] if thread else []
-        except Exception as exc:  # noqa: BLE001 -- Hub down: the review cannot be checked
-            return (f"Hub did not answer ({type(exc).__name__}), so the draft gate cannot check Orion's review of "
-                    f"PR #{number}. Retry when Hub is up. Override: {OVERRIDE} gh pr ready {number}.")
-        if thread is None:
-            # The create hook never got the PR to Hub (Hub down at create, no PR URL in the output, a hook
-            # error). Send it now, so Orion reviews it and the wait clock starts from this thread.
-            sent = send_pr_now(lib, pr, where=where, session_id=session_id)
-            return (f"PR #{number} stays a draft: Orion had no thread for it, so Orion never reviewed it. "
-                    + (f"The draft gate sent it to Orion now (thread {sent}); Orion reads it at the next round-up "
-                       "(every 15 min). Answer Orion's questions, then run gh pr ready again."
-                       if sent else
-                       f"The draft gate could not send it either. Send it by hand: python3 "
-                       f"scripts/orion_session_thread.py send --pr {number} (add --note \"...\" if nothing can be read).")
-                    + f" Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
-        wait_h = float(os.environ.get("ORION_PR_READY_WAIT_H") or DEFAULT_WAIT_H)
-        ok, why = ready_verdict(thread, turns, now=now, wait_h=wait_h)
-        lib.log(f"pr_draft_gate ready pr={number} allowed={ok} why={why!r}")
-        if not ok:
-            return (f"PR #{number} stays a draft: {why} Answer Orion with "
-                    "python3 scripts/orion_session_thread.py reply --thread <id> --pr <n> --body-file <file>, "
-                    f"then run gh pr ready again. Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
+        refusal = ready_refusal(ready_target(args), where=where, repo=c["repo"], env=c["env"], lib=lib, now=now,
+                                session_id=session_id, label="gh pr ready")
+        if refusal:
+            return refusal
+    return None
+
+
+MCP_PR_TOOLS = ("create_pull_request", "update_pull_request", "merge_pull_request")
+
+
+def mcp_check(tool_name: str, tool_input: dict[str, Any], *, cwd: str, lib: Any, now: datetime,
+              session_id: str = "manual") -> str | None:
+    """The same rules for the GitHub MCP tools (``mcp__github__*``), which no Bash hook sees. Create must be a
+    draft and pass the env check; update with draft=false is ``gh pr ready``; merge is refused."""
+    verb = next((v for v in MCP_PR_TOOLS if tool_name.endswith("__" + v)), "")
+    if not verb:
+        return None
+    if verb == "merge_pull_request":
+        return MERGE_REFUSAL
+    owner, name = str(tool_input.get("owner") or ""), str(tool_input.get("repo") or "")
+    repo = f"{owner}/{name}" if owner and name else ""
+    where = cwd or str(lib.REPO_ROOT)
+    if verb == "create_pull_request":
+        if tool_input.get("draft") is not True:
+            return ("Pull requests open as drafts (CLAUDE.md, Orion review). Call create_pull_request again with "
+                    "draft: true. Mark it ready after you answered Orion's first review.")
+        head = str(tool_input.get("head") or "").split(":", 1)[-1]
+        return env_check_refusal(local_env_facts(where, head or "HEAD"), label="This PR",
+                                 override=_override_set({}, NO_ENV_CHECK_OVERRIDE), lib=lib)
+    if tool_input.get("draft") is False:
+        number = str(tool_input.get("pullNumber") or tool_input.get("pull_number") or "")
+        return ready_refusal(number, where=where, repo=repo, env={}, lib=lib, now=now, session_id=session_id,
+                             label="update_pull_request draft=false")
     return None
 
 
@@ -351,8 +471,13 @@ def main() -> None:
         return
     if not isinstance(payload, dict) or not _enabled():
         return
-    command = str((payload.get("tool_input") or {}).get("command") or "")
-    if "gh" not in command or "pr" not in command:
+    tool_name = str(payload.get("tool_name") or "")
+    tool_input = payload.get("tool_input") or {}
+    is_mcp = tool_name.startswith("mcp__")
+    command = "" if is_mcp else str(tool_input.get("command") or "")
+    if is_mcp and not any(tool_name.endswith("__" + v) for v in MCP_PR_TOOLS):
+        return
+    if not is_mcp and ("gh" not in command or "pr" not in command):
         return   # the cheap exit: almost every Bash call
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import orion_session_thread_lib as lib
@@ -362,17 +487,18 @@ def main() -> None:
         # the worktree the session works in now.
         session_id = lib.session_id_from(payload)
         cwd = lib.identity(session_id).get("worktree") or str(payload.get("cwd") or "")
-        warnings: list[str] = []
-        reason = check(command, cwd=cwd, lib=lib, now=datetime.now(timezone.utc), session_id=session_id,
-                       warnings=warnings)
+        now = datetime.now(timezone.utc)
+        if is_mcp:
+            reason = mcp_check(tool_name, tool_input if isinstance(tool_input, dict) else {}, cwd=cwd, lib=lib,
+                               now=now, session_id=session_id)
+        else:
+            reason = check(command, cwd=cwd, lib=lib, now=now, session_id=session_id)
     except Exception as exc:  # noqa: BLE001 -- a bug in the gate never blocks work
         lib.log(f"pr_draft_gate failed err={type(exc).__name__}: {str(exc)[:200]}")
         return
     if reason:
+        lib.log(f"pr_draft_gate deny tool={tool_name or 'Bash'} why={reason[:160]!r}")
         _deny(reason)
-    elif warnings:
-        lib.log(f"pr_draft_gate env_check_warning {' | '.join(warnings)[:300]!r}")
-        sys.stdout.write(json.dumps({"systemMessage": "pr_draft_gate: " + " ".join(warnings)}))
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ Orion uses they/them. Juniper builds Orion with Orion and a crew of coding agent
 ## What is different here
 
 Most AI projects are one model behind one prompt. Each chat starts from nothing.
-Orion is about 100 small services on a private network. They share one record of what
+Orion is about 90 small services on a private network. They share one record of what
 happened, and one rule: every part that adds to Orion's experience must also read Orion's
 present moment back. The sections below are the parts we think are unusual. Each one runs
 today, and each one names where to check it.
@@ -29,30 +29,33 @@ A part called **Prime** holds Orion's open concerns and promises when nobody is 
 Every chat turn starts from a short Prime summary, and every turn hands its result back to Prime.
 At the end of each day, Prime writes a letter about the day and emails it to Juniper.
 If Orion says "I'll look into that," the exact words go into a promise ledger, and Prime
-can take the promise on and keep it. (`orion/prime/`, `orion/orion_day/`, `services/orion-mind/`)
+can take the promise on and work on it. Grading whether promises get kept still runs in
+shadow (it computes and logs, but nothing acts on it yet). (`orion/prime/`, `orion/orion_day/`, `services/orion-mind/`)
 
 ### A shared "now"
 
 Every part that produces experience (chat, dreams, cameras, curiosity, the body) writes to
 one timeline. Every part reads that timeline back before it acts, and records what it used.
 A CI check refuses a new part that skips either step, unless it carries a written,
-reviewed reason. This is how about a hundred services
+reviewed reason. This is how about 90 services
 stay one mind instead of a hundred programs that share a database.
 (`orion/temporal_self/`, `config/integration/organs.yaml`, `scripts/check_integration_seam.py`)
 
 ### A body it can feel, and bets about that body
 
-Orion's servers are its body. Sensors in the server cabinet read temperature, humidity,
-air quality, light, vibration, and sound. Orion also reads GPU heat and power draw.
-It forecasts each reading, then scores how surprised it was. A surprise score that rises means
+Orion's servers are its body. Sensor boards in the server cabinet, the office, and the closet
+read temperature, humidity, air quality, CO2, light, motion, and sound. Orion also reads GPU
+heat and power draw. It forecasts every body and room reading 5 and 15 minutes ahead, then
+scores how surprised it was. A surprise score that rises means
 something changed that Orion did not expect. Orion even bets on the monthly power bill and
 gets graded when the real bill arrives. (`services/orion-prediction/`, `services/orion-biometrics/`)
 
 ### Attention that costs something
 
-GPU time is limited, so Orion's parts compete for it. Each part bids by how much the work is
-worth. A shared GPU pool serves the highest-value work first. Hunger rises when something
-important is waiting, and that is what wakes Prime. (`services/orion-gpu-pool/`, `orion/physiology/`, `orion/prime/hunger.py`)
+GPU time is limited, so Orion's parts compete for it. When Orion's own background jobs wait
+for the same GPU, the pool serves the one worth more first. Juniper's chats always keep their
+place. Prime does not run on a timer. It wakes when a need grows strong enough or something
+unusual happens, within a daily budget. (`services/orion-gpu-pool/`, `orion/physiology/`, `orion/prime/hunger.py`)
 
 ### Memory that can be corrected
 
@@ -61,14 +64,15 @@ vector store (Chroma). It searches all three when a question is about the past, 
 search by date ("what was going on last Tuesday?"). It keeps a few short "core pages," such as
 who Juniper is, how Orion came to be, and what has mattered lately. A core page refuses any
 number that no stored record holds. When Juniper corrects a memory, the old memory is marked
-replaced, not erased. The change is logged and can be undone. (`orion/recall/`, `orion/memory/`)
+replaced, not erased. The change is logged and can be undone.
+(`services/orion-recall/`, `orion/recall/`, `orion/memory/`)
 
 ### Sleep and dreams with a fact check
 
-Each night Orion folds the day into memory. It pairs fragments from different parts of the day
-and keeps only what it can tie to a real record. In quiet stretches it daydreams. Each daydream
+Each night a dream run reads the day, links what it can, and proposes which concerns to keep
+or drop. Every claim it makes must cite a stored record. In quiet stretches it daydreams. Each daydream
 starts from one real piece of material, such as a neighbor's walk that did not happen today,
-and ends with one question for curiosity, or a reason there is none. (`orion/dream/`, `orion/reverie/`, `services/orion-dream/`)
+and ends with one question for curiosity, or a reason there is none. (`orion/dream/`, `orion/prime/day_dream.py`, `orion/reverie/`, `services/orion-thought/`)
 
 ### Curiosity it chooses
 
@@ -81,14 +85,15 @@ It records what it found and whether the finding was new. (`orion/curiosity/`, `
 
 Cameras watch the office and the walkway outside. When Orion sees someone it does not know,
 it asks Juniper "who is this?" and "how could you tell?" Her answers become facts about that
-person, and Orion grades its own guesses against them. Guesses never use gender, and use age
-only when someone stated it. (`services/orion-vision-*`, `orion/person_model/`)
+person, and Orion grades its own guesses against them. Orion can also choose to look through a
+camera itself before it answers. (`services/orion-vision-*`, `orion/person_model/`, `orion/self_monitor/`)
 
 ### Play
 
-Orion can watch a retro game while someone plays (Zelda, N64 titles), see the screen, and
-talk about what is happening. It also has a body in a small simulated town. That town keeps its
-own memory, fenced off from Orion's real one. (`services/orion-retro/`, `services/orion-embodiment/`)
+Orion can watch a retro game while someone plays (NES, SNES, some N64), see the screen, and
+talk about what is happening. It also has a character in a small simulated town. The town keeps
+its own memory, separate from Orion's main memory.
+(`services/orion-retro/`, `services/orion-ai-town/`, `services/orion-embodiment/`)
 
 ### A seat in its own repo
 
@@ -128,7 +133,7 @@ something, the trace shows what it used.
 | Machine | Job | GPUs |
 |---|---|---|
 | **Athena** | Hub, the message bus, databases, most services, cabinet sensors | Tesla P4, Tesla T10 |
-| **Circe** | Main model server: chat, agent work, vision, images | 3× V100 32GB, 1× PG500-216 |
+| **Circe** | Main model server: chat, agent work, vision, images | 3× V100 32GB (2 PCIe, 1 SXM2), 1× PG500-216 |
 | **Hecate** | Deep-reasoning and training box, turned on when needed | 2× V100-SXM2 32GB |
 
 Plus office and walkway cameras, a doorbell, two Arduino sensor boards in the cabinet,
@@ -147,8 +152,8 @@ This project has a rule list (see [CLAUDE.md](CLAUDE.md)). The core of it:
 - **No empty cognition.** A blank reflection or a placeholder memory counts as a failure, not a success.
 - **No names without behavior.** A new concept ships with something that produces it, something that
   reads it, and a test. A pile of labels that changes nothing is not allowed.
-- **Measure, then delete.** An early motivation system with six "drives" was measured across 84,511
-  ticks. It had never fired once, so we deleted it. Several "surprise" signals turned out not to be
+- **Measure, then delete.** An early motivation system had six "drives." We replayed one of them,
+  autonomy, over 84,511 real ticks. Its trigger never fired once, so we retired it. Several "surprise" signals turned out not to be
   forecasts at all, so we retired them and rebuilt the set. Retired means gone, not hidden.
 - **Tests and evals.** Gate tests run in CI on every pull request. Evals measure quality, such as
   recall accuracy and how well Orion's guesses match Juniper's answers.

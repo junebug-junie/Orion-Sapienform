@@ -298,10 +298,11 @@ class Settings(BaseSettings):
     # Backfill (scripts/session_pr_backfill.py, issue #4062): a pull request whose hook never reached Hub
     # still gets a thread. Each round-up tick, at most once per INTERVAL, Hub lists the repo's open PRs
     # (opened within OPEN_MAX_AGE_DAYS) and PRs merged within MERGED_HOURS on GitHub (ORION_GITHUB_TOKEN)
-    # and opens a thread for any with none, at most MAX_PER_RUN per run. Read-only on GitHub.
+    # and opens a thread for any with none, at most MAX_PER_RUN per run (1: at most one late PR per
+    # 15-min round-up, so a backlog never fills one round's prompt). Read-only on GitHub.
     HUB_SESSION_PR_BACKFILL_ENABLED: bool = Field(default=True)
     HUB_SESSION_PR_BACKFILL_INTERVAL_SEC: float = Field(default=900.0)
-    HUB_SESSION_PR_BACKFILL_MAX_PER_RUN: int = Field(default=3)
+    HUB_SESSION_PR_BACKFILL_MAX_PER_RUN: int = Field(default=1)
     HUB_SESSION_PR_BACKFILL_MERGED_HOURS: float = Field(default=48.0)
     HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS: float = Field(default=14.0)
     # The Claude usage meter (orion-cocreation-signals). The budget gate reads it.

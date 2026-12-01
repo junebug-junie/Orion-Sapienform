@@ -197,6 +197,80 @@ def test_a_closed_thread_is_never_reopened(mode, monkeypatch):
     run(mode, monkeypatch, scenario)
 
 
+@pytest.mark.parametrize("mode", BOTH)
+def test_orions_questions_on_a_backfilled_open_pr_reach_a_session_by_branch(mode, monkeypatch):
+    async def scenario(w):
+        with_backfill(w, FakeReader([pr(w.clock.now, 4061, branch="docs/daydream-outreach-image")]))
+        await w.loop.tick()
+        tid = (await thread_of(w, 4061))["thread_id"]
+        assert (await thread_of(w, 4061))["backfill_reason"] == "missed_intake"   # visible on the ?pr= route
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        w.durable.finish(tick["started"], answer((tid, "1. Where does the image come from?")))
+        await w.loop.tick()
+        # No real session sent it (session_id is Hub's backfill id), so delivery is by branch.
+        assert await srl.pending_for(w.pool, session_id="sess-B", branch="") == []
+        rows = await srl.pending_for(w.pool, session_id="sess-B", branch="docs/daydream-outreach-image")
+        assert [r["thread_id"] for r in rows] == [tid] and rows[0]["backfill_reason"] == "missed_intake"
+        assert "Where does the image come from?" in rows[0]["body"]
+        assert await srl.mark_delivered(w.pool, [rows[0]["turn_id"]], session_id="sess-B") == 1
+        # And on the PR itself (open, head branch matches).
+        assert w.commenter.posts[0][0] == 4061 and w.commenter.branches == ["docs/daydream-outreach-image"]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_cut_diff_names_the_files_it_does_not_show(mode, monkeypatch):
+    async def scenario(w):
+        chunks = [f"diff --git a/f{i}.py b/f{i}.py\n--- a/f{i}.py\n+++ b/f{i}.py\n" + "+x\n" * 4000 for i in range(5)]
+        got = await w.loop.intake(session_id="s", title="big", body="b", pr_number=77,
+                                  spec=[{"path": "5 file(s)", "text": "".join(chunks), "kind": "diff"}])
+        _, turns = await state(w, got["thread"]["thread_id"])
+        text = turns[0]["meta"]["spec"][0]["text"]
+        assert "Not shown, or shown only in part: f3.py, f4.py." in text and "gh pr diff 77" in text
+        assert "f0.py" not in text.rsplit("[Hub cut", 1)[1]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_pr_with_no_readable_files_still_gets_a_bare_thread(mode, monkeypatch):
+    async def scenario(w):
+        class NoFiles(FakeReader):
+            async def files(self, client, number):
+                return []
+
+        bf = bfm.PrBackfill(reader=NoFiles([pr(w.clock.now, 4070)]), clock=w.clock)
+        out = await bf.maybe_run(w.loop, w.pool)
+        assert [s["pr"] for s in out["sent"]] == [4070]
+        _, turns = await state(w, (await thread_of(w, 4070))["thread_id"])
+        assert "Hub could not read any text from its files" in turns[0]["body"] and "gh pr view 4070" in turns[0]["body"]
+
+    run(mode, monkeypatch, scenario)
+
+
+def test_status_shows_an_errored_run_and_per_pr_failures():
+    now = datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc)
+
+    class Loop:
+        async def pr_numbers_with_threads(self, pool, numbers):
+            return set()
+
+    bf = bfm.PrBackfill(reader=FakeReader([pr(now, 1)], fail_list=True), clock=lambda: now)
+    assert bf.status()["health"] == "never"
+    asyncio.run(bf.maybe_run(Loop(), None))
+    st = bf.status()
+    assert st["health"] == "error" and st["last_error"]["error"] == "RuntimeError" and st["last_ok_at"] is None
+    bf2 = bfm.PrBackfill(reader=FakeReader([pr(now, 1)], fail_files={1}), clock=lambda: now)
+    for _ in range(bfm.MAX_PR_FAILURES):
+        asyncio.run(bf2.run(Loop(), None))
+    asyncio.run(bf2.maybe_run(Loop(), None))
+    st2 = bf2.status()
+    assert st2["health"] == "ok" and st2["pr_failures"] == {"1": 3} and st2["given_up"] == [1]
+    assert st2["last_run"]["given_up"] == [1] and st2["last_ok_at"]
+
+
 def test_which_prs_are_in_scope():
     now = datetime(2026, 11, 30, 8, 0, tzinfo=timezone.utc)
     bf = bfm.PrBackfill(reader=FakeReader([]), merged_hours=48, open_max_age_days=14, clock=lambda: now)
@@ -228,11 +302,22 @@ def test_a_merged_pr_says_so_and_orion_is_told_it_is_merged(mode, monkeypatch):
         assert tick["started"] and sub["thread_ids"] == [thread["thread_id"]]
         assert "[" + core.BACKFILL_LABELS["merged_before_review"] + "]" in sub["prompt"]
         assert core.pr_not_open_note(4037, "merged") in sub["prompt"]
-        # Orion asks: the questions are stored, and NO comment goes on a merged PR (the commenter refuses it).
-        w.durable.finish(tick["started"], answer((thread["thread_id"], "1. Why was this merged in 12 minutes?")))
-        await w.loop.tick()
+        assert core.POST_MERGE_NOTE in sub["prompt"]
+        # Orion's findings: one GitHub issue, no PR comment, the thread closed after this one round.
+        w.durable.finish(tick["started"], answer((thread["thread_id"], "1. gh_shim drops the -R flag (scripts/x.sh:12).")))
+        applied = await w.loop.tick()
+        assert applied["post_merge_issues"] == 1 and w.commenter.posts == []
+        [(title, body, labels)] = w.commenter.issues
+        assert title == "Post-merge review of PR #4037: Orion's findings" and labels == ["follow-up"]
+        assert "gh_shim drops the -R flag" in body and "UNVERIFIED" in body
         thread2, turns2 = await state(w, thread["thread_id"])
-        assert thread2["status"] == "asked" and turns2[-1]["speaker"] == "orion"
+        orion = [t for t in turns2 if t["speaker"] == "orion"]
+        assert thread2["status"] == "closed" and orion[-1]["meta"]["post_merge_findings"] is True
+        assert orion[-1]["pr_comment_url"].endswith("/issues/9001")
+        assert core.in_answer_phase(orion)   # one round only: a later session reply gets a closing note
+        # Never handed to a session as questions: a session on the branch sees a closing note.
+        rows = await srl.pending_for(w.pool, session_id="sess-Z", branch="fix/thing-4037")
+        assert len(rows) == 1 and rows[0]["meta"]["closing_note"] is True and rows[0]["backfill_reason"] == "merged_before_review"
 
     run(mode, monkeypatch, scenario)
 
@@ -268,6 +353,7 @@ def test_at_most_max_per_run_oldest_first_and_once_per_interval(mode, monkeypatc
         now = w.clock.now
         prs = [pr(now, n, age=timedelta(hours=10 - i)) for i, n in enumerate((101, 102, 103, 104, 105))]
         reader = FakeReader(prs)
+        assert bfm.PrBackfill(reader=reader).max_per_run == 1   # default: one late PR per round-up
         bf = with_backfill(w, reader, max_per_run=2, interval_sec=900)
         tick = await w.loop.tick()
         assert [s["pr"] for s in tick["backfill"]["sent"]] == [101, 102] and tick["backfill"]["left"] == 3
@@ -436,6 +522,38 @@ def test_closed_prs_are_paged_until_the_merged_window(monkeypatch):
     assert pages == [1, 2] and len(prs) == 200   # page 2 already reached past the window: no page 3
 
 
+def test_open_prs_are_paged_until_a_short_page_and_capped(monkeypatch):
+    import httpx
+
+    real = httpx.AsyncClient
+
+    def run_with(open_pages):
+        seen = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            if request.url.params["state"] == "closed":
+                return httpx.Response(200, json=[])
+            page = int(request.url.params["page"])
+            seen.append(page)
+            n = 100 if page < open_pages else 7
+            return httpx.Response(200, json=[{"number": page * 1000 + i, "state": "open", "head": {},
+                                              "created_at": "2026-11-30T06:00:00Z"} for i in range(n)])
+
+        monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+        reader = bfm.GitHubPrReader("o/r", token_provider=lambda: "tok")
+
+        async def go():
+            async with reader.client() as client:
+                return await reader.candidate_prs(client, closed_since=datetime(2026, 11, 28, tzinfo=timezone.utc))
+
+        return seen, asyncio.run(go())
+
+    seen, prs = run_with(3)
+    assert seen == [1, 2, 3] and len(prs) == 207          # an older open miss on page 3 is seen
+    seen, prs = run_with(99)
+    assert seen == [1, 2, 3, 4, 5] and len(prs) == 500     # bounded: at most 5 pages
+
+
 # --- the shared message ------------------------------------------------------------------------
 
 
@@ -457,3 +575,15 @@ def test_build_message_keeps_the_hooks_words_and_takes_a_late_opener():
                                     session_id="s", session_name="n", opener="Late {what}.")
     assert late["body"].startswith("Late a code diff of 1 file(s). The text is attached.")
     assert late["spec"][0]["kind"] == "diff" and "a.py (+1 -0)" in late["spec"][0]["text"]
+
+
+def test_a_session_is_told_hub_opened_the_thread():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("orion_session_thread_lib_t", REPO_ROOT / "scripts" / "orion_session_thread_lib.py")
+    lib = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(lib)
+    row = {"thread_id": "t1", "title": "x", "pr_number": 4061, "body": "1. Why?", "meta": {},
+           "backfill_reason": "missed_intake"}
+    assert "Hub opened this thread, not a session" in lib.pending_text([row])
+    assert "Hub opened this thread" not in lib.pending_text([{**row, "backfill_reason": None}])

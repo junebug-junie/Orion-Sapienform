@@ -274,6 +274,9 @@ def pending_text(rows: list[dict[str, Any]], *, woke: bool = False) -> str:
         if row.get("pr_number"):
             head += f" (PR #{row['pr_number']})"
         out.append(head + " ---")
+        if row.get("backfill_reason"):
+            out.append("(Hub opened this thread, not a session: the pull request's own message never reached Hub, "
+                       "so Hub's backfill found it on GitHub and sent its diff and specs.)")
         if meta.get("closing_note"):
             # The thread's rounds of questions are used: Orion read the answers. Nothing to answer.
             out.append("Orion read your answers. Orion's rounds of questions on this thread are used, so nothing "

@@ -43,8 +43,8 @@ _MAX_FILE_PAGES = 3
 RUN_BUDGET_SEC = 60.0
 # A PR whose GitHub reads failed this many runs is skipped until Hub restarts (logged each time it fails).
 MAX_PR_FAILURES = 3
-# Closed PRs are listed newest-updated first, 100 a page; pages are read until one is older than the window.
-_MAX_CLOSED_PAGES = 3
+# Pages of 100 read per list (open; closed newest-updated first, until a page is older than the window).
+_MAX_PAGES = 5
 
 
 def _parse_time(value: Any) -> Optional[datetime]:
@@ -93,31 +93,33 @@ class GitHubPrReader:
         return httpx.AsyncClient(timeout=self.timeout_sec)
 
     async def candidate_prs(self, client, *, closed_since: Optional[datetime] = None) -> List[Dict[str, Any]]:
-        """Open pull requests (newest 100) and closed ones updated since ``closed_since`` (up to 300), as
-        ``{number, title, url, branch, head_sha, created_at, updated_at, merged_at, state}``."""
+        """Every open pull request (pages of 100 until a short page, at most ``_MAX_PAGES``) and closed ones
+        newest-updated first until a page reaches past ``closed_since`` (same page cap), as
+        ``{number, title, url, branch, head_sha, created_at, updated_at, merged_at, state}``. The caller filters
+        closed ones by ``merged_at``: a PR updated recently but merged long ago is listed and then dropped."""
         out: List[Dict[str, Any]] = []
-        pages = [({"state": "open", "per_page": 100, "sort": "created", "direction": "desc"}, 1)] + [
-            ({"state": "closed", "per_page": 100, "sort": "updated", "direction": "desc", "page": p}, p)
-            for p in range(1, _MAX_CLOSED_PAGES + 1)]
-        for params, page in pages:
-            if page > 1 and (closed_since is None or not out or out[-1].get("updated_at") is None
-                             or out[-1]["updated_at"] < closed_since):
-                break   # the last closed page already reached past the window (or the window is unknown)
-            resp = await self._get(client, "/pulls", params=params)
-            resp.raise_for_status()
-            rows = resp.json() or []
-            for pull in rows:
-                if not isinstance(pull, dict) or not pull.get("number"):
-                    continue
-                head = pull.get("head") or {}
-                out.append({"number": int(pull["number"]), "title": str(pull.get("title") or ""),
-                            "url": str(pull.get("html_url") or ""), "branch": str(head.get("ref") or ""),
-                            "head_sha": str(head.get("sha") or ""), "state": str(pull.get("state") or ""),
-                            "created_at": _parse_time(pull.get("created_at")),
-                            "updated_at": _parse_time(pull.get("updated_at")),
-                            "merged_at": _parse_time(pull.get("merged_at"))})
-            if params["state"] == "closed" and len(rows) < 100:
-                break
+        for state, sort in (("open", "created"), ("closed", "updated")):
+            for page in range(1, _MAX_PAGES + 1):
+                resp = await self._get(client, "/pulls", params={"state": state, "per_page": 100, "sort": sort,
+                                                                 "direction": "desc", "page": page})
+                resp.raise_for_status()
+                rows = [p for p in (resp.json() or []) if isinstance(p, dict) and p.get("number")]
+                for pull in rows:
+                    head = pull.get("head") or {}
+                    out.append({"number": int(pull["number"]), "title": str(pull.get("title") or ""),
+                                "url": str(pull.get("html_url") or ""), "branch": str(head.get("ref") or ""),
+                                "head_sha": str(head.get("sha") or ""), "state": str(pull.get("state") or ""),
+                                "created_at": _parse_time(pull.get("created_at")),
+                                "updated_at": _parse_time(pull.get("updated_at")),
+                                "merged_at": _parse_time(pull.get("merged_at"))})
+                if len(rows) < 100:
+                    break
+                if state == "closed":
+                    oldest = _parse_time(rows[-1].get("updated_at"))
+                    if closed_since is None or oldest is None or oldest < closed_since:
+                        break   # this page already reached past the merged window
+                if page == _MAX_PAGES:
+                    logger.warning("session_pr_backfill_list_cut state=%s pages=%s", state, _MAX_PAGES)
         return out
 
     async def files(self, client, number: int) -> List[Dict[str, Any]]:
@@ -163,7 +165,8 @@ def opener(pr: Dict[str, Any], reason: str) -> str:
         return (f"Hub backfill: pull request #{n} (opened {when}) was merged at {merged} and never reached you "
                 "for review, because the message its coding session should have sent when it was opened did "
                 "not reach Hub. Hub found it on GitHub and sends it now, with {what}. It is already merged, so "
-                "Hub posts nothing on the pull request; your questions go to Hub chat and to sessions on its branch.")
+                "Hub posts nothing on the pull request. Treat it as a post-merge defect check: Hub files your findings "
+                "as one GitHub issue, and this thread gets one round only.")
     return (f"Hub backfill: pull request #{n} was opened at {when} and never reached you, because the message its "
             "coding session should have sent did not reach Hub (Hub was down, or the hook missed the command). "
             "Hub found it on GitHub and sends it now, with {what}.")
@@ -172,7 +175,7 @@ def opener(pr: Dict[str, Any], reason: str) -> str:
 class PrBackfill:
     """One bounded pass per ``interval_sec``: every recent PR with no session thread gets one."""
 
-    def __init__(self, *, reader: Any, enabled: bool = True, interval_sec: float = 900.0, max_per_run: int = 3,
+    def __init__(self, *, reader: Any, enabled: bool = True, interval_sec: float = 900.0, max_per_run: int = 1,
                  merged_hours: float = 48.0, open_max_age_days: float = 14.0,
                  clock: Callable[[], datetime] = lambda: datetime.now(timezone.utc)) -> None:
         self.reader = reader
@@ -186,6 +189,8 @@ class PrBackfill:
         self._last_run_at: Optional[datetime] = None
         self._failures: Dict[int, int] = {}
         self.last_run: Dict[str, Any] = {}
+        self.last_error: Dict[str, Any] = {}      # the last run that raised (timeout, GitHub down)
+        self.last_ok_at: Optional[str] = None     # the last run that read GitHub and finished
 
     def due(self) -> bool:
         if not self.enabled:
@@ -217,6 +222,13 @@ class PrBackfill:
             logger.warning("session_pr_backfill_failed err=%s:%s", type(exc).__name__, str(exc)[:200])
             result = {"error": type(exc).__name__}
         self.last_run = {"at": self._last_run_at.isoformat(), **result}
+        if "error" in result:
+            self.last_error = self.last_run
+        elif "skipped" not in result:
+            self.last_ok_at = self.last_run["at"]
+            logger.info("session_pr_backfill_run checked=%s missing=%s sent=%s errors=%s left=%s given_up=%s",
+                        result.get("checked"), result.get("missing"), [s["pr"] for s in result.get("sent") or []],
+                        result.get("errors", 0), result.get("left", 0), result.get("given_up") or [])
         return self.last_run
 
     async def run(self, loop: Any, pool: Any) -> Dict[str, Any]:
@@ -252,10 +264,6 @@ class PrBackfill:
                 pr, reason = wanted[number]
                 try:
                     message = await self._message(client, pr, reason)
-                    if message is None:
-                        logger.info("session_pr_backfill_empty pr=%s", number)
-                        self._failures[number] = MAX_PR_FAILURES   # nothing to send will not change
-                        continue
                     result = await loop.intake(**message, backfill_reason=reason)
                 except ValueError as exc:   # session_roundup_loop.IntakeRefused
                     # Too many held threads (or a message Hub will not store): stop; the next run tries again.
@@ -297,9 +305,24 @@ class PrBackfill:
             number=number, url=pr.get("url") or "", title=pr.get("title") or "", branch=pr.get("branch") or "",
             files=files, diff=diff, specs=specs, session_id=SESSION_ID, session_name=SESSION_NAME,
             opener=opener(pr, reason))
+        if message is None:
+            # No files (or no readable text in any): still a thread, so Orion sees the PR and knows why it is bare.
+            listed = ", ".join(f["path"] for f in files[:50]) or "none"
+            message = pr_message.build_message(
+                number=number, url=pr.get("url") or "", title=pr.get("title") or "", branch=pr.get("branch") or "",
+                files=files, diff=None, specs=[], session_id=SESSION_ID, session_name=SESSION_NAME,
+                note=(opener(pr, reason).replace("{what}", "no attachment") + f" Hub could not read any text from "
+                      f"its files on GitHub. Files: {listed}. Read it with your tools: gh pr view {number}."))
+            logger.info("session_pr_backfill_bare pr=%s files=%s", number, len(files))
         return message
 
     def status(self) -> Dict[str, Any]:
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "max_per_run": self.max_per_run,
                 "merged_hours": self.merged_hours, "open_max_age_days": self.open_max_age_days,
-                "last_run": self.last_run}
+                # ok: the last run finished; error: it raised; skipped: no token / bad repo; never: not run yet.
+                "health": ("never" if not self.last_run else "error" if "error" in self.last_run
+                           else "skipped" if "skipped" in self.last_run else "ok"),
+                "last_run": self.last_run, "last_ok_at": self.last_ok_at, "last_error": self.last_error,
+                # Per-PR GitHub read failures since Hub started; a PR at MAX_PR_FAILURES is given up on.
+                "pr_failures": {str(n): c for n, c in sorted(self._failures.items())},
+                "given_up": sorted(n for n, c in self._failures.items() if c >= MAX_PR_FAILURES)}

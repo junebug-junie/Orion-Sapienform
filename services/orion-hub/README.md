@@ -465,11 +465,17 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   Any PR with no thread gets the thread the hook would have sent: same spec files and code diff
   (`orion/session_threads/pr_message.py`, shared with the hook), with a first line that says why it is late
   (`meta.backfill_reason`: `missed_intake` or `merged_before_review`; the prompt labels it). A PR younger
-  than 10 minutes is left to its hook. At most 3 per run, oldest first; a PR whose GitHub reads fail 3
-  runs is skipped until Hub restarts, so it never blocks newer ones. A PR that has a thread is never
+  than 10 minutes is left to its hook. At most 1 per run (one late PR per round-up), oldest first; a PR
+  whose GitHub reads fail 3 runs is skipped until Hub restarts, so it never blocks newer ones. A merged PR
+  is a post-merge defect check: one round, Orion's findings become one GitHub issue (`follow-up`), never
+  session questions or a PR comment. A cut diff names the files it does not show. Thread rows
+  (`?pr=N`, list, pending) carry `backfill_reason` when Hub opened the thread. A PR that has a thread is never
   touched (also when a hook's thread lands mid-run), so a closed thread is never reopened. After that it is a normal thread: same round-up, same
   3 rounds, comments only on open PRs. Failures are logged (`session_pr_backfill_*`); the round-up goes on.
-  `GET /api/debug/session-threads` shows `backfill.last_run`.
+  `GET /api/debug/session-threads` shows `backfill.health` (ok / error / skipped / never), `last_run`,
+  `last_error`, `pr_failures` and `given_up`. Log lines: `session_pr_backfill_run` (a pass), `_sent`,
+  `_failed` (whole run, timeout included), `_pr_failed`, `_refused`, `_skipped`, `_thread_exists`, `_bare`,
+  `_no_diff`, `_list_cut`, `_file_list_cut`. Kill switch: `HUB_SESSION_PR_BACKFILL_ENABLED=false` and restart.
 - **Lookup by PR.** `GET /api/session-threads?pr=<n>` returns that pull request's thread (the draft
   gate hook reads it).
 - **Back to the session.** `GET /api/session-threads/pending?session_id=&branch=` returns Orion's turns
@@ -511,7 +517,7 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | `HUB_SESSION_ROUNDUP_TZ` | `America/Denver` | the second clock in the receipt |
 | `HUB_SESSION_PR_BACKFILL_ENABLED` | `true` | `false`: only the hook sends PRs to Orion; a PR opened while Hub is down is never reviewed |
 | `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` | `900` | how often Hub reads GitHub for PRs with no thread |
-| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `3` | how many missed PRs one run sends; the rest wait for the next run |
+| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run |
 | `HUB_SESSION_PR_BACKFILL_MERGED_HOURS` | `48` | how far back a merged PR still gets a late review |
 | `HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS` | `14` | an open PR older than this is not backfilled |
 

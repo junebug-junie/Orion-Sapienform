@@ -68,6 +68,10 @@ _THREAD_COLUMNS = (
 _TURN_COLUMNS = (
     "turn_id, seq, thread_id, speaker, body, session_id, roundup_id, delivered_at, pr_comment_url, meta, created_at"
 )
+# The thread's first message came from Hub's backfill (scripts/session_pr_backfill.py): its reason, else NULL.
+# On thread rows so a session (and the draft gate) can see Hub, not a session, opened the thread.
+_BACKFILL_SQL = ("(SELECT s.meta->>'backfill_reason' FROM orion_session_turn s WHERE s.thread_id = h.thread_id "
+                 "AND s.speaker = 'session' ORDER BY s.seq LIMIT 1) AS backfill_reason")
 _CUT_SHORT_RE = re.compile(r"^\s*\[cut short\b", re.IGNORECASE)
 # Makes each round's data-fence lines unguessable for a session (core.fence_lines). Per process: after a
 # restart a resubmitted prompt differs by its fence only, and durable-runs keeps the run it already has.
@@ -205,8 +209,8 @@ async def add_message(pool, *, thread_id: Optional[str], source_ref: str, kind: 
 
 async def recent_threads(pool, *, hours: float, limit: int = 100) -> List[Dict[str, Any]]:
     rows = await pool.fetch(
-        f"SELECT {_THREAD_COLUMNS}, (SELECT count(*) FROM orion_session_turn t WHERE t.thread_id = h.thread_id) AS turns "
-        "FROM orion_session_thread h WHERE updated_at >= $1 ORDER BY updated_at DESC LIMIT $2",
+        f"SELECT {_THREAD_COLUMNS}, (SELECT count(*) FROM orion_session_turn t WHERE t.thread_id = h.thread_id) AS turns, "
+        f"{_BACKFILL_SQL} FROM orion_session_thread h WHERE updated_at >= $1 ORDER BY updated_at DESC LIMIT $2",
         _now() - timedelta(hours=float(hours)), limit)
     return [_thread(r) for r in rows]
 
@@ -214,8 +218,8 @@ async def recent_threads(pool, *, hours: float, limit: int = 100) -> List[Dict[s
 async def threads_for_pr(pool, pr_number: int) -> List[Dict[str, Any]]:
     """The thread of one pull request (``source_ref`` ``pr:<n>`` is unique, so at most one)."""
     rows = await pool.fetch(
-        f"SELECT {_THREAD_COLUMNS}, (SELECT count(*) FROM orion_session_turn t WHERE t.thread_id = h.thread_id) AS turns "
-        "FROM orion_session_thread h WHERE source_ref = $1", f"pr:{int(pr_number)}")
+        f"SELECT {_THREAD_COLUMNS}, (SELECT count(*) FROM orion_session_turn t WHERE t.thread_id = h.thread_id) AS turns, "
+        f"{_BACKFILL_SQL} FROM orion_session_thread h WHERE source_ref = $1", f"pr:{int(pr_number)}")
     return [_thread(r) for r in rows]
 
 
@@ -436,7 +440,7 @@ async def pending_for(pool, *, session_id: str = "", branch: str = "", limit: in
     session until a session replies on the thread (``_REDELIVERABLE_SQL``)."""
     rows = await pool.fetch(
         "SELECT t.turn_id, t.thread_id, t.body, t.meta, t.roundup_id, t.pr_comment_url, t.created_at, t.delivered_at, "
-        "h.title, h.branch, h.pr_number, h.pr_url, h.status "
+        f"h.title, h.branch, h.pr_number, h.pr_url, h.status, {_BACKFILL_SQL} "
         "FROM orion_session_turn t JOIN orion_session_thread h ON h.thread_id = t.thread_id "
         f"WHERE t.speaker = 'orion' AND {_claimable_sql('$1')} "
         "AND NOT (COALESCE(t.meta, '{}'::jsonb) @> '{\"requeued\": true}'::jsonb) AND ("
@@ -528,6 +532,36 @@ class GitHubCommenter:
         except ValueError:
             return None
 
+
+    async def open_issue(self, title: str, body: str, *, labels: Sequence[str] = ()) -> Optional[str]:
+        """One issue on the configured repo, as Orion (a merged PR's post-merge findings). Its URL, or None
+        when it was not filed (mesh-edge refusal, no token, API error)."""
+        import httpx
+
+        refusal = await self.mesh_edge_refusal(title + "\n" + body)
+        if refusal:
+            logger.warning("session_thread_issue_skipped why=%s", refusal)
+            return None
+        token = (self._token_provider() or "").strip()
+        if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
+            logger.warning("session_thread_issue_skipped why=%s", "no_token" if not token else "bad_repo")
+            return None
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+                resp = await client.post(f"{self.api_base}/repos/{self.repo}/issues", headers=headers,
+                                         json={"title": title[:250], "body": body, "labels": list(labels)})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_thread_issue_failed err=%s", type(exc).__name__)
+            return None
+        if resp.status_code >= 300:
+            logger.warning("session_thread_issue_refused http=%s", resp.status_code)
+            return None
+        try:
+            return str(resp.json().get("html_url") or "") or None
+        except ValueError:
+            return None
 
     async def pr_state(self, pr_number: int, *, timeout_sec: float = 5.0) -> Optional[str]:
         """``open``, ``closed`` or ``merged`` for a pull request of the configured repo, or None when
@@ -672,8 +706,13 @@ class SessionRoundupLoop:
                 continue
             if (item or {}).get("kind") == core.ATTACHMENT_DIFF:
                 # A PR's code diff: cut like a message, and say how to get the whole diff.
+                full = text
                 text, cut = core.cap_text(text, core.DIFF_MAX_CHARS, what="diff")
                 if cut:
+                    dropped = core.diff_files_not_shown(full, text)
+                    if dropped:
+                        names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
+                        text = text[:-1] + f" Not shown, or shown only in part: {names}.]"
                     if pr_number:
                         text = text[:-1] + f" Full diff: `gh pr diff {int(pr_number)}`.]"
                     notes.append(f"Hub cut the pull request diff to {core.DIFF_MAX_CHARS} characters.")
@@ -994,8 +1033,10 @@ class SessionRoundupLoop:
         except ValueError:
             return await self._fail(pool, roundup_id, "orion_run_completed_empty")
         by_id = {t["thread_id"]: t for t in threads}
+        # Threads Hub's backfill opened for a PR merged before Orion read it: one round, findings -> an issue.
+        post_merge = {c[0]["thread_id"] for c in cands if core.is_post_merge(list(c[1]) + list(c[2]))}
         counts = {"asked": 0, "no_questions": 0, "unparsed": 0, "closed": 0, "dropped_question_lines": 0,
-                  "pr_comments": 0}
+                  "pr_comments": 0, "post_merge_issues": 0}
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
         for answer in answers:
             meta: Dict[str, Any] = {"model": model} if model else {}
@@ -1021,7 +1062,13 @@ class SessionRoundupLoop:
                 meta["unparsed"] = True
             if answer.no_questions:
                 meta["no_questions"] = True
-            if answer.closing:
+            findings = (answer.thread_id in post_merge and not answer.closing and not answer.no_questions
+                        and not answer.unparsed)
+            if findings:
+                # Never handed to a session as questions, never a PR comment: one GitHub issue instead.
+                meta.update(closing_note=True, post_merge_findings=True)
+                status = core.STATUS_CLOSED
+            elif answer.closing:
                 meta["closing_note"] = True
                 meta["dropped_question_lines"] = answer.dropped_question_lines
                 status = core.STATUS_CLOSED
@@ -1039,6 +1086,10 @@ class SessionRoundupLoop:
                 counts["unparsed" if answer.unparsed else status] += 1
             if created:
                 self._push_turn(thread, turn)
+            if findings:
+                if await self._file_findings(pool, by_id[answer.thread_id], turn, answer):
+                    counts["post_merge_issues"] += 1
+                continue
             if await self._comment(pool, by_id[answer.thread_id], turn, answer):
                 counts["pr_comments"] += 1
         logger.info("session_roundup_applied roundup=%s %s", roundup_id, counts)
@@ -1060,6 +1111,25 @@ class SessionRoundupLoop:
             return True
         except Exception as exc:  # noqa: BLE001 -- the turn is stored; a comment is extra
             logger.warning("session_thread_pr_comment_error thread=%s err=%s", thread["thread_id"], exc)
+            return False
+
+    async def _file_findings(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer) -> bool:
+        """Orion's findings on a merged PR as one GitHub issue (once: the URL is kept on the turn). Never fails the round."""
+        if (self._commenter is None or not thread.get("pr_number") or turn.get("pr_comment_url")
+                or not hasattr(self._commenter, "open_issue")):
+            return False
+        try:
+            title, body = core.post_merge_issue(pr_number=int(thread["pr_number"]), thread_id=thread["thread_id"],
+                                                findings=answer.text)
+            url = await self._commenter.open_issue(title, body, labels=["follow-up"])
+            if not url:
+                return False
+            await set_pr_comment_url(pool, turn["turn_id"], url)
+            logger.info("session_thread_post_merge_issue thread=%s pr=%s url=%s", thread["thread_id"],
+                        thread["pr_number"], url)
+            return True
+        except Exception as exc:  # noqa: BLE001 -- the turn is stored; the issue is extra
+            logger.warning("session_thread_post_merge_issue_error thread=%s err=%s", thread["thread_id"], exc)
             return False
 
     async def _fail(self, pool, roundup_id: str, reason: str) -> Dict[str, Any]:

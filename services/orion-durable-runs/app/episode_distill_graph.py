@@ -63,7 +63,7 @@ logger = logging.getLogger(__name__)
 EPISODE_DISTILL_MIN_ATTEMPTS = 4
 # The supersede check: short JSON votes per pair (no thinking, up to supersede.VOTES each), on its
 # own node budget.
-SUPERSEDE_CHECK_MAX_TOKENS = 200
+SUPERSEDE_CHECK_MAX_TOKENS = 300
 SUPERSEDE_CHECK_TIMEOUT_SEC = 120.0
 SUPERSEDE_NODE_BUDGET_SEC = 300.0
 SUPERSEDE_CHECK_PURPOSE = "memory_supersede_check"

@@ -230,7 +230,7 @@ async def gateway_ask(client: Any, url: str, route: str, prompt: str, *, tempera
     started, tries = time.monotonic(), 0
     while True:
         resp = await client.post(f"{url.rstrip('/')}/v1/chat/completions", timeout=timeout, json={
-            "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": 200,
+            "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": 300,
             "temperature": float(temperature), "response_format": {"type": "json_object"},
             "chat_template_kwargs": {"enable_thinking": False}})
         if resp.status_code == 503 and time.monotonic() - started < 1800:

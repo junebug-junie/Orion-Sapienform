@@ -123,7 +123,7 @@ async def gateway_ask(client: Any, url: str, route: str, prompt: str, *, timeout
     while True:
         try:
             resp = await client.post(f"{url.rstrip('/')}/v1/chat/completions", timeout=timeout, json={
-                "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": 200,
+                "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": 300,
                 "temperature": float(temperature), "response_format": {"type": "json_object"},
                 "chat_template_kwargs": {"enable_thinking": False}})
         except httpx.TimeoutException:

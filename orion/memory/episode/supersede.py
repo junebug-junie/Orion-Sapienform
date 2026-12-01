@@ -73,7 +73,7 @@ ACTOR_DISTILL = "memory.episode_distill"
 ACTOR_PASS = "memory.supersede_pass"
 OP_SUPERSEDED = "superseded"
 OP_UNDONE = "supersede_undone"
-CHECK_VERSION = "supersede_classify.v3.5"
+CHECK_VERSION = "supersede_classify.v3.6"
 SUPERSEDE_NAMESPACE = uuid.UUID("6f1d3c52-2b8e-4f7a-9d41-3587a0c0ffee")
 
 # Candidate limits. bge-large cosines are compressed (live 2026-11-17: median pair 0.56, 90th
@@ -362,7 +362,13 @@ First, what kind of thing does A describe?
 
 Second, does B itself say that A is wrong, or that A's state has since changed? Answer "yes" only
 when B's own words say so (for example "not X", "actually", "was a mistake", "moved", "no longer",
-"sold", "now"). A different event, a different day or window, or more detail is "no".
+"sold", "now"). A different event, a different day or window, or more detail is "no". The thing B
+calls wrong must be something A itself says: B fixing some other wrong claim is "no".
+
+Next, write A's own claim in a few words ("a_claim"), and what B says about that same claim
+("b_on_a_claim"; "nothing" if B does not mention it). Does B agree with A's claim? Answer
+"b_agrees_with_a": "yes" when B states the same value A states, even if B also corrects some
+other claim that A never made (for example A "lives in X", B "lives in X, not Y": B agrees).
 
 Third, is B about the SAME SPECIFIC THING as A, and the SAME ATTRIBUTE of it?
 - "same_referent": the exact same item, not just the same project, host, person or topic word: the
@@ -376,7 +382,7 @@ Third, is B about the SAME SPECIFIC THING as A, and the SAME ATTRIBUTE of it?
 
 Then pick exactly one relation:
 - "correction": B says A was wrong from the start: a different value for the same attribute of
-  the same specific referent, for the same time or occasion.
+  the same specific referent, for the same time or occasion. B must disagree with A's own claim.
 - "update": A was a lasting state, and B says that same attribute of the same referent has since
   changed for good.
 - "refine": B adds detail to A or narrows it; both stay true.
@@ -386,7 +392,7 @@ Then pick exactly one relation:
 - "unrelated": different things that only share a word, a name, or a topic.
 
 Reply with one JSON object and nothing else:
-{{"a_kind": "<one of the six kinds>", "b_says_a_wrong_or_changed": "yes" or "no", "same_referent": "yes" or "no", "same_attribute": "yes" or "no", "relation": "<one of the five>", "confidence": <0.0 to 1.0>, "reason": "<one short sentence>"}}
+{{"a_kind": "<one of the six kinds>", "b_says_a_wrong_or_changed": "yes" or "no", "a_claim": "<a few words>", "b_on_a_claim": "<a few words or nothing>", "b_agrees_with_a": "yes" or "no", "same_referent": "yes" or "no", "same_attribute": "yes" or "no", "relation": "<one of the five>", "confidence": <0.0 to 1.0>, "reason": "<one short sentence>"}}
 """
 
 
@@ -428,6 +434,9 @@ class Vote:
     # rejected two unanimous v3.1 "corrections": an overnight overhead slice vs whole-host totals,
     # and one fix's deploy vs a different fix two weeks later).
     same_referent: Optional[bool] = None
+    # B must disagree with A's own claim (v3.6, issue #3833: B corrected a different wrong claim and
+    # restated A's value; every v3.5 vote said "correction"). Only an explicit "no" may act.
+    b_agrees: Optional[bool] = None
 
     @property
     def acting(self) -> bool:
@@ -437,12 +446,15 @@ class Vote:
             return False
         if self.same_attribute is not True or self.b_says_changed is not True or self.same_referent is not True:
             return False
+        if self.b_agrees is not False:
+            return False
         kinds = UPDATABLE_KINDS if self.relation == REL_UPDATE else CORRECTABLE_KINDS
         return self.a_kind in kinds
 
     def audit(self) -> dict[str, Any]:
         return {"relation": self.relation, "same_attribute": self.same_attribute, "a_kind": self.a_kind,
-                "b_says_changed": self.b_says_changed, "same_referent": self.same_referent, "confidence": round(self.confidence, 3),
+                "b_says_changed": self.b_says_changed, "same_referent": self.same_referent,
+                "b_agrees": self.b_agrees, "confidence": round(self.confidence, 3),
                 "reason": self.reason, "error": self.error}
 
 
@@ -462,14 +474,14 @@ def parse_vote(text: str) -> Vote:
         conf = float("nan")
     if not (0.0 <= conf <= 1.0):  # also catches NaN
         return Vote(rel or None, same, 0.0, reason, error="bad_confidence", a_kind=kind or None, b_says_changed=changed,
-                    same_referent=_yes(data.get("same_referent")))
+                    same_referent=_yes(data.get("same_referent")), b_agrees=_yes(data.get("b_agrees_with_a")))
     if rel not in RELATIONS or same is None:
         return Vote(rel or None, same, conf, reason, error="bad_answer_value", a_kind=kind or None,
-                    b_says_changed=changed, same_referent=_yes(data.get("same_referent")))
+                    b_says_changed=changed, same_referent=_yes(data.get("same_referent")), b_agrees=_yes(data.get("b_agrees_with_a")))
     # A malformed checklist field is not an error: such a vote can never act (Vote.acting needs a
     # known kind and a yes), so it abstains without holding the rest of the plan.
     return Vote(rel, same, conf, reason, a_kind=kind if kind in A_KINDS else None,
-                b_says_changed=changed, same_referent=_yes(data.get("same_referent")))
+                b_says_changed=changed, same_referent=_yes(data.get("same_referent")), b_agrees=_yes(data.get("b_agrees_with_a")))
 
 
 @dataclass(frozen=True)

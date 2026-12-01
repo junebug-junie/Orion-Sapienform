@@ -74,7 +74,7 @@ def test_the_rules_layer_stops_protected_rows_before_the_model():
 
     async def ask(prompt, *, temperature=0.0):
         asked.append(prompt)
-        return json.dumps({"a_kind": "lasting_state", "b_says_a_wrong_or_changed": "yes", "same_referent": "yes",
+        return json.dumps({"a_kind": "lasting_state", "b_says_a_wrong_or_changed": "yes", "same_referent": "yes", "b_agrees_with_a": "no",
                            "relation": "correction", "same_attribute": "yes", "confidence": 1.0, "reason": "r"})
 
     d = asyncio.run(mod.decide_v3(pending, ask, 3))
@@ -135,7 +135,7 @@ def test_group_items_score_the_clear_target_rule():
     spec.loader.exec_module(mod)
 
     async def ask(prompt, *, temperature=0.0):
-        return json.dumps({"a_kind": "event", "b_says_a_wrong_or_changed": "yes", "same_referent": "yes",
+        return json.dumps({"a_kind": "event", "b_says_a_wrong_or_changed": "yes", "same_referent": "yes", "b_agrees_with_a": "no",
                            "relation": "correction", "same_attribute": "yes", "confidence": 1.0, "reason": "r"})
 
     d = asyncio.run(mod.decide_v3(group, ask, 3))      # both targets qualify on her path: no clear target

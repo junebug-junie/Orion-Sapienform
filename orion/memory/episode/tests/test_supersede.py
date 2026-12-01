@@ -34,8 +34,9 @@ def answers(*texts):
     return ask, seen
 
 
-def vote(relation, conf=0.9, same="yes", reason="r", kind="lasting_state", changed="yes", referent="yes"):
+def vote(relation, conf=0.9, same="yes", reason="r", kind="lasting_state", changed="yes", referent="yes", agrees="no"):
     return json.dumps({"a_kind": kind, "b_says_a_wrong_or_changed": changed, "same_referent": referent,
+                       "b_agrees_with_a": agrees,
                        "same_attribute": same, "relation": relation, "confidence": conf, "reason": reason})
 
 
@@ -613,3 +614,26 @@ def test_record_run_counts_apply_outcomes_from_per_pair_decisions():
     asyncio.run(s.record_run(Conn(), run_id="pass_apply:y", source="pass_apply", plan=plan, applied=[{}, {}]))
     counts = Conn.params[9].obj
     assert counts["outcomes"] == {"applied": 2, "undone_never_reapplied": 1} and "abstained" not in counts
+
+
+# --- issue #3833: B must disagree with A's own claim ----------------------------------------
+
+def test_a_correction_that_agrees_with_a_never_acts():
+    # B corrects some other wrong claim and restates A's value: not a correction of A.
+    assert not s.parse_vote(vote("correction", agrees="yes")).acting
+    assert s.parse_vote(vote("correction", agrees="no")).acting
+
+
+def test_a_vote_without_the_agree_field_never_acts():
+    missing = json.loads(vote("correction"))
+    del missing["b_agrees_with_a"]
+    v = s.parse_vote(json.dumps(missing))
+    assert v.error is None and v.b_agrees is None and not v.acting
+    assert not s.parse_vote(vote("update", agrees="unsure")).acting
+
+
+def test_prompt_asks_whether_b_agrees_with_a_claim():
+    p = s.build_classify_prompt(OLD, NEW)
+    assert '"b_agrees_with_a"' in p and '"a_claim"' in p
+    assert s.CHECK_VERSION == "supersede_classify.v3.6"
+    assert s.parse_vote(vote("correction", agrees="yes")).audit()["b_agrees"] is True

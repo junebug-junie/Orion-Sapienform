@@ -133,7 +133,8 @@ def _pr(world, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
 def _run(script, world, hub_url, payload=None, args=(), extra_env=None):
     env = {**os.environ, "ORION_HUB_URL": hub_url, "ORION_AGENT_BOARD_PATH": str(world["board"]),
            "ORION_SESSION_THREADS_LOG": str(world["log"]), "GH_PR_JSON": str(world["pr_json"]),
-           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}"}
+           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
+           "ORION_PR_NOT_NEW_CACHE": str(world["log"].parent / "not_new.json")}
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("ORION_SESSION_THREADS_HOOKS", None)
     env.update(extra_env or {})
@@ -203,7 +204,7 @@ def test_pr_create_with_a_spec_sends_the_spec_text_and_the_code_diff_and_prints_
     assert out["hookEventName"] == "PostToolUse"
     assert out["additionalContext"].startswith("Hub receipt:") and "session thread abc123" in out["additionalContext"]
     assert "Orion has NOT read it yet" in out["additionalContext"] and "2026-11-15 11:00 UTC" in out["additionalContext"]
-    assert "pr view 3456" in world["gh_log"].read_text()   # the PR number came from the tool's own output
+    assert "pr view https://github.com/o/r/pull/3456" in world["gh_log"].read_text()   # the PR came from the tool's own output
 
 
 def test_a_code_only_pr_sends_its_diff(world, hub):
@@ -237,16 +238,123 @@ def test_a_pr_create_on_a_branch_that_already_has_a_pr_sends_nothing(world, hub)
     assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
 
 
+# The literal command that opened #4046 (session 305ecb4b, 2026-11-30T03:17:40Z). scripts/gh_bot.sh lived only on
+# the #4046 branch (commit bd5e69ab5); 6a4d40ba8 replaced it with scripts/gh_shim.sh before merge, so it was never
+# in main's tree. The old `gh pr create` regex did not match it, so #4046 never reached Orion.
+PR_4046_COMMAND = (
+    "cd '/mnt/scripts/Orion-Sapienform-github-app-bot-identity' && git add -A && git commit -qm \"fix(scripts): "
+    "headless register over Tailscale, free port\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\" "
+    "2>&1 | tail -2; git push 2>&1 | tail -1; scripts/gh_bot.sh pr create --draft --title \"feat(scripts): GitHub App "
+    "bot identity for agent gh calls\" --body-file /tmp/bot-pr-body.md 2>&1 | tail -2")
+
+
+def _fresh_pr(world, state="OPEN", age_s=30, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
+    from datetime import datetime, timedelta, timezone
+    _pr(world, files=files)
+    data = json.loads(world["pr_json"].read_text())
+    data.update(state=state, createdAt=(datetime.now(timezone.utc) - timedelta(seconds=age_s)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    world["pr_json"].write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("command,response", [
+    (PR_4046_COMMAND, "https://github.com/o/r/pull/3456\n"),
+    ("sh -c 'gh pr create --draft --fill'", "https://github.com/o/r/pull/3456\n"),
+    ("timeout 60 gh pr create --draft --fill", "https://github.com/o/r/pull/3456\n"),
+    ("GH_TOKEN=$(cat tok) gh pr create --draft --fill", "https://github.com/o/r/pull/3456\n"),
+    ("make open-pr", "Opened https://github.com/o/r/pull/3456\n"),
+    ("gh api -X POST /repos/o/r/pulls -f title=x -f head=feat/thing -f base=main --jq .html_url",
+     "https://github.com/o/r/pull/3456\n"),
+])
+def test_a_new_pr_opened_any_way_is_sent_once(world, hub, command, response):
+    # Keyed on the PR URL in the output, not on the command's shape (Orion's review of #4065, questions 1-3).
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash(command, response=response))
+    assert proc.returncode == 0, proc.stderr
+    [msg] = hub.posts()
+    assert msg["pr_number"] == 3456 and "Hub receipt:" in json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_pr_that_already_has_a_thread_is_never_sent_again(world, hub):
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    _thread(hub)
+    for command in ("gh pr create --draft --fill", PR_4046_COMMAND, "gh pr view 3456"):
+        proc, _ = _run(SEND_HOOK, world, hub.url, _bash(command))
+        assert proc.returncode == 0 and proc.stdout == ""
+    assert hub.posts() == []
+
+
+@pytest.mark.parametrize("state,age_s", [("OPEN", 7200), ("MERGED", 30), ("CLOSED", 30)])
+def test_an_old_or_closed_pr_seen_in_output_is_left_to_hubs_backfill(world, hub, state, age_s):
+    _fresh_pr(world, state=state, age_s=age_s)
+    world["diff"].write_text(DIFF)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("rg -n pull/3456 docs/", response="docs/x.md:1: https://github.com/o/r/pull/3456"))
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
+
+
+def test_a_new_pr_on_another_branch_is_never_adopted_and_is_checked_once(world, hub):
+    # A session viewing another session's new PR must not take it over (review of #4065, round 2).
+    _fresh_pr(world)
+    data = json.loads(world["pr_json"].read_text()); data["headRefName"] = "feat/someone-else"
+    world["pr_json"].write_text(json.dumps(data))
+    for _ in range(2):
+        proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr view 3456"))
+        assert proc.returncode == 0 and proc.stdout == ""
+    assert hub.posts() == []
+    assert world["gh_log"].read_text().count("state,createdAt,headRefName") == 1   # remembered: one gh call ever
+
+
+def test_only_one_pr_is_sent_per_call(world, hub):
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./open_two.sh", response="https://github.com/o/r/pull/3456\n"
+                                                                              "https://github.com/o/r/pull/3457\n"))
+    assert proc.returncode == 0 and len(hub.posts()) == 1
+
+
+def test_three_urls_with_the_sendable_one_last_still_sends_it(world, hub):
+    # Orion's round 3 on #4065: cheap thread lookups run for every URL before any gh call.
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    _thread(hub, thread_id="t3454", pr_number=3454)
+    _thread(hub, thread_id="t3455", pr_number=3455)
+    out = ("https://github.com/o/r/pull/3454\nhttps://github.com/o/r/pull/3455\nhttps://github.com/o/r/pull/3456\n")
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./scripts/open_pr.sh", response=out))
+    assert proc.returncode == 0, proc.stderr
+    [msg] = hub.posts()
+    assert msg["pr_number"] == 3456
+    assert "pull/3454" not in world["gh_log"].read_text() and "pull/3455" not in world["gh_log"].read_text()
+
+
+def test_a_spent_budget_logs_which_pr_it_gave_up_on(world, hub):
+    _fresh_pr(world)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./scripts/open_pr.sh"), extra_env={"ORION_PR_SEND_BUDGET_S": "-1"})
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
+    assert "pr_spec_hook gave_up pr=3456 reason=budget" in world["log"].read_text()
+
+
+def test_a_url_seen_while_hub_is_down_is_skipped_quickly(world, hub):
+    _fresh_pr(world)
+    proc, took = _run(SEND_HOOK, world, "http://127.0.0.1:9", _bash(PR_4046_COMMAND))
+    assert proc.returncode == 0 and proc.stdout == "" and took < 15
+    assert "thread_lookup_failed" in world["log"].read_text()
+
+
 def test_a_pr_with_nothing_to_send_and_a_command_that_is_not_pr_create_send_nothing(world, hub):
     _pr(world, files=())
     proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill --draft"))
-    assert proc.returncode == 0 and proc.stdout == "" and hub.calls == []
-    _pr(world)
-    world["gh_log"].unlink()
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
+    _pr(world)   # no state/createdAt: not a new open PR
     for command in ("gh pr view 3456", "git status", "echo 'gh pr create'"):
         proc, _ = _run(SEND_HOOK, world, hub.url, _bash(command))
         assert proc.returncode == 0 and proc.stdout == ""
-    assert hub.calls == [] and not world["gh_log"].exists()   # gh is not even called
+    assert hub.posts() == []
+    # No PR URL in the output: Hub and gh are not even called.
+    world["gh_log"].unlink()
+    hub.calls.clear()
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("git status", response="nothing to commit"))
+    assert proc.stdout == "" and hub.calls == [] and not world["gh_log"].exists()
 
 
 def test_the_sender_hook_is_silent_when_hub_is_down_or_switched_off_or_gh_fails(world, hub):
@@ -262,7 +370,7 @@ def test_the_sender_hook_is_silent_when_hub_is_down_or_switched_off_or_gh_fails(
         assert proc.returncode == 0 and proc.stdout == "" and hub.calls == []
     world["pr_json"].unlink()   # gh pr view fails: no PR found
     proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill"))
-    assert proc.returncode == 0 and proc.stdout == "" and hub.calls == []
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
     for bad in ("", "not json", "[]"):
         raw = subprocess.run([sys.executable, str(SEND_HOOK)], input=bad, capture_output=True, text=True, timeout=20)
         assert raw.returncode == 0 and raw.stdout == ""
@@ -373,7 +481,7 @@ def _now_iso():
 
 def _thread(hub, thread_id="abc123def", pr_number=3456, turns=()):
     hub.threads[thread_id] = {"thread": {"thread_id": thread_id, "title": "feat: thing", "pr_number": pr_number,
-                                         "updated_at": _now_iso()},
+                                         "updated_at": _now_iso(), "created_at": _now_iso()},
                               "turns": [{"turn_id": "s1", "seq": 1, "speaker": "session", "meta": {}}, *turns]}
     return hub.threads[thread_id]
 
@@ -475,6 +583,25 @@ def test_the_waiter_does_not_arm_unless_hub_stored_a_message(world, hub, payload
     _thread(hub)
     hub.on_view = _answer_later(_answer(), after_views=1)
     proc, took = _wait(world, hub, payload)
+    assert proc.returncode == 0 and hub.views == 0 and took < 2
+
+
+def test_the_waiter_arms_on_a_wrapper_opened_pr_for_this_sessions_new_thread(world, hub):
+    t = _thread(hub)
+    t["thread"]["session_id"] = "sess-A"
+    hub.on_view = _answer_later(_answer())
+    proc, _ = _wait(world, hub, _bash(PR_4046_COMMAND))
+    assert proc.returncode == 2 and "1. Why hourly?" in proc.stderr
+
+
+def test_the_waiter_does_not_arm_on_another_sessions_thread_or_an_old_one_seen_in_output(world, hub):
+    t = _thread(hub)
+    t["thread"]["session_id"] = "sess-OTHER"
+    proc, _ = _wait(world, hub, _bash("gh pr view 3456"))
+    assert proc.returncode == 0 and hub.views == 0
+    # An old thread Orion answered a moment ago: updated now, created long ago. Still old.
+    t["thread"].update(session_id="sess-A", created_at="2026-01-01T00:00:00+00:00")
+    proc, took = _wait(world, hub, _bash("gh pr view 3456"))
     assert proc.returncode == 0 and hub.views == 0 and took < 2
 
 
@@ -623,6 +750,12 @@ def _denied(proc):
     ("/usr/bin/gh pr create --fill", True),
     ("(gh pr create --fill)", True),
     ("git push &&\ngh pr create --fill", True),
+    # gh wrappers are gh too (Refs #4062).
+    ("scripts/gh_bot.sh pr create --fill", True),
+    ("scripts/gh_bot.sh pr create --draft --fill", False),
+    ("sh scripts/gh_bot.sh pr create --fill", True),
+    ("~/.local/bin/gh.real -R o/r pr create --fill", True),
+    ("echo 'scripts/gh_bot.sh pr create'", False),
 ])
 def test_pull_requests_open_as_drafts(command, refused):
     assert gate.undrafted_create(command) is refused
@@ -637,6 +770,8 @@ def test_pull_requests_open_as_drafts(command, refused):
     ("gh -R o/r pr ready 12", ["12"]),
     ("(gh pr ready 12)", ["12"]),
     ("cd /wt && rtk gh pr ready", [""]),
+    ("scripts/gh_bot.sh pr ready 12", ["12"]),
+    ("/home/u/.local/bin/gh.real -R o/r pr ready 12", ["12"]),
 ])
 def test_only_real_gh_pr_ready_commands_are_gated(command, ready):
     assert [gate.ready_target(c["args"]) for c in gate.gh_pr_commands(command) if c["verb"] == "ready"] == ready

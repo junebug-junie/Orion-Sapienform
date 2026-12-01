@@ -9,6 +9,9 @@ Arms only on proof that Hub stored a message, and learns which thread it went to
 - `gh pr create` whose output holds the PR's URL, when Hub shows a thread for that PR updated in the
   last minute (post_tool_pr_spec_to_orion.py sends the spec; it runs beside this hook, so this hook
   looks for up to ARM_LOOKUP_S). A PR Hub got nothing for, or Hub down, never arms.
+- any other command whose output holds a PR URL (a wrapper such as scripts/gh_bot.sh, `gh api`, a
+  script): the sender hook sends a new PR it sees there, so this hook arms the same way, but only on a
+  thread of this session, and it stops at once when the PR already had an older thread.
 Any other Bash call exits at once. One waiter per thread (a lock file); a second one exits.
 
 Armed, it reads the thread every POLL seconds for at most WAIT seconds (Orion reads at a
@@ -49,15 +52,25 @@ def _when(text: object) -> datetime | None:
     return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
 
 
-def _thread_for_pr(lib, pr_number: int, *, armed_at: datetime) -> str:
-    """The thread the spec hook just sent this PR to, or ''."""
+def _thread_for_pr(lib, pr_number: int, *, armed_at: datetime, session_id: str = "") -> str:
+    """The thread the spec hook just sent this PR to, or ''. `session_id`: only a thread of this session,
+    and '' at once when the PR already has an older thread (the sender hook will not send it again)."""
     deadline = time.monotonic() + float(os.environ.get("ORION_ANSWER_ARM_LOOKUP_S") or 45)
+    first = True
     while True:
         try:
+            if session_id and first:
+                first = False
+                # created_at, not updated_at: an old thread Orion just answered is still old.
+                old = [t for t in lib.threads_for_pr(pr_number)
+                       if (_when(t.get("created_at")) or armed_at) < armed_at - timedelta(seconds=60)]
+                if old:
+                    return ""
             for thread in lib.recent_threads():
                 updated = _when(thread.get("updated_at"))
                 if (thread.get("pr_number") == pr_number and updated
-                        and updated >= armed_at - timedelta(seconds=60)):
+                        and updated >= armed_at - timedelta(seconds=60)
+                        and (not session_id or thread.get("session_id") == session_id)):
                     return str(thread["thread_id"])
         except Exception:  # noqa: BLE001 -- Hub down: look again
             pass
@@ -74,12 +87,17 @@ def _armed_thread(lib, payload: dict, command: str) -> str:
             return ""
         found = lib.RECEIPT_THREAD_RE.search(response)
         return found.group(1) if found else ""
-    if not lib.PR_CREATE_RE.search(command):
-        return ""
     found = lib.PR_URL_RE.search(response)
     if not found:
         return ""
-    return _thread_for_pr(lib, int(found.group(1)), armed_at=datetime.now(timezone.utc))
+    if lib.PR_CREATE_RE.search(command):
+        return _thread_for_pr(lib, int(found.group(1)), armed_at=datetime.now(timezone.utc))
+    for number, _url in lib.pr_urls(response, limit=3):   # the same URLs the sender hook looks at
+        thread_id = _thread_for_pr(lib, number, armed_at=datetime.now(timezone.utc),
+                                   session_id=lib.session_id_from(payload))
+        if thread_id:
+            return thread_id
+    return ""
 
 
 def _row(thread: dict, turn: dict) -> dict:
@@ -94,7 +112,7 @@ def main() -> int:
     if not isinstance(payload, dict):
         return 0
     command = str((payload.get("tool_input") or {}).get("command") or "")
-    if "gh" not in command and "orion_session_thread" not in command:
+    if "orion_session_thread" not in command and "/pull/" not in json.dumps(payload.get("tool_response") or ""):
         return 0   # the cheap exit: almost every Bash call
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import orion_session_thread_lib as lib

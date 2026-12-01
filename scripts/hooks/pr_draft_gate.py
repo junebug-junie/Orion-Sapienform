@@ -92,9 +92,10 @@ def gh_pr_commands(command: str) -> list[dict[str, Any]]:
         if i < len(words) and words[i] == "cd" and i + 1 < len(words):
             cd = words[i + 1]
             continue
-        while i < len(words) and words[i] in ("rtk", "proxy", "command", "exec", "env"):
+        while i < len(words) and words[i] in ("rtk", "proxy", "command", "exec", "env", "sh", "bash"):
             i += 1
-        if i >= len(words) or Path(words[i]).name != "gh":
+        # gh wrappers count as gh (gh.real behind scripts/gh_shim.sh, scripts/gh_bot.sh). Refs #4062.
+        if i >= len(words) or Path(words[i]).name not in ("gh", "gh.real", "gh_bot.sh"):
             continue
         i += 1
         repo = ""

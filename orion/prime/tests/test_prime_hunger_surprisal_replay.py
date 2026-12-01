@@ -42,3 +42,18 @@ def test_simulate_reaches_every_row_unless_the_cap_was_full_at_every_read():
     weeks = rp.report(rows, r)
     assert weeks == {"2026-11-23": {"candidates": 5, "over_bar": 5, "by_kind": {"action_outcome": 5},
                                     "by_family": {"f": 5}}}
+
+
+def test_lifetime_reach_names_the_starved_row_and_wakes_spend_the_budget():
+    """Orion's review of #4086, question 5: with more over-bar rows in a day than the cap, the smallest one can lose
+    every read and die unseen; the replay must say so. Question 4: wakes, not reach."""
+    rows = [{"event_id": f"a{i}", "source_kind": "action_outcome", "occurred_at": T,
+             "surprise_nats": 4.6 - 0.01 * i, "family": "f"} for i in range(3)]  # one burst: they age out together
+    r = rp.simulate(rows, T - timedelta(hours=1), T + timedelta(hours=30), cap=2)
+    assert r["died_unseen"] == ["a2"] and r["missed"] == []  # exempt (every read was full), but counted
+    assert set(r["first_pick"]) == {"a0", "a1"}
+    wakes = rp.simulate_wakes(rows, T - timedelta(hours=1), T + timedelta(hours=30), cap=10)
+    assert [w[1]["event_id"] for w in wakes] == ["a0", "a1", "a2"]  # one wake per read, strongest first
+    assert len(rp.simulate_wakes(rows, T - timedelta(hours=1), T + timedelta(hours=30), budget=2)) == 2
+    rep = rp.wake_report(wakes, T, T + timedelta(days=2))
+    assert rep["wakes"] == 3 and rep["per_day_mean"] == 1.5 and rep["busiest_days"][0]["families"] == {"f": 3}

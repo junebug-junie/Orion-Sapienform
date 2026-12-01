@@ -3,11 +3,14 @@
 ## Summary
 
 - Prime's hunger now reads a surprise only when it is an outcome surprisal: -ln of the chance a stated p gave what happened. Forecast rows (`prediction_surprise`) qualify by construction. An act row qualifies only when its payload says `surprise_kind = 'surprisal'`. KL rows, including the cooling act, are never read.
-- One bar for every kind: s >= ln 10 ("what happened had a stated chance of 10% or less"). The per-kind 30-day p90, the ln 2 floor and the 20-row history minimum are gone from the surprise need.
+- One bar for every kind: s >= ln 10 (what happened had a chance of 10% or less). The need's text says where the chance came from: "the forecast gave" for a forecast, "the act ledger's estimate for this kind of act gave" for an act. An act's p is a family base rate, not a chance Orion stated. The per-kind 30-day p90, the ln 2 floor and the 20-row history minimum are gone from the surprise need.
 - The cap stays at 10. `pick_surprises` gives each kind its single top row first, then fills the rest by s.
 - Prime's own thought act (`action_outcome`, `act:infer` by `prime`) never wakes Prime: the same self-feeding-loop rule hunger already applied to `prime_thought`.
 - New nullable column `surprise_kind` on `grammar_acts` and `substrate_action_outcomes`. It is copied into the payloads of `action_outcome`, `reading_turn`, `prime_thought` and `intention_close` when set. B0 writes no values. Patch B will.
-- A new weekly replay reports surprise candidates per week, by kind and by act family.
+- A new weekly replay reports surprise candidates per week, by kind and by act family; lifetime reach (rows that reached hunger at least once vs. died unseen); and wakes (how many thoughts these surprises would start a day).
+- A forecast with fewer than 10 Monte Carlo paths has no surprisal (with 0 paths a p of 0 read 13.8 nats).
+- The act source reads survive a database without the new column: they read `surprise_kind` as NULL and log `temporal_self_source_column_missing` once.
+- Hunger's log line splits its skips: `skipped_not_surprisal` and `skipped_own_thought`, plus `scan_truncated`.
 
 ## Outcome moved
 
@@ -31,7 +34,8 @@ Before: hunger compared each surprise with its own kind's 90th percentile, which
 - `services/orion-durable-runs/app/main.py`: runs `pick_surprises`; logs `temporal_self_hunger ... surprise_candidates picked cap_full skipped_not_surprisal` (acceptance 8).
 - `services/orion-durable-runs/app/temporal_self_sources.py`: SELECT `surprise_kind` for the four act-carrying kinds.
 - `orion/temporal_self/sources.py`: copies `surprise_kind` into the payload only when set, so payloads of older rows stay byte-identical.
-- `orion/schemas/temporal_self.py`: `HungerSurpriseV1` drops `source_p90` and `source_n`.
+- `orion/schemas/temporal_self.py`: `HungerSurpriseV1.source_p90` / `source_n` become optional (deploy bridge; durable-runs sends the bar and 0; Patch B removes them).
+- `services/orion-durable-runs/tests/test_prime_hunger_sql_postgres.py` (new): the hunger SQL and the missing-column read on real Postgres.
 - `services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql`: the additive column (REQUIRED-BY orion-durable-runs).
 - `orion/prime/evals/run_prime_hunger_surprisal_replay.py`: the B0 weekly replay (live, read-only).
 - `orion/prime/evals/run_prime_hunger_replay.py`: drops the two removed fields from its inputs.
@@ -41,10 +45,10 @@ Before: hunger compared each surprise with its own kind's 90th percentile, which
 ## Schema / bus / API changes
 
 - Added: `grammar_acts.surprise_kind`, `substrate_action_outcomes.surprise_kind` (text, nullable). Payload key `surprise_kind` on four Temporal Self kinds, only when set.
-- Removed: `HungerSurpriseV1.source_p90`, `HungerSurpriseV1.source_n`.
+- Removed: none. `HungerSurpriseV1.source_p90` / `source_n` are now optional; B0's durable-runs still sends them (the bar, n = 0) for one release.
 - Renamed: none.
 - Behavior changed: hunger's surprise rule (above). No bus channel changes.
-- Compatibility notes: `HungerSurpriseV1` forbids extra fields. New durable-runs with old orion-mind is safe: the surprise list is empty today, so the removed required fields never appear. Old durable-runs with new orion-mind would fail the read (it still sends `source_p90`). **Deploy order: migration, then orion-durable-runs, then orion-mind.**
+- Compatibility notes: `HungerSurpriseV1` forbids extra fields. New durable-runs with old orion-mind is safe by construction, not just because the list is empty today: it still sends `source_p90` and `source_n = 0`, and the old mind reads n = 0 as "too little history", so it never wakes on a B0 row and never rejects the read. Old durable-runs with new orion-mind is also safe (both fields are accepted). A database without the migration costs only the `surprise_kind` field, not the chronicle. Order is still: migration, then orion-durable-runs, then orion-mind.
 
 ## Env/config changes
 
@@ -82,6 +86,19 @@ PYTHONPATH=. python orion/prime/evals/run_prime_hunger_replay.py   all checks PA
 Live read-only run of the new hunger SQL (12-01 08:33Z, last 24 h): 0 candidates; 298 rows skipped as not outcome surprisals.
 ```
 
+### After Orion's review (round 1)
+
+```text
+pytest services/orion-durable-runs/tests, ORION_ADMISSION_TEST_DSN on a throwaway postgres:16   1277 passed, 1 skipped
+  new: tests/test_prime_hunger_sql_postgres.py (2 tests, real Postgres) -- mutation: dropping the coalesce fails it
+pytest orion/prime/tests orion/temporal_self/tests   770 passed
+pytest services/orion-mind/tests/test_prime_hunger_loop.py   11 passed
+replay --weeks 6 (10-19..11-30): 77 over-bar rows, 77 reached hunger at least once, 0 died unseen; 538 of 12,097 reads
+  had a full cap. Wakes (upper bound): 77, 1.83 a day, 7.6% of the 24/day budget; busiest days 10-25 (11, hub.outreach.say),
+  10-27 (10, actions.journal.make), 11-26 (10, hub.retro_watch.look).
+live orion-mind env (docker inspect, read-only): PRIME_HUNGER_READ_SEC=300, PRIME_HUNGER_DAILY_BUDGET=24, PRIME_REFRACTORY_SEC=300
+```
+
 ## Docker/build/smoke checks
 
 ```text
@@ -96,6 +113,8 @@ Not run before merge. After merge: post-pull applies the migration, then rebuild
 - Finding: deploy-order skew between durable-runs and orion-mind (forbid model).
   - Fix: deploy order written above (durable-runs first is safe; the list is empty).
   - Evidence: the reviewer's trace through `prime_loop.py` `_read_hunger_inputs`.
+
+- Orion round 1 (8 questions): the PG test, the n_paths guard, truthful wording, wake share, lifetime reach, split skip counts, live cadence, and the deploy seam. Answers and commits are in session thread 03367676a364. Payload `act_id` / `signal_id` and removing the bridge fields land in Patch B (#4103).
 
 ## Restart required
 

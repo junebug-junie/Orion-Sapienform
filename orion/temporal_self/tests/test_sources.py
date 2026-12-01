@@ -212,3 +212,18 @@ def test_reducer_package_does_no_io():
                 continue
             assert not banned_imports.intersection(names), f"{path.name} imports I/O: {names}"
         assert "open(" not in text, f"{path.name} opens a file"
+
+
+def test_exceedance_surprisal_needs_enough_paths_to_be_an_estimate():
+    """Orion's review of #4086, question 2: with 0 paths a p of 0 that came true read -ln 1e-6 = 13.8 nats, past
+    Prime hunger's ln 10 bar. Below MIN_EXCEEDANCE_PATHS there is no surprisal at all; at live sizes nothing moves."""
+    import math
+
+    for n in (None, 0, 1, 4, S.MIN_EXCEEDANCE_PATHS - 1, "x"):
+        assert S.exceedance_surprisal(0.0, n, True) is None
+    assert S.exceedance_surprisal(0.0, 40, True) == pytest.approx(math.log(82))  # Jeffreys: (0 + 0.5) / 41
+    assert S.exceedance_surprisal(0.0, 40, False) == pytest.approx(-math.log(1 - 0.5 / 41))
+    row = {"exceedance_id": 7, "scored_at": datetime(2026, 12, 1, tzinfo=timezone.utc), "hit_raw": True,
+           "probability": 0.0, "n_paths": 0, "series_id": "s", "name": "n", "threshold": 1.0}
+    e = S.prediction_surprise(row)
+    assert e is not None and e.payload["surprise_nats"] is None

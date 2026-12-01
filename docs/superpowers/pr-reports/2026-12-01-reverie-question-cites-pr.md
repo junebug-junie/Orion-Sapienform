@@ -115,6 +115,8 @@ Orion's first review (thread 2f12a9e3ecc7), round 2 commit:
   - Fix: new refusal `open_texts_unreadable`; `open_texts` is now required.
 - Finding: replay HELD_SQL a hand copy; no loss measured.
   - Fix: test pins its WHERE clause to the server's NOW_HELD_SQL; replay counts dropped rows by kind; `--live-seed-cites` for post-deploy.
+- Finding (review subagent, round 2): a question that failed to save still posted its code cites; an unmapped code cite was dropped silently.
+  - Fix: persist failure posts only the model's cites (test `test_a_failed_persist_posts_only_the_models_cites`); unmapped cites are logged and the log counts what was posted.
 
 - Finding: refused questions (machinery_words, near_duplicate, open questions unreadable) still got seed-grounded cites.
   - Fix: seed-grounded cites are added only on the accepted path; the "open questions unreadable" refusal moved into `check_question` (`open_texts=None`); the replay counts only accepted rows.
@@ -138,7 +140,10 @@ scripts/safe_docker_build.sh orion-thought up -d   # from the clean primary main
 - Concern: held rows take up to 3 of reverie's 12 now seats, so a few unrelated salient rows drop out of reverie's view on reads with a match.
 - Mitigation: `ORION_REVERIE_NOW_HELD_ENABLED=false` restores the old read.
 - Concern: live path UNVERIFIED (not deployed).
-- Issues opened: #4089 (absence seeds cannot ground a cite), #4114 (hunger should ignore |seed: after #4097), #4115 (lost-bet grounding), #4116 (NOW_HELD_SQL Postgres test), #4117 (verify-live: >= 40% of accepted far_memory questions carry a |seed: cite over 7 days). Issues closed: none. Answers the rate finding on #3429 (left open).
+- Issues opened: #4089 (absence seeds cannot ground a cite), #4114 (hunger should ignore |seed: after #4097), #4115 (lost-bet grounding), #4116 (NOW_HELD_SQL Postgres test), #4117 (verify-live: >= 40% of accepted far_memory questions carry a |seed: cite over 7 days), #4118 (coverage counts |seed: cites as uses today).
+- Severity: low
+- Concern: until that ticket, the integration coverage report, the dig organs page and Inner Sky count code-written cites like model cites.
+- Mitigation: they are marked (`|seed:`) so the split is one SQL condition; `ORION_REVERIE_NOW_HELD_ENABLED=false` stops them. Issues closed: none. Answers the rate finding on #3429 (left open).
 
 ## PR link
 

@@ -244,10 +244,15 @@ async def record_reverie_now_use(cue: NowCue, question: ReverieQuestionV1) -> No
         # Code-written cites, one post per seed ref, citing_ref "<ref>|seed:<seed ref>" (the arc-use convention of
         # #4097), so every reader of experience_use can tell them from a cite the model made.
         by_ref: dict[str, list[str]] = {}
+        unmapped = 0
         for c in question.seed_cites:
             ref = next((r for r in cue.seed_refs_by_event.get(c, ()) if r in question.refs), None)
             if ref:
                 by_ref.setdefault(ref, []).append(c)
+            else:
+                unmapped += 1
+        if unmapped:
+            logger.warning("reverie_seed_cites_unmapped q=%s n=%d", question.question_id, unmapped)
         for ref, cites in by_ref.items():
             seeded = await post_now_use(cue.shown_id, cites, f"{base_ref}{SEED_CITE_MARK}{ref}"[:300],
                                         settings.reverie_now_fetch_timeout_sec,
@@ -256,8 +261,8 @@ async def record_reverie_now_use(cue: NowCue, question: ReverieQuestionV1) -> No
     except Exception as exc:  # noqa: BLE001
         logger.warning("reverie_now_use_failed q=%s err=%s", question.question_id, type(exc).__name__)
         return
-    logger.info("reverie_now_use q=%s shown_id=%s cited=%d seed_cites=%d stored=%d", question.question_id,
-                cue.shown_id, len(question.cites), len(question.seed_cites), stored)
+    logger.info("reverie_now_use q=%s shown_id=%s cited=%d seed_cites_posted=%d stored=%d", question.question_id,
+                cue.shown_id, len(question.cites), sum(len(v) for v in by_ref.values()), stored)
 
 
 # --- the question call --------------------------------------------------------------------------------
@@ -817,8 +822,10 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         model_id=model_id, created_at=gate_now, **fields,
     )
     if not await deps.persist(question):
-        # The model did answer: the now was read (#3498), even though the row could not be stored.
-        await deps.record_use(cue, question)
+        # The model did answer: the now was read (#3498), even though the row could not be stored. Only the model's
+        # own cites are posted: a code cite must point at a stored reverie_question row.
+        await deps.record_use(cue, question.model_copy(update={
+            "cites": [c for c in question.cites if c not in question.seed_cites], "seed_cites": []}))
         _count_skip("persist_failed", q=question_id)
         return None
 

@@ -438,6 +438,21 @@ def test_the_poll_holds_the_seed_refs_and_cites_the_shown_row_it_grew_from(clean
     assert f.persisted[0].seed_cites == ["e1"]  # code wrote it; the model named none
 
 
+def test_a_failed_persist_posts_only_the_models_cites(clean_state):
+    """#4090 review: a code cite must point at a stored row, so a question that failed to save posts none."""
+    answer = {"question": "Which kinds of turns do I call short that run long?", "why": "bets miss",
+              "refs": [REF], "cites": [], "none_reason": None}
+    f = Fake(answer=answer, now_seed={"e1": (REF,)})
+    deps = f.deps()
+
+    async def fail(q):
+        return False
+
+    deps.persist = fail
+    assert asyncio.run(clean_state.run_reverie_once(deps)) is None
+    assert f.uses == [("s1", [])]
+
+
 def test_engaged_arousal_writes_nothing(clean_state):
     f = Fake(level="engaged")
     assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and f.asked == 0

@@ -1,7 +1,7 @@
 ## Summary
 
 - Every hourly "will Juniper message Orion?" forecast now also stores `p_no_hub`: the same model, refit at the same hour from the same data, without the three Hub attention inputs.
-- The live grade (`GET :8132/reachable`) gains `hub_vs_no_hub`: all hours and cold hours, mean log loss, daily gap, its SE, and P(Hub inputs better). Only rows issued after deploy count.
+- The live grade (`GET :8132/reachable`) gains `hub_vs_no_hub`: all (the pre-registered bar), plus descriptive cold, hub-on and no-outreach-exposure subsets; mean log loss, daily gap, its SE, P(Hub inputs better), and the gap without tied hours. Only rows issued after deploy count.
 - Spill fix: both Hub windows now end 5 min before the hour ([h-20m, h-5m) and [h-65m, h-20m)). Typing that starts just before the hour no longer counts as "looking".
 - Bug fixed on the way: a 65-min window edge was converted to nanoseconds with `int()`, which landed 1 ns short and dropped the edge minute. It now rounds.
 - Spec records the 12-01 re-read (22 live days) and the replay with the spill fix.
@@ -23,7 +23,7 @@ orion-prediction only, plus one additive column. No bus, no consumer, no env.
 ## Files changed
 
 - `services/orion-prediction/app/reachable.py`: `p_no_hub` fit, `hub_vs_no_hub`, `HUB_GAP`/`HUB_REACH`, rounding fix.
-- `services/orion-prediction/app/store.py`: `p_no_hub` in REACHABLE_COLS and the boot column check.
+- `services/orion-prediction/app/store.py`: `p_no_hub` and `fit` in REACHABLE_COLS and the boot column check; `orion_outreach_times` (Orion's unsolicited messages, read-only).
 - `services/orion-sql-db/manual_migration_prediction_reachable_forecast_v2.sql`: `ADD COLUMN IF NOT EXISTS p_no_hub real`.
 - `services/orion-prediction/evals/run_reachable_replay_eval.py`: `hub_paired` reads the same `p_no_hub` the service stores.
 - `services/orion-prediction/tests/test_reachable.py`: window edges, spill, arm, grade tests.
@@ -49,23 +49,25 @@ orion-prediction only, plus one additive column. No bus, no consumer, no env.
 ## Tests run
 
 ```text
-cd services/orion-prediction && PYTHONPATH=../..:. python -m pytest tests/test_reachable.py -q   -> 31 passed
+cd services/orion-prediction && PYTHONPATH=../..:. python -m pytest tests/test_reachable.py -q   -> 34 passed
 write path: v1+v2 migrations on a throwaway Postgres container, insert_reachable + reachable_rows round-trip p_no_hub and fit (prediction image)
 full tests/ with the repo venv: 622 passed, 27 failed; the same 27 (test_backtest, test_causal,
 test_closet_heat_balance, test_events, test_heat_balance) fail identically on main with this venv.
 CI is the gate for those.
-scripts/apply_post_pull_migrations.py --dry-run v2.sql -> would apply (single transaction)
+scripts/apply_post_pull_migrations.py --dry-run v2.sql (both columns, 12-01 21:30Z) -> NOT APPLIED: column fit, column p_no_hub; would apply (single transaction, lock_timeout=10s)
 ```
 
 ## Evals run
 
 ```text
-evals/run_reachable_replay_eval.py --days 25 on live data, new code (read-only):
+evals/run_reachable_replay_eval.py --days 25 --until 2026-12-01T17:00:00+00:00 on live data (read-only):
  all hours vs base: gap -0.189, SE 0.053, P 0.9992; cold vs base: gap -0.042, SE 0.027, P 0.94
- hub_paired (11-11 07:00Z .. 12-01 11:00Z, 21 days, spill fix on):
-   all  (490 h): hub 0.340 vs no-hub 0.356, gap -0.019, SE 0.009, P(hub better) 0.97
-   cold (333 h): hub 0.249 vs no-hub 0.266, gap -0.019, SE 0.009, P 0.97
-   hub-on hours only (163): gap -0.019, SE 0.023, P 0.78
+ hub_paired = the live grade hub_vs_no_hub on full days from 11-11 07:00Z (20 days, 12-01 stub dropped):
+   all          (480 h): gap -0.015, SE 0.008, P(hub better) 0.96; untied -0.015, P 0.96
+   cold         (327 h): gap -0.015, SE 0.009, P 0.95
+   hub_on       (161 h): gap -0.031, SE 0.018, P 0.95
+   no_outreach  (345 h): gap -0.012, SE 0.008, P 0.92 (135 of 480 hours outreach-exposed)
+ fit_last_hour: bias -3.94 with Hub vs -3.18 without; hub_unknown -0.19 vs -0.98
  forecast() on live data with both fits: 0.05-0.06 s
  In-sample, so not the test. The live read is.
 ```
@@ -85,6 +87,13 @@ No build or deploy yet: deploy after merge.
 - Finding: `hub_vs_no_hub` showed a P(hub better) from day 2.
   - Fix: gap and P appear from 14 days with the arm (`HUB_MIN_DAYS`, the first pre-registered read) and at least one message hour; before that, counts only.
   - Evidence: `test_hub_vs_no_hub_reads_none_before_any_arm_row`.
+
+- Finding (Orion r2): the eval's own pairing kept the partial current day, so all/cold moved with the clock (-0.024 at 11Z, -0.019 at 17Z; same code at fe0ece419 and e564f0555 gave identical numbers at a fixed clock), and the hub_on quote came from a different subset window.
+  - Fix: `hub_paired` now calls `hub_vs_no_hub` itself; `--until` fixes the clock; `fit_last_hour` makes the coefficient read reproducible.
+  - Evidence: replay above, one computation for all four subsets.
+- Finding (Orion r2): subsets printed P from 2 of their own days; outreach split was prose only; ties diluted the gap.
+  - Fix: each subset needs its own 14 full days; `no_outreach` subset from `mark_outreach` (exposure window [h-65m, h+1h)); `gap_untied`.
+  - Evidence: `test_each_subset_needs_its_own_fourteen_days`, `test_outreach_exposure_window_reaches_back_with_the_hub_and_through_the_hour`, `test_no_outreach_subset_drops_exposed_hours_and_is_absent_when_unmarked`.
 
 ## Restart required
 

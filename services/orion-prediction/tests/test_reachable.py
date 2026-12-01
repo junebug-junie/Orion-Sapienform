@@ -362,6 +362,34 @@ def test_fallback_hours_are_counted_as_ties_and_the_row_says_why():
     assert "hub_lt15m" in f["coef"] and "hub_lt15m" not in f["coef_no_hub"]
     assert "hub_unknown" in f["coef_no_hub"] and "bias" in f["coef_no_hub"]
     assert R.forecast([], T0)["fit"]["arm"] == "prior"
+    # the same read without the tied hours, so their dilution is visible (Orion r2 q7)
+    assert v["all"]["gap_untied"]["gap_per_day"] is not None
+
+
+def test_each_subset_needs_its_own_fourteen_days():
+    msgs, hub = _hub_leads(45, seed=3)
+    few = [m for m in hub if m < T0 + timedelta(days=7 + 10)]     # the Hub ran only for 10 graded days
+    v = R.verdict(_replay_hub(msgs, few, 45))["hub_vs_no_hub"]
+    assert v["all"]["prob_better"] is not None and v["all"]["n_hours_hub_on"] >= R.HUB_MIN_ON_HOURS
+    assert v["hub_on"]["n_days"] < R.HUB_MIN_DAYS and v["hub_on"]["prob_better"] is None
+
+
+def test_outreach_exposure_window_reaches_back_with_the_hub_and_through_the_hour():
+    o = T0 + timedelta(days=3)
+    row = {"origin": o}
+    at = lambda m: R.mark_outreach([row], [o + timedelta(minutes=m)])[0]["outreach"]  # noqa: E731
+    assert at(-65) and at(0) and at(59)
+    assert not at(-66) and not at(60)
+
+
+def test_no_outreach_subset_drops_exposed_hours_and_is_absent_when_unmarked():
+    msgs, hub = _hub_leads(45, seed=3)
+    rows = _replay_hub(msgs, hub, 45)
+    assert R.verdict(rows)["hub_vs_no_hub"]["no_outreach"] is None
+    sent = [r["origin"] + timedelta(minutes=30) for r in rows[::5]]
+    v = R.verdict(R.mark_outreach(rows, sent))["hub_vs_no_hub"]
+    assert v["all"]["n_hours_outreach"] > 0
+    assert v["no_outreach"]["n_hours"] == v["all"]["n_hours"] - v["all"]["n_hours_outreach"]
 
 
 def test_base_rate_drift_at_sensor_start_is_not_credited_to_the_hub():
@@ -406,6 +434,9 @@ class _Store:
 
     def juniper_hub_since(self):
         return self.hub_since
+
+    def orion_outreach_times(self, start, end):
+        return []
 
     def reachable_exists(self, origin):
         return any(r["origin"] == origin for r in self.rows.values())

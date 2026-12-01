@@ -69,6 +69,10 @@ TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "call
 # Juniper's own messages to Orion: user turns outside Orion's own sessions (orion_journal, ...).
 # Checked 2026-11-10: chat_history_log's non-empty prompts agree with this to within 1 of 121 rows.
 JUNIPER_MESSAGE_SQL = "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'"
+# Orion's unsolicited messages to Juniper (endogenous outreach, curiosity, retro commentary): the hub stamps
+# client_meta.unsolicited = true (jsonb boolean; orion-hub outreach_provenance._meta_unsolicited).
+ORION_OUTREACH_SQL = ("role = 'assistant' AND (metadata->'client_meta'->>'unsolicited') = 'true' "
+                      "AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'")
 REACHABLE_COLS = ("forecast_id", "origin", "window_end", "issued_at", "model", "p", "p_state", "p_baseline", "served",
                   "hours_since", "state_bucket", "local_hour", "n_messages", "features", "settled_at", "happened",
                   "n_in_window", "p_no_hub", "fit")
@@ -869,6 +873,12 @@ class PostgresStore:
         hub_attention_minute is written by orion-hub (#3179); read-only here."""
         rows = self._all("SELECT DISTINCT minute AS t FROM hub_attention_minute WHERE minute >= %s AND minute < %s "
                          "ORDER BY minute", (start, end))
+        return [r["t"] for r in rows]
+
+    def orion_outreach_times(self, start: datetime, end: datetime) -> list[datetime]:
+        """Times of Orion's unsolicited messages to Juniper in ``[start, end)``, read-only."""
+        rows = self._all(f"SELECT timestamp AS t FROM chat_message WHERE {ORION_OUTREACH_SQL} "
+                         "AND timestamp >= %s AND timestamp < %s ORDER BY timestamp", (start, end))
         return [r["t"] for r in rows]
 
     def juniper_hub_since(self) -> datetime | None:

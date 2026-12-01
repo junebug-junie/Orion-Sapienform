@@ -137,6 +137,10 @@ HUB_MIN_DAYS = 14                            # the first pre-registered live rea
 HUB_MIN_ON_HOURS = 20                        # fewer hours with a looking input on: the Hub barely ran, no P
 FULL_DAY_HOURS = 20                          # a local day with fewer graded hours is a stub (deploy day, outage)
 HUB_WINDOW = "v2:[h-20m,h-5m),[h-65m,h-20m)" # stored per row: v1 rows (before #3945) used [h-15m,h),[h-60m,h-15m)
+# An hour is outreach-exposed when an unsolicited Orion message landed in [h - HUB_REACH, h + 1 h): far
+# enough back that a notification could have opened the Hub inside the looking windows, and through the
+# hour itself, where it could have drawn her reply. Exposure, not "her message was a reply", so dropping
+# these hours does not select on the outcome.
 COVERED_FRAC = 0.9                           # share of the prior 6 h the typing log must cover
 CALIBRATION_BINS = (0.0, 0.02, 0.05, 0.15, 0.4, 1.0)
 _HOUR_NS = 3_600_000_000_000
@@ -393,6 +397,17 @@ def _hub_on(r: dict) -> bool:
     return bool(f.get("hub_lt15m") or f.get("hub_15_60m"))
 
 
+def mark_outreach(rows: Sequence[dict], outreach: Sequence[datetime]) -> list[dict]:
+    """Each row with ``outreach`` set: True when an unsolicited Orion message landed in
+    [origin - HUB_REACH, origin + WINDOW)."""
+    ts = np.array(sorted(_ns(t) for t in outreach), dtype=np.int64)
+    out = []
+    for r in rows:
+        lo, hi = _ns(r["origin"] - HUB_REACH), _ns(r["origin"] + WINDOW)
+        out.append({**r, "outreach": bool(np.searchsorted(ts, hi) - np.searchsorted(ts, lo))})
+    return out
+
+
 def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
     """The served p (with the hub inputs) against p_no_hub on the same settled hours.
 
@@ -403,7 +418,10 @@ def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
     local day in nats (negative = the hub inputs help); prob_better = P(hub better). Gap and P appear
     only from HUB_MIN_DAYS days, with a message hour and HUB_MIN_ON_HOURS hub-on hours: a silent Hub
     sensor makes both arms converge and P drift to 0.5 for a reason that is not predictive value.
-    n_tied counts hours where the two arms are equal by construction (state fallback)."""
+    n_tied counts hours where the two arms are equal by construction (state fallback); gap_untied is the
+    same read without them, so their dilution shows. Each subset needs its own HUB_MIN_DAYS full days.
+    no_outreach drops outreach-exposed hours (mark_outreach); it is absent when rows were not marked.
+    Pre-registered (spec): only ``all`` carries the bar; cold, hub_on and no_outreach are descriptive."""
     paired = [r for r in rows if r.get("p_no_hub") is not None]
     per_day: dict = {}
     for r in paired:
@@ -411,6 +429,7 @@ def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
     full = [r for d, rs in per_day.items() if len(rs) >= FULL_DAY_HOURS for r in rs]
     n_on_all = sum(1 for r in full if _hub_on(r))
     per_day_full = {d for d, rs in per_day.items() if len(rs) >= FULL_DAY_HOURS}
+    marked = any("outreach" in r for r in full)
 
     def one(sub):
         hub, nohub = _day_means(sub, "p"), _day_means(sub, "p_no_hub")
@@ -418,17 +437,22 @@ def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
         ll = lambda key: float(np.mean([log_loss(r[key], r["happened"], P_CLIP) for r in sub])) if sub else None  # noqa: E731
         out = {"n_hours": len(sub), "n_days": len(days), "n_hours_with_message": sum(1 for r in sub if r["happened"]),
                "n_hours_hub_on": sum(1 for r in sub if _hub_on(r)), "n_tied": sum(1 for r in sub if r["p"] == r["p_no_hub"]),
+               "n_hours_outreach": sum(1 for r in sub if r.get("outreach")),
                "first_origin": min(r["origin"] for r in sub) if sub else None,
                "log_loss": {"hub": ll("p"), "no_hub": ll("p_no_hub")},
-               "gap_per_day": None, "gap_se": None, "prob_better": None}
-        if len(days) >= 2 and out["n_hours_with_message"] and len(per_day_full) >= HUB_MIN_DAYS \
-                and n_on_all >= HUB_MIN_ON_HOURS:
+               "gap_per_day": None, "gap_se": None, "prob_better": None, "gap_untied": None}
+        if len(days) >= HUB_MIN_DAYS and out["n_hours_with_message"] and n_on_all >= HUB_MIN_ON_HOURS:
             out.update(_gap(np.array([hub[d] for d in days]), np.array([nohub[d] for d in days])))
+            untied = [r for r in sub if r["p"] != r["p_no_hub"]]
+            uh, un = _day_means(untied, "p"), _day_means(untied, "p_no_hub")
+            ud = sorted(uh)
+            out["gap_untied"] = _gap(np.array([uh[d] for d in ud]), np.array([un[d] for d in ud])) if len(ud) >= 2 else None
         return out
 
     return {"n_partial_days_dropped": len(per_day) - len(per_day_full), "hub_window": HUB_WINDOW,
             "all": one(full), "cold": one([r for r in full if r["state_bucket"] >= COLD_BUCKET]),
-            "hub_on": one([r for r in full if _hub_on(r)])}
+            "hub_on": one([r for r in full if _hub_on(r)]),
+            "no_outreach": one([r for r in full if not r.get("outreach")]) if marked else None}
 
 
 def calibration(rows: Sequence[dict], key: str = "p") -> list[dict]:
@@ -473,7 +497,9 @@ class Reachable:
         self.last_pass: dict = {}
 
     def _verdict(self, now: datetime) -> dict:
-        return verdict(self.store.reachable_rows(now - timedelta(days=VERDICT_DAYS), settled_only=True))
+        since = now - timedelta(days=VERDICT_DAYS)
+        rows = self.store.reachable_rows(since, settled_only=True)
+        return verdict(mark_outreach(rows, self.store.orion_outreach_times(since - HUB_REACH, now)))
 
     def tick(self, now: datetime | None = None) -> dict:
         now = now or datetime.now(timezone.utc)

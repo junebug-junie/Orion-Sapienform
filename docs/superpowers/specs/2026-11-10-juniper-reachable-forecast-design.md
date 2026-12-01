@@ -232,13 +232,18 @@ Live grade from `GET :8132/reachable`, read 2026-12-01 10:53Z: 482 settled hours
   without the three Hub columns (`manual_migration_prediction_reachable_forecast_v2.sql`, nullable).
   When the served model falls back to the state model, `p_no_hub` falls back with it, so those hours
   grade as a true tie. When only the no-Hub fit fails, `p_no_hub` is NULL and the hour is left out.
+- The arm drops only the two looking inputs. `hub_unknown` stays in both: it is an era flag (1 before
+  the sensor, 0 at every live origin), and dropping it would credit any change in her message rate
+  since the summer to the Hub. Review caught this; with it dropped, the replay gap below was about twice
+  as large.
 - `verdict()["hub_vs_no_hub"]`: all and cold, mean log loss, daily gap (hub - no hub), SE, P(hub
-  better), first_origin. Only rows that carry `p_no_hub` count, so the clock starts at deploy.
+  better), first_origin. Only rows that carry `p_no_hub` count, so the clock starts at deploy. The gap
+  and P are shown from 14 days with the arm (`HUB_MIN_DAYS`); before that, only counts.
 - Spill fix (a) is live in the same patch: both Hub windows end 5 min before the origin,
   [h-20m, h-5m) and [h-65m, h-20m).
 - Replay with the spill fix, same origins with and without Hub inputs, 2026-11-11 07:00Z to 12-01
-  11:00Z (21 days, 484 hours): all hours gap -0.046, SE 0.021, P 0.98; cold hours (330) gap -0.041,
-  SE 0.015, P 0.994. These are in-sample for a rule Juniper chose after seeing Hub data, so they are not
+  11:00Z (21 days, 484 hours): all hours gap -0.024, SE 0.012, P 0.96; cold hours (330) gap -0.021,
+  SE 0.010, P 0.97. These are in-sample for a rule Juniper chose after seeing Hub data, so they are not
   the test. The test is the live read.
 - Read schedule (unchanged, pre-registered 2026-11-25): 14 and 28 live days after deploy; the 28-day
   read is final. P(hub better) below 0.5 on all hours means the Hub inputs may not be cited as helping.

@@ -295,8 +295,7 @@ def test_no_hub_arm_is_blind_to_hub_minutes_and_differs_from_served():
     origin = T0 + timedelta(days=61, hours=20)
     quiet = R.forecast(msgs, origin, hub=hub, hub_since=T0)
     looking = R.forecast(msgs, origin, hub=hub + [origin - timedelta(minutes=10)], hub_since=T0)
-    no_sensor = R.forecast(msgs, origin, hub=(), hub_since=None)
-    assert quiet["p_no_hub"] == looking["p_no_hub"] == no_sensor["p_no_hub"]
+    assert quiet["p_no_hub"] == looking["p_no_hub"]
     assert looking["p"] > 3 * looking["p_no_hub"]
     assert 0 < quiet["p_no_hub"] < 1
 
@@ -331,9 +330,27 @@ def test_hub_vs_no_hub_grades_a_planted_hub_signal_and_skips_rows_without_the_ar
     assert v2["all"]["first_origin"] == rows[300]["origin"]
 
 
+def test_base_rate_drift_at_sensor_start_is_not_credited_to_the_hub():
+    # summer 2 %/h, then 10 %/h from the day the sensor starts, and no Hub minute ever: the Hub cannot
+    # have helped, so the arm must tie (review 2026-12-01)
+    rng = np.random.default_rng(7)
+    since = T0 + timedelta(days=40)
+    msgs = sorted(T0 + timedelta(hours=h, minutes=10) for h in range(24 * 60)
+                  if rng.random() < (0.10 if T0 + timedelta(hours=h) >= since else 0.02))
+    rows = []
+    for h in range(24 * 41, 24 * 60):
+        o = T0 + timedelta(hours=h)
+        rows.append({**R.forecast(msgs, o, hub=(), hub_since=since), "happened": R.outcome(msgs, o)[0]})
+    assert all(abs(r["p"] - r["p_no_hub"]) < 1e-6 for r in rows)
+
+
 def test_hub_vs_no_hub_reads_none_before_any_arm_row():
     v = R.verdict([{**r, "p_no_hub": None} for r in _replay(_bursty(25), 25)])["hub_vs_no_hub"]
     assert v["all"]["n_hours"] == 0 and v["all"]["prob_better"] is None
+    # fewer than HUB_MIN_DAYS days with the arm: counts shown, no P
+    rows = _replay(_bursty(15), 15)
+    early = R.verdict(rows)["hub_vs_no_hub"]["all"]
+    assert early["n_days"] < R.HUB_MIN_DAYS and early["n_hours"] == len(rows) and early["prob_better"] is None
 
 
 class _Store:

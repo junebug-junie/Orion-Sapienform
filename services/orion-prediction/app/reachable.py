@@ -56,7 +56,7 @@ model wins each of them by a hair, and the sign test calls that significant even
 is worse (seen in the replay). The paired test is on the mean.
 
 Hub arm (#3945): every forecast also stores p_no_hub, the same model refit at the same origin without the
-three hub columns. verdict()["hub_vs_no_hub"] grades the served p against it on the same hours (all and
+two Hub looking columns (hub_unknown, an era flag, stays in both). verdict()["hub_vs_no_hub"] grades the served p against it on the same hours (all and
 cold). Pre-registered bar (2026-11-25): read at 14 and 28 live days after deploy, the 28-day read is
 final; live P(hub better) below 0.5 on all hours means the Hub inputs may not be cited as helping. They
 stay in either way: they are Juniper's prior.
@@ -127,8 +127,13 @@ HUB_GAP = timedelta(minutes=5)               # both hub windows end at h - 5 min
 HUB_RECENT = timedelta(minutes=15)           # hub_lt15m: an attended minute in [h - 20 min, h - 5 min)
 HUB_BACK = timedelta(minutes=60)             # hub_15_60m: in [h - 65 min, h - 20 min) and not in the nearer window
 HUB_REACH = HUB_GAP + HUB_BACK               # how far before the origin the hub inputs look
-HUB_FEATURES = ("hub_lt15m", "hub_15_60m", "hub_unknown")
-_NO_HUB = np.array([f not in HUB_FEATURES for f in FEATURES])
+# The no-Hub arm drops the two looking inputs only. hub_unknown stays: it is an era flag (1 before the
+# sensor, 0 at every live origin), not a Hub reading, and dropping it would credit any base-rate drift
+# between the eras to the Hub (review 2026-12-01: a synthetic 2% -> 10% step with no Hub minutes at all
+# read P(hub better) 0.996 with it dropped, an exact tie with it kept).
+HUB_LOOKING = ("hub_lt15m", "hub_15_60m")
+_NO_HUB = np.array([f not in HUB_LOOKING for f in FEATURES])
+HUB_MIN_DAYS = 14                            # the first pre-registered live read (#3945); none shown before
 COVERED_FRAC = 0.9                           # share of the prior 6 h the typing log must cover
 CALIBRATION_BINS = (0.0, 0.02, 0.05, 0.15, 0.4, 1.0)
 _HOUR_NS = 3_600_000_000_000
@@ -320,7 +325,7 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     if beta is None:
         return {**out, **fallback}
     p = float(expit(beta[0] + x0 @ beta[1:]))
-    # The no-Hub arm (#3945): the same rows, weights and priors, without the three hub columns. When
+    # The no-Hub arm (#3945): the same rows, weights and priors, without the two Hub looking columns. When
     # its own fit fails it reads None, never the served p: a copy would grade as a tie.
     b2 = fit_logit(X[known][:, _NO_HUB], y[known], w[known], _PRIOR_MEAN[_NO_HUB], _PRIOR_STRENGTH[_NO_HUB])
     p_no_hub = None if b2 is None else float(expit(b2[0] + x0[_NO_HUB] @ b2[1:]))
@@ -388,7 +393,7 @@ def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
                "first_origin": min(r["origin"] for r in sub) if sub else None,
                "log_loss": {"hub": ll("p"), "no_hub": ll("p_no_hub")},
                "gap_per_day": None, "gap_se": None, "prob_better": None}
-        if len(days) >= 2:
+        if len(days) >= HUB_MIN_DAYS and out["n_hours_with_message"]:
             out.update(_gap(np.array([hub[d] for d in days]), np.array([nohub[d] for d in days])))
         return out
 

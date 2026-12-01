@@ -43,7 +43,7 @@ import json
 import logging
 from collections import Counter
 from contextlib import suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 from uuid import uuid4
@@ -108,6 +108,7 @@ REVERIE_QUESTION_MAX_TOKENS = 1024
 FOCUS_RPC_TIMEOUT_SEC = 10.0
 FOCUS_INVOCATION_CONTEXT = "reverie"
 LIVED_MEMORY_COLLECTION = "orion_lived_memory"
+SELF_BET_BIN_PREFIX = "self_bet_bin:"  # reverie_seeds.lost_bet_seeds: self_bet_bin:<faculty>:<span>
 
 
 class ReverieLlmUnavailable(RuntimeError):
@@ -162,23 +163,59 @@ class NowCue:
     shown_id: str | None = None
     shown_event_ids: tuple[str, ...] = ()
     reason: str | None = None
+    # Shown event id -> the seed refs that row is about, by the server's exact id match (``held_refs``, #3783),
+    # mapped back through seed_held_refs. Only these rows can become a seed-grounded cite (check_question).
+    seed_refs_by_event: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
 
 
-async def build_reverie_now_cue(correlation_id: str, *, run_ref: str) -> NowCue:
-    """GET /temporal-self/now?organ=reverie, rendered. Off, unreachable or slow -> the seed alone, logged
-    ``reverie_now_unavailable``. Never raises."""
+def seed_held_refs(seed_refs: Sequence[str]) -> dict[str, str]:
+    """The refs reverie holds when it reads the now (``held=``), each mapped to the seed ref it stands for. Pure.
+
+    Every seed ref holds itself: the server matches it exactly against a row's own ids (event id, source ref,
+    correlation id, subject ref, related refs), and its long tail id too (``episode_memory:<uuid>`` matches the
+    ``memory_episode`` row of that memory and a dream day that names it). A lost bet's ref
+    (``self_bet_bin:<faculty>:<span>``) also holds ``faculty:<faculty>``: the self-monitor's status change of that
+    same faculty carries it as its subject. Nothing else: no text, no word list."""
+    out: dict[str, str] = {}
+    for raw in seed_refs:
+        ref = str(raw or "").strip()
+        if not ref:
+            continue
+        out.setdefault(ref, ref)
+        if ref.startswith(SELF_BET_BIN_PREFIX):
+            faculty = ref[len(SELF_BET_BIN_PREFIX):].rsplit(":", 1)[0].strip()
+            if faculty and faculty != ref[len(SELF_BET_BIN_PREFIX):]:
+                out.setdefault(f"faculty:{faculty}", ref)
+    return out
+
+
+def seed_refs_by_event(items: Sequence[Any], held_map: Mapping[str, str]) -> dict[str, tuple[str, ...]]:
+    """Shown event id -> the seed refs it is about, from each item's server-written ``held_refs``, in shown order."""
+    out: dict[str, tuple[str, ...]] = {}
+    for item in items:
+        refs = tuple(dict.fromkeys(held_map[h] for h in (getattr(item, "held_refs", None) or []) if h in held_map))
+        if refs:
+            out[str(item.event_id)] = refs
+    return out
+
+
+async def build_reverie_now_cue(correlation_id: str, *, run_ref: str, seed_refs: Sequence[str] = ()) -> NowCue:
+    """GET /temporal-self/now?organ=reverie (holding the seed's refs, ORION_REVERIE_NOW_HELD_ENABLED), rendered.
+    Off, unreachable or slow -> the seed alone, logged ``reverie_now_unavailable``. Never raises."""
     if not settings.reverie_now_enabled:
         return NowCue(reason="disabled")
     try:
         from .temporal_self_cue import REVERIE_ORGAN, fetch_now_bounded, render_now_block
 
+        held_map = seed_held_refs(seed_refs) if settings.reverie_now_held_enabled else {}
         read = await fetch_now_bounded(settings.reverie_now_fetch_timeout_sec, organ=REVERIE_ORGAN,
-                                       run_ref=run_ref, correlation_id=correlation_id)
+                                       run_ref=run_ref, correlation_id=correlation_id, held=list(held_map))
         if read.ok and read.now is not None:
             cue = NowCue(now_block=render_now_block(read.now), shown_id=read.now.shown_id,
-                         shown_event_ids=tuple(i.event_id for i in read.now.items))
-            logger.info("reverie_now corr=%s shown_id=%s items=%d", correlation_id, cue.shown_id,
-                        len(cue.shown_event_ids))
+                         shown_event_ids=tuple(i.event_id for i in read.now.items),
+                         seed_refs_by_event=seed_refs_by_event(read.now.items, held_map))
+            logger.info("reverie_now corr=%s shown_id=%s items=%d about_seed=%d", correlation_id, cue.shown_id,
+                        len(cue.shown_event_ids), len(cue.seed_refs_by_event))
             return cue
         reason = read.reason
     except Exception as exc:  # noqa: BLE001 -- a reverie must never fail on this read
@@ -202,8 +239,9 @@ async def record_reverie_now_use(cue: NowCue, question: ReverieQuestionV1) -> No
         logger.warning("reverie_now_use_failed q=%s err=%s", question.question_id, type(exc).__name__)
         return
     if result is not None:
-        logger.info("reverie_now_use q=%s shown_id=%s cited=%d stored=%d", question.question_id, cue.shown_id,
-                    len(question.cites), len(result.get("uses") or []))
+        grounded = sum(1 for c in question.cites if c in cue.seed_refs_by_event)
+        logger.info("reverie_now_use q=%s shown_id=%s cited=%d seed_grounded=%d stored=%d", question.question_id,
+                    cue.shown_id, len(question.cites), grounded, len(result.get("uses") or []))
 
 
 # --- the question call --------------------------------------------------------------------------------
@@ -275,9 +313,16 @@ def check_question(
     seed: ReverieSeedV1,
     now_event_ids: Sequence[str] = (),
     open_texts: Sequence[str] = (),
+    now_seed_refs: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Code's check of the model's answer (pure). Returns the ReverieQuestionV1 fields it decides:
     question, why, refs, cites, none_reason, refused_reason, refused_detail.
+
+    Cites are of two grounded kinds, both only ever ids the now showed: ids the model named, and (once the
+    question's refs pass the seed check) the shown rows the server matched to one of those refs by exact id
+    (``now_seed_refs``: shown event id -> seed refs, NowCue.seed_refs_by_event). The question grew from that
+    material, so it grew from the experience the material is. A seed ref the question does not name cites nothing;
+    no question, no seed-grounded cite. Seed-grounded first, then the model's, at most MAX_EXPERIENCE_CITES.
 
     Refusals, in order: unparseable; too_long; no_refs / ref_not_in_seed; machinery_words (the structural
     vocabulary check orion/reverie/semantic_lift.py infra_vocabulary_hit); near_duplicate (word-set Jaccard
@@ -316,6 +361,7 @@ def check_question(
         out["refused_reason"], out["refused_detail"] = "ref_not_in_seed", ", ".join(stray)[:300]
         return out
     out["refs"] = list(dict.fromkeys(refs))
+    out["cites"] = merge_cites(seed_grounded_cites(out["refs"], now_seed_refs or {}, now_event_ids), out["cites"])
     if infra_vocabulary_hit(f"{question} {why or ''}"):
         out["refused_reason"] = "machinery_words"
         return out
@@ -324,6 +370,18 @@ def check_question(
         out["refused_reason"], out["refused_detail"] = "near_duplicate", dup[:300]
         return out
     return out
+
+
+def seed_grounded_cites(question_refs: Sequence[str], now_seed_refs: Mapping[str, Sequence[str]],
+                        shown_event_ids: Sequence[str]) -> list[str]:
+    """Shown event ids the server matched to a seed ref the question names, in shown order. Pure."""
+    named = set(question_refs)
+    shown = set(shown_event_ids)
+    return [eid for eid, srefs in now_seed_refs.items() if eid in shown and named.intersection(srefs)]
+
+
+def merge_cites(first: Sequence[str], then: Sequence[str]) -> list[str]:
+    return list(dict.fromkeys([*first, *then]))[:MAX_EXPERIENCE_CITES]
 
 
 async def ask_model(
@@ -431,7 +489,8 @@ class ReverieDeps:
     seed_state: Callable[[], Awaitable[dict[str, Any]]]
     seed_readers: Mapping[str, SeedReader]
     open_texts: Callable[[], Awaitable[list[str]]]
-    now_cue: Callable[[str, str], Awaitable[NowCue]]
+    now_cue: Callable[[str, str, Sequence[str]], Awaitable[NowCue]]
+    # (correlation_id, run_ref, seed refs) -> the now read, holding the seed's refs
     # (seed, correlation_id, now_block, thread continuation or None)
     ask: Callable[[ReverieSeedV1, str, str, ThreadContinuation | None], Awaitable[tuple[Any, str | None]]]
     persist: Callable[[ReverieQuestionV1], Awaitable[bool]]
@@ -709,7 +768,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         seed, thread_id = picked
 
     question_id, correlation_id = str(uuid4()), str(uuid4())
-    cue = await deps.now_cue(correlation_id, f"reverie_question:{question_id}")
+    cue = await deps.now_cue(correlation_id, f"reverie_question:{question_id}", tuple(seed.refs))
     try:
         raw, model_id = await deps.ask(seed, correlation_id, cue.now_block, thread)
     except ReverieLlmUnavailable as exc:
@@ -725,7 +784,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         logger.warning("reverie_open_texts_unreadable err=%s; question refused as unchecked", type(exc).__name__)
         open_texts = None
     fields = check_question(parse_model_answer(raw), seed=seed, now_event_ids=cue.shown_event_ids,
-                            open_texts=open_texts or [])
+                            open_texts=open_texts or [], now_seed_refs=cue.seed_refs_by_event)
     if open_texts is None and fields.get("question") and not fields.get("refused_reason"):
         fields["refused_reason"], fields["refused_detail"] = "near_duplicate", "open questions unreadable; unchecked"
     question = ReverieQuestionV1(
@@ -830,7 +889,7 @@ def live_deps(bus: OrionBusAsync) -> ReverieDeps:
         seed_state=lambda: asyncio.to_thread(store.load_reverie_seed_state, lapse),
         seed_readers=SEED_READERS,
         open_texts=lambda: asyncio.to_thread(store.load_open_question_texts, lapse),
-        now_cue=lambda corr, run_ref: build_reverie_now_cue(corr, run_ref=run_ref),
+        now_cue=lambda corr, run_ref, refs: build_reverie_now_cue(corr, run_ref=run_ref, seed_refs=refs),
         ask=ask,
         persist=lambda q: asyncio.to_thread(store.persist_reverie_question, q),
         focus_routes_24h=lambda: asyncio.to_thread(store.count_reverie_focus_routes_24h),

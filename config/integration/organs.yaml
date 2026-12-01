@@ -33,7 +33,8 @@ organs:
     # 2026-11-24; their adapters and readers are deleted). They stay listed only because history rows in
     # temporal_self_event still carry them and must keep their organ (the now's per-organ split; the
     # registry has no exemption form for TemporalSourceKind). Each reverie reads the now (app/reverie.py via
-    # app/temporal_self_cue.py) and records its cites (#3499).
+    # app/temporal_self_cue.py) and records its cites (#3499). The read holds the seed's refs (held=, #3783;
+    # app/reverie.py seed_held_refs) so a question cites the shown experience its material is (rate finding, #3429).
     temporal_sources: [reverie_question, reverie_chain, expectation_verdict]
     families: [thought.reverie]
     reads_now: services/orion-thought/app/temporal_self_cue.py

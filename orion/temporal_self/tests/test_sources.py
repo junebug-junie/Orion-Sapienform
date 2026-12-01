@@ -120,6 +120,21 @@ def test_action_outcome_reads_act_rows_only():
     assert S.action_outcome({"id": 4, "observed_at": T, "claim_upheld": True, "dispatch_kind": "act:look"})
 
 
+def test_act_carrying_kinds_copy_surprise_kind_only_when_the_row_has_one():
+    """B0: the act close's surprise_kind rides in the payload (hunger reads only 'surprisal'); a row written before
+    the column has none, and its payload stays byte-identical."""
+    act = {"act_id": "a1", "opened_at": T, "closed_at": T, "outcome_value": 1.0, "surprise_nats": 0.36,
+           "object_ref": "intention:c1", "outcome_note": "carried"}
+    builders = [
+        lambda r: S.action_outcome({"id": 9, "observed_at": T, "claim_upheld": True, "dispatch_kind": "act:make", **r}),
+        S.reading_turn, S.prime_thought, S.intention_close]
+    for build in builders:
+        old = build(dict(act))
+        assert "surprise_kind" not in old.payload
+        assert build({**act, "surprise_kind": None}).payload == old.payload
+        assert build({**act, "surprise_kind": "surprisal"}).payload == {**old.payload, "surprise_kind": "surprisal"}
+
+
 def test_event_ids_are_deterministic_and_validated():
     e = S.field_dominance_run({"run_id": "r", "target_id": "x", "started_at": T, "ended_at": T, "tick_count": 3,
                                "min_streak_at_run": 3})

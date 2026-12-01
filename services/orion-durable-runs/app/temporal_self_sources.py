@@ -123,11 +123,13 @@ FROM dream_hypothesis WHERE created_at >= %(lo)s AND created_at < %(hi)s
     # cooling world act's ``self_regulate`` rows. The dispatch ladder's own kinds (summarize, maintain,
     # inspect) stopped with dispatch; reading a kind that cannot arrive any more is a dead source.
     SourceQuery("action_outcome", """
-SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats
+SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats,
+  surprise_kind
 FROM substrate_action_outcomes WHERE observed_at >= %(lo)s AND observed_at < %(hi)s
   AND (dispatch_kind LIKE 'act:%%' OR dispatch_kind = 'self_regulate')
 UNION ALL
-SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats
+SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats,
+  surprise_kind
 FROM substrate_action_outcomes WHERE observed_at IS NULL AND created_at >= %(lo)s AND created_at < %(hi)s
   AND (dispatch_kind LIKE 'act:%%' OR dispatch_kind = 'self_regulate')
 """),
@@ -292,7 +294,7 @@ WHERE status = 'closed' AND closed_at >= %(lo)s AND closed_at < %(hi)s AND strea
     # The seed title joins by the seed id ('reading:<uuid>') or a digest seed's request id.
     SourceQuery("reading_turn", """
 SELECT a.act_id, a.object_ref, a.correlation_id, a.opened_at, a.closed_at, a.outcome_value, a.outcome_note,
-  a.surprise_nats, s.title AS seed_title
+  a.surprise_nats, a.surprise_kind, s.title AS seed_title
 FROM grammar_acts a LEFT JOIN LATERAL (
   SELECT title FROM world_pulse_read_seed s
   WHERE s.seed_id = 'reading:' || a.correlation_id OR s.request_id::text = a.correlation_id
@@ -327,7 +329,8 @@ FROM dream_day WHERE created_at >= %(lo)s AND created_at < %(hi)s
     # A Prime thought: a closed prime/infer act, available at closed_at. Most close in seconds; one
     # closed 2.3 days late (live, to 11-15), so opened_at is widened by three days.
     SourceQuery("prime_thought", """
-SELECT act_id, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note, surprise_nats
+SELECT act_id, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note, surprise_nats,
+  surprise_kind
 FROM grammar_acts
 WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
   AND closed_at >= %(lo)s::timestamptz + interval '3 days' AND closed_at < %(hi)s
@@ -345,7 +348,7 @@ FROM reverie_question WHERE created_at >= %(lo)s AND created_at < %(hi)s
     # durable_run:intention-<concern_id>) rides along when one ran (a refused order has none).
     SourceQuery("intention_close", """
 SELECT a.act_id, a.object_ref, a.trace_id, a.correlation_id, a.opened_at, a.closed_at, a.outcome_value,
-  a.outcome_note, a.surprise_nats, r.act_id AS run_act_id, r.outcome_note AS run_outcome_note
+  a.outcome_note, a.surprise_nats, a.surprise_kind, r.act_id AS run_act_id, r.outcome_note AS run_outcome_note
 FROM grammar_acts a LEFT JOIN LATERAL (
   SELECT act_id, outcome_note FROM grammar_acts r
   WHERE r.verb = 'make' AND r.opened_at >= a.opened_at AND r.opened_at <= a.closed_at AND r.actor = 'durable.intention'

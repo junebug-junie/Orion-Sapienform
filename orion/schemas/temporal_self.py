@@ -684,8 +684,8 @@ HUNGER_PROMPT_CAP = 240
 
 
 class HungerSurpriseV1(_Forbid):
-    """One experience of another organ whose ``surprise_nats`` is strictly above its own source kind's
-    30-day 90th percentile, and that no organ has cited (``experience_use``)."""
+    """One experience of another organ that no organ has cited (``experience_use``), whose ``surprise_nats`` is an
+    outcome surprisal (orion.prime.hunger.is_outcome_surprisal) of at least ln 10 (shared bet primitives B0)."""
 
     event_id: str
     organ: str
@@ -693,8 +693,6 @@ class HungerSurpriseV1(_Forbid):
     label: str = Field(default="", max_length=NOW_LABEL_MAX)
     occurred_at: AwareDatetime
     surprise_nats: float = Field(ge=0.0)
-    source_p90: float = Field(ge=0.0)  # the kind's 90th percentile over the 30 days before as_of
-    source_n: int = Field(ge=0)  # how many of the kind's events carried surprise_nats in those 30 days
 
 
 class HungerJuniperV1(_Forbid):

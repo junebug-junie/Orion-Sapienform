@@ -377,24 +377,30 @@ SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.related_r
 FROM temporal_self_event e
 WHERE e.event_id = ANY(%(ids)s) AND e.source_kind <> ALL(%(own)s)
 """
-# Prime hunger's surprise need: other organs' experiences in (lo, as_of] whose surprisal is strictly above their
-# own kind's 90th percentile over (hist_lo, as_of], and that no organ has cited.
-HUNGER_SURPRISES_SQL = """
-WITH hist AS (
-  SELECT source_kind, percentile_cont(0.9) WITHIN GROUP (ORDER BY surprise_nats) AS p90, count(*) AS n
-  FROM temporal_self_event
-  WHERE surprise_nats IS NOT NULL AND occurred_at > %(hist_lo)s AND occurred_at <= %(as_of)s
-  GROUP BY source_kind
-)
-SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats,
-  h.p90, h.n
-FROM temporal_self_event e JOIN hist h USING (source_kind)
-WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats > h.p90
-  AND e.source_kind <> ALL(%(own)s)
+# Prime hunger's surprise need (shared bet primitives B0): other organs' uncited experiences in (lo, as_of] whose
+# surprise is an outcome surprisal (a kind in %(outcome_kinds)s, or payload surprise_kind = 'surprisal';
+# orion.prime.hunger.is_outcome_surprisal) of at least %(bar)s nats (ln 10). The two-pass cap runs in Python
+# (orion.prime.hunger.pick_surprises); %(scan)s only bounds the read. skipped: rows in the window that carry surprise
+# but are not outcome surprisals (KL act closes, the cooling act), counted for the log line, never read.
+_HUNGER_OUTCOME = "(e.source_kind = ANY(%(outcome_kinds)s) OR e.payload_json->>'surprise_kind' = 'surprisal')"
+# orion.prime.hunger.is_own_thought_act: Prime's own thought act (action_outcome act:infer by prime) never wakes it.
+_HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome' AND e.payload_json->>'dispatch_kind' = 'act:infer'"
+                       " AND e.payload_json->>'target_id' = 'prime')")
+HUNGER_SURPRISES_SQL = f"""
+SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
+FROM temporal_self_event e
+WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
+  AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
   AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id)
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
-LIMIT %(cap)s
+LIMIT %(scan)s
 """
+HUNGER_SKIPPED_SQL = f"""
+SELECT count(*) AS n FROM temporal_self_event e
+WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats IS NOT NULL
+  AND e.source_kind <> ALL(%(own)s) AND NOT {_HUNGER_OUTCOME}
+"""
+HUNGER_SCAN_LIMIT = 500
 # Prime hunger's connection need: Juniper's own messages to Orion in Hub (chat_history_log.created_at is UTC
 # without a zone, as the chronicle's chat_turn source reads it).
 HUNGER_JUNIPER_SQL = """
@@ -498,21 +504,25 @@ class ExperienceStore:
             rows = await (await conn.execute(NOW_BY_ID_SQL, {"ids": ids, "own": sorted(own_kinds)})).fetchall()
         return [_now_row(r) for r in rows]
 
-    async def hunger_inputs(self, *, lo: datetime, hist_lo: datetime, as_of: datetime, own_kinds: Iterable[str],
-                            cap: int, juniper_lo: datetime) -> tuple[list[dict], list[dict], Optional[str]]:
-        """(surprise rows, Juniper's messages oldest first, the last message's chat_turn event id). Read only."""
+    async def hunger_inputs(self, *, lo: datetime, as_of: datetime, own_kinds: Iterable[str], bar: float,
+                            outcome_kinds: Iterable[str], juniper_lo: datetime
+                            ) -> tuple[list[dict], int, list[dict], Optional[str]]:
+        """(qualifying surprise rows by s, largest first, uncapped; rows skipped as not outcome surprisals;
+        Juniper's messages oldest first; the last message's chat_turn event id). Read only."""
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 await conn.execute("SET TRANSACTION READ ONLY")
                 await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
-                surprises = await (await conn.execute(HUNGER_SURPRISES_SQL, {
-                    "lo": lo, "hist_lo": hist_lo, "as_of": as_of, "own": sorted(own_kinds), "cap": cap})).fetchall()
+                args = {"lo": lo, "as_of": as_of, "own": sorted(own_kinds), "bar": float(bar),
+                        "outcome_kinds": sorted(outcome_kinds), "scan": HUNGER_SCAN_LIMIT}
+                surprises = await (await conn.execute(HUNGER_SURPRISES_SQL, args)).fetchall()
+                skipped = (await (await conn.execute(HUNGER_SKIPPED_SQL, args)).fetchone())["n"]
                 msgs = await (await conn.execute(HUNGER_JUNIPER_SQL, {"lo": juniper_lo})).fetchall()
                 event_id = None
                 if msgs:
                     row = await (await conn.execute(HUNGER_CHAT_EVENT_SQL, {"ref": str(msgs[-1]["id"])})).fetchone()
                     event_id = row["event_id"] if row else None
-        return [dict(r) for r in surprises], [dict(r) for r in msgs], event_id
+        return [dict(r) for r in surprises], int(skipped or 0), [dict(r) for r in msgs], event_id
 
     async def insert_shown(self, *, shown_id: str, reader_organ: str, reader_run_ref: Optional[str],
                            event_ids: list[str], since: datetime, shown_at: datetime,

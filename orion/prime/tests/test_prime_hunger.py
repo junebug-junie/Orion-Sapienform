@@ -33,9 +33,9 @@ def juniper(gaps_h, *, last_ago, now=T):
     return {"message_times": times, "last_chat_id": "c1", "last_prompt": "are you there?", "last_event_id": "chat_turn:c1"}
 
 
-def surprise(nats, p90=0.0123, n=138, eid="prediction_surprise:x"):
+def surprise(nats, eid="prediction_surprise:x"):
     return {"event_id": eid, "organ": "prediction", "source_kind": "prediction_surprise", "label": "forecast crossed",
-            "surprise_nats": nats, "source_p90": p90, "source_n": n}
+            "surprise_nats": nats}
 
 
 # --- rest point 0 ---------------------------------------------------------------------------------------------
@@ -45,8 +45,8 @@ def test_every_drive_is_zero_at_rest():
     # horizon: a concern kept just now
     assert hg.horizon_needs(PrimeStateV1(concerns=[concern()]), T) == []
     assert hg.horizon_drive(timedelta(0), CONCERN_TTL) == 0.0
-    # surprise: the live calm shape -- every prediction_surprise row at the same 0.0123 nats (its own p90)
-    assert hg.surprise_drive(0.0123, 0.0123, 138) == 0.0
+    # surprise: the live calm shape -- every prediction_surprise row at the same 0.0123 nats
+    assert hg.surprise_drive(0.0123) == 0.0
     # connection: she wrote 30 minutes ago (a pause inside a conversation, not a gap between them)
     assert hg.connection_drive(juniper([12.0] * 30, last_ago=timedelta(minutes=30))["message_times"], T) == 0.0
     # and nothing at all wakes Prime
@@ -97,15 +97,62 @@ def test_horizon_uses_the_promise_ttl_and_the_adapter_deadline_and_skips_settled
     assert hg.horizon_needs(PrimeStateV1(concerns=[old.model_copy(update={"graded": "settled"})]), T) == []
 
 
-def test_surprise_needs_above_its_own_p90_and_at_least_ln2_and_enough_history():
-    assert hg.surprise_drive(math.log(2), 0.0123, 138) == pytest.approx(0.5)
-    assert hg.surprise_drive(0.22, 0.0022, 61) == 0.0  # live max action_outcome 7 days: above p90, under ln 2
-    assert hg.surprise_drive(4.2, 0.0123, 19) == 0.0  # under 20 past events: no reference
-    assert hg.surprise_drive(4.2, 5.0, 138) == 0.0  # not above its own source's usual
-    assert hg.surprise_drive(4.2, 0.0123, 138) == pytest.approx(1 - math.exp(-4.2))
+def test_surprise_needs_one_fixed_bar_of_ln10_and_no_history():
+    """B0: one calm bar for every kind, s >= ln 10 (a stated chance of 10% or less). No p90, no history minimum."""
+    assert hg.SURPRISE_BAR_NATS == pytest.approx(math.log(10))
+    assert hg.surprise_drive(math.log(10)) == pytest.approx(0.9)
+    assert hg.surprise_drive(math.log(10) - 1e-9) == 0.0
+    assert hg.surprise_drive(math.log(2)) == 0.0  # the old ln 2 floor no longer wakes Prime
+    assert hg.surprise_drive(0.286) == 0.0  # live max action_outcome surprise over 30 days (KL)
+    assert hg.surprise_drive(float("nan")) == 0.0 and hg.surprise_drive(float("inf")) == 0.0
+    assert hg.surprise_drive(4.2) == pytest.approx(1 - math.exp(-4.2))
     [n] = hg.compute_needs(PrimeStateV1(), T, {"surprises": [surprise(4.2)]})
     assert n.name == "surprise" and n.experience_id == "prediction_surprise:x"
-    assert "[experience:prediction_surprise:x]" in n.content
+    assert "[experience:prediction_surprise:x]" in n.content and "stated chance of 1.5%" in n.content
+    assert hg.compute_needs(PrimeStateV1(), T, {"surprises": [surprise(2.0)]}) == []
+
+
+def test_only_outcome_surprisals_are_read_and_the_cooling_act_never_is():
+    """Filter 1 (acceptance 9): a KL row is never read, whatever its size; a missing surprise_kind reads as 'kl'."""
+    assert hg.is_outcome_surprisal("prediction_surprise", {})
+    assert hg.is_outcome_surprisal("action_outcome", {"surprise_kind": "surprisal"})
+    assert hg.is_outcome_surprisal("reading_turn", {"surprise_kind": "surprisal"})
+    cooling = {"dispatch_kind": "self_regulate", "target_id": "cabinet", "surprise_nats": 5.0}
+    assert not hg.is_outcome_surprisal("action_outcome", cooling)
+    assert not hg.is_outcome_surprisal("action_outcome", {**cooling, "surprise_kind": "kl"})
+    assert not hg.is_outcome_surprisal("intention_close", {"surprise_kind": None})
+    assert not hg.is_outcome_surprisal("action_outcome", None)
+
+
+def test_prime_own_thought_act_never_wakes_prime_but_its_other_acts_do():
+    own = {"dispatch_kind": "act:infer", "target_id": "prime", "surprise_kind": "surprisal"}
+    assert hg.is_own_thought_act("action_outcome", own)
+    assert not hg.is_own_thought_act("action_outcome", {**own, "dispatch_kind": "act:predict"})
+    assert not hg.is_own_thought_act("action_outcome", {**own, "target_id": "durable.curiosity_investigate"})
+    assert not hg.is_own_thought_act("reading_turn", own)
+
+
+def _row(kind, s, i=0):
+    return {"event_id": f"{kind}:{i}", "source_kind": kind, "surprise_nats": s,
+            "occurred_at": T - timedelta(minutes=i)}
+
+
+def test_pick_surprises_gives_each_kind_its_top_row_then_fills_by_s_and_the_cap_wins():
+    acts = [_row("action_outcome", 4.6 - 0.01 * i, i) for i in range(12)]
+    other = [_row("prediction_surprise", 2.4, 0), _row("intention_close", 2.5, 1)]
+    picked = hg.pick_surprises(acts + other, 10)
+    assert len(picked) == 10
+    kinds = [p["source_kind"] for p in picked]
+    assert kinds.count("prediction_surprise") == 1 and kinds.count("intention_close") == 1  # pass 1
+    assert kinds.count("action_outcome") == 8  # pass 2: the rest by s
+    assert [p["event_id"] for p in picked if p["source_kind"] == "action_outcome"] == [f"action_outcome:{i}" for i in range(8)]
+    assert [p["surprise_nats"] for p in picked] == sorted((p["surprise_nats"] for p in picked), reverse=True)
+    # 12 kinds, cap 10: the cap wins; the 10 kinds whose top row is largest get a place, one each.
+    many = [_row(f"k{i}", 3.0 + i * 0.1, i) for i in range(12)]
+    assert [p["source_kind"] for p in hg.pick_surprises(many, 10)] == [f"k{i}" for i in range(11, 1, -1)]
+    assert hg.pick_surprises(acts, 0) == [] and hg.pick_surprises([], 10) == []
+    # Ties: newest first, then id; the same input in any order gives the same pick.
+    assert hg.pick_surprises(list(reversed(acts + other)), 10) == picked
 
 
 def test_connection_is_her_gap_against_her_own_usual_gap():

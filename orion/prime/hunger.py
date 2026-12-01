@@ -23,9 +23,13 @@ The needs built here (each has a live producer; see the PR report's metric gate 
   a 3 h read or a 15 min cooling act below the band is often never seen by Prime (the cooling act itself runs on
   its own clock either way). Deliberate: salience (how unusual for its source), not net, decides the wake. Live 11-16 18:06Z..11-17 03:00Z, with no gate, 11 of 12 thoughts were woken by
   funded reading wants (3-day mean salience 0.09: reads that made no link) and all 11 ended "no move".
-* ``surprise`` -- an experience of another organ whose ``surprise_nats`` is strictly above its own source kind's
-  30-day 90th percentile, that no organ has cited yet, and whose surprisal is at least ln 2 (the outcome had
-  probability 1/2 or less: more unlikely than not). drive = 1 - exp(-nats) = 1 - P(observed): exactly 0.5 at ln 2.
+* ``surprise`` -- an experience of another organ that no organ has cited yet, whose surprise is an OUTCOME
+  surprisal (-ln of the chance a stated p gave what happened; ``is_outcome_surprisal``) of at least ln 10: the
+  outcome had a stated chance of 10% or less (shared bet primitives B0, #3989; Juniper 11-26). Under a calibrated
+  p, an outcome of surprisal s happens with chance e^-s, so one fixed bar fits every kind: no per-kind p90 and no
+  history minimum (the move #3917 made for attention). A KL row (an act close before the act-surprise switch, and
+  the cooling act always) is never read: its units differ. drive = 1 - exp(-nats) = 1 - stated chance: 0.9 at the
+  bar. At most ``HUNGER_SURPRISES_CAP`` rows, picked by ``pick_surprises`` (each kind's top row first, then by s).
   Source: orion-durable-runs GET /temporal-self/hunger (temporal_self_event, experience_use).
 * ``connection`` -- Juniper has not written to Orion for longer than her own usual gap between conversations.
   Gaps shorter than ``CONVERSATION_PAUSE`` are pauses inside one conversation and are not gaps between them.
@@ -108,7 +112,12 @@ PRIME_NEED_EVENT_PREFIX = "prime_need:"
 EVENT_DAMP_PREFIX = "horizon:event:"  # guard 1's key for an unheld event want's horizon need, per family
 EVENT_DRIVE_CAP = 0.5  # an unheld funded event want is offered once, at three quarters of its window
 EVENT_WAKE_SALIENCE = 0.9  # only the top tenth of an event's own source may wake Prime (curiosity wants' band)
-SURPRISE_FLOOR_NATS = math.log(2.0)  # the outcome had P <= 1/2
+SURPRISE_BAR_NATS = math.log(10.0)  # the outcome had a stated chance of 10% or less (B0, Juniper 11-26)
+# Kinds whose surprise_nats is an outcome surprisal by construction: -ln P(observed) under the forecast
+# (orion/temporal_self/sources.py prediction_surprise). Any other kind qualifies only row by row, when its payload
+# says surprise_kind = 'surprisal' (an act close after the act-surprise switch); a missing value reads as 'kl'.
+OUTCOME_SURPRISAL_KINDS: frozenset[str] = frozenset({"prediction_surprise"})
+SURPRISAL_KIND = "surprisal"
 SURPRISE_RECOVERY = timedelta(hours=24)  # the now's use window: an experience counts as used within 24 h
 CONVERSATION_PAUSE = timedelta(hours=2)
 LEARNING_RECOVERY = timedelta(days=7)  # learning progress compares 7-day windows
@@ -251,10 +260,51 @@ def horizon_needs(state: PrimeStateV1, now: datetime, *, taken_on: Iterable[str]
     return out
 
 
-def surprise_drive(nats: float, p90: float, n: int) -> float:
-    """1 - P(observed), only for a surprisal above its own source's 90th percentile (with enough history) and at
-    least ln 2; else 0."""
-    if n < MIN_HISTORY or not math.isfinite(nats) or nats <= p90 or nats < SURPRISE_FLOOR_NATS:
+def is_outcome_surprisal(source_kind: Any, payload: Any) -> bool:
+    """True when a row's surprise_nats is -ln p(outcome) of a stated p: its kind is one by construction, or its
+    payload says ``surprise_kind = 'surprisal'``. A missing or other value (a KL act close, the cooling act) is False."""
+    if str(source_kind or "") in OUTCOME_SURPRISAL_KINDS:
+        return True
+    return isinstance(payload, dict) and payload.get("surprise_kind") == SURPRISAL_KIND
+
+
+# Prime's own thought act also reaches the now as an action_outcome row (dispatch_kind act:infer, target_id prime;
+# live 11-24..12-01: 150 rows). Like prime_thought and Prime's own need bid, it is never a surprise for Prime: a
+# thought that woke on its own last thought's surprise is a self-feeding loop. Prime's other acts (predict, ask,
+# make) are bets about the world and do count.
+PRIME_THOUGHT_ACT = ("act:infer", "prime")
+
+
+def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
+    return (str(source_kind or "") == "action_outcome" and isinstance(payload, dict)
+            and (payload.get("dispatch_kind"), payload.get("target_id")) == PRIME_THOUGHT_ACT)
+
+
+def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
+    """At most ``cap`` rows (each with ``source_kind``, ``surprise_nats``, ``event_id``), ordered by s, largest first.
+    Pass 1 takes each kind's single most surprising row, in order of s, until the cap is full; pass 2 fills the
+    remaining places by s across all kinds. So every kind with a row gets a place whenever at most ``cap`` kinds
+    have rows, and the cap always wins. Ties: newest first, then event id (deterministic)."""
+    def key(r: dict[str, Any]) -> tuple:
+        at = r.get("occurred_at")
+        ts = at.timestamp() if isinstance(at, datetime) else 0.0
+        return (-float(r.get("surprise_nats") or 0.0), -ts, str(r.get("event_id") or ""))
+
+    ordered = sorted(rows, key=key)
+    if cap <= 0:
+        return []
+    first: dict[str, dict[str, Any]] = {}
+    for r in ordered:
+        first.setdefault(str(r.get("source_kind") or ""), r)
+    chosen = sorted(first.values(), key=key)[:cap]
+    taken = {id(r) for r in chosen}
+    chosen += [r for r in ordered if id(r) not in taken][:cap - len(chosen)]
+    return sorted(chosen, key=key)
+
+
+def surprise_drive(nats: float) -> float:
+    """1 - stated chance of what happened (1 - e^-s), only for an outcome surprisal of at least ln 10; else 0."""
+    if not math.isfinite(nats) or nats < SURPRISE_BAR_NATS:
         return 0.0
     return _clamp(1.0 - math.exp(-nats))
 
@@ -262,14 +312,13 @@ def surprise_drive(nats: float, p90: float, n: int) -> float:
 def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, float, str, str, float]]:
     out = []
     for s in (inputs or {}).get("surprises") or []:
-        drive = surprise_drive(float(s.get("surprise_nats") or 0.0), float(s.get("source_p90") or 0.0),
-                               int(s.get("source_n") or 0))
+        drive = surprise_drive(float(s.get("surprise_nats") or 0.0))
         if drive <= 0.0:
             continue
         label = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:160]
-        content = (f"{s.get('organ') or '?'}: {label} -- {float(s['surprise_nats']):.2f} nats, more than its source's "
-                   f"usual 90th percentile of {float(s['source_p90']):.2f}; nobody has used it yet "
-                   f"[experience:{s['event_id']}]")
+        chance = math.exp(-float(s["surprise_nats"]))
+        content = (f"{s.get('organ') or '?'}: {label} -- {float(s['surprise_nats']):.2f} nats: what happened had a "
+                   f"stated chance of {chance:.1%}; nobody has used it yet [experience:{s['event_id']}]")
         out.append(("surprise", drive, content, f"experience:{s['event_id']}", SURPRISE_RECOVERY.total_seconds()))
     return out
 
@@ -545,7 +594,9 @@ __all__ = [
     "PRIME_NEED_EVENT_PREFIX", "event_damp_key", "event_horizon_needs", "DAILY_BUDGET", "DAMPING", "MIN_HISTORY",
     "LEARNING_RECOVERY", "learning_drive", "learning_needs",
     "MIN_RISE", "NEED_NAMES", "NeedDampV1",
-    "NeedFiredV1", "NeedName", "NeedV1", "PrimeNeedsStateV1", "SURPRISE_FLOOR_NATS", "THRESHOLD", "WOKE_NEED_RE",
+    "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "SURPRISAL_KIND",
+    "PRIME_THOUGHT_ACT", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
+    "is_own_thought_act", "pick_surprises",
     "after_answer", "answered_refs", "budget_spent", "compute_needs", "connection_drive", "conversation_gaps", "damp_factor",
     "frame_lines", "horizon_drive", "horizon_needs", "may_fire", "note_thought", "parse_woke_need", "pick_wake",
     "prune", "shown_needs", "surprise_drive", "thoughts_in_window", "track_troughs", "woke_prefix",

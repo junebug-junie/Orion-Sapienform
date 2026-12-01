@@ -17,14 +17,16 @@ class FakeStore:
     async def hunger_inputs(self, **kw):
         self.calls.append(kw)
         surprises = [
-            {"event_id": "prediction_surprise:a", "source_kind": "prediction_surprise", "occurred_at": T,
-             "label": "cabinet forecast crossed", "verdict": None, "payload_json": {}, "surprise_nats": 4.2,
-             "p90": 0.0123, "n": 138},
             {"event_id": "mystery:b", "source_kind": "not_a_registered_kind", "occurred_at": T, "label": None,
-             "verdict": None, "payload_json": {}, "surprise_nats": 9.0, "p90": 0.1, "n": 50},
+             "verdict": None, "payload_json": {}, "surprise_nats": 9.0},
+            *[{"event_id": f"action_outcome:{i}", "source_kind": "action_outcome", "occurred_at": T, "label": None,
+               "verdict": None, "payload_json": {"dispatch_kind": "act:make", "surprise_kind": "surprisal"},
+               "surprise_nats": 4.6 - 0.01 * i} for i in range(12)],
+            {"event_id": "prediction_surprise:a", "source_kind": "prediction_surprise", "occurred_at": T,
+             "label": "cabinet forecast crossed", "verdict": None, "payload_json": {}, "surprise_nats": 2.4},
         ]
         msgs = [{"id": f"c{i}", "at": T - timedelta(hours=24 - i), "prompt": f"  hello\n{i}  "} for i in range(3)]
-        return surprises, msgs, "chat_turn:c2"
+        return surprises, 7, msgs, "chat_turn:c2"
 
     async def last_shown(self, organ):
         return None
@@ -69,16 +71,39 @@ def test_hunger_inputs_are_a_registered_contract_and_read_only(routes):
     assert r.status_code == 200
     body = TemporalHungerInputsV1.model_validate(r.json())
     assert resolve("TemporalHungerInputsV1") is TemporalHungerInputsV1
-    # An unregistered kind is never passed on; the organ comes from the registry.
-    assert [(s.event_id, s.organ, s.source_p90, s.source_n) for s in body.surprises] == [
-        ("prediction_surprise:a", "prediction", 0.0123, 138)]
+    # An unregistered kind is never passed on; the organ comes from the registry. The cap (10) is filled two-pass:
+    # the forecast kind's one row gets a place although 12 act rows are larger, and the acts fill the rest by s.
+    assert len(body.surprises) == 10
+    assert "mystery:b" not in {s.event_id for s in body.surprises}
+    assert [(s.event_id, s.organ) for s in body.surprises if s.source_kind == "prediction_surprise"] == [
+        ("prediction_surprise:a", "prediction")]
+    assert [s.event_id for s in body.surprises if s.source_kind == "action_outcome"] == [
+        f"action_outcome:{i}" for i in range(9)]
     assert body.juniper.last_event_id == "chat_turn:c2" and body.juniper.last_chat_id == "c2"
     assert body.juniper.last_prompt == "hello 2" and len(body.juniper.message_times) == 3
     # The reader's own kinds are excluded, the windows are 24 h (surprise) and 30 days (Juniper), and nothing was shown.
     kw = db.calls[0]
     assert "prime_thought" in kw["own_kinds"]
+    # B0: one bar, ln 10, and only outcome-surprisal kinds by construction (the rest qualify by payload).
+    import math
+    assert kw["bar"] == pytest.approx(math.log(10)) and set(kw["outcome_kinds"]) == {"prediction_surprise"}
     assert kw["as_of"] - kw["lo"] == timedelta(hours=24) and kw["as_of"] - kw["juniper_lo"] == timedelta(days=30)
     assert db.shown == {}
+
+
+def test_hunger_sql_reads_only_outcome_surprisals_over_the_bar_and_never_prime_own_thought_act():
+    """The SQL half of orion.prime.hunger.is_outcome_surprisal / is_own_thought_act (the live read)."""
+    from app.temporal_self_store import HUNGER_SKIPPED_SQL, HUNGER_SURPRISES_SQL
+
+    sql = " ".join(HUNGER_SURPRISES_SQL.split())
+    assert "e.surprise_nats >= %(bar)s" in sql
+    assert "(e.source_kind = ANY(%(outcome_kinds)s) OR e.payload_json->>'surprise_kind' = 'surprisal')" in sql
+    assert ("NOT (e.source_kind = 'action_outcome' AND e.payload_json->>'dispatch_kind' = 'act:infer'"
+            " AND e.payload_json->>'target_id' = 'prime')") in sql
+    assert "NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id)" in sql
+    assert "p90" not in sql and "percentile" not in sql
+    skipped = " ".join(HUNGER_SKIPPED_SQL.split())
+    assert "AND NOT (e.source_kind = ANY(%(outcome_kinds)s) OR e.payload_json->>'surprise_kind' = 'surprisal')" in skipped
 
 
 def test_hunger_refuses_an_unknown_organ_and_obeys_the_now_flag(routes, monkeypatch):

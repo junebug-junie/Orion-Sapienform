@@ -222,6 +222,14 @@ def dream_hypothesis(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1
 # maintain, inspect) are dropped here too, not only in the live SQL
 # (services/orion-durable-runs/app/temporal_self_sources.py), so the pure replay over stored
 # fixtures and the live chronicle read the same events.
+def _surprise_kind(row: Row) -> dict:
+    """The act close's ``surprise_kind`` ('surprisal' | 'kl'; grammar_acts / substrate_action_outcomes, shared bet
+    primitives B0) when the row has one. Absent on older rows: a reader reads absent as 'kl'
+    (orion.prime.hunger.is_outcome_surprisal), so payloads of rows written before the column stay byte-identical."""
+    kind = row.get("surprise_kind")
+    return {"surprise_kind": str(kind)} if kind else {}
+
+
 def is_act_outcome_kind(dispatch_kind: object) -> bool:
     kind = str(dispatch_kind or "")
     return kind.startswith("act:") or kind == "self_regulate"
@@ -242,7 +250,8 @@ def action_outcome(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
                  "prediction_error": row.get("prediction_error"),
                  # Orion's now (integration patch 1): the row's own surprisal, for temporal_self_event
                  # .surprise_nats and the prediction organ's salience. Absent on rows read before it.
-                 **({"surprise_nats": _finite(row.get("surprise_nats"))} if "surprise_nats" in row else {})},
+                 **({"surprise_nats": _finite(row.get("surprise_nats"))} if "surprise_nats" in row else {}),
+                 **_surprise_kind(row)},
     )
 
 
@@ -944,7 +953,7 @@ def reading_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         label=clip(f"{note}: {what}" if note and what else (note or what)),
         verdict=note or None,
         payload={"url": row.get("object_ref"), "outcome_value": _finite(row.get("outcome_value")),
-                 "surprise_nats": _finite(row.get("surprise_nats"))},
+                 "surprise_nats": _finite(row.get("surprise_nats")), **_surprise_kind(row)},
     )
 
 
@@ -1000,7 +1009,8 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
         ended=row.get("closed_at"), tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
         related_refs=[f"act:{row.get('act_id')}"] + ([str(row["object_ref"])] if row.get("object_ref") else []),
         label=clip(row.get("outcome_note") or ""),
-        payload={"outcome_value": _finite(row.get("outcome_value")), "surprise_nats": _finite(row.get("surprise_nats"))},
+        payload={"outcome_value": _finite(row.get("outcome_value")), "surprise_nats": _finite(row.get("surprise_nats")),
+                 **_surprise_kind(row)},
     )
 
 
@@ -1119,7 +1129,7 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         related_refs=refs[:8], label=note or f"intention {word}",
         verdict="produced" if produced else "not_produced",
         payload={"concern_id": concern, "outcome_value": outcome, "run_outcome": row.get("run_outcome_note"),
-                 "surprise_nats": _finite(row.get("surprise_nats"))},
+                 "surprise_nats": _finite(row.get("surprise_nats")), **_surprise_kind(row)},
     )
 
 

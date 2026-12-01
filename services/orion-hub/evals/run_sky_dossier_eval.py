@@ -7,7 +7,11 @@ SAMPLE_OLD aged 25-30 days (the end about to be pruned). Resolves each with the 
 * a dossier fails to build (the model's gaps invariant breaks at any severity, or an empty ``plain``);
 * a red/amber dossier has neither ``status.detail`` nor a ``gaps`` entry;
 * a dossier holds an experiment arm the blind filter must hide;
-* the two roles disagree on severity (same relations must give the same verdict).
+* the two roles disagree on severity (same relations must give the same verdict);
+* a live ``source_kind`` is not a ``TemporalSourceKind`` (its dots would open a 404 card, not a dossier).
+
+Also reports, per kind, how many dossiers the Hub built with a source row or a reason that orion_readonly could
+not read (Hub-only: the Hub dossier says so in a "hub-only:" gap).
 
 Reports, per kind, ``hopped/sampled`` (trail has at least one hop) for each role, and the per-hop-table grant
 of orion_readonly. Exit 1 on any FAIL. Usage (from the repo root, on the DB host):
@@ -29,6 +33,7 @@ sys.path.insert(0, str(REPO))
 from orion.evals.model_replay.sandbox import ReadOnlyPsql  # noqa: E402
 from orion.sky_trail import resolve  # noqa: E402
 from orion.sky_trail.db import PsqlDb, SkyDbError  # noqa: E402
+from orion.sky_trail.resolve import known_experience_kinds  # noqa: E402
 
 HOP_TABLES = ("gpu_pool_events", "reading_durable_turn", "durable_run_workflow", "cockpit_turn_sighting",
               "experience_use", "temporal_self_arc", "orion_metacog")
@@ -64,6 +69,11 @@ def main(argv: list[str] | None = None) -> int:
     ro, hub = PsqlDb(ReadOnlyPsql(timeout_sec=120.0)), PsqlDb(PostgresRunner())
     ids = sample(hub, ns.recent, ns.old)
     fails: list[str] = []
+    live_kinds = {str(r["k"]) for r in hub.query(
+        "SELECT DISTINCT source_kind AS k FROM orion_scope.temporal_self_event", {})}
+    for k in sorted(live_kinds - known_experience_kinds()):
+        fails.append(f"live source_kind {k!r} is not a TemporalSourceKind: its dots open a 404, not a dossier")
+    hub_only: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0])
     hopped: dict[str, dict[str, list[int]]] = {"hub": collections.defaultdict(lambda: [0, 0]),
                                                "orion_readonly": collections.defaultdict(lambda: [0, 0])}
     for event_id in ids:
@@ -83,6 +93,13 @@ def main(argv: list[str] | None = None) -> int:
             text = json.dumps(d.model_dump(mode="json"))
             if any(v in text for v in ARM_VALUES) or any(f'"{c}"' in text for c in BLIND_KEYS):
                 fails.append(f"{name} {event_id}: holds a blind experiment arm")
+        if len(got) == 2:
+            h, o = got["hub"], got["orion_readonly"]
+            hub_only[kind][1] += 1
+            hub_only[kind][0] += bool((h.row and not o.row) or (h.status.detail and not o.status.detail)
+                                      or (h.row and o.row and h.row.table != o.row.table))
+            if any(g.startswith("hub-only:") for g in o.gaps):
+                fails.append(f"orion_readonly {event_id}: says hub-only about itself")
         if len(got) == 2 and got["hub"].status.severity != got["orion_readonly"].status.severity:
             fails.append(f"{event_id}: hub reads {got['hub'].status.severity}, "
                          f"orion_readonly reads {got['orion_readonly'].status.severity}")
@@ -92,6 +109,10 @@ def main(argv: list[str] | None = None) -> int:
     for name, per in hopped.items():
         print(f"\n[{name}] kind: hopped/sampled")
         for kind, (h, n) in sorted(per.items()):
+            print(f"  {kind}: {h}/{n}")
+    print("\n[hub-only] kind: dossiers whose row or reason orion_readonly could not read / both built")
+    for kind, (h, n) in sorted(hub_only.items()):
+        if h:
             print(f"  {kind}: {h}/{n}")
     print("\norion_readonly grant per hop table:")
     for g in grants:

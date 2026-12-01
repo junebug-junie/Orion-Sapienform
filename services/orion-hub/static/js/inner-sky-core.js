@@ -124,7 +124,9 @@
     var trail = (d.trail || []).map(function (h) { return oneLine(h && h.label); }).filter(Boolean).slice(0, 3);
     var gaps = (d.gaps || []).map(oneLine).filter(Boolean);
     if (trail.length) lines.push('> Trail: ' + trail.join(' · '));
-    else if (gaps.length) lines.push('> Gaps: ' + gaps.join(' · '));
+    // A Hub-only part (a row Orion's role cannot read) always says so, so Orion knows dig sky will not show it.
+    var shown = trail.length ? gaps.filter(function (g) { return g.indexOf('hub-only:') === 0; }) : gaps;
+    if (shown.length) lines.push('> Gaps: ' + shown.join(' · '));
     lines.push('> Open further: ' + (d.dig || 'dig sky ' + d.ref));
     return lines.join('\n');
   }

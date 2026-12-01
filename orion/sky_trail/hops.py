@@ -97,6 +97,18 @@ def soft_query(db: SkyDb, sql: str, params: Mapping[str, Any], gaps: list[str]) 
         return []
 
 
+HUB_ONLY_GAP = ("hub-only: orion_readonly has no read grant on {table}, so dig sky cannot open this row; "
+                "the row and any reason taken from it are not visible to Orion")
+
+
+def _hub_only(table: str, db: SkyDb) -> list[str]:
+    """A gap when this caller read a row Orion's role cannot. As orion_readonly the read itself fails first, so
+    this only fires for the Hub (role postgres): a pasted dossier then says which parts Orion cannot re-open."""
+    got = soft_query(db, "SELECT has_table_privilege('orion_readonly', to_regclass(:tbl), 'SELECT') AS ro",
+                     {"tbl": rel(table)}, [])
+    return [HUB_ONLY_GAP.format(table=table)] if got and got[0].get("ro") is False else []
+
+
 def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], list[str]]:
     """The row an experience came from, by the table's one-column primary key, clipped and blind-filtered."""
     if not is_ident(table):
@@ -137,6 +149,7 @@ def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], lis
         return None, [whole]
     fields, hidden = scrub(table, rows[0])
     gaps = [hidden_gap(table, hidden)] if hidden else []
+    gaps += _hub_only(table, db)
     return SkyRowV1(table=table, key=f"{col}={ref}", fields={k: clip_value(v) for k, v in fields.items()}), gaps
 
 
@@ -152,7 +165,8 @@ def corr_hop(corr: Any, event_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[
                      {"c": str(corr)}, gaps)
     stages = int((got[0] or {}).get("m") or 0) if got else 0
     if not n and not stages:
-        return [], gaps + [f"correlation id {corr} is on no other experience and no turn stage"]
+        # A failed read is not a zero: then the gaps say which read failed, and nothing claims "no other".
+        return [], gaps or [f"correlation id {corr} is on no other experience and no turn stage"]
     return [SkyHopV1(ref=f"corr:{corr}", relation="same correlation",
                      label=f"{n} other experiences and {stages} turn stages share this correlation id",
                      source="temporal_self_event.correlation_id, cockpit_turn_sighting")], gaps
@@ -234,8 +248,11 @@ def _reading_of(run_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[SkyFactV1]
         facts, gaps
 
 
-def _holders_during(role: str, start: float, end: float, self_holder: str, db: SkyDb) -> list[tuple[str, str, float]]:
-    """(holder, priority, seconds held inside [start, end]) for every release of this role's cards in the wait."""
+def _holders_during(role: str, start: float, end: float, self_holder: str,
+                    db: SkyDb) -> list[tuple[str, str, float, int]]:
+    """(holder, priority, seconds held inside [start, end], leases) for every release of this role's cards in the
+    wait. These are other leases than the waiting one: the waiting lease's own rows never name who held the card.
+    A role with more than one slot can show holders whose times add up to more than the wait."""
     rows = db.query(
         f"SELECT holder, priority, extract(epoch FROM generated_at) AS t, held_ms FROM {rel('gpu_pool_events')} "
         "WHERE event = 'released' AND role = :role "
@@ -243,6 +260,7 @@ def _holders_during(role: str, start: float, end: float, self_holder: str, db: S
         {"role": role, "start": start, "end": end},
     )
     total: dict[tuple[str, str], float] = {}
+    leases: dict[tuple[str, str], int] = {}
     for r in rows:
         if r.get("holder") == self_holder or r.get("held_ms") is None or r.get("t") is None:
             continue
@@ -251,7 +269,8 @@ def _holders_during(role: str, start: float, end: float, self_holder: str, db: S
         if overlap > 0:
             key = (str(r.get("holder")), str(r.get("priority") or "?"))
             total[key] = total.get(key, 0.0) + overlap
-    return sorted(((h, p, s) for (h, p), s in total.items()), key=lambda x: -x[2])
+            leases[key] = leases.get(key, 0) + 1
+    return sorted(((h, p, s, leases[(h, p)]) for (h, p), s in total.items()), key=lambda x: -x[2])
 
 
 def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
@@ -308,11 +327,15 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         except SkyDbError as exc:
             held = []
             out.gaps.append(gap_of(exc))
-        for h, p, s in held[:TOP_HOLDERS]:
+        for h, p, s, n in held[:TOP_HOLDERS]:
+            over = f", over {n} leases" if n > 1 else ""
             out.trail.append(SkyHopV1(ref=None, relation="held the card",
-                                      label=f"{h} ({p}) held it {duration_words(s * 1000)} of the wait",
+                                      label=f"{h} ({p}) held it {duration_words(s * 1000)} of the wait{over}",
                                       source="gpu_pool_events released rows inside the wait"))
-        if priority == "background" and any(p == "system" for _, p, _ in held):
+        if len(held) > TOP_HOLDERS:
+            out.facts.append(SkyFactV1(name="other holders in the wait", value=str(len(held) - TOP_HOLDERS),
+                                       source="gpu_pool_events released rows inside the wait"))
+        if priority == "background" and any(p == "system" for _, p, _, _ in held):
             out.plain.append("Background work waits behind system work by design.")
     else:
         out.title = f"GPU pool: {holder} {event}"

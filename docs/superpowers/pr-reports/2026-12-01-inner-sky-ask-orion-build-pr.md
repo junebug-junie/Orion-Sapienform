@@ -64,11 +64,11 @@ After: one click gives the real story. Worked live example, `experience:gpu_wait
 ## Tests run
 
 ```text
-PYTHONPATH=. pytest -q orion/sky_trail/tests orion/dig/tests/test_sky_cmd.py   -> 41 passed
+PYTHONPATH=. pytest -q orion/sky_trail/tests orion/dig/tests/test_sky_cmd.py   -> 45 passed (after Orion round 1)
 PYTHONPATH=. pytest -q orion/dig/tests                                         -> 406 passed
 PYTHONPATH=. pytest -q orion/harness/tests/test_working_notes.py               -> passed (in a 507-test run)
 cd services/orion-hub && pytest -q tests/test_inner_sky_routes.py tests/test_inner_sky_page.py -> 46 passed
-node --test services/orion-hub/static/js/inner-sky-core.test.js                 -> 15 passed
+node --test services/orion-hub/static/js/inner-sky-core.test.js                 -> 16 passed
 pytest -q tests/test_agent_contract_docs.py tests/test_blind_experiment_arms_sql.py -> 8 passed
 check_integration_seam --require-base, check_async_routes_not_blocking, check_scripts_dir_no_stdlib_shadow,
 check_definition_drift --gate, check_metric_lineage --gate, check_settings_defaults orion-hub --example-drift,
@@ -85,6 +85,10 @@ PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py --recent 12
   hopped/sampled is lowest for action_outcome 0/7, attention_loop_verdict 0/7, metacog_observation 0/6, vision_percept 0/7
   (generic hop only: they say why in gaps). orion_readonly cannot read orion_metacog (a gap for dig sky).
 Re-run after the review fixes (--recent 60 --old 20): 0 FAIL.
+After Orion round 1 (--recent 80 --old 30, 110 sampled): 0 FAIL. No live source_kind outside TemporalSourceKind.
+  Hub-only rows or reasons (Orion's role cannot read the source table) on 13 kinds, e.g. metacog_observation 6/6,
+  prediction_surprise 3/3, field_dominance_run 5/5. Filed #4123.
+Feed eval (run_inner_sky_feed_eval.py, not in CI, loads verdicts.py by path): PASS.
 Browser smoke (puppeteer, real Hub template, mocked /api): 12 checks passed, writes 0:
   feed line opens the card, trail hop opens the next dossier, Pocket puts a chip above the composer,
   Ask Orion inserts the "> sky:" block after typed text, nothing sent, a message from another frame is ignored.
@@ -117,6 +121,21 @@ resolver run through the same code, and the mocked browser smoke.
   - Evidence: code path in `hops.source_row`; not reachable today (the views drop columns, not rows).
 - Self-found while building: `status.detail` showed the GPU grant blob, and the JSON wrapper's alias `t` clashed with a column named `t`. Both fixed.
 
+## Orion round 1 (thread 19492939c1a3)
+
+- Finding: the Hub reads as postgres and shows rows and reasons that `dig sky` (orion_readonly) cannot open; the eval only compared severity.
+  - Fix: the Hub dossier adds a `hub-only:` gap for each such row, and the `> sky:` block always carries it. The eval now reports Hub-only counts per kind.
+  - Evidence: `test_hub_read_of_a_table_orion_cannot_read_says_hub_only`, a JS test, the eval's `[hub-only]` section. Grants are Juniper's call: #4123.
+- Finding: a failed correlation count read as "on no other experience".
+  - Fix: a failed read leaves only its gap; nothing claims zero.
+  - Evidence: `test_row_values_with_a_quote_and_a_backslash_cost_one_hop_not_the_dossier` (runs through the real `psql_meta_refusal`).
+- Finding: "held it 9 min 9 s of the wait" hid that it was 7 separate leases, and dropped holders past the top 3.
+  - Fix: the line says "over 7 leases"; a fact counts the other holders.
+  - Evidence: `test_gpu_holder_line_counts_its_leases`, live dig sky output.
+- Finding: a new source_kind not in TemporalSourceKind would open a 404 card.
+  - Fix: the eval fails on any live source_kind outside TemporalSourceKind.
+- Added a walled-ref test: empty trail, no grant, gaps say why.
+
 ## Restart required
 
 ```bash
@@ -132,7 +151,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Severity: low. Concern: the cooling holdback is still nominally blind. `frame_dispatch_count` is hidden in dossiers but readable through the view. Mitigation: waits on #4039 (already open).
 - Severity: low. Concern: comets, organs, services and links are clicked by screen position in WebGL, and the browser smoke clicks only feed lines and trail hops. Mitigation: the hit-test math is unit-tested. UNVERIFIED by a real click.
 - Severity: low. Concern: hand-written hops exist only for `gpu_pool_events`. Other kinds use the generic hop, and the eval shows 4 kinds with no hop beyond the row (they say why). Mitigation: the coverage test makes each kind name a reason. More hops are the spec's next step, in volume order.
-- Issues opened: #4085. Closed: none.
+- Issues opened: #4085, #4123. Closed: none.
 
 ## PR link
 

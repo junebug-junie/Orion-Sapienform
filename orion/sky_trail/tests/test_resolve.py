@@ -199,3 +199,68 @@ def test_a_backslash_ref_is_refused_before_it_reaches_psql():
     from orion.sky_trail.refs import SkyRefError
     with pytest.raises(SkyRefError):
         _go("corr:abc\\def", FakeDb([]))
+
+
+def test_a_walled_source_row_still_says_why_the_trail_is_empty():
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {},
+          "correlation_id": None}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "character varying"),
+                 ("FROM public.orion_metacog", denied("orion_metacog"))])
+    d = _go("experience:metacog_observation:metacog_1", db)
+    assert d.trail == [] and d.status.severity == "red" and d.status.detail is None
+    assert "no read grant on orion_metacog" in d.gaps
+    assert "no reason text on the source row or in the experience payload" in d.gaps
+
+
+def test_hub_read_of_a_table_orion_cannot_read_says_hub_only():
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {}}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "character varying"),
+                 ("has_table_privilege('orion_readonly'", rows({"ro": False})),
+                 ("FROM public.orion_metacog", rows({"id": "metacog_1", "trigger_reason": "turn took 94 s"}))])
+    d = _go("experience:metacog_observation:metacog_1", db)
+    assert d.status.detail == "turn took 94 s"
+    assert any(g.startswith("hub-only: orion_readonly has no read grant on orion_metacog") for g in d.gaps)
+
+
+def test_gpu_holder_line_counts_its_leases():
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "http:anthropic", "priority": "system", "t": 1764459000.0, "held_ms": 60000.0},
+        {"holder": "http:anthropic", "priority": "system", "t": 1764459040.0, "held_ms": 30000.0}))
+    labels = [h.label for h in _go("experience:gpu_wait:006ff733", db).trail]
+    assert "http:anthropic (system) held it 1 min 30 s of the wait, over 2 leases" in labels
+
+
+class _RefusingRunner:
+    """ReadOnlyPsql's own refusal in front of a FakeDb: a statement with a backslash anywhere fails whole."""
+
+    def __init__(self, fake):
+        self.fake, self.refused = fake, []
+
+    def run(self, sql, flags):
+        import json as _json
+        from orion.evals.model_replay.sandbox import psql_meta_refusal
+
+        if (why := psql_meta_refusal(sql)) is not None:
+            self.refused.append(sql)
+            return f"psql: {why}\n", 1
+        return _json.dumps(self.fake.query(sql, {}), default=str) + "\n", 0
+
+
+def test_row_values_with_a_quote_and_a_backslash_cost_one_hop_not_the_dossier():
+    from orion.sky_trail.db import PsqlDb
+
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:m'1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "m'1", "verdict": "ok", "payload_json": {},
+          "correlation_id": "c'or\\r", "subject_ref": "arc'\\x"}
+    fake = FakeDb([("WHERE event_id = ", rows(ev)), pk("id", "character varying"),
+                   ("FROM public.orion_metacog", rows({"id": "m'1"}))])
+    runner = _RefusingRunner(fake)
+    d = _go("experience:metacog_observation:m'1", PsqlDb(runner))
+    assert d.row is not None and d.row.key == "id=m'1"  # the quote went through as a doubled literal
+    assert "WHERE \"id\" = CAST('m''1' AS character varying)" in " ".join(fake.sql)
+    assert runner.refused and all("\\" in s for s in runner.refused)  # only the backslash hops were refused
+    assert any(g.startswith("a hop read failed (psql: psql backslash commands") for g in d.gaps)
+    assert not any("is on no other experience" in g for g in d.gaps)  # a refused count is not a zero

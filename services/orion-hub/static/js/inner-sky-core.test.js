@@ -153,3 +153,12 @@ test('polylineDistance and nearestWithin pick the closest thing inside the radiu
   assert.equal(core.nearestWithin(pts, { x: 6, y: 0 }, 3), 1);
   assert.equal(core.nearestWithin(pts, { x: 50, y: 0 }, 3), -1);
 });
+
+test('formatSkyBlock: a hub-only gap shows even when there is a trail; other gaps do not', () => {
+  const d = { ref: 'experience:metacog_observation:m1', plain: 'Red.', status: { severity: 'red', rule: 'critical' },
+    trail: [{ label: 'part of arc x' }],
+    gaps: ['hub-only: orion_readonly has no read grant on orion_metacog', 'no correlation id on this row'] };
+  const lines = core.formatSkyBlock(d, { time: () => 't', date: () => 'd' }).split('\n');
+  assert.ok(lines.includes('> Gaps: hub-only: orion_readonly has no read grant on orion_metacog'));
+  assert.ok(!lines.some((l) => l.includes('no correlation id')));
+});

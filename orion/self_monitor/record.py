@@ -44,11 +44,12 @@ keep opening side by side are two live bet families, not a switch (live 2026-12-
 Juniper bets ``juniper_replied``, one said to a guest bets ``artifact_produced``, both under
 ``act.hub.retro_commentary.say``); they blend as before, and a cut-over to one of them would silently drop
 the other. (Known limit: a rare family whose earlier bets aged out while the frequent one paused reads as
-the newest key; it needs ``SERIES_CUTOVER`` graded bets in the window before that can drop anything.) The grade keeps reading the older keys until the newest has ``SERIES_CUTOVER``
-graded bets (upheld/refuted, settled by the world or Juniper) in the window, then reads only the newest.
+the newest key; it needs ``SERIES_CUTOVER`` graded answers in the window before that can drop anything.) The grade keeps reading the older keys until the newest has ``SERIES_CUTOVER``
+graded answers (upheld/refuted, settled by the world or Juniper; bets sharing an ``answer_key`` count once,
+as for ``MIN_GRADED``) in the window, then reads only the newest.
 Bets of the series not being graded still count as executed attempts, so a new signal whose acts fail to
 run still shows as ``broken``. The streak fields still count every bet (only a failed-to-start streak is read). If
-the older keys fall below ``MIN_GRADED`` graded bets before the cut-over, both series blend instead, so a
+the older keys fall below ``MIN_GRADED`` graded answers before the cut-over, both series blend instead, so a
 slow faculty is not ``unknown`` for days. No new row type, no hand-written timestamp. When the old key's bets age out
 of the window, one key is left and the faculty reduces as before.
 
@@ -76,7 +77,7 @@ BROKEN_STREAK = 5
 CALIBRATION_SLACK = 0.05
 HOLD = 3
 Z = 1.96
-# Graded bets the newest belief_key of a faculty needs in the window before the grade cuts over to it
+# Graded answers (units) the newest belief_key of a faculty needs in the window before the grade cuts over to it
 # (#3953 acceptance 3b: switching a family's signal must not flip its status in the first 30 new bets).
 SERIES_CUTOVER = 30
 
@@ -317,10 +318,13 @@ def _is_graded(bet: SettledBetV1) -> bool:
     return bet.outcome in ("upheld", "refuted") and bet.settled_by in _GRADING_SETTLERS
 
 
-def series_break(fbets: Sequence[SettledBetV1], *, now: datetime,
-                 window_days: float) -> tuple[frozenset[str], Optional[str]]:
-    """The faculty's series break, derived from its bets: (bet ids the grade does not read, a reason line),
-    or (empty, None) when the window holds fewer than two belief keys. See the module docstring."""
+def _answers(bets: Iterable[SettledBetV1]) -> int:
+    """Independent answers among these bets: one per answer_key, one per bet without a key (as _units)."""
+    return len({b.answer_key or f"bet:{b.bet_id}" for b in bets})
+
+
+def _spans(fbets: Sequence[SettledBetV1], now: datetime, window_days: float):
+    """(bets in the window with a key, key -> first made_at, the newest key, keys open side by side?)."""
     start = now - timedelta(days=window_days)
     inside = [b for b in fbets if start <= b.settled_at <= now and b.belief_key]
     first: dict[str, datetime] = {}
@@ -331,23 +335,39 @@ def series_break(fbets: Sequence[SettledBetV1], *, now: datetime,
         if bet.belief_key not in last or bet.made_at > last[bet.belief_key]:
             last[bet.belief_key] = bet.made_at
     if len(first) < 2:
-        return frozenset(), None
+        return inside, first, None, False
     newest = max(first, key=lambda k: (first[k], k))
-    if any(last[k] >= first[newest] for k in last if k != newest):
+    return inside, first, newest, any(last[k] >= first[newest] for k in last if k != newest)
+
+
+def series_shape(fbets: Sequence[SettledBetV1], *, now: datetime, window_days: float) -> Optional[str]:
+    """None (fewer than two belief keys in the window), "side_by_side" (two live families) or "switch"."""
+    _, _, newest, concurrent = _spans(fbets, now, window_days)
+    return None if newest is None else ("side_by_side" if concurrent else "switch")
+
+
+def series_break(fbets: Sequence[SettledBetV1], *, now: datetime,
+                 window_days: float) -> tuple[frozenset[str], Optional[str]]:
+    """The faculty's series break, derived from its bets: (bet ids the grade does not read, a reason line),
+    or (empty, None) when the window holds fewer than two belief keys. See the module docstring."""
+    inside, first, newest, concurrent = _spans(fbets, now, window_days)
+    if newest is None:
+        return frozenset(), None
+    if concurrent:
         # keys open side by side: two live families, not a switch; blended, and said so
         return frozenset(), f"belief keys open side by side, blended: {', '.join(sorted(first))}"
-    n_new = sum(1 for b in inside if b.belief_key == newest and _is_graded(b))
-    n_old = sum(1 for b in inside if b.belief_key != newest and _is_graded(b))
+    n_new = _answers(b for b in inside if b.belief_key == newest and _is_graded(b))
+    n_old = _answers(b for b in inside if b.belief_key != newest and _is_graded(b))
     since = first[newest].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
     cut = n_new >= SERIES_CUTOVER
     if not cut and n_old < MIN_GRADED:
         # The older keys have aged below the graded minimum: grading them alone would read "unknown" for days
         # in a slow faculty. Blend (the reading before the switch existed) until the new key has enough.
-        return frozenset(), (f"series break: {newest} since {since}; {n_new}/{SERIES_CUTOVER} new graded bets, "
+        return frozenset(), (f"series break: {newest} since {since}; {n_new}/{SERIES_CUTOVER} new graded answers, "
                              f"older keys down to {n_old} graded, blended")
     held = frozenset(b.bet_id for b in inside if (b.belief_key == newest) != cut)
     which = "new key only" if cut else "older keys until the new key has enough"
-    return held, (f"series break: {newest} since {since}; {n_new}/{SERIES_CUTOVER} new graded bets, "
+    return held, (f"series break: {newest} since {since}; {n_new}/{SERIES_CUTOVER} new graded answers, "
                   f"grading {which}")
 
 

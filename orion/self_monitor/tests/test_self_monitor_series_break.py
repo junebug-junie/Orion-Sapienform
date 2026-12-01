@@ -2,7 +2,7 @@
 
 A faculty key (act.<actor>.<verb>[.<name>]) has no signal in it. When a family switches what it bets on
 (artifact_produced -> output_used, #3953 Patch 1b), the new bets carry a new belief_key. The grade keeps
-reading the older key until the newest key has SERIES_CUTOVER graded bets, then reads only the newest.
+reading the older key until the newest key has SERIES_CUTOVER graded answers, then reads only the newest.
 """
 
 from __future__ import annotations
@@ -147,3 +147,12 @@ def test_other_faculties_are_untouched_by_one_faculty_switching() -> None:
     records = {r.faculty: r for r in reduce_bets(_old() + _new(5) + other, now=NOW)}
     alone = {r.faculty: r for r in reduce_bets(other, now=NOW)}
     assert records["act.hub.outreach.say"].model_dump() == alone["act.hub.outreach.say"].model_dump()
+
+
+def test_the_cutover_counts_answers_not_bets() -> None:
+    # Orion's review of #4100: 60 new bets that share 6 answers (answer_key) are 6 answers. Cutting over to them
+    # would read "too few" (MIN_GRADED counts answers), so the grade stays on the older key.
+    new = [_bet(i, "refuted", NEW, 1 + i * 0.5).model_copy(update={"answer_key": f"bill:{i % 6}"}) for i in range(60)]
+    rec = _record(_old() + new)
+    assert rec.candidate_status == "reliable" and rec.gradeability == "graded"
+    assert any(f"6/{SERIES_CUTOVER} new graded answers" in r for r in rec.reasons), rec.reasons

@@ -85,6 +85,7 @@ def replay_acts(view: SelfMonitorView, rows: Iterable[Mapping[str, Any]], *,
     jobs: dict[str, dict[str, dict[str, bool]]] = defaultdict(dict)
     for row in sorted(rows, key=lambda r: r["opened_at"]):
         actor, verb = str(row["actor"]), str(row["verb"])
+        # No signal, as the gate itself reads (gate.py docstring): replay mirrors the gate, not the grader.
         faculty = act_faculty(actor, verb, str(row.get("object_ref") or ""))
         if view.status(faculty) not in FAILING_STATUSES:
             continue

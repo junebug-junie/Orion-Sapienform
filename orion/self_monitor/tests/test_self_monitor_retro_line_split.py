@@ -47,7 +47,8 @@ def test_the_signal_splits_the_faculty_only_where_listed() -> None:
     # no signal (the act gate's ledger read): the unsplit faculty, exactly as before
     assert f("hub.retro_commentary", "say", ref) == JUNIPER_LINES
     # every other doer is untouched by a signal, and a plain name still comes before the split
-    assert f("thought.painting", "make", "durable_run:3f1c2a9e-0000", "artifact_produced") == "act.thought.painting.make"
+    assert f("thought.painting", "make", "durable_run:3f1c2a9e-0000", "artifact_produced") == \
+        "act.thought.painting.make"
     assert f("actions.journal", "make", "journal_trigger:walkway_grade", "artifact_produced") == \
         "act.actions.journal.make.walkway_grade"
     assert f("hub.outreach", "say", "juniper", "juniper_replied") == "act.hub.outreach.say"

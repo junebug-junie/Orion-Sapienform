@@ -116,8 +116,8 @@ def test_the_newest_key_is_the_one_first_opened_last_inside_the_window() -> None
 def test_keys_that_keep_opening_side_by_side_are_not_a_switch() -> None:
     # live 2026-12-01, act.hub.retro_commentary.say: lines to Juniper bet juniper_replied (~10% hit), lines to a
     # guest bet artifact_produced (100%), interleaved. #4098 now grades those two apart (adapters
-    # SIGNAL_FACULTY_NAMES); this keeps the fallback for concurrent families nobody has listed. A cut-over after 30 guest lines would drop every Juniper
-    # line from the grade, so concurrent keys blend exactly as before.
+    # SIGNAL_FACULTY_NAMES); this keeps the fallback for concurrent families nobody has listed. A cut-over after
+    # 30 guest lines would drop every Juniper line from the grade, so concurrent keys blend exactly as before.
     jr = "grammar_acts:say|hub.retro_commentary|juniper_replied"
     ap = "grammar_acts:say|hub.retro_commentary|artifact_produced"
     f = "act.hub.retro_commentary.say"

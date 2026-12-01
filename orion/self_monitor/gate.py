@@ -41,7 +41,10 @@ The dispatch-runtime seam passes no ``job_key``: a sent dispatch leaves the pend
 dispatch" to admit there.
 
 Faculty names come from ``adapters.act_faculty(actor, verb, object_ref)``, the same function the
-organ grades with, so the gate and the organ always agree on what a faculty is called.
+organ grades with, so the gate and the organ agree on what a faculty is called. One exception: a doer split
+by signal (``adapters.SIGNAL_FACULTY_NAMES``, #4098) is graded per signal, but the gate's ledger read carries
+no signal, so the gate reads every attempt of that doer as its unsplit faculty. No gate caller gates a listed
+doer (hub.retro_commentary lines are paced by the attention market, not this gate).
 """
 
 from __future__ import annotations

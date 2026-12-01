@@ -14,11 +14,83 @@ Fails silently (no output) on any error -- never blocks session start.
 from __future__ import annotations
 
 import json
+import subprocess
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from worktree_lib import WorktreeLibError, mergeable_worktrees  # noqa: E402
+
+
+PRE_PUSH_MARKER = "# orion-git-safety-guard (pre-push) BEGIN"
+
+
+def pre_push_note(root: Path | None = None) -> str:
+    """A warning when this checkout's git hooks lack the env-sync pre-push block (it is an extra layer for
+    the env gate; git hooks are not versioned, so nothing else tells a session it is missing)."""
+    root = root or Path(__file__).resolve().parents[2]
+    try:
+        out = subprocess.run(["git", "rev-parse", "--git-path", "hooks"], capture_output=True, text=True,
+                             timeout=3, cwd=root)
+        hooks = Path(out.stdout.strip())
+        if out.returncode != 0 or not out.stdout.strip():
+            return ""
+        if not hooks.is_absolute():
+            hooks = root / hooks
+        text = (hooks / "pre-push").read_text(encoding="utf-8", errors="replace")
+    except FileNotFoundError:
+        text = ""
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    if PRE_PUSH_MARKER in text:
+        return ""
+    return "pre-push env check not installed: run scripts/install_git_safety_hooks.sh ."
+
+
+def env_overrides_note(log_path: Path | None = None, *, now: float | None = None, hours: float = 24.0) -> str:
+    """Env-sync guards waived in the last ``hours`` (stale-branch overwrite, untouched --force-keys, no env
+    check on a PR), from ~/.orion/env-backups/overrides.log, so a waiver is seen, not only logged."""
+    import time
+    from datetime import datetime, timezone
+
+    path = log_path or Path.home() / ".orion" / "env-backups" / "overrides.log"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:   # a permission miss must not read as "no waivers"
+        return f"env-sync overrides.log not readable ({type(exc).__name__}): recent waivers cannot be shown."
+    cutoff = (now or time.time()) - hours * 3600
+    recent = []
+    for line in lines:
+        parts = line.split("\t")
+        try:
+            when = datetime.strptime(parts[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except (ValueError, IndexError):
+            continue
+        if when >= cutoff:
+            recent.append(" ".join(p for p in parts[1:4] if p))
+    if not recent:
+        return ""
+    return f"env-sync waivers in the last {hours:g} h ({len(recent)}): " + "; ".join(recent[-5:]) + "."
+
+
+def check_log_note(log_path: Path | None = None) -> str:
+    """A warning when check.log holds ok lines only from before env_root= was recorded: those no longer
+    count for the PR gate, and the refusal's nearest escape is the blanket env-check waiver."""
+    path = log_path or Path.home() / ".orion" / "env-backups" / "check.log"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except FileNotFoundError:
+        return ""
+    except OSError as exc:
+        return f"env-sync check.log not readable ({type(exc).__name__}): the PR env gate will refuse."
+    oks = [ln for ln in lines if len(ln.split()) >= 4 and ln.split()[3] == "ok"]
+    old = [ln for ln in oks if " env_root=" not in ln]
+    if not old or len(old) < len(oks):
+        return ""
+    return (f"check.log has {len(old)} ok lines from before env_root= was recorded; they no longer count. "
+            "Run make env-check on your branch before an env PR (not ORION_ALLOW_PR_NO_ENV_CHECK).")
 
 
 def main() -> None:
@@ -32,6 +104,10 @@ def main() -> None:
         f"worktrees: {len(worktrees)} total, {merged_count} merged into origin/main "
         f"(candidates for: python3 scripts/prune_merged_worktrees.py)."
     )
+
+    for note in (pre_push_note(), env_overrides_note(), check_log_note()):
+        if note:
+            summary += " " + note
 
     payload = {
         "hookSpecificOutput": {

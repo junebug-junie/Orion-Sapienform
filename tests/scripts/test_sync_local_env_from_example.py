@@ -576,7 +576,7 @@ def test_summary_reports_unchecked_key_count(tmp_path, monkeypatch, capsys):
     assert code == 0
     assert "No changes needed" not in out
     assert ("Checked 1 keys in 1 services. Not checked: 5 keys in 3 services "
-            "(outside this run's services and keys). Use --all-keys to see them. "
+            "(outside this run's services and keys). Name a service (add --all-keys for all its keys) to check it. "
             "Of those, 1 services have a template but no live .env: no-live-env.") in out
     # The "skip <svc>: no .env" note is a skip, not an update (it used to print under "Updated:").
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "svc", "no-live-env")
@@ -721,8 +721,9 @@ def test_check_records_ok_only_on_a_pass_and_cannot_run_on_exit_2(tmp_path, monk
     _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n"})
     live = _live(tmp_path, {"svc": "ZZ_OLD=1\n"})
     log = tmp_path / "bk" / "check.log"
-    head = _g(work, "rev-parse", "HEAD").strip()
     (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    _g(work, "commit", "-qam", "new key")
+    head = _g(work, "rev-parse", "HEAD").strip()
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
     assert code == 1 and not log.exists()                         # a failure writes no line
     _env(live, "svc").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
@@ -756,3 +757,19 @@ def test_a_pruned_backup_stays_gone_after_the_next_run(tmp_path, monkeypatch, ca
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
     assert code == 0 and not olds[0].exists() and not olds[1].exists()
     assert len([p for p in bk.iterdir() if p.name.startswith("svc.env.")]) == sync_mod.BACKUP_KEEP
+
+
+def test_check_with_uncommitted_template_edits_records_dirty_not_ok(tmp_path, monkeypatch, capsys):
+    """The ok line names HEAD; a pass that read uncommitted edits must not certify HEAD."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n"})
+    live = _live(tmp_path, {"svc": "ZZ_OLD=1\nZZ_NEW=1\n"})
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0 and "uncommitted .env_example edits" in out
+    log = tmp_path / "bk" / "check.log"
+    head = _g(work, "rev-parse", "HEAD").strip()
+    assert log.read_text().split()[3] == "dirty" and not sync_mod.check_log_has_ok(head, log)
+    _g(work, "commit", "-qam", "new key")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    head = _g(work, "rev-parse", "HEAD").strip()
+    assert code == 0 and sync_mod.check_log_has_ok(head, log)

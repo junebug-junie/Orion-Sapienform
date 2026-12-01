@@ -250,6 +250,7 @@ def report_override(lib: Any, target: str, *, where: str, repo: str, session_id:
 
 ENV_GATE_BUDGET_S = 8.0
 NO_ENV_CHECK_OVERRIDE = "ORION_ALLOW_PR_NO_ENV_CHECK"
+GH_FILES_CAP = 100   # gh pr view --json files lists at most this many
 MERGE_REFUSAL = ("Agents never merge; Juniper merges (CLAUDE.md). Tell Juniper the pull request is ready and leave "
                  "the merge to her.")
 
@@ -288,6 +289,11 @@ def local_env_facts(where: str, ref: str = "HEAD", *, budget_s: float = ENV_GATE
             if r.returncode == 0 and r.stdout.strip():
                 sha = r.stdout.strip()
                 break
+        if not sha and ref != "HEAD":
+            # A branch pushed from elsewhere (MCP push, another clone): fetch it once, inside the budget.
+            if run("fetch", "--quiet", "origin", f"+refs/heads/{ref}:refs/remotes/origin/{ref}").returncode == 0:
+                r = run("rev-parse", "--verify", "--quiet", f"refs/remotes/origin/{ref}^{{commit}}")
+                sha = r.stdout.strip() if r.returncode == 0 else ""
         if not sha:
             return {"sha": "", "touched": [], "error": f"git cannot resolve {ref}"}
         mb = run("merge-base", envsync.ORIGIN_MAIN, sha)
@@ -354,9 +360,22 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
         files = [str(f.get("path") or "") for f in (pr.get("files") or []) if isinstance(f, dict)]
         touched = [p for p in files if p.endswith(".env_example")]
         sha = str(pr.get("headRefOid") or "")
-        facts = {"sha": sha, "touched": touched, "error": "" if (sha or not touched) else "gh gave no head sha"}
+        error = "" if (sha or not touched) else "gh gave no head sha"
+        if len(files) >= GH_FILES_CAP and not touched:
+            # gh lists at most 100 files: a template change past the cut would read as untouched.
+            local = local_env_facts(where, str(pr.get("headRefName") or "HEAD"))
+            if local is not None:
+                touched, error = local["touched"], local["error"]
+                sha = sha or local["sha"]
+        facts = {"sha": sha, "touched": touched, "error": error}
         refusal = env_check_refusal(facts, label=f"PR #{pr['number']}", override=_override_set(env, NO_ENV_CHECK_OVERRIDE),
                                     lib=lib)
+        if refusal:
+            return refusal
+    elif not _override_set(env, NO_ENV_CHECK_OVERRIDE):
+        # gh could not name the PR: check this checkout's HEAD instead, so the review override below
+        # never skips the env check by accident.
+        refusal = env_check_refusal(local_env_facts(where, "HEAD"), label="This branch", override=False, lib=lib)
         if refusal:
             return refusal
     if _override_set(env, "ORION_ALLOW_PR_READY"):

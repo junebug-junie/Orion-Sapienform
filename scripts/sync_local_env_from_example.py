@@ -1232,9 +1232,10 @@ def unchecked_summary(template_root: Path, env_root: Path, checked: set[tuple[st
     if not k:
         return line + " Not checked: none."
     where = "outside the default list" if default_scope else "outside this run's services and keys"
-    line += f" Not checked: {k} keys in {j} services ({where}). Use --all-keys to see them."
+    line += f" Not checked: {k} keys in {j} services ({where}). Name a service (add --all-keys for all its keys) to check it."
     if no_env:
-        line += f" Of those, {len(no_env)} services have a template but no live .env: {', '.join(no_env)}."
+        names = ", ".join(no_env[:12]) + (f" and {len(no_env) - 12} more" if len(no_env) > 12 else "")
+        line += f" Of those, {len(no_env)} services have a template but no live .env: {names}."
     return line
 
 
@@ -1351,13 +1352,28 @@ def run_check(names: list[str], template_root: Path, env_root: Path, *, all_keys
     code = _run_check(names, template_root, env_root, all_keys=all_keys, default_scope=default_scope)
     if code == 1:
         return code
+    outcome = "ok" if code == 0 else "cannot-run"
+    if code == 0 and _dirty_templates(template_root):
+        # The check read the working tree; the ok line names HEAD. Uncommitted template edits mean HEAD
+        # was not what was compared, so the line must not certify it.
+        outcome = "dirty"
+        print("note: uncommitted .env_example edits; commit them and run --check again to record an ok line.")
     try:
-        path = record_check(backup_dir or DEFAULT_BACKUP_DIR, template_root, "ok" if code == 0 else "cannot-run")
+        path = record_check(backup_dir or DEFAULT_BACKUP_DIR, template_root, outcome)
     except OSError as exc:
         print(f"Could not record the result in check.log ({exc}). The draft-PR gate will refuse.", file=sys.stderr)
         return 2
-    print(f"recorded: {path} ({'ok' if code == 0 else 'cannot-run'} for this HEAD)")
+    print(f"recorded: {path} ({outcome} for this HEAD)")
     return code
+
+
+def _dirty_templates(template_root: Path) -> bool:
+    """True when any services/*/.env_example differs from HEAD (edited, staged, or untracked), or git cannot say."""
+    try:
+        r = _git(template_root, "status", "--porcelain", "--", "services/*/.env_example", timeout=10)
+    except (subprocess.SubprocessError, OSError):
+        return True
+    return r.returncode != 0 or bool(r.stdout.strip())
 
 
 def _run_check(names: list[str], template_root: Path, env_root: Path, *, all_keys: bool, default_scope: bool) -> int:

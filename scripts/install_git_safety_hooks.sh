@@ -313,7 +313,16 @@ install_pre_push_hook() {
             '$0==b {skip=1; next} $0==e {skip=0; next} !skip {print}' "$DEST_HOOK" > "$REST.all"
         FIRST=$(head -n 1 "$REST.all")
         case "$FIRST" in
-            "#!"*) tail -n +2 "$REST.all" > "$REST" ;;
+            "#!/bin/sh"|"#!/usr/bin/env sh"|"#!/bin/sh "*)
+                tail -n +2 "$REST.all" > "$REST" ;;
+            "#!"*)
+                # Another interpreter (bash, python): do not run its body under sh. Keep it whole
+                # as pre-push.orion-chained and hand it the same refs from our block.
+                cp -p "$DEST_HOOK" "$HOOKS_DIR/pre-push.orion-chained"
+                chmod +x "$HOOKS_DIR/pre-push.orion-chained"
+                echo 'exec "$(dirname "$0")/pre-push.orion-chained" "$@"' > "$REST"
+                echo "[install-git-safety-hooks] existing pre-push uses $FIRST; kept whole as pre-push.orion-chained and called from ours" >&2
+                ;;
             *) cp "$REST.all" "$REST" ;;
         esac
         rm -f "$REST.all"

@@ -391,7 +391,10 @@ SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_j
 FROM temporal_self_event e JOIN hist h USING (source_kind)
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats > h.p90
   AND e.source_kind <> ALL(%(own)s)
-  AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id)
+  -- A chat stance's arc cite (integration patch 7d, citing_ref '...|arc:<id>') credits every event behind the arc,
+  -- not this surprise in particular: it does not count as attending to it here.
+  AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id
+                  AND position('|arc:' IN u.citing_ref) = 0)
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
 LIMIT %(cap)s
 """
@@ -591,6 +594,7 @@ class ExperienceStore:
         async with self._pool.connection() as conn:
             async with conn.transaction():
                 async with conn.cursor() as cur:
+                    await cur.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
                     await cur.execute(INSERT_ARC_SHOWN_SQL, {
                         "shown_id": shown_id, "reader_organ": reader_organ, "reader_run_ref": reader_run_ref,
                         "event_ids": event_ids, "shown_at": shown_at})

@@ -36,7 +36,16 @@ FROM experience_use
 WHERE cited_at >= %(lo)s AND cited_at < %(hi)s AND position('|arc:' IN citing_ref) > 0
 GROUP BY citing_organ
 """
-# Now reads per reader organ in the window, split three ways (#3498): cited (a valid use), closed with no cite
+# The chat stance's arc reads (integration patch 7d): one closed shown row per decision whose day cue showed arcs.
+# Not now reads (chat does not read the now); counted next to the via-arc line instead.
+ARC_READS_SQL = """
+SELECT s.reader_organ, count(*) AS reads,
+  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_no_use
+FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
+  AND s.reader_organ = 'chat' AND s.reader_run_ref LIKE 'thought_decision:%%'
+GROUP BY s.reader_organ
+"""
+# Now reads per reader organ in the window (the chat stance's arc reads excluded), split three ways (#3498): cited (a valid use), closed with no cite
 # ("read the now and cited nothing": the reader's model ran and used none of it), and not closed (the model never
 # saw it: a refusal, a timeout, a preempted turn; a reader that does not close; or a turn still running at report
 # time). A row with a use counts as cited even if it predates closed_at. Reads stored before closed_at existed
@@ -47,5 +56,7 @@ SELECT s.reader_organ, count(*) AS reads,
                      AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_no_cite,
   count(*) FILTER (WHERE s.closed_at IS NULL
                      AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_unclosed
-FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s GROUP BY s.reader_organ
+FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
+  AND NOT (s.reader_organ = 'chat' AND s.reader_run_ref LIKE 'thought_decision:%%')
+GROUP BY s.reader_organ
 """

@@ -20,7 +20,12 @@ Two modes:
 * --mode simulate (before patch 7d is live, e.g. the 2026-11-16 week): B from chat uses rebuilt from
   thought_decision.day_citations.cited_valid and the arcs' CURRENT evidence (the same pure code the route runs:
   orion.temporal_self.now.arc_events / record_arc_use, at most --cap events per decision). Caveat: current arcs,
-  like the old measure; rule 3 does not apply (no stored shown rows) and is reported as skipped.
+  like the old measure; rule 3 does not apply (no stored shown rows) and is reported as skipped. --cap 0 means no
+  cap (the spec's "none" row).
+
+Known gap in the fixed rule (kept as written): in live mode a chat use exists only for an event of its own shown row,
+so every act in B - A has its output event shown in its window and reads as explained. Rule 3 can only fail on
+A - B. An event shown behind a shown but uncited arc also counts as shown (unexplained): look at those by hand.
 
 Exit: 0 pass, 1 fail, 2 not ready (a window still open, or |A| < 20: take the next week).
 
@@ -42,7 +47,7 @@ REPO = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(REPO))
 
 from orion.schemas.temporal_self import ARC_USE_MAX_EVENTS  # noqa: E402
-from orion.temporal_self.now import arc_events, record_arc_use  # noqa: E402
+from orion.temporal_self.now import _check_cites, arc_events  # noqa: E402
 
 DEFAULT_DSN = "postgresql://postgres:postgres@localhost:55432/conjourney"
 FAMILIES = ("thought.painting", "hub.retro_leisure", "dream.cycle")
@@ -118,14 +123,15 @@ def simulate_uses(decisions: Iterable[tuple[str, datetime, Sequence[str]]], arcs
                   events: Mapping[str, tuple[str, datetime]], *, cap: int = ARC_USE_MAX_EVENTS
                   ) -> list[tuple[str, datetime]]:
     """Chat uses as the route would have stored them, from each decision's cited arcs and the arcs' evidence:
-    (event_id, cited_at). Pure."""
+    (event_id, cited_at). The route's own order (arc_events) and cite rule (record_arc_use's check); cap <= 0 means
+    no cap. Pure."""
     out: list[tuple[str, datetime]] = []
-    for corr, at, cited in decisions:
+    for _corr, at, cited in decisions:
         ids = [c[4:] if str(c).startswith("arc:") else str(c) for c in cited]
         ae = arc_events([(a, arcs.get(a, ())) for a in ids], events)
-        res = record_arc_use(shown_id="replay", reader_organ="chat", shown_event_ids=ae.event_ids, cited=ae,
-                             decision_ref=f"thought_decision:{corr}", cited_at=_utc(at), max_events=cap)
-        out.extend((u.event_id, u.cited_at) for u in res.uses)
+        limit = cap if cap > 0 else len(ae.event_ids)
+        kept, _not_shown, _over = _check_cites(ae.event_ids, ae.event_ids, limit, ())
+        out.extend((eid, _utc(at)) for eid in kept)
     return out
 
 
@@ -196,11 +202,13 @@ def read_week(dsn: str, week_start: datetime, *, mode: str, cap: int) -> tuple[l
         with conn.transaction():
             conn.execute("SET TRANSACTION READ ONLY")
             conn.execute("SET LOCAL statement_timeout = '120s'")
+            rows = [r for r in conn.execute(ACTS_SQL, {"lo": lo, "hi": hi}).fetchall()
+                    if r["started_at"] is not None and r["window_end"] is not None]
             acts = [Act(act_id=r["act_id"], actor=r["actor"], started_at=_utc(r["started_at"]),
                         window_end=_utc(r["window_end"]), window_closed=bool(r["window_closed"]), used=r["used"],
                         output_event=r["output_event"] if r["link_status"] == "linked" else None,
                         output_at=_utc(r["output_at"]) if r["output_at"] and r["link_status"] == "linked" else None)
-                    for r in conn.execute(ACTS_SQL, {"lo": lo, "hi": hi}).fetchall()]
+                    for r in rows]
             span = {"lo": lo, "hi": hi + WINDOW_SLACK}
             if mode == "live":
                 uses = [(r["event_id"], r["cited_at"]) for r in conn.execute(CHAT_USES_SQL, span).fetchall()]
@@ -220,7 +228,8 @@ def read_week(dsn: str, week_start: datetime, *, mode: str, cap: int) -> tuple[l
 
 def render(v: Verdict, *, mode: str, week_start: datetime, cap: int) -> str:
     inter = len(set(v.a) & set(v.b))
-    lines = [f"arc use replay ({mode}{', cap ' + str(cap) if mode == 'simulate' else ''}), week "
+    cap_s = (f", cap {cap}" if cap > 0 else ", no cap") if mode == "simulate" else ""
+    lines = [f"arc use replay ({mode}{cap_s}), week "
              f"{week_start:%Y-%m-%d} .. {(week_start + timedelta(days=7)):%Y-%m-%d} (UTC)"]
     if mode == "simulate":
         lines.append("caveat: simulated from the arcs' CURRENT evidence (like the old measure); rule 3 skipped")

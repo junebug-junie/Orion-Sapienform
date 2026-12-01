@@ -93,12 +93,16 @@ def test_arc_cites_refuse_a_cited_arc_that_was_not_shown_and_normalize_ids():
     ok = ArcCitesV1.model_validate({"reader_run_ref": "thought_decision:c", "shown_arc_ids": ["arc:aa", "bb", "aa"],
                                     "cited_arc_ids": ["arc:bb"]})
     assert ok.shown_arc_ids == ["aa", "bb"] and ok.cited_arc_ids == ["bb"] and ok.reader_organ == "chat"
-    with pytest.raises(ValidationError):
-        ArcCitesV1.model_validate({"reader_run_ref": "x", "shown_arc_ids": ["aa"], "cited_arc_ids": ["cc"]})
-    with pytest.raises(ValidationError):  # only chat, for now
-        ArcCitesV1.model_validate({"reader_organ": "prime", "reader_run_ref": "x", "shown_arc_ids": ["aa"]})
-    with pytest.raises(ValidationError):  # nothing shown: nothing to record
-        ArcCitesV1.model_validate({"reader_run_ref": "x", "shown_arc_ids": []})
+    ref = "thought_decision:c"
+    with pytest.raises(ValidationError, match="not shown"):
+        ArcCitesV1.model_validate({"reader_run_ref": ref, "shown_arc_ids": ["aa"], "cited_arc_ids": ["cc"]})
+    with pytest.raises(ValidationError, match="reader_organ"):  # only chat, for now
+        ArcCitesV1.model_validate({"reader_organ": "prime", "reader_run_ref": ref, "shown_arc_ids": ["aa"]})
+    with pytest.raises(ValidationError, match="shown_arc_ids"):  # nothing shown: nothing to record
+        ArcCitesV1.model_validate({"reader_run_ref": ref, "shown_arc_ids": []})
+    # the run ref names a stance decision: that prefix is how the coverage report tells an arc read from a now read
+    with pytest.raises(ValidationError, match="reader_run_ref"):
+        ArcCitesV1.model_validate({"reader_run_ref": "reverie:1", "shown_arc_ids": ["aa"]})
 
 
 def test_arc_use_models_are_registered_and_cap_uses_at_twelve():
@@ -172,3 +176,5 @@ def test_simulate_uses_runs_the_routes_code_with_the_cap():
     uses = mod.simulate_uses([("c1", T.replace(tzinfo=None), ["arc:a", "arc:b"])], arcs, events, cap=6)
     assert [e for e, _ in uses] == [f"evchat{i}" for i in range(19, 13, -1)]
     assert all(at.tzinfo is not None for _, at in uses)
+    # cap 0: no cap (the spec's "none" row), past the route's 12 without a schema error
+    assert len(mod.simulate_uses([("c1", T, ["a"])], arcs, events, cap=0)) == 20

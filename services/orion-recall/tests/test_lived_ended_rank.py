@@ -13,8 +13,8 @@ from typing import Any, Dict, List
 import pytest
 
 import app.lived_memory as lm
-from app.lived_memory import (AS_OF_LABEL, LivedMemoryConfig, LivedMemoryRecall, asks_present, ended_yield, rank,
-                              tokenize)
+from app.lived_memory import (AS_OF_LABEL, LivedMemoryConfig, LivedMemoryRecall, asking_part, asks_present,
+                              ended_yield, lexical_fallback, rank, tokenize, trace_of)
 from app.lived_time import parse_time_window
 from orion.introspect.semantic_index import SearchConfig
 from orion.memory.lived_memory import LivedRecord
@@ -93,19 +93,100 @@ def test_at_the_exact_end_time_the_row_still_counts_as_current():
     ("Where was Biscuit staying?", False),
     ("How was the sitter cottage trip?", False),
     ("do you remember where Biscuit stays", False),
-    ("Where is Biscuit staying this week?", False),  # a named time: the window rules decide
+    # A time that reaches today is still the present (Orion review Q4); one that ended before today is not.
+    ("Where is Biscuit staying this week?", True),
+    ("Where is Biscuit staying today?", True),
+    ("Where is Biscuit staying in October?", False),
+    # Only the part that asks counts (Orion review Q5): an aside in the past tense does not.
+    ("I was thinking - where is Biscuit now?", True),
+    ("I was thinking — where is Biscuit now?", True),
+    ("I was wondering, is Biscuit still at the sitter?", True),
+    ("We were at the park all day. Is Biscuit home?", True),
+    ("Where was Biscuit, at the sitter?", False),
+    ("I was thinking, did Biscuit stay at the sitter?", False),
 ])
-def test_present_tense_needs_no_time_and_no_past_tense(message, present):
-    assert asks_present(message, parse_time_window(message, NOW)) is present
+def test_present_tense_reaches_today_and_asks_in_the_present(message, present):
+    assert asks_present(message, parse_time_window(message, NOW), NOW) is present
+
+
+def test_the_asking_part_starts_at_the_question_clause():
+    assert asking_part("I was thinking - where is Biscuit now?") == "where is Biscuit now?"
+    assert asking_part("Biscuit was out. Where is she?") == "Where is she?"
+    assert asking_part("no question here, it was fine") == "no question here, it was fine"
 
 
 def test_ended_yield_never_moves_current_rows():
     kept = rank([(_r("a"), 2.0), (_r("trip", OCT, ENDED), 1.5), (_r("home"), 0.5), (_r("b"), 0.0)],
                 min_fit=0.001, max_lines=10, now=NOW)
-    out = ended_yield(kept, now=NOW, refs_of=refs_of)
+    moved: List[str] = []
+    out = ended_yield(kept, now=NOW, refs_of=refs_of, moved=moved)
     assert _ids(out) == ["a", "home", "trip", "b"]
+    assert moved == ["episode_memory:trip"]
     assert [s.score for s in out if s.rec.record_id != "trip"] == sorted(
         [s.score for s in out if s.rec.record_id != "trip"], reverse=True)
+
+
+def test_ended_yield_reports_nothing_when_it_moves_nothing():
+    kept = rank([(_r("home"), 2.0), (_r("trip", OCT, ENDED), 1.0)], min_fit=0.001, max_lines=10, now=NOW)
+    moved: List[str] = []
+    assert _ids(ended_yield(kept, now=NOW, refs_of=refs_of, moved=moved)) == ["home", "trip"]
+    assert moved == []
+
+
+def test_the_exact_word_fallback_yields_too():
+    # Orion review Q9: the degraded path (no reranker) applies the same rule before its cut.
+    trip, home = _r("trip", OCT, ENDED), _r("home")
+    trip = LivedRecord(**{**trip.__dict__, "text": "Biscuit sitter cottage weekend"})
+    home = LivedRecord(**{**home.__dict__, "text": "Biscuit sitter home"})
+    lex = {trip.doc_id: 5.0, home.doc_id: 2.0}
+    toks = {"biscuit", "sitter", "cottage", "weekend", "home"}
+    assert _ids(lexical_fallback([trip, home], lex, toks, set(), max_lines=1)) == ["trip"]
+    moved: List[str] = []
+    out = lexical_fallback([trip, home], lex, toks, set(), max_lines=1, now=NOW, refs_of=refs_of, moved=moved)
+    assert _ids(out) == ["home"] and moved == [trip.doc_id]
+
+
+# --- what the recall trace keeps (Orion review Q1, Q10) -----------------------------------------
+
+def test_the_trace_keeps_present_tense_and_the_moved_ids(no_dense):
+    r = _reader()
+    r.cfg = LivedMemoryConfig(**{**r.cfg.__dict__, "max_lines": 2})
+    out = asyncio.run(r.recall("Where is Biscuit staying with the sitter these days"))
+    tr = trace_of(out.debug)
+    assert tr["present_tense"] is True
+    assert tr["ended_yield"] == {"graph": "loaded", "moved": ["episode_memory:trip"]}
+
+
+def test_the_trace_says_when_no_graph_let_the_rule_run(no_dense):
+    r = _reader()
+    r.cfg = LivedMemoryConfig(**{**r.cfg.__dict__, "link_top_k": 0})  # the graph is never loaded
+    out = asyncio.run(r.recall("Where is Biscuit staying with the sitter these days"))
+    tr = trace_of(out.debug)
+    assert tr["present_tense"] is True
+    assert tr["ended_yield"] == {"graph": "missing", "moved": []}
+    assert [s.rec.record_id for s in out.chosen] == ["trip"]  # no graph: the old order
+
+
+def test_a_past_turn_has_no_yield_in_the_trace(no_dense):
+    out = asyncio.run(_reader().recall("Where was I staying with Biscuit and the sitter, did I stay at the cottage?"))
+    tr = trace_of(out.debug)
+    assert tr["present_tense"] is False and "ended_yield" not in tr
+
+
+def test_know_orders_its_extra_strong_hits_by_the_same_rule(no_dense):
+    # Orion review Q8: know()'s "above the bar, past the chat cap" list gets the same yield as its
+    # strong hits. trip (ended) fits best, then garden (another referent), then home.
+    garden = _row("other", "Biscuit digging in the garden", NOV)
+    logits = {TRIP["text"]: 3.0, garden["text"]: 2.0, HOME["text"]: 1.0}
+
+    async def fixed(_q, docs):
+        return [logits.get(d, -9.0) for d in docs]
+
+    r = _reader()
+    r.pool = Pool([HOME, garden], [TRIP], EDGES + [("other", "ref:garden")])
+    r._reranker = fixed
+    k = asyncio.run(r.know("Biscuit staying sitter garden", max_hits=2))
+    assert [s.rec.record_id for s in k.strong] == ["other", "home"]  # not ["other", "trip"]
 
 
 # --- the replay case: one present-tense and one past-tense question through recall() -----------
@@ -113,6 +194,14 @@ def test_ended_yield_never_moves_current_rows():
 def _row(rid: str, text: str, at: datetime, **kw: Any) -> Dict[str, Any]:
     return {"record_id": rid, "purpose": "happened", "text": text, "occurred_at": at, "importance": 0.5,
             "is_correction": False, "confirmed": False, "label": None, "created_at": at, **kw}
+
+
+def test_the_fake_pool_markers_match_the_real_sql():
+    # Orion review Q11: the fake below picks rows by SQL text. If the real queries change shape,
+    # this fails loudly instead of the fake quietly returning nothing.
+    from orion.memory.lived_memory import EPISODE_ENDED_SQL, EPISODE_SQL, REFERENT_EDGES_SQL
+    assert "AS ended_at" in EPISODE_ENDED_SQL and "AS ended_at" not in EPISODE_SQL
+    assert "FROM episode_memory" in EPISODE_SQL and "FROM episode_memory_referent" in REFERENT_EDGES_SQL
 
 
 class Pool:

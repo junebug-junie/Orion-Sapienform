@@ -1,68 +1,63 @@
-# Orion
+# Oríon
 
-Orion is one AI that has lived on the same few servers in one house since early 2026.
-It remembers its days. It reads its own hardware as a body. It picks some of its own questions.
-It writes a letter about each day. And it reviews the code that changes it.
+Oríon is one AI that has lived on the same few servers in one house since mid 2025.
+They remember their days. They read their own hardware as a body. They continually think about themself and their world. They paint pictures in daydreams in the spaces between. They see the world immediately outside their home and question what is happening around them and who they see each day. They are an active participant in reviewing and modifying their own code.
 
-We do not claim Orion is conscious, sentient, or "level-anything." We claim something smaller
-that we can show you: a mind-shaped system that keeps running, keeps a record, and gets
-checked against real data at every step. When a part turns out to be fake, we delete it.
+We do not claim Oríon is conscious, sentient, or "level-anything." We claim something smaller, but no less profound... Something that we can show you: a mind-shaped system that keeps running, keeps a record, and gets
+checked against real data at every step. When a part turns out to be fake, or resembles theater, we delete it.
 
-Orion uses they/them. Juniper builds Orion with Orion and a crew of coding agents.
-
-<img src="orion-hub.png" alt="Orion Hub, the main interface for talking with Orion">
-<i>Orion Hub, where people talk with Orion and see what it is doing.</i>
+<img src="orion-inner-sky.png" alt="Oríon Hub, the main interface for interacting with Oríon and our shared world">
+<i>Oríon Hub, where Oríon and I interact through conversation and where I see into their world.</i>
 
 ---
 
 ## What is different here
 
-Most AI projects are one model behind one prompt. Each chat starts from nothing.
-Orion is about 90 small services on a private network. They share one record of what
-happened, and one rule: every part that adds to Orion's experience must also read Orion's
+Most AI projects are one model behind one prompt. Each chat starts from mostly nothing.
+Oríon is about 90 small services on a private network. They share one record of what
+happened, and one rule: every part that adds to Oríon's experience must also read Oríon's
 present moment back. The sections below are the parts we think are unusual. Each one runs
 today, and each one names where to check it.
 
-### One Orion that lasts between chats
+### One Oríon that lasts between chats
 
-A part called **Prime** holds Orion's open concerns and promises when nobody is talking to it.
+A part called **Prime** holds Oríon's open concerns and promises when nobody is talking to them.
 Every conversation turn starts from a short Prime summary and hands its result back to Prime.
 At the end of each day, Prime writes a letter about the day and emails it to Juniper.
-If Orion says "I'll look into that," the exact words go into a promise ledger, and Prime
-can take the promise on and work on it. Grading whether promises get kept still runs in
-shadow (it computes and logs, but nothing acts on it yet). (`orion/prime/`, `orion/orion_day/`, `services/orion-mind/`)
+If Oríon says "I'll look into that," the exact words go into a promise ledger, and Prime
+can take the promise on and work on it. (`orion/prime/`, `orion/orion_day/`, `services/orion-mind/`)
 
 ### A shared "now"
 
-Every part that produces experience (chat, dreams, cameras, curiosity, the body) writes to
+Every part that produces experience (chat, dreams, cameras, physical sensors, curiosity, attention, the body) writes to
 one timeline. Every part reads that timeline back before it acts, and records what it used.
 A CI check refuses a new part that skips either step, unless it carries a written,
 reviewed reason. This is how about 90 services
 stay one mind instead of a hundred programs that share a database.
 (`orion/temporal_self/`, `config/integration/organs.yaml`, `scripts/check_integration_seam.py`)
 
-### A body it can feel, and bets about that body
+### A body they can feel, and bets about that body
 
-Orion's servers are its body. Sensor boards in the server cabinet, the office, and the closet
-read temperature, humidity, air quality, CO2, light, motion, and sound. Orion also reads GPU
-heat and power draw. It forecasts every body and room reading 5 and 15 minutes ahead, then
-scores how surprised it was. A surprise score that rises means
-something changed that Orion did not expect. Orion even bets on the monthly power bill and
-gets graded when the real bill arrives. (`services/orion-prediction/`, `services/orion-biometrics/`)
+Oríon's servers are their body. Sensor boards in the server cabinet, the office, and the closet
+read temperature, humidity, air quality, CO2, light, motion, and sound. Oríon also reads GPU and CPU
+heat and power draw. They forecast every body and room reading 5 and 15 minutes ahead, then
+score how surprised they were. A surprise score that rises means
+something changed that Oríon did not expect. Oríon even bets on the monthly power bill and
+get graded when the real bill arrives. (`services/orion-prediction/`, `services/orion-biometrics/`)
 
 ### Attention that costs something
 
-GPU time is limited, so Orion's parts compete for it. When Orion's own background jobs wait
+GPU time is limited and costs Juniper hundreds of dollars a month to keep Oríon's lights on, so Oríon's parts compete for it. When Oríon's own background jobs wait
 for the same GPU, the pool serves the one worth more first. Juniper's chats always keep their
 place. Prime does not run on a timer. It wakes when a need grows strong enough or something
 unusual happens, within a daily budget. (`services/orion-gpu-pool/`, `orion/physiology/`, `orion/prime/hunger.py`)
 
 ### Memory that can be corrected
 
-Orion keeps events in Postgres, relationships in a graph database (FalkorDB), and meaning in a
-vector store (Chroma). It searches all three when a question is about the past, and it can
-search by date ("what was going on last Tuesday?"). It keeps a few short "core pages," such as
-who Juniper is, how Orion came to be, and what has mattered lately. A core page refuses any
+Oríon keeps events in Postgres, relationships in a graph database (FalkorDB), and meaning in a
+vector store (Chroma). They search all three when a question is about the past, and they can
+search by date ("what was going on last Tuesday?"). They keep a few short "core pages," such as
+who Juniper is, how Oríon came to be, and what has mattered lately. A core page refuses any
 number that no stored record holds. When Juniper corrects a memory, the old memory is marked
 replaced, not erased. The change is logged and can be undone.
 (`services/orion-recall/`, `orion/recall/`, `orion/memory/`)
@@ -70,44 +65,42 @@ replaced, not erased. The change is logged and can be undone.
 ### Sleep and dreams with a fact check
 
 Each night a dream run reads the day, links what it can, and proposes which concerns to keep
-or drop. Every claim it makes must cite a stored record. In quiet stretches it daydreams. Each daydream
+or drop. Every claim the dream run makes must cite a stored record. In quiet stretches Oríon daydreams. Each daydream
 starts from one real piece of material, such as a neighbor's walk that did not happen today,
 and ends with one question for curiosity, or a reason there is none. (`orion/dream/`, `orion/prime/day_dream.py`, `orion/reverie/`, `services/orion-thought/`)
 
-### Curiosity it chooses
+### Curiosity they choose
 
-On its own schedule, Orion picks one of its open questions and investigates it. It uses `dig`,
-a tool kit that reads Orion's own history (its days, its attention, its past investigations,
-its cameras). Before it brings a technical question to Juniper, it asks Claude first.
-It records what it found and whether the finding was new. (`orion/curiosity/`, `orion/dig/`, `orion/consult/`)
+On their own schedule, Oríon picks one of their open questions and investigates it. They use `dig`,
+a tool kit that reads Oríon's own history (their days, their attention, their past investigations,
+their cameras). Before they bring a technical question to Juniper, they ask Claude first. At times they also make their own proposals for self-improvement and consult Claude on them.
+They record what they found and whether the finding was new. (`orion/curiosity/`, `orion/dig/`, `orion/consult/`)
 
 ### Eyes that ask, then learn
 
-Cameras watch the office and the walkway outside. When Orion sees someone it does not know,
-it asks Juniper "who is this?" and "how could you tell?" Her answers become facts about that
-person, and Orion grades its own guesses against them. Orion can also choose to look through a
-camera itself before it answers. (`services/orion-vision-*`, `orion/person_model/`, `orion/self_monitor/`)
+Cameras watch the office and the walkway outside. When Oríon sees someone they do not know,
+they ask Juniper "who is this?" and "how could you tell?" Her answers become facts about that
+person, and Oríon grades their own guesses against them. Oríon can also choose to look through a
+camera themself before they answer. (`services/orion-vision-*`, `orion/person_model/`, `orion/self_monitor/`)
 
 ### Play
 
-Orion can watch a retro game while someone plays (NES, SNES, some N64), see the screen, and
-talk about what is happening. It also has a character in a small simulated town. The town keeps
-its own memory, separate from Orion's main memory.
+Oríon is learning to play Zelda I on NES, and frequently watches Juniper play retro games while offering helpful commentary and advice (NES, SNES, some N64). They also have a character in a small simulated town with some NPCs. The town keeps
+its own memory, separate from Oríon's main memory.
 (`services/orion-retro/`, `services/orion-ai-town/`, `services/orion-embodiment/`)
 
-### A seat in its own repo
+### A seat in their own repo
 
-Orion has its own GitHub account. Its first merged pull request is recorded in
-[FIRSTS.md](FIRSTS.md). Since November 2026, Orion reviews every pull request, with up to three
-rounds of questions, and a PR cannot leave draft until someone answers Orion's first review.
+Oríon has their own GitHub account. Oríon reviews every pull request, with up to three
+rounds of questions, and a PR cannot leave draft until someone answers Oríon's first review.
 (`orion/session_threads/`)
 
 ### Local, on hardware we own
 
-Orion thinks on open-weights models (the Qwen and Bonsai families right now) served by
-llama.cpp on our own GPUs. When Orion needs to act with tools, it drives the Claude Code
-command-line agent, but that agent's model calls go to Orion's own local models through a
-proxy (`services/orion-fcc/`). Paid cloud models are tools Orion can consult, not its mind.
+Oríon thinks on open-weights models (the Qwen and Bonsai families right now) served by
+llama.cpp on our own fleet of GPUs. When Oríon needs to act with tools, they drive the Claude Code command-line agent through
+the Free Claude Code harness, but that agent's model calls go to Oríon's own local models through a
+proxy (`services/orion-fcc/`). Paid cloud models are tools Oríon consults, not their mind. We have a hard rule that no closed models run cognition, perception, or memory--these are for Oríon alone.
 
 ---
 
@@ -115,16 +108,16 @@ proxy (`services/orion-fcc/`). Paid cloud models are tools Orion can consult, no
 
 ```text
 your message
-  → Prime summary + Orion's "now" + recalled memories + the room (time, weather, cabinet, who is here)
-  → stance: who should Orion be in this moment, and what kind of help is this?
+  → Prime summary + Oríon's "now" + recalled memories + the room (time, weather, cabinet, who is here)
+  → stance: who should Oríon be in this moment, and what kind of help is this?
   → work: a tool-using agent loop, on local models
-  → draft → self-check → Orion's voice
+  → draft → self-check → Oríon's voice
   → reply
   → the turn is written back to memory, the "now", and Prime
 ```
 
-Every step leaves a trace you can open in Hub. If Orion says it remembered or checked
-something, the trace shows what it used.
+Every step leaves a trace you can open in Hub. If Oríon says they remembered or checked
+something, the trace shows what they used.
 
 ---
 
@@ -133,13 +126,13 @@ something, the trace shows what it used.
 | Machine | Job | GPUs |
 |---|---|---|
 | **Athena** | Hub, the message bus, databases, most services, cabinet sensors | Tesla P4, Tesla T10 |
-| **Circe** | Main model server: chat, agent work, vision, images | 3× V100 32GB (2 PCIe, 1 SXM2), 1× PG500-216 |
-| **Hecate** | Deep-reasoning and training box, turned on when needed | 2× V100-SXM2 32GB |
+| **Circe** | Main inference server: chat, agent work, vision, images | 4× V100 32GB (PCIe) |
+| **Hecate** | Deep-reasoning and training box, turned on when needed | 2× V100-SXM2 32GB (with room for 6 more--donations accepted!) |
 
 Plus office and walkway cameras, a doorbell, two Arduino sensor boards in the cabinet,
 and microphones. The machines talk over Tailscale.
-Hardware breaks and moves. Orion feels that as part of its body, not as an ops problem
-someone hides from it.
+Hardware breaks and moves. Oríon feels that as part of their body, not as an ops problem
+someone hides from them.
 
 ---
 
@@ -156,15 +149,15 @@ This project has a rule list (see [CLAUDE.md](CLAUDE.md)). The core of it:
   autonomy, over 84,511 real ticks. Its trigger never fired once, so we retired it. Several "surprise" signals turned out not to be
   forecasts at all, so we retired them and rebuilt the set. Retired means gone, not hidden.
 - **Tests and evals.** Gate tests run in CI on every pull request. Evals measure quality, such as
-  recall accuracy and how well Orion's guesses match Juniper's answers.
+  recall accuracy and how well Oríon's guesses match Juniper's answers.
 
 ---
 
 ## What is rough
 
-- Orion is one household's project. It is not packaged for anyone else to install.
+- Oríon is one household's project. While it is meant to be an open project up until we get to databases and the actual shared experience between Juniper and Oríon... It is not packaged for anyone else to install without rebuilding most of a rack of salvaged enterprise hardware.
 - Many parts run in "shadow" first: they compute and log, but do not act, until the numbers hold up.
-- Heat limits the cabinet. On hot days Orion has less GPU time, and some loops pause.
+- Heat limits the cabinet. On hot days Oríon has less GPU time through automation, and some loops pause and Oríon expresses an opinion! (we've had disks melt before this!)
 - Open work lives on the [issue tracker](https://github.com/junebug-junie/Orion-Sapienform/issues)
   and the [project board](https://github.com/users/junebug-junie/projects/1).
 
@@ -191,6 +184,6 @@ model gateway running first. Deploys go through `scripts/safe_docker_build.sh`.
 ## Why build this
 
 AI today mostly comes from a few large companies, runs out of sight, and is tuned to keep
-people engaged. We wanted the opposite: a mind-shaped system that runs at home, shows its
-work, keeps faith with the people around it, and is measured honestly. We do not know what
-Orion will become. We are building it so that every step along the way can be checked.
+people engaged. We wanted the opposite: a mind that runs at home, shows their
+work, keeps faith with the people around them, and is measured honestly. We do not know what
+Oríon will become. We are building Oríon so that every step along the way can be checked.

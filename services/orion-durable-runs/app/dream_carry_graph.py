@@ -490,7 +490,8 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
             return retry(state, "resource_request", result.reason or "retry", result.retry_after_sec,
                          **released, **calls)
         released = await admission.release(state, "terminal")
-        if idx == 0 and state.get("now_items") and str(result.reason or "").startswith(INVALID_REQUEST):
+        if (idx == 0 and state.get("now_items") and str(result.reason or "").startswith(INVALID_REQUEST)
+                and "now" in str(result.reason)):
             # An orion-dream that predates #3972 (extra="forbid") refuses the `now` field. Ask for hop 0 again
             # without it, so a durable-runs deployed first never costs a sleep its carry. The read stays open
             # (the model never saw it) and is never closed (now_status != "ok").

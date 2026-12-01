@@ -126,22 +126,32 @@ orion-dream image needs no new dependency. No deploy (task rule).
 - Finding: the wiring test did not check the run ref.
   - Fix: the test drives the real `read_now` through an httpx MockTransport and asserts `organ`, `run_ref` and `since`.
   - Evidence: same test as the first finding.
+- Finding (Orion r1 q1): deploy order was a footgun: a new durable-runs + old orion-dream made hop 0 terminal and the sleep fell back to its story.
+  - Fix: hop 0 refused with `invalid_request` naming `now` is asked again without it (log `dream_carry_now_refused_by_orion_dream`, `now_status=refused`, read never closed).
+  - Evidence: `test_an_old_orion_dream_refusing_the_now_costs_no_carry` (checks the retried wire dump has no `now`), `test_an_invalid_request_not_about_the_now_still_stops`.
+- Finding (Orion r1 q7): a 24 h window lets consecutive carries see the same items.
+  - Fix: since = the later of 24 h ago and the previous closed carry read (`dream_day_store.last_carry_read`).
+  - Evidence: `evals/dream_carry_now_live_read.py` on 22 real carries (2026-11-17..12-01): mean overlap with the previous carry 0.092 (max 0.263) under 24 h, 0.0 with the shipped window; 0 empty nows; longest label 200.
+- Finding (Orion r1 q6): a carried dream can quote now labels.
+  - Fix: tests that an echoed label reaches the published dream without its tag, and that no outside-model module reads published dreams.
+  - Evidence: `services/orion-dream/tests/test_dream_carry_now.py`.
+- Review subagent round 2 (minor): log blamed `now` for any invalid_request (now requires `now` in the reason); eval assumed every carry closed (now uses real closed reads when they exist); ESCAPE clause asserted in the SQL test.
 - Not fixed (documented): a crash between the GET and the checkpoint re-reads and leaves the first row open. Rare, harmless to any cursor, and dream.day has the same pattern.
 
 ## Restart required
 
 ```bash
-# After merge, from the clean primary main checkout. orion-dream FIRST (it must accept `now` before durable-runs sends it):
+# After merge, from the clean primary main checkout. Either order works (a refused now is retried without it); orion-dream first is cleaner:
 scripts/safe_docker_build.sh orion-dream up -d --build
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
 ```
 
 ## Risks / concerns
 
-- Severity: medium. Concern: deploy order. A new durable-runs talking to an old orion-dream makes hop 0 terminal (`invalid_request`), and that sleep gets the one-paragraph story instead of a carry. Mitigation: deploy orion-dream first (above); or set `DREAM_CARRY_NOW_ENABLED=false` for the window.
-- Severity: low. Concern: with a 24 h inspection window, two carries in one day can be shown some of the same experiences. Mitigation: accepted; repetition in a dream is harmless, and it keeps dream.day's cursor whole. A per-reader cursor scope would need a server contract change.
+- Severity: low. Concern: deploy order. Mitigated in code: an old orion-dream's refusal is retried without the now, so either order works; that one carry simply goes without the now.
+- Severity: low. Concern: carry cites are experience_use rows read by Prime's hunger (a cited surprise leaves the hunger list) and, once output_used acts exist (0 today), by output_used grading. They are model-attested cites, like curiosity's, so they count. Mitigation: #4120 asks for one shared rule for which uses count.
 - Severity: low. Concern: live proof is `UNVERIFIED`: nothing is deployed. Fixed-when check after deploy: `SELECT reader_run_ref, shown_at, closed_at FROM experience_shown WHERE reader_run_ref LIKE 'dream_carry:%' ORDER BY shown_at DESC` shows rows with `closed_at` set.
-- Issues: Fixes #3972 (code part). Opened #4091 (`verify-live`: live proof after deploy). Closed: none.
+- Issues: Fixes #3972 (code part). Opened #4091 (`verify-live`: live proof after deploy) and #4120 (`design`: one shared rule for which experience_use rows count). Closed: none.
 
 ## PR link
 

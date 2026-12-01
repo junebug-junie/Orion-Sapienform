@@ -227,7 +227,15 @@ def test_an_old_orion_dream_refusing_the_now_costs_no_carry():
     assert result["status"] == "completed" and len(result["hops"]) == 6 and result["dream_id"] == "dream-42"
     hop0 = [r for r in dream.calls if r.step == "text" and r.hop_index == 0]
     assert len(hop0) == 2 and hop0[0].now and not hop0[1].now
+    assert "now" in hop0[0].model_dump(mode="json") and "now" not in hop0[1].model_dump(mode="json")  # the wire
     assert result["now_status"] == "refused" and now.closes == []
+
+
+def test_an_invalid_request_not_about_the_now_still_stops():
+    now = Now()
+    dream = Dream(text=[("terminal", {"reason": "invalid_request: 1 validation error for brief.hops"})])
+    _run(dream, now)
+    assert len([r for r in dream.calls if r.step == "text"]) == 1
 
 
 def test_a_terminal_hop_zero_for_another_reason_still_stops():
@@ -291,4 +299,5 @@ def test_last_carry_read_reads_only_closed_carry_reads():
     at = asyncio.run(store.last_carry_read(Pool()))
     assert at == datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc)
     sql, params = seen[0]
-    assert "closed_at IS NOT NULL" in sql and "dream!_carry:%%" in sql and params == {"o": "dream"}
+    assert "closed_at IS NOT NULL" in sql and "dream!_carry:%%" in sql and "ESCAPE '!'" in sql
+    assert params == {"o": "dream"}

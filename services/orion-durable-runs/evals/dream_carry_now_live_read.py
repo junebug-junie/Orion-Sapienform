@@ -5,7 +5,9 @@ endpoint's own candidate SQL (app/temporal_self_store.py NOW_CANDIDATES_SQL) and
 
 * **24h**: since = start - 24 h (the first version of this PR);
 * **since_last**: since = the later of start - 24 h and the previous carry's read (what ships: app/admission_runtime.py
-  _carry_now_deps reads from the newest closed carry read).
+  _carry_now_deps reads from the newest CLOSED carry read). Before deploy no carry read exists, so the previous
+  carry's start stands in for it, which assumes every earlier carry closed its read (live 2026-11-17..12-01: 22 of
+  22 carries made all 6 hops, so each would have). Once carry reads exist, the real closed reads' shown_at are used.
 
 It reports, per policy: how many nows are empty, items per now, the longest label (the label contract: <= 200
 characters, code-written), which organs appear, and how much each carry's now repeats the previous carry's
@@ -37,8 +39,10 @@ from orion.temporal_self.now import build_now  # noqa: E402
 
 LOOKBACK = timedelta(hours=24)
 MARGIN = timedelta(seconds=120)  # the endpoint's NOW_COMMIT_MARGIN_SEC
-CARRIES_SQL = ("SELECT run_id, created_at FROM durable_admission_runs WHERE request::jsonb->>'workflow' = 'dream.carry'"
-               " AND created_at >= %(lo)s ORDER BY created_at")
+CARRIES_SQL = ("SELECT r.run_id, r.created_at, s.shown_at AS read_at, s.closed_at IS NOT NULL AS closed"
+               " FROM durable_admission_runs r LEFT JOIN experience_shown s"
+               " ON s.reader_run_ref = 'dream_carry:' || r.run_id"
+               " WHERE r.request::jsonb->>'workflow' = 'dream.carry' AND r.created_at >= %(lo)s ORDER BY r.created_at")
 
 
 def jaccard(a: set, b: set) -> float | None:
@@ -75,7 +79,7 @@ async def run(dsn: str, days: int) -> dict:
                 per: dict[str, list[dict]] = {"24h": [], "since_last": []}
                 prev_as_of = None
                 for c in carries:
-                    as_of = c["created_at"] - MARGIN
+                    as_of = c["read_at"] or (c["created_at"] - MARGIN)
                     windows = {"24h": as_of - LOOKBACK,
                                "since_last": max(as_of - LOOKBACK, prev_as_of) if prev_as_of else as_of - LOOKBACK}
                     for name, since in windows.items():
@@ -86,7 +90,8 @@ async def run(dsn: str, days: int) -> dict:
                         per[name].append({"run_id": c["run_id"], "ids": [i.event_id for i in now.items],
                                           "organs": sorted({i.organ for i in now.items}),
                                           "label_max": max((len(i.label) for i in now.items), default=0)})
-                    prev_as_of = as_of
+                    if c["read_at"] is None or c["closed"]:   # an open real read does not move the window
+                        prev_as_of = as_of
     out["carries"] = len(carries)
     out["policies"] = {k: summarize(v) for k, v in per.items()}
     flags = []

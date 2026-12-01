@@ -672,7 +672,8 @@ class ArcCitesV1(_Forbid):
     shown). Ids are bare or ``arc:<id>``. ``reader_run_ref`` is ``thought_decision:<correlation_id>``."""
 
     reader_organ: Literal["chat"] = ARC_USE_ORGAN
-    reader_run_ref: str = Field(min_length=1, max_length=200)
+    # The decision's ref. The prefix is how the coverage report tells an arc read from a now read (NOW_READS_SQL).
+    reader_run_ref: str = Field(min_length=18, max_length=200, pattern=r"^thought_decision:\S+$")
     shown_arc_ids: list[str] = Field(min_length=1, max_length=ARC_USE_MAX_ARCS)
     cited_arc_ids: list[str] = Field(default_factory=list, max_length=ARC_USE_MAX_ARCS)
 

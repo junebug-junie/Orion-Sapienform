@@ -112,4 +112,54 @@ def test_arc_use_store_on_postgres():
         # the chat read never moves a cursor
         assert await store.last_shown("chat") is None
 
+        # it is not a now read: the coverage report counts it as an arc read instead
+        from orion.integration.coverage import ARC_READS_SQL, NOW_READS_SQL
+
+        win = {"lo": datetime.now(timezone.utc) - timedelta(hours=1), "hi": datetime.now(timezone.utc) + timedelta(hours=1)}
+        async with pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO experience_shown (shown_id, reader_organ, reader_run_ref, event_ids, since, shown_at) "
+                "VALUES ('prime-read', 'prime', 'prime_thought:x', '{}', %(lo)s, now())", win)
+            now_reads = {r["reader_organ"]: r["reads"]
+                         for r in await (await conn.execute(NOW_READS_SQL, win)).fetchall()}
+            arc_reads = {r["reader_organ"]: (r["reads"], r["reads_no_use"])
+                         for r in await (await conn.execute(ARC_READS_SQL, win)).fetchall()}
+        assert now_reads == {"prime": 1} and arc_reads == {"chat": (1, 0)}
+
+    with_db(body)
+
+
+def test_a_chat_arc_cite_does_not_hide_a_surprise_from_prime_hunger():
+    """HUNGER_SURPRISES_SQL drops an experience an organ attended to. An arc cite credits every event behind the arc,
+    not the surprise itself, so it must not hide it; a direct cite still does."""
+    from app.temporal_self_store import ExperienceStore
+
+    async def body(pool):
+        now = datetime.now(timezone.utc)
+        async with pool.connection() as conn:
+            for i in range(20):
+                await conn.execute(
+                    "INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, surprise_nats) "
+                    "VALUES (%s, 'd', %s, 'dream_cycle', %s)", (f"h{i}", now - timedelta(days=2, minutes=i), 0.1))
+            await conn.execute(
+                "INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, surprise_nats) "
+                "VALUES ('big', 'd', %s, 'dream_cycle', 9.0)", (now - timedelta(hours=1),))
+            await conn.execute(
+                "INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) "
+                "VALUES ('u1', 'big', 'chat', %s, 's1', now())", (f"thought_decision:c1|arc:{A1}",))
+        store = ExperienceStore(pool)
+
+        async def surprises():
+            got, _msgs, _last = await store.hunger_inputs(
+                lo=now - timedelta(hours=24), hist_lo=now - timedelta(days=30), as_of=now, own_kinds=["prime_thought"],
+                cap=10, juniper_lo=now - timedelta(days=30))
+            return [r["event_id"] for r in got]
+
+        assert await surprises() == ["big"]
+        async with pool.connection() as conn:
+            await conn.execute(
+                "INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) "
+                "VALUES ('u2', 'big', 'reverie', 'reverie_question:q', 's2', now())")
+        assert await surprises() == []
+
     with_db(body)

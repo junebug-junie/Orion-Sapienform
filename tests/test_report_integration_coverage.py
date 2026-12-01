@@ -59,15 +59,24 @@ def test_reads_split_closed_with_no_cite_from_never_closed():
 def test_via_arc_is_its_own_line_so_one_arc_cite_reads_as_one_decision():
     """Integration patch 7d: chat's arc-expanded uses are counted as uses, decisions and arcs."""
     rep = rep_mod.build_report(kind_counts={"reading_turn": 2}, uses=[], cites_made={"chat": 12}, reads={},
-                               lo=LO, hi=HI, registry=load_organs(), missing_tables=[], via_arc={"chat": (12, 1, 2)})
-    assert rep["via_arc"] == [{"organ": "chat", "uses": 12, "decisions": 1, "arcs": 2}]
+                               lo=LO, hi=HI, registry=load_organs(), missing_tables=[], via_arc={"chat": (12, 1, 2)},
+                               arc_reads={"chat": (40, 39)})
+    assert rep["via_arc"] == [{"organ": "chat", "uses": 12, "decisions": 1, "arcs": 2, "arc_reads": 40,
+                               "arc_reads_no_use": 39}]
     assert "via arc: chat 12 uses from 1 decisions citing 2 arcs" in rep_mod.render(rep)
+    assert "40 arc reads, 39 with no use (not now reads)" in rep_mod.render(rep)
+    by = {o["organ"]: o for o in rep["organs"]}
+    assert by["chat"]["now_reads"] == 0  # chat does not read the now
     plain = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
                                  registry=load_organs(), missing_tables=[])
     assert plain["via_arc"] == [] and "via arc" not in rep_mod.render(plain)
 
 
 def test_via_arc_sql_counts_only_arc_cites():
-    from orion.integration.coverage import VIA_ARC_SQL
+    from orion.integration.coverage import ARC_READS_SQL, NOW_READS_SQL, VIA_ARC_SQL
 
     assert "position('|arc:' IN citing_ref) > 0" in VIA_ARC_SQL
+    # the chat stance's arc reads are not now reads (they run against real Postgres in
+    # services/orion-durable-runs/tests/test_arc_use_postgres.py)
+    assert "NOT (s.reader_organ = 'chat' AND s.reader_run_ref LIKE 'thought_decision:%%')" in NOW_READS_SQL
+    assert "s.reader_organ = 'chat' AND s.reader_run_ref LIKE 'thought_decision:%%'" in ARC_READS_SQL

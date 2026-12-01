@@ -136,7 +136,10 @@ Juniper's answers, 2026-12-01: defaults accepted (all five bracketed answers abo
   `shown_id`, `citing_organ`, `uses` (max 12, `ExperienceUseRowV1`), `arcs_without_events`,
   `rejected_over_cap`. Both models in `orion/schemas/temporal_self.py`, registered in `orion/schemas/registry.py`.
 - **Behavior changed:** none for existing routes. `record_use` is reused with `max_cites=ARC_USE_MAX_EVENTS`.
-  No table change.
+  No table change. Two readers keep their old meaning on purpose (built 2026-12-01, from code review): the
+  coverage report's now-read count leaves out chat's arc reads (run ref `thought_decision:`) and shows them on the
+  "via arc" line, and Prime hunger's "no organ has cited it" ignores arc-expanded uses (`citing_ref` holds `|arc:`),
+  because an arc cite credits every event behind the arc, not the surprise itself.
 - **Weight switch (later patch):** `physiology_market.USES_SQL` returns the same `UseRecord` rows from
   `grammar_acts` + the four old output link paths + `temporal_self_event` + `experience_use`, filtered to
   the old family set. `UseRecord` and `evidence_for` do not change.

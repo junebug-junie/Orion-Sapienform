@@ -9,7 +9,7 @@ Most of Orion's thinking does not go through cortex.
 In the last 7 days the model gateway answered 47,061 calls. Only 8,861 of them (19%) came from cortex-exec. Of those, only 4,878 carried a verb name.
 
 - 11,488 calls (24%) were Claude Code chat turns (FCC). That route is a decision, not drift. It is also 83% of all tokens.
-- 22,381 calls (48%) came from 10 services that call the gateway on the bus themselves.
+- 22,381 calls (48%) came from 9 services that call the gateway on the bus themselves.
 - 4,331 calls (9%) came over the gateway's OpenAI-style HTTP door with no caller name. My guess is AI Town's NPCs (Node code, which the check cannot read). UNVERIFIED.
 
 ## What "going through cortex" buys
@@ -142,17 +142,19 @@ Broken: graph-compression's summarizer can never get an answer, and it has never
 
 ## How the check works
 
-The trigger is the act, not the service. A service that never asks a model for text is never touched. Any runtime file that adds a direct model call fails CI until either:
+The trigger is the act, not the service. A service that never asks a model for text is never touched. A runtime file that builds a direct model call fails CI until either:
 
 1. the call goes through cortex (a `CortexClientRequest` on `orion:cortex:request`, or a `CortexExecRequestPayload` on `orion:cortex:exec:request*`), or
 2. the file gets an entry in `config/integration/cortex_routing.yaml` with status `decided` and a reason. CI prints each new decided entry so a reviewer reads it.
 
-The 21 callers this audit found that nobody decided on are entered as `unreviewed`. That status is allowed only for entries that already existed on main. A new entry cannot use it. When a caller moves onto cortex, its entry goes stale and the check fails until the entry is deleted. So the list can only shrink, or grow by a written decision.
+The 21 callers this audit found that nobody decided on are entered as `unreviewed`. That status is allowed only for entries that already existed on main. A new entry cannot use it, and an existing entry that gains a new kind of model call must become `decided`. When a caller moves onto cortex, its entry goes stale and the check fails until the entry is deleted. So the list of files can only shrink, or grow by a written decision.
 
 What it reads: Python string constants and names, by AST (docstrings and comments never count), in `orion/` and `services/*/`, minus tests and evals (evals have `scripts/check_leased_lane_callers.py`).
 
 What it does not see:
 
+- A new file that reuses a client file already on the list. Only the file that builds the request is listed. Today 22 files import a listed client (for example the four topic-foundry modules that use its `llm_client.py`, and the Hub's `main.py` reaching the gateway through `curiosity_finding_register`). curiosity-peer reaches Claude by asking room-companion on the bus. For this, the live census is the gateway's `llm_call_usage.holder` column, as in the table above.
+- Top-level `scripts/` (four direct callers today). `scripts/check_leased_lane_callers.py` already gates those.
 - Code that is not Python. AI Town is Node; its gateway calls are the likely source of the 4,331 unnamed HTTP calls.
 - A path or envelope kind built from pieces at runtime.
 - Perception models that are not text generation through the gateway (whisper, embeddings, the vision host's own captioner).

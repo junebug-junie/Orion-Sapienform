@@ -50,14 +50,28 @@ def test_http_model_paths_and_clients():
     assert gate.scan_source("x.py", "u = '/v1/messages/count_tokens'\n").rails == {}
 
 
-def test_claude_spawn_and_sdk():
-    spawn = "import asyncio\nasync def go():\n    await asyncio.create_subprocess_exec('claude', '-p')\n"
-    assert "claude" in gate.scan_source("x.py", spawn).rails
-    by_setting = "import subprocess\ndef go(s):\n    subprocess.run([s.claude_bin, '-p'])\n"
-    assert "claude" in gate.scan_source("x.py", by_setting).rails
-    assert "claude" in gate.scan_source("x.py", "import anthropic\n").rails
-    # naming claude without starting a process is not a call
-    assert gate.scan_source("x.py", "NAME = 'claude'\n").rails == {}
+@pytest.mark.parametrize("src", [
+    "import asyncio\nasync def go():\n    await asyncio.create_subprocess_exec('claude', '-p')\n",
+    "import subprocess\ndef go(s):\n    subprocess.run([s.claude_bin, '-p'])\n",
+    "import subprocess as sp\ndef go():\n    sp.run(['claude', '-p'])\n",
+    "from subprocess import Popen\ndef go():\n    Popen(['/usr/local/bin/claude', '-p'])\n",
+    "import asyncio\nasync def go():\n    await asyncio.create_subprocess_shell('claude -p hi')\n",
+    "import asyncio\nasync def go(m):\n    argv = m.build_claude_argv(x=1)\n    await asyncio.create_subprocess_exec(*argv)\n",
+    "import anthropic\n",
+])
+def test_claude_rail_shapes(src):
+    assert "claude" in gate.scan_source("x.py", src).rails
+
+
+@pytest.mark.parametrize("src", [
+    "NAME = 'claude'\n",  # naming claude without starting a process
+    "import subprocess\nPROVIDER = 'claude'\ndef go():\n    subprocess.run(['git', 'status'])\n",  # a label next to an unrelated spawn
+    "ROUTE = '/goals/completion'\n",  # a route that merely ends in /completion
+    "import subprocess\ndef go(a):\n    subprocess.run(['git'])\n    cmd_claude_grants_set(a)\n",  # a claude-named helper that builds no argv
+    "if env.kind == 'legacy.message':\n    pass\n",  # the bus's generic kind
+])
+def test_not_a_model_call(src):
+    assert gate.scan_source("x.py", src).rails == {}
 
 
 def test_cortex_use_is_recorded():
@@ -170,6 +184,57 @@ def test_existing_unreviewed_entry_passes_against_base(tmp_path):
     root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT})
     reg = {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("unreviewed")}}
     assert _run(root, reg, base=reg).failures == []
+
+
+def test_existing_entry_gaining_a_rail_must_be_decided(tmp_path):
+    root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT + "U = '/v1/chat/completions'\n"})
+    base = {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("unreviewed")}}
+    still = {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("unreviewed", rails=("bus_gateway", "http_model"))}}
+    assert any("adds rail(s) ['http_model']" in f for f in _run(root, still, base=base).failures)
+    decided = {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("decided", rails=("bus_gateway", "http_model"))}}
+    res = _run(root, decided, base=base)
+    assert res.failures == [] and "new rail http_model" in res.new_decided[0]
+
+
+def test_turning_decided_is_shown_to_the_reviewer(tmp_path):
+    root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT})
+    base = {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("unreviewed")}}
+    now = {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("decided", reason="latency")}}
+    res = _run(root, now, base=base)
+    assert res.failures == [] and "now decided" in res.new_decided[0]
+
+
+def test_unparsable_file_fails(tmp_path):
+    root = _tree(tmp_path, {"services/orion-a/app/t.py": "def broken(:\n    kind='llm.chat.request'\n"})
+    assert any("cannot be parsed" in f for f in _run(root, {"zones": {}, "bypass": {}}).failures)
+
+
+def _git(root, *args):
+    import subprocess
+    subprocess.run(["git", "-C", str(root), *args], check=True, capture_output=True,
+                   env={"GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t",
+                        "GIT_COMMITTER_EMAIL": "t@t", "PATH": "/usr/bin:/bin", "HOME": str(root)})
+
+
+def test_load_base_registry_seeding_then_real_base(tmp_path):
+    _git(tmp_path, "init", "-q", "-b", "main")
+    (tmp_path / "a.txt").write_text("a")
+    _git(tmp_path, "add", "a.txt")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    # registry absent at the merge base: seeding
+    base, note = gate.load_base_registry(tmp_path, "main")
+    assert base == gate.SEEDING and "seeding" in note
+    # registry present at the merge base: a real mapping
+    reg = tmp_path / gate.REGISTRY
+    reg.parent.mkdir(parents=True)
+    reg.write_text("zones: {}\nbypass:\n  x.py: {rails: [claude], status: decided, reason: r}\n")
+    _git(tmp_path, "add", gate.REGISTRY)
+    _git(tmp_path, "commit", "-q", "-m", "registry")
+    base, _ = gate.load_base_registry(tmp_path, "main")
+    assert isinstance(base, dict) and "x.py" in base["bypass"]
+    # no such ref: no base at all (the caller decides whether that fails)
+    base, note = gate.load_base_registry(tmp_path, "nope/missing")
+    assert base is None and "no merge base" in note
 
 
 def test_decided_cannot_go_back_to_unreviewed(tmp_path):

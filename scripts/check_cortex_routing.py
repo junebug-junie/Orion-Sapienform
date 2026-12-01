@@ -11,15 +11,20 @@ when a new direct call appears without a reviewed reason.
 What counts as a direct model call (a "bypass"). One file can hold more than one kind:
 
   bus_gateway  the file builds an orion-llm-gateway bus request itself: an envelope kind
-               "llm.chat.request" (or the legacy "chat.request.v1"), or a reply channel that starts
+               "llm.chat.request" or "chat.request.v1", or an f-string reply channel that starts
                "orion:exec:result:LLMGatewayService".
   http_model   the file names a model inference path (/chat/completions, /v1/completions,
-               /v1/messages, llama.cpp /completion or /infill) or builds an OpenAI/Anthropic client.
-  claude       the file starts a process and names claude (the Claude Code CLI), or imports the
-               anthropic SDK.
+               /v1/messages; llama.cpp /completion or /infill as a bare path or a URL tail) or builds an
+               OpenAI/Anthropic client.
+  claude       the file starts a process (subprocess, any alias, or asyncio create_subprocess_*) and
+               holds an argv whose command word is claude ("claude", a claude_bin name, "claude -p ...",
+               or a call like build_claude_argv(...)), or imports the anthropic SDK.
 
-Only Python string constants and names are read (AST). Docstrings and comments never count. A file
-that assembles a path or kind from pieces is not seen; this is a review gate, not a runtime fence.
+Only Python string constants and names are read (AST). Docstrings and comments never count. Not seen:
+a path or kind assembled from pieces; a new file that reuses a listed client module (only the file that
+builds the request is listed; the gateway's llm_call_usage.holder column is the live census for that);
+non-Python code (AI Town); top-level scripts/ (scripts/check_leased_lane_callers.py covers them). This is
+a review gate, not a runtime fence. A file in scope that does not parse fails the gate.
 
 What counts as using cortex (reported by --report only; the gate never needs it): the file names
 orion:cortex:request, orion:cortex:exec:request*, orion:cortex:gateway:request or orion:verb:request,
@@ -38,13 +43,15 @@ The registry is config/integration/cortex_routing.yaml:
 Rules (each one fails the gate):
 
   1. a scanned file with a direct model call has no bypass entry;
-  2. an entry's rails do not match what the file does now (a new rail is a new decision);
+  2. an entry's rails do not match what the file does now (a new rail is a new decision: an existing
+     entry that gains a rail must be "decided", and is printed for the reviewer);
   3. an entry is stale: the file is gone, or it no longer calls a model directly (delete the entry:
      that is the ratchet moving the right way);
   4. an entry is missing a status or a reason, or names a path inside a zone;
   5. an entry is NEW since the merge base with origin/main and its status is not "decided". New code
-     cannot be "unreviewed": route it through cortex, or write the decision. New decided entries are
-     printed so a reviewer reads each one.
+     cannot be "unreviewed": route it through cortex, or write the decision. New decided entries, and
+     entries that turned "decided", are printed so a reviewer reads each one. A decided entry cannot go
+     back to "unreviewed". Renaming a listed file makes a new entry, so it must be "decided".
 
 Run from the repo root:
 
@@ -87,15 +94,29 @@ _EXCLUDED_DIRS = frozenset({
 
 # --- detectors -------------------------------------------------------------------------------
 
+# llm.chat.request is what the gateway serves (orion-llm-gateway app/main.py handle_chat); chat.request.v1 is
+# refused there but is still an attempt to call it (graph-compression, #4139). The gateway also accepts
+# legacy.message, but that is the bus's generic kind (a dozen listeners compare against it), so it is not a
+# marker; such a call is still seen by its f-string reply channel.
 GATEWAY_KINDS = frozenset({"llm.chat.request", "chat.request.v1"})
 GATEWAY_REPLY_PREFIX = "orion:exec:result:LLMGatewayService"
-MODEL_PATH_RE = re.compile(
-    r"/chat/completions(?![\w-])|/v1/completions(?![\w-])|/v1/messages(?![\w/-])|/completion(?![\w/-])|/infill(?![\w/-])"
-)
+MODEL_PATH_RE = re.compile(r"/chat/completions(?![\w-])|/v1/completions(?![\w-])|/v1/messages(?![\w/-])")
+# llama.cpp's native endpoints have generic names, so they count only as the bare path or the tail of a URL
+# (f"{base}/completion" yields the constant "/completion"); "/goals/completion" is not a model call.
+_LLAMA_NATIVE = ("/completion", "/infill")
+
+
+def _is_model_path(s: str) -> bool:
+    if any(ch.isspace() for ch in s):
+        return False  # prose that mentions a path (a Field description, an error message) is not a call
+    if MODEL_PATH_RE.search(s):
+        return True
+    return any(s == p or ("://" in s and s.endswith(p)) for p in _LLAMA_NATIVE)
 MODEL_CLIENT_NAMES = frozenset({"OpenAI", "AsyncOpenAI", "Anthropic", "AsyncAnthropic"})
-SUBPROCESS_CALLS = frozenset({"create_subprocess_exec", "create_subprocess_shell", "Popen", "run",
-                              "check_output", "check_call", "call"})
-CLAUDE_RE = re.compile(r"(?:^|/)claude$")
+SUBPROCESS_FUNCS = frozenset({"Popen", "run", "check_output", "check_call", "call"})
+ASYNC_SPAWN_FUNCS = frozenset({"create_subprocess_exec", "create_subprocess_shell"})
+# The command word: "claude", "/usr/bin/claude", or "claude -p ..." (a shell string).
+CLAUDE_CMD_RE = re.compile(r"^(?:\S*/)?claude(?:\s|$)")
 
 CORTEX_CHANNELS = ("orion:cortex:request", "orion:cortex:exec:request", "orion:cortex:gateway:request",
                    "orion:verb:request", "orion:cortex:exec:stance_prepare")
@@ -153,6 +174,7 @@ class FileScan:
     path: str
     rails: dict[str, list[str]] = field(default_factory=dict)   # rail -> evidence ("L12 'llm.chat.request'")
     cortex: list[str] = field(default_factory=list)              # evidence of cortex use
+    parse_error: bool = False                                    # the gate could not read this file
 
     def add(self, rail: str, evidence: str) -> None:
         bucket = self.rails.setdefault(rail, [])
@@ -162,7 +184,7 @@ class FileScan:
 
 # A file with none of these substrings cannot match any detector; skip parsing it (most files).
 _PREFILTER_RE = re.compile(
-    r"chat.request|LLMGatewayService|completion|/v1/messages|/infill|OpenAI|Anthropic|anthropic|claude"
+    r"chat\.request|LLMGatewayService|completion|/v1/messages|/infill|OpenAI|Anthropic|anthropic|claude"
     r"|cortex|Cortex|VerbRequestV1|orion:verb:request"
 )
 
@@ -174,6 +196,7 @@ def scan_source(path: str, text: str) -> FileScan:
     try:
         tree = ast.parse(text)
     except SyntaxError:
+        scan.parse_error = True
         return scan
     nodes = list(ast.walk(tree))
     for s, line, is_head in _strings(nodes):
@@ -183,25 +206,55 @@ def scan_source(path: str, text: str) -> FileScan:
             # Only an f-string with a per-call tail (the correlation id) is a call site; a bare channel
             # name in a catalog or a settings default is not.
             scan.add("bus_gateway", f"L{line} reply {s!r}")
-        if MODEL_PATH_RE.search(s) and not any(ch.isspace() for ch in s):
-            # Prose that mentions a path (a Field description, an error message) is not a call.
+        if _is_model_path(s):
             scan.add("http_model", f"L{line} path {s!r}"[:120])
         if s in CORTEX_KINDS or any(s.startswith(c) for c in CORTEX_CHANNELS):
             if len(scan.cortex) < 3:
                 scan.cortex.append(f"L{line} {s!r}")
+    # Names that start a process: subprocess.* (any alias), names imported from subprocess, and
+    # asyncio's create_subprocess_* (as an attribute or imported).
+    sp_modules = {"subprocess"}
+    spawn_names = set(ASYNC_SPAWN_FUNCS)
+    for node in nodes:
+        if isinstance(node, ast.Import):
+            for a in node.names:
+                if a.name == "subprocess":
+                    sp_modules.add(a.asname or a.name)
+        elif isinstance(node, ast.ImportFrom) and node.module in ("subprocess", "asyncio"):
+            for a in node.names:
+                if a.name in SUBPROCESS_FUNCS or a.name in ASYNC_SPAWN_FUNCS:
+                    spawn_names.add(a.asname or a.name)
     spawns = False
-    claude_named = False
+    claude_cmd: Optional[int] = None
     for node in nodes:
         if isinstance(node, ast.Call):
             name = _call_name(node.func)
             if name in MODEL_CLIENT_NAMES:
                 scan.add("http_model", f"L{node.lineno} {name}(...)")
-            if name in SUBPROCESS_CALLS and (
-                name.startswith("create_subprocess")
-                or (isinstance(node.func, ast.Attribute) and isinstance(node.func.value, ast.Name)
-                    and node.func.value.id == "subprocess")
+            func = node.func
+            # An argv built by a claude helper: m.build_claude_argv(...) (orion/harness/fcc_warm_pool.py).
+            if re.search(r"claude\w*_(?:argv|cmd|command)$", name.lower()):
+                claude_cmd = node.lineno
+            if (isinstance(func, ast.Name) and func.id in spawn_names) or (
+                isinstance(func, ast.Attribute) and (
+                    func.attr in ASYNC_SPAWN_FUNCS
+                    or (func.attr in SUBPROCESS_FUNCS and isinstance(func.value, ast.Name)
+                        and func.value.id in sp_modules)
+                )
             ):
                 spawns = True
+                first = node.args[0] if node.args else None
+                if isinstance(first, ast.Constant) and isinstance(first.value, str) and CLAUDE_CMD_RE.match(first.value):
+                    claude_cmd = node.lineno
+        elif isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+            # An argv whose command word is claude: ["claude", "-p"], [self.claude_bin, ...], [claude_path, ...]
+            head = node.elts[0]
+            if isinstance(head, ast.Constant) and isinstance(head.value, str) and CLAUDE_CMD_RE.match(head.value):
+                claude_cmd = node.lineno
+            elif isinstance(head, (ast.Name, ast.Attribute)):
+                ident = head.id if isinstance(head, ast.Name) else head.attr
+                if "claude" in ident.lower():
+                    claude_cmd = node.lineno
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
             mods = [a.name for a in node.names] if isinstance(node, ast.Import) else [node.module or ""]
             for m in mods:
@@ -217,14 +270,8 @@ def scan_source(path: str, text: str) -> FileScan:
                         scan.cortex.append(f"L{node.lineno} import {a.name}")
                     if CORTEX_CLIENT_MODULE_RE.search(a.name) and len(scan.cortex) < 3:
                         scan.cortex.append(f"L{node.lineno} import {a.name}")
-        elif isinstance(node, ast.Constant) and isinstance(node.value, str) and CLAUDE_RE.search(node.value):
-            claude_named = True
-        elif isinstance(node, (ast.Name, ast.Attribute)):
-            ident = node.id if isinstance(node, ast.Name) else node.attr
-            if "claude_bin" in ident.lower() or ident.lower() in {"claude_cli", "claude_path", "claude_cmd"}:
-                claude_named = True
-    if spawns and claude_named:
-        scan.add("claude", "starts a process that names claude")
+    if spawns and claude_cmd is not None:
+        scan.add("claude", f"L{claude_cmd} starts a process whose command is claude")
     return scan
 
 
@@ -271,7 +318,7 @@ def scan_repo(root: Path, zones: Mapping[str, Any]) -> dict[str, FileScan]:
         except OSError:
             continue
         scan = scan_source(rel, text)
-        if scan.rails or scan.cortex:
+        if scan.rails or scan.cortex or scan.parse_error:
             out[rel] = scan
     return out
 
@@ -301,11 +348,15 @@ def load_base_registry(root: Path, base_ref: str) -> tuple[Optional[Any], str]:
     merge_base = (_git(root, "merge-base", "HEAD", base_ref) or "").strip()
     if not merge_base:
         return None, f"no merge base with {base_ref}"
-    text = _git(root, "show", f"{merge_base}:{REGISTRY}")
-    if text is None:
+    if _git(root, "cat-file", "-e", f"{merge_base}:{REGISTRY}") is None:
+        if _git(root, "cat-file", "-e", f"{merge_base}^{{commit}}") is None:
+            return None, f"cannot read merge base {merge_base[:10]}"
         # The branch that creates the registry: every entry is new by definition, so rule 5 has
         # nothing to compare against. Every later branch has a base registry.
         return SEEDING, f"{REGISTRY} is new on this branch (seeding); new-entry rule skipped"
+    text = _git(root, "show", f"{merge_base}:{REGISTRY}")
+    if text is None:
+        return None, f"cannot read {REGISTRY} at merge base {merge_base[:10]}"
     return load_registry_text(text), f"merge base {merge_base[:10]}"
 
 
@@ -329,6 +380,10 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
             res.failures.append(f"zone {prefix}: no reason")
         if not (root / prefix).exists():
             res.failures.append(f"zone {prefix}: path does not exist (stale zone)")
+
+    for path, scan in sorted(scans.items()):
+        if scan.parse_error and zone_for(path, zones) is None:
+            res.failures.append(f"{path}: cannot be parsed, so the gate cannot see its model calls. Fix the syntax error.")
 
     detected = {p: s for p, s in scans.items() if s.rails and zone_for(p, zones) is None}
 
@@ -367,8 +422,17 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
         for path, entry in sorted(bypass.items()):
             entry = entry or {}
             if path in base_bypass:
-                if (base_bypass[path] or {}).get("status") == "decided" and entry.get("status") == "unreviewed":
+                old = base_bypass[path] or {}
+                added = sorted(set(entry.get("rails") or []) - set(old.get("rails") or []))
+                if old.get("status") == "decided" and entry.get("status") == "unreviewed":
                     res.failures.append(f"{path}: was 'decided' at the merge base; it cannot go back to 'unreviewed'")
+                elif added and entry.get("status") != "decided":
+                    res.failures.append(f"{path}: adds rail(s) {added} to an existing entry. A new rail is a new "
+                                        f"decision: status must be 'decided', with a reason. {FIX}")
+                elif added:
+                    res.new_decided.append(f"{path} [new rail {', '.join(added)}]: {entry.get('reason')}")
+                elif old.get("status") != "decided" and entry.get("status") == "decided":
+                    res.new_decided.append(f"{path} [now decided]: {entry.get('reason')}")
                 continue
             if entry.get("status") != "decided":
                 res.failures.append(f"{path}: NEW bypass entry with status {entry.get('status')!r}. New code cannot "

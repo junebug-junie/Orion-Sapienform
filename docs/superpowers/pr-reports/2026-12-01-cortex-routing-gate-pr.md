@@ -1,0 +1,113 @@
+# Cortex routing audit + gate
+
+## Summary
+
+- Audit of who uses cortex-orch / cortex-exec and who calls a model directly, in code and in live traffic: `docs/reports/2026-12-01-cortex-routing-audit.md`.
+- Finding: only 19% of the gateway's 47,061 calls in the last 7 days came through cortex-exec. 48% came from 9 services calling the gateway on the bus themselves. 24% are Claude Code chat turns (FCC), which is a decision.
+- New CI gate `scripts/check_cortex_routing.py`. A runtime file that builds a direct model call (gateway bus request, model HTTP path, Claude CLI or SDK) fails CI unless it goes through cortex or has an entry in `config/integration/cortex_routing.yaml` with a reason.
+- New entries must be `decided`. The 21 existing callers nobody decided on are seeded as `unreviewed`; that status cannot be used for new code. Stale entries fail, so the list shrinks as callers move to cortex.
+- Wired into `orion-static-gates`, `make check-cortex-routing`, and CLAUDE.md ("Cortex routing gate").
+
+## Outcome moved
+
+Before: nobody could say which services used cortex. A new direct model call landed silently. After: `--report` answers the question from code, the audit answers it from live traffic, and a new direct call fails CI until someone routes it or writes the decision.
+
+## Current architecture
+
+Cortex-orch receives `CortexClientRequest` on `orion:cortex:request` and dispatches verbs to cortex-exec, which calls orion-llm-gateway. Many services also publish `llm.chat.request` straight to `orion:exec:request:LLMGatewayService`, and FCC chat reaches the gateway's Anthropic passthrough. The gateway records every call in `llm_call_usage` (tokens, route, holder), but only cortex-exec calls carry a verb.
+
+## Architecture touched
+
+No runtime code. A static check, its registry, CI, Makefile, CLAUDE.md, and docs.
+
+## Files changed
+
+- `scripts/check_cortex_routing.py`: the gate and the `--report` audit (AST scan, registry rules, merge-base ratchet).
+- `config/integration/cortex_routing.yaml`: zones (the rail and model servers) and 24 bypass entries (3 decided FCC, 21 unreviewed).
+- `tests/test_check_cortex_routing.py`: 35 tests (detector shapes, false positives, every gate rule, merge-base loading in a temp git repo, the real tree green).
+- `docs/reports/2026-12-01-cortex-routing-audit.md`: the audit, with live `llm_call_usage` numbers and a recommendation per caller.
+- `.github/workflows/orion-static-gates.yml`: new step (gate with `--require-base`, plus its tests).
+- `Makefile`: `check-cortex-routing` target.
+- `CLAUDE.md`: "Cortex routing gate" rule under the Integration gate.
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: none at runtime
+- Compatibility notes: none
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+.venv/bin/python -m pytest tests/test_check_cortex_routing.py -q   -> 35 passed
+.venv/bin/python scripts/check_cortex_routing.py                    -> ok (24 direct model callers, all registered; seeding)
+.venv/bin/python scripts/check_cortex_routing.py --require-base     -> exit 0
+.venv/bin/python scripts/check_integration_seam.py                  -> OK
+.venv/bin/python -m pytest tests/test_agent_contract_docs.py -q     -> passed
+```
+
+## Evals run
+
+```text
+No eval: this is a static gate. The live evidence is the llm_call_usage query in the audit doc
+(7 days, grouped by holder and path), run 2026-12-01.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not applicable: no service code, image or compose change.
+```
+
+## Review findings fixed
+
+- Finding: an existing entry could gain a new rail, or flip to decided, with no failure and nothing shown to a reviewer.
+  - Fix: a gained rail must be `decided` and is printed; turning `decided` is printed.
+  - Evidence: `test_existing_entry_gaining_a_rail_must_be_decided`, `test_turning_decided_is_shown_to_the_reviewer`.
+- Finding: Claude detection missed `import subprocess as sp`, `from subprocess import Popen`, and shell strings; and it fired on any file that both spawned a process and contained the word claude.
+  - Fix: spawns resolve aliases and imported names; claude must be the argv's command word (or a `*_claude_argv` helper, as the warm pool uses).
+  - Evidence: `test_claude_rail_shapes` (7 shapes), `test_not_a_model_call` (label next to a git spawn).
+- Finding: `/completion` matched any path ending in it.
+  - Fix: llama.cpp native paths count only as the bare path or a URL tail.
+  - Evidence: `test_not_a_model_call` (`/goals/completion`).
+- Finding: any git error reading the base registry was treated as "seeding", which skips the new-entry rule.
+  - Fix: `git cat-file -e` separates "file absent" (seeding) from "cannot read" (no base, fails under `--require-base`).
+  - Evidence: `test_load_base_registry_seeding_then_real_base`.
+- Finding: an unparsable file was silently skipped.
+  - Fix: it fails the gate.
+  - Evidence: `test_unparsable_file_fails`.
+- Finding: the gateway also accepts `legacy.message`. Not adopted: it is the bus's generic kind and flagged 11 unrelated listeners. A call using it is still seen by its reply channel. Written in the script.
+- Finding: the doc overclaimed ("any file", "10 services"); reuse of a listed client and top-level `scripts/` are not seen.
+  - Fix: doc corrected; both listed under "What it does not see", with the live `holder` census as the backstop.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: low. Concern: a new file that reuses a listed client is not flagged (22 such files today). Mitigation: documented; the gateway's `holder` column shows any new calling service live.
+- Severity: low. Concern: 4,331 weekly calls arrive over the gateway's OpenAI HTTP door with no holder; I believe they are AI Town (Node, not scanned). UNVERIFIED.
+- Severity: low. Concern: renaming a listed file makes a new entry that must be `decided`. Mitigation: the safe direction; the reviewer sees it.
+- Issues opened: #4139 (graph-compression summaries can never succeed; none live).
+- Issues closed: none.
+- Needs Juniper: which `unreviewed` callers to mark `decided` (audit recommends the room companion and the Graphiti trial), and which to migrate first.
+
+## PR link
+
+(filled after creation)
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

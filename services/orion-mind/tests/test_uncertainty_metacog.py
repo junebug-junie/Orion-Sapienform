@@ -160,3 +160,29 @@ async def test_publish_metacog_trigger_builds_envelope(monkeypatch: pytest.Monke
     assert "metacog" in channel
     assert env.kind == "orion.metacog.trigger.v1"
     assert env.payload["trigger_kind"] == "llm_surface_instability"
+
+
+def test_a_roundup_turn_never_publishes_a_metacog_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Issue #4131: the trigger runs on route metacog -> role fast (circe gpu3); round-ups never use gpu3.
+    from app.llm_context import MindLLMRequestContext
+    from app.phase_telemetry import MindPhaseTelemetry
+    from app.settings import settings
+    from app import uncertainty_metacog
+
+    monkeypatch.setattr(settings, "MIND_LLM_UNCERTAINTY_METACOG_ENABLED", True)
+    calls: list[str] = []
+    monkeypatch.setattr(uncertainty_metacog, "_run_blocking", lambda *_a, **_k: calls.append("published"))
+    telemetry = MindPhaseTelemetry(phase_name="semantic_synthesis", route="quick", status="ok",
+                                   llm_uncertainty=_unc(unstable_span_count=1))
+
+    def ctx(session_id):
+        return MindLLMRequestContext(correlation_id="c", mind_run_id="m", phase_name="semantic_synthesis",
+                                     session_id=session_id)
+
+    uncertainty_metacog.maybe_publish_llm_surface_instability_trigger(
+        telemetry, context=ctx("orion_session-roundup-20261201T1615"))
+    uncertainty_metacog.maybe_publish_llm_surface_instability_trigger(
+        telemetry, context=ctx("orion_session-roundup-20261201T1615-r2"))
+    assert calls == []
+    uncertainty_metacog.maybe_publish_llm_surface_instability_trigger(telemetry, context=ctx("orion_curiosity"))
+    assert calls == ["published"]   # every other turn keeps its metacog trigger

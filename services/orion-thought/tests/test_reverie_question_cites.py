@@ -46,6 +46,9 @@ def _q(refs, cites=()):
 def test_seed_held_refs_hold_each_ref_and_a_lost_bets_faculty():
     held = rev().seed_held_refs([MEM_A, BET, " ", MEM_A])
     assert held == {MEM_A: MEM_A, BET: BET, "faculty:turn.self.fetches_outside": BET}
+    # A faculty name that itself carries ":" keeps it; only the span is cut.
+    retro = "self_bet_bin:body.retro:zelda.engage:0.8-0.9"
+    assert rev().seed_held_refs([retro])["faculty:body.retro:zelda.engage"] == retro
 
 
 def test_a_bet_ref_without_a_span_holds_only_itself():
@@ -79,6 +82,13 @@ def test_a_question_with_no_grounding_produces_no_cite():
     none = r.check_question({"question": None, "none_reason": "thin material"}, seed=_far_seed(),
                             now_event_ids=["m1"], now_seed_refs={"m1": (MEM_A,)})
     assert none["cites"] == []
+    # A refused question (never asked) gets no seed-grounded cite either.
+    refused = r.check_question({**_q([MEM_A]), "question": "Why does the coalition keep winning the substrate?"},
+                               seed=_far_seed(), now_event_ids=["m1"], now_seed_refs={"m1": (MEM_A,)})
+    assert refused["refused_reason"] == "machinery_words" and refused["cites"] == []
+    unchecked = r.check_question(_q([MEM_A]), seed=_far_seed(), now_event_ids=["m1"], now_seed_refs={"m1": (MEM_A,)},
+                                 open_texts=None)
+    assert unchecked["refused_reason"] == "near_duplicate" and unchecked["cites"] == []
     stray = r.check_question(_q([MEM_A, "episode_memory:elsewhere"]), seed=_far_seed(), now_event_ids=["m1"],
                              now_seed_refs={"m1": (MEM_A,)})
     assert stray["refused_reason"] == "ref_not_in_seed" and stray["cites"] == []

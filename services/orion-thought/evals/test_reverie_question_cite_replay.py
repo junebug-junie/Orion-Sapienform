@@ -45,9 +45,12 @@ def test_replay_cites_grounded_rows_only():
         r.replay_row(_row("q2", "lost_bet", [BET], [BET]), [fac], ORGAN_OF),
         r.replay_row(_row("q3", "far_memory", [MEM, OLD], [], question=None), [mem_ep], ORGAN_OF),
         r.replay_row(_row("q4", "far_memory", [MEM, OLD], [OLD]), [mem_ep], ORGAN_OF),
+        r.replay_row({**_row("q5", "far_memory", [MEM, OLD], [MEM]), "refused_reason": "machinery_words"},
+                     [mem_ep], ORGAN_OF),
     ]
     got = {x.question_id: x.would_cite for x in results}
-    assert got == {"q1": [mem_ep["event_id"], dream["event_id"]], "q2": [fac["event_id"]], "q3": [], "q4": []}
+    assert got == {"q1": [mem_ep["event_id"], dream["event_id"]], "q2": [fac["event_id"]], "q3": [], "q4": [],
+                   "q5": []}
     s = r.summarize(results)
     print(f"replay fixture cited_before={s['cited_before']} cited_after={s['cited_after']} reads={s['reads']}")
     assert s["cited_after"] == 2 and s["cited_before"] == 0

@@ -54,7 +54,7 @@ LIMIT 50
 class Replayed:
     question_id: str
     seed_kind: str
-    asked: bool  # a question whose refs passed the seed check (refs stored)
+    asked: bool  # an accepted question (refs stored, no refusal): only these get seed-grounded cites
     stored_cites: list[str]
     would_cite: list[str] = field(default_factory=list)
     matched: list[str] = field(default_factory=list)  # held seats the server would have given
@@ -90,7 +90,8 @@ def replay_row(row: Mapping[str, Any], matches: Sequence[Mapping[str, Any]], org
     lookup = held_lookup(list(held_map))
     refs = list(row.get("refs") or [])
     out = Replayed(question_id=str(row["question_id"]), seed_kind=str(row["seed_kind"]),
-                   asked=bool(row.get("question")) and bool(refs), stored_cites=list(row.get("cites") or []))
+                   asked=bool(row.get("question")) and bool(refs) and not row.get("refused_reason"),
+                   stored_cites=list(row.get("cites") or []))
     seats = held_seats(matches, lookup, organ_of, max_held=max_held, max_per_organ=max_per_organ)
     now_seed_refs = {}
     for m in seats:

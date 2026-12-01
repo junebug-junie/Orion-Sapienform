@@ -175,7 +175,12 @@ def seed_held_refs(seed_refs: Sequence[str]) -> dict[str, str]:
     correlation id, subject ref, related refs), and its long tail id too (``episode_memory:<uuid>`` matches the
     ``memory_episode`` row of that memory and a dream day that names it). A lost bet's ref
     (``self_bet_bin:<faculty>:<span>``) also holds ``faculty:<faculty>``: the self-monitor's status change of that
-    same faculty carries it as its subject. Nothing else: no text, no word list."""
+    same faculty carries it as its subject. Nothing else: no text, no word list.
+
+    Known looseness, accepted: ``faculty:<faculty>`` matches ANY status change of that faculty in the server's 24 h
+    held window, not only one tied to this bet (still the same faculty's track record). And the server also matches
+    the ref's tail when it is 12+ chars (orion/temporal_self/now.py HELD_TAIL_MIN), so a row whose id is exactly the
+    bare faculty name, or its last ``:`` segment, would match too; none existed live on 2026-12-01."""
     out: dict[str, str] = {}
     for raw in seed_refs:
         ref = str(raw or "").strip()
@@ -312,17 +317,18 @@ def check_question(
     *,
     seed: ReverieSeedV1,
     now_event_ids: Sequence[str] = (),
-    open_texts: Sequence[str] = (),
+    open_texts: Sequence[str] | None = (),
     now_seed_refs: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, Any]:
     """Code's check of the model's answer (pure). Returns the ReverieQuestionV1 fields it decides:
     question, why, refs, cites, none_reason, refused_reason, refused_detail.
 
-    Cites are of two grounded kinds, both only ever ids the now showed: ids the model named, and (once the
-    question's refs pass the seed check) the shown rows the server matched to one of those refs by exact id
-    (``now_seed_refs``: shown event id -> seed refs, NowCue.seed_refs_by_event). The question grew from that
-    material, so it grew from the experience the material is. A seed ref the question does not name cites nothing;
-    no question, no seed-grounded cite. Seed-grounded first, then the model's, at most MAX_EXPERIENCE_CITES.
+    Cites are of two grounded kinds, both only ever ids the now showed: ids the model named, and (for an ACCEPTED
+    question only) the shown rows the server matched to one of the question's refs by exact id (``now_seed_refs``:
+    shown event id -> seed refs, NowCue.seed_refs_by_event). The question grew from that material, so it grew from
+    the experience the material is. A seed ref the question does not name cites nothing; no accepted question, no
+    seed-grounded cite. Seed-grounded first, then the model's, at most MAX_EXPERIENCE_CITES.
+    ``open_texts=None``: the open questions could not be read, so a question is refused as unchecked.
 
     Refusals, in order: unparseable; too_long; no_refs / ref_not_in_seed; machinery_words (the structural
     vocabulary check orion/reverie/semantic_lift.py infra_vocabulary_hit); near_duplicate (word-set Jaccard
@@ -361,14 +367,18 @@ def check_question(
         out["refused_reason"], out["refused_detail"] = "ref_not_in_seed", ", ".join(stray)[:300]
         return out
     out["refs"] = list(dict.fromkeys(refs))
-    out["cites"] = merge_cites(seed_grounded_cites(out["refs"], now_seed_refs or {}, now_event_ids), out["cites"])
     if infra_vocabulary_hit(f"{question} {why or ''}"):
         out["refused_reason"] = "machinery_words"
+        return out
+    if open_texts is None:
+        out["refused_reason"], out["refused_detail"] = "near_duplicate", "open questions unreadable; unchecked"
         return out
     dup = next((t for t in open_texts if is_near_duplicate(question, t)), None)
     if dup is not None:
         out["refused_reason"], out["refused_detail"] = "near_duplicate", dup[:300]
         return out
+    # Accepted: the question grew from its named refs, so it cites the shown rows about them.
+    out["cites"] = merge_cites(seed_grounded_cites(out["refs"], now_seed_refs or {}, now_event_ids), out["cites"])
     return out
 
 
@@ -784,9 +794,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         logger.warning("reverie_open_texts_unreadable err=%s; question refused as unchecked", type(exc).__name__)
         open_texts = None
     fields = check_question(parse_model_answer(raw), seed=seed, now_event_ids=cue.shown_event_ids,
-                            open_texts=open_texts or [], now_seed_refs=cue.seed_refs_by_event)
-    if open_texts is None and fields.get("question") and not fields.get("refused_reason"):
-        fields["refused_reason"], fields["refused_detail"] = "near_duplicate", "open questions unreadable; unchecked"
+                            open_texts=open_texts, now_seed_refs=cue.seed_refs_by_event)
     question = ReverieQuestionV1(
         question_id=question_id, thread_id=thread_id, thread_key=seed.thread_key, seed_kind=seed.kind,
         seed_refs=list(seed.refs), seed_material=seed.material, correlation_id=correlation_id,

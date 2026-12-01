@@ -6,17 +6,23 @@ hid something lists it in ``gaps``, so the omission is visible.
 
 * substrate_action_outcomes: ``arm`` (a randomized holdback), and ``frame_dispatch_count``, which recovers the
   arm (0 on all 17 holdback rows, 1 on all 14 dispatched self_regulate rows). Until #4039 is decided.
-* dream_hypothesis: ``arm`` (the dream experiment). orion_readonly can still read this column directly.
+* dream_hypothesis / dream_cycle: the dream experiment's own list, ``orion.dream.introspect_sql.BLIND_FORBIDDEN_COLUMNS``
+  (``arm``, ``ref_a``, ``ref_b``, ``cycle_json``; cycle_json holds the arm of every replay pair). A hypothesis not yet
+  offered to Orion is hidden whole (``row_hidden``): curiosity shows each one once, arm hidden, and only then.
+  orion_readonly can still read these tables directly today (#4085).
 * temporal_self_event: ``payload_json.arm``, except on self-inquiry curiosity runs (mirrors the view).
 """
 
 from __future__ import annotations
 
-from typing import Any, Mapping
+from typing import Any, Mapping, Optional
+
+from orion.dream.introspect_sql import BLIND_FORBIDDEN_COLUMNS as DREAM_BLIND
 
 BLIND_COLUMNS: dict[str, frozenset[str]] = {
     "substrate_action_outcomes": frozenset({"arm", "frame_dispatch_count"}),
-    "dream_hypothesis": frozenset({"arm"}),
+    "dream_hypothesis": frozenset(DREAM_BLIND),
+    "dream_cycle": frozenset(DREAM_BLIND),
     "temporal_self_event": frozenset({"payload_json.arm"}),
 }
 HIDDEN_GAP = "hidden: experiment blind ({cols} on {table})"
@@ -46,3 +52,10 @@ def scrub(table: str, fields: Mapping[str, Any], *, keep: frozenset[str] = froze
 
 def hidden_gap(table: str, hidden: list[str]) -> str:
     return HIDDEN_GAP.format(cols=", ".join(hidden), table=table)
+
+
+def row_hidden(table: str, fields: Mapping[str, Any]) -> Optional[str]:
+    """A gap when the whole row is blind (a dream hypothesis not yet offered), else None."""
+    if table == "dream_hypothesis" and not fields.get("offered_at"):
+        return "hidden: experiment blind (a dream hypothesis not yet offered to Orion is not shown)"
+    return None

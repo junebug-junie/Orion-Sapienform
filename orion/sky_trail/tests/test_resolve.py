@@ -152,3 +152,50 @@ def test_link_from_the_bus_graph_reads_slow_as_amber():
     graph = lambda: {"services": [], "links": [{"a": "a", "b": "b", "n": 9, "last": NOW, "slow": True, "z": 4.2}]}  # noqa: E731
     d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=graph, now=NOW)
     assert d.status.severity == "amber" and d.trail[0].ref == "service:a"
+
+
+# --- review fixes (2026-12-01) --------------------------------------------------------------------------------
+
+def _dream_db(row, table="dream_hypothesis", kind="dream_hypothesis"):
+    ev = {**GPU_EVENT, "event_id": f"{kind}:d1", "source_kind": kind, "verdict": None, "source_table": table,
+          "source_ref": "d1", "correlation_id": None, "payload_json": {"arm": "dream", "offered_at": None}}
+    return FakeDb([("WHERE event_id = :id", rows(ev)), pk("hypothesis_id" if table == "dream_hypothesis" else "cycle_id"),
+                   (f"FROM public.{table}", rows(row))])
+
+
+def test_offered_dream_hypothesis_hides_arm_and_both_refs():
+    row = {"hypothesis_id": "d1", "arm": "dream", "ref_a": "experience:x", "ref_b": "experience:y",
+           "claim": "c", "offered_at": "2026-11-30T00:00:00+00:00"}
+    d = _go("experience:dream_hypothesis:d1", _dream_db(row))
+    assert set(d.row.fields) == {"hypothesis_id", "claim", "offered_at"}
+    assert "'dream'" not in str(d.model_dump()) and "experience:x" not in str(d.model_dump())
+
+
+def test_a_dream_hypothesis_not_yet_offered_is_hidden_whole():
+    row = {"hypothesis_id": "d1", "arm": "control", "claim": "secret claim", "offered_at": None}
+    d = _go("experience:dream_hypothesis:d1", _dream_db(row))
+    assert "secret claim" not in str(d.model_dump())
+    assert any("not yet offered" in g for g in d.gaps)
+
+
+def test_dream_cycle_hides_cycle_json():
+    row = {"cycle_id": "c1", "trigger": "pressure", "cycle_json": {"pairs": [{"arm": "dream"}]}}
+    d = _go("experience:dream_cycle:d1", _dream_db(row, "dream_cycle", "dream_cycle"))
+    assert "cycle_json" not in d.row.fields and any("experiment blind" in g for g in d.gaps)
+
+
+def test_a_missing_hop_table_is_a_gap_not_a_failed_dossier():
+    from orion.sky_trail.db import NoRelation
+
+    def missing(_p):
+        raise NoRelation("public.durable_run_workflow")
+    db = gpu_db()
+    db.rules.insert(0, ("FROM public.durable_run_workflow", missing))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "public.durable_run_workflow does not exist here" in d.gaps
+
+
+def test_a_backslash_ref_is_refused_before_it_reaches_psql():
+    from orion.sky_trail.refs import SkyRefError
+    with pytest.raises(SkyRefError):
+        _go("corr:abc\\def", FakeDb([]))

@@ -14,8 +14,8 @@ from zoneinfo import ZoneInfo
 
 from orion.schemas.sky_dossier import SkyDossierV1, SkyFactV1, SkyHopV1, SkyRowV1, SkyStatusV1
 from orion.sky_trail.blind import hidden_gap, keeps_arm, scrub
-from orion.sky_trail.db import NoGrant, SkyDb
-from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, detail_of
+from orion.sky_trail.db import NoGrant, SkyDb, SkyDbError
+from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, detail_of, gap_of, soft_query
 from orion.sky_trail.refs import SkyRef, check_shape, parse_sky_ref
 from orion.sky_trail.relations import rel
 from orion.sky_trail.retention import retention_gap
@@ -172,8 +172,8 @@ def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     trail = [SkyHopV1(ref=f"experience:{event_id}", relation="cited experience", label=event_id,
                       source="experience_use.event_id")]
     gaps: list[str] = []
-    found = ctx.db.query(f"SELECT 1 AS ok FROM {rel('temporal_self_event')} WHERE event_id = :e", {"e": citing}) \
-        if citing else []
+    found = soft_query(ctx.db, f"SELECT 1 AS ok FROM {rel('temporal_self_event')} WHERE event_id = :e",
+                       {"e": citing}, gaps) if citing else []
     if found:
         trail.append(SkyHopV1(ref=f"experience:{citing}", relation="cited by", label=f"{organ}: {citing}",
                               source="experience_use.citing_ref"))
@@ -204,16 +204,16 @@ def _resolve_corr(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
             f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, label, verdict, payload_json "
             f"FROM {rel('temporal_self_event')} WHERE correlation_id = :c ORDER BY occurred_at LIMIT {CORR_EXPERIENCES}",
             {"c": ref.id})
-    except NoGrant as exc:
-        evs, gaps = [], [f"no read grant on {exc.table}"]
+    except SkyDbError as exc:
+        evs, gaps = [], [gap_of(exc)]
     try:
         stages = ctx.db.query(
             "SELECT seq, stage, status, visor_line, extract(epoch FROM ts AT TIME ZONE 'UTC') AS at "
             f"FROM {rel('cockpit_turn_sighting')} WHERE correlation_id = :c ORDER BY seq LIMIT {CORR_STAGES}",
             {"c": ref.id})
-    except NoGrant as exc:
+    except SkyDbError as exc:
         stages = []
-        gaps.append(f"no read grant on {exc.table}")
+        gaps.append(gap_of(exc))
     if not evs and not stages:
         return _not_found(ref, ctx, "correlation", gaps)
     trail: list[SkyHopV1] = []
@@ -382,8 +382,8 @@ def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
             f"SELECT event_id, extract(epoch FROM occurred_at) AS at, source_kind, label, verdict, payload_json "
             f"FROM {rel('temporal_self_event')} WHERE subject_ref = :s ORDER BY occurred_at DESC LIMIT {ARC_RECENT}",
             {"s": str(a.get("subject_ref"))})
-    except NoGrant as exc:
-        evs, gaps = [], [f"no read grant on {exc.table}"]
+    except SkyDbError as exc:
+        evs, gaps = [], [gap_of(exc)]
     for e in evs:
         kind = str(e.get("source_kind") or "")
         payload = e.get("payload_json") if isinstance(e.get("payload_json"), Mapping) else {}

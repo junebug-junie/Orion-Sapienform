@@ -15,9 +15,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Optional
 
 from orion.schemas.sky_dossier import SkyFactV1, SkyHopV1, SkyRowV1
-from orion.sky_trail.blind import hidden_gap, scrub
-from orion.sky_trail.db import NoGrant, NoRelation, SkyDb
-from orion.sky_trail.relations import is_ident, rel
+from orion.sky_trail.blind import hidden_gap, row_hidden, scrub
+from orion.sky_trail.db import NoGrant, NoRelation, SkyDb, SkyDbError
+from orion.sky_trail.relations import SCOPED_VIEWS, is_ident, rel
 
 MAX_FIELD_CHARS = 2048
 DETAIL_CHARS = 300
@@ -80,19 +80,40 @@ def detail_of(fields: Mapping[str, Any]) -> Optional[str]:
     return None
 
 
+def gap_of(exc: SkyDbError) -> str:
+    """A failed hop read, as a gap. Every hop catches SkyDbError: one unreadable table never fails the dossier."""
+    if isinstance(exc, NoGrant):
+        return f"no read grant on {exc.table}"
+    if isinstance(exc, NoRelation):
+        return f"{exc.table} does not exist here"
+    return f"a hop read failed ({str(exc)[:120]})"
+
+
+def soft_query(db: SkyDb, sql: str, params: Mapping[str, Any], gaps: list[str]) -> list[dict[str, Any]]:
+    try:
+        return db.query(sql, params)
+    except SkyDbError as exc:
+        gaps.append(gap_of(exc))
+        return []
+
+
 def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], list[str]]:
     """The row an experience came from, by the table's one-column primary key, clipped and blind-filtered."""
     if not is_ident(table):
         return None, [f"source table {table!r} is not a plain table name"]
-    keys = db.query(
+    gaps: list[str] = []
+    keys = soft_query(
+        db,
         "SELECT a.attname AS col, format_type(a.atttypid, a.atttypmod) AS typ "
         "FROM pg_catalog.pg_index i JOIN pg_catalog.pg_attribute a "
         "ON a.attrelid = i.indrelid AND a.attnum = ANY(i.indkey) "
         "WHERE i.indrelid = to_regclass(:tbl) AND i.indisprimary",
-        {"tbl": f"public.{table}"},
+        {"tbl": f"public.{table}"}, gaps,
     )
+    if gaps:
+        return None, gaps
     if not keys:
-        exists = db.query("SELECT to_regclass(:tbl) IS NOT NULL AS ok", {"tbl": f"public.{table}"})
+        exists = soft_query(db, "SELECT to_regclass(:tbl) IS NOT NULL AS ok", {"tbl": f"public.{table}"}, gaps)
         if not (exists and exists[0].get("ok")):
             return None, [f"{table} is not a stored table (this kind comes from a live snapshot), so there is no "
                           "source row to open"]
@@ -104,14 +125,16 @@ def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], lis
         return None, [f"{table} key {col!r} of type {typ!r} is not one this resolver can query"]
     try:
         rows = db.query(f'SELECT * FROM {rel(table)} WHERE "{col}" = CAST(:ref AS {typ}) LIMIT 1', {"ref": ref})
-    except NoGrant as exc:
-        return None, [f"no read grant on {exc.table}"]
-    except NoRelation:
-        return None, [f"{table} is not readable here"]
-    except Exception as exc:  # noqa: BLE001 - a bad cast (ref of the wrong shape) is a gap, not a crash
+    except (NoGrant, NoRelation) as exc:
+        return None, [gap_of(exc)]
+    except SkyDbError as exc:  # a bad cast (ref of the wrong shape) is a gap, not a crash
         return None, [f"source row {table}.{col}={ref} could not be read ({str(exc)[:120]})"]
     if not rows:
+        if table in SCOPED_VIEWS:
+            return None, [f"source row {table}.{col}={ref} is gone, or the orion_scope view does not show it"]
         return None, [f"source row {table}.{col}={ref} is gone (deleted or pruned)"]
+    if (whole := row_hidden(table, rows[0])) is not None:
+        return None, [whole]
     fields, hidden = scrub(table, rows[0])
     gaps = [hidden_gap(table, hidden)] if hidden else []
     return SkyRowV1(table=table, key=f"{col}={ref}", fields={k: clip_value(v) for k, v in fields.items()}), gaps
@@ -120,18 +143,14 @@ def source_row(table: str, ref: str, db: SkyDb) -> tuple[Optional[SkyRowV1], lis
 def corr_hop(corr: Any, event_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:
     if not corr:
         return [], ["no correlation id on this row"]
-    counts = db.query(
-        f"SELECT (SELECT count(*) FROM {rel('temporal_self_event')} WHERE correlation_id = :c AND event_id <> :e) AS n",
-        {"c": str(corr), "e": event_id},
-    )
+    gaps: list[str] = []
+    counts = soft_query(
+        db, f"SELECT (SELECT count(*) FROM {rel('temporal_self_event')} WHERE correlation_id = :c AND event_id <> :e) AS n",
+        {"c": str(corr), "e": event_id}, gaps)
     n = int((counts[0] or {}).get("n") or 0) if counts else 0
-    stages, gaps = 0, []
-    try:
-        got = db.query(f"SELECT count(*) AS m FROM {rel('cockpit_turn_sighting')} WHERE correlation_id = :c",
-                       {"c": str(corr)})
-        stages = int((got[0] or {}).get("m") or 0) if got else 0
-    except NoGrant as exc:
-        gaps.append(f"no read grant on {exc.table}")
+    got = soft_query(db, f"SELECT count(*) AS m FROM {rel('cockpit_turn_sighting')} WHERE correlation_id = :c",
+                     {"c": str(corr)}, gaps)
+    stages = int((got[0] or {}).get("m") or 0) if got else 0
     if not n and not stages:
         return [], gaps + [f"correlation id {corr} is on no other experience and no turn stage"]
     return [SkyHopV1(ref=f"corr:{corr}", relation="same correlation",
@@ -142,12 +161,11 @@ def corr_hop(corr: Any, event_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[
 def arc_hop(subject_ref: Any, db: SkyDb) -> tuple[list[SkyHopV1], list[str]]:
     if not subject_ref:
         return [], []
-    try:
-        rows = db.query(
-            f"SELECT arc_id, kind, status FROM {rel('temporal_self_arc')} WHERE subject_ref = :s "
-            "ORDER BY began_at DESC LIMIT 1", {"s": str(subject_ref)})
-    except NoGrant as exc:
-        return [], [f"no read grant on {exc.table}"]
+    gaps: list[str] = []
+    rows = soft_query(db, f"SELECT arc_id, kind, status FROM {rel('temporal_self_arc')} WHERE subject_ref = :s "
+                          "ORDER BY began_at DESC LIMIT 1", {"s": str(subject_ref)}, gaps)
+    if gaps:
+        return [], gaps
     if not rows:
         return [], []
     r = rows[0]
@@ -195,10 +213,11 @@ TOP_HOLDERS = 3
 
 
 def _reading_of(run_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[SkyFactV1], list[str]]:
-    try:
-        rows = db.query(f"SELECT request_json FROM {rel('reading_durable_turn')} WHERE run_id = :r", {"r": run_id})
-    except NoGrant as exc:
-        return [], [], [f"no read grant on {exc.table}"]
+    gaps: list[str] = []
+    rows = soft_query(db, f"SELECT request_json FROM {rel('reading_durable_turn')} WHERE run_id = :r",
+                      {"r": run_id}, gaps)
+    if gaps:
+        return [], [], gaps
     if not rows:
         return [], [], [f"no reading_durable_turn row for {run_id}"]
     req = rows[0].get("request_json") or {}
@@ -261,11 +280,8 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     who = f"{holder} ({priority})"
     if holder.startswith("durable-runs:"):
         run_id = holder.split(":", 1)[1]
-        try:
-            runs = db.query(f"SELECT workflow, terminal FROM {rel('durable_run_workflow')} WHERE run_id = :r", {"r": run_id})
-        except NoGrant as exc:
-            runs = []
-            out.gaps.append(f"no read grant on {exc.table}")
+        runs = soft_query(db, f"SELECT workflow, terminal FROM {rel('durable_run_workflow')} WHERE run_id = :r",
+                          {"r": run_id}, out.gaps)
         if runs:
             wf, term = runs[0].get("workflow"), runs[0].get("terminal") or "not finished"
             out.trail.append(SkyHopV1(ref=None, relation="the waiting run", label=f"durable run {run_id}: {wf}, {term}",
@@ -289,9 +305,9 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
             end = float(ev.get("at") or 0.0)
             start = end - float(waited or 0.0) / 1000.0
             held = _holders_during(role, start, end, holder, db) if waited and float(waited) >= 1000 else []
-        except NoGrant as exc:
+        except SkyDbError as exc:
             held = []
-            out.gaps.append(f"no read grant on {exc.table}")
+            out.gaps.append(gap_of(exc))
         for h, p, s in held[:TOP_HOLDERS]:
             out.trail.append(SkyHopV1(ref=None, relation="held the card",
                                       label=f"{h} ({p}) held it {duration_words(s * 1000)} of the wait",

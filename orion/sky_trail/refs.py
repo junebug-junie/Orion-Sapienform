@@ -12,7 +12,8 @@ from typing import Iterable
 
 REF_KINDS = ("experience", "cite", "corr", "organ", "service", "link", "arc")
 MAX_ID_CHARS = 400
-_ID_RE = re.compile(r"[^\s\x00-\x1f\x7f]{1,%d}" % MAX_ID_CHARS)
+# No backslash: the dig path renders ids into psql text, and ReadOnlyPsql refuses any backslash (meta commands).
+_ID_RE = re.compile(r"[^\s\x00-\x1f\x7f\\]{1,%d}" % MAX_ID_CHARS)
 _KIND_HEAD_RE = re.compile(r"[a-z][a-z0-9_]*")
 
 
@@ -47,7 +48,7 @@ def parse_sky_ref(text: str) -> SkyRef:
     if kind not in REF_KINDS:
         raise SkyRefError(f"unknown sky ref prefix {kind!r}; known: {', '.join(REF_KINDS)}")
     if not _ID_RE.fullmatch(rid):
-        raise SkyRefError(f"{kind}: the id is empty, has spaces or control characters, or is over {MAX_ID_CHARS} chars")
+        raise SkyRefError(f"{kind}: the id is empty, has spaces, control characters or a backslash, or is over {MAX_ID_CHARS} chars")
     return SkyRef(kind, rid)
 
 

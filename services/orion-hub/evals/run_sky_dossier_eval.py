@@ -33,6 +33,8 @@ from orion.sky_trail.db import PsqlDb, SkyDbError  # noqa: E402
 HOP_TABLES = ("gpu_pool_events", "reading_durable_turn", "durable_run_workflow", "cockpit_turn_sighting",
               "experience_use", "temporal_self_arc", "orion_metacog")
 ARM_VALUES = ("randomized_holdback", "holdback")
+# Keys no dossier may hold (blind.py; orion.dream.introspect_sql.BLIND_FORBIDDEN_COLUMNS for the dream experiment).
+BLIND_KEYS = ("frame_dispatch_count", "ref_a", "ref_b", "cycle_json")
 
 
 class PostgresRunner(ReadOnlyPsql):
@@ -79,7 +81,7 @@ def main(argv: list[str] | None = None) -> int:
             if d.status.severity in ("red", "amber") and not d.status.detail and not d.gaps:
                 fails.append(f"{name} {event_id}: {d.status.severity} with no detail and no gap")
             text = json.dumps(d.model_dump(mode="json"))
-            if any(v in text for v in ARM_VALUES) or '"frame_dispatch_count"' in text:
+            if any(v in text for v in ARM_VALUES) or any(f'"{c}"' in text for c in BLIND_KEYS):
                 fails.append(f"{name} {event_id}: holds a blind experiment arm")
         if len(got) == 2 and got["hub"].status.severity != got["orion_readonly"].status.severity:
             fails.append(f"{event_id}: hub reads {got['hub'].status.severity}, "

@@ -136,6 +136,14 @@ Issues opened: #4063, #4064. Issues closed: none. Refs #4062.
 - Tickets opened: #4067 (`gh api POST /pulls` skips the draft gate), #4068 (empty `ORION_GITHUB_TOKEN` fails silently).
 - Tests: 149 passed (`tests/test_gh_shim.py`, `tests/scripts/test_orion_session_thread_hooks.py`).
 
+## Round 3: Orion's second review
+
+- Shim marker `# orion-gh-shim: 5`. The subcommand is the first word that is a real gh command, so stray flag values are skipped. `--help`/`-h` is always a read. `pr checkout` is a read.
+- The bot token is minted only for repos in `ORION_GITHUB_APP_REPOS` (default `junebug-junie/Orion-Sapienform`). Other repos: reads run as Juniper, writes are refused.
+- New SessionStart hook `scripts/install_gh_shim.sh --session-start`: one warning line when the installed shim differs from the checkout.
+- Ticket #4077 (verify-live): install after merge and prove each hop.
+- Tests: 163 passed.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4065

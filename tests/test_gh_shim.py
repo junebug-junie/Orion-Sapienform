@@ -125,7 +125,8 @@ def test_a_cached_token_is_served_without_pyjwt(tmp_path):
     code = ("import sys, runpy; sys.modules['jwt'] = None; sys.argv = ['bot', 'token']; "
             f"runpy.run_path({str(ROOT / 'scripts' / 'github_app_bot.py')!r}, run_name='__main__')")
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
-                       env={**os.environ, "ORION_GITHUB_APP_DIR": str(tmp_path), "ORION_GITHUB_APP_REPO": "o/r"})
+                       env={**os.environ, "ORION_GITHUB_APP_DIR": str(tmp_path), "ORION_GITHUB_APP_REPO": "o/r",
+                                          "ORION_GITHUB_APP_REPOS": "o/r"})
     assert r.stdout.strip() == "CACHED", r.stderr
 
 
@@ -248,7 +249,11 @@ def test_a_write_without_a_bot_token_is_refused(tmp_path, args):
 @pytest.mark.parametrize("args", [["pr", "list"], ["pr", "view", "12"], ["api", "/repos/o/r/pulls"],
                                   ["api", "-X", "GET", "/repos/o/r/pulls", "-f", "state=open"], ["issue", "list"],
                                   ["-R", "o/r", "pr", "checks", "12"], ["run", "view", "1", "--log"], ["search", "prs", "x"],
-                                  ["api", "-H", "Accept: x", "/repos/o/r"], ["status"]])
+                                  ["api", "-H", "Accept: x", "/repos/o/r"], ["status"],
+                                  # Orion's round 2 on #4065: these are reads.
+                                  ["--exclude", "foo", "pr", "list"], ["pr", "checkout", "12"],
+                                  # gh sends GET when there is no -X and no fields, whatever the endpoint.
+                                  ["api", "/repos/o/r/pulls/12/merge"], ["api", "/repos/o/r/issues/1/labels"]])
 def test_a_read_without_a_bot_token_warns_and_runs_as_juniper(tmp_path, args):
     r = _nobot(tmp_path, args)
     assert r.returncode == 0 and "WARNING" in r.stderr and "ran token=" in r.stdout
@@ -293,6 +298,7 @@ def test_token_cache_is_per_repo(tmp_path, monkeypatch):
         return {"token": f"T{len(minted)}", "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))}
     monkeypatch.setattr(m, "_call", fake_call)
     monkeypatch.setattr(m, "_app_jwt", lambda: "jwt")
+    monkeypatch.setenv("ORION_GITHUB_APP_REPOS", "a/one,b/two")
     monkeypatch.setenv("ORION_GITHUB_APP_REPO", "a/one")
     assert m.token() == "T1" and m.token() == "T1"
     monkeypatch.setenv("ORION_GITHUB_APP_REPO", "b/two")
@@ -305,3 +311,43 @@ def test_token_cache_is_per_repo(tmp_path, monkeypatch):
 def test_the_refusal_names_the_api_path_not_a_flag_value(tmp_path):
     r = _nobot(tmp_path, ["api", "-H", "Accept: x", "-f", "a=b", "/repos/o/r/issues"])
     assert r.returncode == 3 and '"gh api /repos/o/r/issues"' in r.stderr
+
+
+def test_a_repo_outside_the_allowlist_gets_no_bot_token(tmp_path, monkeypatch, capsys):
+    m = _bot_module()
+    monkeypatch.delenv("ORION_GITHUB_APP_REPOS", raising=False)
+    assert m._allowed("junebug-junie/Orion-Sapienform") and m._allowed("JUNEBUG-JUNIE/orion-sapienform")
+    assert not m._allowed("other/repo")
+    monkeypatch.setenv("ORION_GITHUB_APP_REPOS", "a/b, c/d")
+    assert m._allowed("c/d") and not m._allowed("junebug-junie/Orion-Sapienform")
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "other/repo")
+    monkeypatch.setattr(m, "_call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call GitHub")))
+    with pytest.raises(SystemExit) as e:
+        m.token()
+    assert e.value.code == 5 and "ORION_GITHUB_APP_REPOS" in capsys.readouterr().err
+
+
+def test_shim_with_a_not_allowed_repo_refuses_writes_and_lets_reads_run(tmp_path):
+    bot = tmp_path / "deny.py"; bot.write_text("import sys\nprint('not in ORION_GITHUB_APP_REPOS', file=sys.stderr)\nraise SystemExit(5)\n")
+    w = _nobot(tmp_path, ["-R", "other/repo", "pr", "create", "--fill"], ORION_GH_BOT_SCRIPT=str(bot))
+    assert w.returncode == 3 and "ORION_GITHUB_APP_REPOS" in w.stderr
+    r = _nobot(tmp_path, ["-R", "other/repo", "pr", "list"], ORION_GH_BOT_SCRIPT=str(bot))
+    assert r.returncode == 0 and "ran token=" in r.stdout
+
+
+def test_session_start_check_is_silent_when_in_sync_or_not_installed_and_warns_on_drift(tmp_path):
+    binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app)}
+    inst = str(ROOT / "scripts" / "install_gh_shim.sh")
+    run = lambda: subprocess.run(["sh", inst, "--session-start"], env=env, capture_output=True, text=True)
+    r = run(); assert r.returncode == 0 and r.stdout == ""          # no shim on this host
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_text("#!/bin/sh\nold\n")
+    r = run(); assert r.returncode == 0 and "gh shim DRIFT" in r.stdout
+    subprocess.run(["sh", inst], env=env, check=True, capture_output=True)
+    r = run(); assert r.returncode == 0 and r.stdout == ""
+
+
+@pytest.mark.parametrize("args", [["pr", "create", "--help"], ["-h"], ["issue", "comment", "-h"]])
+def test_help_never_needs_a_token_and_is_never_refused(tmp_path, args):
+    r = _nobot(tmp_path, args)
+    assert r.returncode == 0 and "ran token=" in r.stdout and "REFUSED" not in r.stderr

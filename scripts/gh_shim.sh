@@ -1,5 +1,5 @@
 #!/bin/sh
-# orion-gh-shim: 4
+# orion-gh-shim: 5
 # (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
 # with the repo copy byte for byte and prints both marker lines.)
 #
@@ -21,9 +21,13 @@
 # -R/--repo is passed to the token script as ORION_GITHUB_APP_REPO (unless already set).
 #
 # Fail closed for writes: when no bot token can be had, anything not known to be a read exits 3 instead
-# of running as Juniper's login. Known reads: verbs list, view, status, diff, checks, download, watch,
-# clone, ls, get, show, log(s), verify; subcommands browse, search, status; `gh api` with GET/HEAD or no
-# method and no fields. `gh api` with -f/-F counts as a write (gh sends it as POST), so a read-only
+# of running as Juniper's login. Known reads: verbs list, view, status, diff, checks, checkout, download,
+# watch, clone, ls, get, show, log(s), verify; subcommands browse, search, status; any call with --help/-h;
+# `gh api` with GET/HEAD or no method and no -f/-F/--field/--raw-field/--input (gh itself sends GET then,
+# whatever the endpoint: "The default HTTP request method is GET normally and POST if any parameters were
+# added", gh api --help). The subcommand is the first word that is a real gh command, so a stray flag
+# value before it is skipped. The bot token is minted only for repos in ORION_GITHUB_APP_REPOS (default
+# junebug-junie/Orion-Sapienform); any other repo runs as Juniper for reads and is refused for writes. `gh api` with -f/-F counts as a write (gh sends it as POST), so a read-only
 # graphql query also needs the token. Reads warn and run as Juniper.
 # To write as Juniper on purpose: ORION_GH_AS_USER=1 gh ...
 #
@@ -33,7 +37,7 @@
 REAL="${ORION_REAL_GH:-$HOME/.local/bin/gh.real}"
 BOT_SCRIPT="${ORION_GH_BOT_SCRIPT:-$HOME/.orion/github-app/github_app_bot.py}"
 if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then
-  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""
+  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""
   for a in "$@"; do
     if [ -n "$PREV" ]; then
       case "$PREV" in -R|--repo) REPO="$a" ;; -X|--method) METHOD="$a" ;; esac
@@ -41,6 +45,7 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
     fi
     case "$a" in
       --) break ;;
+      -h|--help) HELP=1 ;;
       -R|--repo|-X|--method) PREV="$a" ;;
       # Flags whose value is a separate word: skip the value so it is never read as the subcommand or verb.
       -H|--header|--hostname|-q|--jq|-t|--template|-p|--preview|-L|--limit|--json|--cache) PREV="$a" ;;
@@ -50,10 +55,19 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
       -X?*) METHOD="${a#-X}" ;;
       -f?*|-F?*|--field=*|--raw-field=*|--input=*) FIELDS=1 ;;
       -*) ;;
-      *) if [ -z "$SUB" ]; then SUB="$a"; elif [ -z "$VERB" ]; then VERB="$a"; fi ;;
+      *)
+        if [ -z "$SUB" ]; then
+          case "$a" in
+            pr|issue|api|repo|release|run|workflow|label|gist|search|browse|status|cache|variable|secret|project|\
+            auth|config|extension|alias|ssh-key|gpg-key|codespace|org|ruleset|attestation|co|completion|help|\
+            version|agent-task|preview) SUB="$a" ;;
+            *) ;;   # not a gh command: a stray flag's value; keep looking
+          esac
+        elif [ -z "$VERB" ]; then VERB="$a"; fi ;;
     esac
   done
   WRITE=""
+  [ -n "$HELP" ] && SUB="help"   # gh prints help and calls no API
   case "$SUB" in
     api)
       case "$METHOD" in
@@ -65,7 +79,7 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
     label) [ "$VERB" = list ] || WRITE=1 ;;   # `gh label clone` copies labels INTO this repo: a write
     *)
       case "$VERB" in
-        list|view|status|diff|checks|download|watch|clone|ls|get|show|log|logs|verify|"") ;;
+        list|view|status|diff|checks|checkout|download|watch|clone|ls|get|show|log|logs|verify|"") ;;
         *) WRITE=1 ;;
       esac ;;
   esac

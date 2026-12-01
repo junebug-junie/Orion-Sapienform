@@ -48,6 +48,15 @@ def _repo() -> str:
     return f"{m.group(1)}/{m.group(2)}"
 
 
+DEFAULT_REPOS = "junebug-junie/Orion-Sapienform"
+
+
+def _allowed(repo: str) -> bool:
+    """Only repos in ORION_GITHUB_APP_REPOS (comma list, default DEFAULT_REPOS) get a bot token."""
+    allow = {r.strip().lower() for r in (os.environ.get("ORION_GITHUB_APP_REPOS") or DEFAULT_REPOS).split(",") if r.strip()}
+    return repo.lower() in allow
+
+
 def _jwt_module():
     try:
         import jwt  # PyJWT
@@ -137,6 +146,9 @@ def token() -> str:
     """An installation token for the repo (_repo()). The cache holds one entry per repo, so a token minted
     for one repo is never served for another (an installation token covers only its installation)."""
     repo = _repo()
+    if not _allowed(repo):
+        print(f"github_app_bot: {repo} is not in ORION_GITHUB_APP_REPOS; no bot token for it", file=sys.stderr)
+        raise SystemExit(5)
     cache: dict = {}
     if CACHE.exists():
         try:

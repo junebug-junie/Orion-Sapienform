@@ -9,10 +9,20 @@
 #
 #   scripts/install_gh_shim.sh           install or update
 #   scripts/install_gh_shim.sh --check   exit 1 when the installed shim or token script differs from the repo
+#   scripts/install_gh_shim.sh --session-start
+#                                        Claude Code SessionStart hook: one warning line on drift, else
+#                                        silent; always exit 0; silent on a host with no shim installed.
 set -e
 DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN="${ORION_GH_SHIM_BIN:-$HOME/.local/bin}"
 APPDIR="${ORION_GITHUB_APP_DIR:-$HOME/.orion/github-app}"
+if [ "$1" = "--session-start" ]; then
+  [ -e "$BIN/gh.real" ] || exit 0
+  if ! sh "$0" --check >/dev/null 2>&1; then
+    echo "gh shim DRIFT: the installed $BIN/gh or token script differs from this checkout. Run scripts/install_gh_shim.sh from the primary main checkout. ($(grep -m1 '^# orion-gh-shim:' "$BIN/gh" 2>/dev/null || echo 'no marker') installed)"
+  fi
+  exit 0
+fi
 if [ "$1" = "--check" ]; then
   rc=0
   for pair in "$DIR/gh_shim.sh:$BIN/gh" "$DIR/github_app_bot.py:$APPDIR/github_app_bot.py"; do

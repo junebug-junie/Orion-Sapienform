@@ -50,3 +50,106 @@ test('isLive uses the server clock and treats a never-seen service as dead', () 
   assert.equal(core.isLive({ last: 990 - 3600 }, 1000, 3600), false);
   assert.equal(core.isLive({ last: null }, 1000, 3600), false);
 });
+
+// ---------------------------------------------------------------- pocket
+const item = (n, extra) => ({ ref: 'experience:k:' + n, title: 'thing ' + n, at: 100 + n, severity: 'normal', ...extra });
+
+test('pocket: the 13th item drops the oldest-pinned one', () => {
+  let items = [];
+  for (let n = 1; n <= 13; n++) items = core.pocketAdd(items, item(n), 1000 + n);
+  assert.equal(items.length, 12);
+  assert.equal(items[0].ref, 'experience:k:2');
+  assert.equal(items[11].ref, 'experience:k:13');
+  assert.equal(items[11].pinned_at, 1013);
+});
+
+test('pocket: pinning the same ref again moves it to the newest end, no duplicate', () => {
+  let items = core.pocketAdd([], item(1), 10);
+  items = core.pocketAdd(items, item(2), 20);
+  items = core.pocketAdd(items, item(1, { title: 'thing 1 again' }), 30);
+  assert.deepEqual(items.map((x) => x.ref), ['experience:k:2', 'experience:k:1']);
+  assert.equal(items[1].title, 'thing 1 again');
+  assert.equal(items[1].pinned_at, 30);
+});
+
+test('pocket: a 25-hour-old item is gone after a reload (parse) and after prune', () => {
+  const now = 200000;
+  const items = [
+    { ...item(1), pinned_at: now - 25 * 3600 },
+    { ...item(2), pinned_at: now - 23 * 3600 },
+  ];
+  const text = core.pocketSerialize(items);
+  assert.deepEqual(core.pocketParse(text, now).map((x) => x.ref), ['experience:k:2']);
+  assert.deepEqual(core.pocketPrune(items, now).map((x) => x.ref), ['experience:k:2']);
+});
+
+test('pocket: unreadable storage is an empty pocket; malformed items and severities are cleaned', () => {
+  assert.deepEqual(core.pocketParse('not json', 5), []);
+  assert.deepEqual(core.pocketParse('{"ref":"x"}', 5), []);
+  assert.deepEqual(core.pocketParse(null, 5), []);
+  const got = core.pocketParse(JSON.stringify([{ ref: '', pinned_at: 5 }, { ref: 'organ:dream', severity: 'purple', pinned_at: 5 }]), 6);
+  assert.deepEqual(got, [{ ref: 'organ:dream', title: 'organ:dream', at: null, severity: 'unknown', pinned_at: 5 }]);
+  assert.deepEqual(core.pocketRemove(got, 'organ:dream'), []);
+});
+
+// ---------------------------------------------------------------- "> sky:" block
+const dossier = {
+  ref: 'experience:gpu_wait:006ff733dece4f9186431049a51e0b80',
+  title: 'Reading run waited 11 min for a GPU',
+  plain: 'A background reading run waited 11 min 10 s for the agent GPU, then got it.',
+  at: 1764459000, read_at: 1764460000,
+  status: { severity: 'normal', rule: 'granted', detail: null },
+  facts: [], row: null,
+  trail: [
+    { ref: 'experience:reading:1', relation: 'requested by', label: 'reading arxiv.org/pdf/2611.12197 (asked by world pulse)', source: 'reading_durable_turn' },
+    { ref: null, relation: 'held the card', label: 'card held by http:anthropic 16 min', source: 'gpu_pool_events' },
+    { ref: null, relation: 'x', label: 'third', source: 's' },
+    { ref: null, relation: 'x', label: 'fourth is cut', source: 's' },
+  ],
+  dig: 'dig sky experience:gpu_wait:006ff733dece4f9186431049a51e0b80',
+  gaps: ['ignored when the trail has hops'],
+};
+const fmt = { time: () => '4:30 PM', date: () => '2026-11-29' };
+
+test('formatSkyBlock: the spec section 6 shape, at most three trail labels', () => {
+  assert.equal(core.formatSkyBlock(dossier, fmt), [
+    '> sky: experience:gpu_wait:006ff733dece4f9186431049a51e0b80 · 4:30 PM · normal (granted) · read 2026-11-29',
+    '> A background reading run waited 11 min 10 s for the agent GPU, then got it.',
+    '> Trail: reading arxiv.org/pdf/2611.12197 (asked by world pulse) · card held by http:anthropic 16 min · third',
+    '> Open further: dig sky experience:gpu_wait:006ff733dece4f9186431049a51e0b80',
+  ].join('\n'));
+});
+
+test('formatSkyBlock: no trail -> the gaps line instead; no trail and no gaps -> neither line', () => {
+  const pruned = { ...dossier, trail: [], gaps: ['not found: probably pruned', 'no correlation id'], status: { severity: 'unknown', rule: 'not_found', detail: null } };
+  const lines = core.formatSkyBlock(pruned, fmt).split('\n');
+  assert.equal(lines[0], '> sky: ' + dossier.ref + ' · 4:30 PM · unknown (not_found) · read 2026-11-29');
+  assert.equal(lines[2], '> Gaps: not found: probably pruned · no correlation id');
+  assert.equal(lines.length, 4);
+  const bare = core.formatSkyBlock({ ...pruned, gaps: [] }, fmt).split('\n');
+  assert.equal(bare.length, 3);
+  assert.ok(!bare.some((l) => l.startsWith('> Trail') || l.startsWith('> Gaps')));
+});
+
+test('formatSkyBlock: default date is YYYY-MM-DD and a multi-line plain keeps the quote marks', () => {
+  const out = core.formatSkyBlock({ ...dossier, plain: 'one\ntwo' });
+  assert.match(out.split('\n')[0], / · read \d{4}-\d{2}-\d{2}$/);
+  assert.deepEqual(out.split('\n').slice(1, 3), ['> one', '> two']);
+});
+
+// ---------------------------------------------------------------- hit tests
+test('segmentDistance: perpendicular, clamped to the ends, and a zero-length segment', () => {
+  const a = { x: 0, y: 0 }, b = { x: 10, y: 0 };
+  assert.deepEqual(core.segmentDistance({ x: 4, y: 3 }, a, b), { d: 3, t: 0.4, x: 4, y: 0 });
+  assert.equal(core.segmentDistance({ x: 13, y: 4 }, a, b).d, 5);
+  assert.equal(core.segmentDistance({ x: -3, y: -4 }, a, b).t, 0);
+  assert.equal(core.segmentDistance({ x: 3, y: 4 }, a, a).d, 5);
+});
+
+test('polylineDistance and nearestWithin pick the closest thing inside the radius only', () => {
+  const curve = [{ x: 0, y: 0 }, { x: 10, y: 0 }, { x: 10, y: 10 }];
+  assert.equal(core.polylineDistance({ x: 12, y: 5 }, curve), 2);
+  const pts = [{ x: 0, y: 0 }, { x: 5, y: 0 }, { x: 6, y: 0, hidden: true }];
+  assert.equal(core.nearestWithin(pts, { x: 6, y: 0 }, 3), 1);
+  assert.equal(core.nearestWithin(pts, { x: 50, y: 0 }, 3), -1);
+});

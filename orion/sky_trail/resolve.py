@@ -60,6 +60,10 @@ def _words(kind: str) -> str:
     return kind.replace("_", " ")
 
 
+def a_or_an(word: str) -> str:
+    return ("an " if str(word)[:1].lower() in "aeiou" else "a ") + str(word)
+
+
 class _Ctx:
     def __init__(self, db: SkyDb, organ_of: Mapping[str, str], organs: Iterable[str], graph: Optional[GraphRead],
                  read_at: float) -> None:
@@ -139,7 +143,7 @@ def _resolve_experience(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     if severity in ("red", "amber") and not detail:
         gaps.append("no reason text on the source row or in the experience payload")
     at = _epoch(ev.get("at"))
-    plain = res.plain or [f"{organ.capitalize()} recorded a {_words(kind)} at {clock(at)}: {label}."]
+    plain = res.plain or [f"{organ.capitalize()} recorded {a_or_an(_words(kind))} at {clock(at)}: {label}."]
     if ev.get("verdict") and not res.plain:
         plain.append(f"Its own verdict was \"{ev.get('verdict')}\", which reads {severity}.")
     facts = _experience_facts(ev, organ) + res.facts
@@ -392,7 +396,7 @@ def _resolve_arc(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     end_words = f", ended {clock(ended)}" if ended else ""
     src = "temporal_self_arc"
     return _dossier(ref, ctx, title=f"{str(a.get('kind')).capitalize()} arc: {subject}"[:160], at=began,
-                    plain=f"A {a.get('kind')} arc on {subject} began {clock(began)}{end_words}. It is {status}; "
+                    plain=f"{a_or_an(a.get('kind')).capitalize()} arc on {subject} began {clock(began)}{end_words}. It is {status}; "
                           f"attention came back to it {a.get('attention_returns') or 0} times.",
                     status=SkyStatusV1(severity="normal", rule=f"arc {status}"),
                     facts=[SkyFactV1(name="kind", value=a.get("kind"), source=f"{src}.kind"),

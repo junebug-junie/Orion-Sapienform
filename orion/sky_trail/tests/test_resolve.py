@@ -1,0 +1,154 @@
+"""Acceptance checks 1, 2, 4a, 4c, 4d of the spec (fake db; the live eval covers real rows)."""
+from __future__ import annotations
+
+import pytest
+
+from orion.sky_trail import blind, resolve
+from orion.sky_trail.tests.fakes import NOW, ORGAN_OF, ORGANS, FakeDb, denied, pk, rows
+
+GPU_EVENT = {"event_id": "gpu_wait:006ff733", "at": 1764459053.63, "source_kind": "gpu_wait",
+             "source_table": "gpu_pool_events", "source_ref": "006ff733", "correlation_id": "6c20bf13",
+             "subject_ref": None, "related_refs": [], "label": None, "verdict": "granted",
+             "payload_json": {"holder": "durable-runs:reading-6f66", "waited_ms": 669876.9}, "salience": 0.5}
+GPU_ROW = {"event_id": "006ff733", "event": "granted", "holder": "durable-runs:reading-6f66", "priority": "background",
+           "role": "agent", "cards": ["gpu1"], "waited_ms": 669876.9, "reason": None,
+           "detail": {"grant": {"url": "http://x", "model_file": "m.gguf"}}}
+PROMPT = ("url=https://arxiv.org/pdf/2611.12197\nreading_request={'request_id': 'r', 'url': "
+          "'https://arxiv.org/pdf/2611.12197', 'requested_by': 'world_pulse'}")
+
+
+def _go(ref, db):
+    return resolve(ref, db, organ_of=ORGAN_OF, organs=ORGANS, now=NOW)
+
+
+def gpu_db():
+    return FakeDb([
+        ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows(GPU_EVENT)),
+        pk("event_id"),
+        ("FROM public.gpu_pool_events WHERE \"event_id\"", rows(GPU_ROW)),
+        ("count(*) FROM orion_scope.temporal_self_event WHERE correlation_id", rows({"n": 0})),
+        ("FROM public.cockpit_turn_sighting", rows({"m": 0})),
+        ("FROM public.durable_run_workflow", rows({"workflow": "reading.turn", "terminal": "completed"})),
+        ("FROM public.reading_durable_turn", rows({"request_json": {"brief": {"prompt": PROMPT,
+                                                   "retrieval_query": "https://arxiv.org/pdf/2611.12197"}}})),
+        ("event = 'released'", rows({"holder": "http:anthropic", "priority": "system", "t": 1764459000.0,
+                                     "held_ms": 960000.0})),
+    ])
+
+
+def test_check1_gpu_wait_names_the_reading_url_who_asked_and_reads_granted():
+    d = _go("experience:gpu_wait:006ff733", gpu_db())
+    assert (d.status.severity, d.status.rule) == ("normal", "granted")
+    assert d.status.detail is None  # the grant blob is not a reason
+    labels = " ".join(h.label for h in d.trail)
+    assert "arxiv.org/pdf/2611.12197" in labels and "world_pulse" in labels
+    assert "http:anthropic (system)" in labels
+    assert "waited 11 min 10 s" in d.plain and "nothing failed" in d.plain
+    assert d.dig == "dig sky experience:gpu_wait:006ff733"
+
+
+def test_check2_red_metacog_shows_its_source_row_reason():
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {}}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "character varying"),
+                 ("FROM public.orion_metacog", rows({"id": "metacog_1", "trigger_reason": "turn took 94 s"}))])
+    d = _go("experience:metacog_observation:metacog_1", db)
+    assert d.status.severity == "red" and d.status.detail == "turn took 94 s"
+
+
+def test_a_hop_the_role_cannot_read_is_a_gap_not_an_error():
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {},
+          "correlation_id": None}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id"), ("FROM public.orion_metacog", denied("orion_metacog"))])
+    d = _go("experience:metacog_observation:metacog_1", db)
+    assert "no read grant on orion_metacog" in d.gaps
+    assert any("no reason text" in g for g in d.gaps)  # red with no detail says why
+
+
+def _empty_db(oldest="2026-10-31T04:00:00+00:00"):
+    return FakeDb([("min(", rows({"oldest": oldest}))])
+
+
+@pytest.mark.parametrize("ref,what", [("experience:gpu_wait:gone", "experience"), ("cite:gone", "citation"),
+                                      ("arc:gone", "closed arc")])
+def test_check4a_4d_a_pruned_ref_is_unknown_with_the_oldest_kept_date_from_data(ref, what):
+    d = _go(ref, _empty_db())
+    assert d.status.severity == "unknown" and d.trail == []
+    gap = d.gaps[0]
+    assert gap.startswith("past retention") and f"oldest {what} still kept is from 2026-10-31" in gap
+    assert "30" not in gap and "90" not in gap  # never a configured day count
+
+
+def test_check4a_an_open_arc_never_gets_the_retention_gap():
+    arc = {"arc_id": "a1", "kind": "interoception", "subject_ref": "node:x", "began": NOW - 60, "ended": None,
+           "status": "open", "attention_returns": 0, "subject_label": None}
+    db = FakeDb([("FROM public.temporal_self_arc WHERE arc_id", rows(arc))])
+    d = _go("arc:a1", db)
+    assert not any("retention" in g for g in d.gaps)
+    assert d.plain.startswith("An interoception arc")
+
+
+def _outcome_db():
+    ev = {**GPU_EVENT, "event_id": "action_outcome:154475", "source_kind": "action_outcome", "verdict": "claim_upheld=true",
+          "source_table": "substrate_action_outcomes", "source_ref": "154475", "correlation_id": None,
+          "payload_json": {"signal_id": "s"}}
+    row = {"id": 154475, "dispatch_kind": "self_regulate", "frame_dispatch_count": 0, "arm": "randomized_holdback"}
+    return FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "bigint"),
+                   ("FROM orion_scope.substrate_action_outcomes", rows(row))])
+
+
+def test_check4c_action_outcome_hides_arm_and_its_proxy_and_says_so():
+    db = _outcome_db()
+    d = _go("experience:action_outcome:154475", db)
+    assert "arm" not in d.row.fields and "frame_dispatch_count" not in d.row.fields
+    assert not any(f.name in ("arm", "frame_dispatch_count") for f in d.facts)
+    assert any(g.startswith("hidden: experiment blind") for g in d.gaps)
+    assert any("FROM orion_scope.substrate_action_outcomes" in s for s in db.sql)
+
+
+def test_check4c_changing_blind_columns_changes_the_dossier(monkeypatch):
+    monkeypatch.setitem(blind.BLIND_COLUMNS, "substrate_action_outcomes", frozenset({"dispatch_kind"}))
+    d = _go("experience:action_outcome:154475", _outcome_db())
+    assert "dispatch_kind" not in d.row.fields and d.row.fields.get("frame_dispatch_count") == 0
+
+
+@pytest.mark.parametrize("arm,kept", [("explore", False), ("self_inquiry", True)])
+def test_check4c_curiosity_run_arm_is_hidden_except_self_inquiry(arm, kept):
+    ev = {**GPU_EVENT, "event_id": "curiosity_run:r1", "source_kind": "curiosity_run", "verdict": None,
+          "source_table": "curiosity_run_outcomes", "source_ref": "r1", "correlation_id": None,
+          "payload_json": {"arm": arm, "n_tested": 1}}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("run_id"),
+                 ("FROM public.curiosity_run_outcomes", rows({"run_id": "r1", "turn_ok": True}))])
+    d = _go("experience:curiosity_run:r1", db)
+    assert any(f.name == "payload.arm" for f in d.facts) is kept
+    assert (f"'{arm}'" in str(d.model_dump())) is kept  # the arm's value, anywhere in the dossier
+
+
+def test_cite_corr_organ_link_service_resolve_without_a_graph():
+    db = FakeDb([
+        ("FROM public.experience_use WHERE use_id", rows({"use_id": "u1", "event_id": "gpu_wait:1", "citing_organ": "prime",
+                                                          "citing_ref": "x:1", "shown_id": "s", "at": NOW})),
+        ("SELECT 1 AS ok", rows()),
+        ("WHERE correlation_id = :c ORDER BY", rows({"event_id": "chat_turn:c1", "at": NOW, "source_kind": "chat_turn",
+                                                       "label": "hi", "verdict": None, "payload_json": {}})),
+        ("source_kind = ANY(:kinds) ORDER BY", rows({"event_id": "gpu_wait:9", "at": NOW, "source_kind": "gpu_wait",
+                                                      "label": None, "verdict": "granted", "payload_json": {}})),
+        ("count(*) AS n", rows({"n": 4})),
+    ])
+    cite = _go("cite:u1", db)
+    assert cite.trail[0].ref == "experience:gpu_wait:1"
+    corr = _go("corr:c1", db)
+    assert corr.trail[0].ref == "experience:chat_turn:c1" and corr.status.severity == "normal"
+    organ = _go("organ:body", db)
+    assert "4 experiences" in organ.plain and organ.trail
+    link = _go("link:a->b", db)
+    assert link.status.severity == "unknown" and any("no per-message ids" in g for g in link.gaps)
+    svc = _go("service:orion-hub", db)
+    assert svc.gaps
+
+
+def test_link_from_the_bus_graph_reads_slow_as_amber():
+    graph = lambda: {"services": [], "links": [{"a": "a", "b": "b", "n": 9, "last": NOW, "slow": True, "z": 4.2}]}  # noqa: E731
+    d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=graph, now=NOW)
+    assert d.status.severity == "amber" and d.trail[0].ref == "service:a"

@@ -243,6 +243,8 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
     holder, event = str(f.get("holder") or "?"), str(f.get("event") or "?")
     role, cards, priority = str(f.get("role") or "?"), f.get("cards") or [], str(f.get("priority") or "?")
     waited = f.get("waited_ms")
+    # gpu_pool_events.detail is the grant blob (url, model file), not a reason: only `reason` explains a row.
+    out.detail = detail_of({"reason": f.get("reason")})
     card_words = ", ".join(str(c) for c in cards) if isinstance(cards, list) else str(cards)
     src = "gpu_pool_events"
     out.facts += [

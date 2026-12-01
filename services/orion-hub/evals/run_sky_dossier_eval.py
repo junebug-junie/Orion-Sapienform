@@ -1,0 +1,104 @@
+"""Inner Sky dossier eval (spec 2026-11-29-inner-sky-ask-orion, acceptance check 4): live rows, no empty shells.
+
+Samples experiences from live Postgres, stratified by kind: up to SAMPLE_RECENT from the last 24 h and up to
+SAMPLE_OLD aged 25-30 days (the end about to be pruned). Resolves each with the same resolver as the Hub route and
+``dig sky``, once as the Hub's role (postgres, SQLAlchemy) and once as orion_readonly (ReadOnlyPsql). FAILS when:
+
+* a dossier fails to build (the model's gaps invariant breaks at any severity, or an empty ``plain``);
+* a red/amber dossier has neither ``status.detail`` nor a ``gaps`` entry;
+* a dossier holds an experiment arm the blind filter must hide;
+* the two roles disagree on severity (same relations must give the same verdict).
+
+Reports, per kind, ``hopped/sampled`` (trail has at least one hop) for each role, and the per-hop-table grant
+of orion_readonly. Exit 1 on any FAIL. Usage (from the repo root, on the DB host):
+
+    PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py [--recent 200] [--old 50]
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import os
+import sys
+from pathlib import Path
+
+REPO = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(REPO))
+
+from orion.evals.model_replay.sandbox import ReadOnlyPsql  # noqa: E402
+from orion.sky_trail import resolve  # noqa: E402
+from orion.sky_trail.db import PsqlDb, SkyDbError  # noqa: E402
+
+HOP_TABLES = ("gpu_pool_events", "reading_durable_turn", "durable_run_workflow", "cockpit_turn_sighting",
+              "experience_use", "temporal_self_arc", "orion_metacog")
+ARM_VALUES = ("randomized_holdback", "holdback")
+
+
+class PostgresRunner(ReadOnlyPsql):
+    """The Hub's role (postgres) through the same psql path, so both roles differ only in who is asking."""
+
+    def __init__(self) -> None:
+        super().__init__(role="postgres", timeout_sec=120.0)
+
+
+def sample(db: PsqlDb, recent: int, old: int) -> list[str]:
+    def strat(where: str, n: int) -> list[str]:
+        rows = db.query(
+            "SELECT event_id FROM (SELECT event_id, row_number() OVER (PARTITION BY source_kind ORDER BY random()) AS k, "
+            f"count(*) OVER (PARTITION BY source_kind) AS c FROM orion_scope.temporal_self_event WHERE {where}) s "
+            "ORDER BY k, random() LIMIT :n", {"n": n})
+        return [str(r["event_id"]) for r in rows]
+
+    return strat("occurred_at > now() - interval '24 hours'", recent) + \
+        strat("occurred_at BETWEEN now() - interval '30 days' AND now() - interval '25 days'", old)
+
+
+def main(argv: list[str] | None = None) -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--recent", type=int, default=200)
+    ap.add_argument("--old", type=int, default=50)
+    ns = ap.parse_args(argv)
+    ro, hub = PsqlDb(ReadOnlyPsql(timeout_sec=120.0)), PsqlDb(PostgresRunner())
+    ids = sample(hub, ns.recent, ns.old)
+    fails: list[str] = []
+    hopped: dict[str, dict[str, list[int]]] = {"hub": collections.defaultdict(lambda: [0, 0]),
+                                               "orion_readonly": collections.defaultdict(lambda: [0, 0])}
+    for event_id in ids:
+        kind = event_id.split(":", 1)[0]
+        got = {}
+        for name, db in (("hub", hub), ("orion_readonly", ro)):
+            try:
+                d = resolve(f"experience:{event_id}", db)
+            except (ValueError, SkyDbError) as exc:  # pydantic ValidationError is a ValueError
+                fails.append(f"{name} {event_id}: no dossier ({str(exc)[:160]})")
+                continue
+            got[name] = d
+            hopped[name][kind][1] += 1
+            hopped[name][kind][0] += bool(d.trail)
+            if d.status.severity in ("red", "amber") and not d.status.detail and not d.gaps:
+                fails.append(f"{name} {event_id}: {d.status.severity} with no detail and no gap")
+            text = json.dumps(d.model_dump(mode="json"))
+            if any(v in text for v in ARM_VALUES) or '"frame_dispatch_count"' in text:
+                fails.append(f"{name} {event_id}: holds a blind experiment arm")
+        if len(got) == 2 and got["hub"].status.severity != got["orion_readonly"].status.severity:
+            fails.append(f"{event_id}: hub reads {got['hub'].status.severity}, "
+                         f"orion_readonly reads {got['orion_readonly'].status.severity}")
+    grants = hub.query("SELECT t, has_table_privilege('orion_readonly', to_regclass('public.' || t), 'SELECT') AS ro "
+                       "FROM unnest(:ts) t", {"ts": list(HOP_TABLES)})
+    print(f"sampled {len(ids)} experiences ({ns.recent} recent + {ns.old} aged 25-30 days requested)")
+    for name, per in hopped.items():
+        print(f"\n[{name}] kind: hopped/sampled")
+        for kind, (h, n) in sorted(per.items()):
+            print(f"  {kind}: {h}/{n}")
+    print("\norion_readonly grant per hop table:")
+    for g in grants:
+        print(f"  {g['t']}: {'yes' if g['ro'] else 'NO (a gap for dig sky)'}")
+    print(f"\n{len(fails)} FAIL")
+    for f in fails[:50]:
+        print(f"  FAIL {f}")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

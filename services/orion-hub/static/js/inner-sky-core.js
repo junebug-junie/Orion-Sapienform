@@ -52,7 +52,117 @@
     return service.last != null && serverNow - service.last < liveSec;
   }
 
-  var api = { insertSorted: insertSorted, countRates: countRates, countDeltas: countDeltas, binCounts: binCounts, isLive: isLive };
+  // ---------------------------------------------------------------- pocket (one browser's scratch tray)
+  // Items are {ref, title, at, severity, pinned_at}; times are epoch seconds. Only refs and titles are kept:
+  // the dossier is fetched fresh whenever an item is used. Lists are kept oldest-pinned first.
+  var POCKET_KEY = 'orion.sky.pocket.v1', POCKET_MAX = 12, POCKET_TTL_SEC = 24 * 3600;
+  var SEVERITIES = { red: 1, amber: 1, normal: 1, unknown: 1 };
+
+  function pocketClean(item) {
+    if (!item || typeof item.ref !== 'string' || !item.ref) return null;
+    return {
+      ref: item.ref,
+      title: typeof item.title === 'string' && item.title ? item.title : item.ref,
+      at: typeof item.at === 'number' ? item.at : null,
+      severity: SEVERITIES[item.severity] ? item.severity : 'unknown',
+      pinned_at: typeof item.pinned_at === 'number' ? item.pinned_at : 0,
+    };
+  }
+  // Drop items pinned more than 24 h ago (and anything malformed).
+  function pocketPrune(items, now) {
+    var out = [];
+    for (var i = 0; i < (items || []).length; i++) {
+      var it = pocketClean(items[i]);
+      if (it && now - it.pinned_at < POCKET_TTL_SEC) out.push(it);
+    }
+    return out;
+  }
+  // Pin an item now. The same ref pinned again moves to the newest end (no duplicates); past 12 the
+  // oldest-pinned items drop out.
+  function pocketAdd(items, item, now) {
+    var it = pocketClean(item);
+    var kept = pocketPrune(items, now);
+    if (!it) return kept;
+    it.pinned_at = now;
+    kept = kept.filter(function (x) { return x.ref !== it.ref; });
+    kept.push(it);
+    kept.sort(function (a, b) { return a.pinned_at - b.pinned_at; });
+    return kept.slice(Math.max(0, kept.length - POCKET_MAX));
+  }
+  function pocketRemove(items, ref) {
+    return (items || []).filter(function (x) { return x && x.ref !== ref; });
+  }
+  function pocketSerialize(items) { return JSON.stringify(items || []); }
+  // Read what localStorage held; anything unreadable is an empty pocket, and old items are pruned.
+  function pocketParse(text, now) {
+    var raw;
+    try { raw = JSON.parse(text || '[]'); } catch (_e) { return []; }
+    if (!Array.isArray(raw)) return [];
+    var kept = pocketPrune(raw, now);
+    kept.sort(function (a, b) { return a.pinned_at - b.pinned_at; });
+    return kept.slice(Math.max(0, kept.length - POCKET_MAX));
+  }
+
+  // ---------------------------------------------------------------- "> sky:" chat block
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function defaultTime(t) { return new Date(t * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }); }
+  function defaultDate(t) { var d = new Date(t * 1000); return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()); }
+  function oneLine(s) { return String(s == null ? '' : s).replace(/\s*\n\s*/g, ' ').trim(); }
+
+  // The text Ask Orion puts in the chat box for one dossier (spec section 6). It is a snapshot, so the
+  // first line carries the date it was read. opts.time / opts.date format epoch seconds (local by default).
+  function formatSkyBlock(d, opts) {
+    var o = opts || {}, fmtTime = o.time || defaultTime, fmtDate = o.date || defaultDate;
+    var st = d.status || {}, sev = st.severity || 'unknown';
+    var head = ['> sky: ' + d.ref];
+    if (typeof d.at === 'number') head.push(fmtTime(d.at));
+    head.push(sev + (st.rule ? ' (' + oneLine(st.rule) + ')' : ''));
+    if (typeof d.read_at === 'number') head.push('read ' + fmtDate(d.read_at));
+    var lines = [head.join(' · ')];
+    var plain = String(d.plain || '').trim();
+    if (plain) lines.push('> ' + plain.replace(/\n/g, '\n> '));
+    var trail = (d.trail || []).map(function (h) { return oneLine(h && h.label); }).filter(Boolean).slice(0, 3);
+    var gaps = (d.gaps || []).map(oneLine).filter(Boolean);
+    if (trail.length) lines.push('> Trail: ' + trail.join(' · '));
+    else if (gaps.length) lines.push('> Gaps: ' + gaps.join(' · '));
+    lines.push('> Open further: ' + (d.dig || 'dig sky ' + d.ref));
+    return lines.join('\n');
+  }
+
+  // ---------------------------------------------------------------- 2D hit tests (screen space)
+  // Distance from p to the segment a-b, and the nearest point on it (t in [0, 1] along a->b).
+  function segmentDistance(p, a, b) {
+    var dx = b.x - a.x, dy = b.y - a.y, len2 = dx * dx + dy * dy;
+    var t = len2 ? ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2 : 0;
+    t = Math.max(0, Math.min(1, t));
+    var x = a.x + t * dx, y = a.y + t * dy;
+    return { d: Math.hypot(p.x - x, p.y - y), t: t, x: x, y: y };
+  }
+  // Shortest distance from p to a polyline (a bus link is drawn as a curve of short segments).
+  function polylineDistance(p, pts) {
+    var best = Infinity;
+    for (var i = 0; i + 1 < (pts || []).length; i++) best = Math.min(best, segmentDistance(p, pts[i], pts[i + 1]).d);
+    if (pts && pts.length === 1) best = Math.hypot(p.x - pts[0].x, p.y - pts[0].y);
+    return best;
+  }
+  // Index of the point nearest to p, if it is closer than radius; else -1. Points marked hidden are skipped.
+  function nearestWithin(points, p, radius) {
+    var best = -1, bd = radius;
+    for (var i = 0; i < (points || []).length; i++) {
+      var q = points[i];
+      if (!q || q.hidden) continue;
+      var d = Math.hypot(q.x - p.x, q.y - p.y);
+      if (d < bd) { bd = d; best = i; }
+    }
+    return best;
+  }
+
+  var api = {
+    insertSorted: insertSorted, countRates: countRates, countDeltas: countDeltas, binCounts: binCounts, isLive: isLive,
+    POCKET_KEY: POCKET_KEY, POCKET_MAX: POCKET_MAX, POCKET_TTL_SEC: POCKET_TTL_SEC,
+    pocketAdd: pocketAdd, pocketPrune: pocketPrune, pocketRemove: pocketRemove, pocketSerialize: pocketSerialize, pocketParse: pocketParse,
+    formatSkyBlock: formatSkyBlock, segmentDistance: segmentDistance, polylineDistance: polylineDistance, nearestWithin: nearestWithin,
+  };
   global.OrionInnerSkyCore = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof window !== 'undefined' ? window : globalThis);

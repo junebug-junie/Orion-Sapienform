@@ -839,7 +839,11 @@ class SessionRoundupLoop:
                            self.budget_chars)
             return {"skipped": "nothing_fits", "due": len(due)}
         if selection.left_held:
-            logger.info("session_roundup_left_held roundup=%s threads=%s", roundup_id, ",".join(selection.left_held))
+            # Threads that did not fit this round's prompt: read next round. Named, so a late review is traceable.
+            prs = {c[0]["thread_id"]: c[0].get("pr_number") for c in due}
+            logger.info("session_roundup_left_held roundup=%s threads=%s prs=%s", roundup_id,
+                        ",".join(selection.left_held),
+                        ",".join(str(prs[t]) for t in selection.left_held if prs.get(t)) or "-")
         chosen = set(selection.thread_ids)
         await mark_round(pool, roundup_id, selection.thread_ids,
                          [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
@@ -1035,6 +1039,9 @@ class SessionRoundupLoop:
         by_id = {t["thread_id"]: t for t in threads}
         # Threads Hub's backfill opened for a PR merged before Orion read it: one round, findings -> an issue.
         post_merge = {c[0]["thread_id"] for c in cands if core.is_post_merge(list(c[1]) + list(c[2]))}
+        # The issue's area label, from the PR's diff file list (simple: Hub code -> area:hub, else area:infra).
+        areas = {c[0]["thread_id"]: core.post_merge_area(list(c[1]) + list(c[2])) for c in cands
+                 if c[0]["thread_id"] in post_merge}
         counts = {"asked": 0, "no_questions": 0, "unparsed": 0, "closed": 0, "dropped_question_lines": 0,
                   "pr_comments": 0, "post_merge_issues": 0}
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
@@ -1087,7 +1094,7 @@ class SessionRoundupLoop:
             if created:
                 self._push_turn(thread, turn)
             if findings:
-                if await self._file_findings(pool, by_id[answer.thread_id], turn, answer):
+                if await self._file_findings(pool, by_id[answer.thread_id], turn, answer, area=areas.get(answer.thread_id, "area:infra")):
                     counts["post_merge_issues"] += 1
                 continue
             if await self._comment(pool, by_id[answer.thread_id], turn, answer):
@@ -1113,7 +1120,8 @@ class SessionRoundupLoop:
             logger.warning("session_thread_pr_comment_error thread=%s err=%s", thread["thread_id"], exc)
             return False
 
-    async def _file_findings(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer) -> bool:
+    async def _file_findings(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer,
+                             *, area: str = "area:infra") -> bool:
         """Orion's findings on a merged PR as one GitHub issue (once: the URL is kept on the turn). Never fails the round."""
         if (self._commenter is None or not thread.get("pr_number") or turn.get("pr_comment_url")
                 or not hasattr(self._commenter, "open_issue")):
@@ -1121,7 +1129,7 @@ class SessionRoundupLoop:
         try:
             title, body = core.post_merge_issue(pr_number=int(thread["pr_number"]), thread_id=thread["thread_id"],
                                                 findings=answer.text)
-            url = await self._commenter.open_issue(title, body, labels=["follow-up"])
+            url = await self._commenter.open_issue(title, body, labels=["follow-up", area])
             if not url:
                 return False
             await set_pr_comment_url(pool, turn["turn_id"], url)

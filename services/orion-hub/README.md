@@ -478,7 +478,11 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   errors= given_up=`; `_empty_list` (GitHub listed nothing); `_github_unavailable why=no_token|bad_repo|http_N|<error>`
   (reads differently from nothing to send); `_failed` (anything else, timeout included); per PR `_sent`,
   `_pr_failed`, `_refused`, `_thread_exists`, `_bare`, `_no_diff`, `_file_list_cut`; `_list_cut` (5 pages full).
-  GitHub is read at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` (the tick is 120 s). Kill switch: `HUB_SESSION_PR_BACKFILL_ENABLED=false` and restart.
+  GitHub is read at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` (the tick is 120 s). A round-up
+  that cannot fit every due thread logs `session_roundup_left_held threads=... prs=...`; the round prompt's
+  own cut of a diff names the files it drops. Post-merge findings issues get `follow-up` plus `area:hub`
+  (diff touches services/orion-hub) or `area:infra`; they are not put on the project board (the PAT has
+  `repo` scope only, #4072). Kill switch: `HUB_SESSION_PR_BACKFILL_ENABLED=false` and restart.
 - **Lookup by PR.** `GET /api/session-threads?pr=<n>` returns that pull request's thread (the draft
   gate hook reads it).
 - **Back to the session.** `GET /api/session-threads/pending?session_id=&branch=` returns Orion's turns
@@ -520,7 +524,7 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | `HUB_SESSION_ROUNDUP_TZ` | `America/Denver` | the second clock in the receipt |
 | `HUB_SESSION_PR_BACKFILL_ENABLED` | `true` | `false`: only the hook sends PRs to Orion; a PR opened while Hub is down is never reviewed |
 | `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` | `900` | how often Hub reads GitHub for PRs with no thread |
-| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run |
+| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run. 1 = one late PR per 15-minute round-up, so a backlog never crowds hook-sent PRs out of a round |
 | `HUB_SESSION_PR_BACKFILL_MERGED_HOURS` | `48` | how far back a merged PR still gets a late review |
 | `HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS` | `14` | an open PR older than this is not backfilled |
 

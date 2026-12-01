@@ -2,6 +2,7 @@
 
 Fixes #4062
 Fixes #4043
+Fixes #4071
 
 ## Summary
 
@@ -27,7 +28,7 @@ Failure mode closed: a PR opened while Hub is down, or with a command the hook d
 
 - orion-hub: new `scripts/session_pr_backfill.py` (`GitHubPrReader`, read-only REST; `PrBackfill`, bounded pass). `SessionRoundupLoop.tick` calls it after the round step, outside the round lock.
 - Store: new `pr_numbers_with_threads`; `add_message` gains `create_only` (`ON CONFLICT (source_ref) DO NOTHING`), so the backfill can never re-hold or re-own a thread a session made.
-- `intake` gains `backfill_reason` (stored as `meta.backfill` + `meta.backfill_reason`). The HTTP route does not expose it.
+- `intake` gains `backfill_reason` (stored as `meta.backfill` + `meta.backfill_reason`). The POST route does not accept it (only Hub's backfill sets it); the GET routes (`?pr=N`, the list, `/pending`) show it on thread rows as `backfill_reason`.
 - `orion/session_threads/core.py`: `session_turn_label` labels backfilled turns in the prompt.
 - `scripts/orion_session_thread_lib.py`: delegates the message shape to `pr_message.py`.
 
@@ -71,7 +72,7 @@ Failure mode closed: a PR opened while Hub is down, or with a command the hook d
 cd services/orion-hub && ORION_MEMORY_EPISODE_TEST_DATABASE_URL=<throwaway local postgres:15> \
   pytest -q -rs tests/test_session_threads_core.py tests/test_session_roundup_loop.py \
   tests/test_session_pr_backfill.py tests/test_session_thread_routes.py tests/test_session_threads_js.py
-232 passed  (in-memory store AND real SQL on Postgres; nothing skipped)
+240 passed  (in-memory store AND real SQL on Postgres; nothing skipped)
 
 pytest tests/scripts/test_orion_session_thread_hooks.py tests/test_agent_contract_docs.py
 77 passed
@@ -143,6 +144,8 @@ Settings load from the live hub .env: True 900.0 3 48.0 14.0
    - after the next round-up, Orion's comment on the PR and `session_roundup_applied` in the Hub log.
    Close the PR after.
 
+Deploy owner: the coordinating session deploys Hub after Juniper merges, before 2026-12-02 07:11 UTC (end of #4046's merged window), and pastes the backfill log lines into thread 024fa8d2bbbc.
+
 ## Restart required
 
 ```bash
@@ -156,8 +159,10 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Severity: low. Concern: needs `ORION_GITHUB_TOKEN` in Hub (already used for PR comments). With no token the run logs `session_pr_backfill_skipped why=no_token` and does nothing.
 - Severity: low. Concern: the first run after deploy may find several open PRs from the last 14 days with no thread. Mitigation: 3 per run, held-thread cap still applies.
 - Severity: low. Concern: `scripts/orion_session_thread_lib.py` is also being edited by the hook-parser fix for #4046; a small merge conflict near the top constants is possible.
-- Severity: low. Concern: post-merge findings issues get only the `follow-up` label and are not added to the project board. Ticket #4072.
+- Severity: low. Concern: post-merge findings issues get `follow-up` and an area label (`area:hub` when the diff touches services/orion-hub, else `area:infra`) but are not added to the project board: Hub's token is a classic PAT with `repo` scope only (checked: `X-OAuth-Scopes: repo`), and Projects v2 needs `project`. #4072 stays open for the board part.
+- Severity: medium. Concern: the draft gate is client-side. #4061 was opened by Orion's own FCC turn (author orion-sapienform, not draft at creation), which runs Claude with project hooks off, so neither the gate nor the spec hook ran (#4054). #4046 was opened through scripts/gh_bot.sh (#4065) and marked ready from the GitHub web page. The backfill catches such PRs after the fact; it does not restore the pre-merge hold.
 - Issues opened: #4071 (round-up prompt cut does not name dropped files), #4072 (post-merge issues skip area label and board), #4076 (nothing wakes the PR author's session for a backfilled thread; Orion's questions reach the PR comment, Hub chat, and the next prompt of a session on the branch). Issues closed: #4062 and #4043 (on merge). Verify-live: #4075 (after deploy).
+- Round 2 of Orion's review: the round-up logs which threads and PR numbers wait for the next round (`session_roundup_left_held ... prs=`), and the round prompt's own cut now names the diff files it drops (#4071, fixed here).
 - Ported from the closed duplicate #4070: one summary log line per pass with skip counts, and distinct lines for GitHub unavailable and an empty list. Cadence checked: GitHub is read at most once per 15 min on the 120 s tick (test_the_backfill_reads_github_at_most_once_per_interval_on_a_120s_tick).
 - #4065 also edits `scripts/orion_session_thread_lib.py`: `git merge-tree` against its head merges clean. It does not touch Hub's token: Hub reads `ORION_GITHUB_TOKEN` (then `GH_TOKEN`, which compose sets to the same PAT).
 

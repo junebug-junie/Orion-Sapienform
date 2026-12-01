@@ -308,7 +308,7 @@ def test_a_merged_pr_says_so_and_orion_is_told_it_is_merged(mode, monkeypatch):
         applied = await w.loop.tick()
         assert applied["post_merge_issues"] == 1 and w.commenter.posts == []
         [(title, body, labels)] = w.commenter.issues
-        assert title == "Post-merge review of PR #4037: Orion's findings" and labels == ["follow-up"]
+        assert title == "Post-merge review of PR #4037: Orion's findings" and labels == ["follow-up", "area:infra"]
         assert "gh_shim drops the -R flag" in body and "UNVERIFIED" in body
         thread2, turns2 = await state(w, thread["thread_id"])
         orion = [t for t in turns2 if t["speaker"] == "orion"]
@@ -676,3 +676,36 @@ def test_the_backfill_reads_github_at_most_once_per_interval_on_a_120s_tick(mode
         assert reader.list_calls == 2
 
     run(mode, monkeypatch, scenario)
+
+
+def test_the_round_prompt_cut_names_the_diff_files_it_drops():
+    chunks = [f"diff --git a/f{i}.py b/f{i}.py\n--- a/f{i}.py\n+++ b/f{i}.py\n" + "+x\n" * 2000 for i in range(4)]
+    thread = {"thread_id": "t1", "title": "x", "pr_number": 9}
+    turn = {"speaker": "session", "body": "b", "meta": {"spec": [{"path": "4 file(s)", "kind": "diff",
+                                                                     "text": "".join(chunks)}]}}
+    section = core.thread_section(thread, [turn], [], spec_budget=13000)
+    assert "Not shown here, or shown only in part: f2.py, f3.py." in section
+
+
+def test_a_post_merge_issue_is_labelled_by_the_area_its_diff_touches():
+    hub = [{"speaker": "session", "meta": {"spec": [{"kind": "diff", "text": "diff --git a/services/orion-hub/x.py"}]}}]
+    other = [{"speaker": "session", "meta": {"spec": [{"kind": "diff", "text": "diff --git a/scripts/x.sh"}]}}]
+    assert core.post_merge_area(hub) == "area:hub" and core.post_merge_area(other) == "area:infra"
+
+
+def test_a_round_that_cannot_hold_every_thread_logs_which_prs_wait(monkeypatch, caplog):
+    import logging
+
+    caplog.set_level(logging.INFO, logger=srl.logger.name)
+
+    async def scenario(w):
+        big = "y" * 30000
+        await send_pr(w, pr=501, spec=big)
+        await send_pr(w, pr=502, session="sess-B", branch="feat/b", spec=big)
+        w.loop = w.make_loop(prompt_max_chars=40000)
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        assert tick["started"] and len(tick["left_held"]) == 1
+        assert "session_roundup_left_held" in caplog.text and "prs=502" in caplog.text
+
+    run("fake", monkeypatch, scenario)

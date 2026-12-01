@@ -182,14 +182,28 @@ it out of draft form after they respond to Orion's first review. this is mandato
 ## Change 2026-11-30: backfill for PRs the hook never delivered (issue #4062)
 
 The hook fires once. #4046 was opened 26 minutes before Hub's container existed, so its message went
-nowhere and Orion never reviewed it. Hub now backfills: on the round-up tick, at most once per 15
-minutes, it lists open PRs (last 14 days) and PRs merged in the last 48 hours on GitHub, and opens the
-hook's thread for any PR that has none (`services/orion-hub/scripts/session_pr_backfill.py`). The message
-is built by the same code as the hook's (`orion/session_threads/pr_message.py`) and says why it is late
-(`meta.backfill`, `meta.backfill_reason`); the prompt labels it as Hub's. Bounded: 3 per run, a PR younger
-than 10 minutes is left to its hook, a PR with any thread is never touched. Flag:
-`HUB_SESSION_PR_BACKFILL_ENABLED` (default on). Acceptance: a PR opened while Hub is down has a thread
-within one backfill interval of Hub coming back, and Orion's questions at the round-up after that.
+nowhere and Orion never reviewed it. Hub now backfills (`services/orion-hub/scripts/session_pr_backfill.py`):
+
+- On the round-up tick, at most once per 15 minutes, Hub lists open PRs (opened in the last 14 days) and
+  PRs merged in the last 48 hours on GitHub (read-only, Orion's PAT; up to 5 pages of 100 per list).
+- A PR with no thread gets the hook's message, built by the same code (`orion/session_threads/pr_message.py`),
+  with a first line saying why it is late. The first session turn carries `meta.backfill` and
+  `meta.backfill_reason` (`missed_intake` | `merged_before_review`); the prompt labels it as Hub's.
+- Thread rows from `GET /api/session-threads?pr=N`, the thread list and `/pending` carry `backfill_reason`;
+  the session hook prints that Hub opened the thread.
+- Bounds: 1 per run (one late PR per round-up), oldest first; a PR younger than 10 minutes is left to its
+  hook; a PR with any thread is never touched (create-only insert); a PR whose GitHub reads fail 3 runs is
+  given up until Hub restarts.
+- A merged PR is a post-merge defect check: one round, Orion's findings become one GitHub issue
+  (`follow-up` + `area:hub` or `area:infra`), never a PR comment or session questions.
+- A cut diff names the files it does not show, both at intake (40,000 chars) and when the round prompt
+  shrinks a thread to fit. Threads left for the next round are logged with their PR numbers.
+- `GET /api/debug/session-threads` -> `backfill`: health, last run, last error, per-PR failures, given up.
+  Every pass logs `session_pr_backfill_run`; GitHub trouble logs `session_pr_backfill_github_unavailable`.
+- Flag `HUB_SESSION_PR_BACKFILL_ENABLED` (default on).
+
+Acceptance: a PR opened while Hub is down has a thread within one backfill interval of Hub coming back, and
+Orion's questions at the round-up after that.
 
 ## Files likely to touch
 

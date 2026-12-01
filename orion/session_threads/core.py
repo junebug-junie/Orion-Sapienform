@@ -333,7 +333,13 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
     for spec in specs:
         text = str(spec.get("text") or "")
         if remaining is not None:
-            text, _ = cap_text(text, max(0, remaining), what="spec, to fit one round-up prompt,")
+            full = text
+            text, cut = cap_text(text, max(0, remaining), what="spec, to fit one round-up prompt,")
+            if cut and spec.get("kind") == ATTACHMENT_DIFF:
+                dropped = diff_files_not_shown(full, text)
+                if dropped:
+                    names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
+                    text = text[:-1] + f" Not shown here, or shown only in part: {names}. Read them with your tools.]"
             remaining = max(0, remaining - len(text))
         out.append("")
         if spec.get("kind") == ATTACHMENT_DIFF:
@@ -370,6 +376,16 @@ def is_post_merge(turns: Sequence[Dict[str, Any]]) -> bool:
     """A thread Hub's backfill opened for a PR merged before Orion reviewed it (one round, findings -> issue)."""
     return any((t.get("meta") or {}).get("backfill_reason") == BACKFILL_MERGED for t in turns
                if t.get("speaker") == SPEAKER_SESSION)
+
+
+def post_merge_area(turns: Sequence[Dict[str, Any]]) -> str:
+    """The area label for a merged PR's findings issue: ``area:hub`` when its diff touches services/orion-hub,
+    else ``area:infra``. Kept simple on purpose: Juniper re-labels in triage."""
+    for t in turns:
+        for spec in (t.get("meta") or {}).get("spec") or []:
+            if spec.get("kind") == ATTACHMENT_DIFF and "services/orion-hub/" in str(spec.get("text") or ""):
+                return "area:hub"
+    return "area:infra"
 
 
 def post_merge_issue(*, pr_number: int, thread_id: str, findings: str) -> Tuple[str, str]:

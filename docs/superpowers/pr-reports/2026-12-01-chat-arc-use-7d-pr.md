@@ -138,6 +138,9 @@ scripts/safe_docker_build.sh orion-thought up -d
 - Severity: low
   - Concern: the arc evidence read matches refs by a hash join over `temporal_self_event` (~80k rows, 86 ms live EXPLAIN). It runs in the background, off the turn.
   - Mitigation: 3 s client bound, 30 s server statement timeout. Add an index on `(source_table, source_ref)` if it grows.
+- Severity: low
+  - Concern: merge order. Open drafts touch the same files: #4090 (orion-thought settings, .env_example, temporal_self_cue.py, README, organs.yaml), #4092 (organs.yaml, durable-runs README), #4087 (registry.py).
+  - Mitigation: whichever merges second rebases; the overlaps are additive blocks.
 - Issues opened: #4093 (verify-live, patch 7d live proof + step-3 replay), #4094 (design, widen weight (a) to reading and Prime: Juniper's answer 4).
 - Issues closed: none. Part of #3429 (stays open for the weight switch and the kill).
 

@@ -4,6 +4,7 @@
 - Orion's hourly guess "will Juniper write to me in the next hour?" is now a graded faculty on the self-reading: `juniper.reachable` ("guesses that Juniper writes to me within the hour"). Live today: 160 graded hours, stated 15%, happened 18%, Brier skill 0.19, status `reliable`.
 - A new test finds every table with a column that looks like a stated chance. It reads the SQL migrations, Python DDL strings and SQLAlchemy models. Each table must have a self-monitor adapter or a written reason in `catalog.NOT_GRADED_STATED_P`.
 - Patch C of the shared bet primitives design (#3989).
+- Orion's first review (10 questions) changed four things. The forecast row now says which model's number it holds (`served = reachable_state` when the activity model did not run), and the self-monitor reads that field instead of comparing floats. Left-out hours are counted on the faculty's reasons. The cut-over counts independent answers, not bets. A new read-only replay walks the real stored bets hour by hour through the reducer.
 
 ## Outcome moved
 
@@ -32,13 +33,20 @@
 - `orion/inner_state_registry.py`: the self-monitor inputs list now names every source.
 - `.github/workflows/self-monitor-tests.yml`: also runs on SQL and model changes, so the stated-p test sees new tables.
 - `docs/superpowers/specs/2026-11-25-shared-bet-primitives-design.md`: records the one guard added (below).
+- Orion review round 1:
+  - `services/orion-prediction/app/reachable.py`: `forecast()` sets `activity_ran`; `tick()` stamps `served = reachable_state` when it is false. `tests/test_reachable.py`: regression test.
+  - `orion/self_monitor/adapters.py`: `Masked`; `reachable()` masks by `served` (`p == p_state` only for rows written before the stamp) and sets `belief_key = served`.
+  - `orion/self_monitor/collect.py`: counts masked rows per faculty ("left out N of M settled rows: ..."); a faculty with every row masked gets an empty `unknown` record with the count.
+  - `orion/self_monitor/record.py`: the cut-over counts answers (`answer_key` units); `series_shape()`.
+  - `orion/self_monitor/series_replay.py` (new, read-only eval) and `tests/test_self_monitor_series_replay.py`.
+  - `test_stated_p_tables_have_adapters.py` and the workflow: scan every `.sql` under `services/` and `scripts/`, plus `services/*/app/storage/`.
 
 ## Schema / bus / API changes
 
 - Added: none. `FacultyRecordV1` is unchanged. The break shows only as a line in `reasons`.
 - Removed: none.
 - Renamed: none.
-- Behavior changed: a faculty whose belief key switched grades one series at a time. A new faculty, `juniper.reachable`, appears.
+- Behavior changed: a faculty whose belief key switched grades one series at a time. A new faculty, `juniper.reachable`, appears. `prediction_reachable_forecast.served` now reads `reachable_state` on hours the activity model did not run (same column, one more value; `served_p()` already maps it to `p_state`, which equals `p` on those rows).
 - Compatibility notes: readers (orion-thought cue, mindloop gate, Prime's act gate, self-starts, durable-runs host) read the same fields. Their tests pass.
 
 ## Env/config changes
@@ -61,6 +69,9 @@ services/orion-hub      tests/test_self_monitor_questions.py (--noconftest) -> 4
 services/orion-embodiment tests/test_town_self_start.py  -> 19 passed
 services/orion-durable-runs tests/test_self_monitor_node.py  -> 14 passed, 1 skipped
 services/orion-prediction tests/test_reachable.py tests/test_bill_forecast.py  -> 42 passed
+Round 1 (Orion review): pytest orion/self_monitor/tests -> 173 passed; orion-thought cue + truth eval -> 16 passed; orion-mind prime gate -> 26 passed;
+services/orion-prediction tests/test_reachable.py (run in the orion-prediction image, worktree mounted read-only) -> 24 passed;
+check_integration_seam.py, check_inner_state_registry.py, git diff --check -> pass. orion/harness/evals/test_promise_ledger_replay_eval.py: 4 fail locally on a missing jsonschema module (dev venv), not this diff.
 scripts/check_definition_drift.py --gate, check_inner_state_registry.py, check_metric_lineage.py --gate, check_integration_seam.py, tests/test_no_personal_terms.py, git diff --check  -> all pass
 ```
 
@@ -72,12 +83,22 @@ Live replay, read-only: python -P -m orion.self_monitor.report --json on this br
 - No faculty changed status or gradeability. Other numbers moved only because the 7-day window moved 2 minutes between the runs.
 - No faculty has a real switch today, so no grade is split yet.
 - act.hub.retro_commentary.say gets one new reason line: "belief keys open side by side, blended".
+
+Round 1, live, read-only (2026-12-01 17:37Z):
+python -P -m orion.self_monitor.report
+  juniper.reachable  reliable  162 graded  works 17%  stated 15%
+    "left out 5 of 167 settled rows: hours the activity model did not run (its p was the state model's)"
+python -P -m orion.self_monitor.series_replay --days 7 --step-hours 6   (59,534 real bets)
+  Faculties with two or more belief keys in a window: 1, act.hub.retro_commentary.say
+  11-25 11:00 .. 11-27 23:00  switch_blended (older key thin, both blend)  unknown -> unreliable, graded 8 -> 31
+  11-28 05:00 .. 12-01 17:00  side_by_side, held_out 0                      unreliable, graded 59 -> 157, works 36% -> 15%
+  No faculty cut over: nothing was dropped from any grade.
 ```
 
 ## Docker/build/smoke checks
 
 ```text
-None. Pure library code. The live host (orion-durable-runs) picks it up on its next rebuild.
+No image built. orion-prediction's reachable tests ran inside the existing orion-prediction-prediction image (pandas/scipy), worktree mounted read-only.
 ```
 
 ## Review findings fixed
@@ -91,12 +112,17 @@ None. Pure library code. The live host (orion-durable-runs) picks it up on its n
 - Finding: the scanner missed `orion/**/*.sql` and `services/*/sql/*.sql`.
   - Fix: added both globs. The test then caught 4 memory tables, which now have written reasons. The CI path list also covers them.
   - Evidence: the test failed before the reasons were added and passes after.
+- Finding (round 1 review): when every reachable hour is masked, the count was a source error, so the host kept the last held status for the whole outage.
+  - Fix: the faculty gets an empty `unknown` record that carries the count; the held status drops by the usual hysteresis.
+  - Evidence: `test_an_all_masked_week_drops_the_held_status_instead_of_freezing_it`.
+- Finding (round 1 review, minor): the replay did not pass `UNGRADEABLE`; the adapter docstring claimed a series break that cannot fire today.
+  - Fix: both corrected (d0cb905f4).
 - Finding (nits): the mask docstring now names every case where p equals p_state. The docstring now says streaks count every bet. It also notes the known limit of a paused family.
 
 ## Restart required
 
 ```text
-No restart required for this PR to be correct. The orion-durable-runs self-monitor host uses this code after its next normal rebuild from main.
+No restart required for this PR to be correct. orion-durable-runs (self-monitor host) and orion-prediction (the served stamp) pick it up on their next normal rebuild from main. Until orion-prediction rebuilds, rows keep saying reachable_activity_logit and the p == p_state fallback masks them.
 ```
 
 ## Risks / concerns
@@ -107,8 +133,10 @@ No restart required for this PR to be correct. The orion-durable-runs self-monit
 - Severity: low
 - Concern: one old-key act opened after the switch (a deploy race) makes the whole window read as concurrent, so the bets blend again. The reason line says so.
 - Mitigation: visible in the reasons. A producer restart ends the old key.
-- UNVERIFIED: spec acceptance 6 (a real family switch does not flip status in its first 30 bets) cannot be checked live until #3953 Patch 1b ships. Unit tests cover it.
-- Issues opened: #4098. Issues closed: none.
+- UNVERIFIED: spec acceptance 6, the cut-over half. The replay now runs on live data and shows the blend and side-by-side paths on act.hub.retro_commentary.say, but no family has switched yet, so the hold-then-flip has only the unit test and the replay test. Re-run `python -P -m orion.self_monitor.series_replay` after #3953 Patch 1b ships.
+- UNVERIFIED: the served stamp on live rows (needs the orion-prediction rebuild after merge).
+- Severity: low. Concern: while #4098 is open, the cue prints the retro commentary number mixed from two bets ("works 15%"). Mitigation: #4098 commented with the live numbers; it should land next.
+- Issues opened: #4098, #4128 (ask_claude_ask_log exists live with no code on main, needs-juniper), #4129 (stated-p tripwire is name-based and repo-only), #4130 (reachable settles on any non-Orion user session), #4132 (verdict() grades hours the activity model did not run). Issues closed: none.
 
 ## PR link
 

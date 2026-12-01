@@ -74,6 +74,23 @@
       counts.same + " unchanged";
   }
 
+  // Why a version shows no diff in the chosen mode.
+  function noDiffLine(v, page, mode) {
+    if (mode === "anchor") {
+      return v.version === page.fixed_anchor_version ? "This is the anchor version." :
+        "This version is older than the anchor (v" + page.fixed_anchor_version + ").";
+    }
+    return page.truncated && page.versions.length && page.versions[0].version === v.version ?
+      "Its previous version is older than this list." : "First version.";
+  }
+
+  // The newest review is the anchor; an older reviewed version can be made the anchor again.
+  function reviewLabel(v) {
+    if (v.is_anchor && v.reviewed) return "Reviewed (the current anchor)";
+    if (v.reviewed) return "Reviewed before: make it the anchor again";
+    return "I read this version: mark it reviewed";
+  }
+
   function reviewRequest(slug, version) {
     return { url: "/api/memory-pages/" + encodeURIComponent(slug) + "/versions/" + Number(version) + "/review",
              method: "POST" };
@@ -113,7 +130,7 @@
     const a = g.fixed_anchor;
     if (a) {
       box.appendChild(el(doc, "div", "text-gray-400",
-        "Against the anchor (v" + a.version + "): " + (a.change_pct > 0 ? "+" : "") + a.change_pct + "% length, " +
+        "At fold time, against its anchor (v" + a.version + "): " + (a.change_pct > 0 ? "+" : "") + a.change_pct + "% length, " +
         a.cites_lost + " cites lost, " + a.cites_recited + " re-cited, " + a.claims_missing + " claims missing"));
     }
     return box;
@@ -198,14 +215,14 @@
       detail.appendChild(toggle);
       const counts = state.mode === "anchor" ? v.diff_anchor_counts : v.diff_prev_counts;
       detail.appendChild(el(doc, "div", "text-[11px] text-gray-500 mb-1",
-        counts ? countsLine(counts) : (state.mode === "anchor" ? "This is the anchor version." : "First version.")));
+        counts ? countsLine(counts) : noDiffLine(v, page, state.mode)));
       detail.appendChild(renderDiff(doc, v, state.mode));
       detail.appendChild(renderGuard(doc, v));
       if (page.reviewable) {
         const review = el(doc, "button", "mt-2 px-2 py-1 rounded border border-emerald-700 text-xs text-emerald-300",
-          v.reviewed ? "Reviewed" : "I read this version: mark it reviewed");
+          reviewLabel(v));
         review.dataset.action = "review";
-        review.disabled = !!v.reviewed;
+        review.disabled = !!v.is_anchor && page.fixed_anchor_kind === "reviewed";
         review.addEventListener("click", function () { markReviewed(v.version); });
         detail.appendChild(review);
       }
@@ -233,7 +250,8 @@
   }
 
   const api = { flagText: flagText, shortRef: shortRef, versionLine: versionLine, diffRows: diffRows,
-                countsLine: countsLine, reviewRequest: reviewRequest, mount: mount };
+                countsLine: countsLine, reviewRequest: reviewRequest, reviewLabel: reviewLabel,
+                noDiffLine: noDiffLine, mount: mount };
   global.OrionMemoryPages = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined" && typeof global.fetch === "function") {

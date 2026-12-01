@@ -24,6 +24,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
+from orion.memory.pages.fold import PRODUCED_BY
 from orion.memory.pages.page_view import MAX_VERSIONS, PAGE_SLUGS, REVIEWABLE, page_view
 
 from scripts import ask_routes
@@ -40,10 +41,14 @@ _VERSIONS_SQL = """
 SELECT version, content, created_at, produced_by FROM self_concept_history
 WHERE concept_id = $1 ORDER BY version DESC LIMIT $2
 """
-_FIRST_SQL = """
+# The anchor candidates, fetched for their text even when older than the listed window: the newest
+# reviewed version, and the first version the fold wrote (guard_sql.HISTORY_SQL's first row).
+_ANCHOR_SQL = """
 SELECT version, content, created_at, produced_by FROM self_concept_history
-WHERE concept_id = $1 AND version = ANY($2::int[])
+WHERE concept_id = $1 AND (version = ANY($2::int[]) OR version = (
+    SELECT min(version) FROM self_concept_history WHERE concept_id = $1 AND produced_by = $3))
 """
+_FOLD_VERSIONS_SQL = "SELECT version FROM self_concept_history WHERE concept_id = $1 AND produced_by = $2"
 _GUARD_SQL = """
 SELECT version, flags, detail, fixed_anchor_version, fixed_anchor_kind FROM memory_page_fold_guard
 WHERE concept_id = $1
@@ -64,11 +69,16 @@ def _slug(slug: str) -> str:
     return key
 
 
+_SCHEMA_ERRORS = tuple(e for e in (ask_routes._AsyncpgUndefinedTableError, ask_routes._AsyncpgUndefinedColumnError)
+                       if e is not None)
+
+
 async def _optional(conn: Any, sql: str, *args: Any, notes: list[str], name: str) -> list[dict[str, Any]]:
-    """Rows from a table that may not be migrated yet: empty plus a note on any error."""
+    """Rows from a table that may not be migrated yet: empty plus a note when it is missing. Any other
+    error (a dropped connection) is raised, so flags never quietly vanish."""
     try:
         return [dict(r) for r in await conn.fetch(sql, *args)]
-    except Exception as exc:  # noqa: BLE001 -- missing table before the migration; the page still shows
+    except _SCHEMA_ERRORS as exc:
         logger.warning("memory_pages_optional_read_failed table=%s error=%s", name, exc)
         notes.append(f"{name}_unavailable")
         return []
@@ -111,23 +121,23 @@ async def get_page(slug: str, request: Request) -> dict[str, Any]:
     notes: list[str] = []
     try:
         async with pool.acquire() as conn:
-            rows = [dict(r) for r in await conn.fetch(_VERSIONS_SQL, cid, MAX_VERSIONS)]
+            rows = [dict(r) for r in await conn.fetch(_VERSIONS_SQL, cid, MAX_VERSIONS + 1)]
+            truncated = len(rows) > MAX_VERSIONS
+            rows = rows[:MAX_VERSIONS]
             reviews = await _optional(conn, _REVIEWS_SQL, cid, notes=notes, name="memory_page_review")
             guards = await _optional(conn, _GUARD_SQL, cid, notes=notes, name="memory_page_fold_guard")
-            # The fixed anchor may be older than the newest MAX_VERSIONS: fetch it (and v1) too.
-            have = {int(r["version"]) for r in rows}
-            want = sorted({1, *(int(r["version"]) for r in reviews[:1])} - have)
-            if want:
-                rows.extend(dict(r) for r in await conn.fetch(_FIRST_SQL, cid, want))
+            fold_versions = [int(r["version"]) for r in await conn.fetch(_FOLD_VERSIONS_SQL, cid, PRODUCED_BY)]
+            anchor_rows = [dict(r) for r in await conn.fetch(
+                _ANCHOR_SQL, cid, [int(r["version"]) for r in reviews[:1]], PRODUCED_BY)]
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
         logger.warning("memory_pages_read_failed page=%s error=%s", cid, exc)
         raise HTTPException(status_code=503, detail="memory_pages_unavailable") from exc
-    view = page_view(key, rows, guard_rows=guards, reviews=reviews)
+    view = page_view(key, rows, guard_rows=guards, reviews=reviews, anchor_rows=anchor_rows,
+                     fold_versions=fold_versions or None, truncated=truncated)
     view["ok"] = True
     view["notes"] = notes
-    view["truncated"] = len(have) >= MAX_VERSIONS
     return view
 
 

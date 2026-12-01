@@ -15,7 +15,7 @@ import json
 from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 
-from orion.memory.pages.fold import _norm, render_text
+from orion.memory.pages.fold import PRODUCED_BY, _norm, render_text
 from orion.memory.pages.guard import PageSentence, page_refs, page_sentences, pinned_quotes
 
 PAGE_SLUGS: dict[str, str] = {
@@ -104,33 +104,49 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
 
 
 def fixed_anchor_version(versions: Sequence[int], reviewed: Iterable[int]) -> tuple[int | None, str | None]:
-    """Same rule as the guard: the newest reviewed version that still exists, else the first."""
+    """The guard's rule (``guard.fixed_anchor`` with ``guard_sql.REVIEWED_SQL``): the newest review only;
+    if its version is not among ``versions`` (the fold-written ones), the first of them."""
     have = set(versions)
-    for v in reviewed:
-        if v in have:
-            return v, "reviewed"
+    newest = next(iter(reviewed), None)
+    if newest is not None and newest in have:
+        return newest, "reviewed"
     return (min(have), "first_version") if have else (None, None)
 
 
 def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Iterable[Mapping[str, Any]] = (),
-              reviews: Iterable[Mapping[str, Any]] = ()) -> dict[str, Any]:
-    """Every version of one page, oldest first. ``rows``: self_concept_history (version, content,
-    created_at, produced_by). ``reviews``: memory_page_review rows, newest first."""
+              reviews: Iterable[Mapping[str, Any]] = (), anchor_rows: Iterable[Mapping[str, Any]] = (),
+              fold_versions: Sequence[int] | None = None, truncated: bool = False) -> dict[str, Any]:
+    """The listed versions of one page, oldest first. ´´rows´´: self_concept_history (version, content,
+    created_at, produced_by), the newest MAX_VERSIONS. ´´anchor_rows´´: rows fetched only so the anchor
+    has text (an anchor older than the window); they are not listed. ´´fold_versions´´: every version
+    the fold wrote (the guard's history); default: the fold rows among ´´rows´´ and ´´anchor_rows´´, or
+    all of them for a page the fold never writes (page:anchor). ´´reviews´´: memory_page_review rows,
+    newest first. ´´truncated´´: older versions exist, so the oldest listed one has no "previous" here."""
     concept_id = PAGE_SLUGS[slug]
-    versions = sorted((dict(r) for r in rows if str(r.get("content") or "").strip()), key=lambda r: int(r["version"]))
+
+    def _clean(rs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:
+        return [dict(r) for r in rs if str(r.get("content") or "").strip()]
+
+    versions = sorted(_clean(rows), key=lambda r: int(r["version"]))
+    known = {int(r["version"]): r for r in versions + _clean(anchor_rows)}
+    if fold_versions is None:
+        fold_versions = [v for v, r in known.items() if r.get("produced_by") == PRODUCED_BY] or list(known)
     guards = {int(g["version"]): g for g in guard_rows}
     review_list = [dict(r) for r in reviews]
     reviewed_versions = [int(r["version"]) for r in review_list]
-    anchor_v, anchor_kind = fixed_anchor_version([int(r["version"]) for r in versions], reviewed_versions)
-    by_version = {int(r["version"]): r for r in versions}
-    anchor_content = by_version[anchor_v]["content"] if anchor_v in by_version else None
+    anchor_v, anchor_kind = fixed_anchor_version(list(fold_versions), reviewed_versions)
+    anchor_content = known[anchor_v]["content"] if anchor_v in known else None
     out_versions = []
     prev_content: str | None = None
-    for r in versions:
+    for n, r in enumerate(versions):
         v = int(r["version"])
         content = str(r["content"])
         diff_prev = sentence_diff(prev_content, content) if prev_content is not None else None
-        diff_anchor = sentence_diff(anchor_content, content) if anchor_content is not None and v != anchor_v else None
+        if n == 0 and truncated:
+            diff_prev = None   # its real previous version is outside the window
+        # Versions older than the anchor get no anchor diff (it would read backwards).
+        diff_anchor = (sentence_diff(anchor_content, content)
+                       if anchor_content is not None and anchor_v is not None and v > anchor_v else None)
         out_versions.append({
             "version": v, "created_at": _iso(r.get("created_at")), "produced_by": r.get("produced_by"),
             "chars": len(render_text(content)), "cites": len(page_refs(content)),
@@ -138,6 +154,7 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
             "quotes": pinned_quotes(content),
             "guard": guard_summary(guards.get(v)),
             "reviewed": v in reviewed_versions,
+            "is_anchor": v == anchor_v,
             "diff_prev": diff_prev, "diff_prev_counts": diff_counts(diff_prev) if diff_prev is not None else None,
             "diff_anchor": diff_anchor,
             "diff_anchor_counts": diff_counts(diff_anchor) if diff_anchor is not None else None,
@@ -147,5 +164,6 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
         "slug": slug, "concept_id": concept_id, "reviewable": slug in REVIEWABLE,
         "fixed_anchor_version": anchor_v, "fixed_anchor_kind": anchor_kind,
         "last_reviewed_at": _iso(review_list[0].get("reviewed_at")) if review_list else None,
+        "truncated": bool(truncated),
         "versions": out_versions,
     }

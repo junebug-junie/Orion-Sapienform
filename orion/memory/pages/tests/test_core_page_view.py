@@ -23,8 +23,11 @@ def test_sentence_diff_marks_same_recited_removed_and_added_in_reading_order():
     assert [o["op"] for o in sentence_diff(None, V1)] == [OP_ADDED] * 3
 
 
-def test_fixed_anchor_is_newest_existing_review_else_first():
-    assert fixed_anchor_version([1, 2, 3], [9, 2, 1]) == (2, "reviewed")
+def test_fixed_anchor_matches_the_guard_newest_review_only_else_first():
+    assert fixed_anchor_version([1, 2, 3], [2, 1]) == (2, "reviewed")
+    # The guard reads only the newest review: a review of a missing version falls back to the first.
+    assert fixed_anchor_version([1, 2, 3], [9, 2, 1]) == (1, "first_version")
+    assert fixed_anchor_version([4, 5], []) == (4, "first_version")
     assert fixed_anchor_version([1, 2, 3], []) == (1, "first_version")
     assert fixed_anchor_version([], []) == (None, None)
 
@@ -69,3 +72,21 @@ def test_the_anchor_page_is_viewable_but_not_reviewable():
 def test_guard_summary_tolerates_missing_and_dict_detail():
     assert guard_summary(None) is None
     assert guard_summary({"flags": None, "detail": {}})["flags"] == []
+
+
+
+def test_a_window_edge_has_no_previous_diff_and_the_anchor_comes_from_outside_it():
+    listed = [{"version": n, "content": f"Biscuit naps, day {n} [episode_memory:m{n}].", "created_at": T0 + timedelta(days=n),
+               "produced_by": "core_page_fold"} for n in (41, 42, 43)]
+    first = {"version": 1, "content": V1, "created_at": T0, "produced_by": "core_page_fold"}
+    view = page_view("juniper", listed, anchor_rows=[first], fold_versions=[1, *range(41, 44)], truncated=True)
+    assert [v["version"] for v in view["versions"]] == [41, 42, 43] and view["truncated"] is True
+    assert view["versions"][0]["diff_prev"] is None and view["versions"][1]["diff_prev"] is not None
+    assert view["fixed_anchor_version"] == 1 and view["versions"][0]["diff_anchor"] is not None
+
+
+def test_only_fold_versions_can_be_the_anchor_and_older_versions_get_no_anchor_diff():
+    rows = _rows() + [{"version": 4, "content": V1, "created_at": T0 + timedelta(days=4), "produced_by": "hand"}]
+    assert page_view("juniper", rows, reviews=[{"version": 4, "reviewed_at": T0}])["fixed_anchor_version"] == 1
+    view = page_view("juniper", _rows(), reviews=[{"version": 2, "reviewed_at": T0}])
+    assert view["versions"][0]["diff_anchor"] is None and view["versions"][1]["is_anchor"] is True

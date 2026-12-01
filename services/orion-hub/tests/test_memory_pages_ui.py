@@ -90,7 +90,10 @@ const fetchFn = async (url, init) => {
     {slug: "anchor", concept_id: "page:anchor", versions: 1, latest_version: 1, latest_flags: [], reviewable: false}]})};
   if (url === "/api/memory-pages/juniper") {
     const page = JSON.parse(JSON.stringify(PAGE));
-    if (reviewed) { page.versions[1].reviewed = true; page.fixed_anchor_version = 2; page.fixed_anchor_kind = "reviewed"; }
+    if (reviewed) {
+      page.versions[1].reviewed = true; page.fixed_anchor_version = 2; page.fixed_anchor_kind = "reviewed";
+      page.versions.forEach(v => { v.is_anchor = v.version === 2; });
+    }
     return {ok: true, status: 200, json: async () => page};
   }
   return {ok: false, status: 404, json: async () => ({})};
@@ -157,7 +160,7 @@ def test_tabs_versions_diff_toggle_and_review_interaction() -> None:
     assert out["backMode"] == "prev"
     assert out["open2"] == 2 and out["reviewText"].startswith("I read this version")
     assert out["posts"] == ["/api/memory-pages/juniper/versions/2/review"]
-    assert out["afterReviewOpen"] == 2 and out["afterReview"] == "Reviewed"
+    assert out["afterReviewOpen"] == 2 and out["afterReview"] == "Reviewed (the current anchor)"
     assert "Anchor: v2 (you reviewed it)" in out["afterStatus"]
 
 
@@ -166,7 +169,9 @@ def test_helpers() -> None:
     if not node:
         pytest.skip("node not available")
     expr = ("[api.shortRef('episode_memory:5f1c2a99-x'), api.shortRef('person_fact:f1'), api.flagText('steady_shrink'),"
-            " api.reviewRequest('juniper', 4).url, api.countsLine({added: 1, removed: 2, recited: 3, same: 4})]")
+            " api.reviewRequest('juniper', 4).url, api.countsLine({added: 1, removed: 2, recited: 3, same: 4}),"
+            " api.reviewLabel({reviewed: true, is_anchor: false}), api.reviewLabel({reviewed: false}),"
+            " api.noDiffLine({version: 1}, {fixed_anchor_version: 3, versions: []}, 'anchor')]")
     script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -175,3 +180,5 @@ def test_helpers() -> None:
     assert got[2].startswith("The page has been getting shorter")
     assert got[3] == "/api/memory-pages/juniper/versions/4/review"
     assert got[4] == "1 added, 2 removed, 3 re-cited, 4 unchanged"
+    assert got[5] == "Reviewed before: make it the anchor again" and got[6] == "I read this version: mark it reviewed"
+    assert got[7] == "This version is older than the anchor (v3)."

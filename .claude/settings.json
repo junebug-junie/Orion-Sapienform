@@ -113,7 +113,7 @@
         ]
       },
       {
-        "matcher": "mcp__.*github.*__(create_pull_request|update_pull_request|merge_pull_request)",
+        "matcher": "mcp__.*[Gg]it[Hh]ub.*__(create_pull_request|update_pull_request|merge_pull_request)",
         "hooks": [
           {
             "type": "command",

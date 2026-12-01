@@ -427,3 +427,22 @@ def test_session_start_warns_when_the_pre_push_block_is_missing(tmp_path: Path) 
     assert "pre-push env check not installed" in ssw.pre_push_note(repo)
     assert _run_installer(repo).returncode == 0
     assert ssw.pre_push_note(repo) == ""
+
+
+def test_pre_push_chains_a_non_sh_hook_instead_of_running_it_under_sh(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    _init_repo(repo)
+    hooks = repo / ".git" / "hooks"
+    hooks.mkdir(exist_ok=True)
+    py_hook = "#!/usr/bin/env python3\nimport sys, pathlib\npathlib.Path(sys.argv[0]).with_name('py-saw').write_text(sys.stdin.read())\n"
+    (hooks / "pre-push").write_text(py_hook, encoding="utf-8")
+    (hooks / "pre-push").chmod(0o755)
+    assert _run_installer(repo).returncode == 0
+    assert (hooks / "pre-push.orion-chained").read_text(encoding="utf-8") == py_hook
+    assert _run_installer(repo).returncode == 0   # a refresh does not chain twice
+    assert (hooks / "pre-push").read_text(encoding="utf-8").count("pre-push.orion-chained") == 1
+    refs = "refs/heads/x 1111 refs/heads/x 0000\n"
+    run = subprocess.run([str(hooks / "pre-push"), "origin", "url"], cwd=repo, input=refs, text=True,
+                         capture_output=True, timeout=30)
+    assert run.returncode == 0, run.stderr
+    assert (hooks / "py-saw").read_text() == refs

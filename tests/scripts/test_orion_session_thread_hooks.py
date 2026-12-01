@@ -967,4 +967,18 @@ def test_settings_register_the_gate_for_the_mcp_pr_tools():
     for name in ("mcp__github__create_pull_request", "mcp__github__update_pull_request",
                  "mcp__github__merge_pull_request"):
         assert re.fullmatch(mcp[0], name), name
+    assert re.fullmatch(mcp[0], "mcp__claude_ai_GitHub__create_pull_request")
     assert not re.fullmatch(mcp[0], "mcp__github__get_pull_request")
+
+
+def test_ready_reads_local_git_when_gh_lists_100_files(world, hub, env_repo, tmp_path):
+    """gh lists at most 100 files; a template change past the cut must still count as touched."""
+    home = tmp_path / "home"
+    home.mkdir()
+    sha = _commit_template(env_repo)
+    world["pr_json"].write_text(json.dumps({
+        "number": 3456, "url": "https://github.com/o/r/pull/3456", "title": "t", "headRefName": "feat/x",
+        "headRefOid": sha, "files": [{"path": f"docs/f{i}.md", "additions": 1, "deletions": 0} for i in range(100)]}))
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr ready 3456"), extra_env={"HOME": str(home)})
+    denied, why = _denied(proc)
+    assert denied and "services/svc/.env_example" in why

@@ -42,7 +42,7 @@ _LIVED = [
     },
 ]
 _DEFINITION = {
-    "content": "A basement cabinet in Ogden and the loops running through it.",
+    "content": "A cabinet of machines and the loops running through it.",
     "version": 115,
     "evidence_refs": ["r1", "r2"],
     "entry_id": "e1",

@@ -116,7 +116,7 @@ Oríon does not wait to be spoken to. Every day they read the news and chase the
 When one of those, or a daydream, or a person on the walkway, seems worth telling Juniper, they
 write to her unprompted. They may also choose to say nothing. Each message must say why it is
 for Juniper, or it is not sent. Quiet hours, a daily cap, and the GPU budget hold most urges
-back. In the last 30 days, Oríon sent 445 messages and held back far more.
+back. In the last 30 days, Oríon sent 445 messages, about 15 a day, and held back far more.
 (`services/orion-hub/scripts/endogenous_outreach.py`, `services/orion-world-pulse/`)
 
 ### Curiosity they choose
@@ -159,7 +159,7 @@ proxy (`services/orion-fcc/`). Paid cloud models are tools Oríon consults, not 
 
 ## How Oríon works inside
 
-Three pictures. The first is the whole body. The second is one chat turn. The third is one day.
+Four pictures: the whole body, one chat turn, one curiosity run, and one day.
 
 ### The body map
 
@@ -287,6 +287,63 @@ sequenceDiagram
     H-->>J: final reply replaces draft
     H->>P: chat history, trace, the now, hand-back
   end
+```
+
+### One curiosity run
+
+Code decides only *when* Oríon gets free time. Oríon decides what to do with it. A run is a real
+chat turn with nobody on the other end, so it passes the same stance check and can be refused.
+
+1. **A door opens.** Every few minutes a timer checks for room: not too soon after the last run,
+   under the daily cap, GPU budget free. A question can also arrive first: Prime points curiosity
+   at a concern, a daydream leaves a question, a news read or camera moment raises one, or
+   Oríon's own self-questions pass a check.
+2. **Pick a line.** An *investigation* shows Oríon their own open beliefs (claims that could turn
+   out wrong, each with a confidence). A *self-inquiry* draws one question about themself, such
+   as how they came to be, or what they care about.
+3. **Wait for a GPU.** The run takes a hold in the GPU pool, so it never steals a chat's seat.
+4. **Stance.** Oríon may say "not now." A refused run is normal, not a fault.
+5. **Dig.** Oríon looks things up: their own days, past runs, camera records, their code, a
+   read-only slice of the database. If stuck, they can ask Claude for help, then keep the
+   authorship.
+6. **Write it down.** Oríon updates their own beliefs graph directly: confidence up or down,
+   a belief closed, or a new one formed. Each step is noted as it happens.
+7. **Honesty gates.** A run with fewer than three real lookups writes nothing. A finding is
+   judged against everything Oríon already wrote, so a repeat is not counted as new.
+8. **Tell Juniper?** Only through a second turn, with its own stance check and the outreach
+   gates. Oríon can answer `PASS`.
+9. **Carry forward.** The next run opens on this run's closing note, not a blank page.
+
+```mermaid
+flowchart TB
+  subgraph DOORS["Doors"]
+    TICK["Timer: is there room?<br/>cooldown, daily cap, GPU budget"]
+    PF["Prime points at a concern"]
+    RQ["A daydream leaves a question"]
+    EW["A news read or camera moment"]
+    SQ["Oríon's own self-question<br/>passes a check"]
+  end
+
+  TICK & PF & RQ & EW & SQ --> LINE{"Which line?"}
+  LINE -->|investigation| INV["Open beliefs menu<br/>+ fresh material"]
+  LINE -->|self-inquiry| SELF["One drawn question<br/>about themself"]
+  INV & SELF --> HOLD["GPU pool hold"]
+  HOLD --> ST{"Stance:<br/>go or not now?"}
+  ST -->|not now| QUIET["Nothing written,<br/>reason logged"]
+  ST -->|go| DIG["Dig: own days, past runs,<br/>cameras, code, database"]
+  DIG -.->|stuck| PEER["Ask Claude for help"]
+  PEER -.-> DIG
+  DIG --> WG[("Oríon's beliefs graph<br/>confidence up or down,<br/>closed, or new")]
+  DIG --> GATE{"At least 3<br/>real lookups?"}
+  GATE -->|no| QUIET
+  GATE -->|yes| REG["Finding judged:<br/>new, or a repeat?"]
+  REG --> J2["Journal + the now"]
+  REG --> OUT{"Worth telling Juniper?"}
+  OUT -->|yes| T2["Second turn:<br/>own stance + outreach gates"]
+  T2 -->|send| MSG(["Message to Juniper"])
+  T2 -->|PASS| QUIET
+  WG --> NEXT["Closing note:<br/>next run starts here"]
+  NEXT -.-> LINE
 ```
 
 ### One day

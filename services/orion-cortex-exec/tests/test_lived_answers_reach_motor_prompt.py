@@ -124,11 +124,12 @@ async def test_lived_line_survives_stance_projection_into_motor_prompt(monkeypat
 
 
 @pytest.mark.asyncio
-async def test_rebuilding_stance_inputs_does_not_double_lived_lines(monkeypatch) -> None:
+@pytest.mark.parametrize("beliefs_factory", [_identity_yaml_beliefs, lambda: None], ids=["identity_yaml", "degraded"])
+async def test_rebuilding_stance_inputs_does_not_double_lived_lines(monkeypatch, beliefs_factory) -> None:
     import app.substrate_felt_state_reader as reader
 
     monkeypatch.setattr(reader, "hydrate_felt_state_ctx", lambda ctx, lanes=None: None)
-    monkeypatch.setitem(STANCE_NS, "_unified_beliefs_for_stance", lambda ctx: _identity_yaml_beliefs())
+    monkeypatch.setitem(STANCE_NS, "_unified_beliefs_for_stance", lambda ctx: beliefs_factory())
 
     ctx = _ctx()
     await ensure_chat_stance_pipeline_ctx(ctx)
@@ -137,4 +138,6 @@ async def test_rebuilding_stance_inputs_does_not_double_lived_lines(monkeypatch)
 
     lines = ctx["orion_identity_summary"]
     assert sum(1 for line in lines if line.startswith(LIVED_MARKER_PREFIX)) == 2
-    assert sum(1 for line in lines if line.startswith(SELF_DEFINITION_MARKER)) == 3
+    own = [l for l in lines if l.startswith(SELF_DEFINITION_MARKER) and not l.startswith(LIVED_MARKER_PREFIX)]
+    assert len(own) == 1
+    assert lines[3:] == _AUTHORED[:10]

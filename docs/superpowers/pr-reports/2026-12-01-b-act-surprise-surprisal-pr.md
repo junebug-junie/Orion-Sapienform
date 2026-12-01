@@ -11,6 +11,7 @@ Stacked on #4086. Merge #4086 first.
 - Readers that average surprise now keep the two units apart (`GET /act/ledger`, `report_action_value.py`).
 - A close the clock wrote because nobody reported an outcome (`expired` on any signal but `output_used`) is still graded, but keeps the KL with `surprise_kind = 'kl'`. So an act nobody saw never reads as a loud surprise (Orion's review, question 6). An expired `output_used` close stays surprisal: the resolver looked and nobody used the output.
 - The now labels each act outcome's surprise unit, and for a surprisal how many closes the chance rests on. Orion's read-only view gains `surprise_kind` (#4102).
+- Juniper's option A on #4125: an act close can now say "this act could not run" (`ActOutcomeV1.ran = False`). Such a close is still graded 0, but keeps the KL (`surprise_kind = 'kl'`), so it cannot wake Prime. The producer sets it from its own state, never from note text: the retro look when the GPU pool gave no seat; a durable run that was cancelled, hit its deadline before any attempt failed, or failed because its request reached no listener or got no seat.
 
 ## Outcome moved
 
@@ -41,6 +42,13 @@ Before: act surprise was the KL of a posterior update. It was about 0.001 nats f
 
 "Underconfident" means the family wins more often than it says. `actions.journal.make` states about 0.72 but hit 229 of 230. That is the stale-p problem the spec names (#4010). It costs about 0.3 nats per hit, below both hunger bars.
 
+**#4125 (round 2).** Same 7-day replay, 12-01 18:35Z, with "could not run" applied (2,190 graded closes):
+
+- Misses over Prime's bar fall from 17 to 2. 91 closes that could not run keep the KL: `hub.retro_watch.look` 87, `durable.session_roundup.ask` 3, `durable.pr_field_note.make` 1.
+- The 2 misses left are on purpose. One ran: a field-note turn worked 39 steps, ran out of its time budget, and saved no note. That is a real miss. The other is a `workflow_deadline` close from 11-25; the old close does not record whether an attempt had already failed, so the replay cannot say. From now on the producer says it.
+- The 3 over-bar hits are unchanged. Acceptance 3a: 184 closes (8.4%) reach ln 2, from 13 families.
+- The grade itself is unchanged (value 0, outcome row, posterior update). "Artifact produced" is the bet, and it was not produced, so the family's track record and price should still learn that these runs fail. Only the surprise unit changes, because a seat shortage is news about the body, not about the act's bet; heat, strain and the pool's price already carry that to Prime.
+
 **Live change: none until this is deployed and the B0 migration is applied.** Live 12-01: the `surprise_kind` column does not exist yet.
 
 ## Current architecture
@@ -70,11 +78,13 @@ Before: act surprise was the KL of a posterior update. It was about 0.001 nats f
 - `.github/workflows/orion-sql-writer-tests.yml`: new tests in the unit step and the act-ledger Postgres step.
 - Round 1 (Orion's review): `orion/grammar/act_ledger.py` (expired keeps KL), `orion/temporal_self/now.py` + `sources.py` + durable-runs `temporal_self_sources.py` (unit label, `posterior_n`), `scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql` (view gains `surprise_kind`), both replays, `.github/workflows/orion-readonly-blind-guard.yml` (runs the grant shape test, whose drift gate was failing outside CI since B0's migration), tests.
 - Spec: "Build notes: Patch B".
+- Round 2 (#4125): `orion/schemas/grammar.py` (`ActOutcomeV1.ran`), `orion/grammar/acts.py` (`act_closed_event(ran=)`), `orion/grammar/act_ledger.py` (`act_surprise_nats(ran=)`), `services/orion-hub/scripts/retro_watch.py` + `act_emit.py` (no seat sends `ran=False`), `services/orion-durable-runs/app/run_acts.py` (`run_could_not_run`), `services/orion-durable-runs/app/harness_step.py` (`HarnessTurnNotRun`, a `HarnessStepFailed` raised when the runner's turn error code says the turn reached no Hub), the replay and its test, and tests in the four suites below.
 
 ## Schema / bus / API changes
 
 - Added: none (the column is B0's). `GET /acts/{id}` returns `surprise_kind`. The `action_outcome` Temporal Self payload gains `act_id` (the row's `dispatch_id`, which equals `grammar_acts.act_id` on every act row: 942 of 942 in 3 days) and `signal_id`; its now label ends with `, act_id <id>`. Payloads are free-form dicts (`TemporalSelfEventV1.payload: dict[str, Any]`) and every reader reads by key, so no forbid model rejects the new keys.
 - Removed: `HungerSurpriseV1.source_p90` / `source_n` (B0's one-release deploy bridge). Deploy order matters both ways: a pre-B0 mind requires the fields and a B mind rejects them. So #4086 must be live in both services (durable-runs, then orion-mind) before this PR's durable-runs goes up; then durable-runs B, then orion-mind B.
+- Added (#4125): `ActOutcomeV1.ran: bool | None` (None = not said, today's behaviour). Optional on an `extra="forbid"` model, so it is consumer-first. A close with `ran` None serializes without the key, exactly as before, so a producer rebuilt early only breaks an old reader when it sends `ran: false`. `ran=False` with value 1 is rejected.
 - Renamed: none.
 - Behavior changed: `surprise_nats` on a graded act close is -ln q(y), not KL. `GET /act/ledger` `mean_surprise_nats` averages surprisal rows only.
 - Compatibility notes: rows before the switch keep KL with `surprise_kind` NULL. Readers that split on the kind (hunger, the replay, the reports above) read them as KL.
@@ -103,6 +113,13 @@ scripts/check_migration_required_by.py: OK; git diff --check: clean
 Round 1 (12-01 17:46Z): act-ledger Postgres step 121 passed; sql-writer unit 1402 passed, 313 skipped;
 orion/prime orion/grammar orion/prediction orion/temporal_self + act contract + grant shape: 912 passed;
 orion-durable-runs tests 1118 passed, 160 skipped; promise_acts_mutations: every mutant CAUGHT
+Round 2 (#4125, 12-01 18:35Z): act-ledger Postgres step (throwaway postgres:15) 123 passed;
+sql-writer unit + evals 1427 passed, 319 skipped; act contract + replay eval test 33 passed;
+orion/grammar orion/prime orion/prediction + act contract + producer catalog 518 passed;
+orion-durable-runs tests 1137 passed, 160 skipped; hub retro_watch + act producers 50 passed;
+promise_acts_mutations: every mutant CAUGHT
+Mutants: close_act ignoring ran -> 3 tests fail; cancelled not "could not run" -> 1 fails;
+no-seat sends None -> 1 fails
 ```
 
 ## Evals run
@@ -111,6 +128,7 @@ orion-durable-runs tests 1118 passed, 160 skipped; promise_acts_mutations: every
 PYTHONPATH=. python services/orion-sql-writer/evals/act_surprisal_replay.py --live --days 7   (read-only; numbers above)
 PYTHONPATH=. python orion/prime/evals/run_prime_hunger_replay.py: all PASS
 Round 1: act_surprisal_replay --live --days 7: 2,178 graded, 12 unreported kept KL, 17 misses + 3 hits over ln 10
+Round 2: act_surprisal_replay --live --days 7: 2,190 graded, 91 could-not-run kept KL, 2 misses + 3 hits over ln 10
 Round 1: run_prime_hunger_surprisal_replay --weeks 6: PASS missed=0; 14, 21, 4, 10, 1, 26 a week;
   538 of 12,097 reads cap-full, 315 owned by one family; 0 died unseen
 ```
@@ -152,14 +170,29 @@ Code review ran in a subagent on this diff. No material findings. Minor ones fix
   - Evidence: reviewer's read of origin/main `HungerSurpriseV1` (fields required there).
 - No other material findings: payload keys are read by name everywhere (arcs, day letter, hunger, output_used); no golden file or hash covers the payload; stored rows keep their old payload on conflict.
 
+### Review findings fixed (round 2, #4125)
+
+- Finding (material): `HarnessStepFailed` and `retry_skipped_insufficient_time` also cover acts that ran and missed (no receipt, empty reply, cut short), so matching them hid real misses.
+  - Fix: the class carries "never ran". `run_harness_step` raises `HarnessTurnNotRun` (a subclass, same retry policy) only when the runner's own turn error code says the turn reached no Hub (`no_bus`, `rpc:RpcNoListener`, `rpc:RpcPublishedToNobody`). `run_could_not_run` reads the exception class at `last_error`'s fixed position (also inside a skipped retry). A `workflow_deadline` counts only when no attempt failed first.
+  - Evidence: `test_close_says_ran_false_only_from_the_runs_terminal_state` (ran-and-missed cases stay None), `test_a_turn_that_never_reached_hub_raises_the_not_run_class`, `test_a_deadline_after_a_failed_attempt_is_not_said`; replay now leaves the 39-step field-note miss as a miss.
+- Finding (minor): the wrap serializer makes the serialization-mode JSON schema a free object.
+  - Fix: comment in the model; nothing in the repo reads serialization schemas; the validation schema is unchanged.
+- Finding (minor): deploy order is only in a code comment.
+  - Fix: written below.
+- Noted, not changed: retro_watch's no-seat branch tags any failure to get a seat (pool refusal, timeout, no bus). In every case the look truly did not run, so `ran=False` is true.
+
 ## Restart required
 
 Deploy order matters. The migration must be applied before orion-sql-writer restarts, or every act close fails. The wrapper enforces this through the REQUIRED-BY header.
 
 ```bash
 scripts/safe_docker_build.sh orion-sql-writer up -d --build
+scripts/safe_docker_build.sh orion-substrate-runtime up -d --build
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
 ```
+
+#4125 order: the readers that parse `orion:grammar:event` with the forbid model (orion-sql-writer, orion-substrate-runtime) go first. Then the producers (orion-durable-runs, orion-hub). If a producer goes first, its `ran: false` closes are rejected, the act expires at its horizon, and that expired close keeps the KL anyway. Closes that do not say `ran` are unaffected in any order.
 
 After the migration is applied, re-apply the read-only grant file so Orion's view has `surprise_kind` (#4102):
 
@@ -184,12 +217,12 @@ select count(*) from grammar_acts where closed_at is null and opened_at < now() 
 - Concern: stale p (#4010) makes always-winning families read underconfident. It costs about 0.3 nats per hit, below both hunger bars.
 - Mitigation: none here; #4010 owns p formation.
 
-- Severity: medium
-- Concern: the act misses Prime's hunger will see are, today, all acts that could not run: 17 of 17 over-bar misses in 7 days are a GPU-seat deadline (12, one 70-minute incident), a workflow deadline, a harness failure or a cancel. No structured field separates "could not run" from "ran and missed", so this PR does not filter them.
-- Mitigation: decision filed for Juniper, #4125. Bursts by family: #4110. Hunger's cap of 10 bounds one read.
+- Severity: low
+- Concern (#4125, fixed here): over-bar misses were all acts that could not run. Now 15 of the 17 carry `ran=False`. One left is a real miss. One old `workflow_deadline` close cannot be told apart in old data; new ones can.
+- Mitigation: `ActOutcomeV1.ran`. Producers that do not set it (actions, topic-foundry, dream, thought, mind) keep today's behaviour. Bursts by family: #4110.
 
 - UNVERIFIED: live path. Acceptance checks 3b, 4b, 5 and 8 run after deploy.
-- Issues opened: #4102, #4125. Issues closed: none (#4102 closes after the grant file is re-applied live).
+- Issues opened: #4102, #4125. Issues closed: #4125 (this PR). #4102 closes after the grant file is re-applied live.
 
 ### Review findings fixed (round 1 on Orion's review, 165ffd047..)
 

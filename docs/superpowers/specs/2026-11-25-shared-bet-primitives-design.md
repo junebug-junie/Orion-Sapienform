@@ -490,3 +490,12 @@ Built as designed. Stacked on B0 (#4086).
 - **No band around ln 10** (question 4). `hub.retro_commentary.say` on `juniper_replied` is stamped 0.09-0.75 in 7 days,
   most rows 0.10-0.14, so its thumbs-up wakes will come and go as the estimate drifts across 0.10. That is expected; a
   hysteresis band would need a design decision and is not added.
+
+## Build notes: Patch B, "could not run" (#4125, 2026-12-01)
+
+Juniper chose option A. An act close can say the act could not run: `ActOutcomeV1.ran = False`, optional, None = not said. `close_act` still grades it 0 (outcome row, posterior update), but writes the KL with `surprise_kind = 'kl'`, the same treatment as an unreported expired close. So it never reaches Prime's hunger.
+
+- Producers set it from structured state only. Retro look: the GPU pool gave no seat. Durable run: cancelled; `workflow_deadline` with no failed attempt; or a failure whose exception class means the request reached no listener or got no seat (`HarnessTurnNotRun`, `RpcNoListener`, `RpcPublishedToNobody`, `LeaseUnavailable`). A turn that ran and missed (no receipt, empty, cut short) stays a miss.
+- The grade stays 0 on purpose: the bet is "the artifact gets produced", and the family's record and price should learn that runs fail. Only the surprise unit changes.
+- Replay, 7 days to 12-01 18:35Z: over-bar misses 17 -> 2. 91 could-not-run closes keep KL. One of the 2 ran (a 39-step field-note turn cut short by its time budget). The other is an old `workflow_deadline` close whose attempt count was not stored.
+- Deploy order: sql-writer and substrate-runtime before durable-runs and hub (consumer-first). A close without `ran` serializes as before.

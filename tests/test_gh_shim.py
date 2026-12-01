@@ -401,3 +401,33 @@ def test_every_top_level_gh_command_is_classified():
     assert len(commands) > 20
     missing = commands - _shim_top_level_commands()
     assert not missing, f"add these gh commands to the shim's command list: {sorted(missing)}"
+
+
+# --- #4113: in Orion's containers the real gh sits beside the shim, not in ~/.local/bin -----------------
+
+
+def _container_layout(tmp_path):
+    bindir = tmp_path / "usr_local_bin"; bindir.mkdir()
+    shim = bindir / "gh"; shim.write_bytes((ROOT / "scripts" / "gh_shim.sh").read_bytes()); shim.chmod(0o755)
+    real = bindir / "gh.real"; real.write_text('#!/bin/sh\necho "real gh ran: $*"\n'); real.chmod(0o755)
+    home = tmp_path / "root"; home.mkdir()   # no .local/bin, as in the containers
+    return shim, real, {"PATH": os.environ["PATH"], "HOME": str(home), "GH_TOKEN": "orion-pat"}
+
+
+def test_shim_finds_the_real_gh_beside_itself_in_a_container(tmp_path):
+    shim, _, env = _container_layout(tmp_path)
+    r = subprocess.run([str(shim), "pr", "diff", "4087"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "real gh ran: pr diff 4087" in r.stdout
+
+
+def test_shim_with_no_real_gh_says_why(tmp_path):
+    shim, real, env = _container_layout(tmp_path)
+    real.unlink()
+    r = subprocess.run([str(shim), "pr", "diff", "4087"], env=env, capture_output=True, text=True)
+    assert r.returncode == 127 and "no real gh binary" in r.stderr
+
+
+def test_orions_containers_mount_the_real_gh_beside_the_shim():
+    for compose in ("services/orion-hub/docker-compose.yml", "services/orion-harness-governor/docker-compose.yml"):
+        text = (ROOT / compose).read_text()
+        assert "/.local/bin/gh.real:/usr/local/bin/gh.real:ro" in text, compose

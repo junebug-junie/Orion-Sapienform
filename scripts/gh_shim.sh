@@ -1,5 +1,5 @@
 #!/bin/sh
-# orion-gh-shim: 6
+# orion-gh-shim: 7
 # (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
 # with the repo copy byte for byte and prints both marker lines.)
 #
@@ -36,7 +36,7 @@
 #   ORION_GH_AS_USER=1      run as Juniper's login (off switch)
 #   ORION_GH_BOT_PYTHON     interpreter tried first for the token script
 #   ORION_GH_BOT_SCRIPT     token script path (default ~/.orion/github-app/github_app_bot.py)
-#   ORION_REAL_GH           real gh binary (default ~/.local/bin/gh.real)
+#   ORION_REAL_GH           real gh binary (default ~/.local/bin/gh.real, else gh.real beside this shim)
 #   ORION_GITHUB_APP_REPO   repo to mint for (default: -R, else the git origin remote)
 #   ORION_GITHUB_APP_REPOS  allowlist of repos that get a bot token (default in code: this repo, intended)
 #   ORION_PR_SEND_MAX_AGE_S (hooks, not the shim) how young a PR seen in output must be to be sent
@@ -45,6 +45,11 @@
 # python3 on PATH, then /usr/bin/python3 and /usr/local/bin/python3. It moves to the next one only when
 # a Python cannot run the script or lacks PyJWT (exit 3, 126, 127).
 REAL="${ORION_REAL_GH:-$HOME/.local/bin/gh.real}"
+if [ -z "$ORION_REAL_GH" ] && [ ! -x "$REAL" ] && [ -x "$(dirname "$0")/gh.real" ]; then
+  # Orion's containers (Hub, harness-governor) bind-mount this shim as /usr/local/bin/gh and the host's real
+  # binary beside it as /usr/local/bin/gh.real; their HOME (/root) has no ~/.local/bin (issue #4113).
+  REAL="$(dirname "$0")/gh.real"
+fi
 BOT_SCRIPT="${ORION_GH_BOT_SCRIPT:-$HOME/.orion/github-app/github_app_bot.py}"
 if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then
   SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""
@@ -126,5 +131,9 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
         echo "gh shim: WARNING could not get a bot token ($WHY); this read runs as Juniper's login. Fix: python3 $BOT_SCRIPT token" >&2
       fi ;;
   esac
+fi
+if [ ! -x "$REAL" ]; then
+  echo "gh shim: no real gh binary at $REAL (nor $(dirname "$0")/gh.real). Install it: scripts/install_gh_shim.sh, or set ORION_REAL_GH." >&2
+  exit 127
 fi
 exec "$REAL" "$@"

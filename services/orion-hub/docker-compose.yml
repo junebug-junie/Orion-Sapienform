@@ -115,6 +115,9 @@ services:
       # ${HOME}/.gitconfig bind mount (it shadows the image config and cannot be
       # written at runtime).
       - ${HUB_AGENT_GH_BIN_HOST:-${HOME}/.local/bin/gh}:/usr/local/bin/gh:ro
+      # The shim above execs the real gh; HOME here is /root with no ~/.local/bin, so the real binary is mounted
+      # beside it (scripts/gh_shim.sh looks there). Without it every gh call died with exit 127 (issue #4113).
+      - ${HOME}/.local/bin/gh.real:/usr/local/bin/gh.real:ro
       - ${HUB_AGENT_CLAUDE_BIN_HOST:-${HOME}/.local/bin/claude}:/usr/local/bin/claude:ro
       - /var/run/docker.sock:/var/run/docker.sock
       #- /mnt/telemetry/models/whisper/${WHISPER_MODEL_SIZE}:/root/.cache/huggingface/hub/models--distil-whisper--${WHISPER_MODEL_SIZE}

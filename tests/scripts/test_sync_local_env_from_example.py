@@ -773,3 +773,13 @@ def test_check_with_uncommitted_template_edits_records_dirty_not_ok(tmp_path, mo
     code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
     head = _g(work, "rev-parse", "HEAD").strip()
     assert code == 0 and sync_mod.check_log_has_ok(head, log)
+
+
+def test_check_scoped_to_one_service_still_covers_every_template_the_branch_touched(tmp_path, monkeypatch, capsys):
+    """Orion's review of #4074, q3: naming services narrows the scope check only; branch keys are always compared."""
+    _, work = _repo(tmp_path, {"svc": "ZZ_OLD=1\n", "other": "ZZ_X=1\n"})
+    live = _live(tmp_path, {"svc": "ZZ_OLD=1\n", "other": "ZZ_X=1\n"})
+    (work / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    _g(work, "commit", "-qam", "svc key")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "other")
+    assert code == 1 and "svc: ZZ_NEW" in out and not (tmp_path / "bk" / "check.log").exists()

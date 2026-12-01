@@ -118,6 +118,9 @@ No Docker build run. No deploy (task scope). Postgres SQL proven on an isolated 
 - Finding (minor, kept): the fixed rule's B - A branch can never fail in live mode, and an event behind a shown but uncited arc reads as unexplained. Kept as the spec wrote it; stated in the script's docstring.
 - Finding (minor, no change): the post can name a decision that is later not persisted. The uses stay truthful (the model saw and cited the arcs).
 - Nit fixed: replay skips act rows with a NULL start or window end.
+- Finding (CI, Static repo gates + contracts-and-lifecycle): `test_every_unresolved_candidate_is_declared` failed: `ArcCitesV1` is read by durable-runs with no writer code can see.
+  - Fix: declared in `orion/schema_skew_discovery.py` `DECLARED_WRITERS` (None: orion-thought sends plain JSON), same as `ExperienceCitesV1`.
+  - Evidence: `tests/scripts/test_schema_skew_discovery.py`: 18 passed.
 
 ## Restart required
 

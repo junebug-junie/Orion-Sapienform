@@ -54,3 +54,20 @@ def test_reads_split_closed_with_no_cite_from_never_closed():
     line = next(ln for ln in rep_mod.render(rep).splitlines() if ln.startswith("reverie"))
     assert line.split()[1:5] == ["0", "5", "2", "3"]
     assert "unclosed" in rep_mod.render(rep).splitlines()[1]
+
+
+def test_via_arc_is_its_own_line_so_one_arc_cite_reads_as_one_decision():
+    """Integration patch 7d: chat's arc-expanded uses are counted as uses, decisions and arcs."""
+    rep = rep_mod.build_report(kind_counts={"reading_turn": 2}, uses=[], cites_made={"chat": 12}, reads={},
+                               lo=LO, hi=HI, registry=load_organs(), missing_tables=[], via_arc={"chat": (12, 1, 2)})
+    assert rep["via_arc"] == [{"organ": "chat", "uses": 12, "decisions": 1, "arcs": 2}]
+    assert "via arc: chat 12 uses from 1 decisions citing 2 arcs" in rep_mod.render(rep)
+    plain = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
+                                 registry=load_organs(), missing_tables=[])
+    assert plain["via_arc"] == [] and "via arc" not in rep_mod.render(plain)
+
+
+def test_via_arc_sql_counts_only_arc_cites():
+    from orion.integration.coverage import VIA_ARC_SQL
+
+    assert "position('|arc:' IN citing_ref) > 0" in VIA_ARC_SQL

@@ -151,7 +151,7 @@ organs:
     families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup]
     workflows: [consult.orion_turn, session_roundup.orion_turn]
     reads_now: null
-    exempt_read: "the chat turn reads the Prime block, which carries the now's top 2 lines in integration patch 3"
+    exempt_read: "the stance reads the day frame's arcs, not the now; its arc cites are recorded as experience_use through POST /temporal-self/arcs/use (patch 7d). The Prime block's now lines are logged only."
   play:
     # retro_play also carries a person's own sitting (kind human_play, game company patch 1): Hub's
     # Retro gateway records it (services/orion-hub/scripts/retro_sitting.py). No family: a person

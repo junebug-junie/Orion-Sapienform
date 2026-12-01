@@ -1,6 +1,7 @@
 # Chat stance arc cites become `experience_use` rows (integration patch 7d) -- design
 
-Status: PROPOSAL. Juniper said yes to writing it on 2026-11-25. Nothing here is built.
+Status: PROPOSAL. Juniper said yes to writing it on 2026-11-25. Patch 7d step 1 (the chat site and the replay script)
+is built on branch `feat/chat-arc-use-7d`; the weight switch, the sql-writer kill and the freeze are not.
 Part of #3429. Evidence: the patch 7c replay, https://github.com/junebug-junie/Orion-Sapienform/issues/3429#issuecomment-7161391775.
 Parent spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md` (Patch 7, "Retired").
 
@@ -124,6 +125,8 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
 4. Should weight (a) gain reading and Prime once the switch lands? [Not in this arc. Ticket it with the
    numbers above; reading at 0.04 over 306 acts would pull its weight down hard.]
 5. Expansion cap 12? [Yes. It lost nothing on the replay week; 6 lost 6 acts.]
+
+Juniper's answers, 2026-12-01: defaults accepted (all five bracketed answers above).
 
 ## Proposed schema / API changes
 

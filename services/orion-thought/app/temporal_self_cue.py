@@ -274,3 +274,75 @@ async def close_painting_now(shown_id: str, cites: list[str], chain_id: str, *, 
     if result is not None:
         logger.info("painting_now_use chain=%s shown_id=%s cited=%d stored=%d not_shown=%d", chain_id, shown_id,
                     len(cites), len(result.get("uses") or []), len(result.get("rejected_not_shown") or []))
+
+
+# --- Chat stance arc cites -> experience_use (integration patch 7d) -----------------------------------------------
+# Spec: docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md. The stance is chat's decision
+# step. When its day cue showed arcs, the shown arc ids and the arc ids gate_day_citations kept (cited_valid) go to
+# POST /temporal-self/arcs/use; durable-runs stores the experiences behind the cited arcs as chat's uses. Posted after
+# the decision, in a background task, bounded by ARC_USE_TIMEOUT_SEC; any failure is logged and never reaches the turn.
+
+ARC_USE_ROUTE = "/temporal-self/arcs/use"
+ARC_USE_TIMEOUT_SEC = 3.0
+_ARC_USE_TASKS: set[asyncio.Task] = set()  # held so a background post is not garbage-collected mid-flight
+
+
+def _bare_arc(ref: Any) -> str:
+    s = str(ref or "").strip()
+    return s[4:] if s.startswith("arc:") else s
+
+
+async def post_arc_use(
+    correlation_id: str, shown_arc_ids: Iterable[str], cited_arc_refs: Iterable[str], *,
+    timeout_sec: float = ARC_USE_TIMEOUT_SEC,
+) -> Optional[dict[str, Any]]:
+    """POST one stance decision's arc read and arc cites. Returns the server's ``ArcUseResultV1`` as a dict, or None
+    (disabled, nothing shown, or any failure, logged). Never raises, never takes longer than ``timeout_sec``."""
+    if not settings.temporal_self_arc_use_enabled:
+        return None
+    shown = [a for a in dict.fromkeys(_bare_arc(x) for x in shown_arc_ids) if a]
+    if not shown or not correlation_id:
+        return None
+    cited = [a for a in dict.fromkeys(_bare_arc(x) for x in cited_arc_refs) if a and a in shown]
+    body = {"reader_organ": "chat", "reader_run_ref": f"thought_decision:{correlation_id}"[:200],
+            "shown_arc_ids": shown, "cited_arc_ids": cited}
+
+    async def _post() -> Optional[dict[str, Any]]:
+        async with httpx.AsyncClient(
+            base_url=settings.temporal_self_frame_url.rstrip("/"), timeout=httpx.Timeout(timeout_sec),
+            transport=_transport(),
+        ) as client:
+            resp = await client.post(ARC_USE_ROUTE, json=body)
+        if resp.status_code != 200:
+            logger.warning("arc_use_failed corr=%s status=%s", correlation_id, resp.status_code)
+            return None
+        out = resp.json()
+        return out if isinstance(out, dict) else None
+
+    try:
+        result = await asyncio.wait_for(_post(), timeout_sec)
+    except Exception as exc:  # noqa: BLE001 -- recording a use must never fail the stance
+        logger.warning("arc_use_failed corr=%s err=%s", correlation_id, type(exc).__name__)
+        return None
+    if result is not None:
+        logger.info("arc_use corr=%s shown_arcs=%d cited_arcs=%d uses=%d over_cap=%d", correlation_id, len(shown),
+                    len(cited), len(result.get("uses") or []), len(result.get("rejected_over_cap") or []))
+    return result
+
+
+def schedule_arc_use(correlation_id: str, day_cue: Any, day_citations: Any) -> Optional[asyncio.Task]:
+    """Start post_arc_use in the background when the cue showed arcs (else None). Never raises."""
+    try:
+        if not settings.temporal_self_arc_use_enabled or day_cue is None or not getattr(day_cue, "text", ""):
+            return None
+        shown = list(getattr(day_cue, "arc_ids", None) or [])
+        if not shown:
+            return None
+        cited = list(getattr(day_citations, "cited_valid", None) or []) if day_citations is not None else []
+        task = asyncio.create_task(post_arc_use(correlation_id, shown, cited), name=f"arc-use-{correlation_id}")
+        _ARC_USE_TASKS.add(task)
+        task.add_done_callback(_ARC_USE_TASKS.discard)
+        return task
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("arc_use_schedule_failed corr=%s err=%s", correlation_id, type(exc).__name__)
+        return None

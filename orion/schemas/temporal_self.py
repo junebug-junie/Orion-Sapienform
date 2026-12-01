@@ -650,6 +650,67 @@ class ExperienceUseResultV1(_Forbid):
     rejected_over_cap: list[str] = Field(default_factory=list)
 
 
+# --- Chat stance arc cites -> experience_use (integration patch 7d) ------------------------------
+# Spec: docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md. The chat stance shows the
+# model up to 7 arcs of Orion's day and keeps only the arc cites it showed (thought_decision.day_citations). orion-thought
+# posts those to orion-durable-runs POST /temporal-self/arcs/use: one closed experience_shown row (the events behind
+# the SHOWN arcs) and one experience_use row per event behind a CITED arc (at most ARC_USE_MAX_EVENTS, round robin
+# across cited arcs, newest first). HTTP only, no bus channel.
+
+ARC_USE_MAX_EVENTS = 12  # expansion cap per decision: lost nothing on the 2026-11-16 replay week (6 lost 6 acts)
+ARC_USE_MAX_ARCS = 16  # the cue shows at most 7 arcs (60-day max); 16 is a safety bound, not a cap that bites
+ARC_USE_ORGAN = "chat"
+
+
+def _bare_arc_id(value: Any) -> str:
+    s = str(value or "").strip()
+    return s[4:] if s.startswith("arc:") else s
+
+
+class ArcCitesV1(_Forbid):
+    """One chat stance decision's arc read (``shown_arc_ids``) and its gated arc cites (``cited_arc_ids``, each one
+    shown). Ids are bare or ``arc:<id>``. ``reader_run_ref`` is ``thought_decision:<correlation_id>``."""
+
+    reader_organ: Literal["chat"] = ARC_USE_ORGAN
+    reader_run_ref: str = Field(min_length=1, max_length=200)
+    shown_arc_ids: list[str] = Field(min_length=1, max_length=ARC_USE_MAX_ARCS)
+    cited_arc_ids: list[str] = Field(default_factory=list, max_length=ARC_USE_MAX_ARCS)
+
+    @field_validator("shown_arc_ids", "cited_arc_ids", mode="before")
+    @classmethod
+    def _bare_ids(cls, v: Any) -> Any:
+        if not isinstance(v, list):
+            return v
+        out: list[str] = []
+        for x in v:
+            a = _bare_arc_id(x)
+            if a and a not in out:
+                out.append(a)
+        return out
+
+    @model_validator(mode="after")
+    def _cited_were_shown(self) -> "ArcCitesV1":
+        unshown = [a for a in self.cited_arc_ids if a not in self.shown_arc_ids]
+        if unshown:
+            raise ValueError(f"cited arcs that were not shown: {unshown}")
+        return self
+
+
+class ArcUseResultV1(_Forbid):
+    """What ``POST /temporal-self/arcs/use`` stored. Each use's ``citing_ref`` is ``<reader_run_ref>|arc:<id>``, the
+    arc it came through. ``arcs_without_events``: cited arcs no ``temporal_self_event`` row stands behind (binding and
+    attention arcs). ``rejected_over_cap``: events past ARC_USE_MAX_EVENTS, counted and dropped."""
+
+    schema_version: Literal["temporal_self.arc_use.v1"] = "temporal_self.arc_use.v1"
+    shown_id: str
+    citing_organ: str
+    shown_events: int = 0
+    uses: list[ExperienceUseRowV1] = Field(default_factory=list, max_length=ARC_USE_MAX_EVENTS)
+    arcs_without_events: list[str] = Field(default_factory=list)
+    rejected_not_shown: list[str] = Field(default_factory=list)
+    rejected_over_cap: list[str] = Field(default_factory=list)
+
+
 class OrganUseV1(_Forbid):
     organ: str
     experiences: int = 0

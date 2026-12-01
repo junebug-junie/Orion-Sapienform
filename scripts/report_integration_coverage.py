@@ -10,6 +10,8 @@ report". For every organ in ``config/integration/organs.yaml``, over the last ``
 * valid cites it made (``experience_use`` by ``citing_organ``);
 * valid cites it received from OTHER organs (distinct experiences, within 24 h of each);
 * closed: yes when another organ used at least one of its experiences.
+* via arc (integration patch 7d): the uses that came through an arc cite (the chat stance), as uses, decisions
+  and arcs, so one cited arc reads as one decision and not as up to 12 cites.
 
 Then the experience use rate and the closed organs, by the same SQL as orion-durable-runs
 ``GET /temporal-self/integration`` (``orion/integration/coverage.py``) and the same arithmetic
@@ -40,6 +42,7 @@ from orion.integration.coverage import (  # noqa: E402
     RATE_CITES_MADE_SQL,
     RATE_KINDS_SQL,
     RATE_USES_SQL,
+    VIA_ARC_SQL,
 )
 from orion.integration.organs import load_organs  # noqa: E402
 from orion.temporal_self.now import OrganRegistry, use_rate  # noqa: E402
@@ -47,9 +50,10 @@ from orion.temporal_self.now import OrganRegistry, use_rate  # noqa: E402
 
 def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, str]], cites_made: Mapping[str, int],
                  reads: Mapping[str, tuple[int, ...]], lo: datetime, hi: datetime, registry: OrganRegistry,
-                 missing_tables: list[str]) -> dict[str, Any]:
-    """Pure: the report from the four reads. ``reads``: organ -> (now reads, closed reads with no cite, reads never
-    closed); a missing count reads as 0."""
+                 missing_tables: list[str],
+                 via_arc: Optional[Mapping[str, tuple[int, int, int]]] = None) -> dict[str, Any]:
+    """Pure: the report from the reads. ``reads``: organ -> (now reads, closed reads with no cite, reads never
+    closed); a missing count reads as 0. ``via_arc``: citing organ -> (uses, decisions, arcs) through arc cites."""
     rate = use_rate(kind_counts, uses, window_start=lo, window_end=hi, registry=registry, cites_made=cites_made)
     organs = []
     for o in rate.organs:
@@ -62,7 +66,9 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
             "used_by_other": rate.used_by_other, "experience_use_rate": rate.rate,
             "closed_organs": rate.closed_organs, "closed_count": len(rate.closed_organs),
             "registered_organs": rate.registered_organs, "organs": organs,
-            "unregistered_kinds": rate.unregistered_kinds, "missing_tables": missing_tables}
+            "unregistered_kinds": rate.unregistered_kinds, "missing_tables": missing_tables,
+            "via_arc": [{"organ": o, "uses": int(v[0]), "decisions": int(v[1]), "arcs": int(v[2])}
+                        for o, v in sorted((via_arc or {}).items())]}
 
 
 def render(rep: Mapping[str, Any]) -> str:
@@ -76,6 +82,9 @@ def render(rep: Mapping[str, Any]) -> str:
     lines.append(f"experience use rate: {rep['used_by_other']} / {rep['experiences']} = "
                  f"{'n/a' if rate is None else f'{rate:.2%}'}; closed organs: {rep['closed_count']} of "
                  f"{rep['registered_organs']} ({', '.join(rep['closed_organs']) or 'none'})")
+    for v in rep.get("via_arc") or []:
+        lines.append(f"via arc: {v['organ']} {v['uses']} uses from {v['decisions']} decisions citing {v['arcs']} arcs "
+                     f"(included in its cites above)")
     if rep["unregistered_kinds"]:
         lines.append(f"unregistered kinds (no organ claims them): {rep['unregistered_kinds']}")
     if rep["missing_tables"]:
@@ -98,16 +107,18 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
             missing = [t for t in ("experience_shown", "experience_use")
                        if not conn.execute("SELECT to_regclass(%s) IS NOT NULL AS p", (t,)).fetchone()["p"]]
             kinds = {r["source_kind"]: int(r["n"]) for r in conn.execute(RATE_KINDS_SQL, params).fetchall()}
-            uses, made, reads = [], {}, {}
+            uses, made, reads, via = [], {}, {}, {}
             if "experience_use" not in missing:
                 uses = [(r["event_id"], r["source_kind"], r["citing_organ"])
                         for r in conn.execute(RATE_USES_SQL, params).fetchall()]
                 made = {r["citing_organ"]: int(r["n"]) for r in conn.execute(RATE_CITES_MADE_SQL, params).fetchall()}
+                via = {r["citing_organ"]: (int(r["uses"]), int(r["decisions"]), int(r["arcs"]))
+                       for r in conn.execute(VIA_ARC_SQL, params).fetchall()}
             if not missing:
                 reads = {r["reader_organ"]: (int(r["reads"]), int(r["reads_no_cite"]), int(r["reads_unclosed"]))
                          for r in conn.execute(NOW_READS_SQL, params).fetchall()}
     return build_report(kind_counts=kinds, uses=uses, cites_made=made, reads=reads, lo=lo, hi=hi,
-                        registry=load_organs(), missing_tables=missing)
+                        registry=load_organs(), missing_tables=missing, via_arc=via)
 
 
 def main(argv: list[str] | None = None) -> int:

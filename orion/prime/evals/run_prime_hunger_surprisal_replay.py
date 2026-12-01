@@ -56,8 +56,9 @@ SELECT coalesce(json_agg(json_build_object('act_id', act_id, 'actor', actor, 've
 FROM grammar_acts
 WHERE closed_at > %(lo)s AND closed_at <= %(hi)s AND predicted IS NOT NULL AND outcome_row_id IS NOT NULL
   AND outcome_value IN (0, 1)
-  -- Patch B (Orion's review of #4103, question 6): an expired close keeps its KL, so hunger never reads it.
-  AND outcome_source IS DISTINCT FROM 'expired'"""
+  -- Patch B (Orion's review of #4103, question 6): an unreported close keeps its KL, so hunger never reads it
+  -- (orion.grammar.act_ledger.outcome_unreported: expired on any signal but output_used).
+  AND NOT (outcome_source = 'expired' AND signal_id IS DISTINCT FROM 'output_used')"""
 FORECASTS_SQL = """
 SELECT coalesce(json_agg(json_build_object('event_id', event_id, 'at', occurred_at, 's', surprise_nats)
   ORDER BY occurred_at), '[]')

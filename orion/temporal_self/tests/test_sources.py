@@ -143,10 +143,16 @@ def test_action_outcome_label_names_the_surprise_unit_and_its_basis():
     base = {"id": 7, "observed_at": T, "claim_upheld": False, "dispatch_kind": "act:look",
             "target_id": "hub.retro_watch", "surprise_nats": 3.0}
     lab = lambda r: now_label("action_outcome", None, None, S.action_outcome(r).payload)
-    assert lab({**base, "surprise_kind": "surprisal", "posterior_n": 282}).endswith(
-        "; surprise = -ln of the ledger's chance (a pooled estimate, 282 closes)")
-    assert lab({**base, "surprise_kind": "surprisal", "posterior_n": 1}).endswith("(a cold-start guess)")
-    assert lab({**base, "surprise_kind": "surprisal"}).endswith("; surprise = -ln of the ledger's chance")
+    assert lab({**base, "surprise_kind": "surprisal", "posterior_n": 282, "baseline": 0.0}).endswith(
+        "; surprise = -ln chance (pooled, n=282)")
+    assert lab({**base, "surprise_kind": "surprisal", "posterior_n": 1}).endswith("(cold start)")
+    assert lab({**base, "surprise_kind": "surprisal"}).endswith("; surprise = -ln chance")
+    # Outreach: the chance is Juniper's usual reply rate for the hour (the row's baseline), not a pooled estimate.
+    assert lab({**base, "surprise_kind": "surprisal", "posterior_n": 40, "baseline": 0.31}).endswith(
+        "(her usual reply rate this hour)")
+    long_id = {**base, "surprise_kind": "surprisal", "posterior_n": 12345, "target_id": "hub.retro_commentary",
+               "dispatch_id": "act_" + "f" * 32}
+    assert len(now_label("action_outcome", None, "claim_upheld=false", S.action_outcome(long_id).payload)) < 200
     assert lab(base).endswith("; surprise = KL of a belief update")  # before the switch: no kind, KL
     assert lab({**base, "surprise_kind": "kl"}).endswith("; surprise = KL of a belief update")
     no_number = {k: v for k, v in base.items() if k != "surprise_nats"}

@@ -453,8 +453,10 @@ Built as designed. Stacked on B0 (#4086).
 
 ## Build notes: Patch B, Orion's review round 1 (2026-12-01)
 
-- **Expired closes keep their KL** (question 6). A graded close whose `outcome_source` is `expired` (the clock closed it
-  at the horizon; nobody reported an outcome) writes `surprise_kind = 'kl'` and the KL, not -ln q(y). The grade (outcome
+- **Unreported closes keep their KL** (question 6). A graded close the clock wrote because nobody reported an outcome
+  (`outcome_source = 'expired'` on any signal but `output_used`: `orion.grammar.act_ledger.outcome_unreported`) writes
+  `surprise_kind = 'kl'` and the KL, not -ln q(y). An expired `output_used` close stays surprisal: there the resolver
+  looked, and the output was made and nobody used it. The grade (outcome
   row, posterior update) is unchanged. Live 10-20..12-01: all 147 graded expired closes were "no producer close within
   horizon" on `artifact_produced`, max simulated surprisal 4.18 nats. This also covers the deploy case: an act left open
   while the writer could not close it, later closed by the resolver, never becomes a surprise. KL, not NULL, because
@@ -465,8 +467,9 @@ Built as designed. Stacked on B0 (#4086).
   `source = producer`. Matching note text is not allowed, so B leaves them in. Design decision filed for Juniper (see the
   PR report).
 - **Unit label in the now** (question 7, #4102). An `action_outcome` label ends with what its surprise is:
-  "-ln of the ledger's chance (a pooled estimate, N closes)", "a cold-start guess" at n <= 1, or "KL of a belief
-  update" (no kind: a row before the switch, or the cooling act). N is the row's `posterior_n`. The grant file
+  "-ln chance (pooled, n=N)" (N is the row's `posterior_n`, its count after this close), "(cold start)" at n <= 1,
+  "(her usual reply rate this hour)" for an outreach act stamped with Juniper's base rate (the row's `baseline`), or
+  "KL of a belief update" (no kind: a row before the switch, or the cooling act). The grant file
   `scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql` adds `surprise_kind` to Orion's read-only view;
   re-apply it after the migration.
 - **Window numbers reconciled** (question 9). Weeks are ISO weeks (Monday 00:00Z).

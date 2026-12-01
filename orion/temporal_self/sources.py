@@ -258,6 +258,10 @@ def action_outcome(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
                  # #4103, question 5): the now's label names the chance's basis. Only when the read selected it.
                  **({"posterior_n": int(row["posterior_n"])} if row.get("posterior_n") is not None
                     and str(row.get("dispatch_kind") or "").startswith("act:") else {}),
+                 # An outreach act's chance is Juniper's usual reply rate for that hour, stored as the row's baseline
+                 # (orion/grammar/reply_base_rate.py; Jeffreys-smoothed, never 0). Every other act row stores 0.
+                 **({"base_rate": float(row["baseline"])} if _finite(row.get("baseline"))
+                    and str(row.get("dispatch_kind") or "").startswith("act:") else {}),
                  # Orion's now (integration patch 1): the row's own surprisal, for temporal_self_event
                  # .surprise_nats and the prediction organ's salience. Absent on rows read before it.
                  **({"surprise_nats": _finite(row.get("surprise_nats"))} if "surprise_nats" in row else {}),

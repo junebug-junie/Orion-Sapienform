@@ -27,6 +27,10 @@ def test_an_expired_close_never_passes_a_bar():
     out = replay.summarize(rows)
     assert out["expired_kept_kl"] == 1 and out["over_ln10"]["misses"] == 0 and out["over_ln2"]["n"] == 0
     assert out["families"]["hub.retro_watch.look"]["n"] == 1
+    # An expired output_used close is the resolver's own observation (made, nobody used it): it stays surprisal.
+    used = [{"actor": "thought.painting", "verb": "make", "predicted": 0.99, "value": 0, "kl": 0.01,
+             "source": "expired", "signal": "output_used"}]
+    assert replay.summarize(used)["over_ln10"]["misses"] == 1
 
 
 def test_a_confident_unlikely_hit_passes_the_bar():

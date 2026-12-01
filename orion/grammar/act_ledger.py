@@ -37,8 +37,8 @@ docs/superpowers/specs/2026-11-25-shared-bet-primitives-design.md Primitive 3):
 "surprisal" is -ln q(y), q = the p the act stated at open (``predicted``),
 floored at 0.01; "kl" is the old Bayesian KL of the posterior update. Each
 graded close writes which one in ``surprise_kind`` on grammar_acts and
-substrate_action_outcomes. A graded ``expired`` close (the clock closed it; no
-outcome was reported) keeps "kl" (see act_surprise_nats). A close that is not graded (void, unobservable,
+substrate_action_outcomes. A graded close the clock wrote because no outcome was
+reported keeps "kl" (outcome_unreported). A close that is not graded (void, unobservable,
 not_graded) has neither.
 
 All SQL is plain ``text()`` so the module runs on any SQLAlchemy session or
@@ -111,16 +111,24 @@ ACT_SURPRISE = "surprisal"
 ACT_SURPRISE_Q_FLOOR = OUTCOME_Q_FLOOR
 
 
-def act_surprise_nats(predicted: float, value: float, kl_nats: float, source: str = "producer") -> tuple[float, str]:
+def outcome_unreported(source: str, signal_id: str | None) -> bool:
+    """True for a graded close the clock wrote because nobody reported an outcome (Orion's review of #4103,
+    question 6): ``expired`` on any signal but ``output_used``. An expired output_used close is the resolver's
+    own observation ("made, and nobody used it" -- orion/grammar/output_used.py); every other graded expired close
+    is the horizon resolver's "no producer close within horizon" (live 10-20..12-01: all 147 graded expired closes).
+    Promise and camera-ask expiries are never graded (close_act's not_graded)."""
+    return source == "expired" and signal_id != OUTPUT_USED_SIGNAL
+
+
+def act_surprise_nats(predicted: float, value: float, kl_nats: float, source: str = "producer",
+                      signal_id: str | None = None) -> tuple[float, str]:
     """(surprise_nats, surprise_kind) for one graded close under ACT_SURPRISE.
 
-    An ``expired`` close keeps the KL (kind 'kl') even under "surprisal" (Orion's review of #4103, question 6): the
-    clock closed it at the horizon, nobody reported what happened (live 10-20..12-01: all 147 graded expired closes
-    were "no producer close within horizon"), so -ln q(y) of that 0 would be a loud surprise about an outcome
-    nobody saw. The grade itself (outcome row, posterior update) is unchanged. Every reader of outcome surprise
-    (Prime hunger, GET /act/ledger) reads only kind 'surprisal', so these closes never wake anything. KL, not
-    NULL: substrate_action_outcomes.surprise_nats is NOT NULL."""
-    if ACT_SURPRISE == "surprisal" and source != "expired":
+    An unreported close (``outcome_unreported``) keeps the KL (kind 'kl') even under "surprisal": -ln q(y) of the
+    clock's 0 would be a loud surprise about an outcome nobody saw. The grade itself (outcome row, posterior update)
+    is unchanged. Every reader of outcome surprise (Prime hunger, GET /act/ledger) reads only kind 'surprisal', so
+    these closes never wake anything. KL, not NULL: substrate_action_outcomes.surprise_nats is NOT NULL."""
+    if ACT_SURPRISE == "surprisal" and not outcome_unreported(source, signal_id):
         return outcome_surprisal(predicted, value >= 1.0, ACT_SURPRISE_Q_FLOOR), "surprisal"
     return kl_nats, "kl"
 
@@ -671,7 +679,7 @@ def close_act(
         prior = _load_posterior_for_update(conn, kind, act.actor, exp.signal_id)
         predicted = predicted_at_open if predicted_at_open is not None else prior.mean
         posterior, kl_nats, _ = score_act_outcome(prior, value)
-        nats, surprise_kind = act_surprise_nats(predicted, value, kl_nats, outcome.source)
+        nats, surprise_kind = act_surprise_nats(predicted, value, kl_nats, outcome.source, exp.signal_id)
         error = value - predicted
         if exp.direction == "increase":
             upheld = value == 1.0

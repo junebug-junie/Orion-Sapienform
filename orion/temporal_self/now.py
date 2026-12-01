@@ -245,18 +245,23 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
 def _act_surprise_unit(p: Mapping[str, Any]) -> str:
     """What an act outcome's surprise number is (Orion's review of #4103, questions 5 and 7), so a reader of the now
     never sees KL rows and surprisal rows side by side unlabeled. 'surprisal': -ln of the chance the act ledger stamped
-    at open, which is a pooled estimate for that kind of act (``posterior_n`` closes after this one), not a chance
-    Orion chose. Anything else with a number (absent kind = a row written before the switch, or the cooling act) is
-    the KL of a belief update. No number: no clause."""
+    at open, not a chance Orion chose. Its basis: Juniper's usual reply rate for that hour when the row carries
+    ``base_rate`` (outreach, orion/grammar/reply_base_rate.py), else the pooled estimate for that kind of act
+    (``posterior_n``: its count after this close; 1 or less is a cold start). Anything else with a number (absent kind =
+    a row written before the switch, or the cooling act) is the KL of a belief update. No number: no clause. Kept
+    short: the label is cut at NOW_LABEL_MAX and the verdict is appended after it."""
     if p.get("surprise_nats") is None:
         return ""
     if p.get("surprise_kind") != "surprisal":
         return "; surprise = KL of a belief update"
     n = p.get("posterior_n")
-    if isinstance(n, int) and not isinstance(n, bool):
-        basis = "a cold-start guess" if n <= 1 else f"a pooled estimate, {n} closes"
-        return f"; surprise = -ln of the ledger's chance ({basis})"
-    return "; surprise = -ln of the ledger's chance"
+    if p.get("base_rate") is not None:
+        basis = " (her usual reply rate this hour)"
+    elif isinstance(n, int) and not isinstance(n, bool):
+        basis = " (cold start)" if n <= 1 else f" (pooled, n={n})"
+    else:
+        basis = ""
+    return f"; surprise = -ln chance{basis}"
 
 
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:

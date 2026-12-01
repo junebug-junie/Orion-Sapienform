@@ -225,7 +225,7 @@ _LOOP_SALIENCE_SQL = text(
 
 def write_orion_loop_outcome(conn: Any, *, loop_id: str, act: ActV1, value: float, error: float | None,
                              nats: float | None, source: str, opened_at: datetime | None,
-                             closed_at: datetime) -> str:
+                             closed_at: datetime, surprise_kind: str | None = None) -> str:
     """Orion's non-final ``acted`` verdict on the loop its act answered. Idempotent per act."""
     from orion.core.ids import stable_hash_id
 
@@ -240,6 +240,7 @@ def write_orion_loop_outcome(conn: Any, *, loop_id: str, act: ActV1, value: floa
         "act_id": act.act_id, "actor": act.actor, "verb": act.verb,
         "signal_id": act.expect.signal_id if act.expect else None,
         "outcome_value": value, "outcome_source": source, "error": error, "surprise_nats": nats,
+        "surprise_kind": surprise_kind,
         "opened_at": _aware(opened_at).isoformat() if opened_at is not None else None,
     }
     conn.execute(
@@ -786,7 +787,7 @@ def close_act(
         # loop land together, and a failed verdict never loses the close.
         _isolated(conn, "loop_outcome", act.act_id, lambda: write_orion_loop_outcome(
             conn, loop_id=str(workspace_ref), act=act, value=value, error=error, nats=nats,
-            source=outcome.source, opened_at=opened_at_row, closed_at=observed_at))
+            source=outcome.source, opened_at=opened_at_row, closed_at=observed_at, surprise_kind=surprise_kind))
     return CloseResult(act.act_id, True, "closed", error=error, surprise_nats=nats, outcome_row_id=outcome_row_id)
 
 
@@ -1532,7 +1533,8 @@ _SUMMARY_SQL = text(
            avg(outcome_value)                                    AS outcome_rate,
            avg(predicted) FILTER (WHERE closed_at IS NOT NULL)   AS mean_predicted,
            avg(abs(error))                                       AS mean_abs_error,
-           avg(surprise_nats)                                    AS mean_surprise_nats,
+           -- Surprisal rows only (Patch B): older KL rows are another unit and are not averaged in.
+           avg(surprise_nats) FILTER (WHERE surprise_kind = 'surprisal') AS mean_surprise_nats,
            count(*) FILTER (WHERE outcome_source = 'expired')    AS expired,
            max(coalesce(closed_at, opened_at))                   AS latest
       FROM grammar_acts

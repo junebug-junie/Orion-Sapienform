@@ -42,7 +42,7 @@ MIN_FAMILY_N = 30
 
 LIVE_SQL = """
 SELECT coalesce(json_agg(json_build_object('actor', actor, 'verb', verb, 'predicted', predicted,
-  'value', outcome_value, 'kl', surprise_nats)), '[]')
+  'value', outcome_value, 'kl', surprise_nats, 'kind', to_jsonb(grammar_acts) ->> 'surprise_kind')), '[]')
 FROM grammar_acts
 WHERE closed_at > now() - make_interval(days => {days}) AND outcome_row_id IS NOT NULL
   AND predicted IS NOT NULL AND outcome_value IN (0, 1)"""
@@ -63,9 +63,12 @@ def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
         f["n"] += 1
         f["hits"] += int(hit)
         f["s"].append(s)
-        if r.get("kl") is not None:
+        # surprise_nats is the old KL only on a row written before Patch B (surprise_kind absent or 'kl').
+        if r.get("kl") is not None and r.get("kind") != "surprisal":
             f["kl"].append(float(r["kl"]))
         f["excess"].append(s - bernoulli_entropy(min(1.0, max(0.0, p))))
+        # calm_var clips p to [0.01, 0.99] (logit is infinite at 0 / 1); s uses the one-sided floor. They differ only
+        # for p outside that range, where the calm variance is near 0 either way.
         f["var"].append(bet_terms(p, hit, ACT_SURPRISE_Q_FLOOR).calm_var)
         n += 1
         if s >= LN2:
@@ -91,7 +94,7 @@ def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
             se = math.sqrt(sum(f["var"])) / f["n"]
             out["mean_excess"] = round(m, 4)
             out["excess_se"] = round(se, 4)
-            out["reads"] = "calibrated" if abs(m) <= 2 * se else ("stale_or_wrong" if m > 0 else "underconfident")
+            out["reads"] = "calibrated" if abs(m) <= max(2 * se, 1e-9) else ("stale_or_wrong" if m > 0 else "underconfident")
         families[key] = out
     return {
         "graded": n,

@@ -19,7 +19,7 @@ from sqlalchemy import text
 from orion.autonomy.prediction import cold_act_posterior, score_act_outcome
 from orion.grammar import act_ledger
 from orion.grammar.act_ledger import EXPIRY_GRACE_SEC, close_act, resolve_due_acts
-from orion.grammar.acts import act_opened_event, build_act
+from orion.grammar.acts import act_closed_event, act_opened_event, build_act
 from orion.grammar.ledger import apply_grammar_trace_batch
 from orion.grammar.output_used import UNOBSERVABLE_NOTE
 from orion.grammar.promise_acts import PROMISE_SIGNAL, VOID_NOTE
@@ -82,6 +82,30 @@ def test_a_confident_miss_passes_the_hunger_bar_and_a_hit_does_not(session):
     _close(session, hit, 1.0)
     assert _row(session, miss.act_id)["surprise_nats"] >= LN10
     assert _row(session, hit.act_id)["surprise_nats"] < math.log(2.0)
+
+
+def test_close_before_open_scores_the_stamped_p(session):
+    # No open row: the close creates it, stamping predicted from the posterior (cold: 0.5). The surprise is -ln q(y)
+    # of that same stamped p.
+    act = build_act(actor="thought.painting", verb="make", key="early", signal_id="artifact_produced",
+                    horizon_sec=5400.0, basis="deadline")
+    apply_grammar_trace_batch(session, [act_closed_event(act, produced=False, source_service="orion-thought",
+                                                         source_component="t")])
+    row = _row(session, act.act_id)
+    assert row["opened_at"] is None and row["predicted"] == pytest.approx(0.5)
+    assert row["surprise_nats"] == pytest.approx(-math.log(1.0 - row["predicted"])) and row["surprise_kind"] == "surprisal"
+
+
+def test_ledger_summary_averages_surprisal_rows_only(session):
+    old = _open_make(session, "old-kl", predicted=0.9)
+    _close(session, old, 1.0)
+    # A row from before Patch B: KL in surprise_nats, no surprise_kind. It must not be averaged with surprisal rows.
+    session.execute(text("UPDATE grammar_acts SET surprise_nats = 99.0, surprise_kind = NULL WHERE act_id = :a"),
+                    {"a": old.act_id})
+    new = _open_make(session, "new", predicted=0.9)
+    _close(session, new, 0.0)
+    rows = [r for r in act_ledger.ledger_summary(session)["by_act"] if r["actor"] == "thought.painting"]
+    assert rows and rows[0]["mean_surprise_nats"] == pytest.approx(-math.log(0.1), abs=1e-4)
 
 
 def test_kl_path_still_runs_when_act_surprise_is_not_surprisal(session, monkeypatch):

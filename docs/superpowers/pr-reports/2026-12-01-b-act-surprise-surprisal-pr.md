@@ -1,0 +1,161 @@
+# PR report: shared bet primitives Patch B (act surprise is -ln q(y))
+
+Stacked on #4086. Merge #4086 first.
+
+## Summary
+
+- When an act closes and is graded, its surprise is now "how unlikely was what happened, by the act's own stated chance": -ln q(y). q is the p the act stated when it opened. One miss costs at most 4.6 nats, because q(y) is never read below 0.01.
+- Each graded close also writes which unit it used, `surprise_kind = 'surprisal'`, on `grammar_acts` and `substrate_action_outcomes`. B0 (#4086) already copies that into the now, and Prime's hunger reads only those rows.
+- A close that is not graded writes no surprise: void, unobservable, not_graded, and the output_used "I made it" close that waits for the resolver.
+- The switch is one code constant, `ACT_SURPRISE = "surprisal"` in `orion/grammar/act_ledger.py`. No env flag. Setting it to `"kl"` brings back the old KL path, which a test keeps alive.
+- Readers that average surprise now keep the two units apart (`GET /act/ledger`, `report_action_value.py`).
+
+## Outcome moved
+
+Before: act surprise was the KL of a posterior update. It was about 0.001 nats for almost every act, so a confident act that failed looked as calm as one that worked. After: a confident miss reads loud. Replay of the last 7 days (2,121 graded closes, 12-01 11:47Z):
+
+- 20 closes reach Prime's bar (s >= ln 10, "stated chance of what happened was 10% or less"): 17 misses and 3 hits. The design's earlier replay said about 12 and 0. The 3 hits are `hub.retro_commentary.say` lines stated at 0.088-0.092 that Juniper engaged with. The bar counts an unlikely hit as news on purpose.
+- Misses by family: `hub.retro_watch.look` 12, `durable.session_roundup.ask` 3, `durable.pr_field_note.make` 2.
+- Acceptance 3a: 276 closes (13.0%) reach ln 2, from 14 families. The bar is at least 1% from at least 3 families.
+- Per-family mean surprise (n >= 30, with mean excess s - H and its calm standard error):
+
+| family | n | hits | mean s | old mean KL | mean excess (SE) | reads |
+|---|---|---|---|---|---|---|
+| hub.retro_watch.look | 449 | 362 | 0.518 | 0.0012 | +0.058 (0.027) | stale or wrong |
+| hub.world_pulse_read.look | 385 | 305 | 0.517 | 0.0002 | -0.051 (0.024) | underconfident |
+| actions.journal.make | 230 | 229 | 0.294 | 0.0001 | -0.269 (0.031) | underconfident |
+| hub.retro_commentary.say | 157 | 27 | 0.316 | 0.0088 | -0.055 (0.050) | calibrated |
+| prime.infer | 153 | 153 | 0.215 | 0.0002 | -0.275 (0.046) | underconfident |
+| durable.pr_field_note.make | 122 | 120 | 0.086 | 0.0001 | +0.018 (0.044) | calibrated |
+| thought.painting.make | 83 | 83 | 0.001 | 0.0000 | -0.008 (0.050) | calibrated |
+| vision.ask.ask | 72 | 56 | 0.534 | 0.0008 | +0.052 (0.068) | calibrated |
+| durable.session_roundup.ask | 55 | 52 | 0.245 | 0.0019 | +0.097 (0.081) | calibrated |
+| hub.chat_reply.say | 53 | 27 | 0.715 | 0.0018 | +0.044 (0.029) | calibrated |
+| durable.self_inquiry.ask | 50 | 50 | 0.015 | 0.0000 | -0.062 (0.072) | calibrated |
+| durable.curiosity_investigate.infer | 50 | 50 | 0.040 | 0.0000 | -0.126 (0.088) | calibrated |
+| durable.self_sense_eval.sense | 48 | 48 | 0.010 | 0.0000 | -0.047 (0.067) | calibrated |
+| hub.outreach.say | 41 | 31 | 0.562 | 0.0014 | -0.057 (0.056) | calibrated |
+| thought.dream_hop.make | 33 | 33 | 0.008 | 0.0000 | -0.038 (0.080) | calibrated |
+
+"Underconfident" means the family wins more often than it says. `actions.journal.make` states about 0.72 but hit 229 of 230. That is the stale-p problem the spec names (#4010). It costs about 0.3 nats per hit, below both hunger bars.
+
+**Live change: none until this is deployed and the B0 migration is applied.** Live 12-01: the `surprise_kind` column does not exist yet.
+
+## Current architecture
+
+`close_act` (orion-sql-writer) graded a close through the effect posterior and stored the KL of that update as `surprise_nats` on `grammar_acts` and `substrate_action_outcomes`. B0 (#4086) added the nullable `surprise_kind` column, copied it into the now's act-carrying kinds, and made Prime's hunger read only `'surprisal'` rows. Nothing wrote the column yet.
+
+## Architecture touched
+
+- orion-sql-writer: `close_act` writes the new surprise and its kind. The posterior update is unchanged.
+- orion-durable-runs: `GET /acts/{id}` returns `surprise_kind`.
+- Shared: `orion/prediction/surprisal.py` gains `outcome_surprisal`, the one function both the ledger and the B0 replay use.
+- Postgres: no new migration. B0's migration header now also names `orion-sql-writer`.
+
+## Files changed
+
+- `orion/grammar/act_ledger.py`: `ACT_SURPRISE`, `act_surprise_nats`; `close_act` writes `surprise_kind` on both tables; loop-outcome features carry the kind; `GET /act/ledger` averages surprisal rows only.
+- `orion/prediction/surprisal.py`: `OUTCOME_Q_FLOOR = 0.01`, `outcome_surprisal(p, happened, floor)`.
+- `orion/prime/evals/run_prime_hunger_surprisal_replay.py`: imports `outcome_surprisal` instead of its own copy.
+- `orion/grammar/reply_base_rate.py`: docstring now true (surprise is scored on the hour's base rate).
+- `scripts/analysis/report_action_value.py`: the KL ranking skips surprisal rows.
+- `services/orion-durable-runs/app/main.py`: `ACT_BY_ID_SQL` selects `surprise_kind`.
+- `services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql`: REQUIRED-BY adds `orion-sql-writer`.
+- `services/orion-sql-writer/app/models/grammar_trace.py`: `surprise_kind` column on the model.
+- `services/orion-sql-writer/evals/act_surprisal_replay.py` + `test_act_surprisal_replay_eval.py`: the 7-day replay above.
+- `services/orion-sql-writer/tests/test_act_surprisal_integration.py` (new), `conftest.py`, and four test DDLs that gain `surprise_kind`.
+- `tests/test_act_ledger_contract.py`: unit tests for both modes.
+- `.github/workflows/orion-sql-writer-tests.yml`: new tests in the unit step and the act-ledger Postgres step.
+- Spec: "Build notes: Patch B".
+
+## Schema / bus / API changes
+
+- Added: none (the column is B0's). `GET /acts/{id}` returns `surprise_kind`.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: `surprise_nats` on a graded act close is -ln q(y), not KL. `GET /act/ledger` `mean_surprise_nats` averages surprisal rows only.
+- Compatibility notes: rows before the switch keep KL with `surprise_kind` NULL. Readers that split on the kind (hunger, the replay, the reports above) read them as KL.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+act-ledger Postgres step (throwaway postgres:16 container), 11 files incl. new test_act_surprisal_integration.py: 120 passed
+sql-writer unit step (incl. new replay eval test, tests/test_act_ledger_contract.py): 1425 passed, 312 skipped (DB tests run above)
+orion/prime orion/prediction/tests orion/temporal_self/tests orion/grammar/tests: 854 passed
+services/orion-durable-runs/tests/test_ref_reads.py test_prime_hunger_inputs.py: 6 passed
+tests/test_action_value_contrast.py: 26 passed
+promise gate / self-monitor promise shadow / promise ledger report: 98 passed
+services/orion-sql-writer/evals/promise_acts_mutations.py: every mutant CAUGHT
+Mutants on this patch: ACT_SURPRISE = "kl" -> 6 of the new tests fail; two-sided floor removed -> floor test fails
+scripts/check_migration_required_by.py: OK; git diff --check: clean
+```
+
+## Evals run
+
+```text
+PYTHONPATH=. python services/orion-sql-writer/evals/act_surprisal_replay.py --live --days 7   (read-only; numbers above)
+PYTHONPATH=. python orion/prime/evals/run_prime_hunger_replay.py: all PASS
+```
+
+## Docker/build/smoke checks
+
+```text
+No image built. Runtime change is Python only, inside images that already copy orion/.
+```
+
+## Review findings fixed
+
+Code review ran in a subagent on this diff. No material findings. Minor ones fixed:
+
+- Finding: `GET /act/ledger` averaged KL and surprisal rows together.
+  - Fix: `FILTER (WHERE surprise_kind = 'surprisal')`.
+  - Evidence: `test_ledger_summary_averages_surprisal_rows_only`.
+- Finding: `report_action_value.py` would rank act groups first for a unit reason.
+  - Fix: KL ranking skips surprisal rows (`to_jsonb` read, safe before the migration).
+  - Evidence: query run live read-only, 2,121 rows; `tests/test_action_value_contrast.py` 26 passed.
+- Finding: `GET /acts/{id}` and loop-outcome features had no kind.
+  - Fix: both carry `surprise_kind`.
+  - Evidence: `test_ref_reads.py` passed; act-ledger Postgres step passed.
+- Finding: stale docstring in `reply_base_rate.py`; replay's `mean_kl` would read surprisal rows after deploy; no close-before-open test.
+  - Fix: docstring rewritten; replay reads KL only when the kind is not surprisal; new close-before-open test.
+  - Evidence: 120 passed in the act-ledger step.
+- Not fixed here: Orion's read-only view `orion_scope.substrate_action_outcomes` has no `surprise_kind`. Filed #4102.
+
+## Restart required
+
+Deploy order matters. The migration must be applied before orion-sql-writer restarts, or every act close fails. The wrapper enforces this through the REQUIRED-BY header.
+
+```bash
+scripts/safe_docker_build.sh orion-sql-writer up -d --build
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: if orion-sql-writer starts before `manual_migration_act_surprise_kind_v1.sql` is applied, every close UPDATE fails and acts stay open.
+- Mitigation: the header names `orion-sql-writer`, so `safe_docker_build.sh up` refuses until it is applied. Merge #4086 first.
+
+- Severity: low
+- Concern: stale p (#4010) makes always-winning families read underconfident. It costs about 0.3 nats per hit, below both hunger bars.
+- Mitigation: none here; #4010 owns p formation.
+
+- Severity: low
+- Concern: Prime's hunger will now see real act misses: about 20 a week at today's rate, in bursts (`hub.retro_watch.look` 12 of 17 misses).
+- Mitigation: intended by the design (Juniper's answer 1). Hunger's cap of 10 and the B0 replay's weekly ranges bound it.
+
+- UNVERIFIED: live path. Acceptance checks 3b, 4b, 5 and 8 run after deploy.
+- Issues opened: #4102. Issues closed: none.
+
+## PR link
+
+(added after creation)

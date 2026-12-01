@@ -1446,7 +1446,7 @@ async def temporal_self_integration(hours: float = 24.0):
 ACT_BY_ID_SQL = """
 SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signal_id, direction,
        horizon_sec, expect_basis, predicted, goal_ref, opened_at, horizon_at, closed_at,
-       outcome_value, outcome_source, outcome_note, error, surprise_nats
+       outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
 

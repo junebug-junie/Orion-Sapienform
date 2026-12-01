@@ -116,12 +116,12 @@ def fixed_anchor_version(versions: Sequence[int], reviewed: Iterable[int]) -> tu
 def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Iterable[Mapping[str, Any]] = (),
               reviews: Iterable[Mapping[str, Any]] = (), anchor_rows: Iterable[Mapping[str, Any]] = (),
               fold_versions: Sequence[int] | None = None, truncated: bool = False) -> dict[str, Any]:
-    """The listed versions of one page, oldest first. ´´rows´´: self_concept_history (version, content,
-    created_at, produced_by), the newest MAX_VERSIONS. ´´anchor_rows´´: rows fetched only so the anchor
-    has text (an anchor older than the window); they are not listed. ´´fold_versions´´: every version
-    the fold wrote (the guard's history); default: the fold rows among ´´rows´´ and ´´anchor_rows´´, or
-    all of them for a page the fold never writes (page:anchor). ´´reviews´´: memory_page_review rows,
-    newest first. ´´truncated´´: older versions exist, so the oldest listed one has no "previous" here."""
+    """The listed versions of one page, oldest first. ``rows``: self_concept_history (version, content,
+    created_at, produced_by), the newest MAX_VERSIONS. ``anchor_rows``: rows fetched only so the anchor
+    has text (an anchor older than the window); they are not listed. ``fold_versions``: every version
+    the fold wrote (the guard's history); default: the fold rows among ``rows`` and ``anchor_rows``, or
+    all of them for a page the fold never writes (page:anchor). ``reviews``: memory_page_review rows,
+    newest first. ``truncated``: older versions exist, so the oldest listed one has no "previous" here."""
     concept_id = PAGE_SLUGS[slug]
 
     def _clean(rs: Iterable[Mapping[str, Any]]) -> list[dict[str, Any]]:

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -112,6 +112,26 @@ def test_a_failed_close_never_fails_the_run():
     assert not result.get("now_closed") and "use endpoint 500" in result["now_close_error"]
 
 
+def test_a_terminal_finish_still_closes_a_read_hop_zero_answered():
+    now = Now()
+    dream = Dream(text=[("done", {"now_cites": ["visual_run:vr-1"]})], finish=[("terminal", {"reason": "bad"})])
+    result = _run(dream, now)
+    assert result["status"] == "failed"
+    assert now.closes == [("shown-1", ["visual_run:vr-1"], now_run_ref(RUN))]
+
+
+def test_a_carry_already_past_its_deadline_reads_nothing():
+    async def go():
+        world, saver = CarryWorld(), InMemorySaver()
+        now = Now()
+        g = _graph(world, saver, Dream(), Children(), now)
+        state = initial(world)
+        world.now = world.now + timedelta(hours=5)
+        await drive(g, world, state)
+        return now
+    assert asyncio.run(go()).reads == []
+
+
 def test_a_read_whose_opening_hop_never_came_back_stays_open():
     """Zero hops (story fallback): the model never answered having seen the now, so the read is offered again."""
     now = Now()
@@ -128,14 +148,59 @@ def test_flag_off_reads_nothing():
     assert all(not r.now for r in dream.calls if r.step == "text")
 
 
-def test_runtime_wiring_follows_the_flag():
+def test_runtime_wiring_follows_the_flag_and_reads_as_an_inspection_read(monkeypatch):
+    """The wired read names the carry (dream_carry:<run>) and passes since=, so the server stores it with
+    advances_cursor=false: a carry never moves the dream organ's cursor, which dream.day reads from."""
     from types import SimpleNamespace
 
-    from app.admission_runtime import AdmissionRuntime
+    import httpx
 
-    on = AdmissionRuntime._carry_now_deps(SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=True)))
-    off = AdmissionRuntime._carry_now_deps(SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=False)))
+    from app.admission_runtime import AdmissionRuntime
+    from app.dream_carry_graph import NOW_LOOKBACK
+
+    clock = lambda: AT  # noqa: E731
+    on = AdmissionRuntime._carry_now_deps(SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=True),
+                                                          now=clock))
+    off = AdmissionRuntime._carry_now_deps(SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=False),
+                                                           now=clock))
     assert set(on) == {"read_now", "close_now"} and off == {}
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        if request.method == "GET":
+            return httpx.Response(200, json=_now().model_dump(mode="json"))
+        return httpx.Response(200, json={"shown_id": "shown-1", "uses": []})
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    view = asyncio.run(on["read_now"](RUN))
+    assert view.shown_id == "shown-1"
+    params = dict(seen[0].url.params)
+    assert params["organ"] == "dream" and params["run_ref"] == f"dream_carry:{RUN}"
+    assert datetime.fromisoformat(params["since"]) == AT - NOW_LOOKBACK
+    asyncio.run(on["close_now"]("shown-1", [], now_run_ref(RUN)))
+    assert seen[1].method == "POST" and seen[1].url.path == "/temporal-self/now/use"
+
+
+def test_the_day_dream_read_still_uses_its_cursor(monkeypatch):
+    """dream.day's read is unchanged: no since=, so it reads from (and its close moves) the dream organ's cursor."""
+    import httpx
+
+    from app import dream_day_store as store
+
+    seen = []
+
+    def handler(request):
+        seen.append(request)
+        return httpx.Response(200, json=_now().model_dump(mode="json"))
+
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(transport=httpx.MockTransport(handler), **kw))
+    asyncio.run(store.read_now("dream-day-2026-11-30"))
+    params = dict(seen[0].url.params)
+    assert "since" not in params and params["run_ref"] == "dream_day:dream-day-2026-11-30"
 
 
 def test_settings_ship_the_flag_on():

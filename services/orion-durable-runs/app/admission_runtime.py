@@ -456,9 +456,11 @@ class AdmissionRuntime:
         if not getattr(self.settings, "dream_carry_now_enabled", True):
             return {}
         from app import dream_day_store as store
-        from app.dream_carry_graph import now_run_ref
+        from app.dream_carry_graph import NOW_LOOKBACK, now_run_ref
 
-        return {"read_now": lambda run_id: store.read_now(run_id, run_ref=now_run_ref(run_id)),
+        # An explicit since= read: it never moves the dream organ's cursor, which dream.day reads from.
+        return {"read_now": lambda run_id: store.read_now(run_id, run_ref=now_run_ref(run_id),
+                                                          since=self.now() - NOW_LOOKBACK),
                 "close_now": lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref)}
 
     def _dream_day_judge(self, runner):

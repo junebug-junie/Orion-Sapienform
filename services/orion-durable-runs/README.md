@@ -354,13 +354,15 @@ hop stage: retry_wait -> same stage;  deadline / terminal -> finish_dream (parti
   owns it); it only backstops it after deadline + grace + `DURABLE_RUNS_RETRY_MAX_SEC`.
 - Hops in the checkpoint are never redone (the next hop index is `len(hops)`); a replayed image
   submit dedupes on the deterministic child run id.
-- **Orion's now** (#3972, `DREAM_CARRY_NOW_ENABLED`, default true): before hop 0 the carry reads
+- **Orion's now** (#3972, `DREAM_CARRY_NOW_ENABLED`, default true): just before hop 0 the carry reads
   `GET /temporal-self/now?organ=dream` once (`app/dream_day_store.py read_now`, `reader_run_ref
-  dream_carry:<run_id>`) and checkpoints `now_shown_id` and the items. Hop 0 alone is shown them; its
-  `now_cites` are checkpointed, kept to the shown ids. When finish answers done, the cites (possibly
-  none) go to `POST /temporal-self/now/use` (`record_cites`, citing ref `dream_carry:<run_id>`), which
-  closes the read. A read whose hop 0 never came back is left open (re-offered, #3498). The now
-  unavailable -> the carry runs as before; a failed close is recorded (`now_close_error`), never a failed run.
+  dream_carry:<run_id>`, `since` = 24 h ago) and checkpoints `now_shown_id` and the items. The explicit
+  `since` makes it an inspection read: it never moves the dream organ's cursor, so carries never shrink
+  dream.day's window. Hop 0 alone is shown the items; its `now_cites` are checkpointed, kept to the shown
+  ids. When the run ends at finish (done, terminal, or past its grace), the cites (possibly none) go to
+  `POST /temporal-self/now/use` (`record_cites`, citing ref `dream_carry:<run_id>`), which closes the read.
+  A read whose hop 0 never came back stays open. The now unavailable -> the carry runs as before; a failed
+  close is recorded (`now_close_error`), never a failed run.
 
 `run.completed` detail: `trigger_id`, `hops_planned`, `hops_made`, `stopped_reason`, `dream_id`,
 `child_run_ids`, `retries`, and `now_status`, `now_shown_id`, `now_shown`, `now_cites`, `now_closed`,

@@ -78,6 +78,38 @@ def test_opening_hop_returns_only_shown_cites_and_strips_tags_from_the_picture()
     assert result.hop.passage == "A blue porch glows." and result.hop.image_prompt == "a blue porch at dusk"
 
 
+def test_text_without_tags_is_left_exactly_as_written():
+    from app.carry import handle_text
+
+    passage = "A porch.  Two spaces stay.\n\tAn indented line stays , too."
+
+    async def llm(prompt, lease, timeout):
+        return json.dumps({"passage": passage, "image_prompt": "a lit porch at dusk"})
+
+    result = asyncio.run(handle_text(_req(now=NOW), llm))
+    assert result.hop.passage == passage.strip()
+
+
+def test_a_bare_tag_never_reaches_the_picture_prompt():
+    from app.carry import handle_text
+
+    async def llm(prompt, lease, timeout):
+        return json.dumps({"passage": "A porch.", "image_prompt": "a blue porch experience:visual_run:vr-1 at dusk"})
+
+    result = asyncio.run(handle_text(_req(now=NOW), llm))
+    assert result.hop.image_prompt == "a blue porch at dusk"
+
+
+def test_a_reply_that_is_only_tags_is_retried_never_a_blank_hop():
+    from app.carry import handle_text
+
+    async def llm(prompt, lease, timeout):
+        return json.dumps({"passage": "[experience:visual_run:vr-1]", "image_prompt": "a porch"})
+
+    result = asyncio.run(handle_text(_req(now=NOW), llm))
+    assert result.status == "retry" and result.reason == "reply_only_tags"
+
+
 def test_opening_hop_with_no_cites_is_done_with_an_empty_list():
     from app.carry import handle_text
 

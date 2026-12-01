@@ -47,7 +47,7 @@ from orion.schemas.telemetry.dream import DreamInternalTriggerV1, DreamResultV1
 from orion.schemas.temporal_self import NOW_MAX_CITES
 
 # orion/temporal_self/now.py's EXPERIENCE_PREFIX and normalize_cite, restated: that module pulls in
-# orion.physiology/orion.curiosity, which this image does not need. tests/test_dream_carry.py keeps
+# orion.physiology/orion.curiosity, which this image does not need. tests/test_dream_carry_now.py keeps
 # them equal.
 EXPERIENCE_PREFIX = "experience:"
 
@@ -107,6 +107,9 @@ NOW_LINE_MAX = 260
 # A tag as written anywhere in a reply (loose: spaces, a bare id). Stripped from the passage and the
 # image prompt, so a picture prompt never carries one.
 _LOOSE_TAG_RE = re.compile(r"\[\s*" + re.escape(EXPERIENCE_PREFIX.rstrip(":")) + r"\s*:\s*([^\]]*)\]", re.IGNORECASE)
+# A bare tag (no brackets): stripped from the image prompt only, where a stray id would be painted. Prose keeps
+# the word "experience:" if it ever writes one.
+_BARE_TAG_RE = re.compile(r"\b" + re.escape(EXPERIENCE_PREFIX.rstrip(":")) + r"\s*:\s*\S+", re.IGNORECASE)
 
 
 def _now_section(now: list[DreamDayNowItemV1]) -> str:
@@ -227,8 +230,15 @@ def parse_text_reply(text: str) -> tuple[str, str]:
     return passage.strip(), clip_image_prompt(image_prompt)
 
 
-def _strip_tags(text: str) -> str:
-    clean = _LOOSE_TAG_RE.sub("", text or "")
+def _strip_tags(text: str, *, bare: bool = False) -> str:
+    """``text`` with every bracketed [experience:...] tag removed (and, with ``bare``, every bare
+    ``experience:<id>`` too: the picture prompt). Text with no tag comes back unchanged."""
+    clean, n = _LOOSE_TAG_RE.subn("", text or "")
+    if bare:
+        clean, m = _BARE_TAG_RE.subn("", clean)
+        n += m
+    if not n:
+        return text
     clean = re.sub(r"[ \t]+([,.;:!?])", r"\1", clean)
     return re.sub(r"[ \t]{2,}", " ", clean).strip()
 
@@ -327,7 +337,7 @@ async def handle_text(
                        elapsed_sec=round(time.monotonic() - started, 3))
     cites = now_cites(raw, passage, image_prompt, request.now) if index == 0 else []
     # Tags are taken out of every text hop, shown a now or not: no picture prompt or dream text carries one.
-    clean_passage, clean_prompt = _strip_tags(passage), _strip_tags(image_prompt)
+    clean_passage, clean_prompt = _strip_tags(passage), _strip_tags(image_prompt, bare=True)
     if clean_passage != passage or clean_prompt != image_prompt:
         if not clean_passage or not clean_prompt:  # nothing left but tags: a reply-shape failure
             reason = "reply_only_tags"

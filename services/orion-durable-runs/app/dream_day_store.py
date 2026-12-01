@@ -133,14 +133,18 @@ def concerns_from_state(raw: Any, now: datetime) -> tuple[list[DreamDayConcernV1
         for c in state.concerns], "ok"
 
 
-async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[str] = None) -> TemporalNowV1:
-    """Orion's now for the dream organ: no ``since``, so it reads from the dream organ's own cursor. The read moves
-    that cursor only once the run closes it (``record_cites``, possibly with no cites; #3498). ``run_ref``: the
-    stored ``reader_run_ref`` (default ``dream_day:<run_id>``; a dream.carry run passes ``dream_carry:<run_id>``,
-    #3972)."""
+async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[str] = None,
+                   since: Optional[datetime] = None) -> TemporalNowV1:
+    """Orion's now for the dream organ. The day dream passes no ``since``, so it reads from the dream organ's own
+    cursor; the read moves that cursor only once the run closes it (``record_cites``, possibly with no cites; #3498).
+    A dream.carry run (#3972) passes ``run_ref=dream_carry:<run_id>`` and an explicit ``since``: an inspection read
+    the server never lets move the cursor (``advances_cursor=false``), so several carries a day never shrink the day
+    dream's window. Its cites still validate and its close still sets ``closed_at``."""
+    params = {"organ": ORGAN, "run_ref": run_ref or f"dream_day:{run_id}"}
+    if since is not None:
+        params["since"] = since.astimezone(timezone.utc).isoformat()
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
-        resp = await client.get(f"{base_url}{NOW_ROUTE}",
-                                params={"organ": ORGAN, "run_ref": run_ref or f"dream_day:{run_id}"})
+        resp = await client.get(f"{base_url}{NOW_ROUTE}", params=params)
         resp.raise_for_status()
         return TemporalNowV1.model_validate(resp.json())
 

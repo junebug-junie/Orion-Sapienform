@@ -637,3 +637,21 @@ def test_prompt_asks_whether_b_agrees_with_a_claim():
     assert '"b_agrees_with_a"' in p and '"a_claim"' in p
     assert s.CHECK_VERSION == "supersede_classify.v3.6"
     assert s.parse_vote(vote("correction", agrees="yes")).audit()["b_agrees"] is True
+
+
+def test_acting_votes_keep_the_compared_claim_and_others_do_not():
+    raw = json.loads(vote("correction"))
+    raw.update({"a_claim": "  pet is a   cat ", "b_on_a_claim": "pet is a dog"})
+    a = s.parse_vote(json.dumps(raw)).audit()
+    assert a["a_claim"] == "pet is a cat" and a["b_on_a_claim"] == "pet is a dog"
+    raw.update({"relation": "compatible"})
+    assert "a_claim" not in s.parse_vote(json.dumps(raw)).audit()
+    raw.update({"relation": "update", "a_claim": "x" * 500})
+    assert len(s.parse_vote(json.dumps(raw)).audit()["a_claim"]) == 120
+
+
+def test_plan_carries_its_start_time_for_the_audit_row():
+    import asyncio
+    from datetime import datetime
+    plan = asyncio.run(s.plan_for_new_rows([NEW], corpus(OLD, NEW), ask=None))  # dense off: no model call
+    assert datetime.fromisoformat(plan["started_at"]).tzinfo is not None

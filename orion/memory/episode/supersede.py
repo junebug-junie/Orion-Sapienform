@@ -437,6 +437,10 @@ class Vote:
     # B must disagree with A's own claim (v3.6, issue #3833: B corrected a different wrong claim and
     # restated A's value; every v3.5 vote said "correction"). Only an explicit "no" may act.
     b_agrees: Optional[bool] = None
+    # What the model compared (A's claim, B on it), kept only on votes for update/correction: the
+    # votes that can retire a memory. Lets a wrong act be traced to a mis-read claim (Orion, #4101).
+    a_claim: str = ""
+    b_on_a_claim: str = ""
 
     @property
     def acting(self) -> bool:
@@ -454,8 +458,15 @@ class Vote:
     def audit(self) -> dict[str, Any]:
         return {"relation": self.relation, "same_attribute": self.same_attribute, "a_kind": self.a_kind,
                 "b_says_changed": self.b_says_changed, "same_referent": self.same_referent,
-                "b_agrees": self.b_agrees, "confidence": round(self.confidence, 3),
+                "b_agrees": self.b_agrees,
+                **({"a_claim": self.a_claim, "b_on_a_claim": self.b_on_a_claim}
+                   if self.relation in ACTING_RELATIONS and (self.a_claim or self.b_on_a_claim) else {}),
+                "confidence": round(self.confidence, 3),
                 "reason": self.reason, "error": self.error}
+
+
+def _short(value: Any, limit: int = 120) -> str:
+    return " ".join(str(value or "").split())[:limit]
 
 
 def parse_vote(text: str) -> Vote:
@@ -481,7 +492,8 @@ def parse_vote(text: str) -> Vote:
     # A malformed checklist field is not an error: such a vote can never act (Vote.acting needs a
     # known kind and a yes), so it abstains without holding the rest of the plan.
     return Vote(rel, same, conf, reason, a_kind=kind if kind in A_KINDS else None,
-                b_says_changed=changed, same_referent=_yes(data.get("same_referent")), b_agrees=_yes(data.get("b_agrees_with_a")))
+                b_says_changed=changed, same_referent=_yes(data.get("same_referent")), b_agrees=_yes(data.get("b_agrees_with_a")),
+                a_claim=_short(data.get("a_claim")), b_on_a_claim=_short(data.get("b_on_a_claim")))
 
 
 @dataclass(frozen=True)
@@ -848,6 +860,7 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
     closed (no passing precision eval for this check version), the plan still asks and proposes,
     but its links go to ``held_links``, not ``links``. ``apply`` is "on" only when none of these
     hold; the persist step applies nothing unless it reads ``apply == "on"``."""
+    plan_started_at = datetime.now(timezone.utc).isoformat()
     budget = [max(0, int(max_checks))]
     links: list[Link] = []
     decisions: list[dict[str, Any]] = []
@@ -890,7 +903,7 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
     return {"links": [] if reasons else planned, "held_links": planned if reasons else [],
             "apply": "refused" if reasons else "on", "refused_because": reasons,
             "asked": asked, "check_errors": refused, "dense": dense_state, "budget_left": budget[0],
-            "check_version": CHECK_VERSION, "decisions": decisions,
+            "check_version": CHECK_VERSION, "decisions": decisions, "started_at": plan_started_at,
             # The meaning-index lookups: how many, total wall time, and how many retries fired
             # (index_dense exposes its retry count; a failed retry shows as refused_because dense_unavailable).
             "dense_calls": dense_calls, "dense_ms": dense_ms,
@@ -938,6 +951,13 @@ async def record_run(conn: Any, *, run_id: str, source: str, plan: Mapping[str, 
         counts["outcomes"] = dict(outcomes)
     if plan.get("error"):
         counts["error"] = str(plan["error"])
+    if started_at is None and plan.get("started_at"):
+        # The distill path passes no start: the plan carries when its checks began (Orion, #4101:
+        # every distill row had started_at NULL, so a window query on it read zero runs).
+        try:
+            started_at = datetime.fromisoformat(str(plan["started_at"]))
+        except ValueError:
+            started_at = None
     await conn.execute(RECORD_RUN_SQL, (
         run_id, source, episode_id, str(plan.get("check_version") or CHECK_VERSION), started_at,
         finished_at or datetime.now(timezone.utc), plan.get("dense"), plan.get("apply") or "refused",

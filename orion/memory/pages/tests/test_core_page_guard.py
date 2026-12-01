@@ -277,3 +277,16 @@ def test_a_corrected_fact_is_not_the_vetoed_claim_and_short_claims_match_only_ex
     kind = Veto(created_at=T0, claim="She is kind.")
     assert veto_check("She is kind to every dog she meets [episode_memory:m1].", [kind]).ok
     assert not veto_check("She is kind [episode_memory:m1].", [kind]).ok
+
+
+
+def test_second_review_edges_empty_claim_short_quote_possessive_and_review_strictness():
+    quote_only = 'Juniper says "the garden is where I think best" [episode_memory:m4].'
+    assert veto_check(quote_only, [Veto(created_at=T0, claim="")]).ok                      # empty claim never gates
+    short_quote = Veto(created_at=T0, claim='She calls it "home".')                         # a 1-word quote is never pinned
+    assert not veto_check('She calls it "home" [episode_memory:m1].', [short_quote]).ok
+    poss = Veto(created_at=T0, claim="Juniper's dog Biscuit naps in the sun.")
+    assert not veto_check("Biscuit naps in the sun on the porch [episode_memory:m1].", [poss]).ok
+    q = Veto(created_at=T0, claim='Juniper says "the garden is where I think best".')
+    assert veto_check(quote_only, [q]).ok                                                   # the fold may keep it
+    assert not veto_check(quote_only, [q], review=True).ok                                  # but it is not an anchor

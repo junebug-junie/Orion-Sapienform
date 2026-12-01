@@ -282,9 +282,11 @@ def _outside_quotes(text: str) -> str:
 
 
 def _claim_words(text: str) -> set[str]:
-    """Content words of a sentence outside its quotes, names left out: a claim veto is about Orion's
-    framing, and Juniper's quoted words stay pinned through it (spec amendment 2026-11-18)."""
-    return _content_words(_outside_quotes(text)) - _SUBJECT_NAMES
+    """Content words of a sentence outside its quotes, names (and "Juniper's") left out: a claim veto
+    is about Orion's framing, and Juniper's quoted words stay pinned through it (spec amendment
+    2026-11-18)."""
+    words = {w[:-2] if w.endswith("'s") else w for w in _content_words(_outside_quotes(text))}
+    return words - _SUBJECT_NAMES
 
 
 def veto_gates(v: Veto) -> bool:
@@ -293,7 +295,10 @@ def veto_gates(v: Veto) -> bool:
     reject every fold. It is still in the prompt; removing her words is what a quote veto is for."""
     if v.quote:
         return True
-    return not (quoted_spans(v.claim) and len(_claim_words(v.claim)) < VETO_MIN_WORDS)
+    if not _norm(v.claim):
+        return False   # an empty claim would match every quote-only sentence
+    pinnable = [q for q in quoted_spans(v.claim) if len(_norm(q).split()) >= PIN_MIN_WORDS]
+    return not (pinnable and len(_claim_words(v.claim)) < VETO_MIN_WORDS)
 
 
 @dataclass
@@ -306,14 +311,19 @@ class VetoCheck:
         return not self.claims and not self.quotes
 
 
-def veto_check(new: str, vetoes: Sequence[Veto]) -> VetoCheck:
-    """Does the new page say a vetoed claim again (SAME_CLAIM_SHARE of its words outside quotes, in
-    any one sentence, whatever it cites), or hold a vetoed quote? A veto attaches to the claim, not
-    to one record, so a claim cannot come back through another record that says the same thing."""
+def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> VetoCheck:
+    """Does the new page say a vetoed claim again, or hold a vetoed quote? A veto attaches to the
+    claim, not to one record, so a claim cannot come back through another record that says the same.
+
+    The rule: one sentence holds VETO_SHARE of the claim's words outside quotes (names left out) and at
+    least VETO_MIN_WORDS of them, whatever it cites; a claim with fewer words matches only the same
+    sentence. ``review`` (the Hub's review check, never the fold): a claim veto that does not gate the
+    fold (``veto_gates``) still matches the same whole sentence, word for word."""
     out = VetoCheck()
     parsed = page_sentences(new)
     sentences = [_claim_words(s.text) for s in parsed]
     bare = [_norm(_outside_quotes(s.text)) for s in parsed]
+    whole = {_norm(s.text) for s in parsed}
     text = render_text(new)
     for i, v in enumerate(vetoes):
         if v.quote:
@@ -321,6 +331,8 @@ def veto_check(new: str, vetoes: Sequence[Veto]) -> VetoCheck:
                 out.quotes.append(i)
             continue
         if not veto_gates(v):
+            if review and _norm(v.claim) and _norm(v.claim) in whole:
+                out.claims.append(i)
             continue
         words = _claim_words(v.claim)
         if len(words) < VETO_MIN_WORDS:

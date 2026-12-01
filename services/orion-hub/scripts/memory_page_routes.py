@@ -196,7 +196,7 @@ async def review_version(slug: str, version: int, request: Request) -> dict[str,
             vetoed_here = await conn.fetchrow(_VERSION_VETOED_SQL, cid, int(version)) is not None
             active = [Veto(created_at=v["created_at"], refs=tuple(v.get("refs") or ()), quote=v.get("quote"),
                            claim=str(v.get("claim") or "")) for v in await conn.fetch(_VETOES_SQL, cid)]
-            if vetoed_here or not veto_check(str(row["content"] or ""), active).ok:
+            if vetoed_here or not veto_check(str(row["content"] or ""), active, review=True).ok:
                 raise HTTPException(status_code=409, detail="version_has_veto")
             await conn.execute(_INSERT_REVIEW_SQL, review_id, cid, int(version))
     except HTTPException:

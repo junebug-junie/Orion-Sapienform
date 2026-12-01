@@ -39,7 +39,9 @@ Pipeline, once per chat turn (PCR continuity phase):
    (``evals/run_lived_memory_replay_eval.py``).
 6. **Rank** (Generative Agents, Park et al. 2023): ``score = logit + W_RECENCY * recency +
    W_IMPORTANCE * importance + W_CORRECTION * is_correction`` (logit units). Fit dominates;
-   recency and importance only order memories that already fit.
+   recency and importance only order memories that already fit. On a present-tense message (no
+   time named, not asking about the past) an ended row never sits above a current row on the same
+   referent (``ended_yield``, issue #3968).
 7. **Re-check and render.** The chosen ids are re-read from Postgres with the serving gate
    (a correction written since the snapshot removes what it corrects), then rendered one line
    each with kind, record id and date.
@@ -329,12 +331,56 @@ def render_line(rec: LivedRecord, tz: str = DEFAULT_TZ) -> str:
     return f"- ({label} · {rec.doc_id} · {when}) {text}"
 
 
+def _ended(rec: LivedRecord, now: datetime) -> bool:
+    """The state the row describes had ended before ``now`` (a replay's ``now`` is its as-of time;
+    the same boundary as the post-recheck replay rule, which keeps a row with ended_at >= as_of current)."""
+    return rec.ended_at is not None and rec.ended_at < now
+
+
+# Issue #3968: a past-tense auxiliary anywhere in the message ("where did Biscuit stay?", "how was the
+# trip?") means the question is not about the present, whoever its subject. Closed-class words only.
+_PAST_AUX = re.compile(r"\b(?:did|was|were|had)(?:n['’]?t)?\b", re.I)
+
+
+def asks_present(message: str, window: TimeWindow | None) -> bool:
+    """No time named and nothing in the past tense: ended rows yield to current ones (#3968)."""
+    return window is None and not asks_about_past(message) and not _PAST_AUX.search(str(message or ""))
+
+
+def ended_yield(kept: Sequence[Scored], *, now: datetime,
+                refs_of: Callable[[str], Iterable[str]]) -> List[Scored]:
+    """Issue #3968: on a present-tense question, an ended row ("away till Friday", now past) never
+    sits above a current row that shares one of its referents (the same trip, place or person). For
+    "where is she now?" the current row is the answer and the ended one is history; both may still
+    be served, the ended one after. An ended row that shares no referent with a current row that
+    fit keeps its place: it may be the only memory of that thing."""
+    current = [(s, set(refs_of(s.rec.doc_id))) for s in kept
+               if not _ended(s.rec, now) and s.rec.invalid_at is None]
+    capped: Dict[int, float] = {}
+    for s in kept:
+        if not _ended(s.rec, now):
+            continue
+        refs = set(refs_of(s.rec.doc_id))
+        rivals = [c.score for c, crefs in current if refs & crefs]
+        if refs and rivals:
+            capped[id(s)] = min(s.score, min(rivals))
+    if not capped:
+        return list(kept)
+    # Ties go to the current row: the ended one sorts after every current rival it shares a referent with.
+    return sorted(kept, key=lambda s: (-capped.get(id(s), s.score), id(s) in capped, s.rec.doc_id))
+
+
 def rank(candidates: Sequence[tuple[LivedRecord, float]], *, min_fit: float, max_lines: int,
-         now: datetime, in_window: Callable[[LivedRecord], bool] | None = None) -> List[Scored]:
+         now: datetime, in_window: Callable[[LivedRecord], bool] | None = None,
+         present: bool = False, refs_of: Callable[[str], Iterable[str]] | None = None) -> List[Scored]:
     """(record, rerank logit) -> the records that clear the bar, best first, at most max_lines.
 
     ``in_window`` (issue #3674): records from the time the message names get ``W_WINDOW``, and when
-    any of them clears the bar, at most ``OUT_OF_WINDOW_LINES`` records from outside it are kept."""
+    any of them clears the bar, at most ``OUT_OF_WINDOW_LINES`` records from outside it are kept.
+
+    ``present`` (issue #3968): the message names no time and does not ask about the past; with
+    ``refs_of`` (doc id -> referent keys), ended rows yield to current rows on the same referent
+    (``ended_yield``) before the cut to ``max_lines``."""
     kept: List[Scored] = []
     for rec, logit in candidates:
         if not math.isfinite(float(logit)):
@@ -357,6 +403,8 @@ def rank(candidates: Sequence[tuple[LivedRecord, float]], *, min_fit: float, max
                 outside += 1
             capped.append(s)
         kept = capped
+    if present and refs_of is not None:
+        kept = ended_yield(kept, now=now, refs_of=refs_of)
     return kept[: max(0, int(max_lines))]
 
 
@@ -989,8 +1037,13 @@ class LivedMemoryRecall:
                 # Unscored candidates (a partial rerank) are left out, like link neighbours below:
                 # nothing reaches the prompt without a fit score unless the whole rerank failed.
                 out.reranked = [(recs[i], float(logits[i])) for i in scored_idx]
+                # Issue #3968: no time named and no question about the past -> a present-tense turn.
+                present = asks_present(query, window)
+                graph = self._graph
+                refs_of = (lambda d: graph.refs_of.get(d, ())) if graph is not None else None
                 chosen = rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=self.cfg.max_lines,
-                              now=ref_now, in_window=in_window)
+                              now=ref_now, in_window=in_window, present=present, refs_of=refs_of)
+                out.debug["present_tense"] = present
                 out.debug["reranked"] = [
                     {"id": r.doc_id, "fit": round(sigmoid(l), 4), "dense": round(dense_best.get(r.doc_id, 0.0), 4),
                      "lexical": round(lexical_best.get(r.doc_id, 0.0), 3), "link": r.doc_id in link_ids}
@@ -1018,6 +1071,10 @@ class LivedMemoryRecall:
                     s.rec = replace(s.rec, ended_at=None)  # a replay: it had not ended yet then
                 s.dense, s.lexical = dense_best.get(s.rec.doc_id), lexical_best.get(s.rec.doc_id)
                 s.link = s.rec.doc_id in link_ids
+            if out.debug.get("present_tense") and self._graph is not None:
+                # The recheck may have learned a row ended since the snapshot (#3968): yield again.
+                g = self._graph
+                chosen = ended_yield(chosen, now=ref_now, refs_of=lambda d: g.refs_of.get(d, ()))
             out.chosen = chosen
             out.lines = [render_line(s.rec, self.cfg.timezone) for s in chosen]
             return out

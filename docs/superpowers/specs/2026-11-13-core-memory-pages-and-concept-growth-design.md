@@ -819,6 +819,16 @@ Follow-up: #3553.
   reads as missing too (a false flag, never a silent loss).
 - **Pins have a budget.** Pinned quotes together stay under 70 words, so they can never crowd a page past
   its word cap. Quotes past it are released and flagged.
+- **Hub page view (#3588, built 2026-12-01).** The "Orion's memory pages" card shows every version with a
+  sentence diff to the previous version or the fixed anchor, each sentence's cites and the guard flags.
+  "Mark reviewed" writes `memory_page_review`: the newest review is the fixed anchor. A version with an
+  active veto cannot be reviewed.
+- **Veto (built 2026-12-01).** "Veto this claim" stores the sentence (cites removed) and its cites in
+  `memory_page_veto`. "Veto quote" stores one quote of Juniper's words. The fold reads every active veto:
+  the prompt lists them, and a page that says a vetoed claim again (60% of its words outside quotes, in
+  any sentence, whatever it cites) or holds a vetoed quote is rejected. A claim veto leaves her quoted
+  words pinned; only a quote veto releases one. Undo sets `revoked_at`. Not built: recall checking hits
+  against vetoes (#4109).
 - **Eval** (`orion/memory/pages/evals/guard_drift.py`, made-up pages): the guard catches 3 of 3 drift
   scenarios with 0 of 3 false flags. A previous-version-only check catches 1 of 3 and false-flags 1 of 3.
 

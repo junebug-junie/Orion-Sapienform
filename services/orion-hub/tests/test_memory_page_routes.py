@@ -21,8 +21,9 @@ for p in (str(REPO_ROOT), str(HUB_ROOT)):
 from scripts import memory_page_routes as mp  # noqa: E402
 
 T0 = datetime(2026, 11, 15, 8, tzinfo=timezone.utc)
-ROWS = [{"version": n, "content": f"Biscuit is her dog, day {n} [episode_memory:m{n}].", "created_at": T0 + timedelta(days=n),
-         "produced_by": "core_page_fold"} for n in (3, 2, 1)]
+ROWS = [{"version": n, "content": f"Biscuit is her dog, day {n} [episode_memory:m{n}]. "
+                                 f'She says "the garden is where I think best" [episode_memory:q{n}].',
+         "created_at": T0 + timedelta(days=n), "produced_by": "core_page_fold"} for n in (3, 2, 1)]
 
 
 def _missing(table):
@@ -37,6 +38,8 @@ class FakeConn:
 
     async def fetch(self, sql, *args):
         self.db.calls.append(sql)
+        if "FROM memory_page_veto" in sql:
+            return [v for v in self.db.vetoes if v["revoked_at"] is None]
         if "memory_page_fold_guard" in sql:
             if not self.db.guard_table:
                 raise _missing("memory_page_fold_guard")
@@ -59,9 +62,23 @@ class FakeConn:
         raise AssertionError(sql)
 
     async def fetchrow(self, sql, *args):
-        return {"?column?": 1} if any(r["version"] == args[1] for r in ROWS) else None
+        if "UPDATE memory_page_veto" in sql:
+            hit = next((v for v in self.db.vetoes if v["veto_id"] == args[0] and v["revoked_at"] is None), None)
+            if hit:
+                hit["revoked_at"] = T0
+            return {"veto_id": args[0]} if hit else None
+        if "FROM memory_page_veto" in sql:
+            return {"?column?": 1} if any(v["version"] == args[1] and v["revoked_at"] is None for v in self.db.vetoes) else None
+        row = next((r for r in ROWS if r["version"] == args[1]), None)
+        if "SELECT content" in sql:
+            return {"content": row["content"]} if row else None
+        return {"?column?": 1} if row else None
 
     async def execute(self, sql, *args):
+        if "INSERT INTO memory_page_veto" in sql:
+            self.db.vetoes.append({"veto_id": args[0], "version": args[2], "sentence_index": args[3], "claim": args[4],
+                                   "refs": args[5], "quote": args[6], "created_at": T0, "revoked_at": None})
+            return
         if not self.db.review_table:
             raise RuntimeError('relation "memory_page_review" does not exist')
         self.db.reviews.append({"version": args[2], "reviewed_at": T0 + timedelta(days=9)})
@@ -72,6 +89,7 @@ class FakePool:
         self.guard_table, self.review_table, self.broken = guard_table, review_table, broken
         self.guards = guards or []
         self.reviews: list[dict] = []
+        self.vetoes: list[dict] = []
         self.calls: list[str] = []
 
     @asynccontextmanager
@@ -132,3 +150,49 @@ def test_review_refuses_unknown_pages_versions_and_the_anchor_page():
         run(mp.review_version("juniper", 2, _req(FakePool(review_table=False))))
     assert e.value.status_code == 503
     assert pool.reviews == []
+
+
+
+# --------------------------------------------------------------------------- vetoes
+
+
+def test_a_veto_stores_the_claim_from_the_stored_page_and_blocks_review():
+    pool = FakePool()
+    out = run(mp.veto_sentence("juniper", 2, mp.VetoIn(sentence_index=0), _req(pool)))
+    assert out["ok"] and out["quote"] is False
+    (veto,) = pool.vetoes
+    assert veto["claim"] == "Biscuit is her dog, day 2." and veto["refs"] == ["episode_memory:m2"] and veto["quote"] is None
+    with pytest.raises(HTTPException) as e:
+        run(mp.review_version("juniper", 2, _req(pool)))
+    assert e.value.status_code == 409 and pool.reviews == []
+    page = run(mp.get_page("juniper", _req(pool)))
+    v2 = page["versions"][1]
+    assert v2["has_veto"] is True and v2["sentences"][0]["veto_id"] == veto["veto_id"]
+    assert page["versions"][2]["sentences"][0]["veto_id"] is None       # other words on v3: not marked
+
+
+def test_a_quote_veto_names_only_a_quote_in_that_sentence():
+    pool = FakePool()
+    run(mp.veto_sentence("juniper", 3, mp.VetoIn(sentence_index=1, quote="The garden is where I think best"), _req(pool)))
+    assert pool.vetoes[0]["quote"] == "the garden is where I think best"
+    page = run(mp.get_page("juniper", _req(pool)))
+    marks = [v["sentences"][1]["vetoed_quotes"] for v in page["versions"]]
+    assert all(m and m[0]["quote"] == "the garden is where I think best" for m in marks)   # every version that holds it
+    assert page["versions"][2]["sentences"][1]["veto_id"] is None                         # the claim itself stands
+    with pytest.raises(HTTPException) as e:
+        run(mp.veto_sentence("juniper", 3, mp.VetoIn(sentence_index=0, quote="the garden is where I think best"), _req(pool)))
+    assert e.value.status_code == 400
+
+
+def test_veto_refuses_unknown_versions_sentences_and_the_anchor_page_and_undo_works():
+    pool = FakePool()
+    for slug, version, idx, code in (("juniper", 99, 0, 404), ("juniper", 2, 7, 404), ("anchor", 1, 0, 400)):
+        with pytest.raises(HTTPException) as e:
+            run(mp.veto_sentence(slug, version, mp.VetoIn(sentence_index=idx), _req(pool)))
+        assert e.value.status_code == code
+    out = run(mp.veto_sentence("juniper", 2, mp.VetoIn(sentence_index=0), _req(pool)))
+    assert run(mp.revoke_veto("juniper", out["veto_id"], _req(pool)))["ok"]
+    with pytest.raises(HTTPException) as e:
+        run(mp.revoke_veto("juniper", out["veto_id"], _req(pool)))
+    assert e.value.status_code == 404
+    assert run(mp.review_version("juniper", 2, _req(pool)))["ok"]        # no active veto: reviewable again

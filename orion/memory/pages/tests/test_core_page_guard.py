@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from orion.memory.pages.guard import (
     ANCHOR_FIRST, ANCHOR_REVIEWED, EPOCH, FLAG_CITE_LOSS, FLAG_CLAIMS_MISSING, FLAG_LARGE_REWRITE,
     FLAG_QUOTE_RELEASED, FLAG_STEADY_SHRINK, PageVersion, RecordState, Veto, guard_report, page_refs,
-    page_sentences, pin_check, pin_note, pins_for, rolling_anchor,
+    page_sentences, pin_check, pin_note, pins_for, rolling_anchor, veto_check, veto_note, veto_retry_note,
 )
 from orion.memory.pages.guard_sql import guard_row, ids_by_kind, records_from_rows
 
@@ -224,3 +224,31 @@ def test_only_uuid_ids_are_queried_for_uuid_kinds():
     refs = [good, "episode_memory:m1", "person_fact:f1"]
     assert ids_by_kind(refs, queryable=True) == {"episode_memory": [good.split(":")[1]], "person_fact": ["f1"]}
     assert records_from_rows(refs, [])["episode_memory:m1"].gone_at == EPOCH
+
+
+
+# --------------------------------------------------------------------------- vetoes (#3588)
+
+DOG_VETO = Veto(created_at=T0, refs=("episode_memory:m1",), claim="Biscuit is her dog, a small terrier who naps in the sun.")
+
+
+def test_a_vetoed_claim_cannot_come_back_through_another_record():
+    again = [S_PRON, "Biscuit is her dog, a small terrier who naps in the sun [episode_memory:m9]."] + FULL[2:]
+    check = veto_check(" ".join(again), [DOG_VETO])
+    assert check.claims == [0] and not check.ok
+    assert veto_check(" ".join([S_PRON] + FULL[2:]), [DOG_VETO]).ok
+
+
+def test_a_claim_veto_ignores_her_quoted_words_and_a_quote_veto_catches_them():
+    claim = Veto(created_at=T0, refs=("episode_memory:m4",), claim='She once told me "the garden is where I think best".')
+    kept_quote = 'Juniper says "the garden is where I think best" about her mornings outside [episode_memory:m4].'
+    assert veto_check(kept_quote, [claim]).ok                       # her words stay; Orion's framing changed
+    quote = Veto(created_at=T0, quote="the garden is where I think best", claim=S_QUOTE)
+    assert veto_check(kept_quote, [quote]).quotes == [0]
+
+
+def test_veto_note_lists_claims_and_quotes_and_the_retry_names_only_a_count():
+    note = veto_note([DOG_VETO, Veto(created_at=T0, quote="the garden is where I think best", claim="x")])
+    assert "Biscuit is her dog" in note and '"the garden is where I think best"' in note
+    assert veto_note([]) is None
+    assert "2 thing(s)" in veto_retry_note(2) and "Biscuit" not in veto_retry_note(2)

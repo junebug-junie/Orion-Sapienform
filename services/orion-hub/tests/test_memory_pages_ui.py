@@ -40,7 +40,8 @@ def test_routes_are_mounted_on_the_hub_app() -> None:
     assert "from scripts.memory_page_routes import router as memory_page_router" in main
     assert "app.include_router(memory_page_router)" in main
     assert {r.path for r in mp.router.routes} == {
-        "/api/memory-pages", "/api/memory-pages/{slug}", "/api/memory-pages/{slug}/versions/{version}/review"}
+        "/api/memory-pages", "/api/memory-pages/{slug}", "/api/memory-pages/{slug}/versions/{version}/review",
+        "/api/memory-pages/{slug}/versions/{version}/veto", "/api/memory-pages/{slug}/vetoes/{veto_id}/revoke"}
 
 
 def test_template_mounts_the_card_after_people_and_loads_the_script() -> None:
@@ -182,3 +183,97 @@ def test_helpers() -> None:
     assert got[4] == "1 added, 2 removed, 3 re-cited, 4 unchanged"
     assert got[5] == "Reviewed before: make it the anchor again" and got[6] == "I read this version: mark it reviewed"
     assert got[7] == "This version is older than the anchor (v3)."
+
+
+
+# --------------------------------------------------------------------------- vetoes
+
+
+def _veto_payloads() -> list:
+    rows = [{"version": n, "content": c, "created_at": T0 + timedelta(days=n), "produced_by": "core_page_fold"}
+            for n, c in ((1, V1), (2, V2), (3, V3))]
+    claim = {"veto_id": "vt-claim", "version": 3, "sentence_index": 0, "claim": "Juniper uses she/her.", "quote": None,
+             "created_at": T0}
+    quote = {"veto_id": "vt-quote", "version": 2, "sentence_index": 2, "claim": "x",
+             "quote": "the garden is where I think best", "created_at": T0}
+    out = []
+    for vetoes in ([], [claim], [claim, quote]):
+        view = page_view("juniper", rows, vetoes=vetoes)
+        view.update(ok=True, notes=[])
+        out.append(json.loads(json.dumps(view)))
+    return out
+
+
+VETO_DRIVER = r"""
+__DOM__
+const PAGES = __PAGES__;
+const posts = [];
+let active = 0;
+const fetchFn = async (url, init) => {
+  if (init && init.method === "POST") {
+    posts.push({url, body: init.body ? JSON.parse(init.body) : null});
+    if (url.endsWith("/veto")) active += 1;
+    if (url.endsWith("/revoke")) active -= 1;
+    return {ok: true, status: 200, json: async () => ({ok: true})};
+  }
+  if (url === "/api/memory-pages") return {ok: true, status: 200, json: async () => ({ok: true, notes: [], pages: [
+    {slug: "juniper", concept_id: "page:juniper", versions: 3, latest_version: 3, latest_flags: [], reviewable: true}]})};
+  if (url === "/api/memory-pages/juniper") return {ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(PAGES[active]))};
+  return {ok: false, status: 404, json: async () => ({})};
+};
+const api = require(__JS__);
+const tick = () => new Promise(r => setTimeout(r, 0));
+(async () => {
+  const ui = api.mount(doc, fetchFn);
+  await tick(); await tick();
+  await ids.memoryPagesTabs.children[0].handlers.click();
+  await tick();
+  const detail = () => all(ids.memoryPagesDetail);
+  const act = (a) => detail().filter(n => n.dataset.action === a);
+  const out = {};
+  out.vetoButtons = act("veto").map(b => b.dataset.index);
+  out.reviewBefore = act("review")[0].textContent;
+  await act("veto")[0].handlers.click();
+  await tick();
+  out.post1 = posts[0];
+  out.open = ui.state.version;
+  out.vetoed = detail().filter(n => n.textContent === "vetoed").length;
+  out.undo = act("revoke").map(b => b.dataset.vetoId);
+  const review = act("review")[0];
+  out.reviewAfter = [review.textContent, review.disabled];
+  await ids.memoryPagesVersions.children[1].handlers.click();
+  const vq = act("veto-quote");
+  out.quoteButtons = vq.map(b => b.textContent);
+  await vq[0].handlers.click();
+  await tick();
+  out.post2 = posts[1];
+  out.quoteVetoed = detail().filter(n => n.textContent === "quote vetoed").length;
+  const undoQuote = act("revoke").find(b => b.dataset.vetoId === "vt-quote");
+  await undoQuote.handlers.click();
+  await tick();
+  out.post3 = posts[2];
+  process.stdout.write(JSON.stringify(out));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+def test_veto_claim_veto_quote_and_undo_interaction() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    dom = DRIVER.split("const PAGE = __PAGE__;")[0]
+    script = (VETO_DRIVER.replace("__DOM__", dom).replace("__PAGES__", json.dumps(_veto_payloads()))
+              .replace("__JS__", json.dumps(str(JS))))
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert out["vetoButtons"] == ["0", "1", "2"]                       # one per shown sentence of v3
+    assert out["reviewBefore"].startswith("I read this version")
+    assert out["post1"] == {"url": "/api/memory-pages/juniper/versions/3/veto", "body": {"sentence_index": 0}}
+    assert out["open"] == 3 and out["vetoed"] == 1 and out["undo"] == ["vt-claim"]
+    assert out["reviewAfter"] == ["Has a veto: it cannot be the anchor", True]
+    assert out["quoteButtons"] == ["Veto quote “the garden is where I think best”"]
+    assert out["post2"] == {"url": "/api/memory-pages/juniper/versions/2/veto",
+                            "body": {"sentence_index": 2, "quote": "the garden is where I think best"}}
+    assert out["quoteVetoed"] == 1
+    assert out["post3"] == {"url": "/api/memory-pages/juniper/vetoes/vt-quote/revoke", "body": None}

@@ -5,7 +5,9 @@
   // GET /api/memory-pages/<slug> (scripts/memory_page_routes.py). Opening a version shows its
   // sentences with their cites, a diff to the previous version or to the fixed anchor (toggle),
   // and the flattening guard's flags (issue #3553). "Mark reviewed" tells the next fold this
-  // version is the one to measure drift against.
+  // version is the one to measure drift against. "Veto" rejects one sentence's claim (or one quote
+  // of her words in it); the next fold must not say it again in any words. A vetoed version cannot
+  // be marked reviewed.
   //
   // Rendered with textContent only, never innerHTML: page text comes from the database.
 
@@ -61,10 +63,13 @@
   function diffRows(version, mode) {
     const ops = mode === "anchor" ? version.diff_anchor : version.diff_prev;
     if (!ops) {
-      return (version.sentences || []).map(function (s) { return { op: "same", text: s.text, refs: s.refs || [] }; });
+      return (version.sentences || []).map(function (s) {
+        return { op: "same", text: s.text, refs: s.refs || [], index: s.index };
+      });
     }
     return ops.map(function (o) {
-      return { op: o.op, text: o.text, refs: o.refs || [], refsBefore: o.refs_before || null };
+      return { op: o.op, text: o.text, refs: o.refs || [], refsBefore: o.refs_before || null,
+               index: o.index === undefined ? null : o.index };
     });
   }
 
@@ -91,12 +96,66 @@
     return "I read this version: mark it reviewed";
   }
 
+  function vetoRequest(slug, version, index, quote) {
+    const body = { sentence_index: Number(index) };
+    if (quote) body.quote = String(quote);
+    return { url: "/api/memory-pages/" + encodeURIComponent(slug) + "/versions/" + Number(version) + "/veto",
+             method: "POST", body: body };
+  }
+
+  function revokeRequest(slug, vetoId) {
+    return { url: "/api/memory-pages/" + encodeURIComponent(slug) + "/vetoes/" + encodeURIComponent(vetoId) + "/revoke",
+             method: "POST" };
+  }
+
+  function smallButton(doc, text, cls) {
+    return el(doc, "button", "ml-2 px-1 rounded border text-[11px] " + (cls || "border-gray-700 text-gray-400"), text);
+  }
+
+  // The veto controls for one shown sentence (not for a removed one: it is no longer on the page).
+  function vetoControls(doc, sentence, actions) {
+    const box = el(doc, "span", "");
+    if (!sentence || !actions) return box;
+    if (sentence.veto_id) {
+      box.appendChild(el(doc, "span", "ml-2 text-[11px] text-rose-400", "vetoed"));
+      const undo = smallButton(doc, "Undo");
+      undo.dataset.action = "revoke";
+      undo.dataset.vetoId = sentence.veto_id;
+      undo.addEventListener("click", function () { return actions.revoke(sentence.veto_id); });
+      box.appendChild(undo);
+    } else {
+      const veto = smallButton(doc, "Veto this claim", "border-rose-800 text-rose-300");
+      veto.dataset.action = "veto";
+      veto.dataset.index = String(sentence.index);
+      veto.addEventListener("click", function () { return actions.veto(sentence.index, null); });
+      box.appendChild(veto);
+    }
+    (sentence.quotes || []).forEach(function (q) {
+      const done = (sentence.vetoed_quotes || []).find(function (x) { return x.quote === q; });
+      if (done) {
+        box.appendChild(el(doc, "span", "ml-2 text-[11px] text-rose-400", "quote vetoed"));
+        const undoQ = smallButton(doc, "Undo");
+        undoQ.dataset.action = "revoke";
+        undoQ.dataset.vetoId = done.veto_id;
+        undoQ.addEventListener("click", function () { return actions.revoke(done.veto_id); });
+        box.appendChild(undoQ);
+      } else {
+        const vq = smallButton(doc, "Veto quote “" + q + "”", "border-rose-800 text-rose-300");
+        vq.dataset.action = "veto-quote";
+        vq.dataset.index = String(sentence.index);
+        vq.addEventListener("click", function () { return actions.veto(sentence.index, q); });
+        box.appendChild(vq);
+      }
+    });
+    return box;
+  }
+
   function reviewRequest(slug, version) {
     return { url: "/api/memory-pages/" + encodeURIComponent(slug) + "/versions/" + Number(version) + "/review",
              method: "POST" };
   }
 
-  function renderDiff(doc, version, mode) {
+  function renderDiff(doc, version, mode, actions) {
     const box = el(doc, "div", "space-y-1");
     box.dataset.diffMode = mode;
     diffRows(version, mode).forEach(function (row) {
@@ -104,6 +163,9 @@
       line.dataset.op = row.op;
       line.appendChild(el(doc, "span", "font-mono text-gray-500 mr-1", OP_MARK[row.op] || " "));
       line.appendChild(el(doc, "span", "", row.text));
+      if (row.op !== "removed" && row.index !== null && row.index !== undefined) {
+        line.appendChild(vetoControls(doc, (version.sentences || [])[row.index], actions));
+      }
       const cites = el(doc, "div", "text-[11px] text-gray-500 font-mono ml-4");
       let refsText = row.refs.length ? "cites: " + row.refs.map(shortRef).join(", ") : "no cites";
       if (row.refsBefore) refsText += "  (was: " + row.refsBefore.map(shortRef).join(", ") + ")";
@@ -216,16 +278,52 @@
       const counts = state.mode === "anchor" ? v.diff_anchor_counts : v.diff_prev_counts;
       detail.appendChild(el(doc, "div", "text-[11px] text-gray-500 mb-1",
         counts ? countsLine(counts) : noDiffLine(v, page, state.mode)));
-      detail.appendChild(renderDiff(doc, v, state.mode));
+      detail.appendChild(renderDiff(doc, v, state.mode, page.reviewable ? {
+        veto: function (index, quote) { return veto(v.version, index, quote); },
+        revoke: function (vetoId) { return revoke(vetoId); },
+      } : null));
       detail.appendChild(renderGuard(doc, v));
       if (page.reviewable) {
         const review = el(doc, "button", "mt-2 px-2 py-1 rounded border border-emerald-700 text-xs text-emerald-300",
           reviewLabel(v));
         review.dataset.action = "review";
-        review.disabled = !!v.is_anchor && page.fixed_anchor_kind === "reviewed";
+        review.disabled = (!!v.is_anchor && page.fixed_anchor_kind === "reviewed") || !!v.has_veto;
+        if (v.has_veto) review.textContent = "Has a veto: it cannot be the anchor";
         review.addEventListener("click", function () { markReviewed(v.version); });
         detail.appendChild(review);
       }
+    }
+
+    async function post(req, keepVersion) {
+      let ok = false;
+      try {
+        const init = { method: req.method };
+        if (req.body) {
+          init.headers = { "Content-Type": "application/json" };
+          init.body = JSON.stringify(req.body);
+        }
+        const resp = await fetchFn(req.url, init);
+        ok = !!(resp && resp.ok);
+      } catch (_e) {
+        ok = false;
+      }
+      if (!ok) {
+        status.textContent = "That did not save. Please try again.";
+        return false;
+      }
+      await loadPage(state.slug, keepVersion);
+      return true;
+    }
+
+    async function veto(version, index, quote) {
+      const ask = quote ? "Veto this quote of your words? The next fold will leave it out." :
+        "Veto this claim? The next fold will not say it again, in any words.";
+      if (typeof global.confirm === "function" && !global.confirm(ask)) return false;
+      return post(vetoRequest(state.slug, version, index, quote), version);
+    }
+
+    async function revoke(vetoId) {
+      return post(revokeRequest(state.slug, vetoId), state.version);
     }
 
     async function markReviewed(version) {
@@ -246,12 +344,12 @@
 
     loadList();
     return { loadList: loadList, loadPage: loadPage, openVersion: openVersion, markReviewed: markReviewed,
-             state: state };
+             veto: veto, revoke: revoke, state: state };
   }
 
   const api = { flagText: flagText, shortRef: shortRef, versionLine: versionLine, diffRows: diffRows,
                 countsLine: countsLine, reviewRequest: reviewRequest, reviewLabel: reviewLabel,
-                noDiffLine: noDiffLine, mount: mount };
+                noDiffLine: noDiffLine, vetoRequest: vetoRequest, revokeRequest: revokeRequest, mount: mount };
   global.OrionMemoryPages = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined" && typeof global.fetch === "function") {

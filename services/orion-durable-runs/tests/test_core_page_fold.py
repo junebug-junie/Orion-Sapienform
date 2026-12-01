@@ -40,10 +40,11 @@ def settings(**kw):
 
 class FakePool:
     def __init__(self, *, current=None, newest=NOW - timedelta(hours=2), top=0, history=None, reviewed=None,
-                 records=None, guard_fails=False, review_table=True):
+                 records=None, guard_fails=False, review_table=True, vetoes=None, veto_table=True):
         self.current, self.newest, self.top = current, newest, top
         self.history = history if history is not None else ([current] if current else [])
         self.reviewed, self.records, self.guard_fails, self.review_table = reviewed, records or [], guard_fails, review_table
+        self.vetoes, self.veto_table = vetoes or [], veto_table
         self.guard_rows: list[dict] = []
         self.rollbacks = 0
 
@@ -66,6 +67,12 @@ class FakePool:
                 pool.rollbacks += 1
 
             async def execute(self, sql, params=None):
+                if "FROM memory_page_veto" in sql:
+                    if not pool.veto_table:
+                        from psycopg.errors import UndefinedTable
+
+                        raise UndefinedTable('relation "memory_page_veto" does not exist')
+                    return Cur(list(pool.vetoes))
                 if "INSERT INTO memory_page_fold_guard" in sql:
                     pool.guard_rows.append(dict(params))
                     return Cur([])
@@ -404,6 +411,8 @@ class OriginPool:
                     return Cur([{"v": pool.top}])
                 if "FROM self_concept_history" in sql:
                     return Cur([])
+                if "FROM memory_page_veto" in sql:
+                    return Cur([])
                 raise AssertionError(sql)
 
         yield Conn()
@@ -655,3 +664,33 @@ def test_a_dry_run_reports_flags_and_writes_no_guard_row():
     pool = FakePool()
     result = Harness(pool=pool).tick(dry_run=True)
     assert result.decision == "would_write" and result.guard is not None and pool.guard_rows == []
+
+
+
+# --------------------------------------------------------------------------- vetoes (#3588)
+
+DOG_VETO_ROW = {"created_at": OLD, "refs": ["episode_memory:m-biscuit"], "quote": None, "claim": "Our Biscuit is a dog."}
+
+
+def test_a_fold_that_says_a_vetoed_claim_again_is_rejected_and_the_prompt_names_it():
+    pool = FakePool(vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool)                                   # GOOD still says "Our Biscuit is a dog [S3]."
+    result = h.tick()
+    assert result.decision == "rejected" and h.published == [] and result.vetoes == 1
+    assert result.errors == ["vetoed_claim_returned: 1", "vetoed_quote_returned: 0"]
+    assert "Juniper vetoed these claims" in h.calls[0] and "- Our Biscuit is a dog." in h.calls[0]
+    h.folder._folded_on = None
+    h.tick()
+    assert "said 1 thing(s) Juniper vetoed" in h.calls[1]
+
+
+def test_a_fold_that_honors_the_veto_is_published():
+    honest = "Juniper uses she/her [S1]. She lives in Millbrook, Vermont [S2]. Juniper told me Biscuit naps a lot [S3]."
+    h = Harness(pool=FakePool(vetoes=[DOG_VETO_ROW]), answer=honest)
+    assert h.tick().decision == "folded"
+
+
+def test_no_veto_table_yet_means_no_vetoes():
+    h = Harness(pool=FakePool(veto_table=False))
+    result = h.tick()
+    assert result.decision == "folded" and result.vetoes == 0 and "vetoed" not in h.calls[0]

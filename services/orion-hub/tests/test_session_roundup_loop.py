@@ -419,11 +419,23 @@ def test_durable_runs_down_waits_and_a_refused_run_counts_as_a_failure(mode, mon
         tid = (await send_pr(w))["thread"]["thread_id"]
         w.clock.to_next_hour()
         w.durable.down = True
+        # Down before a round starts: no id can be proven unused, so nothing is marked.
+        assert (await w.loop.tick())["for"] == "durable_runs:id_check"
+        thread, _ = await state(w, tid)
+        assert thread["status"] == "held" and thread["roundup_failures"] == 0
+        # Down between the mark and the submit: the round waits, and is submitted again next tick.
+        w.durable.down = False
+        real_submit = w.durable.submit
+
+        async def submit_down(request_json):
+            raise RuntimeError("durable runs unreachable")
+
+        w.durable.submit = submit_down
         assert (await w.loop.tick())["for"].startswith("durable_runs")
         assert (await w.loop.tick())["for"].startswith("durable_runs")
         thread, _ = await state(w, tid)
         assert thread["status"] == "reading" and thread["roundup_failures"] == 0
-        w.durable.down, w.durable.refuse_with = False, 422   # e.g. durable-runs older than this workflow
+        w.durable.submit, w.durable.refuse_with = real_submit, 422   # e.g. durable-runs older than this workflow
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_refused:http_422"
         thread, _ = await state(w, tid)
@@ -631,16 +643,19 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
             ids.append((await send_pr(w, pr=30 + i, branch=f"feat/{i}", spec="s" * 2400))["thread"]["thread_id"])
             w.clock.advance(seconds=1)
         w.clock.to_next_hour()
-        w.durable.replies = [answer((ids[0], "1. q0?"), (ids[1], "1. q1?")), answer((ids[2], "1. q2?"))]
         with caplog.at_level("INFO", logger="orion-hub.session_threads"):
             tick = await w.loop.tick()
         assert w.durable.submits[0]["thread_ids"] == ids[:2] and tick["left_held"] == [ids[2]]
         assert len(w.durable.submits[0]["prompt"]) <= 9300
         assert any("session_roundup_left_held" in r.message and ids[2] in r.message for r in caplog.records)
-        assert [(await state(w, t))[0]["status"] for t in ids] == ["asked", "asked", "held"]
-        w.clock.to_next_hour()
-        await w.loop.tick()
-        assert w.durable.submits[1]["thread_ids"] == [ids[2]] and (await state(w, ids[2]))[0]["status"] == "asked"
+        assert [(await state(w, t))[0]["status"] for t in ids] == ["reading", "reading", "held"]
+        # The round ends: its seat frees, and the waiting thread gets the next round at once.
+        w.durable.finish(tick["started"], answer((ids[0], "1. q0?"), (ids[1], "1. q1?")))
+        w.durable.replies = [answer((ids[2], "1. q2?"))]
+        tick = await w.loop.tick()
+        assert tick["applied"] and tick["left_held"] == []
+        assert w.durable.submits[1]["thread_ids"] == [ids[2]]
+        assert [(await state(w, t))[0]["status"] for t in ids] == ["asked", "asked", "asked"]
 
     # One round at a time: the third thread waits for a later round (with more rounds it gets its own, see
     # test_parallel_rounds_take_disjoint_threads_and_respect_the_cap).
@@ -1600,3 +1615,37 @@ def test_roundup_run_ids_per_slot_parse_back_to_their_bucket():
         assert session_roundup_bucket(bad) is None
     with pytest.raises(ValueError):
         session_roundup_run_id(b, 0)
+
+
+def test_a_round_id_kept_only_on_turns_or_only_in_durable_runs_is_never_reused(monkeypatch):
+    async def scenario(w):
+        bucket = None
+        ids = await _send_many(w, 2)
+        w.clock.to_next_hour()
+        from orion.schemas.session_roundup_run import session_roundup_run_id
+
+        bucket = core.bucket_start(w.clock.now, 3600)
+        # Slot 1's id survives only on a turn (its thread moved on); slot 2's only as a run in durable-runs.
+        w.store._add_turn(ids[0], "hub", "old round line", roundup_id=session_roundup_run_id(bucket, 1))
+        w.durable.runs[session_roundup_run_id(bucket, 2)] = {"status": "completed",
+                                                           "harness_steps": {"turn": {"text": "old reply"}}}
+        tick = await w.loop.tick()
+        assert tick["started_rounds"] == [session_roundup_run_id(bucket, 3), session_roundup_run_id(bucket, 4)]
+        assert [s["thread_ids"] for s in w.durable.submits] == [[ids[0]], [ids[1]]]
+
+    run("fake", monkeypatch, scenario, prompt_max_chars=9300)
+
+
+def test_durable_runs_down_starts_no_round(monkeypatch):
+    async def scenario(w):
+        ids = await _send_many(w, 1)
+        w.clock.to_next_hour()
+        w.durable.down = True
+        tick = await w.loop.tick()
+        assert tick["for"] == "durable_runs:id_check" and "started_rounds" not in tick
+        assert w.durable.submits == [] and (await state(w, ids[0]))[0]["status"] == "held"
+        assert tick["left_held"] == ids
+        w.durable.down = False
+        assert (await w.loop.tick())["started_rounds"]
+
+    run("fake", monkeypatch, scenario)

@@ -593,8 +593,9 @@ admitted failure end the run.
 ### Session round-up runs (`session_roundup.orion_turn`, 2026-11-15)
 
 Orion's hourly read of the messages coding sessions sent (Hub: `scripts/session_roundup_loop.py`, design
-`docs/superpowers/specs/2026-11-15-session-threads-design.md`). One run per hour at most, run id
-`session-roundup-<utc hour>`, submitted by Hub only when a thread is held. It is the single-step harness graph
+`docs/superpowers/specs/2026-11-15-session-threads-design.md`). Run id `session-roundup-<utc bucket start>` for a
+bucket's first round and `session-roundup-<utc bucket start>-r<k>` for its k-th (2026-12-01: Hub runs up to
+`HUB_SESSION_ROUNDUP_MAX_CONCURRENT` rounds at once, each with its own threads), submitted by Hub only when a thread is held. It is the single-step harness graph
 (`app/harness_smoke_graph.py` `build_session_roundup_graph`): one turn in the round's own session
 (`orion_<run id>`), lookup not required (the spec text is in the prompt). Hub reads the reply from
 `GET /runs/{run_id}` (`harness_steps.turn.text`). A failed attempt is retried by the shared policy. A cut-short

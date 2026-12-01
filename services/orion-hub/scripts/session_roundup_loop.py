@@ -648,7 +648,7 @@ class SessionRoundupLoop:
         self.enabled = enabled
         # The most rounds in flight at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT). Each round holds one agent-class
         # GPU lease; rounds past the free seats wait in the GPU pool's queue.
-        self.max_concurrent = max(1, int(max_concurrent))
+        self.max_concurrent = min(8, max(1, int(max_concurrent)))
         # scripts/session_pr_backfill.PrBackfill: opens the thread a PR's hook never delivered (issue #4062).
         self._backfill = backfill
         self._pool_provider = pool_provider
@@ -821,8 +821,15 @@ class SessionRoundupLoop:
         if self._lock.locked():
             self.last_tick = {"at": self._clock().isoformat(), "skipped": "busy"}
             return self.last_tick
+        began = self._clock()
         async with self._lock:
             result = await self._tick(pool)
+        took = (self._clock() - began).total_seconds()
+        if took > self.tick_sec:
+            # Every round in flight is polled, and every finished one applied (PR comments), under one lock: a tick
+            # longer than the tick interval makes the next one skip as busy. Seen, not hidden.
+            logger.warning("session_roundup_tick_slow took=%.1fs tick_sec=%s rounds=%s", took, self.tick_sec,
+                           len(result.get("rounds") or []))
         if self._backfill is not None:
             # After the round's step and outside its lock (GitHub reads take seconds; intake takes no lock).
             # A PR found now waits for the next bucket like any new message.
@@ -875,9 +882,11 @@ class SessionRoundupLoop:
         # Up to max_concurrent rounds at once, each with the oldest threads that fit its prompt. A thread in a
         # round is ``reading``, so it is never selected for a second round while the first is in flight.
         while due and len(in_flight) < self.max_concurrent:
-            while await roundup_exists(pool, session_roundup_run_id(start, slot)):
-                slot += 1
-            roundup_id = session_roundup_run_id(start, slot)
+            free = await self._free_roundup_id(pool, start, slot)
+            if free is None:
+                results.append({"waiting": "new_round", "for": "durable_runs:id_check"})
+                break   # durable-runs did not answer: an id cannot be proven unused, so no new round
+            roundup_id, slot = free[0], free[1] + 1
             selection = core.select_for_prompt(due, budget_chars=self.budget_chars, nonce=fence_nonce(roundup_id))
             if not selection.sections:
                 logger.warning("session_roundup_nothing_fits roundup=%s due=%s budget=%s", roundup_id, len(due),
@@ -887,27 +896,49 @@ class SessionRoundupLoop:
             chosen = set(selection.thread_ids)
             await mark_round(pool, roundup_id, selection.thread_ids,
                              [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
-            in_flight.append(roundup_id)
             due = [c for c in due if c[0]["thread_id"] not in chosen]
-            logger.info("session_roundup_started roundup=%s threads=%s left_held=%s in_flight=%s", roundup_id,
-                        len(chosen), len(due), len(in_flight))
-            result = {"started": roundup_id, "left_held": [c[0]["thread_id"] for c in due],
-                      **await self._submit(pool, roundup_id)}
+            logger.info("session_roundup_started roundup=%s threads=%s waiting=%s", roundup_id, len(chosen), len(due))
+            result = {"started": roundup_id, **await self._submit(pool, roundup_id)}
             results.append(result)
+            # Counted from the store: a round _submit ended at once (refused, nothing left) holds no seat.
+            in_flight = await self._in_flight(pool)
             if str(result.get("for") or "").startswith("durable_runs"):
                 break   # durable-runs is not answering: no more rounds this tick
-        if due:
-            # Threads no round could take this tick (the cap, or durable-runs down): read by a later round.
-            prs = {c[0]["thread_id"]: c[0].get("pr_number") for c in due}
-            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s", ",".join(prs),
-                        ",".join(str(p) for p in prs.values() if p) or "-", len(in_flight))
-        return self._tick_result(results, in_flight, {})
+        # Threads due this tick that no round took (the cap, a prompt that could not hold them, durable-runs down):
+        # still held, read by a later round. Named, so a late review is traceable.
+        due_ids = {c[0]["thread_id"]: c[0].get("pr_number") for c in fresh}
+        left = [t for t in await threads_with_status(pool, core.STATUS_HELD) if t["thread_id"] in due_ids]
+        if left:
+            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s",
+                        ",".join(t["thread_id"] for t in left),
+                        ",".join(str(t["pr_number"]) for t in left if t.get("pr_number")) or "-", len(in_flight))
+        out = self._tick_result(results, in_flight, {} if results else {"skipped": "nothing_started"})
+        out["left_held"] = [t["thread_id"] for t in left]
+        return out
+
+    async def _free_roundup_id(self, pool, start: datetime, slot: int) -> Optional[Tuple[str, int]]:
+        """The first round-up id of this bucket, from ``slot`` on, that was never used: not on a thread or a turn
+        (``roundup_exists``) and not a run durable-runs has. The second check matters when a round's id left the
+        store (every thread released before its prompt was rebuilt) while its run exists: a 409 on that id would
+        adopt the old run's reply for new threads. None: durable-runs could not be asked."""
+        from orion.schemas.session_roundup_run import session_roundup_run_id
+
+        while True:
+            roundup_id = session_roundup_run_id(start, slot)
+            if not await roundup_exists(pool, roundup_id):
+                try:
+                    if await self._durable.get_run(roundup_id) is None:
+                        return roundup_id, slot
+                except Exception as exc:  # noqa: BLE001 -- durable-runs down: start nothing this tick
+                    logger.warning("session_roundup_id_check_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
+                    return None
+            slot += 1
 
     def _tick_result(self, results: List[Dict[str, Any]], in_flight: Sequence[str],
                      idle: Dict[str, Any]) -> Dict[str, Any]:
         """One tick's summary: the FIRST step taken (a round polled or started), every step under ``rounds``,
         and the rounds in flight. No step taken: ``idle`` (why nothing started)."""
-        base = {**results[0], "rounds": results} if results else dict(idle)
+        base = {**results[0], "rounds": results, **({"idle": idle} if idle else {})} if results else dict(idle)
         started = [r["started"] for r in results if r.get("started")]
         if started:
             base["started_rounds"] = started

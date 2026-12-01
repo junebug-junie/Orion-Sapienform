@@ -681,8 +681,11 @@ class SessionRoundupLoop:
     async def intake(self, *, session_id: str, title: str, body: str, spec: Sequence[Dict[str, str]] = (),
                      session_name: Optional[str] = None, worktree: Optional[str] = None, branch: Optional[str] = None,
                      pr_number: Optional[int] = None, pr_url: Optional[str] = None,
-                     thread_id: Optional[str] = None, waiver: bool = False) -> Optional[Dict[str, Any]]:
-        """Store one session message with Hub's receipt and show both. None: ``thread_id`` unknown.
+                     thread_id: Optional[str] = None, waiver: bool = False,
+                     create_only: bool = False) -> Optional[Dict[str, Any]]:
+        """Store one session message with Hub's receipt and show both. None: ``thread_id`` unknown, or
+        (``create_only``) the pull request already has a thread: the sweep never writes onto a thread
+        another sender made while it was fetching the diff (the store's upsert would overwrite its session).
         ``waiver``: the draft gate's record that Orion's review was waived (``meta.waiver``).
         Raises ``ValueError`` for a message with nothing in it. No GPU, no model."""
         pool = self._pool_provider()
@@ -728,6 +731,8 @@ class SessionRoundupLoop:
         before = await intake_precheck(pool, thread_id=thread_id, source_ref=source_ref)
         existing = before["thread"]
         if thread_id and existing is None:
+            return None
+        if create_only and existing is not None:
             return None
         now = self._clock()
         next_at = core.next_roundup_at(now, self.interval_sec)
@@ -832,13 +837,17 @@ class SessionRoundupLoop:
                     + ("Its diff is attached." if diff else f"Its diff could not be attached; read it with your tools: gh pr diff {number}.")
                     + "\n\nPull request description:\n" + (pull.get("body") or "(none)").strip())
             try:
-                await self.intake(session_id="hub-sweep", title=pull["title"] or f"PR #{number}", body=note,
+                sent_now = await self.intake(session_id="hub-sweep", title=pull["title"] or f"PR #{number}", body=note,
                                   spec=[{"path": "pull request diff", "text": diff, "kind": core.ATTACHMENT_DIFF}] if diff else [],
-                                  branch=pull.get("branch") or None, pr_number=number, pr_url=pull.get("url") or None)
+                                  branch=pull.get("branch") or None, pr_number=number, pr_url=pull.get("url") or None,
+                                  create_only=True)
             except IntakeRefused as exc:
                 logger.warning("session_thread_sweep_refused pr=%s why=%s", number, exc)
                 if exc.too_many:
                     break
+                continue
+            if sent_now is None:   # the hook's own send landed while the diff was fetched: its thread stays as it is
+                logger.info("session_thread_sweep_skipped pr=%s why=thread_appeared", number)
                 continue
             logger.info("session_thread_sweep_sent pr=%s age_min=%s diff=%s", number, int(age // 60), bool(diff))
             sent.append(number)

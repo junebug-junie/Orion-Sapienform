@@ -38,8 +38,8 @@ A PR can no longer go unreviewed because the hook did not fire. Before: #4025, #
 ## Tests run
 
 ```text
-pytest services/orion-hub/tests -k session: 227 passed, 47 skipped
-5 new tests: old-enough PR sent and young/old/has-thread PRs not; sent once and GitHub listed every 5 min; no-diff PR still sent and 3-per-pass cap; switch off and GitHub failure never stop the tick; GitHub reader uses the configured repo
+pytest services/orion-hub/tests -k session: 228 passed, 48 skipped
+6 new tests: old-enough PR sent and young/old/has-thread PRs not; sent once and GitHub listed every 5 min; no-diff PR still sent and 3-per-pass cap; switch off and GitHub failure never stop the tick; GitHub reader uses the configured repo
 mutation: replacing the has-a-thread check with False makes 2 of them fail
 scripts/check_env_template_parity.py: PASS; scripts/check_integration_seam.py: OK
 ```
@@ -56,7 +56,10 @@ Not run in the worktree. After merge: rebuild `orion-hub` from primary main with
 
 ## Review findings fixed
 
-- Pending code review.
+- Finding: the sweep checked for a thread, then waited up to 20 s for the diff, then wrote. If the hook sent the PR in that window, the store's upsert would overwrite the hook's thread (session_id to `hub-sweep`, worktree and spec paths wiped, a closed thread reopened).
+  - Fix: `intake(create_only=True)` skips when the PR already has a thread; the sweep logs `session_thread_sweep_skipped why=thread_appeared`.
+  - Evidence: new test `test_the_sweep_never_overwrites_a_thread_the_hook_made_while_it_fetched_the_diff`; it fails when `create_only` is turned off.
+- Reviewer's note that the sweep waits up to 15 minutes: not a bug. The tick runs every 120 s, so a young PR is re-checked within 5 minutes of reaching 10 minutes old.
 
 ## Restart required
 

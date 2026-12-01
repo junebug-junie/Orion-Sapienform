@@ -1500,6 +1500,24 @@ def test_a_pr_with_no_diff_is_still_sent_and_a_backlog_is_capped_per_pass(mode, 
     run(mode, monkeypatch, scenario)
 
 
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_sweep_never_overwrites_a_thread_the_hook_made_while_it_fetched_the_diff(mode, monkeypatch):
+    async def scenario(w):
+        w.commenter.pulls = [_pull(w, 51, age_min=30)]
+
+        async def slow_diff(number, **_kw):
+            await send_pr(w, pr=number, session="sess-REAL", branch="feat/p51")   # the hook wins the race
+            return "diff --git a/x b/x\n+late\n"
+
+        w.commenter.pull_diff = slow_diff
+        tick = await w.loop.tick()
+        assert "swept" not in tick
+        [thread] = await srl.threads_for_pr(w.pool, 51)
+        assert thread["session_id"] == "sess-REAL" and thread["worktree"] == "/wt/a"   # not 'hub-sweep', not wiped
+
+    run(mode, monkeypatch, scenario)
+
+
 def test_the_sweep_can_be_switched_off_and_a_github_failure_never_stops_the_tick(monkeypatch):
     async def scenario(w):
         w.commenter.pulls = [_pull(w, 41, age_min=30)]

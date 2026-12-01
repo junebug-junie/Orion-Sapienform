@@ -41,7 +41,7 @@ def test_open_hours_are_not_bets_and_state_model_hours_are_masked() -> None:
     assert adapters.reachable(_row(0, 0.05, True)) == masked
 
 
-def test_masked_hours_are_counted_on_the_faculty_and_all_masked_is_a_source_error() -> None:
+def test_masked_hours_are_counted_on_the_faculty_and_all_masked_reads_unknown() -> None:
     from orion.self_monitor.collect import erred_sources
 
     rows = [_row(i, 0.5 if i % 2 else 0.02, bool(i % 2)) for i in range(20)]
@@ -51,16 +51,33 @@ def test_masked_hours_are_counted_on_the_faculty_and_all_masked_is_a_source_erro
     assert rec.n_graded == 20
     assert f"left out 5 of 25 settled rows: {adapters.REACHABLE_MASKED_WHY}" in rec.reasons
     assert not any(e.startswith("prediction_reachable_forecast") for e in state.source_errors)
-    # the typing log down all week: every hour masked, the faculty has no record, so the count is an error
-    # named by its source (other sources still read as read)
+    # the typing log down all week: every hour masked. The source was read, so no source error: the faculty
+    # gets an empty record (unknown) that carries the count, and its held status drops like any faculty with
+    # no graded bets (review of this PR: a source error froze the last status for the whole outage).
     dark = [_row(i, 0.05, False, served="reachable_state") for i in range(30)]
     state = build_state({"prediction_reachable_forecast": dark}, now=NOW, window_days=7.0)
-    assert not [f for f in state.faculties if f.faculty == "juniper.reachable"]
-    err = [e for e in state.source_errors if e.startswith("prediction_reachable_forecast:")]
-    assert err == [f"prediction_reachable_forecast: no graded row for juniper.reachable, left out 30 of 30 "
-                   f"settled rows: {adapters.REACHABLE_MASKED_WHY}"]
-    assert "prediction_reachable_forecast" in erred_sources(state)
-    assert "grammar_acts" not in {e.split(":", 1)[0] for e in err}
+    (rec,) = [f for f in state.faculties if f.faculty == "juniper.reachable"]
+    assert rec.candidate_status == "unknown" and rec.n_graded == 0
+    assert rec.sources == ["prediction_reachable_forecast"]
+    assert f"left out 30 of 30 settled rows: {adapters.REACHABLE_MASKED_WHY}" in rec.reasons
+    assert "prediction_reachable_forecast" not in erred_sources(state)
+    assert not any(e.startswith("prediction_reachable_forecast") for e in state.source_errors)
+
+
+def test_an_all_masked_week_drops_the_held_status_instead_of_freezing_it() -> None:
+    from orion.self_monitor.host import evaluate
+    from orion.self_monitor.record import HOLD
+
+    live = [_row(i, 0.5 if i % 2 else 0.02, bool(i % 2)) for i in range(40)]
+    ev = evaluate(build_state({"prediction_reachable_forecast": live}, now=NOW, window_days=7.0), None, now=NOW)
+    carry = ev.carry
+    assert carry["juniper.reachable"]["status"] not in ("unknown", None)
+    dark = [_row(i, 0.05, False, served="reachable_state") for i in range(40)]
+    for k in range(1, HOLD + 1):
+        t = NOW + timedelta(hours=k)
+        ev = evaluate(build_state({"prediction_reachable_forecast": dark}, now=t, window_days=7.0), carry, now=t)
+        carry = ev.carry
+    assert carry["juniper.reachable"]["status"] == "unknown"
 
 
 def test_collect_reads_the_table_and_the_faculty_reaches_the_state() -> None:

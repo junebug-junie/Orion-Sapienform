@@ -54,7 +54,9 @@ Vocabulary found live (2026-11-03, 7 days), kept here so a reader can check the 
   the replay eval; the others come back as ``Masked`` and are counted on the faculty's reasons. Rows written
   before the producer stamped ``reachable_state`` (2026-12-01, Orion's review of #4100) all say
   ``reachable_activity_logit``; for those only, ``p == p_state`` marks the hour the activity model did not run.
-  The bet's ``belief_key`` is the served model, so a later change of served model is a series break.
+  The bet's ``belief_key`` is the served model. Today only ``reachable_activity_logit`` rows become bets, so it
+  never splits the faculty; if a second graded model is ever admitted here, the two read as a series break
+  instead of a silent blend. A renamed activity model would be masked whole, and the count says so.
 """
 
 from __future__ import annotations

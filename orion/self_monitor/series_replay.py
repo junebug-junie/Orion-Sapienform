@@ -23,6 +23,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional, Sequence
 
 from orion.schemas.self_monitor import SettledBetV1
+from orion.self_monitor.catalog import UNGRADEABLE
 from orion.self_monitor.record import WINDOW_DAYS, reduce_bets, series_break, series_shape
 
 
@@ -49,7 +50,8 @@ def replay_series(bets: Sequence[SettledBetV1], steps: Iterable[datetime], *,
             if len(keys) < 2 and faculty not in out:
                 continue
             if records is None:
-                records = {r.faculty: r for r in reduce_bets(bets, now=now, window_days=window_days)}
+                records = {r.faculty: r for r in reduce_bets(bets, now=now, window_days=window_days,
+                                                              ungradeable=UNGRADEABLE)}
             held, note = series_break(fbets, now=now, window_days=window_days)
             shape = series_shape(fbets, now=now, window_days=window_days)
             rec = records.get(faculty)

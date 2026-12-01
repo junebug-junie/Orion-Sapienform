@@ -14,10 +14,10 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable, Iterable, Mapping, Optional, Sequence, Union
 
-from orion.schemas.self_monitor import SelfMonitorStateV1, SettledBetV1
+from orion.schemas.self_monitor import FacultyRecordV1, SelfMonitorStateV1, SettledBetV1
 from orion.self_monitor import adapters
 from orion.self_monitor.catalog import UNGRADEABLE
-from orion.self_monitor.record import BILL_WINDOW_DAYS, reduce_bets
+from orion.self_monitor.record import BILL_WINDOW_DAYS, reduce_bets, reduce_faculty
 from orion.grammar.promise_acts import SHADOW_ACT_SIGNALS_SQL
 
 Adapter = Callable[[dict], Union[SettledBetV1, adapters.Masked, None]]
@@ -140,22 +140,26 @@ def build_state(results: Mapping[str, SourceResult], *, now: datetime, window_da
         if err:
             errors.append(err)
     faculties = reduce_bets(bets, now=now, window_days=window_days, ungradeable=UNGRADEABLE)
-    faculties, unseen = _count_masked(faculties, masked)
-    errors.extend(unseen)
+    faculties = _count_masked(faculties, masked, now=now, window_days=window_days)
     return SelfMonitorStateV1(computed_at=now, window_days=window_days, faculties=faculties, source_errors=errors)
 
 
-def _count_masked(faculties: list, masked: Mapping[tuple[str, str, str], list[int]]) -> tuple[list, list[str]]:
+def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, str, str], list[int]], *,
+                  now: datetime, window_days: float) -> list[FacultyRecordV1]:
     """Put each masked count on its faculty's reasons (Orion's review of #4100: left-out rows are counted,
-    never silent). A faculty with every row masked has no record, so the count becomes a source error
-    named by its source (``erred_sources`` then reads that source as unread, not every source)."""
+    never silent). A faculty with every row masked gets an empty record (status unknown) carrying the count:
+    the source was read, so this is not a source error, and the held status drops as for any faculty with
+    no graded bets instead of freezing. "of M" counts the source's rows (one faculty per source today)."""
     notes: dict[str, list[tuple[str, str]]] = {}
     for (source, faculty, why), (n, total) in sorted(masked.items()):
         notes.setdefault(faculty, []).append((source, f"left out {n} of {total} settled rows: {why}"))
     out = [r.model_copy(update={"reasons": [*r.reasons, *(note for _, note in notes.pop(r.faculty))]})
            if r.faculty in notes else r for r in faculties]
-    return out, [f"{source}: no graded row for {faculty}, {note}"
-                 for faculty, lines in notes.items() for source, note in lines]
+    for faculty, lines in notes.items():
+        empty = reduce_faculty(faculty, [], now=now, window_days=window_days)
+        out.append(empty.model_copy(update={"sources": sorted({s for s, _ in lines}),
+                                            "reasons": [*empty.reasons, *(note for _, note in lines)]}))
+    return out
 
 
 def erred_sources(state: SelfMonitorStateV1) -> set[str]:

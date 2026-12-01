@@ -149,12 +149,12 @@ check_env_template_parity: PASS. check_env_key_single_source: OK. check_integrat
 Deploy order matters. From the clean primary main checkout after #4134 and this PR merge:
 
 ```bash
-scripts/safe_docker_build.sh orion-durable-runs up -d
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/install_gh_shim.sh
 sed -i 's/^HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC=1800$/HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC=4320/; s/^HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=10800$/HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=18000/' services/orion-hub/.env
-scripts/safe_docker_build.sh orion-hub up -d
-scripts/safe_docker_build.sh orion-harness-governor up -d
-scripts/safe_docker_build.sh orion-mind up -d
+scripts/safe_docker_build.sh orion-hub up -d --build
+scripts/safe_docker_build.sh orion-harness-governor up -d --build
+scripts/safe_docker_build.sh orion-mind up -d --build
 ```
 
 (`install_gh_shim.sh` puts shim marker 7 on the host; the containers bind-mount the host copy. A Hub or governor redeploy kills a round in flight; with this patch durable-runs re-sends it.)

@@ -229,7 +229,7 @@ def send_pr_now(lib: Any, pr: dict[str, Any], *, where: str, session_id: str) ->
         return ""
 
 
-def report_override(lib: Any, target: str, *, where: str, repo: str, session_id: str) -> None:
+def report_override(lib: Any, target: str, *, where: str, repo: str, session_id: str, text: str = "") -> None:
     """Tell Orion on the PR's thread that its review was waived, so the waiver is counted where Orion reads.
     Best effort: an override never fails because Hub or gh is down."""
     try:
@@ -240,9 +240,10 @@ def report_override(lib: Any, target: str, *, where: str, repo: str, session_id:
         thread = next((t for t in threads if int(t.get("pr_number") or 0) == int(pr["number"])), None)
         if thread is None:
             return
-        lib.reply(str(thread["thread_id"]), f"{WAIVER_PREFIX} Pull request #{pr['number']} was marked ready with "
-                  f"{OVERRIDE}: the draft gate's check of your review was waived (Juniper's call). This is a "
-                  "record, not a question.", session_id=session_id, timeout=4.0, waiver=True)
+        body = text or (f"Pull request #{pr['number']} was marked ready with {OVERRIDE}: the draft gate's check "
+                        "of your review was waived (Juniper's call).")
+        lib.reply(str(thread["thread_id"]), f"{WAIVER_PREFIX} {body} This is a record, not a question.",
+                  session_id=session_id, timeout=4.0, waiver=True)
         lib.log(f"pr_draft_gate override_reported pr={pr['number']} thread={thread['thread_id']}")
     except Exception as exc:  # noqa: BLE001
         lib.log(f"pr_draft_gate override_report_failed err={type(exc).__name__}")
@@ -368,10 +369,17 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
                 touched, error = local["touched"], local["error"]
                 sha = sha or local["sha"]
         facts = {"sha": sha, "touched": touched, "error": error}
-        refusal = env_check_refusal(facts, label=f"PR #{pr['number']}", override=_override_set(env, NO_ENV_CHECK_OVERRIDE),
-                                    lib=lib)
+        env_override = _override_set(env, NO_ENV_CHECK_OVERRIDE)
+        refusal = env_check_refusal(facts, label=f"PR #{pr['number']}", override=env_override, lib=lib)
         if refusal:
             return refusal
+        if env_override and (facts["touched"] or facts["error"]) and not (
+                not facts["error"] and _envsync().check_log_has_ok(facts["sha"])):
+            # The waiver is posted where Orion reads, not only to overrides.log.
+            report_override(lib, str(pr["number"]), where=where, repo=repo, session_id=session_id,
+                            text=(f"Pull request #{pr['number']} was marked ready with {NO_ENV_CHECK_OVERRIDE}=1: the "
+                                  "env check (an ok line in check.log for its HEAD) was waived for "
+                                  f"{', '.join(facts['touched'][:6]) or 'a PR the gate could not read'}."))
     elif not _override_set(env, NO_ENV_CHECK_OVERRIDE):
         # gh could not name the PR: check this checkout's HEAD instead, so the review override below
         # never skips the env check by accident.

@@ -1117,3 +1117,49 @@ def test_ready_reads_local_git_when_gh_lists_100_files(world, hub, env_repo, tmp
     proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr ready 3456"), extra_env={"HOME": str(home)})
     denied, why = _denied(proc)
     assert denied and "services/svc/.env_example" in why
+
+
+def test_env_override_on_ready_is_posted_to_orions_thread(world, hub, tmp_path):
+    """Orion's review of #4074, q4: the env waiver lands where Orion reads, not only in overrides.log."""
+    home = tmp_path / "home"
+    home.mkdir()
+    world["pr_json"].write_text(json.dumps({
+        "number": 3456, "url": "https://github.com/o/r/pull/3456", "title": "t", "headRefName": "feat/thing",
+        "headRefOid": "cd" * 20, "files": [{"path": "services/svc/.env_example", "additions": 1, "deletions": 0}]}))
+    thread = _thread(hub, turns=[{**_answer("o2", 2), "roundup_id": "r1"}])
+    thread["thread"]["created_at"] = _now_iso()
+    thread["turns"].append({"turn_id": "s3", "seq": 3, "speaker": "session", "meta": {}})
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("ORION_ALLOW_PR_NO_ENV_CHECK=1 gh pr ready 3456"),
+                   extra_env={"HOME": str(home)})
+    assert proc.returncode == 0 and proc.stdout == ""
+    waiver = hub.posts()[-1]
+    assert "ORION_ALLOW_PR_NO_ENV_CHECK=1" in waiver["body"] and "services/svc/.env_example" in waiver["body"]
+    assert waiver["waiver"] is True
+    assert "ORION_ALLOW_PR_NO_ENV_CHECK=1" in (home / ".orion" / "env-backups" / "overrides.log").read_text()
+
+
+def test_ready_override_still_runs_the_env_check_when_gh_cannot_find_the_pr(world, hub, env_repo, tmp_path):
+    """Orion's review of #4074, q8: no PR from gh -> the gate checks this checkout's HEAD before the review waiver."""
+    home = tmp_path / "home"
+    home.mkdir()
+    _commit_template(env_repo)
+    world["pr_json"].unlink(missing_ok=True)   # the stand-in gh exits 1: no PR found
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && ORION_ALLOW_PR_READY=1 gh pr ready"),
+                   extra_env={"HOME": str(home)})
+    denied, why = _denied(proc)
+    assert denied and "services/svc/.env_example" in why
+
+
+def test_create_head_pushed_from_elsewhere_is_fetched_then_checked(env_repo, envsync, tmp_path):
+    """Orion's review of #4074, q8: a --head branch this clone has never seen is fetched, not refused blind."""
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", "-q", str(tmp_path / "upstream"), str(other))
+    _git(other, "switch", "-qc", "feat/elsewhere")
+    (other / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_FAR=1\n")
+    _git(other, "commit", "-qam", "far key")
+    _git(other, "push", "-q", "origin", "feat/elsewhere")
+    sha = _git(other, "rev-parse", "HEAD")
+    facts = gate.local_env_facts(str(env_repo), "feat/elsewhere")
+    assert facts["error"] == "" and facts["sha"] == sha and facts["touched"] == ["services/svc/.env_example"]
+    # A branch that exists nowhere is still cannot-run (refuses).
+    assert gate.local_env_facts(str(env_repo), "feat/nowhere")["error"]

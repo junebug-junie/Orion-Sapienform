@@ -28,18 +28,26 @@ Contract: orion/schemas/dream_carry.py.
   ``stopped_reason="deadline at hop N: <last reason>"``: partial, never failed-and-empty. A carry
   that made no hop at all has nothing to write and fails instead (no empty dream).
 * Hops already in the checkpoint are never redone: the next hop index is ``len(hops)``.
+* **Orion's now** (#3972, ``DREAM_CARRY_NOW_ENABLED``): ``next_hop`` reads GET /temporal-self/now?organ=dream once,
+  before hop 0 (``reader_run_ref = dream_carry:<run_id>``), and checkpoints ``now_shown_id`` and the items. Hop 0's
+  request carries the items; its result's ``now_cites`` (kept again to the shown ids) are checkpointed. Once
+  finish answers done, the cites (possibly none) are posted to /temporal-self/now/use, which closes the read. A
+  read whose hop 0 never came back is left open, so the next dream reader is offered the same experiences
+  (#3498). The now unavailable -> the carry runs exactly as before; a failed close never fails the run.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Any, Awaitable, Callable, TypedDict
+import logging
+from typing import Any, Awaitable, Callable, Optional, TypedDict
 from uuid import NAMESPACE_URL, uuid5
 
 from app.admitted_graph import (
     AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, resource_nodes, taken_back,
 )
 from orion.schemas.dream_carry import (
+    NOW_MAX_ITEMS,
     DreamCarryBriefV1,
     DreamCarryHopV1,
     DreamCarryStepRequestV1,
@@ -47,6 +55,7 @@ from orion.schemas.dream_carry import (
     clip_image_prompt,
     dream_hop_dispatch_id,
 )
+from orion.schemas.dream_day import DreamDayNowItemV1
 from orion.schemas.durable_run import DurableRunRequestV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.resource_admission import ResourceRequirementV1
@@ -59,6 +68,12 @@ from orion.schemas.reverie_visual_run import (
     ReverieVisualRunBriefV1,
     reverie_visual_run_id,
 )
+from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1
+
+logger = logging.getLogger("orion-durable-runs.dream_carry")
+
+# The reader_run_ref / citing_ref prefix of a carry's read of the now (#3972).
+NOW_RUN_REF_PREFIX = "dream_carry"
 
 # How often a waiting image hop re-reads its child's terminal fact (one indexed row read).
 CHILD_POLL_SEC = 30.0
@@ -84,6 +99,14 @@ CarryStep = Callable[[DreamCarryStepRequestV1, float | None], Awaitable[DreamCar
 SubmitChild = Callable[[DurableRunRequestV1], Awaitable[Any]]
 # (child run_id) -> (terminal status, terminal detail), or None while it is still running.
 ChildTerminal = Callable[[str], Awaitable[tuple[str, dict] | None]]
+# (run_id) -> Orion's now for the dream organ. Raises when it is unavailable (off, down, invalid).
+ReadNow = Callable[[str], Awaitable[TemporalNowV1]]
+# (shown_id, cites, citing_ref) -> the use endpoint's answer. Closes the read. Raises on failure.
+CloseNow = Callable[[str, list[str], str], Awaitable[Any]]
+
+
+def now_run_ref(run_id: str) -> str:
+    return f"{NOW_RUN_REF_PREFIX}:{run_id}"
 
 
 @dataclass
@@ -103,6 +126,9 @@ class DreamCarryDeps:
     # Least wait before a replacement child (thought's 600 s cooldown + a baseline tick), so a waking
     # painting can claim the slot in between.
     child_retry_gap_sec: float = DEFAULT_CHILD_RETRY_GAP_SEC
+    # Orion's now (#3972): None = off (DREAM_CARRY_NOW_ENABLED=false): no read, no close.
+    read_now: Optional[ReadNow] = None
+    close_now: Optional[CloseNow] = None
 
 
 class DreamCarryState(TypedDict, total=False):
@@ -142,6 +168,13 @@ class DreamCarryState(TypedDict, total=False):
     dream_id: str | None
     started_at: str | None
     finished_at: str | None
+    # Orion's now (#3972): read once before hop 0, carried to finish. now_status: ok | unavailable.
+    now_status: str | None
+    now_shown_id: str | None
+    now_items: list        # DreamDayNowItemV1 dumps, what hop 0 is shown
+    now_cites: list        # event ids hop 0 cited, kept to now_items
+    now_closed: bool
+    now_close_error: str | None
 
 
 def _brief(state: dict) -> DreamCarryBriefV1:
@@ -236,9 +269,26 @@ def _common_detail(state: dict) -> dict[str, Any]:
             "retries": int(state.get("retries") or 0)}
 
 
+def _now_detail(state: dict) -> dict[str, Any]:
+    return {"now_status": state.get("now_status"), "now_shown_id": state.get("now_shown_id"),
+            "now_shown": len(state.get("now_items") or []), "now_cites": list(state.get("now_cites") or []),
+            "now_closed": bool(state.get("now_closed")), "now_close_error": state.get("now_close_error")}
+
+
 def finish_detail(state: dict) -> dict[str, Any]:
     """``run.completed`` detail."""
-    return {**_common_detail(state), "dream_id": state.get("dream_id")}
+    return {**_common_detail(state), **_now_detail(state), "dream_id": state.get("dream_id")}
+
+
+def grounded_cites(cites: Any, items: list) -> list[str]:
+    """Cites kept to the event ids the run was shown, deduplicated in order, at most NOW_MAX_CITES."""
+    shown = {str((i or {}).get("event_id")) for i in items or [] if isinstance(i, dict)}
+    out: list[str] = []
+    for c in cites or []:
+        c = str(c)
+        if c in shown and c not in out:
+            out.append(c)
+    return out[:NOW_MAX_CITES]
 
 
 def terminal_detail(state: dict, status: str) -> dict[str, Any]:
@@ -291,9 +341,45 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
             raise ValueError("dream carry step identity mismatch")
         return result
 
+    async def read_now_once(state: dict) -> dict:
+        """Before hop 0, once per run: Orion's now for the dream organ. Never raises."""
+        if carry.read_now is None or state.get("now_status") or (state.get("hops") or []):
+            return {}
+        try:
+            view = await carry.read_now(state["run_id"])
+        except Exception as exc:  # noqa: BLE001 -- the carry runs on without the now
+            logger.warning("dream_carry_now_unavailable run=%s err=%s: %s", state["run_id"], type(exc).__name__,
+                           str(exc)[:200])
+            return {"now_status": "unavailable"}
+        items = [DreamDayNowItemV1(event_id=i.event_id, organ=i.organ, label=i.label).model_dump(mode="json")
+                 for i in view.items[:NOW_MAX_ITEMS]]
+        logger.info("dream_carry_now run=%s shown_id=%s items=%d", state["run_id"], view.shown_id, len(items))
+        return {"now_status": "ok", "now_shown_id": view.shown_id, "now_items": items, "now_cites": []}
+
+    async def close_now(state: dict) -> dict:
+        """After finish is done: post hop 0's cites (possibly none) against the shown read. Closes it. Only when hop 0
+        came back (the model answered having seen the now); otherwise the read stays open and is offered again
+        (#3498). Never raises: a failed close is recorded, never a failed run."""
+        shown_id = state.get("now_shown_id")
+        if carry.close_now is None or not shown_id or state.get("now_closed"):
+            return {}
+        if not any((h or {}).get("index") == 0 and (h or {}).get("kind") == "text" for h in state.get("hops") or []):
+            return {}
+        cites = grounded_cites(state.get("now_cites"), state.get("now_items") or [])
+        try:
+            res = await carry.close_now(shown_id, cites, now_run_ref(state["run_id"]))
+        except Exception as exc:  # noqa: BLE001
+            reason = f"{type(exc).__name__}: {exc}"[:300]
+            logger.warning("dream_carry_now_close_failed run=%s shown_id=%s err=%s", state["run_id"], shown_id, reason)
+            return {"now_close_error": reason}
+        stored = len((res or {}).get("uses") or []) if isinstance(res, dict) else None
+        logger.info("dream_carry_now_use run=%s shown_id=%s cited=%d stored=%s", state["run_id"], shown_id,
+                    len(cites), stored)
+        return {"now_closed": True, "now_close_error": None}
+
     async def next_hop(state):
         state = dict(state)
-        started = {"started_at": state.get("started_at") or admission.now().isoformat()}
+        started = {"started_at": state.get("started_at") or admission.now().isoformat(), **await read_now_once(state)}
         made = len(state.get("hops") or [])
         if made >= _brief(state).hops:
             return {**started, "status": "running", "route": "finish_dream", "stopped_reason": None}
@@ -344,8 +430,9 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
             lease = held["lease"]
             ref = GpuLeaseRefV1.model_validate({k: lease[k] for k in ("lease_id", "generation", "role", "holder")})
             brief = _brief(held)
+            now = [DreamDayNowItemV1.model_validate(i) for i in (held.get("now_items") or [])] if idx == 0 else []
             req = DreamCarryStepRequestV1(run_id=held["run_id"], correlation_id=corr, step="text", brief=brief,
-                                          hops=_hops(held), hop_index=idx, gpu_lease=ref)
+                                          hops=_hops(held), hop_index=idx, gpu_lease=ref, now=now)
             return await call(req, brief.timeout_sec)
 
         try:
@@ -380,7 +467,9 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
             # Words for CLIP, characters for the child brief (DreamHopImageV1.prompt max_length).
             prompt = clip_image_prompt(hop.image_prompt or "")[:IMAGE_PROMPT_MAX_CHARS]
             hop = hop.model_copy(update={"image_prompt": prompt})
-            return {**released, **calls, "hops": hops + [hop.model_dump(mode="json")], "status": "running",
+            cited = ({"now_cites": grounded_cites(result.now_cites, state.get("now_items") or [])}
+                     if idx == 0 and state.get("now_items") else {})
+            return {**released, **calls, **cited, "hops": hops + [hop.model_dump(mode="json")], "status": "running",
                     "route": "next_hop", "retry_streak": 0, "reason": None, "last_error": None}
         if result.status == "retry":
             released = await admission.release(state, "step_retry")
@@ -507,8 +596,9 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
             return retry(state, "finish_dream", f"finish_transport:{type(exc).__name__}: {exc}", None,
                          **released, **calls)
         if result.status == "done":
-            return {**released, **calls, "status": "running", "route": "finish", "dream_id": result.dream_id,
-                    "last_error": None, "retry_at": None}
+            closed = await close_now(state)
+            return {**released, **calls, **closed, "status": "running", "route": "finish",
+                    "dream_id": result.dream_id, "last_error": None, "retry_at": None}
         if result.status == "retry":
             return retry(state, "finish_dream", f"finish:{result.reason or 'retry'}", result.retry_after_sec,
                          **released, **calls)

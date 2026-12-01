@@ -14,7 +14,8 @@
   ``dream_day`` row in ONE transaction. First run to persist a day wins; a later run writes nothing and gets the
   stored row back.
 
-This module is the dream organ's ``reads_now`` in config/integration/organs.yaml.
+This module is the dream organ's ``reads_now`` in config/integration/organs.yaml. ``read_now`` and ``record_cites`` are
+also dream.carry's read and close (app/dream_carry_graph.py, #3972).
 """
 
 from __future__ import annotations
@@ -132,11 +133,14 @@ def concerns_from_state(raw: Any, now: datetime) -> tuple[list[DreamDayConcernV1
         for c in state.concerns], "ok"
 
 
-async def read_now(run_id: str, *, base_url: str = SELF_URL) -> TemporalNowV1:
+async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[str] = None) -> TemporalNowV1:
     """Orion's now for the dream organ: no ``since``, so it reads from the dream organ's own cursor. The read moves
-    that cursor only once the persist node closes it (``record_cites``, possibly with no cites; #3498)."""
+    that cursor only once the run closes it (``record_cites``, possibly with no cites; #3498). ``run_ref``: the
+    stored ``reader_run_ref`` (default ``dream_day:<run_id>``; a dream.carry run passes ``dream_carry:<run_id>``,
+    #3972)."""
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
-        resp = await client.get(f"{base_url}{NOW_ROUTE}", params={"organ": ORGAN, "run_ref": f"dream_day:{run_id}"})
+        resp = await client.get(f"{base_url}{NOW_ROUTE}",
+                                params={"organ": ORGAN, "run_ref": run_ref or f"dream_day:{run_id}"})
         resp.raise_for_status()
         return TemporalNowV1.model_validate(resp.json())
 

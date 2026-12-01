@@ -1,0 +1,146 @@
+"""dream.carry reads Orion's now (#3972), durable-runs' half: the now is read once before hop 0 under
+reader_run_ref dream_carry:<run>, its shown_id is checkpointed and carried to finish, hop 0 alone is shown the
+items, and finish closes the read with hop 0's grounded cites (or none). The now down -> the carry runs as before."""
+from __future__ import annotations
+
+import asyncio
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from test_dream_carry_graph import RUN, CarryWorld, Children, Dream, drive, initial
+from app.admitted_graph import AdmissionDeps
+from app.dream_carry_graph import DreamCarryDeps, build_dream_carry_graph, finish_detail, now_run_ref
+from orion.schemas.temporal_self import TemporalNowV1
+
+AT = datetime(2026, 12, 1, 8, 0, tzinfo=timezone.utc)
+ITEMS = [("visual_run:vr-1", "painting", "painted a blue porch at dusk"),
+         ("office_session:cam0-tr-7", "camera", "Juniper at the desk for 40 min")]
+
+
+def _now(shown_id="shown-1"):
+    return TemporalNowV1.model_validate({
+        "reader_organ": "dream", "shown_id": shown_id, "reader_run_ref": f"dream_carry:{RUN}", "since": AT.isoformat(), "as_of": AT.isoformat(),
+        "items": [{"event_id": e, "organ": o, "source_kind": "visual_run", "label": lbl, "occurred_at": AT.isoformat()}
+                  for e, o, lbl in ITEMS]})
+
+
+class Now:
+    def __init__(self, fail_read=None, fail_close=None):
+        self.reads, self.closes = [], []
+        self.fail_read, self.fail_close = fail_read, fail_close
+
+    async def read(self, run_id):
+        self.reads.append(run_id)
+        if self.fail_read:
+            raise self.fail_read
+        return _now()
+
+    async def close(self, shown_id, cites, ref):
+        self.closes.append((shown_id, list(cites), ref))
+        if self.fail_close:
+            raise self.fail_close
+        return {"shown_id": shown_id, "uses": [{"event_id": c} for c in cites]}
+
+
+def _graph(world, saver, dream, children, now):
+    return build_dream_carry_graph(
+        DreamCarryDeps(run_step=dream, submit_child=children.submit, child_terminal=children.terminal,
+                       read_now=now.read if now else None, close_now=now.close if now else None),
+        AdmissionDeps(world.register, world.lease, world.execute, world.release, world.event,
+                      now=lambda: world.now, max_attempts=1, retry_base_seconds=30.0, retry_max_seconds=300.0,
+                      guard=world.guard), saver)
+
+
+def _run(dream, now, children=None, hops=6):
+    async def go():
+        world, saver = CarryWorld(), InMemorySaver()
+        g = _graph(world, saver, dream, children or Children(), now)
+        return await drive(g, world, initial(world, hops=hops))
+    return asyncio.run(go())
+
+
+def test_hop_zero_is_shown_the_now_and_finish_closes_with_its_grounded_cites():
+    now = Now()
+    dream = Dream(text=[("done", {"now_cites": ["visual_run:vr-1"]})])
+    result = _run(dream, now)
+    assert result["status"] == "completed"
+    assert now.reads == [RUN]          # read once, before hop 0
+    texts = [r for r in dream.calls if r.step == "text"]
+    assert [i.event_id for i in texts[0].now] == ["visual_run:vr-1", "office_session:cam0-tr-7"]
+    assert all(not r.now for r in texts[1:])           # later hops are not shown it
+    assert result["now_shown_id"] == "shown-1"          # carried across steps in the checkpoint
+    assert now.closes == [("shown-1", ["visual_run:vr-1"], now_run_ref(RUN))]
+    assert now_run_ref(RUN) == f"dream_carry:{RUN}"
+    detail = finish_detail(result)
+    assert detail["now_closed"] is True and detail["now_cites"] == ["visual_run:vr-1"] and detail["now_shown"] == 2
+
+
+def test_finish_closes_the_read_with_zero_cites():
+    now = Now()
+    result = _run(Dream(), now)
+    assert result["status"] == "completed"
+    assert now.closes == [("shown-1", [], now_run_ref(RUN))]
+    assert result["now_closed"] is True
+
+
+def test_a_cite_that_was_not_shown_is_never_posted():
+    now = Now()
+    dream = Dream(text=[("done", {"now_cites": ["made-up:1", "office_session:cam0-tr-7"]})])
+    _run(dream, now)
+    assert now.closes == [("shown-1", ["office_session:cam0-tr-7"], now_run_ref(RUN))]
+
+
+def test_now_endpoint_down_the_carry_still_runs_and_nothing_is_closed():
+    now = Now(fail_read=ConnectionError("durable-runs now route down"))
+    dream = Dream()
+    result = _run(dream, now)
+    assert result["status"] == "completed" and len(result["hops"]) == 6
+    assert result["now_status"] == "unavailable" and not result.get("now_shown_id")
+    assert all(not r.now for r in dream.calls if r.step == "text")
+    assert now.closes == []
+
+
+def test_a_failed_close_never_fails_the_run():
+    now = Now(fail_close=RuntimeError("use endpoint 500"))
+    result = _run(Dream(), now)
+    assert result["status"] == "completed" and result["dream_id"] == "dream-42"
+    assert not result.get("now_closed") and "use endpoint 500" in result["now_close_error"]
+
+
+def test_a_read_whose_opening_hop_never_came_back_stays_open():
+    """Zero hops (story fallback): the model never answered having seen the now, so the read is offered again."""
+    now = Now()
+    dream = Dream(text=[("terminal", {"reason": "refused"})])
+    result = _run(dream, now)
+    assert result["status"] == "completed" and result["dream_id"].startswith("story-fallback:")
+    assert now.reads == [RUN] and now.closes == []
+
+
+def test_flag_off_reads_nothing():
+    dream = Dream()
+    result = _run(dream, None)
+    assert result["status"] == "completed" and "now_status" not in result
+    assert all(not r.now for r in dream.calls if r.step == "text")
+
+
+def test_runtime_wiring_follows_the_flag():
+    from types import SimpleNamespace
+
+    from app.admission_runtime import AdmissionRuntime
+
+    on = AdmissionRuntime._carry_now_deps(SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=True)))
+    off = AdmissionRuntime._carry_now_deps(SimpleNamespace(settings=SimpleNamespace(dream_carry_now_enabled=False)))
+    assert set(on) == {"read_now", "close_now"} and off == {}
+
+
+def test_settings_ship_the_flag_on():
+    from app.settings import Settings
+
+    assert Settings.model_fields["dream_carry_now_enabled"].default is True
+    env = (Path(__file__).parents[1] / ".env_example").read_text()
+    assert "DREAM_CARRY_NOW_ENABLED=true" in env

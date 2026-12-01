@@ -121,6 +121,10 @@ class Settings(BaseSettings):
     # before a replacement child, so waking paintings get thought's single slot in between.
     dream_carry_child_window_sec: float = Field(2400.0, gt=0.0, alias="DREAM_CARRY_CHILD_WINDOW_SEC")
     dream_carry_child_retry_gap_sec: float = Field(900.0, ge=0.0, alias="DREAM_CARRY_CHILD_RETRY_GAP_SEC")
+    # dream.carry reads Orion's now (#3972): GET /temporal-self/now?organ=dream once before hop 0 (reader_run_ref
+    # dream_carry:<run_id>), shown to the opening hop; its cites are posted to /temporal-self/now/use at finish,
+    # which closes the read. false: no read, no close, the opening prompt is the pre-#3972 one.
+    dream_carry_now_enabled: bool = Field(True, alias="DREAM_CARRY_NOW_ENABLED")
 
     # Memory episode redesign Stage 1 (2026-10-02, SHADOW): subscribe orion:memory:episode:closed
     # and distill each closed episode into episode_memory* tables. Kill switch: false stops new

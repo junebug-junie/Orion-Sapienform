@@ -309,6 +309,15 @@ def surprise_drive(nats: float) -> float:
     return _clamp(1.0 - math.exp(-nats))
 
 
+def chance_words(source_kind: Any, chance: float) -> str:
+    """Where the chance came from, said truthfully (Orion's review of #4086, question 3). A forecast states its own p.
+    An act's p is the act ledger's running estimate for that kind of act (verb, actor, signal), stamped at open: a
+    base rate for the family, not a chance Orion stated for this one act."""
+    if str(source_kind or "") in OUTCOME_SURPRISAL_KINDS:
+        return f"the forecast gave what happened a {chance:.1%} chance"
+    return f"the act ledger's estimate for this kind of act gave what happened a {chance:.1%} chance"
+
+
 def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, float, str, str, float]]:
     out = []
     for s in (inputs or {}).get("surprises") or []:
@@ -316,9 +325,9 @@ def surprise_needs(inputs: Optional[dict[str, Any]]) -> list[tuple[NeedName, flo
         if drive <= 0.0:
             continue
         label = " ".join(str(s.get("label") or s.get("source_kind") or "").split())[:160]
-        chance = math.exp(-float(s["surprise_nats"]))
-        content = (f"{s.get('organ') or '?'}: {label} -- {float(s['surprise_nats']):.2f} nats: what happened had a "
-                   f"stated chance of {chance:.1%}; nobody has used it yet [experience:{s['event_id']}]")
+        content = (f"{s.get('organ') or '?'}: {label} -- {float(s['surprise_nats']):.2f} nats: "
+                   f"{chance_words(s.get('source_kind'), math.exp(-float(s['surprise_nats'])))}; nobody has used it "
+                   f"yet [experience:{s['event_id']}]")
         out.append(("surprise", drive, content, f"experience:{s['event_id']}", SURPRISE_RECOVERY.total_seconds()))
     return out
 
@@ -596,7 +605,7 @@ __all__ = [
     "MIN_RISE", "NEED_NAMES", "NeedDampV1",
     "NeedFiredV1", "NeedName", "NeedV1", "OUTCOME_SURPRISAL_KINDS", "PrimeNeedsStateV1", "SURPRISAL_KIND",
     "PRIME_THOUGHT_ACT", "SURPRISE_BAR_NATS", "THRESHOLD", "WOKE_NEED_RE", "is_outcome_surprisal",
-    "is_own_thought_act", "pick_surprises",
+    "is_own_thought_act", "pick_surprises", "chance_words",
     "after_answer", "answered_refs", "budget_spent", "compute_needs", "connection_drive", "conversation_gaps", "damp_factor",
     "frame_lines", "horizon_drive", "horizon_needs", "may_fire", "note_thought", "parse_woke_need", "pick_wake",
     "prune", "shown_needs", "surprise_drive", "thoughts_in_window", "track_troughs", "woke_prefix",

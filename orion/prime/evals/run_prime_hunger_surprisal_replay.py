@@ -22,7 +22,10 @@ Hunger is read every READ_EVERY (the Prime loop reads it about that often) over 
 family (actor.verb), rows over the bar before the cap, and reads where the cap was full.
 
 Check (structural, exit 1 on failure): every row over the bar is picked at some read within its 24 h lookback,
-unless every read that saw it had a full cap (acceptance 4b's join, replayed).
+unless every read that saw it had a full cap (acceptance 4b's join, replayed). When a window holds at most the cap,
+pick_surprises returns all of it, so this check can only fail on a full-cap read; the information is in the lifetime
+counts printed beside it: over-bar rows that reached hunger at least once vs. rows that died unseen behind a full cap.
+``wakes`` replays wakes, not reach (simulate_wakes): an upper bound on how many thoughts these surprises start a day.
 
 Run: ``PYTHONPATH=. python orion/prime/evals/run_prime_hunger_surprisal_replay.py --weeks 5``
 """
@@ -39,7 +42,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
-from orion.prime.hunger import SURPRISE_BAR_NATS, is_own_thought_act, pick_surprises
+from orion.prime.hunger import DAILY_BUDGET, SURPRISE_BAR_NATS, is_own_thought_act, pick_surprises
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 
 Q_FLOOR = OUTCOME_Q_FLOOR  # Patch B: q floored at 0.01, so one miss is at most 4.6 nats
@@ -126,7 +129,51 @@ def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUN
         now += every
     in_range = [r for r in over if start < r["occurred_at"] <= end and r["event_id"] in seen_full_only]
     missed = [r["event_id"] for r in in_range if r["event_id"] not in first_pick and not seen_full_only[r["event_id"]]]
-    return {"over": in_range, "first_pick": first_pick, "reads": reads, "full_reads": full_reads, "missed": missed}
+    # Lifetime reach (Orion's review of #4086, question 5): an over-bar row either reached hunger at some read in its
+    # 24 h lookback, or died unseen (every read that saw it had a full cap and picked others).
+    died_unseen = [r["event_id"] for r in in_range if r["event_id"] not in first_pick]
+    return {"over": in_range, "first_pick": first_pick, "reads": reads, "full_reads": full_reads, "missed": missed,
+            "died_unseen": died_unseen}
+
+
+def simulate_wakes(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUNGER_SURPRISES_CAP,
+                   every: timedelta = READ_EVERY, budget: int = DAILY_BUDGET) -> list[tuple[datetime, dict]]:
+    """Wakes, not reach (Orion's review of #4086, question 4): at each read the strongest picked row that has not
+    woken Prime yet wakes it (drive 1 - e^-s is 0.90-0.99 over the bar, so every candidate clears THRESHOLD on first
+    sight; guard 5 lets each row wake once), while fewer than ``budget`` thoughts started in the last 24 h. One wake
+    per read (the read interval equals PRIME_REFRACTORY_SEC, 300 s live). Upper bound: no other need competes for
+    the budget, no cite removes a row, and guard 1's halving after a thought that changed nothing is not modelled."""
+    over = [r for r in rows if r["surprise_nats"] >= SURPRISE_BAR_NATS]
+    times = [r["occurred_at"] for r in over]
+    woke: set[str] = set()
+    wakes: list[tuple[datetime, dict]] = []
+    now = start
+    while now <= end:
+        lo_i, hi_i = bisect.bisect_right(times, now - LOOKBACK), bisect.bisect_right(times, now)
+        if sum(1 for t, _ in wakes if now - t < LOOKBACK) < budget:
+            for r in pick_surprises(over[lo_i:hi_i], cap):
+                if r["event_id"] not in woke and r["occurred_at"] > start:
+                    woke.add(r["event_id"])
+                    wakes.append((now, r))
+                    break
+        now += every
+    return wakes
+
+
+def wake_report(wakes: list[tuple[datetime, dict]], start: datetime, end: datetime,
+                budget: int = DAILY_BUDGET) -> dict[str, Any]:
+    """Wakes per UTC day: the mean, the share of the daily thought budget, the busiest days and their families."""
+    days = max((end - start).days, 1)
+    by_day: Counter = Counter(t.date().isoformat() for t, _ in wakes)
+    fam_by_day: dict[str, Counter] = defaultdict(Counter)
+    for t, r in wakes:
+        fam_by_day[t.date().isoformat()][r["family"]] += 1
+    return {"wakes": len(wakes), "per_day_mean": round(len(wakes) / days, 2),
+            "share_of_budget": round(len(wakes) / (budget * days), 3),
+            "days_with_a_wake": len(by_day), "days_at_half_budget_or_more": sum(1 for v in by_day.values()
+                                                                               if v >= budget / 2),
+            "busiest_days": [{"day": d, "wakes": n, "families": dict(fam_by_day[d].most_common(3))}
+                             for d, n in by_day.most_common(3)]}
 
 
 def week_of(t: datetime) -> str:
@@ -174,14 +221,21 @@ def main(argv: list[str]) -> int:
     rows = rows_from(acts, forecasts)
     result = simulate(rows, start, end)
     weeks = report(rows, result)
+    wakes = wake_report(simulate_wakes(rows, start, end), start, end)
     counts = [w["candidates"] for w in weeks.values()]
     print(json.dumps({"window": [start.isoformat(), end.isoformat()], "bar_nats": round(SURPRISE_BAR_NATS, 4),
                       "cap": HUNGER_SURPRISES_CAP, "graded_act_closes": len(acts),
                       "forecast_rows": len(forecasts), "reads": result["reads"], "reads_cap_full": result["full_reads"],
-                      "candidates_per_week": counts, "weeks": weeks}, indent=1))
+                      "over_bar_rows": len(result["over"]), "reached_hunger_once": len(result["first_pick"]),
+                      "died_unseen": len(result["died_unseen"]),
+                      "candidates_per_week": counts, "weeks": weeks, "wakes": wakes}, indent=1))
     ok = not result["missed"]
     print(f"{'PASS' if ok else 'FAIL'} every_over_bar_row_reaches_hunger: missed={len(result['missed'])} "
-          f"(reads with a full cap: {result['full_reads']} of {result['reads']})")
+          f"(reads with a full cap: {result['full_reads']} of {result['reads']}; lifetime: "
+          f"{len(result['first_pick'])} of {len(result['over'])} over-bar rows reached hunger at least once, "
+          f"{len(result['died_unseen'])} died unseen behind a full cap)")
+    print(f"wakes: {wakes['per_day_mean']}/day, {wakes['share_of_budget']:.1%} of the {DAILY_BUDGET}/day budget; "
+          f"busiest day {wakes['busiest_days'][0] if wakes['busiest_days'] else None}")
     return 0 if ok else 1
 
 

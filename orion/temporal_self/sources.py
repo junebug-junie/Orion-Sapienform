@@ -964,12 +964,25 @@ def _smoothed(p: float, n: int) -> float:
     return (p * n + 0.5) / (n + 1) if n else min(max(p, 1e-6), 1 - 1e-6)
 
 
+# Fewer Monte Carlo paths than this is no estimate to grade: no surprisal (B0, Orion's review of #4086). With 0 paths
+# _smoothed has nothing to smooth and a p of 0 reads -ln 1e-6 = 13.8 nats; with n paths Jeffreys caps the surprisal at
+# ln(2(n + 1)), so a 4-path forecast could just reach Prime hunger's ln 10 bar. Live n_paths (30 days to 12-01): 37-40.
+MIN_EXCEEDANCE_PATHS = 10
+
+
 def exceedance_surprisal(probability: Any, n_paths: Any, hit: Any) -> float | None:
-    """-ln P(what happened) under the forecast: -ln p if the threshold was crossed, -ln(1-p) if not."""
+    """-ln P(what happened) under the forecast: -ln p if the threshold was crossed, -ln(1-p) if not. None when the
+    forecast had fewer than ``MIN_EXCEEDANCE_PATHS`` paths."""
     p = _finite(probability)
     if p is None or hit is None:
         return None
-    ps = _smoothed(min(max(p, 0.0), 1.0), int(n_paths or 0))
+    try:
+        n = int(n_paths or 0)
+    except (TypeError, ValueError):
+        return None
+    if n < MIN_EXCEEDANCE_PATHS:
+        return None
+    ps = _smoothed(min(max(p, 0.0), 1.0), n)
     return -math.log(ps if bool(hit) else 1.0 - ps)
 
 

@@ -108,8 +108,14 @@ def test_surprise_needs_one_fixed_bar_of_ln10_and_no_history():
     assert hg.surprise_drive(4.2) == pytest.approx(1 - math.exp(-4.2))
     [n] = hg.compute_needs(PrimeStateV1(), T, {"surprises": [surprise(4.2)]})
     assert n.name == "surprise" and n.experience_id == "prediction_surprise:x"
-    assert "[experience:prediction_surprise:x]" in n.content and "stated chance of 1.5%" in n.content
+    assert "[experience:prediction_surprise:x]" in n.content
+    assert "the forecast gave what happened a 1.5% chance" in n.content
     assert hg.compute_needs(PrimeStateV1(), T, {"surprises": [surprise(2.0)]}) == []
+    # An act's p is the ledger's running estimate for its kind of act, never a chance Orion stated (Orion, #4086 q3).
+    act = {**surprise(4.2), "source_kind": "action_outcome", "event_id": "action_outcome:9"}
+    [a] = hg.compute_needs(PrimeStateV1(), T, {"surprises": [act]})
+    assert "the act ledger's estimate for this kind of act gave what happened a 1.5% chance" in a.content
+    assert "stated" not in a.content
 
 
 def test_only_outcome_surprisals_are_read_and_the_cooling_act_never_is():

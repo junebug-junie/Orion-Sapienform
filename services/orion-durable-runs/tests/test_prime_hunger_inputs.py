@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -26,7 +27,7 @@ class FakeStore:
              "label": "cabinet forecast crossed", "verdict": None, "payload_json": {}, "surprise_nats": 2.4},
         ]
         msgs = [{"id": f"c{i}", "at": T - timedelta(hours=24 - i), "prompt": f"  hello\n{i}  "} for i in range(3)]
-        return surprises, 7, msgs, "chat_turn:c2"
+        return surprises, {"not_surprisal": 7, "own_thought": 2}, msgs, "chat_turn:c2"
 
     async def last_shown(self, organ):
         return None
@@ -74,6 +75,8 @@ def test_hunger_inputs_are_a_registered_contract_and_read_only(routes):
     # An unregistered kind is never passed on; the organ comes from the registry. The cap (10) is filled two-pass:
     # the forecast kind's one row gets a place although 12 act rows are larger, and the acts fill the rest by s.
     assert len(body.surprises) == 10
+    # Deploy bridge for one release: the pre-B0 mind requires these; n = 0 never wakes it.
+    assert all(s.source_p90 == pytest.approx(math.log(10)) and s.source_n == 0 for s in body.surprises)
     assert "mystery:b" not in {s.event_id for s in body.surprises}
     assert [(s.event_id, s.organ) for s in body.surprises if s.source_kind == "prediction_surprise"] == [
         ("prediction_surprise:a", "prediction")]
@@ -85,28 +88,25 @@ def test_hunger_inputs_are_a_registered_contract_and_read_only(routes):
     kw = db.calls[0]
     assert "prime_thought" in kw["own_kinds"]
     # B0: one bar, ln 10, and only outcome-surprisal kinds by construction (the rest qualify by payload).
-    import math
     assert kw["bar"] == pytest.approx(math.log(10)) and set(kw["outcome_kinds"]) == {"prediction_surprise"}
     assert kw["as_of"] - kw["lo"] == timedelta(hours=24) and kw["as_of"] - kw["juniper_lo"] == timedelta(days=30)
     assert db.shown == {}
 
 
-def test_hunger_sql_reads_only_outcome_surprisals_over_the_bar_and_never_prime_own_thought_act():
-    """The SQL half of orion.prime.hunger.is_outcome_surprisal / is_own_thought_act (the live read)."""
-    from app.temporal_self_store import HUNGER_SKIPPED_SQL, HUNGER_SURPRISES_SQL
+def test_every_act_source_reads_surprise_kind_as_null_without_the_column():
+    """The SQL half of the degrade (real Postgres: test_prime_hunger_sql_postgres.py). Every query that selects
+    surprise_kind names its table, and without the column it selects NULL in the same place."""
+    from app.temporal_self_sources import QUERIES, without_surprise_kind
 
-    sql = " ".join(HUNGER_SURPRISES_SQL.split())
-    assert "e.surprise_nats >= %(bar)s" in sql
-    outcome = ("(e.source_kind = ANY(%(outcome_kinds)s) OR coalesce(e.payload_json->>'surprise_kind', '') = "
-               "'surprisal')")
-    assert outcome in sql
-    assert ("NOT (e.source_kind = 'action_outcome' AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
-            " AND coalesce(e.payload_json->>'target_id', '') = 'prime')") in sql
-    assert "NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id)" in sql
-    assert "p90" not in sql and "percentile" not in sql
-    skipped = " ".join(HUNGER_SKIPPED_SQL.split())
-    # A KL row has no surprise_kind key: without coalesce, NOT (false OR NULL) is NULL and the row is never counted.
-    assert "AND NOT " + outcome in skipped
+    tagged = {q.kind: q.surprise_kind_from for q in QUERIES if q.surprise_kind_from}
+    assert tagged == {"action_outcome": "substrate_action_outcomes", "reading_turn": "grammar_acts",
+                      "prime_thought": "grammar_acts", "intention_close": "grammar_acts"}
+    for q in QUERIES:
+        assert ("surprise_kind" in q.sql) == (q.surprise_kind_from is not None), q.kind
+        if q.surprise_kind_from:
+            sql = without_surprise_kind(q.sql)
+            assert sql.count("NULL::text AS surprise_kind") == q.sql.count("surprise_kind")
+            assert "a.surprise_kind" not in sql
 
 
 def test_hunger_refuses_an_unknown_organ_and_obeys_the_now_flag(routes, monkeypatch):

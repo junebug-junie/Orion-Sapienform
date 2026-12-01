@@ -1355,6 +1355,8 @@ async def temporal_self_hunger(organ: str):
                                              TemporalHungerInputsV1)
     from orion.temporal_self.now import now_label
 
+    from app.temporal_self_store import HUNGER_SCAN_LIMIT
+
     store = _now_store()
     registry = load_organs()
     if organ not in registry.organs:
@@ -1364,10 +1366,12 @@ async def temporal_self_hunger(organ: str):
         lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), as_of=as_of,
         own_kinds=registry.kinds_of(organ), bar=SURPRISE_BAR_NATS, outcome_kinds=OUTCOME_SURPRISAL_KINDS,
         juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS)))
+    scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
-    logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s skipped_not_surprisal=%d",
-                organ, len(rows), len(surprises), len(rows) > HUNGER_SURPRISES_CAP, skipped)
+    logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
+                "skipped_not_surprisal=%d skipped_own_thought=%d", organ, len(rows), len(surprises),
+                len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"])
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(
@@ -1376,7 +1380,10 @@ async def temporal_self_hunger(organ: str):
             "event_id": r["event_id"], "organ": registry.organ_of.get(r["source_kind"], "?"),
             "source_kind": r["source_kind"],
             "label": now_label(r["source_kind"], r.get("label"), r.get("verdict"), r.get("payload_json") or {}),
-            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"])}
+            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"]),
+            # One release only (removed in Patch B, #4103): the orion-mind before B0 requires both fields. n = 0
+            # reads there as "too little history", so an old mind never wakes on a B0 row and never rejects the read.
+            "source_p90": SURPRISE_BAR_NATS, "source_n": 0}
             for r in surprises],
         juniper={"message_times": [m["at"] for m in msgs],
                  "last_chat_id": str(last["id"]) if last else None,

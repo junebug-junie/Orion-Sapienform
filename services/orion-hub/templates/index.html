@@ -436,6 +436,10 @@
 
         <div id="attachmentChipRow" class="hidden flex flex-wrap gap-2"></div>
         <div id="attachmentStatus" class="om-attach-status"></div>
+        <!-- Inner Sky pocket: things clicked on the sky, kept 24 h in this browser. Ask Orion inserts a
+             "> sky:" quote into the chat box, never sends. static/js/sky-pocket.js -->
+        <div id="skyPocketTray" class="sky-pocket-tray" aria-label="Pocket from the Inner Sky" hidden></div>
+        <div id="skyPocketStatus" class="sky-pocket-status" aria-live="polite"></div>
 
         <div id="composerRow" class="flex items-center gap-2">
           <button id="recordButton" class="bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-2 border border-gray-700" title="Hold to talk" aria-label="Hold to talk">
@@ -4988,6 +4992,8 @@
   <script src="/static/js/cabinet-live-audio.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-message-tray.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-abilities.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/inner-sky-core.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/sky-pocket.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-attention-tracker.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/claude-address.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/app.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

@@ -47,10 +47,30 @@
     const i = s.indexOf(":");
     if (i < 0) return s;
     const kind = s.slice(0, i);
-    const id = s.slice(i + 1);
+    // "self_concept_history:self-definition:5e00ee5c62fe": the id is the last part.
+    const id = s.slice(s.lastIndexOf(":") + 1);
     const name = { episode_memory: "memory", person_fact: "fact", stance: "message",
                    self_concept_history: "self-definition", chat_history_log: "chat" }[kind] || kind;
     return name + " " + id.slice(0, 6);
+  }
+
+  // A tab says flags (⚠), or that the newest version has no guard reading at all (?): an empty flag
+  // list must never read as an all-clear when the guard did not run.
+  function noReading(p) {
+    return !!(p.reviewable && p.latest_version && !p.latest_guarded && !(p.latest_flags || []).length);
+  }
+
+  function tabLabel(p) {
+    return p.slug.charAt(0).toUpperCase() + p.slug.slice(1) + (p.latest_version ? " (v" + p.latest_version + ")" : "") +
+      ((p.latest_flags || []).length ? " ⚠" : noReading(p) ? " ?" : "");
+  }
+
+  function tabTitle(p) {
+    if ((p.latest_flags || []).length) return "The guard flagged the newest version: " + p.latest_flags.map(flagText).join(" ");
+    if (!noReading(p)) return p.reviewable && p.latest_guarded ? "The guard read the newest version: no flags." : "";
+    const a = p.latest_attempt;
+    return "No guard reading for the newest version." + (a ? " Last fold attempt: " + a.decision +
+      ((a.error_kinds || []).length ? " (" + a.error_kinds.join(", ") + ")" : "") + "." : "");
   }
 
   function versionLine(v) {
@@ -218,9 +238,8 @@
         const body = await getJson("/api/memory-pages");
         clear(tabs);
         body.pages.forEach(function (p) {
-          const label = p.slug.charAt(0).toUpperCase() + p.slug.slice(1) +
-            (p.latest_version ? " (v" + p.latest_version + ")" : "") + (p.latest_flags.length ? " ⚠" : "");
-          const b = el(doc, "button", "px-2 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs text-gray-200", label);
+          const b = el(doc, "button", "px-2 py-1 rounded-lg border border-gray-700 bg-gray-800 text-xs text-gray-200", tabLabel(p));
+          b.title = tabTitle(p);
           b.dataset.slug = p.slug;
           b.addEventListener("click", function () { loadPage(p.slug); });
           tabs.appendChild(b);
@@ -347,7 +366,7 @@
              veto: veto, revoke: revoke, state: state };
   }
 
-  const api = { flagText: flagText, shortRef: shortRef, versionLine: versionLine, diffRows: diffRows,
+  const api = { flagText: flagText, shortRef: shortRef, tabLabel: tabLabel, tabTitle: tabTitle, versionLine: versionLine, diffRows: diffRows,
                 countsLine: countsLine, reviewRequest: reviewRequest, reviewLabel: reviewLabel,
                 noDiffLine: noDiffLine, vetoRequest: vetoRequest, revokeRequest: revokeRequest, mount: mount };
   global.OrionMemoryPages = api;

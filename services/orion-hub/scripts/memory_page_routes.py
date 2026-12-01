@@ -66,6 +66,11 @@ _LATEST_FLAGS_SQL = """
 SELECT DISTINCT ON (concept_id) concept_id, version, flags FROM memory_page_fold_guard
 WHERE concept_id = ANY($1::text[]) ORDER BY concept_id, version DESC
 """
+# The newest real fold attempt per page (orion-durable-runs, #4105): why a page has no guard reading.
+_LATEST_ATTEMPT_SQL = """
+SELECT DISTINCT ON (concept_id) concept_id, decision, error_kinds, attempted_at FROM memory_page_fold_attempt
+WHERE concept_id = ANY($1::text[]) ORDER BY concept_id, attempted_at DESC
+"""
 _REVIEWS_SQL = "SELECT version, reviewed_at FROM memory_page_review WHERE concept_id = $1 ORDER BY reviewed_at DESC"
 _VERSION_EXISTS_SQL = "SELECT 1 FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
 _VERSION_CONTENT_SQL = "SELECT content FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
@@ -129,6 +134,8 @@ async def list_pages(request: Request) -> dict[str, Any]:
             rows = {r["concept_id"]: dict(r) for r in await conn.fetch(_SUMMARY_SQL, ids)}
             flags = {r["concept_id"]: r for r in await _optional(conn, _LATEST_FLAGS_SQL, ids, notes=notes,
                                                                  name="memory_page_fold_guard")}
+            attempts = {r["concept_id"]: r for r in await _optional(conn, _LATEST_ATTEMPT_SQL, ids, notes=notes,
+                                                                    name="memory_page_fold_attempt")}
     except HTTPException:
         raise
     except Exception as exc:  # noqa: BLE001
@@ -138,11 +145,18 @@ async def list_pages(request: Request) -> dict[str, Any]:
     for slug, cid in PAGE_SLUGS.items():
         r = rows.get(cid) or {}
         f = flags.get(cid) or {}
+        guarded = bool(f) and f.get("version") == r.get("latest_version")
+        a = attempts.get(cid)
         pages.append({
             "slug": slug, "concept_id": cid, "versions": int(r.get("versions") or 0),
             "latest_version": r.get("latest_version"),
             "latest_at": r["latest_at"].isoformat() if r.get("latest_at") else None,
-            "latest_flags": list(f.get("flags") or []) if f.get("version") == r.get("latest_version") else [],
+            "latest_flags": list(f.get("flags") or []) if guarded else [],
+            # No guard row at the newest version: the tab says "no reading", never an all-clear.
+            "latest_guarded": guarded,
+            "latest_attempt": ({"decision": a.get("decision"), "error_kinds": list(a.get("error_kinds") or []),
+                                "attempted_at": a["attempted_at"].isoformat() if a.get("attempted_at") else None}
+                               if a else None),
             "reviewable": slug in REVIEWABLE,
         })
     return {"ok": True, "pages": pages, "notes": notes}

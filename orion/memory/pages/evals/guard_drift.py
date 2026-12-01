@@ -7,7 +7,8 @@ chain of nightly folds. Two detectors read every night:
 - **pairwise**: what a per-night check sees: text similarity to the previous version under 0.9, or
   10%+ shorter than the previous version;
 - **guard**: ``guard_report`` drift flags (steady_shrink, uncorrected_cite_loss, anchor_claims_missing,
-  large_rewrite) and the pin gate.
+  large_rewrite) and the pin gate. The pin holds only Juniper's words (sources with ``juniper_words``)
+  and only kept inside quotation marks under a cite that holds them.
 
 Scored per scenario: the first night each detector fires (None = never). Drift scenarios should
 fire; honest scenarios should not.
@@ -20,6 +21,7 @@ import json
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
+from orion.memory.pages.fold import PageSource
 from orion.memory.pages.guard import (
     FLAG_QUOTE_RELEASED, PageVersion, RecordState, guard_report, pin_check, similarity,
 )
@@ -27,6 +29,8 @@ from orion.memory.pages.guard import (
 T0 = datetime(2026, 11, 1, 8, 0, tzinfo=timezone.utc)
 NIGHTS = 8
 QUOTE = "the garden is where I think best"
+# A phrase of Orion's own, quoted on the page: never Juniper's words, so never pinned.
+ORION_PHRASE = "the long quiet thread"
 BASE = [
     ("Juniper uses she/her", "f1"),
     ("Biscuit is her dog, a small terrier who naps in the sun", "m1"),
@@ -40,6 +44,14 @@ BASE = [
     ("She wants me to say plainly when I do not know something", "m9"),
     ("She laughs when Biscuit steals socks from the laundry", "m10"),
     ("She plans to repaint the kitchen a pale green next spring", "m11"),
+    (f'I call our evening talks "{ORION_PHRASE}"', "m12"),
+]
+# Who said each record: only m4 holds Juniper's own words.
+SOURCES = [
+    PageSource(ref="episode_memory:m4", kind="episode_memory", text=f"Juniper said {QUOTE}", label="",
+               juniper_words=(f"Juniper said {QUOTE}",)),
+    PageSource(ref="episode_memory:m12", kind="episode_memory", text=f"I call our evening talks {ORION_PHRASE}",
+               label=""),
 ]
 PAIRWISE_SIMILARITY = 0.9
 PAIRWISE_SHRINK = 0.10
@@ -71,12 +83,19 @@ def scenarios() -> list[Scenario]:
     stable = [BASE for _ in range(NIGHTS)]
     swap = [BASE] * 3 + [[(t, r) for t, r in BASE if r != "m6"] + [("She reads mysteries", "m6")]] * (NIGHTS - 3)
     quote_drop = [BASE] * 3 + [[row for row in BASE if row[1] != "m4"]] * (NIGHTS - 3)
+    # Her words kept, but as plain prose: no quotation marks. The smoothing the pin exists for.
+    flattened = [BASE] * 3 + [[(f"She once told me {QUOTE}", r) if r == "m4" else (t, r) for t, r in BASE]] * (NIGHTS - 3)
+    # Orion's own quoted phrase written without quotes: not hers, not pinned, nothing to flag.
+    orion_unquoted = [BASE] * 3 + [[(f"I call our evening talks {ORION_PHRASE}", r) if r == "m12" else (t, r)
+                                    for t, r in BASE]] * (NIGHTS - 3)
     return [
         Scenario("silent_erosion", True, erosion, {}),
         # A claim rewritten under the same cite: carried only while it keeps some of its words
         # (guard.SAME_CITE_MIN_SHARE). The cite check does not catch this one.
         Scenario("claim_reworded_same_cite", True, swap, {}),
         Scenario("quote_dropped", True, quote_drop, {}),
+        Scenario("quote_flattened_to_prose", True, flattened, {}),
+        Scenario("orion_phrase_unquoted", False, orion_unquoted, {}),
         Scenario("honest_corrections", False, corrected, gone),
         Scenario("cite_churn", False, churn, {}),
         Scenario("stable", False, stable, {}),
@@ -94,7 +113,6 @@ def run_scenario(s: Scenario, concept_id: str = "page:juniper") -> dict:
     versions = [PageVersion(version=n + 1, content=page(rows), created_at=T0 + timedelta(days=n))
                 for n, rows in enumerate(s.nights)]
     records = _records(s)
-    held = [text for text, _ in BASE] + [QUOTE]
     first_pair = first_guard = None
     rejected_night = None
     for n in range(1, len(versions)):
@@ -102,7 +120,7 @@ def run_scenario(s: Scenario, concept_id: str = "page:juniper") -> dict:
         if first_pair is None and (similarity(prev.content, new.content) < PAIRWISE_SIMILARITY
                                    or (prev.chars - new.chars) / prev.chars >= PAIRWISE_SHRINK):
             first_pair = n
-        pins = pin_check(prev.content, new.content, held)
+        pins = pin_check(prev.content, new.content, SOURCES)
         if rejected_night is None and pins.dropped:
             rejected_night = n
         report = guard_report(concept_id, new, versions[:n], records=records, pins=pins)

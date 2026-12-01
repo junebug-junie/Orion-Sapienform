@@ -30,7 +30,18 @@ Flags (``GuardReport.flags``):
 - ``pinned_quote_released``: a quote of Juniper's left the page because no record the fold can cite
   holds it any more (its record left the page's sources), or because the pinned quotes together passed
   PIN_MAX_WORDS. Not a rejection: the cite check would refuse the first kind anyway, and the second
-  would let pins crowd the page past its word cap, so pinning either would block every fold.
+  would let pins crowd the page past its word cap, so pinning either would block every fold. On a page
+  whose sources are a time window (``FoldSpec.rolling_window``, page:lately) records age out every
+  night, so only the over-cap kind raises the flag there; the count stays in the detail.
+
+Whose words: a quote is pinned only when a record the fold can cite holds it as Juniper's own words
+(``PageSource.juniper_words``: a person fact, a stance, her chat prompt, or an episode memory's
+verified chat_prompt evidence quote; never the page's quotation marks, never the memory's wording). A
+quote only Orion's wording holds is counted (``not_hers``) and never pinned.
+
+Kept means quoted and cited: a pinned quote is kept only when the new page has it inside quotation
+marks, in a sentence that cites a record holding it as her words. Her words written as plain prose,
+or quoted under a cite that does not hold them, are a dropped pin.
 
 Pure functions only. SQL lives in ``guard_sql.py``.
 """
@@ -41,10 +52,10 @@ import difflib
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Collection, Iterable, Mapping, Sequence
+from typing import Any, Collection, Iterable, Mapping, Protocol, Sequence
 
 from orion.memory.pages.fold import (
-    CORRECTION_RE, _STORED_CITE, _clean, _norm, quoted_spans, render_text, split_sentences,
+    _STORED_CITE, _clean, _norm, quoted_spans, render_text, split_sentences,
 )
 
 GUARD_VERSION = 1
@@ -66,6 +77,12 @@ PIN_MIN_WORDS = 3
 # never crowd a page past its word cap and block every fold. Quotes past it, in page order, are
 # released and flagged.
 PIN_MAX_WORDS = 70
+# A cited record whose text says it corrects something. Narrower than fold.CORRECTION_RE (which only
+# decides what a prompt keeps): the noun or verb with its ending, never bare "correct" ("she is
+# correct") and never "correctly", and no "is not a" phrasing. A guard excuse that is too wide hides a
+# real loss; one too narrow only raises a flag. A record that supersedes another
+# (``RecordState.corrects``) is a correction whatever its words.
+GUARD_CORRECTION_RE = re.compile(r"\bcorrect(?:ed|ion|ions|ing|s)\b", re.IGNORECASE)
 
 FLAG_STEADY_SHRINK = "steady_shrink"
 FLAG_CITE_LOSS = "uncorrected_cite_loss"
@@ -104,13 +121,21 @@ class PageVersion:
 @dataclass(frozen=True)
 class RecordState:
     """One cited record as the guard needs it. ``gone_at``: when it stopped being servable (removed,
-    superseded, rejected); None while it is servable. A record with no row at all is gone since
-    ``EPOCH``: it explains a loss, but it is not a correction inside any window."""
+    superseded, rejected); None while it is servable.
+
+    Who builds these decides what "no entry" means. ``guard_sql.records_from_rows`` gives every ref of
+    a kind it can look up an entry: a looked-up ref with no row (hard-deleted) gets ``gone_at=EPOCH``,
+    so it explains a loss (``record_gone``) but is not a correction inside any window. Only kinds with
+    no lookup (self_concept_history, chat_history_log) have no entry, and ``compare`` reads those as
+    servable: the guard cannot see them change.
+
+    ``corrects``: this record supersedes another (episode_memory.supersedes_memory_id)."""
 
     ref: str
     text: str = ""
     created_at: datetime | None = None
     gone_at: datetime | None = None
+    corrects: bool = False
 
     def servable_at(self, at: datetime) -> bool:
         gone = _aware(self.gone_at)
@@ -134,20 +159,36 @@ class PageSentence:
     refs: list[str] = field(default_factory=list)
 
 
+_LEADING_CITES = re.compile(rf"(?:{_STORED_CITE.pattern})+")
+
+
+def _cite_refs(text: str) -> list[str]:
+    refs: list[str] = []
+    for m in _STORED_CITE.finditer(text):
+        inner = m.group(0).strip()[1:-1]
+        refs.extend(r.strip() for r in re.split(r"[,;]", inner) if r.strip())
+    return refs
+
+
 def page_sentences(content: str) -> list[PageSentence]:
     """A stored page -> its sentences (cites removed) with the refs each one cites."""
     out: list[PageSentence] = []
     for line in (content or "").splitlines():
         if not line.strip():
             continue
+        line_start = len(out)   # a cite never reaches back across a line (as in fold.check_page)
         for piece in split_sentences(line):
-            refs: list[str] = []
-            for m in _STORED_CITE.finditer(piece):
-                inner = m.group(0).strip()[1:-1]
-                refs.extend(r.strip() for r in re.split(r"[,;]", inner) if r.strip())
+            # "... sentence. [refs] Next sentence [refs2]." splits after the period, so the piece starts
+            # with the cite of the sentence before: it belongs there, not to this one (live page:origin
+            # v7, 2026-11-24: her quote read as cited to the next sentence's record).
+            lead = _LEADING_CITES.match(piece)
+            if lead and len(out) > line_start:
+                out[-1].refs.extend(_cite_refs(lead.group(0)))
+                piece = piece[lead.end():]
+            refs = _cite_refs(piece)
             text = _clean(_STORED_CITE.sub("", piece)).strip()
             if not _norm(text):
-                if out:   # "... sentence. [refs]": the cite belongs to the sentence before
+                if len(out) > line_start:   # "... sentence. [refs]": the cite belongs to the sentence before
                     out[-1].refs.extend(refs)
                 continue
             out.append(PageSentence(text=text, refs=refs))
@@ -187,8 +228,8 @@ def similarity(a: str, b: str) -> float:
 
 
 def pinned_quotes(content: str) -> list[str]:
-    """Double-quoted spans of PIN_MIN_WORDS+ words on a page, in order, once each. Every such quote
-    is Juniper's words: the fold prompts allow quotation marks only around her words."""
+    """Double-quoted spans of PIN_MIN_WORDS+ words on a page, in order, once each: the candidates.
+    Whose words they are is decided by the sources (``pins_for``), not by the quotation marks."""
     seen: dict[str, str] = {}
     for s in page_sentences(content):
         for span in quoted_spans(s.text):
@@ -202,25 +243,40 @@ def _holds(text: str, quote: str) -> bool:
     return f" {_norm(quote)} " in f" {_norm(text)} "
 
 
+class PinSource(Protocol):
+    """What the pin needs of a source: ``fold.PageSource`` fits."""
+
+    ref: str
+    text: str
+    juniper_words: tuple[str, ...]
+
+
 @dataclass
 class PinCheck:
     pinned: list[str] = field(default_factory=list)    # quotes the new fold must keep
-    dropped: list[str] = field(default_factory=list)   # pinned and missing: reject the fold
+    dropped: list[str] = field(default_factory=list)   # pinned and not kept quoted and cited: reject the fold
     released: list[str] = field(default_factory=list)  # no source holds it any more: let it go, flag it
     over_cap: list[str] = field(default_factory=list)  # past PIN_MAX_WORDS: let it go, flag it
     vetoed: list[str] = field(default_factory=list)    # a quote veto names it: let it go
+    not_hers: list[str] = field(default_factory=list)  # only records of Orion's hold it: never pinned
 
     @property
     def ok(self) -> bool:
         return not self.dropped
 
 
-def pins_for(previous: str | None, source_texts: Iterable[str], vetoes: Sequence[Veto] = ()) -> PinCheck:
+def _hers(src: PinSource, quote: str) -> bool:
+    return any(_holds(w, quote) for w in getattr(src, "juniper_words", ()) or ())
+
+
+def pins_for(previous: str | None, sources: Iterable[PinSource], vetoes: Sequence[Veto] = ()) -> PinCheck:
     """Which quotes of the previous version are pinned for the next fold. A quote is pinned while a
-    record the fold can cite still holds it, unless a quote veto names that span. A veto of the
-    surrounding claim does not unpin it (spec amendment 2026-11-18)."""
+    record the fold can cite still holds it as Juniper's own words, unless a quote veto names that
+    span. A veto of the surrounding claim does not unpin it (spec amendment 2026-11-18). A correction
+    unpins it the way it removes any claim: the corrected record is superseded, leaves the sources, and
+    the quote is released."""
     out = PinCheck()
-    texts = [t for t in source_texts if t]
+    srcs = [s for s in sources if s.text]
     quote_vetoes = [v.quote for v in vetoes if v.quote]
     words = 0
     for quote in pinned_quotes(previous or ""):
@@ -228,8 +284,12 @@ def pins_for(previous: str | None, source_texts: Iterable[str], vetoes: Sequence
         # A pinned quote that holds a vetoed quote is released too: keeping it would keep the vetoed words.
         if any(_holds(quote, q) for q in quote_vetoes):
             out.vetoed.append(quote)
-        elif not any(_holds(t, quote) for t in texts):
+        elif not any(_holds(s.text, quote) for s in srcs):
+            # Her verified words are always inside their record's text, and check_page refuses a quote its
+            # cited record does not hold (unsupported_quote), so "no text holds it" is "no record can back it".
             out.released.append(quote)
+        elif not any(_hers(s, quote) for s in srcs):
+            out.not_hers.append(quote)
         elif words + size > PIN_MAX_WORDS:
             out.over_cap.append(quote)
         else:
@@ -238,11 +298,24 @@ def pins_for(previous: str | None, source_texts: Iterable[str], vetoes: Sequence
     return out
 
 
-def pin_check(previous: str | None, new: str, source_texts: Iterable[str], vetoes: Sequence[Veto] = ()) -> PinCheck:
-    """``pins_for`` plus the verdict: a pinned quote missing from ``new`` is dropped (reject)."""
-    out = pins_for(previous, source_texts, vetoes)
-    text = render_text(new)
-    out.dropped = [q for q in out.pinned if not _holds(text, q)]
+def kept_quoted(quote: str, new: str, sources: Iterable[PinSource]) -> bool:
+    """Is ``quote`` on the new page inside quotation marks, in a sentence that cites a record holding
+    it as Juniper's words? (``new``: the stored page, real refs in its cites.)"""
+    hers = {s.ref for s in sources if _hers(s, quote)}
+    for sentence in page_sentences(new):
+        if not hers & set(sentence.refs):
+            continue
+        if any(_holds(span, quote) for span in quoted_spans(sentence.text)):
+            return True
+    return False
+
+
+def pin_check(previous: str | None, new: str, sources: Iterable[PinSource], vetoes: Sequence[Veto] = ()) -> PinCheck:
+    """``pins_for`` plus the verdict: a pinned quote the new page does not keep quoted and cited
+    (``kept_quoted``) is dropped (reject)."""
+    srcs = list(sources)
+    out = pins_for(previous, srcs, vetoes)
+    out.dropped = [q for q in out.pinned if not kept_quoted(q, new, srcs)]
     return out
 
 
@@ -259,8 +332,8 @@ def pin_note(pins: PinCheck) -> str | None:
         return None
     quoted = "; ".join(f'"{q}"' for q in pins.pinned)
     return ("Juniper's own words on my current page are pinned. Keep each of these word for word, inside "
-            f"double quotation marks, cited to the record that holds it: {quoted}. A page that drops one is "
-            "thrown away.")
+            f"double quotation marks, cited to the record that holds it: {quoted}. A page that drops one, or "
+            "writes it without the quotation marks, is thrown away.")
 
 
 # --------------------------------------------------------------------------- vetoes (the second gate)
@@ -427,7 +500,8 @@ class GuardReport:
             "shrink_reasons": list(self.shrink_reasons),
             "corrections": list(self.corrections),
             "pins": ({"pinned": len(self.pins.pinned), "released": len(self.pins.released),
-                      "over_cap": len(self.pins.over_cap), "vetoed": len(self.pins.vetoed)} if self.pins else None),
+                      "over_cap": len(self.pins.over_cap), "vetoed": len(self.pins.vetoed),
+                      "not_hers": len(self.pins.not_hers)} if self.pins else None),
         }
 
     def summary(self) -> dict[str, Any]:
@@ -449,7 +523,8 @@ def _vetoes_by(vetoes: Sequence[Veto], at: datetime) -> list[Veto]:
 def corrections_between(refs: Iterable[str], records: Mapping[str, RecordState], vetoes: Sequence[Veto],
                         start: datetime, end: datetime) -> list[dict[str, Any]]:
     """What corrected the page in (start, end]: a cited record that stopped being servable, a cited
-    record that is itself a correction ("Juniper corrected me ..."), or a veto."""
+    record that is itself a correction (it supersedes another record, or its text says "corrected" /
+    "correction": GUARD_CORRECTION_RE), or a veto."""
     start, end = _aware(start), _aware(end)
     out: list[dict[str, Any]] = []
     for ref in dict.fromkeys(refs):
@@ -460,7 +535,7 @@ def corrections_between(refs: Iterable[str], records: Mapping[str, RecordState],
         if gone is not None and start < gone <= end:
             out.append({"kind": "record_gone", "ref": ref})
         made = _aware(rec.created_at)
-        if made is not None and start < made <= end and CORRECTION_RE.search(rec.text or ""):
+        if made is not None and start < made <= end and (rec.corrects or GUARD_CORRECTION_RE.search(rec.text or "")):
             out.append({"kind": "correction", "ref": ref})
     for v in vetoes:
         if start < _aware(v.created_at) <= end:
@@ -480,6 +555,8 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
     dropped = [r for r in page_refs(before.content) if r not in new_refs]
 
     def servable(ref: str) -> bool:
+        # No entry = a kind the guard cannot look up (see RecordState); a deleted row of a looked-up
+        # kind has an entry, gone since EPOCH.
         rec = records.get(ref)
         return True if rec is None else rec.servable_at(at)
 
@@ -522,15 +599,24 @@ def compare(role: str, before: PageVersion, after: PageVersion, records: Mapping
                       claims_missing=missing, claims_explained=explained)
 
 
-def fixed_anchor(history: Sequence[PageVersion], reviewed_version: int | None) -> tuple[PageVersion | None, str | None]:
-    """The last version Juniper reviewed, else the first version."""
-    if not history:
+def anchor_version(versions: Iterable[int], reviewed_version: int | None) -> tuple[int | None, str | None]:
+    """THE fixed-anchor rule, shared by the guard (``fixed_anchor``) and the Hub page view
+    (``page_view.fixed_anchor_version``): the newest review's version if the fold wrote it, else the
+    first version the fold wrote. Only the newest review counts (guard_sql.REVIEWED_SQL)."""
+    have = sorted(set(versions))
+    if not have:
         return None, None
-    if reviewed_version is not None:
-        for v in history:
-            if v.version == reviewed_version:
-                return v, ANCHOR_REVIEWED
-    return history[0], ANCHOR_FIRST
+    if reviewed_version is not None and reviewed_version in have:
+        return reviewed_version, ANCHOR_REVIEWED
+    return have[0], ANCHOR_FIRST
+
+
+def fixed_anchor(history: Sequence[PageVersion], reviewed_version: int | None) -> tuple[PageVersion | None, str | None]:
+    """The last version Juniper reviewed, else the first version (``anchor_version``)."""
+    version, kind = anchor_version((v.version for v in history), reviewed_version)
+    if version is None:
+        return None, None
+    return next(v for v in history if v.version == version), kind
 
 
 def rolling_anchor(history: Sequence[PageVersion], at: datetime, days: int = ROLLING_DAYS) -> PageVersion | None:
@@ -545,13 +631,14 @@ def rolling_anchor(history: Sequence[PageVersion], at: datetime, days: int = ROL
 def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersion], *,
                  reviewed_version: int | None = None, records: Mapping[str, RecordState] | None = None,
                  vetoes: Sequence[Veto] = (), pins: PinCheck | None = None,
-                 source_refs: Collection[str] | None = None) -> GuardReport:
+                 source_refs: Collection[str] | None = None, rolling_window: bool = False) -> GuardReport:
     """Flags for ``new`` against the earlier versions ``history`` (any order; only versions below
-    ``new.version`` count)."""
+    ``new.version`` count). ``rolling_window``: the page's sources are a time window, so a quote
+    released with its aged-out record does not raise FLAG_QUOTE_RELEASED (over-cap still does)."""
     records = records or {}
     past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
     report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
-    if pins and (pins.released or pins.over_cap):
+    if pins and (pins.over_cap or (pins.released and not rolling_window)):
         report.flags.append(FLAG_QUOTE_RELEASED)
     if not past:
         return report

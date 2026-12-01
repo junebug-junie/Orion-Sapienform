@@ -3,12 +3,15 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from orion.memory.pages.fold import PageSource, juniper_words
 from orion.memory.pages.guard import (
     ANCHOR_FIRST, ANCHOR_REVIEWED, EPOCH, FLAG_CITE_LOSS, FLAG_CLAIMS_MISSING, FLAG_LARGE_REWRITE,
-    FLAG_QUOTE_RELEASED, FLAG_STEADY_SHRINK, PageVersion, RecordState, Veto, guard_report, page_refs,
-    page_sentences, pin_check, pin_note, pins_for, rolling_anchor, veto_check, veto_note, veto_retry_note,
+    FLAG_QUOTE_RELEASED, FLAG_STEADY_SHRINK, PageVersion, RecordState, Veto, corrections_between, guard_report,
+    page_refs, page_sentences, pin_check, pin_note, pins_for, rolling_anchor, veto_check, veto_note, veto_retry_note,
 )
-from orion.memory.pages.guard_sql import guard_row, ids_by_kind, records_from_rows
+from orion.memory.pages.guard_sql import (
+    episode_ids, guard_row, ids_by_kind, prompt_quotes_from_rows, records_from_rows, with_prompt_quotes,
+)
 
 T0 = datetime(2026, 11, 15, 8, 0, tzinfo=timezone.utc)
 CID = "page:juniper"
@@ -30,7 +33,12 @@ def rec(ref, text="", gone=None, made=T0 - timedelta(days=30)):
     return RecordState(ref=ref, text=text, created_at=made, gone_at=gone)
 
 
-QUOTE_SOURCE = "Juniper said the garden is where I think best."
+def src(ref, text, hers=True):
+    return PageSource(ref=ref, kind=ref.split(":")[0], text=text, label="", juniper_words=(text,) if hers else ())
+
+
+QUOTE_SOURCE = src("episode_memory:m4", "Juniper said the garden is where I think best.")
+QUOTE = "the garden is where I think best"
 
 
 # --------------------------------------------------------------------------- parsing
@@ -41,6 +49,20 @@ def test_page_sentences_attach_a_trailing_cite_to_the_sentence_before():
     assert [s.text for s in out] == ["She likes tea.", "Biscuit is a dog."]
     assert out[1].refs == ["episode_memory:m1", "person_fact:f2"]
     assert page_refs(" ".join(FULL))[:2] == ["person_fact:f1", "episode_memory:m1"]
+
+
+def test_a_cite_never_reaches_back_across_a_line():
+    out = page_sentences("Biscuit naps [stance:a].\n[stance:b] He barks.")
+    assert [(s.text, s.refs) for s in out] == [("Biscuit naps.", ["stance:a"]), ("He barks.", ["stance:b"])]
+
+
+def test_a_cite_after_the_period_belongs_to_the_sentence_before():
+    # Live shape (page:origin v7): '... "her words". [stance:a] Next sentence. [stance:b]'
+    out = page_sentences('She said "the garden is where I think best". [stance:a] Biscuit naps. [stance:b] '
+                         'He barks [stance:c].')
+    assert [(s.text, s.refs) for s in out] == [
+        ('She said "the garden is where I think best".', ["stance:a"]), ("Biscuit naps.", ["stance:b"]),
+        ("He barks.", ["stance:c"])]
 
 
 # --------------------------------------------------------------------------- pin gate
@@ -59,8 +81,59 @@ def test_a_kept_quote_passes_even_when_the_sentence_around_it_changes():
     assert pin_check(" ".join(FULL), new, [QUOTE_SOURCE]).ok
 
 
+def test_her_words_written_as_plain_prose_are_a_dropped_pin():
+    # Orion's review of #4105, Q3: the words are all there, the quotation marks are not. That is the smoothing.
+    prose = "She says the garden is where I think best [episode_memory:m4]."
+    pins = pin_check(" ".join(FULL), prose, [QUOTE_SOURCE])
+    assert pins.dropped == [QUOTE] and not pins.ok
+
+
+def test_a_quote_kept_under_a_cite_that_does_not_hold_it_is_a_dropped_pin():
+    other = src("episode_memory:m9", "Biscuit naps in the sun.")
+    wrong_cite = 'She says "the garden is where I think best" [episode_memory:m9].'
+    assert pin_check(" ".join(FULL), wrong_cite, [QUOTE_SOURCE, other]).dropped == [QUOTE]
+
+
+def test_a_quote_only_orion_records_hold_is_never_pinned():
+    # Q4: who said it comes from the record (kind, voice), not from the page's quotation marks.
+    mine = src("episode_memory:m4", "I think the garden is where I think best.", hers=False)
+    pins = pin_check(" ".join(FULL), S_PRON, [mine])
+    assert pins.ok and pins.pinned == [] and pins.not_hers == [QUOTE]
+    assert pin_note(pins) is None          # and the prompt never calls them her words
+
+
+def test_juniper_words_come_from_where_the_record_came_from():
+    assert juniper_words("person_fact", "she/her") == ("she/her",)
+    assert juniper_words("stance", "a message") == ("a message",)
+    assert juniper_words("chat_history_log", "her prompt") == ("her prompt",)
+    # An episode memory is Orion's wording: only its verified prompt quotes are hers.
+    assert juniper_words("episode_memory", 'She said "I love the garden" today.') == ()
+    assert juniper_words("episode_memory", "She said so.", ["I love the garden"]) == ("I love the garden",)
+    assert juniper_words("self_concept_history", "I am Orion") == ()
+
+
+def test_episode_sources_get_their_verified_prompt_quotes():
+    mem = PageSource(ref="episode_memory:m4", kind="episode_memory", text="Juniper said the garden is where I think best.",
+                     label="")
+    fact = src("person_fact:f1", "she/her")
+    rows = [{"memory_id": "m4", "quote": "the garden is where I think best"}, {"memory_id": "m4", "quote": " "}]
+    out = with_prompt_quotes([mem, fact], prompt_quotes_from_rows(rows))
+    assert out[0].juniper_words == ("the garden is where I think best",) and out[1] is fact
+    assert pins_for(" ".join(FULL), out).pinned == [QUOTE]
+    assert pins_for(" ".join(FULL), [mem]).not_hers == [QUOTE]     # no evidence: Orion's wording, not hers
+    assert episode_ids(["episode_memory:m4", "episode_memory:5f1c2a99-0000-4000-8000-000000000001"]) == [
+        "5f1c2a99-0000-4000-8000-000000000001"]
+
+
+def test_a_correction_releases_a_pin_by_superseding_its_record():
+    # Q5: the corrected record is superseded, so the fold no longer reads it: the quote is released, not kept.
+    fix = src("episode_memory:m9", "Juniper corrected me: she thinks best on her bike, not in the garden.")
+    pins = pin_check(" ".join(FULL), S_PRON, [fix])
+    assert pins.ok and pins.released == [QUOTE]
+
+
 def test_a_quote_no_source_holds_any_more_is_released_not_rejected():
-    pins = pin_check(" ".join(FULL), S_PRON, ["something else entirely"])
+    pins = pin_check(" ".join(FULL), S_PRON, [src("person_fact:x", "something else entirely")])
     assert pins.ok and pins.released == ["the garden is where I think best"]
 
 
@@ -73,9 +146,9 @@ def test_only_a_quote_veto_unpins_her_words_a_claim_veto_does_not():
 
 
 def test_short_quotes_are_not_pinned_and_the_prompt_names_pinned_ones():
-    assert pins_for('She calls Biscuit "the boss" [episode_memory:m1].', ["the boss"]).pinned == []
+    assert pins_for('She calls Biscuit "the boss" [episode_memory:m1].', [src("episode_memory:m1", "the boss")]).pinned == []
     note = pin_note(pins_for(" ".join(FULL), [QUOTE_SOURCE]))
-    assert '"the garden is where I think best"' in note and "thrown away" in note
+    assert '"the garden is where I think best"' in note and "thrown away" in note and "quotation marks" in note
 
 
 # --------------------------------------------------------------------------- flags
@@ -205,7 +278,8 @@ def test_pins_past_the_word_budget_are_released_not_kept_forever():
     long_q = " ".join(["word"] * 40)
     page = (f'She said "{long_q} one" [episode_memory:m1]. She said "{long_q} two" [episode_memory:m2]. '
             'She said "the garden is where I think best" [episode_memory:m4].')
-    pins = pins_for(page, [f"{long_q} one", f"{long_q} two", QUOTE_SOURCE])
+    pins = pins_for(page, [src("episode_memory:m1", f"{long_q} one"), src("episode_memory:m2", f"{long_q} two"),
+                           QUOTE_SOURCE])
     assert len(pins.pinned) == 2 and len(pins.over_cap) == 1          # 41 + 7 words kept, the second 41 is over 70
     assert pins.pinned[1] == "the garden is where I think best"
     assert FLAG_QUOTE_RELEASED in guard_report(CID, v(2, FULL), [v(1, FULL)], pins=pins).flags
@@ -266,7 +340,7 @@ def test_a_claim_veto_on_an_almost_all_quote_sentence_never_blocks_the_fold():
 def test_a_quote_veto_inside_a_longer_pinned_quote_releases_the_pin():
     page = 'She said "the garden is where I think best every spring" [episode_memory:m4].'
     veto = Veto(created_at=T0, quote="the garden is where I think best", claim="x")
-    pins = pins_for(page, ["She said the garden is where I think best every spring."], [veto])
+    pins = pins_for(page, [src("episode_memory:m4", "She said the garden is where I think best every spring.")], [veto])
     assert pins.pinned == [] and pins.vetoed == ["the garden is where I think best every spring"]
 
 
@@ -290,3 +364,44 @@ def test_second_review_edges_empty_claim_short_quote_possessive_and_review_stric
     q = Veto(created_at=T0, claim='Juniper says "the garden is where I think best".')
     assert veto_check(quote_only, [q]).ok                                                   # the fold may keep it
     assert not veto_check(quote_only, [q], review=True).ok                                  # but it is not an anchor
+
+
+def test_a_hard_deleted_cited_record_explains_the_loss_and_is_not_cite_loss():
+    # Q8: a looked-up ref with no row is gone since EPOCH (records_from_rows), never "servable because unknown".
+    dropped = [s for s in FULL if s is not S_BIKE]
+    records = records_from_rows(page_refs(" ".join(FULL)), [])
+    assert records["episode_memory:m5"].gone_at == EPOCH
+    report = guard_report(CID, v(2, dropped), [v(1, FULL)], records=records)
+    assert FLAG_CITE_LOSS not in report.flags and FLAG_CLAIMS_MISSING not in report.flags
+    assert {tuple(e["why"]) for e in report.previous.claims_explained} == {("record_gone",)}
+
+
+def test_only_a_real_correction_excuses_a_shrink():
+    # Q9: "correctly", "she is correct", "is not a" do not excuse a shrink; "corrected" or a supersede does.
+    start, end = T0, T0 + timedelta(days=3)
+    made = T0 + timedelta(days=1)
+    for text in ("She did the crossword correctly.", "She is correct about the bus times.", "Biscuit is not a cat."):
+        assert corrections_between(["episode_memory:m9"], {"episode_memory:m9": rec("episode_memory:m9", text, made=made)},
+                                   [], start, end) == []
+    said = rec("episode_memory:m9", "Juniper corrected me about the bus times.", made=made)
+    assert corrections_between(["episode_memory:m9"], {"episode_memory:m9": said}, [], start, end)
+    linked = RecordState(ref="episode_memory:m9", text="Biscuit is not a cat.", created_at=made, corrects=True)
+    assert corrections_between(["episode_memory:m9"], {"episode_memory:m9": linked}, [], start, end) == [
+        {"kind": "correction", "ref": "episode_memory:m9"}]
+
+
+def test_a_rolling_window_page_does_not_flag_quotes_that_aged_out():
+    # Q10: page:lately's records leave its window every night; that is not flattening. Over-cap still flags.
+    aged = pin_check(" ".join(FULL), " ".join(FULL[:4]), [])
+    assert FLAG_QUOTE_RELEASED in guard_report(CID, v(2, FULL[:4]), [v(1, FULL)], pins=aged).flags
+    assert FLAG_QUOTE_RELEASED not in guard_report(CID, v(2, FULL[:4]), [v(1, FULL)], pins=aged,
+                                                   rolling_window=True).flags
+    crowded = pins_for(" ".join(FULL), [QUOTE_SOURCE])
+    crowded.over_cap.append("another long quote of hers")
+    assert FLAG_QUOTE_RELEASED in guard_report(CID, v(2, FULL), [v(1, FULL)], pins=crowded, rolling_window=True).flags
+
+
+def test_record_rows_carry_supersede():
+    out = records_from_rows(["episode_memory:m1"], [{"ref": "episode_memory:m1", "text": "t", "created_at": T0,
+                                                     "gone_at": None, "corrects": True}])
+    assert out["episode_memory:m1"].corrects

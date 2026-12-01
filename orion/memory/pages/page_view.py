@@ -16,7 +16,7 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 
 from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans, render_text
-from orion.memory.pages.guard import PageSentence, page_refs, page_sentences, pinned_quotes
+from orion.memory.pages.guard import PageSentence, anchor_version, page_refs, page_sentences, pinned_quotes
 
 PAGE_SLUGS: dict[str, str] = {
     "juniper": "page:juniper", "origin": "page:origin", "lately": "page:lately", "anchor": "page:anchor",
@@ -104,13 +104,10 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
 
 
 def fixed_anchor_version(versions: Sequence[int], reviewed: Iterable[int]) -> tuple[int | None, str | None]:
-    """The guard's rule (``guard.fixed_anchor`` with ``guard_sql.REVIEWED_SQL``): the newest review only;
-    if its version is not among ``versions`` (the fold-written ones), the first of them."""
-    have = set(versions)
-    newest = next(iter(reviewed), None)
-    if newest is not None and newest in have:
-        return newest, "reviewed"
-    return (min(have), "first_version") if have else (None, None)
+    """The guard's own rule (``guard.anchor_version``, one implementation): ``reviewed`` newest first,
+    only the newest counts; if its version is not among ``versions`` (the fold-written ones), the
+    first of them."""
+    return anchor_version(versions, next(iter(reviewed), None))
 
 
 def veto_marks(sentences: Sequence[Mapping[str, Any]], version: int,

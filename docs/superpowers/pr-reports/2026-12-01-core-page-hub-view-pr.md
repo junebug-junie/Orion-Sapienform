@@ -79,6 +79,16 @@ Live read-only render of all four pages: table above.
 Not run. No dependency or Dockerfile change (the Hub image already copies orion/). Live Hub render is UNVERIFIED until deploy.
 ```
 
+## Orion's review, round 1 (thread 033af8fcc589)
+
+1. First guard row: the #4105 migration auto-applies on the post-pull step (dry run: "would apply"); the first row lands at the first nightly fold after deploy. Until then each version says "No guard reading".
+2. All-clear vs no reading: the list API now returns `latest_guarded` and the newest fold attempt (`memory_page_fold_attempt`, from #4105). A tab with no guard reading shows "?" and says why; it never reads as an all-clear.
+3. Ref labels: origin's refs are `self_concept_history:self-definition:<id>` (no `definition` kind); `shortRef` now shows the last id part ("self-definition 5e00ee", was "self-d"). Re-cites onto Orion's own records: a support check is ticket #4143.
+4. One anchor rule: `guard.anchor_version` is now the only implementation; the view calls it. A test pins the view and the guard to the same answer.
+5. Review before veto: deliberate. A review moves the baseline only when Juniper clicks; a later shrink still raises flags (never blocks). The veto is #4112 (stacked on this PR).
+6. Which version is in Orion's context: nothing records it per turn today. Ticket #4144.
+7. Render: every live version of all three pages drawn through the card's JS in node, read-only, nothing stored: 14 + 14 + 10 versions, 1350 diff rows, no error. Payload today: 218 KB (page:juniper); about 0.93 MB at the 60-version cap, so the cap bounds it. Browser render still UNVERIFIED until deploy.
+
 ## Review findings fixed
 
 - Finding: the view's anchor rule walked older reviews; the guard uses only the newest one.
@@ -108,6 +118,8 @@ scripts/safe_docker_build.sh orion-hub up -d
 
 ## Risks / concerns
 
+- Issues opened in Orion's round: #4143 (re-cite support), #4144 (which page version a turn carried).
+
 - Severity: low. Concern: "reviewed" is an explicit button, not an automatic "opened and closed without veto". Reason: an automatic mark on open would move the anchor on a glance. Open question for Juniper.
 - Severity: low. Concern: payload size, above.
 - Live Hub render: UNVERIFIED until deploy.
@@ -115,4 +127,4 @@ scripts/safe_docker_build.sh orion-hub up -d
 
 ## PR link
 
-(filled after `gh pr create`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4108 (stacked on #4105)

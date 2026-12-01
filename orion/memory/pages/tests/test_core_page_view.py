@@ -23,6 +23,19 @@ def test_sentence_diff_marks_same_recited_removed_and_added_in_reading_order():
     assert [o["op"] for o in sentence_diff(None, V1)] == [OP_ADDED] * 3
 
 
+def test_the_view_and_the_guard_pick_the_same_anchor():
+    # Orion's review of #4108 (Q4): one rule, one implementation; this pins the two callers together.
+    from datetime import datetime, timezone
+
+    from orion.memory.pages.guard import PageVersion, fixed_anchor
+
+    t = datetime(2026, 11, 15, tzinfo=timezone.utc)
+    for versions, reviews in (([1, 2, 3], [2, 1]), ([1, 2, 3], [9, 2]), ([4, 5], []), ([2, 3], [3]), ([], [])):
+        history = [PageVersion(version=v, content="x", created_at=t) for v in versions]
+        guard_v, guard_kind = fixed_anchor(history, reviews[0] if reviews else None)
+        assert fixed_anchor_version(versions, reviews) == (guard_v.version if guard_v else None, guard_kind)
+
+
 def test_fixed_anchor_matches_the_guard_newest_review_only_else_first():
     assert fixed_anchor_version([1, 2, 3], [2, 1]) == (2, "reviewed")
     # The guard reads only the newest review: a review of a missing version falls back to the first.

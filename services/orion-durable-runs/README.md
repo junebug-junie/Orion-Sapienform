@@ -1206,14 +1206,18 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   (max over closed reads; a since= read never moves it). Readers close only when their model call ran: reverie,
   curiosity, dream, play (retro lines) and Prime (Prime keeps its own since=, so its close only records "read,
   cited nothing").
-- `POST /temporal-self/arcs/use` (`ArcCitesV1`: `reader_organ` `chat`, `reader_run_ref`
+- `POST /temporal-self/arcs/use` (`ArcCitesV1`: `turn_workflow`, `reader_run_ref`
   `thought_decision:<corr>`, `shown_arc_ids`, `cited_arc_ids`) -> `ArcUseResultV1` (integration patch 7d, spec
-  `docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md`). The chat stance's arc read:
-  one `experience_shown` row holding the experiences behind the shown arcs (exact match of an arc's `evidence_refs`
+  `docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md`). A stance decision's arc
+  read, filed under the turn's own organ (`stance_reader_organ(turn_workflow)`: a reading turn's cites are
+  reading's, Juniper's chat is chat's; an unmapped label is a 422). Shown arcs with no experience behind them write
+  nothing (`stored=false`). Otherwise one `experience_shown` row holding the experiences behind the shown arcs (exact match of an arc's `evidence_refs`
   on `source_table:source_ref`), written closed with `advances_cursor=false`, and one `experience_use` row per
   experience behind a cited arc, at most 12 per decision (round robin across cited arcs, newest first; the rest are
   counted in `rejected_over_cap`). `citing_ref` is `<reader_run_ref>|arc:<id>`. A cited arc that was not shown is a
-  422; a retry of the same decision stores nothing twice. 404 when `TEMPORAL_SELF_NOW_ENABLED=false`.
+  422; a retry of the same decision stores nothing twice. 404 when `TEMPORAL_SELF_NOW_ENABLED=false`. An arc use
+  means the stance named the arc; it does not prove the reply used each experience in it, so Prime hunger and
+  output_used grading ignore arc uses (#4120).
 - `GET /temporal-self/integration?hours=24` -> `ExperienceUseRateV1`: the integration metric, the share
   of experiences recorded in the window that a different organ cited, validly, within 24 h, per organ;
   and the closed organs.

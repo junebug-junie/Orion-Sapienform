@@ -32,6 +32,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_arg
 from orion.curiosity.value import ARM_SELF_INQUIRY
 from orion.physiology.event_wants import MIN_SOURCE_HISTORY, SOURCE_HISTORY, source_salience
 from orion.schemas.temporal_self import (
+    ARC_CITE_MARK,
     ARC_USE_MAX_EVENTS,
     NOW_HELD_REFS_CAP,
     NOW_LABEL_MAX,
@@ -64,6 +65,7 @@ __all__ = [
     "OrganRegistry",
     "arc_events",
     "arc_shown_id",
+    "stance_reader_organ",
     "build_now",
     "held_lookup",
     "held_ref_keys",
@@ -619,6 +621,46 @@ def arc_events(arcs: Sequence[tuple[str, Sequence[str]]],
     return ArcEvents(order=order, without_events=without)
 
 
+# Which organ cites when a stance decision cites an arc: the turn's own organ. The stance runs on every unified turn
+# (live week of 2026-11-24: 1,677 decisions; 263 Hub chat turns, the rest readings, curiosity runs, field notes,
+# reminiscences, day letters, roundups), so labelling every arc cite "chat" would credit chat with other organs'
+# reading. Keys are Hub's turn_workflow_label values (harness_turn_trace.workflow), matched exactly, then by the
+# part before ":" (consult_orion_turn:t3, session_roundup:<id>, intention_carry:<id>), then by prefix. Organs
+# are config/integration/organs.yaml names; a test checks each one is registered and each live label maps.
+STANCE_WORKFLOW_ORGAN: tuple[tuple[str, str], ...] = (
+    ("chat", "chat"),
+    ("consult_orion_turn", "chat"),
+    ("session_roundup", "chat"),
+    ("endogenous_outreach", "chat"),       # hub.outreach is a chat family
+    ("reading", "reading"),
+    ("world_pulse_read", "reading"),       # also world_pulse_read_stage2 (prefix)
+    ("curiosity_self_sense_eval", "metacognition"),  # durable.self_sense_eval, workflow self_sense_eval
+    ("curiosity", "curiosity"),            # curiosity_investigation, _self_inquiry, _self_fit, _outreach (prefix)
+    ("pr_field_note", "memory"),
+    ("reminiscence", "memory"),            # reminiscence_<hop> (prefix)
+    ("dream_day", "dream"),
+    ("orion_day_letter", "day_letter"),
+    ("retro_commentary", "play"),
+    ("intention_carry", "intention"),
+)
+
+
+def stance_reader_organ(turn_workflow: Optional[str]) -> Optional[str]:
+    """The organ a stance decision belongs to, from its turn's workflow label; None when the label is unknown (the
+    caller refuses rather than guessing "chat"). Longest matching key wins, so curiosity_self_sense_eval beats
+    curiosity."""
+    label = str(turn_workflow or "").strip()
+    if not label:
+        return None
+    head = label.split(":", 1)[0]
+    best: Optional[tuple[int, str]] = None
+    for key, organ in STANCE_WORKFLOW_ORGAN:
+        if label == key or head == key or head.startswith(key + "_"):
+            if best is None or len(key) > best[0]:
+                best = (len(key), organ)
+    return best[1] if best else None
+
+
 def arc_shown_id(reader_organ: str, reader_run_ref: str) -> str:
     """One shown row per decision: a retried post of the same decision lands on the same row (idempotent)."""
     return hashlib.sha256(f"arc|{reader_organ}|{reader_run_ref}".encode()).hexdigest()[:32]
@@ -641,7 +683,7 @@ def record_arc_use(
     via = dict((e, a) for e, a in reversed(cited.order))  # first arc wins
     kept, not_shown, over_cap = _check_cites(shown, cited.event_ids, max_events, already_used)
     uses = [ExperienceUseRowV1(use_id=use_id(shown_id, eid), event_id=eid, citing_organ=reader_organ,
-                               citing_ref=f"{decision_ref}|arc:{via[eid]}"[:300], shown_id=shown_id,
+                               citing_ref=f"{decision_ref}{ARC_CITE_MARK}{via[eid]}"[:300], shown_id=shown_id,
                                cited_at=cited_at) for eid in kept]
     return ArcUseResultV1(shown_id=shown_id, citing_organ=reader_organ, shown_events=len(set(shown)), uses=uses,
                           arcs_without_events=list(cited.without_events), rejected_not_shown=not_shown,

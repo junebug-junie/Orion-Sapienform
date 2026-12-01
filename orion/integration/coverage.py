@@ -26,7 +26,7 @@ RATE_CITES_MADE_SQL = """
 SELECT citing_organ, count(*) AS n FROM experience_use
 WHERE cited_at >= %(lo)s AND cited_at < %(hi)s GROUP BY citing_organ
 """
-# Integration patch 7d: uses that came through an arc cite (the chat stance, POST /temporal-self/arcs/use; citing_ref
+# Integration patch 7d: uses that came through an arc cite (the stance of any turn, POST /temporal-self/arcs/use; citing_ref
 # "<decision ref>|arc:<id>"). Shown as its own line so one arc cite reads as one decision, not up to 12 uses.
 VIA_ARC_SQL = """
 SELECT citing_organ, count(*) AS uses,
@@ -36,16 +36,31 @@ FROM experience_use
 WHERE cited_at >= %(lo)s AND cited_at < %(hi)s AND position('|arc:' IN citing_ref) > 0
 GROUP BY citing_organ
 """
-# The chat stance's arc reads (integration patch 7d): one closed shown row per decision whose day cue showed arcs.
-# Not now reads (chat does not read the now); counted next to the via-arc line instead.
+# Stance arc reads (integration patch 7d): one closed shown row per stance decision whose shown arcs held an
+# experience, under the turn's own organ (run ref "thought_decision:<corr>", ARC_RUN_REF_PREFIX). Not now reads:
+# counted next to the via-arc line. capped: reads whose cites filled ARC_USE_MAX_EVENTS (12), so events were dropped
+# (rejected_over_cap is logged, not stored; this count survives the log).
 ARC_READS_SQL = """
 SELECT s.reader_organ, count(*) AS reads,
-  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_no_use
+  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_no_use,
+  count(*) FILTER (WHERE (SELECT count(*) FROM experience_use u WHERE u.shown_id = s.shown_id) >= 12) AS reads_capped
 FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
-  AND s.reader_organ = 'chat' AND s.reader_run_ref LIKE 'thought_decision:%%'
+  AND COALESCE(s.reader_run_ref, '') LIKE 'thought_decision:%%'
 GROUP BY s.reader_organ
 """
-# Now reads per reader organ in the window (the chat stance's arc reads excluded), split three ways (#3498): cited (a valid use), closed with no cite
+# Broken vs quiet (patch 7d): stance decisions whose day cue showed arcs, from thought_decision (created_at is UTC
+# without a zone). Next to the arc reads stored in the same window, a gap says the post is failing; both near zero
+# says the stance was quiet. A decision whose shown arcs held no experience stores nothing, so the two never match
+# exactly. Needs read access to thought_decision.
+STANCE_CUE_DECISIONS_SQL = """
+SELECT count(*) AS decisions,
+  count(*) FILTER (WHERE jsonb_typeof(day_citations->'cited_valid') = 'array'
+                     AND jsonb_array_length(day_citations->'cited_valid') > 0) AS citing
+FROM thought_decision
+WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
+  AND COALESCE((day_citations->>'shown')::int, 0) > 0
+"""
+# Now reads per reader organ in the window (stance arc reads excluded), split three ways (#3498): cited (a valid use), closed with no cite
 # ("read the now and cited nothing": the reader's model ran and used none of it), and not closed (the model never
 # saw it: a refusal, a timeout, a preempted turn; a reader that does not close; or a turn still running at report
 # time). A row with a use counts as cited even if it predates closed_at. Reads stored before closed_at existed
@@ -57,6 +72,6 @@ SELECT s.reader_organ, count(*) AS reads,
   count(*) FILTER (WHERE s.closed_at IS NULL
                      AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_unclosed
 FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
-  AND NOT (s.reader_organ = 'chat' AND s.reader_run_ref LIKE 'thought_decision:%%')
+  AND COALESCE(s.reader_run_ref, '') NOT LIKE 'thought_decision:%%'
 GROUP BY s.reader_organ
 """

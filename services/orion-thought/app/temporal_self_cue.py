@@ -293,18 +293,25 @@ def _bare_arc(ref: Any) -> str:
 
 
 async def post_arc_use(
-    correlation_id: str, shown_arc_ids: Iterable[str], cited_arc_refs: Iterable[str], *,
-    timeout_sec: float = ARC_USE_TIMEOUT_SEC,
+    correlation_id: str, shown_arc_ids: Iterable[str], cited_arc_refs: Iterable[str], turn_workflow: Optional[str],
+    *, timeout_sec: float = ARC_USE_TIMEOUT_SEC,
 ) -> Optional[dict[str, Any]]:
     """POST one stance decision's arc read and arc cites. Returns the server's ``ArcUseResultV1`` as a dict, or None
-    (disabled, nothing shown, or any failure, logged). Never raises, never takes longer than ``timeout_sec``."""
+    (disabled, nothing shown, no turn workflow, or any failure, logged). Never raises, never takes longer than
+    ``timeout_sec``. ``turn_workflow`` is Hub's label for the turn (StanceReactRequestV1.turn_workflow); the server
+    files the cites under that turn's organ. A turn without one (an older Hub, a relayed external-room turn) posts
+    nothing rather than letting its cites land under a guessed organ."""
     if not settings.temporal_self_arc_use_enabled:
         return None
     shown = [a for a in dict.fromkeys(_bare_arc(x) for x in shown_arc_ids) if a]
     if not shown or not correlation_id:
         return None
+    workflow = str(turn_workflow or "").strip()[:120]
+    if not workflow:
+        logger.info("arc_use_skipped corr=%s reason=no_turn_workflow shown_arcs=%d", correlation_id, len(shown))
+        return None
     cited = [a for a in dict.fromkeys(_bare_arc(x) for x in cited_arc_refs) if a and a in shown]
-    body = {"reader_organ": "chat", "reader_run_ref": f"thought_decision:{correlation_id}"[:200],
+    body = {"turn_workflow": workflow, "reader_run_ref": f"thought_decision:{correlation_id}"[:200],
             "shown_arc_ids": shown, "cited_arc_ids": cited}
 
     async def _post() -> Optional[dict[str, Any]]:
@@ -325,12 +332,15 @@ async def post_arc_use(
         logger.warning("arc_use_failed corr=%s err=%s", correlation_id, type(exc).__name__)
         return None
     if result is not None:
-        logger.info("arc_use corr=%s shown_arcs=%d cited_arcs=%d uses=%d over_cap=%d", correlation_id, len(shown),
-                    len(cited), len(result.get("uses") or []), len(result.get("rejected_over_cap") or []))
+        logger.info("arc_use corr=%s workflow=%s organ=%s stored=%s shown_arcs=%d cited_arcs=%d uses=%d over_cap=%d "
+                    "arcs_without_events=%d", correlation_id, workflow, result.get("citing_organ"),
+                    result.get("stored"), len(shown), len(cited), len(result.get("uses") or []),
+                    len(result.get("rejected_over_cap") or []), len(result.get("arcs_without_events") or []))
     return result
 
 
-def schedule_arc_use(correlation_id: str, day_cue: Any, day_citations: Any) -> Optional[asyncio.Task]:
+def schedule_arc_use(correlation_id: str, day_cue: Any, day_citations: Any,
+                     turn_workflow: Optional[str] = None) -> Optional[asyncio.Task]:
     """Start post_arc_use in the background when the cue showed arcs (else None). Never raises."""
     try:
         if not settings.temporal_self_arc_use_enabled or day_cue is None or not getattr(day_cue, "text", ""):
@@ -339,7 +349,8 @@ def schedule_arc_use(correlation_id: str, day_cue: Any, day_citations: Any) -> O
         if not shown:
             return None
         cited = list(getattr(day_citations, "cited_valid", None) or []) if day_citations is not None else []
-        task = asyncio.create_task(post_arc_use(correlation_id, shown, cited), name=f"arc-use-{correlation_id}")
+        task = asyncio.create_task(post_arc_use(correlation_id, shown, cited, turn_workflow),
+                                   name=f"arc-use-{correlation_id}")
         _ARC_USE_TASKS.add(task)
         task.add_done_callback(_ARC_USE_TASKS.discard)
         return task

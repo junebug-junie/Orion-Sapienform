@@ -671,7 +671,7 @@ async def run_stance_react(
                     len(dc.rejected_unknown), dc.uncited_day_sentences)
     # Integration patch 7d: the arcs the cue showed and the ones the gate kept become chat's experience use.
     # Background and bounded: never adds wait to the turn, never fails it.
-    schedule_arc_use(request.correlation_id, day_cue, enriched.day_citations)
+    schedule_arc_use(request.correlation_id, day_cue, enriched.day_citations, request.turn_workflow)
     capsule = _extract_grounding_capsule(exec_result)
     if capsule is not None:
         enriched = enriched.model_copy(update={"grounding_capsule": capsule})

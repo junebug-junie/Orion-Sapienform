@@ -659,7 +659,10 @@ class ExperienceUseResultV1(_Forbid):
 
 ARC_USE_MAX_EVENTS = 12  # expansion cap per decision: lost nothing on the 2026-11-16 replay week (6 lost 6 acts)
 ARC_USE_MAX_ARCS = 16  # the cue shows at most 7 arcs (60-day max); 16 is a safety bound, not a cap that bites
-ARC_USE_ORGAN = "chat"
+# The two markers readers branch on (pinned by orion/temporal_self/tests/test_arc_use.py against every SQL that uses
+# them): an arc read's run ref starts with ARC_RUN_REF_PREFIX, and an arc use's citing_ref holds ARC_CITE_MARK.
+ARC_RUN_REF_PREFIX = "thought_decision:"
+ARC_CITE_MARK = "|arc:"
 
 
 def _bare_arc_id(value: Any) -> str:
@@ -668,10 +671,14 @@ def _bare_arc_id(value: Any) -> str:
 
 
 class ArcCitesV1(_Forbid):
-    """One chat stance decision's arc read (``shown_arc_ids``) and its gated arc cites (``cited_arc_ids``, each one
-    shown). Ids are bare or ``arc:<id>``. ``reader_run_ref`` is ``thought_decision:<correlation_id>``."""
+    """One stance decision's arc read (``shown_arc_ids``) and its gated arc cites (``cited_arc_ids``, each one
+    shown). Ids are bare or ``arc:<id>``. ``reader_run_ref`` is ``thought_decision:<correlation_id>``.
 
-    reader_organ: Literal["chat"] = ARC_USE_ORGAN
+    The stance runs on every unified turn, not only Juniper's chat: a reading, a curiosity run, a PR field note, a
+    reminiscence. ``turn_workflow`` is the turn's own label (Hub's ``turn_workflow_label``, the one written to
+    harness_turn_trace.workflow); the server maps it to the citing organ (orion.temporal_self.now.stance_reader_organ)."""
+
+    turn_workflow: str = Field(min_length=1, max_length=120)
     # The decision's ref. The prefix is how the coverage report tells an arc read from a now read (NOW_READS_SQL).
     reader_run_ref: str = Field(min_length=18, max_length=200, pattern=r"^thought_decision:\S+$")
     shown_arc_ids: list[str] = Field(min_length=1, max_length=ARC_USE_MAX_ARCS)
@@ -700,11 +707,18 @@ class ArcCitesV1(_Forbid):
 class ArcUseResultV1(_Forbid):
     """What ``POST /temporal-self/arcs/use`` stored. Each use's ``citing_ref`` is ``<reader_run_ref>|arc:<id>``, the
     arc it came through. ``arcs_without_events``: cited arcs no ``temporal_self_event`` row stands behind (binding and
-    attention arcs). ``rejected_over_cap``: events past ARC_USE_MAX_EVENTS, counted and dropped."""
+    attention arcs). ``rejected_over_cap``: events past ARC_USE_MAX_EVENTS, counted and dropped. ``stored`` false: the
+    shown arcs held no experience, so nothing was written (no empty "read, cited nothing" row).
+
+    What an arc use means, and what it does not: the stance named an arc it was shown (the citation gate checked the
+    id), and the experiences behind that arc are credited. It is NOT evidence that the reply depended on each of
+    those (up to 12) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
+    arc X sits in". Readers that need attention to one experience ignore arc uses (Prime hunger, output_used; #4120)."""
 
     schema_version: Literal["temporal_self.arc_use.v1"] = "temporal_self.arc_use.v1"
     shown_id: str
     citing_organ: str
+    stored: bool = True
     shown_events: int = 0
     uses: list[ExperienceUseRowV1] = Field(default_factory=list, max_length=ARC_USE_MAX_EVENTS)
     arcs_without_events: list[str] = Field(default_factory=list)

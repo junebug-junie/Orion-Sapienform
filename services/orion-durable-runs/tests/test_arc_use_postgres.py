@@ -122,9 +122,9 @@ def test_arc_use_store_on_postgres():
                 "VALUES ('prime-read', 'prime', 'prime_thought:x', '{}', %(lo)s, now())", win)
             now_reads = {r["reader_organ"]: r["reads"]
                          for r in await (await conn.execute(NOW_READS_SQL, win)).fetchall()}
-            arc_reads = {r["reader_organ"]: (r["reads"], r["reads_no_use"])
+            arc_reads = {r["reader_organ"]: (r["reads"], r["reads_no_use"], r["reads_capped"])
                          for r in await (await conn.execute(ARC_READS_SQL, win)).fetchall()}
-        assert now_reads == {"prime": 1} and arc_reads == {"chat": (1, 0)}
+        assert now_reads == {"prime": 1} and arc_reads == {"chat": (1, 0, 1)}  # 12 uses: it hit the cap
 
     with_db(body)
 

@@ -11,7 +11,8 @@ with value 1 only records that the output exists; the act stays open. The resolv
   organs.yaml`` says both: an organ's ``families`` are act actors, its ``temporal_sources`` are its
   experience kinds. One turn's correlation_id also carries other organs' rows (attention_row, gpu_wait,
   chat_turn), so without the kind match a cite of the turn's attention row would credit every act on the
-  turn. (b) the act's ``act_downstream_use`` row with ``used``.
+  turn. Arc-spread cites (citing_ref holds ``|arc:``, integration patch 7d) do not count on this path (#4120).
+  (b) the act's ``act_downstream_use`` row with ``used``.
 * **unused** (0, ``expired``) at the horizon, when the output was observable: an experience of the act's
   own organ landed with its correlation_id, or its downstream-use row is ``linked``.
 * **unobservable** (void, never graded) at the horizon, when neither link path exists: no reader's
@@ -148,6 +149,10 @@ DUE_OUTPUT_USED_SQL = text(
                   JOIN experience_use eu ON eu.event_id = e.event_id
                  WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
                    AND eu.cited_at >= a.start_at
+                   -- An arc-spread cite (integration patch 7d, citing_ref '...|arc:<id>') credits every event
+                   -- behind a cited arc, not this act's output in particular: not a use here (#4120). Path (b)
+                   -- still counts the arc-level link until the act_downstream_use kill patch.
+                   AND position('|arc:' IN COALESCE(eu.citing_ref, '')) = 0
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL
                 SELECT d.first_use_at AS t, d.site AS site

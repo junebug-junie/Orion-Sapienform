@@ -350,7 +350,10 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             L.append(f"  did not read the now (registry: {_q(spec.get('exempt_read') or 'no reason given')})")
         for r in mine[:CITED_SHOWN]:
             owner = registry.organ_of.get(str(r["source_kind"]), "?")
-            L.append(f"  cited from {owner}: {_q(_label(r))} {_ref(r)}")
+            via = str(r.get("citing_ref") or "").partition("|arc:")[2]
+            # An arc cite (integration patch 7d) names the arc; it does not say the turn used this experience itself.
+            L.append(f"  cited from {owner}: {_q(_label(r))} {_ref(r)}"
+                     + (f" (via arc:{via}: the arc was cited, not this experience on its own)" if via else ""))
         if len(mine) > CITED_SHOWN:
             L.append(f"  {len(mine) - CITED_SHOWN} more cites today")
         by = cited_of.get(organ, {})

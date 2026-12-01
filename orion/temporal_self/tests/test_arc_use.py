@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from orion.schemas.registry import resolve
 from orion.schemas.temporal_self import ARC_USE_MAX_EVENTS, ArcCitesV1, ArcUseResultV1
-from orion.temporal_self.now import arc_events, record_arc_use, record_use
+from orion.temporal_self.now import STANCE_WORKFLOW_ORGAN, arc_events, record_arc_use, record_use, stance_reader_organ
 
 T = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
 REPO = Path(__file__).resolve().parents[3]
@@ -90,19 +90,22 @@ def test_record_use_keeps_its_three_cite_rule():
 
 
 def test_arc_cites_refuse_a_cited_arc_that_was_not_shown_and_normalize_ids():
-    ok = ArcCitesV1.model_validate({"reader_run_ref": "thought_decision:c", "shown_arc_ids": ["arc:aa", "bb", "aa"],
-                                    "cited_arc_ids": ["arc:bb"]})
-    assert ok.shown_arc_ids == ["aa", "bb"] and ok.cited_arc_ids == ["bb"] and ok.reader_organ == "chat"
     ref = "thought_decision:c"
+    ok = ArcCitesV1.model_validate({"turn_workflow": "chat", "reader_run_ref": ref,
+                                    "shown_arc_ids": ["arc:aa", "bb", "aa"], "cited_arc_ids": ["arc:bb"]})
+    assert ok.shown_arc_ids == ["aa", "bb"] and ok.cited_arc_ids == ["bb"] and ok.turn_workflow == "chat"
+    base = {"turn_workflow": "chat", "reader_run_ref": ref}
     with pytest.raises(ValidationError, match="not shown"):
-        ArcCitesV1.model_validate({"reader_run_ref": ref, "shown_arc_ids": ["aa"], "cited_arc_ids": ["cc"]})
-    with pytest.raises(ValidationError, match="reader_organ"):  # only chat, for now
-        ArcCitesV1.model_validate({"reader_organ": "prime", "reader_run_ref": ref, "shown_arc_ids": ["aa"]})
+        ArcCitesV1.model_validate(base | {"shown_arc_ids": ["aa"], "cited_arc_ids": ["cc"]})
+    with pytest.raises(ValidationError, match="turn_workflow"):  # no turn label: refused, never guessed as chat
+        ArcCitesV1.model_validate({"reader_run_ref": ref, "shown_arc_ids": ["aa"]})
+    with pytest.raises(ValidationError, match="reader_organ"):  # the organ is the server's call, from the workflow
+        ArcCitesV1.model_validate(base | {"reader_organ": "chat", "shown_arc_ids": ["aa"]})
     with pytest.raises(ValidationError, match="shown_arc_ids"):  # nothing shown: nothing to record
-        ArcCitesV1.model_validate({"reader_run_ref": ref, "shown_arc_ids": []})
+        ArcCitesV1.model_validate(base | {"shown_arc_ids": []})
     # the run ref names a stance decision: that prefix is how the coverage report tells an arc read from a now read
     with pytest.raises(ValidationError, match="reader_run_ref"):
-        ArcCitesV1.model_validate({"reader_run_ref": "reverie:1", "shown_arc_ids": ["aa"]})
+        ArcCitesV1.model_validate(base | {"reader_run_ref": "reverie:1", "shown_arc_ids": ["aa"]})
 
 
 def test_arc_use_models_are_registered_and_cap_uses_at_twelve():
@@ -178,3 +181,58 @@ def test_simulate_uses_runs_the_routes_code_with_the_cap():
     assert all(at.tzinfo is not None for _, at in uses)
     # cap 0: no cap (the spec's "none" row), past the route's 12 without a schema error
     assert len(mod.simulate_uses([("c1", T, ["a"])], arcs, events, cap=0)) == 20
+
+
+# --------------------------------------------------------------------------- the citing organ (Orion's review q6)
+
+# Every harness_turn_trace.workflow label of a stance decision, live 2026-11-24..12-01 (1,677 decisions).
+LIVE_LABELS = {
+    "chat": "chat", "consult_orion_turn:t1": "chat", "consult_orion_turn:t3": "chat",
+    "session_roundup:session-roundup-20261126T0600": "chat", "endogenous_outreach": "chat",
+    "world_pulse_read": "reading", "world_pulse_read_stage2": "reading", "reading": "reading",
+    "curiosity_self_sense_eval": "metacognition", "curiosity_investigation": "curiosity",
+    "curiosity_self_inquiry": "curiosity", "curiosity_self_fit": "curiosity", "curiosity_outreach": "curiosity",
+    "pr_field_note": "memory", "reminiscence_what_it_was": "memory", "reminiscence_where_im_going": "memory",
+    "dream_day": "dream", "orion_day_letter": "day_letter", "retro_commentary": "play",
+    "intention_carry:957439267b40ecae": "intention",
+}
+
+
+def test_every_live_turn_workflow_maps_to_its_own_registered_organ():
+    from orion.integration.organs import load_organs
+
+    organs = set(load_organs().organs)
+    assert {o for _, o in STANCE_WORKFLOW_ORGAN} <= organs
+    assert {label: stance_reader_organ(label) for label in LIVE_LABELS} == LIVE_LABELS
+
+
+def test_an_unknown_or_missing_workflow_is_not_guessed():
+    assert stance_reader_organ(None) is None and stance_reader_organ("") is None
+    assert stance_reader_organ("external_room") is None and stance_reader_organ("chatty") is None
+
+
+# --------------------------------------------------------------------------- the markers readers branch on (q3)
+
+
+def test_the_arc_markers_are_the_ones_every_reader_matches():
+    """An arc read's run ref starts with ARC_RUN_REF_PREFIX and an arc use's citing_ref holds ARC_CITE_MARK. Five
+    readers branch on those strings in SQL; a change to either constant must fail here, not drift silently."""
+    from orion.grammar.output_used import DUE_OUTPUT_USED_SQL
+    from orion.integration.coverage import ARC_READS_SQL, NOW_READS_SQL, VIA_ARC_SQL
+    from orion.schemas.temporal_self import ARC_CITE_MARK, ARC_RUN_REF_PREFIX
+
+    assert (ARC_RUN_REF_PREFIX, ARC_CITE_MARK) == ("thought_decision:", "|arc:")
+    events = dict(_ev(i, hours=i) for i in range(2))
+    ae = arc_events([("a", ["chat_history_log:0", "chat_history_log:1"])], events)
+    r = record_arc_use(shown_id="s", reader_organ="chat", shown_event_ids=ae.event_ids, cited=ae,
+                       decision_ref=f"{ARC_RUN_REF_PREFIX}c1", cited_at=T)
+    assert all(u.citing_ref == f"{ARC_RUN_REF_PREFIX}c1{ARC_CITE_MARK}a" for u in r.uses)
+    hunger = (REPO / "services/orion-durable-runs/app/temporal_self_store.py").read_text()
+    assert f"position('{ARC_CITE_MARK}' IN u.citing_ref) = 0" in hunger
+    assert f"position('{ARC_CITE_MARK}' IN COALESCE(eu.citing_ref, '')) = 0" in str(DUE_OUTPUT_USED_SQL)
+    assert f"position('{ARC_CITE_MARK}' IN citing_ref) > 0" in VIA_ARC_SQL
+    assert f"COALESCE(s.reader_run_ref, '') NOT LIKE '{ARC_RUN_REF_PREFIX}%%'" in NOW_READS_SQL
+    assert f"COALESCE(s.reader_run_ref, '') LIKE '{ARC_RUN_REF_PREFIX}%%'" in ARC_READS_SQL
+    replay = (REPO / "orion/temporal_self/evals/run_arc_use_replay.py").read_text()
+    assert f"citing_ref LIKE '{ARC_RUN_REF_PREFIX}%%{ARC_CITE_MARK}%%'" in replay
+    assert f"reader_run_ref LIKE '{ARC_RUN_REF_PREFIX}%%'" in replay

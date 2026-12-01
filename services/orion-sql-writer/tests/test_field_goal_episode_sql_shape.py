@@ -143,7 +143,7 @@ def test_migration_matches_models_and_fits_allowlist() -> None:
     rb = drift.parse_required_by(verdict_text)
     assert rb is not None and not rb.errors
     assert verdict_text.splitlines()[0] == (
-        "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer, orion-attention-runtime, orion-durable-runs")
+        "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer, orion-durable-runs")
 
 
 def test_gap_is_ten_minutes() -> None:

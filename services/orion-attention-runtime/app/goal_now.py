@@ -4,7 +4,8 @@ Organ ``field_goals`` (config/integration/organs.yaml). Once per NEW goal episod
 target, ``app/worker.py _goal_episode_started``), the producer reads ``GET /temporal-self/now?organ=field_goals`` on
 orion-durable-runs and closes that read with ``POST /temporal-self/now/use``. It cites the shown items whose kind is
 one of the target's ``now_evidence_kinds`` (config/goals/act_targets.yaml; world:chat -> chat_turn: the turns the
-want is about). Other targets cite nothing; the read is still closed, so it counts as "read, cited nothing".
+want is about). A target with no evidence kinds is not read for at all (the worker checks ``has_now_evidence`` first):
+such a read could only ever close with no cites.
 
 Nothing the producer does depends on what the now shows: its failure discount comes from field_goal_episode
 (``AttentionRuntimeStore.load_goal_failure_discounts``), because the now shows at most 2 items per organ and never the
@@ -39,6 +40,12 @@ def _act_targets() -> dict:
             logger.warning("goal_now_act_targets_unreadable error=%s", type(exc).__name__)
             _TARGETS = {}
     return _TARGETS
+
+
+def has_now_evidence(target_id: str, targets: Optional[dict] = None) -> bool:
+    """True when the target names now_evidence_kinds, so a read of the now can cite something about it."""
+    target = (targets if targets is not None else _act_targets()).get(target_id)
+    return bool(target is not None and target.now_evidence_kinds)
 
 
 def evidence_cites(items: Iterable[Mapping[str, Any]], kinds: Iterable[str]) -> list[str]:

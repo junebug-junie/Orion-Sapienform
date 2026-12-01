@@ -547,7 +547,12 @@ class AttentionRuntimeWorker:
         url = str(getattr(self._settings, "attention_durable_runs_url", "") or "").strip()
         if not url:
             return
-        from app.goal_now import read_goal_now
+        from app.goal_now import has_now_evidence, read_goal_now
+
+        if not has_now_evidence(goal.field_target_id):
+            # Nothing in the now is about this target yet (no act family, no evidence kinds): a read could only
+            # close with no cites, which would read as "read, cited nothing" in the integration report.
+            return
 
         tasks = getattr(self, "_goal_now_tasks", None)
         if tasks is None:

@@ -25,9 +25,13 @@ no verdicts -> window empties -> priority returns). Rules (Juniper's defaults, 2
   share of the non-void verdicts in that window, clamped to [``DISCOUNT_MIN``, ``DISCOUNT_MAX``] = [0.2, 0.8].
   The 0.8 cap keeps 20% of the priority, so some acts still flow and a recovery can be seen.
 * Cleared (0) by one ``completed``.
-* Halved once per full ``DISCOUNT_HALF_LIFE`` (72 h) with no non-void verdict, so a goal that cannot be served is
+* Halved once per full ``DISCOUNT_HALF_LIFE`` (72 h) with no non-void episode, so a goal that cannot be served is
   not starved forever.
 * A ``void`` verdict changes nothing: it carries the state forward and does not restart the 72 h clock.
+
+The state is ordered by when each episode ENDED, never by when its verdict was written: a verdict waits for its
+slowest act (a chat reply settles in 30 min, an outreach act in 10 h), so an old episode often gets its verdict after
+newer ones. ``replay_discount_states`` replays a target's verdicts in episode order, and the clock is the episode's end.
 """
 
 from __future__ import annotations
@@ -138,21 +142,21 @@ def _aware(ts: datetime) -> datetime:
     return ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
 
 
-def effective_discount(stored: Optional[float], verdict_at: Optional[datetime], now: datetime) -> float:
-    """The stored state, halved once per full DISCOUNT_HALF_LIFE since the verdict that wrote it."""
-    if not stored or stored <= 0 or verdict_at is None:
+def effective_discount(stored: Optional[float], ended_at: Optional[datetime], now: datetime) -> float:
+    """The stored state, halved once per full DISCOUNT_HALF_LIFE since the end of the episode that holds it."""
+    if not stored or stored <= 0 or ended_at is None:
         return 0.0
-    age = _aware(now) - _aware(verdict_at)
+    age = _aware(now) - _aware(ended_at)
     halvings = max(0, math.floor(age / DISCOUNT_HALF_LIFE))
     return float(min(DISCOUNT_MAX, stored) * (0.5 ** halvings))
 
 
 def next_discount(new_verdict: str, non_void_history: Iterable[tuple[str, datetime]], *,
                   prev_discount: Optional[float], prev_at: Optional[datetime], now: datetime) -> float:
-    """The target's discount right after ``new_verdict`` lands at ``now``.
+    """The target's discount right after the episode that ended at ``now`` got ``new_verdict``.
 
-    ``non_void_history``: (verdict, episode end) of the target's non-void verdicts, INCLUDING the new one when it is
-    non-void. ``prev_discount`` / ``prev_at``: the state on the target's latest non-void verdict row before this one."""
+    ``non_void_history``: (verdict, episode end) of the target's non-void verdicts up to this episode, INCLUDING it
+    when it is non-void. ``prev_discount`` / ``prev_at``: the state after the previous non-void episode, and its end."""
     carried = effective_discount(prev_discount, prev_at, now)
     if new_verdict == COMPLETED:
         return 0.0
@@ -166,3 +170,19 @@ def next_discount(new_verdict: str, non_void_history: Iterable[tuple[str, dateti
         share = sum(1 for v in recent if v[0] == FAILED) / len(recent)
         return float(min(DISCOUNT_MAX, max(DISCOUNT_MIN, share)))
     return carried
+
+
+def replay_discount_states(verdicts: Sequence[tuple[str, datetime]]) -> list[float]:
+    """The state after each episode, in the order given (sort by episode end first). ``verdicts``: (verdict, end)."""
+    states: list[float] = []
+    history: list[tuple[str, datetime]] = []
+    prev: Optional[tuple[float, datetime]] = None  # state after the previous non-void episode, and its end
+    for verdict, ended in verdicts:
+        if verdict in NON_VOID:
+            history.append((verdict, ended))
+        state = next_discount(verdict, history, prev_discount=prev[0] if prev else None,
+                              prev_at=prev[1] if prev else None, now=ended)
+        states.append(state)
+        if verdict in NON_VOID:
+            prev = (state, ended)
+    return states

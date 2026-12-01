@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 from pydantic import ValidationError
 
-from app.goal_now import NOW_ORGAN, evidence_cites, read_goal_now
+from app.goal_now import NOW_ORGAN, evidence_cites, has_now_evidence, read_goal_now
 from app.worker import AttentionRuntimeWorker
 from orion.attention.field_attention.goal_provenance import DominanceStreak
 from orion.attention.field_attention.goal_verdict import ActTarget
@@ -189,6 +189,23 @@ def test_an_unreadable_now_posts_nothing():
     assert read_goal_now("", artifact_id="a", target_id="world:chat", targets=TARGETS, http=http) is None
 
 
+def test_only_targets_with_evidence_kinds_are_read_for():
+    assert has_now_evidence("world:chat", TARGETS)
+    assert not has_now_evidence("node:prediction.room_joint", TARGETS)
+    assert has_now_evidence("world:chat")  # the shipped map
+    assert not has_now_evidence("world:play")
+
+
+def test_no_now_read_for_a_target_nothing_in_the_now_is_about(monkeypatch):
+    w = _worker(monkeypatch)
+    calls = []
+    monkeypatch.setattr("app.goal_now.read_goal_now", lambda url, **kw: calls.append(kw))
+    w._publish_envelope = AsyncMock(return_value=True)
+    w._node_streak = DominanceStreak(target_id="node:prediction.room_joint", count=3)
+    asyncio.run(w._publish_goal(_goal("node:prediction.room_joint")))
+    assert calls == []
+
+
 def test_evidence_cites_skips_malformed_items():
     assert evidence_cites([{"source_kind": "chat_turn"}, "x", {"event_id": "e", "source_kind": "chat_turn"}],
                           ["chat_turn"]) == ["e"]
@@ -219,6 +236,8 @@ def test_goal_context_ignores_the_discount_in_shadow_and_applies_it_live(monkeyp
     assert gc.GOAL_FAILURE_DISCOUNT_SHADOW is True  # Patch 2 ships in shadow (7 days of verdicts first)
     store = gc.GoalContextStore()
     store.update_from_goal(_goal(failure_discount=0.5))
+    assert store.current().priority == pytest.approx(0.9)
+    store.update_from_goal(_goal(failure_discount=0.8))  # the cap, through the live path, still in shadow
     assert store.current().priority == pytest.approx(0.9)
 
     monkeypatch.setattr(gc, "GOAL_FAILURE_DISCOUNT_SHADOW", False)

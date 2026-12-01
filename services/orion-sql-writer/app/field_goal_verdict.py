@@ -9,9 +9,16 @@ Once a minute:
    episode exists, or the last goal is older than the 10-min gap) within ``GRADE_LOOKBACK``.
 2. Serving acts: grammar_acts rows of the target's (verb, actor) opened between the episode's first_ts and last_ts.
 3. Verdict (goal_verdict.grade_episode). For the void rule, each graded juniper_replied act gets Juniper's reply base
-   rate for its own opening time and horizon (orion/grammar/reply_base_rate.py, read-only on chat_history_log).
-4. The target's discount state after the verdict (goal_verdict.next_discount) is stored on the same row as
-   ``failure_discount_after``. orion-attention-runtime reads the latest non-void row per target.
+   rate for its own opening time and horizon (orion/grammar/reply_base_rate.py, read-only on chat_history_log). An
+   episode whose serving act is still open ``UNSETTLED_AFTER`` after it ended is closed void ("a serving act never
+   settled"), so it is recorded instead of silently aging out of the lookback.
+4. The target's discount state is REPLAYED in episode-end order over its last ``REPLAY_WINDOW`` of verdicts
+   (goal_verdict.replay_discount_states) and stored on each row as ``failure_discount_after``. A verdict that lands late
+   for an older episode therefore takes its own place in the order and cannot undo newer episodes' failures.
+   orion-attention-runtime reads the latest-ending non-void row per target.
+5. The goal producer's now cites for this episode (experience_use rows with citing_ref field_goal:<first_artifact_id>,
+   orion-attention-runtime app/goal_now.py) are copied into verdict_detail_json, so the goal_episode experience names
+   the experiences the want was about.
 
 The verdict is written to field_goal_episode ONLY (never proposal_status). Shadow: the discount is computed and
 stored here whatever the consumer does; goal_context applies it only when its shadow constant is off.
@@ -27,13 +34,14 @@ from typing import Any, Optional
 from sqlalchemy import bindparam, text
 
 from orion.attention.field_attention.goal_verdict import (
-    NON_VOID,
     REPLY_SIGNAL,
+    VOID,
     ActTarget,
+    EpisodeVerdict,
     ServingAct,
     grade_episode,
     load_act_targets,
-    next_discount,
+    replay_discount_states,
 )
 
 from app.field_goal_episode import GOAL_EPISODE_GAP
@@ -42,8 +50,17 @@ from app.models.field_goal_episode import FieldGoalEpisodeSQL
 logger = logging.getLogger("sql-writer.field_goal_verdict")
 
 # The longest serving-act horizon today is 72 h (spec Q3: say horizons max 72 h; hub.outreach is 10 h), plus a day
-# of margin. An episode with an act still open past this is left without a verdict.
+# of margin.
 GRADE_LOOKBACK = timedelta(days=4)
+# An act closes at its horizon plus a 120 s grace (orion/grammar/act_ledger.py EXPIRY_GRACE_SEC). One still open
+# 80 h after its episode ended is stuck: the episode is closed void instead of waiting for nothing.
+UNSETTLED_AFTER = timedelta(hours=80)
+UNSETTLED_REASON = "a serving act never settled"
+# A target's discount is replayed over this much verdict history. The state 30 days back has halved at least 7 times
+# since (< 0.007), so starting the replay at 0 there changes nothing that matters.
+REPLAY_WINDOW = timedelta(days=30)
+NOW_CITING_PREFIX = "field_goal"  # orion-attention-runtime app/goal_now.py CITING_PREFIX
+NOW_CITES_SLACK = timedelta(hours=1)
 
 _SERVING_ACTS_SQL = text(
     """
@@ -53,6 +70,15 @@ _SERVING_ACTS_SQL = text(
      ORDER BY opened_at, act_id
     """
 ).bindparams(bindparam("actors", expanding=True))
+_TABLE_PRESENT_SQL = text("SELECT to_regclass(:t) IS NOT NULL")
+# idx_experience_use_time narrows by cited_at; the producer closes its read seconds after the episode opens.
+_NOW_CITES_SQL = text(
+    """
+    SELECT event_id FROM experience_use
+     WHERE citing_ref = :ref AND cited_at >= :lo AND cited_at <= :hi
+     ORDER BY cited_at, event_id
+    """
+)
 
 
 def _utcnow() -> datetime:
@@ -78,62 +104,79 @@ def serving_acts(sess: Any, episode: FieldGoalEpisodeSQL, target: ActTarget) -> 
         "lo": _aware(episode.first_ts), "hi": _aware(episode.last_ts)}).fetchall())
 
 
+def now_cites(sess: Any, episode: FieldGoalEpisodeSQL) -> list[str]:
+    """The experiences the goal producer cited from its now when this episode began (empty when it read none)."""
+    if not sess.execute(_TABLE_PRESENT_SQL, {"t": "experience_use"}).scalar():
+        return []
+    return [r[0] for r in sess.execute(_NOW_CITES_SQL, {
+        "ref": f"{NOW_CITING_PREFIX}:{episode.first_artifact_id}",
+        "lo": _aware(episode.first_ts) - NOW_CITES_SLACK, "hi": _aware(episode.last_ts) + NOW_CITES_SLACK}).fetchall()]
+
+
 def _ended(episode: FieldGoalEpisodeSQL, newest_id: Optional[str], now: datetime) -> bool:
     return episode.episode_id != newest_id or _aware(episode.last_ts) < now - GOAL_EPISODE_GAP
+
+
+def _verdict(sess: Any, episode: FieldGoalEpisodeSQL, rows: list[Any], now: datetime
+             ) -> tuple[Optional[EpisodeVerdict], dict[str, Optional[float]]]:
+    acts = [ServingAct(act_id=r.act_id, closed=r.closed_at is not None, outcome_value=r.outcome_value) for r in rows]
+    verdict = grade_episode(acts)
+    if verdict is None:
+        if acts and _aware(episode.last_ts) < now - UNSETTLED_AFTER:
+            return EpisodeVerdict(VOID, UNSETTLED_REASON, len(acts), 0), {}
+        return None, {}
+    if verdict.verdict == "completed":
+        return verdict, {}
+    # Only a no-hit, fully settled episode can be void by the reply rule; the rate is read for its graded acts.
+    rates = {r.act_id: _reply_rate(sess, r) for r in rows if r.closed_at is not None and r.outcome_value is not None}
+    acts = [ServingAct(act_id=a.act_id, closed=a.closed, outcome_value=a.outcome_value,
+                       reply_base_rate=rates.get(a.act_id)) for a in acts]
+    return grade_episode(acts), rates
+
+
+def restate_target(sess: Any, target_id: str, now: datetime) -> None:
+    """Replay the target's discount state in episode-end order and store it on every row of the replay window."""
+    rows = (
+        sess.query(FieldGoalEpisodeSQL)
+        .filter(FieldGoalEpisodeSQL.field_target_id == target_id,
+                FieldGoalEpisodeSQL.verdict.isnot(None),
+                FieldGoalEpisodeSQL.last_ts >= now - REPLAY_WINDOW)
+        .order_by(FieldGoalEpisodeSQL.last_ts, FieldGoalEpisodeSQL.episode_id)
+        .all()
+    )
+    states = replay_discount_states([(r.verdict, _aware(r.last_ts)) for r in rows])
+    for row, state in zip(rows, states):
+        if row.failure_discount_after is None or abs(row.failure_discount_after - state) > 1e-9:
+            row.failure_discount_after = state
+            row.updated_at = now
 
 
 def grade_one(sess: Any, episode: FieldGoalEpisodeSQL, target: ActTarget, now: datetime) -> Optional[str]:
     """Grade one ended episode in the caller's session. Returns the verdict written, or None."""
     rows = serving_acts(sess, episode, target)
-    acts = [ServingAct(act_id=r.act_id, closed=r.closed_at is not None, outcome_value=r.outcome_value) for r in rows]
-    verdict = grade_episode(acts)
+    verdict, rates = _verdict(sess, episode, rows, now)
     if verdict is None:
         return None
-    rates: dict[str, Optional[float]] = {}
-    if verdict.verdict != "completed":
-        # Only a no-hit, fully settled episode can be void; the rate is read for its graded acts only.
-        rates = {r.act_id: _reply_rate(sess, r) for r in rows if r.closed_at is not None and r.outcome_value is not None}
-        acts = [ServingAct(act_id=a.act_id, closed=a.closed, outcome_value=a.outcome_value,
-                           reply_base_rate=rates.get(a.act_id)) for a in acts]
-        verdict = grade_episode(acts)
-        if verdict is None:  # pragma: no cover - same acts, same settledness
-            return None
-
-    graded = (
-        sess.query(FieldGoalEpisodeSQL)
-        .filter(FieldGoalEpisodeSQL.field_target_id == episode.field_target_id,
-                FieldGoalEpisodeSQL.verdict.in_(NON_VOID),
-                FieldGoalEpisodeSQL.episode_id != episode.episode_id)
-        .all()
-    )
-    # One pass writes several verdicts with the same verdict_at: the episode's end breaks the tie (the producer's
-    # query in orion-attention-runtime orders the same way).
-    prev = max(graded, key=lambda e: (_aware(e.verdict_at), _aware(e.last_ts)), default=None)
-    history = [(e.verdict, _aware(e.last_ts)) for e in graded]
-    if verdict.verdict in NON_VOID:
-        history.append((verdict.verdict, _aware(episode.last_ts)))
-    discount = next_discount(verdict.verdict, history,
-                             prev_discount=prev.failure_discount_after if prev is not None else None,
-                             prev_at=prev.verdict_at if prev is not None else None, now=now)
-
     episode.verdict = verdict.verdict
     episode.verdict_at = now
     episode.acts_n = verdict.acts_n
     episode.acts_used_n = verdict.acts_used_n
-    episode.failure_discount_after = discount
     episode.verdict_detail_json = {
         "reason": verdict.reason,
         "verb": target.verb,
         "acts": [{"act_id": r.act_id, "outcome_value": r.outcome_value,
                   "reply_base_rate": rates.get(r.act_id)} for r in rows],
+        "now_cites": now_cites(sess, episode),
     }
     episode.updated_at = now
+    sess.flush()
+    restate_target(sess, episode.field_target_id, now)
     return verdict.verdict
 
 
 def grade_pending(sess: Any, *, now: Optional[datetime] = None,
                   targets: Optional[dict[str, ActTarget]] = None) -> dict[str, int]:
-    """One pass. Caller commits. Episodes are graded oldest first, so a target's history is in order."""
+    """One pass. Caller commits."""
     now = now or _utcnow()
     targets = load_act_targets() if targets is None else targets
     # no_verdict: ended episodes still waiting on an open act, or that no act served (they keep verdict NULL).
@@ -162,7 +205,6 @@ def grade_pending(sess: Any, *, now: Optional[datetime] = None,
             counts["no_verdict"] += 1
         else:
             counts[out] += 1
-            sess.flush()
             logger.info("field_goal_verdict episode_id=%s target=%s verdict=%s acts=%s used=%s "
                         "failure_discount_after=%.3f", ep.episode_id, ep.field_target_id, out, ep.acts_n,
                         ep.acts_used_n, ep.failure_discount_after or 0.0)

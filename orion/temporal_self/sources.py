@@ -1206,7 +1206,8 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     orion-sql-writer app/field_goal_verdict.py). Time: verdict_at (verdicts wait for every serving act's horizon, so
     they land minutes to days after the want ended; first_ts / last_ts ride in the payload). Label: what Orion
     wanted, for how long, how many acts served it, and the verdict. Verdict: completed | failed | void. Refs: the
-    serving acts and the episode's first goal announcement. No magnitude: salience NULL."""
+    serving acts, the episode's first goal announcement, and the experiences the goal producer cited from its now when
+    the want began (what the want was about). No magnitude: salience NULL."""
     verdict = row.get("verdict")
     if row.get("verdict_at") is None or verdict not in GOAL_VERDICT_WORDS:
         return None
@@ -1220,7 +1221,9 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     acts = detail.get("acts") if isinstance(detail, Mapping) else None
     act_refs = [f"act:{a['act_id']}" for a in (acts or []) if isinstance(a, Mapping) and a.get("act_id")]
     first = row.get("first_artifact_id")
-    refs = act_refs + ([f"field_goal:{first}"] if first else [])
+    cites = detail.get("now_cites") if isinstance(detail, Mapping) else None
+    cite_refs = [str(c) for c in (cites or []) if c]
+    refs = act_refs + ([f"field_goal:{first}"] if first else []) + cite_refs
     return _event(
         kind="goal_episode", table="field_goal_episode", ref=row.get("episode_id"),
         at=row.get("verdict_at"), tz_name=tz_name, subject_ref=None, related_refs=refs,

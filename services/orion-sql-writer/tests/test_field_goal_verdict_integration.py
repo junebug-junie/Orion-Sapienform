@@ -26,7 +26,7 @@ from orion.attention.field_attention.goal_verdict import ActTarget
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 
 from app.field_goal_episode import fold_goal
-from app.field_goal_verdict import grade_pending
+from app.field_goal_verdict import UNSETTLED_REASON, grade_pending
 from app.models.field_goal_episode import FieldGoalEpisodeSQL
 
 pytestmark = pytest.mark.integration
@@ -42,7 +42,9 @@ CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, actor varchar NOT NULL, v
   signal_id varchar, horizon_sec double precision, opened_at timestamptz, closed_at timestamptz,
   outcome_value double precision);
 CREATE TABLE chat_history_log (id varchar PRIMARY KEY, prompt text, client_meta jsonb, source varchar,
-  created_at timestamp without time zone)
+  created_at timestamp without time zone);
+CREATE TABLE experience_use (use_id text PRIMARY KEY, event_id text NOT NULL, citing_organ text NOT NULL,
+  citing_ref text NOT NULL, shown_id text NOT NULL, cited_at timestamptz NOT NULL DEFAULT now())
 """
 
 
@@ -140,6 +142,12 @@ def _verdicts_bind_only_mapped_acts(sess):
     _episode(sess, "world:chat", den(1, 10, 55), minutes=4)  # newest, last goal 10:59: still running at 11:00
     _act(sess, "newest_miss", den(1, 10, 56), 0.0)
     sess.commit()
+    # The goal producer's now read for the failed episode cited one chat turn (orion-attention-runtime goal_now.py).
+    first = _by_start(sess)["11-30 20:40"].first_artifact_id
+    sess.execute(text("INSERT INTO experience_use VALUES ('u1', 'chat_turn:77', 'field_goals', :ref, 's1', :at),"
+                      " ('u2', 'chat_turn:78', 'field_goals', 'field_goal:another', 's2', :at)"),
+                 {"ref": f"field_goal:{first}", "at": den(30, 20, 40) + timedelta(seconds=5)})
+    sess.commit()
 
     counts = grade_pending(sess, now=NOW, targets=TARGETS)
     sess.commit()
@@ -151,6 +159,7 @@ def _verdicts_bind_only_mapped_acts(sess):
     assert (done.verdict, done.acts_n, done.acts_used_n) == ("completed", 1, 1)
     assert (failed.verdict, failed.acts_n, failed.acts_used_n) == ("failed", 1, 0)
     assert [a["act_id"] for a in failed.verdict_detail_json["acts"]] == ["miss"]
+    assert failed.verdict_detail_json["now_cites"] == ["chat_turn:77"] and done.verdict_detail_json["now_cites"] == []
     assert failed.verdict_detail_json["acts"][0]["reply_base_rate"] > 0.9  # she chats at 20:50 every day
     assert void.verdict == "void" and void.verdict_detail_json["acts"][0]["reply_base_rate"] < 0.1
     assert void.verdict_detail_json["reason"] == "Juniper is rarely there at that hour"
@@ -204,3 +213,49 @@ def _three_failures_then_completed(sess):
     # The producer's query (orion-attention-runtime store) reads the latest non-void row: cleared. Before the
     # completed landed it read 0.8, not the 0.0 of an earlier row graded in the same pass (same verdict_at).
     assert _store_rows(sess) == [("world:chat", 0.0)]
+
+
+def test_a_late_verdict_for_an_older_episode_cannot_undo_newer_failures(factory):
+    with factory() as sess:
+        _late_verdict(sess)
+
+
+def _late_verdict(sess):
+    now = datetime(2026, 12, 2, 11, 0, tzinfo=DEN)
+    # E1: an outreach act (10 h) still open while three later episodes fail on chat replies.
+    _episode(sess, "world:chat", den(29, 19, 0))
+    _act(sess, "outreach", den(29, 19, 5), None, closed=False, actor="hub.outreach", horizon=36000.0)
+    for day in (29, 30, 1):
+        _episode(sess, "world:chat", den(day, 20, 40))
+        _act(sess, f"miss{day}", den(day, 20, 45), 0.0)
+    sess.commit()
+    assert grade_pending(sess, now=now, targets=TARGETS) == {"completed": 0, "failed": 3, "void": 0, "no_verdict": 1}
+    sess.commit()
+    assert _store_rows(sess) == [("world:chat", 0.8)]
+
+    # E1's act lands later. Its completed takes E1's place (first), so the three later failures still stand; it only
+    # joins the failed share (3 of 4). Ordered by verdict time instead, it would have cleared the state to 0.
+    sess.execute(text("UPDATE grammar_acts SET closed_at = :c, outcome_value = 1 WHERE act_id = 'outreach'"),
+                 {"c": now + timedelta(minutes=5)})
+    assert grade_pending(sess, now=now + timedelta(minutes=10), targets=TARGETS)["completed"] == 1
+    sess.commit()
+    eps = _by_start(sess)
+    assert eps["11-29 19:00"].verdict == "completed" and eps["11-29 19:00"].failure_discount_after == 0.0
+    assert eps["12-01 20:40"].failure_discount_after == 0.75
+    assert _store_rows(sess) == [("world:chat", 0.75)]
+
+
+def test_an_act_that_never_settles_closes_its_episode_void(factory):
+    with factory() as sess:
+        _episode(sess, "world:chat", den(28, 20, 0))
+        _act(sess, "stuck", den(28, 20, 5), None, closed=False, horizon=1800.0)
+        sess.commit()
+        # 62 h after the episode: still waiting.
+        assert grade_pending(sess, now=NOW, targets=TARGETS)["no_verdict"] == 1
+        # 82 h after: recorded as void, not left to age out of the 4-day lookback with no trace.
+        later = datetime(2026, 12, 2, 6, 0, tzinfo=DEN)
+        assert grade_pending(sess, now=later, targets=TARGETS)["void"] == 1
+        sess.commit()
+        ep = _by_start(sess)["11-28 20:00"]
+        assert (ep.verdict, ep.acts_n, ep.verdict_detail_json["reason"]) == ("void", 1, UNSETTLED_REASON)
+        assert ep.failure_discount_after == 0.0

@@ -372,8 +372,10 @@ WHERE e.lane = 'prime' AND e.occurred_at >= %(lo)s
 """, slack=timedelta(days=3), optional_table="personality_evidence", also_requires=("personality_disposition",)),
     # Act consequence bets Patch 2 (#3953): a goal episode that got its verdict, available at verdict_at (the
     # sql-writer grader writes it once every serving act settled; partial index ix_field_goal_episode_verdict_at).
-    # verdict_at is written once and never moves, so the window is exact (no slack). The column arrives with
-    # manual_migration_field_goal_episode_verdict_v1.sql; until then the read is skipped.
+    # verdict_at is written once and never moves, so the window is exact (no slack). optional_table only checks the
+    # table: the verdict columns arrive with manual_migration_field_goal_episode_verdict_v1.sql, which names
+    # orion-durable-runs in REQUIRED-BY, so the deploy wrapper refuses this service until it is applied (without it
+    # this query would fail the whole window).
     SourceQuery("goal_episode", """
 SELECT episode_id, field_target_id, first_artifact_id, first_ts, last_ts, verdict, verdict_at, acts_n, acts_used_n,
   failure_discount_after, verdict_detail_json

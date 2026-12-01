@@ -15,6 +15,7 @@ from orion.attention.field_attention.goal_verdict import (
     effective_discount,
     grade_episode,
     next_discount,
+    replay_discount_states,
 )
 
 T = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
@@ -113,6 +114,20 @@ def test_halves_once_per_full_72_hours_without_a_verdict():
     assert effective_discount(0.8, T, T + timedelta(hours=144)) == 0.2
     assert effective_discount(0.8, T, T + timedelta(hours=216)) == 0.1
     assert effective_discount(None, T, T) == 0.0 and effective_discount(0.5, None, T) == 0.0
+
+
+def test_replay_runs_in_episode_order_and_a_void_carries_without_resetting():
+    t = [T + timedelta(hours=i) for i in range(6)]
+    assert replay_discount_states([(COMPLETED, t[0]), (FAILED, t[1]), (FAILED, t[2]), (FAILED, t[3]), (VOID, t[4]),
+                                   (COMPLETED, t[5])]) == [0.0, 0.0, 0.0, 0.75, 0.75, 0.0]  # 3 failed of 4
+    # An early completed episode cannot undo later failures: its place is first, so it only joins the share.
+    assert replay_discount_states([(COMPLETED, t[0]), (FAILED, t[1]), (FAILED, t[2]), (FAILED, t[3])])[-1] == 0.75
+
+
+def test_replay_halves_across_a_long_gap_between_episodes():
+    states = replay_discount_states([(FAILED, T), (FAILED, T + timedelta(hours=1)), (FAILED, T + timedelta(hours=2)),
+                                     (VOID, T + timedelta(hours=2 + 73))])
+    assert states == [0.0, 0.0, 0.8, 0.4]
 
 
 def test_the_stored_state_never_exceeds_the_cap():

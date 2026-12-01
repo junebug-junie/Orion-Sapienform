@@ -14,7 +14,8 @@ def row(**kw):
     base = {"episode_id": "episode-artifact-1", "field_target_id": "world:chat", "first_artifact_id": "artifact-1",
             "first_ts": T - timedelta(hours=3), "last_ts": T - timedelta(hours=3) + timedelta(minutes=38),
             "verdict": "completed", "verdict_at": T, "acts_n": 4, "acts_used_n": 3, "failure_discount_after": 0.0,
-            "verdict_detail_json": {"reason": "an act landed", "acts": [{"act_id": "a1"}, {"act_id": "a2"}]}}
+            "verdict_detail_json": {"reason": "an act landed", "acts": [{"act_id": "a1"}, {"act_id": "a2"}],
+                                    "now_cites": ["chat_turn:77"]}}
     base.update(kw)
     return base
 
@@ -25,7 +26,8 @@ def test_a_verdict_becomes_one_experience_at_its_verdict_time():
     assert ev.source_kind == "goal_episode" and ev.source_table == "field_goal_episode"
     assert ev.occurred_at == T and ev.verdict == "completed"
     assert ev.label == "I wanted world:chat for 38 min; 4 act(s) served it, 3 landed: completed (an act of mine landed)"
-    assert ev.related_refs == ["act:a1", "act:a2", "field_goal:artifact-1"]
+    # The serving acts, the first announcement, and what the producer's now cites said the want was about.
+    assert ev.related_refs == ["act:a1", "act:a2", "field_goal:artifact-1", "chat_turn:77"]
     assert ev.payload["failure_discount_after"] == 0.0 and ev.payload["reason"] == "an act landed"
     assert "goal_episode" not in load_organs().magnitude_rule  # no magnitude: salience NULL in the now
 

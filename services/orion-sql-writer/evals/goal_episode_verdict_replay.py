@@ -32,13 +32,12 @@ if str(REPO_ROOT) not in sys.path:
 from orion.attention.field_attention.goal_verdict import (  # noqa: E402
     COMPLETED,
     FAILED,
-    NON_VOID,
     VOID,
     EpisodeVerdict,
     ServingAct,
     grade_episode,
     load_act_targets,
-    next_discount,
+    replay_discount_states,
 )
 
 GO_LIVE_MAX_COMPLETED_SHARE = 0.90
@@ -68,23 +67,14 @@ class TargetSummary:
 
 
 def replay_discounts(replayed: list[Replayed]) -> None:
-    """Fill discount_after in episode order per target, as the grader would (verdict time = episode end here)."""
+    """Fill discount_after per target with the grader's own replay (episode-end order)."""
     by_target: dict[str, list[Replayed]] = {}
     for r in sorted(replayed, key=lambda r: r.last_ts):
-        by_target.setdefault(r.target, []).append(r)
+        if r.verdict is not None:
+            by_target.setdefault(r.target, []).append(r)
     for rows in by_target.values():
-        history: list[tuple[str, datetime]] = []
-        prev: Optional[Replayed] = None
-        for r in rows:
-            if r.verdict is None:
-                continue
-            if r.verdict.verdict in NON_VOID:
-                history.append((r.verdict.verdict, r.last_ts))
-            r.discount_after = next_discount(
-                r.verdict.verdict, history, prev_discount=prev.discount_after if prev else None,
-                prev_at=prev.last_ts if prev else None, now=r.last_ts)
-            if r.verdict.verdict in NON_VOID:
-                prev = r
+        for r, state in zip(rows, replay_discount_states([(r.verdict.verdict, r.last_ts) for r in rows])):
+            r.discount_after = state
 
 
 def summarize(replayed: Iterable[Replayed], acts_by_episode: dict[str, int]) -> dict[str, TargetSummary]:

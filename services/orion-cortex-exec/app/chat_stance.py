@@ -968,7 +968,19 @@ def _project_identity_from_beliefs(
 
     Orion's own self-definition (if any) is prepended to `orion_identity_summary`
     OUTSIDE the 10-line cap, so it never evicts an authored line and an
-    authored line never evicts it."""
+    authored line never evicts it.
+
+    Pinned lived answers that `apply_lived_self_to_ctx` already put on ctx are
+    carried over in front, also outside the cap. Both branches below strip
+    every "In my own words" line, and the lived marker starts with those words,
+    so without this the caller's `ctx.update(identity)` erased them before the
+    grounding capsule read ctx (issue #4119)."""
+    raw_identity = ctx.get("orion_identity_summary")
+    lived_lines = [
+        str(line)
+        for line in (raw_identity if isinstance(raw_identity, list) else [])
+        if str(line).startswith(LIVED_MARKER_PREFIX)
+    ]
     kernel: dict[str, list[str]] | None = None
     if beliefs is not None:
         orion_slice = beliefs.anchors.get("orion")
@@ -995,7 +1007,7 @@ def _project_identity_from_beliefs(
         if isinstance(raw, list):
             ctx = {**ctx, "orion_identity_summary": _strip_self_definition_lines(raw)}
         kernel = identity_kernel_with_fallbacks(ctx)
-    kernel["orion_identity_summary"] = with_self_definition(
+    kernel["orion_identity_summary"] = lived_lines + with_self_definition(
         list(kernel["orion_identity_summary"]), _self_definition_line(beliefs, ctx)
     )
     return kernel

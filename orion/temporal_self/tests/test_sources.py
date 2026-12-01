@@ -120,6 +120,21 @@ def test_action_outcome_reads_act_rows_only():
     assert S.action_outcome({"id": 4, "observed_at": T, "claim_upheld": True, "dispatch_kind": "act:look"})
 
 
+def test_action_outcome_names_its_act_so_a_wake_can_be_looked_up():
+    """Orion's review of #4086, question 3: the grade row carries the act's id (an act row's dispatch_id is its
+    grammar_acts.act_id) and signal; the now's label shows the id. The cooling act's dispatch_id is not an act id."""
+    from orion.temporal_self.now import now_label
+
+    e = S.action_outcome({"id": 5, "observed_at": T, "claim_upheld": True, "dispatch_kind": "act:make",
+                          "target_id": "actions.journal", "dispatch_id": "act_abc", "signal_id": "sig_1"})
+    assert e.payload["act_id"] == "act_abc" and e.payload["signal_id"] == "sig_1"
+    assert now_label("action_outcome", e.label, None, e.payload) == (
+        "act outcome actions.journal (act:make), act_id act_abc")
+    cool = S.action_outcome({"id": 6, "observed_at": T, "claim_upheld": True, "dispatch_kind": "self_regulate",
+                             "dispatch_id": "reg_1"})
+    assert "act_id" not in cool.payload and "signal_id" not in cool.payload
+
+
 def test_act_carrying_kinds_copy_surprise_kind_only_when_the_row_has_one():
     """B0: the act close's surprise_kind rides in the payload (hunger reads only 'surprisal'); a row written before
     the column has none, and its payload stays byte-identical."""

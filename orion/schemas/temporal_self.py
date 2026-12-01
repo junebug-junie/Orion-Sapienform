@@ -693,11 +693,6 @@ class HungerSurpriseV1(_Forbid):
     label: str = Field(default="", max_length=NOW_LABEL_MAX)
     occurred_at: AwareDatetime
     surprise_nats: float = Field(ge=0.0)
-    # Deploy bridge, one release (removed in Patch B, #4103): the orion-mind before B0 requires both, so B0's
-    # durable-runs still sends them (the bar, and n = 0: "too little history", which that mind never wakes on).
-    # Nothing in B0 reads them.
-    source_p90: float | None = Field(default=None, ge=0.0)
-    source_n: int | None = Field(default=None, ge=0)
 
 
 class HungerJuniperV1(_Forbid):

@@ -220,7 +220,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                               f"{p.get('replay_count')} replayed items"),
     "dream_hypothesis": lambda p: "dream hypothesis",
     "gpu_wait": lambda p: f"{p.get('holder') or 'a background lease'} waited {_num(p.get('waited_ms')) or 0:.0f} ms for a GPU",
-    "action_outcome": lambda p: f"act outcome {p.get('target_id')} ({p.get('dispatch_kind')})",
+    "action_outcome": lambda p: (f"act outcome {p.get('target_id')} ({p.get('dispatch_kind')})"
+                                 + (f", act_id {p['act_id']}" if p.get("act_id") else "")),
     "vision_percept": lambda p: "saw " + ", ".join(str(x) for x in (p.get("entities") or [])[:6]),
     "metacog_observation": lambda p: f"metacog trigger {p.get('trigger_kind')}",
     "presence_transition": lambda p: f"room presence {p.get('from_state')} -> {p.get('to_state')}",

@@ -1380,10 +1380,7 @@ async def temporal_self_hunger(organ: str):
             "event_id": r["event_id"], "organ": registry.organ_of.get(r["source_kind"], "?"),
             "source_kind": r["source_kind"],
             "label": now_label(r["source_kind"], r.get("label"), r.get("verdict"), r.get("payload_json") or {}),
-            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"]),
-            # One release only (removed in Patch B, #4103): the orion-mind before B0 requires both fields. n = 0
-            # reads there as "too little history", so an old mind never wakes on a B0 row and never rejects the read.
-            "source_p90": SURPRISE_BAR_NATS, "source_n": 0}
+            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"])}
             for r in surprises],
         juniper={"message_times": [m["at"] for m in msgs],
                  "last_chat_id": str(last["id"]) if last else None,

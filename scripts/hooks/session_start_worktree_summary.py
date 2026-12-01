@@ -47,6 +47,32 @@ def pre_push_note(root: Path | None = None) -> str:
     return "pre-push env check not installed: run scripts/install_git_safety_hooks.sh ."
 
 
+def env_overrides_note(log_path: Path | None = None, *, now: float | None = None, hours: float = 24.0) -> str:
+    """Env-sync guards waived in the last ``hours`` (stale-branch overwrite, untouched --force-keys, no env
+    check on a PR), from ~/.orion/env-backups/overrides.log, so a waiver is seen, not only logged."""
+    import time
+    from datetime import datetime, timezone
+
+    path = log_path or Path.home() / ".orion" / "env-backups" / "overrides.log"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return ""
+    cutoff = (now or time.time()) - hours * 3600
+    recent = []
+    for line in lines:
+        parts = line.split("\t")
+        try:
+            when = datetime.strptime(parts[0], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()
+        except (ValueError, IndexError):
+            continue
+        if when >= cutoff:
+            recent.append(" ".join(p for p in parts[1:4] if p))
+    if not recent:
+        return ""
+    return f"env-sync waivers in the last {hours:g} h ({len(recent)}): " + "; ".join(recent[-5:]) + "."
+
+
 def main() -> None:
     try:
         worktrees, merged_set = mergeable_worktrees()
@@ -59,9 +85,9 @@ def main() -> None:
         f"(candidates for: python3 scripts/prune_merged_worktrees.py)."
     )
 
-    note = pre_push_note()
-    if note:
-        summary += " " + note
+    for note in (pre_push_note(), env_overrides_note()):
+        if note:
+            summary += " " + note
 
     payload = {
         "hookSpecificOutput": {

@@ -409,7 +409,7 @@ def test_pre_push_refuses_a_push_whose_env_example_key_is_not_in_the_live_env(tm
                          env=env, timeout=60)
     assert run.returncode == 0, run.stderr
     log = (home / ".orion" / "env-backups" / "check.log").read_text().split()
-    assert log[1:] == ["feat/x", head, "ok"]
+    assert log[1:4] == ["feat/x", head, "ok"]
     # The skip, for one push.
     (work / "services" / "svc" / ".env").write_text("ZZ_OLD=1\n")
     run = subprocess.run(["sh", str(hook), "origin", "url"], cwd=work, input=refs, text=True, capture_output=True,

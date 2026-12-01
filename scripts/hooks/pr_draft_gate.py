@@ -306,7 +306,16 @@ def local_env_facts(where: str, ref: str = "HEAD", *, budget_s: float = ENV_GATE
     except Exception as exc:  # noqa: BLE001 -- timeout, OSError: the gate reports it as cannot-run
         return {"sha": "", "touched": [], "error": f"git did not answer ({type(exc).__name__})"}
     touched = [p for p in diff.stdout.split("\n") if p.endswith(".env_example")]
-    return {"sha": sha, "touched": touched, "error": ""}
+    return {"sha": sha, "touched": touched, "error": "", "env_root": _primary_root(where)}
+
+
+def _primary_root(where: str) -> str:
+    """The primary checkout whose services/*/.env are the live files for ``where``. An ok line counts only
+    when it was written against this root, never a scratch --env-root."""
+    try:
+        return str(_envsync().main_worktree_root(Path(where), timeout=3.0).resolve())
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _log_no_env_check_override(label: str, sha: str) -> None:
@@ -330,7 +339,8 @@ def env_check_refusal(facts: dict[str, Any] | None, *, label: str, override: boo
     if not facts["error"] and not facts["touched"]:
         return None
     envsync = _envsync()
-    if not facts["error"] and envsync.check_log_has_ok(facts["sha"]):
+    root = facts.get("env_root") or ""
+    if not facts["error"] and root and envsync.check_log_has_ok(facts["sha"], env_root=root):
         lib.log(f"pr_draft_gate env_check ok {label} sha={facts['sha'][:12]}")
         return None
     if override:
@@ -346,7 +356,8 @@ def env_check_refusal(facts: dict[str, Any] | None, *, label: str, override: boo
     if facts["error"]:
         return f"The env check gate could not tell whether {label} changes an .env_example ({facts['error']}). " + fix
     return (f"{label} changes {', '.join(facts['touched'][:6])}, and ~/.orion/env-backups/check.log has no ok line "
-            f"for its HEAD {facts['sha'][:12]}, so nobody confirmed the live .env matches. " + fix)
+            f"for its HEAD {facts['sha'][:12]} written against the live .env files in {root or 'the primary checkout'}, "
+            "so nobody confirmed the live .env matches. " + fix)
 
 
 def _override_set(env: dict[str, str], name: str) -> bool:
@@ -368,13 +379,13 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
             if local is not None:
                 touched, error = local["touched"], local["error"]
                 sha = sha or local["sha"]
-        facts = {"sha": sha, "touched": touched, "error": error}
+        facts = {"sha": sha, "touched": touched, "error": error, "env_root": _primary_root(where)}
         env_override = _override_set(env, NO_ENV_CHECK_OVERRIDE)
         refusal = env_check_refusal(facts, label=f"PR #{pr['number']}", override=env_override, lib=lib)
         if refusal:
             return refusal
         if env_override and (facts["touched"] or facts["error"]) and not (
-                not facts["error"] and _envsync().check_log_has_ok(facts["sha"])):
+                not facts["error"] and _envsync().check_log_has_ok(facts["sha"], env_root=facts["env_root"])):
             # The waiver is posted where Orion reads, not only to overrides.log.
             report_override(lib, str(pr["number"]), where=where, repo=repo, session_id=session_id,
                             text=(f"Pull request #{pr['number']} was marked ready with {NO_ENV_CHECK_OVERRIDE}=1: the "
@@ -483,8 +494,13 @@ def mcp_check(tool_name: str, tool_input: dict[str, Any], *, cwd: str, lib: Any,
             return ("Pull requests open as drafts (CLAUDE.md, Orion review). Call create_pull_request again with "
                     "draft: true. Mark it ready after you answered Orion's first review.")
         head = str(tool_input.get("head") or "").split(":", 1)[-1]
-        return env_check_refusal(local_env_facts(where, head or "HEAD"), label="This PR",
-                                 override=_override_set({}, NO_ENV_CHECK_OVERRIDE), lib=lib)
+        facts = local_env_facts(where, head or "HEAD")
+        if facts is None and name.lower() == "orion-sapienform":
+            # The tool names this repo but the session's directory cannot answer: ask the repo itself, and
+            # if that cannot answer either, it is cannot-run (an absent record never reads green).
+            facts = local_env_facts(str(lib.REPO_ROOT), head or "HEAD") or {
+                "sha": "", "touched": [], "error": "no checkout of this repo to read the PR's diff from", "env_root": ""}
+        return env_check_refusal(facts, label="This PR", override=_override_set({}, NO_ENV_CHECK_OVERRIDE), lib=lib)
     if tool_input.get("draft") is False:
         number = str(tool_input.get("pullNumber") or tool_input.get("pull_number") or "")
         return ready_refusal(number, where=where, repo=repo, env={}, lib=lib, now=now, session_id=session_id,

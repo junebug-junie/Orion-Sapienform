@@ -942,7 +942,7 @@ def test_env_gate_refuses_create_until_check_log_has_ok_for_this_head(env_repo, 
     assert _create(env_repo)
     # The line --check writes on exit 0 lets it through.
     envsync.record_check(envsync.DEFAULT_BACKUP_DIR, env_repo, "ok")
-    assert log.read_text().splitlines()[-1].split()[1:] == ["feat/x", sha, "ok"]
+    assert log.read_text().splitlines()[-1].split()[1:4] == ["feat/x", sha, "ok"]
     assert _create(env_repo) is None
     # A new commit needs a new check.
     _commit_template(env_repo, "ZZ_OLD=1\nZZ_NEW=2\n")
@@ -1033,13 +1033,20 @@ def test_the_gate_hook_refuses_ready_for_an_env_pr_without_an_ok_line(world, hub
     assert _denied(proc)[0]
     # With the ok line the env check passes and the Orion-review rule decides (no thread yet: refused, sent).
     (home / ".orion" / "env-backups").mkdir(parents=True)
-    (home / ".orion" / "env-backups" / "check.log").write_text(f"2026-12-01T00:00:00Z feat/thing {sha} ok\n")
+    log = home / ".orion" / "env-backups" / "check.log"
+    log.write_text(f"2026-12-01T00:00:00Z feat/thing {sha} ok host=h env_root=/somewhere/else\n")
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"), extra_env=env)
+    assert "check.log has no ok line" in _denied(proc)[1]   # an ok against another .env root does not count
+    root = gate._primary_root(str(world["repo"]))
+    log.write_text(f"2026-12-01T00:00:00Z feat/thing {sha} ok host=h env_root={root}\n")
     proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"), extra_env=env)
     denied, why = _denied(proc)
     assert denied and "Orion had no thread" in why
 
 
-@pytest.mark.parametrize("command", ["gh pr merge 3456 --squash", "cd /x && gh pr merge", "rtk gh pr merge 12 -m"])
+@pytest.mark.parametrize("command", ["gh pr merge 3456 --squash", "cd /x && gh pr merge", "rtk gh pr merge 12 -m",
+                                     "gh.real pr merge 12", "/usr/local/bin/gh.real pr merge 12 --squash",
+                                     "scripts/gh_bot.sh pr merge 12", "sh scripts/gh_bot.sh pr merge 12"])
 def test_merge_is_refused(command):
     from datetime import datetime, timezone
     why = gate.check(command, cwd="/tmp", lib=lib, now=datetime.now(timezone.utc))
@@ -1163,3 +1170,30 @@ def test_create_head_pushed_from_elsewhere_is_fetched_then_checked(env_repo, env
     assert facts["error"] == "" and facts["sha"] == sha and facts["touched"] == ["services/svc/.env_example"]
     # A branch that exists nowhere is still cannot-run (refuses).
     assert gate.local_env_facts(str(env_repo), "feat/nowhere")["error"]
+
+
+def test_mcp_create_for_this_repo_with_no_readable_checkout_is_cannot_run(world, hub, tmp_path, monkeypatch):
+    """Orion's review of #4074, round 2 q5: the tool names this repo; a directory that cannot answer refuses."""
+    from datetime import datetime, timezone
+    monkeypatch.setattr(lib, "REPO_ROOT", tmp_path / "not-a-checkout")
+    why = gate.mcp_check("mcp__github__create_pull_request",
+                         {"owner": "junebug-junie", "repo": "Orion-Sapienform", "head": "feat/x", "draft": True},
+                         cwd=str(tmp_path), lib=lib, now=datetime.now(timezone.utc))
+    assert why and "could not tell" in why
+    # Another repo: not this gate's business.
+    assert gate.mcp_check("mcp__github__create_pull_request",
+                          {"owner": "someone", "repo": "other", "head": "x", "draft": True},
+                          cwd=str(tmp_path), lib=lib, now=datetime.now(timezone.utc)) is None
+
+
+def test_session_start_shows_recent_env_waivers(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
+    import session_start_worktree_summary as ssw
+    log = tmp_path / "overrides.log"
+    log.write_text("2026-12-01T00:00:00Z\tORION_ALLOW_STALE_ENV_OVERWRITE=1\torion-hub\tHUB_PORT\n"
+                   "2026-11-01T00:00:00Z\t--allow-untouched\told\tX\n")
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 1, 6, tzinfo=timezone.utc).timestamp()
+    note = ssw.env_overrides_note(log, now=now)
+    assert "ORION_ALLOW_STALE_ENV_OVERWRITE=1 orion-hub HUB_PORT" in note and "old" not in note and "(1)" in note
+    assert ssw.env_overrides_note(tmp_path / "absent.log", now=now) == ""

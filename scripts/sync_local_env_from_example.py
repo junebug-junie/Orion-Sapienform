@@ -38,6 +38,7 @@ import fcntl
 import os
 import re
 import signal
+import socket
 import stat
 import subprocess
 import sys
@@ -1077,6 +1078,20 @@ def stale_template_refusal(template_root: Path, *, fetch_timeout: float = FETCH_
     return f"Refusing to overwrite: git merge-base failed: {r.stderr.strip()[:200]}"
 
 
+def log_override(backup_dir: Path, what: str, service: str, keys: list[str]) -> Path:
+    """One line per waived guard: UTC time, what was waived, service, key names. Never values."""
+    backup_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(backup_dir, 0o700)
+    path = backup_dir / "overrides.log"
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    try:
+        stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        os.write(fd, f"{stamp}\t{what}\t{service}\t{','.join(keys)}\n".encode())
+    finally:
+        os.close(fd)
+    return path
+
+
 def log_stale_override(backup_dir: Path, service: str, keys: list[str]) -> Path:
     """One line per overridden service: UTC time, service, key names. Never values."""
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -1319,7 +1334,7 @@ def _head(template_root: Path) -> tuple[str, str]:
     return (br.stdout.strip() or "?") if br.returncode == 0 else "?", (sha.stdout.strip() or "?") if sha.returncode == 0 else "?"
 
 
-def record_check(backup_dir: Path, template_root: Path, outcome: str) -> Path:
+def record_check(backup_dir: Path, template_root: Path, outcome: str, env_root: Path | None = None) -> Path:
     """Append `<utc> <branch> <head-sha> <outcome>` to <backup_dir>/check.log. The draft-PR gate reads it:
     a PR whose diff touches an .env_example is refused unless the log holds an `ok` line for its HEAD sha."""
     backup_dir.mkdir(parents=True, exist_ok=True)
@@ -1329,13 +1344,15 @@ def record_check(backup_dir: Path, template_root: Path, outcome: str) -> Path:
     stamp = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
-        os.write(fd, f"{stamp} {branch} {sha} {outcome}\n".encode())
+        root = Path(env_root) if env_root else main_worktree_root(template_root)
+        host = socket.gethostname() or "?"
+        os.write(fd, f"{stamp} {branch} {sha} {outcome} host={host} env_root={root.resolve()}\n".encode())
     finally:
         os.close(fd)
     return path
 
 
-def check_log_has_ok(sha: str, log_path: Path | None = None) -> bool:
+def check_log_has_ok(sha: str, log_path: Path | None = None, env_root: Path | str | None = None) -> bool:
     """True when check.log holds an `ok` line for exactly this HEAD sha. A missing log reads False."""
     path = log_path or (DEFAULT_BACKUP_DIR / CHECK_LOG_NAME)
     if not sha or sha == "?":
@@ -1344,7 +1361,14 @@ def check_log_has_ok(sha: str, log_path: Path | None = None) -> bool:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         return False
-    return any(len(p) >= 4 and p[2] == sha and p[3] == "ok" for p in (ln.split() for ln in lines))
+    want = str(Path(env_root).resolve()) if env_root else None
+
+    def root_of(line: str) -> str | None:
+        _, sep, rest = line.partition(" env_root=")
+        return rest.strip() if sep else None
+
+    return any(len(p) >= 4 and p[2] == sha and p[3] == "ok" and (want is None or root_of(ln) == want)
+               for ln, p in ((ln, ln.split()) for ln in lines))
 
 
 def run_check(names: list[str], template_root: Path, env_root: Path, *, all_keys: bool, default_scope: bool,
@@ -1359,7 +1383,7 @@ def run_check(names: list[str], template_root: Path, env_root: Path, *, all_keys
         outcome = "dirty"
         print("note: uncommitted .env_example edits; commit them and run --check again to record an ok line.")
     try:
-        path = record_check(backup_dir or DEFAULT_BACKUP_DIR, template_root, outcome)
+        path = record_check(backup_dir or DEFAULT_BACKUP_DIR, template_root, outcome, env_root=env_root)
     except OSError as exc:
         print(f"Could not record the result in check.log ({exc}). The draft-PR gate will refuse.", file=sys.stderr)
         return 2
@@ -1423,6 +1447,11 @@ def main(argv: list[str] | None = None) -> int:
         help="Overwrite exactly these keys from .env_example (needs explicit service names). "
         "Refuses NEVER_SYNC_KEYS and an empty/placeholder value over a live value.",
     )
+    parser.add_argument(
+        "--allow-untouched",
+        action="store_true",
+        help="Let --force-keys overwrite keys this branch did not change in .env_example (logged to overrides.log).",
+    )
     parser.add_argument("--check", action="store_true", help="Read-only gate; prints no values. Exit 0/1, 2 = could not check.")
     parser.add_argument("--env-root", default=None, help="Root whose services/*/.env are the live files (default: primary checkout)")
     parser.add_argument("--backup-dir", default=None, help=f"Backup directory (default: {DEFAULT_BACKUP_DIR})")
@@ -1460,6 +1489,27 @@ def main(argv: list[str] | None = None) -> int:
             print(f"unknown service: {name}", file=sys.stderr)
             return 2 if args.check else 1
 
+    if force_keys and not args.force and not args.check:
+        # Naming a key is the decision only for keys this branch changed. Any other key (a drifted host
+        # value, a key someone else's branch owns) needs --allow-untouched, which is logged where the
+        # session-start summary shows it.
+        try:
+            changed = branch_changed_keys(template_root)
+            why = ""
+        except EnvCheckError as exc:
+            changed, why = {}, f" (could not read this branch's changes: {exc})"
+        untouched = {n: sorted(k for k in force_keys if k not in changed.get(n, [])) for n in names}
+        untouched = {n: ks for n, ks in untouched.items() if ks}
+        if untouched and not args.allow_untouched:
+            print("Refused (nothing was written): --force-keys names keys this branch did not change in "
+                  f".env_example{why}:", file=sys.stderr)
+            for n, ks in untouched.items():
+                print(f"  {n}: {', '.join(ks)}", file=sys.stderr)
+            print("To replace a live value the branch did not change, add --allow-untouched (logged).", file=sys.stderr)
+            return 1
+        allowed_untouched = untouched
+    else:
+        allowed_untouched = {}
     if args.force:
         return run_force_stub(names, template_root, env_root, all_keys=args.all_keys)
     if args.check:
@@ -1565,6 +1615,8 @@ def main(argv: list[str] | None = None) -> int:
             except OSError as exc:
                 print(f"Backup failed ({exc}); nothing was written.", file=sys.stderr)
                 return 1
+            for name, keys in allowed_untouched.items():   # logged only once the backups exist
+                log_override(backup_dir, "--allow-untouched", name, keys)
             if stale_override:
                 for name, keys in overwrites:
                     log_path = log_stale_override(backup_dir, name, keys)

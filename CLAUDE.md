@@ -233,7 +233,7 @@ Required flow:
 4. Patch the smallest working slice.
 5. Update config, schema, Docker, docs, tests, and evals as needed.
 6. If you changed any `.env_example`, run `python3 scripts/sync_local_env_from_example.py --all-keys <service>` (adds new keys; it writes the primary checkout's `.env` even from a worktree), then `--check` (must exit 0; `gh pr create`/`ready` refuse without its ok line for your HEAD).
-7. To change an existing live value, name it: `--force-keys KEY <service>`, from a branch that contains `origin/main`. The script backs up first. Bare `--force` is gone.
+7. To change an existing live value, name it: `--force-keys KEY <service>`, from a branch that contains `origin/main`. A key your branch did not change also needs `--allow-untouched` (logged). The script backs up first. Bare `--force` is gone.
 8. The script never writes `ORION_BUS_URL`. Set it by hand to the Tailscale form `redis://<tailscale-node-ip>:6379/0`, never `bus-core`, `redis`, or the bus compose default. If unsure of the IP, ask.
 9. Run focused checks.
 10. Run the code review skill in a subagent.

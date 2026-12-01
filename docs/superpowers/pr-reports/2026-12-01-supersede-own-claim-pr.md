@@ -66,7 +66,9 @@ recorded eval run 0f9f5c5e-a95f-4d5b-9a79-2dcd0a438aaa
 (the #3833 pair: 2 of 2 runs, 0 acts)
 ```
 
-The eval ran at max_tokens 200, before the raise to 300.
+The eval ran at max_tokens 200, before the raise to 300. Re-run at 300 (Orion's review):
+run b434a2c4: passed, false_acts 0, hard-negative false acts 0, errors 0, precision 1.0, recall 0.647
+(update positives 6/8 vs 8/8 at 200; sampling noise on one item, see the Orion reply on the PR).
 
 ## Docker/build/smoke checks
 
@@ -92,7 +94,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: low
 - Concern: `scripts/memory_supersede_pass.py dry-run` was not re-run over the backfill (1,912 checks, long GPU run). The eval holds the exact pair, 2 of 2 runs, 0 acts.
 - Mitigation: run the dry run after deploy; per #3721, no pair is applied without Juniper reviewing it.
-- Issues: fixes #3833. Opened none.
+- Issues: fixes #3833. Opened #4147 (verify-live). Commented #3715 (gate closes silently).
 
 ## PR link
 

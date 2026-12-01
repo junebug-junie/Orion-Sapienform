@@ -29,6 +29,7 @@ No runtime code. A static check, its registry, CI, Makefile, CLAUDE.md, and docs
 - `.github/workflows/orion-static-gates.yml`: new step (gate with `--require-base`, plus its tests).
 - `Makefile`: `check-cortex-routing` target.
 - `CLAUDE.md`: "Cortex routing gate" rule under the Integration gate.
+- `scripts/check_leased_lane_callers.py`: lists the new gate as an owner. It names inference paths in its own detector, which the lane gate read as a model call (first CI run).
 
 ## Schema / bus / API changes
 

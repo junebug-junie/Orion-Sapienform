@@ -27,16 +27,40 @@ def test_a_settled_hour_is_an_event_bet_at_the_served_p() -> None:
     assert bet.stated == 0.42 and bet.outcome == "upheld" and bet.settled_by == "world"
     assert bet.made_at < bet.settled_at
     assert adapters.reachable(_row(0, 0.42, False)).outcome == "refuted"
-    # a served comparison model states its own column
-    assert adapters.reachable(_row(0, 0.42, False, served="reachable_state")).stated == 0.05
+    # the served model is the bet's belief_key, so a later change of served model is a series break
+    assert bet.belief_key == "reachable_activity_logit"
 
 
-def test_open_and_untyped_hours_are_not_bets() -> None:
+def test_open_hours_are_not_bets_and_state_model_hours_are_masked() -> None:
     assert adapters.reachable(_row(0, 0.42, None, settled_at=None)) is None
     assert adapters.reachable(_row(0, 0.42, None)) is None
-    # untyped-hour mask: the typing log did not cover the 6 h before the origin, so the activity model
-    # did not run and p is the state model's (reachable.forecast)
-    assert adapters.reachable(_row(0, 0.05, True)) is None
+    masked = adapters.Masked("juniper.reachable", adapters.REACHABLE_MASKED_WHY)
+    # the producer stamps served = reachable_state when the activity model did not run (Orion's review of #4100)
+    assert adapters.reachable(_row(0, 0.05, True, served="reachable_state")) == masked
+    # rows written before that stamp say reachable_activity_logit with p == p_state
+    assert adapters.reachable(_row(0, 0.05, True)) == masked
+
+
+def test_masked_hours_are_counted_on_the_faculty_and_all_masked_is_a_source_error() -> None:
+    from orion.self_monitor.collect import erred_sources
+
+    rows = [_row(i, 0.5 if i % 2 else 0.02, bool(i % 2)) for i in range(20)]
+    rows += [_row(100 + i, 0.05, False, served="reachable_state") for i in range(5)]
+    state = build_state({"prediction_reachable_forecast": rows}, now=NOW, window_days=7.0)
+    (rec,) = [f for f in state.faculties if f.faculty == "juniper.reachable"]
+    assert rec.n_graded == 20
+    assert f"left out 5 of 25 settled rows: {adapters.REACHABLE_MASKED_WHY}" in rec.reasons
+    assert not any(e.startswith("prediction_reachable_forecast") for e in state.source_errors)
+    # the typing log down all week: every hour masked, the faculty has no record, so the count is an error
+    # named by its source (other sources still read as read)
+    dark = [_row(i, 0.05, False, served="reachable_state") for i in range(30)]
+    state = build_state({"prediction_reachable_forecast": dark}, now=NOW, window_days=7.0)
+    assert not [f for f in state.faculties if f.faculty == "juniper.reachable"]
+    err = [e for e in state.source_errors if e.startswith("prediction_reachable_forecast:")]
+    assert err == [f"prediction_reachable_forecast: no graded row for juniper.reachable, left out 30 of 30 "
+                   f"settled rows: {adapters.REACHABLE_MASKED_WHY}"]
+    assert "prediction_reachable_forecast" in erred_sources(state)
+    assert "grammar_acts" not in {e.split(":", 1)[0] for e in err}
 
 
 def test_collect_reads_the_table_and_the_faculty_reaches_the_state() -> None:

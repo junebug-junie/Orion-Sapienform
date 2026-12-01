@@ -46,6 +46,12 @@ Vocabulary found live (2026-11-03, 7 days), kept here so a reader can check the 
   records a confidence: the attribution ``score`` is a median top-k cosine that the person model
   rewrites every cycle, and ``face_cosine`` is a similarity, not a probability. So ``stated`` is None
   and these faculties show their hit rate but stay ``ungradeable:no_stated_confidence``.
+* ``prediction_reachable_forecast`` (``services/orion-prediction/app/reachable.py``): one row per hour, P(Juniper
+  sends Orion a message in the hour), ``happened`` once the hour has passed. ``served`` names the model whose p
+  was served (always ``reachable_activity_logit`` today, column ``p``). The untyped-hour mask: when the Claude
+  typing log did not cover the 6 h before the origin, the activity model did not run and ``p`` is the state
+  model's ``p_state`` (``forecast``); the replay eval leaves those hours out of the activity model's grade,
+  and so does this adapter (``p == p_state``; 5 of 483 settled hours on 2026-12-01).
 """
 
 from __future__ import annotations
@@ -281,6 +287,37 @@ def bill_kwh(row: Row) -> Optional[SettledBetV1]:
 def bill_usd(row: Row) -> Optional[SettledBetV1]:
     """The same bet's pre-tax dollar range against the bill's pre-tax total."""
     return _bill(row, "usd")
+
+
+# reachable.py's model names (an app module, so not importable here): served model -> its p column.
+REACHABLE_FACULTY = "juniper.reachable"
+_REACHABLE_P = {"reachable_activity_logit": "p", "reachable_state": "p_state", "reachable_base_rate": "p_baseline"}
+
+
+def reachable(row: Row) -> Optional[SettledBetV1]:
+    """One settled hour of "will Juniper write to Orion in the next hour?" -- an event bet at the served p."""
+    settled = _aware(row.get("settled_at"))
+    happened = row.get("happened")
+    if settled is None or happened is None:
+        return None
+    column = _REACHABLE_P.get(str(row.get("served") or ""), "p")
+    stated = _float(row.get(column))
+    if stated is None:
+        return None
+    if column == "p" and stated == _float(row.get("p_state")):
+        return None  # untyped hour: the activity model did not run (module docstring)
+    return SettledBetV1(
+        bet_id=f"prediction_reachable_forecast:{row['forecast_id']}",
+        faculty=REACHABLE_FACULTY,
+        source="prediction_reachable_forecast",
+        made_at=_aware(row["issued_at"]),
+        settled_at=settled,
+        claim_kind="event",
+        stated=stated,
+        outcome="upheld" if happened else "refuted",
+        settled_by="world",
+        evidence_ref=f"prediction_reachable_forecast:{row['forecast_id']}",
+    )
 
 
 def percept_expectation(row: Row) -> Optional[SettledBetV1]:

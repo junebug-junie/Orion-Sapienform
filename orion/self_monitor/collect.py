@@ -68,6 +68,10 @@ SOURCES: tuple[tuple[str, str, Adapter], ...] = (
      "FROM orion_ask WHERE answered_at >= :since AND status = 'answered' "
      "AND source_kind IN ('vision_person_confirm', 'vision_same_individual')",
      adapters.camera_ask),
+    ("prediction_reachable_forecast",
+     "SELECT forecast_id, issued_at, settled_at, served, p, p_state, p_baseline, happened "
+     "FROM prediction_reachable_forecast WHERE settled_at >= :since AND happened IS NOT NULL",
+     adapters.reachable),
     ("prediction_bill_forecast_kwh", _BILL_SQL.format(col="kwh_in_80"), adapters.bill_kwh),
     ("prediction_bill_forecast_usd", _BILL_SQL.format(col="usd_in_80"), adapters.bill_usd),
 )

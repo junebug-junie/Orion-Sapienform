@@ -1,7 +1,7 @@
 ## Summary
 
 - **Finalize always keeps its time (#4126).** Hub now tells the harness its 330 s finalize reserve, and the motor's budget is measured from the time really left after the warm-up steps. Before, a motor that ran to its fixed budget left finalize a few seconds, the turn came back empty, and the whole attempt was thrown away.
-- **Up to an hour of hands-on-keyboard time per review.** An attempt is now 4320 s (60 min of tool loop + ~6 min warm-up + 330 s reserve + 30 s grace). The run deadline is 5 h. The prompt tells Orion roughly how many minutes it has.
+- **Up to an hour of hands-on-keyboard time per review, in two steps.** This PR makes every part of the path accept a 4320 s attempt (60 min of tool loop + ~6 min warm-up + 330 s reserve + 30 s grace) and a 5 h run: the brief's cap goes 3600 -> 7200. The live values stay 1800 / 10800 here, because a Hub on older code refuses any brief above 3600 and every round would fail. A one-line follow-up raises them to 4320 / 18000 after this deploys (branch `chore/roundup-one-hour`). The prompt tells Orion roughly how many minutes it has.
 - **Cut-short work is kept and carried, in durable-runs.** A cut-short attempt is retried with its findings; a timed-out attempt's unfinished draft is carried too. If the last attempt is still cut short, durable-runs keeps the labelled text, Hub never posts it, writes a pointer (`carry_run_id`) on the threads, and the threads' next round starts from that text. Cut short is no longer a strike.
 - **Hub restarts no longer kill a round (#4127).** durable-runs re-sends a round-up turn whose Hub vanished mid-reply (up to 2 times), without spending an attempt.
 - **Orion can read the current PR (#4113, #4021).** `gh` works in Orion's containers again (the real binary is mounted beside the shim). Hub refreshes each PR thread's diff to the PR's head at round time.
@@ -52,17 +52,16 @@ Hub's round-up loop (`services/orion-hub/scripts/session_roundup_loop.py`) submi
 ## Env/config changes
 
 - Added keys: none. Removed: none. Renamed: none.
-- Changed defaults: `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` 1800 -> 4320, `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` 10800 -> 18000 (`.env_example`, settings, compose).
-- `.env_example` updated: yes (orion-hub).
-- local `.env` synced with `python scripts/sync_local_env_from_example.py --all-keys orion-hub`: ran; both keys show as Diverged (live 1800 / 10800). Left on purpose: if Hub restarts with 4320 before durable-runs has the new cap, every round is refused and threads take strikes. Set them by hand at deploy, after durable-runs (one line, below).
-- skipped keys requiring operator action: the two above.
+- Changed values: none live. `.env_example` comments only (orion-hub). The loop's constructor defaults are 4320 / 18000 (what tests use); settings, `.env_example` and compose stay 1800 / 10800 until the follow-up.
+- local `.env` synced with `python scripts/sync_local_env_from_example.py --all-keys orion-hub`: ran; nothing to add. `--check` (main's version): ok, recorded for this HEAD.
+- skipped keys requiring operator action: none. The follow-up changes `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` 1800 -> 4320 and `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` 10800 -> 18000, after deploy.
 
 ## Every timeout clamp on the path (attempt 4320 s, run 18000 s)
 
 Changed:
 - `orion/schemas/session_roundup_run.py:87` brief `timeout_sec` le 3600 -> 7200 (was the hard cut).
-- `services/orion-hub/app/settings.py:290`, `.env_example:1757`, `docker-compose.yml:243`, `scripts/session_roundup_loop.py:667`: attempt 1800 -> 4320.
-- `services/orion-hub/app/settings.py:294`, `.env_example:1759`, `docker-compose.yml:244`, `scripts/session_roundup_loop.py:668`: run deadline 10800 -> 18000.
+- `services/orion-hub/scripts/session_roundup_loop.py:667-668`: constructor defaults 4320 / 18000.
+- `services/orion-hub/app/settings.py` (`HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC`, `..._RUN_DEADLINE_SEC`), `.env_example:1757,1759`, `docker-compose.yml:243-244`, live `.env:1096-1097`: 1800 / 10800 now; 4320 / 18000 in the follow-up (the value that actually sets the hour).
 - `services/orion-hub/scripts/curiosity_investigation.py:5112` + `orion/hub/turn_orchestrator.py:447`: finalize reserve re-applied at motor start (#4126).
 
 Derived from the brief, no change needed:
@@ -151,11 +150,12 @@ Deploy order matters. From the clean primary main checkout after #4134 and this 
 ```bash
 scripts/safe_docker_build.sh orion-durable-runs up -d --build
 scripts/install_gh_shim.sh
-sed -i 's/^HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC=1800$/HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC=4320/; s/^HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=10800$/HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=18000/' services/orion-hub/.env
 scripts/safe_docker_build.sh orion-hub up -d --build
 scripts/safe_docker_build.sh orion-harness-governor up -d --build
 scripts/safe_docker_build.sh orion-mind up -d --build
 ```
+
+Then merge the follow-up (`chore/roundup-one-hour`: 4320 / 18000), sync the live `.env`, and redeploy orion-hub.
 
 (`install_gh_shim.sh` puts shim marker 7 on the host; the containers bind-mount the host copy. A Hub or governor redeploy kills a round in flight; with this patch durable-runs re-sends it.)
 

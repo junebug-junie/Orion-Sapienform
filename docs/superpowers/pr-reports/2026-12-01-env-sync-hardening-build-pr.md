@@ -155,6 +155,6 @@ The session-start summary reminds the next session until that is done.
 
 ## PR link
 
-PR_LINK_PLACEHOLDER
+https://github.com/junebug-junie/Orion-Sapienform/pull/4074
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -41,7 +41,7 @@ TABLES = {
     "prediction_turn_self_bet": ("bet_id", "correlation_id", "faculty", "status", "stated_p", "stated_lo", "observed",
                                  "reference"),
     "prediction_reachable_forecast": ("forecast_id", "origin", "p", "p_state", "p_baseline", "served", "features",
-                                      "happened"),
+                                      "happened", "p_no_hub"),
     "prediction_act_chain_forecast": ("forecast_id", "origin", "probs", "served", "observed", "surprise", "excess"),
     "prediction_bill_forecast": ("bet_id", "origin", "period_start", "projected_kwh", "kwh_lo80", "usd_hi80",
                                  "settled_at", "kwh_in_80", "usd_in_80"),
@@ -71,7 +71,7 @@ TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "call
 JUNIPER_MESSAGE_SQL = "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'"
 REACHABLE_COLS = ("forecast_id", "origin", "window_end", "issued_at", "model", "p", "p_state", "p_baseline", "served",
                   "hours_since", "state_bucket", "local_hour", "n_messages", "features", "settled_at", "happened",
-                  "n_in_window")
+                  "n_in_window", "p_no_hub")
 
 ACT_CHAIN_COLS = ("forecast_id", "origin", "window_end", "issued_at", "model", "served", "prev_state", "block",
                   "n_train", "k", "probs", "settled_at", "observed", "n_acts", "surprise", "excess")

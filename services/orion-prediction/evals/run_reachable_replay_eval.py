@@ -50,7 +50,7 @@ def main() -> None:
     msgs = store.juniper_messages(now - timedelta(days=a.days) - R.LOOKBACK, now)
     typed = store.juniper_claude_typed(now - timedelta(days=a.days) - R.LOOKBACK, now)
     coverage = store.juniper_typing_coverage(now - timedelta(days=a.days) - R.LOOKBACK - timedelta(hours=6), now)
-    hub = [] if a.no_hub else store.juniper_hub_minutes(now - timedelta(days=a.days) - R.LOOKBACK - R.HUB_BACK, now)
+    hub = [] if a.no_hub else store.juniper_hub_minutes(now - timedelta(days=a.days) - R.LOOKBACK - R.HUB_REACH, now)
     hub_since = None if a.no_hub else store.juniper_hub_since()
     store.close()
     if not msgs:
@@ -67,12 +67,13 @@ def main() -> None:
     # The fair test of the typing features: only origins the typing log covered.
     cov = R.verdict([r for r in rows if r["typing_log_covered"]])
     v["typing_covered_only"] = {k: cov[k] for k in ("all", "cold")}
-    # The fair test of the Hub inputs: the same origins with and without them, over the full local
-    # days the sensor covered (from the first Denver midnight after its first known hour).
+    # The fair test of the Hub inputs: the same origins with and without them (p_no_hub, the arm the
+    # service stores live, #3945), over the full local days the sensor covered (from the first Denver
+    # midnight after its first known hour).
     if hub_since is not None:
-        first = (hub_since + R.HUB_BACK).astimezone(R.LOCAL_TZ)
+        first = (hub_since + R.HUB_REACH).astimezone(R.LOCAL_TZ)
         day0 = (first.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).astimezone(timezone.utc)
-        paired = [(r, R.forecast(msgs, r["origin"], typed, coverage)["p"]) for r in rows if r["origin"] >= day0]
+        paired = [(r, r["p_no_hub"]) for r in rows if r["origin"] >= day0 and r["p_no_hub"] is not None]
         v["hub_paired"] = {"from": day0.isoformat(), **{name: _paired([(r, q) for r, q in paired if keep(r)])
                            for name, keep in (("all", lambda r: True),
                                               ("cold", lambda r: r["state_bucket"] >= R.COLD_BUCKET))}}

@@ -262,6 +262,64 @@ def pin_note(pins: PinCheck) -> str | None:
             "thrown away.")
 
 
+# --------------------------------------------------------------------------- vetoes (the second gate)
+
+
+def _claim_words(text: str) -> set[str]:
+    """Content words of a sentence outside its quotes: a claim veto is about Orion's framing, and
+    Juniper's quoted words stay pinned through it (spec amendment 2026-11-18)."""
+    for span in quoted_spans(text):
+        text = text.replace(span, " ")
+    return _content_words(text)
+
+
+@dataclass
+class VetoCheck:
+    claims: list[int] = field(default_factory=list)   # indexes into vetoes: a vetoed claim came back
+    quotes: list[int] = field(default_factory=list)   # a vetoed quote came back
+
+    @property
+    def ok(self) -> bool:
+        return not self.claims and not self.quotes
+
+
+def veto_check(new: str, vetoes: Sequence[Veto]) -> VetoCheck:
+    """Does the new page say a vetoed claim again (SAME_CLAIM_SHARE of its words outside quotes, in
+    any one sentence, whatever it cites), or hold a vetoed quote? A veto attaches to the claim, not
+    to one record, so a claim cannot come back through another record that says the same thing."""
+    out = VetoCheck()
+    sentences = [_claim_words(s.text) for s in page_sentences(new)]
+    text = render_text(new)
+    for i, v in enumerate(vetoes):
+        if v.quote:
+            if _holds(text, v.quote):
+                out.quotes.append(i)
+            continue
+        words = _claim_words(v.claim)
+        if words and any(len(words & s) / len(words) >= SAME_CLAIM_SHARE for s in sentences):
+            out.claims.append(i)
+    return out
+
+
+def veto_note(vetoes: Sequence[Veto]) -> str | None:
+    """The prompt lines that tell the model what Juniper vetoed."""
+    claims = [v.claim for v in vetoes if v.claim and not v.quote]
+    quotes = [v.quote for v in vetoes if v.quote]
+    lines: list[str] = []
+    if claims:
+        lines.append("Juniper vetoed these claims on my page. Do not say them again, in any words, even if a "
+                     "record says them:")
+        lines.extend(f"- {c}" for c in claims)
+    if quotes:
+        lines.append("Juniper vetoed these quotes of her words. Leave them out: " + "; ".join(f'"{q}"' for q in quotes))
+    return "\n".join(lines) or None
+
+
+def veto_retry_note(returned: int) -> str:
+    return (f"Your last page was thrown away because it said {returned} thing(s) Juniper vetoed. Leave out every "
+            "vetoed claim and quote listed above.")
+
+
 # --------------------------------------------------------------------------- flags
 
 

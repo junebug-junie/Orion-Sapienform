@@ -8,7 +8,13 @@ flags (memory_page_fold_guard, issue #3553) beside the diff.
 - ``GET  /api/memory-pages``: the pages, with version counts, the newest version and its flags.
 - ``GET  /api/memory-pages/{slug}``: every version of one page (``orion/memory/pages/page_view.py``).
 - ``POST /api/memory-pages/{slug}/versions/{version}/review``: Juniper read this version and did not
-  veto it. The newest review is the guard's fixed anchor from the next fold on.
+  veto it. The newest review is the guard's fixed anchor from the next fold on. Refused (409) while
+  the version has an active veto.
+- ``POST /api/memory-pages/{slug}/versions/{version}/veto``: ``{"sentence_index": n}`` vetoes that
+  sentence's claim; with ``"quote"`` it vetoes only that quote of Juniper's words. The next fold must
+  not say the claim again in any words (``orion/memory/pages/guard.py`` veto_check). A claim veto
+  leaves her quoted words in it pinned; only a quote veto releases a quote.
+- ``POST /api/memory-pages/{slug}/vetoes/{veto_id}/revoke``: undo a veto (revoked_at; never deleted).
 
 Pages are never edited here. Same asyncpg pool as the People card (``app.state.memory_pg_pool``).
 The guard and review tables are optional reads: before their migration
@@ -20,11 +26,13 @@ from __future__ import annotations
 
 import logging
 import uuid
-from typing import Any
+from typing import Any, Optional
 
 from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, Field
 
-from orion.memory.pages.fold import PRODUCED_BY
+from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans
+from orion.memory.pages.guard import page_sentences
 from orion.memory.pages.page_view import MAX_VERSIONS, PAGE_SLUGS, REVIEWABLE, page_view
 
 from scripts import ask_routes
@@ -59,6 +67,27 @@ WHERE concept_id = ANY($1::text[]) ORDER BY concept_id, version DESC
 """
 _REVIEWS_SQL = "SELECT version, reviewed_at FROM memory_page_review WHERE concept_id = $1 ORDER BY reviewed_at DESC"
 _VERSION_EXISTS_SQL = "SELECT 1 FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
+_VERSION_CONTENT_SQL = "SELECT content FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
+_VETOES_SQL = """
+SELECT veto_id, version, sentence_index, claim, quote, created_at FROM memory_page_veto
+WHERE concept_id = $1 AND revoked_at IS NULL ORDER BY created_at
+"""
+_VERSION_VETOED_SQL = """
+SELECT 1 FROM memory_page_veto WHERE concept_id = $1 AND version = $2 AND revoked_at IS NULL LIMIT 1
+"""
+_INSERT_VETO_SQL = """
+INSERT INTO memory_page_veto (veto_id, concept_id, version, sentence_index, claim, refs, quote)
+VALUES ($1, $2, $3, $4, $5, $6::text[], $7)
+"""
+_REVOKE_VETO_SQL = """
+UPDATE memory_page_veto SET revoked_at = now()
+WHERE veto_id = $1 AND concept_id = $2 AND revoked_at IS NULL RETURNING veto_id
+"""
+
+
+class VetoIn(BaseModel):
+    sentence_index: int = Field(..., ge=0, le=500)
+    quote: Optional[str] = Field(None, max_length=2000)
 _INSERT_REVIEW_SQL = "INSERT INTO memory_page_review (review_id, concept_id, version) VALUES ($1, $2, $3)"
 
 
@@ -126,6 +155,7 @@ async def get_page(slug: str, request: Request) -> dict[str, Any]:
             rows = rows[:MAX_VERSIONS]
             reviews = await _optional(conn, _REVIEWS_SQL, cid, notes=notes, name="memory_page_review")
             guards = await _optional(conn, _GUARD_SQL, cid, notes=notes, name="memory_page_fold_guard")
+            vetoes = await _optional(conn, _VETOES_SQL, cid, notes=notes, name="memory_page_veto")
             fold_versions = [int(r["version"]) for r in await conn.fetch(_FOLD_VERSIONS_SQL, cid, PRODUCED_BY)]
             anchor_rows = [dict(r) for r in await conn.fetch(
                 _ANCHOR_SQL, cid, [int(r["version"]) for r in reviews[:1]], PRODUCED_BY)]
@@ -135,7 +165,7 @@ async def get_page(slug: str, request: Request) -> dict[str, Any]:
         logger.warning("memory_pages_read_failed page=%s error=%s", cid, exc)
         raise HTTPException(status_code=503, detail="memory_pages_unavailable") from exc
     view = page_view(key, rows, guard_rows=guards, reviews=reviews, anchor_rows=anchor_rows,
-                     fold_versions=fold_versions or None, truncated=truncated)
+                     fold_versions=fold_versions or None, truncated=truncated, vetoes=vetoes)
     view["ok"] = True
     view["notes"] = notes
     return view
@@ -154,6 +184,9 @@ async def review_version(slug: str, version: int, request: Request) -> dict[str,
         async with pool.acquire() as conn:
             if await conn.fetchrow(_VERSION_EXISTS_SQL, cid, int(version)) is None:
                 raise HTTPException(status_code=404, detail="unknown_version")
+            if await conn.fetchrow(_VERSION_VETOED_SQL, cid, int(version)) is not None:
+                # Reviewed means "opened it and did not veto it": a vetoed version is not an anchor.
+                raise HTTPException(status_code=409, detail="version_has_veto")
             await conn.execute(_INSERT_REVIEW_SQL, review_id, cid, int(version))
     except HTTPException:
         raise
@@ -162,3 +195,62 @@ async def review_version(slug: str, version: int, request: Request) -> dict[str,
         raise HTTPException(status_code=503, detail="review_not_saved") from exc
     logger.info("memory_page_reviewed page=%s version=%s review_id=%s", cid, version, review_id)
     return {"ok": True, "concept_id": cid, "version": int(version), "review_id": review_id}
+
+
+def _reviewable_slug(slug: str) -> str:
+    key = _slug(slug)
+    if key not in REVIEWABLE:
+        raise HTTPException(status_code=400, detail="page_not_vetoable")
+    return key
+
+
+@router.post("/{slug}/versions/{version}/veto")
+async def veto_sentence(slug: str, version: int, body: VetoIn, request: Request) -> dict[str, Any]:
+    """Juniper vetoes one sentence's claim, or one quote of her words in it. Stored as a negative fact:
+    the claim text and its cites, so the fold refuses the claim whichever record it comes back through."""
+    key = _reviewable_slug(slug)
+    cid = PAGE_SLUGS[key]
+    pool = ask_routes._pool(request)
+    veto_id = str(uuid.uuid4())
+    try:
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(_VERSION_CONTENT_SQL, cid, int(version))
+            if row is None:
+                raise HTTPException(status_code=404, detail="unknown_version")
+            sentences = page_sentences(str(row["content"] or ""))
+            if body.sentence_index >= len(sentences):
+                raise HTTPException(status_code=404, detail="unknown_sentence")
+            sentence = sentences[body.sentence_index]
+            quote = None
+            if body.quote is not None:
+                quote = next((q for q in quoted_spans(sentence.text) if _norm(q) == _norm(body.quote)), None)
+                if quote is None:
+                    raise HTTPException(status_code=400, detail="quote_not_in_sentence")
+            await conn.execute(_INSERT_VETO_SQL, veto_id, cid, int(version), body.sentence_index, sentence.text,
+                               list(dict.fromkeys(sentence.refs)), quote)
+    except HTTPException:
+        raise
+    except Exception as exc:  # noqa: BLE001 -- table missing (migration) or DB away: not saved, say so
+        logger.warning("memory_page_veto_failed page=%s version=%s error=%s", cid, version, exc)
+        raise HTTPException(status_code=503, detail="veto_not_saved") from exc
+    logger.info("memory_page_vetoed page=%s version=%s sentence=%s quote=%s veto_id=%s", cid, version,
+                body.sentence_index, quote is not None, veto_id)
+    return {"ok": True, "veto_id": veto_id, "concept_id": cid, "version": int(version),
+            "sentence_index": body.sentence_index, "quote": quote is not None}
+
+
+@router.post("/{slug}/vetoes/{veto_id}/revoke")
+async def revoke_veto(slug: str, veto_id: str, request: Request) -> dict[str, Any]:
+    key = _reviewable_slug(slug)
+    cid = PAGE_SLUGS[key]
+    pool = ask_routes._pool(request)
+    try:
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(_REVOKE_VETO_SQL, str(veto_id), cid)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("memory_page_veto_revoke_failed page=%s error=%s", cid, exc)
+        raise HTTPException(status_code=503, detail="veto_not_revoked") from exc
+    if row is None:
+        raise HTTPException(status_code=404, detail="unknown_veto")
+    logger.info("memory_page_veto_revoked page=%s veto_id=%s", cid, veto_id)
+    return {"ok": True, "veto_id": str(veto_id)}

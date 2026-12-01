@@ -41,11 +41,12 @@ from orion.memory.pages.fold import (
     with_retry_note,
 )
 from orion.memory.pages.guard import (
-    GuardReport, PageVersion, PinCheck, guard_report, page_refs, pin_check, pin_note, pin_retry_note, pins_for,
+    GuardReport, PageVersion, PinCheck, Veto, guard_report, page_refs, pin_check, pin_note, pin_retry_note, pins_for,
+    veto_check, veto_note, veto_retry_note,
 )
 from orion.memory.pages.guard_sql import (
-    GUARD_UPSERT_SQL, HISTORY_SQL, RECORD_SQL, REVIEWED_SQL, guard_row, history_params, ids_by_kind,
-    records_from_rows, versions_from_rows,
+    GUARD_UPSERT_SQL, HISTORY_SQL, RECORD_SQL, REVIEWED_SQL, VETO_SQL, guard_row, history_params, ids_by_kind,
+    records_from_rows, versions_from_rows, vetoes_from_rows,
 )
 
 logger = logging.getLogger("orion-durable-runs.core_page_fold")
@@ -96,6 +97,7 @@ class FoldResult:
     guard: dict[str, Any] | None = None
     guard_error: str | None = None
     pinned_quotes: int = 0
+    vetoes: int = 0
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -127,6 +129,8 @@ class CorePageFolder:
         # Shared by every page's folder (main.py passes one lock), so the nightly loop and a manual
         # trigger for another page never hold the fold seat at the same time.
         self._lock = lock or asyncio.Lock()
+        # Juniper's active vetoes on this page, read with the sources each tick (memory_page_veto).
+        self._vetoes: list[Veto] = []
 
     async def _fetch(self) -> tuple[dict[str, list[dict]], dict | None, datetime | None, int]:
         params = {"cid": self.spec.concept_id, "by": PRODUCED_BY}
@@ -137,6 +141,12 @@ class CorePageFolder:
             current = await (await conn.execute(CURRENT_PAGE_SQL, params)).fetchone()
             newest = await (await conn.execute(self.spec.newest_sql)).fetchone()
             top = await (await conn.execute(MAX_VERSION_SQL, params)).fetchone()
+            try:   # last: a missing table must not cut the reads above short
+                veto_rows = [dict(r) for r in await (await conn.execute(VETO_SQL, params)).fetchall()]
+            except _UndefinedTable:   # memory_page_veto not migrated yet: no vetoes
+                await conn.rollback()
+                veto_rows = []
+        self._vetoes = vetoes_from_rows(veto_rows)
         return (rows, dict(current) if current else None,
                 _aware((newest or {}).get("newest")), int((top or {}).get("v") or 0))
 
@@ -185,9 +195,13 @@ class CorePageFolder:
         note = self._retry_note[1] if self._retry_note and self._retry_note[0] == today else None
         source_texts = [src.text for src in sources]
         pin_quotes = bool(getattr(s, "core_page_pin_quotes", True))
-        pins = pins_for(current.content if current else None, source_texts) if pin_quotes else PinCheck()
+        vetoes = list(self._vetoes)
+        result.vetoes = len(vetoes)
+        pins = pins_for(current.content if current else None, source_texts, vetoes) if pin_quotes else PinCheck()
         result.pinned_quotes = len(pins.pinned)
-        prompt = with_retry_note(with_retry_note(self.spec.prompt(sources, current), pin_note(pins)), note)
+        prompt = self.spec.prompt(sources, current)
+        for line in (veto_note(vetoes), pin_note(pins), note):
+            prompt = with_retry_note(prompt, line)
         if not dry_run:
             self._attempts = {today: self._attempts.get(today, 0) + 1}
         started = time.monotonic()
@@ -211,8 +225,18 @@ class CorePageFolder:
                 self._retry_note = (today, fresh) if fresh else None
             logger.warning("core_page_fold_rejected %s", json.dumps(result.as_dict(with_text=False)))
             return result
+        vetoed = veto_check(check.stored_text, vetoes)
+        if not vetoed.ok:
+            # Vetoes attach to the claim (spec "Vetoes attach to the claim"): the fold must honor every one.
+            returned = len(vetoed.claims) + len(vetoed.quotes)
+            result.decision = "rejected"
+            result.errors = [f"vetoed_claim_returned: {len(vetoed.claims)}", f"vetoed_quote_returned: {len(vetoed.quotes)}"]
+            if not dry_run:
+                self._retry_note = (today, veto_retry_note(returned))
+            logger.warning("core_page_fold_rejected %s", json.dumps(result.as_dict(with_text=False)))
+            return result
         if pin_quotes:
-            pins = pin_check(current.content if current else None, check.stored_text, source_texts)
+            pins = pin_check(current.content if current else None, check.stored_text, source_texts, vetoes)
             if pins.dropped:
                 # The one gate of the flattening guard: Juniper's quoted words never silently leave a page.
                 # Counts only: the quotes are Juniper's words and must not reach logs or /health.
@@ -224,7 +248,7 @@ class CorePageFolder:
                 return result
         version = top_version + 1
         result.version = version
-        report = await self._guard(check.stored_text, version, now, pins, result, {src.ref for src in sources})
+        report = await self._guard(check.stored_text, version, now, pins, result, {src.ref for src in sources}, vetoes)
         if dry_run:
             result.decision = "would_write"
             return result
@@ -242,7 +266,7 @@ class CorePageFolder:
         return result
 
     async def _guard(self, stored_text: str, version: int, now: datetime, pins: PinCheck,
-                     result: FoldResult, source_refs: set[str]) -> GuardReport | None:
+                     result: FoldResult, source_refs: set[str], vetoes: list[Veto] = ()) -> GuardReport | None:
         """Flags for the new version against the previous one, the fixed anchor (last reviewed
         version, else v1) and the 7-day rolling anchor. Never stops the fold: a failure is noted."""
         params = history_params(self.spec.concept_id)
@@ -266,7 +290,8 @@ class CorePageFolder:
         reviewed = (reviewed_row or {}).get("version") if reviewed_row else None
         report = guard_report(self.spec.concept_id, PageVersion(version=version, content=stored_text, created_at=now),
                               history, reviewed_version=int(reviewed) if reviewed is not None else None,
-                              records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs)
+                              records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs,
+                              vetoes=vetoes)
         result.guard = report.summary()
         return report
 

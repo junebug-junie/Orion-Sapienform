@@ -9,6 +9,8 @@ Tables (``services/orion-sql-db/manual_migration_memory_page_guard_v1.sql``):
   Written by orion-durable-runs right after it publishes the version.
 - ``memory_page_review``: one row each time Juniper reviews a page version (Hub page view). The
   newest review is the guard's fixed anchor.
+- ``memory_page_veto`` (``manual_migration_memory_page_veto_v1.sql``): one row per vetoed claim or
+  quote. Written by the Hub page view; read by the fold, which must not say a vetoed claim again.
 """
 from __future__ import annotations
 
@@ -18,11 +20,16 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping
 
 from orion.memory.pages.fold import EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND
-from orion.memory.pages.guard import EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState
+from orion.memory.pages.guard import EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState, Veto
 
 HISTORY_SQL = (
     "SELECT version, content, created_at FROM self_concept_history "
     "WHERE concept_id = %(cid)s AND produced_by = %(by)s ORDER BY version"
+)
+# Juniper's active vetoes on a page (Hub page view, issue #3588). The fold must honor every one.
+VETO_SQL = (
+    "SELECT created_at, refs, quote, claim FROM memory_page_veto "
+    "WHERE concept_id = %(cid)s AND revoked_at IS NULL ORDER BY created_at"
 )
 REVIEWED_SQL = (
     "SELECT version FROM memory_page_review WHERE concept_id = %(cid)s ORDER BY reviewed_at DESC LIMIT 1"
@@ -101,6 +108,17 @@ def records_from_rows(refs: Iterable[str], rows: Iterable[Mapping[str, Any]]) ->
         for rid in ids:
             ref = f"{kind}:{rid}"
             out[ref] = found.get(ref) or RecordState(ref=ref, gone_at=EPOCH)
+    return out
+
+
+def vetoes_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[Veto]:
+    out = []
+    for r in rows:
+        created = r.get("created_at")
+        if not isinstance(created, datetime):
+            continue
+        out.append(Veto(created_at=created, refs=tuple(r.get("refs") or ()), quote=(r.get("quote") or None),
+                        claim=str(r.get("claim") or "")))
     return out
 
 

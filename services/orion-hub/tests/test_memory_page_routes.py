@@ -67,6 +67,10 @@ class FakeConn:
             if hit:
                 hit["revoked_at"] = T0
             return {"veto_id": args[0]} if hit else None
+        if "coalesce(quote" in sql:
+            hit = next((v for v in self.db.vetoes if v["version"] == args[1] and v["sentence_index"] == args[2]
+                        and (v["quote"] or "") == (args[3] or "") and v["revoked_at"] is None), None)
+            return {"veto_id": hit["veto_id"]} if hit else None
         if "FROM memory_page_veto" in sql:
             return {"?column?": 1} if any(v["version"] == args[1] and v["revoked_at"] is None for v in self.db.vetoes) else None
         row = next((r for r in ROWS if r["version"] == args[1]), None)
@@ -196,3 +200,20 @@ def test_veto_refuses_unknown_versions_sentences_and_the_anchor_page_and_undo_wo
         run(mp.revoke_veto("juniper", out["veto_id"], _req(pool)))
     assert e.value.status_code == 404
     assert run(mp.review_version("juniper", 2, _req(pool)))["ok"]        # no active veto: reviewable again
+
+
+
+def test_a_double_click_makes_one_veto_and_a_later_version_with_the_same_claim_is_not_reviewable():
+    pool = FakePool()
+    a = run(mp.veto_sentence("juniper", 2, mp.VetoIn(sentence_index=1), _req(pool)))
+    b = run(mp.veto_sentence("juniper", 2, mp.VetoIn(sentence_index=1), _req(pool)))
+    assert a["veto_id"] == b["veto_id"] and b["existing"] is True and len(pool.vetoes) == 1
+    # Sentence 1 is word for word on v3 too: v3 shows it vetoed and cannot be the anchor.
+    page = run(mp.get_page("juniper", _req(pool)))
+    assert page["versions"][2]["has_veto"] is True
+    pool2 = FakePool()
+    run(mp.veto_sentence("juniper", 2, mp.VetoIn(sentence_index=0), _req(pool2)))
+    # v3's first sentence differs only by a one-digit number, which the word match ignores: same claim.
+    with pytest.raises(HTTPException) as e:
+        run(mp.review_version("juniper", 3, _req(pool2)))
+    assert e.value.status_code == 409 and pool2.reviews == []

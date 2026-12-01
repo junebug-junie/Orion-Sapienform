@@ -221,11 +221,12 @@ def pins_for(previous: str | None, source_texts: Iterable[str], vetoes: Sequence
     surrounding claim does not unpin it (spec amendment 2026-11-18)."""
     out = PinCheck()
     texts = [t for t in source_texts if t]
-    quote_vetoes = [_norm(v.quote) for v in vetoes if v.quote]
+    quote_vetoes = [v.quote for v in vetoes if v.quote]
     words = 0
     for quote in pinned_quotes(previous or ""):
         size = len(_norm(quote).split())
-        if _norm(quote) in quote_vetoes:
+        # A pinned quote that holds a vetoed quote is released too: keeping it would keep the vetoed words.
+        if any(_holds(quote, q) for q in quote_vetoes):
             out.vetoed.append(quote)
         elif not any(_holds(t, quote) for t in texts):
             out.released.append(quote)
@@ -265,12 +266,34 @@ def pin_note(pins: PinCheck) -> str | None:
 # --------------------------------------------------------------------------- vetoes (the second gate)
 
 
-def _claim_words(text: str) -> set[str]:
-    """Content words of a sentence outside its quotes: a claim veto is about Orion's framing, and
-    Juniper's quoted words stay pinned through it (spec amendment 2026-11-18)."""
+# Names every sentence of a page is about: they say nothing about which claim it is.
+_SUBJECT_NAMES = frozenset({"juniper", "orion"})
+# A vetoed claim counts as said again when one new sentence holds this share of its words (outside
+# quotes, names left out), and at least VETO_MIN_WORDS of them. Strict enough that a corrected fact
+# ("lives in <new town>") is not the vetoed one; rewording past it is possible, and the prompt asks too.
+VETO_SHARE = 0.75
+VETO_MIN_WORDS = 2
+
+
+def _outside_quotes(text: str) -> str:
     for span in quoted_spans(text):
         text = text.replace(span, " ")
-    return _content_words(text)
+    return text
+
+
+def _claim_words(text: str) -> set[str]:
+    """Content words of a sentence outside its quotes, names left out: a claim veto is about Orion's
+    framing, and Juniper's quoted words stay pinned through it (spec amendment 2026-11-18)."""
+    return _content_words(_outside_quotes(text)) - _SUBJECT_NAMES
+
+
+def veto_gates(v: Veto) -> bool:
+    """Can the fold check this veto? A claim veto on a sentence that is almost only Juniper's quote
+    (fewer than VETO_MIN_WORDS words of framing) cannot: her quote stays pinned, so a gate on it would
+    reject every fold. It is still in the prompt; removing her words is what a quote veto is for."""
+    if v.quote:
+        return True
+    return not (quoted_spans(v.claim) and len(_claim_words(v.claim)) < VETO_MIN_WORDS)
 
 
 @dataclass
@@ -288,15 +311,24 @@ def veto_check(new: str, vetoes: Sequence[Veto]) -> VetoCheck:
     any one sentence, whatever it cites), or hold a vetoed quote? A veto attaches to the claim, not
     to one record, so a claim cannot come back through another record that says the same thing."""
     out = VetoCheck()
-    sentences = [_claim_words(s.text) for s in page_sentences(new)]
+    parsed = page_sentences(new)
+    sentences = [_claim_words(s.text) for s in parsed]
+    bare = [_norm(_outside_quotes(s.text)) for s in parsed]
     text = render_text(new)
     for i, v in enumerate(vetoes):
         if v.quote:
             if _holds(text, v.quote):
                 out.quotes.append(i)
             continue
+        if not veto_gates(v):
+            continue
         words = _claim_words(v.claim)
-        if words and any(len(words & s) / len(words) >= SAME_CLAIM_SHARE for s in sentences):
+        if len(words) < VETO_MIN_WORDS:
+            # Too short to match by words ("She is kind."): only the same sentence counts.
+            if _norm(_outside_quotes(v.claim)) in bare:
+                out.claims.append(i)
+            continue
+        if any(len(words & s) >= VETO_MIN_WORDS and len(words & s) / len(words) >= VETO_SHARE for s in sentences):
             out.claims.append(i)
     return out
 
@@ -308,8 +340,11 @@ def veto_note(vetoes: Sequence[Veto]) -> str | None:
     lines: list[str] = []
     if claims:
         lines.append("Juniper vetoed these claims on my page. Do not say them again, in any words, even if a "
-                     "record says them:")
-        lines.extend(f"- {c}" for c in claims)
+                     'record says them. Her own quoted words (shown as "...") may stay, said another way:')
+        for c in claims:
+            for span in quoted_spans(c):
+                c = c.replace(span, "...")
+            lines.append(f"- {c}")
     if quotes:
         lines.append("Juniper vetoed these quotes of her words. Leave them out: " + "; ".join(f'"{q}"' for q in quotes))
     return "\n".join(lines) or None

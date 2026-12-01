@@ -12,8 +12,9 @@ flags (memory_page_fold_guard, issue #3553) beside the diff.
   the version has an active veto.
 - ``POST /api/memory-pages/{slug}/versions/{version}/veto``: ``{"sentence_index": n}`` vetoes that
   sentence's claim; with ``"quote"`` it vetoes only that quote of Juniper's words. The next fold must
-  not say the claim again in any words (``orion/memory/pages/guard.py`` veto_check). A claim veto
-  leaves her quoted words in it pinned; only a quote veto releases a quote.
+  not say the claim again: a sentence with 75% of its words (names left out) is refused
+  (``orion/memory/pages/guard.py`` veto_check). A claim veto leaves her quoted words in it pinned;
+  only a quote veto releases a quote.
 - ``POST /api/memory-pages/{slug}/vetoes/{veto_id}/revoke``: undo a veto (revoked_at; never deleted).
 
 Pages are never edited here. Same asyncpg pool as the People card (``app.state.memory_pg_pool``).
@@ -32,7 +33,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans
-from orion.memory.pages.guard import page_sentences
+from orion.memory.pages.guard import Veto, page_sentences, veto_check
 from orion.memory.pages.page_view import MAX_VERSIONS, PAGE_SLUGS, REVIEWABLE, page_view
 
 from scripts import ask_routes
@@ -69,11 +70,16 @@ _REVIEWS_SQL = "SELECT version, reviewed_at FROM memory_page_review WHERE concep
 _VERSION_EXISTS_SQL = "SELECT 1 FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
 _VERSION_CONTENT_SQL = "SELECT content FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
 _VETOES_SQL = """
-SELECT veto_id, version, sentence_index, claim, quote, created_at FROM memory_page_veto
+SELECT veto_id, version, sentence_index, claim, refs, quote, created_at FROM memory_page_veto
 WHERE concept_id = $1 AND revoked_at IS NULL ORDER BY created_at
 """
 _VERSION_VETOED_SQL = """
 SELECT 1 FROM memory_page_veto WHERE concept_id = $1 AND version = $2 AND revoked_at IS NULL LIMIT 1
+"""
+_SAME_VETO_SQL = """
+SELECT veto_id FROM memory_page_veto
+WHERE concept_id = $1 AND version = $2 AND sentence_index = $3 AND coalesce(quote, '') = coalesce($4, '')
+  AND revoked_at IS NULL LIMIT 1
 """
 _INSERT_VETO_SQL = """
 INSERT INTO memory_page_veto (veto_id, concept_id, version, sentence_index, claim, refs, quote)
@@ -182,10 +188,15 @@ async def review_version(slug: str, version: int, request: Request) -> dict[str,
     review_id = str(uuid.uuid4())
     try:
         async with pool.acquire() as conn:
-            if await conn.fetchrow(_VERSION_EXISTS_SQL, cid, int(version)) is None:
+            row = await conn.fetchrow(_VERSION_CONTENT_SQL, cid, int(version))
+            if row is None:
                 raise HTTPException(status_code=404, detail="unknown_version")
-            if await conn.fetchrow(_VERSION_VETOED_SQL, cid, int(version)) is not None:
-                # Reviewed means "opened it and did not veto it": a vetoed version is not an anchor.
+            # Reviewed means "opened it and did not veto it": a version that holds a vetoed claim or
+            # quote (set on it, or the same words set on another version) is not an anchor.
+            vetoed_here = await conn.fetchrow(_VERSION_VETOED_SQL, cid, int(version)) is not None
+            active = [Veto(created_at=v["created_at"], refs=tuple(v.get("refs") or ()), quote=v.get("quote"),
+                           claim=str(v.get("claim") or "")) for v in await conn.fetch(_VETOES_SQL, cid)]
+            if vetoed_here or not veto_check(str(row["content"] or ""), active).ok:
                 raise HTTPException(status_code=409, detail="version_has_veto")
             await conn.execute(_INSERT_REVIEW_SQL, review_id, cid, int(version))
     except HTTPException:
@@ -226,6 +237,10 @@ async def veto_sentence(slug: str, version: int, body: VetoIn, request: Request)
                 quote = next((q for q in quoted_spans(sentence.text) if _norm(q) == _norm(body.quote)), None)
                 if quote is None:
                     raise HTTPException(status_code=400, detail="quote_not_in_sentence")
+            same = await conn.fetchrow(_SAME_VETO_SQL, cid, int(version), body.sentence_index, quote)
+            if same is not None:   # a double click: one veto, so one Undo clears it
+                return {"ok": True, "veto_id": same["veto_id"], "concept_id": cid, "version": int(version),
+                        "sentence_index": body.sentence_index, "quote": quote is not None, "existing": True}
             await conn.execute(_INSERT_VETO_SQL, veto_id, cid, int(version), body.sentence_index, sentence.text,
                                list(dict.fromkeys(sentence.refs)), quote)
     except HTTPException:

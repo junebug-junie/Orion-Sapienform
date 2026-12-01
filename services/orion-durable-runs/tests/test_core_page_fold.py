@@ -694,3 +694,15 @@ def test_no_veto_table_yet_means_no_vetoes():
     h = Harness(pool=FakePool(veto_table=False))
     result = h.tick()
     assert result.decision == "folded" and result.vetoes == 0 and "vetoed" not in h.calls[0]
+
+
+
+def test_a_claim_veto_on_her_quote_sentence_does_not_block_the_fold_that_keeps_her_pinned_words(monkeypatch):
+    _with_quote_source(monkeypatch)
+    veto = {"created_at": OLD, "refs": ["episode_memory:m-quote"], "quote": None,
+            "claim": 'She says "the garden is where I think best".'}
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3, vetoes=[veto])
+    h = Harness(pool=pool, answer=WITH_QUOTE)            # keeps the pinned quote, framing unchanged
+    result = h.tick()
+    assert result.decision == "folded" and result.pinned_quotes == 1
+    assert 'She says "..."' in h.calls[0]                 # the veto line hides her words; the pin line keeps them

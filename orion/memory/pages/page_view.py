@@ -173,7 +173,7 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
             "version": v, "created_at": _iso(r.get("created_at")), "produced_by": r.get("produced_by"),
             "chars": len(render_text(content)), "cites": len(page_refs(content)),
             "sentences": veto_marks([_sentence(s, i) for i, s in enumerate(page_sentences(content))], v, veto_list),
-            "has_veto": any(int(x["version"]) == v for x in veto_list),
+            "has_veto": None,   # set below from the marks
             "quotes": pinned_quotes(content),
             "guard": guard_summary(guards.get(v)),
             "reviewed": v in reviewed_versions,
@@ -182,6 +182,9 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
             "diff_anchor": diff_anchor,
             "diff_anchor_counts": diff_counts(diff_anchor) if diff_anchor is not None else None,
         })
+        marks = out_versions[-1]["sentences"]
+        out_versions[-1]["has_veto"] = (any(int(x["version"]) == v for x in veto_list)
+                                        or any(s["veto_id"] or s["vetoed_quotes"] for s in marks))
         prev_content = content
     return {
         "slug": slug, "concept_id": concept_id, "reviewable": slug in REVIEWABLE,

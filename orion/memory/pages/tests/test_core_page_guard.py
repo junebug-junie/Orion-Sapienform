@@ -252,3 +252,28 @@ def test_veto_note_lists_claims_and_quotes_and_the_retry_names_only_a_count():
     assert "Biscuit is her dog" in note and '"the garden is where I think best"' in note
     assert veto_note([]) is None
     assert "2 thing(s)" in veto_retry_note(2) and "Biscuit" not in veto_retry_note(2)
+
+
+
+def test_a_claim_veto_on_an_almost_all_quote_sentence_never_blocks_the_fold():
+    claim = Veto(created_at=T0, refs=("episode_memory:m4",), claim='Juniper says "the garden is where I think best".')
+    again = 'Juniper says "the garden is where I think best" [episode_memory:m4].'
+    assert veto_check(again, [claim]).ok                            # her pinned quote must be able to stay
+    assert pins_for(" ".join(FULL), [QUOTE_SOURCE], [claim]).pinned == ["the garden is where I think best"]
+    assert '"..."' in veto_note([claim]) and "the garden" not in veto_note([claim])
+
+
+def test_a_quote_veto_inside_a_longer_pinned_quote_releases_the_pin():
+    page = 'She said "the garden is where I think best every spring" [episode_memory:m4].'
+    veto = Veto(created_at=T0, quote="the garden is where I think best", claim="x")
+    pins = pins_for(page, ["She said the garden is where I think best every spring."], [veto])
+    assert pins.pinned == [] and pins.vetoed == ["the garden is where I think best every spring"]
+
+
+def test_a_corrected_fact_is_not_the_vetoed_claim_and_short_claims_match_only_exactly():
+    town = Veto(created_at=T0, claim="Juniper lives in Millbrook, Vermont.")
+    assert veto_check("Juniper lives in Burlington, Vermont [person_fact:f9].", [town]).ok
+    assert not veto_check("Juniper still lives in Millbrook, Vermont [person_fact:f9].", [town]).ok
+    kind = Veto(created_at=T0, claim="She is kind.")
+    assert veto_check("She is kind to every dog she meets [episode_memory:m1].", [kind]).ok
+    assert not veto_check("She is kind [episode_memory:m1].", [kind]).ok

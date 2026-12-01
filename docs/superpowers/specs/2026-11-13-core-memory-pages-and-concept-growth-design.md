@@ -825,9 +825,12 @@ Follow-up: #3553.
   active veto cannot be reviewed.
 - **Veto (built 2026-12-01).** "Veto this claim" stores the sentence (cites removed) and its cites in
   `memory_page_veto`. "Veto quote" stores one quote of Juniper's words. The fold reads every active veto:
-  the prompt lists them, and a page that says a vetoed claim again (60% of its words outside quotes, in
-  any sentence, whatever it cites) or holds a vetoed quote is rejected. A claim veto leaves her quoted
-  words pinned; only a quote veto releases one. Undo sets `revoked_at`. Not built: recall checking hits
+  the prompt lists them, and a page that says a vetoed claim again (75% and at least 2 of its words
+  outside quotes, names left out, in any one sentence, whatever it cites; a claim of fewer words only
+  word for word) or holds a vetoed quote is rejected. A claim veto leaves her quoted words pinned; only a
+  quote veto releases one, and it also releases a longer pinned quote that holds it. A claim veto on a
+  sentence that is almost only her quote is shown to the fold but does not gate it, so it can never block
+  every fold. Rewording past the word rule is possible; the prompt asks the fold not to. Undo sets `revoked_at`. Not built: recall checking hits
   against vetoes (#4109).
 - **Eval** (`orion/memory/pages/evals/guard_drift.py`, made-up pages): the guard catches 3 of 3 drift
   scenarios with 0 of 3 false flags. A previous-version-only check catches 1 of 3 and false-flags 1 of 3.

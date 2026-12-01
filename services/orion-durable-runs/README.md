@@ -920,8 +920,8 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   or write is logged and noted in `guard_error`; the page still ships. Logic: `orion/memory/pages/guard.py`.
   Read-only replay over live versions: `scripts/core_page_guard_replay.py --live-sources`.
 - **Vetoes (#3588):** each tick reads Juniper's active vetoes (`memory_page_veto`, written by the Hub page
-  view). The prompt lists them. A fold that says a vetoed claim again in any words, or holds a vetoed quote,
-  is rejected (`vetoed_claim_returned` / `vetoed_quote_returned`, counts only). Before the migration
+  view). The prompt lists them. A fold that says a vetoed claim again (75% of its words outside quotes,
+  names left out), or holds a vetoed quote, is rejected (`vetoed_claim_returned` / `vetoed_quote_returned`, counts only). Before the migration
   (`manual_migration_memory_page_veto_v1.sql`) there are no vetoes and the fold runs as before.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.

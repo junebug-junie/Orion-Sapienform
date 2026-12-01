@@ -252,6 +252,13 @@ const tick = () => new Promise(r => setTimeout(r, 0));
   await undoQuote.handlers.click();
   await tick();
   out.post3 = posts[2];
+  out.quoteVetoedAfterUndo = detail().filter(n => n.textContent === "quote vetoed").length;
+  await ids.memoryPagesVersions.children[0].handlers.click();
+  const undoClaim = act("revoke").find(b => b.dataset.vetoId === "vt-claim");
+  await undoClaim.handlers.click();
+  await tick();
+  out.post4 = posts[3];
+  out.reviewAfterUndo = [act("review")[0].textContent, act("review")[0].disabled];
   process.stdout.write(JSON.stringify(out));
 })().catch(e => { console.error(e); process.exit(1); });
 """
@@ -277,3 +284,6 @@ def test_veto_claim_veto_quote_and_undo_interaction() -> None:
                             "body": {"sentence_index": 2, "quote": "the garden is where I think best"}}
     assert out["quoteVetoed"] == 1
     assert out["post3"] == {"url": "/api/memory-pages/juniper/vetoes/vt-quote/revoke", "body": None}
+    assert out["quoteVetoedAfterUndo"] == 0
+    assert out["post4"] == {"url": "/api/memory-pages/juniper/vetoes/vt-claim/revoke", "body": None}
+    assert out["reviewAfterUndo"] == ["I read this version: mark it reviewed", False]

@@ -141,8 +141,8 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: medium. Concern: deploy order. A new durable-runs talking to an old orion-dream makes hop 0 terminal (`invalid_request`), and that sleep gets the one-paragraph story instead of a carry. Mitigation: deploy orion-dream first (above); or set `DREAM_CARRY_NOW_ENABLED=false` for the window.
 - Severity: low. Concern: with a 24 h inspection window, two carries in one day can be shown some of the same experiences. Mitigation: accepted; repetition in a dream is harmless, and it keeps dream.day's cursor whole. A per-reader cursor scope would need a server contract change.
 - Severity: low. Concern: live proof is `UNVERIFIED`: nothing is deployed. Fixed-when check after deploy: `SELECT reader_run_ref, shown_at, closed_at FROM experience_shown WHERE reader_run_ref LIKE 'dream_carry:%' ORDER BY shown_at DESC` shows rows with `closed_at` set.
-- Issues: Fixes #3972 (code part). Live proof tracked in a `verify-live` issue (linked below).
+- Issues: Fixes #3972 (code part). Opened #4091 (`verify-live`: live proof after deploy). Closed: none.
 
 ## PR link
 
-PR_LINK_PLACEHOLDER
+https://github.com/junebug-junie/Orion-Sapienform/pull/4092

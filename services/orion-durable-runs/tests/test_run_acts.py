@@ -105,8 +105,13 @@ def test_a_non_completed_terminal_closes_at_zero_with_the_reason(status):
     ("cancelled", None, False),
     ("failed", "workflow_deadline", False),
     ("failed", "retry_skipped_insufficient_time: RpcPublishedToNobody: no listener", False),
-    ("failed", "HarnessStepFailed: harness_step_failed:turn:rpc:RpcNoListener", False),
-    # Anything else is not said (None): today's behaviour, the miss is surprisal.
+    ("failed", "HarnessTurnNotRun: harness_step_failed:turn:rpc:RpcNoListener", False),
+    ("failed", "LeaseUnavailable: deadline", False),
+    # Anything else is not said (None): today's behaviour, the miss is surprisal. A turn that ran and missed is a miss.
+    ("failed", "HarnessStepFailed: field_note_no_receipt:#4066:'[Cut short - not a finished answer.]'", None),
+    ("failed", "HarnessStepFailed: harness_step_failed:turn:empty_generation", None),
+    ("failed", "retry_skipped_insufficient_time: ValueError: bad model output", None),
+    ("failed", "retry_skipped_insufficient_time: HarnessStepFailed: harness_step_failed:turn:rpc:TimeoutError", None),
     ("failed", "deterministic: ValueError: bad brief", None),
     ("failed", "gpu_pool_unavailable:deadline", None),
     ("completed", None, None),
@@ -117,6 +122,35 @@ def test_close_says_ran_false_only_from_the_runs_terminal_state(status, last_err
                          closed_at=T0 + timedelta(seconds=5))
     assert event.act.outcome.ran is ran
     assert run_acts.run_could_not_run(status, last_error) is (ran is False)
+
+
+@pytest.mark.parametrize("error,not_run", [
+    ("rpc:RpcNoListener", True), ("rpc:RpcPublishedToNobody", True), ("no_bus", True),
+    ("rpc:TimeoutError", False), ("fcc_timeout", False), (None, False),
+])
+def test_a_turn_that_never_reached_hub_raises_the_not_run_class(error, not_run):
+    # #4125: the class (not the message) carries "never ran", from the runner's own error code.
+    from app.harness_step import HarnessStepFailed, HarnessTurnNotRun, run_harness_step
+    from orion.schemas.durable_run import CuriosityTurnResultV1
+
+    async def run_turn(req):
+        return CuriosityTurnResultV1(run_id=req.run_id, correlation_id=req.correlation_id, ok=error is None,
+                                     error=error, text="")
+
+    state = {"run_id": "run-1", "attempt": 0}
+    with pytest.raises(HarnessStepFailed) as info:
+        asyncio.run(run_harness_step(run_turn, state, step_key="turn", prompt="p", correlation_id="c-1",
+                                     timeout_sec=5.0, source_tag="t", session_id="s"))
+    assert isinstance(info.value, HarnessTurnNotRun) is not_run
+    assert run_acts.run_could_not_run("failed", f"{type(info.value).__name__}: {info.value}") is not_run
+
+
+def test_a_deadline_after_a_failed_attempt_is_not_said():
+    # The attempt that failed before the deadline may have run; its error is gone, so the close says nothing.
+    state = _state(last_error="workflow_deadline", attempt=2)
+    event = closed_event(FAMILIES["self_inquiry"], state, status="failed", opened_at=T0, grant_entry_id="g",
+                         closed_at=T0 + timedelta(seconds=5))
+    assert event.act.outcome.ran is None and event.act.outcome.value == 0.0
 
 
 def test_a_run_deadline_later_than_the_family_horizon_extends_it():

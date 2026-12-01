@@ -60,6 +60,18 @@ class HarnessStepFailed(RuntimeError):
     graph's ``failed_attempt`` policy spends one attempt and retries after backoff."""
 
 
+# Turn errors the runner itself writes when the turn never reached Hub or lost it to a restart
+# (runner.py run_turn: "no_bus", and "rpc:<exception class>" for the bus's no-listener errors).
+TURN_NOT_RUN_ERRORS = frozenset({"no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody"})
+
+
+class HarnessTurnNotRun(HarnessStepFailed):
+    """A HarnessStepFailed whose turn never ran: the runner's own error code says the request reached no
+    Hub (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is what run_acts reads to
+    close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
+    or without its receipt stays a plain HarnessStepFailed: that is a real miss."""
+
+
 def harness_step_correlation_id(state: dict[str, Any], step_key: str) -> str:
     """The turn id for ``step_key`` from THIS checkpointed state: a uuid5 over the run, the step,
     and every counter that changes when the turn is replayed (failed attempt, restart fence, a
@@ -107,7 +119,8 @@ async def run_harness_step(
         raise HarnessStepFailed(f"harness_step_identity_mismatch:{step_key}")
     text = result.text or ""
     if not result.ok or not text.strip():
-        raise HarnessStepFailed(f"harness_step_failed:{step_key}:{str(result.error or 'empty_generation')[:300]}")
+        failed = HarnessTurnNotRun if (not result.ok and result.error in TURN_NOT_RUN_ERRORS) else HarnessStepFailed
+        raise failed(f"harness_step_failed:{step_key}:{str(result.error or 'empty_generation')[:300]}")
     debug = result.debug if isinstance(result.debug, dict) else {}
     return {
         "step_key": step_key,

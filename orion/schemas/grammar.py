@@ -374,7 +374,9 @@ class ActOutcomeV1(BaseModel):
     @model_serializer(mode="wrap")
     def _omit_unsaid_ran(self, handler: Any) -> dict[str, Any]:
         # A close that does not say "ran" serializes exactly as before the field existed, so a producer rebuilt before
-        # its readers only breaks them when it actually sends ran=False (consumer-first, #4125).
+        # its readers only breaks them when it actually sends ran=False (consumer-first, #4125). Cost: the
+        # serialization-mode JSON schema of this model reads as a free object; the validation schema is unchanged.
+        # (Field(exclude_if=...) would avoid that, but services pin pydantic 2.10.)
         data = handler(self)
         if isinstance(data, dict) and data.get("ran") is None:
             data.pop("ran", None)

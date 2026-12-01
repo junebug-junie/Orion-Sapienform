@@ -63,15 +63,25 @@ def test_a_close_that_could_not_run_never_passes_a_bar():
          "note": "failed: retry_skipped_insufficient_time: RpcPublishedToNobody: no listener"},
         {"actor": "durable.pr_field_note", "verb": "make", "predicted": 0.99, "value": 0, "source": "producer",
          "note": "cancelled"},
+        {"actor": "durable.session_roundup", "verb": "ask", "predicted": 0.97, "value": 0, "source": "producer",
+         "note": "failed: HarnessStepFailed: harness_step_failed:turn:rpc:RpcNoListener"},
     ]
     out = replay.summarize(rows)
-    assert out["not_run_kept_kl"]["n"] == 4 and out["over_ln10"]["misses"] == 0 and out["over_ln2"]["n"] == 0
+    assert out["not_run_kept_kl"]["n"] == 5 and out["over_ln10"]["misses"] == 0 and out["over_ln2"]["n"] == 0
 
 
 def test_a_failure_the_producer_does_not_call_not_run_stays_a_miss():
     rows = [{"actor": "durable.session_roundup", "verb": "ask", "predicted": 0.97, "value": 0, "source": "producer",
              "note": "failed: deterministic: ValueError: bad brief"},
             {"actor": "hub.retro_watch", "verb": "look", "predicted": 0.95, "value": 0, "source": "producer",
-             "note": "look failed: no_frames:1"}]
+             "note": "look failed: no_frames:1"},
+            # The turn ran 39 steps and was cut short: a real miss, not "could not run".
+            {"actor": "durable.pr_field_note", "verb": "make", "predicted": 0.99, "value": 0, "source": "producer",
+             "note": "failed: HarnessStepFailed: field_note_no_receipt:#4066:'[Cut short - not a finished answer.]'"},
+            {"actor": "durable.session_roundup", "verb": "ask", "predicted": 0.97, "value": 0, "source": "producer",
+             "note": "failed: retry_skipped_insufficient_time: ValueError: bad output"},
+            # Old deadline rows carry no attempt count, so the replay cannot say.
+            {"actor": "durable.session_roundup", "verb": "ask", "predicted": 0.97, "value": 0, "source": "producer",
+             "note": "failed: workflow_deadline"}]
     out = replay.summarize(rows)
-    assert out["not_run_kept_kl"]["n"] == 0 and out["over_ln10"]["misses"] == 2
+    assert out["not_run_kept_kl"]["n"] == 0 and out["over_ln10"]["misses"] == 5

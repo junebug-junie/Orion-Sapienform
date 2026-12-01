@@ -1436,3 +1436,117 @@ def test_the_budget_cut_follows_the_lanes_window_and_comes_back_a_day_later(monk
         assert w.loop.budget_chars == 100000
 
     run("fake", monkeypatch, scenario)
+
+
+# --- the sweep (issue #4043): a PR the session hook missed still reaches Orion -----------------------------
+
+
+def _pull(w, number, *, age_min, **kw):
+    created = (w.clock.now - timedelta(minutes=age_min)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    return {"number": number, "title": f"feat: pr {number}", "url": f"https://github.com/o/r/pull/{number}",
+            "branch": f"feat/p{number}", "created_at": created, "body": f"Report for {number}.", **kw}
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_sweep_sends_an_old_enough_pr_with_no_thread_and_nothing_else(mode, monkeypatch):
+    async def scenario(w):
+        await send_pr(w, pr=11)   # the hook DID send this one
+        w.commenter.pulls = [_pull(w, 11, age_min=30), _pull(w, 12, age_min=30), _pull(w, 13, age_min=2),
+                             _pull(w, 14, age_min=60 * 24 * 5)]
+        w.commenter.diffs = {12: "diff --git a/x b/x\n+hello\n"}
+        tick = await w.loop.tick()
+        assert tick["swept"] == [12]   # 11 has a thread, 13 is too young for the hook to have failed, 14 is old
+        [thread] = await srl.threads_for_pr(w.pool, 12)
+        assert thread["session_id"] == "hub-sweep" and thread["kind"] == core.KIND_PR_SPEC and thread["status"] == core.STATUS_HELD
+        assert thread["branch"] == "feat/p12" and thread["pr_number"] == 12
+        turns = await srl.thread_turns(w.pool, [thread["thread_id"]])
+        session_turn = next(t for t in turns if t["speaker"] == core.SPEAKER_SESSION)
+        assert "Report for 12." in session_turn["body"] and "no message to you" in session_turn["body"]
+        assert any(s.get("kind") == core.ATTACHMENT_DIFF and "+hello" in s["text"] for s in session_turn["meta"]["spec"])
+        assert await srl.threads_for_pr(w.pool, 13) == [] and await srl.threads_for_pr(w.pool, 14) == []
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_swept_pr_is_sent_once_and_a_pass_lists_github_only_every_few_minutes(mode, monkeypatch):
+    async def scenario(w):
+        w.commenter.pulls = [_pull(w, 21, age_min=30)]
+        assert (await w.loop.tick())["swept"] == [21]
+        w.clock.advance(seconds=60)
+        await w.loop.tick()
+        assert w.commenter.list_calls == 1                      # inside SWEEP_EVERY_SEC: no second GitHub call
+        w.clock.advance(seconds=srl.SWEEP_EVERY_SEC)
+        tick = await w.loop.tick()
+        assert w.commenter.list_calls == 2 and "swept" not in tick   # listed again, but the PR has a thread now
+        assert len(await srl.threads_for_pr(w.pool, 21)) == 1
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_pr_with_no_diff_is_still_sent_and_a_backlog_is_capped_per_pass(mode, monkeypatch):
+    async def scenario(w):
+        w.commenter.pulls = [_pull(w, n, age_min=30 + n) for n in range(31, 37)]   # six PRs, no diffs
+        first = await w.loop.tick()
+        assert first["swept"] == [36, 35, 34]   # oldest first: the longest-waiting PR is reviewed first
+        [thread] = await srl.threads_for_pr(w.pool, first["swept"][0])
+        turns = await srl.thread_turns(w.pool, [thread["thread_id"]])
+        assert "gh pr diff" in next(t for t in turns if t["speaker"] == core.SPEAKER_SESSION)["body"]
+        w.clock.advance(seconds=srl.SWEEP_EVERY_SEC)
+        second = await w.loop.tick()
+        assert len(second["swept"]) == srl.SWEEP_MAX_PER_PASS and not set(second["swept"]) & set(first["swept"])
+
+    run(mode, monkeypatch, scenario)
+
+
+def test_the_sweep_can_be_switched_off_and_a_github_failure_never_stops_the_tick(monkeypatch):
+    async def scenario(w):
+        w.commenter.pulls = [_pull(w, 41, age_min=30)]
+        off = w.make_loop(sweep_enabled=False)
+        await off.tick()
+        assert w.commenter.list_calls == 0 and await srl.threads_for_pr(w.pool, 41) == []
+        w.commenter.list_error = True
+        tick = await w.loop.tick()
+        assert "swept" not in tick and tick["skipped"] == "nothing_held"   # the round-up part of the tick still ran
+
+    run("fake", monkeypatch, scenario)
+
+
+def test_github_commenter_open_pulls_and_diff_read_the_configured_repo_only(monkeypatch):
+    import httpx
+
+    seen = []
+
+    class Resp:
+        def __init__(self, code, js=None, text=""):
+            self.status_code, self._js, self.text = code, js, text
+
+        def json(self):
+            return self._js
+
+    class Client:
+        def __init__(self, *a, **k):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *a):
+            return False
+
+        async def get(self, url, headers=None, params=None):
+            seen.append((url, headers["Accept"], params))
+            if url.endswith("/pulls"):
+                return Resp(200, [{"number": 5, "title": "t", "html_url": "u", "head": {"ref": "b"},
+                                   "created_at": "2026-11-30T01:00:00Z", "body": None}])
+            return Resp(200, text="diff --git a/f b/f\n")
+
+    monkeypatch.setattr(httpx, "AsyncClient", Client)
+    gh = srl.GitHubCommenter("o/r", token_provider=lambda: "tok")
+    pulls = asyncio.run(gh.open_pulls())
+    assert pulls == [{"number": 5, "title": "t", "url": "u", "branch": "b", "created_at": "2026-11-30T01:00:00Z", "body": ""}]
+    assert asyncio.run(gh.pull_diff(5)).startswith("diff --git")
+    assert seen[0][0].endswith("/repos/o/r/pulls") and seen[0][2]["state"] == "open"
+    assert seen[1][1] == "application/vnd.github.diff"
+    assert asyncio.run(srl.GitHubCommenter("o/r", token_provider=lambda: "").open_pulls()) is None   # no token: cannot tell

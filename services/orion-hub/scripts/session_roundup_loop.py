@@ -76,6 +76,8 @@ _FENCE_SECRET = secrets.token_hex(16)
 OVERDUE_GRACE_SEC = 1800.0
 MIN_PROMPT_CHARS = 8000
 BUDGET_RESTORE_SEC = 86400.0
+SWEEP_EVERY_SEC = 300.0     # how often the sweep lists open pull requests (one GitHub call)
+SWEEP_MAX_PER_PASS = 3      # at most this many pull requests sent per pass: a backlog never floods one round
 UNPARSED_REASON = "orion_reply_unparsed"
 
 
@@ -531,6 +533,50 @@ class GitHubCommenter:
             logger.warning("session_thread_pr_state_failed pr=%s err=%s", pr_number, type(exc).__name__)
             return None
 
+    def _read_headers(self, accept: str = "application/vnd.github+json") -> Optional[Dict[str, str]]:
+        token = (self._token_provider() or "").strip()
+        if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
+            return None
+        return {"Authorization": f"Bearer {token}", "Accept": accept,
+                "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
+
+    async def open_pulls(self, *, limit: int = 50, timeout_sec: float = 10.0) -> Optional[List[Dict[str, Any]]]:
+        """The newest open pull requests of the configured repo (number, title, url, branch, created_at,
+        body). None when Hub cannot tell (no token, an API error). Read-only; never raises."""
+        import httpx
+
+        headers = self._read_headers()
+        if headers is None:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=min(self.timeout_sec, timeout_sec)) as client:
+                resp = await client.get(f"{self.api_base}/repos/{self.repo}/pulls", headers=headers,
+                                        params={"state": "open", "sort": "created", "direction": "desc",
+                                                "per_page": int(limit)})
+            if resp.status_code != 200:
+                return None
+            return [{"number": int(p["number"]), "title": str(p.get("title") or ""), "url": str(p.get("html_url") or ""),
+                     "branch": str(((p.get("head") or {}).get("ref")) or ""), "created_at": str(p.get("created_at") or ""),
+                     "body": str(p.get("body") or "")} for p in resp.json() if isinstance(p, dict) and p.get("number")]
+        except Exception as exc:  # noqa: BLE001 -- the sweep tries again next pass
+            logger.warning("session_thread_open_pulls_failed err=%s", type(exc).__name__)
+            return None
+
+    async def pull_diff(self, pr_number: int, *, timeout_sec: float = 20.0) -> Optional[str]:
+        """One pull request's whole diff as text; None when GitHub gives none (too large, an error)."""
+        import httpx
+
+        headers = self._read_headers("application/vnd.github.diff")
+        if headers is None:
+            return None
+        try:
+            async with httpx.AsyncClient(timeout=min(self.timeout_sec, timeout_sec)) as client:
+                resp = await client.get(f"{self.api_base}/repos/{self.repo}/pulls/{int(pr_number)}", headers=headers)
+            return resp.text if resp.status_code == 200 and resp.text.strip() else None
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_thread_pull_diff_failed pr=%s err=%s", pr_number, type(exc).__name__)
+            return None
+
     @staticmethod
     def state_of(status_code: int, pull: Dict[str, Any]) -> Optional[str]:
         """A pull request's state from GitHub's ``GET /pulls/<n>``; None when it is not readable."""
@@ -574,6 +620,9 @@ class SessionRoundupLoop:
         prompt_max_chars: int = 100000,
         tz_name: str = "America/Denver",
         clock: Callable[[], datetime] = _now,
+        sweep_enabled: bool = True,
+        sweep_min_age_sec: float = 600.0,
+        sweep_max_age_sec: float = 172800.0,
     ) -> None:
         self.enabled = enabled
         self._pool_provider = pool_provider
@@ -596,6 +645,10 @@ class SessionRoundupLoop:
         self._lock = asyncio.Lock()
         self._tasks: List[asyncio.Task] = []
         self.last_tick: Dict[str, Any] = {}
+        self.sweep_enabled = sweep_enabled
+        self.sweep_min_age_sec = float(sweep_min_age_sec)
+        self.sweep_max_age_sec = float(sweep_max_age_sec)
+        self._last_sweep: Optional[datetime] = None
 
     # -- lifecycle ------------------------------------------------------------------------------
 
@@ -725,9 +778,71 @@ class SessionRoundupLoop:
             self.last_tick = {"at": self._clock().isoformat(), "skipped": "busy"}
             return self.last_tick
         async with self._lock:
+            swept = await self._sweep_guarded(pool)
             result = await self._tick(pool)
-        self.last_tick = {"at": self._clock().isoformat(), **result}
+        self.last_tick = {"at": self._clock().isoformat(), **result, **({"swept": swept} if swept else {})}
         return self.last_tick
+
+    async def _sweep_guarded(self, pool) -> List[int]:
+        """The sweep never stops a tick: any error is one log line."""
+        try:
+            return await self.sweep(pool)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001
+            logger.exception("session_thread_sweep_failed")
+            return []
+
+    async def sweep(self, pool) -> List[int]:
+        """Send every open pull request that has no thread to Orion (issue #4043).
+
+        The session hook that sends a PR (scripts/hooks/post_tool_pr_spec_to_orion.py) misses PRs opened
+        from a detached script: #4025, #4027 and #4035 never reached Orion. This is the backstop. Every
+        SWEEP_EVERY_SEC it lists the open PRs; one older than ``sweep_min_age_sec`` (the hook had its
+        chance) and younger than ``sweep_max_age_sec`` (old open PRs are not a review backlog) with no
+        thread is sent with its description and diff, from session ``hub-sweep``. A PR that has a thread
+        in any status is never sent again. Returns the PR numbers sent."""
+        lister = getattr(self._commenter, "open_pulls", None)
+        if not self.sweep_enabled or lister is None:
+            return []
+        now = self._clock()
+        if self._last_sweep is not None and (now - self._last_sweep).total_seconds() < SWEEP_EVERY_SEC:
+            return []
+        self._last_sweep = now
+        pulls = await lister()
+        if not pulls:
+            return []
+        sent: List[int] = []
+        for pull in sorted(pulls, key=lambda p: p["created_at"]):
+            if len(sent) >= SWEEP_MAX_PER_PASS:
+                break
+            try:
+                created = datetime.fromisoformat(str(pull["created_at"]).replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            age = (now - created).total_seconds()
+            if age < self.sweep_min_age_sec or age > self.sweep_max_age_sec:
+                continue
+            number = int(pull["number"])
+            if await threads_for_pr(pool, number):
+                continue
+            diff = await self._commenter.pull_diff(number)
+            note = (f"Pull request #{number} was open {int(age // 60)} minutes with no message to you, so Hub "
+                    "sent it (the session's own send did not arrive). "
+                    + ("Its diff is attached." if diff else f"Its diff could not be attached; read it with your tools: gh pr diff {number}.")
+                    + "\n\nPull request description:\n" + (pull.get("body") or "(none)").strip())
+            try:
+                await self.intake(session_id="hub-sweep", title=pull["title"] or f"PR #{number}", body=note,
+                                  spec=[{"path": "pull request diff", "text": diff, "kind": core.ATTACHMENT_DIFF}] if diff else [],
+                                  branch=pull.get("branch") or None, pr_number=number, pr_url=pull.get("url") or None)
+            except IntakeRefused as exc:
+                logger.warning("session_thread_sweep_refused pr=%s why=%s", number, exc)
+                if exc.too_many:
+                    break
+                continue
+            logger.info("session_thread_sweep_sent pr=%s age_min=%s diff=%s", number, int(age // 60), bool(diff))
+            sent.append(number)
+        return sent
 
     async def _tick(self, pool) -> Dict[str, Any]:
         if self._budget_cut_at is not None and (self._clock() - self._budget_cut_at).total_seconds() >= BUDGET_RESTORE_SEC:

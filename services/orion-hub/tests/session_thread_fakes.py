@@ -303,10 +303,24 @@ class FakeCommenter:
         self.fail = fail
         self.states: Dict[int, Any] = dict(states or {})   # pr number -> "open" / "closed" / "merged"
         self.state_reads: List[int] = []
+        # The sweep (issue #4043): open pull requests and their diffs.
+        self.pulls: List[Dict[str, Any]] = []
+        self.diffs: Dict[int, Any] = {}
+        self.list_calls = 0
+        self.list_error = False
 
     async def pr_state(self, pr_number):
         self.state_reads.append(pr_number)
         return self.states.get(pr_number)
+
+    async def open_pulls(self, **_kw):
+        self.list_calls += 1
+        if self.list_error:
+            raise RuntimeError("github down")
+        return list(self.pulls)
+
+    async def pull_diff(self, pr_number, **_kw):
+        return self.diffs.get(pr_number)
 
     async def post(self, pr_number, body, *, branch=None):
         self.branches.append(branch)

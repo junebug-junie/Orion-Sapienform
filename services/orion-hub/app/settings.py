@@ -290,6 +290,11 @@ class Settings(BaseSettings):
     HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)
     # Orion's questions also go on the pull request as a GitHub comment (ORION_GITHUB_TOKEN).
     HUB_SESSION_ROUNDUP_PR_COMMENTS: bool = Field(default=True)
+    # Backstop for the session hook (issue #4043): Hub lists open pull requests and sends any with no
+    # thread to Orion once it is older than MIN_AGE (the hook had its chance) and younger than MAX_AGE.
+    HUB_SESSION_ROUNDUP_SWEEP_ENABLED: bool = Field(default=True)
+    HUB_SESSION_ROUNDUP_SWEEP_MIN_AGE_SEC: float = Field(default=600.0)
+    HUB_SESSION_ROUNDUP_SWEEP_MAX_AGE_SEC: float = Field(default=172800.0)
     # The only repo Hub comments on. A session's pr_url never picks the target.
     HUB_SESSION_ROUNDUP_GITHUB_REPO: str = Field(default="junebug-junie/Orion-Sapienform")
     HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")

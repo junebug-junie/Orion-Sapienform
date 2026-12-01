@@ -1238,6 +1238,9 @@ async def startup_event():
                     run_deadline_sec=settings.HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC,
                     prompt_max_chars=settings.HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS,
                     tz_name=settings.HUB_SESSION_ROUNDUP_TZ,
+                    sweep_enabled=settings.HUB_SESSION_ROUNDUP_SWEEP_ENABLED,
+                    sweep_min_age_sec=settings.HUB_SESSION_ROUNDUP_SWEEP_MIN_AGE_SEC,
+                    sweep_max_age_sec=settings.HUB_SESSION_ROUNDUP_SWEEP_MAX_AGE_SEC,
                 )
                 await session_roundup_loop.start()
             except Exception:  # noqa: BLE001 -- never blocks Hub boot

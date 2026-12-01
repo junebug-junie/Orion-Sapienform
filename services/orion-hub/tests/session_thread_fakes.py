@@ -13,9 +13,9 @@ from typing import Any, Callable, Dict, List
 from orion.session_threads import core
 from scripts import session_roundup_loop as srl
 
-STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "get_thread", "thread_turns", "threads_with_status",
+STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
-                   "set_pr_comment_url", "pending_for", "mark_delivered")
+                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered")
 
 
 class Clock:
@@ -32,6 +32,11 @@ class Clock:
 
     def to_next_hour(self) -> None:
         self.now = core.next_roundup_at(self.now, 3600) + timedelta(seconds=5)
+
+
+def _backfill_reason(turns, thread_id):
+    first = next((u for u in turns if u["thread_id"] == thread_id and u["speaker"] == "session"), None)
+    return (first or {}).get("meta", {}).get("backfill_reason") if first else None
 
 
 class FakeStore:
@@ -71,7 +76,9 @@ class FakeStore:
         return out
 
     async def add_message(self, pool, *, thread_id, source_ref, kind, title, session_id, session_name, worktree, branch,
-                          pr_number, pr_url, spec_paths, body, meta, receipt):
+                          pr_number, pr_url, spec_paths, body, meta, receipt, create_only=False):
+        if create_only and not thread_id and any(t["source_ref"] == source_ref for t in self.threads.values()):
+            return None
         if thread_id:
             thread = self.threads.get(thread_id)
             if thread is None:
@@ -93,11 +100,17 @@ class FakeStore:
 
     async def recent_threads(self, pool, *, hours, limit=100):
         rows = sorted(self.threads.values(), key=lambda t: t["updated_at"], reverse=True)[:limit]
-        return [{**t, "turns": sum(1 for u in self.turns if u["thread_id"] == t["thread_id"])} for t in rows]
+        return [{**t, "turns": sum(1 for u in self.turns if u["thread_id"] == t["thread_id"]),
+                 "backfill_reason": _backfill_reason(self.turns, t["thread_id"])} for t in rows]
 
     async def threads_for_pr(self, pool, pr_number):
         rows = [t for t in self.threads.values() if t.get("source_ref") == f"pr:{int(pr_number)}"]
-        return [{**t, "turns": sum(1 for u in self.turns if u["thread_id"] == t["thread_id"])} for t in rows]
+        return [{**t, "turns": sum(1 for u in self.turns if u["thread_id"] == t["thread_id"]),
+                 "backfill_reason": _backfill_reason(self.turns, t["thread_id"])} for t in rows]
+
+    async def pr_numbers_with_threads(self, pool, pr_numbers):
+        refs = {f"pr:{int(n)}" for n in pr_numbers}
+        return {int(t["pr_number"]) for t in self.threads.values() if t.get("source_ref") in refs and t.get("pr_number")}
 
     async def get_thread(self, pool, thread_id):
         thread = self.threads.get(thread_id)
@@ -189,6 +202,9 @@ class FakeStore:
                                        **({} if body is not None else {"reply_not_stored": True})})
         return dict(thread), (dict(turn) if turn is not None else None), hub, created
 
+    async def set_post_merge_issue_url(self, pool, turn_id, url):
+        next(u for u in self.turns if u["turn_id"] == turn_id)["meta"]["post_merge_issue_url"] = url
+
     async def set_pr_comment_url(self, pool, turn_id, url):
         next(u for u in self.turns if u["turn_id"] == turn_id)["pr_comment_url"] = url
 
@@ -219,7 +235,8 @@ class FakeStore:
             if mine or (bool(branch) and h["branch"] == branch):
                 out.append({**{k: copy.deepcopy(u[k]) for k in ("turn_id", "thread_id", "body", "meta", "roundup_id",
                                                                 "pr_comment_url", "created_at", "delivered_at", "seq")},
-                            **{k: h[k] for k in ("title", "branch", "pr_number", "pr_url", "status")}})
+                            **{k: h[k] for k in ("title", "branch", "pr_number", "pr_url", "status")},
+                            "backfill_reason": _backfill_reason(self.turns, u["thread_id"])})
         out = self._order(out)[:limit]
         for row in out:
             row.pop("seq")
@@ -299,10 +316,15 @@ class FakeDurable:
 class FakeCommenter:
     def __init__(self, *, fail=False, states=None):
         self.posts: List[tuple] = []
+        self.issues: List[tuple] = []
         self.branches: List[Any] = []
         self.fail = fail
         self.states: Dict[int, Any] = dict(states or {})   # pr number -> "open" / "closed" / "merged"
         self.state_reads: List[int] = []
+
+    async def open_issue(self, title, body, *, labels=()):
+        self.issues.append((title, body, list(labels)))
+        return None if self.fail else f"https://github.com/o/r/issues/{9000 + len(self.issues)}"
 
     async def pr_state(self, pr_number):
         self.state_reads.append(pr_number)

@@ -458,6 +458,33 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   "nothing here needs an answer". Question-like lines Orion wrote anyway are counted in the log line
   `session_thread_questions_dropped`. A new PR or note gets its own rounds. Before its last round, the
   prompt tells Orion how many rounds are left on the thread.
+- **Backfill** (`scripts/session_pr_backfill.py`, issue #4062). The hook is the fast path, and it fires once:
+  if Hub is down when a PR is opened, or the hook misses the command, Orion never hears of the PR. So on
+  the round-up tick, at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC`, Hub lists the repo's open PRs
+  (opened in the last 14 days) and PRs merged in the last 48 hours on GitHub (read-only, Orion's token).
+  Any PR with no thread gets the thread the hook would have sent: same spec files and code diff
+  (`orion/session_threads/pr_message.py`, shared with the hook), with a first line that says why it is late
+  (`meta.backfill_reason`: `missed_intake` or `merged_before_review`; the prompt labels it). A PR younger
+  than 10 minutes is left to its hook. At most 1 per run (one late PR per round-up), oldest first; a PR
+  whose GitHub reads fail 3 runs is skipped until Hub restarts, so it never blocks newer ones. A merged PR
+  is a post-merge defect check: one round, Orion's findings become one GitHub issue (`follow-up`), never
+  session questions or a PR comment. A cut diff names the files it does not show. Thread rows
+  (`?pr=N`, list, pending) carry `backfill_reason` when Hub opened the thread. A PR that has a thread is never
+  touched (also when a hook's thread lands mid-run), so a closed thread is never reopened. After that it is a normal thread: same round-up, same
+  3 rounds, comments only on open PRs. Failures are logged (`session_pr_backfill_*`); the round-up goes on.
+  `GET /api/debug/session-threads` shows `backfill.health` (ok / error / github_unavailable / never),
+  `last_run` (`listed`, `missing`, `sent`, `errors`, `seen`, `left`, `given_up`), `last_error`, `pr_failures` and
+  `given_up`. The diff header names the head commit it was read at. A findings issue URL is kept in the Orion
+  turn's `meta.post_merge_issue_url`, never in `pr_comment_url`. Log lines: every pass that read GitHub logs
+  `session_pr_backfill_run listed= sent= missing= too_young= too_old= bad_date= not_merged= has_thread= capped=
+  errors= given_up=`; `_empty_list` (GitHub listed nothing); `_github_unavailable why=no_token|bad_repo|http_N|<error>`
+  (reads differently from nothing to send); `_failed` (anything else, timeout included); per PR `_sent`,
+  `_pr_failed`, `_refused`, `_thread_exists`, `_bare`, `_no_diff`, `_file_list_cut`; `_list_cut` (5 pages full).
+  GitHub is read at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` (the tick is 120 s). A round-up
+  that cannot fit every due thread logs `session_roundup_left_held threads=... prs=...`; the round prompt's
+  own cut of a diff names the files it drops. Post-merge findings issues get `follow-up` plus `area:hub`
+  (diff touches services/orion-hub) or `area:infra`; they are not put on the project board (the PAT has
+  `repo` scope only, #4072). Kill switch: `HUB_SESSION_PR_BACKFILL_ENABLED=false` and restart.
 - **Lookup by PR.** `GET /api/session-threads?pr=<n>` returns that pull request's thread (the draft
   gate hook reads it).
 - **Back to the session.** `GET /api/session-threads/pending?session_id=&branch=` returns Orion's turns
@@ -497,6 +524,11 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | `HUB_SESSION_ROUNDUP_GITHUB_REPO` | `junebug-junie/Orion-Sapienform` | the only repo Hub comments on |
 | `HUB_SESSION_ROUNDUP_DURABLE_URL` | `http://127.0.0.1:8124` | orion-durable-runs' HTTP API |
 | `HUB_SESSION_ROUNDUP_TZ` | `America/Denver` | the second clock in the receipt |
+| `HUB_SESSION_PR_BACKFILL_ENABLED` | `true` | `false`: only the hook sends PRs to Orion; a PR opened while Hub is down is never reviewed |
+| `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` | `900` | how often Hub reads GitHub for PRs with no thread |
+| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run. 1 = one late PR per 15-minute round-up, so a backlog never crowds hook-sent PRs out of a round |
+| `HUB_SESSION_PR_BACKFILL_MERGED_HOURS` | `48` | how far back a merged PR still gets a late review |
+| `HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS` | `14` | an open PR older than this is not backfilled |
 
 The round-up also needs the curiosity turn loop (`HUB_CURIOSITY_INVESTIGATION_ENABLED` and
 `HUB_CURIOSITY_KICKOFF_VIA_CORTEX`), like consults: that loop serves the durable run's turn.

@@ -349,14 +349,20 @@ _WH_START = re.compile(r"(?:who|whom|whose|what|when|where|why|how|which)\b", re
 _AUX_START = re.compile(
     r"(?:is|are|am|isn['’]?t|aren['’]?t|do|does|don['’]?t|did|didn['’]?t|can|could|will|would|should|"
     r"has|have|had|was|were|wasn['’]?t|weren['’]?t)\b", re.I)
+# A later clause that starts with a relative word describes something the question named ("where is
+# Biscuit, who was at the sitter?"); it does not ask. "where"/"when" followed by an auxiliary asks again
+# ("where did she stay, where is she now?").
+_RELATIVE_START = re.compile(r"(?:(?:who|whom|whose|which|that)\b|(?:where|when)\b(?!\s*" + _AUX_START.pattern + "))",
+                             re.I)
 
 
 def asking_part(message: str) -> str:
     """The words that ask: each question sentence (ending in "?") from its first clause that starts
     with a question word, else from its last clause that starts with an auxiliary. "I was thinking -
     where is Biscuit now?" asks "where is Biscuit now?"; "Was thinking, is she home?" asks "is she
-    home?"; "where did she stay, where is she now?" asks both, so it is not present tense. A
-    message with no "?" is all asking part."""
+    home?"; "where did she stay, where is she now?" asks both, so it is not present tense. A later
+    clause that starts with a relative word ("where is Biscuit, who was at the sitter?") describes,
+    so it is left out. A message with no "?" is all asking part."""
     t = str(message or "")
     questions = _QUESTION.findall(t)
     if not questions:
@@ -366,7 +372,10 @@ def asking_part(message: str) -> str:
         clauses = [c for c in _CLAUSE_BREAK.split(q.strip()) if c]
         wh = [i for i, c in enumerate(clauses) if _WH_START.match(c)]
         aux = [i for i, c in enumerate(clauses) if _AUX_START.match(c)]
-        parts.append(" ".join(clauses[wh[0] if wh else (aux[-1] if aux else 0):]))
+        start = wh[0] if wh else (aux[-1] if aux else 0)
+        if wh and _RELATIVE_START.match(clauses[wh[0]]) and any(i < wh[0] for i in aux):
+            start = max(i for i in aux if i < wh[0])  # "is Biscuit home, which was ...": the yes/no clause asks
+        parts.append(" ".join([clauses[start]] + [c for c in clauses[start + 1:] if not _RELATIVE_START.match(c)]))
     return " ".join(parts)
 
 
@@ -1301,9 +1310,12 @@ class LivedMemoryRecall:
         if out.reranked:
             # Same ended-row yield as the strong hits recall() chose (#3968), so both lists agree.
             # Only when recall() itself ran the yield with a loaded graph.
-            g = self._graph if (out.debug.get("ended_yield") or {}).get("graph") == "loaded" else None
+            ey = out.debug.get("ended_yield") or {}
+            g = self._graph if ey.get("graph") == "loaded" else None
+            # Its moves join the same trace list (lived_trace.ended_yield.moved) as recall()'s (r3 Q3).
             above = rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=max_hits, now=self._clock(),
-                         present=g is not None, refs_of=(lambda d: g.refs_of.get(d, ())) if g is not None else None)
+                         present=g is not None, refs_of=(lambda d: g.refs_of.get(d, ())) if g is not None else None,
+                         moved=ey.get("moved") if g is not None else None)
             more_strong = [s for s in above if s.rec.doc_id not in taken]
             taken |= {s.rec.doc_id for s in above}
             for rec, logit in sorted(out.reranked, key=lambda x: (-x[1], x[0].doc_id)):

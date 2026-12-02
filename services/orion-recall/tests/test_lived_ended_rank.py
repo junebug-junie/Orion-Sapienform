@@ -115,6 +115,17 @@ def test_at_the_exact_end_time_the_row_still_counts_as_current():
     ("Where did Biscuit stay, where is she now?", False),
     ("Where did Biscuit stay? Where is she now?", False),
     ("Where was Biscuit yesterday?", False),
+    # A relative clause describes, it does not ask (r3 Q1): only the clause the question word starts counts.
+    ("Where is Biscuit, who was at the sitter?", True),
+    ("Is Biscuit home, which was empty before?", True),
+    ("Where is the toy, that was in the garden?", True),
+    ("Where is Biscuit, where she was last month?", True),
+    ("Where is Biscuit? (she was at the sitter last month)", True),
+    # A later clause that asks again still counts.
+    ("Where is Biscuit, where was she last week?", False),
+    ("Where is Biscuit, when did she get back?", False),
+    ("Was thinking, who is home?", False),  # an aux before a relative-looking word: conservative, off
+    ("Where did Biscuit stay, who is with her now?", False),
 ])
 def test_present_tense_reaches_today_and_asks_in_the_present(message, present):
     assert asks_present(message, parse_time_window(message, NOW), NOW) is present
@@ -124,6 +135,8 @@ def test_the_asking_part_starts_at_the_question_clause():
     assert asking_part("I was thinking - where is Biscuit now?") == "where is Biscuit now?"
     assert asking_part("Biscuit was out. Where is she?") == "Where is she?"
     assert asking_part("no question here, it was fine") == "no question here, it was fine"
+    assert asking_part("Where is Biscuit, who was at the sitter?") == "Where is Biscuit"
+    assert asking_part("Where did she stay, where is she now?") == "Where did she stay where is she now?"
 
 
 def test_ended_yield_never_moves_current_rows():
@@ -216,6 +229,19 @@ def test_know_orders_its_extra_strong_hits_by_the_same_rule(no_dense):
     r._reranker = fixed
     k = asyncio.run(r.know("Biscuit staying sitter garden", max_hits=2))
     assert [s.rec.record_id for s in k.strong] == ["other", "home"]  # not ["other", "trip"]
+    # r3 Q3: know()'s own move is in the trace, the same list recall()'s moves go to. recall()'s
+    # own moves are cleared first, so only know()'s pass can put the id there.
+    plain_recall = r.recall
+
+    async def recall_without_moves(*a: Any, **kw: Any):
+        out = await plain_recall(*a, **kw)
+        out.debug["ended_yield"]["moved"].clear()
+        return out
+
+    r.recall = recall_without_moves
+    k = asyncio.run(r.know("Biscuit staying sitter garden", max_hits=2))
+    trip_id = next(rec.doc_id for rec, _l in k.recall.reranked if rec.record_id == "trip")
+    assert trace_of(k.recall.debug)["ended_yield"]["moved"] == [trip_id]
 
 
 # --- the replay case: one present-tense and one past-tense question through recall() -----------

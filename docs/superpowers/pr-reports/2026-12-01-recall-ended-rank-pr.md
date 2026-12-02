@@ -105,6 +105,15 @@ Orion's first review (11 questions) and a second code review:
 - Finding: `recall(as_of=...)` path not tested.
   - Fix: `test_replay_before_the_end_date_serves_the_row_as_current`.
 
+Orion round 3:
+- Finding: a relative clause after the question ("where is Biscuit, who was at the sitter?") switched the rule off.
+  - Fix: `asking_part()` leaves out a later clause that starts with who/whom/whose/which/that, or with where/when not followed by an auxiliary. "where did she stay, where is she now?" stays off.
+  - Evidence: 9 new cases in `test_present_tense_reaches_today_and_asks_in_the_present`. Live 7 days (3813 chat turns with candidates): present-tense turns 2269 -> 2270.
+- Finding: `know()`'s extra pass moved rows but did not record them.
+  - Fix: it writes into the same `ended_yield.moved` list recall() writes.
+  - Evidence: `test_know_orders_its_extra_strong_hits_by_the_same_rule` fails with the fix removed.
+- Live split of the 3813 turns (7 days, current code): 2270 present tense; 725 off by a past window; 176 off by a remember-ask; 459 off by a past auxiliary on the no-"?" path; 183 off by a past auxiliary in a "?" question.
+
 ## Restart required
 
 ```bash

@@ -896,6 +896,7 @@ def run_mind_llm_synthesis(
             router_profile_id=req.policy.router_profile_id,
             trigger=str(req.trigger),
             gpu_lease=held_lease,
+            background_metacog=req.background_metacog,
         )
 
     if not budget.can_run_phase():

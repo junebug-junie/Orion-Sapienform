@@ -10,6 +10,10 @@ quotes a core-page or lived-memory sentence verbatim, or repeats a run of 8+ of 
 is blocked (exit 2; stderr goes back to the
 model). Reads (``gh pr view``, ``gh api`` GET) pass untouched.
 
+With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
+durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
+round-up answer itself.
+
 Every ``gh`` call is treated as a write unless it is a known read (view, list, status, ...; ``gh
 api`` without a write method or field). Fail closed for writes: when the guard cannot load, when
 the hook itself errors, or when the body is built at run time where the hook cannot read it
@@ -29,6 +33,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 BLOCK_MARKER = "[orion-mesh-edge]"
+READ_ONLY_FLAG = "--gh-read-only"
+READ_ONLY_MESSAGE = (f"{BLOCK_MARKER} Blocked: round-up turns are read-only on GitHub: gh pr view, gh pr diff "
+                     "and gh api GET only; Hub posts your answer. Put what you want to say in your reply.")
 MAX_FILE_BYTES = 1_000_000
 
 # Any gh invocation (bare, absolute path, after a pipe/subshell). Every gh call counts as a write
@@ -66,6 +73,39 @@ def is_github_write(command: str) -> bool:
             continue
         return True
     return bool(_CURL_GITHUB.search(cmd) and _CURL_WRITE.search(cmd))
+
+
+# Read-only mode (session round-up turns): the only gh calls allowed. Anything else that starts gh is refused,
+# whatever is_github_write says (it treats the run/workflow groups as reads; `gh workflow run` is not).
+_RO_GROUPS = frozenset({"pr", "issue", "repo", "release", "run", "workflow", "label"})
+_RO_VERBS = frozenset({"view", "list", "diff", "checks", "status", "ls"})
+_RO_ALWAYS = frozenset({"search", "status", "help", "version"})
+_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/])git\s+(?:-\S+\s+(?:\S+\s+)?)*push\b", re.IGNORECASE)
+# Any other client than gh/curl talking to GitHub's API (wget, python, node, httpie): the hook cannot classify it.
+_OTHER_GITHUB_API = re.compile(r"\b(?:wget|python3?|node|deno|ruby|perl|https?|xh)\b[^\n]*(?:api|uploads)\.github\.com",
+                               re.IGNORECASE)
+
+
+def read_only_violation(command: str) -> bool:
+    """True when a read-only turn's command may write to GitHub: a gh call outside the read allowlist (pr|issue|
+    repo|release|run|workflow|label with view/list/diff/checks/status/ls; search, status, help, version; gh api
+    with no write method and no fields), a curl write to GitHub, `git push`, or any non-gh, non-curl call to
+    GitHub's API."""
+    cmd = _unfold(command)
+    for m in _GH_CALL.finditer(cmd):
+        group, verb = (m.group(1) or "").lower(), (m.group(2) or "").lower()
+        if group == "api":
+            if _GH_API_WRITE.search(" " + cmd[m.end(1):].split("\n", 1)[0]):
+                return True
+            continue
+        if group in _RO_ALWAYS or (group in _RO_GROUPS and verb in _RO_VERBS):
+            continue
+        return True
+    if _GIT_PUSH.search(cmd):
+        return True
+    if _CURL_GITHUB.search(cmd):
+        return bool(_CURL_WRITE.search(cmd))
+    return bool(_OTHER_GITHUB_API.search(cmd))
 
 
 def referenced_files(command: str) -> List[str]:
@@ -118,10 +158,15 @@ def _read(path: str, cwd: Optional[str]) -> str:
         return ""
 
 
-def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]] = None) -> Optional[str]:
+def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]] = None,
+           gh_read_only: bool = False) -> Optional[str]:
     """Block message for this PreToolUse payload, or None to allow."""
     command = _command(payload)
-    if command is None or not is_github_write(command):
+    if command is None:
+        return None
+    if gh_read_only and read_only_violation(command):
+        return READ_ONLY_MESSAGE
+    if not is_github_write(command):
         return None
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
 
@@ -158,13 +203,16 @@ def _command(payload: Dict[str, Any]) -> Optional[str]:
     return str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
 
 
-def hook_entry(python_bin: str) -> Dict[str, Any]:
-    """The PreToolUse entry for ``--settings`` (Bash only)."""
-    cmd = " ".join(shlex.quote(p) for p in (python_bin, str(Path(__file__).resolve())))
+def hook_entry(python_bin: str, *, gh_read_only: bool = False) -> Dict[str, Any]:
+    """The PreToolUse entry for ``--settings`` (Bash only). ``gh_read_only`` adds the flag that
+    blocks every GitHub write."""
+    parts = [python_bin, str(Path(__file__).resolve())] + ([READ_ONLY_FLAG] if gh_read_only else [])
+    cmd = " ".join(shlex.quote(p) for p in parts)
     return {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}
 
 
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
+    gh_read_only = READ_ONLY_FLAG in (sys.argv[1:] if argv is None else argv)
     repo = str(Path(__file__).resolve().parents[2])
     if repo not in sys.path:
         sys.path.insert(0, repo)
@@ -175,7 +223,7 @@ def main() -> int:
     if not isinstance(payload, dict):
         return 0
     try:
-        message = decide(payload)
+        message = decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
         # Fail open only for calls that are not GitHub writes; a write we could not check is held.
         try:

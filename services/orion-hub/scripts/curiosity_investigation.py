@@ -325,6 +325,7 @@ from orion.schemas.durable_run import (
 from orion.curiosity.urgent_prompt import build_urgent_prompt
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS, CuriosityFocusAnchorV1
 from orion.schemas.personality import (
     PERSONALITY_NAMING_KIND,
@@ -343,11 +344,17 @@ logger = logging.getLogger("orion-hub.curiosity_investigation")
 # (consult.orion_turn, source "consult_orion_turn:<turn>") and Prime's day letter
 # (orion_day.letter, living Prime Part 3), and the hourly session round-up (session_roundup.orion_turn,
 # source "session_roundup:<round>"). Their reads are not framed as a curiosity run's.
-NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = ("consult_orion_turn", ORION_DAY_LETTER_SOURCE_TAG, "session_roundup")
+NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = ("consult_orion_turn", ORION_DAY_LETTER_SOURCE_TAG, SESSION_ROUNDUP_TAG)
 
 
 def is_non_curiosity_turn_source(source: Any) -> bool:
     return str(source or "").startswith(NON_CURIOSITY_TURN_SOURCES)
+
+
+def is_session_roundup_turn_source(source: Any) -> bool:
+    """True for a session round-up turn (source "session_roundup" or "session_roundup:<round>")."""
+    text = str(source or "")
+    return text == SESSION_ROUNDUP_TAG or text.startswith(SESSION_ROUNDUP_TAG + ":")
 
 JOURNAL_WRITE_CHANNEL = "orion:journal:write"
 # Upper bound on the attention-surface graph read that precedes the journal
@@ -851,6 +858,10 @@ REPLY_DEADLINE_PAYLOAD_KEY = "harness_reply_deadline_monotonic"
 
 def held_turn_fcc_budget_sec(turn_timeout_sec: float, reserve_sec: float) -> float:
     """The motor's budget for a held turn: the turn's limit minus the finalize reserve.
+
+    An upper bound only: `_generate` also sends the reserve (`harness_finalize_reserve_sec`), and
+    `turn_orchestrator._held_turn_budgets` takes it again from the time really left when the motor
+    starts, after the pre-turn appraisal and the thought (issue #4126).
 
     durable-runs stops the attempt and releases the run's GPU hold at the turn's limit
     (`brief.timeout_sec`), and Hub stops waiting at the same limit. A motor given the
@@ -5090,6 +5101,10 @@ class CuriosityInvestigation:
             # Durable-run retry: the governor resumes this run's killed `claude`
             # session instead of starting over (orion/harness/session_resume.py).
             payload["resume_key"] = resume_key
+        if is_session_roundup_turn_source(source):
+            # A round-up never uses circe gpu3 (issue #4131). Mind's background metacog trigger carries no
+            # hold and runs there, so this turn asks Mind not to spawn it. Other turns omit the key.
+            payload["background_metacog"] = False
         if gpu_lease is not None:
             # Stage 4: every LLM call of the turn attaches to the run's GPU pool hold.
             payload["gpu_lease"] = gpu_lease.model_dump(mode="json")
@@ -5100,6 +5115,12 @@ class CuriosityInvestigation:
                 turn_timeout, self.held_turn_finalize_reserve_sec
             )
             payload[REPLY_DEADLINE_PAYLOAD_KEY] = started + turn_timeout
+            # Issue #4126: the reserve is taken again from what is REALLY left when the motor starts
+            # (turn_orchestrator._held_turn_budgets, after the pre-turn appraisal and the thought, which
+            # took 60-350 s on round-ups). Without it a motor that ran to its fixed budget left finalize
+            # seconds, the turn came back with no final frame, and the whole attempt was thrown away.
+            if self.held_turn_finalize_reserve_sec > 0:
+                payload["harness_finalize_reserve_sec"] = self.held_turn_finalize_reserve_sec
         appraisal = None
         if parent_run_id and source in (INVESTIGATION_TAG, SELF_INQUIRY_TAG):
             appraisal = self._mind_appraisal_by_run_id.get(parent_run_id)
@@ -5207,11 +5228,13 @@ class CuriosityInvestigation:
                     "harness_step_count": other.get("partial"),
                     "elapsed_sec": elapsed,
                 }
-            return "", {
-                "error": error,
-                "frame_type": frame_type,
-                "elapsed_sec": elapsed,
-            }
+            out = {"error": error, "frame_type": frame_type, "elapsed_sec": elapsed}
+            draft = salvage_urgent_draft(other) if frame_type == "turn_error" else ""
+            if draft and not looks_like_error_text(draft):
+                # Never the turn's answer (text stays ""): the unfinished draft rides on the failure so a
+                # durable run that carries cut-short work (session_roundup.orion_turn) hands it to its retry.
+                out["partial_draft"] = draft[:8000]
+            return "", out
         if final.get("context_overflow"):
             return "", {"error": "context_overflow", "elapsed_sec": elapsed}
         text = str(final.get("llm_response") or "").strip()

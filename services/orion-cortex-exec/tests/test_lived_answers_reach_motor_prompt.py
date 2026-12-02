@@ -296,3 +296,18 @@ async def test_identity_turn_facets_keep_authored_lines_ahead_of_lived(monkeypat
     assert facets, "identity turn keeps identity facets"
     assert not any("(lived /" in f for f in facets)
     assert any(f.startswith("authored line") for f in facets)
+
+
+def test_reader_with_nothing_fresh_reads_as_no_answers_not_lane_absent(monkeypatch, caplog) -> None:
+    """The felt-state reader leaves the key unset when no pinned row is fresh.
+    After identity injection that must log no_answers, not lane_absent."""
+    import app.substrate_felt_state_reader as reader
+    from app.chat_stance import apply_lived_self_to_ctx
+
+    monkeypatch.setattr(reader, "hydrate_felt_state_ctx", lambda ctx, lanes=None: None)
+    ctx = _ctx()
+    ctx.pop("orion_lived_answers")
+    assert apply_lived_self_to_ctx(ctx) is False
+    assert ctx["orion_lived_answers"] == []
+    status, _ = _projection_status(caplog, ctx)
+    assert status == "no_answers"

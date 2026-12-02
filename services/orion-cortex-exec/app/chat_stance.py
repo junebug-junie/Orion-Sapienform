@@ -912,6 +912,12 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
         from app.substrate_felt_state_reader import hydrate_felt_state_ctx
 
         hydrate_felt_state_ctx(ctx, lanes=(LIVED_ANSWERS_CTX_KEY,))
+        # The reader leaves the key unset when nothing is fresh; [] records
+        # "the lane ran, no answer" so the projection log can tell it from
+        # "this ctx never went through identity injection".
+        ctx.setdefault(LIVED_ANSWERS_CTX_KEY, [])
+        if ctx[LIVED_ANSWERS_CTX_KEY] is None:
+            ctx[LIVED_ANSWERS_CTX_KEY] = []
     raw = ctx.get(LIVED_ANSWERS_CTX_KEY)
     answers = [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
     lived_lines = _lived_answer_lines(answers)
@@ -3148,7 +3154,7 @@ def fallback_chat_stance_brief(ctx: Dict[str, Any]) -> ChatStanceBrief:
     identity_salience = "high" if identity_turn else "low"
     if identity_turn:
         # Lived lines (up to ~800 chars each) stay out of these short facets;
-        # the stance pass already sees them whole in inputs["identity"]["orion"].
+        # the stance prompt already shows them under identity_kernel_orion.
         active_identity = list(concept.get("self") or [])[:3] + _strip_lived_answer_lines(
             list(identity["orion_identity_summary"])
         )[:4]
@@ -3294,6 +3300,8 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     semantic_fallback = False
     fallback_identity = identity_kernel_with_fallbacks(ctx)
 
+    # A lived line copied whole into a facet would be cut to a fragment.
+    merged.active_identity_facets = _strip_lived_answer_lines(list(merged.active_identity_facets or []))
     weak_identity = identity_turn and not merged.active_identity_facets
     weak_relationship = identity_turn and not merged.active_relationship_facets
     weak_priorities = identity_turn and not merged.response_priorities

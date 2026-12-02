@@ -79,6 +79,8 @@ def lived_answer_lines(
     last answers in order are left out."""
     from orion.text_fit import fit_to_budget
 
+    min_chars = max(1, int(min_chars))
+
     items: list[tuple[str, str]] = []
     for answer in answers or []:
         if not isinstance(answer, dict):

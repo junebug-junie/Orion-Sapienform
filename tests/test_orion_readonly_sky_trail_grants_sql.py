@@ -169,3 +169,47 @@ def test_deploy_flag_prints_one_line_and_always_exits_zero(capsys):
     assert mod.main(lambda: set(cols) | {"arm"}, argv=["--deploy"]) == 0
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and out[0].startswith("failed reason=view_shows_blind_column")
+
+
+def test_deploy_step_never_applies_when_the_file_lists_a_blind_column(monkeypatch):
+    mod = _check_module()
+    monkeypatch.setattr(mod, "file_columns", lambda _sql: [*_view_columns(), "arm"])
+    live = _Live(set(_view_columns()) - {"surprise_kind"})
+    assert mod.deploy_step(live.read, live.apply).startswith("failed reason=grant_file_lists_blind_column arm")
+    assert live.applied == 0
+
+
+def test_deploy_step_never_applies_when_the_view_shows_an_unlisted_column():
+    """A column the file stopped listing stays live (CREATE OR REPLACE VIEW cannot drop it): say so, apply nothing."""
+    mod = _check_module()
+    live = _Live(set(_view_columns()) - {"surprise_kind"} | {"secret_col"})
+    assert mod.deploy_step(live.read, live.apply).startswith("failed reason=view_shows_unlisted_column secret_col")
+    assert live.applied == 0
+    assert mod.main(lambda: set(_view_columns()) | {"secret_col"}) == 1
+
+
+def test_deploy_step_reports_read_errors_that_are_not_a_missing_container():
+    import subprocess
+
+    mod = _check_module()
+    stopped = subprocess.CalledProcessError(1, ["docker"], stderr="Error response from daemon: container abc is not running\n")
+    assert mod.deploy_step(_Live([], read_exc=stopped).read).startswith("failed reason=read_failed rc=1 Error response")
+
+
+def test_deploy_step_reports_a_failed_recheck_and_an_apply_timeout():
+    import subprocess
+
+    mod = _check_module()
+    cols = _view_columns()
+
+    class _Flaky(_Live):
+        def read(self):
+            if self.applied:
+                raise subprocess.TimeoutExpired(["docker"], 60)
+            return super().read()
+
+    flaky = _Flaky(set(cols) - {"surprise_kind"})
+    assert mod.deploy_step(flaky.read, flaky.apply).startswith(
+        "failed reason=recheck_failed missing_before=surprise_kind TimeoutExpired")
+    slow = _Live(set(cols) - {"surprise_kind"}, apply_exc=subprocess.TimeoutExpired(["docker"], 120))
+    assert mod.deploy_step(slow.read, slow.apply).startswith("failed reason=apply_failed missing=surprise_kind TimeoutExpired")

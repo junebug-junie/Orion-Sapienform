@@ -1163,3 +1163,21 @@ def test_readonly_view_step_not_attempted_on_dry_run_or_stale_main(tmp_path: Pat
                           readonly_view_helper=_view_helper("ok columns=26"))
     assert "view-helper --deploy" not in stale_calls
     assert _view_lines(tmp_path / "stale") == []
+    listed, list_calls = _run(tmp_path / "list", plan="orion-a,build", init_git=True, extra_args=["--list-only"],
+                              readonly_view_helper=_view_helper("ok columns=26"))
+    assert listed.returncode == 0, listed.stderr
+    assert "view-helper --deploy" not in list_calls
+
+
+def test_readonly_view_step_runs_after_the_deferred_migration_pass(tmp_path: Path) -> None:
+    """The view can only take a new column once its migration landed, and a backup can defer that to the end."""
+    completed, calls = _run(
+        tmp_path, plan="orion-hub,build;orion-planner,build", migrations=_MIG, init_git=True,
+        checker=_CHECKER_REPORT, applier=_DEFERRING_APPLIER, safe_build_body=_GATE,
+        readonly_view_helper=_view_helper("applied missing_before=surprise_kind columns=26"),
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert calls.index("view-helper --deploy") > calls.index(f"APPLY {_MIG}"), calls
+    assert calls[-1] == "view-helper --deploy", calls
+    events = [ln.split(" ", 4)[3] for ln in _log_lines(tmp_path)]
+    assert events.index("READONLY_VIEW") > max(i for i, e in enumerate(events) if e == "DEFERRED-APPLY")

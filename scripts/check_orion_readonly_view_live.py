@@ -54,6 +54,12 @@ def missing(want: list[str], have: set[str]) -> list[str]:
     return [c for c in want if c not in have]
 
 
+def unlisted(want: list[str], have: set[str]) -> list[str]:
+    """Columns the live view shows that the file no longer lists (a column hidden in the file stays live until the
+    view is dropped and re-created: CREATE OR REPLACE VIEW cannot drop a column)."""
+    return sorted(have - set(want))
+
+
 # Columns the view must never show live (the blind-arm rule; see the grant file's header).
 NEVER = ("arm",)
 
@@ -97,6 +103,10 @@ def deploy_step(read_live: Callable[[], set[str]] = live_columns,
     listed = [c for c in NEVER if c in want]
     if listed:
         return f"failed reason=grant_file_lists_blind_column {','.join(listed)} (not applied)"
+    extra = unlisted(want, have)
+    if extra:
+        return (f"failed reason=view_shows_unlisted_column {','.join(extra)} "
+                "(not applied: CREATE OR REPLACE VIEW cannot drop a column; needs DROP VIEW by a human)")
     gap = missing(want, have)
     if not gap:
         return f"ok columns={len(want)}"
@@ -123,6 +133,11 @@ def main(read_live: Callable[[], set[str]] = live_columns, argv: list[str] | Non
     leaked = [c for c in NEVER if c in have]
     if leaked:
         print(f"FAIL orion_scope.substrate_action_outcomes shows {', '.join(leaked)} to orion_readonly")
+        return 1
+    extra = unlisted(want, have)
+    if extra:
+        print(f"FAIL orion_scope.substrate_action_outcomes shows {', '.join(extra)}, which the grant file does not list: "
+              "drop and re-create the view by hand")
         return 1
     gap = missing(want, have)
     if gap:

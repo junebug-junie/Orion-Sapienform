@@ -535,7 +535,8 @@ export_consult_source() {
 # scripts/check_orion_readonly_view_live.py --deploy reads the live view and
 # re-applies the grant file only when a column it lists is missing (never when a
 # blind column like "arm" shows). Runs after every deploy run, after the
-# deferred migration pass. Never fails the run. Kill switch:
+# deferred migration pass. Never fails the run; `git pull` waits at most ~4 min
+# here (60 s read, 120 s apply, 60 s re-check). Kill switch:
 # ORION_POST_PULL_READONLY_VIEW=0.
 sync_readonly_view() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0

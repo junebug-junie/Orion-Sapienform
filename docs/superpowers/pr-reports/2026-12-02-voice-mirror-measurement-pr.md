@@ -1,0 +1,127 @@
+# PR report: voice mirror Patch 1 -- measurement only (", not X"), blind label check
+
+Stacked on #4315 (Patch 0). Orion sees nothing from this patch.
+
+## Summary
+
+- New pure module `orion/personality/voice_habits.py`: `measure_voice_habits`, `voice_rates`, and the detector quality bar. One habit is built: `contrast_not` (", not X"), which reuses the existing `tone_dials` detector unchanged. No word lists.
+- Juniper did not approve the two word sets (affirm opener, retelling) on 2026-12-02, so they are not built. The habit registry (`HABITS`) lets a later yes add one entry plus its own labeling round, with no rework elsewhere.
+- New `scripts/analysis/check_voice_habit_labels.py`: sample, show (for the blind labeler), freeze, spot-check (Juniper's verdict), check. Labels must be frozen before any detector run on the sample. Private files stay under `~/.orion/evals/voice_mirror/`.
+- Blind result, committed as counts only (`orion/personality/voice_habits_quality.json`): `contrast_not` tp=29 fp=2 fn=0 tn=29, precision 0.94, recall 1.0 on 60 replies. It clears the bar (0.8 / 0.6).
+- `measure_tone_dial_baseline.py --voice-habits` gives the weekly table from the one frozen detector; the spec table is updated with it. Also fixes a pre-existing timeout in that script.
+
+## Outcome moved
+
+Before: the three voice numbers came from an ad hoc query, and two passes disagreed (Oct 19 week: 8% vs 19%). After: one tested detector, one re-runnable script, and a blind check that the detector agrees with a reader. The frozen detector says Oct 19 week was 19%, not 8%: on the old model (Qwen3.6) the share sat at 18-33%, on flash-next at 51-81%.
+
+## Current architecture
+
+`tone_dials.py` counts ", not X" per reply. `measure_tone_dial_baseline.py` reported a weekly share without a `source` filter and with a 40-character cut. Its history query timed out at 60 s on main (it read the large `raw` JSON of every stage row before checking the stage).
+
+## Architecture touched
+
+No service, contract, bus, schema, or env change. Pure module, two read-only scripts, one committed JSON record, CI workflow paths.
+
+## Files changed
+
+- `orion/personality/voice_habits.py`: the habit registry, rates, confusion counts, and `cleared_habit_names`.
+- `orion/personality/voice_habits_quality.json`: the committed check result (hash and counts only).
+- `orion/personality/tests/test_voice_habits.py`: detector, rates, bar, clearing, and a gate that fails if the detector or definition changes after the check.
+- `scripts/analysis/check_voice_habit_labels.py` and its tests.
+- `scripts/analysis/measure_tone_dial_baseline.py` and its tests: `--voice-habits`, `source` column, SQL timeout fix, newest-row order.
+- `.github/workflows/personality-tests.yml`: runs the new tests.
+- `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`: the weekly table from the frozen detector (acceptance check 3).
+- This report.
+
+## Schema / bus / API changes
+
+- Added: none (Python only).
+- Removed: none.
+- Renamed: none.
+- Behavior changed: the baseline script's history query now checks the stage before reading `raw` (same rows, 1.2 s instead of a timeout) and orders newest first.
+- Compatibility notes: none.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: no
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed
+- skipped keys requiring operator action: none
+
+## Metric quality gate (", not X" rate)
+
+1. Provenance: `tone_dials._CONTRAST_NOT_RE` (tone_dials.py:61) over `chat_history_log.response`, `source='hub_orion'`, length > 200. Served model from the highest-seq `finalize` sighting.
+2. Independence: one habit only today, so no overlap with another voice rate. It shares its cause (the serving model) with words per reply, which is reported beside it, not combined.
+3. Theory anchor: a direct count of a surface frame. It claims nothing deeper. Blind labels confirm the count matches what a reader sees (precision 0.94, recall 1.0).
+4. Live sanity: not flat, not saturated. 0% to 33% on Qwen3.6, 51% to 81% on flash-next (table in the spec). Whether it can return to a low rest state on flash-next is unknown; the mirror is the test.
+5. Existing mechanism: reuses `tone_dials` and the baseline script.
+6. Reversibility: cheap. No schema, no table.
+
+## Labeling (Juniper's decision 1)
+
+- Sample: 60 replies, rule and seed 4096 in the committed record, sample SHA-256 `f40ba1512ef4bbd02bee7147478a6b67f95a7e58905412aaac5d6e668696985f`.
+- A separate agent session labeled them from the plain-word definition only. It ran only the `show` command and never saw the detector or its output. Labels froze at 22:57:03Z; the first detector run was 22:57:03.29Z (after).
+- Juniper's spot check of the 10 least certain labels: private file on athena, `~/.orion/evals/voice_mirror/spot_check_f40ba1512ef4bbd0.md`. Status: pending. Her verdict is recorded with `check_voice_habit_labels.py spot-check <hash> --agree-all` or `--disagree 3,7`, then `check` re-scores. A pending spot check does not block clearing.
+
+## Tests run
+
+```text
+pytest -q orion/personality/tests scripts/analysis/tests/test_measure_tone_dial_baseline.py \
+  scripts/analysis/tests/test_check_voice_habit_labels.py                300 passed (on athena)
+  (test_private_fixture_reproduces_committed_counts re-scored the private labels here and
+   matched the committed counts; in CI it skips and says so)
+python3 scripts/check_integration_seam.py                                OK
+python3 scripts/check_cortex_routing.py                                  ok
+```
+
+## Evals run
+
+```text
+check_voice_habit_labels.py check f40ba151... --write-quality orion/personality/voice_habits_quality.json
+  contrast_not: n=60 tp=29 fp=2 fn=0 tn=29 precision=0.9355 recall=1.0 PASS   (host athena)
+measure_tone_dial_baseline.py --window-days 75 --voice-habits                (table in the spec)
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run: no runtime change. Read-only scripts ran against live Postgres through orion.db_readonly.
+```
+
+## Review findings fixed
+
+- Finding: a habit stayed cleared after its detector or definition changed, and tiny or negative counts could clear it.
+  - Fix: each habit has a detector fingerprint; the record stores it and the definition hash; clearing needs both to match, non-negative integer counts, and at least 60 labels. A gate test fails when the detector changes after the check.
+  - Evidence: `test_stale_or_forged_records_do_not_clear`, `test_committed_quality_record_is_consistent_and_aggregates_only`.
+- Finding: adding a second habit would need rework (labels for all habits required; quality file overwritten).
+  - Fix: `--habits` on show/freeze/check; results merge per habit.
+  - Evidence: `test_freeze_then_check_writes_aggregates_only` (another habit's record survives), `test_check_refuses_habits_the_round_did_not_label`.
+- Finding: the private-fixture test did not reproduce the counts.
+  - Fix: it re-scores without recording a detector run and compares the four counts, fingerprint and definition hash.
+  - Evidence: ran on athena, passed.
+- Finding: the spot-check verdict had no way to be recorded.
+  - Fix: `spot-check` command; `check` applies her corrections.
+  - Evidence: `test_spot_check_flips_disagreed_labels`.
+- Nits fixed: order rule scope stated in the docstring; private paths inside a git tree refused; `SQL_TEXT` uses the sample's row rule; history newest first; `all` leaves out `<synthetic>` and no-model replies (spec rev 4) and the spec table lists them; `--part` validated; new tests for `check` with no labels and `show` printing no detector output; detectors receive the measured dials instead of measuring twice.
+
+## Restart required
+
+```text
+No restart required.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: the precision and recall come from one blind session's labels; Juniper's spot check is still pending.
+- Mitigation: the spot-check command and re-score path exist; a disagreement re-scores the counts.
+- Severity: low
+- Concern: the freeze-before-detector order is enforced only inside this script.
+- Mitigation: stated in the docstring; the seed is committed, so a re-sample is visible.
+- Issues opened: none. Issues closed: none.
+
+## PR link
+
+This PR.

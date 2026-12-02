@@ -553,3 +553,18 @@ input[type=range]::-moz-range-thumb {
 @media (prefers-reduced-motion: reduce) {
   .gpu-lease-switch, .gpu-lease-knob { transition: none; }
 }
+
+/* Inner Sky pocket chips above the chat box (static/js/sky-pocket.js). */
+.sky-pocket-tray { display: flex; flex-wrap: wrap; gap: 0.4rem; }
+.sky-pocket-tray[hidden] { display: none; }
+.sky-chip { display: inline-flex; align-items: center; gap: 0.35rem; max-width: 100%; padding: 0.15rem 0.25rem 0.15rem 0.5rem; border: 1px solid rgb(55 65 81); border-radius: 999px; background: rgba(17, 24, 39, 0.8); font-size: 0.7rem; color: rgb(229 231 235); }
+.sky-chip-dot { flex: none; width: 0.5rem; height: 0.5rem; border-radius: 50%; background: rgb(156 200 255); }
+.sky-chip.sky-sev-red { border-color: rgba(255, 59, 78, 0.6); } .sky-chip.sky-sev-red .sky-chip-dot { background: #ff3b4e; }
+.sky-chip.sky-sev-amber { border-color: rgba(255, 166, 43, 0.6); } .sky-chip.sky-sev-amber .sky-chip-dot { background: #ffa62b; }
+.sky-chip.sky-sev-unknown .sky-chip-dot { background: rgb(107 114 128); }
+.sky-chip-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 16rem; }
+.sky-chip button { border: 1px solid rgb(75 85 99); border-radius: 999px; background: rgb(31 41 55); color: rgb(229 231 235); padding: 0 0.45rem; line-height: 1.3rem; }
+.sky-chip button:hover { border-color: rgb(165 180 252); }
+.sky-chip-remove { padding: 0 0.4rem; }
+.sky-pocket-status { font-size: 0.7rem; color: rgb(148 163 184); }
+.sky-pocket-status:empty { display: none; }

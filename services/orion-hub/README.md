@@ -429,7 +429,10 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   run and no GPU. The threads are marked `reading` before the submit, so a Hub restart resubmits each round under
   its own id and never submits a second run for it. A `reading` thread is never put in another round, and a
   thread is read at most once a bucket. Threads no round could take wait for a later round, oldest first (log
-  line `session_roundup_left_held`).
+  line `session_roundup_left_held`). A round still not ended 30 min past its deadline is failed, its threads are
+  held again, and Hub cancels its durable run (`POST /runs/<id>/cancel`, log `session_roundup_run_cancelled`), so
+  it frees its seat. While durable-runs cannot be reached no round starts or advances; after 30 min Hub logs
+  `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
 - **Untrusted text.** Everything a session wrote sits inside a labelled data fence in the prompt
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text
@@ -3681,6 +3684,26 @@ trouble. Any other verdict stays neutral; the eval lists it under `unsorted_verd
 
 Live by default; **Replay 12 h** scrubs the window at 60/240/960×. Narrower than 1100 px (the drawer when open) the page is compact; the drawer's ▶ (or the sky's own Widen link) takes the whole row and hides chat until ◀.
 Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`).
+
+### Click, pocket, Ask Orion (spec `docs/superpowers/specs/2026-11-29-inner-sky-ask-orion-design.md`)
+
+Click anything on the sky (a comet, a feed line, an organ, a service, a link) and a side card says what it
+is. The card comes from `GET /api/inner-sky/explain?ref=<sky ref>`, a `SkyDossierV1`: title, plain sentences,
+status (red / amber / normal / unknown, with the verdict rule that fired and the source row's own reason),
+facts that each name their table.column, next hops (each a ref you can open), and `gaps` (hops it tried and
+could not make, and why). No model writes it. 400 = not a sky ref, 404 = an id with no known shape, 503 = no DB.
+A ref past retention is a 200 with severity unknown and a gap naming the oldest row still kept.
+
+- **Sky refs**: `experience:<event_id>`, `cite:<use_id>`, `corr:<correlation_id>`, `organ:<name>`,
+  `service:<id>`, `link:<from>-><to>`, `arc:<arc_id>`. `/events` rows carry `ref` and `corr`; cite rows `ref`.
+- **Pocket**: the card's Pocket button keeps the item in a tray above the chat box (`static/js/sky-pocket.js`,
+  localStorage `orion.sky.pocket.v1`, at most 12 items, each gone after 24 h; refs and titles only).
+- **Ask Orion**: puts a `> sky:` block into the chat box (never sends). Orion opens the ref with
+  `python -P -m orion.dig sky <ref>`, the same resolver (`orion/sky_trail/`) run as `orion_readonly`.
+- Both callers read the same relations (`orion_scope.<table>` when that view exists), and a blind filter
+  (`orion/sky_trail/blind.py`) keeps experiment arms out of every dossier.
+- Evals: `PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py` (live rows, both roles);
+  browser smoke `evals/inner_sky_pocket_browser.cjs` with `evals/inner_sky_pocket_server.py`.
 
 The page never calls `GET /temporal-self/now`: that stores an `experience_shown` row, so a debug view would
 register as Orion seeing something. Uses existing settings only (`POSTGRES_URI`, `FALKORDB_URI`,

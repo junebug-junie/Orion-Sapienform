@@ -6,6 +6,8 @@ The page draws rows, not dials. Each light on it is one stored row:
   organ emits through) and the bindings between them (``experience_use``: one organ cited another organ's
   experience). Labels are ``orion.temporal_self.now.now_label``, the same code-written label every organ's
   now read shows, so the sky says what Orion is shown, in the same words.
+* ``GET /api/inner-sky/explain?ref=<sky ref>`` -- one thing on the sky as a plain-words dossier
+  (``SkyDossierV1``) from ``orion.sky_trail.resolve``, the same resolver Orion's ``dig sky`` runs.
 * ``GET /api/inner-sky/state`` -- the services as the bus synaptic graph sees them (``orion_bus_synapse`` in
   FalkorDB: cumulative publish counts and live cause-and-effect links) plus the open attention arc and day
   phase from durable-runs' ``/temporal-self/frame``. The page turns count deltas between polls into real
@@ -32,7 +34,7 @@ from orion.integration.organs import load_organs
 from orion.temporal_self.now import now_label
 
 from app.settings import settings
-from scripts.inner_sky_verdicts import severity_of
+from orion.sky_trail.verdicts import severity_of
 from scripts.self_brain_routes import _engine as _pg_engine
 
 logger = logging.getLogger("orion-hub.inner-sky")
@@ -95,6 +97,8 @@ def shape_event(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str
         "salience": row.get("salience"),
         "verdict": row.get("verdict"),
         "severity": severity_of(row.get("verdict")),
+        "ref": f"experience:{row['event_id']}",
+        "corr": row.get("correlation_id") or None,
     }
 
 
@@ -109,6 +113,7 @@ def shape_cite(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str,
     )
     return {
         "id": str(row.get("use_id") or f"{event_id}|{row['citing_organ']}|{_epoch(row['cited_at'])}"),
+        "ref": f"cite:{row['use_id']}" if row.get("use_id") else f"experience:{event_id}",
         "t": _epoch(row["cited_at"]),
         "event_id": event_id,
         "by": str(row["citing_organ"]),
@@ -126,7 +131,7 @@ def _fetch_event_rows(since: float, limit: int) -> list[dict[str, Any]]:
         raise HTTPException(503, "postgres_uri_not_configured")
     sql = text(
         """
-        SELECT event_id, occurred_at, source_kind, label, verdict, payload_json, salience, ingested_at
+        SELECT event_id, occurred_at, source_kind, label, verdict, payload_json, salience, ingested_at, correlation_id
         FROM temporal_self_event
         WHERE ingested_at > to_timestamp(:since) - make_interval(secs => :overlap)
           AND occurred_at > now() - make_interval(hours => :hours)
@@ -260,3 +265,35 @@ def state() -> dict[str, Any]:
         logger.warning("inner-sky focus read failed: %s", exc)
         out["focus_error"] = str(exc)[:200]
     return out
+
+
+def _sky_db():
+    from orion.sky_trail.db import SqlAlchemyDb
+
+    engine = _pg_engine()
+    if engine is None:
+        raise HTTPException(503, "postgres_uri_not_configured")
+    return SqlAlchemyDb(engine)
+
+
+@router.get("/explain")
+def explain(ref: str = Query(..., min_length=3, max_length=500, description="a sky ref, e.g. experience:gpu_wait:<id>")) -> dict[str, Any]:
+    """What one thing on the sky is: facts, status and the next hops, built from rows (no model). 400 for a string
+    that is not a sky ref, 404 for an id with no known shape. A ref past retention is a 200 dossier with severity
+    unknown and a gap that says so. Read-only: never calls /temporal-self/now."""
+    from orion.sky_trail import SkyRefError, SkyRefUnknown, resolve
+    from orion.sky_trail.db import SkyDbError
+
+    db = _sky_db()
+    registry = load_organs()
+    try:
+        dossier = resolve(ref, db, organ_of=registry.organ_of, organs=registry.organs,
+                          graph=lambda: read_body(_graph_client(), time.time()))
+    except SkyRefError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except SkyRefUnknown as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except SkyDbError as exc:
+        logger.warning("inner-sky explain failed for %s: %s", ref, exc)
+        raise HTTPException(503, f"database read failed: {exc}") from exc
+    return dossier.model_dump(mode="json")

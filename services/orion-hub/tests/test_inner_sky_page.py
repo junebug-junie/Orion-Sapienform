@@ -25,7 +25,32 @@ def test_page_links_assets_that_exist_and_the_core_before_the_module():
 
 def test_page_reads_only_the_inner_sky_routes():
     js = (HUB / "static" / "js" / "inner-sky.js").read_text()
-    assert set(re.findall(r"fetch\(`?'?(/api/[a-z-]+/[a-z-]+)", js)) == {"/api/inner-sky/events", "/api/inner-sky/state"}
+    assert set(re.findall(r"fetch\(`?'?(/api/[a-z-]+/[a-z-]+)", js)) == {
+        "/api/inner-sky/events",
+        "/api/inner-sky/state",
+        "/api/inner-sky/explain",
+    }
+    assert "method:" not in js  # every fetch is a GET: clicking the sky writes nothing
+
+
+def test_page_has_the_dossier_card_and_hands_refs_to_the_hub():
+    for el_id in ("card", "cardTitle", "cardBody", "cardPocket", "cardAsk", "cardCopy"):
+        assert f'id="{el_id}"' in PAGE, el_id
+    js = (HUB / "static" / "js" / "inner-sky.js").read_text()
+    assert "type: 'inner-sky:pocket'" in js and "type: 'inner-sky:ask'" in js
+    assert js.count("location.origin)") >= 2  # posted to the Hub's own origin only
+
+
+def test_hub_loads_the_pocket_tray_after_its_core_and_above_the_composer():
+    srcs = re.findall(r'<script[^>]+src="/static/js/([^"?]+)\?v=\{\{HUB_UI_ASSET_VERSION\}\}"', INDEX)
+    assert "sky-pocket.js" in srcs and "inner-sky-core.js" in srcs
+    assert srcs.index("inner-sky-core.js") < srcs.index("sky-pocket.js")
+    assert srcs.index("orion-abilities.js") < srcs.index("sky-pocket.js")  # reuses its insertAtCaret
+    assert (HUB / "static" / "js" / "sky-pocket.js").is_file()
+    assert INDEX.index('id="skyPocketTray"') < INDEX.index('id="composerRow"')
+    pocket = (HUB / "static" / "js" / "sky-pocket.js").read_text()
+    assert "ev.origin !== win.location.origin" in pocket and "ev.source !== f.contentWindow" in pocket
+    assert "sendButton" not in pocket and "requestSubmit" not in pocket  # inserts, never sends
 
 
 def test_compact_mode_follows_width_and_widen_asks_the_hub_drawer():

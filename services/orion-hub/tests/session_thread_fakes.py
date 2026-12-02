@@ -275,6 +275,7 @@ class FakeDurable:
         self.runs: Dict[str, Dict[str, Any]] = {}
         self.down = False
         self.refuse_with: int = 0
+        self.cancels: List[str] = []
 
     async def submit(self, request_json):
         from orion.schemas.durable_run import DurableRunRequestV1
@@ -301,6 +302,15 @@ class FakeDurable:
         else:
             self.runs[req.run_id] = {"status": "completed", "harness_steps": {"turn": {"text": reply}}}
         return 202, "{}"
+
+    async def cancel(self, run_id):
+        if self.down:
+            raise RuntimeError("durable runs unreachable")
+        self.cancels.append(run_id)
+        if run_id not in self.runs:
+            return False
+        self.runs[run_id] = {"status": "cancelled", "error": "cancelled"}
+        return True
 
     def finish(self, run_id, text):
         self.runs[run_id] = {"status": "completed", "harness_steps": {"turn": {"text": text}}}

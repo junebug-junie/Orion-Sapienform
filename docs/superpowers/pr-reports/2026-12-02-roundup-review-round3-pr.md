@@ -14,7 +14,7 @@ Stacked on #4205 (`fix/roundup-review-round2`, head f19494f17). The Hub change e
 ## Outcome moved
 
 - Before: `GET /runs/<id>` on durable-runs got no answer for 3.6 min at a time (probe 12:08:57-12:12:36Z on 12-02), then 11 ms again. Hub logged 31 `durable_back` lines in 3 h and no warning. Finished rounds waited 3-453 s to be applied (median about 60-90 s; most of that is Hub's 120 s tick).
-- After (expected, UNVERIFIED until deploy): status reads stay fast while the sweep runs; `session_roundup_durable_back` and `durable_hold_heartbeat_failed` drop toward zero; no `heartbeat_lost` on a round-up grant caused by a stalled wake. Tracked in the verify-live issue below.
+- After (expected, UNVERIFIED until deploy): status reads stay fast while the sweep runs; `session_roundup_durable_back` and `durable_hold_heartbeat_failed` drop toward zero; no `heartbeat_lost` on a round-up grant caused by a stalled wake. Tracked in #4269.
 
 ## Current architecture
 
@@ -71,7 +71,7 @@ No eval harness covers the round-up loop or the resume sweep. The live evidence 
 - probe: GET :8124/runs/session-roundup-20261202T1000 every 2 s, 12:07:54-12:13:28Z (no answer 12:08:57-12:12:36)
 - pg_stat_activity: the sweep's unfiltered checkpoint SELECT active 28.6 s -> 194 s (pid 1076376)
 - next sweep started ~12:21:51Z, 120 s after the previous ended
-The verify-live issue turns this into a before/after check after deploy.
+#4269 turns this into a before/after check after deploy.
 ```
 
 ## Docker/build/smoke checks
@@ -108,11 +108,11 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 
 ## Risks / concerns
 
-- Severity: medium. Concern: the sweep still runs a 3-5 min full scan every ~7 min; it now holds its own pool connection while the main saver takes others (pool max 8, admission claims hold several). Mitigation: `checkpoint_pool` on `/health`; #3374 (apply the prune, needs Juniper) cuts the rows about 9x; follow-up issue for a newest-per-thread query.
+- Severity: medium. Concern: the sweep still runs a 3-5 min full scan every ~7 min; it now holds its own pool connection while the main saver takes others (pool max 8, admission claims hold several). Mitigation: `checkpoint_pool` on `/health`; #3374 (apply the prune, needs Juniper) cuts the rows about 9x; #4270 for a newest-per-thread query.
 - Severity: low. Concern: gpu-pool's own lock wait (seat probes inside the lock; hecate's agent-deep times out at 3 s every tick) still delays heartbeats by 1.6 s median, 15.5 s worst. Mitigation: #4267.
 - Severity: low. Concern: Orion's "23.7 min to apply T1000" was a mix-up (T1000 applied 48 s after it finished; 11:12:59 was T1030). No Hub fix was needed for that number.
-- Issues opened: #4267 (gpu-pool probe lock), verify-live and sweep-query issues (linked below). Commented: #3374, #4133, #4142. Closed: none.
+- Issues opened: #4267 (gpu-pool probe lock), #4269 (verify-live for this PR), #4270 (sweep reads every checkpoint; newest-per-thread query). Commented: #3374, #4133, #4142. Closed: none.
 
 ## PR link
 
-(filled after `gh pr create`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4268

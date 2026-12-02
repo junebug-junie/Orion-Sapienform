@@ -1604,14 +1604,23 @@ def test_a_failed_round_keeps_its_threads_place_in_line(mode, monkeypatch):
         w.clock.advance(seconds=60)
         (young,) = [(await send_pr(w, pr=799, session="sess-y", branch="feat/young", spec="s" * 5000))["thread"]
                     ["thread_id"]]
+        msg = lambda turns: next(t for t in turns if t["speaker"] == "session")   # noqa: E731
+        stamped = msg((await state(w, old))[1])["created_at"]
         # The failure lands later than young's message, so a re-stamp would put old BEHIND young (no tie).
         w.clock.advance(seconds=60)
         w.durable.runs[rid] = {"status": "failed", "error": "boom"}
         await w.loop.tick()
-        assert (await state(w, old))[0]["status"] == "held"
-        w.clock.to_next_hour()
-        tick = await w.loop.tick()
-        assert w.durable.submits[-1]["thread_ids"] == [old] and tick["left_held"] == [young]
+        thread, turns = await state(w, old)
+        assert thread["status"] == "held" and msg(turns)["roundup_id"] is None
+        # The line's key (the oldest unread session message's time) is untouched, and still ahead of young's.
+        # Both modes: Postgres stamps messages with its own clock, the fake store with the test clock.
+        assert msg(turns)["created_at"] == stamped < msg((await state(w, young))[1])["created_at"]
+        if mode == "fake":
+            # Only where message times and the loop's clock agree: on Postgres the test clock runs ahead of the
+            # database's, so young is already due in the failing tick and starts its own round there.
+            w.clock.to_next_hour()
+            tick = await w.loop.tick()
+            assert w.durable.submits[-1]["thread_ids"] == [old] and tick["left_held"] == [young]
 
     run(mode, monkeypatch, scenario, prompt_max_chars=9300, max_concurrent=1)
 

@@ -145,6 +145,11 @@ TemporalSourceKind = Literal[
     "day_letter",
     # one Prime choice the personality loop folded (personality_evidence, lane prime)
     "personality_choice",
+    # Act consequence bets Patch 2 (#3953): one goal episode that got its verdict (field_goal_episode: completed /
+    # failed / void, with the target's failure discount after it). Experience only (no arc folds it).
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first goal_episode event.
+    "goal_episode",
 ]
 
 ArcKind = Literal[
@@ -568,6 +573,36 @@ NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3
 NOW_RELATED_REFS_CAP = 8
 NOW_HELD_REFS_CAP = 4
+NOW_MAX_HELD_REFS = 12  # refs a reader may pass as held= (Prime: 3 slots x event_ref, arc, concern id; with room)
+
+# An experience_use row's ``citing_ref`` is the citing run's own output ref. A cite CODE wrote (not the reader's
+# model) appends a mark and what it came through: "<run ref>|seed:<seed ref>" (reverie, #4090: a shown row the
+# server matched by exact id to a ref the accepted question names). The one definition: the writer
+# (services/orion-thought/app/reverie.py) and every reader (output_used, Prime hunger, coverage, dig organs, the
+# sky trail, Inner Sky) use these, never the literal.
+SEED_CITE_MARK = "|seed:"
+
+
+def seed_citing_ref(run_ref: str, seed_ref: str) -> str:
+    """The citing_ref of a code-written seed cite."""
+    return f"{run_ref}{SEED_CITE_MARK}{seed_ref}"
+
+
+def split_citing_ref(citing_ref: str) -> tuple[str, str | None]:
+    """(the run ref, the seed ref when code wrote this cite via seed, else None)."""
+    run_ref, sep, seed = str(citing_ref or "").partition(SEED_CITE_MARK)
+    return (run_ref, seed or None) if sep else (run_ref, None)
+
+
+def sql_not_seed_cite(column: str) -> str:
+    """SQL condition: the experience_use row in ``column`` (its citing_ref) is not a code-written seed cite."""
+    return f"position('{SEED_CITE_MARK}' IN {column}) = 0"
+
+
+def sql_model_cite(column: str) -> str:
+    """SQL condition: the citing_ref in ``column`` carries none of CODE_CITE_MARKS (no code-expanded cite: neither a
+    reverie seed cite nor a stance arc cite). CODE_CITE_MARKS is defined after ARC_CITE_MARK, below."""
+    return " AND ".join(f"position('{m}' IN {column}) = 0" for m in CODE_CITE_MARKS)
 
 
 class TemporalNowItemV1(_Forbid):
@@ -626,7 +661,8 @@ class ExperienceCitesV1(_Forbid):
     posts once its model call ran, never for a read the model never saw."""
 
     shown_id: str = Field(min_length=1)
-    citing_ref: str = Field(min_length=1, max_length=300)  # the citing run's own output ref
+    # The citing run's own output ref; a code-written cite adds SEED_CITE_MARK and the ref it came through.
+    citing_ref: str = Field(min_length=1, max_length=300)
     cites: list[str] = Field(default_factory=list, max_length=32)  # event ids, bare or "experience:<id>"
 
 
@@ -663,6 +699,10 @@ ARC_USE_MAX_ARCS = 16  # the cue shows at most 7 arcs (60-day max); 16 is a safe
 # them): an arc read's run ref starts with ARC_RUN_REF_PREFIX, and an arc use's citing_ref holds ARC_CITE_MARK.
 ARC_RUN_REF_PREFIX = "thought_decision:"
 ARC_CITE_MARK = "|arc:"
+# Every mark of a code-expanded cite (one a reader's model did not name one by one): reverie's seed cites (#4090) and the
+# chat stance's arc-spread cites (#4097). A new kind adds its mark HERE; sql_model_cite (Prime hunger, output_used)
+# then excludes it too. The coverage rate keeps arc cites (#4097) and leaves out seed cites; one rule for both is #4186.
+CODE_CITE_MARKS: tuple[str, ...] = (SEED_CITE_MARK, ARC_CITE_MARK)
 
 
 def _bare_arc_id(value: Any) -> str:

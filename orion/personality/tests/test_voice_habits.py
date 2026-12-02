@@ -95,13 +95,46 @@ def test_confusion_and_bar_boundaries() -> None:
     assert (MIN_PRECISION, MIN_RECALL) == (0.8, 0.6)
 
 
+def _good_record(**over):
+    rec = {
+        "tp": 30, "fp": 1, "fn": 3, "tn": 26, "passes": False,
+        "detector_fingerprint": vh.HABITS_BY_NAME["contrast_not"].fingerprint,
+        "labeled_habits": ["contrast_not"],
+        "definition_sha256": vh.definition_sha(["contrast_not"]),
+    }
+    rec.update(over)
+    return {"habits": {"contrast_not": rec}}
+
+
 def test_cleared_habits_recompute_from_counts_not_flag() -> None:
-    forged = {"habits": {"contrast_not": {"tp": 1, "fp": 9, "fn": 0, "tn": 0, "passes": True}}}
-    assert cleared_habit_names(forged) == ()
-    good = {"habits": {"contrast_not": {"tp": 30, "fp": 1, "fn": 3, "tn": 26, "passes": False}}}
-    assert cleared_habit_names(good) == ("contrast_not",)
+    assert cleared_habit_names(_good_record()) == ("contrast_not",)  # stored passes=False ignored
+    assert cleared_habit_names(_good_record(tp=1, fp=59, passes=True)) == ()
     assert cleared_habit_names({}) == ()
-    assert cleared_habit_names({"habits": {"contrast_not": {"tp": "x"}}}) == ()
+    assert cleared_habit_names(_good_record(tp="x")) == ()
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"tp": 1, "fp": 0, "fn": 0, "tn": 0},  # tiny sample
+        {"tp": 40, "fp": -1, "fn": 0, "tn": 21},  # forged negative count
+        {"tp": 30.0},  # not an int
+        {"detector_fingerprint": "0" * 16},  # detector changed since the check
+        {"definition_sha256": "0" * 64},  # definition changed since labeling
+        {"labeled_habits": ["contrast_not", "affirm_opener"]},  # unknown habit in the round
+        {"labeled_habits": []},
+    ],
+)
+def test_stale_or_forged_records_do_not_clear(over) -> None:
+    assert cleared_habit_names(_good_record(**over)) == ()
+
+
+def test_fingerprint_follows_the_detector_pattern() -> None:
+    from orion.personality.tone_dials import _CONTRAST_NOT_RE
+
+    expected = vh._fingerprint("contrast_not", "v1", _CONTRAST_NOT_RE.pattern, str(int(_CONTRAST_NOT_RE.flags)))
+    assert vh.HABITS_BY_NAME["contrast_not"].fingerprint == expected
+    assert vh._fingerprint("contrast_not", "v1", _CONTRAST_NOT_RE.pattern + "x", "2") != expected
 
 
 def _strings(obj, path=""):
@@ -116,21 +149,28 @@ def _strings(obj, path=""):
 
 
 def test_committed_quality_record_is_consistent_and_aggregates_only() -> None:
+    """Gate: fails when the detector or a definition changes after the committed check, so the
+    check is re-run (with fresh blind labels if the definition changed) before Orion sees the rate."""
     record = load_quality()
     if not record:
         pytest.skip("no committed voice_habits_quality.json yet")
-    for name, counts in record["habits"].items():
+    assert record["bar"] == {"precision": MIN_PRECISION, "recall": MIN_RECALL}
+    for name, rec in record["habits"].items():
         assert name in HABIT_NAMES
-        c = Confusion(tp=counts["tp"], fp=counts["fp"], fn=counts["fn"], tn=counts["tn"])
-        assert counts["passes"] is c.passes()
-        assert counts["precision"] == c.precision and counts["recall"] == c.recall
-    assert record["sample"]["n"] == sum(
-        record["habits"][HABIT_NAMES[0]][k] for k in ("tp", "fp", "fn", "tn")
-    ) + record["unmeasurable_or_missing"]
-    # No reply text: the only long string allowed is the sample's selection rule.
+        c = Confusion(tp=rec["tp"], fp=rec["fp"], fn=rec["fn"], tn=rec["tn"])
+        assert rec["passes"] is c.passes()
+        assert rec["precision"] == c.precision and rec["recall"] == c.recall
+        assert rec["sample"]["n"] == c.tp + c.fp + c.fn + c.tn + rec["unmeasurable_or_missing"]
+        assert len(rec["sample"]["sample_sha256"]) == 64
+        assert rec["detector_fingerprint"] == vh.HABITS_BY_NAME[name].fingerprint, (
+            f"{name}: detector changed since the committed check; re-run check_voice_habit_labels.py check"
+        )
+        assert rec["definition_sha256"] == vh.definition_sha(rec["labeled_habits"]), (
+            f"{name}: definition changed since labeling; a new blind labeling round is needed"
+        )
+    # No reply text: the only long strings allowed are the sample's selection rule.
     for path, value in _strings(record):
-        if path == ".sample.rule":
+        if path.endswith(".sample.rule"):
             continue
         assert len(value) <= 64, f"{path} holds {len(value)} chars of text"
-    assert len(record["sample"]["sample_sha256"]) == 64
     json.dumps(record)

@@ -90,7 +90,7 @@ def private_root(tmp_path, monkeypatch):
         "b": "Plain reply with nothing special in it at all.",
         "c": "No, not yet. Later.",
     }
-    monkeypatch.setattr(cvl, "_texts", lambda ids: {i: texts[i] for i in ids if i in texts})
+    monkeypatch.setattr(cvl, "_texts", lambda ids, *window: {i: texts[i] for i in ids if i in texts})
     ids = ["a", "b", "c"]
     h = cvl.sample_hash(ids)
     sample = {"sample_hash": h, "rule": "test rule", "seed": 1, "ids": ids}
@@ -105,6 +105,7 @@ def private_root(tmp_path, monkeypatch):
 def _ns(**kw):
     import argparse
 
+    kw.setdefault("habits", None)
     return argparse.Namespace(**kw)
 
 
@@ -115,13 +116,19 @@ def test_freeze_then_check_writes_aggregates_only(private_root, capsys) -> None:
     assert "correlation_id `c`" in spot.read_text()  # least certain first
     assert oct(spot.stat().st_mode & 0o777) == "0o600"
     out = root / "quality.json"
+    out.write_text(json.dumps({"habits": {"other_habit": {"tp": 1}}}))  # another habit's record
     assert cvl.cmd_check(_ns(sample_hash=h, write_quality=str(out), host="testhost")) == 0
     rec = json.loads(out.read_text())
+    c = rec["habits"]["contrast_not"]
     # "No, not yet." is detected but labeled no: one false positive, by design visible.
-    assert rec["habits"]["contrast_not"] == {
+    assert {k: c[k] for k in ("tp", "fp", "fn", "tn", "precision", "recall", "passes")} == {
         "tp": 1, "fp": 1, "fn": 0, "tn": 1, "precision": 0.5, "recall": 1.0, "passes": False,
     }
-    assert rec["sample"]["sample_sha256"] == h and rec["checked_on_host"] == "testhost"
+    assert c["sample"]["sample_sha256"] == h and c["checked_on_host"] == "testhost"
+    assert c["labeled_habits"] == ["contrast_not"]
+    assert c["definition_sha256"] == cvl.definition_sha(["contrast_not"])
+    assert c["labels"]["juniper_spot_check"] == "pending"
+    assert rec["habits"]["other_habit"] == {"tp": 1}  # merged, not overwritten
     blob = json.dumps(rec)
     assert "choice" not in blob and "Plain reply" not in blob
 
@@ -155,14 +162,93 @@ def test_first_detector_run_is_kept() -> None:
     assert not cvl.labels_frozen_before("2026-12-02T12:00:00+00:00", "2026-12-02T11:00:00+00:00")
 
 
+def test_check_without_frozen_labels_refuses_and_records_no_run(private_root) -> None:
+    _, h, _ = private_root
+    with pytest.raises(SystemExit, match="no frozen labels"):
+        cvl.cmd_check(_ns(sample_hash=h, write_quality=None, host="h"))
+    assert cvl.first_detector_run(h) is None
+
+
+def test_show_prints_definitions_and_text_but_no_detector_output(private_root, capsys, monkeypatch) -> None:
+    _, h, _ = private_root
+    calls = []
+    monkeypatch.setattr(cvl, "measure_voice_habits", lambda *a, **k: calls.append(1))
+    assert cvl.cmd_show(_ns(sample_hash=h, part="1/1")) == 0
+    out = capsys.readouterr().out
+    assert "contrast_not:" in out and "That is a choice, not a rule." in out
+    assert calls == [] and "True" not in out and "False" not in out
+    assert cvl.first_detector_run(h) is None
+
+
+@pytest.mark.parametrize("part", ["0/3", "4/3", "1/9", "x"])
+def test_show_rejects_bad_part(private_root, part) -> None:
+    _, h, _ = private_root
+    with pytest.raises(SystemExit):
+        cvl.cmd_show(_ns(sample_hash=h, part=part))
+
+
+def test_spot_check_flips_disagreed_labels(private_root) -> None:
+    _, h, labels_file = private_root
+    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
+    # Least certain first: c (0.4), b (0.9), a (0.95). Juniper disagrees with item 1 (c).
+    assert cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=False, disagree="1")) == 0
+    records = cvl.score(h, ["contrast_not"], host="h")
+    c = records["contrast_not"]
+    assert (c["tp"], c["fp"]) == (2, 0)  # c is now labeled yes, matching the detector
+    assert c["labels"]["juniper_spot_check"] == "agreed 2 of 3, 1 corrected"
+    with pytest.raises(SystemExit):
+        cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=True, disagree="1"))
+    with pytest.raises(SystemExit):
+        cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=False, disagree="9"))
+
+
+def test_check_refuses_habits_the_round_did_not_label(private_root, monkeypatch) -> None:
+    _, h, labels_file = private_root
+    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
+    meta, rows = cvl.load_labels(h)
+    monkeypatch.setattr(cvl, "load_labels", lambda _h: ({**meta, "habits": []}, rows))
+    with pytest.raises(SystemExit, match="not labeled for"):
+        cvl.score(h, ["contrast_not"], host="h", record_run=False)
+
+
+def test_check_refuses_when_definitions_changed(private_root, monkeypatch) -> None:
+    _, h, labels_file = private_root
+    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
+    monkeypatch.setattr(cvl, "definition_sha", lambda names: "changed")
+    with pytest.raises(SystemExit, match="definitions changed"):
+        cvl.score(h, ["contrast_not"], host="h", record_run=False)
+
+
+def test_private_paths_inside_a_git_tree_are_refused(tmp_path, monkeypatch) -> None:
+    (tmp_path / ".git").mkdir()
+    monkeypatch.setenv("ORION_EVALS_DIR", str(tmp_path / "evals"))
+    with pytest.raises(SystemExit, match="inside a git tree"):
+        cvl.eval_root()
+
+
+def test_merge_quality_keeps_other_habits() -> None:
+    merged = cvl.merge_quality({"habits": {"a": {"tp": 1}, "b": {"tp": 2}}}, {"b": {"tp": 3}})
+    assert merged["habits"] == {"a": {"tp": 1}, "b": {"tp": 3}}
+    assert merged["bar"] == {"precision": 0.8, "recall": 0.6}
+
+
 def test_private_fixture_reproduces_committed_counts() -> None:
-    """Runs only on the host that holds the private label fixture; skips (and says so) in CI."""
+    """Re-scores the private fixture (no detector run recorded) and compares the four counts.
+    Runs only on the host that holds the fixture and can reach the database; skips in CI."""
     record = load_quality()
     if not record:
         pytest.skip("no committed voice_habits_quality.json")
-    h = record["sample"]["sample_sha256"]
-    if not cvl._labels_path(h).exists():
-        pytest.skip(f"private label fixture for {h[:12]} is not on this host (expected in CI)")
-    meta, labels = cvl.load_labels(h)
-    assert meta["finished_at"] == record["labels"]["finished_at"]
-    assert len(labels) == record["sample"]["n"]
+    for name, committed in record["habits"].items():
+        h = committed["sample"]["sample_sha256"]
+        try:
+            present = cvl._labels_path(h).exists()
+        except SystemExit:
+            present = False
+        if not present:
+            pytest.skip(f"private label fixture for {h[:12]} is not on this host (expected in CI)")
+        try:
+            fresh = cvl.score(h, [name], host=committed["checked_on_host"], record_run=False)[name]
+        except SystemExit as exc:
+            pytest.skip(f"database not reachable here: {exc}")
+        for key in ("tp", "fp", "fn", "tn", "detector_fingerprint", "definition_sha256"):
+            assert fresh[key] == committed[key], key

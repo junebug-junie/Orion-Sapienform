@@ -95,6 +95,7 @@ LEFT JOIN LATERAL (
 ) m ON true
 WHERE h.created_at >= (now() AT TIME ZONE 'utc') - make_interval(days => %s)
   AND coalesce(btrim(h.response), '') <> ''
+ORDER BY h.created_at DESC
 """
 
 SQL_FEEDBACK = """
@@ -265,6 +266,7 @@ def _pooled_per_100(count: int, words: int) -> float:
 
 
 VOICE_SOURCE = "hub_orion"
+SYNTHETIC_MODEL = "<synthetic>"
 
 
 def voice_habits_by_week(
@@ -275,9 +277,11 @@ def voice_habits_by_week(
     today: Optional[date] = None,
 ) -> Dict[str, List[Dict[str, Any]]]:
     """Per ISO week: ``voice_rates`` over Orion's Hub replies (``source='hub_orion'``) longer than
-    ``min_chars`` raw characters, one reply per ``correlation_id`` (the first seen). Group ``all``
-    pools every model; one ``model:<served_model>`` group per model that served the reply
-    (``model:<synthetic>`` and the no-sighting group are reported, never hidden). Pure."""
+    ``min_chars`` raw characters, one reply per ``correlation_id`` (the newest: ``SQL_HISTORY`` is
+    ordered newest first). One ``model:<served_model>`` group per model that served the reply.
+    Group ``all`` pools the real models only: ``<synthetic>`` (the CLI's own made-up message) and
+    replies with no finalize model are left out of it and reported in their own groups (spec rev 4).
+    Pure."""
     seen: set = set()
     texts: Dict[str, Dict[date, List[str]]] = {"all": {}}
     for row in history:
@@ -295,7 +299,10 @@ def voice_habits_by_week(
         if week is None:
             continue
         model = (row.get("served_model") or "").strip() or UNKNOWN_MODEL
-        for group in ("all", "model:" + model):
+        groups = ["model:" + model]
+        if model not in (UNKNOWN_MODEL, SYNTHETIC_MODEL):
+            groups.append("all")
+        for group in groups:
             texts.setdefault(group, {}).setdefault(week, []).append(response)
     out: Dict[str, List[Dict[str, Any]]] = {}
     for group in ["all"] + sorted(g for g in texts if g != "all"):

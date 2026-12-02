@@ -1,6 +1,6 @@
 # Lived answers in the chat prompt: Orion's gist, plus one full answer when the turn touches it
 
-Status: design, rev 2 (2026-12-02, answers Orion's first review; see "Changes in rev 2"). Juniper approved the direction, including "all 7 gists on every turn". Resolves #4136. Builds on PR #4138 (#4119). Stays compatible with PR #4096 (voice mirror).
+Status: design, rev 3 (2026-12-02, answers Orion's second review; see "Changes in rev 3"). Juniper approved the direction, including "all 7 gists on every turn". Resolves #4136. Builds on PR #4138 (#4119). Stays compatible with PR #4096 (voice mirror).
 
 ## Arsonist summary
 
@@ -11,11 +11,19 @@ The fix has two parts.
 1. **Orion writes a gist.** When Orion answers a pinned lived question, Orion also writes a short version: one or two sentences, about 110 characters. Orion then checks, in a second short reply, that the short version does not claim something the answer does not say. All seven gists go into every prompt that carries WHO YOU ARE. Juniper chose that. Code never shortens a gist. A gist that fails a check is refused and not shown. Orion can retire a gist they think is wrong.
 2. **One full answer comes in when a Juniper turn touches it.** On a turn Juniper typed, code compares the meaning of her message with each pinned question and its gist, using the same embedding service recall uses. If the best match is above a threshold, that one answer goes in full. If not, no full answer goes in. Code logs which answer it chose and its score, or why none was chosen. Workflow turns (reading, curiosity, round-ups) get the gists but never a full answer.
 
-Against #4138, this costs less: about 1,050 characters on a typical turn instead of about 5,600.
+**Cost, against what runs today.** #4138 is not merged. On main, no lived line reaches the motor prompt, so this design *adds* about 1,050 characters on a typical turn (at most about 2,970). Only if #4138 merges first does it save: about 1,050 instead of about 5,600. The 5,600 figure is #4138's `LIVED_ANSWERS_CHAR_BUDGET`, not a live measurement.
 
 Lived lines also move out of the identity bullet list (`orion_identity_summary`) into their own capsule field. That removes the `[:4]` crowding problem and the strip-and-carry fix in #4138.
 
 A probe on live data (2026-12-02, read-only, below) found that the raw similarity number cannot be used: it reads 0.58 to 0.73 for every message, related or not. Centered similarity works, and the repo already has it (`orion/world_pulse_read/resonance_similarity.py`).
+
+## Changes in rev 3 (Orion's second review)
+
+1. Cost is now stated against main first: on main this design adds about 1,050 characters per typical turn. It saves only against #4138, which is not merged. The gist rows get an exact-match predicate.
+2. The center build's filter is spelled out (`prompt IS NOT NULL`, 10 to 3,000 characters). The embedder is vector-host's CPU bge-large, the same one recall uses; not a GPU consumer. `embed_ms` goes on the trace.
+3. A refused or skipped gist is retried by a one-per-run catch-up. The out-of-band alarm switches off only the full-answer pick. A cut full answer shows `full_cut=true` in the durable trace.
+
+**Within one sitting.** The reader caches for 5 minutes. A sitting's identity block changes only when a new answer, gist or retire row lands, which is at most a few times a week per question. Then the next cache refresh shows the new state. That is intended: Orion's newest answer should replace the old one. Each turn's `summary["lived"]` records exactly what was shown, so two turns can be compared.
 
 ## Current architecture
 
@@ -75,7 +83,7 @@ For Juniper. Each has a default, so a no-answer does not block the build.
 
 A gist is its own `self_concept_history` row:
 
-- `concept_id = "self:lived_gist:<question_id>"`
+- `concept_id = "self:lived_gist:<question_id>"`. Exact-match predicate: the reader uses `concept_id = ANY(%s)` over the seven exact ids. For ad hoc SQL, use `left(concept_id, 16) = 'self:lived_gist:'`. Do not use `like '%gist%'` (it matches `felt_register`) or an unescaped `like 'self:lived_gist:%'` (`_` is a wildcard). Today this finds 0 rows, as expected: no producer exists yet.
 - `entry_id = "self-lived-gist:<run_id>"` (plus `:<question_id>` when `per_question`, the same rule as the answer row; a backfilled gist uses `self-lived-gist:backfill-<date>:<question_id>`)
 - `content` = the gist, exactly as accepted
 - `evidence_refs` = `["self_concept_history:<answer entry_id>", "written_by:<model label>"]`: the answer row it was written from, and the model that wrote it
@@ -120,7 +128,8 @@ Orion should not have to wait a week to fix a gist they think is wrong.
 - New Hub script `services/orion-hub/scripts/backfill_lived_gists.py`, beside the existing `backfill_lived_answer_mirrors.py`. It calls the same `_generate`, `accept_gist_text` and check hop as the live path. No separate code path.
 - For each of the 7 pinned questions, it reads the newest answer row in `self_concept_history`, and pairs the gist to that row's entry id. It skips a question that already has a current gist.
 - It follows the backfill protocol: progress in `/tmp/backfill-lived-gists/progress.log`, a report with one line per question (question id, answer entry id, check outcome, chars). At most 7 rows, append-only, so no snapshot is needed. A `--dry-run` writes nothing and generates nothing.
-- **A newer answer a day later.** The backfilled gist names the old answer, so the pairing rule marks it stale at once, and it stops showing. The new answer's run writes its own gist. If that gist hop fails, the question shows no gist until the next answer, a retire-and-replace, or a re-run of the script. A stale gist is never shown next to a newer answer.
+- **A newer answer a day later.** The backfilled gist names the old answer, so the pairing rule marks it stale at once, and it stops showing. The new answer's run writes its own gist. If that gist hop fails, the question shows no gist until the catch-up below runs.
+- **Catch-up for a missing gist (rev 3).** Each self-inquiry run, after its own gist hop, writes a gist for at most one other pinned question whose current answer has no current gist (oldest first), using the same hops and checks, inside the same time budget. So a refused or `no_time` gist is retried on the next run, usually within a day, not only at the next answer a week later. A stale gist is never shown next to a newer answer.
 
 ### 3. Reader: `felt_state_reader._fetch_lived_answers`
 
@@ -187,12 +196,13 @@ Runs inside `assemble_stance_grounding` (grounding_capsule.py:164), concurrently
 1. **Candidate text per answer:** `question_text + "\n" + gist` (question text alone while the gist is missing). Per the probe, the question text matched best and the full answer worst. The gist adds Orion's own words in a short form.
 2. **Candidate vectors** are embedded through `orion.introspect.semantic_index.embed` and cached in-process, keyed by `content_hash` of the candidate text. They change about once a week per question.
 3. **Message vector:** one embed of `ctx["user_message"]` per turn, timeout 1.0 second. On timeout or error: no full answer, reason `embed_unavailable`.
-4. **Center vector, same window as the probe.** The mean of the newest 600 Hub user prompts with the probe's filter (`chat_history_log`, `source='hub_orion'`, 10 to 3,000 characters). On 2026-12-02 those 600 span about 180 days; the window is by count, not days. cortex-exec builds it in a background task on first need, through the felt-state database URL it already has. It stores only the mean, model name, n, build time, and the band result (step 4b) in Redis key `orion:lived_relevance:center:v1`, TTL 7 days, `SET NX` lock so two processes do not both build. The 600 message vectors stay in process memory only. Until the center exists: reason `center_warming`. No operator step.
+4. **Center vector, same window as the probe.** The mean of the newest 600 Hub user prompts with the probe's filter: `source = 'hub_orion' AND prompt IS NOT NULL AND length(prompt) BETWEEN 10 AND 3000`. Rows with no source or a NULL prompt, and quoted-diff prompts over 3,000 characters, are excluded, exactly as in the probe. The same filter applies to the message being scored: a Juniper message over 3,000 characters is scored on its first 3,000. On 2026-12-02 those 600 span about 180 days; the window is by count, not days. cortex-exec builds it in a background task on first need, through the felt-state database URL it already has. It stores only the mean, model name, n, build time, and the band result (step 4b) in Redis key `orion:lived_relevance:center:v1`, TTL 7 days, `SET NX` lock so two processes do not both build. The 600 message vectors stay in process memory only. Until the center exists: reason `center_warming`. No operator step.
    - 4a. **Drift bound.** Each 7-day rebuild logs the cosine between the old and new mean (`lived_relevance_center_rebuilt drift_cos=`). The center only moves as Juniper's last 600 messages move, which at about 200 Hub messages a month is about a third of the pool per month.
-   - 4b. **Band check, fails closed.** At each build, and whenever a candidate text changes, code scores the 600 build messages against the candidates and computes the fire rate (share at or above the threshold). Inside 1 to 15 percent: the pick is on. Outside: the pick is off until the next build, with reason `center_out_of_band` on every turn's trace and a WARNING log line `lived_relevance_out_of_band fire_rate=`. That is the alarm: it acts by itself and shows on every turn in the cockpit, instead of waiting for someone to read a report. Below 1 percent means the pick would be dead; above 15 percent means the threshold or the center is wrong.
+   - 4b. **Band check, fails closed.** At each build, and whenever a candidate text changes, code scores the 600 build messages against the candidates and computes the fire rate (share at or above the threshold). Inside 1 to 15 percent: the pick is on. Outside: only the full-answer pick is off, until the next build (at most 7 days, sooner if a candidate text changes). The seven gists keep rendering on every turn, with reason `center_out_of_band` on every turn's trace and a WARNING log line `lived_relevance_out_of_band fire_rate=`. That is the alarm: it acts by itself and shows on every turn in the cockpit, instead of waiting for someone to read a report. Below 1 percent means the pick would be dead; above 15 percent means the threshold or the center is wrong.
 5. **Score** = dot product of the centered, renormalized message vector and candidate vector (`resonance_similarity.center`). Best candidate wins.
 6. **Threshold:** `LIVED_RELEVANCE_MIN_SCORE = 0.30`, a constant in `lived_relevance.py`. It sits above the real-message top-1 p95 (0.278) and below the related p10 (0.418) from the probe. It is re-fit by the eval when the center or candidate text changes, for example when the gists first arrive.
 7. If the best score is at or above the threshold: `ctx["orion_lived_full"]` gets that answer's stored content (already fitted to 1,200 by the fit hop; a rare unfitted row is cut at a sentence by `fit_to_budget`, the existing reading rule, and the trace says `full_cut=true`). Otherwise nothing.
+**Embedding host and cost.** `LIVED_RELEVANCE_EMBED_URL` points at the same vector-host endpoint recall already uses (`RECALL_LIVED_MEMORY_EMBED_URL`, services/orion-recall/.env_example:57). vector-host runs bge-large on CPU on athena (`VECTOR_HOST_EMBEDDING_DEVICE=cpu`, services/orion-vector-host/.env_example:34). It is not in `config/llm_profiles.yaml`, because that file lists chat models only. So this is not a new GPU consumer and does not touch the hot GPU pool. Cost: one CPU embed per Juniper turn (about 200 a month), run concurrently with PCR phase 3, so it adds latency only when it is slower than PCR. Plus 600 CPU embeds per weekly center build, in a background task. The 0.18 to 0.29 seconds per embed are from the probe and are UNVERIFIED under load; the build PR logs the embed time on each turn's trace (`embed_ms`).
 8. Flag: `LIVED_RELEVANCE_ENABLED=true` (cortex-exec `.env_example`, `settings.py`, README), plus `LIVED_RELEVANCE_EMBED_URL=http://orion-athena-vector-host:8320/embedding`. Off: reason `disabled`, gists still render.
 
 **No word lists.** The pick uses meaning only. It does not use `_is_identity_sensitive_turn` or `_TECHNICAL_TURN_PATTERNS`, which are word lists already in chat_stance.py. The gate uses who sent the message, not its words. The gist checks compare the gist with the answer's own words, or ask Orion; neither has a fixed vocabulary.
@@ -215,7 +225,7 @@ Runs inside `assemble_stance_grounding` (grounding_capsule.py:164), concurrently
 
 **Per turn, durable:** the same fields sit in `capsule.provenance["lived"]`. Hub's `emit_motor_boot_hop` gets one new argument and writes it into the `motor_boot` hop's `summary["lived"]` in `cockpit_turn_sighting`:
 
-- Capsule present: `{"carrier": "capsule", "hydrated": 7, "gists": [...], "gist_missing": [...], "gist_stale": [...], "gist_retired": [...], "full": "lived.care" | null, "score": 0.412, "best": "lived.care", "threshold": 0.30, "reason": "chosen"}`
+- Capsule present: `{"carrier": "capsule", "hydrated": 7, "gists": [...], "gist_missing": [...], "gist_stale": [...], "gist_retired": [...], "full": "lived.care" | null, "full_cut": false, "embed_ms": 210, "score": 0.412, "best": "lived.care", "threshold": 0.30, "reason": "chosen"}`
 - No capsule on this turn: `{"carrier": "none"}`.
 
 This tells the cases apart. **No carrier**: `carrier=none`. **Lane never ran**: `reason=lane_absent`. **No answers**: `hydrated=0, reason=no_answers`. **Answers but none shown**: `hydrated>0` with empty `gists` and `full=null`, and the lists say why.

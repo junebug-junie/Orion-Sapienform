@@ -83,6 +83,13 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "(orion/memory/pages/origin.py); hydrated by the felt-state reader.",
         ),
         _entry(
+            "orion_voice_note",
+            "memory_recall",
+            "Latest self:lived:lived.voice row from self_concept_history: Orion's own voice note "
+            "(how I choose to sound), written in a self-inquiry run after a readout of their reply "
+            "habits; hydrated by the felt-state reader (voice mirror).",
+        ),
+        _entry(
             "orion_core_page_lately",
             "memory_recall",
             "Latest page:lately row from self_concept_history: Orion's own page 'what has mattered "

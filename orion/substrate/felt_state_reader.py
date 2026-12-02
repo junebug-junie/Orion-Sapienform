@@ -173,6 +173,23 @@ _LANES: tuple[LaneSpec, ...] = (
         where_sql="concept_id = 'page:lately' AND produced_by = 'core_page_fold'",
         cache_ttl_sec=300,
     ),
+    # Orion's voice note (voice mirror, docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md):
+    # the newest self:lived:lived.voice row Hub mirrored from a self-inquiry run. Rendered whole in WHO
+    # YOU ARE after page:origin (cortex-exec core_pages_for_ctx, VOICE_NOTE_RENDER_ENABLED). A note
+    # Orion has not renewed in 30 days drops out, so a stale note does not keep steering.
+    LaneSpec(
+        ctx_key="orion_voice_note",
+        table="self_concept_history",
+        payload_col=(
+            "json_build_object('entry_id', entry_id, 'concept_id', concept_id, 'content', content, "
+            "'version', version, 'evidence_refs', evidence_refs, 'created_at', created_at)"
+        ),
+        ts_col="created_at",
+        projection_id=None,
+        max_age_sec=30 * 86400,
+        where_sql="concept_id = 'self:lived:lived.voice' AND produced_by = 'curiosity_self_inquiry'",
+        cache_ttl_sec=300,
+    ),
     # Juniper's fixed anchor lines (orion/memory/pages/anchor.py, issue #3460): one hand-written
     # row, concept_id 'page:anchor', produced_by 'juniper_anchor' (a value no bus producer may
     # publish). Shown first in RELATIONSHIP, above page:juniper. It never goes stale: the bound

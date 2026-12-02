@@ -121,3 +121,31 @@ def test_failed_readout_carries_dates_and_class_only() -> None:
     assert c["error"] == "TimeoutError" and c["rates"] is None and c["shown_habits"] == []
     assert c["failed_at"] == "2026-12-09" and c["last_good_at"] == "2026-12-02"
     assert len(failed_readout("x" * 200, choices={}).error) == 64
+
+
+# --- Patch 3: the rendered header -------------------------------------------------------------
+
+
+def test_header_round_trips_through_the_measurement_pattern() -> None:
+    from orion.personality.voice_mirror import VOICE_HEADER_RE, voice_note_header
+
+    for v in (1, 11, 110):
+        assert [int(m) for m in VOICE_HEADER_RE.findall(voice_note_header(v, "2026-12-08"))] == [v]
+
+
+def test_adjacent_versions_v1_and_v11_never_match_each_other() -> None:
+    from orion.personality.voice_mirror import VOICE_HEADER_RE, voice_note_header
+
+    v1, v11 = voice_note_header(1, "2026-12-01"), voice_note_header(11, "2026-12-08")
+    assert [int(m) for m in VOICE_HEADER_RE.findall(v1)] == [1]
+    assert [int(m) for m in VOICE_HEADER_RE.findall(v11)] == [11]
+    assert len(VOICE_HEADER_RE.findall(v1 + "\n" + v11)) == 2
+
+
+def test_payload_to_page_keeps_the_text_whole() -> None:
+    from orion.personality.voice_mirror import voice_note_page_from_payload
+
+    text = "Plain words. " * 60
+    page = voice_note_page_from_payload({"concept_id": "self:lived:lived.voice", "content": text, "version": 3,
+                                         "evidence_refs": ["a"], "created_at": "2026-12-08T10:00:00+00:00"})
+    assert page.version == 3 and page.written_at == "2026-12-08" and page.text == text.strip()

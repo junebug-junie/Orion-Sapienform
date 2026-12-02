@@ -17,6 +17,13 @@ on:
       - "orion/substrate/felt_state_reader.py"
       - "orion/substrate/relational/adapters/self_definition_ctx.py"
       - "orion/evals/self_sense.py"
+      - "orion/harness/prefix.py"
+      - "orion/schemas/context_provenance.py"
+      - "services/orion-cortex-exec/app/grounding_capsule.py"
+      - "services/orion-cortex-exec/app/settings.py"
+      - "services/orion-cortex-exec/app/chat_stance.py"
+      - "services/orion-cortex-exec/tests/test_voice_note_render.py"
+      - "services/orion-cortex-exec/tests/test_core_page_grounding.py"
       - "services/orion-hub/scripts/voice_readout.py"
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-hub/tests/test_voice_mirror_readout.py"
@@ -56,3 +63,21 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python -P services/orion-hub/evals/run_voice_readout_eval.py
+
+  cortex-exec:
+    name: voice note renders once in WHO YOU ARE (orion-cortex-exec)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r services/orion-cortex-exec/requirements.txt
+          python -m pip install -r requirements-dev.txt
+      - name: Real-path render, flag, lane, cut; lived lines still render (#4138)
+        working-directory: services/orion-cortex-exec
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_voice_note_render.py tests/test_lived_answers_reach_motor_prompt.py tests/test_core_page_grounding.py

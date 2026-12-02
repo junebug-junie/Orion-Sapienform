@@ -12,17 +12,12 @@ Item 2 of docs/superpowers/specs/2026-07-13-felt-state-arc-roadmap-spec.md.
 Trains a shallow MLP autoencoder over flattened windows of a felt-state
 channel corpus. Artifacts: manifest.json, weights.npz, probes.json under
 --out. Dark deployment for this script itself -- disk-only, no bus publish
-of its own. **Not consumer-free, corrected 2026-09-02**: the functions in
-this module (`load_artifacts`, `score_windows`, etc.) are imported directly
-by `services/orion-field-digester/app/anomaly_scorer.py`, which feeds the
-Hub's main-page Cognitive EKG viz -- gated behind `FIELD_CHANNEL_ANOMALY_ENABLED`
-(default off). **Converged 2026-09-03**: that consumer now resolves the
-same `models_root` this script's own `promote` subcommand writes to, via
-the new `resolve_active_encoder_dir()` (reads `active.json`), rather than a
-separately-tracked directory -- plus live per-tick Postgres enrichment
-(`orion.mood_arc.corpus_enrichment.resolve_live_enrichment()`) for the
-channels its own in-process row-building alone can't produce. See
-`orion/mood_arc/README.md`'s "Status" note for the full chain and caveats.
+of its own. **No live consumer since 2026-12-02** (#4310): the
+orion-field-digester anomaly scorer that imported `load_artifacts`,
+`score_windows` and `resolve_active_encoder_dir` was retired, with its bus
+channel and every reader. This module stays as an offline CLI and library
+(orion-prediction's family_a imports `block_purged_temporal_split`). See
+`orion/mood_arc/docs/DESIGN.md`'s "Retired 2026-12-02" section.
 
 **Corpus-swap rework (2026-07-17).** This script originally trained against
 `mood_arc_corpus.v1` (`orion.schemas.telemetry.mood_arc.MoodArcCorpusRowV1`,

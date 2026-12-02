@@ -85,8 +85,8 @@ def replay_acts(view: SelfMonitorView, rows: Iterable[Mapping[str, Any]], *,
     jobs: dict[str, dict[str, dict[str, bool]]] = defaultdict(dict)
     for row in sorted(rows, key=lambda r: r["opened_at"]):
         actor, verb = str(row["actor"]), str(row["verb"])
-        # No signal, as the gate itself reads (gate.py docstring): replay mirrors the gate, not the grader.
-        faculty = act_faculty(actor, verb, str(row.get("object_ref") or ""))
+        # With the row's own signal, as the gate maps its ledger rows (gate.py docstring).
+        faculty = act_faculty(actor, verb, str(row.get("object_ref") or ""), row.get("signal_id"))
         if view.status(faculty) not in FAILING_STATUSES:
             continue
         opened = utc(row["opened_at"])
@@ -162,7 +162,8 @@ def main(argv: list[str] | None = None) -> int:
     engine = _engine(url)  # report's cached read-only engine (one per URL)
     with engine.connect() as conn:
         rows = [dict(r) for r in conn.execute(text(
-            "SELECT actor, verb, object_ref, test_before, opened_at, closed_at, outcome_value, outcome_note FROM grammar_acts "
+            "SELECT actor, verb, object_ref, test_before, opened_at, closed_at, outcome_value, outcome_note, signal_id "
+            "FROM grammar_acts "
             "WHERE opened_at >= :since AND opened_at IS NOT NULL"), {"since": now - timedelta(days=args.days)}).mappings()]
     acts = replay_acts(view, rows, probe_interval_sec=args.probe_interval_sec, same_job=not args.no_same_job)
     mints, _ = self_questions_for({}, view, now=now)

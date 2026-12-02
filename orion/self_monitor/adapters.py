@@ -107,14 +107,22 @@ def _float(value: Any) -> Optional[float]:
 # signal in it, so two families that open side by side blend into one reliability number (Patch C's series break
 # only separates a family that REPLACES another). A (actor, verb, signal) listed here gets its own faculty:
 # ``<faculty>.<name>``. Live 2026-12-01: a game line said to Juniper bets ``juniper_replied`` (~10% hit, her thumb
-# or reply), a line said to a guest or to nobody named bets ``artifact_produced`` (delivered, ~100%,
-# services/orion-hub/scripts/act_emit.py ``_line_act``). The Juniper lines keep ``act.hub.retro_commentary.say``
-# (most of its history, and the number that means something); delivered lines read as
-# ``act.hub.retro_commentary.say.delivered``. Keyed on the structured signal column, never on note text.
-# The act gate (gate.py) reads ledger rows without a signal, so for a listed doer it reads the unsplit faculty; no
-# gate caller gates hub.retro_commentary today (lines are paced by the attention market).
+# up or reply inside 5 minutes), a line said to a guest or to nobody named bets ``artifact_produced``
+# (services/orion-hub/scripts/act_emit.py ``_line_act``). The Juniper lines keep ``act.hub.retro_commentary.say``.
+# Keyed on the structured signal column, never on note text. The act gate (gate.py) maps each ledger row with its
+# own signal too, so the gate counts the same attempts the grade does.
 SIGNAL_FACULTY_NAMES: dict[tuple[str, str, str], str] = {
     ("hub.retro_commentary", "say", "artifact_produced"): "delivered",
+}
+
+# Split families that are receipts, not bets: the act is opened and closed 1 in the same step, before anything in
+# the world could answer, so it can never read a miss (Orion's review of #4137: live 30 days, all 19 delivered-line
+# acts closed by the producer 0.0 s after opening). Grading one would hand out a perfect record for nothing, the
+# reason Primitive 1 gives no adapter to prediction_exceedance. Their rows are Masked onto the doer's unsplit
+# faculty, so the count shows on its reasons.
+RECEIPT_SPLITS: dict[tuple[str, str, str], str] = {
+    ("hub.retro_commentary", "say", "artifact_produced"):
+        "lines to a guest or nobody named (closed as delivered when opened, so they cannot miss)",
 }
 
 
@@ -156,7 +164,7 @@ def act_outcome(row: Row) -> Optional[str]:
     return "upheld" if value >= 0.5 else "refuted"
 
 
-def grammar_act(row: Row) -> Optional[SettledBetV1]:
+def grammar_act(row: Row) -> Union[SettledBetV1, Masked, None]:
     closed = _aware(row.get("closed_at"))
     opened = _aware(row.get("opened_at"))
     if closed is None or opened is None:
@@ -172,6 +180,9 @@ def grammar_act(row: Row) -> Optional[SettledBetV1]:
     settled_by = "juniper" if source == "resolver" and row.get("signal_id") != "output_used" else "world"
     actor = str(row.get("actor") or "unknown")
     verb = str(row.get("verb") or "unknown")
+    receipt = RECEIPT_SPLITS.get((actor, verb, str(row.get("signal_id") or "")))
+    if receipt is not None:
+        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), receipt)
     return SettledBetV1(
         bet_id=f"grammar_acts:{row['act_id']}",
         faculty=act_faculty(actor, verb, str(row.get("object_ref") or ""), row.get("signal_id")),

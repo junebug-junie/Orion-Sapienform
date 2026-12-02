@@ -93,7 +93,9 @@ def first_line(exc: BaseException) -> str:
 def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter,
                masked: Optional[dict[tuple[str, str, str], list[int]]] = None) -> tuple[list[SettledBetV1], Optional[str]]:
     """Adapt one source's rows. Returns the bets and an error line when any row failed. ``masked``, when
-    given, gathers (source, faculty, why) -> [rows masked, rows read] for the rows the adapter left out on purpose."""
+    given, gathers (source, faculty, why) -> [rows masked, settled rows of that faculty] for the rows the adapter left
+    out on purpose. "Settled rows of that faculty" is its masked rows plus its bets, so a source that feeds many
+    faculties (grammar_acts) still reads "left out 13 of 157", not "of" every act in the window."""
     bets: list[SettledBetV1] = []
     mine: dict[tuple[str, str], int] = {}
     bad, total, example = 0, 0, ""
@@ -110,10 +112,11 @@ def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter,
         elif bet is not None:
             bets.append(bet)
     if masked is not None:
-        for key, n in mine.items():
-            got = masked.setdefault((name, *key), [0, 0])
+        for (faculty, why), n in mine.items():
+            of = sum(m for (f, _), m in mine.items() if f == faculty) + sum(1 for b in bets if b.faculty == faculty)
+            got = masked.setdefault((name, faculty, why), [0, 0])
             got[0] += n
-            got[1] += total
+            got[1] += of
     return bets, (f"{name}: adapter failed on {bad}/{total} rows, e.g. {example}" if bad else None)
 
 
@@ -149,7 +152,7 @@ def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, s
     """Put each masked count on its faculty's reasons (Orion's review of #4100: left-out rows are counted,
     never silent). A faculty with every row masked gets an empty record (status unknown) carrying the count:
     the source was read, so this is not a source error, and the held status drops as for any faculty with
-    no graded bets instead of freezing. "of M" counts the source's rows (one faculty per source today)."""
+    no graded bets instead of freezing. "of M" counts that faculty's settled rows (masked plus bets)."""
     notes: dict[str, list[tuple[str, str]]] = {}
     for (source, faculty, why), (n, total) in sorted(masked.items()):
         notes.setdefault(faculty, []).append((source, f"left out {n} of {total} settled rows: {why}"))

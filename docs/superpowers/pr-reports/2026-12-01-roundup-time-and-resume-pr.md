@@ -30,7 +30,8 @@ Hub's round-up loop (`services/orion-hub/scripts/session_roundup_loop.py`) submi
 
 - `services/orion-hub/scripts/curiosity_investigation.py`: send `harness_finalize_reserve_sec`; carry `partial_draft` on a failed turn.
 - `services/orion-durable-runs/app/harness_smoke_graph.py`, `app/harness_step.py`: carry cut-short work and drafts, keep last draft, re-send on Hub restart.
-- `orion/schemas/session_roundup_run.py`: `timeout_sec` cap 3600 -> 7200; `is_session_roundup_session_id`.
+- `orion/schemas/session_roundup_run.py`: `timeout_sec` cap 3600 -> 7200.
+- `orion/schemas/thought.py` `StanceReactRequestV1`, `orion/mind/v1.py` `MindRunRequestV1`, orion-mind `MindLLMRequestContext`: `background_metacog: bool = True`. Hub sets it False on round-up turns; Mind skips the unheld metacog trigger when False (Orion review r1, Q9: an explicit field, not a session-id prefix).
 - `orion/session_threads/core.py`: first fit, time line, carried block, carry pointers, recon, overdue text.
 - `services/orion-hub/scripts/session_roundup_loop.py`: carry pointer, resume, diff refresh, recon, Hub overdue line.
 - `services/orion-hub/scripts/session_pr_backfill.py`: `GitHubPrReader.head_sha`.
@@ -44,7 +45,7 @@ Hub's round-up loop (`services/orion-hub/scripts/session_roundup_loop.py`) submi
 
 ## Schema / bus / API changes
 
-- Added: `is_session_roundup_session_id` helper. Hub turn debug `partial_draft` on a failed turn (in-process dict, not a schema). Hub line meta `carry_run_id`, `recon_overdue`; Orion turn meta `resumed_from` (JSONB, no migration).
+- Added: `background_metacog` field (three schemas above; every model ignores unknown fields, deploy mind, thought, hub back to back). Hub turn debug `partial_draft` on a failed turn (in-process dict, not a schema). Hub line meta `carry_run_id`, `recon_overdue`; Orion turn meta `resumed_from` (JSONB, no migration).
 - Removed: none. Renamed: none.
 - Behavior changed: `SessionRoundupBriefV1.timeout_sec` upper bound 3600 -> 7200.
 - Compatibility notes: consumer-first. Deploy orion-durable-runs before Hub sends a brief above 3600. The live Hub `.env` is deliberately NOT changed yet (see Env).
@@ -167,7 +168,17 @@ Then merge the follow-up (`chore/roundup-one-hour`: 4320 / 18000), sync the live
 - Severity: low. Concern: a pool recall mid-turn (borrowed seat, gpu2 drain, urgent work) still loses the in-flight work; only cut-short/timeout work is carried.
 - Postgres-mode loop tests did not run locally (no test DB); CI runs them.
 - UNVERIFIED until deploy: every live claim (finalize reserve in production, gh in containers, diff refresh, carry, recon line, no gpu3 grants).
-- Issues: fixes #4126, #4127, #4113 (round-up part: gh in Orion's containers), #4021, #3666, #4131. Opened: verify-live seat-wait comparison (see PR comments).
+- Issues: fixes #4126, #4127, #4113 (round-up part: gh in Orion's containers), #4021, #3666, #4131. Opened: verify-live seat-wait comparison (see PR comments); #4171 (needs-juniper: Orion's read role on its round-up tables + a per-round record).
+
+## Orion review round 1 (thread ccd0398781bc)
+
+- Q1: carried text is labelled unfinished working notes, not findings; Orion re-checks claims (no "do not redo").
+- Q2: a heading inside carried notes is shown visibly as not a heading; Orion retypes headings; test that a carried round's reply parses.
+- Q3: a lost carry is a WARNING line, counted on recon (`carry_unreadable`) and alerts; caps keep start and end (`core.keep_ends`).
+- Q6: recon does not call a thread with live carried work overdue; Hub's bound covers a bucket wait plus a whole round.
+- Q8: round-up turns are read-only on GitHub (`--gh-read-only` on the mesh-edge hook; no warm slot).
+- Q9: explicit `background_metacog` field replaces the session-id prefix check.
+- Q7: follow-up draft PR for the hour (see PR thread).
 
 ## PR link
 

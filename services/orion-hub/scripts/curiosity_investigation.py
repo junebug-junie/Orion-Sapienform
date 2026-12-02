@@ -325,6 +325,7 @@ from orion.schemas.durable_run import (
 from orion.curiosity.urgent_prompt import build_urgent_prompt
 from orion.schemas.curiosity_urgent import CuriosityUrgentSeedV1
 from orion.schemas.orion_day import ORION_DAY_LETTER_SOURCE_TAG
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
 from orion.schemas.curiosity_focus import FOCUS_QUESTION_MAX_CHARS, CuriosityFocusAnchorV1
 from orion.schemas.personality import (
     PERSONALITY_NAMING_KIND,
@@ -343,11 +344,17 @@ logger = logging.getLogger("orion-hub.curiosity_investigation")
 # (consult.orion_turn, source "consult_orion_turn:<turn>") and Prime's day letter
 # (orion_day.letter, living Prime Part 3), and the hourly session round-up (session_roundup.orion_turn,
 # source "session_roundup:<round>"). Their reads are not framed as a curiosity run's.
-NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = ("consult_orion_turn", ORION_DAY_LETTER_SOURCE_TAG, "session_roundup")
+NON_CURIOSITY_TURN_SOURCES: tuple[str, ...] = ("consult_orion_turn", ORION_DAY_LETTER_SOURCE_TAG, SESSION_ROUNDUP_TAG)
 
 
 def is_non_curiosity_turn_source(source: Any) -> bool:
     return str(source or "").startswith(NON_CURIOSITY_TURN_SOURCES)
+
+
+def is_session_roundup_turn_source(source: Any) -> bool:
+    """True for a session round-up turn (source "session_roundup" or "session_roundup:<round>")."""
+    text = str(source or "")
+    return text == SESSION_ROUNDUP_TAG or text.startswith(SESSION_ROUNDUP_TAG + ":")
 
 JOURNAL_WRITE_CHANNEL = "orion:journal:write"
 # Upper bound on the attention-surface graph read that precedes the journal
@@ -5094,6 +5101,10 @@ class CuriosityInvestigation:
             # Durable-run retry: the governor resumes this run's killed `claude`
             # session instead of starting over (orion/harness/session_resume.py).
             payload["resume_key"] = resume_key
+        if is_session_roundup_turn_source(source):
+            # A round-up never uses circe gpu3 (issue #4131). Mind's background metacog trigger carries no
+            # hold and runs there, so this turn asks Mind not to spawn it. Other turns omit the key.
+            payload["background_metacog"] = False
         if gpu_lease is not None:
             # Stage 4: every LLM call of the turn attaches to the run's GPU pool hold.
             payload["gpu_lease"] = gpu_lease.model_dump(mode="json")

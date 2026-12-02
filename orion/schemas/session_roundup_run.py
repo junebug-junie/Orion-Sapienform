@@ -62,12 +62,6 @@ def session_roundup_session_id(roundup_id: str) -> str:
     return f"orion_{roundup_id}"
 
 
-def is_session_roundup_session_id(session_id: Optional[str]) -> bool:
-    """True for a round-up turn's session (``session_roundup_session_id``). Services that only see the session id
-    (orion-mind) use it to keep round-up work off lanes it must never use (circe gpu3, issue #4131)."""
-    return str(session_id or "").startswith("orion_session-roundup-")
-
-
 class SessionRoundupBriefV1(BaseModel):
     """The turn's whole input. ``roundup`` is a required literal so this brief can never be confused
     with another member of ``DurableRunRequestV1.brief``'s union (they all forbid unknown keys)."""

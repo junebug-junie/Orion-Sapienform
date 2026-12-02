@@ -91,12 +91,18 @@ def lived_answer_lines(
     If the share would leave fewer than ``min_chars`` of answer per line, the
     last answers in order are left out."""
     from orion.text_fit import fit_to_budget
+    from orion.curiosity.self_question_pool import is_voice_question
 
     min_chars = max(1, int(min_chars))
 
     items: list[tuple[str, str]] = []
     for answer in answers or []:
         if not isinstance(answer, dict):
+            continue
+        # Second guard for the voice note: eval paths (lived_answers_from_history_rows) fill this
+        # list from every self:lived:% row with no pinned filter, and the note renders whole in
+        # WHO YOU ARE, so it never renders here as "(lived / voice)".
+        if is_voice_question(str(answer.get("question_id") or "")):
             continue
         content = str(answer.get("content") or "").strip().replace("\n", " ")
         if not content:

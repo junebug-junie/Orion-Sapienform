@@ -370,11 +370,8 @@ def lived_answers_from_history_rows(rows: Sequence[Mapping[str, Any]]) -> list[d
 
 
 def pinned_lived_concept_ids() -> tuple[str, ...]:
-    """Pinned lived concept_ids from the seed pack (same set chat hydrates)."""
-    from orion.curiosity.self_question_pool import load_seed_questions
+    """Pinned lived concept_ids from the seed pack (same set chat hydrates, so the voice question
+    is left out here too)."""
+    from orion.curiosity.self_question_pool import rendered_lived_concept_ids
 
-    return tuple(
-        f"self:lived:{q.question_id}"
-        for q in load_seed_questions()
-        if q.pinned and q.family == "lived"
-    )
+    return rendered_lived_concept_ids()

@@ -232,15 +232,14 @@ def _database_url() -> str:
 
 
 def _pinned_lived_concept_ids() -> tuple[str, ...]:
-    """Seed YAML pinned lived questions -> self_concept_history concept_ids."""
-    try:
-        from orion.curiosity.self_question_pool import load_seed_questions
+    """Seed YAML pinned lived questions -> self_concept_history concept_ids.
 
-        return tuple(
-            f"self:lived:{q.question_id}"
-            for q in load_seed_questions()
-            if q.pinned and q.family == "lived"
-        )
+    The voice question is left out: its answer renders whole as the voice note, never in the shared
+    lived lane (``rendered_lived_concept_ids``)."""
+    try:
+        from orion.curiosity.self_question_pool import rendered_lived_concept_ids
+
+        return rendered_lived_concept_ids()
     except Exception:
         logger.debug("pinned lived concept_ids unavailable", exc_info=True)
         return ()

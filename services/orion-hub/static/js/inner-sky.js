@@ -1,4 +1,5 @@
-// Inner Sky renderer. Data: /api/inner-sky/events + /api/inner-sky/state (scripts/inner_sky_routes.py).
+// Inner Sky renderer. Data: /api/inner-sky/events + /api/inner-sky/state (scripts/inner_sky_routes.py);
+// a click opens one thing's dossier from /api/inner-sky/explain (read-only).
 // Pure logic lives in inner-sky-core.js (window.OrionInnerSkyCore). Every drawn light maps to one row;
 // nothing here invents a value -- sizes are counts, pulse rates are measured count deltas.
 import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/+esm';
@@ -146,7 +147,7 @@ function spawnComet(e) {
   const lift = new THREE.Vector3((Math.random() - 0.5) * 3, 2 + Math.random() * 3, (Math.random() - 0.5) * 3);
   const sal = typeof e.salience === 'number' ? e.salience : 0;
   const sev = e.severity && SEV_C[e.severity];
-  comets.push({ slot: freeComet.pop(), p0: o.pos.clone(), p1: o.pos.clone().multiplyScalar(0.5).add(lift), c: sev || o.color, size: 0.55 * (1 + sal) * (sev ? 1.3 : 1), age: 0, life: 2.4 + Math.random() * 0.6 });
+  comets.push({ ev: e, slot: freeComet.pop(), p0: o.pos.clone(), p1: o.pos.clone().multiplyScalar(0.5).add(lift), c: sev || o.color, size: 0.55 * (1 + sal) * (sev ? 1.3 : 1), age: 0, life: 2.4 + Math.random() * 0.6 });
   if (sev) { o.alert = 2.5; o.alertC = sev; }
 }
 const bez = (p0, p1, t, out) => out.set((1-t)*(1-t)*p0.x + 2*(1-t)*t*p1.x, (1-t)*(1-t)*p0.y + 2*(1-t)*t*p1.y, (1-t)*(1-t)*p0.z + 2*(1-t)*t*p1.z);
@@ -163,9 +164,17 @@ function spawnArc(c) {
 
 // ---------------------------------------------------------------- feed
 const feedList = document.getElementById('feedList');
-function feedAdd(html, cls) { const li = document.createElement('li'); if (cls) li.className = cls; li.innerHTML = html; feedList.prepend(li); while (feedList.children.length > 40) feedList.lastChild.remove(); }
-function feedEvent(e) { feedAdd(`<span class="dot" style="background:${colorOf(e.organ)}"></span><time>${hhmm(e.t)}</time><span><span class="organ">${esc(nice(e.organ))}</span>${esc(e.label)}</span>`, e.severity ? `sev-${e.severity === 'red' ? 'red' : 'amber'}` : ''); }
-function feedCite(c) { feedAdd(`<span class="dot" style="background:var(--gold)"></span><time>${hhmm(c.t)}</time><span class="what"><b>${esc(nice(c.by))}</b> used a ${esc(nice(c.from))} experience${c.label ? `: ${esc(c.label.slice(0, 90))}` : ''}</span>`, 'bind'); }
+// A line with a ref (rows from the explain-aware route carry one) opens its dossier on click or Enter.
+function feedAdd(html, cls, ref, title) {
+  const li = document.createElement('li'); if (cls) li.className = cls; li.innerHTML = html;
+  if (ref) { li.dataset.ref = ref; li.dataset.title = title || ''; li.tabIndex = 0; li.setAttribute('role', 'button'); if (ref === cardRef) li.classList.add('picked'); }
+  feedList.prepend(li); while (feedList.children.length > 40) feedList.lastChild.remove();
+}
+function feedEvent(e) { feedAdd(`<span class="dot" style="background:${colorOf(e.organ)}"></span><time>${hhmm(e.t)}</time><span><span class="organ">${esc(nice(e.organ))}</span>${esc(e.label)}</span>`, e.severity ? `sev-${e.severity === 'red' ? 'red' : 'amber'}` : '', e.ref, e.label); }
+function feedCite(c) { feedAdd(`<span class="dot" style="background:var(--gold)"></span><time>${hhmm(c.t)}</time><span class="what"><b>${esc(nice(c.by))}</b> used a ${esc(nice(c.from))} experience${c.label ? `: ${esc(c.label.slice(0, 90))}` : ''}</span>`, 'bind', c.ref, `${nice(c.by)} used a ${nice(c.from)} experience`); }
+const feedPick = (ev) => { const li = ev.target.closest('li[data-ref]'); if (li) openCard(li.dataset.ref, li.dataset.title); };
+feedList.addEventListener('click', feedPick);
+feedList.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); feedPick(ev); } });
 
 // ---------------------------------------------------------------- the record + clock
 const events = [], cites = [], seen = new Set(), seenCites = new Set();
@@ -345,6 +354,115 @@ function hover() {
   }
   tip.hidden = false; tip.style.left = Math.min(mouse.x + 14, innerWidth - 310) + 'px'; tip.style.top = (mouse.y + 14) + 'px';
 }
+
+// ---------------------------------------------------------------- click: pin one thing, show its dossier
+// Same screen-space idea as hover(). Order: comet heads, organs, services, then links (nearest point on the
+// drawn curve). The core has no ref kind, so it is not clickable. Refs are row ids, so Replay works the same.
+const pickV = new THREE.Vector3();
+function pick(x, y) {
+  const m = { x, y };
+  const live = comets.filter((c) => c.ev && c.ev.ref);
+  const heads = live.map((c) => { bez(c.p0, c.p1, c.age / c.life, pickV); const s = toScreen(pickV); return { x: s.x, y: s.y, hidden: s.z >= 1 }; });
+  let i = core.nearestWithin(heads, m, 14);
+  if (i >= 0) return { ref: live[i].ev.ref, title: live[i].ev.label };
+  const orgPts = organs.map((o) => { const s = toScreen(o.pos); return { x: s.x, y: s.y, hidden: s.z >= 1 }; });
+  i = core.nearestWithin(orgPts, m, 18);
+  if (i >= 0) return { ref: `organ:${organs[i].name}`, title: nice(organs[i].name) };
+  const svcs = [...services.values()];
+  i = core.nearestWithin(svcs.map((s) => { const p = toScreen(s.pos); return { x: p.x, y: p.y, hidden: p.z >= 1 }; }), m, 12);
+  if (i >= 0) return { ref: `service:${svcs[i].id}`, title: svcs[i].id };
+  let best = null, bd = 6;
+  for (const l of links) { const d = core.polylineDistance(m, l.curve.map(toScreen)); if (d < bd) { bd = d; best = l; } }
+  if (best) return { ref: `link:${best.a}->${best.b}`, title: `${best.a} → ${best.b}` };
+  return null;
+}
+let downAt = null;
+canvas.addEventListener('pointerdown', (ev) => { downAt = { x: ev.clientX, y: ev.clientY }; });
+canvas.addEventListener('pointerup', (ev) => { // a click, not the end of an orbit drag
+  if (!downAt || Math.hypot(ev.clientX - downAt.x, ev.clientY - downAt.y) > 5) { downAt = null; return; }
+  downAt = null; const hit = pick(ev.clientX, ev.clientY); if (hit) openCard(hit.ref, hit.title);
+});
+
+const card = document.getElementById('card'), cardTitle = document.getElementById('cardTitle'), cardRefEl = document.getElementById('cardRef');
+const cardBody = document.getElementById('cardBody'), cardNote = document.getElementById('cardNote');
+const btnPocket = document.getElementById('cardPocket'), btnAsk = document.getElementById('cardAsk');
+const framed = window.parent !== window;
+let cardRef = null, cardDossier = null, cardSeq = 0;
+const el = (tag, cls, text) => { const n = document.createElement(tag); if (cls) n.className = cls; if (text != null) n.textContent = String(text); return n; };
+function markPicked() { for (const li of feedList.querySelectorAll('li[data-ref]')) li.classList.toggle('picked', li.dataset.ref === cardRef); }
+async function openCard(ref, title) {
+  const seq = ++cardSeq; cardRef = ref; cardDossier = null; markPicked();
+  card.hidden = false; cardTitle.textContent = title || ref; cardRefEl.textContent = ref; cardNote.textContent = '';
+  cardBody.replaceChildren(el('div', 'plain', 'Reading the trail…'));
+  btnPocket.disabled = true; btnAsk.disabled = true;
+  try {
+    // Fresh on every open: the dossier is never cached, so a pasted block reflects the moment it was read.
+    const res = await fetch(`/api/inner-sky/explain?ref=${encodeURIComponent(ref)}`);
+    if (seq !== cardSeq) return;
+    if (!res.ok) {
+      let why = ''; try { const j = await res.json(); why = typeof j.detail === 'string' ? j.detail : ''; } catch (_e) { /* no body */ }
+      const plainWhy = res.status === 503 ? 'The Hub has no database connection right now.' : res.status === 404 ? 'Nothing with this id shape is known.' : res.status === 400 ? 'This is not a ref the sky understands.' : 'The Hub could not explain this.';
+      cardBody.replaceChildren(el('div', 'plain', `${plainWhy} (HTTP ${res.status}${why ? `: ${why}` : ''})`));
+      return;
+    }
+    const d = await res.json(); if (seq !== cardSeq) return;
+    cardDossier = d; renderCard(d);
+  } catch (err) { if (seq === cardSeq) cardBody.replaceChildren(el('div', 'plain', `Could not reach the Hub: ${err.message}`)); }
+}
+function renderCard(d) {
+  cardTitle.textContent = d.title || d.ref; cardRefEl.textContent = d.ref;
+  const st = d.status || {}, sev = st.severity || 'unknown', parts = [];
+  const status = el('div', `status sev-${sev}`, `${sev}${st.rule ? ` · rule: ${st.rule}` : ''}${typeof d.at === 'number' ? ` · ${hhmm(d.at)}` : ''}`);
+  // Red and amber lead with the row's own reason: that is the "what failed and why" answer.
+  if ((sev === 'red' || sev === 'amber') && st.detail) parts.push(el('div', `detail sev-${sev}`, st.detail));
+  parts.push(status);
+  if (d.plain) parts.push(el('div', 'plain', d.plain));
+  if (sev !== 'red' && sev !== 'amber' && st.detail) parts.push(el('div', 'plain', st.detail));
+  if ((d.facts || []).length) {
+    parts.push(el('h3', null, 'Facts')); const ul = el('ul');
+    for (const f of d.facts) { const li = el('li', null, `${f.name}: ${f.value} `); li.appendChild(el('small', null, f.source)); ul.appendChild(li); }
+    parts.push(ul);
+  }
+  if ((d.trail || []).length) {
+    parts.push(el('h3', null, 'Trail')); const ul = el('ul');
+    for (const h of d.trail) {
+      const li = el('li'); li.appendChild(document.createTextNode(`${h.relation}: `));
+      if (h.ref) { const b = el('button', 'hop', h.label); b.type = 'button'; b.title = `Open ${h.ref}`; b.addEventListener('click', () => openCard(h.ref, h.label)); li.appendChild(b); }
+      else li.appendChild(document.createTextNode(h.label));
+      li.appendChild(document.createTextNode(' ')); li.appendChild(el('small', null, h.source)); ul.appendChild(li);
+    }
+    parts.push(ul);
+  }
+  if ((d.gaps || []).length) { parts.push(el('h3', null, 'Gaps')); const ul = el('ul', 'gaps'); for (const g of d.gaps) ul.appendChild(el('li', null, g)); parts.push(ul); }
+  cardBody.replaceChildren(...parts);
+  btnPocket.disabled = false; btnAsk.disabled = false;
+  if (typeof d.read_at === 'number') cardNote.textContent = `Read at ${hhmm(d.read_at)}. ${d.dig || ''}`;
+}
+const note = (msg) => { cardNote.textContent = msg; };
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); return true; } catch (_e) {
+    const ta = el('textarea'); ta.value = text; document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (_e2) { ok = false; } ta.remove(); return ok;
+  }
+}
+btnPocket.addEventListener('click', () => {
+  const d = cardDossier; if (!d) return;
+  const item = { ref: d.ref, title: d.title || d.ref, at: d.at, severity: (d.status && d.status.severity) || 'unknown', pinned_at: Date.now() / 1000 };
+  if (framed) { window.parent.postMessage({ type: 'inner-sky:pocket', item }, location.origin); note('In the pocket, above the chat box.'); return; }
+  // Opened on its own: same origin, so the Hub's tray reads the same localStorage (and hears the change).
+  try { const now = Date.now() / 1000; localStorage.setItem(core.POCKET_KEY, core.pocketSerialize(core.pocketAdd(core.pocketParse(localStorage.getItem(core.POCKET_KEY), now), item, now))); note('In the pocket. The Hub shows it above the chat box.'); }
+  catch (_e) { note('Could not save the pocket (storage blocked).'); }
+});
+btnAsk.addEventListener('click', async () => {
+  const d = cardDossier; if (!d) return;
+  if (framed) { window.parent.postMessage({ type: 'inner-sky:ask', ref: d.ref }, location.origin); note('Put in the chat box. Nothing was sent.'); return; }
+  note(await copyText(core.formatSkyBlock(d)) ? 'Copied. Paste it into the Hub chat.' : 'Could not copy.');
+});
+document.getElementById('cardCopy').addEventListener('click', async () => { if (cardRef) note(await copyText(cardRef) ? 'Ref copied.' : 'Could not copy.'); });
+function closeCard() { cardSeq++; cardRef = null; cardDossier = null; card.hidden = true; markPicked(); }
+document.getElementById('cardClose').addEventListener('click', closeCard);
+addEventListener('keydown', (ev) => { if (ev.key === 'Escape' && !card.hidden) closeCard(); });
+window.__skyOpenCard = openCard; // for the browser eval and the console
 
 // ---------------------------------------------------------------- frame
 const clk = new THREE.Clock(); const tmp = new THREE.Vector3(); const tmpC = new THREE.Color(); const ORIGIN = new THREE.Vector3();

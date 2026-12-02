@@ -1,0 +1,48 @@
+#!/bin/sh
+# orion-git-safety-guard (pre-push)
+#
+# Extra layer for the env-sync gate (docs/superpowers/specs/2026-11-29-env-sync-hardening-proposal.md,
+# decision 1). The real gate is scripts/hooks/pr_draft_gate.py (an ok line in check.log for the PR's
+# HEAD sha); nothing relies on this hook, because git hooks are not versioned and a separate clone
+# (the FCC container) never gets it.
+#
+# When the pushed commit is this worktree's HEAD and it changes any .env_example since its merge-base
+# with origin/main, run `sync_local_env_from_example.py --check`:
+#   exit 1 (a key this branch changed is missing from or differs in the live .env): push refused;
+#   exit 2 (cannot run: no live .env, git error): a warning, the push goes ahead (the PR gate refuses later).
+# A passing check also writes the ok line the PR gate needs.
+# Skip for one push (Juniper's call): ORION_ALLOW_PR_NO_ENV_CHECK=1 git push ...
+#
+# POSIX sh only -- no bashisms.
+
+REPO_ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+SCRIPT="$REPO_ROOT/scripts/sync_local_env_from_example.py"
+[ -f "$SCRIPT" ] || exit 0
+command -v python3 >/dev/null 2>&1 || exit 0
+if [ "$ORION_ALLOW_PR_NO_ENV_CHECK" = "1" ]; then
+    echo "[orion pre-push] ORION_ALLOW_PR_NO_ENV_CHECK=1: env check skipped." >&2
+    exit 0
+fi
+HEAD_SHA=$(git rev-parse HEAD 2>/dev/null) || exit 0
+NEEDS_CHECK=0
+while read -r _local_ref local_sha _remote_ref _remote_sha; do
+    [ "$local_sha" = "$HEAD_SHA" ] || continue   # --check reads this worktree; other refs are not checked here
+    base=$(git merge-base refs/remotes/origin/main "$local_sha" 2>/dev/null) || continue
+    if git diff --name-only "$base" "$local_sha" | grep -q '\.env_example$'; then
+        NEEDS_CHECK=1
+    fi
+done
+[ "$NEEDS_CHECK" = "1" ] || exit 0
+
+echo "[orion pre-push] this push changes an .env_example; running the env check." >&2
+python3 "$SCRIPT" --check >&2
+rc=$?
+if [ "$rc" = "1" ]; then
+    echo "[orion pre-push] refused: the live .env does not match a key this branch changed (see above)." >&2
+    echo "  Fix it with --force-keys KEY <service>, or skip once: ORION_ALLOW_PR_NO_ENV_CHECK=1 git push ..." >&2
+    exit 1
+fi
+if [ "$rc" != "0" ]; then
+    echo "[orion pre-push] warning: the env check could not run (exit $rc); the push goes ahead, the PR gate will refuse." >&2
+fi
+exit 0

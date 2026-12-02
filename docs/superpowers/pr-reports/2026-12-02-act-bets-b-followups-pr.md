@@ -105,6 +105,23 @@ Second code review (on the Orion fixes): no material findings. Fixed: only a den
 
 Issues opened in round 2: #4272 (verify-live: first live READONLY_VIEW applied line).
 
+Orion's review, round 2 (answered by the unattended keep-up run, commit 331f8de93):
+
+- Finding (Orion r2 q1): a step that skips every run is silent; on athena a renamed sql-db container read as `skipped`.
+  - Fix: the helper says `failed reason=sql_db_container_missing` on a host whose deploy list has orion-sql-db, and `skipped reason=no_sql_db_on_this_host` only on circe. A missing helper is `failed`. The stuck-step report now also counts two same-reason skips; only deliberate skips (kill switch, no sql-db on this host, sandbox retry already queued) are excluded.
+  - Evidence: `test_deploy_step_fails_when_the_sql_db_container_is_missing_on_its_own_host`, `test_this_host_runs_sql_db_follows_the_host_service_list`, `test_a_step_skipping_the_same_way_twice_is_reported`.
+- Finding (Orion r2 q2): the stuck-step report watched only READONLY_VIEW.
+  - Fix: it also watches SANDBOX_SYNC (its detached retry line counts as the next line) and CONSULT_EXPORT.
+  - Evidence: `test_sandbox_sync_and_consult_export_are_watched_too`. Live log census, 2026-11-02..12-02: 0 `SANDBOX_SYNC failed` lines at deploy time (3 `retry failed reason=no_verdict` lines, never twice in a row), 0 `CONSULT_EXPORT failed` of 113. Replaying the new rule over the whole log: 4 short SANDBOX_SYNC episodes (skipped turn_in_flight twice), all cleared by a later sync.
+- Finding (Orion r2 q3): a column-level denial would raise instead of reading "denied".
+  - Fix: the regex accepts `permission denied for column`.
+  - Evidence: unit test on that exact text; `test_real_column_level_revoke_is_a_denied_read_and_the_apply_restores_it` on real Postgres.
+- Finding (Orion r2 q4): an apply that leaves the view wrong would repeat every deploy.
+  - Fix: if the step's previous log line is `failed reason=still_wrong` for the same grant file (`grant_sha=` hash), it does not apply again and logs `failed reason=still_wrong ... apply=held`. A changed grant file is applied again. The same reason makes the stuck-step report fire on that run. A healthy view is still read and reported `ok`.
+  - Evidence: `test_deploy_step_holds_a_second_apply_after_a_still_wrong`, `test_readonly_view_helper_reads_the_run_log_and_a_missing_helper_fails`.
+- Third code review (on the round-2 fixes): the hold never ended by itself and blocked a fixed grant file (fixed: hold keyed on the file hash, test covers persistence and a changed file); circe's old `no_sql_db_container` skips could raise a one-off false alarm (fixed: tolerated while they age out); tests read the real `ORION_REBUILD_LOG` (fixed: fixtures unset it).
+- Not done (Orion r2 q5): rehearsal on a restored copy of live. The keep-up run was refused permission to read the live database. Recipe on #4272 (now `needs-juniper`). UNVERIFIED.
+
 ## Restart required
 
 ```text

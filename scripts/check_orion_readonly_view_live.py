@@ -27,6 +27,7 @@ Run: python3 scripts/check_orion_readonly_view_live.py [--deploy]
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shlex
@@ -139,10 +140,15 @@ def this_host_runs_sql_db() -> bool:
 STEP_PREFIX = "READONLY_VIEW "
 
 
-def last_apply_still_wrong() -> bool:
-    """True when this step's previous line in the rebuild log is "failed reason=still_wrong": an apply already ran and
-    did not fix the view, so another apply would repeat the same write every deploy (Orion's review of #4236 round 2,
-    q4). Reads ORION_REBUILD_LOG only (the rebuild script sets it); unset, it never holds."""
+def grant_sha(sql: str) -> str:
+    return hashlib.sha256(sql.encode()).hexdigest()[:12]
+
+
+def last_apply_still_wrong(sha: str) -> bool:
+    """True when this step's previous line in the rebuild log is "failed reason=still_wrong" for the SAME grant file
+    (grant_sha=<sha>): an apply of this file already ran and did not fix the view, so another would repeat the same
+    write every deploy (Orion's review of #4236 round 2, q4). A changed grant file is applied again. Reads
+    ORION_REBUILD_LOG only (the rebuild script sets it); unset, it never holds."""
     log = os.environ.get("ORION_REBUILD_LOG", "").strip()
     if not log:
         return False
@@ -155,17 +161,20 @@ def last_apply_still_wrong() -> bool:
                     last = parts[3]
     except OSError:
         return False
-    return bool(last) and last[len(STEP_PREFIX):].startswith("failed reason=still_wrong")
+    return (bool(last) and last[len(STEP_PREFIX):].startswith("failed reason=still_wrong")
+            and f"grant_sha={sha}" in last.split())
 
 
 def deploy_step(read_live: Callable[[], set[str]] = live_columns,
                 apply: Callable[[], None] = apply_grant_file,
                 can_read: Callable[[], bool] = role_can_read,
                 hosts_sql_db: Callable[[], bool] = this_host_runs_sql_db,
-                apply_held: Callable[[], bool] = last_apply_still_wrong) -> str:
+                apply_held: Callable[[str], bool] = last_apply_still_wrong) -> str:
     """One verdict line for the post-pull rebuild run. Never raises."""
     try:
-        want = file_columns(GRANT_FILE.read_text())
+        sql = GRANT_FILE.read_text()
+        sha = grant_sha(sql)
+        want = file_columns(sql)
     except (OSError, SystemExit) as exc:
         return f"failed reason=grant_file_unreadable {exc}"
     try:
@@ -196,9 +205,10 @@ def deploy_step(read_live: Callable[[], set[str]] = live_columns,
     if not gap and readable:
         return f"ok columns={len(want)} {ROLE}=select"
     before = f"missing_before={','.join(gap) or '-'} access_before={'not_checked' if gap else 'denied'}"
-    if apply_held():
+    if apply_held(sha):
         # Same reason as the line before, so the stuck-step report (check_rebuild_log.py) fires on this run.
-        return f"failed reason=still_wrong {before} apply=held (the last apply did not fix it: needs a human)"
+        return (f"failed reason=still_wrong {before} grant_sha={sha} apply=held "
+                "(the last apply of this grant file did not fix it: needs a human)")
     try:
         apply()
     except Exception as exc:  # noqa: BLE001
@@ -211,7 +221,7 @@ def deploy_step(read_live: Callable[[], set[str]] = live_columns,
     still, leaked = missing(want, after), [c for c in NEVER if c in after]
     if still or leaked or not readable_after:
         return (f"failed reason=still_wrong missing={','.join(still) or '-'} blind_shown={','.join(leaked) or '-'} "
-                f"{ROLE}={'select' if readable_after else 'denied'}")
+                f"{ROLE}={'select' if readable_after else 'denied'} grant_sha={sha}")
     return f"applied {before} columns={len(want)} {ROLE}=select"
 
 

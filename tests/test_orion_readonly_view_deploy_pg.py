@@ -48,6 +48,7 @@ def admin(server, monkeypatch):  # noqa: F811
         CREATE TABLE reading_durable_turn (id text);
         CREATE TABLE temporal_self_arc (id text);
     """)
+    monkeypatch.delenv("ORION_REBUILD_LOG", raising=False)  # the apply hold must not read the operator's log
     monkeypatch.setenv("PGPASSWORD", adm["password"])
     monkeypatch.setenv("ORION_READONLY_VIEW_PSQL", shlex.join(
         ["psql", "-X", "-h", str(adm["host"]), "-p", str(adm["port"]), "-U", adm["user"], "-d", name]))

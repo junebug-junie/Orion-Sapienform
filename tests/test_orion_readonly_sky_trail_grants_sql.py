@@ -8,6 +8,8 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+import pytest
+
 SQL = (Path(__file__).resolve().parents[1] / "scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql").read_text()
 BODY = "\n".join(line for line in SQL.splitlines() if not line.lstrip().startswith("--"))
 
@@ -84,6 +86,12 @@ def test_live_view_check_names_the_missing_column(capsys):
     # Orion's review of #4236, q1: shape is not access. A revoked grant fails the plain check too.
     assert mod.main(lambda: set(cols), can_read=lambda: False) == 1
     assert "orion_readonly cannot SELECT" in capsys.readouterr().out
+
+
+@pytest.fixture(autouse=True)
+def _no_real_rebuild_log(monkeypatch):
+    """Code review: the hold reads ORION_REBUILD_LOG; never let the operator's real log steer these tests."""
+    monkeypatch.delenv("ORION_REBUILD_LOG", raising=False)
 
 
 def _check_module():
@@ -198,24 +206,40 @@ def test_this_host_runs_sql_db_follows_the_host_service_list(monkeypatch):
 
 
 def test_deploy_step_holds_a_second_apply_after_a_still_wrong(tmp_path, monkeypatch):
-    """Orion's review of #4236 round 2, q4: an apply that did not fix the view is not repeated every deploy. The held
-    line keeps reason=still_wrong so the stuck-step report fires on this run."""
+    """Orion's review of #4236 round 2, q4: an apply of the same grant file that did not fix the view is not repeated
+    every deploy. The held line keeps reason=still_wrong so the stuck-step report fires on this run. Code review: the
+    hold is keyed on the grant file's hash, so a fixed file is applied, and the hold persists across runs."""
     mod = _check_module()
     cols = _view_columns()
+    sha = mod.grant_sha(mod.GRANT_FILE.read_text())
     log = tmp_path / "post_pull_rebuild.log"
-    log.write_text("2026-12-02T09:00:00Z pid=1 head=abc READONLY_VIEW failed reason=still_wrong missing=- "
-                   "blind_shown=- orion_readonly=denied\n")
     monkeypatch.setenv("ORION_REBUILD_LOG", str(log))
-    live = _Live(cols, readable=False)
-    line = mod.deploy_step(live.read, live.apply, live.can)
-    assert line.startswith("failed reason=still_wrong missing_before=- access_before=denied apply=held"), line
-    assert live.applied == 0
+
+    def logged(line):
+        with log.open("a") as fh:
+            fh.write(f"2026-12-02T09:00:00Z pid=1 head=abc READONLY_VIEW {line}\n")
+        return line
+
+    live = _Live(cols, readable=False, readable_after=False)
+    first = logged(mod.deploy_step(live.read, live.apply, live.can))
+    assert first == f"failed reason=still_wrong missing=- blind_shown=- orion_readonly=denied grant_sha={sha}"
+    assert live.applied == 1
+    for _ in range(2):  # the held line holds the next run too
+        line = logged(mod.deploy_step(live.read, live.apply, live.can))
+        assert line.startswith(f"failed reason=still_wrong missing_before=- access_before=denied grant_sha={sha} "
+                               "apply=held"), line
+    assert live.applied == 1
     # A healthy view is still read and reported ok while held: the hold only stops writes.
     assert mod.deploy_step(_Live(cols).read, live.apply, lambda: True).startswith("ok ")
+    # A changed grant file (a fix merged) is applied again.
+    monkeypatch.setattr(mod, "grant_sha", lambda _sql: "0123456789ab")
+    assert mod.deploy_step(live.read, live.apply, live.can).startswith("failed reason=still_wrong missing=-")
+    assert live.applied == 2
     # Any other last line (a human fixed it, then it broke again): apply as usual.
-    log.write_text(log.read_text() + "2026-12-02T10:00:00Z pid=2 head=abc READONLY_VIEW ok columns=25\n")
-    assert mod.deploy_step(live.read, live.apply, live.can).startswith("applied ")
-    assert live.applied == 1
+    monkeypatch.setattr(mod, "grant_sha", lambda _sql: sha)
+    logged("ok columns=25 orion_readonly=select")
+    fixed = _Live(cols, readable=False)
+    assert mod.deploy_step(fixed.read, fixed.apply, fixed.can).startswith("applied ")
 
 
 def test_deploy_flag_prints_one_line_and_always_exits_zero(capsys):
@@ -280,7 +304,7 @@ def test_deploy_step_repairs_a_view_orion_cannot_read():
     assert live.applied == 1
     stuck = _Live(cols, readable=False, readable_after=False)
     assert mod.deploy_step(stuck.read, stuck.apply, stuck.can).startswith(
-        "failed reason=still_wrong missing=- blind_shown=- orion_readonly=denied")
+        "failed reason=still_wrong missing=- blind_shown=- orion_readonly=denied grant_sha=")
 
 
 def test_deploy_step_reports_an_access_check_that_errors():

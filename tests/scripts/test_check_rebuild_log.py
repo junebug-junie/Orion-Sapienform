@@ -148,9 +148,12 @@ def test_one_failure_or_two_different_failures_are_not_stuck() -> None:
 
 def test_a_step_skipping_the_same_way_twice_is_reported() -> None:
     """Orion's review of #4236 round 2, q1: a step that skips every run is as blind as one that fails."""
-    skip = "READONLY_VIEW skipped reason=no_sql_db_container"
+    skip = "SANDBOX_SYNC skipped reason=turn_in_flight result=skipped_turn_in_flight_external"
     out = crl.stuck_steps([_step("2026-12-02T09:00:00Z", skip), _step("2026-12-02T10:00:00Z", skip)])
-    assert len(out) == 1 and "READONLY_VIEW skipped the same way (reason=no_sql_db_container)" in out[0]
+    assert len(out) == 1 and "SANDBOX_SYNC skipped the same way (reason=turn_in_flight)" in out[0]
+    # The pre-round-2 circe wording stays quiet while it ages out of circe's log.
+    old = "READONLY_VIEW skipped reason=no_sql_db_container"
+    assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", old)] * 2) == []
 
 
 def test_sandbox_sync_and_consult_export_are_watched_too() -> None:

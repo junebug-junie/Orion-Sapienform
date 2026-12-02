@@ -47,8 +47,9 @@ STEP = re.compile(r"^(?P<step>READONLY_VIEW|SANDBOX_SYNC|CONSULT_EXPORT) (?:retr
 STUCK_RUNS = 2
 STUCK_VERDICTS = ("failed", "skipped")
 # Skips that are the intended state, not a step gone quiet: an operator's kill switch (reason=disabled), a host with
-# no sql-db (circe), a sandbox retry that is already queued.
-EXPECTED_SKIPS = ("disabled", "no_sql_db_on_this_host", "retry_already_pending")
+# no sql-db (circe), a sandbox retry that is already queued. no_sql_db_container is the pre-round-2 wording of the circe
+# skip, still in circe's log for up to 72 h after this change deploys; an athena container gone missing now logs failed.
+EXPECTED_SKIPS = ("disabled", "no_sql_db_on_this_host", "no_sql_db_container", "retry_already_pending")
 ABORT = re.compile(r"^ABORT reason=(?P<reason>\S+(?: rc=\d+)?) in_flight=(?P<in_flight>.*?) unfinished=(?P<unfinished>.*?) failed=")
 
 

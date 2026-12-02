@@ -87,7 +87,7 @@ No restart required.
 - Severity: medium. Concern: the probe's related test messages share words with the question text, so 19/21 is optimistic. Mitigation: the eval adds 14 related messages that avoid the question's content words, and the threshold is re-fit on question + gist before patch 3 merges.
 - Severity: medium. Concern: Orion's check hop is the same model checking itself and may miss what it dropped. Mitigation: its hit rate is measured on fixed pairs (check 13); if weak, the PR says so and does not call it a guard. Orion can also retire a gist.
 - Severity: low. Concern: for about a week after the consumer patch, answers without a gist show no gist line. Mitigation: deploy the consumer patch only once 5 of 7 gists exist.
-- Issues opened: #4210 (motor_boot hop records no model or window). Issues closed: none (#4136 closes with the consumer build PR).
+- Issues opened: #4210 (motor_boot hop records no model or window), #4300 (schedule the two lived evals), #4301 (needs-juniper: the 4 open questions, answer off rev 4). Issues closed: none (#4136 closes with the consumer build PR).
 
 ## PR link
 

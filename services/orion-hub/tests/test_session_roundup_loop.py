@@ -1690,6 +1690,31 @@ def test_a_cut_short_round_is_no_strike_and_the_next_round_continues_from_it(mod
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_a_carry_whose_run_is_gone_is_logged_and_counted_on_recon(mode, monkeypatch):
+    # Orion review of #4141 (Q3): a live pointer to a run that can no longer be read starts from zero, but never
+    # silently: a WARNING line, and the recon summary counts it and raises its alert.
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": CUT, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        rid1 = (await w.loop.tick())["failed"]
+        w.durable.runs.pop(rid1)   # the run record is gone; the thread's pointer still reads live
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert core.CARRY_NOTE not in w.durable.submits[-1]["prompt"]
+        [u] = w.loop.carry_unreadable
+        assert u["from"] == rid1 and u["threads"] == [tid] and u["err"] == "not_found"
+        w.loop._recon_at = None
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        recon = w.loop.status()["recon"]
+        assert recon["counts"]["carry_unreadable"] == 1 and recon["alert"] is True
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_the_prompt_tells_orion_roughly_how_much_working_time_it_has(mode, monkeypatch):
     async def scenario(w):
         await send_pr(w)

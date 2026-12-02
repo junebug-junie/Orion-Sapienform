@@ -697,6 +697,9 @@ class SessionRoundupLoop:
         # "about N minutes" line.
         self.finalize_reserve_sec = max(0.0, float(finalize_reserve_sec))
         self.last_recon: Dict[str, Any] = {}
+        # Carry pointers whose round's run could not be read back (missing, or no text): the next round started
+        # those threads from zero. Newest last, capped; counted on the recon summary (status()).
+        self.carry_unreadable: List[Dict[str, Any]] = []
         self._recon_at: Optional[datetime] = None
         # scripts/session_pr_backfill.PrBackfill: opens the thread a PR's hook never delivered (issue #4062).
         self._backfill = backfill
@@ -1132,7 +1135,14 @@ class SessionRoundupLoop:
                 err = "not_found"
             text = str((((run or {}).get("harness_steps") or {}).get(SESSION_ROUNDUP_STEP_KEY) or {}).get("text") or "")
             if not text.strip():
-                logger.warning("session_roundup_carry_unreadable roundup=%s from=%s err=%s", roundup_id, rid, err)
+                # The pointer is live but its work is gone: this round starts those threads from zero. Said on a
+                # WARNING line and counted on the recon summary, never silent.
+                tids = sorted(t for t, r in pointers.items() if r == rid)
+                logger.warning("session_roundup_carry_unreadable roundup=%s from=%s err=%s threads=%s", roundup_id,
+                               rid, err, ",".join(tids))
+                self.carry_unreadable = (self.carry_unreadable + [{
+                    "at": self._clock().isoformat(), "roundup": roundup_id, "from": rid, "err": err,
+                    "threads": tids}])[-20:]
                 continue
             out.append((rid, text, {t for t, r in pointers.items() if r == rid}))
         return out
@@ -1148,18 +1158,27 @@ class SessionRoundupLoop:
         try:
             threads = await recent_threads(pool, hours=RECON_LOOKBACK_HOURS, limit=2000)
             turns = await thread_turns(pool, [t["thread_id"] for t in threads]) if threads else []
+            # A message can wait up to an hour for its bucket, then one whole round (deadline + grace): never call
+            # that overdue (with the 5 h deadline that is 6.5 h, past the 6 h default).
             report = core.recon(threads, turns, now,
+                                answer_max_age_sec=max(core.RECON_ANSWER_MAX_AGE_SEC,
+                                                       3600 + self.run_deadline_sec + OVERDUE_GRACE_SEC),
                                 reading_max_age_sec=self.run_deadline_sec + OVERDUE_GRACE_SEC)
         except Exception as exc:  # noqa: BLE001
             logger.warning("session_roundup_recon_failed err=%s", type(exc).__name__)
             return None
+        unreadable = [u for u in self.carry_unreadable
+                      if (now - datetime.fromisoformat(u["at"])).total_seconds() <= RECON_LOOKBACK_HOURS * 3600]
+        report["alert"] = bool(report["alert"] or unreadable)
+        report["counts"] = {**report["counts"], "carry_unreadable": len(unreadable)}
         self.last_recon = {"at": now.isoformat(), "alert": report["alert"], "counts": report["counts"],
+                           "carry_unreadable": unreadable[-20:],
                            "overdue": report["overdue"][:20], "stuck": report["stuck"][:20],
                            "carry_expired": report["carry_expired"][:20]}
         line = ("session_roundup_recon alert=%s overdue=%s stuck=%s recorded_failures=%s pending=%s carry_pending=%s "
-                "carry_expired=%s threads=%s")
+                "carry_expired=%s carry_unreadable=%s threads=%s")
         args = (report["alert"], len(report["overdue"]), len(report["stuck"]), len(report["recorded_failures"]),
-                report["pending"], len(report["carry_pending"]), len(report["carry_expired"]),
+                report["pending"], len(report["carry_pending"]), len(report["carry_expired"]), len(unreadable),
                 ",".join(r["thread_id"] for r in report["overdue"] + report["stuck"]) or "-")
         (logger.warning if report["alert"] else logger.info)(line, *args)
         for row in report["overdue"]:

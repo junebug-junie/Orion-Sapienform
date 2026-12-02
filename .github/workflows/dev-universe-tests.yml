@@ -1,0 +1,30 @@
+name: dev-universe-tests
+
+on:
+  pull_request:
+    paths:
+      - "orion/dev_universe/**"
+      - "orion/dev_economics/claude_code_ingest.py"
+      - ".github/workflows/dev-universe-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "orion/dev_universe/**"
+      - "orion/dev_economics/claude_code_ingest.py"
+      - ".github/workflows/dev-universe-tests.yml"
+
+jobs:
+  dev-universe:
+    name: Claude universe - snapshot, server, layout
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: python -m pip install pytest
+      - name: Snapshot builder and server tests
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dev_universe/tests
+      - name: Layout, search and docking tests (node:test)
+        run: node --test orion/dev_universe/static/universe-core.test.js

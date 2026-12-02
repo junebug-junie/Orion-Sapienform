@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Claude universe</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { --bg:#04060d; --panel:rgba(12,16,30,.88); --line:rgba(140,160,255,.18); --text:#dfe6ff; --dim:#8a93b8; --accent:#ffd27a; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:var(--bg); color:var(--text); font:13px/1.45 system-ui, sans-serif; overflow:hidden; }
+  #stage { position:fixed; inset:0; }
+  .bar { position:fixed; left:12px; right:12px; top:10px; display:flex; gap:8px; align-items:center; z-index:5; }
+  .bar input { flex:1; max-width:520px; background:var(--panel); border:1px solid var(--line); color:var(--text); padding:8px 10px; border-radius:8px; font-size:14px; }
+  button, .chip { background:var(--panel); border:1px solid var(--line); color:var(--text); border-radius:8px; padding:6px 10px; cursor:pointer; font-size:12px; }
+  button.on { border-color:var(--accent); color:var(--accent); }
+  #status { color:var(--dim); font-size:11px; margin-left:auto; text-align:right; }
+  #layers { position:fixed; left:12px; top:52px; display:flex; gap:6px; z-index:5; flex-wrap:wrap; }
+  #panel { position:fixed; right:12px; top:52px; bottom:72px; width:380px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px 14px; overflow:auto; z-index:5; display:none; }
+  #panel h2 { font-size:15px; margin:0 0 6px; }
+  #panel .k { color:var(--dim); }
+  #panel code { background:rgba(255,255,255,.06); padding:1px 4px; border-radius:4px; font-size:11px; word-break:break-all; }
+  #panel ul { padding-left:16px; margin:4px 0 10px; }
+  a { color:#9fc1ff; } a:visited { color:#b7a6ff; }
+  #results { position:fixed; left:12px; top:88px; width:330px; max-height:55vh; overflow:auto; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:10px 12px; z-index:5; display:none; }
+  #results .row { cursor:pointer; padding:3px 0; }
+  #results .row:hover { color:var(--accent); }
+  #dock { position:fixed; left:12px; right:12px; bottom:10px; min-height:48px; background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:8px 10px; display:flex; gap:6px; align-items:center; flex-wrap:wrap; z-index:5; }
+  #dock .chip { cursor:default; }
+  #dock .chip b { cursor:pointer; margin-left:6px; color:var(--dim); }
+  #dock .hint { color:var(--dim); }
+  #tip { position:fixed; pointer-events:none; background:var(--panel); border:1px solid var(--line); padding:4px 8px; border-radius:6px; font-size:12px; z-index:6; display:none; max-width:360px; }
+  .legend { color:var(--dim); font-size:11px; }
+  .sw { display:inline-block; width:9px; height:9px; border-radius:50%; margin:0 4px 0 8px; vertical-align:middle; }
+</style>
+</head>
+<body>
+<div id="stage"></div>
+<div class="bar">
+  <input id="q" placeholder="Ask where something is: words from a prompt, a file, a PR title, an issue…" autocomplete="off">
+  <button id="viewSky" class="on" title="3D: fly with drag, scroll, WASD">Sky</button>
+  <button id="viewBoard" title="Flat board, seen from above">Board</button>
+  <button id="refresh" title="Rebuild the snapshot from transcripts and GitHub">Refresh</button>
+  <div id="status">loading…</div>
+</div>
+<div id="layers"></div>
+<div id="results"></div>
+<div id="panel"></div>
+<div id="dock"><span class="hint">Docked context: click a node, then "Dock". Nothing docked yet.</span></div>
+<div id="tip"></div>
+<script src="/static/universe-core.js"></script>
+<script type="module" src="/static/universe.js"></script>
+</body>
+</html>

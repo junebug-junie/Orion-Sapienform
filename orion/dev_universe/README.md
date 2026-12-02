@@ -1,0 +1,43 @@
+# Claude universe (sketch)
+
+A 3D map of recent Claude Code sessions, the work they touched, and where that work overlaps.
+Design: `docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`.
+
+## Run it
+
+On athena, from the repo root:
+
+```bash
+PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790
+```
+
+Then open `http://100.92.216.81:8790/` from any machine on the tailnet. Use `--host 127.0.0.1` to keep it on the host only.
+
+It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl`, which no container can see.
+
+## What you see
+
+- **Claude Prime**: the gold node in the centre. It does not run yet. It shows the repo-wide counts it will own: open issues, issues waiting on Juniper, and open PRs.
+- **Galaxy**: one session, or a chain of sessions joined by compaction or a fork. The galaxy's distance from Prime grows with how long ago it was last active.
+- **Bodies orbiting a galaxy**: worktrees it worked in (green), PRs it linked (violet), specs it edited (blue), and issues it filed (orange). The issues are its parked findings.
+- **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files.
+
+Controls: drag to orbit, scroll to zoom, and W/A/S/D/Q/E to fly (Shift for speed). Click a node to fly to it and open its panel. **Dock** adds the node to the tray. **Copy context for Claude** copies pointers you can paste into any session: transcript paths, PR and issue numbers, spec paths. **Board** flattens the map into a top-down view.
+
+## Data and privacy
+
+The page is read-only. The only writes are `~/.orion/dev-universe/snapshot.json` and a parse cache. Neither is committed.
+
+The snapshot holds the first and last prompt of each session, cut to 200 characters, plus file paths and PR and issue numbers. It holds no tool output and no assistant text.
+
+The transcript format is Claude Code's internal format, not a published contract. The parser counts lines it cannot read and shows that count in the page header.
+
+## Checks
+
+```bash
+PYTHONPATH=. python -m pytest -q orion/dev_universe/tests
+node --test orion/dev_universe/static/universe-core.test.js
+PYTHONPATH=. python orion/dev_universe/evals/run_snapshot_eval.py            # live, host only
+PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
+  node orion/dev_universe/evals/universe_browser_smoke.cjs http://127.0.0.1:8790 /tmp   # needs serve.py running
+```

@@ -963,6 +963,10 @@ class Settings(BaseSettings):
     # Act downstream use (app/act_downstream_use.py, body economy weight source (a)): per act,
     # was its output cited by a later decision within 72 h. 0 disables (no rows, no weights).
     act_downstream_use_interval_sec: float = Field(900.0, alias="ACT_DOWNSTREAM_USE_INTERVAL_SEC")
+    # Goal episode verdicts (act consequence bets Patch 2, #3953; app/field_goal_verdict.py): once every act that
+    # served a goal episode settled, write completed / failed / void and the target's failure discount on the
+    # field_goal_episode row. 0 disables (no verdicts; the goal producer then reads no discount).
+    field_goal_verdict_interval_sec: float = Field(60.0, alias="FIELD_GOAL_VERDICT_INTERVAL_SEC")
     # Rung 3 (thinking architecture, "bind the winner to action"): stamp an act's workspace_ref with
     # the world-first winner it answers (orion/grammar/act_ledger.py ACT_ANSWERS_WORKSPACE_REFS) and,
     # at close, write Orion's own non-final `acted` verdict on that loop (attention_loop_outcome,

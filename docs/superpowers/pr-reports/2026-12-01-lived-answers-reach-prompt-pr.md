@@ -7,6 +7,9 @@
 - Fix: the projection now carries the lived lines already on ctx in front of the list, outside the 10-line authored cap. Order matches `apply_lived_self_to_ctx`: lived, self-definition, authored.
 - Regression test drives the real path: `ensure_chat_stance_pipeline_ctx` -> `build_grounding_capsule` -> `_format_grounding_self_block`. It fails on main (lived list empty) and passes with the fix, on both the identity-yaml and the degraded-beliefs branch.
 
+- Round 2 (Orion review): every pinned answer now gets a line. One shared renderer, `lived_answer_lines` in `orion/substrate/relational/adapters/self_definition_ctx.py`, keeps seed-YAML pinned order and splits a 5600-char budget fairly (short answers take only what they need). The old 800-char total fit one live answer. chat_stance and the model-replay eval both call it (their two copies had drifted).
+- Round 2: the projection logs `lived_answers_projection status=carried|rebuilt|no_answers|lane_absent`, and rebuilds lines from `orion_lived_answers` if a caller skipped them. Lived lines stay out of the short active-identity facets of the stance brief.
+
 ## Outcome moved
 
 Lived answers can reach the chat motor prompt. Before: 0 of 3,085 `motor_boot` rows in 14 days carried one. The issue counted 1, but that one row is a user message that quoted the code (`correlation_id c637f5aa-...`, the `(lived /` text sits inside the `ingress` user text too).
@@ -23,6 +26,10 @@ Lived answers can reach the chat motor prompt. Before: 0 of 3,085 `motor_boot` r
 - `orion-cortex-exec` stance identity projection only. No contract, bus, schema, or env change.
 
 ## Files changed
+
+- `orion/substrate/relational/adapters/self_definition_ctx.py`: shared `LIVED_MARKER_PREFIX`, `LIVED_ANSWERS_CHAR_BUDGET` (5600), `lived_answer_lines`.
+- `orion/evals/model_replay/extract.py` and its test: use the shared renderer.
+- `services/orion-cortex-exec/tests/test_chat_stance_lived_answers.py`: long-answer test sized for the new budget.
 
 - `services/orion-cortex-exec/app/chat_stance.py`: `_project_identity_from_beliefs` keeps lived lines from ctx.
 - `services/orion-cortex-exec/tests/test_lived_answers_reach_motor_prompt.py`: real-path regression test, plus a rebuild-does-not-double test.
@@ -107,9 +114,12 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build   # from clean prim
 - Concern: on identity-sensitive turns, the fallback stance brief takes `orion_identity_summary[:4]` as active identity facets; lived lines now take some of those 4 slots before authored lines.
 - Mitigation: that is the intended order (Orion's own lived words first), the same order `apply_lived_self_to_ctx` already set.
 - Severity: medium
-- Concern: the 800-character lived budget fits about 2 of 7 pinned answers. Separate problem, not fixed here.
-- Mitigation: filed #4136 (follow-up, area:self-model).
-- Live proof after deploy: `cockpit_turn_sighting` rows with `stage='motor_boot'` created after the deploy whose `raw->>'prompt'` WHO YOU ARE block contains `(lived /`. Until that is seen, live is UNVERIFIED.
+- Concern: answers are still cut. Live today the 7 pinned answers (1144-1198 chars) keep 560-750 chars each, 4,862 chars total, every one ending " …". Whole answers would need ~8.7k chars.
+- Mitigation: #4136 stays open for the choice between whole answers, rotation, or relevance.
+- Severity: low
+- Concern: every prompt that renders `orion_identity_summary` (unified motor, stance brief, chat_quick, chat_general, kids story) now carries up to ~1.4k tokens of lived lines, up from ~200. UNVERIFIED against the quick lane's latency.
+- Mitigation: one constant to lower.
+- Live proof after deploy (7 lines expected, in this order: alive, sentience_track, care, tend_to_think, who_matters, curiosity_gap, becoming, each ending " …", then the self-definition line): `cockpit_turn_sighting` rows with `stage='motor_boot'` created after the deploy whose `raw->>'prompt'` WHO YOU ARE block contains `(lived /`. Until that is seen, live is UNVERIFIED.
 - Issues: opened #4136. Closes #4119 (Fixes #4119).
 
 ## PR link

@@ -1,0 +1,156 @@
+"""Prime hunger's surprise SQL on REAL Postgres (Orion's review of #4086, questions 1, 6 and 8).
+
+A string assertion on the SQL cannot catch the NULL-logic bug B0 already hit once (NOT (false OR NULL) is NULL, so a
+KL row with no surprise_kind key fell out of the skipped count). These tests run HUNGER_SURPRISES_SQL and
+HUNGER_SKIPPED_SQL through ExperienceStore.hunger_inputs on real rows, and read the act sources on a database that
+lacks the surprise_kind column.
+
+Set ORION_ADMISSION_TEST_DSN to a disposable database (CI provides one). Each test makes its own schema.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import math
+import os
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT), str(SERVICE_ROOT / "evals")]
+
+DSN = os.getenv("ORION_ADMISSION_TEST_DSN")
+pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
+
+EXPERIENCE_NOW = REPO_ROOT / "services/orion-sql-db/manual_migration_experience_now_v1.sql"
+AS_OF = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+BAR = math.log(10.0)
+
+
+def with_db(fn):
+    from uuid import uuid4
+
+    from psycopg import AsyncConnection
+    from psycopg.rows import dict_row
+    from psycopg_pool import AsyncConnectionPool
+
+    import temporal_self_fixture_db as fdb
+
+    async def go():
+        schema = "hunger_sql_test_" + uuid4().hex[:10]
+        async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
+            await conn.execute(f'CREATE SCHEMA "{schema}"')
+        try:
+            async with AsyncConnectionPool(DSN, min_size=1, max_size=2, open=False, kwargs={
+                    "autocommit": True, "prepare_threshold": 0, "row_factory": dict_row,
+                    "options": f"-c search_path={schema}"}) as pool:
+                async with pool.connection() as conn:
+                    await fdb.create_schema(conn)
+                    for stmt in fdb.statements(EXPERIENCE_NOW.read_text()):
+                        await conn.execute(stmt, prepare=False)
+                await fn(pool)
+        finally:
+            async with await AsyncConnection.connect(DSN, autocommit=True) as conn:
+                await conn.execute(f'DROP SCHEMA "{schema}" CASCADE')
+    asyncio.run(go())
+
+
+async def add_event(conn, event_id: str, kind: str, s: float, payload: dict, minutes_ago: int = 30) -> None:
+    at = AS_OF - timedelta(minutes=minutes_ago)
+    await conn.execute(
+        "INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, payload_json, surprise_nats)"
+        " VALUES (%s, '2026-12-01', %s, %s, %s::jsonb, %s)", (event_id, at, kind, json.dumps(payload), s))
+
+
+async def hunger(pool):
+    from app.temporal_self_store import ExperienceStore
+
+    return await ExperienceStore(pool).hunger_inputs(
+        lo=AS_OF - timedelta(hours=24), as_of=AS_OF, own_kinds=["prime_thought"], bar=BAR,
+        outcome_kinds=["prediction_surprise"], juniper_lo=AS_OF - timedelta(days=30))
+
+
+def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_skips():
+    async def run(pool):
+        async with pool.connection() as conn:
+            # Orion's three rows: a KL act close with no surprise_kind key (skipped, counted, never picked) ...
+            await add_event(conn, "action_outcome:kl", "action_outcome", 5.0,
+                            {"dispatch_kind": "act:make", "target_id": "actions.journal"})
+            # ... an outcome surprisal over the bar (picked) ...
+            await add_event(conn, "action_outcome:hit", "action_outcome", 4.0,
+                            {"dispatch_kind": "act:make", "target_id": "actions.journal", "surprise_kind": "surprisal"})
+            # ... and Prime's own thought act as a surprisal (never picked, counted as own thought).
+            await add_event(conn, "action_outcome:thought", "action_outcome", 4.6,
+                            {"dispatch_kind": "act:infer", "target_id": "prime", "surprise_kind": "surprisal"})
+            # Edges: a forecast over the bar (a surprisal by its kind), one under it, a cited one, an explicit 'kl',
+            # an own kind, and one outside the 24 h window.
+            await add_event(conn, "prediction_surprise:1", "prediction_surprise", 3.0, {})
+            await add_event(conn, "prediction_surprise:low", "prediction_surprise", 2.0, {})
+            await add_event(conn, "prediction_surprise:cited", "prediction_surprise", 3.5, {})
+            await conn.execute("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id)"
+                               " VALUES ('u1', 'prediction_surprise:cited', 'prime', 'r', 's')")
+            await add_event(conn, "reading_turn:kl", "reading_turn", 6.0, {"surprise_kind": "kl"})
+            await add_event(conn, "prime_thought:1", "prime_thought", 9.0, {"surprise_kind": "surprisal"})
+            await add_event(conn, "action_outcome:old", "action_outcome", 4.0, {"surprise_kind": "surprisal"},
+                            minutes_ago=25 * 60)
+        rows, skipped, msgs, last = await hunger(pool)
+        assert [r["event_id"] for r in rows] == ["action_outcome:hit", "prediction_surprise:1"]
+        # not_surprisal: the KL row with no key (the coalesce case) and the explicit 'kl' row; own_thought: one.
+        assert skipped == {"not_surprisal": 2, "own_thought": 1}
+        assert msgs == [] and last is None
+
+    with_db(run)
+
+
+def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
+    """A database without manual_migration_act_surprise_kind_v1.sql: the act reads go on (surprise_kind read as
+    NULL), so one missing column never stops the whole chronicle window."""
+    from app.temporal_self_sources import SourceReader
+
+    async def run(pool):
+        at = AS_OF - timedelta(minutes=10)
+        async with pool.connection() as conn:
+            await conn.execute("ALTER TABLE substrate_action_outcomes DROP COLUMN IF EXISTS surprise_kind")
+            # grammar_acts as it was before the migration (only the columns the reads use).
+            await conn.execute(
+                "CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, trace_id varchar, actor varchar NOT NULL,"
+                " verb varchar NOT NULL, object_ref text, correlation_id varchar, opened_at timestamptz,"
+                " outcome_value double precision, outcome_note text, surprise_nats double precision,"
+                " closed_at timestamptz)")
+            await conn.execute("CREATE TABLE IF NOT EXISTS world_pulse_read_seed (seed_id text PRIMARY KEY,"
+                               " request_id uuid, title text NOT NULL DEFAULT '', created_at timestamptz DEFAULT now())")
+            # One row for each grammar_acts-backed kind: a Prime thought, a reading, an intention closing.
+            for act_id, actor, verb, ref in (("act_t", "prime", "infer", "prime_thought:1"),
+                                             ("act_r", "hub.world_pulse_read", "look", "https://example.org/a"),
+                                             ("act_i", "prime", "make", "intention:c1")):
+                await conn.execute(
+                    "INSERT INTO grammar_acts (act_id, trace_id, actor, verb, object_ref, opened_at, outcome_value,"
+                    " outcome_note, surprise_nats, closed_at) VALUES (%s, 't', %s, %s, %s, %s, 1, 'done', 0.01, %s)",
+                    (act_id, actor, verb, ref, at - timedelta(seconds=20), at))
+            await conn.execute(
+                "INSERT INTO substrate_action_outcomes (id, dispatch_id, dispatch_kind, target_id, observed_at,"
+                " created_at, claim_upheld, surprise_nats) VALUES (1, 'act_1', 'act:make', 'actions.journal', %s, %s,"
+                " true, 0.2)", (at, at))
+        reader = SourceReader(pool, "America/Denver")
+        _, events = await reader.read(AS_OF - timedelta(hours=1), AS_OF, ticks=False,
+                                      kinds={"action_outcome", "prime_thought", "reading_turn", "intention_close"})
+        # Every one of the four rewritten queries ran (a skipped query would leave its kind out) ...
+        assert sorted(e.source_kind for e in events) == ["action_outcome", "intention_close", "prime_thought",
+                                                         "reading_turn"]
+        # ... and each read the missing column as NULL: no surprise_kind key in any payload.
+        assert all("surprise_kind" not in e.payload for e in events)
+        [e] = [e for e in events if e.source_kind == "action_outcome"]
+        assert e.payload["surprise_nats"] == pytest.approx(0.2)
+        # Once the column exists, the real value is read.
+        async with pool.connection() as conn:
+            await conn.execute("ALTER TABLE substrate_action_outcomes ADD COLUMN surprise_kind text")
+            await conn.execute("UPDATE substrate_action_outcomes SET surprise_kind = 'surprisal'")
+        _, events = await reader.read(AS_OF - timedelta(hours=1), AS_OF, ticks=False, kinds={"action_outcome"})
+        assert events[0].payload["surprise_kind"] == "surprisal"
+
+    with_db(run)

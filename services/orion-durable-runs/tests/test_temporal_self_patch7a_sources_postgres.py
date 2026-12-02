@@ -30,7 +30,7 @@ KINDS = ("intention_close", "day_letter", "personality_choice")
 SOURCE_TABLES = """
 CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, trace_id varchar NOT NULL, level varchar NOT NULL,
   actor varchar NOT NULL, verb varchar NOT NULL, object_ref text, correlation_id varchar,
-  opened_at timestamptz, outcome_value double precision, outcome_note text, surprise_nats double precision,
+  opened_at timestamptz, outcome_value double precision, outcome_note text, surprise_nats double precision, surprise_kind text,
   closed_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE orion_day_letter (letter_date date PRIMARY KEY, run_id text NOT NULL, window_start timestamptz NOT NULL,
   window_end timestamptz NOT NULL, note_md text NOT NULL, carry_forward_md text NOT NULL, material jsonb NOT NULL,

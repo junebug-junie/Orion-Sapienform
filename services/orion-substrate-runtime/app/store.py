@@ -123,9 +123,13 @@ def _sanitize_url_stream_id(stream_id: str) -> str:
     return stream_id
 
 
-class AlarmReadMisuse(ValueError):
+class AlarmReadMisuse(Exception):
     """A caller passed a non-alarm node to the alarm-only read SQL. A code bug, never a DB outage:
-    a caller logs it apart from a transient read failure (#4187 Orion r1 Q4)."""
+    a caller logs it apart from a transient read failure (#4187 Orion r1 Q4).
+
+    A direct Exception subclass on purpose, not a ValueError: worker.py has many
+    ``except ValueError`` blocks for bad input, and one of them around a future alarm read
+    would swallow this bug as a routine parse failure."""
 
 
 def _require_alarm_signal_node(node_id: str) -> None:

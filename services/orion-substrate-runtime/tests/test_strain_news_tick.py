@@ -148,6 +148,37 @@ def test_the_store_refusal_is_the_bug_class():
     _require_alarm_signal_node(STRAIN_NODE_ID)
 
 
+def test_the_bug_class_is_not_a_value_error():
+    """worker.py has many `except ValueError` blocks for bad input. If the bug class were a
+    ValueError, one of them around a future alarm read would swallow it as routine."""
+    from app.store import AlarmReadMisuse
+
+    assert not issubclass(AlarmReadMisuse, ValueError)
+    assert AlarmReadMisuse.__mro__[1] is Exception
+    try:
+        raise AlarmReadMisuse("x")
+    except ValueError:  # pragma: no cover - the failure this test exists to catch
+        pytest.fail("AlarmReadMisuse was caught by except ValueError")
+    except AlarmReadMisuse:
+        pass
+
+
+def test_the_tick_catches_the_bug_class_before_the_broad_except():
+    """The strain tick's handler order: AlarmReadMisuse first, then the broad Exception."""
+    import ast
+    import inspect
+    import textwrap
+
+    from app.worker import BiometricsSubstrateWorker
+
+    src = textwrap.dedent(inspect.getsource(BiometricsSubstrateWorker._strain_attention_tick))
+    tries = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Try)]
+    names_per_try = [[ast.unparse(h.type) if h.type is not None else "bare" for h in t.handlers] for t in tries]
+    (names,) = [n for n in names_per_try if "AlarmReadMisuse" in n]
+    assert "Exception" in names
+    assert names.index("AlarmReadMisuse") < names.index("Exception")
+
+
 def test_warming_history_writes_rest_and_spends_no_event():
     w = _worker(lambda now: _reading(now), history_rows=10)
     w._strain_attention_tick()

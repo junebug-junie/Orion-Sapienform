@@ -76,10 +76,12 @@ def test_alarm_helpers_refuse_a_camera_and_a_pe_node():
     """The alarm SQL has no scale predicate: a camera must never go through it."""
     import pytest
 
+    from app.store import AlarmReadMisuse
+
     store = _store(_Engine())
     for call in (store.count_alarm_signal_history, store.fetch_alarm_event_times):
         for node_id in ("node:substrate.perception", "node:prediction.body"):
-            with pytest.raises(ValueError):
+            with pytest.raises(AlarmReadMisuse, match=node_id):
                 call(node_id=node_id, since=TS)
 
 

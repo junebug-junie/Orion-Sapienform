@@ -61,8 +61,19 @@ day        role        grants  p50 wait min  p90 wait min  held_h  roundup_held_
 2026-12-02 chat          251   0.0  0.0   2.8  0.1   (00:00-08:51Z)
 ```
 
-The raw table is 55,070 rows (21 MB) for these roles and dates, too big for git. It stays in Postgres
-(gpu_pool_events has no prune job for this range as of this note). Query:
+The raw table is 55,070 rows (21 MB) for these roles and dates, too big for git. It will not stay in Postgres: an
+earlier copy of this note said gpu_pool_events had no prune job, and that was wrong. orion-sql-writer deletes rows
+older than `GPU_POOL_EVENTS_RETENTION_DAYS` (live value 30; `apply_gpu_pool_events_retention` in
+`services/orion-sql-writer/app/grammar_truth.py`). On 2026-12-02 12:08Z the oldest row was 2026-11-02 12:00Z, so the
+2026-11-25 rows go around 2026-12-25. (durable_resource_events, used in section 1, has no prune: oldest row 2026-09-14.)
+
+So the range is exported here at one-hour grain, per role (468 rows, 26 KB, exported 2026-12-02 12:08Z):
+`gpu_pool_hourly_2026-11-25_to_2026-12-02T0851Z.csv`. Columns: hour_utc, role, grants, p50/p90/max wait (min) of
+grants, held_h and roundup_held_h (sum of held_ms on `released`), roundup_releases. Hourly percentiles cannot be
+merged back into daily ones exactly; the daily table above was computed from the raw rows. Any later before/after
+comparison for #4142 uses the hourly file (and the same hourly query on the "after" days), so both sides have the
+same grain. The retention window is the sql-writer's setting; changing it is an operator decision (Juniper), and this
+export means #4142 does not need it changed. Daily query:
 
 ```sql
 SELECT to_char(date_trunc('day',generated_at),'YYYY-MM-DD') d, role, count(*) FILTER (WHERE event='granted'),

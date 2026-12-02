@@ -108,6 +108,17 @@ Not run (task rule: no deploy, no restart). Live evidence gathered read-only: se
 - Q5 priority: README gives the by-priority query and pins #4141's deploy time; the export itself is #4292.
 - Code review (subagent) on the round-2 diff: the gate change and the comment were sound. Fixed in the README SQL: cancelled holds emit `cancelled`, not `released`, so they now end a lease; the deadline is computed in UTC whatever the session zone; 5 min slack so a turn that runs to its deadline is not a false breach; hour buckets in UTC.
 
+## Orion review round 3 on this PR (thread 2fb0b0f6ed31)
+
+All README SQL was run live 2026-12-02 22:06-22:08Z as `postgres`. Commits 8df57d901, 76d7a6be0 (docs only, no code change).
+
+- Q1 failure reading: the seat checks now state failure readings before deploy (more than 3 rounds holding seats at once; any hold past deadline + 5 min). They moved to README section 6 and are labelled health checks, not drain evidence.
+- Q2 unterminated leases: a hold is now one grant to the next end event (released, expired, aborted, cancelled, dead_lettered). `recalled` is not an end. An open hold is counted on its own line, never stretched to now. Live: 247 closed holds, at most 3 rounds at once, 0 past deadline, 1 open (not past deadline). `cancelled` comes from durable-runs ending a cancelled run's hold; 0 round-up cancels because no round went overdue; 454 from other holders. A round-up cancel is #4202.
+- Q3 non-released hours: printed beside the released baseline. Round-up: released-only drops 1.55 of 28.31 h (5.5%). Other: 30.27 of 698.99 h (4.3%). `dead_lettered` adds no seat time (it follows a heartbeat_lost expiry).
+- Q4 effect size: rank correlation -0.18 between daily p90 and round-up load; a real effect needs most after-days above ~50 min (one-sided Mann-Whitney, U <= 11). Recommended closing #4142 as not measurable; needs-juniper added.
+- Q5: neither check can see a broken drain (the drain does not end GPU holds; the pool and durable-runs do). Said so in the README; retracted on #4133 the claim that the deadline check closes its seat-safety part.
+- Code review (subagent) on the round-3 diff: no material findings. Fixed minors: an `expired` and `released` in the same step is one hold (other-holder drop is 30.27 h / 4.3%, not 31.96 h / 4.6%); "same millisecond" became "a few ms"; 17 recalls are on 16 leases; the max-at-once figure counts closed holds only, now stated as a limit; section 2 paragraph leads with what the table shows.
+
 ## Restart required
 
 ```bash
@@ -126,6 +137,7 @@ The draft gate is a host hook: no restart.
 - Issues opened (round 1): #4264 (outage spans live only in Hub memory).
 - Issues updated (round 1): #4142, #4133 (measurement plans), #4202 (why no live drain line yet; evidence without forcing).
 - Issues opened (round 2): #4292 (export the baseline by priority before #4265 deploys; rows prune ~12-25).
+- Issues updated (round 3): #4142 (recommend close as not measurable; needs-juniper added), #4133 (retracted the deadline-check claim; live health-check result), #4269 (24 round-up leases dead-lettered on 12-02 vs 0 the six days before; heartbeat RPC timeouts).
 - Issues closed: none.
 
 ## PR link

@@ -267,7 +267,7 @@ of #4133. That was wrong, for the reason in step 4.
 `heartbeat_lost` and grants it again later. So a hold is one `granted` event up to the next end event on the same
 lease. The end events are `released`, `expired`, `aborted`, `cancelled` and `dead_lettered`. `recalled` is not an
 end: it asks the holder to give the seat back, and the hold goes on until one of the end events (all 17 recalled
-recalls, on 16 round-up leases, in the 7 days all ended later with released, expired or aborted). A hold with no end event yet is not
+recalls, on 16 round-up leases, in the 7 days ended later with released, expired or aborted). A hold with no end event yet is not
 stretched to "now". It is counted on its own line (`open_holds`), so a lost end event cannot report a breach that
 did not happen. Times are UTC. The deadline is bucket + `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` (live 18000 s = 5 h,
 read from the Hub container 2026-12-02); change `5 hours` in the SQL if that value changes.

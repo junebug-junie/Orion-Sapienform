@@ -173,6 +173,11 @@ class CorePageFolder:
                     await self._record_attempt(pending)
                     self.last = pending
                     await self._record_tick(pending)
+                elif not dry_run:
+                    # Raised before an attempt was counted: still a heartbeat, so the night does not read
+                    # as "the loop did not run".
+                    await self._record_tick(FoldResult(at=self.now().isoformat(), decision="error",
+                                                       page=self.spec.concept_id))
                 raise
             if not dry_run:
                 if result.attempted:

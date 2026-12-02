@@ -971,7 +971,7 @@ def _lived_lines_for_projection(ctx: Dict[str, Any]) -> list[str]:
     # Name every answer that did not become a line (dropped by the budget, or
     # blank), and what each kept line got. Review round 2 Q2.
     shown = {
-        line[len(LIVED_MARKER_PREFIX):].split("):", 1)[0].strip(): len(line) for line in lines
+        line[len(LIVED_MARKER_PREFIX):].split("):", 1)[0].split(",", 1)[0].strip(): len(line) for line in lines
     }
     dropped = [
         slug

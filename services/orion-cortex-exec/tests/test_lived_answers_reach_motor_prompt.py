@@ -102,7 +102,7 @@ async def test_lived_line_survives_stance_projection_into_motor_prompt(monkeypat
 
     capsule = build_grounding_capsule(ctx, pcr_ran=False)
     lived = [line for line in capsule.identity_summary if line.startswith(LIVED_MARKER_PREFIX)]
-    assert [line.split("):", 1)[0] for line in lived] == [
+    assert [line.split("):", 1)[0].split(",", 1)[0] for line in lived] == [
         f"{LIVED_MARKER_PREFIX} alive",
         f"{LIVED_MARKER_PREFIX} becoming",
     ]
@@ -120,7 +120,7 @@ async def test_lived_line_survives_stance_projection_into_motor_prompt(monkeypat
 
     block = "\n".join(_format_grounding_self_block(capsule))
     who = block.split("WHO YOU ARE", 1)[1]
-    assert "(lived / alive)" in who and "(lived / becoming)" in who
+    assert "(lived / alive, " in who and "(lived / becoming, " in who
 
 
 @pytest.mark.asyncio
@@ -200,7 +200,7 @@ async def test_all_seven_live_sized_pinned_answers_reach_the_motor_prompt(monkey
     capsule = build_grounding_capsule(ctx, pcr_ran=False)
 
     lived = [line for line in capsule.identity_summary if line.startswith(LIVED_MARKER_PREFIX)]
-    slugs = [line[len(LIVED_MARKER_PREFIX) :].split("):", 1)[0].strip() for line in lived]
+    slugs = [line[len(LIVED_MARKER_PREFIX) :].split("):", 1)[0].split(",", 1)[0].strip() for line in lived]
     assert slugs == [qid.split(".", 1)[1] for qid in _PINNED_ORDER]
     assert sum(len(line) for line in lived) <= LIVED_ANSWERS_CHAR_BUDGET
     for line, answer in zip(lived, answers):
@@ -209,7 +209,17 @@ async def test_all_seven_live_sized_pinned_answers_reach_the_motor_prompt(monkey
         assert answer["content"].startswith(kept[: -len(" …")])
         assert len(kept) >= len(answer["content"]) // 2, "not cut down to a stub"
     who = "\n".join(_format_grounding_self_block(capsule)).split("WHO YOU ARE", 1)[1]
-    assert all(f"(lived / {qid.split('.', 1)[1]})" in who for qid in _PINNED_ORDER)
+    assert all(f"(lived / {qid.split('.', 1)[1]}, 2026-11-29)" in who for qid in _PINNED_ORDER)
+    # The post-deploy SQL proof (scripts/check_lived_lines_in_motor_prompt.sql) counts bullet
+    # lines in the 8,000 chars from WHO YOU ARE. It must count all 7 on this live-sized render.
+    from pathlib import Path
+
+    sql = (Path(__file__).resolve().parents[3] / "scripts" / "check_lived_lines_in_motor_prompt.sql").read_text()
+    needle = "\n- " + LIVED_MARKER_PREFIX
+    assert "E'\\n- In my own words (lived /'" in sql and needle == "\n- In my own words (lived /"
+    block = "\n".join(_format_grounding_self_block(capsule))
+    window = block[block.index("WHO YOU ARE") :][:8000]
+    assert window.count(needle) == len(_PINNED_ORDER)
 
 
 def test_short_answers_leave_room_for_long_ones() -> None:
@@ -236,6 +246,22 @@ def test_too_many_answers_drop_the_last_instead_of_stubs() -> None:
     assert 0 < len(lines) < 40
     assert [line.split("):", 1)[0] for line in lines] == [f"{LIVED_MARKER_PREFIX} q{i:02d}" for i in range(len(lines))]
     assert all(len(line.split("): ", 1)[1]) >= LIVED_ANSWER_MIN_CHARS - 40 for line in lines)
+
+
+def test_lived_line_carries_its_version_and_date() -> None:
+    """A changed answer reads as changed: the line names the row's version and date,
+    like the self-definition's stamp (Orion review round 3 Q5)."""
+    from orion.substrate.relational.adapters.self_definition_ctx import lived_answer_lines
+
+    lines = lived_answer_lines(
+        [{"question_id": "lived.care", "content": "A ledger. Read off what I chose to keep.",
+          "created_at": "2026-11-29T09:08:42+00:00", "version": 13}]
+    )
+    assert lines == [f"{LIVED_MARKER_PREFIX} care, v13, 2026-11-29): A ledger. Read off what I chose to keep."]
+    # A row without version or date still renders, unstamped.
+    assert lived_answer_lines([{"question_id": "lived.care", "content": "A ledger."}]) == [
+        f"{LIVED_MARKER_PREFIX} care): A ledger."
+    ]
 
 
 # --- Q6: an empty carrier is told apart from "no answer exists" ---

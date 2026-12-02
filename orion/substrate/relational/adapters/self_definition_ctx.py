@@ -64,6 +64,19 @@ def _lived_slug(question_id: str) -> str:
     return question_id.split(".", 1)[1] if "." in question_id else question_id
 
 
+def _lived_stamp(answer: dict) -> str:
+    """", v13, 2026-11-29" from the row's version and date, like the self-definition's
+    stamp, so a changed answer reads as changed. Empty when the row carries neither."""
+    parts: list[str] = []
+    version = answer.get("version")
+    if isinstance(version, int) and not isinstance(version, bool):
+        parts.append(f"v{version}")
+    created = str(answer.get("created_at") or "")[:10]
+    if len(created) == 10 and created[4] == "-" and created[7] == "-":
+        parts.append(created)
+    return "".join(f", {p}" for p in parts)
+
+
 def lived_answer_lines(
     answers,
     budget: int = LIVED_ANSWERS_CHAR_BUDGET,
@@ -89,7 +102,7 @@ def lived_answer_lines(
         if not content:
             continue
         slug = _lived_slug(str(answer.get("question_id") or ""))
-        items.append((f"{LIVED_MARKER_PREFIX} {slug}): ", content))
+        items.append((f"{LIVED_MARKER_PREFIX} {slug}{_lived_stamp(answer)}): ", content))
     while items and budget // len(items) - max(len(p) for p, _ in items) < min_chars:
         items.pop()
     if not items:

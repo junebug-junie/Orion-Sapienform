@@ -276,7 +276,7 @@ class SubstrateFeltStateReader:
         placeholders = ", ".join(f":cid{i}" for i in range(len(concept_ids)))
         params = {f"cid{i}": cid for i, cid in enumerate(concept_ids)}
         query = text(
-            "SELECT concept_id, content, evidence_refs, created_at "
+            "SELECT concept_id, content, evidence_refs, created_at, version "
             "FROM self_concept_history "
             f"WHERE concept_id IN ({placeholders}) "
             "AND produced_by = 'curiosity_self_inquiry' "
@@ -309,6 +309,7 @@ class SubstrateFeltStateReader:
                 "content": str(row.get("content") or ""),
                 "evidence_refs": [str(v) for v in evidence],
                 "created_at": ts.isoformat(),
+                "version": row.get("version"),
             }
         if not latest_by_concept:
             return None

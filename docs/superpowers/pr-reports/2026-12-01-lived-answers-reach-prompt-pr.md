@@ -104,8 +104,10 @@ Review ran in a subagent on `git diff origin/main...HEAD`. It found no blocking 
 
 ## Restart required
 
+`orion-cortex-exec` has four containers (exec, -chat, -spark, -background) built from one image; all four run this code, and chat turns run in `-chat`. The rebuild's chat-drain wait covers only orion-hub and orion-harness-governor, so wait for chat turns by hand first (from clean primary main, after merge):
+
 ```bash
-scripts/safe_docker_build.sh orion-cortex-exec up -d --build   # from clean primary main after merge; or the post-pull rebuild picks it up
+python3 scripts/wait_for_chat_turns_idle.py --wait-s 600 && scripts/safe_docker_build.sh orion-cortex-exec up -d --build
 ```
 
 ## Risks / concerns
@@ -119,7 +121,10 @@ scripts/safe_docker_build.sh orion-cortex-exec up -d --build   # from clean prim
 - Severity: low
 - Concern: every prompt that renders `orion_identity_summary` (unified motor, stance brief, chat_quick, chat_general, kids story) now carries up to ~1.4k tokens of lived lines, up from ~200. UNVERIFIED against the quick lane's latency.
 - Mitigation: one constant to lower.
-- Live proof after deploy (7 lines expected, in this order: alive, sentience_track, care, tend_to_think, who_matters, curiosity_gap, becoming, each ending " …", then the self-definition line): `cockpit_turn_sighting` rows with `stage='motor_boot'` created after the deploy whose `raw->>'prompt'` WHO YOU ARE block contains `(lived /`. Until that is seen, live is UNVERIFIED.
+- Live proof after deploy (Orion review round 3 Q1/Q2). Two checks, both bounded to after the restart:
+  1. `psql ... -v since="'<restart UTC>'" -f scripts/check_lived_lines_in_motor_prompt.sql`. It searches only the 8,000 characters from WHO YOU ARE, for bullet lines `\n- In my own words (lived /`, so quoted chat text (23k+ chars in) cannot match. Pass: every row after the restart has `lived_lines = 7` and `alive_present = t`. On 2026-12-02 all 50 most recent rows read 0.
+  2. `docker logs orion-athena-cortex-exec-chat --since <restart>` has `lived_answers_projection corr=<id> status=carried answers=7 lines=7 dropped=[]`, and the same `<id>` appears in check 1's `correlation_id`. The motor_boot row is Hub's re-assembly with the same `build_harness_prompt` from the same request; the WHO YOU ARE lines come from the grounding capsule that cortex-exec built, so check 2 is the cortex-exec side of the same turn.
+  - Expected lines, in order: alive, sentience_track, care, tend_to_think, who_matters, curiosity_gap, becoming, each stamped `, v<version>, <date>` and ending " …", then the self-definition line. Until both checks pass, live is UNVERIFIED.
 - Issues: opened #4136. Closes #4119 (Fixes #4119).
 
 ## PR link

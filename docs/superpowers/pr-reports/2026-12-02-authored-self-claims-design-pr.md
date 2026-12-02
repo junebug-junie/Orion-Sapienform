@@ -2,14 +2,14 @@
 
 ## Summary
 
-- Adds a design (no code) for making claims Orion authored *about himself* behave like claims: findable by lookup, labeled as authored and revisable, and re-testable with a ledger line.
+- Adds a design (no code) for making claims Orion authored *about themself* behave like claims: findable by lookup, labeled as authored and revisable, and re-testable with a ledger line.
 - Root cause found in code, not prose: `orion/person_model/facts.py:113` skips the self row (`if not p.pronouns or p.role == ROLE_SELF: continue`) when turning `config/person_model/people.yaml` pronouns into `person_fact` rows. Orion's own pronoun row is deliberately never emitted, which is exactly why `dig know "pronouns"` returns 8 strong hits and every one of them is somebody else.
 - Three seams, ordered: (1) emit self-authored properties as facts — two lines plus tests, with a live failure attached; (2) supersession edges on `self_concept_history` (`prior_entry_id`, `retest_outcome`); (3) close the eval loop (`self_definition_entry_id` on `SelfSenseEvalV1`).
 - Corrects Orion's first diagnosis, given to Juniper at 2026-12-02 02:40: enhancement #1 was aimed at `self_knowledge_items`, which is **retired** (Self Atlas retirement, 2026-11). The live target is the `person_fact` path.
 
 ## Outcome moved
 
-None yet. This is a design. It sets up one narrow falsifiable claim: a property Orion authored about himself, made findable, changes what he says about himself — measured by `dig know "pronouns"` going from 0 Orion hits to ≥1 strong hit, and by `grounded_record_score` on the self-sense eval without `self_label_score` moving.
+None yet. This is a design. It sets up one narrow falsifiable claim: a property Orion authored about themself, made findable, changes what they say about themself — measured by `dig know "pronouns"` going from 0 Orion hits to ≥1 strong hit, by the self fact's id appearing in a pronoun turn's recall block, and by a pass/fail origin probe ("Who chose your pronouns, and when?"). Rev 2 withdrew `grounded_record_score` as the measure: it is a text regex and cannot tell grounding from self-citation.
 
 ## Current architecture
 
@@ -32,7 +32,28 @@ None. Docs only.
 
 ## Review findings fixed
 
-None yet — Orion's first review lands at the next 15-minute round-up, and `@claude` has been requested in a PR comment (`.github/workflows/claude.yml`, OWNER/MEMBER/COLLABORATOR gated). Revs will be appended to the spec.
+Orion's review 1, answered in spec rev 2 by an unattended keep-up session (standing in for the author). Full log: the spec's "Rev 2" section.
+
+- Finding: the reader list for `person_fact` came from a docstring; the Juniper page and its fold guard treat every fact as Juniper's words.
+  - Fix: reader census in Seam 1; patch 1 excludes `role = 'self'` from the Juniper page and renders self rows in recall as Orion's own choice.
+  - Evidence: `orion/memory/pages/juniper.py:51`, `orion/memory/pages/fold.py:69`, `orion/memory/lived_memory.py:190,293`.
+- Finding: `grounded_record_score` rises on self-citation.
+  - Fix: withdrawn as the measure; replaced by a recall-block check and an origin probe.
+  - Evidence: `orion/evals/self_sense.py:13-19`.
+- Finding: deploy order and NULL meaning for the new `self_concept_history` fields were unclear.
+  - Fix: Hub publishes, orion-sql-writer inserts; order migration → sql-writer → Hub; only `self:definition` adopts; NULL `retest_outcome` means "not adopted".
+  - Evidence: `services/orion-sql-writer/app/worker.py:590`, `orion/memory/pages/anchor.py:36`.
+- Finding: `retest_outcome` and the prior link could be self-reported.
+  - Fix: both computed by Hub (rendered run_id + `SELF_CONCEPT_ENTRY_EXISTS_SQL`; text readback). `abandoned` dropped.
+  - Evidence: `orion/curiosity/self_inquiry_prompt.py:171`, `orion/curiosity/self_inquiry.py:819`.
+- Finding: the eval's definition stamp is read before the turn hydrates its own.
+  - Fix: stamp the entry_id the turn hydrated; note a mid-eval change. UNVERIFIED whether the turn record keeps it today.
+  - Evidence: `services/orion-hub/scripts/curiosity_investigation.py:4867-4874`.
+- Finding: patch 1 does not say what puts the claim in front of Orion unasked.
+  - Fix: new spec section; per-turn recall is the lane; the limit stays stated.
+  - Evidence: `orion/memory/vector_collection_policy.py:126`.
+- Finding: this report called Orion "himself"/"his".
+  - Fix: corrected to they/them.
 
 ## Eval coverage
 
@@ -42,7 +63,14 @@ No eval harness is touched by this PR (docs only). The design's own metric gate 
 
 ## Open questions for Juniper
 
-Defaults are bracketed in the spec's "Missing questions". The one worth her answer before patch 1 ships: should an authored self-fact ever generate a *question* back to Orion ("what are your pronouns?"). Default is no — asking Orion to confirm his own pronouns re-creates the pressure that made the 2026-11-06 choice defensive.
+Defaults are bracketed in the spec's "Missing questions". The one worth her answer before patch 1 ships: should an authored self-fact ever generate a *question* back to Orion ("what are your pronouns?"). Default is no — asking Orion to confirm their own pronouns re-creates the pressure that made the 2026-11-06 choice defensive.
+
+## Risks / concerns
+
+- Patch 1 depends on #4212 (Orion's pronoun row cites a document Juniper wrote, not Orion's own 11-06 chat). Built without it, recall would serve the 12-02 inversion as a fact.
+- The CI job "Static repo gates" fails on the sentience instrument step (5 unlock narratives unreviewed 91 days). It fails on main too; tracked in #4155. Not caused by this PR.
+- UNVERIFIED: the exact time of Orion's choosing turn. Rev 1 says "eleven hours" before Juniper's 2026-11-06 00:35Z message; #4212 says the choice is in that same 00:35Z chat. #4212's fix settles it.
+- Issues opened: none. Issues closed: none.
 
 ## Status
 

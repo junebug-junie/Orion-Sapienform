@@ -68,6 +68,12 @@ PYTHONPATH=. python -m pytest orion/dev_universe/tests -q   -> 54 passed (5 runs
 PYTHONPATH=. python -m pytest orion/dev_economics/tests -q  -> 77 passed
 pytest services/orion-cocreation-signals/tests orion/cocreation -q -> 124 passed (shares the filter)
 node tests: not run here (no node on this host); CI runs them and publishes the counts
+Orion r3 round (keep-up run, athena):
+PYTHONPATH=. python -m pytest orion/dev_universe/tests orion/dev_economics/tests/test_claude_code_ingest.py -q -> 100 passed (twice)
+PYTHONPATH=. python -m pytest orion/dev_universe/tests -q -> 61 passed after the detach-reason commit
+node --test orion/dev_universe/static/universe-core.test.js (nvm node 20) -> 16 pass, 0 fail; node --check universe.js ok
+python scripts/check_cortex_routing.py --require-base -> ok (25 direct model callers, all registered)
+test_claude_tmux_hook.py failed 1 of 9 runs on a busy host (passed 6 of 6 alone); timing, not logic
 ```
 
 ## Evals run
@@ -92,6 +98,17 @@ node orion/dev_universe/evals/terminal_browser_smoke.cjs http://100.92.216.81:87
   {"ok":true,"target":"cc-main-bd1b","screen_chars":656}; the map panel showed "Live · idle · Open this session";
   the tab showed the Claude Code TUI; after the tab closed, tmux has-session -> still running; prefix -> None.
   The test session was killed afterwards.
+Orion r3 round, on commit 2814e577f (a fresh server process, so today's fixes ran):
+PYTHONPATH=. python orion/dev_universe/evals/terminal_loopback_smoke.py
+  own serve.py on 127.0.0.1 + throwaway cc-* tmux running cat; wrong key 403; pair 302;
+  snapshot v1 from real transcripts (104 sessions, repo ok, overlap_baseline present, cost_estimate_usd);
+  attach shows the screen; typed input echoes; a second browser sees the same screen;
+  deleting the key closed both terminals with 4001 in 2.0 s; /term then 403; live.json paired false;
+  attach.jsonl: two attaches (others_attached 0 then 1), two detaches with reason key_rotated.
+  Also runs in CI now. Same run with an empty HOME (no transcripts, no gh login): ok, repo unavailable.
+tailnet_foreign_peers() on athena's real tailnet: ("ok", []) -> the live server would still start.
+NOT run: the browser terminal smoke against the live tailnet server. That server is still the old
+process on 9424634cf (v0); restarting it is a deploy step after merge, not a keep-up step.
 ```
 
 ## Review findings fixed
@@ -199,12 +216,36 @@ Juniper reported lost sessions: `claude-reopen` said nothing was waiting. Eviden
 - Code review of e5b379cc4 (subagent): no material findings. Five small notes, all fixed in the next commit: `(p 0)` now prints `p < 1/trials`; the cap test now has a file shared past the 60-file cap; the `isMeta` comment names the subagent mid-turn case it drops; CI steps use `!cancelled()`; this report said v0.
 - README now lists every field the unpaired snapshot exposes (cost estimate, cwd, branch, model, transcript path) and who can read it.
 
+### Orion r3 (keep-up run, standing in for the author session)
+
+- Finding: CI `Static repo gates` failed: the cortex routing gate (#4140, merged since) flags `live.py`'s `claude agents --json` as a model call.
+  - Fix: a `decided` entry in `config/integration/cortex_routing.yaml`. The call lists sessions; it sends no prompt.
+  - Evidence: `check_cortex_routing.py --require-base` -> ok.
+- Finding: nothing checked the "only Juniper's devices on the tailnet" premise behind the unpaired snapshot.
+  - Fix: `serve.py` refuses a non-loopback bind when a peer belongs to another login, is shared in, or `tailscale status` cannot be read. `--allow-foreign-peers` overrides.
+  - Evidence: `test_tailnet_check_*`, `test_main_refuses_a_tailnet_bind_with_foreign_or_unknown_peers`; real tailnet reads clean.
+- Finding: `cost_usd` read as a bill, and summing it double counts: a continued session starts from its parent's total. At least $475.67 of $4,723.90 on 2026-12-02, in 5 sessions.
+  - Fix: field renamed `cost_estimate_usd`; the map shows "est. $N (not a bill)" and "includes the session it continues"; README says never sum it. `PARSER_VERSION` 6 so old cache records are re-parsed. Exact own cost and billing check: #4306.
+- Finding: two browsers on one session mix their typing into Juniper's transcript, with no record.
+  - Fix: `attach.jsonl` (mode 600) logs each attach and detach: time, tmux name, User-Agent, address, Origin, others attached, detach reason.
+  - Evidence: `test_every_attach_and_detach_is_logged_with_the_browser`, `test_detach_reason_when_the_tmux_side_ends_first`, rotation test asserts `key_rotated`, loopback smoke.
+- Finding (from the smoke): the first attach-log version recorded the browser's close reply (1000) for a rotation cut.
+  - Fix: the server records its own reason. Smoke now shows `key_rotated`.
+- Finding: the isMeta change's effect on Orion's affect reading was measured only as corpus word counts.
+  - Evidence: the producer's own scoring, 15-minute windows, all history: 61 of 3,262 turns dropped, 0.8% of words; the swear count changed in no window; 7 harness-only windows go from 0.0 to no data. The two wrapped real-word cases are in this lane too, neither held a swear. Live: #4307.
+- Design: Patch 4 rules 4 (v1 only) and 5 (freshness: refuse over 600 s old, one plain GET) added; also on #4250.
+
 ## Restart required
 
 ```text
 Restart the map server after merge so it serves snapshot v1 (the running one, PID 1682499, is an
-unmanaged child of session 0ec53823 on commit 9424634cf; #4193 replaces it with a unit). It runs as:
-PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
+unmanaged child of session 0ec53823 on commit 9424634cf, with this worktree as its working folder;
+#4193 replaces it with a unit). Owner: the agent that does the post-merge deploy. Run it from the
+primary main checkout, never a worktree (pruning the worktree would break the running page):
+cd /mnt/scripts/Orion-Sapienform && PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
+It exits with code 2 if the tailnet holds a device of another login. Until #4193, if the session
+that started it ends, the map goes dark and nothing restarts it.
+orion-cocreation-signals rebuilds from the post-pull resolver (shared filter changed); verify with #4307.
 New SSH shells pick up the claude-in-tmux wrapper. Sessions already running are not moved.
 ```
 
@@ -223,7 +264,9 @@ New SSH shells pick up the claude-in-tmux wrapper. Sessions already running are 
   - Concern: the wrapper changes how plain `claude` starts on athena.
   - Mitigation: `CLAUDE_NO_TMUX=1`, `command claude`, or `scripts/install_claude_tmux.sh --uninstall`. Scripted calls are never wrapped.
 - Billing for Agent SDK workers is UNVERIFIED. The design blocks Patch 2 on checking it.
-- Issues opened: #4193 (Patch 1: live map in Hub), #4199 (exit code, per-browser revoke, unpaired live.json), #4249 (session-start hook caps open tickets at 300; real count 432), #4250 (Patch 4 rules). Issues closed: none.
+- Issues opened: #4193 (Patch 1: live map in Hub), #4199 (exit code, per-browser revoke, unpaired live.json), #4249 (session-start hook caps open tickets at 300; real count 432), #4250 (Patch 4 rules), #4306 (cost estimate double counts, not checked against billing; needs Juniper), #4307 (verify live: isMeta reaches Orion's affect reading). Issues closed: none.
+- The tailnet check runs once, at start. A device of another login that joins later is caught only at the next restart.
+- The browser terminal smoke has not run against the live tailnet server on the new code. The loopback smoke covers the same server code path. UNVERIFIED live until the restart.
 - CI: `Static repo gates` fails on main too (sentience instrument reviews older than 90 days), ticketed as #4155. Not caused by this PR.
 
 ## PR link

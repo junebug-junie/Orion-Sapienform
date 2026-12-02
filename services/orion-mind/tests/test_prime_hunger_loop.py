@@ -32,8 +32,8 @@ def held(hours_unkept: float) -> PrimeStateV1:
 def surprise_page(nats=4.2):
     return {"organ": "prime", "as_of": T0.isoformat(), "surprises": [
         {"event_id": "prediction_surprise:x", "organ": "prediction", "source_kind": "prediction_surprise",
-         "label": "cabinet forecast crossed 32 C", "occurred_at": T0.isoformat(), "surprise_nats": nats,
-         "source_p90": 0.0123, "source_n": 138}], "juniper": {"message_times": []}}
+         "label": "cabinet forecast crossed 32 C", "occurred_at": T0.isoformat(), "surprise_nats": nats}],
+        "juniper": {"message_times": []}}
 
 
 def closed_note(rt):

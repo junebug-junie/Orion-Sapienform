@@ -41,7 +41,7 @@ TZ = "America/Denver"
 SOURCE_TABLES = """
 CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, trace_id varchar NOT NULL, level varchar NOT NULL,
   actor varchar NOT NULL, verb varchar NOT NULL, object_ref text, correlation_id varchar,
-  opened_at timestamptz, outcome_value double precision, outcome_note text, surprise_nats double precision,
+  opened_at timestamptz, outcome_value double precision, outcome_note text, surprise_nats double precision, surprise_kind text,
   closed_at timestamptz, created_at timestamptz NOT NULL DEFAULT now(), updated_at timestamptz NOT NULL DEFAULT now());
 CREATE TABLE world_pulse_read_seed (seed_id text PRIMARY KEY, kind text NOT NULL DEFAULT 'reading',
   run_id text NOT NULL DEFAULT 'r', url text NOT NULL DEFAULT '', title text NOT NULL DEFAULT '', request_id uuid,

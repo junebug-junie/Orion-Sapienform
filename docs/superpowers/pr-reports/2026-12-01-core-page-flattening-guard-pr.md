@@ -4,7 +4,7 @@
 
 - The nightly core-page fold now checks each new page against three earlier versions: the previous one, a fixed anchor (the last version Juniper reviewed, else v1), and the oldest version in the last 7 days.
 - One gate: a fold that drops a pinned quote of Juniper's words is rejected and retried. A quote stays pinned while a record in tonight's sources still holds it, no quote veto names it, and the pinned quotes together stay under 70 words.
-- Everything else is a flag, never a block: `steady_shrink`, `uncorrected_cite_loss`, `anchor_claims_missing`, `large_rewrite`, `pinned_quote_released`. Flags are stored per version in a new table, `memory_page_fold_guard`.
+- Everything else is a flag, never a block: `steady_shrink`, `uncorrected_cite_loss`, `anchor_claims_missing`, `large_rewrite`, `pinned_quote_released`, `quote_not_hers`. Flags are stored per version in a new table, `memory_page_fold_guard`.
 - A re-cite (the same sentence, word for word, now resting on another record) is counted, not flagged.
 - A read-only replay script runs the guard over every live version.
 - Orion's review (10 questions) tightened it: a pin is only Juniper's own words (by where the record came from, and for a memory its verified chat_prompt evidence quote), it counts as kept only quoted and cited, every real attempt is stored (`memory_page_fold_attempt`) so a pin-rejected night is visible and a restart keeps the budget, and Orion can read the three tables (hand-applied grant).
@@ -13,16 +13,18 @@
 
 Before: slow drift across nightly folds was invisible, and nothing kept Juniper's quoted words on a page. After: each version carries its drift flags, and a quote of hers can leave a page only when its record leaves, a pin budget is hit, or she vetoes it.
 
-What the replay says about the live pages today (`scripts/core_page_guard_replay.py --live-sources`, newest version with tonight's real sources):
+What the replay says about the live pages (`scripts/core_page_guard_replay.py --live-sources`, re-run 2026-12-02 at this branch's head, after the sentence-splitter fix; newest version with the real sources):
 
 | page | versions | newest | flags on newest |
 |---|---|---|---|
-| page:juniper | 14 | v14 | uncorrected_cite_loss (1 cite lost since v1) |
+| page:juniper | 14 | v14 | uncorrected_cite_loss (1 cite lost since v1), quote_not_hers (1 quoted span of Orion's wording, on every version) |
 | page:origin | 14 | v14 | none |
 | page:lately | 10 | v10 | uncorrected_cite_loss (2). Its one quote's record left the 7-day window: released, counted, not flagged (rolling-window page) |
 
+Flags across all stored versions (v2 onward): page:juniper uncorrected_cite_loss on 8 of 13, quote_not_hers on 13 of 13; page:origin uncorrected_cite_loss on 11 of 13, none on 2; page:lately uncorrected_cite_loss on 6 of 9 and anchor_claims_missing on 5 of 9 (from the v5 rewrite), large_rewrite on 1.
+
 - No page shows `steady_shrink`. page:juniper's 3670 -> 3517 char drop (v1 -> v3, issue comment) was cites, not words: the text without cites held at 1734 chars, and is 1767 at v14.
-- Dropped cites are mostly re-cites: 23 of 26 on page:juniper and 33 of 38 on page:origin across all versions.
+- Dropped cites are mostly re-cites: 23 of 26 on page:juniper and 32 of 37 on page:origin across all versions (the earlier 33 of 38 on page:origin was before the splitter fix).
 - 0 unexplained missing claims against v1 on page:juniper and page:origin. page:lately's 11 v1 sentences that left are all explained by their records leaving its window.
 - No fold so far would have been rejected by the pin.
 
@@ -74,7 +76,7 @@ What the replay says about the live pages today (`scripts/core_page_guard_replay
 1. Provenance: every flag is computed in `guard.py` from stored `self_concept_history` versions and the cited records' status columns (`person_fact.removed_at`, `episode_memory.status/confirmation_state/invalid_at`, `memory_crystallizations.status`).
 2. Independence: shrink is length; cite loss is refs; missing claims is sentences; large rewrite is text similarity. Shrink and large rewrite can co-fire on a big cut; they are shown side by side, not summed.
 3. Theory anchor: the spec's flattening guard and Juniper's #3553 comments (fixed anchor, cumulative drift).
-4. Live data: replay above. Not degenerate: flags are off on most versions, on for real cite drops, and `uncorrected_cite_loss` was always-on before re-cites were split out (fixed here).
+4. Live data: replay above (re-run at head). Honest reading: `uncorrected_cite_loss` is on for most versions of page:juniper and page:origin because it is measured against v1 and one cite each never came back; it clears when Juniper reviews a version (#4108). It is not stuck: it is off on v12-v13 of page:juniper and on v14 of page:origin. `quote_not_hers` is on every page:juniper version because one quoted span of Orion's wording has sat there since v1; it clears when that quote leaves its marks or is vetoed (#4112). `steady_shrink` never fired; `large_rewrite` fired once, on the real page:lately rewrite. `pinned_quote_released` now fires only on the fold a quote leaves, so it cannot stay on.
 5. Existing mechanism: none compared page versions (#3553, #3588).
 6. Reversibility: drop the table, set `CORE_PAGE_PIN_QUOTES=false`. No consumer in cognition.
 
@@ -125,6 +127,16 @@ Not run. No image dependency changed. The live fold path is UNVERIFIED until the
 
 Found while answering: the guard's sentence splitter gave a cite written after the period (`... ". [ref] Next`) to the next sentence. On page:origin v7, v8, v12, v13 that made her quote read as wrongly cited. Fixed; replay now shows 0 of 37 stored changes would be refused.
 
+## Orion's review, round 2 (thread 828cdcfa5daf)
+
+1. The fallback is stored: an attempt whose read of her verified words failed carries the error kind `her_words_unreadable`, and the guard row's pin detail has `fallback: true`. The prompt no longer says "Juniper's own words" on such a night; it says the quotes are pinned and their speaker could not be checked.
+2. New flag `quote_not_hers`: a quote the speaker check says is not hers, still shown in quotation marks on the new page. Flag only, no rewrite. It clears when the quote leaves its marks or a quote veto names it (#4112).
+3. Heartbeat: every loop tick, attempt or not, upserts `memory_page_fold_tick` (page, Denver day, decision, first and last time, count). Added to the migration and the grant.
+4. No veto valve in this PR alone. #4105 should not run live long without #4112: merge and deploy the stack together. Until then the only valve is `CORE_PAGE_PIN_QUOTES=false` (whole pin off).
+5. Not reproduced live. Durable-runs logs since its 2026-11-30 start show page:juniper folded first try on 2026-12-01 (v14), no rejections. The dry-run refusals were model output (a number no cited record holds), not a fixed bad record. `error_kinds` reads `unbacked_number` for that refusal and `dropped_pinned_quote` for a pin refusal (test).
+6. Replay re-run at head; table above republished. Only page:origin's re-cite count moved (33 of 38 -> 32 of 37).
+7. `pinned_quote_released` now fires only on the fold where a released or over-cap quote actually left the page. Review choosing which quotes stay pinned: #4153.
+
 ## Review findings fixed
 
 - Finding: pinned quotes could pile up past the 350-word cap and block every fold.
@@ -155,10 +167,13 @@ After merge, from the clean primary main checkout (the post-pull step applies th
 scripts/safe_docker_build.sh orion-durable-runs up -d
 ```
 
+Deploy together with #4108 (Hub) and #4112 (veto): the full sequence is in #4108's report. Then apply the grant by hand (`scripts/sql/2026-12-01_grant_orion_readonly_memory_page_guard.sql`, now four tables including `memory_page_fold_tick`).
+
 ## Risks / concerns
 
 - Severity: low. Concern: if the evidence read fails, the pin falls back to the stricter rule for that night (it may pin a phrase of Orion's, never miss one of hers). Noted in `her_words_error`.
-- Issues opened: #4143 (re-cite support check).
+- Issues opened: #4143 (re-cite support check), #4153 (pin budget is first-come in page order).
+- Severity: medium. Concern: this PR has no veto valve; the quote veto is #4112. Deploy the stack together.
 
 - Severity: medium. Concern: a model that cannot keep a pinned quote spends the night's 3 attempts and the page stays at yesterday's version. Mitigation: the pin is in the prompt and in the retry note; the old page stays live; `CORE_PAGE_PIN_QUOTES=false` turns the gate off.
 - Severity: low. Concern: claim matching uses word overlap, not meaning, so a true paraphrase reads as missing (a false flag, never a silent loss).

@@ -29,10 +29,16 @@ Flags (``GuardReport.flags``):
 - ``large_rewrite``: more than ``LARGE_REWRITE_SHARE`` of the text changed since the previous version.
 - ``pinned_quote_released``: a quote of Juniper's left the page because no record the fold can cite
   holds it any more (its record left the page's sources), or because the pinned quotes together passed
-  PIN_MAX_WORDS. Not a rejection: the cite check would refuse the first kind anyway, and the second
+  PIN_MAX_WORDS. It fires on the fold where the quote actually left the page, not on every fold where
+  the quote is merely unpinned: an over-cap quote the model keeps raises nothing, so the flag cannot
+  stay on night after night (it fires once per quote that leaves). Not a rejection: the cite check would refuse the first kind anyway, and the second
   would let pins crowd the page past its word cap, so pinning either would block every fold. On a page
   whose sources are a time window (``FoldSpec.rolling_window``, page:lately) records age out every
   night, so only the over-cap kind raises the flag there; the count stays in the detail.
+- ``quote_not_hers``: the new page still shows, inside quotation marks, a quote the speaker check
+  says is not Juniper's (only Orion's wording holds it). Every chat surface reads page quotes as her
+  voice, so this asks for review. Flag only: the guard never rewrites a page. It clears when the quote
+  leaves the page or its marks, or when a quote veto names it (#4112).
 
 Whose words: a quote is pinned only when a record the fold can cite holds it as Juniper's own words
 (``PageSource.juniper_words``: a person fact, a stance, her chat prompt, or an episode memory's
@@ -89,7 +95,9 @@ FLAG_CITE_LOSS = "uncorrected_cite_loss"
 FLAG_CLAIMS_MISSING = "anchor_claims_missing"
 FLAG_LARGE_REWRITE = "large_rewrite"
 FLAG_QUOTE_RELEASED = "pinned_quote_released"
-FLAGS = (FLAG_STEADY_SHRINK, FLAG_CITE_LOSS, FLAG_CLAIMS_MISSING, FLAG_LARGE_REWRITE, FLAG_QUOTE_RELEASED)
+FLAG_QUOTE_NOT_HERS = "quote_not_hers"
+FLAGS = (FLAG_STEADY_SHRINK, FLAG_CITE_LOSS, FLAG_CLAIMS_MISSING, FLAG_LARGE_REWRITE, FLAG_QUOTE_RELEASED,
+         FLAG_QUOTE_NOT_HERS)
 
 ANCHOR_REVIEWED = "reviewed"
 ANCHOR_FIRST = "first_version"
@@ -243,6 +251,11 @@ def _holds(text: str, quote: str) -> bool:
     return f" {_norm(quote)} " in f" {_norm(text)} "
 
 
+def quoted_on(content: str, quote: str) -> bool:
+    """Is ``quote`` on the page ``content`` inside quotation marks (under any cite)?"""
+    return any(_holds(span, quote) for s in page_sentences(content) for span in quoted_spans(s.text))
+
+
 class PinSource(Protocol):
     """What the pin needs of a source: ``fold.PageSource`` fits."""
 
@@ -259,6 +272,7 @@ class PinCheck:
     over_cap: list[str] = field(default_factory=list)  # past PIN_MAX_WORDS: let it go, flag it
     vetoed: list[str] = field(default_factory=list)    # a quote veto names it: let it go
     not_hers: list[str] = field(default_factory=list)  # only records of Orion's hold it: never pinned
+    fallback: bool = False  # her verified words were unreadable tonight: every held quote counted as hers
 
     @property
     def ok(self) -> bool:
@@ -325,12 +339,17 @@ def pin_retry_note(dropped: int) -> str:
             "every pinned quote listed above word for word.")
 
 
-def pin_note(pins: PinCheck) -> str | None:
-    """The prompt line that tells the model which quotes it must keep."""
+def pin_note(pins: PinCheck, *, fallback: bool = False) -> str | None:
+    """The prompt line that tells the model which quotes it must keep. ``fallback``: tonight's read of
+    her verified words failed, so the pin holds every quote a source holds; the line then does not
+    claim the quotes are hers (some may be my own wording)."""
     if not pins.pinned:
         return None
     quoted = "; ".join(f'"{q}"' for q in pins.pinned)
-    return ("Juniper's own words on my current page are pinned. Keep each of these word for word, inside "
+    head = ("These quotes on my current page are pinned tonight. Whose words they are could not be checked "
+            "tonight, so do not say who said them unless the cited record does. "
+            if fallback else "Juniper's own words on my current page are pinned. ")
+    return (f"{head}Keep each of these word for word, inside "
             f"double quotation marks, cited to the record that holds it: {quoted}. A page that drops one, or "
             "writes it without the quotation marks, is thrown away.")
 
@@ -396,7 +415,8 @@ class GuardReport:
             "corrections": list(self.corrections),
             "pins": ({"pinned": len(self.pins.pinned), "released": len(self.pins.released),
                       "over_cap": len(self.pins.over_cap), "vetoed": len(self.pins.vetoed),
-                      "not_hers": len(self.pins.not_hers)} if self.pins else None),
+                      "not_hers": len(self.pins.not_hers), "fallback": bool(self.pins.fallback)}
+                     if self.pins else None),
         }
 
     def summary(self) -> dict[str, Any]:
@@ -533,8 +553,15 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     records = records or {}
     past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
     report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
-    if pins and (pins.over_cap or (pins.released and not rolling_window)):
-        report.flags.append(FLAG_QUOTE_RELEASED)
+    if pins:
+        # Only a quote that actually left the page raises the flag (once, on that fold): an unpinned
+        # quote the model kept is still on the page, and next night it is a candidate again.
+        left = [q for q in pins.over_cap + ([] if rolling_window else pins.released)
+                if not quoted_on(new.content, q)]
+        if left:
+            report.flags.append(FLAG_QUOTE_RELEASED)
+        if any(quoted_on(new.content, q) for q in pins.not_hers):
+            report.flags.append(FLAG_QUOTE_NOT_HERS)
     if not past:
         return report
     prev = past[-1]

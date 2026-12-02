@@ -6,6 +6,7 @@
 --                                sentence indexes and counts. No page text.
 --   memory_page_review        -- one row each time Juniper reviews a page version: page id, version, time.
 --   memory_page_fold_attempt  -- one row per real fold attempt: decision, error kinds, pin counts. No page text.
+--   memory_page_fold_tick     -- the fold loop's heartbeat: page, Denver day, decision, first/last time, count.
 -- The pages themselves (self_concept_history) are already Orion's own text.
 --
 -- Not a migration: GRANT is not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
@@ -17,12 +18,15 @@ BEGIN;
 GRANT SELECT ON public.memory_page_fold_guard TO orion_readonly;
 GRANT SELECT ON public.memory_page_review TO orion_readonly;
 GRANT SELECT ON public.memory_page_fold_attempt TO orion_readonly;
+GRANT SELECT ON public.memory_page_fold_tick TO orion_readonly;
 
 COMMIT;
 
 -- Undo:
---   REVOKE SELECT ON public.memory_page_fold_guard, public.memory_page_review, public.memory_page_fold_attempt FROM orion_readonly;
+--   REVOKE SELECT ON public.memory_page_fold_guard, public.memory_page_review, public.memory_page_fold_attempt,
+--     public.memory_page_fold_tick FROM orion_readonly;
 --
 -- Verify:
 --   SELECT t, has_table_privilege('orion_readonly', 'public.' || t, 'SELECT')
---   FROM unnest(ARRAY['memory_page_fold_guard', 'memory_page_review', 'memory_page_fold_attempt']) t;
+--   FROM unnest(ARRAY['memory_page_fold_guard', 'memory_page_review', 'memory_page_fold_attempt',
+--                 'memory_page_fold_tick']) t;

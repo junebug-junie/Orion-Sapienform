@@ -22,6 +22,9 @@ The manual trigger (``POST /core-pages/<slug>/fold``) runs step 4 now, at any ho
 returns the page and its check without publishing. Every real attempt that spends an LLM call is
 stored (``memory_page_fold_attempt``: decision, error kinds, pin counts; no page text), and the
 first tick of a Denver day reads that day's count back, so a restart does not reset the budget.
+Every nightly-loop tick, attempt or not, upserts its decision into ``memory_page_fold_tick`` (one row
+per page, Denver day and decision: first and last time, count), so "no attempt row today" can be told
+apart: the loop ran and had nothing to fold, spent its budget, was outside the window, or did not run.
 """
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ from orion.memory.pages.guard import (
     GuardReport, PageVersion, PinCheck, guard_report, page_refs, pin_check, pin_note, pin_retry_note, pins_for,
 )
 from orion.memory.pages.guard_sql import (
-    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_SQL,
+    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_SQL,
     episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows, records_from_rows,
     versions_from_rows, with_prompt_quotes,
 )
@@ -137,6 +140,8 @@ class CorePageFolder:
         # attempt's prompt says so (fold.retry_note). Replaced by the next real reject (cleared when that
         # one has no such error), cleared on a fold, ignored on another Denver day; dry runs never set it.
         self._retry_note: tuple[date, str] | None = None
+        # The last memory_page_fold_tick store error, so a missing table logs once, not every tick.
+        self._tick_store_error: str | None = None
         # Shared by every page's folder (main.py passes one lock), so the nightly loop and a manual
         # trigger for another page never hold the fold seat at the same time.
         self._lock = lock or asyncio.Lock()
@@ -167,12 +172,30 @@ class CorePageFolder:
                     pending.decision, pending.error = "error", f"{type(exc).__name__}: {exc}"[:300]
                     await self._record_attempt(pending)
                     self.last = pending
+                    await self._record_tick(pending)
                 raise
             if not dry_run:
                 if result.attempted:
                     await self._record_attempt(result)
+                await self._record_tick(result)
                 self.last = result
             return result
+
+    async def _record_tick(self, result: FoldResult) -> None:
+        """The heartbeat: this tick's decision, one row per page, Denver day and decision. Never raises."""
+        at = datetime.fromisoformat(result.at)
+        row = {"concept_id": self.spec.concept_id, "local_date": at.astimezone(ZONE).date(),
+               "decision": result.decision or "unknown", "at": at}
+        try:
+            async with self.pool.connection() as conn:
+                await conn.execute(TICK_UPSERT_SQL, row)
+        except Exception as exc:  # noqa: BLE001 -- a heartbeat; the fold itself is unaffected
+            err = f"{type(exc).__name__}: {exc}"[:200]
+            if err != self._tick_store_error:
+                logger.warning("core_page_fold_tick_store_failed page=%s %s", self.spec.concept_id, err)
+            self._tick_store_error = err
+            return
+        self._tick_store_error = None
 
     async def _restore_attempts(self, today: date) -> None:
         """Once per Denver day: today's stored attempt count, so a restart keeps the budget."""
@@ -194,7 +217,8 @@ class CorePageFolder:
         at = datetime.fromisoformat(result.at)
         row = {"attempt_id": str(uuid.uuid4()), "concept_id": self.spec.concept_id, "attempted_at": at,
                "local_date": at.astimezone(ZONE).date(), "decision": result.decision,
-               "error_kinds": error_kinds(result.errors), "pinned_quotes": result.pinned_quotes,
+               "error_kinds": error_kinds(result.errors, her_words_unreadable=bool(result.her_words_error)),
+               "pinned_quotes": result.pinned_quotes,
                "pins_dropped": result.pins_dropped, "version": result.version if result.decision == "folded" else None}
         try:
             async with self.pool.connection() as conn:
@@ -243,7 +267,9 @@ class CorePageFolder:
             sources = await self._with_her_words(sources, result)
         pins = pins_for(current.content if current else None, sources) if pin_quotes else PinCheck()
         result.pinned_quotes = len(pins.pinned)
-        prompt = with_retry_note(with_retry_note(self.spec.prompt(sources, current), pin_note(pins)), note)
+        pins.fallback = bool(result.her_words_error)
+        prompt = with_retry_note(with_retry_note(self.spec.prompt(sources, current),
+                                                 pin_note(pins, fallback=pins.fallback)), note)
         if not dry_run:
             self._attempts = {today: self._attempts.get(today, 0) + 1}
             result.attempted = True
@@ -271,6 +297,7 @@ class CorePageFolder:
             return result
         if pin_quotes:
             pins = pin_check(current.content if current else None, check.stored_text, sources)
+            pins.fallback = bool(result.her_words_error)
             result.pins_dropped = len(pins.dropped)
             if pins.dropped:
                 # The one gate of the flattening guard: Juniper's quoted words never silently leave a page.

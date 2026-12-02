@@ -12,7 +12,12 @@ Tables (``services/orion-sql-db/manual_migration_memory_page_guard_v1.sql``):
 - ``memory_page_fold_attempt``: one row per real fold attempt that tried the LLM call (folded,
   rejected, llm_failed, publish_failed, error), with error kinds and pin counts, never page text. A night
   whose attempts were all pin-rejected leaves rows here and no guard row, so "no guard row" is never
-  ambiguous; the fold also reads today's count back after a restart (the attempt budget).
+  ambiguous; the fold also reads today's count back after a restart (the attempt budget). A night the
+  read of her verified words failed carries the error kind ``her_words_unreadable`` (the pin fell back
+  to pinning every quote a source holds).
+- ``memory_page_fold_tick``: the nightly loop's heartbeat, one row per page, Denver day and decision
+  (outside_window, done_today, attempts_spent, no_new_sources, no_sources, db_unreadable, folded, ...),
+  with the first and last time it was decided and how often. Zero-attempt nights are readable here.
 """
 from __future__ import annotations
 
@@ -107,15 +112,29 @@ VALUES (%(attempt_id)s, %(concept_id)s, %(attempted_at)s, %(local_date)s, %(deci
     %(pinned_quotes)s, %(pins_dropped)s, %(version)s)
 ON CONFLICT (attempt_id) DO NOTHING
 """
+TICK_UPSERT_SQL = """
+INSERT INTO memory_page_fold_tick (concept_id, local_date, decision, first_at, last_at, ticks)
+VALUES (%(concept_id)s, %(local_date)s, %(decision)s, %(at)s, %(at)s, 1)
+ON CONFLICT (concept_id, local_date, decision) DO UPDATE SET
+    last_at = GREATEST(memory_page_fold_tick.last_at, EXCLUDED.last_at),
+    ticks = memory_page_fold_tick.ticks + 1
+"""
 ATTEMPTS_TODAY_SQL = (
     "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s"
 )
 
 
-def error_kinds(errors: Iterable[str]) -> list[str]:
+# Attempt-row error kind: tonight's read of her verified words failed and the pin fell back.
+HER_WORDS_UNREADABLE = "her_words_unreadable"
+
+
+def error_kinds(errors: Iterable[str], *, her_words_unreadable: bool = False) -> list[str]:
     """Check errors -> their kinds only ("uncited: <sentence>" -> "uncited"): errors can quote page
-    text, and the attempt row must hold none."""
-    return sorted({str(e).split(":", 1)[0].strip() for e in errors if str(e).strip()})
+    text, and the attempt row must hold none. ``her_words_unreadable`` adds HER_WORDS_UNREADABLE."""
+    kinds = {str(e).split(":", 1)[0].strip() for e in errors if str(e).strip()}
+    if her_words_unreadable:
+        kinds.add(HER_WORDS_UNREADABLE)
+    return sorted(kinds)
 
 
 def versions_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[PageVersion]:

@@ -7,6 +7,9 @@ on:
       - 'services/orion-sql-writer/**'
       - 'services/orion-sql-db/**'
       - 'orion/attention/**'
+      - 'orion/substrate/attention/goal_context.py'
+      - 'orion/grammar/act_ledger.py'
+      - 'config/goals/**'
       - 'orion/schemas/**'
       - 'orion/bus/channels.yaml'
       - 'tests/test_attention*'
@@ -20,6 +23,9 @@ on:
       - 'services/orion-sql-writer/**'
       - 'services/orion-sql-db/**'
       - 'orion/attention/**'
+      - 'orion/substrate/attention/goal_context.py'
+      - 'orion/grammar/act_ledger.py'
+      - 'config/goals/**'
       - 'orion/schemas/**'
       - 'orion/bus/channels.yaml'
       - 'tests/test_attention*'
@@ -65,6 +71,7 @@ jobs:
           tests/test_attention_field_goal_provenance.py
           tests/test_attention_world_first_field_frame.py
           tests/test_attention_frame_rollup.py
+          orion/attention/tests/test_goal_verdict.py
       - name: Goal gate (world goals unlock readonly fetch/recall)
         run: >-
           python -m pytest -q orion/autonomy/tests/test_capability_policy.py

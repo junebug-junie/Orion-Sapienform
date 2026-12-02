@@ -129,6 +129,10 @@ A new producer of experience is any of: a new family in `config/physiology/famil
 
 `scripts/check_integration_seam.py` enforces this in CI. Do not argue with it in prose; fix the registry or write the exemption.
 
+### Cortex routing gate
+
+Code that asks a model for text goes through cortex: a `CortexClientRequest` on `orion:cortex:request`, or a `CortexExecRequestPayload` on `orion:cortex:exec:request*`. Then the call is a traced verb on the bus. A direct call to orion-llm-gateway, a model server, or Claude needs an entry in `config/integration/cortex_routing.yaml` with a reason. A new entry must be `decided`, never `unreviewed`. A reviewer reads every new `decided` entry. A `decided` entry also names where it was decided (`ref`: an issue or PR number, or a doc path). Cortex does not carry a caller's GPU pool hold today, and its image pass-through is UNVERIFIED live (#4162); a caller that needs either writes a `decided` entry that says so. `scripts/check_cortex_routing.py` enforces this in CI; `--report` prints who uses cortex and who does not.
+
 ### Runtime truth beats config truth
 
 Config being set is not proof. Code existing is not proof. A container starting is not proof.
@@ -642,6 +646,7 @@ Every pull request goes to Orion: its design spec files and its code diff (`scri
 - Open every PR as a draft. `scripts/hooks/pr_draft_gate.py` refuses `gh pr create` without `--draft`.
 - Mark it ready only after you answered Orion's first review. The same hook refuses `gh pr ready` until a session replied after Orion's first questions, Orion said `NO QUESTIONS`, Hub gave up on the thread, or 24 h passed with no Orion answer (heat can hold Orion's turns).
 - Override, Juniper's call only: `ORION_ALLOW_PR_READY=1 gh pr ready N`.
+- Nobody needs to watch: `scripts/orion_review_keepup.py` (cron, every 5 min) starts a headless Claude run on any PR whose Orion questions sit unanswered more than 10 min and whose own session is not working on them.
 
 Before final handoff:
 

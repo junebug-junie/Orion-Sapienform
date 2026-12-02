@@ -287,14 +287,16 @@ def _holders_during(role: str, cards: list[str], start: float, end: float, self_
     return sorted(((h, p, s, len(spans[(h, p)]), spans[(h, p)]) for (h, p), s in total.items()), key=lambda x: -x[2])
 
 
-def _unnamed_releases(start: float, end: float, self_holder: str, db: SkyDb, gaps: list[str]) -> int:
-    """Release rows in the wait that name no role and no card (#4239). Neither filter can place them on a card, so
-    one of them may have held it; the card says how many instead of reading their absence as nobody."""
+def _unnamed_releases(start: float, end: float, self_holder: str, by_card: bool, db: SkyDb, gaps: list[str]) -> int:
+    """Release rows in the wait that the holder read cannot place (#4239). With the card filter that is every row
+    naming no card (SQL NULL, JSON null or []); with the role fallback, rows naming no card and no role. One of them
+    may have held the card, so the card says how many instead of reading their absence as nobody."""
+    no_card = "(cards IS NULL OR cards::jsonb IN ('[]'::jsonb, 'null'::jsonb))"
     got = soft_query(
         db,
-        f"SELECT count(*) AS n FROM {rel('gpu_pool_events')} WHERE event = 'released' AND coalesce(role, '') = '' "
-        "AND (cards IS NULL OR cards::jsonb = '[]'::jsonb) AND holder IS DISTINCT FROM :me "
-        "AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
+        f"SELECT count(*) AS n FROM {rel('gpu_pool_events')} WHERE event = 'released' AND {no_card} "
+        + ("" if by_card else "AND coalesce(role, '') = '' ")
+        + "AND holder IS DISTINCT FROM :me AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
         {"me": self_holder, "start": start, "end": end},
         gaps,
     )
@@ -367,16 +369,19 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         except SkyDbError as exc:
             held, read_ok = [], False
             out.gaps.append(gap_of(exc))
-        unnamed = _unnamed_releases(start, end, holder, db, out.gaps) if long_wait else 0
+        by_card = isinstance(cards, list) and bool(cards)
+        unnamed = _unnamed_releases(start, end, holder, by_card, db, out.gaps) if long_wait else 0
         if unnamed:
-            out.facts.append(SkyFactV1(name="release rows in the wait that name no card and no role",
+            out.facts.append(SkyFactV1(name="release rows in the wait that name no card",
                                        value=str(unnamed),
-                                       source="gpu_pool_events released rows with empty role and cards (#4239)"))
+                                       source="gpu_pool_events released rows with no cards (#4239)"))
         if read_ok and long_wait and not held:
             # An empty holder list is missing data, not a claim that nobody held the card.
-            out.plain.append(f"No release row on {card_words} inside the wait names a holder, so this card cannot say "
-                             "who held it" + (f"; {unnamed} release rows in the wait name no card, and one of them "
-                                              "may have." if unnamed else "."))
+            where = card_words if by_card else f"the {role} GPU"
+            rows_words = "1 release row in the wait names" if unnamed == 1 else f"{unnamed} release rows in the wait name"
+            out.plain.append(f"No other holder's release row on {where} covers part of the wait, so this card cannot "
+                             "say who held it" + (f"; {rows_words} no card, and one of them may have." if unnamed
+                                                  else "."))
         for h, p, s, n, _ in held[:TOP_HOLDERS]:
             over = f", in total over {n} leases" if n > 1 else ""
             out.trail.append(SkyHopV1(ref=None, relation="held the card",

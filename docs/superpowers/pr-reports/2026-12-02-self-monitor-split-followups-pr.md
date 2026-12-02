@@ -120,8 +120,7 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 - Severity: low. Concern: a dark graded side is said only in the reasons, not in the cue or a self-question. Mitigation: filed #4216.
 - UNVERIFIED: the grant, the `retro_line_unannounced` log line and the appeared row on the live path, until merge and deploy. Tracked in #4271 (verify-live).
 - The grant is not applied by the post-pull path (GRANT is not on the auto-apply allowlist; #4236 re-applies only the act-outcome view file). The agent applies it right after merge.
-- Issues: opened #4271; commented evidence on #4130.
-- Issues: closed #4181 with Orion's own live evidence. Opened #4216. Commented on #4179 (the lag-1 check must gate `reliable`, not only report).
+- Issues: closed #4181 with Orion's own live evidence. Opened #4216 and #4271 (verify-live). Commented evidence on #4130. Commented on #4179 (the lag-1 check must gate `reliable`, not only report).
 
 ## PR link
 

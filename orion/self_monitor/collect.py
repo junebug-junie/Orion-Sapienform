@@ -94,8 +94,7 @@ def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter,
                masked: Optional[dict[tuple[str, str, str], list[int]]] = None) -> tuple[list[SettledBetV1], Optional[str]]:
     """Adapt one source's rows. Returns the bets and an error line when any row failed. ``masked``, when
     given, gathers (source, faculty, why) -> [rows masked, settled rows of that faculty, receipt rows among the masked]
-    for the rows the adapter left
-    out on purpose. "Settled rows of that faculty" is its masked rows plus its bets, so a source that feeds many
+    for the rows the adapter left out on purpose. "Settled rows of that faculty" is its masked rows plus its bets, so a source that feeds many
     faculties (grammar_acts) still reads "left out 13 of 157", not "of" every act in the window."""
     bets: list[SettledBetV1] = []
     mine: dict[tuple[str, str], list[int]] = {}
@@ -151,7 +150,7 @@ def build_state(results: Mapping[str, SourceResult], *, now: datetime, window_da
     return SelfMonitorStateV1(computed_at=now, window_days=window_days, faculties=faculties, source_errors=errors)
 
 
-def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, str, str], list[int]], *,
+def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, str, str], list[int]], *,  # [n, total, receipts]
                   now: datetime, window_days: float) -> list[FacultyRecordV1]:
     """Put each masked count on its faculty's reasons (Orion's review of #4100: left-out rows are counted,
     never silent). A faculty with every row masked gets an empty record (status unknown) carrying the count:

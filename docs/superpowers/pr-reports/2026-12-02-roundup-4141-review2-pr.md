@@ -107,6 +107,9 @@ Not run. No image change (Python and a bind-mounted shell script).
   - Fix: `"` and `'` may open a gh call in `_GH_CALL`.
   - Evidence: `test_layer2_a_write_inside_a_quoted_shell_string_is_held`.
 - Finding (pre-existing): a `-h` flag value makes a real write skip the bot token. Filed #4247.
+- Finding (Orion on merged #4141, thread ccd0398781bc): a script written with the Write tool and run as `bash notes.sh` never shows `gh` to the Bash hook, so on main a write inside it is not stopped.
+  - Fix: none needed beyond this PR. The shim on PATH sees the turn's `ORION_GH_READ_ONLY=1` in the script's own children and refuses the write.
+  - Evidence: `test_read_only_catches_a_gh_call_inside_a_written_script` (48579d9af). It fails against origin/main's shim (the write runs, `after=0`) and passes here. Review subagent on the merge (21a919edc) and this test: no material findings.
 
 ## Restart required
 
@@ -129,6 +132,7 @@ The shim is a single-file bind mount: containers keep the old file until they ar
 - UNVERIFIED: no live round-up has yet run with the shim guard, the covers line, or the per-round record. Proof after deploy: a round-up turn's meta has `head_sha`; `docker exec orion-athena-harness-governor grep -m1 '^# orion-gh-shim:' /usr/local/bin/gh` prints 8 (#4077 standing check).
 - Q6 proof (restated, r1 Q5): join the turn's own id, not the round's. `select count(*) from gpu_pool_events e join harness_turn_trace h on h.correlation_id = e.turn_correlation_id::text where h.workflow like 'session_roundup%' and e.work_class='metacog'`. Live 2026-12-02: 12-01 had 25 of 46 round-up turns take a metacog lease (role fast, gpu3); the last one was 06:59Z on 12-02; 0 of 46 round-up turns since 07:00Z (main's #4131 skip). After deploy this query must stay 0. The round's uuid5 never appears on a model call, so a query on it reads 0 whatever happens.
 - Anyone with docker or host psql access reads the round-up tables as postgres today; `orion_readonly` cannot (#4171). The `rounds` readout uses that same psql path.
+- Merge order with #4268: both change the same `_GH_CALL` line in `orion/fcc/mesh_edge_hook.py`. `git merge-tree` shows a one-line content conflict once #4268 lands. Resolve by keeping this PR's line: it already has #4268's spaces-or-tabs-only rule, plus quotes and `gh.real`.
 - Issues opened: #4246 (follow-up, accepted risk), #4247 (bug). Issues commented (r1): #4287, #4289, #4290, #4291, #4171. Issues closed: none.
 
 ## PR link

@@ -85,7 +85,7 @@ class Fake:
         async def open_texts():
             return []
 
-        async def now_cue(corr, run_ref):
+        async def now_cue(corr, run_ref, refs=()):
             return r.NowCue()
 
         async def ask(seed, corr, now_block, thread=None):

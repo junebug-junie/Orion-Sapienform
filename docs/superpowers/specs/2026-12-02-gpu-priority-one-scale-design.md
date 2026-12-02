@@ -1,0 +1,219 @@
+# One scale for who goes first on the GPUs
+
+Date: 2026-12-02. Status: design, for Juniper's decision. No code in this PR.
+
+Juniper, 2026-12-02: "why do we have this annoying bifurcated gpu pool lease of tier 0,1,2 then this priority. its a fucked matrix."
+
+## Arsonist summary
+
+**Recommendation: keep one ordered list, the pool's priority, and declare it once per kind of work in `config/physiology/families.yaml`. Delete `tier` as a thing anyone writes. The market derives its behaviour from the priority.**
+
+The one list, highest first:
+
+| Priority | Plain meaning | Heat can stop it | Market |
+|---|---|---|---|
+| `interactive` | A person is waiting right now | no | never bids |
+| `perception` | Orion's senses | no | never bids |
+| `system` | Upkeep that must keep its rhythm | yes | bids inside a reserved share |
+| `background` | Orion's own-time work | yes | bids on the open market |
+
+`urgent` and `starved` stay in the pool. They are lifts, not kinds of work. `urgent` lifts one run for an incident. `starved` lifts one retry that lost its whole wait. No kind of work declares them.
+
+Why this is right:
+
+- Tier and priority are almost the same list today. Tier 0 is "never bids, never deferred". `interactive` and `perception` are "never shed". Tier 1 is upkeep, and so is `system`. Tier 2 is discretionary, and so is `background`.
+- The two lists never read each other. The pool queue sorts by priority, then age (`orion/gpu_pool/scheduler.py:508`). No file under `orion/gpu_pool/` reads `tier`. The market never reads priority.
+- So a tier change does nothing at the GPU seat until someone also edits a priority in another service. That is what happened to the PR round-up on 2026-11-30 (commit `f243766f1`: two files, two services, one intent).
+- The priority itself is written in at least seven places, by hand, with five different silent defaults. The list is below.
+
+What tier still does alone: it picks the market rule for a family. That is three rules, all inside `orion/physiology/choice.py`. The rules stay. Their input becomes the family's priority.
+
+One named exception is needed. Some acts are Orion's choice to start, but a person waits once they run (AI Town speech, Zelda co-play). Those families keep their live priority and carry one extra line, `bids: open`. CI lists every family that has it.
+
+## Current architecture
+
+### Where each thing is declared and read
+
+**A. Tier (body-economy market)**
+
+| Declared | Read by | Effect |
+|---|---|---|
+| `config/physiology/families.yaml` `tier:` (49 families; 6 tier 0, 19 tier 1, 24 tier 2) | `orion/physiology/families.py:77-110` | loads it; `bids` true for tier 1 and 2 (`:50`) |
+| | `orion/physiology/choice.py:500` | tier 0: bid refused, `family_never_bids` |
+| | `choice.py:135-137, 322-348, 587-593, 646-649` | tier 1: reserved share of each lane (75th percentile of its own 14-day use, cap 50%); tier 2 gets what is left |
+| | `choice.py:141, 797` | tier 2 only: exploration floor (a family under 5% of its tier's funded acts gets funded) |
+| | `orion/physiology/weights.py:324-354` | family weights are normalized inside each tier |
+| 99 verb files `orion/cognition/verbs/*.yaml` `physiology.tier` | `scripts/check_verb_physiology.py:45-83` (shape only) | second copy of tier. 59 verbs use family `turn` and 14 use `autonomic`; neither is in `families.yaml` |
+| Callers pass `tier=` again in `WantV1` (`services/orion-mind/app/prime_loop.py:322`, `orion-dream/app/cycle.py:312`, `orion-actions/app/main.py:1495`, and others) | `choice.py:504-506` | third copy. Config wins; a mismatch is only a warning |
+| | sql-writer `want_ledger.tier`; `services/orion-durable-runs/app/physiology_report.py:221,400,1971` | history and the body report |
+
+**B. Pool priority**
+
+| Declared | Read by | Effect |
+|---|---|---|
+| `config/gpu_pool.yaml` `priorities:` and `orion/gpu_pool/config.py:31` | `config.py:433` `priority_rank`, `scheduler.py:508` | queue order |
+| `config/gpu_pool.yaml` `routes:` (28 routes, each with a priority) | `services/orion-llm-gateway/app/pool_placement.py:343` | every one-shot model call takes the route's priority |
+| `gpu_pool.yaml` `hold_routes.diffusion.priority` | nobody (the file says "informational") | dead |
+| `ResourceRequirementV1.priority` (`orion/schemas/resource_admission.py:25`), set in 18 producer files | `services/orion-durable-runs/app/pool_hold.py:136` | the hold's priority; it overrides the route's |
+| | `services/orion-durable-runs/app/admission_runtime.py:1657-1680` | driver slots: 4 for background, 1 for system, urgent apart |
+| Direct callers hard-code it: `orion/retro/commentary.py:45`, `services/orion-hub/scripts/retro_watch.py:714`, `services/orion-world-model/app/main.py:33`, `services/orion-thought/app/visual_chain.py:1197`, `orion/evals/leased_llm.py:42` | `orion/gpu_pool/client.py:136` | |
+| | `orion/gpu_pool/shed.py:43,56-68` | heat stops `background`, `system`, `starved`; Orion's own shed stops `background` only |
+| | `orion/gpu_pool/value_order.py:30`, `scheduler.py:516` | only `background` holds are re-ordered by market value |
+| | `scheduler.py:411-424` | a strictly higher priority may use the gap in a hold |
+
+**C. Hand-copied translations between the two**
+
+- `services/orion-prediction/app/town_hold.py:68`: `TIER01_PRIORITIES = (urgent, interactive, perception, system)`. It leaves out `starved`.
+- `services/orion-cortex-orch/app/physiology_bid.py:47`: `INTERACTIVE_PRIORITIES = {interactive, urgent}`. It leaves out `perception`.
+- `orion/llm/routes.py` `BACKGROUND_LLM_ROUTES` / `SYSTEM_LLM_ROUTES`, read by `orion/gpu_pool/route_view.py:49`: a third per-route list ("what the route IS, not the pool's queue priority").
+
+**D. Five silent defaults**
+
+`RouteSpec` = system (`config.py:289`). `GpuLeaseRequestV1` = system (`orion/schemas/gpu_pool.py:86`). `gpu_lease()` = system (`client.py:136`). `acquire_hold()` = background (`client.py:361`). `ResourceRequirementV1` = background (`resource_admission.py:25`).
+
+### Live disagreements, 7 days to 2026-12-02 11:46 UTC
+
+Source: `gpu_pool_events` (147,999 rows), `gpu_pool_leases`, `durable_admission_runs` (1,331 runs), `want_ledger` (7,190 rows).
+
+1. **Tier 1 work that waits in the background line.** Tier bought these nothing at the seat. They queued with tier 2 reading (740 holds, wait p50 637 s, p90 2,071 s).
+
+   | Family (tier 1) | Holds | Priority | Wait p50 / p90 |
+   |---|---|---|---|
+   | `durable.pr_field_note` | 139 | background | 195 s / 745 s |
+   | `dream.cycle` (the `dream.day` run) | 8 | background | 456 s / 1,211 s |
+   | `durable.journal_compose` | 6 | background | 0 s / 1 s |
+   | `durable.intention` | 1 | background | 546 s |
+   | `compactor.digest`, `curiosity.compaction` | 12 + 3 runs | background | no family on the lease |
+
+2. **The round-up, fixed by hand in two places.** `durable.session_roundup`: 27 holds at background (wait p50 330 s, p90 1,127 s), then 92 at system (p50 0 s, p90 308 s) after `f243766f1`. `want_ledger` shows the same family at tier 2 (24 rows) and tier 1 (88 rows). The comment at `families.yaml:248-250` states the cause: "the pool queue orders by priority, then age, and ignores tier." Issue #4042 still waits on live proof.
+
+3. **Tier 2 work at upkeep or live priority.**
+   - `topic_foundry.run` is tier 2. Its calls hold 3,994 `system` grants on the fast class (holder `orion-topic-foundry`). The body-economy spec says topic-foundry gets gpu3 "only from what Tiers 0 and 1 leave". At the seat it is equal to upkeep.
+   - `aitown.session` is tier 2. Its speech runs on `quick_embodied`, `interactive` (Juniper 2026-10-23).
+   - `hub.retro_coplay` is tier 2. Its planner runs on `metacog_turn`, `interactive` (2026-10-24).
+   - Counts for the last two: UNVERIFIED. Events record holder and class, not route, so they mix with turn calls.
+
+4. **Work with no family at all.** `orion_day.letter`: 8 runs at system. `orion/orion_day/brief.py:126` calls it "Tier 0", but system is stopped by heat and tier 0 means never stopped. `memory.episode_distill`: 15 runs at system, no family. `reverie.visual`: 116 holds with no family on the lease.
+
+5. **Background runs whose calls are system.** 11,721 one-shot `system` grants on the agent class from holder `http:anthropic` (16,271 held minutes), next to 1,080 background runs. This is issue #4217. The parallel agent on branch `fix/gpu-priority-leak` owns the fix. This design does not touch it and assumes it lands.
+
+6. **Words that are now wrong.** `families.yaml:95` says Prime runs "at background priority". `gpu_pool.yaml` moved `prime` to system on 2026-11-03.
+
+7. **No drift guard.** `want_ledger` shows 0 `tier_mismatch` warnings in 7 days, so the verb copies agree with `families.yaml` today. Nothing in CI keeps that true.
+
+8. **`urgent`: 0 events in 7 days.** It works as a rare lift, not as a kind of work.
+
+9. **Side finding.** `want_ledger.shadow` is true on all 7,190 rows, including the producers named `*.binding`. UNVERIFIED whether the column is stale or binding is off. Filed as issue #4248.
+
+### Prior decisions this design keeps
+
+- Tiers are Juniper's decision (2026-10-23, `families.yaml:36`). This design changes where the decision is written. Each family's place still needs her sign-off (see Missing questions).
+- `perception` is its own priority and heat never stops it (2026-10-23, body-economy Patch A0; council was refused 25,430 times in 7 days before).
+- Work on a person's turn is never shed (thermal controller redesign D4, 2026-10-06).
+- Every route has an explicit priority, because the short form silently meant `system` (2026-10-06 C6).
+- "Tiers attach to callers, not lanes" (body-economy spec, decision 8). One declaration per family follows this.
+- Round-up is must-run upkeep (Juniper 2026-11-30). Consult turn is discretionary (Juniper 2026-11-12). The day letter "needs to happen each day" (Juniper 2026-11-12). AI Town speech is live (2026-10-23).
+- The body-economy spec already saw the split: "Being Tier 0 in the economy alone would not have changed that" (line 379). It fixed one family with a new priority and left the two lists apart.
+- The reserved share, the exploration floor, value order, lending, owner-before-borrower, H5 and H6 all stay.
+
+## Missing questions
+
+These need Juniper. Each has my recommendation.
+
+1. **Tier 1 families that run at background (disagreement 1).** With one scale each is either upkeep or own-time. Recommendation:
+   - `system`: `durable.intention` (Prime ordered it), `durable.journal_compose`, `dream.cycle` (daily rhythm).
+   - `background`: `durable.pr_field_note`, `compactor.digest`, `curiosity.compaction` (24 h window, nobody waits).
+   - A family that moves to `system` changes four things. It goes ahead of reading in the queue. It shares the one system driver slot (`MAX_CONCURRENT_SYSTEM_DRIVERS = 1`), so that cap needs to rise. Orion's own shed no longer stops it. The 2.5 h background hold limit (H6) no longer applies to it.
+2. **The day letter.** "Tier 0" in words, `system` in fact. Recommendation: `system`, with its own family, and fix the words. If it must run even in a heat shed, that is a heat decision and needs its own answer.
+3. **topic-foundry.** Recommendation: `background` (route `quick_background`), as the 10-23 spec intended. It was the system work that blocked AI Town speech on 10-23.
+4. **`autonomic` verbs (14).** They are tier 0 with no family row. Recommendation: one family `autonomic` at `perception`. I did not check each verb's caller.
+5. **Rename the words?** Recommendation: no. `system` and `background` are in six months of stored events.
+
+## Proposed schema / API changes
+
+**1. One declaration.** `config/physiology/families.yaml`, per family:
+
+```yaml
+durable.session_roundup:
+  priority: system          # replaces tier: 1
+aitown.session:
+  priority: interactive
+  bids: open                # the exception: Orion chooses to start it, then a person waits
+```
+
+- `priority` is one of `interactive | perception | system | background`. Required. No default.
+- `tier:` is removed from `families.yaml` and from the 99 verb blocks. A verb names its family only.
+- Families `turn` (`interactive`) and `autonomic` get rows, so every verb's family exists.
+
+**2. One module that owns the list.** `orion/physiology/scale.py`: the order, `NEVER_SHED`, `bids_for(priority)` (`never | reserved | open`), and `tier_for(priority)` (0, 1, 2). `shed.py`, `town_hold.py:68`, `physiology_bid.py:47` and `gpu_pool/config.py:31` import from it. The three hand-copied tables are deleted.
+
+**3. Market reads the derived rule.** `FamilyConfig.tier` becomes a derived property. `choice.py` and `weights.py` keep their logic. `want_ledger.tier` is still written (derived), so history joins hold. `WantV1.tier` becomes optional, then is removed after every producer stops sending it (consumer first: it is a forbid model).
+
+**4. Durable holds derive priority.** `ResourceRequirementV1.priority` becomes optional. Missing means: durable-runs looks up the run's family (`run_acts.run_act_family`) and uses its priority. The only explicit value left is `urgent`. Every durable workflow must map to a family for this lookup. Today `run_acts.py:183-189` leaves 7 workflows out on purpose (`reading.turn`, `reverie.visual`, `dream.carry`, `memory.episode_distill`, `curiosity.compaction`, `compactor.digest`, `orion_day.letter`); they need a family name for priority, not a new act. Deploy durable-runs before any producer drops the field.
+
+**5. One-shot calls carry the family.** The lease request already has `want_family` (`orion/schemas/gpu_pool.py`, `gpu_pool_leases.want_family`). Callers send it on every lease, not only on holds. The pool then sets priority from the family. Rollout is observe first: the pool records `detail.declared_priority` on the `admitted` event when the caller's priority and the family's differ, and changes nothing. Enforce after the mismatch count is 0 for 7 days.
+
+**6. Routes shrink to an address.** When family-less grants reach 0 for 7 days, `priority` is removed from `routes:` in `gpu_pool.yaml`. Until then it is the fallback. `hold_routes.diffusion.priority` is deleted now (nobody reads it). `BACKGROUND_LLM_ROUTES` / `SYSTEM_LLM_ROUTES` are derived from the same file.
+
+**7. Defaults deleted.** The five silent defaults become required arguments.
+
+**8. CI gate.** `scripts/check_priority_one_scale.py`, run in `.github/workflows/orion-static-gates.yml` next to `check_verb_physiology.py`:
+
+- every family has exactly one `priority` from the list; `urgent` and `starved` are refused;
+- no `tier:` key in `families.yaml` or any verb file;
+- `bids:` appears only on families in an allowlist in the script;
+- every durable workflow name maps to a family;
+- no priority word as a literal argument to `ResourceRequirementV1(...)`, `gpu_lease(...)` or `acquire_hold(...)` outside a ratchet file. The ratchet file may only shrink;
+- no tuple, list or set literal holding two or more priority words outside `scale.py` and tests;
+- `gpu_pool.yaml` `priorities:` equals the order in `scale.py`.
+
+Existing-mechanism check: `check_verb_physiology.py`, `orion/physiology/tests/test_family_lanes.py`, `orion/gpu_pool/tests/test_route_priorities_explicit.py` and `check_gpu_pool_config.py` each guard one file. None compares tier with priority. The new gate is the missing cross-check and reuses their loaders.
+
+### Migration steps
+
+1. **Gate first, no behaviour change.** Add `scale.py`. Add `priority:` beside `tier:` in `families.yaml`. The gate requires `tier == tier_for(priority)`, with today's disagreements in a named allowlist. Replace the three hand tables. Drift stops here.
+2. **Decide the allowlist.** Juniper answers Missing questions 1 to 4. Each answer is a one-line edit and removes one allowlist entry.
+3. **Holds derive.** Durable-runs derives hold priority from the family. Producers drop the literal. Raise the system driver cap if question 1 moves families to `system`.
+4. **Calls carry the family, observe only.** After #4217 lands. Watch the mismatch count.
+5. **Enforce and delete.** Pool sets priority from the family. Remove `tier:` everywhere, route priorities, the defaults, and the ratchet file.
+
+Rollback for steps 3 to 5: one flag on the pool (`GPU_POOL_PRIORITY_FROM_FAMILY=on|observe|off`, shipped `observe`, then `on`) and one on durable-runs. Steps 1 and 2 are config and CI only.
+
+## Files likely to touch
+
+- `config/physiology/families.yaml`, `orion/physiology/families.py`, new `orion/physiology/scale.py`
+- `orion/physiology/choice.py`, `weights.py` (read the derived value)
+- `orion/cognition/verbs/*.yaml` (99 files, drop `tier`), `scripts/check_verb_physiology.py`
+- `config/gpu_pool.yaml`, `orion/gpu_pool/config.py`, `shed.py`, `client.py`, `route_view.py`
+- `orion/schemas/resource_admission.py`, `orion/schemas/gpu_pool.py`, `orion/schemas/physiology_want.py`
+- `services/orion-durable-runs/app/pool_hold.py`, `admission_runtime.py`, `run_acts.py`
+- `services/orion-gpu-pool/app/runtime.py`, `settings.py`, `.env_example`
+- `services/orion-llm-gateway/app/pool_placement.py`
+- `services/orion-prediction/app/town_hold.py`, `services/orion-cortex-orch/app/physiology_bid.py`, `orion/llm/routes.py`
+- The 18 `ResourceRequirementV1(...)` producer files and 5 direct lease callers
+- New `scripts/check_priority_one_scale.py`, `tests/test_check_priority_one_scale.py`, `.github/workflows/orion-static-gates.yml`
+
+## Non-goals
+
+- No fix for #4217 (owned by `fix/gpu-priority-leak`).
+- No change to heat shed rules, lending, owner-before-borrower, value order, H5, H6, or how `urgent` and `starved` work.
+- No change to market prices, weights, the reserved share size, or the exploration floor.
+- No rename of the six priority words. No rewrite of stored history.
+- No new service, no new bus channel, no new metric feeding a model.
+- No family's place moves without Juniper's answer.
+
+## Acceptance checks
+
+1. `python scripts/check_priority_one_scale.py` passes. It fails when a test adds `tier:` to a family, a second priority tuple, or a literal priority in a new producer.
+2. `rg -n "^\s+tier:" config/physiology orion/cognition/verbs` returns nothing (after step 5).
+3. Live, 7 days after step 5, this returns 0 rows:
+   `select want_family, count(distinct priority) from gpu_pool_leases where created_at > now() - interval '7 days' and want_family is not null and priority not in ('urgent','starved') group by 1 having count(distinct priority) > 1`
+   (one family, one priority). Today it returns `durable.session_roundup`.
+4. Live: grants with no family reach 0 for 7 days before route priorities are removed.
+5. Changing one family's `priority` line, and nothing else, moves both its queue place and its market rule. Test: a unit test on `hold_placement` and `choice` from one edited config; then one live family move with before and after wait p50 from `gpu_pool_events`.
+6. Market replay (`services/orion-gpu-pool/evals/value_queue_replay.py` and the body-economy replays) gives the same decisions before and after step 1.
+7. `want_ledger.tier` keeps the same value per family across the cutover, except families Juniper moved.
+
+## Recommended next patch
+
+Step 1 only: `scale.py`, `priority:` beside `tier:`, the CI gate with today's disagreements as a named allowlist, and the three hand-copied tables replaced. It changes no queue order except that `town_hold` starts counting `starved` leases. Then bring the allowlist to Juniper as Missing questions 1 to 4.

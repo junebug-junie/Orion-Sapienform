@@ -823,44 +823,15 @@ strip_self_definition_lines = _strip_self_definition_lines
 # here would cut an answer Orion already fitted (was 900 until 2026-11-03).
 _SELF_DEFINITION_CHAT_CAP = 1200
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
-LIVED_MARKER_PREFIX = "In my own words (lived /"
-_LIVED_ANSWERS_CHAR_CAP = 800
-_LIVED_ANSWER_MIN_CHARS = 40
-
-
-def _lived_question_slug(question_id: str) -> str:
-    if "." in question_id:
-        return question_id.split(".", 1)[1]
-    return question_id
+# Rendering rule shared with the model-replay eval (orion/evals/model_replay/extract.py).
+from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402
+    LIVED_MARKER_PREFIX,
+    lived_answer_lines as _lived_answer_lines,
+)
 
 
 def _strip_lived_answer_lines(lines: list[str]) -> list[str]:
     return [line for line in lines if not str(line).startswith(LIVED_MARKER_PREFIX)]
-
-
-def _lived_answer_lines(answers: list[dict[str, Any]]) -> list[str]:
-    lines: list[str] = []
-    total = 0
-    for answer in sorted(answers, key=lambda row: str(row.get("question_id") or "")):
-        content = str(answer.get("content") or "").strip().replace("\n", " ")
-        if not content:
-            continue
-        slug = _lived_question_slug(str(answer.get("question_id") or ""))
-        prefix = f"{LIVED_MARKER_PREFIX} {slug}): "
-        remaining = _LIVED_ANSWERS_CHAR_CAP - total
-        # Too little room for a real sentence: stop instead of emitting a stub.
-        if remaining - len(prefix) < _LIVED_ANSWER_MIN_CHARS:
-            break
-        if len(prefix) + len(content) > remaining:
-            content = fit_to_budget(content, remaining - len(prefix))
-            if not content:
-                break
-        line = f"{prefix}{content}"
-        lines.append(line)
-        total += len(line)
-        if total >= _LIVED_ANSWERS_CHAR_CAP:
-            break
-    return lines
 
 
 def with_self_definition(lines: list[str], own: str | None) -> list[str]:
@@ -960,6 +931,44 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
     return bool(lived_lines)
 
 
+def _lived_lines_for_projection(ctx: Dict[str, Any]) -> list[str]:
+    """The lived lines the identity projection keeps, plus one log line saying why.
+
+    status: ``carried`` (lines already on ctx, the normal path), ``rebuilt``
+    (answers on ctx but no lines: a caller skipped `apply_lived_self_to_ctx`,
+    so they are rendered here and a warning is logged), ``no_answers`` (the
+    lane ran and nothing is pinned or fresh), ``lane_absent`` (the lane never
+    ran on this ctx). Issue #4119 review Q6: an empty carrier must not read
+    the same as "no answer exists"."""
+    raw_identity = ctx.get("orion_identity_summary")
+    lines = [
+        str(line)
+        for line in (raw_identity if isinstance(raw_identity, list) else [])
+        if str(line).startswith(LIVED_MARKER_PREFIX)
+    ]
+    raw_answers = ctx.get(LIVED_ANSWERS_CTX_KEY)
+    answers = [row for row in raw_answers if isinstance(row, dict)] if isinstance(raw_answers, list) else []
+    if lines:
+        status = "carried"
+    elif answers:
+        lines = _lived_answer_lines(answers)
+        status = "rebuilt"
+    elif raw_answers is None:
+        status = "lane_absent"
+    else:
+        status = "no_answers"
+    log = logger.warning if status in ("rebuilt", "lane_absent") else logger.info
+    log(
+        "lived_answers_projection corr=%s status=%s answers=%d lines=%d chars=%d",
+        ctx.get("correlation_id") or "",
+        status,
+        len(answers),
+        len(lines),
+        sum(len(line) for line in lines),
+    )
+    return lines
+
+
 def _project_identity_from_beliefs(
     beliefs: UnifiedRelationalBeliefSetV1 | None,
     ctx: Dict[str, Any],
@@ -975,12 +984,7 @@ def _project_identity_from_beliefs(
     every "In my own words" line, and the lived marker starts with those words,
     so without this the caller's `ctx.update(identity)` erased them before the
     grounding capsule read ctx (issue #4119)."""
-    raw_identity = ctx.get("orion_identity_summary")
-    lived_lines = [
-        str(line)
-        for line in (raw_identity if isinstance(raw_identity, list) else [])
-        if str(line).startswith(LIVED_MARKER_PREFIX)
-    ]
+    lived_lines = _lived_lines_for_projection(ctx)
     kernel: dict[str, list[str]] | None = None
     if beliefs is not None:
         orion_slice = beliefs.anchors.get("orion")
@@ -3143,7 +3147,11 @@ def fallback_chat_stance_brief(ctx: Dict[str, Any]) -> ChatStanceBrief:
     task_mode = "identity_dialogue" if identity_turn else ("triage" if technical_turn and strained_turn else ("technical_collaboration" if technical_turn else "direct_response"))
     identity_salience = "high" if identity_turn else "low"
     if identity_turn:
-        active_identity = list(concept.get("self") or [])[:3] + identity["orion_identity_summary"][:4]
+        # Lived lines (up to ~800 chars each) stay out of these short facets;
+        # the stance pass already sees them whole in inputs["identity"]["orion"].
+        active_identity = list(concept.get("self") or [])[:3] + _strip_lived_answer_lines(
+            list(identity["orion_identity_summary"])
+        )[:4]
         active_relationship = list(social.get("relationship_facets") or [])[:3] + identity["juniper_relationship_summary"][:4]
     else:
         active_identity = list(concept.get("self") or [])[:3]
@@ -3293,7 +3301,7 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     generic_strategy = any(marker in (merged.answer_strategy or "").lower() for marker in _GENERIC_ASSISTANT_MARKERS)
 
     if weak_identity:
-        merged.active_identity_facets = list(fallback_identity["orion_identity_summary"])
+        merged.active_identity_facets = _strip_lived_answer_lines(list(fallback_identity["orion_identity_summary"]))
         semantic_fallback = True
     if weak_relationship:
         merged.active_relationship_facets = list(fallback_identity["juniper_relationship_summary"])

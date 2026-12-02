@@ -592,11 +592,6 @@ class Settings(BaseSettings):
     drives_state_channel: str = Field(
         "orion:memory:drives:state", alias="EMBODIMENT_DRIVES_STATE_CHANNEL"
     )
-    # Consumed for the brain-frame honesty_metrics/field_anomaly dimensions.
-    # Producer: orion-field-digester's mood-arc reconstruction-error scorer.
-    field_channel_anomaly_score_channel: str = Field(
-        "orion:field_channel:anomaly_score", alias="FIELD_CHANNEL_ANOMALY_SCORE_CHANNEL"
-    )
     # Cabinet ambient spike cognition consumer (v2 step 2): subscribe to
     # orion:cabinet:ambient:spike, publish a grammar trace, bump
     # cabinet_ambient_audio_activity on the node for field digester.

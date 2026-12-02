@@ -141,9 +141,9 @@ instruments:
         blocks: O3
         note: >-
           2026-12-02: bottom_up_salience 2,710, top_down_override 141 -- the
-          override branch now fires live. field_salience_only still 0, and with
-          no prediction-error domain left it can only fire when the broadcast
-          lane is stale. History follows.
+          override branch now fires live. field_salience_only still 0; it fires
+          only when the broadcast lane is stale or absent (unchanged). History
+          follows.
           2026-09-02: 100% bottom_up_salience across all rows. Zero top_down_override, zero
           field_salience_only -- the two branches whose why-logic is unit-tested
           but has never once fired in production. Unmoved since 2026-08-20.
@@ -320,8 +320,9 @@ instruments:
       now rests on the scored forecasts (chat_turn, family A), not this table.
       What the module still holds is not a prediction error: codebase churn
       (its node retired 2026-11-13; the score lives on in
-      substrate_codebase_delta_log) and the camera's raw picture-change size,
-      which feeds camera scene change (#3827, a rank, not a forecast). The
+      substrate_codebase_delta_log), the camera's raw picture-change size,
+      which feeds camera scene change (#3827, a rank, not a forecast), and
+      vision channel staleness pressure (an age, not a forecast). The
       cabinet, strain and street alarms left the prediction-error slot
       2026-11-24 (signal_value). Kept as an instrument only so the retired
       domains stay dead.

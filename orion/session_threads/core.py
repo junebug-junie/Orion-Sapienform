@@ -90,6 +90,13 @@ MIN_BODY_CHARS_IN_PROMPT = 200
 # --- sizes -------------------------------------------------------------------------------------
 
 
+def diff_rest_note(number: int) -> str:
+    """The sentence a cut pull request diff ends with: where the rest is, and not to ask about code not read (Orion,
+    PR #4205 r1 Q5: Hub's own cut must read like a failed refresh, "rest at gh pr diff N")."""
+    return (f"Full diff: `gh pr diff {int(number)}`. Read the part not shown here with it before asking about that "
+            "code, and say so if that read fails.")
+
+
 def cap_text(text: str, limit: int, *, what: str) -> Tuple[str, bool]:
     """``text`` cut to ``limit`` chars. A cut text ends with a line that says so, so the stored text
     never reads as whole when it is not."""
@@ -342,6 +349,8 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
                 if dropped:
                     names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
                     text = text[:-1] + f" Not shown here, or shown only in part: {names}. Read them with your tools.]"
+                if thread.get("pr_number"):
+                    text = text[:-1] + " " + diff_rest_note(int(thread["pr_number"])) + "]"
             remaining = max(0, remaining - len(text))
         out.append("")
         if spec.get("kind") == ATTACHMENT_DIFF:

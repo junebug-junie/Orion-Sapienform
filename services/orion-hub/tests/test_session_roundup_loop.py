@@ -1003,9 +1003,9 @@ def test_a_code_diff_is_kept_cut_with_the_gh_command_and_shown_as_a_diff(mode, m
         tid = got["thread"]["thread_id"]
         _, turns = await state(w, tid)
         [att] = turns[0]["meta"]["spec"]
-        assert att["kind"] == "diff" and att["cut"] and att["text"].endswith("Full diff: `gh pr diff 77`.]")
-        assert len(att["text"]) < core.DIFF_MAX_CHARS + 200
-        assert "Hub cut the pull request diff" in got["receipt"]["body"]
+        assert att["kind"] == "diff" and att["cut"] and att["text"].endswith(core.diff_rest_note(77) + "]")
+        assert len(att["text"]) < core.DIFF_MAX_CHARS + 300
+        assert "Hub cut the pull request diff" in got["receipt"]["body"] and "`gh pr diff 77`" in got["receipt"]["body"]
         w.clock.to_next_hour()
         w.durable.replies = [answer((tid, "NO QUESTIONS"))]
         await w.loop.tick()
@@ -1912,6 +1912,22 @@ def test_a_long_durable_runs_outage_is_logged_and_shown(mode, monkeypatch, caplo
         w.durable.down = False
         await w.loop.tick()
         assert w.loop.status()["durable_down_since"] is None
+        # Every ended outage is kept for the draft gate, not only the last (Orion, PR #4205 r1 Q4).
+        w.durable.down = True
+        w.clock.advance(minutes=20)
+        await w.loop.tick()
+        w.clock.advance(minutes=10)
+        w.durable.down = False
+        await w.loop.tick()
+        outages = w.loop.status()["durable_outages"]
+        assert len(outages) == 2 and outages[0]["since"] == since
+        assert w.loop.status()["durable_last_outage"] == outages[-1]
+        w.clock.advance(seconds=srl.DURABLE_OUTAGES_KEEP_SEC + 60)   # aged out at the next outage's end
+        w.durable.down = True
+        await w.loop.tick()
+        w.durable.down = False
+        await w.loop.tick()
+        assert len(w.loop.status()["durable_outages"]) == 1
 
     run(mode, monkeypatch, scenario)
 
@@ -1975,31 +1991,109 @@ def test_a_draining_round_stops_counting_after_the_drain_cap(mode, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", BOTH)
-def test_an_overdue_run_that_holds_no_seat_or_ends_on_cancel_is_not_drained(mode, monkeypatch):
-    """Review finding: a paused or still-queued run holds no GPU seat, so it must not take a round slot while its
-    cancel lands; a run that is final right after the cancel does not either."""
+def test_an_overdue_run_whose_cancel_lands_is_not_drained(mode, monkeypatch):
+    """A cancel durable-runs accepts shows the run "cancelled" on the next read (control() sets it and releases the
+    hold in the same call), so a waiting or a running run whose cancel lands takes no round slot."""
     async def scenario(w):
         w.loop = w.make_loop(max_concurrent=1)
-        cancels = []
-
-        async def noop_cancel(run_id):
-            cancels.append(run_id)
-            return True
-
-        w.durable.cancel = noop_cancel
         await send_pr(w)
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
         w.durable.runs[rid] = {"status": "waiting_resource"}
         w.clock.advance(hours=5, minutes=40)
         tick = await w.loop.tick()
-        assert cancels == [rid] and tick["started_rounds"] and not w.loop._draining
+        assert w.durable.cancels == [rid] and tick["started_rounds"] and not w.loop._draining
         rid2 = tick["started_rounds"][0]
-        w.durable.cancel = FakeDurable.cancel.__get__(w.durable)   # the fake's cancel ends the run at once
         w.durable.runs[rid2] = {"status": "running"}
         w.clock.advance(hours=5, minutes=40)
         tick = await w.loop.tick()
         assert w.durable.runs[rid2]["status"] == "cancelled" and tick["started_rounds"] and not w.loop._draining
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_seatless_run_whose_cancel_failed_stays_counted_until_a_cancel_lands(mode, monkeypatch):
+    """Orion, PR #4205 r1 Q1: the cancel raised while the run was waiting_resource. It holds no seat now, but
+    durable-runs can still grant it one, so Hub keeps counting it (and asks to cancel again) until a read shows it
+    final. Before the fix the seatless status alone freed the slot and the run was never polled again."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+        real_cancel = FakeDurable.cancel.__get__(w.durable)
+        tries = []
+
+        async def broken_cancel(run_id):
+            tries.append(run_id)
+            raise RuntimeError("cancel refused")
+
+        w.durable.cancel = broken_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "waiting_resource"}
+        w.clock.advance(hours=5, minutes=40)
+        tick = await w.loop.tick()
+        assert tick["why"] == "orion_run_overdue:waiting_resource" and rid in w.loop._draining
+        assert not tick.get("started_rounds") and tick["in_flight"] == 1
+        w.durable.runs[rid] = {"status": "running"}   # durable-runs granted the never-cancelled run a seat
+        tick = await w.loop.tick()
+        assert tick["for"] == "draining:running" and not tick.get("started_rounds") and tries == [rid, rid]
+        w.durable.cancel = real_cancel
+        tick = await w.loop.tick()   # this cancel lands; the read right after it sees the run final: freed now
+        assert w.durable.runs[rid]["status"] == "cancelled"
+        assert tick["drained"] == rid and tick["status"] == "cancelled" and tick["started_rounds"]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_draining_run_durable_runs_cannot_find_stays_counted_until_the_cap(mode, monkeypatch, caplog):
+    """Orion, PR #4205 r1 Q2: durable-runs never deletes a run row, so a 404 for a run Hub already polled is an
+    anomaly. It is not taken as "final": the seat stays counted (logged) until the drain cap."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+
+        async def broken_cancel(run_id):
+            raise RuntimeError("cancel refused")
+
+        w.durable.cancel = broken_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        await w.loop.tick()
+        assert rid in w.loop._draining
+        del w.durable.runs[rid]
+        caplog.set_level("WARNING", logger=srl.logger.name)
+        tick = await w.loop.tick()
+        assert tick["for"] == "draining:not_found" and not tick.get("started_rounds")
+        assert [r for r in caplog.records if "session_roundup_drain_run_missing" in r.getMessage()]
+        w.clock.advance(seconds=srl.DRAIN_MAX_SEC)
+        tick = await w.loop.tick()
+        assert tick["drained"] == rid and tick["status"] == "gave_up:not_found" and tick["started_rounds"]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_overdue_run_missing_right_after_its_cancel_is_drained(mode, monkeypatch):
+    """_cancel_run: a run durable-runs cannot find right after the cancel is not confirmed final (Q2)."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+
+        async def vanishing_cancel(run_id):
+            w.durable.runs.pop(run_id, None)
+            return False
+
+        w.durable.cancel = vanishing_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        tick = await w.loop.tick()
+        assert rid in w.loop._draining and not tick.get("started_rounds")
 
     run(mode, monkeypatch, scenario)
 

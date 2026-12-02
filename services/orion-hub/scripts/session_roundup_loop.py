@@ -87,11 +87,23 @@ OVERDUE_GRACE_SEC = core.RECON_OVERDUE_GRACE_SEC
 DURABLE_DOWN_WARN_SEC = 1800.0
 # A round whose threads were released while its run had not ended (an overdue round, cancelled): counted as in
 # flight (it may still hold a GPU seat) until durable-runs shows the run final, or this long at most.
+# What binds what (Orion, PR #4205 r2 Q1): the run's admission deadline (bucket + run_deadline_sec) binds both the
+# turn budget (orion_timeout_sec) and this cap. durable-runs clips each attempt to min(timeout_sec, deadline - now)
+# and fails a run at a node boundary past it (admission_runtime.py execute / guard; tests
+# test_turn_limit_sent_to_hub_is_clamped_to_the_run_deadline, test_urgent_turn_running_at_its_deadline_fails_...),
+# and the pool refuses a grant past it (reason "deadline"). A drain starts only once a round is overdue, i.e.
+# OVERDUE_GRACE_SEC after that deadline, so a working durable-runs has already ended the turn and freed the seat.
+# The cap only bounds a broken durable-runs (worker stuck, run paused): seat counted until deadline + grace + cap.
 DRAIN_MAX_SEC = 3600.0
+# Ended durable-runs outages Hub remembers for the draft gate: well past its wait (24 h default; an outage that ended
+# before a PR's wait began counts nothing), bounded in count.
+DURABLE_OUTAGES_KEEP_SEC = 7 * 86400.0
+DURABLE_OUTAGES_KEEP = 200
+# Only these end the drain. A run that holds no seat right now (waiting_resource, paused, retrying) is still drained
+# until a cancel lands: a run whose cancel failed can be granted a seat later (Orion, PR #4205 r1 Q1). durable-runs
+# reports "cancelled" as soon as it accepts a cancel (it sets the run's control and releases its hold in the same
+# call, admission_runtime.control), so an accepted cancel ends the drain on the read right after it.
 _FINAL_RUN_STATUSES = ("completed", "failed", "cancelled", "abandoned")
-# Run states that hold no GPU seat (waiting for one, between attempts, or paused): an overdue run in one of these
-# is not drained, since it takes no seat while its cancel lands. Any other state (running, admitted, unknown) may.
-_SEATLESS_RUN_STATUSES = ("queued", "accepted", "waiting_resource", "paused", "retrying", "retry_wait")
 MIN_PROMPT_CHARS = 8000
 BUDGET_RESTORE_SEC = 86400.0
 UNPARSED_REASON = "orion_reply_unparsed"
@@ -795,8 +807,10 @@ class SessionRoundupLoop:
         # A durable-runs outage: when it began, and the bucket it was last logged in (_durable_seen).
         self._durable_down_since: Optional[datetime] = None
         self._durable_down_warned: Optional[datetime] = None
-        # The last outage that ended (since, back): the draft gate extends its no-answer wait by it (pr_draft_gate).
-        self._durable_last_outage: Optional[Tuple[datetime, datetime]] = None
+        # The outages that ended (since, back), oldest first, those that ended in the last DURABLE_OUTAGES_KEEP_SEC
+        # (at most DURABLE_OUTAGES_KEEP): the draft gate extends its no-answer wait by every one (pr_draft_gate;
+        # Orion, PR #4205 r1 Q4). Hub memory only: a Hub restart forgets them (issue filed for a durable record).
+        self._durable_outages: List[Tuple[datetime, datetime]] = []
         self.tz_name = tz_name
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -867,8 +881,9 @@ class SessionRoundupLoop:
                         names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
                         text = text[:-1] + f" Not shown, or shown only in part: {names}.]"
                     if pr_number:
-                        text = text[:-1] + f" Full diff: `gh pr diff {int(pr_number)}`.]"
-                    notes.append(f"Hub cut the pull request diff to {core.DIFF_MAX_CHARS} characters.")
+                        text = text[:-1] + " " + core.diff_rest_note(int(pr_number)) + "]"
+                    notes.append(f"Hub cut the pull request diff to {core.DIFF_MAX_CHARS} characters"
+                                 + (f" (the rest: `gh pr diff {int(pr_number)}`)." if pr_number else "."))
                 specs.append({"path": path, "text": text, "cut": cut, "kind": core.ATTACHMENT_DIFF})
                 continue
             text, cut = core.cap_spec(text, core.SPEC_MAX_CHARS, path=path, branch=core.one_line(branch, 300))
@@ -979,8 +994,12 @@ class SessionRoundupLoop:
         return sorted(reading | set(self._draining))
 
     async def _check_draining(self, roundup_id: str) -> Dict[str, Any]:
-        """A draining round: drop it once its run is final (or gone, or DRAIN_MAX_SEC passed); otherwise ask
-        durable-runs to cancel it again (the first cancel may have failed) and keep counting its seat."""
+        """A draining round: drop it once its run is final (or DRAIN_MAX_SEC passed); otherwise ask durable-runs to
+        cancel it again (the first cancel may have failed) and keep counting its seat. A run that holds no seat now
+        (waiting, paused) stays counted too: until a cancel lands it can still be granted one. A run durable-runs
+        says it does not have (404) stays counted until the cap: Hub saw this run before, and durable-runs never
+        deletes a run row (durable_admission_runs has no delete path), so a 404 here is an anomaly, not proof the
+        seat is free (Orion, PR #4205 r1 Q2)."""
         since = self._draining.get(roundup_id) or self._clock()
         try:
             run = await self._durable.get_run(roundup_id)
@@ -991,17 +1010,24 @@ class SessionRoundupLoop:
             return {"waiting": roundup_id, "for": f"draining:durable_runs:{type(exc).__name__}"}
         self._durable_seen(True)
         status = str((run or {}).get("status") or "")
-        if run is None or status in _FINAL_RUN_STATUSES or status in _SEATLESS_RUN_STATUSES:
+        if run is not None and status in _FINAL_RUN_STATUSES:
             self._draining.pop(roundup_id, None)
             logger.info("session_roundup_seat_freed roundup=%s status=%s draining_sec=%.0f", roundup_id,
                         status or "not_found", (self._clock() - since).total_seconds())
             return {"drained": roundup_id, "status": status or "not_found"}
         if (self._clock() - since).total_seconds() >= DRAIN_MAX_SEC:
-            return self._give_up_drain(roundup_id, status or "unknown")
-        try:   # the first cancel may have failed: ask again (the next get_run above tells whether it landed)
-            await self._durable.cancel(roundup_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("session_roundup_run_cancel_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
+            return self._give_up_drain(roundup_id, status or ("not_found" if run is None else "unknown"))
+        if run is None:
+            logger.warning("session_roundup_drain_run_missing roundup=%s: durable-runs has no such run; its seat "
+                           "stays counted until the drain cap", roundup_id)
+            return {"waiting": roundup_id, "for": "draining:not_found"}
+        # The first cancel may have failed: ask again, and read the run right after (_cancel_run). A cancel that
+        # lands frees the slot in this tick.
+        if await self._cancel_run(roundup_id):
+            self._draining.pop(roundup_id, None)
+            logger.info("session_roundup_seat_freed roundup=%s status=cancelled draining_sec=%.0f", roundup_id,
+                        (self._clock() - since).total_seconds())
+            return {"drained": roundup_id, "status": "cancelled"}
         return {"waiting": roundup_id, "for": f"draining:{status or 'unknown'}"}
 
     def _give_up_drain(self, roundup_id: str, status: str) -> Dict[str, Any]:
@@ -1228,7 +1254,7 @@ class SessionRoundupLoop:
                     if dropped:
                         names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
                         text = text[:-1] + f" Not shown, or shown only in part: {names}.]"
-                    text = text[:-1] + f" Full diff: `gh pr diff {int(number)}`.]"
+                    text = text[:-1] + " " + core.diff_rest_note(int(number)) + "]"
                 fresh = {"path": f"current head {head[:12]}, refreshed by Hub at round time", "text": text,
                          "cut": cut, "kind": core.ATTACHMENT_DIFF}
                 specs = [fresh if s is old else s for s in shown["meta"]["spec"]]
@@ -1460,11 +1486,12 @@ class SessionRoundupLoop:
             if overdue is not None and overdue > 0:
                 # Stop the run too: its threads go back to held and are read by a new round, so a run left going
                 # would hold an agent seat for a reply Hub never reads (its id is never polled again).
-                seat_free = await self._cancel_run(roundup_id) or status in _SEATLESS_RUN_STATUSES
+                seat_free = await self._cancel_run(roundup_id)
                 result = await self._fail(pool, roundup_id, f"orion_run_overdue:{status or 'unknown'}")
                 if not seat_free:
-                    # Not yet final (durable-runs sees a cancel at the run's next lease heartbeat), or the cancel
-                    # failed, and the run may hold a seat: counted until it ends (_check_draining). Set after
+                    # Not confirmed final after the cancel (the cancel failed, or the read after it did): the run
+                    # may hold a seat now, or be granted one later, so it is counted until it ends (_check_draining),
+                    # whatever its status was before the cancel (Orion, PR #4205 r1 Q1). Set after
                     # _fail, so a failed _fail leaves the threads reading and the round is polled as before.
                     self._draining[roundup_id] = self._clock()
                 return result
@@ -1485,8 +1512,9 @@ class SessionRoundupLoop:
 
     async def _cancel_run(self, roundup_id: str) -> bool:
         """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised.
-        True when the run is final right after the cancel (it no longer holds a seat); False when it may still hold
-        one: the cancel failed, or durable-runs ends a running step only at its next lease heartbeat."""
+        True only when a read right after the cancel shows the run final (it holds no seat and never will); False
+        when that is not confirmed: the cancel failed, the read failed, the run is not final yet, or durable-runs
+        says it has no such run (Hub saw it, so that is not proof)."""
         cancel = getattr(self._durable, "cancel", None)
         if cancel is None:
             return True
@@ -1501,7 +1529,7 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001
             logger.warning("session_roundup_run_cancel_unconfirmed roundup=%s err=%s", roundup_id, type(exc).__name__)
             return False
-        return run is None or str(run.get("status") or "") in _FINAL_RUN_STATUSES
+        return run is not None and str(run.get("status") or "") in _FINAL_RUN_STATUSES
 
     def _durable_seen(self, up: bool, err: Optional[BaseException] = None) -> None:
         """Track a durable-runs outage. While it lasts no round starts and none advances, so it is logged once
@@ -1516,7 +1544,8 @@ class SessionRoundupLoop:
             if self._durable_down_since is not None:
                 logger.info("session_roundup_durable_back down_for_min=%.0f",
                             (now - self._durable_down_since).total_seconds() / 60)
-                self._durable_last_outage = (self._durable_down_since, now)
+                self._durable_outages = [o for o in self._durable_outages + [(self._durable_down_since, now)]
+                                         if (now - o[1]).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC][-DURABLE_OUTAGES_KEEP:]
             self._durable_down_since, self._durable_down_warned = None, None
             return
         if self._durable_down_since is None:
@@ -1752,9 +1781,11 @@ class SessionRoundupLoop:
                 "prompt_max_chars": self.prompt_max_chars, "budget_chars": self.budget_chars,
                 "max_concurrent": self.max_concurrent,
                 "durable_down_since": self._durable_down_since.isoformat() if self._durable_down_since else None,
-                "durable_last_outage": ({"since": self._durable_last_outage[0].isoformat(),
-                                         "back": self._durable_last_outage[1].isoformat()}
-                                        if self._durable_last_outage else None),
+                "durable_last_outage": ({"since": self._durable_outages[-1][0].isoformat(),
+                                         "back": self._durable_outages[-1][1].isoformat()}
+                                        if self._durable_outages else None),
+                "durable_outages": [{"since": s.isoformat(), "back": b.isoformat()} for s, b in self._durable_outages
+                                    if (now - b).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC],
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

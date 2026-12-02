@@ -50,6 +50,9 @@ on:
       - "services/orion-hub/tests/test_consult_loop.py"
       - "orion/memory/evals/**"
       - "services/orion-notify/tests/test_email_mesh_edge.py"
+      - "services/orion-recall/docker-compose.yml"
+      - "services/orion-recall/tests/test_compose_code_mount_read_only.py"
+      - "services/orion-docker-door/app/door.py"
       - ".github/workflows/lived-memory-recall-tests.yml"
   push:
     branches: [main]
@@ -70,6 +73,9 @@ on:
       - "services/orion-hub/scripts/session_roundup_loop.py"
       - "services/orion-hub/scripts/consult_loop.py"
       - "orion/memory/evals/**"
+      - "services/orion-recall/docker-compose.yml"
+      - "services/orion-recall/tests/test_compose_code_mount_read_only.py"
+      - "services/orion-docker-door/app/door.py"
       - ".github/workflows/lived-memory-recall-tests.yml"
 
 jobs:
@@ -107,6 +113,11 @@ jobs:
             tests/test_lived_memory.py tests/test_lived_memory_step2.py evals/test_lived_memory_replay_eval.py \
             tests/test_lived_know_and_status.py tests/test_recall_telemetry_persist.py \
             tests/test_lived_short_gate.py tests/test_lived_time_window.py evals/test_dig_know_bank_eval.py
+      - name: Recall passes Orion's Docker door (read-only code bind, issue #4149)
+        working-directory: services/orion-recall
+        run: |
+          PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
+            tests/test_compose_code_mount_read_only.py
       - name: Memory scoreboard fixture eval (issue #3536)
         working-directory: services/orion-recall
         run: |

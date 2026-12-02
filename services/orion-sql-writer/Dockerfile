@@ -31,6 +31,9 @@ COPY config/gpu_pool.yaml /app/config/gpu_pool.yaml
 # orion/grammar/output_used.py matches an act to its own organ's experiences through the organ registry
 # (orion/integration/organs.py resolves it as /app/config/integration/organs.yaml).
 COPY config/integration/organs.yaml /app/config/integration/organs.yaml
+# Which acts serve which field goal (app/field_goal_verdict.py via orion/attention/field_attention/goal_verdict.py,
+# resolved as /app/config/goals/act_targets.yaml).
+COPY config/goals/act_targets.yaml /app/config/goals/act_targets.yaml
 COPY config/physiology/heat_sensitivity.yaml /app/config/physiology/heat_sensitivity.yaml
 # Pinned per-host rest watts (orion/physiology/rest_body.py): act energy + hourly attribution.
 COPY config/physiology/rest_body.yaml /app/config/physiology/rest_body.yaml

@@ -56,6 +56,14 @@ def test_reads_split_closed_with_no_cite_from_never_closed():
     assert "unclosed" in rep_mod.render(rep).splitlines()[1]
 
 
+def test_code_written_seed_cites_get_their_own_line_never_the_cites_column():
+    rep = rep_mod.build_report(kind_counts={"reading_turn": 2}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
+                               registry=load_organs(), missing_tables=[], via_seed={"reverie": (4, 3)})
+    text = rep_mod.render(rep)
+    assert "via seed (code-written, not in the rate or the cites column): reverie 4 cites in 3 runs" in text
+    assert rep["via_seed"] == {"reverie": [4, 3]}
+
+
 def test_via_arc_is_its_own_line_so_one_arc_cite_reads_as_one_decision():
     """Integration patch 7d: chat's arc-expanded uses are counted as uses, decisions and arcs."""
     rep = rep_mod.build_report(kind_counts={"reading_turn": 2}, uses=[], cites_made={"chat": 12}, reads={},

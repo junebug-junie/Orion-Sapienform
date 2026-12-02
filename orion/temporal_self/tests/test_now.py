@@ -65,7 +65,7 @@ def test_registry_refuses_a_kind_claimed_twice_an_unknown_kind_and_an_unknown_ru
 def test_new_kinds_never_fold_into_an_arc():
     assert S.EXPERIENCE_ONLY_KINDS == {"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                        "dream_day", "reverie_question", "intention_close", "day_letter",
-                                       "personality_choice"}
+                                       "personality_choice", "goal_episode"}
     for k in S.EXPERIENCE_ONLY_KINDS:
         assert k not in PROCESS_KINDS and k not in CONTEXT_KINDS and k not in CONSTRAINT_KINDS
 
@@ -75,7 +75,8 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "object_ref": "intention:d8db9d7b1bba4cf7", "letter_date": "2026-11-24", "lane": "prime", "evidence_id": "ev1",
             "exceedance_id": 1, "scored_at": T, "hit_raw": False, "probability": 0.1, "n_paths": 40,
             "estimate_id": "e1", "created_at": T, "details": {"estimator": "family_c_pooled_run", "effect_z": 2.0},
-            "day": "2026-11-17", "question_id": "q1"}
+            "day": "2026-11-17", "question_id": "q1",
+            "episode_id": "episode-artifact-1", "verdict": "failed", "verdict_at": T}
     tables = {S.ADAPTERS[k](base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
     assert tables == S.EXPERIENCE_ONLY_TABLES
 

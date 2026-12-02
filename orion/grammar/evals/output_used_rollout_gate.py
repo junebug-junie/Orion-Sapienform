@@ -16,7 +16,15 @@ experience of the act's own organ on the act's correlation_id (arc-spread cites 
 ``act_downstream_use`` row with ``used``. The use search looks out to ``LAG_LOOKOUT_SEC`` (3x the
 horizon) so a tail past the horizon shows up instead of being cut off by it.
 
-Exit 1 when a LISTED actor fails the gate (or has no observed use at all), so the list cannot outrun the data.
+It also catches a switch that did not land. A listed actor that opens an ``artifact_produced`` act AFTER its
+first ``output_used`` act is still running the old path somewhere: an image without
+``config/grammar/output_used_families.yaml`` (``act_signal_for`` then logs one info line and opens the old bet),
+or a container that was not redeployed (``dream.cycle`` opens from two services). Those are ``stale_opens``.
+Only the last ``STALE_WINDOW_SEC`` (24 h) counts, so a fixed image stops failing the gate a day later instead of
+holding it red for the whole ``--days`` window.
+
+Exit 1 when a LISTED actor fails the gate (or has no observed use at all, or has stale opens), so the list
+cannot outrun the data.
 """
 
 from __future__ import annotations
@@ -39,6 +47,7 @@ from orion.grammar.output_used_families import (
 # Day-one candidates from the spec (Patch 1b); printed even when not (or no longer) listed.
 CANDIDATES = ("thought.painting", "hub.world_pulse_read", "hub.retro_watch", "dream.cycle", "hub.retro_leisure")
 LAG_LOOKOUT_SEC = 3 * OUTPUT_USED_HORIZON_SEC
+STALE_WINDOW_SEC = 86400.0
 
 GATE_SQL = """
     WITH org AS (
@@ -51,7 +60,7 @@ GATE_SQL = """
           FROM grammar_acts a
          WHERE a.actor = ANY(CAST(:candidates AS text[])) AND COALESCE(a.opened_at, a.created_at) >= :since
     )
-    SELECT a.actor, a.outcome_value, a.outcome_source, a.signal_id, a.producer_seconds,
+    SELECT a.actor, a.outcome_value, a.outcome_source, a.signal_id, a.producer_seconds, a.start_at,
            EXTRACT(EPOCH FROM (u.first_use_at - a.start_at)) AS lag_sec,
            (EXISTS (SELECT 1 FROM temporal_self_event e JOIN kinds k ON k.kind = e.source_kind
                      WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
@@ -88,6 +97,8 @@ class ActorGate:
     producer_zero: int  # producer closes with value 0: a real 0 (nothing made), not a use miss
     observable: int
     used: int
+    output_used_opens: int  # acts opened with signal output_used (0 until the switch is deployed)
+    stale_opens: int  # artifact_produced opens after this actor's first output_used open (switch did not land)
     lag_p50: Optional[float]
     lag_p95: Optional[float]
     lag_max: Optional[float]
@@ -115,27 +126,37 @@ def _produced(r: Mapping[str, Any]) -> bool:
 
 
 def gate_actor(actor: str, rows: Iterable[Mapping[str, Any]], *, listed: bool,
-               max_lag_sec: float = ROLLOUT_MAX_LAG_SEC) -> ActorGate:
+               max_lag_sec: float = ROLLOUT_MAX_LAG_SEC, stale_since: Optional[datetime] = None) -> ActorGate:
+    """``stale_since``: only artifact_produced opens at or after it count as stale (main passes now - 24 h)."""
     rows = [r for r in rows if r["actor"] == actor]
     lags = sorted(float(r["lag_sec"]) for r in rows if r.get("lag_sec") is not None)
     zero = sum(1 for r in rows if _producer_zero(r))
     produced = sum(1 for r in rows if _produced(r))
     observable = sum(1 for r in rows if r.get("observable"))
-    if not lags:
+    switched_at = [r["start_at"] for r in rows if r.get("signal_id") == "output_used" and r.get("start_at") is not None]
+    first_switched = min(switched_at) if switched_at else None
+    stale = 0 if first_switched is None else sum(
+        1 for r in rows if r.get("signal_id") == "artifact_produced" and r.get("start_at") is not None
+        and r["start_at"] > first_switched and (stale_since is None or r["start_at"] >= stale_since))
+    if listed and stale:
+        passes, reason = False, (f"{stale} artifact_produced opens after the first output_used open (last 24 h): an image "
+                                 "without config/grammar/output_used_families.yaml, or a container not redeployed")
+    elif not lags:
         passes, reason = False, "no observed use in the window"
     elif lags[-1] >= max_lag_sec:
         passes, reason = False, f"max lag {lags[-1]:.0f}s >= {max_lag_sec:.0f}s (half the horizon)"
     else:
         passes, reason = True, f"max lag {lags[-1]:.0f}s < {max_lag_sec:.0f}s"
     return ActorGate(actor=actor, listed=listed, acts=len(rows), produced=produced, producer_zero=zero,
-                     observable=observable, used=len(lags),
+                     observable=observable, used=len(lags), output_used_opens=len(switched_at), stale_opens=stale,
                      lag_p50=_pct(lags, 0.5) if lags else None, lag_p95=_pct(lags, 0.95) if lags else None,
                      lag_max=lags[-1] if lags else None, passes=passes, reason=reason)
 
 
-def gate_all(rows: Sequence[Mapping[str, Any]], listed: Iterable[str]) -> list[ActorGate]:
+def gate_all(rows: Sequence[Mapping[str, Any]], listed: Iterable[str],
+             stale_since: Optional[datetime] = None) -> list[ActorGate]:
     listed = set(listed)
-    return [gate_actor(a, rows, listed=a in listed) for a in sorted(set(CANDIDATES) | listed)]
+    return [gate_actor(a, rows, listed=a in listed, stale_since=stale_since) for a in sorted(set(CANDIDATES) | listed)]
 
 
 def _live_rows(postgres_url: str, actors: Sequence[str], since: datetime) -> list[dict[str, Any]]:
@@ -168,17 +189,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         print("set POSTGRES_URI", file=sys.stderr)
         return 2
     listed = load_output_used_actors()
-    since = datetime.now(timezone.utc) - timedelta(days=args.days)
+    now = datetime.now(timezone.utc)
+    since = now - timedelta(days=args.days)
     actors = sorted(set(CANDIDATES) | set(listed))
-    gates = gate_all(_live_rows(url, actors, since), listed)
+    gates = gate_all(_live_rows(url, actors, since), listed, stale_since=now - timedelta(seconds=STALE_WINDOW_SEC))
     if args.json:
         print(json.dumps([asdict(g) for g in gates], indent=2))
     else:
         print(f"output_used rollout gate, acts opened since {since.isoformat()} ({args.days:g} d); "
               f"bar: max cite lag < {ROLLOUT_MAX_LAG_SEC:.0f}s")
-        print("actor | listed | acts | produced 1 | producer 0 | observable | used | lag p50 / p95 / max (s) | gate")
+        print("actor | listed | acts | output_used opens | stale opens | produced 1 | producer 0 | observable | used | "
+              "lag p50 / p95 / max (s) | gate")
         for g in gates:
-            print(f"{g.actor} | {'yes' if g.listed else 'no'} | {g.acts} | {g.produced} | {g.producer_zero} | "
+            print(f"{g.actor} | {'yes' if g.listed else 'no'} | {g.acts} | {g.output_used_opens} | {g.stale_opens} | "
+                  f"{g.produced} | {g.producer_zero} | "
                   f"{g.observable} | {g.used} | {_fmt(g.lag_p50)} / {_fmt(g.lag_p95)} / {_fmt(g.lag_max)} | "
                   f"{'PASS' if g.passes else 'FAIL'}: {g.reason}")
     return 1 if any(g.listed and not g.passes for g in gates) else 0

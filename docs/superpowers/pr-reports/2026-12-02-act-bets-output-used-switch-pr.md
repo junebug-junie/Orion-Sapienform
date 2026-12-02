@@ -124,6 +124,12 @@ No image built here. The four Dockerfile edits add one COPY line each; tests/tes
 - Finding (minor, moot): the reading GPU-cost backfill only reads closed acts. Moot while `hub.world_pulse_read` is not listed; #4258 must handle it.
 - Found by me before review (material): the switch would move the body economy. Appetite's hunger clock and the Tier 1 lane share read `closed_at`, which an `output_used` act only gets at use or at 24 h. Fixed with `ActRecord.done_at` and `production_grade`; `test_appetite_is_the_same_before_and_after_the_switch` and `test_tier1_lane_share_counts_slot_seconds_when_the_work_ended`.
 
+### Orion review round 1 (keep-up stand-in run, 2026-12-02)
+
+- Q1 (retro_watch near-constant 0): kept switched, per the spec's approved gate. Live check found the cause is wider (chat-only use path for all three actors): #4295.
+- Q2 (ledger proof of a used close): exact queries on #4259; the painting-to-cite join was run live on a pre-switch act.
+- Q3 (missing file is silent): rollout gate `stale_opens` detector, with a test. Code review (subagent): no bugs; fixed its one concern (a fixed image held the gate red for the whole `--days` window; now only the last 24 h counts).
+
 ## Restart required
 
 Deploy order: the body-economy reader first, then the producers. Do not reorder: if a producer goes first, the first day of its acts reads as "not done yet" in appetite.
@@ -145,12 +151,15 @@ orion-sql-writer needs nothing: the resolver is live since 1a. Prime, curiosity 
   - Mitigation: #4259 (verify-live) holds the checks: only `output_used` opens for the three actors after deploy, the resolver closes them, the gate's produced column is not zero, and the series replay holds the old grades.
 - Severity: low
   - Concern: `hub.retro_watch` is used rarely (6 of 599 in 14 days). Its new grade will read mostly 0. That is the true consequence today, and the self-monitor holds its old grade until 30 graded answers.
-  - Mitigation: the series break (Patch C); the old grade stays visible during the hold.
+  - Mitigation: the series break (Patch C); the old grade stays visible during the hold. Appetite still prices production, so a low use grade does not starve the family.
+- Severity: medium
+  - Concern (Orion r1 Q1, checked live): every credited use of all three switched actors in 14 days came through one path, the chat stance citing an arc (`act_downstream_use`, `thought_decision.day_citations`). The `experience_use` path credited 0. So a 0 can mean "Juniper did not chat", not "nobody used it".
+  - Mitigation: #4295 (design, needs-juniper): void mask by reply base rate, or a non-chat reader. Not a blocker: the spec already accepts low use rates (look ~4%).
 - Severity: low
-  - Concern: a service whose image lacks the file silently opens `artifact_produced` for a listed actor.
-  - Mitigation: test checks each listed actor's producer images; a per-actor map in the test must name new actors.
+  - Concern: a service whose image lacks the file opens `artifact_produced` for a listed actor, with one info log line.
+  - Mitigation: test checks each listed actor's producer images; a per-actor map in the test must name new actors. Orion r1 Q3: the rollout gate now also reads the ledger and fails a listed actor that opened `artifact_produced` after its first `output_used` act in the last 24 h (`stale_opens`).
 - Not done on purpose: `salience_magnitude` for `action_outcome` in `organs.yaml` waits until 1b is live (spec).
-- Issues opened: #4258 (follow-up: reading lane needs a producer-time experience), #4259 (verify-live: this switch).
+- Issues opened: #4258 (follow-up: reading lane needs a producer-time experience), #4259 (verify-live: this switch; Orion r1 Q2 ledger queries added as a comment), #4295 (design, needs-juniper: use depends on Juniper chatting).
 - Issues closed: none. Part of #3953.
 
 ## PR link

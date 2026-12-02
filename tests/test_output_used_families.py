@@ -272,3 +272,35 @@ def test_gate_passes_only_under_half_the_horizon_and_reports_produced_and_used_a
     assert (s.produced, s.producer_zero, s.used) == (2, 1, 1)
     none = gate.gate_actor("c.d", [_row("c.d", None)], listed=False)
     assert not none.passes and none.reason == "no observed use in the window"
+
+
+def test_gate_fails_a_listed_actor_that_still_opens_artifact_produced_after_its_switch():
+    """Orion r1 Q3 on #4263: an image missing the families file opens the old bet with one info line. The gate
+    reads the ledger and fails the actor, so a missed COPY or an undeployed second producer cannot hide."""
+    from datetime import datetime, timedelta, timezone
+
+    t0 = datetime(2026, 12, 3, tzinfo=timezone.utc)
+
+    def at(minutes, signal, lag=None):
+        return dict(_row("e.f", lag), signal_id=signal, start_at=t0 + timedelta(minutes=minutes))
+
+    # Before the switch: old opens only. Not stale; the switch just is not live yet.
+    pre = [at(0, "artifact_produced", 100.0), at(10, "artifact_produced")]
+    g = gate.gate_actor("e.f", pre, listed=True)
+    assert g.passes and (g.output_used_opens, g.stale_opens) == (0, 0)
+    # Clean switch: old opens before the first output_used open are history, not stale.
+    clean = pre + [at(20, "output_used"), at(30, "output_used")]
+    g = gate.gate_actor("e.f", clean, listed=True)
+    assert g.passes and (g.output_used_opens, g.stale_opens) == (2, 0)
+    # One producer still on the old path (dream.cycle opens from two services).
+    stale = clean + [at(40, "artifact_produced")]
+    g = gate.gate_actor("e.f", stale, listed=True)
+    assert not g.passes and g.stale_opens == 1 and "output_used_families.yaml" in g.reason
+    # Unlisted (switched back): old opens after an earlier switch are expected, not a failure.
+    assert gate.gate_actor("e.f", stale, listed=False).passes
+    # Fixed a day ago: a stale open older than stale_since (main passes now - 24 h) no longer holds the gate red.
+    assert gate.gate_actor("e.f", stale, listed=True, stale_since=t0 + timedelta(minutes=41)).passes
+    assert not gate.gate_actor("e.f", stale, listed=True, stale_since=t0 + timedelta(minutes=40)).passes
+    assert gate.STALE_WINDOW_SEC == 86400.0
+    # The live query returns start_at so the detector has its clock.
+    assert "a.start_at" in gate.GATE_SQL.split("FROM acts a")[0]

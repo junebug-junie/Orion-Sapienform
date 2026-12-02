@@ -14,7 +14,8 @@
 # It exits 1 when a listed actor fails.
 #
 # The image of every service that opens a listed actor's acts must COPY this file
-# (tests/test_output_used_families.py checks the Dockerfiles). A service without it opens artifact_produced.
+# (tests/test_output_used_families.py checks the Dockerfiles). A service without it opens artifact_produced
+# (one info log line); the rollout gate then fails the actor for stale opens.
 #
 # Never listed:
 #   durable.session_roundup: Orion's review round-ups; the review loop must not grade itself (#4008).

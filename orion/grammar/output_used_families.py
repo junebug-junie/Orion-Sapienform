@@ -17,8 +17,11 @@ A producer's "I made it" close (value 1) of an ``output_used`` act does not clos
 (orion/grammar/output_used.py). Its "nothing made" close (value 0) is a graded 0.
 
 The file is read once per process. A missing file logs it (info) and switches nobody: that is the state
-of every service image that does not open a listed actor's acts. tests/test_output_used_families.py keeps
-every listed actor's producer image carrying the file.
+of every service image that does not open a listed actor's acts, so this process cannot tell a missed COPY
+from an image that never needed the file. Two checks catch a missed one: tests/test_output_used_families.py
+(CI) keeps every listed actor's producer image carrying the file, and the rollout gate
+(orion/grammar/evals/output_used_rollout_gate.py) fails a listed actor that opens ``artifact_produced`` after
+its first ``output_used`` act (``stale_opens``, read from the ledger).
 """
 
 from __future__ import annotations

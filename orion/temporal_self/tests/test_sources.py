@@ -120,6 +120,21 @@ def test_action_outcome_reads_act_rows_only():
     assert S.action_outcome({"id": 4, "observed_at": T, "claim_upheld": True, "dispatch_kind": "act:look"})
 
 
+def test_act_carrying_kinds_copy_surprise_kind_only_when_the_row_has_one():
+    """B0: the act close's surprise_kind rides in the payload (hunger reads only 'surprisal'); a row written before
+    the column has none, and its payload stays byte-identical."""
+    act = {"act_id": "a1", "opened_at": T, "closed_at": T, "outcome_value": 1.0, "surprise_nats": 0.36,
+           "object_ref": "intention:c1", "outcome_note": "carried"}
+    builders = [
+        lambda r: S.action_outcome({"id": 9, "observed_at": T, "claim_upheld": True, "dispatch_kind": "act:make", **r}),
+        S.reading_turn, S.prime_thought, S.intention_close]
+    for build in builders:
+        old = build(dict(act))
+        assert "surprise_kind" not in old.payload
+        assert build({**act, "surprise_kind": None}).payload == old.payload
+        assert build({**act, "surprise_kind": "surprisal"}).payload == {**old.payload, "surprise_kind": "surprisal"}
+
+
 def test_event_ids_are_deterministic_and_validated():
     e = S.field_dominance_run({"run_id": "r", "target_id": "x", "started_at": T, "ended_at": T, "tick_count": 3,
                                "min_streak_at_run": 3})
@@ -197,3 +212,18 @@ def test_reducer_package_does_no_io():
                 continue
             assert not banned_imports.intersection(names), f"{path.name} imports I/O: {names}"
         assert "open(" not in text, f"{path.name} opens a file"
+
+
+def test_exceedance_surprisal_needs_enough_paths_to_be_an_estimate():
+    """Orion's review of #4086, question 2: with 0 paths a p of 0 that came true read -ln 1e-6 = 13.8 nats, past
+    Prime hunger's ln 10 bar. Below MIN_EXCEEDANCE_PATHS there is no surprisal at all; at live sizes nothing moves."""
+    import math
+
+    for n in (None, 0, 1, 4, S.MIN_EXCEEDANCE_PATHS - 1, "x"):
+        assert S.exceedance_surprisal(0.0, n, True) is None
+    assert S.exceedance_surprisal(0.0, 40, True) == pytest.approx(math.log(82))  # Jeffreys: (0 + 0.5) / 41
+    assert S.exceedance_surprisal(0.0, 40, False) == pytest.approx(-math.log(1 - 0.5 / 41))
+    row = {"exceedance_id": 7, "scored_at": datetime(2026, 12, 1, tzinfo=timezone.utc), "hit_raw": True,
+           "probability": 0.0, "n_paths": 0, "series_id": "s", "name": "n", "threshold": 1.0}
+    e = S.prediction_surprise(row)
+    assert e is not None and e.payload["surprise_nats"] is None

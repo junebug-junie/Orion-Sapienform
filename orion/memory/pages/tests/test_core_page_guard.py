@@ -6,11 +6,12 @@ from datetime import datetime, timedelta, timezone
 from orion.memory.pages.fold import PageSource, juniper_words
 from orion.memory.pages.guard import (
     ANCHOR_FIRST, ANCHOR_REVIEWED, EPOCH, FLAG_CITE_LOSS, FLAG_CLAIMS_MISSING, FLAG_LARGE_REWRITE,
-    FLAG_QUOTE_RELEASED, FLAG_STEADY_SHRINK, PageVersion, RecordState, Veto, corrections_between, guard_report,
-    page_refs, page_sentences, pin_check, pin_note, pins_for, rolling_anchor, veto_check, veto_note, veto_retry_note,
+    FLAG_QUOTE_NOT_HERS, FLAG_QUOTE_RELEASED, FLAG_STEADY_SHRINK, PageVersion, RecordState, Veto, corrections_between,
+    guard_report, page_refs, page_sentences, pin_check, pin_note, pins_for, rolling_anchor, veto_check, veto_note,
+    veto_retry_note,
 )
 from orion.memory.pages.guard_sql import (
-    episode_ids, guard_row, ids_by_kind, prompt_quotes_from_rows, records_from_rows, with_prompt_quotes,
+    episode_ids, error_kinds, guard_row, ids_by_kind, prompt_quotes_from_rows, records_from_rows, with_prompt_quotes,
 )
 
 T0 = datetime(2026, 11, 15, 8, 0, tzinfo=timezone.utc)
@@ -411,3 +412,57 @@ def test_the_same_vetoed_claim_on_several_versions_is_one_prompt_line():
     # Orion's review of #4112 (Q10): vetoes stack per version; the prompt does not.
     twice = [DOG_VETO, Veto(created_at=T0 + timedelta(days=1), refs=("episode_memory:m1",), claim=DOG_VETO.claim)]
     assert veto_note(twice).count("Biscuit is her dog") == 1
+
+
+def test_an_over_cap_quote_flags_only_on_the_fold_it_leaves():
+    # Orion #4105 round 2, Q7: an unpinned over-cap quote the model keeps raises nothing; the flag
+    # fires once, on the fold where the quote actually left the page.
+    crowded = pins_for(" ".join(FULL), [QUOTE_SOURCE])
+    crowded.pinned, crowded.over_cap = [], [QUOTE]
+    kept = guard_report(CID, v(2, FULL), [v(1, FULL)], pins=crowded)
+    assert FLAG_QUOTE_RELEASED not in kept.flags and kept.detail()["pins"]["over_cap"] == 1
+    gone = [s for s in FULL if s is not S_QUOTE]
+    assert FLAG_QUOTE_RELEASED in guard_report(CID, v(2, gone), [v(1, FULL)], pins=crowded).flags
+
+
+def test_a_quote_that_is_not_hers_still_on_the_page_is_flagged_for_review():
+    # Orion #4105 round 2, Q2: a quoted span only Orion's wording holds is flagged while it stays
+    # quoted on the page; the guard never rewrites the page.
+    mem = PageSource(ref="episode_memory:m4", kind="episode_memory", text="Juniper said the garden is where I think best.",
+                     label="", juniper_words=())
+    pins = pin_check(" ".join(FULL), " ".join(FULL), [mem])
+    assert pins.not_hers == [QUOTE] and pins.ok
+    assert FLAG_QUOTE_NOT_HERS in guard_report(CID, v(2, FULL), [v(1, FULL)], pins=pins).flags
+    unquoted = [s for s in FULL if s is not S_QUOTE] + ["She once told me the garden is where she thinks best [episode_memory:m4]."]
+    assert FLAG_QUOTE_NOT_HERS not in guard_report(CID, v(2, unquoted), [v(1, FULL)], pins=pins).flags
+    vetoed = pins_for(" ".join(FULL), [mem], [Veto(created_at=T0, quote=QUOTE)])
+    assert vetoed.not_hers == [] and FLAG_QUOTE_NOT_HERS not in guard_report(
+        CID, v(2, FULL), [v(1, FULL)], pins=vetoed).flags
+
+
+def test_the_fallback_pin_note_does_not_claim_the_quotes_are_hers():
+    pins = pins_for(" ".join(FULL), [QUOTE_SOURCE])
+    assert "Juniper's own words" in pin_note(pins)
+    fb = pin_note(pins, fallback=True)
+    assert "Juniper's own words" not in fb and QUOTE in fb and "could not be checked" in fb
+
+
+def test_attempt_error_kinds_tell_a_number_refusal_from_a_pin_refusal():
+    # Orion #4105 round 2, Q5: the attempt row must say which check refused the page.
+    assert error_kinds(["unbacked_number: 42 in: She has 42 plants."]) == ["unbacked_number"]
+    assert error_kinds(["dropped_pinned_quote: 1 of 1"]) == ["dropped_pinned_quote"]
+    assert error_kinds([], her_words_unreadable=True) == ["her_words_unreadable"]
+
+
+def test_a_review_after_the_previous_fold_marks_the_anchor_as_moved():
+    # Orion #4108 round 2, Q2: re-anchoring to an older version makes old changes show as flags on the
+    # next fold. The flags still fire; the row says the anchor moved, so they do not read as tonight's.
+    hist = [v(1, FULL), v(2, FULL[:5]), v(3, FULL[:4])]
+    moved = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=1,
+                         reviewed_at=hist[-1].created_at + timedelta(hours=2))
+    assert moved.anchor_moved and moved.detail()["anchor_moved"] and moved.fixed_anchor_kind == ANCHOR_REVIEWED
+    assert FLAG_CLAIMS_MISSING in moved.flags
+    steady = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=1,
+                          reviewed_at=hist[-1].created_at - timedelta(hours=2))
+    assert not steady.anchor_moved
+    assert not guard_report(CID, v(4, FULL[:4]), hist).anchor_moved     # first-version anchor never "moves"

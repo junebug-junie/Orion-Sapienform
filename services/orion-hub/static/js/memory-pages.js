@@ -17,7 +17,8 @@
     uncorrected_cite_loss: "A record the page rested on was dropped, though the record still stands.",
     anchor_claims_missing: "Something the anchor version said is gone, and nothing corrected it.",
     large_rewrite: "More than half of the text changed since the previous version.",
-    pinned_quote_released: "A quote of your words left the page because its record left the page's sources.",
+    pinned_quote_released: "A quote of your words left the page: its record left the page's sources, or the pinned quotes passed their word budget.",
+    quote_not_hers: "A quote on the page is in quotation marks, but the words are Orion's, not yours.",
   };
   const OP_MARK = { same: " ", recited: "~", added: "+", removed: "−" };
   const OP_CLASS = {
@@ -135,6 +136,7 @@
 
   // The newest review is the anchor; an older reviewed version can be made the anchor again.
   function reviewLabel(v) {
+    if (v.anchor_candidate === false) return "Not written by the nightly fold: it cannot be the anchor";
     if (v.is_anchor && v.reviewed) return "Reviewed (the current anchor)";
     if (v.reviewed) return "Reviewed before: make it the anchor again";
     return "I read this version: mark it reviewed";
@@ -234,6 +236,13 @@
       box.appendChild(row);
     });
     const a = g.fixed_anchor;
+    if (a && g.anchor_moved) {
+      const moved = el(doc, "div", "text-sky-300",
+        "You moved the anchor to v" + a.version + " after the previous fold. The anchor flags on this version can " +
+        "include changes made before this fold, not only tonight's.");
+      moved.dataset.anchorMoved = "1";
+      box.appendChild(moved);
+    }
     if (a) {
       box.appendChild(el(doc, "div", "text-gray-400",
         "At fold time, against its anchor (v" + a.version + "): " + (a.change_pct > 0 ? "+" : "") + a.change_pct + "% length, " +
@@ -330,8 +339,9 @@
         const review = el(doc, "button", "mt-2 px-2 py-1 rounded border border-emerald-700 text-xs text-emerald-300",
           reviewLabel(v));
         review.dataset.action = "review";
-        review.disabled = (!!v.is_anchor && page.fixed_anchor_kind === "reviewed") || !!v.has_veto;
-        if (v.has_veto) review.textContent = "Has a veto: it cannot be the anchor";
+        review.disabled = (!!v.is_anchor && page.fixed_anchor_kind === "reviewed") || !!v.has_veto ||
+          v.anchor_candidate === false;
+        if (v.has_veto && v.anchor_candidate !== false) review.textContent = "Has a veto: it cannot be the anchor";
         review.addEventListener("click", function () { markReviewed(v.version); });
         detail.appendChild(review);
       }

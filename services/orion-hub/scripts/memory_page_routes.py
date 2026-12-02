@@ -8,7 +8,8 @@ flags (memory_page_fold_guard, issue #3553) beside the diff.
 - ``GET  /api/memory-pages``: the pages, with version counts, the newest version and its flags.
 - ``GET  /api/memory-pages/{slug}``: every version of one page (``orion/memory/pages/page_view.py``).
 - ``POST /api/memory-pages/{slug}/versions/{version}/review``: Juniper read this version and did not
-  veto it. The newest review is the guard's fixed anchor from the next fold on. Refused (409) while
+  veto it. The newest review is the guard's fixed anchor from the next fold on. Only a version the
+  nightly fold wrote can be reviewed (400 ``not_an_anchor_candidate`` otherwise). Refused (409) while
   the version has an active veto.
 - ``POST /api/memory-pages/{slug}/versions/{version}/veto``: ``{"sentence_index": n}`` vetoes that
   sentence's claim; with ``"quote"`` it vetoes only that quote of Juniper's words. The next fold must
@@ -73,7 +74,9 @@ WHERE concept_id = ANY($1::text[]) ORDER BY concept_id, attempted_at DESC
 """
 _REVIEWS_SQL = "SELECT version, reviewed_at FROM memory_page_review WHERE concept_id = $1 ORDER BY reviewed_at DESC"
 _VERSION_EXISTS_SQL = "SELECT 1 FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
-_VERSION_CONTENT_SQL = "SELECT content FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
+_VERSION_CONTENT_SQL = (
+    "SELECT content, produced_by FROM self_concept_history WHERE concept_id = $1 AND version = $2 LIMIT 1"
+)
 _VETOES_SQL = """
 SELECT veto_id, version, sentence_index, claim, refs, quote, created_at FROM memory_page_veto
 WHERE concept_id = $1 AND revoked_at IS NULL ORDER BY created_at
@@ -205,6 +208,10 @@ async def review_version(slug: str, version: int, request: Request) -> dict[str,
             row = await conn.fetchrow(_VERSION_CONTENT_SQL, cid, int(version))
             if row is None:
                 raise HTTPException(status_code=404, detail="unknown_version")
+            if row["produced_by"] != PRODUCED_BY:
+                # The guard anchors only on fold-written versions (guard.anchor_version): a review of
+                # another version would save and move nothing.
+                raise HTTPException(status_code=400, detail="not_an_anchor_candidate")
             # Reviewed means "opened it and did not veto it": a version that holds a vetoed claim or
             # quote (set on it, or the same words set on another version) is not an anchor.
             vetoed_here = await conn.fetchrow(_VERSION_VETOED_SQL, cid, int(version)) is not None

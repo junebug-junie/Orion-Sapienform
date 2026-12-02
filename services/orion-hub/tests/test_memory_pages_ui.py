@@ -194,7 +194,8 @@ def test_helpers() -> None:
             " api.tabTitle({slug: 'juniper', latest_version: 14, latest_at: '2026-12-01T08:00:00+00:00', latest_flags: [],"
             "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'llm_failed', attempted_at: '2026-12-02T08:00:00+00:00'}}),"
             " api.tabTitle({slug: 'lately', latest_version: null, latest_flags: [], reviewable: true,"
-            "   latest_attempt: {decision: 'rejected', error_kinds: [], attempted_at: '2026-12-02T08:00:00+00:00'}})]")
+            "   latest_attempt: {decision: 'rejected', error_kinds: [], attempted_at: '2026-12-02T08:00:00+00:00'}}),"
+            " api.reviewLabel({reviewed: false, anchor_candidate: false}), api.flagText('quote_not_hers')]")
     script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -215,6 +216,8 @@ def test_helpers() -> None:
     assert got[15] == got[16] == got[17] == "Juniper (v14)"      # folded / older than the version / no time: no ✕
     assert "did not fold: llm_failed" in got[18] and "refused" not in got[18]
     assert "has no version yet" in got[19] and "vnull" not in got[19]
+    assert got[20].startswith("Not written by the nightly fold")       # Orion's #4108 round 2, Q3
+    assert "Orion's, not yours" in got[21]
 
 
 

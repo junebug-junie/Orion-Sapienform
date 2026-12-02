@@ -79,7 +79,7 @@ class FakeConn:
             return {"?column?": 1} if any(v["version"] == args[1] and v["revoked_at"] is None for v in self.db.vetoes) else None
         row = next((r for r in ROWS if r["version"] == args[1]), None)
         if "SELECT content" in sql:
-            return {"content": row["content"]} if row else None
+            return {"content": row["content"], "produced_by": row["produced_by"]} if row else None
         return {"?column?": 1} if row else None
 
     async def execute(self, sql, *args):
@@ -237,3 +237,18 @@ def test_a_double_click_makes_one_veto_and_a_later_version_with_the_same_claim_i
     with pytest.raises(HTTPException) as e:
         run(mp.review_version("juniper", 3, _req(pool2)))
     assert e.value.status_code == 409 and pool2.reviews == []
+
+
+def test_review_refuses_a_version_the_fold_did_not_write(monkeypatch):
+    # Orion #4108 round 2, Q3: the guard never anchors on a hand-written version, so the POST says so
+    # instead of saving a review that moves nothing.
+    hand = {"version": 4, "content": "Biscuit is her dog [episode_memory:m4].", "created_at": T0 + timedelta(days=4),
+            "produced_by": "hand"}
+    monkeypatch.setattr(sys.modules[__name__], "ROWS", [hand] + ROWS)
+    pool = FakePool()
+    with pytest.raises(HTTPException) as e:
+        run(mp.review_version("juniper", 4, _req(pool)))
+    assert e.value.status_code == 400 and e.value.detail == "not_an_anchor_candidate"
+    assert pool.reviews == []
+    page = run(mp.get_page("juniper", _req(pool)))
+    assert {v["version"]: v["anchor_candidate"] for v in page["versions"]} == {1: True, 2: True, 3: True, 4: False}

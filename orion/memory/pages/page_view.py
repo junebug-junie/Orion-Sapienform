@@ -97,7 +97,8 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
                 "claims_missing": len(c.get("claims_missing") or []),
                 "claims_explained": len(c.get("claims_explained") or [])}
     return {"flags": list(row.get("flags") or []), "fixed_anchor_version": row.get("fixed_anchor_version"),
-            "fixed_anchor_kind": row.get("fixed_anchor_kind"), "shrink_run": d.get("shrink_run"),
+            "fixed_anchor_kind": row.get("fixed_anchor_kind"), "anchor_moved": bool(d.get("anchor_moved")),
+            "shrink_run": d.get("shrink_run"),
             "shrink_reasons": d.get("shrink_reasons") or [], "previous": _c("previous"),
             "fixed_anchor": _c("fixed_anchor"), "rolling_anchor": _c("rolling_anchor"),
             "missing_claim_refs": [m.get("refs") for m in ((d.get("fixed_anchor") or {}).get("claims_missing") or [])]}
@@ -155,6 +156,7 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
     reviewed_versions = [int(r["version"]) for r in review_list]
     anchor_v, anchor_kind = fixed_anchor_version(list(fold_versions), reviewed_versions)
     anchor_content = known[anchor_v]["content"] if anchor_v in known else None
+    fold_set = {int(x) for x in fold_versions}
     out_versions = []
     prev_content: str | None = None
     for n, r in enumerate(versions):
@@ -175,6 +177,8 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
             "guard": guard_summary(guards.get(v)),
             "reviewed": v in reviewed_versions,
             "is_anchor": v == anchor_v,
+            # Only a version the fold wrote can be the guard's anchor (guard.anchor_version).
+            "anchor_candidate": v in fold_set,
             "diff_prev": diff_prev, "diff_prev_counts": diff_counts(diff_prev) if diff_prev is not None else None,
             "diff_anchor": diff_anchor,
             "diff_anchor_counts": diff_counts(diff_anchor) if diff_anchor is not None else None,

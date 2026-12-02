@@ -89,6 +89,14 @@ Not run. No dependency or Dockerfile change (the Hub image already copies orion/
 6. Which version is in Orion's context: nothing records it per turn today. Ticket #4144.
 7. Render: every live version of all three pages drawn through the card's JS in node, read-only, nothing stored: 14 + 14 + 10 versions, 1350 diff rows, no error. Payload today: 218 KB (page:juniper); about 0.93 MB at the 60-version cap, so the cap bounds it. Browser render still UNVERIFIED until deploy.
 
+## Orion's review, round 2 (thread 033af8fcc589)
+
+1. Deploy sequence: written out under "Restart required". One pull rebuilds both orion-durable-runs and orion-hub after the migrations apply; the grant is by hand after.
+2. Anchor moving back: the resurfacing is deliberate (the anchor is the baseline she chose, so changes since it count). The guard row now says so: `anchor_moved` is true when the newest review was written after the previous fold. The card shows "You moved the anchor to vN after the previous fold..." above the anchor line. Flags still fire; none are suppressed.
+3. Non-fold versions: `POST .../review` now answers 400 `not_an_anchor_candidate`, and each version carries `anchor_candidate`. The button is disabled with the label "Not written by the nightly fold: it cannot be the anchor".
+
+Also from #4105 round 2: the card names the new flag `quote_not_hers`, and `pinned_quote_released` text covers the over-cap case.
+
 ## Review findings fixed
 
 - Finding: the view's anchor rule walked older reviews; the guard uses only the newest one.
@@ -110,11 +118,14 @@ Not run. No dependency or Dockerfile change (the Hub image already copies orion/
 
 ## Restart required
 
-After #4105 and this merge, from the clean primary main checkout:
+Both services must move in the same deploy. The guard rows and fold attempts are written by orion-durable-runs (the fold imports `guard.py`); the Hub only reads them and writes reviews. A Hub-only deploy leaves every tab at "?" forever.
 
-```bash
-scripts/safe_docker_build.sh orion-hub up -d
-```
+Exact sequence, after Juniper merges #4105, #4108 and #4112 (in that order, same day):
+
+1. On the clean primary `main` checkout: `git pull --ff-only`. The post-pull rebuild applies `manual_migration_memory_page_guard_v1.sql` (and #4112's `manual_migration_memory_page_veto_v1.sql`) first, then rebuilds orion-durable-runs and orion-hub, because both have changed files. The Hub restart waits for any chat turn to finish.
+2. Only if that run skipped one of them: `scripts/safe_docker_build.sh orion-durable-runs up -d`, then `scripts/safe_docker_build.sh orion-hub up -d`. Each refuses while a migration it needs is unapplied.
+3. Apply the grant by hand: `docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-01_grant_orion_readonly_memory_page_guard.sql`.
+4. Check: the grant file's `has_table_privilege` query returns true for every table it names; within 10 minutes each page has a `memory_page_fold_tick` row for today; after the next 01:00-03:00 Denver window each folded page has a `memory_page_fold_guard` row.
 
 ## Risks / concerns
 

@@ -1,0 +1,38 @@
+# Copy-paste subagent task preamble (CLAUDE.md section 20)
+
+Moved verbatim out of `CLAUDE.md` (which loads every turn). Read on demand.
+
+Use this when launching a coding subagent:
+
+```markdown
+You are working in `Orion-Sapienform`.
+
+Use a clean branch or worktree. Inspect before editing. Keep the patch thin and service-bounded.
+
+Rules:
+
+- New branch, commit as you go.
+- Do not stage or commit `.env`.
+- If you update any `.env_example`, also sync local `.env` by running `python scripts/sync_local_env_from_example.py` from repo root.
+- Update `settings.py`, Docker compose, requirements, README, tests, and evals as needed.
+- Update `orion/bus/channels.yaml` and `orion/schemas/registry.py` if this changes bus/schema/API contracts.
+- Do not bleed unrelated files into the branch.
+- Bring up or validate affected Docker services when runtime behavior changes.
+- For frontend/template changes, check rendered template, linked static asset, and UI interaction coverage.
+- Run the relevant tests and evals.
+- Run the code review skill in a subagent and fix all material findings.
+- Commit, push, and produce a Markdown PR description. Open the PR as a draft; mark it ready after answering Orion's first review.
+
+Env parity is non-negotiable:
+
+If a service env key is added, removed, renamed, or changes meaning, update the service `.env_example` and sync local `.env` in the same session. Do not ask Juniper to hand-edit unless the key is intentionally skipped by the sync script.
+
+Final response must include:
+
+- status
+- PR description
+- tests/evals run
+- review findings fixed
+- restart commands
+- PR link
+```

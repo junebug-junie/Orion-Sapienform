@@ -19,7 +19,7 @@
   ></div>
   <div id="toastContainer" class="fixed top-4 right-4 z-50 space-y-2"></div>
   <div class="w-full max-w-[98%] mx-auto flex flex-col gap-6 pt-16">
-    <div class="fixed top-0 left-0 right-0 z-40 bg-black/95 border-b border-gray-800 h-14 flex items-center justify-between px-6">
+    <div id="hubTopBar" class="fixed top-0 left-0 right-0 z-40 bg-black/95 border-b border-gray-800 h-14 flex items-center justify-between px-6">
       <div class="flex items-center gap-3 min-w-0 flex-1">
         <div class="text-sm font-semibold text-gray-200 shrink-0">Orion Hub</div>
         <!-- Section launcher (Gmail-apps style): every tab lives in the grid
@@ -316,6 +316,23 @@
         </summary>
         <div id="peopleList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </details>
+      <!-- Orion's memory pages (issue #3588): every version of page:juniper, page:origin,
+           page:lately and page:anchor from GET /api/memory-pages (scripts/memory_page_routes.py),
+           with a diff to the previous version or the fixed anchor, each sentence's cites, and the
+           flattening guard's flags (#3553). Wired by static/js/memory-pages.js. -->
+      <details id="memoryPagesCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <summary class="flex items-center justify-between cursor-pointer">
+          <h2 class="text-xl font-bold text-white inline">Orion's memory pages</h2>
+          <span id="memoryPagesStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </summary>
+        <div id="memoryPagesTabs" class="mt-2 flex flex-wrap gap-2"></div>
+        <div id="memoryPagesVetoes" class="mt-1 space-y-1"></div>
+        <p id="memoryPagesScope" class="text-[11px] text-gray-500">A veto applies to the page it is set on. Orion's self-definition (the "who you are" part of Orion's prompt) is not one of these pages: it has no veto yet, so nothing here changes it (issue #4145).</p>
+        <div class="mt-2 flex flex-col md:flex-row gap-4">
+          <div id="memoryPagesVersions" class="md:w-64 max-h-[32rem] overflow-y-auto pr-1"></div>
+          <div id="memoryPagesDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
+        </div>
+      </details>
       <div class="w-full flex flex-col md:flex-row gap-6 items-stretch">
       
       <!-- Cognitive EKG is a drawer: open by default (as before); collapsing it pans it
@@ -421,6 +438,10 @@
 
         <div id="attachmentChipRow" class="hidden flex flex-wrap gap-2"></div>
         <div id="attachmentStatus" class="om-attach-status"></div>
+        <!-- Inner Sky pocket: things clicked on the sky, kept 24 h in this browser. Ask Orion inserts a
+             "> sky:" quote into the chat box, never sends. static/js/sky-pocket.js -->
+        <div id="skyPocketTray" class="sky-pocket-tray" aria-label="Pocket from the Inner Sky" hidden></div>
+        <div id="skyPocketStatus" class="sky-pocket-status" aria-live="polite"></div>
 
         <div id="composerRow" class="flex items-center gap-2">
           <button id="recordButton" class="bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-2 border border-gray-700" title="Hold to talk" aria-label="Hold to talk">
@@ -777,9 +798,12 @@
           </div>
           <div id="walkwayStoriesTally" class="text-[11px] text-gray-300">Checked 0 of 50</div>
           <div id="walkwayStoriesGate" class="text-[11px] text-amber-300"></div>
-          <div id="walkwayStoriesStatus" class="text-[11px] text-gray-500" aria-live="polite">Loading walkway stories…</div>
-          <!-- One story at a time (2026-11-26): Back / Next, and a finished story moves on. -->
-          <div id="walkwayStoriesPager" class="flex items-center justify-between gap-2">
+          <div id="walkwayStoriesStatus" class="text-[11px] text-gray-500" style="min-height: 3em;" aria-live="polite">Loading walkway stories…</div>
+          <!-- One story at a time (2026-11-26): Back / Next, and a finished story moves on.
+               Pinned under Hub's fixed top bar (#hubTopBar) while a tall story scrolls, so
+               "Story N of M" and Back / Next never leave the screen. 3.5rem is only the first-paint
+               value: walkway-stories.js measures the bar's real bottom edge and uses that. -->
+          <div id="walkwayStoriesPager" class="flex items-center justify-between gap-2 bg-gray-900 py-1" style="position: sticky; top: 3.5rem; z-index: 30;">
             <button id="walkwayStoriesBack" type="button" class="min-h-[2.25rem] rounded-lg border border-gray-600 bg-gray-900 px-3 py-1 text-xs text-gray-200 hover:bg-gray-700 disabled:opacity-40">&larr; Back</button>
             <span id="walkwayStoriesPos" class="text-[11px] text-gray-300"></span>
             <button id="walkwayStoriesNext" type="button" class="min-h-[2.25rem] rounded-lg border border-gray-600 bg-gray-900 px-3 py-1 text-xs text-gray-200 hover:bg-gray-700 disabled:opacity-40">Next &rarr;</button>
@@ -4907,6 +4931,7 @@
   <script src="/static/js/hub-clock.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="/static/js/organ-signals-graph-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -4969,6 +4994,8 @@
   <script src="/static/js/cabinet-live-audio.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-message-tray.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-abilities.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/inner-sky-core.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/sky-pocket.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-attention-tracker.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/claude-address.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/app.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

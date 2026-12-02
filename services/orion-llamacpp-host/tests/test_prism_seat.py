@@ -57,7 +57,7 @@ def test_bonsai_agent_profile_runs_the_fork_with_two_131k_slots(wrapper):
     main, _stock, prism_dir = wrapper
     cmd, env = main.build_llama_server_cmd_and_env(_profile(BONSAI))
     assert cmd[0] == str(prism_dir / "llama-server")
-    assert _flag(cmd, "-m").endswith("Ternary-Bonsai-2-27B-PQ2_0.gguf")
+    assert _flag(cmd, "-m").endswith("Ternary-Bonsai-2.5-27B-PQ2_0.gguf")
     assert _flag(cmd, "--parallel") == "2"
     assert int(_flag(cmd, "--ctx-size")) // int(_flag(cmd, "--parallel")) == 131072
     assert _flag(cmd, "--flash-attn") == "on"

@@ -222,6 +222,14 @@ def dream_hypothesis(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1
 # maintain, inspect) are dropped here too, not only in the live SQL
 # (services/orion-durable-runs/app/temporal_self_sources.py), so the pure replay over stored
 # fixtures and the live chronicle read the same events.
+def _surprise_kind(row: Row) -> dict:
+    """The act close's ``surprise_kind`` ('surprisal' | 'kl'; grammar_acts / substrate_action_outcomes, shared bet
+    primitives B0) when the row has one. Absent on older rows: a reader reads absent as 'kl'
+    (orion.prime.hunger.is_outcome_surprisal), so payloads of rows written before the column stay byte-identical."""
+    kind = row.get("surprise_kind")
+    return {"surprise_kind": str(kind)} if kind else {}
+
+
 def is_act_outcome_kind(dispatch_kind: object) -> bool:
     kind = str(dispatch_kind or "")
     return kind.startswith("act:") or kind == "self_regulate"
@@ -240,9 +248,24 @@ def action_outcome(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         verdict=f"claim_upheld={word}",
         payload={"dispatch_kind": row.get("dispatch_kind"), "target_id": row.get("target_id"),
                  "prediction_error": row.get("prediction_error"),
+                 # Which act this grade belongs to (Orion's review of #4086, question 3): an act row's dispatch_id
+                 # is its grammar_acts.act_id (live 12-01: 942 of 942 in 3 days), so a wake on this row can be
+                 # looked up. Only when the read selected them (older fixtures do not).
+                 **({"act_id": row.get("dispatch_id")}
+                    if row.get("dispatch_id") and str(row.get("dispatch_kind") or "").startswith("act:") else {}),
+                 **({"signal_id": row.get("signal_id")} if row.get("signal_id") else {}),
+                 # How many closes the act ledger's pooled estimate rests on after this one (Orion's review of
+                 # #4103, question 5): the now's label names the chance's basis. Only when the read selected it.
+                 **({"posterior_n": int(row["posterior_n"])} if row.get("posterior_n") is not None
+                    and str(row.get("dispatch_kind") or "").startswith("act:") else {}),
+                 # An outreach act's chance is Juniper's usual reply rate for that hour, stored as the row's baseline
+                 # (orion/grammar/reply_base_rate.py; Jeffreys-smoothed, never 0). Every other act row stores 0.
+                 **({"base_rate": float(row["baseline"])} if _finite(row.get("baseline"))
+                    and str(row.get("dispatch_kind") or "").startswith("act:") else {}),
                  # Orion's now (integration patch 1): the row's own surprisal, for temporal_self_event
                  # .surprise_nats and the prediction organ's salience. Absent on rows read before it.
-                 **({"surprise_nats": _finite(row.get("surprise_nats"))} if "surprise_nats" in row else {})},
+                 **({"surprise_nats": _finite(row.get("surprise_nats"))} if "surprise_nats" in row else {}),
+                 **_surprise_kind(row)},
     )
 
 
@@ -944,7 +967,7 @@ def reading_turn(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         label=clip(f"{note}: {what}" if note and what else (note or what)),
         verdict=note or None,
         payload={"url": row.get("object_ref"), "outcome_value": _finite(row.get("outcome_value")),
-                 "surprise_nats": _finite(row.get("surprise_nats"))},
+                 "surprise_nats": _finite(row.get("surprise_nats")), **_surprise_kind(row)},
     )
 
 
@@ -955,12 +978,25 @@ def _smoothed(p: float, n: int) -> float:
     return (p * n + 0.5) / (n + 1) if n else min(max(p, 1e-6), 1 - 1e-6)
 
 
+# Fewer Monte Carlo paths than this is no estimate to grade: no surprisal (B0, Orion's review of #4086). With 0 paths
+# _smoothed has nothing to smooth and a p of 0 reads -ln 1e-6 = 13.8 nats; with n paths Jeffreys caps the surprisal at
+# ln(2(n + 1)), so a 4-path forecast could just reach Prime hunger's ln 10 bar. Live n_paths (30 days to 12-01): 37-40.
+MIN_EXCEEDANCE_PATHS = 10
+
+
 def exceedance_surprisal(probability: Any, n_paths: Any, hit: Any) -> float | None:
-    """-ln P(what happened) under the forecast: -ln p if the threshold was crossed, -ln(1-p) if not."""
+    """-ln P(what happened) under the forecast: -ln p if the threshold was crossed, -ln(1-p) if not. None when the
+    forecast had fewer than ``MIN_EXCEEDANCE_PATHS`` paths."""
     p = _finite(probability)
     if p is None or hit is None:
         return None
-    ps = _smoothed(min(max(p, 0.0), 1.0), int(n_paths or 0))
+    try:
+        n = int(n_paths or 0)
+    except (TypeError, ValueError):
+        return None
+    if n < MIN_EXCEEDANCE_PATHS:
+        return None
+    ps = _smoothed(min(max(p, 0.0), 1.0), n)
     return -math.log(ps if bool(hit) else 1.0 - ps)
 
 
@@ -1000,7 +1036,8 @@ def prime_thought(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
         ended=row.get("closed_at"), tz_name=tz_name, correlation_id=row.get("correlation_id") or None,
         related_refs=[f"act:{row.get('act_id')}"] + ([str(row["object_ref"])] if row.get("object_ref") else []),
         label=clip(row.get("outcome_note") or ""),
-        payload={"outcome_value": _finite(row.get("outcome_value")), "surprise_nats": _finite(row.get("surprise_nats"))},
+        payload={"outcome_value": _finite(row.get("outcome_value")), "surprise_nats": _finite(row.get("surprise_nats")),
+                 **_surprise_kind(row)},
     )
 
 
@@ -1119,7 +1156,7 @@ def intention_close(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 
         related_refs=refs[:8], label=note or f"intention {word}",
         verdict="produced" if produced else "not_produced",
         payload={"concern_id": concern, "outcome_value": outcome, "run_outcome": row.get("run_outcome_note"),
-                 "surprise_nats": _finite(row.get("surprise_nats"))},
+                 "surprise_nats": _finite(row.get("surprise_nats")), **_surprise_kind(row)},
     )
 
 

@@ -41,7 +41,11 @@ The dispatch-runtime seam passes no ``job_key``: a sent dispatch leaves the pend
 dispatch" to admit there.
 
 Faculty names come from ``adapters.act_faculty(actor, verb, object_ref)``, the same function the
-organ grades with, so the gate and the organ always agree on what a faculty is called.
+organ grades with, so the gate and the organ agree on what a faculty is called. A doer split by signal
+(``adapters.SIGNAL_FACULTY_NAMES``, #4098) is graded per signal, so the ledger read selects each act's
+``signal_id`` and maps every row with it: the attempts the gate counts for a faculty are the acts the grade read
+for that faculty, never the other family's (Orion's review of #4137). A caller that knows the signal of the act it
+is about to open passes it to ``decide(signal_id=...)``; without one, the doer's unsplit faculty is gated.
 """
 
 from __future__ import annotations
@@ -74,7 +78,7 @@ MAX_SAME_JOB_ATTEMPTS = 24
 # The act ledger read every caller runs to find the last real attempt (both drivers name params the
 # same way through the caller's own placeholder style; see last_attempt_sql).
 _LAST_ATTEMPT_SQL = (
-    "SELECT object_ref, test_before, opened_at FROM grammar_acts "
+    "SELECT object_ref, test_before, opened_at, signal_id FROM grammar_acts "
     "WHERE actor = {actor} AND verb = {verb} AND opened_at IS NOT NULL "
     "AND opened_at > now() - make_interval(secs => {secs}) "
     "ORDER BY opened_at DESC LIMIT 500"
@@ -84,7 +88,7 @@ _LAST_ATTEMPT_SQL = (
 def last_attempt_sql(style: str = "sqlalchemy") -> str:
     """The ledger read, in the caller's placeholder style: ``sqlalchemy`` (:name), ``pyformat``
     (psycopg2's %(name)s) or ``asyncpg`` ($1 actor, $2 verb, $3 secs as float). Columns: object_ref,
-    test_before, opened_at."""
+    test_before, opened_at, signal_id."""
     if style == "asyncpg":
         return _LAST_ATTEMPT_SQL.format(actor="$1", verb="$2", secs="$3::float8")
     if style == "pyformat":
@@ -99,16 +103,21 @@ def utc(dt: datetime) -> datetime:
 _utc = utc
 
 
+def _row_faculty(row: Mapping[str, Any], actor: str, verb: str) -> str:
+    """The faculty one ledger row belongs to, as the organ grades it (its own signal included)."""
+    return act_faculty(actor, verb, str(row.get("object_ref") or ""), row.get("signal_id"))
+
+
 def latest_attempt_at(rows: Iterable[Mapping[str, Any]], *, actor: str, verb: str, faculty: str) -> Optional[datetime]:
     """The newest ``opened_at`` among ledger rows whose faculty is ``faculty``. ``object_ref`` is
-    re-mapped with ``act_faculty`` so ``journal_trigger:walkway_grade`` never counts as an attempt
-    of ``journal_trigger:town_episode``."""
+    re-mapped with ``act_faculty`` (with the row's own ``signal_id``) so ``journal_trigger:walkway_grade`` never
+    counts as an attempt of ``journal_trigger:town_episode``, nor a guest's game line as one to Juniper."""
     best: Optional[datetime] = None
     for row in rows:
         opened = row.get("opened_at")
         if opened is None:
             continue
-        if act_faculty(actor, verb, str(row.get("object_ref") or "")) != faculty:
+        if _row_faculty(row, actor, verb) != faculty:
             continue
         opened = _utc(opened)
         if best is None or opened > best:
@@ -127,7 +136,7 @@ def job_attempts(rows: Iterable[Mapping[str, Any]], *, actor: str, verb: str, fa
     for row in rows:
         if row.get("opened_at") is None:
             continue
-        if act_faculty(actor, verb, str(row.get("object_ref") or "")) != faculty:
+        if _row_faculty(row, actor, verb) != faculty:
             continue
         if job_key_of(row) == job_key:
             n += 1
@@ -279,8 +288,10 @@ class ActGate:
         return self._view
 
     def decide(self, actor: str, verb: str, object_ref: str, *, now: datetime,
-               job_key: Optional[str] = None) -> GateDecision:
-        faculty = act_faculty(actor, verb, object_ref)
+               job_key: Optional[str] = None, signal_id: Optional[str] = None) -> GateDecision:
+        # A receipt signal (adapters.RECEIPT_SPLITS) names a faculty the organ never grades, so it reads unknown and is
+        # admitted: the gate can only refuse a faculty with a failing record.
+        faculty = act_faculty(actor, verb, object_ref, signal_id)
         if self._job_key_of is None:
             job_key = None
         if not self.enabled:

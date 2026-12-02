@@ -680,3 +680,127 @@ def test_render_checkin_omits_live_repair_pressure_line_when_unavailable(
     output = render_checkin_context(cfg)
 
     assert "Live repair pressure" not in output
+
+
+def test_compact_helper_caps_rows_and_truncates_lines() -> None:
+    import agent_board_lib as lib
+
+    rows = [f"- item {i} " + "x" * 400 for i in range(12)]
+    out = lib._compact(rows, label="items")
+    assert len(out) == lib.COMPACT_MAX_ITEMS + 1
+    assert all(len(l) <= lib.COMPACT_MAX_LINE or "omitted" in l for l in out)
+    assert "7 more items omitted" in out[-1]
+    assert lib._compact(rows[:3], label="items") == [l[: lib.COMPACT_MAX_LINE - 3] + "..." for l in rows[:3]]
+
+
+def _many_worktree_board(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, active: int, stale: int):
+    cfg = _config(tmp_path)
+    live = {"/repo/current"}
+    for i in range(active + stale):
+        path = f"/repo/wt{i:03d}"
+        live.add(path)
+        append_event(
+            cfg,
+            "presence_upserted",
+            {
+                "worktree_path": path,
+                "branch": f"feat/b{i}",
+                "status": "active" if i < active else "stale",
+                "thread_summary": "S" * 300,
+                "current_task": "T" * 300,
+            },
+        )
+    for i in range(8):
+        append_event(
+            cfg,
+            "item_upserted",
+            {
+                "id": f"cur-{i}",
+                "kind": "finding",
+                "severity": "note",
+                "owner_scope": "this-worktree",
+                "worktree_path": "/repo/current",
+                "summary": f"cur-{i} " + "x" * 400,
+                "status": "open",
+                "related_files": [],
+            },
+        )
+    for i in range(7):
+        append_event(
+            cfg,
+            "item_upserted",
+            {
+                "id": f"esc-{i}",
+                "kind": "blocker",
+                "severity": "blocker",
+                "owner_scope": "juniper",
+                "scope_note": "needs Juniper",
+                "worktree_path": "/repo/wt000",
+                "summary": f"escalation-{i} " + "y" * 300,
+                "status": "open",
+                "related_files": [],
+            },
+        )
+    monkeypatch.setattr(
+        "agent_board_lib.current_worktree_identity",
+        lambda: {"worktree_path": "/repo/current", "branch": "feat/current"},
+    )
+    monkeypatch.setattr("agent_board_lib.live_worktree_paths", lambda: live)
+    return cfg
+
+
+def test_compact_render_caps_bulk_sections_but_keeps_global_strip_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _many_worktree_board(tmp_path, monkeypatch, active=12, stale=40)
+
+    full = render_checkin_context(cfg)
+    compact = render_checkin_context(cfg, compact=True)
+
+    # full mode prints every row
+    assert full.count("\n- stale ") == 40 and "cur-7" in full
+    # compact: bulk sections capped, with a pointer to the full command
+    assert "cur-7" not in compact and "more items omitted" in compact
+    assert "40 stale worktrees omitted" in compact and "more active worktrees omitted" in compact
+    assert "- stale " not in compact
+    # global strip: all 7 escalations, untruncated
+    for i in range(7):
+        assert f"escalation-{i} " + "y" * 300 in compact
+    # bounded: caps + uncapped strip keep the whole thing small
+    assert len(compact) < 6000 < len(full)
+
+
+def test_compact_shows_severe_item_added_after_many_notes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _many_worktree_board(tmp_path, monkeypatch, active=0, stale=0)
+    append_event(
+        cfg,
+        "item_upserted",
+        {
+            "id": "late-should",
+            "kind": "finding",
+            "severity": "should",
+            "owner_scope": "this-worktree",
+            "worktree_path": "/repo/current",
+            "summary": "late-should item",
+            "status": "open",
+            "related_files": [],
+        },
+    )
+    assert "late-should item" in render_checkin_context(cfg, compact=True)
+
+
+@pytest.mark.parametrize(
+    "active,stale,omitted_active,stale_line",
+    [(0, 3, False, "3 stale worktrees omitted"), (5, 0, False, None), (1, 1, False, "1 stale worktree omitted")],
+)
+def test_compact_presence_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, active: int, stale: int, omitted_active: bool, stale_line
+) -> None:
+    out = render_checkin_context(_many_worktree_board(tmp_path, monkeypatch, active=active, stale=stale), compact=True)
+    assert ("more active worktrees omitted" in out) is omitted_active
+    if stale_line:
+        assert stale_line in out and "1 stale worktrees" not in out
+    else:
+        assert "stale worktree" not in out

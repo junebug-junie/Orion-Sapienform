@@ -317,3 +317,46 @@ def test_the_meaning_index_failure_reason_is_logged(monkeypatch, caplog):
     with caplog.at_level(logging.WARNING, logger=S.__name__):
         assert asyncio.run(S.index_dense(object())("x")) is None
     assert "supersede_dense_unavailable" in caplog.text and "embed host 503" in caplog.text
+
+
+def test_a_window_limits_the_newer_side_only(monkeypatch):
+    """Orion, #4101: a dry run over the closed-gate rows, not all ~2,270 pairs."""
+    from datetime import datetime, timezone
+
+    from orion.memory.episode.supersede import MemoryRow
+
+    def row(mid, day):
+        return MemoryRow(mid, "s", "p", datetime(2026, 11, day, 12, tzinfo=timezone.utc) if day else None)
+
+    since, until = P.parse_utc("2026-11-24"), P.parse_utc("2026-11-30T00:00:00")
+    assert since.tzinfo is not None and until.tzinfo is not None
+    assert P.in_window(row("a", 24), since, until) and P.in_window(row("b", 29), since, until)
+    assert not P.in_window(row("c", 23), since, until) and not P.in_window(row("d", 30), since, until)
+    assert not P.in_window(row("e", None), since, until) and P.in_window(row("e", None), None, None)
+
+    class C:
+        rows = [row("old", 1), row("new", 25)]
+
+    seen = []
+    monkeypatch.setattr(P, "candidates_for",
+                        lambda new, corpus, dense=None, excluded=frozenset(): seen.append(new.memory_id) or ["x"])
+    out = P.plan_candidates(C, None, new_since=since, new_until=until)
+    assert [r.memory_id for r, _ in out] == ["new"] and seen == ["new"]
+
+
+def test_a_second_dry_run_on_the_same_dir_exits(tmp_path):
+    import pytest
+
+    first = P.dir_lock(tmp_path)
+    try:
+        with pytest.raises(SystemExit, match="another dry run"):
+            P.dir_lock(tmp_path)
+    finally:
+        first.close()
+    P.dir_lock(tmp_path).close()  # free again once the first holder is gone
+
+
+def test_the_pass_asks_with_the_gate_answer_limit():
+    from orion.memory.episode import supersede as s
+
+    assert P.CHECK_MAX_TOKENS == s.CHECK_MAX_TOKENS

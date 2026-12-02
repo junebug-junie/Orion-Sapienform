@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
 GrammarEventKind = Literal[
     "trace_started",
@@ -354,13 +354,33 @@ class ActOutcomeV1(BaseModel):
     observed_at: datetime
     source: ActOutcomeSource = "producer"
     note: str = ""
+    # False: the act could not run (no GPU seat, the run's deadline, a cancel, a harness turn that failed). The
+    # producer sets it from its own structured state (exception class, status), never from note text. close_act
+    # keeps the grade (value 0) but writes the KL, not -ln q(y), so the miss cannot wake Prime (#4125).
+    # None: not said; today's behaviour. True is not sent: nothing reads it.
+    # CONSUMER-FIRST: extra="forbid", so every reader of orion:grammar:event (sql-writer, substrate-runtime) must
+    # run this code before a producer sends the field.
+    ran: bool | None = None
 
     @model_validator(mode="after")
     def _binary_value(self) -> "ActOutcomeV1":
         # Every ActSignal is a binary event (see ActSignal above).
         if self.value not in (0.0, 1.0):
             raise ValueError(f"act outcome value must be 0 or 1, got {self.value!r}")
+        if self.ran is False and self.value != 0.0:
+            raise ValueError("an act that could not run cannot have produced its outcome (ran=False needs value 0)")
         return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unsaid_ran(self, handler: Any) -> dict[str, Any]:
+        # A close that does not say "ran" serializes exactly as before the field existed, so a producer rebuilt before
+        # its readers only breaks them when it actually sends ran=False (consumer-first, #4125). Cost: the
+        # serialization-mode JSON schema of this model reads as a free object; the validation schema is unchanged.
+        # (Field(exclude_if=...) would avoid that, but services pin pydantic 2.10.)
+        data = handler(self)
+        if isinstance(data, dict) and data.get("ran") is None:
+            data.pop("ran", None)
+        return data
 
 
 class ActV1(BaseModel):

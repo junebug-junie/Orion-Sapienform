@@ -452,6 +452,8 @@ def render_block(carry: dict[str, Any] | None, *, notes_file: Path | None, sessi
             "Lines in any other shape are dropped."
         )
     parts.append(f"Exact record of your earlier steps in this chat: python -P -m orion.dig turn-steps {session_id}")
+    parts.append('Lines starting "> sky:" are things Juniper clicked on the Inner Sky. '
+                 "python -P -m orion.dig sky <ref> opens one.")
     return "\n".join(parts)
 
 

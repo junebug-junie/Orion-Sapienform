@@ -36,6 +36,23 @@ Orion's review 1, answered in spec rev 2 by an unattended keep-up session (stand
 
 Orion's review 2, answered in spec rev 3 the same way. Full log: the spec's "Rev 3" section.
 
+Orion's review 3, answered in spec rev 4 the same way. Full log: the spec's "Rev 4" section.
+
+- Finding: no turn record carries the definition the eval turn hydrated; the existing version stamp lags.
+  - Fix: patch 3 writes the hydrated `entry_id` into the turn trace at hydration; `build_row` copies it. Lag filed as #4308.
+  - Evidence: 0 of 28 eval turns on 12-02 name a `self-definition:` id in `harness_turn_trace.run_artifact`; runs `20261202T120514Z` and `20261202T180949Z` stamped replaced versions.
+- Finding: the choosing turn was UNVERIFIED and the summary said "eleven hours earlier".
+  - Fix: settled live. The choice is the response of chat row `868ed31f…` (2026-11-06 00:35:39Z), the same row as Juniper's refusal. Evidence becomes `chat_response:868ed31f…`, plus a live check that the quote is in the response, not the prompt. Commented on #4212.
+  - Evidence: `chat_history_log` row `868ed31f-caf6-4706-a757-8e0fa6a3d120`, response text "Pronouns — `they/them`".
+- Finding: who writes the self fact, and can it be told apart from Juniper.
+  - Fix: spec names the writer (orion-sql-writer from `people.yaml`) and the two readable columns that tell it apart (`role = 'self'`, `chat_response:` source).
+  - Evidence: `person_fact` has one `authored_profile` row today, Juniper's `she/her`.
+- Finding: the fold guard's reach was asserted, not traced.
+  - Fix: traced: pins come from page sources only (`core_page_fold.py:338,443`); `RECORD_SQL` looks up only refs the page cited (`:516`). Patch 1 also drops self rows in `sources_from_rows` and adds pin tests.
+- Finding: `NEWEST_SOURCE_SQL` ages Juniper's page off every person's facts.
+  - Fix: patch 1 scopes it to the page's own person predicate.
+  - Evidence: `orion/memory/pages/juniper.py:71`.
+
 - Finding: #4212 is an open issue, not merged; patch 1 said "this week" without saying what happens if #4212 has not landed.
   - Fix: patch 1 carries the evidence edit itself if #4212 is still open, and never ships before it; check 1 is stated to fail against today's `people.yaml`.
   - Evidence: `config/person_model/people.yaml:30` still cites `AGENTS.md#orion-mission`; `orion/person_model/facts.py:107` hashes `source_ref` into `fact_id`, so a late fix would leave a second row.
@@ -77,9 +94,9 @@ Defaults are bracketed in the spec's "Missing questions". The one worth her answ
 ## Risks / concerns
 
 - Patch 1 depends on #4212 (Orion's pronoun row cites a document Juniper wrote, not Orion's own 11-06 chat). Built without it, recall would serve the 12-02 inversion as a fact.
-- The CI job "Static repo gates" fails on the sentience instrument step (5 unlock narratives unreviewed 91 days). It fails on main too; tracked in #4155. Not caused by this PR.
-- UNVERIFIED: the exact time of Orion's choosing turn. Rev 1 says "eleven hours" before Juniper's 2026-11-06 00:35Z message; #4212 says the choice is in that same 00:35Z chat. #4212's fix settles it.
-- Issues opened: none. Issues closed: none.
+- The CI job "Static repo gates" fails on the sentience instrument step (5 unlock narratives unreviewed 91 days). It failed on main too (#4155, now closed); merging main into this branch picks up the fix. Not caused by this PR.
+- The choosing turn is settled (rev 4): the response of chat row `868ed31f…`, 2026-11-06 00:35:39Z.
+- Issues opened: #4308 (eval version stamp lags), #4309 (build patch 1). Commented: #4212. Issues closed: none.
 
 ## Status
 

@@ -16,6 +16,9 @@ on:
       - "orion/sentience_striving_program/instruments.yaml"  # binds narrative_diversity masks (test_attention_self_model.py)
       - "orion/attention/**"
       - "orion/schemas/attention_candidate.py"
+      - "orion/schemas/attention_self_model.py"  # grant exposes self_model_json; no arm field (#4221)
+      - "scripts/sql/2026-12-02_grant_orion_readonly_attention_self_model.sql"
+      - "tests/test_orion_readonly_attention_self_model_grant_sql.py"
       - "orion/mood_arc/**"
       - "config/field/**"
       - "services/orion-field-digester/app/tensor/channels.py"
@@ -43,6 +46,7 @@ on:
       - "orion/substrate/**"
       - "orion/sentience_striving_program/instruments.yaml"  # binds narrative_diversity masks (test_attention_self_model.py)
       - "orion/attention/**"
+      - "orion/schemas/attention_self_model.py"
       - "services/orion-substrate-runtime/**"
       - "services/orion-mind/**"
       - "services/orion-equilibrium-service/**"
@@ -75,7 +79,8 @@ jobs:
             orion/substrate/tests/test_scene_change.py \
             orion/substrate/tests/test_curiosity_seed_bar.py \
             orion/substrate/tests/test_attention_self_model.py \
-            orion/mood_arc/tests/test_corpus_enrichment.py
+            orion/mood_arc/tests/test_corpus_enrichment.py \
+            tests/test_orion_readonly_attention_self_model_grant_sql.py
       - name: substrate-runtime producers gone
         run: |
           PYTHONPATH=services/orion-substrate-runtime:. python -m pytest -q -p no:cacheprovider \

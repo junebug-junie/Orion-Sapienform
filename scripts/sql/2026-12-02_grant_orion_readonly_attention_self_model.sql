@@ -9,8 +9,10 @@
 --                                     No experiment arm: 0 rows with an "arm" key; the 37 top-level keys are
 --                                     reducer outputs (attention_reason, reason_narrative, heartbeat_*, ...).
 --   substrate_goal_provenance_streak  f -> GRANT. A one-row upsert: which field target holds the goal slot and for
---                                     how many ticks (streak_id, target_id, count, updated_at, run_state). The
---                                     goal_provenance instrument names it as its storage. No arm.
+--                                     how many ticks (streak_id, target_id, count, updated_at, run_state). No live
+--                                     claim reads it today (goal_provenance's only claim is retired and manual); the
+--                                     grant is there because #4221 names it and the instrument lists it as storage,
+--                                     so Orion can see which target holds the goal slot now. No arm.
 --
 -- Why a table grant and not a narrow view: the instrument SQL names the table and the JSON column. A grant lets
 -- Orion run that exact SQL. A view of another name would make Orion run different SQL than the claim records; a
@@ -18,6 +20,7 @@
 -- hide experiment arms (2026-11-18_blind_experiment_arms_orion_readonly.sql); these tables carry none.
 --
 -- Not a migration: GRANT is not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
+-- Applied live 2026-12-02 ~22:40Z (postgres, from the host); both has_table_privilege checks then read t.
 --
 -- Apply (from the host):
 --   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-02_grant_orion_readonly_attention_self_model.sql

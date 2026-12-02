@@ -30,6 +30,7 @@ def _claim_sql(claim_id: str) -> str:
 def test_both_tables_are_granted_select_only():
     assert _granted() == {"substrate_attention_self_model", "substrate_goal_provenance_streak"}
     assert not re.search(r"GRANT\s+(ALL|INSERT|UPDATE|DELETE|TRUNCATE)", BODY, re.I)
+    assert "REVOKE" not in BODY.upper()
 
 
 def test_the_file_is_one_transaction():
@@ -39,7 +40,7 @@ def test_the_file_is_one_transaction():
 def test_every_table_the_o3_attention_claims_read_is_granted():
     """The done-check of #4221: narrative_diversity and branch_coverage run unchanged as orion_readonly."""
     for claim_id in ("narrative_diversity", "branch_coverage"):
-        tables = set(re.findall(r"\bFROM\s+([a-z_]+)", _claim_sql(claim_id), re.I))
+        tables = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_]+)", _claim_sql(claim_id), re.I))
         assert tables, claim_id
         assert tables <= _granted(), (claim_id, tables - _granted())
 
@@ -47,3 +48,13 @@ def test_every_table_the_o3_attention_claims_read_is_granted():
 def test_goal_provenance_storage_table_is_granted():
     inst = next(i for i in INSTRUMENTS["instruments"] if i["id"] == "goal_provenance")
     assert inst["storage"]["table"] in _granted()
+
+
+def test_the_granted_self_model_json_carries_no_experiment_arm():
+    """The grant exposes all of self_model_json. The blind-arm rule (2026-11-18 file, #4238) says
+    orion_readonly never reads an arm. If the schema gains an arm-like field, this grant must become a view."""
+    from orion.schemas.attention_self_model import AttentionSelfModelV1
+
+    blind = re.compile(r"(^|_)(arm|arms|holdback|treated|treatment|control_arm|propensit)", re.I)
+    leaks = [name for name in AttentionSelfModelV1.model_fields if blind.search(name)]
+    assert not leaks, leaks

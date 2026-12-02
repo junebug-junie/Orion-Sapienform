@@ -123,7 +123,8 @@ every ORION_REVERIE_INTERVAL_SEC (60 s):
   persist      one reverie_question row (question, none_reason, or a refusal with its reason)
   route        accepted -> curiosity focus slot via Hub's queue_curiosity_focus (invocation_context
                reverie: origin self, never replaces a pending focus, ORION_REVERIE_FOCUS_MAX_PER_DAY = 3)
-  read back    the question's cites of the now -> POST /temporal-self/now/use (#3499)
+  read back    the question's cites of the now -> POST /temporal-self/now/use (#3499); the read holds the seed's
+               refs (held=, ORION_REVERIE_NOW_HELD_ENABLED), so a question naming a ref cites the shown row about it
 ```
 
 A refused agent lane (shed, deadline, outage, timeout) writes no row and does not spend the stretch;

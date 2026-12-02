@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import logging
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -180,13 +181,18 @@ def _run_enrichment(
                 fresh_attempts += 1
                 enrichment, source = _enrich_segment(segment, taxonomy, chosen_enricher, text_map)
                 if enrichment is None:
-                    # The model was chosen and gave no answer (pool refusal, shed, transport, unparseable
-                    # reply). Nothing is written, so enriched_at stays null and the next pass retries it.
-                    # Before Orion's review of #4265 a keyword guess was stored here as if it were the
-                    # answer, and never retried (#4293).
+                    # The model was chosen and gave no answer for a reason that clears by itself (pool
+                    # refusal, shed, transport). Nothing is written, so enriched_at stays null and the
+                    # next pass retries it. Before Orion's review of #4265 a keyword guess was stored here
+                    # as if it were the answer, and never retried (#4293).
                     deferred_count += 1
+                    if source.startswith("deferred:shed_skip"):
+                        fresh_attempts -= 1   # no model call was made; it does not use up the limit
                     logger.warning("enrichment_deferred segment_id=%s reason=%s", segment_id, source)
                     continue
+                version = HEURISTIC_FALLBACK_VERSION if source.startswith("heuristic_fallback") else "v1"
+                if version != "v1":
+                    logger.warning("enrichment_heuristic_fallback segment_id=%s reason=%s", segment_id, source)
                 # Copy BEFORE update_segment_enrichment: it stamps enriched_at
                 # into the dict, which must not be reused by another segment.
                 cacheable = (
@@ -194,7 +200,7 @@ def _run_enrichment(
                     if key and source == "llm" and _is_substantive(enrichment)
                     else None
                 )
-                update_segment_enrichment(UUID(segment_id), enrichment=enrichment, enrichment_version="v1")
+                update_segment_enrichment(UUID(segment_id), enrichment=enrichment, enrichment_version=version)
                 enriched_count += 1
                 enriched_payloads.append({"segment_id": segment_id, "enrichment": enrichment})
                 if cacheable is not None:
@@ -347,17 +353,33 @@ def _enrich_segment(
         result = _llm_enrich(text, taxonomy)
         if result is not None:
             return _finalize_enrichment(result), "llm"
+        why = _last_llm_failure() or "unknown"
+        if text and why.split(":", 1)[0] in TRANSIENT_LLM_FAILURES:
+            return None, f"deferred:{why}"
         if text:
-            return None, f"deferred:{_last_llm_failure() or 'unknown'}"
+            # A failure that will not clear by waiting (bus off, a reply that never parses): the keyword
+            # guess, marked as such in enrichment_version, never cached (code review of #4265 r2).
+            return _finalize_enrichment(_heuristic_enrich(text, taxonomy)), f"heuristic_fallback:{why}"
     return _finalize_enrichment(_heuristic_enrich(text, taxonomy)), "heuristic"
+
+
+# Model failures that clear by themselves: the segment is deferred to the next pass, not guessed.
+TRANSIENT_LLM_FAILURES = frozenset({"pool_refused", "shed_skip", "transport_error", "no_result"})
+# enrichment_version of a keyword guess stored because the model could not answer for good.
+HEURISTIC_FALLBACK_VERSION = "v1-heuristic-fallback"
+_enrich_why = threading.local()
 
 
 def _last_llm_failure() -> Optional[str]:
     """Why the model gave no answer, from the client (pool refusal, shed skip, transport, parse)."""
+    local_reason = getattr(_enrich_why, "reason", None)
+    _enrich_why.reason = None
+    if local_reason:
+        return local_reason
     try:
         return get_llm_client().last_failure()
     except Exception:  # noqa: BLE001 -- a reason is a label; never fail the segment over it
-        return None
+        return "client_error"
 
 
 def _is_substantive(enrichment: Dict[str, Any]) -> bool:
@@ -409,6 +431,7 @@ def _heuristic_enrich(text: str, taxonomy: List[str]) -> Dict[str, Any]:
 
 
 def _llm_enrich(text: str, taxonomy: List[str]) -> Optional[Dict[str, Any]]:
+    _enrich_why.reason = None
     if not text:
         return None
     try:
@@ -419,7 +442,8 @@ def _llm_enrich(text: str, taxonomy: List[str]) -> Optional[Dict[str, Any]]:
             max_tokens=None,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("LLM enrichment failed; segment deferred error=%s", exc)
+        logger.warning("LLM enrichment failed error=%s", exc)
+        _enrich_why.reason = "client_error"
         return None
 
 

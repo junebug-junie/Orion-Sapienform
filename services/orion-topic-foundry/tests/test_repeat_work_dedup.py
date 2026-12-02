@@ -297,6 +297,46 @@ def test_a_refused_model_call_stores_nothing_and_the_next_pass_retries(store, mo
     assert store.llm_calls == ["refused text", "refused text"]
 
 
+def test_a_failure_that_will_not_clear_stores_a_marked_guess_never_cached(store, monkeypatch):
+    """Code review of #4265 r2: a reply that never parses (or the bus being off) does not clear by
+    waiting, so deferring would retry it forever. Those get the keyword guess, marked in
+    enrichment_version, and it is never cached under the model's key."""
+    versions = {}
+
+    class _Client:
+        def last_failure(self):
+            return "unparseable_reply"
+
+    def _update(segment_id, *, enrichment, enrichment_version):
+        versions[str(segment_id)] = enrichment_version
+        for segs in store.segments.values():
+            for seg in segs:
+                if seg["segment_id"] == str(segment_id):
+                    seg["enriched_at"] = "now"
+                    seg["enrichment"] = enrichment
+
+    monkeypatch.setattr(enrichment_module, "get_llm_client", lambda: _Client())
+    monkeypatch.setattr(enrichment_module, "update_segment_enrichment", _update)
+    monkeypatch.setattr(enrichment_module, "_llm_enrich", lambda text, tax: store.llm_calls.append(text))
+    run = store.add_run(["garbled reply text"])
+    _enrich(run)
+    assert list(versions.values()) == [enrichment_module.HEURISTIC_FALLBACK_VERSION]
+    assert store.segments[run][0]["enriched_at"] and store.cache == {}
+
+
+def test_a_shed_skip_does_not_use_up_the_limit(store, monkeypatch):
+    class _Client:
+        def last_failure(self):
+            return "shed_skip:shed:orion_self_shed"
+
+    monkeypatch.setattr(enrichment_module, "get_llm_client", lambda: _Client())
+    monkeypatch.setattr(enrichment_module, "_llm_enrich", lambda text, tax: store.llm_calls.append(text))
+    run = store.add_run(["a", "b", "c"])
+    _enrich(run, limit=1)
+    assert store.llm_calls == ["a", "b", "c"]          # no model call was made, so none counted
+    assert store.last_stats[run]["enrichment_deferred"] == 3
+
+
 def test_force_bypasses_the_cache_and_overwrites_it(store, monkeypatch):
     texts = ["x", "y"]
     _enrich(store.add_run(texts))

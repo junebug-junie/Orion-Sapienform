@@ -111,7 +111,8 @@ WHERE started_at >= %(lo)s AND started_at < %(hi)s
 """),
     # A call made inside a hold is not a gpu_wait: it waits only for its own run's previous call, and
     # since #4217 it reads 'background' like its run (Orion's review of #4265, round 2: without this,
-    # 7 days to 12-02 would have added 731 waits to 1,307, all the run waiting for itself).
+    # 7 days to 12-02 would have added 731 waits to 1,307, all the run waiting for itself). The
+    # predicate reads the call's own admitted event (orion/gpu_pool/priority_ceiling.py).
     SourceQuery("gpu_wait", """
 SELECT event_id, generated_at, event, holder, priority, work_class, waited_ms, turn_correlation_id
 FROM gpu_pool_events

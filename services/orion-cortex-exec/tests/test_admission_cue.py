@@ -254,7 +254,7 @@ class TestFirstPersonScope:
         assert "priority = 'background'" in seen["sql"] and "holder NOT LIKE 'http:%'" in seen["sql"]
         assert "gpu_pool_events" in seen["sql"]
         # A call made inside a hold is not a deferral (Orion's review of #4265, round 2).
-        assert "hc.hold_lease_id IS NOT NULL" in seen["sql"] and "NOT EXISTS" in seen["sql"]
+        assert "ha.detail->>'hold_lease_id' IS NOT NULL" in seen["sql"] and "NOT EXISTS" in seen["sql"]
         assert seen["params"] == {"threshold": mod.WAIT_THRESHOLD_MS, "window_s": 21600.0}
         assert mod.render_admission_cue(snap) == {"n": 2, "of": 12, "h": 6.0, "max_s": 4.2}
 

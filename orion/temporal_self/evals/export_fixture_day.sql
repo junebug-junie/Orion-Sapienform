@@ -64,7 +64,8 @@ SELECT json_build_object('k','gpu_wait','event_id',event_id,'generated_at',gener
 FROM gpu_pool_events WHERE generated_at >= :start AND generated_at < :end
   AND priority = 'background' AND holder NOT LIKE 'http:%'
   AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500))
-  AND NOT EXISTS (SELECT 1 FROM gpu_pool_leases hc WHERE hc.lease_id = gpu_pool_events.lease_id AND hc.hold_lease_id IS NOT NULL);
+  AND NOT EXISTS (SELECT 1 FROM gpu_pool_events ha WHERE ha.lease_id = gpu_pool_events.lease_id
+                  AND ha.event = 'admitted' AND ha.detail->>'hold_lease_id' IS NOT NULL);
 
 SELECT json_build_object('k','dream_cycle','cycle_id',cycle_id,'trigger',trigger,'status',status,
   'started_at',started_at,'ended_at',ended_at,'pressure',pressure,'replay_count',replay_count,

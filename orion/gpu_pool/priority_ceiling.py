@@ -58,10 +58,14 @@ def not_a_hold_child_sql(events: str = "gpu_pool_events") -> str:
     drain proof, Orion's gpu_wait signal, the admission cue, the physiology rhythm) must not start
     counting those calls: a call inside a hold only waits for its own run's previous call (H2, one
     slot per hold), and it only runs while its hold is live, which those readers already count.
+    Read from the call's own "admitted" event (the pool writes `detail.hold_lease_id` there), not from
+    gpu_pool_leases: the pool deletes ended lease rows after 7 days (GPU_POOL_LEASE_RETENTION_HOURS)
+    while events keep 30, and Orion's read role can read events only. Events admitted before this
+    deploy carry no hold id; their hold calls read `system` then, so they were never counted anyway.
     `events` is the gpu_pool_events alias in the caller's query. No % or : in it, so it is safe in
-    both psycopg (%(x)s) and SQLAlchemy text() (:x) queries."""
-    return (f"NOT EXISTS (SELECT 1 FROM gpu_pool_leases hc WHERE hc.lease_id = {events}.lease_id "
-            "AND hc.hold_lease_id IS NOT NULL)")
+    both psycopg (%(x)s) and SQLAlchemy text() (:x) queries. Index: idx_gpu_pool_events_lease."""
+    return (f"NOT EXISTS (SELECT 1 FROM gpu_pool_events ha WHERE ha.lease_id = {events}.lease_id "
+            "AND ha.event = 'admitted' AND ha.detail->>'hold_lease_id' IS NOT NULL)")
 
 
 def is_hold_child(row) -> bool:

@@ -207,9 +207,9 @@ class PoolRuntime:
         # Priority ceiling (#4217, orion/gpu_pool/priority_ceiling.py): which hold each turn runs under,
         # so a call that leaves the hold for the same turn never outranks it.
         self._turn_holds = TurnHoldIndex()
-        # lease_id -> the hold a call works for, written into its "admitted" event's detail (Orion's review
-        # of #4265, round 2, Q7): gpu_pool_events alone can then tie a call to its hold, so the acceptance
-        # check needs no gpu_pool_leases grant. Popped by that one event.
+        # lease_id -> the hold a call that LEFT its hold works for (the turn path), written into its
+        # "admitted" event's detail (Orion's review of #4265, round 2, Q7): gpu_pool_events alone can then
+        # tie a call to its hold, with no gpu_pool_leases grant. Popped by that event, or after a failed start.
         self._admit_detail: dict[str, dict[str, str]] = {}
         # Stage 5.7: config, not a list. A seat is actuated iff it has a launch block.
         self.actuated = cfg.actuated_seats()
@@ -455,7 +455,10 @@ class PoolRuntime:
             if req.kind == "request" and not operator:
                 request["priority"] = await self._turn_ceiling(lease_id, request)
             t = time.monotonic()
-            await self._start_thread(lease_id, request, now)
+            try:
+                await self._start_thread(lease_id, request, now)
+            finally:
+                self._admit_detail.pop(lease_id, None)   # never left behind by a start that raised
             self._phase("start_thread", t)
             if req.kind == "hold":
                 self._turn_holds.put(req.turn_correlation_id, lease_id)
@@ -566,7 +569,6 @@ class PoolRuntime:
             request["priority"] = self._log_cap(lease_id, request, str(request.get("priority") or "system"),
                                                 hold, why="child")
             self._turn_holds.put(req.turn_correlation_id, hold["lease_id"])
-            self._admit_detail[lease_id] = {"hold_lease_id": str(hold["lease_id"])}
             t = time.monotonic()
             await self._start_thread(lease_id, request, self.now())
             self._phase("start_thread", t)
@@ -1874,6 +1876,10 @@ class PoolRuntime:
         if event == "recalled":
             detail["recall_by"] = row["recall_by"].isoformat() if row.get("recall_by") else None
         if event == "admitted":
+            # Which hold this call works for, readable from gpu_pool_events alone (Orion's review of #4265,
+            # round 2): a call inside a hold, or one that left it for the same turn (_turn_ceiling).
+            if row.get("hold_lease_id"):
+                detail["hold_lease_id"] = row["hold_lease_id"]
             detail.update(self._admit_detail.pop(row["lease_id"], {}))
         await self._emit(GpuPoolEventV1(
             event=event, lease_id=row["lease_id"], holder=row["holder"], work_class=row["work_class"],

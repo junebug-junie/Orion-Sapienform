@@ -73,6 +73,17 @@ No Docker build. Python only, inside the existing Hub image.
 - Finding: the service count is not a lifetime number.
   - Fix: both cards say "since the bus graph began counting". Test: `test_a_service_count_says_it_is_only_what_the_graph_still_holds`.
 
+## Orion review of #4240, round 1 (thread 7d6cb32c2afc; answered by an unattended keep-up run)
+
+- Question: will someone run the card predicate against live `gpu_pool_events`?
+  - Result: ran it read-only on 2026-12-02. `cards` is type `json`; `cards::jsonb @> CAST(... AS jsonb)` works on it. Over 8 days, gpu0, gpu1 and gpu3 give the same rows by card as by role. gpu2 differs: it serves two roles (agent-gpu2 and diffusion). 133 of 819 agent-gpu2 waits and 27 of 39 diffusion waits now see more holder rows; diffusion waits went from 0 holder rows to 327.
+- Question: release rows with no role and no cards read as "nobody held the card".
+  - Fix: the card counts them as a fact, and an empty holder list now says "this card cannot say who held it". A failed read stays a gap and makes no claim. Tests: `test_no_named_holder_says_the_card_cannot_tell_and_counts_unnamed_releases`, `test_no_named_holder_and_no_unnamed_rows_still_says_it_cannot_tell`, `test_a_failed_holder_read_is_a_gap_not_a_claim_about_holders`. Live: 29 waits ever had such a row inside them.
+- Question: a dedup guard for a lease released twice.
+  - Fix: `_holders_during` skips a repeated `lease_id`. Live, 55,985 of 55,985 released rows over 8 days have their own `lease_id`. Test: `test_a_lease_released_twice_counts_once`.
+- Question: is the cleanup scheduled, and can the card name a start date?
+  - Result: nothing schedules `stale_channel_node_cleanup.py`; it is run by hand. The graph stores no first-seen time. The card now says both. Producer fix filed as #4277.
+
 ## Review findings fixed
 
 - Finding (code review subagent, minor): the fallback text blamed one holder's own leases, but many sub-second handoffs can also push the sum past the wait.
@@ -89,7 +100,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 ## Risks / concerns
 
 - Severity: low. Concern: holders from release rows with no cards (#4239) are no longer counted on GPU cards. Before, they were not counted either: the role filter missed them. Mitigation: #4239.
-- Issues opened: #4239. Closed: none.
+- Issues opened: #4239, #4277. Closed: none.
 
 ## PR link
 

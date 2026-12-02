@@ -309,7 +309,8 @@ def test_a_link_count_says_it_counts_since_the_graph_began():
                                         "last": NOW - 60, "slow": False}]}
     d = resolve("link:vision-retina-office->vision-frame-router", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS,
                 graph=lambda: graph, now=NOW)
-    assert "361541 times since the count began (a running total since the bus graph began counting; not all time" in d.plain
+    assert ("361541 times since the count began (a running total since the bus graph began counting, which it stores "
+            "no date for; not all time") in d.plain
 
 
 def test_the_overlap_line_names_two_shown_holders_that_really_overlapped():
@@ -363,3 +364,40 @@ def test_a_service_count_says_it_is_only_what_the_graph_still_holds():
     graph = {"services": [{"id": "whisper-tts", "n": 555220, "last": NOW - 60}], "links": []}
     d = resolve("service:whisper-tts", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)
     assert "555220 messages on the channels the bus graph still holds, since the graph began counting" in d.plain
+
+
+def test_a_lease_released_twice_counts_once():
+    # Same lease_id twice: one hold, not two; no fake overlap and no "over 2 leases".
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"lease_id": "L1", "holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": 600000.0},
+        {"lease_id": "L1", "holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": 600000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert [h.label for h in d.trail if h.relation == "held the card"] == ["a (system) held it 10 min of the wait"]
+    assert "at the same time" not in d.plain
+
+
+def test_no_named_holder_says_the_card_cannot_tell_and_counts_unnamed_releases():
+    db = gpu_db()
+    db.rules[-1:] = [("coalesce(role, '') = ''", rows({"n": 3})), ("event = 'released'", rows())]
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert not [h for h in d.trail if h.relation == "held the card"]
+    assert ("No release row on gpu1 inside the wait names a holder, so this card cannot say who held it; "
+            "3 release rows in the wait name no card, and one of them may have.") in d.plain
+    assert any(f.name == "release rows in the wait that name no card and no role" and f.value == "3" for f in d.facts)
+
+
+def test_no_named_holder_and_no_unnamed_rows_still_says_it_cannot_tell():
+    db = gpu_db()
+    db.rules[-1:] = [("coalesce(role, '') = ''", rows({"n": 0})), ("event = 'released'", rows())]
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "No release row on gpu1 inside the wait names a holder, so this card cannot say who held it." in d.plain
+    assert not any(f.name.startswith("release rows in the wait that name no card") for f in d.facts)
+
+
+def test_a_failed_holder_read_is_a_gap_not_a_claim_about_holders():
+    db = gpu_db()
+    db.rules[-1:] = [("coalesce(role, '') = ''", rows({"n": 0})), ("event = 'released'", denied("gpu_pool_events"))]
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "cannot say who held it" not in d.plain
+    assert any("gpu_pool_events" in g for g in d.gaps)

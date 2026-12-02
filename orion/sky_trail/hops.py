@@ -261,16 +261,23 @@ def _holders_during(role: str, cards: list[str], start: float, end: float, self_
     else:
         on = "role = :role"
     rows = db.query(
-        f"SELECT holder, priority, extract(epoch FROM generated_at) AS t, held_ms FROM {rel('gpu_pool_events')} "
-        f"WHERE event = 'released' AND {on} "
+        f"SELECT lease_id, holder, priority, extract(epoch FROM generated_at) AS t, held_ms "
+        f"FROM {rel('gpu_pool_events')} WHERE event = 'released' AND {on} "
         "AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
         params,
     )
     total: dict[tuple[str, str], float] = {}
     spans: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    seen: set[str] = set()
     for r in rows:
         if r.get("holder") == self_holder or r.get("held_ms") is None or r.get("t") is None:
             continue
+        # A lease released twice would count its hold twice and fake an overlap. Live, every released row has its own
+        # lease_id (55,985 of 55,985 over 8 days, 2026-12-02), so this guard costs nothing and skips only a repeat.
+        if (lease := r.get("lease_id")) is not None:
+            if lease in seen:
+                continue
+            seen.add(str(lease))
         t, held = float(r["t"]), float(r["held_ms"]) / 1000.0
         overlap = min(t, end) - max(t - held, start)
         if overlap > 0:
@@ -278,6 +285,20 @@ def _holders_during(role: str, cards: list[str], start: float, end: float, self_
             total[key] = total.get(key, 0.0) + overlap
             spans.setdefault(key, []).append((max(t - held, start), min(t, end)))
     return sorted(((h, p, s, len(spans[(h, p)]), spans[(h, p)]) for (h, p), s in total.items()), key=lambda x: -x[2])
+
+
+def _unnamed_releases(start: float, end: float, self_holder: str, db: SkyDb, gaps: list[str]) -> int:
+    """Release rows in the wait that name no role and no card (#4239). Neither filter can place them on a card, so
+    one of them may have held it; the card says how many instead of reading their absence as nobody."""
+    got = soft_query(
+        db,
+        f"SELECT count(*) AS n FROM {rel('gpu_pool_events')} WHERE event = 'released' AND coalesce(role, '') = '' "
+        "AND (cards IS NULL OR cards::jsonb = '[]'::jsonb) AND holder IS DISTINCT FROM :me "
+        "AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
+        {"me": self_holder, "start": start, "end": end},
+        gaps,
+    )
+    return int(got[0].get("n") or 0) if got else 0
 
 
 def _first_overlap(shown: list[tuple[str, str, float, int, list[tuple[float, float]]]]) -> Optional[tuple[str, str]]:
@@ -336,14 +357,26 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         out.title = f"{subject[:1].upper()}{subject[1:]} waited {wait_words} for a GPU"
         out.plain.append(f"{who} waited {wait_words} for the {role} GPU ({card_words}), then got it.")
         out.plain.append("\"Granted\" means it worked; nothing failed.")
+        long_wait = bool(waited) and float(waited) >= 1000
         try:
             end = float(ev.get("at") or 0.0)
             start = end - float(waited or 0.0) / 1000.0
             held = _holders_during(role, [str(c) for c in cards] if isinstance(cards, list) else [],
-                                   start, end, holder, db) if waited and float(waited) >= 1000 else []
+                                   start, end, holder, db) if long_wait else []
+            read_ok = True
         except SkyDbError as exc:
-            held = []
+            held, read_ok = [], False
             out.gaps.append(gap_of(exc))
+        unnamed = _unnamed_releases(start, end, holder, db, out.gaps) if long_wait else 0
+        if unnamed:
+            out.facts.append(SkyFactV1(name="release rows in the wait that name no card and no role",
+                                       value=str(unnamed),
+                                       source="gpu_pool_events released rows with empty role and cards (#4239)"))
+        if read_ok and long_wait and not held:
+            # An empty holder list is missing data, not a claim that nobody held the card.
+            out.plain.append(f"No release row on {card_words} inside the wait names a holder, so this card cannot say "
+                             "who held it" + (f"; {unnamed} release rows in the wait name no card, and one of them "
+                                              "may have." if unnamed else "."))
         for h, p, s, n, _ in held[:TOP_HOLDERS]:
             over = f", in total over {n} leases" if n > 1 else ""
             out.trail.append(SkyHopV1(ref=None, relation="held the card",

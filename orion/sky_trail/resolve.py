@@ -335,7 +335,8 @@ def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                                                 + (" (slow now)" if link.get("slow") else ""),
                                           source="orion_bus_synapse CAUSALLY_FOLLOWED_BY"))
             plain = (f"{ref.id} has published {svc.get('n')} messages on the channels the bus graph still holds, since the graph "
-                     "began counting (not all time: a channel removed by cleanup takes its count with it). "
+                     "began counting (not all time: the graph stores no start date, and a channel deleted by the hand-run "
+                     "stale_channel_node_cleanup.py script takes its count with it; nothing runs that script on a schedule). "
                      f"The last at {clock(at)}.")
     return _dossier(ref, ctx, title=f"Service {ref.id}", plain=plain, at=at,
                     status=SkyStatusV1(severity="normal", rule="a service has no verdict"), facts=facts,
@@ -369,7 +370,8 @@ def _resolve_link(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
             if link.get("slow"):
                 severity, rule = "amber", "latest hop slower than z 3 (slow link)"
             plain = (f"A message from {a} was followed by one from {b} {link.get('n')} times since the count began "
-                     "(a running total since the bus graph began counting; not all time, and not today's traffic). "
+                     "(a running total since the bus graph began counting, which it stores no date for; not all time, and not "
+                     "today's traffic). "
                      f"The last hop was at {clock(at)}" + (", and it was slow for this link." if link.get("slow") else "."))
     return _dossier(ref, ctx, title=f"Link {a} -> {b}", plain=plain, at=at,
                     status=SkyStatusV1(severity=severity, rule=rule), facts=facts, trail=trail, gaps=gaps)

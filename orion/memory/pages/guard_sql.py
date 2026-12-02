@@ -137,17 +137,23 @@ VALUES (%(attempt_id)s, %(concept_id)s, %(attempted_at)s, %(local_date)s, %(deci
 ON CONFLICT (attempt_id) DO NOTHING
 """
 TICK_UPSERT_SQL = """
-INSERT INTO memory_page_fold_tick (concept_id, local_date, decision, first_at, last_at, ticks)
-VALUES (%(concept_id)s, %(local_date)s, %(decision)s, %(at)s, %(at)s, 1)
+INSERT INTO memory_page_fold_tick (concept_id, local_date, decision, first_at, last_at, ticks, notes)
+VALUES (%(concept_id)s, %(local_date)s, %(decision)s, %(at)s, %(at)s, 1, %(notes)s)
 ON CONFLICT (concept_id, local_date, decision) DO UPDATE SET
     last_at = GREATEST(memory_page_fold_tick.last_at, EXCLUDED.last_at),
-    ticks = memory_page_fold_tick.ticks + 1
+    ticks = memory_page_fold_tick.ticks + 1,
+    notes = EXCLUDED.notes
 """
 # Real attempts today that a veto refused: the veto fallback runs only after the veto's night was refused.
 VETO_REFUSED_TODAY_SQL = (
     "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s "
     "AND error_kinds && ARRAY['vetoed_claim_returned', 'vetoed_quote_returned']::text[]"
 )
+# Is the veto table there? NULL until #4112's migration: the pin then runs with no per-quote valve.
+VETO_VALVE_SQL = "SELECT to_regclass('public.memory_page_veto') IS NOT NULL AS ok"
+# Error kind / tick note: memory_page_veto does not exist (its migration not applied), so the fold runs with
+# no vetoes. One kind whichever read found it; on #4105 alone this was pinned_without_veto_valve.
+VETO_TABLE_MISSING = "veto_table_missing"
 ATTEMPTS_TODAY_SQL = (
     "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s"
 )

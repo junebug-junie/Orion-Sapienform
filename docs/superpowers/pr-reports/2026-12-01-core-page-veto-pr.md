@@ -118,6 +118,8 @@ Not run. No dependency change. Live path UNVERIFIED until deploy and a first rea
 4. The card lists the page's active vetoes, one line each (version, claim or quote), each with Undo. The banner names the version the veto was set on and points to that list, so Undo is reachable from the live version.
 5. Missing migration: the fold runs with no vetoes, logs `core_page_fold_veto_table_missing` once, and every attempt row carries the error kind `veto_table_missing`. The veto and Undo POSTs answer 503 `veto_table_missing`. Live proof: #4159 (verify-live).
 
+Merged #4105 round 3 up (commit after 6da58b676): on this branch the "pin with no veto valve" fact and the missing veto table are one error kind, `veto_table_missing`, on attempt rows and tick notes, whichever read found it; `pinned_without_veto_valve` exists only on #4105 alone.
+
 ## Pre-close live checklist (#4159; the merge does not wait on it)
 
 1. The post-pull step applied both migrations: `memory_page_fold_guard`, `memory_page_review`, `memory_page_fold_attempt`, `memory_page_fold_tick`, `memory_page_veto` exist.

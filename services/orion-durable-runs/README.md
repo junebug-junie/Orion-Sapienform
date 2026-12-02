@@ -919,7 +919,9 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   day's count is read back after a restart. A night the read of her verified words failed carries the error
   kind `her_words_unreadable` (the pin fell back to every quote a source holds, and the prompt does not call
   them hers). Every loop tick, attempt or not, upserts its decision into `memory_page_fold_tick` (page, Denver
-  day, decision, first/last time, count): the heartbeat for nights with no attempt. Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
+  day, decision, first/last time, count): the heartbeat for nights with no attempt. Its `notes` carry `veto_table_missing` while `memory_page_veto`
+  does not exist (the same kind is on attempt rows; on #4105 alone it read `pinned_without_veto_valve`). With no bus the folders never start;
+  then one `not_started` row per page per Denver day records the reason (nothing, if the database is down too). Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
   `memory_page_fold_guard` row per version (migration `manual_migration_memory_page_guard_v1.sql`). Each
   row holds drift flags against the previous version, the fixed anchor (the last version Juniper reviewed in
   `memory_page_review`, else v1) and the 7-day rolling anchor. Flags never stop a fold. A failed guard read

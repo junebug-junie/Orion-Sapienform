@@ -16,7 +16,9 @@
 --   error_kinds may also hold 'her_words_unreadable': the read of her verified quotes failed and the pin
 --   fell back to pinning every quote a source holds that night.
 -- memory_page_fold_tick: the nightly loop's heartbeat. One row per page, Denver day and decision (every
---   tick, attempt or not), first/last time and count. Writer: orion-durable-runs (TICK_UPSERT_SQL).
+--   tick, attempt or not), first/last time and count. notes: the latest tick's notes (pinned_without_veto_valve:
+--   the pin is on and memory_page_veto does not exist; no_bus etc. on a not_started row when the folders never
+--   started). Writer: orion-durable-runs (TICK_UPSERT_SQL).
 -- Orion's read access (orion_readonly) is a separate hand-applied file, since GRANT is not on the
 --   post-pull auto-apply allowlist: scripts/sql/2026-12-01_grant_orion_readonly_memory_page_guard.sql.
 -- Additive only.
@@ -65,5 +67,6 @@ CREATE TABLE IF NOT EXISTS memory_page_fold_tick (
     first_at    timestamptz NOT NULL,
     last_at     timestamptz NOT NULL,
     ticks       integer NOT NULL DEFAULT 1,
+    notes       text[] NOT NULL DEFAULT '{}',
     PRIMARY KEY (concept_id, local_date, decision)
 );

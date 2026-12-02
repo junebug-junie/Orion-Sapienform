@@ -14,7 +14,7 @@ Before:
 
 After:
 - The holder query filters on `cards::jsonb @> '["gpu1"]'`. It falls back to the role only when the waiting row names no card.
-- The card says "Each holder's time below is its total over all its leases." Then it either names the two holders that overlapped or says "some of one holder's own leases ran at the same time".
+- The card says "Each holder's time below is its total over all its leases." Then it either names the two holders that overlapped or says "some leases ran at the same time".
 - Service: "... messages on the channels the bus graph still holds, since the graph began counting (not all time: a channel removed by cleanup takes its count with it)."
 - Link: "... (a running total since the bus graph began counting; not all time, and not today's traffic)."
 
@@ -75,7 +75,9 @@ No Docker build. Python only, inside the existing Hub image.
 
 ## Review findings fixed
 
-- None yet. The code review runs before this PR is marked ready.
+- Finding (code review subagent, minor): the fallback text blamed one holder's own leases, but many sub-second handoffs can also push the sum past the wait.
+  - Fix: the fallback now says "some leases ran at the same time", which names no cause.
+  - Evidence: `test_a_sum_past_the_wait_says_why_even_with_no_shown_pair`. The reviewer's live `dig sky` run through PsqlDb still listed the three holders and named the overlapping pair.
 
 ## Restart required
 

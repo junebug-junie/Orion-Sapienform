@@ -340,7 +340,7 @@ def test_a_sum_past_the_wait_says_why_even_with_no_shown_pair():
         {"holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait},
         {"holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait}))
     d = _go("experience:gpu_wait:006ff733", db)
-    assert "Each holder's time below is its total over all its leases. some of one holder's own leases ran" in d.plain
+    assert "Each holder's time below is its total over all its leases. some leases ran at the same time" in d.plain
 
 
 def test_a_service_count_says_it_is_only_what_the_graph_still_holds():

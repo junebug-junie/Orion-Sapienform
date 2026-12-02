@@ -351,11 +351,11 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
                                       source="gpu_pool_events released rows inside the wait"))
         shown = held[:TOP_HOLDERS]
         if shown and sum(x[2] for x in shown) > end - start + 1:
-            # Each line is one holder's total over its leases. A pair is named only when two shown lines overlapped;
-            # otherwise the overlap is inside one holder's own leases.
+            # Each line is one holder's total over its leases. A pair is named only when two shown lines overlapped by
+            # more than 1 s; otherwise the words name no cause (one holder's own leases, or many sub-second handoffs).
             pair = _first_overlap(shown)
             why = (f"{pair[0]} and {pair[1]} held {card_words} at the same time" if pair
-                   else "some of one holder's own leases ran at the same time")
+                   else "some leases ran at the same time")
             out.plain.append(f"Each holder's time below is its total over all its leases. {why} ({card_words} serves "
                              "more than one lease at once), so the times add up to more than the wait.")
         if len(held) > TOP_HOLDERS:

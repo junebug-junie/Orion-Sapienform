@@ -38,6 +38,9 @@ VERDICT_NORMAL = frozenset({
     "no_lasting_trace",
     # personality_choice (integration patch 7a): Prime chose an option, or chose to wait; both are normal
     "chose", "declined_all",
+    # goal_episode (act consequence bets Patch 2): a want's acts landed, did not land, or could not be graded. An
+    # outcome of wanting, not breakage; the discount (in shadow) is where "failed" has an effect.
+    "completed", "failed", "void",
 })
 def severity_of(verdict: Any) -> Optional[str]:
     v = str(verdict or "").strip()

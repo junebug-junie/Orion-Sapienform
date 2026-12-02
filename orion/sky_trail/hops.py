@@ -383,6 +383,7 @@ GENERIC_OK: dict[str, str] = {
     "intention_close": _GENERIC,
     "day_letter": _GENERIC,
     "personality_choice": _GENERIC,
+    "goal_episode": _GENERIC,
     "reverie_chain": "retired kind (history rows only); generic hop",
     "expectation_verdict": "retired kind (history rows only); generic hop",
 }

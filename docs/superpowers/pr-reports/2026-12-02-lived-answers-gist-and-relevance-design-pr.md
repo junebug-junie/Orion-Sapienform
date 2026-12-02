@@ -74,7 +74,7 @@ Not applicable. Docs only.
 - Finding (self-review): gist hops could have been capped by `SELF_FIT_MAX_PER_RUN = 3`.
   - Fix: the spec states gist hops run after the fit and do not count against that cap.
   - Evidence: curiosity_investigation.py:403.
-- Orion's review: answered on the PR thread.
+- Orion's first review (6 questions): answered in spec rev 2 ("Changes in rev 2"). Baseline corrected to #4138 (5,600 chars, fair share); full answer gated to Juniper's turns via `human_chat_turn_reason`; budget redone on 30 days per served model (rev 1's 32,768-token lane was stale, `lane_budget` skip dropped); Orion's check hop and retire action added for dropped negations; backfill specified and made the default; center uses the probe's 600-message window with a fail-closed 1-15% band check; replay eval added to measure whether the block changes replies.
 
 ## Restart required
 
@@ -85,9 +85,9 @@ No restart required.
 ## Risks / concerns
 
 - Severity: medium. Concern: the probe's related test messages share words with the question text, so 19/21 is optimistic. Mitigation: the eval adds 14 related messages that avoid the question's content words, and the threshold is re-fit on question + gist before patch 3 merges.
-- Severity: medium. Concern: agent-lane window (32,768 tokens, value UNVERIFIED today) is already 93 percent used by the largest real prompt. Mitigation: `lane_budget` skip of the full answer on that lane; build PR counts prompts that would cross.
+- Severity: medium. Concern: Orion's check hop is the same model checking itself and may miss what it dropped. Mitigation: its hit rate is measured on fixed pairs (check 13); if weak, the PR says so and does not call it a guard. Orion can also retire a gist.
 - Severity: low. Concern: for about a week after the consumer patch, answers without a gist show no gist line. Mitigation: deploy the consumer patch only once 5 of 7 gists exist.
-- Issues opened: none. Issues closed: none (#4136 closes with the consumer build PR).
+- Issues opened: #4210 (motor_boot hop records no model or window). Issues closed: none (#4136 closes with the consumer build PR).
 
 ## PR link
 

@@ -1,5 +1,6 @@
-"""Which experience outcomes the Inner Sky draws as trouble. Pure: no settings, no I/O, so the page route and
-the feed eval (evals/run_inner_sky_feed_eval.py) read the one table."""
+"""Which experience outcomes the Inner Sky draws as trouble. Pure: no settings, no I/O, so the page route, the
+feed eval (services/orion-hub/evals/run_inner_sky_feed_eval.py) and the trail resolver (``dig sky`` too) read
+the one table. Moved here from services/orion-hub/scripts/inner_sky_verdicts.py so ``dig`` can import it."""
 
 from __future__ import annotations
 
@@ -48,6 +49,22 @@ def severity_of(verdict: Any) -> Optional[str]:
         if v.startswith(head):
             return sev
     return None
+
+
+def rule_of(verdict: Any) -> tuple[str, str]:
+    """(severity, the rule that fired) for a dossier's status. A verdict in no table reads normal, and the rule
+    says it is unclassified, so the reader knows it was not sorted on purpose."""
+    v = str(verdict or "").strip()
+    if not v:
+        return "normal", "no verdict on this row"
+    if v in VERDICT_SEVERITY:
+        return VERDICT_SEVERITY[v], v
+    for head, sev in VERDICT_SEVERITY_PREFIX.items():
+        if v.startswith(head):
+            return sev, head.rstrip(":") + "*"
+    if v in VERDICT_NORMAL:
+        return "normal", v
+    return "normal", f"unclassified verdict {v!r}"
 
 
 def verdict_is_classified(verdict: Any) -> bool:

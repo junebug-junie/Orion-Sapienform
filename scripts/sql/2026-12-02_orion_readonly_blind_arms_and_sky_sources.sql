@@ -17,10 +17,17 @@
 --       live 2026-12-02). Neither table is an Inner Sky source, so Orion loses no sky row.
 --       services/orion-sql-db/manual_migration_world_action_episodes_v1.sql granted this table; that grant is removed.
 --   curiosity_offer_decisions, substrate_signal_control_cells       f -> pinned with a no-op REVOKE.
+--   prediction_experiment.design                                    t -> REVOKE, no view (#4278, added 2026-12-02 late).
+--       Each night's row stores the town-hold experiment's whole on/off arm sequence (design.arms) and its seed,
+--       written before the first block. The column is not named "arm", so the first gate missed it; Orion found it
+--       and chose not to read the values. services/orion-sql-db/manual_migration_prediction_v1.sql granted it (and
+--       prediction_intervention); those two grants are removed there.
 --
 -- SKY SOURCE ROWS (#4123). Tables named in temporal_self_event.source_table that orion_readonly could not read.
 -- Searched each for an arm column (none) and for a top-level "arm" key in jsonb (checked live 2026-12-02):
 --   personality_evidence.meta          187 of 11051 rows carry the dream arm ("dream"/"control") -> view drops the key.
+--                                       307 curiosity-lane rows carry the three-arm curiosity arm one level down, at
+--                                       meta.choice_situation.curiosity_arm (#4302) -> the view drops that path too.
 --   attention_loop_outcome.features_at_close   8 of 715 rows carry the cooling-act arm ("treated") -> view drops the key.
 --   dream_day.material                  14 of 14 rows list each replay pair with its arm, ref_a, ref_b -> view without
 --                                       material.
@@ -50,6 +57,7 @@ REVOKE ALL ON public.prediction_intervention FROM orion_readonly;
 REVOKE ALL ON public.substrate_world_action_episodes FROM orion_readonly;
 REVOKE ALL ON public.curiosity_offer_decisions FROM orion_readonly;
 REVOKE ALL ON public.substrate_signal_control_cells FROM orion_readonly;
+REVOKE ALL ON public.prediction_experiment FROM orion_readonly;
 
 -- A first apply on 2026-12-02 made views of these two; settlement_state leaked the arm through one. Gone.
 DROP VIEW IF EXISTS orion_scope.prediction_intervention;
@@ -61,7 +69,7 @@ REVOKE ALL ON public.attention_loop_outcome FROM orion_readonly;
 REVOKE ALL ON public.dream_day FROM orion_readonly;
 
 CREATE OR REPLACE VIEW orion_scope.personality_evidence AS
-SELECT evidence_id, lane, source_ref, occurred_at, excerpt, disposition_id, similarity, weight_delta, meta - 'arm' AS meta, created_at
+SELECT evidence_id, lane, source_ref, occurred_at, excerpt, disposition_id, similarity, weight_delta, (meta - 'arm') #- '{choice_situation,curiosity_arm}' AS meta, created_at
 FROM public.personality_evidence;
 
 CREATE OR REPLACE VIEW orion_scope.attention_loop_outcome AS

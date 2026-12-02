@@ -15,6 +15,12 @@ live process -- naming the step in flight, the services never started, and the
 command that finishes them. An ABORT that left services unfinished is reported
 too: its own stderr may have gone to a terminal that no longer exists (SIGHUP).
 
+It also reports a post-run step that failed, or skipped, the same way on its last STUCK_RUNS lines (Orion's review of
+#4236, question 4; round 2, questions 1-2). Such steps (READONLY_VIEW, SANDBOX_SYNC, CONSULT_EXPORT, BLIND_GATE) never fail the
+run by design, so one log line each run would become wallpaper. A skip counts too, so a step that silently stops
+running is reported; only the deliberate skips in EXPECTED_SKIPS do not count. The report stops by itself once the
+step logs anything else.
+
   --mark           append a DIED line for each one, so it is reported once
                    (the rebuild script runs this at the start of every run)
   --session-start  print a Claude Code SessionStart JSON payload, or nothing
@@ -34,6 +40,16 @@ from pathlib import Path
 LINE = re.compile(r"^(?P<ts>\S+) pid=(?P<pid>\d+) head=(?P<head>\S+) (?P<rest>.*)$")
 RUN = re.compile(r"^RUN base=\S* services=(?P<services>.*?)recreate=(?P<recreate>.*)$")
 CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
+# Post-run steps that log one "<STEP> ok|applied|failed|skipped ..." line per deploy run and never fail it.
+# SANDBOX_SYNC's detached retry appends "SANDBOX_SYNC retry <verdict> ..." later; it counts as that step's next line.
+STEP = re.compile(r"^(?P<step>READONLY_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE) (?:retry )?(?P<verdict>\S+)"
+                  r"(?: reason=(?P<reason>\S+))?")
+STUCK_RUNS = 2
+STUCK_VERDICTS = ("failed", "skipped")
+# Skips that are the intended state, not a step gone quiet: an operator's kill switch (reason=disabled), a host with
+# no sql-db (circe), a sandbox retry that is already queued. no_sql_db_container is the pre-round-2 wording of the circe
+# skip, still in circe's log for up to 72 h after this change deploys; an athena container gone missing now logs failed.
+EXPECTED_SKIPS = ("disabled", "no_sql_db_on_this_host", "no_sql_db_container", "retry_already_pending")
 ABORT = re.compile(r"^ABORT reason=(?P<reason>\S+(?: rc=\d+)?) in_flight=(?P<in_flight>.*?) unfinished=(?P<unfinished>.*?) failed=")
 
 
@@ -165,6 +181,31 @@ def report(run: Run) -> str:
     )
 
 
+def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_age_hours: float = 72.0) -> list[str]:
+    """One text per step whose last `runs` lines are all "failed" (or all "skipped") with the same reason, the reason
+    not in EXPECTED_SKIPS.
+    Silent once the newest of them is older than max_age_hours (same window as the dead-run report)."""
+    seen: dict[str, list[tuple[str, str, str, str]]] = {}
+    for raw in lines:
+        m = LINE.match(raw.rstrip("\n"))
+        s = STEP.match(m["rest"]) if m else None
+        if s:
+            seen.setdefault(s["step"], []).append((m["ts"], s["verdict"], s["reason"] or "", m["rest"]))
+    out = []
+    for step, rows in seen.items():
+        tail = rows[-runs:]
+        if (len(tail) == runs and tail[-1][1] in STUCK_VERDICTS and len({(v, r) for _, v, r, _ in tail}) == 1
+                and tail[-1][2] not in EXPECTED_SKIPS):
+            ts, verdict, reason, rest = tail[-1]
+            if now is not None and _age_hours(ts, now) > max_age_hours:
+                continue
+            out.append(f"Post-pull step {step} {verdict} the same way (reason={reason or '-'}) on its last {runs} lines, "
+                       f"latest {ts}: {rest[:300]}. The step never fails the run, so nothing else reports it; it "
+                       f"needs a human (docs/agent-contract/docker-deploy.md). This report clears when the next deploy run "
+                       f"logs anything else for {step}; --mark does not clear it.")
+    return out
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     default_log = os.environ.get("ORION_REBUILD_LOG") or str(Path.home() / ".orion" / "post_pull_rebuild.log")
@@ -180,9 +221,9 @@ def main(argv=None) -> int:
         return 0
     now = time.time()
     died = died_runs(lines, now=now, max_age_hours=args.max_age_hours)
-    if not died:
+    texts = [report(r) for r in died] + stuck_steps(lines, now=now, max_age_hours=args.max_age_hours)
+    if not texts:
         return 0
-    texts = [report(r) for r in died]
     if args.session_start:
         payload = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(texts)}}
         sys.stdout.write(json.dumps(payload))

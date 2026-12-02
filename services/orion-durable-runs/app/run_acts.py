@@ -149,14 +149,17 @@ FAMILIES: dict[str, RunActFamily] = {
         "ESTIMATE, not measured (no completed runs yet, 2026-11-13)"),
     # Session threads (2026-11-15, orion/schemas/session_roundup_run.py): Orion's hourly read of the messages
     # coding sessions sent. Its OWN family, so a round-up never spends the consult family's hunger or history.
-    # Tier 2 is the design's default (config/physiology/families.yaml; Juniper may change it in review). No run
-    # has completed, so the horizon is a bound from the run's own limits: 3 attempts x 1800 s + backoff + agent-lane
-    # queue waits; 21600 s, so a slow but live turn is not expired while it still runs.
+    # Tier 2 is the design's default (config/physiology/families.yaml; Juniper may change it in review).
+    # Measured (durable_admission_runs + durable_resource_events, 2026-11-16..12-02, 155 completed runs, all on the
+    # old 1800 s attempt): first GPU grant -> completed p50 686 s, p90 2667 s, p99 8586 s, max 8989 s. The attempt
+    # is now 4320 s (2026-12-02: an hour of tool-loop time), so the tail can grow up to 2.4x; 21600 s stays above
+    # the 18000 s run deadline, so a slow but live round is not expired while it still runs. Re-measure after 7 days.
     "session_roundup": RunActFamily(
         "session_roundup", "durable.session_roundup", "ask", 21600.0,
         "artifact_produced (the durable run ends completed: Orion's questions on the held session threads "
-        "checkpointed for Hub) by 21600s after its first GPU pool grant. ESTIMATE, not measured (no completed "
-        "runs yet, 2026-11-15): 3 attempts x 1800s turn + backoff fits in 6000s; the rest is GPU queue"),
+        "checkpointed for Hub) by 21600s after its first GPU pool grant. Measured on 155 completed runs with the old "
+        "1800s attempt (2026-11-16..12-02): grant to completed p90 2667s, max 8989s; with the 4320s attempt the "
+        "bound is the 18000s run deadline plus margin, not yet re-measured"),
     # The day dream (2026-11-18, orion/schemas/dream_day.py): one sleep a night that reads the whole closed day. It
     # is a dream, so it bids and is graded as the EXISTING family dream.cycle (the spec: no new family), with its
     # own act per run (key = run_id; the sleep cycle's acts key on cycle_id). Graded by the run (pillar 5): 1 only

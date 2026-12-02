@@ -45,7 +45,6 @@ def test_views_leave_the_arm_out():
         assert f"GRANT SELECT ON orion_scope.{name} TO orion_readonly;" in BODY
         assert f"REVOKE ALL ON public.{name} FROM orion_readonly;" in BODY
     assert "material" not in _view("dream_day")
-    assert "meta - 'arm' AS meta" in _view("personality_evidence")
     assert "features_at_close - 'arm' AS features_at_close" in _view("attention_loop_outcome")
     # A view without arm still leaked it (settlement_state); these two get no view at all.
     for name in ("prediction_intervention", "substrate_world_action_episodes"):
@@ -53,33 +52,79 @@ def test_views_leave_the_arm_out():
         assert f"VIEW orion_scope.{name} AS" not in BODY
 
 
+def test_the_town_hold_plan_and_the_nested_curiosity_arm_are_closed():
+    """#4278, #4302."""
+    assert "REVOKE ALL ON public.prediction_experiment FROM orion_readonly;" in BODY
+    assert "(meta - 'arm') #- '{choice_situation,curiosity_arm}' AS meta" in _view("personality_evidence")
+    mig = (ROOT / "services/orion-sql-db/manual_migration_prediction_v1.sql").read_text()
+    grants = " ".join(_gate().granted_relations(mig))
+    assert "prediction_experiment" not in grants and "prediction_intervention" not in grants
+
+
+def test_no_grant_anywhere_opens_an_experiment_table():
+    named = _gate().named_anywhere()
+    for t in (*EXPERIMENT_TABLES, "prediction_experiment"):
+        assert f"public.{t}" not in named, t
+
+
 def test_gate_reads_every_grant_in_the_file():
     rels = _gate().granted_relations(SQL)
     assert "public.orion_metacog" in rels and "orion_scope.dream_day" in rels
-    assert not any(r.split(".")[1] in EXPERIMENT_TABLES and r.startswith("public.") for r in rels)
+    ws = _gate().granted_relations((ROOT / "scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql").read_text())
+    assert "public.journal_entries" in ws and len(ws) == 17
 
 
-def _fake(arms: list[str], default: str, flags: str):
+def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones():
+    g = _gate()
+    script = g.sweep_script([("public.t", "doc", "created_at"), ("public.u", "j", "")])
+    assert "\\echo @@public.t.doc" in script and "now() - interval '1 day'" in script
+    assert "\\echo @@public.u.j" in script and "LIMIT 5000" in script
+    assert "'\"self_inquiry\"'" in script
+    # The SQL regex is POSIX; Python's re reads this pattern the same way.
+    rx = re.compile(g.KEY_RE)
+    doc = '{"choice_situation": {"curiosity_arm": "value_order"}, "design": {"arms": ["on"]}, "alarm": 1, "warm": 2}'
+    assert sorted(m.group(1) for m in rx.finditer(doc)) == ["arms", "curiosity_arm"]
+    out = "@@public.t.doc\ncuriosity_arm|3\n@@public.prediction_reachable_forecast.fit\narm|17\n@@public.u.j\nERROR:  canceling statement due to statement timeout\n"
+    found, unswept = g.parse_sweep(out)
+    assert found == ["public.t.doc key curiosity_arm (3 rows)"] and unswept == ["public.u.j"]
+
+
+def _fake(arm_cols, default="0", readable=(), sweep=""):
     def read(q: str) -> list[str]:
         if "has_column_privilege" in q:
-            return arms
+            return list(arm_cols)
+        if "data_type IN ('json', 'jsonb')" in q:
+            return ["public.t|doc|created_at"]
         if "pg_default_acl" in q:
             return [default]
-        return [flags]
-    return read
+        return list(readable)
+    return read, (lambda _s: sweep)
+
+
+def _all_granted():
+    g = _gate()
+    return {r for f in g.GRANT_FILES for r in g.granted_relations(f.read_text())}
 
 
 def test_gate_passes_when_all_clear(capsys):
     g = _gate()
-    n = len(g.granted_relations(SQL))
-    assert g.main(_fake([], "0", "|".join(["t"] * n))) == 0
+    rel = _all_granted()
+    read, run = _fake([], readable=sorted(rel), sweep="@@public.t.doc\n")
+    assert g.main([], read, run, named=rel) == 0
+    assert g.main(["--line"], read, run, named=rel) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok unswept=0"
 
 
-def test_gate_fails_on_a_readable_arm_a_default_grant_or_a_missing_grant(capsys):
+def test_gate_fails_on_each_kind_of_problem(capsys):
     g = _gate()
-    n = len(g.granted_relations(SQL))
-    assert g.main(_fake(["public.dream_hypothesis.arm"], "0", "|".join(["t"] * n))) == 1
-    assert g.main(_fake([], "1", "|".join(["t"] * n))) == 1
-    assert g.main(_fake([], "0", "|".join(["f"] + ["t"] * (n - 1)))) == 1
-    out = capsys.readouterr().out
-    assert "public.dream_hypothesis.arm" in out and "default privilege" in out and "cannot read" in out
+    rel = _all_granted()
+    cases = {
+        "arm_column": _fake(["public.dream_hypothesis.arm"], readable=sorted(rel)),
+        "arm_key": _fake([], readable=sorted(rel), sweep="@@public.t.doc\narms|1\n"),
+        "default_grant": _fake([], default="1", readable=sorted(rel)),
+        "grant_missing": _fake([], readable=sorted(rel - {"public.orion_metacog"})),
+        "unnamed_grant": _fake([], readable=sorted(rel | {"public.secret_table"})),
+    }
+    for kind, (read, run) in cases.items():
+        assert g.main(["--line"], read, run, named=rel) == 1, kind
+        assert f"failed reason={kind}" in capsys.readouterr().out, kind

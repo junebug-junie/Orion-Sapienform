@@ -34,6 +34,7 @@ from typing import Any
 import yaml
 
 from orion.curiosity.self_inquiry import SELF_INQUIRY_PG_TABLE_NAMES
+from orion.curiosity.self_question_pool import LIVED_CONCEPT_PREFIX
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 FIELD_TOPOLOGY_PATH = _REPO_ROOT / "config" / "field" / "orion_field_topology.v1.yaml"
@@ -352,7 +353,7 @@ def lived_answers_from_history_rows(rows: Sequence[Mapping[str, Any]]) -> list[d
     out: list[dict[str, Any]] = []
     for row in rows:
         concept_id = str(row.get("concept_id") or "")
-        if not concept_id.startswith("self:lived:"):
+        if not concept_id.startswith(LIVED_CONCEPT_PREFIX):
             continue
         evidence = row.get("evidence_refs")
         if not isinstance(evidence, list):
@@ -360,7 +361,7 @@ def lived_answers_from_history_rows(rows: Sequence[Mapping[str, Any]]) -> list[d
         created = row.get("created_at")
         out.append(
             {
-                "question_id": concept_id.removeprefix("self:lived:"),
+                "question_id": concept_id.removeprefix(LIVED_CONCEPT_PREFIX),
                 "content": str(row.get("content") or ""),
                 "evidence_refs": [str(v) for v in evidence],
                 "created_at": created.isoformat() if hasattr(created, "isoformat") else str(created or ""),

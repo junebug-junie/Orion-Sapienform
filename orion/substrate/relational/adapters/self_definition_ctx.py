@@ -99,9 +99,10 @@ def lived_answer_lines(
     for answer in answers or []:
         if not isinstance(answer, dict):
             continue
-        # Second guard for the voice note: eval paths (lived_answers_from_history_rows) fill this
-        # list from every self:lived:% row with no pinned filter, and the note renders whole in
-        # WHO YOU ARE, so it never renders here as "(lived / voice)".
+        # Second guard for the voice note, which renders whole in WHO YOU ARE. The reader is not
+        # the only source of this list: a caller that sets ctx["orion_lived_answers"] itself makes
+        # apply_lived_self_to_ctx skip the reader, and model replay renders stored
+        # brief.lived_answers. Neither is filtered by the pinned set, so the guard lives here too.
         if is_voice_question(str(answer.get("question_id") or "")):
             continue
         content = str(answer.get("content") or "").strip().replace("\n", " ")

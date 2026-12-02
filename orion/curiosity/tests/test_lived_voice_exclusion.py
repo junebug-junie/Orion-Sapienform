@@ -92,11 +92,12 @@ def test_real_seed_readers_agree_with_helper() -> None:
     from orion.evals.self_sense import pinned_lived_concept_ids
     from orion.substrate.felt_state_reader import _pinned_lived_concept_ids
 
-    expected = tuple(
-        f"self:lived:{q.question_id}"
-        for q in load_seed_questions()
-        if q.pinned and q.family == "lived" and q.question_id != VOICE_QUESTION_ID
-    )
+    # The old formula, with no voice filter. While lived.voice is not in the seed, the helper
+    # must return exactly what the readers returned before it existed. The patch that seeds
+    # lived.voice changes this test on purpose.
+    seed = load_seed_questions()
+    assert VOICE_QUESTION_ID not in {q.question_id for q in seed}
+    expected = tuple(f"self:lived:{q.question_id}" for q in seed if q.pinned and q.family == "lived")
     assert expected  # the real seed pins lived questions
     assert _pinned_lived_concept_ids() == pinned_lived_concept_ids() == expected
 
@@ -110,7 +111,7 @@ def test_is_voice_question_accepts_bare_and_concept_ids() -> None:
 
 
 def test_shared_lived_renderer_drops_voice_answer() -> None:
-    """Second guard: eval paths fill the list from every self:lived:% row with no pinned filter."""
+    """Second guard: a caller-set ctx list or stored brief answers carry no pinned filter."""
     from orion.evals.self_sense import lived_answers_from_history_rows
     from orion.substrate.relational.adapters.self_definition_ctx import lived_answer_lines
 

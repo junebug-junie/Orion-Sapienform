@@ -661,7 +661,8 @@ async def lifespan(app: FastAPI):
             await rpc_bus.connect()
             rpc_health_publisher = build_rpc_health_publisher()
             rpc_health_publisher.start()
-        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver))
+        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
+                               pool_stats=_checkpoint_pool_stats)
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.

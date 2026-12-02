@@ -1592,6 +1592,29 @@ def test_one_failed_round_does_not_block_the_other(mode, monkeypatch):
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_a_failed_round_keeps_its_threads_place_in_line(mode, monkeypatch):
+    """Orion, PR #4268 r1 Q4: the fairness bound (one round per OLDER thread) holds only if a round that dies does
+    not re-stamp its threads. The line is ordered by the oldest unread session message; a failed round only
+    clears that message's round id (its created_at stays) and adds a Hub line, which is never a candidate. So
+    the failed thread goes first again in the next bucket, ahead of a thread that arrived while it was read."""
+    async def scenario(w):
+        (old,) = await _send_many(w, 1)
+        w.clock.to_next_hour()
+        (rid,) = (await w.loop.tick())["started_rounds"]
+        w.clock.advance(seconds=60)
+        (young,) = [(await send_pr(w, pr=799, session="sess-y", branch="feat/young", spec="s" * 5000))["thread"]
+                    ["thread_id"]]
+        w.durable.runs[rid] = {"status": "failed", "error": "boom"}
+        await w.loop.tick()
+        assert (await state(w, old))[0]["status"] == "held"
+        w.clock.to_next_hour()
+        tick = await w.loop.tick()
+        assert w.durable.submits[-1]["thread_ids"] == [old] and tick["left_held"] == [young]
+
+    run(mode, monkeypatch, scenario, prompt_max_chars=9300, max_concurrent=1)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_two_sizing_refusals_in_flight_cut_the_budget_once(mode, monkeypatch):
     async def scenario(w):
         await _send_many(w, 2, spec_chars=25000)

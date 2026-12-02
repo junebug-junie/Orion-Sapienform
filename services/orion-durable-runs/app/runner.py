@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -199,11 +200,35 @@ def strict_final_text(payload: dict[str, Any], verb: str) -> str:
 _VERB_TEXT_FIXED_OPTIONS = frozenset({"policy_dispatch_only", "chat_template_kwargs", "llm_route", "gpu_lease"})
 
 
+# Pool counters that only grow (psycopg_pool get_stats): their growth over one sweep is what that sweep window saw.
+_SWEEP_WINDOW_COUNTERS = ("requests_num", "requests_queued", "requests_wait_ms", "requests_errors", "usage_ms")
+
+
+def sweep_window(before: dict | None, after: dict | None, took_s: float) -> dict[str, Any]:
+    """One sweep's log fields: how long it took, the pool counters' growth over it (``*_delta``), and the pool's
+    state at its end. ``requests_queued_delta`` > 0 or ``requests_wait_ms_delta`` climbing while it ran means a call
+    waited for a CONNECTION (pool starvation); a slow read with both at 0 waited on something else (a saver lock,
+    Postgres itself). No counters (no pool yet): only the time."""
+    out: dict[str, Any] = {"took_s": round(took_s, 1)}
+    if before and after:
+        for key in _SWEEP_WINDOW_COUNTERS:
+            if key in before and key in after:
+                out[f"{key}_delta"] = int(after[key]) - int(before[key])
+        for key in ("pool_size", "pool_available", "requests_waiting"):
+            if key in after:
+                out[key] = after[key]
+    return out
+
+
 class DurableRunner:
     _corr_for_admission = staticmethod(_corr_uuid)
     def __init__(self, settings: Settings, *, bus: OrionBusAsync | None, checkpointer: Any,
-                 sweep_checkpointer: Any = None) -> None:
+                 sweep_checkpointer: Any = None, pool_stats: Callable[[], dict | None] | None = None) -> None:
         self._settings = settings
+        # The checkpointer pool's counters (psycopg_pool get_stats: totals since start). Each sweep logs how much
+        # they grew during it (durable_run_sweep_window), so "a read waited for a connection while the sweep ran"
+        # is a per-window number, not an all-time total that can never read calm (Orion, PR #4268 r1 Q2).
+        self._pool_stats = pool_stats
         self._bus = bus
         self._checkpointer = checkpointer
         # The resume sweep's full listing (`unfinished_threads`) runs on its own saver over the same connection
@@ -1042,12 +1067,24 @@ class DurableRunner:
                 break
             except asyncio.TimeoutError:
                 pass
+            before = self._pool_snapshot()
+            started = time.monotonic()
             try:
                 counts = await self.resume_unfinished()
                 if counts["resumed"] or counts["abandoned"]:
                     logger.info("durable_run_sweep %s", counts)
             except Exception:  # noqa: BLE001
                 logger.exception("durable_run_sweep_failed")
+            logger.info("durable_run_sweep_window %s", sweep_window(before, self._pool_snapshot(),
+                                                                    time.monotonic() - started))
+
+    def _pool_snapshot(self) -> dict | None:
+        if self._pool_stats is None:
+            return None
+        try:
+            return self._pool_stats()
+        except Exception:  # noqa: BLE001 -- a counter never fails the sweep
+            return None
 
     @property
     def active_run_ids(self) -> list[str]:

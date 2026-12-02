@@ -142,3 +142,43 @@ def test_main_builds_a_separate_saver_on_the_same_pool() -> None:
     assert sweep.lock is not saver.lock        # its own lock: the point of the change
     assert sweep.serde is saver.serde
     assert main_mod._sweep_saver(object()) is None   # a test double without a pool: the runner keeps one saver
+
+
+def test_each_sweep_logs_its_own_window_of_pool_counters(monkeypatch, caplog) -> None:
+    """Orion, PR #4268 r1 Q2: get_stats() counts since start, so its totals never read "calm right now". Each sweep
+    logs the counters' GROWTH over its own window: queued/wait_ms deltas > 0 mean a call waited for a connection
+    while the sweep ran (starvation); a slow read with both at 0 waited on something else."""
+    import logging
+
+    from app.runner import sweep_window
+
+    snaps = iter([
+        {"requests_num": 100, "requests_queued": 3, "requests_wait_ms": 900, "pool_size": 8, "pool_available": 6,
+         "requests_waiting": 0},
+        {"requests_num": 140, "requests_queued": 7, "requests_wait_ms": 41900, "pool_size": 8, "pool_available": 0,
+         "requests_waiting": 2},
+    ])
+
+    async def scenario():
+        main = _LockedSaver()
+        await _seed(main, ["run-a"])
+        runner = _runner(monkeypatch, main)
+        runner._pool_stats = lambda: next(snaps)
+        monkeypatch.setattr(runner._settings, "resume_sweep_sec", 0.01)
+        stop = asyncio.Event()
+
+        async def resume_then_stop():
+            stop.set()
+            return {"resumed": 0, "abandoned": 0, "active": 0}
+
+        runner.resume_unfinished = resume_then_stop
+        await asyncio.wait_for(runner.sweep_forever(stop), timeout=5.0)
+
+    with caplog.at_level(logging.INFO, logger="orion-durable-runs.runner"):
+        asyncio.run(scenario())
+    line = next(r.getMessage() for r in caplog.records if r.getMessage().startswith("durable_run_sweep_window"))
+    assert "'requests_queued_delta': 4" in line and "'requests_wait_ms_delta': 41000" in line
+    assert "'requests_num_delta': 40" in line and "'requests_waiting': 2" in line and "'pool_available': 0" in line
+    # No pool yet (or a counter read that failed): only the time, never a made-up zero.
+    assert sweep_window(None, None, 2.04) == {"took_s": 2.0}
+    assert sweep_window({"requests_wait_ms": 5}, None, 1.0) == {"took_s": 1.0}

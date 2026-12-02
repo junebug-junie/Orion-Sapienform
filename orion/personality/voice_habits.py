@@ -11,26 +11,30 @@ Built habits are listed in ``HABITS``. Today that is one habit:
 
 The spec also proposes ``affirm_opener`` and ``retelling``. Both need a fixed word set, and word
 sets are a repo-banned exception that needs Juniper's yes. That yes was not given (2026-12-02),
-so neither is built. Adding one later is one new ``HabitSpec`` entry in ``HABITS`` (plus its
-frozen-tuple hash test and its own labeled precision/recall check). Every caller iterates
-``HABITS`` / ``HABIT_NAMES``, so nothing else changes.
+so neither is built. Adding one later is one new ``HabitSpec`` entry in ``HABITS``, a
+frozen-tuple hash test for its word set, and its own blind labeling round
+(``check_voice_habit_labels.py ... --habits <name>``), which is scored and committed per habit
+without touching the other habits' records. Every caller iterates ``HABITS`` / ``HABIT_NAMES``.
 
 A habit reaches Orion only after it clears the detector quality bar on hand labels made blind
-(precision >= 0.8 and recall >= 0.6). The result is committed in ``voice_habits_quality.json``
-(sample hash and confusion counts only, no reply text); ``cleared_habit_names()`` reads it.
+(precision >= 0.8 and recall >= 0.6, on at least 60 labels). The result is committed in
+``voice_habits_quality.json`` (sample hash and confusion counts only, no reply text);
+``cleared_habit_names()`` reads it, and a record stops clearing when the detector or the
+definition changes after the check.
 
 Pure and I/O-free except ``load_quality``, which reads that one committed JSON file.
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from orion.personality.tone_dials import measure_tone_dials
+from orion.personality.tone_dials import _CONTRAST_NOT_RE, ToneDials, measure_tone_dials
 
 # The cut the mirror counts: Orion's Hub replies longer than this many characters (raw length,
 # code included, matching ``length(response) > 200`` in SQL). Juniper kept 200 on 2026-12-02,
@@ -40,15 +44,18 @@ MIN_REPLY_CHARS = 200
 # Detector quality bar (spec "Detector quality bar").
 MIN_PRECISION = 0.8
 MIN_RECALL = 0.6
+# A habit clears only on at least this many labeled replies (the spec's 60-reply sample).
+MIN_LABELED = 60
 
 QUALITY_PATH = Path(__file__).with_name("voice_habits_quality.json")
 
 
-def _contrast_not(reply: str) -> Optional[bool]:
-    dials = measure_tone_dials(reply)
-    if dials is None:
-        return None
+def _contrast_not(reply: str, dials: ToneDials) -> bool:
     return dials.contrast_not_count > 0
+
+
+def _fingerprint(*parts: str) -> str:
+    return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
 
 
 @dataclass(frozen=True)
@@ -57,13 +64,18 @@ class HabitSpec:
 
     ``definition`` is the plain-word definition a blind labeler gets (and nothing else).
     ``readout_label`` is how the readout names the habit to Orion, in plain words.
-    ``detect`` returns True / False, or None when the reply has nothing to measure.
+    ``detect`` gets the reply and its tone dials (never None) and returns True / False.
+    ``fingerprint`` changes whenever the detector's behavior can change (for contrast_not: the
+    tone_dials pattern and flags). A committed quality record clears the habit only while its
+    fingerprint and definition hash match the code, so editing the detector un-clears it until
+    it is checked again.
     """
 
     name: str
     definition: str
     readout_label: str
-    detect: Callable[[str], Optional[bool]]
+    detect: Callable[[str, ToneDials], bool]
+    fingerprint: str
 
 
 HABITS: tuple[HabitSpec, ...] = (
@@ -78,6 +90,9 @@ HABITS: tuple[HabitSpec, ...] = (
         ),
         readout_label="set one thing against another with \", not X\"",
         detect=_contrast_not,
+        fingerprint=_fingerprint(
+            "contrast_not", "v1", _CONTRAST_NOT_RE.pattern, str(int(_CONTRAST_NOT_RE.flags))
+        ),
     ),
 )
 
@@ -99,7 +114,8 @@ class VoiceHabits:
 
 def measure_voice_habits(reply: str) -> VoiceHabits | None:
     """The built habits of one reply, or None when the reply has nothing to measure (empty, only
-    code). Never raises on any ``str``."""
+    code: ``measure_tone_dials`` returns None). That rule is shared by every habit, so all habits
+    count over the same replies. A detector always answers for a measurable reply. Never raises."""
     if not isinstance(reply, str):
         return None
     dials = measure_tone_dials(reply)
@@ -108,12 +124,9 @@ def measure_voice_habits(reply: str) -> VoiceHabits | None:
     hits: dict[str, bool] = {}
     for spec in HABITS:
         try:
-            value = spec.detect(reply)
+            hits[spec.name] = bool(spec.detect(reply, dials))
         except Exception:  # pragma: no cover -- a detector must never break a caller
-            value = None
-        if value is None:
             return None
-        hits[spec.name] = bool(value)
     return VoiceHabits(
         hits=MappingProxyType(hits),
         word_count=dials.word_count,
@@ -231,31 +244,56 @@ def load_quality(path: Path | None = None) -> dict[str, Any]:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def cleared_habit_names(quality: Mapping[str, Any] | None = None) -> tuple[str, ...]:
-    """Built habits whose committed confusion counts clear the bar, in ``HABITS`` order.
+def definition_sha(names: Iterable[str]) -> str:
+    """SHA-256 of the definitions a labeler was given for one labeling round (these habits)."""
+    blob = json.dumps({n: HABITS_BY_NAME[n].definition for n in names}, sort_keys=True)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
-    The pass is recomputed from the counts, never read from a stored flag, so an edited
-    ``passes: true`` cannot clear a habit. A habit with no record does not clear."""
+
+def _counts(record: Mapping[str, Any]) -> Optional[Confusion]:
+    try:
+        values = [record[k] for k in ("tp", "fp", "fn", "tn")]
+    except (KeyError, TypeError):
+        return None
+    if not all(isinstance(v, int) and not isinstance(v, bool) and v >= 0 for v in values):
+        return None
+    return Confusion(*values)
+
+
+def habit_clears(name: str, record: Mapping[str, Any] | None) -> bool:
+    """Whether one habit's committed record clears it today. All must hold:
+
+    - the counts are non-negative integers over at least ``MIN_LABELED`` labeled replies;
+    - precision and recall, recomputed from the counts (never a stored flag), clear the bar;
+    - the record's ``detector_fingerprint`` matches the code's detector now;
+    - the record's ``definition_sha256`` (what the labeler was given, over ``labeled_habits``)
+      matches the definitions in the code now."""
+    spec = HABITS_BY_NAME.get(name)
+    if spec is None or not record:
+        return False
+    c = _counts(record)
+    if c is None or c.tp + c.fp + c.fn + c.tn < MIN_LABELED or not c.passes():
+        return False
+    if record.get("detector_fingerprint") != spec.fingerprint:
+        return False
+    labeled = record.get("labeled_habits")
+    if not isinstance(labeled, list) or name not in labeled or any(n not in HABITS_BY_NAME for n in labeled):
+        return False
+    return record.get("definition_sha256") == definition_sha(labeled)
+
+
+def cleared_habit_names(quality: Mapping[str, Any] | None = None) -> tuple[str, ...]:
+    """Built habits whose committed record clears them (``habit_clears``), in ``HABITS`` order."""
     record = load_quality() if quality is None else quality
     habits = (record or {}).get("habits") or {}
-    out: list[str] = []
-    for name in HABIT_NAMES:
-        counts = habits.get(name) or {}
-        try:
-            c = Confusion(
-                tp=int(counts["tp"]), fp=int(counts["fp"]), fn=int(counts["fn"]), tn=int(counts["tn"])
-            )
-        except (KeyError, TypeError, ValueError):
-            continue
-        if c.passes():
-            out.append(name)
-    return tuple(out)
+    return tuple(name for name in HABIT_NAMES if habit_clears(name, habits.get(name)))
 
 
 __all__ = [
     "HABITS",
     "HABIT_NAMES",
     "HABITS_BY_NAME",
+    "MIN_LABELED",
     "MIN_PRECISION",
     "MIN_RECALL",
     "MIN_REPLY_CHARS",
@@ -265,6 +303,8 @@ __all__ = [
     "VoiceRates",
     "cleared_habit_names",
     "confusion",
+    "definition_sha",
+    "habit_clears",
     "load_quality",
     "measure_voice_habits",
     "voice_rates",

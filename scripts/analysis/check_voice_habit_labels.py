@@ -16,7 +16,17 @@ Steps, in order (each refuses to run out of order):
                run on this sample is recorded. Also writes Juniper's spot-check list.
 4. ``check``   runs the detector on the sample, records the first run time, refuses labels
                finished after that time, and prints the confusion counts. ``--write-quality``
-               writes the committed record (sample hash and counts only).
+               merges the result, per habit, into the committed record (sample hash and counts
+               only); other habits' records are kept.
+5. ``spot-check`` records Juniper's verdict on the 10 least certain labels (``--agree-all`` or
+               ``--disagree 3,7``). Her corrections flip those labels at the next ``check``. She
+               never sees detector output, so her verdict may come after a detector run.
+
+One labeling round covers the habits named with ``--habits`` (default: every built habit). A later
+habit gets its own sample and round; ``check --habits <new>`` then scores only that habit.
+
+The order rule covers this script only: a detector run elsewhere (a REPL, the weekly baseline
+script) is not recorded. The sample seed is committed, and the baseline script prints totals only.
 
 Private files (host only, never the repo) live under ``~/.orion/evals/voice_mirror/``:
 ``samples/<hash>.json`` (ids, rule, seed), ``labels/<hash>.jsonl`` (ids, labels, certainty),
@@ -51,12 +61,13 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from orion.personality.voice_habits import (  # noqa: E402
-    HABITS,
     HABIT_NAMES,
+    HABITS_BY_NAME,
     MIN_PRECISION,
     MIN_RECALL,
     MIN_REPLY_CHARS,
     confusion,
+    definition_sha,
     measure_voice_habits,
 )
 
@@ -84,16 +95,28 @@ WHERE source = 'hub_orion'
 ORDER BY correlation_id, created_at DESC
 """
 
+# Same row rule as SQL_CANDIDATES (newest long row inside the window), so the labeler and the
+# detector read exactly the row the sample picked.
 SQL_TEXT = """
 SELECT DISTINCT ON (correlation_id) correlation_id, response
 FROM chat_history_log
 WHERE source = 'hub_orion' AND correlation_id = ANY(%s)
+  AND length(response) > %s
+  AND created_at >= %s::timestamptz AND created_at < %s::timestamptz
 ORDER BY correlation_id, created_at DESC
 """
 
 
+def _inside_git_tree(path: Path) -> bool:
+    p = path.resolve()
+    return any((parent / ".git").exists() for parent in [p, *p.parents])
+
+
 def eval_root() -> Path:
-    return Path(os.environ.get("ORION_EVALS_DIR") or (Path.home() / ".orion" / "evals")) / "voice_mirror"
+    root = Path(os.environ.get("ORION_EVALS_DIR") or (Path.home() / ".orion" / "evals")) / "voice_mirror"
+    if _inside_git_tree(root):
+        raise SystemExit(f"refused: {root} is inside a git tree; private files never go in a repo")
+    return root
 
 
 def _dsn() -> str:
@@ -116,9 +139,12 @@ def sample_hash(ids: Iterable[str]) -> str:
     return hashlib.sha256("\n".join(sorted(set(ids))).encode("utf-8")).hexdigest()
 
 
-def definitions_sha() -> str:
-    blob = json.dumps({h.name: h.definition for h in HABITS}, sort_keys=True)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+def parse_habits(raw: Optional[str]) -> List[str]:
+    names = [n.strip() for n in (raw or ",".join(HABIT_NAMES)).split(",") if n.strip()]
+    unknown = [n for n in names if n not in HABITS_BY_NAME]
+    if unknown or not names:
+        raise SystemExit(f"unknown habits {unknown}; built: {list(HABIT_NAMES)}")
+    return names
 
 
 def _week(ts: Any) -> date:
@@ -147,9 +173,11 @@ def select_sample(candidates: Sequence[Mapping[str, Any]], *, n: int, seed: int)
     return picked
 
 
-def validate_labels(raw: Any, sample_ids: Sequence[str]) -> List[Dict[str, Any]]:
-    """Labels must cover exactly the sample, give a bool per built habit and a certainty in [0, 1]
-    per habit, and hold no free text over MAX_LABEL_TEXT characters. Returns normalized rows."""
+def validate_labels(
+    raw: Any, sample_ids: Sequence[str], habits: Sequence[str] = HABIT_NAMES
+) -> List[Dict[str, Any]]:
+    """Labels must cover exactly the sample, give a bool and a certainty in [0, 1] per habit of
+    this round, and hold no free text over MAX_LABEL_TEXT characters. Returns normalized rows."""
     if not isinstance(raw, list):
         raise ValueError("labels must be a JSON list")
     want = set(sample_ids)
@@ -165,7 +193,7 @@ def validate_labels(raw: Any, sample_ids: Sequence[str]) -> List[Dict[str, Any]]
             raise ValueError(f"two labels for one id: {cid[:12]}")
         seen.add(cid)
         row: Dict[str, Any] = {"correlation_id": cid}
-        for name in HABIT_NAMES:
+        for name in habits:
             value = item.get(name)
             if not isinstance(value, bool):
                 raise ValueError(f"{cid[:12]}: {name} must be true or false")
@@ -184,13 +212,16 @@ def validate_labels(raw: Any, sample_ids: Sequence[str]) -> List[Dict[str, Any]]
     return sorted(out, key=lambda r: r["correlation_id"])
 
 
-def least_certain(labels: Sequence[Mapping[str, Any]], k: int = SPOT_CHECK_N) -> List[Dict[str, Any]]:
+def least_certain(
+    labels: Sequence[Mapping[str, Any]], k: int = SPOT_CHECK_N, habits: Sequence[str] = HABIT_NAMES
+) -> List[Dict[str, Any]]:
     """The k (id, habit) labels with the lowest certainty; ties broken by id. Pure."""
     items = [
         {"correlation_id": r["correlation_id"], "habit": name, "label": r[name],
          "certainty": r[f"{name}_certainty"]}
         for r in labels
-        for name in HABIT_NAMES
+        for name in habits
+        if name in r
     ]
     return sorted(items, key=lambda x: (x["certainty"], x["correlation_id"], x["habit"]))[:k]
 
@@ -201,44 +232,75 @@ def labels_frozen_before(finished_at: str, first_detector_run: Optional[str]) ->
     return datetime.fromisoformat(finished_at) < datetime.fromisoformat(first_detector_run)
 
 
-def quality_record(
+def apply_spot_check(
+    labels: Sequence[Mapping[str, Any]], spot: Optional[Mapping[str, Any]]
+) -> List[Dict[str, Any]]:
+    """Flip the labels Juniper disagreed with. Pure."""
+    out = [dict(r) for r in labels]
+    if not spot:
+        return out
+    flips = {(d["correlation_id"], d["habit"]) for d in spot.get("disagreed") or []}
+    for row in out:
+        for cid, habit in flips:
+            if row["correlation_id"] == cid and habit in row:
+                row[habit] = not row[habit]
+    return out
+
+
+def spot_check_summary(spot: Optional[Mapping[str, Any]]) -> str:
+    if not spot:
+        return "pending"
+    n = len(spot.get("disagreed") or [])
+    return f"agreed {spot['n'] - n} of {spot['n']}" + (f", {n} corrected" if n else "")
+
+
+def habit_records(
     *,
+    habits: Sequence[str],
     sample: Mapping[str, Any],
     labels_meta: Mapping[str, Any],
     labels: Sequence[Mapping[str, Any]],
     detected: Mapping[str, Mapping[str, bool]],
     host: str,
-) -> Dict[str, Any]:
-    """The committed record: rule, seed, sample hash, and per habit the four counts. No text."""
-    habits: Dict[str, Any] = {}
-    skipped = 0
-    for name in HABIT_NAMES:
-        pairs = []
-        for row in labels:
-            det = detected.get(row["correlation_id"])
-            if det is None:
-                continue
-            pairs.append((bool(row[name]), bool(det[name])))
-        habits[name] = confusion(pairs).as_dict()
+    spot: Optional[Mapping[str, Any]] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Per habit: the four counts plus what they were measured against. No text. Pure."""
+    labels = apply_spot_check(labels, spot)
     skipped = sum(1 for row in labels if detected.get(row["correlation_id"]) is None)
-    return {
-        "bar": {"precision": MIN_PRECISION, "recall": MIN_RECALL},
-        "sample": {
-            "rule": sample["rule"],
-            "seed": sample["seed"],
-            "n": len(sample["ids"]),
-            "sample_sha256": sample["sample_hash"],
-            "definitions_sha256": labels_meta.get("definitions_sha256"),
-        },
-        "labels": {
-            "labeler": labels_meta.get("labeler"),
-            "finished_at": labels_meta.get("finished_at"),
-            "juniper_spot_check": labels_meta.get("juniper_spot_check", "pending"),
-        },
-        "checked_on_host": host,
-        "unmeasurable_or_missing": skipped,
-        "habits": habits,
-    }
+    out: Dict[str, Dict[str, Any]] = {}
+    for name in habits:
+        pairs = [
+            (bool(row[name]), bool(detected[row["correlation_id"]][name]))
+            for row in labels
+            if detected.get(row["correlation_id"]) is not None
+        ]
+        out[name] = {
+            **confusion(pairs).as_dict(),
+            "detector_fingerprint": HABITS_BY_NAME[name].fingerprint,
+            "labeled_habits": list(labels_meta.get("habits") or habits),
+            "definition_sha256": labels_meta.get("definitions_sha256"),
+            "sample": {
+                "rule": sample["rule"],
+                "seed": sample["seed"],
+                "n": len(sample["ids"]),
+                "sample_sha256": sample["sample_hash"],
+            },
+            "labels": {
+                "labeler": labels_meta.get("labeler"),
+                "finished_at": labels_meta.get("finished_at"),
+                "juniper_spot_check": spot_check_summary(spot),
+            },
+            "checked_on_host": host,
+            "unmeasurable_or_missing": skipped,
+        }
+    return out
+
+
+def merge_quality(existing: Mapping[str, Any], records: Mapping[str, Mapping[str, Any]]) -> Dict[str, Any]:
+    """Replace only the given habits' records; keep every other habit's. Pure."""
+    habits = dict((existing or {}).get("habits") or {})
+    habits.update(records)
+    return {"bar": {"precision": MIN_PRECISION, "recall": MIN_RECALL}, "habits": dict(sorted(habits.items()))}
 
 
 # ------------------------------------------------------------------- file I/O
@@ -275,7 +337,19 @@ def load_labels(h: str) -> tuple[Dict[str, Any], List[Dict[str, Any]]]:
     if not p.exists():
         raise SystemExit(f"no frozen labels for {h[:12]}; run `freeze` first")
     lines = [json.loads(ln) for ln in p.read_text(encoding="utf-8").splitlines() if ln.strip()]
-    return lines[0], lines[1:]
+    meta, rows = lines[0], lines[1:]
+    if not meta.get("habits"):  # rounds frozen before the field existed: the habits labeled
+        meta["habits"] = [n for n in HABIT_NAMES if rows and n in rows[0]]
+    return meta, rows
+
+
+def _spot_path(h: str) -> Path:
+    return eval_root() / "labels" / f"{h}.spot.json"
+
+
+def load_spot(h: str) -> Optional[Dict[str, Any]]:
+    p = _spot_path(h)
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
 def first_detector_run(h: str) -> Optional[str]:
@@ -319,10 +393,10 @@ def _fetch(conn, sql: str, params: Sequence[Any]) -> List[Dict[str, Any]]:
         return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
-def _texts(ids: Sequence[str]) -> Dict[str, str]:
+def _texts(ids: Sequence[str], since: str = SAMPLE_SINCE, until: str = SAMPLE_UNTIL) -> Dict[str, str]:
     conn = _connect()
     try:
-        rows = _fetch(conn, SQL_TEXT, (list(ids),))
+        rows = _fetch(conn, SQL_TEXT, (list(ids), MIN_REPLY_CHARS, since, until))
     finally:
         conn.close()
     return {str(r["correlation_id"]): str(r["response"] or "") for r in rows}
@@ -337,7 +411,8 @@ def cmd_sample(args) -> int:
     ids = select_sample(rows, n=args.n, seed=args.seed)
     h = sample_hash(ids)
     rule = SAMPLE_RULE.format(min_chars=MIN_REPLY_CHARS, since=args.since, until=args.until)
-    rec = {"sample_hash": h, "rule": rule, "seed": args.seed, "ids": ids, "created_at": _now().isoformat()}
+    rec = {"sample_hash": h, "rule": rule, "seed": args.seed, "ids": ids, "since": args.since,
+           "until": args.until, "created_at": _now().isoformat()}
     if _sample_path(h).exists():
         print(f"sample {h} already stored (same ids); not rewritten")
     else:
@@ -348,17 +423,32 @@ def cmd_sample(args) -> int:
     return 0
 
 
+def _sample_window(sample: Mapping[str, Any]) -> tuple[str, str]:
+    return str(sample.get("since") or SAMPLE_SINCE), str(sample.get("until") or SAMPLE_UNTIL)
+
+
+def parse_part(raw: str, n_ids: int) -> tuple[int, int]:
+    try:
+        part, parts = (int(x) for x in raw.split("/"))
+    except ValueError:
+        raise SystemExit(f"--part must look like k/N, got {raw!r}")
+    if not 1 <= part <= parts or parts > max(1, n_ids):
+        raise SystemExit(f"--part {raw}: need 1 <= k <= N <= {n_ids}")
+    return part, parts
+
+
 def cmd_show(args) -> int:
     """For the blind labeler: definitions, then the replies of one part. No detector output."""
     sample = load_sample(args.sample_hash)
+    habits = parse_habits(args.habits)
     ids = list(sample["ids"])
-    part, parts = (int(x) for x in args.part.split("/"))
+    part, parts = parse_part(args.part, len(ids))
     size = -(-len(ids) // parts)
     chunk = ids[(part - 1) * size: part * size]
-    texts = _texts(chunk)
+    texts = _texts(chunk, *_sample_window(sample))
     print("HABIT DEFINITIONS (label each reply for each habit, true or false, with a certainty 0-1):")
-    for h in HABITS:
-        print(f"- {h.name}: {h.definition}")
+    for name in habits:
+        print(f"- {name}: {HABITS_BY_NAME[name].definition}")
     print("")
     for i, cid in enumerate(chunk, start=(part - 1) * size + 1):
         print(f"===== reply {i} of {len(ids)}  correlation_id={cid} =====")
@@ -368,7 +458,6 @@ def cmd_show(args) -> int:
 
 
 def _spot_check_markdown(h: str, items: Sequence[Mapping[str, Any]], texts: Mapping[str, str]) -> str:
-    defs = {s.name: s.definition for s in HABITS}
     out = [
         "# Voice mirror: your spot check of the blind labels",
         "",
@@ -385,7 +474,7 @@ def _spot_check_markdown(h: str, items: Sequence[Mapping[str, Any]], texts: Mapp
         out += [
             f"## {i}. The labeler says this reply {verdict} (certainty {it['certainty']:.2f})",
             "",
-            f"Habit: {it['habit']}. {defs[it['habit']]}",
+            f"Habit: {it['habit']}. {HABITS_BY_NAME[it['habit']].definition}",
             "",
             f"correlation_id `{it['correlation_id']}`",
             "",
@@ -402,60 +491,100 @@ def _spot_check_markdown(h: str, items: Sequence[Mapping[str, Any]], texts: Mapp
 def cmd_freeze(args) -> int:
     h = args.sample_hash
     sample = load_sample(h)
+    habits = parse_habits(args.habits)
+    labels_path = Path(args.labels)
+    if _inside_git_tree(labels_path):
+        raise SystemExit(f"refused: {labels_path} is inside a git tree; keep the labeler's file private")
     if first_detector_run(h):
         raise SystemExit(f"refused: a detector run on sample {h[:12]} is already recorded")
     if _labels_path(h).exists():
         raise SystemExit(f"refused: labels for {h[:12]} are already frozen")
-    raw = json.loads(Path(args.labels).read_text(encoding="utf-8"))
-    labels = validate_labels(raw, sample["ids"])
+    raw = json.loads(labels_path.read_text(encoding="utf-8"))
+    labels = validate_labels(raw, sample["ids"], habits)
     meta = {
         "sample_hash": h,
+        "habits": habits,
         "labeler": args.labeler,
         "finished_at": _now().isoformat(),
-        "definitions_sha256": definitions_sha(),
-        "juniper_spot_check": "pending",
+        "definitions_sha256": definition_sha(habits),
     }
     body = "\n".join(json.dumps(r, sort_keys=True) for r in [meta, *labels]) + "\n"
     _write_private(_labels_path(h), body)
-    items = least_certain(labels)
-    texts = _texts([it["correlation_id"] for it in items])
+    items = least_certain(labels, habits=habits)
+    texts = _texts([it["correlation_id"] for it in items], *_sample_window(sample))
     spot = eval_root() / f"spot_check_{h[:16]}.md"
     _write_private(spot, _spot_check_markdown(h, items, texts))
-    positives = {name: sum(1 for r in labels if r[name]) for name in HABIT_NAMES}
+    positives = {name: sum(1 for r in labels if r[name]) for name in habits}
     print(f"frozen {len(labels)} labels for {h[:12]} at {meta['finished_at']}; positives={positives}")
     print(f"spot-check list for Juniper: {spot}")
     return 0
 
 
-def cmd_check(args) -> int:
+def cmd_spot_check(args) -> int:
+    """Juniper's verdict on the spot-check list (numbered 1..10 as in the markdown file)."""
     h = args.sample_hash
+    meta, labels = load_labels(h)
+    items = least_certain(labels, habits=meta["habits"])
+    if args.agree_all == bool(args.disagree):
+        raise SystemExit("give exactly one of --agree-all or --disagree 3,7")
+    picked = [int(x) for x in (args.disagree or "").split(",") if x.strip()]
+    if any(not 1 <= i <= len(items) for i in picked):
+        raise SystemExit(f"--disagree numbers must be 1..{len(items)}")
+    rec = {
+        "sample_hash": h,
+        "n": len(items),
+        "disagreed": [{"correlation_id": items[i - 1]["correlation_id"], "habit": items[i - 1]["habit"]} for i in picked],
+        "recorded_at": _now().isoformat(),
+        "by": "juniper",
+    }
+    _write_private(_spot_path(h), json.dumps(rec, indent=1))
+    print(f"spot check recorded: {spot_check_summary(rec)}; re-run `check` to apply it")
+    return 0
+
+
+def score(h: str, habits: Sequence[str], *, host: str, record_run: bool = True) -> Dict[str, Dict[str, Any]]:
+    """Run the detector on the sample and return per-habit records. With ``record_run`` the first
+    detector run is recorded, and labels finished after it are refused."""
     sample = load_sample(h)
     meta, labels = load_labels(h)
-    first = record_detector_run(h, _now().isoformat())
-    if not labels_frozen_before(meta["finished_at"], first):
-        raise SystemExit(
-            f"refused: labels finished {meta['finished_at']} after the first detector run {first}"
-        )
-    texts = _texts(sample["ids"])
+    missing = [n for n in habits if n not in meta["habits"]]
+    if missing:
+        raise SystemExit(f"refused: sample {h[:12]} was not labeled for {missing}")
+    if meta.get("definitions_sha256") != definition_sha(meta["habits"]):
+        raise SystemExit("refused: the habit definitions changed since these labels were made")
+    if record_run:
+        first = record_detector_run(h, _now().isoformat())
+        if not labels_frozen_before(meta["finished_at"], first):
+            raise SystemExit(f"refused: labels finished {meta['finished_at']} after the first detector run {first}")
+    texts = _texts(sample["ids"], *_sample_window(sample))
     detected: Dict[str, Dict[str, bool]] = {}
     for cid in sample["ids"]:
-        habits = measure_voice_habits(texts.get(cid, ""))
-        if habits is not None:
-            detected[cid] = {name: habits[name] for name in HABIT_NAMES}
-    rec = quality_record(
-        sample=sample, labels_meta=meta, labels=labels, detected=detected, host=args.host
+        found = measure_voice_habits(texts.get(cid, ""))
+        if found is not None:
+            detected[cid] = {name: found[name] for name in habits}
+    return habit_records(
+        habits=habits, sample=sample, labels_meta=meta, labels=labels, detected=detected,
+        host=host, spot=load_spot(h),
     )
-    print(f"sample_sha256={h} n={rec['sample']['n']} unmeasurable_or_missing={rec['unmeasurable_or_missing']}")
-    print(f"labels: {meta.get('labeler')} finished {meta.get('finished_at')}; first detector run {first}")
-    for name, c in rec["habits"].items():
+
+
+def cmd_check(args) -> int:
+    h = args.sample_hash
+    habits = parse_habits(args.habits)
+    _, _ = load_labels(h)  # refuse before recording a detector run when nothing is frozen
+    records = score(h, habits, host=args.host)
+    for name, c in records.items():
         print(
-            f"{name}: tp={c['tp']} fp={c['fp']} fn={c['fn']} tn={c['tn']} "
-            f"precision={c['precision']} recall={c['recall']} "
+            f"{name}: sample={h[:12]} n={c['sample']['n']} unmeasurable_or_missing={c['unmeasurable_or_missing']} "
+            f"tp={c['tp']} fp={c['fp']} fn={c['fn']} tn={c['tn']} "
+            f"precision={c['precision']} recall={c['recall']} spot_check={c['labels']['juniper_spot_check']} "
             f"{'PASS' if c['passes'] else 'FAIL'} (bar p>={MIN_PRECISION} r>={MIN_RECALL})"
         )
     if args.write_quality:
-        Path(args.write_quality).write_text(json.dumps(rec, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(f"wrote {args.write_quality}")
+        out = Path(args.write_quality)
+        existing = json.loads(out.read_text(encoding="utf-8")) if out.exists() else {}
+        out.write_text(json.dumps(merge_quality(existing, records), indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(f"wrote {out} (habits updated: {', '.join(records)})")
     return 0
 
 
@@ -471,15 +600,23 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     sh = sub.add_parser("show")
     sh.add_argument("sample_hash")
     sh.add_argument("--part", default="1/1", help="k/N: show the k-th of N equal parts")
+    sh.add_argument("--habits", help="comma-separated; default every built habit")
     sh.set_defaults(fn=cmd_show)
     f = sub.add_parser("freeze")
     f.add_argument("sample_hash")
     f.add_argument("--labels", required=True)
     f.add_argument("--labeler", default="blind agent session (definitions only)")
+    f.add_argument("--habits", help="comma-separated; default every built habit")
     f.set_defaults(fn=cmd_freeze)
+    sp = sub.add_parser("spot-check")
+    sp.add_argument("sample_hash")
+    sp.add_argument("--agree-all", action="store_true")
+    sp.add_argument("--disagree", help="comma-separated item numbers from the spot-check file")
+    sp.set_defaults(fn=cmd_spot_check)
     c = sub.add_parser("check")
     c.add_argument("sample_hash")
     c.add_argument("--write-quality")
+    c.add_argument("--habits", help="comma-separated; default every built habit")
     c.add_argument("--host", default=os.uname().nodename)
     c.set_defaults(fn=cmd_check)
     args = ap.parse_args(argv)

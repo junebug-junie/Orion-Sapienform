@@ -178,11 +178,11 @@ def test_voice_habits_by_week_filters_dedupes_and_splits_by_model():
     long_contrast = "That is a choice, not a rule. " * 10  # > 200 chars
     long_plain = "The cache was cold after the restart today. " * 6
     rows = [
-        {"correlation_id": "a", "source": "hub_orion", "response": long_contrast,
-         "created_at": "2026-11-03T10:00:00", "served_model": "flash"},
-        # same turn twice (two log rows): counted once
+        # same turn twice (two log rows, newest first as SQL_HISTORY orders): the newest counts
         {"correlation_id": "a", "source": "hub_orion", "response": long_contrast,
          "created_at": "2026-11-03T10:00:01", "served_model": "flash"},
+        {"correlation_id": "a", "source": "hub_orion", "response": long_plain,
+         "created_at": "2026-11-03T10:00:00", "served_model": "flash"},
         {"correlation_id": "b", "source": "hub_orion", "response": long_plain,
          "created_at": "2026-11-04T10:00:00", "served_model": "qwen"},
         # not Orion's Hub reply, and too short: left out
@@ -193,16 +193,21 @@ def test_voice_habits_by_week_filters_dedupes_and_splits_by_model():
         {"correlation_id": "e", "source": "hub_orion", "response": long_plain,
          "created_at": "2026-11-05T10:00:00", "served_model": None},
     ]
+    rows.append({"correlation_id": "f", "source": "hub_orion", "response": long_contrast,
+                 "created_at": "2026-11-05T10:00:00", "served_model": "<synthetic>"})
     weekly = voice_habits_by_week(rows)
-    assert [r["n"] for r in weekly["all"]] == [3]
+    # all = real models only: a (flash) and b (qwen); e (no model) and f (synthetic) are reported apart
+    assert [r["n"] for r in weekly["all"]] == [2]
     assert weekly["all"][0]["counts"] == {"contrast_not": 1}
-    assert weekly["model:flash"][0]["n"] == 1 and weekly["model:qwen"][0]["n"] == 1
+    assert weekly["model:flash"][0]["n"] == 1 and weekly["model:flash"][0]["counts"] == {"contrast_not": 1}
+    assert weekly["model:qwen"][0]["n"] == 1
     assert weekly["model:(no finalize sighting)"][0]["n"] == 1
+    assert weekly["model:<synthetic>"][0]["n"] == 1
     assert list(weekly)[0] == "all"
 
 
 def test_build_report_voice_habits_flag_adds_section():
-    rows = [{"correlation_id": "a", "source": "hub_orion", "prompt": "hi",
+    rows = [{"correlation_id": "a", "source": "hub_orion", "prompt": "hi", "served_model": "flash",
              "response": "That is a choice, not a rule. " * 10, "created_at": "2026-11-03T10:00:00"}]
     plain = build_report(rows, [], window_days=7)
     assert "voice_habits_by_week" not in plain
@@ -217,3 +222,4 @@ def test_sql_history_checks_stage_before_reading_raw():
 
     assert "CASE WHEN s.stage = 'finalize' THEN s.raw->>'fcc_served_model' IS NOT NULL ELSE false END" in SQL_HISTORY
     assert "h.source" in SQL_HISTORY
+    assert "ORDER BY h.created_at DESC" in SQL_HISTORY

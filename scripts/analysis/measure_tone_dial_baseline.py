@@ -27,6 +27,12 @@ from, not a target.
   hit, hits per 100 words (pooled), and the dash share beside it for
   comparison. Only replies longer than ``--min-chars`` (default 40) count
   here, so one-word acks do not dilute the share. Re-run to see the trend.
+- With ``--voice-habits``: the voice mirror's weekly table
+  (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md). Per ISO
+  week, ``voice_rates`` from ``orion/personality/voice_habits.py`` over Orion's
+  Hub replies only (``source='hub_orion'``), longer than 200 characters, one
+  row per ``correlation_id``, split by served model. This is the one
+  re-runnable script for the mirror's weekly numbers.
 
 ## What it writes
 
@@ -62,6 +68,7 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from orion.personality.tone_dials import DIAL_NAMES, measure_tone_dials  # noqa: E402
+from orion.personality.voice_habits import HABIT_NAMES, MIN_REPLY_CHARS, voice_rates  # noqa: E402
 
 MIN_SEPARATION_N = 5
 WEEKLY_MIN_CHARS = 40
@@ -74,7 +81,7 @@ BAD_CATEGORIES = frozenset({"bad_tone", "incorrect_tone"})
 # served (cockpit_turn_sighting.raw.fcc_served_model, written by
 # orion/harness/fcc_motor.py). NULL when the turn has no finalize sighting.
 SQL_HISTORY = """
-SELECT h.correlation_id, h.prompt, h.response, h.created_at, m.served_model
+SELECT h.correlation_id, h.prompt, h.response, h.created_at, h.source, m.served_model
 FROM chat_history_log h
 LEFT JOIN LATERAL (
   SELECT s.raw->>'fcc_served_model' AS served_model
@@ -256,6 +263,80 @@ def _pooled_per_100(count: int, words: int) -> float:
     return round(100.0 * count / words, 4) if words else 0.0
 
 
+VOICE_SOURCE = "hub_orion"
+
+
+def voice_habits_by_week(
+    history: Iterable[Dict[str, Any]],
+    *,
+    min_chars: int = MIN_REPLY_CHARS,
+    window_start: Optional[date] = None,
+    today: Optional[date] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Per ISO week: ``voice_rates`` over Orion's Hub replies (``source='hub_orion'``) longer than
+    ``min_chars`` raw characters, one reply per ``correlation_id`` (the first seen). Group ``all``
+    pools every model; one ``model:<served_model>`` group per model that served the reply
+    (``model:<synthetic>`` and the no-sighting group are reported, never hidden). Pure."""
+    seen: set = set()
+    texts: Dict[str, Dict[date, List[str]]] = {"all": {}}
+    for row in history:
+        if (row.get("source") or "") != VOICE_SOURCE:
+            continue
+        response = row.get("response") or ""
+        if len(response) <= min_chars:
+            continue
+        corr = row.get("correlation_id")
+        if corr:
+            if corr in seen:
+                continue
+            seen.add(corr)
+        week = _week_start(row.get("created_at"))
+        if week is None:
+            continue
+        model = (row.get("served_model") or "").strip() or UNKNOWN_MODEL
+        for group in ("all", "model:" + model):
+            texts.setdefault(group, {}).setdefault(week, []).append(response)
+    out: Dict[str, List[Dict[str, Any]]] = {}
+    for group in ["all"] + sorted(g for g in texts if g != "all"):
+        rows: List[Dict[str, Any]] = []
+        for wk, replies in sorted(texts[group].items()):
+            rates = voice_rates(replies)
+            rows.append(
+                {
+                    "week": wk.isoformat(),
+                    "iso_week": "%d-W%02d" % wk.isocalendar()[:2],
+                    **rates.as_dict(),
+                    "partial": bool(
+                        (window_start is not None and window_start > wk)
+                        or (today is not None and today < wk + timedelta(days=6))
+                    ),
+                }
+            )
+        out[group] = rows
+    return out
+
+
+def _pct(share: Optional[float]) -> str:
+    return "n/a" if share is None else f"{100 * share:5.1f}%"
+
+
+def render_voice_habits(weekly: Dict[str, List[Dict[str, Any]]], min_chars: int = MIN_REPLY_CHARS) -> List[str]:
+    out: List[str] = []
+    for group, rows in weekly.items():
+        out.append("")
+        out.append(
+            f"[voice_habits_by_week:{group}]  source=hub_orion, replies > {min_chars} chars; "
+            "share of replies showing each habit | words per reply"
+        )
+        for r in rows:
+            shares = "  ".join(f"{name}={_pct(r['shares'][name])}" for name in HABIT_NAMES)
+            out.append(
+                f"  {r['iso_week']} ({r['week']})  n={r['n']:4d}  {shares}  words={r['words_per_reply']}"
+                + ("  (partial week)" if r.get("partial") else "")
+            )
+    return out
+
+
 # ------------------------------------------------------------ row assembly
 
 
@@ -265,6 +346,7 @@ def build_report(
     *,
     window_days: int,
     weekly_min_chars: int = WEEKLY_MIN_CHARS,
+    voice_habits: bool = False,
 ) -> Dict[str, Any]:
     """history rows: correlation_id, prompt, response. feedback rows:
     target_correlation_id, feedback_value, categories. Pure."""
@@ -318,7 +400,7 @@ def build_report(
         elif turn["values"] == {"down"}:
             thumbs_down.append(d)
 
-    return {
+    report: Dict[str, Any] = {
         "generated_at": now.isoformat(),
         "window_days": window_days,
         "counts": {
@@ -341,6 +423,14 @@ def build_report(
             today=now.date(),
         ),
     }
+    if voice_habits:
+        report["voice_habits_min_chars"] = MIN_REPLY_CHARS
+        report["voice_habits_by_week"] = voice_habits_by_week(
+            history,
+            window_start=(now - timedelta(days=window_days)).date(),
+            today=now.date(),
+        )
+    return report
 
 
 def render_summary(report: Dict[str, Any]) -> str:
@@ -381,6 +471,8 @@ def render_summary(report: Dict[str, Any]) -> str:
                 f"dash={100 * r['share_with_dash']:5.1f}%"
                 + ("  (partial week)" if r.get("partial") else "")
             )
+    if report.get("voice_habits_by_week"):
+        out.extend(render_voice_habits(report["voice_habits_by_week"], report["voice_habits_min_chars"]))
     return "\n".join(out) + "\n"
 
 
@@ -399,6 +491,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--window-days", type=int, default=60)
     ap.add_argument("--weekly-min-chars", type=int, default=WEEKLY_MIN_CHARS)
     ap.add_argument("--out-dir", default="/tmp/tone-dial-baseline/")
+    ap.add_argument(
+        "--voice-habits",
+        action="store_true",
+        help="add the voice mirror's weekly table (source=hub_orion, > 200 chars, by served model)",
+    )
     args = ap.parse_args(argv)
 
     from orion.db_readonly import open_readonly_connection
@@ -414,7 +511,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         conn.close()
 
     report = build_report(
-        history, feedback, window_days=args.window_days, weekly_min_chars=args.weekly_min_chars
+        history,
+        feedback,
+        window_days=args.window_days,
+        weekly_min_chars=args.weekly_min_chars,
+        voice_habits=args.voice_habits,
     )
     summary = render_summary(report)
     out = Path(args.out_dir)

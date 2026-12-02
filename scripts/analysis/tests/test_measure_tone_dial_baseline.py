@@ -170,3 +170,42 @@ def test_build_report_carries_weekly_trend_into_summary():
     assert r["contrast_not_by_week"]["chat_replies"][0]["share_with_contrast_not"] == 1.0
     assert "contrast_not_by_week:chat_replies" in render_summary(r)
     assert "contrast=100.0%" in render_summary(r)
+
+
+def test_voice_habits_by_week_filters_dedupes_and_splits_by_model():
+    from measure_tone_dial_baseline import voice_habits_by_week
+
+    long_contrast = "That is a choice, not a rule. " * 10  # > 200 chars
+    long_plain = "The cache was cold after the restart today. " * 6
+    rows = [
+        {"correlation_id": "a", "source": "hub_orion", "response": long_contrast,
+         "created_at": "2026-11-03T10:00:00", "served_model": "flash"},
+        # same turn twice (two log rows): counted once
+        {"correlation_id": "a", "source": "hub_orion", "response": long_contrast,
+         "created_at": "2026-11-03T10:00:01", "served_model": "flash"},
+        {"correlation_id": "b", "source": "hub_orion", "response": long_plain,
+         "created_at": "2026-11-04T10:00:00", "served_model": "qwen"},
+        # not Orion's Hub reply, and too short: left out
+        {"correlation_id": "c", "source": "retro_guest", "response": long_contrast,
+         "created_at": "2026-11-04T10:00:00", "served_model": "flash"},
+        {"correlation_id": "d", "source": "hub_orion", "response": "Short, not long.",
+         "created_at": "2026-11-04T10:00:00", "served_model": "flash"},
+        {"correlation_id": "e", "source": "hub_orion", "response": long_plain,
+         "created_at": "2026-11-05T10:00:00", "served_model": None},
+    ]
+    weekly = voice_habits_by_week(rows)
+    assert [r["n"] for r in weekly["all"]] == [3]
+    assert weekly["all"][0]["counts"] == {"contrast_not": 1}
+    assert weekly["model:flash"][0]["n"] == 1 and weekly["model:qwen"][0]["n"] == 1
+    assert weekly["model:(no finalize sighting)"][0]["n"] == 1
+    assert list(weekly)[0] == "all"
+
+
+def test_build_report_voice_habits_flag_adds_section():
+    rows = [{"correlation_id": "a", "source": "hub_orion", "prompt": "hi",
+             "response": "That is a choice, not a rule. " * 10, "created_at": "2026-11-03T10:00:00"}]
+    plain = build_report(rows, [], window_days=7)
+    assert "voice_habits_by_week" not in plain
+    with_voice = build_report(rows, [], window_days=7, voice_habits=True)
+    assert with_voice["voice_habits_by_week"]["all"][0]["n"] == 1
+    assert "voice_habits_by_week:all" in render_summary(with_voice)

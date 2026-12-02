@@ -138,6 +138,8 @@ test('baselineText reports this snapshot, not a remembered one', () => {
   assert.equal(U.baselineText(b),
     'In this snapshot, pairs sharing 1+ file: 17 seen, 26.7 by chance, no more than chance (p 0.99); ' +
     'pairs sharing 2+ files: 5 seen, 1.3 by chance, more than chance (p 0.01). Shuffled 200 times.');
+  const none = { ...b, shared_ge_2: { ...b.shared_ge_2, p_shuffled_ge_seen: 0 } };
+  assert.match(U.baselineText(none), /more than chance \(p < 0\.005\)/); // no deal reached it: a bound, not certainty
   assert.equal(U.baselineText({ status: 'skipped', reason: 'could not deal files without repeats' }),
     'Chance baseline skipped: could not deal files without repeats.');
   assert.match(U.baselineText(undefined), /not in this snapshot/);

@@ -125,7 +125,7 @@
       if (!x) return null;
       const verdict = x.p_shuffled_ge_seen <= 0.05 ? 'more than chance' : 'no more than chance';
       return 'pairs sharing ' + m + (m === 1 ? '+ file: ' : '+ files: ') + x.seen + ' seen, ' + x.shuffled_mean +
-        ' by chance, ' + verdict + ' (p ' + x.p_shuffled_ge_seen + ')';
+        ' by chance, ' + verdict + ' (' + (x.p_shuffled_ge_seen === 0 ? 'p < ' + (1 / b.trials) : 'p ' + x.p_shuffled_ge_seen) + ')';
     }).filter(Boolean);
     return 'In this snapshot, ' + parts.join('; ') + '. Shuffled ' + b.trials + ' times.';
   }

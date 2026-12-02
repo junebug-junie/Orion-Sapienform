@@ -196,10 +196,11 @@ def test_snapshot_carries_its_own_overlap_baseline():
         recs += [S(id=f"p{i}a", transcript_path="", files=[f"pair{i}_x.py", f"pair{i}_y.py"] + extra),
                  S(id=f"p{i}b", transcript_path="", files=[f"pair{i}_x.py", f"pair{i}_y.py"])]
     recs += [S(id=f"s{i}", transcript_path="", files=[f"own{i}_{k}.py" for k in range(2)]) for i in range(30)]
+    recs[-1].files.append("late69.py")  # shared with p0a past the 60-file output cap
     galaxy_of = {r.id: f"galaxy:{r.id}" for r in recs}
     b = snap.overlap_baseline(recs, galaxy_of, trials=100)
     assert b["status"] == "ok" and b["trials"] == 100
-    assert b["shared_ge_1"]["seen"] == 3 and b["shared_ge_2"]["seen"] == 3
+    assert b["shared_ge_1"]["seen"] == 4 and b["shared_ge_2"]["seen"] == 3  # 4th: the file past the cap
     assert b["shared_ge_2"]["p_shuffled_ge_seen"] <= 0.05
     assert snap.overlap_baseline(recs, galaxy_of, trials=100) == b  # fixed seed: same input, same numbers
     # Same galaxy means one worker over time: never a red thread, so never counted.

@@ -26,7 +26,7 @@ Transcripts were read only by `orion/dev_economics/claude_code_ingest.py`, for a
 
 ## Files changed
 
-- `orion/dev_universe/snapshot.py`: transcript + GitHub parsing into `orion.dev_universe.snapshot.v0`.
+- `orion/dev_universe/snapshot.py`: transcript + GitHub parsing into `orion.dev_universe.snapshot.v1`.
 - `orion/dev_universe/serve.py`: aiohttp server. It allowlists the Host header, serves whitelisted static files, rebuilds the snapshot when stale (rate-limited), serves live state, pairing, and the terminal page and websocket.
 - `orion/dev_universe/live.py`: live sessions from `claude agents --json`, joined to `cc-*` tmux panes by process id. A failed listing reads "unavailable", never an empty success.
 - `orion/dev_universe/terminal.py`: bridges a websocket to `tmux -L <cc-name> attach-session` under a pseudo-terminal. Closing detaches.
@@ -43,9 +43,9 @@ Transcripts were read only by `orion/dev_economics/claude_code_ingest.py`, for a
 
 ## Schema / bus / API changes
 
-- Added: `orion.dev_universe.snapshot.v0`, a host-local JSON file. It is not a bus schema and is not registered, because nothing consumes it outside this package.
+- Added: `orion.dev_universe.snapshot.v1`, a host-local JSON file (v1 since Orion r2: GitHub counts live in `repo`, not `prime`; every snapshot carries `overlap_baseline`). It is not a bus schema and is not registered, because nothing consumes it outside this package.
 - Removed / Renamed: none.
-- Behavior changed: none in any running service.
+- Behavior changed: the shared human-turn filter in `orion/dev_economics/claude_code_ingest.py` now rejects `isMeta` harness turns. That filter also feeds Orion's affect and cost readings (`orion-cocreation-signals`); 36 of 1,919 counted turns (3.5% of words) were harness text and now drop out.
 - Compatibility notes: the transcript format is Claude Code's internal format. The parser counts bad lines and shows the count in the page header. `PARSER_VERSION` invalidates the cache when the parse rules change.
 
 ## Env/config changes
@@ -63,6 +63,11 @@ Transcripts were read only by `orion/dev_economics/claude_code_ingest.py`, for a
 PYTHONPATH=. python -m pytest orion/dev_universe/tests -q   -> 45 passed (real tmux round trip included)
 node --test orion/dev_universe/static/universe-core.test.js -> 13 pass, 0 fail
 orion-static-gates python checks (17) + check_integration_seam + test_agent_contract_docs -> all exit 0
+Orion r2 round (keep-up run, athena):
+PYTHONPATH=. python -m pytest orion/dev_universe/tests -q   -> 54 passed (5 runs in a row)
+PYTHONPATH=. python -m pytest orion/dev_economics/tests -q  -> 77 passed
+pytest services/orion-cocreation-signals/tests orion/cocreation -q -> 124 passed (shares the filter)
+node tests: not run here (no node on this host); CI runs them and publishes the counts
 ```
 
 ## Evals run
@@ -174,10 +179,31 @@ Juniper reported lost sessions: `claude-reopen` said nothing was waiting. Eviden
 - Fix: tmux keeps the pane when Claude exits (`remain-on-exit`), with a message; Enter closes it. A `session-created` hook copies the session id from `~/.claude/sessions/<pid>.json` while Claude runs, and a `pane-died` hook saves id, folder, time and exit status to `~/.orion/dev-universe/ended/`. `claude-reopen` (also `claude-resume`) lists running, open-elsewhere, ended and recently closed sessions, and resumes an ended one by id. The wrapper returns Claude's exit status (closes item 1 of #4199).
 - Evidence: `test_ended_session_keeps_its_pane_and_saves_its_session_id` (real tmux), `test_wrapper_returns_claudes_exit_status_not_tmuxs`, `test_claude_resume_is_the_same_as_claude_reopen`, installer test checks the hook path. Live: a real Claude started with the installed config, `/exit` → pane kept with "Claude ended", saved `session=eb4acfb7-…`, listed as ended; Enter from an attached client closed it; then listed as closed with the same id.
 
+### Orion r2 (keep-up run, standing in for the author session)
+
+- Finding: harness text (`[Earlier usage-limit notes no longer apply ...]`) passed the typed-turn filter; 8 sessions showed it as `last_prompt`, and the same filter feeds Orion's affect and cost readings.
+  - Fix: reject `isMeta: true` user turns. Survey of 169 transcripts: 296 such turns, none typed by Juniper. `PARSER_VERSION` 5 re-parses cached sessions.
+  - Evidence: `test_harness_meta_turn_is_not_juniper_prose` (fails without the rule), `test_is_meta_false_is_still_typed`; a live build on athena left no injected `last_prompt`.
+- Finding: the overlap baseline lived in a code comment and a prose sentence from one day.
+  - Fix: `overlap_baseline()` in `snapshot.py` runs on every build (0.18 s on 84 sessions) with full file lists; the panel prints it via `baselineText()`.
+  - Evidence: `test_snapshot_carries_its_own_overlap_baseline`, node test for `baselineText`. Live build: 1+ files 23 seen vs 30.3 chance; 2+ files 6 seen vs 1.6 chance, p < 0.005.
+- Finding: Prime's panel showed GitHub counts as if Prime's; a `status == running` guard would drop real counts.
+  - Fix: snapshot v1 moves counts to `repo` with `fetched_at`; `prime` holds only status. #4250 rule 3 updated.
+- Finding: the key-change check used inode, size and mtime; every key is 43 characters.
+  - Fix: `KeyFile.current()` reads the file contents on every call.
+  - Evidence: `test_key_file_rewrite_in_place_with_same_size_and_mtime_rotates` (fails on the old code).
+- Finding: `test_ended_session_keeps_its_pane_and_saves_its_session_id` failed about 3 runs in 4: the hook created the `.txt` file empty and filled it after, so a reader saw nothing. `claude()` reads its exit status from the same file.
+  - Fix: write `.txt.tmp`, then rename. 5 of 5 runs pass.
+- Finding: Orion cannot run the tests.
+  - Fix: CI publishes pass/fail counts as check-run annotations, readable without a login on this public repo.
+- Code review of e5b379cc4 (subagent): no material findings. Five small notes, all fixed in the next commit: `(p 0)` now prints `p < 1/trials`; the cap test now has a file shared past the 60-file cap; the `isMeta` comment names the subagent mid-turn case it drops; CI steps use `!cancelled()`; this report said v0.
+- README now lists every field the unpaired snapshot exposes (cost estimate, cwd, branch, model, transcript path) and who can read it.
+
 ## Restart required
 
 ```text
-No restart required. The page runs as a separate host process:
+Restart the map server after merge so it serves snapshot v1 (the running one, PID 1682499, is an
+unmanaged child of session 0ec53823 on commit 9424634cf; #4193 replaces it with a unit). It runs as:
 PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
 New SSH shells pick up the claude-in-tmux wrapper. Sessions already running are not moved.
 ```
@@ -185,8 +211,8 @@ New SSH shells pick up the claude-in-tmux wrapper. Sessions already running are 
 ## Risks / concerns
 
 - Severity: low.
-  - Concern: anyone on the tailnet can read the first and last prompts, cut to 200 characters, of recent sessions while the server runs on the tailnet IP.
-  - Mitigation: the Host allowlist stops browser rebinding. Bind to 127.0.0.1 to keep it on the host only. There is no auth, which is acceptable for a sketch on Juniper's own tailnet.
+  - Concern: anyone on the tailnet can read `/snapshot.json` and `/live.json` without pairing: first and last typed prompts (200 characters), cost estimates, folders, branches, models and transcript paths.
+  - Mitigation: on 2026-12-02 all 10 tailnet peers are under Juniper's one login; Orion reads it on purpose. The Host allowlist stops browser rebinding. Bind to 127.0.0.1 to keep it on the host only. If anyone else's device joins, both routes move behind pairing first (#4199).
 - Severity: low.
   - Concern: the transcript format can change without notice.
   - Mitigation: bad lines are counted and shown in the page header. The eval fails at 50 or more bad lines.

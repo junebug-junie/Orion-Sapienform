@@ -38,10 +38,10 @@ jobs:
       - name: Snapshot builder and server tests
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider --junitxml=test-results/dev_universe.xml orion/dev_universe/tests
       - name: Transcript filter tests (shared with Orion's cost and affect readings)
-        if: always()
+        if: ${{ !cancelled() }}
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider --junitxml=test-results/dev_economics.xml orion/dev_economics/tests
       - name: Layout, search and docking tests (node:test)
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           set -o pipefail
           node --test --test-reporter=tap orion/dev_universe/static/universe-core.test.js | tee test-results/universe_core.tap
@@ -49,7 +49,7 @@ jobs:
       # included) can read them without a GitHub login:
       #   GET https://api.github.com/repos/junebug-junie/Orion-Sapienform/check-runs/<job id>/annotations
       - name: Publish test counts
-        if: always()
+        if: ${{ !cancelled() }}
         run: |
           python - <<'PY'
           import glob, os, re
@@ -64,8 +64,8 @@ jobs:
               lines.append(f"{os.path.basename(path)}: {n - bad - skip} passed, {bad} failed, {skip} skipped")
           for path in sorted(glob.glob("test-results/*.tap")):
               text = open(path).read()
-              got = {k: int(v) for k, v in re.findall(r"^# (pass|fail|skipped) (\d+)$", text, re.M)}
-              lines.append(f"{os.path.basename(path)}: {got.get('pass', 0)} passed, {got.get('fail', 0)} failed, {got.get('skipped', 0)} skipped")
+              got = {k: int(v) for k, v in re.findall(r"^# (pass|fail|skipped|cancelled) (\d+)$", text, re.M)}
+              lines.append(f"{os.path.basename(path)}: {got.get('pass', 0)} passed, {got.get('fail', 0)} failed, {got.get('skipped', 0)} skipped, {got.get('cancelled', 0)} cancelled")
           if not lines:
               lines.append("no test results found")
           for line in lines:

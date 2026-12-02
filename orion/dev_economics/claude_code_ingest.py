@@ -209,10 +209,14 @@ def _is_real_typed_human_turn(obj: dict) -> bool:
         # Don't mention this to the user.]"), image size captions, "previous
         # response failed" retries, session-name reminders. Like a compact
         # summary it carries no promptSource, so rule 2's default admitted it.
-        # Measured 2026-12-02 over 169 transcripts: 296 isMeta user turns, none
-        # typed by Juniper; 36 survived tag stripping and were counted as her
+        # Measured 2026-12-02 over 169 top-level transcripts: 296 isMeta user
+        # turns, none typed by Juniper; 36 survived tag stripping and were counted as her
         # prose (1,745 of 49,288 words, 3.5%), and 8 of them became the
         # Claude universe's public last_prompt. One structural field, no word list.
+        # Known loss: in subagent transcripts a mid-turn note ("The user sent a new
+        # message while you were working: ...") is isMeta and wraps a few real words
+        # of hers in much longer harness text (2 found: "deployed", "git pull").
+        # Dropping both is still a net gain over counting the harness text.
         return False
     prompt_source = obj.get("promptSource")
     if prompt_source is not None and prompt_source not in _HUMAN_PROMPT_SOURCES:

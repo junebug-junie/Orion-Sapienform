@@ -251,7 +251,8 @@ function select(id) {
   const touching = state.model.edges.filter((e) => e.a === id || e.b === id).map((e) => (e.a === id ? e.b : e.a));
   let h = '<h2>' + esc(kindName(n.kind)) + ': ' + esc(n.kind === 'pr' || n.kind === 'issue' ? '#' + d.number + ' ' + (d.title || '(title not fetched)') : n.label) + '</h2>';
   if (n.kind === 'prime') {
-    h += '<p>' + esc(d.note) + '</p><p><span class="k">Open issues</span> ' + esc(d.open_issues ?? 'unknown') + ' · <span class="k">need Juniper</span> ' + esc(d.needs_juniper ?? 'unknown') + ' · <span class="k">open PRs</span> ' + esc(d.open_prs ?? 'unknown') + '</p>';
+    const r = d.repo || {};
+    h += '<p>' + esc(d.note) + '</p><p class="k">Repo state the map fetched from GitHub ' + esc(r.fetched_at ? U.ago(r.fetched_at, now) : '(time unknown)') + '. It is not Prime\'s work.</p><p><span class="k">Open issues</span> ' + esc(r.open_issues ?? 'unknown') + ' · <span class="k">need Juniper</span> ' + esc(r.needs_juniper ?? 'unknown') + ' · <span class="k">open PRs</span> ' + esc(r.open_prs ?? 'unknown') + '</p>';
   } else if (n.kind === 'galaxy') {
     h += '<p><span class="k">Last active</span> ' + esc(U.ago(d.last_at, now)) + ' · <span class="k">sessions</span> ' + d.sessions.length + '</p>';
     h += '<p class="k">Sessions in this lineage (oldest first)</p>' + linkList(d.sessions.map((s) => 'session:' + s));
@@ -279,7 +280,7 @@ function select(id) {
     if (n.kind === 'issue') h += '<p class="k">Filed by the session(s) below: a parked finding.</p>';
   }
   const overl = state.model.edges.filter((e) => e.kind === 'overlap' && (e.a === id || e.b === id));
-  if (overl.length) h += '<p class="k">Overlaps with other galaxies (same files edited). One shared file is common by chance; two or more is a real collision.</p><ul>' + overl.map((e) => { const other = e.a === id ? e.b : e.a; return '<li><a href="#" data-go="' + esc(other) + '">' + esc(objects.get(other).node.label) + '</a> <span class="k">' + esc(U.overlapLabel(e)) + ' · ' + esc((e.files || []).slice(0, 4).join(', ')) + '</span></li>'; }).join('') + '</ul>';
+  if (overl.length) h += '<p class="k">Overlaps with other galaxies (same files edited). ' + esc(U.baselineText(state.snap && state.snap.overlap_baseline)) + '</p><ul>' + overl.map((e) => { const other = e.a === id ? e.b : e.a; return '<li><a href="#" data-go="' + esc(other) + '">' + esc(objects.get(other).node.label) + '</a> <span class="k">' + esc(U.overlapLabel(e)) + ' · ' + esc((e.files || []).slice(0, 4).join(', ')) + '</span></li>'; }).join('') + '</ul>';
   if (touching.length && n.kind !== 'galaxy') h += '<p class="k">Linked</p>' + linkList([...new Set(touching)].filter((t) => t !== 'prime').slice(0, 60));
   h += '<p><button id="dockBtn">' + (state.docked.includes(id) ? 'Undock' : 'Dock') + '</button></p>';
   panel.innerHTML = h; panel.style.display = 'block';

@@ -5,7 +5,8 @@ const U = require('./universe-core.js');
 const NOW = Date.parse('2026-12-02T00:00:00Z');
 const snap = {
   window_days: 14,
-  prime: { open_issues: 3 },
+  prime: { status: 'not_running' },
+  repo: { open_issues: 3, fetched_at: '2026-12-02T00:00:00Z' },
   galaxies: [
     { id: 'galaxy:a', label: 'sky', sessions: ['a', 'c'], last_at: '2026-12-01T23:00:00Z' },
     { id: 'galaxy:b', label: 'ground', sessions: ['b'], last_at: '2026-11-20T00:00:00Z' },
@@ -75,7 +76,7 @@ test('context bundle carries pointers, not invented content', () => {
   assert.match(text, /Session a \(sky\): build the inner sky/);
   assert.match(text, /transcript: \/t\/a\.jsonl/);
   assert.match(text, /PR #7 \[OPEN\] Sky panel/);
-  assert.match(text, /Prime: 3 open issues, \? need Juniper/);
+  assert.match(text, /Repo \(GitHub, fetched 2026-12-02T00:00:00Z; not Prime's work\): 3 open issues, \? need Juniper/);
 });
 
 test('ago reads unknown for a missing time instead of guessing', () => {
@@ -128,4 +129,16 @@ test('an overlap thread names its shared-file count and Jaccard value', () => {
   assert.equal(U.overlapLabel({ shared: 3, score: 0.2, files: ['x'] }), '3 shared files, Jaccard 0.20');
   const withCount = U.layout({ ...snap, overlaps: [{ ...snap.overlaps[0], shared_count: 2 }] });
   assert.equal(withCount.edges.find((x) => x.kind === 'overlap').shared, 2);
+});
+
+test('baselineText reports this snapshot, not a remembered one', () => {
+  const b = { status: 'ok', trials: 200, seed: 0,
+    shared_ge_1: { seen: 17, shuffled_mean: 26.7, p_shuffled_ge_seen: 0.99 },
+    shared_ge_2: { seen: 5, shuffled_mean: 1.3, p_shuffled_ge_seen: 0.01 } };
+  assert.equal(U.baselineText(b),
+    'In this snapshot, pairs sharing 1+ file: 17 seen, 26.7 by chance, no more than chance (p 0.99); ' +
+    'pairs sharing 2+ files: 5 seen, 1.3 by chance, more than chance (p 0.01). Shuffled 200 times.');
+  assert.equal(U.baselineText({ status: 'skipped', reason: 'could not deal files without repeats' }),
+    'Chance baseline skipped: could not deal files without repeats.');
+  assert.match(U.baselineText(undefined), /not in this snapshot/);
 });

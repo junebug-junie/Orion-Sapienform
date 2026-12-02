@@ -191,6 +191,26 @@ def test_key_file_rotates_without_restart(tmp_path):
     assert k2 != k1 and len(k2) >= 32 and (tmp_path / "key").read_text().strip() == k2
 
 
+def test_key_file_rewrite_in_place_with_same_size_and_mtime_rotates(tmp_path):
+    """Every key is 43 characters. A rewrite that keeps the inode, size and mtime must
+    still rotate: the contents are what count (Orion r2 on #4192, question 6)."""
+    import os
+    import secrets
+
+    keys = serve.KeyFile(tmp_path)
+    k1 = keys.current()
+    path = tmp_path / "key"
+    st = path.stat()
+    k2 = secrets.token_urlsafe(32)
+    assert len(k2) == len(k1)
+    with open(path, "r+") as fh:  # same inode
+        fh.write(k2 + "\n")
+    os.utime(path, ns=(st.st_atime_ns, st.st_mtime_ns))  # same mtime
+    after = path.stat()
+    assert (after.st_ino, after.st_size, after.st_mtime_ns) == (st.st_ino, st.st_size, st.st_mtime_ns)
+    assert keys.current() == k2
+
+
 def test_deleting_the_key_unpairs_browsers_and_closes_open_terminals(tmp_path, monkeypatch):
     """Revoking is real: no restart, an already-attached terminal is cut too."""
     monkeypatch.setattr(serve, "KEY_WATCH_SECONDS", 0.05)

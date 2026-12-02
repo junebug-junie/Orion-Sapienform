@@ -28,11 +28,12 @@ case "${1:-}" in
     ;;
   ended)
     name="$2" pane="$3" status="${4:-}"
+    # Write then rename: a reader (claude-reopen) never sees the file half-written.
     {
       echo "ended_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)"
       echo "status=$status"
       [ -f "$dir/$name.live" ] && cat "$dir/$name.live"
-    } > "$dir/$name.txt"
+    } > "$dir/$name.txt.tmp" && mv "$dir/$name.txt.tmp" "$dir/$name.txt"
     rm -f "$dir/$name.live"
     ;;
 esac

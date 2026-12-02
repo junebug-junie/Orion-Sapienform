@@ -19,7 +19,6 @@ import argparse
 import asyncio
 import hashlib
 import hmac
-import json
 import os
 import secrets
 import threading
@@ -106,32 +105,23 @@ def load_or_create_key(state_dir: Path) -> str:
 
 
 class KeyFile:
-    """The pairing key, re-read whenever the key file changes.
+    """The pairing key, read from the key file on every use.
 
-    Deleting (or replacing) ~/.orion/dev-universe/key rotates the key while the server
+    Deleting (or rewriting) ~/.orion/dev-universe/key rotates the key while the server
     runs: the next request makes a new key, every paired browser must pair again, and
-    every open terminal closes within KEY_WATCH_SECONDS. No restart is needed."""
+    every open terminal closes within KEY_WATCH_SECONDS. No restart is needed.
+
+    The file's contents are compared, not its inode, size and mtime: every key is 43
+    characters, so an in-place rewrite with a preserved mtime would look unchanged.
+    The file is one short line; reading it per request costs nothing."""
 
     def __init__(self, state_dir: Path):
         self.state_dir = state_dir
         self.lock = threading.Lock()
-        self._sig: tuple | None = None
-        self._key = ""
-
-    def _stat(self) -> tuple | None:
-        try:
-            st = (self.state_dir / "key").stat()
-        except FileNotFoundError:
-            return None
-        return (st.st_ino, st.st_mtime_ns, st.st_size)
 
     def current(self) -> str:
         with self.lock:
-            sig = self._stat()
-            if sig is None or sig != self._sig:
-                self._key = load_or_create_key(self.state_dir)
-                self._sig = self._stat()
-            return self._key
+            return load_or_create_key(self.state_dir)
 
 
 def _hostname(value: str | None) -> str:

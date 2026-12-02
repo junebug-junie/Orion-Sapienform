@@ -10,7 +10,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import random
 import sys
 import tempfile
 from collections import Counter
@@ -32,49 +31,6 @@ CHECKS = {
 }
 
 
-def _cross_pairs(sets: list[tuple[str, set]], galaxy_of: dict[str, str], min_shared: int) -> int:
-    n = 0
-    for i in range(len(sets)):
-        for j in range(i + 1, len(sets)):
-            if galaxy_of.get(sets[i][0]) != galaxy_of.get(sets[j][0]) and len(sets[i][1] & sets[j][1]) >= min_shared:
-                n += 1
-    return n
-
-
-def overlap_baseline(s: dict, trials: int = 500, seed: int = 0) -> dict:
-    """Red-thread counts against a shuffled baseline. Every session keeps how many files it
-    edited, but the files are dealt out again at random from the same pool. If the real
-    count is no higher than the shuffled one, threads at that level are chance, not shared
-    work. Reported, not gated: it describes the map, it does not judge it."""
-    galaxy_of = {sid: g["id"] for g in s["galaxies"] for sid in g["sessions"]}
-    sets = [(x["id"], list(x["files"])) for x in s["sessions"] if x["files"]]
-    if any(x["files_total"] > len(x["files"]) for x in s["sessions"]):
-        return {"status": "skipped", "reason": "some sessions' file lists are capped in the snapshot"}
-    pool = [f for _, fs in sets for f in fs]
-    rng = random.Random(seed)
-    out = {"status": "ok", "trials": trials}
-    for m in (1, 2):
-        seen = _cross_pairs([(i, set(fs)) for i, fs in sets], galaxy_of, m)
-        null = []
-        for _ in range(trials):
-            # Redeal when a session gets the same file twice: a real session edits a file
-            # once, and a doubled file would shrink the shuffled count.
-            for _try in range(200):
-                rng.shuffle(pool)
-                k, dealt = 0, []
-                for sid, fs in sets:
-                    dealt.append((sid, set(pool[k:k + len(fs)])))
-                    k += len(fs)
-                if all(len(d) == len(fs) for (_, d), (_, fs) in zip(dealt, sets)):
-                    break
-            else:
-                return {"status": "skipped", "reason": "could not deal files without repeats"}
-            null.append(_cross_pairs(dealt, galaxy_of, m))
-        out[f"shared_ge_{m}"] = {"seen": seen, "shuffled_mean": round(sum(null) / trials, 2),
-                                 "p_shuffled_ge_seen": round(sum(v >= seen for v in null) / trials, 3)}
-    return out
-
-
 def metrics(s: dict) -> dict:
     sessions = s["sessions"]
     n = len(sessions) or 1
@@ -86,7 +42,8 @@ def metrics(s: dict) -> dict:
         "bodies": dict(Counter(b["kind"] for b in s["bodies"])),
         "untitled_prs": sum(1 for b in s["bodies"] if b["kind"] == "pr" and not b.get("title")),
         "overlaps": len(s["overlaps"]),
-        "overlap_baseline": overlap_baseline(s),
+        # Built into every snapshot (snapshot.overlap_baseline) so the page shows it too.
+        "overlap_baseline": s.get("overlap_baseline"),
         "prime": s["prime"],
     }
 

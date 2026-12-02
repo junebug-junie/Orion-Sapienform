@@ -43,7 +43,7 @@
     const add = (n) => { nodes.push(n); byId.set(n.id, n); return n; };
     const sessionGalaxy = new Map();
 
-    add({ id: 'prime', kind: 'prime', label: 'Claude Prime', center: { sky: [0, 0, 0], board: [0, 0, 0] }, orbit: null, data: snap.prime || {} });
+    add({ id: 'prime', kind: 'prime', label: 'Claude Prime', center: { sky: [0, 0, 0], board: [0, 0, 0] }, orbit: null, data: { ...(snap.prime || {}), repo: snap.repo || null } });
 
     for (const g of snap.galaxies || []) {
       const c = galaxyCenter(g, nowMs, windowDays);
@@ -107,14 +107,27 @@
   }
 
   // Only GitHub links become clickable; anything else is shown as text.
-  // "2 shared files, Jaccard 0.20": the number behind a red thread's brightness. On
-  // athena's 2026-12-02 snapshot, pairs sharing one file were no more common than with
-  // files shuffled between sessions (20 seen, 26.7 expected); pairs sharing two or more were
-  // not chance (5 seen, 1.3 expected). See evals/run_snapshot_eval.py overlap_baseline.
+  // "2 shared files, Jaccard 0.20": the number behind a red thread's brightness.
   function overlapLabel(e) {
     const n = e.shared ?? (e.files || []).length;
     const j = typeof e.score === 'number' ? e.score.toFixed(2) : '?';
     return n + ' shared file' + (n === 1 ? '' : 's') + ', Jaccard ' + j;
+  }
+
+  // One sentence on whether red threads are more common than chance in THIS snapshot,
+  // from snapshot.overlap_baseline (files dealt out again at random between sessions).
+  // A level counts as "more than chance" when at most 5% of shuffled deals reach it.
+  function baselineText(b) {
+    if (!b) return 'Chance baseline: not in this snapshot (an older server built it).';
+    if (b.status !== 'ok') return 'Chance baseline skipped: ' + (b.reason || b.status) + '.';
+    const parts = [1, 2].map((m) => {
+      const x = b['shared_ge_' + m];
+      if (!x) return null;
+      const verdict = x.p_shuffled_ge_seen <= 0.05 ? 'more than chance' : 'no more than chance';
+      return 'pairs sharing ' + m + (m === 1 ? '+ file: ' : '+ files: ') + x.seen + ' seen, ' + x.shuffled_mean +
+        ' by chance, ' + verdict + ' (p ' + x.p_shuffled_ge_seen + ')';
+    }).filter(Boolean);
+    return 'In this snapshot, ' + parts.join('; ') + '. Shuffled ' + b.trials + ' times.';
   }
 
   function safeUrl(url) {
@@ -207,7 +220,8 @@
       } else if (n.kind === 'worktree') {
         lines.push('- Worktree ' + (d.path || '../Orion-Sapienform-' + d.name) + (d.branch ? ' on ' + d.branch : ' (removed or unknown branch)'));
       } else if (n.kind === 'prime') {
-        lines.push('- Prime: ' + (d.open_issues ?? '?') + ' open issues, ' + (d.needs_juniper ?? '?') + ' need Juniper, ' + (d.open_prs ?? '?') + ' open PRs');
+        const r = d.repo || {};
+        lines.push('- Repo (GitHub, fetched ' + (r.fetched_at || 'time unknown') + '; not Prime\'s work): ' + (r.open_issues ?? '?') + ' open issues, ' + (r.needs_juniper ?? '?') + ' need Juniper, ' + (r.open_prs ?? '?') + ' open PRs');
       }
     }
     return lines.join('\n') + '\n';
@@ -222,7 +236,7 @@
     return Math.round(m / 1440) + ' d ago';
   }
 
-  const api = { mergeLive, hash32, ageFraction, galaxyCenter, layout, homeGalaxy, pruneDocked, safeUrl, overlapLabel, positionAt, search, contextBundle, ago, KINDS, ORBIT };
+  const api = { mergeLive, hash32, ageFraction, galaxyCenter, layout, homeGalaxy, pruneDocked, safeUrl, overlapLabel, baselineText, positionAt, search, contextBundle, ago, KINDS, ORBIT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.UniverseCore = api;
 })(typeof self !== 'undefined' ? self : this);

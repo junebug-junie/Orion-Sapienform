@@ -17,10 +17,10 @@ It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl
 
 ## What you see
 
-- **Claude Prime**: the gold node in the centre. It does not run yet. It shows the repo-wide counts it will own: open issues, issues waiting on Juniper, and open PRs.
+- **Claude Prime**: the gold node in the centre. It does not run yet. Its panel shows repo-wide counts fetched from GitHub (open issues, issues waiting on Juniper, open PRs), labelled as repo state, not Prime's work.
 - **Galaxy**: one session, or a chain of sessions joined by compaction or a fork. The galaxy's distance from Prime grows with how long ago it was last active.
 - **Bodies orbiting a galaxy**: worktrees it worked in (green), PRs it linked (violet), specs it edited (blue), and issues it filed (orange). The issues are its parked findings.
-- **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files. The panel shows how many files they share and the Jaccard value behind the brightness. One shared file is common by chance; `run_snapshot_eval.py` prints the shuffled baseline.
+- **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files. The panel shows how many files they share and the Jaccard value behind the brightness. The panel also says, for the snapshot on screen, whether pairs sharing one file and pairs sharing two or more are more common than chance. Each snapshot computes that by dealing the same files out again at random between sessions 200 times (`overlap_baseline` in `snapshot.py`).
 
 Controls: drag to orbit, scroll to zoom, and W/A/S/D/Q/E to fly (Shift for speed). Click a node to fly to it and open its panel. **Dock** adds the node to the tray. **Copy context for Claude** copies pointers you can paste into any session: transcript paths, PR and issue numbers, spec paths. **Board** flattens the map into a top-down view.
 
@@ -45,7 +45,16 @@ Live state comes from `claude agents --json`, joined to tmux panes by process id
 
 The page is read-only. The only writes are `~/.orion/dev-universe/snapshot.json` and a parse cache. Neither is committed.
 
-The snapshot holds the first and last prompt of each session, cut to 200 characters, plus file paths and PR and issue numbers. It holds no tool output and no assistant text.
+Anyone who can reach the server can read `/snapshot.json` and `/live.json`. No pairing is needed for those two; pairing guards only the terminal. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these two routes must move behind pairing first (#4199).
+
+Per session, the snapshot holds:
+
+- the first and last prompt Juniper typed, cut to 200 characters (text Claude Code injects, such as usage-limit notes, is filtered out);
+- the folder it ran in (`cwd`), its git branch, its model, and the path of its transcript on athena;
+- its cost in US dollars: Claude Code's own price estimate for the session's tokens (`totalCostUSD`), not an invoice;
+- the files it edited, and the PR and issue numbers it touched.
+
+It holds no tool output and no assistant text. Repo-wide counts (open issues, issues waiting on Juniper, open PRs) sit in `repo`, with the time they were fetched from GitHub. They are not Claude Prime's work; `prime` holds only Prime's status.
 
 The transcript format is Claude Code's internal format, not a published contract. The parser counts lines it cannot read and shows that count in the page header.
 

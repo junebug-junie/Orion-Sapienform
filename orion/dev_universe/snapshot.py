@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -38,8 +39,10 @@ from typing import Any, Iterable
 
 from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn, _strip_wrapper_tags
 
-SCHEMA = "orion.dev_universe.snapshot.v0"
-PARSER_VERSION = 4
+SCHEMA = "orion.dev_universe.snapshot.v1"  # v1: repo counts moved out of prime into repo
+# Bump when parsing changes, including the shared human-turn filter in
+# orion/dev_economics/claude_code_ingest.py (5: it now rejects isMeta harness turns).
+PARSER_VERSION = 5
 DEFAULT_PROJECTS_ROOT = Path.home() / ".claude" / "projects"
 DEFAULT_PROJECT_GLOB = "*Orion-Sapienform*"
 DEFAULT_STATE_DIR = Path.home() / ".orion" / "dev-universe"
@@ -431,6 +434,60 @@ def overlaps(sessions: list[SessionRecord], galaxy_of: dict[str, str], min_share
     return out
 
 
+OVERLAP_BASELINE_TRIALS = 200
+
+
+def overlap_baseline(sessions: list[SessionRecord], galaxy_of: dict[str, str],
+                     trials: int = OVERLAP_BASELINE_TRIALS, seed: int = 0) -> dict[str, Any]:
+    """Red-thread counts for THIS snapshot against a shuffled baseline, so the page can
+    say whether one shared file, or two, is more common than chance today.
+
+    Every session keeps how many files it edited, but the files are dealt out again at
+    random from the same pool. If the real count is no higher than the shuffled one,
+    threads at that level are chance, not shared work. Uses each session's full file
+    list (the snapshot trims files to MAX_FILES_PER_SESSION; this does not). Fixed seed,
+    so the same sessions give the same numbers. Reported, not gated."""
+    sets = [(s.id, list(dict.fromkeys(s.files))) for s in sessions if s.files]
+    levels = (1, 2)
+
+    def cross_pairs(dealt: list[tuple[str, set]]) -> dict[int, int]:
+        counts = {m: 0 for m in levels}
+        for i in range(len(dealt)):
+            for j in range(i + 1, len(dealt)):
+                if galaxy_of.get(dealt[i][0]) == galaxy_of.get(dealt[j][0]):
+                    continue
+                n = len(dealt[i][1] & dealt[j][1])
+                for m in levels:
+                    if n >= m:
+                        counts[m] += 1
+        return counts
+
+    seen = cross_pairs([(i, set(fs)) for i, fs in sets])
+    pool = [f for _, fs in sets for f in fs]
+    rng = random.Random(seed)
+    null: dict[int, list[int]] = {m: [] for m in levels}
+    for _ in range(trials):
+        # Redeal when a session gets the same file twice: a real session edits a file
+        # once, and a doubled file would shrink the shuffled count.
+        for _try in range(200):
+            rng.shuffle(pool)
+            k, dealt = 0, []
+            for sid, fs in sets:
+                dealt.append((sid, set(pool[k:k + len(fs)])))
+                k += len(fs)
+            if all(len(d) == len(fs) for (_, d), (_, fs) in zip(dealt, sets)):
+                break
+        else:
+            return {"status": "skipped", "reason": "could not deal files without repeats"}
+        for m, v in cross_pairs(dealt).items():
+            null[m].append(v)
+    out: dict[str, Any] = {"status": "ok", "trials": trials, "seed": seed}
+    for m in levels:
+        out[f"shared_ge_{m}"] = {"seen": seen[m], "shuffled_mean": round(sum(null[m]) / trials, 2),
+                                 "p_shuffled_ge_seen": round(sum(v >= seen[m] for v in null[m]) / trials, 3)}
+    return out
+
+
 WORKTREE_BODY_MIN_EVIDENCE = 5
 
 
@@ -502,6 +559,7 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         return _branches[root]
 
     galaxies = lineage_galaxies(sessions)
+    galaxy_of = {sid: g["id"] for g in galaxies for sid in g["sessions"]}
 
     bodies: dict[str, dict[str, Any]] = {}
 
@@ -533,13 +591,21 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
             b["sessions"].append(s.id)
 
     open_issues = [i for i in gh["issues"].values() if i.get("state") == "OPEN"]
-    prime = {
-        "id": "prime",
-        "status": "not_running",
-        "note": "Claude Prime does not exist yet. This node holds the repo-wide counts it will own.",
+    # Repo state this builder fetched from GitHub. It is nobody's work: not Prime's, not any
+    # session's. It lives apart from `prime` so a reader can drop Prime-attributed content
+    # while Prime is not running without also dropping these real counts.
+    repo = {
+        "source": "github",
+        "status": gh["status"],
+        "fetched_at": now.isoformat(),
         "open_issues": len(open_issues) if gh["status"] == "ok" else None,
         "needs_juniper": sum(1 for i in open_issues if "needs-juniper" in (i.get("labels") or [])) if gh["status"] == "ok" else None,
         "open_prs": gh.get("open_pr_count") if gh["status"] == "ok" else None,
+    }
+    prime = {
+        "id": "prime",
+        "status": "not_running",
+        "note": "Claude Prime does not exist yet. Nothing on this node is Prime's own work.",
     }
     return {
         "schema": SCHEMA,
@@ -547,10 +613,12 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         "window_days": window_days,
         "sources": {"transcripts": stats, "github": {"status": gh["status"], "error": gh["error"]}},
         "prime": prime,
+        "repo": repo,
         "galaxies": galaxies,
         "sessions": [_session_out(s) for s in sorted(sessions, key=lambda s: s.last_at or "", reverse=True)],
         "bodies": sorted(bodies.values(), key=lambda b: b["id"]),
-        "overlaps": overlaps(sessions, {sid: g["id"] for g in galaxies for sid in g["sessions"]}),
+        "overlaps": overlaps(sessions, galaxy_of),
+        "overlap_baseline": overlap_baseline(sessions, galaxy_of),
     }
 
 

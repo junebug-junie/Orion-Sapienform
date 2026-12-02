@@ -153,7 +153,9 @@ def test_build_snapshot_bodies_overlaps_and_honest_github_gap(tmp_path):
     assert bodies["pr:7"]["title"] is None  # no invented title when GitHub could not be read
     assert bodies["issue:1"]["url"].endswith("/issues/1")
     assert "worktree:sky" in bodies and "worktree:main" not in bodies
-    assert out["prime"]["open_issues"] is None and out["sources"]["github"]["error"]
+    assert out["repo"]["open_issues"] is None and out["sources"]["github"]["error"]
+    # Repo counts are not Prime's: Prime carries only its status while it does not run.
+    assert set(out["prime"]) == {"id", "status", "note"} and out["prime"]["status"] == "not_running"
     pairs = {frozenset((o["a"], o["b"])) for o in out["overlaps"]}
     assert frozenset(("a", "b")) in pairs  # same file, different galaxies
     assert frozenset(("a", "c")) not in pairs  # one lineage is one worker, never an overlap
@@ -179,6 +181,33 @@ def test_session_output_caps_files_but_overlap_sees_them_all(tmp_path):
     s0 = next(s for s in out["sessions"] if s["id"] == recs[0].id)
     assert len(s0["files"]) == snap.MAX_FILES_PER_SESSION and s0["files_total"] == 101
     assert any("late.py" in o["shared_files"] for o in out["overlaps"])
+
+
+def test_snapshot_carries_its_own_overlap_baseline():
+    """The page prints the chance baseline for the snapshot it shows, not a sentence
+    remembered from an earlier day (Orion r2 on #4192, question 5). Three pairs of small
+    sessions each share two files; thirty more sessions share nothing. Three two-file
+    overlaps among 36 two-file sessions is far above chance. Session p0a also has files
+    past the output cap, and the baseline still sees all of them."""
+    S = snap.SessionRecord
+    recs = []
+    for i in range(3):
+        extra = [f"late{k}.py" for k in range(70)] if i == 0 else []
+        recs += [S(id=f"p{i}a", transcript_path="", files=[f"pair{i}_x.py", f"pair{i}_y.py"] + extra),
+                 S(id=f"p{i}b", transcript_path="", files=[f"pair{i}_x.py", f"pair{i}_y.py"])]
+    recs += [S(id=f"s{i}", transcript_path="", files=[f"own{i}_{k}.py" for k in range(2)]) for i in range(30)]
+    galaxy_of = {r.id: f"galaxy:{r.id}" for r in recs}
+    b = snap.overlap_baseline(recs, galaxy_of, trials=100)
+    assert b["status"] == "ok" and b["trials"] == 100
+    assert b["shared_ge_1"]["seen"] == 3 and b["shared_ge_2"]["seen"] == 3
+    assert b["shared_ge_2"]["p_shuffled_ge_seen"] <= 0.05
+    assert snap.overlap_baseline(recs, galaxy_of, trials=100) == b  # fixed seed: same input, same numbers
+    # Same galaxy means one worker over time: never a red thread, so never counted.
+    assert snap.overlap_baseline(recs, {r.id: "galaxy:one" for r in recs}, trials=20)["shared_ge_1"]["seen"] == 0
+    gh = {"status": "skipped", "error": None, "prs": {}, "issues": {}}
+    out = snap.build_snapshot(recs, gh, stats={}, window_days=14, branch_of=lambda r: None)
+    assert out["overlap_baseline"]["status"] == "ok"
+    assert out["overlap_baseline"]["shared_ge_2"]["seen"] == 3
 
 
 def test_run_uses_cache_and_writes_snapshot(tmp_path, monkeypatch):

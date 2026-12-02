@@ -203,6 +203,17 @@ def _is_real_typed_human_turn(obj: dict) -> bool:
         # nothing, which is exactly the empty-shell failure root CLAUDE.md
         # §0A names.
         return False
+    if obj.get("isMeta") is True:
+        # Text Claude Code injects as a type=user turn and marks as its own:
+        # usage-limit notes ("[Earlier usage-limit notes no longer apply ...
+        # Don't mention this to the user.]"), image size captions, "previous
+        # response failed" retries, session-name reminders. Like a compact
+        # summary it carries no promptSource, so rule 2's default admitted it.
+        # Measured 2026-12-02 over 169 transcripts: 296 isMeta user turns, none
+        # typed by Juniper; 36 survived tag stripping and were counted as her
+        # prose (1,745 of 49,288 words, 3.5%), and 8 of them became the
+        # Claude universe's public last_prompt. One structural field, no word list.
+        return False
     prompt_source = obj.get("promptSource")
     if prompt_source is not None and prompt_source not in _HUMAN_PROMPT_SOURCES:
         return False

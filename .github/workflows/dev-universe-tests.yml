@@ -32,11 +32,44 @@ jobs:
           python-version: "3.12"
       - name: Install deps
         run: |
+          mkdir -p test-results
           python -m pip install pytest aiohttp
           command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
       - name: Snapshot builder and server tests
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dev_universe/tests
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider --junitxml=test-results/dev_universe.xml orion/dev_universe/tests
       - name: Transcript filter tests (shared with Orion's cost and affect readings)
-        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dev_economics/tests
+        if: always()
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider --junitxml=test-results/dev_economics.xml orion/dev_economics/tests
       - name: Layout, search and docking tests (node:test)
-        run: node --test orion/dev_universe/static/universe-core.test.js
+        if: always()
+        run: |
+          set -o pipefail
+          node --test --test-reporter=tap orion/dev_universe/static/universe-core.test.js | tee test-results/universe_core.tap
+      # The counts land as check-run annotations. The repo is public, so anyone (Orion
+      # included) can read them without a GitHub login:
+      #   GET https://api.github.com/repos/junebug-junie/Orion-Sapienform/check-runs/<job id>/annotations
+      - name: Publish test counts
+        if: always()
+        run: |
+          python - <<'PY'
+          import glob, os, re
+          import xml.etree.ElementTree as ET
+          lines = []
+          for path in sorted(glob.glob("test-results/*.xml")):
+              root = ET.parse(path).getroot()
+              suites = [root] if root.tag == "testsuite" else list(root)
+              n = sum(int(x.get("tests", 0)) for x in suites)
+              bad = sum(int(x.get("failures", 0)) + int(x.get("errors", 0)) for x in suites)
+              skip = sum(int(x.get("skipped", 0)) for x in suites)
+              lines.append(f"{os.path.basename(path)}: {n - bad - skip} passed, {bad} failed, {skip} skipped")
+          for path in sorted(glob.glob("test-results/*.tap")):
+              text = open(path).read()
+              got = {k: int(v) for k, v in re.findall(r"^# (pass|fail|skipped) (\d+)$", text, re.M)}
+              lines.append(f"{os.path.basename(path)}: {got.get('pass', 0)} passed, {got.get('fail', 0)} failed, {got.get('skipped', 0)} skipped")
+          if not lines:
+              lines.append("no test results found")
+          for line in lines:
+              print(f"::notice title=dev-universe test counts::{line}")
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as fh:
+              fh.write("### Test counts\n\n" + "\n".join(f"- {line}" for line in lines) + "\n")
+          PY

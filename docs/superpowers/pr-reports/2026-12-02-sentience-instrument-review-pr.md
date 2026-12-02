@@ -39,7 +39,8 @@ Manifest data only. No code, schema, bus, env, or Docker change.
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: `narrative_diversity` claim measures template shapes, not raw distinct strings. The note says the old raw counts (5, 16) are not comparable to 9.
+- Behavior changed: `narrative_diversity` claim measures template shapes, not raw distinct strings, and (Orion round 2) holds while the 7-day shape count is between 4 and 20, not equal to 9. Three of the 9 shapes occurred on 2026-11-26 only, so equality would drift for retention reasons. Under 4 is the one-sentence failure; over 20 is a mask leak.
+- Who runs the full lane: nobody on a schedule. It runs by hand (`make check-sentience-instruments`) and each time someone opens the Hub page `/sentience-program`, which re-runs the SQL claims live. CI runs only `--static-only`, where SQL claims are SKIPPED. #4222 is the ticket for a scheduled run that alerts on DRIFT.
 - Compatibility notes: none
 
 ## Env/config changes
@@ -64,6 +65,7 @@ git diff --check   -> clean
 ```text
 .venv/bin/python scripts/check_sentience_instruments.py --report   (full lane, live Postgres)
   narrative_diversity ok (9), branch_coverage ok (2)
+  round 2, evaluate_claim live: narrative_diversity HOLDS (True: count in 4..20), branch_coverage HOLDS (2)
   2 DRIFT on instruments outside this PR: cortex_lane_is_constant (2 -> 8),
   runs_resumed (2 -> 41). Filed #4195.
 Live read-only checks: substrate_attention_self_model, substrate_attention_frames,

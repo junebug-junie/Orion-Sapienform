@@ -35,6 +35,8 @@ from app.models.field_goal_episode import FieldGoalEpisodeArtifactSQL, FieldGoal
 CHANNEL = "orion:memory:goals:proposed"
 KIND = "memory.field_goals.proposed.v1"
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_field_goal_episode_v1.sql"
+# Act consequence bets Patch 2 (#3953): the verdict columns and their indexes, added to the existing table.
+VERDICT_MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 
 
@@ -115,23 +117,45 @@ def test_migration_matches_models_and_fits_allowlist() -> None:
     import orion.sql_migration_drift as drift
 
     text = MIGRATION.read_text()
+    verdict_text = VERDICT_MIGRATION.read_text()
+    added = set(re.findall(r"ALTER TABLE field_goal_episode ADD COLUMN IF NOT EXISTS (\w+) ", verdict_text))
     assert text.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
     for model in (FieldGoalEpisodeSQL, FieldGoalEpisodeArtifactSQL):
         table = model.__tablename__
         block = re.search(rf"CREATE TABLE IF NOT EXISTS {table} \((.*?)\n\);", text, re.S).group(1)
         cols = {ln.split()[0] for ln in block.strip().splitlines() if ln.strip()}
+        if model is FieldGoalEpisodeSQL:
+            cols |= added
         assert {c.name for c in inspect(model).columns} == cols
-        # Same index names as the model, so create_all at boot and this file agree.
+        # Same index names as the model, so create_all at boot and these files agree.
         for ix in model.__table__.indexes:
             on = ", ".join(c.name for c in ix.columns)
-            assert f"CREATE INDEX IF NOT EXISTS {ix.name} ON {table} ({on});" in text
+            if f"CREATE INDEX IF NOT EXISTS {ix.name} ON {table} ({on});" in text:
+                continue
+            assert f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {ix.name}\n    ON {table} ({on}) WHERE verdict_at IS NOT NULL;" \
+                in verdict_text, ix.name
     assert drift.auto_apply_refusals(text, set()) == []
     rb = drift.parse_required_by(text)
     assert rb is not None and not rb.errors
+    # The verdict file alters a table that already exists live: still auto-appliable (nullable columns, CONCURRENTLY).
+    assert added == {"verdict", "verdict_at", "acts_n", "acts_used_n", "failure_discount_after", "verdict_detail_json",
+                     "verdict_rule"}
+    assert drift.auto_apply_refusals(verdict_text, {"field_goal_episode", "field_goal_episode_artifact"}) == []
+    rb = drift.parse_required_by(verdict_text)
+    assert rb is not None and not rb.errors
+    assert verdict_text.splitlines()[0] == (
+        "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer, orion-durable-runs")
 
 
 def test_gap_is_ten_minutes() -> None:
     assert GOAL_EPISODE_GAP == timedelta(minutes=10)
+
+
+def test_the_goal_producer_uses_the_same_episode_gap() -> None:
+    # orion-attention-runtime reads the now once per NEW episode; it must split episodes exactly as this fold does.
+    from orion.attention.field_attention.goal_verdict import EPISODE_GAP
+
+    assert EPISODE_GAP == GOAL_EPISODE_GAP
 
 
 def test_420_repeats_of_one_target_fold_into_one_episode(monkeypatch) -> None:

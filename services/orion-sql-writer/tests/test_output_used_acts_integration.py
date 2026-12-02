@@ -227,6 +227,18 @@ def test_a_cite_by_the_acts_own_organ_is_not_a_use(session):
     assert _row(session, act.act_id)["closed_at"] is None
 
 
+def test_a_code_written_reverie_seed_cite_is_not_a_use(session):
+    """#4090 review: a reverie cite code wrote from an exact id match (citing_ref '...|seed:<ref>') grades nothing."""
+    t0 = datetime.now(timezone.utc) - timedelta(minutes=10)
+    act = _open(session, "seeded", at=t0, corr="c-seeded")
+    eid = _experience(session, "c-seeded")
+    _cite(session, eid, at=t0 + timedelta(minutes=1), ref="reverie_question:q1|seed:episode_memory:x")
+    assert resolve_due_acts(session).closed_output_used == 0
+    assert _row(session, act.act_id)["closed_at"] is None
+    _cite(session, eid, at=t0 + timedelta(minutes=2), ref="reverie_question:q1")
+    assert resolve_due_acts(session).closed_output_used == 1
+
+
 def test_an_arc_spread_cite_is_not_a_use(session):
     """Integration patch 7d: a stance arc cite credits every event behind the cited arc, not this output (#4120)."""
     t0 = datetime.now(timezone.utc) - timedelta(minutes=10)

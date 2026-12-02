@@ -40,7 +40,10 @@ MAX_FILE_BYTES = 1_000_000
 
 # Any gh invocation (bare, absolute path, after a pipe/subshell). Every gh call counts as a write
 # unless it is a known read: an unknown subcommand is checked, not trusted.
-_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/])gh\s+([a-z-]+)(?:\s+([a-z-]+))?", re.IGNORECASE)
+# The words after gh are joined by spaces/tabs only, never a newline: `\s+` let the optional verb cross a line
+# break and swallow the next line's `gh`, so `gh status` + newline + `gh pr merge 5` was never read as its own call
+# (Orion, PR #4268 r1 Q1). _unfold has already turned backslash-newline continuations into spaces.
+_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/])gh[ \t]+([a-z-]+)(?:[ \t]+([a-z-]+))?", re.IGNORECASE)
 _GH_READ_VERBS = frozenset({"view", "list", "status", "diff", "checks", "browse", "search", "ls"})
 _GH_READ_GROUPS = frozenset({"auth", "help", "version", "completion", "config", "alias", "search", "browse",
                              "status", "run", "workflow", "cache", "extension", "codespace", "gpg-key", "ssh-key"})

@@ -41,6 +41,10 @@ def _bash(command: str, cwd: str | None = None) -> dict:
     "gh repo edit --description x",
     "gh project item-create 1 --title x",
     "gh release upload v1 notes.md",
+    # PR #4268 r1 Q1: a read on the line before must not hide the write (the verb never crosses a newline)
+    "gh status\ngh pr merge 5",
+    "gh auth\ngh pr comment 1 --body x",
+    "gh --version\ngh pr merge 5",
 ])
 def test_github_writes_are_recognized(command):
     assert hook.is_github_write(command)
@@ -301,6 +305,15 @@ def test_read_only_flag_blocks_every_github_write(command):
     # Known limit, kept: a GET with -f fields reads as a write (gh sends -f as a body unless -X GET; the hook
     # does not try to tell). Use the query string instead: gh api 'search/issues?q=...'.
     "gh api -X GET search/issues -f q=repo:o/r",
+    # Orion, PR #4268 r1 Q1: a newline ends a call. The read's optional second word must not cross the line break
+    # and swallow the next line's gh, hiding the write (the status/search cases were open on main too).
+    "gh --version\ngh pr merge 5",
+    "gh --help\ngh pr merge 5",
+    "gh -h\ngh pr merge 5",
+    "gh status\ngh pr merge 5",
+    "gh search\ngh pr merge 5",
+    "gh help\ngh pr comment 1 --body x",
+    "gh --version\r\ngh pr merge 5",
 ])
 def test_read_only_flag_still_refuses_writes_behind_flags(command):
     _assert_read_only_refused(command)
@@ -328,6 +341,8 @@ def _assert_read_only_refused(command):
     "gh --help",
     "gh --help | head -5",
     "gh version",
+    "gh --version\ngh pr view 5",
+    "gh pr view 3 \\\n  --comments",
     # file contents and check runs, both plain GETs
     "gh api repos/o/r/contents/services/x.py?ref=feat/y --jq .content",
     "gh api repos/o/r/commits/abc123/check-runs",

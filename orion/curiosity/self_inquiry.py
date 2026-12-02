@@ -76,6 +76,15 @@ from orion.curiosity.worldview import (
     _PRIOR_FIELDS,
     LIVE_PRIORS_LIMIT,
 )
+from orion.curiosity.self_question_pool import is_voice_question
+from orion.personality.voice_habits import HABIT_NAMES
+from orion.personality.voice_mirror import (
+    CHOICE_VALUES,
+    HABIT_REF_PREFIX,
+    choice_refs,
+    habit_property,
+    normalize_choices,
+)
 from orion.schemas.self_concept_history import SelfConceptHistoryV1
 from orion.text_fit import fit_to_budget
 
@@ -222,7 +231,9 @@ SELF_DEFINITION_COUNT_CYPHER = f"MATCH (s:{LABEL_SELF_DEFINITION}) RETURN count(
 _LIVED_ANSWER_FIELDS = (
     "a.run_id AS run_id, a.question_id AS question_id, a.family AS family, "
     "a.text AS text, a.evidence AS evidence, "
-    "a.revises AS revises, a.written_at AS written_at"
+    "a.revises AS revises, a.written_at AS written_at, "
+    # Voice mirror: one flat property per built habit (FalkorDB stores no map properties).
+    + "".join(f", a.{habit_property(n)} AS {habit_property(n)}" for n in HABIT_NAMES).lstrip(", ")
 )
 
 
@@ -286,6 +297,9 @@ class LivedAnswer:
     written_at: Optional[int] = None
     # Same as SelfDefinition.fit_text.
     fit_text: str = ""
+    # Voice mirror: Orion's choice per built habit, read from the node's ``habit_<name>``
+    # properties. Only for ``lived.voice``; empty for every other question.
+    habits: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_substantive(self) -> bool:
@@ -429,6 +443,7 @@ def build_lived_answer(row: dict[str, Any]) -> Optional[LivedAnswer]:
         revises=str(row.get("revises") or "").strip(),
         written_at=_as_int(row.get("written_at")),
         fit_text=str(row.get("fit_text") or "").strip(),
+        habits=normalize_choices(row) if is_voice_question(question_id) else {},
     )
 
 
@@ -475,15 +490,7 @@ def read_lived_answer(reader: WorldviewReader, run_id: str) -> Optional[LivedAns
         return None
     unwound = _read_lived_evidence_rows(reader, run_id)
     if unwound:
-        return LivedAnswer(
-            run_id=answer.run_id,
-            question_id=answer.question_id,
-            family=answer.family,
-            text=answer.text,
-            evidence=unwound,
-            revises=answer.revises,
-            written_at=answer.written_at,
-        )
+        return replace(answer, evidence=unwound)
     return answer
 
 
@@ -529,11 +536,16 @@ def lived_answer_merge_lines(
     run_id: str = "<RUN_ID>",
     text: str = "<your answer, in your own words>",
     evidence: str = '["journal_entries:1", "dreams: 17 rows, last 2026-09-06", "..."]',
+    habits: Iterable[str] = (),
 ) -> list[str]:
     """The `:LivedAnswer` MERGE, one clause per line. `revises` is filled in
     when the caller knows the current answer's run_id -- Orion copying it off a
     different line of the prompt is how the 2026-10-09 answer revised a
-    10-01 answer instead of the 10-04 one."""
+    10-01 answer instead of the 10-04 one. `habits` (voice question only) adds
+    one optional ``a.habit_<name>`` line per habit, with the four allowed values."""
+    habit_lines = [
+        f'  a.{habit_property(name)} = "<{"|".join(CHOICE_VALUES)}>",' for name in habits
+    ]
     return [
         f'MERGE (a:{LABEL_LIVED_ANSWER} {{run_id: "{run_id}", question_id: "{question_id}"}})',
         "SET",
@@ -541,6 +553,7 @@ def lived_answer_merge_lines(
         f'  a.text = "{text}",',
         f"  a.evidence = {evidence},",
         f'  a.revises = "{revises or LIVED_REVISES_PLACEHOLDER}",',
+        *habit_lines,
         "  a.written_at = timestamp()",
     ]
 
@@ -640,11 +653,7 @@ def read_lived_answers_for_run(reader: WorldviewReader, run_id: str) -> list[Liv
     for answer in seen.values():
         unwound = _read_lived_evidence_rows(reader, run_id, question_id=answer.question_id)
         if unwound:
-            answer = LivedAnswer(
-                run_id=answer.run_id, question_id=answer.question_id, family=answer.family,
-                text=answer.text, evidence=unwound, revises=answer.revises,
-                written_at=answer.written_at,
-            )
+            answer = replace(answer, evidence=unwound)
         out.append(answer)
     return out
 
@@ -880,12 +889,18 @@ def build_lived_answer_history_write(
     entry_id = f"self-lived:{answer.run_id}"
     if per_question:
         entry_id += f":{answer.question_id}"
+    refs = evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1]
+    if is_voice_question(answer.question_id):
+        # The node's habit properties are the one record of the choice; the row carries a derived
+        # copy (one ref per built habit, after the evidence cap so it is never cut off).
+        refs = [r for r in refs if not str(r).startswith(HABIT_REF_PREFIX)]
+        refs += choice_refs(answer.habits)
     return SelfConceptHistoryV1(
         entry_id=entry_id,
         concept_id=lived_concept_id(answer.question_id),
         version=max(1, int(version)),
         content=mirrored_content(answer),
-        evidence_refs=evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1],
+        evidence_refs=refs,
         produced_by=SELF_DEFINITION_PRODUCER,
     )
 
@@ -909,6 +924,7 @@ def lived_answer_to_detail(answer: Optional[LivedAnswer]) -> Optional[dict[str, 
         "revises": answer.revises,
         "written_at": answer.written_at,
         "fit_text": answer.fit_text,
+        **{habit_property(name): value for name, value in answer.habits.items()},
     }
 
 

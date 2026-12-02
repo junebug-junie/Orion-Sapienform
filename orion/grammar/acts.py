@@ -159,6 +159,8 @@ def act_closed_event(
     source_service: str,
     source_component: str,
     note: str = "",
+    # False when the act could not run (ActOutcomeV1.ran), from the producer's structured state; None = not said.
+    ran: bool | None = None,
     # V1 only until every reader of orion:grammar:event runs ActCostV2-aware code (consumer-first,
     # orion/schemas/grammar.py ActCostV2). The act ledger fills V2 fields itself on close.
     cost: ActCostV1 | None = None,
@@ -168,7 +170,8 @@ def act_closed_event(
 ) -> GrammarEventV1:
     ts = at or _now()
     closed = act.model_copy(update={
-        "outcome": ActOutcomeV1(value=1.0 if produced else 0.0, observed_at=ts, source="producer", note=note[:500]),
+        "outcome": ActOutcomeV1(value=1.0 if produced else 0.0, observed_at=ts, source="producer", note=note[:500],
+                                **({"ran": False} if ran is False else {})),
         "cost": cost,
     })
     return _event("act_closed", closed, source_service=source_service, source_component=source_component,

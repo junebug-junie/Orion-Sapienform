@@ -278,6 +278,12 @@ class StanceReactRequestV1(BaseModel):
     # an old orion-thought silently ignores it: deploy orion-thought (and
     # orion-recall, PR #2416) before orion-hub starts sending it.
     retrieval_query: str | None = Field(default=None, max_length=1000)
+    # What kind of turn this stance belongs to: Hub's turn_workflow_label (the value written to
+    # harness_turn_trace.workflow: "chat", "world_pulse_read", "curiosity_investigation", ...). orion-thought
+    # forwards it with the stance's arc cites (integration patch 7d) so they are filed under the turn's own organ,
+    # not all under chat. None = the caller did not say; the arc cites are then not recorded. Additive on a
+    # non-forbid model.
+    turn_workflow: str | None = Field(default=None, max_length=120)
     # False = this turn never spawns Mind's unheld background metacog trigger, which runs on circe gpu3.
     # Set by the producer (Hub sets False on a session round-up, issue #4131). orion-thought copies it to
     # MindRunRequestV1. Not in stance_inputs, because every stance_inputs key is rendered into the prompt.

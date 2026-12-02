@@ -352,7 +352,8 @@ def _resolve_link(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                       SkyFactV1(name="latest hop z-score", value=link.get("z"), source=f"{src}.latency_zscore")]
             if link.get("slow"):
                 severity, rule = "amber", "latest hop slower than z 3 (slow link)"
-            plain = (f"A message from {a} was followed by one from {b} {link.get('n')} times. "
+            plain = (f"A message from {a} was followed by one from {b} {link.get('n')} times since the count began "
+                     "(a lifetime total, never reset; not today's traffic). "
                      f"The last hop was at {clock(at)}" + (", and it was slow for this link." if link.get("slow") else "."))
     return _dossier(ref, ctx, title=f"Link {a} -> {b}", plain=plain, at=at,
                     status=SkyStatusV1(severity=severity, rule=rule), facts=facts, trail=trail, gaps=gaps)

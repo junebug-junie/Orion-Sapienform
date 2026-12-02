@@ -290,6 +290,21 @@ def test_cli_without_a_merge_base_fails_under_require_base(tmp_path, capsys):
     assert "cannot check new entries" in capsys.readouterr().out
 
 
+def test_new_or_widened_zone_needs_a_ref_and_is_printed(tmp_path):
+    root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT, "services/orion-b/app/u.py": DIRECT})
+    base = {"zones": {"services/orion-b": "the rail"}, "bypass": {"services/orion-a/app/t.py": _entry()}}
+    # widening: a whole service directory added as a zone with no ref fails, though it hides the call
+    wide = {"zones": {"services/orion-b": "the rail", "services/orion-a": "trust me"}, "bypass": {}}
+    assert any("NEW zone" in f and "services/orion-a" in f for f in _run(root, wide, base=base).failures)
+    ok = {"zones": {"services/orion-b": "the rail", "services/orion-a": {"reason": "model server", "ref": "#7"}},
+          "bypass": {}}
+    res = _run(root, ok, base=base)
+    assert res.failures == []
+    assert any(d.startswith("zone services/orion-a [new zone, ref #7]") for d in res.new_decided)
+    # a zone already at the merge base needs nothing new
+    assert _run(root, base, base=base).failures == []
+
+
 def test_decided_cannot_go_back_to_unreviewed(tmp_path):
     root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT})
     base = {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("decided")}}

@@ -52,7 +52,7 @@ No runtime code. A static check, its registry, CI, Makefile, CLAUDE.md, and docs
 ## Tests run
 
 ```text
-.venv/bin/python -m pytest tests/test_check_cortex_routing.py -q   -> 38 passed
+.venv/bin/python -m pytest tests/test_check_cortex_routing.py -q   -> 39 passed
 .venv/bin/python scripts/check_cortex_routing.py                    -> ok (24 direct model callers, all registered; seeding)
 .venv/bin/python scripts/check_cortex_routing.py --require-base     -> exit 0
 .venv/bin/python scripts/check_integration_seam.py                  -> OK
@@ -103,6 +103,14 @@ Not applicable: no service code, image or compose change.
   - Fix: checked live. About 550 a day are AI Town (running on circe, route `quick_background`); the rest are operator-script bursts on `memory_distill`. Audit updated.
 - Finding (Orion review 1): Orion's read role cannot read `llm_call_usage`.
   - Fix: grant file added; applying it waits on Juniper (#4164).
+
+- Finding (Orion review 2): zones had no ratchet; a new or wider zone could hide model calls with nothing shown to a reviewer.
+  - Fix: a zone new since the merge base must be `{reason, ref}` with a ref that resolves, and is printed for review.
+  - Evidence: `test_new_or_widened_zone_needs_a_ref_and_is_printed`.
+- Finding (Orion review 2): the FCC entries cited #4140, the PR that asserts the decision.
+  - Fix: they cite `docs/superpowers/specs/2026-07-09-phi-cognitive-motor-unification-design.md`, which records the unified turn (harness-governor, FCC) as Juniper's primary motor. `#N` refs are checked for shape only, not existence (CI stays offline).
+- Finding (Orion review 2): audit numbers were not checkable without database access.
+  - Fix: raw query output pasted next to the query, with its run time.
 
 ## Restart required
 

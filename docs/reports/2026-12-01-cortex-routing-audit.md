@@ -41,6 +41,27 @@ From `llm_call_usage`, grouped by `holder` (the service the gateway's GPU hold n
 
 Query: `select holder, path, count(*), count(*) filter (where verb <> ''), sum(prompt_tokens+completion_tokens) from llm_call_usage where recorded_at > now() - interval '7 days' group by 1,2`.
 
+Raw output of that query (plus `order by 3 desc`), rerun 2026-12-02T09:36Z as postgres, so a reader without access can compare. The table above is the 2026-12-01 run; the window has moved since (recall fell from 5,514 to 2,606). Columns: holder | path | calls | with a verb | tokens.
+
+```text
+http:anthropic|http_anthropic|11868|0|566827577
+cortex-exec|bus_rpc|8711|4878|76515495
+orion-mind|bus_rpc|5156|0|18884337
+http:openai|http_openai|4437|0|5314225
+orion-topic-foundry|bus_rpc|3989|0|2286505
+vision-council|bus_rpc|3840|0|7903017
+orion-recall|bus_rpc|2606|0|903907
+orion-hub-retro|bus_rpc|1305|0|2025788
+orion-memory-consolidation|bus_rpc|765|0|380944
+cortex-orch|bus_rpc|712|0|588560
+orion-hub-retro-watch|bus_rpc|356|0|426762
+orion-durable-runs|bus_rpc|259|0|1768934
+hub|bus_rpc|249|0|133020
+dream|bus_rpc|72|0|39904
+```
+
+Orion's read role cannot run it until the grant in `scripts/sql/2026-12-02_grant_orion_readonly_llm_call_usage.sql` is applied (#4164).
+
 Two things this shows that the code alone does not:
 
 1. Even cortex-exec sends 3,983 calls a week with no verb name (its side calls, for example the pre-turn appraisal and the current-turn signals). They are on the rail but carry less trace than a verb step.
@@ -156,6 +177,7 @@ What it does not see:
 - A new file that reuses a client file already on the list. Only the file that builds the request is listed. Today 22 files import a listed client (for example the four topic-foundry modules that use its `llm_client.py`, and the Hub's `main.py` reaching the gateway through `curiosity_finding_register`). curiosity-peer reaches Claude by asking room-companion on the bus. For this, the live census is the gateway's `llm_call_usage.holder` column, as in the table above.
 - Top-level `scripts/` (four direct callers today). `scripts/check_leased_lane_callers.py` already gates those.
 - Code that is not Python. AI Town is Node; its gateway calls are most of the 4,331 unnamed HTTP calls.
+- Top-level `scripts/` (operator tools run by hand). This is a scope choice, not a decision about cortex. `scripts/check_leased_lane_callers.py` covers them, and its rule is about GPU holds and lanes, not tracing. So the `memory_distill` bursts (for example `scripts/memory_supersede_pass.py`, run by hand; no timer or cron found) have no cortex status anywhere. Whether such passes should run as cortex verbs is open in #4162.
 - cortex-exec's own calls. It is a zone, so the check never flags it. About 3,900 of its calls a week carry no verb name (metacog 2,108, agent 1,646). Tracked in #4163.
 - A path or envelope kind built from pieces at runtime.
 - Perception models that are not text generation through the gateway (whisper, embeddings, the vision host's own captioner).

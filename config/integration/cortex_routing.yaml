@@ -8,7 +8,8 @@
 # orion-llm-gateway still gets the gateway's own token row (llm_call_usage, with correlation id) and its
 # window counts, but nothing says which verb asked or what came back.
 #
-# zones:  path prefixes that ARE the rail or serve it. Not scanned.
+# zones:  path prefixes that ARE the rail or serve it. Not scanned. "prefix: reason", or "prefix: {reason, ref}".
+#         A zone new since the merge base (a new or wider prefix) needs the ref and is printed for review.
 # bypass: one entry per file. rails: bus_gateway | http_model | claude. status: decided | unreviewed.
 #   decided     a reviewed choice to stay off cortex; the reason says why, and ref says where it was decided:
 #               "#N" (an issue or PR) or a repo path that exists. Who decided is in the reason.
@@ -30,18 +31,18 @@ bypass:
   orion/harness/fcc_motor.py:
     rails: [claude]
     status: decided
-    reason: "Unified chat turns run Claude Code (FCC) under the harness governor. Juniper's decision (2026-12-01). The gateway still records each call with the turn's correlation id."
-    ref: "#4140"
+    reason: "Unified chat turns run Claude Code (FCC) under the harness governor. Juniper's primary motor since 2026-07 (the ref spec, line 10); she confirmed it is a decision on 2026-12-01. The gateway still records each call with the turn's correlation id."
+    ref: "docs/superpowers/specs/2026-07-09-phi-cognitive-motor-unification-design.md"
   orion/harness/fcc_warm_pool.py:
     rails: [claude]
     status: decided
     reason: "Warm Claude Code processes for the same FCC chat turns. Same decision as fcc_motor.py."
-    ref: "#4140"
+    ref: "docs/superpowers/specs/2026-07-09-phi-cognitive-motor-unification-design.md"
   services/orion-hub/scripts/fcc_claude_bridge.py:
     rails: [claude]
     status: decided
     reason: "Hub agent-claude mode spawns FCC turns; fcc_motor.py is adapted from it. Same FCC decision."
-    ref: "#4140"
+    ref: "docs/superpowers/specs/2026-07-09-phi-cognitive-motor-unification-design.md"
 
   # --- unreviewed: Claude outside FCC chat
   services/orion-room-companion/app/claude_session.py:

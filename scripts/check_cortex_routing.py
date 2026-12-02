@@ -47,7 +47,9 @@ Rules (each one fails the gate):
      entry that gains a rail must be "decided", and is printed for the reviewer);
   3. an entry is stale: the file is gone, or it no longer calls a model directly (delete the entry:
      that is the ratchet moving the right way);
-  4. an entry is missing a status or a reason, or names a path inside a zone; a "decided" entry has no
+  4. an entry is missing a status or a reason, or names a path inside a zone; a zone that is NEW since
+     the merge base (a new or wider prefix) has no ref, written as {reason, ref}: a zone takes every
+     model call under it out of this gate, so it is a decision too, and is printed for review; a "decided" entry has no
      ref: "#N" (the issue or PR where the decision was made) or a repo path that exists and records it;
   5. an entry is NEW since the merge base with origin/main and its status is not "decided". New code
      cannot be "unreviewed": route it through cortex, or write the decision. New decided entries, and
@@ -373,6 +375,13 @@ class Result:
 _ISSUE_REF_RE = re.compile(r"^#\d+$")
 
 
+def zone_reason(value: Any) -> str:
+    """A zone is "prefix: reason" or "prefix: {reason, ref}" (a zone new since the merge base needs the ref)."""
+    if isinstance(value, Mapping):
+        value = value.get("reason")
+    return str(value or "").strip()
+
+
 def ref_problem(ref: Any, root: Path) -> Optional[str]:
     """None when a decided entry's ref points at where the decision was made: "#N" or an existing repo path."""
     ref = str(ref or "").strip()
@@ -391,8 +400,8 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
     zones = registry.get("zones") or {}
     bypass = registry.get("bypass") or {}
 
-    for prefix, reason in zones.items():
-        if not str(reason or "").strip():
+    for prefix, value in zones.items():
+        if not zone_reason(value):
             res.failures.append(f"zone {prefix}: no reason")
         if not (root / prefix).exists():
             res.failures.append(f"zone {prefix}: path does not exist (stale zone)")
@@ -438,6 +447,19 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
             res.failures.append(f"{path}: stale entry ({why}). Delete it from {REGISTRY}.")
 
     if isinstance(base_registry, Mapping):
+        # A zone takes every model call under its prefix out of the gate, so a new (or widened: a new
+        # prefix) zone is a decision like a new bypass entry: it needs a ref and is printed for review.
+        base_zones = base_registry.get("zones") or {}
+        for prefix, value in sorted(zones.items()):
+            if prefix in base_zones:
+                continue
+            ref = value.get("ref") if isinstance(value, Mapping) else None
+            problem = ref_problem(ref, root)
+            if problem:
+                res.failures.append(f"zone {prefix}: NEW zone. It removes every model call under {prefix}/ from "
+                                    f"this gate, so it is a decision: write it as {{reason, ref}}. {problem}")
+            else:
+                res.new_decided.append(f"zone {prefix} [new zone, ref {ref}]: {zone_reason(value)}")
         base_bypass = base_registry.get("bypass") or {}
         for path, entry in sorted(bypass.items()):
             entry = entry or {}

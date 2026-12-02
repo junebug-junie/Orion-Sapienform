@@ -68,13 +68,15 @@ def test_layer2_a_write_inside_a_quoted_shell_string_is_held(command):
 def test_layer2_a_read_on_one_line_does_not_hide_a_write_on_the_next(first):
     """Orion, #4254 r1 Q1: the matcher's second word crossed a newline, so `gh version\\ngh pr comment` read as
     one call `gh version gh` and the write on line 2 passed both checks."""
-    command = f"{first}\ngh pr comment 1 --body hi"
-    assert hook.read_only_violation(command)
-    assert hook.is_github_write(command)
-    assert hook.decide({"tool_name": "Bash", "tool_input": {"command": command}}, gh_read_only=True) \
-        == hook.READ_ONLY_MESSAGE
-    if first != "gh auth":  # gh auth is refused in a read-only turn on its own
-        assert not hook.read_only_violation(f"{first}\ngh pr diff 1")
+    # A newline and every shell separator start a new command: none may let the read hide the write after it.
+    for sep in ["\n", "; ", ";", " && ", " || ", " | ", " & ", "\n\n  "]:
+        command = f"{first}{sep}gh pr comment 1 --body hi"
+        assert hook.read_only_violation(command), repr(command)
+        assert hook.is_github_write(command), repr(command)
+        assert hook.decide({"tool_name": "Bash", "tool_input": {"command": command}}, gh_read_only=True) \
+            == hook.READ_ONLY_MESSAGE, repr(command)
+        if first != "gh auth":  # gh auth is refused in a read-only turn on its own
+            assert not hook.read_only_violation(f"{first}{sep}gh pr diff 1"), repr(command)
 
 
 def test_layer3_the_turn_env_switches_the_shim_to_read_only(monkeypatch):

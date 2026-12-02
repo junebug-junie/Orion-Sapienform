@@ -9,7 +9,7 @@
 - cortex-orch forwards `background_metacog` to the Mind request (Q6).
 - Each Orion answer's turn meta records `head_sha`, `head_recorded`, `round_threads`, `run_correlation_id`; the seats readout adds consult wait p50/p90 (Q7).
 
-- Orion's first review of this PR (r1): the gh matcher no longer reads across a newline (`gh version` then a write on the next line was missed); the carry exemption in recon ends when the waiting message passes the 24 h carry clock; Hub's hourly recon line names its bounds; each answer also records the turn's own `turn_correlation_id`; Mind's metacog skip line names its turn; a carry dropped for lack of room is a WARNING with a count; `session_roundup_recon.py rounds` reads the per-round record.
+- Orion's first review of this PR (r1): the gh matcher no longer reads across a newline (`gh version` then a write on the next line was missed; the test now also pins `;`, `&&`, `||`, `|` and `&` chains after `gh version`/`help`/`status`/`auth`, and fails with the old `\s+` pattern on the newline case); the carry exemption in recon ends when the waiting message passes the 24 h carry clock; Hub's hourly recon line names its bounds; each answer also records the turn's own `turn_correlation_id`; Mind's metacog skip line names its turn; a carry dropped for lack of room is a WARNING with a count; `session_roundup_recon.py rounds` reads the per-round record.
 
 Stacked on draft #4205 (base `fix/roundup-review-round2`): both touch `session_roundup_loop.py`. Merge #4205 first; GitHub then retargets this PR to main.
 

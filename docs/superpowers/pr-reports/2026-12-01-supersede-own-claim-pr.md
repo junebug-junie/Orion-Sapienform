@@ -10,7 +10,7 @@
 
 The write-time correction gate was closed: the last v3.5 eval (11-24) failed on this pair, so no corrections applied. v3.6 passes its eval.
 
-After Orion's second review the gate also checks the eval's answer limit (`summary.max_tokens`). The two recorded v3.6 passes were written before the eval stored its config, so they do not count. **After deploy the gate stays closed (`eval_gate:eval_missing`), the same as live today.** It opens only when someone records a new v3.6 eval at 300 tokens. That step waits on Juniper's answer on #4147 (write-time apply with no per-pair review).
+After Orion's second review the gate also checks the eval's answer limit (`summary.max_tokens`). The two recorded v3.6 passes were written before the eval stored its config, so they do not count. **After deploy the gate stays closed (`eval_gate:eval_config_mismatch`), the same as live today.** It opens only when someone records a new v3.6 eval at 300 tokens. That step waits on Juniper's answer on #4147 (write-time apply with no per-pair review).
 
 | | v3.5 (11-24, run 739dd259) | v3.6 (12-01, run 0f9f5c5e) |
 |---|---|---|
@@ -63,7 +63,7 @@ Orion round 2:
 
 ```text
 .venv/bin/python -m pytest orion/memory/episode/tests services/orion-durable-runs/tests/test_episode_distill_graph.py -q
-454 passed, 38 skipped (the 38 are Postgres tests; CI runs them)
+453 passed, 38 skipped (the 38 are Postgres tests; CI runs them)
 ```
 
 ## Evals run
@@ -90,6 +90,9 @@ Not run. Library + prompt change; picked up on the next orion-durable-runs rebui
 - Finding: the answer now has three more fields; at 200 tokens a long answer could be cut and count as an error (lost pair, never a wrong apply).
   - Fix: raised to 300 tokens in all three callers.
   - Evidence: 0 answer errors in the v3.6 eval at 200; tests updated.
+- Finding (round-2 review): a run at another answer limit read as `eval_missing`, hiding why the gate was closed.
+  - Fix: the gate returns `eval_config_mismatch` when a run exists for this version at another limit.
+  - Evidence: `test_eval_gate_open_only_on_a_passing_run_for_this_check_version`, PG gate test.
 - Note (not changed): `a_claim` / `b_on_a_claim` text is not stored in the audit. That keeps memory text out of audit rows.
 
 ## Restart required
@@ -105,7 +108,8 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Mitigation: run the dry run after deploy; per #3721, no pair is applied without Juniper reviewing it.
 - Concern: no eval has ever acted on a real positive (real confirmation_revise items 0 of 10 in every v3 run). Recall comes from synthetic items only. In the closed window, distill asked 236 pairs and linked 0.
 - Concern: 8 of 26 episodes written 11-24..12-01 (23 rows) have no supersede run at all.
-- Issues: fixes #3833. Opened #4147 (verify-live). Commented #3715 (gate closes silently). Round 2: see the Orion reply on the PR for the issues opened.
+- Concern: dream-day rows never get a supersede check (8 of 26 episodes in the window).
+- Issues: fixes #3833. Opened #4147 (verify-live). Commented #3715 (gate closes silently). Round 2: opened #4150 (re-check the closed-gate window), #4151 (no real positive ever acts), #4152 (dream-day rows skip the check); commented #4147 and #3715, both now needs-juniper.
 
 ## PR link
 

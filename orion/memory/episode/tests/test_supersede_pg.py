@@ -398,6 +398,8 @@ def test_eval_gate_reads_the_latest_finished_run_for_this_check_version():
                     (run_id, version, now, finished, passed, votes, route, Jsonb(summary)))
 
         assert await gate() == (False, "eval_missing")
+        await add("pre", True, now - timedelta(hours=6), summary={})   # recorded before config was stored
+        assert await gate() == (False, "eval_config_mismatch")
         await add("old", True, now - timedelta(days=s.EVAL_MAX_AGE_DAYS + 2))
         assert await gate() == (False, "eval_stale")
         await add("a", True, now - timedelta(hours=5))

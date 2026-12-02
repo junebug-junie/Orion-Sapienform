@@ -305,16 +305,20 @@ def test_a_checkpoint_from_before_the_rule_applies_nothing():
 
 
 class _GateConn:
-    def __init__(self, row=None, exc=None):
-        self.row, self.exc = row, exc
+    def __init__(self, row=None, exc=None, other_config=None):
+        self.row, self.exc, self.other_config = row, exc, other_config
 
     async def execute(self, sql, params):
         if self.exc:
             raise self.exc
-        assert "memory_supersede_eval_run" in sql and params == (s.CHECK_VERSION, s.VOTES, s.EVAL_ROUTE,
-                                                                  str(s.CHECK_MAX_TOKENS))
-        assert "summary->>'max_tokens'" in sql
-        row = self.row
+        if sql == s.EVAL_GATE_ANY_CONFIG_SQL:
+            assert params == (s.CHECK_VERSION, s.VOTES, s.EVAL_ROUTE)
+            row = self.other_config
+        else:
+            assert "memory_supersede_eval_run" in sql and params == (s.CHECK_VERSION, s.VOTES, s.EVAL_ROUTE,
+                                                                      str(s.CHECK_MAX_TOKENS))
+            assert "summary->>'max_tokens'" in sql
+            row = self.row
 
         class Cur:
             description = None
@@ -332,6 +336,8 @@ def test_eval_gate_open_only_on_a_passing_run_for_this_check_version():
     assert run(s.eval_gate(_GateConn({"passed": True, "finished_at": stale}))) == (False, "eval_stale")
     assert run(s.eval_gate(_GateConn({"passed": False}))) == (False, "eval_failed")
     assert run(s.eval_gate(_GateConn(None))) == (False, "eval_missing")
+    # A run exists for this version, but at another answer limit (or from before the limit was stored).
+    assert run(s.eval_gate(_GateConn(None, other_config={"found": 1}))) == (False, "eval_config_mismatch")
     assert run(s.eval_gate(_GateConn(exc=RuntimeError("relation does not exist")))) == (
         False, "eval_unreadable:RuntimeError")
 

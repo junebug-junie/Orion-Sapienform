@@ -991,6 +991,11 @@ EVAL_GATE_SQL = ("SELECT passed, check_version, finished_at FROM memory_supersed
                  "WHERE check_version = %s AND votes = %s AND route = %s AND finished_at IS NOT NULL "
                  "AND summary->>'max_tokens' = %s "
                  "ORDER BY finished_at DESC LIMIT 1")
+# Only read when the gate query finds nothing: is there a run for this version at another answer
+# limit (or from before the limit was stored)? Then the reason says so instead of eval_missing.
+EVAL_GATE_ANY_CONFIG_SQL = ("SELECT 1 AS found FROM memory_supersede_eval_run "
+                            "WHERE check_version = %s AND votes = %s AND route = %s AND finished_at IS NOT NULL "
+                            "LIMIT 1")
 
 
 async def eval_gate(conn: Any, *, check_version: str = CHECK_VERSION, votes: int = VOTES,
@@ -1003,7 +1008,11 @@ async def eval_gate(conn: Any, *, check_version: str = CHECK_VERSION, votes: int
     except Exception as exc:  # noqa: BLE001 -- unknown is closed
         return False, f"eval_unreadable:{type(exc).__name__}"
     if row is None:
-        return False, "eval_missing"
+        try:
+            other = await _fetchone(conn, EVAL_GATE_ANY_CONFIG_SQL, (check_version, int(votes), EVAL_ROUTE))
+        except Exception:  # noqa: BLE001 -- the reason is cosmetic; closed either way
+            other = None
+        return False, "eval_config_mismatch" if other else "eval_missing"
     if not row.get("passed"):
         return False, "eval_failed"
     finished = _aware(row.get("finished_at"))

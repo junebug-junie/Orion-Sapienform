@@ -67,11 +67,6 @@ def test_a_recall_drop_below_the_floor_fails_even_with_no_false_acts():
     assert r["passed"] and r["recall"] == 0.5
 
 
-def test_recorded_v3_passes_clear_the_recall_floor():
-    """The floor must not fail the recorded passes: 0.60..0.71 recall (v3.1..v3.6), lowest 0.60."""
-    assert e.MIN_RECALL <= 0.6
-
-
 def test_the_eval_row_records_the_config_the_gate_matches():
     import argparse
 

@@ -419,3 +419,19 @@ Orion asked six questions. Each was checked against code and live SQL.
 | 1 | A floor of `max(2, cap // kinds)` overflows the cap of 10 at 6+ kinds; and a rank is not on the e^-s scale | Both true. After Juniper's answers 1 and 2, every row hunger reads is an outcome surprisal, so one scale is enough | The cap wins. Two passes: each kind's top row by s, then the rest by s. The rank-based ordering and the per-kind floor are dropped. The ln 10 bar now applies to every kind (no live change: `prediction_surprise` is flat) |
 | 2 | A per-day 2x band at about 1.7 a day is broken by Poisson noise | True, and the real spread is worse than Poisson: the weekly replay gives 26, 4, 11, 1 and 11 (Poisson 95% around 12 is 6-19) | Measured over 7 days. The rate is reported against the replay's weekly range; pass/fail is a join check (every qualifying uncited close reaches hunger unless the cap was full) |
 | 3 | No cooling rows can be found; where did row 20's numbers come from? | From `substrate_action_outcomes` (`dispatch_kind = 'self_regulate'`), which `orion_readonly` cannot read (#4012). The cooling act is not on `grammar_acts`. Its 11 rows do reach the now as `action_outcome` events, but all have NULL surprise because they predate 2026-11-16 | Said plainly that answer 2 changes nothing live today. The guard is kept because the path is real; it is the outcome-surprisal filter, with no separate exemption code. Marker: payload `dispatch_kind = 'self_regulate'`, and no `surprise_kind = 'surprisal'` |
+
+
+## Build notes: Patch B0 (2026-12-01)
+
+Built as designed, with one addition and one file name change.
+
+- **Addition: Prime's own thought act never wakes Prime.** Prime's thought is a `prime`/`infer` act, so it also
+  reaches the now as an `action_outcome` row (`dispatch_kind = 'act:infer'`, `target_id = 'prime'`; 150 rows in
+  the 7 days to 12-01). Hunger already skipped `prime_thought` and Prime's own need bid as self-feeding loops; the
+  same rule now covers this row (`orion.prime.hunger.is_own_thought_act`). Prime's other acts (`predict`, `ask`,
+  `make`) are bets about the world and still count. The first replay showed 5 such rows in one week.
+- **Replay file:** `orion/prime/evals/run_prime_hunger_surprisal_replay.py`, not `run_prime_hunger_replay.py`. The
+  old file replays whole wakes on a fixed fixture; this one pulls live acts by week.
+- **Replay result (5 whole weeks, 10-26..11-30, ln 10 bar, cap 10):** 21, 4, 11, 1 and 26 candidates a week, all
+  `action_outcome`. Bursts by family: `actions.journal.make` 11 of 21 (10-26 week), `hub.retro_watch.look` 19 of 26
+  (11-23 week). The cap was full on 384 of 10,081 reads, and no row over the bar was ever left out (`missed = 0`).

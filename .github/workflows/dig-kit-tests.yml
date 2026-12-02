@@ -32,6 +32,8 @@ on:
       - "scripts/report_integration_coverage.py"   # test_organs.py pins the roundup's footer to it
       - "orion/attention/**"               # `dig attention` reads world_first's windows and semantics
       - "orion/schemas/temporal_self.py"   # test_attention.py pins its event kinds to TemporalSourceKind
+      - "orion/sky_trail/**"               # `dig sky`: the Inner Sky trail resolver
+      - "orion/schemas/sky_dossier.py"
       - ".github/workflows/dig-kit-tests.yml"
   push:
     branches: [main]
@@ -65,6 +67,8 @@ on:
       - "scripts/report_integration_coverage.py"   # test_organs.py pins the roundup's footer to it
       - "orion/attention/**"               # `dig attention` reads world_first's windows and semantics
       - "orion/schemas/temporal_self.py"   # test_attention.py pins its event kinds to TemporalSourceKind
+      - "orion/sky_trail/**"               # `dig sky`: the Inner Sky trail resolver
+      - "orion/schemas/sky_dossier.py"
       - ".github/workflows/dig-kit-tests.yml"
 
 jobs:
@@ -85,6 +89,8 @@ jobs:
             SQLAlchemy==2.0.43 aiohttp==3.12.15 python-multipart requests python-dotenv loguru numpy==1.26.4
       - name: Dig kit + shared inventory (includes test_digs.py, `dig digs`)
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dig/tests
+      - name: Inner Sky trail resolver (refs, hops, blind filter, retention gap; `dig sky` uses it)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/sky_trail/tests
       - name: Harness prefix with the dig line (turn-rules header rules still hold)
         run: |
           PYTHONPATH=. python -m pytest -q -p no:cacheprovider \

@@ -335,9 +335,10 @@ def run_job(job_path: Path) -> int:
     # retry must not fork the same transcript into the same failure.
     first = int(job.get("attempt") or 1) <= 1
     tries = [True, False] if first and transcript_exists(owner) else [False]
-    code = 1
+    code, origin = 1, "fresh"
     for resume in tries:
         cmd = command(owner, resume=resume)
+        origin = "fork" if "--resume" in cmd else "fresh"   # the runner's own record, from the real command
         print(f"# {_now().isoformat()} {shlex.join(cmd)} <prompt on stdin>", flush=True)
         start = time.monotonic()
         try:
@@ -356,11 +357,13 @@ def run_job(job_path: Path) -> int:
         pause(reset)
         if job.get("turn"):
             refund_attempt(str(job["turn"]))
-        log(f"usage_limit pr={job.get('pr')} thread={job.get('thread')} paused_until={reset.isoformat()}")
+        log(f"usage_limit pr={job.get('pr')} thread={job.get('thread')} origin={origin} "
+            f"paused_until={reset.isoformat()}")
+        say_paused(job, until=reset)
         return code
-    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code} done={done}")
+    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code} done={done} origin={origin}")
     if not done and int(job.get("attempt") or 1) >= MAX_ATTEMPTS:
-        say_gave_up(job, code=code, tail=output[-600:])
+        say_gave_up({**job, "origin": origin}, code=code, tail=output[-600:])
     return code
 
 
@@ -408,18 +411,51 @@ def refund_attempt(turn_id: str) -> None:
     tmp.replace(_attempts_path())
 
 
+def say_paused(job: dict[str, Any], *, until: datetime) -> None:
+    """Keep-up stopped for Claude's plan limit: say so once per pause, on the PR whose run hit it, so a
+    silent thread does not read as "nothing is coming" (Orion, PR #4237 round 2)."""
+    # One comment per pause: the marker is claimed atomically before posting (parallel runs on other PRs can
+    # hit the limit at once), keyed on the pause already in force, so a guessed reset time does not re-post.
+    held = paused_until(now=_now())
+    key = (held or until).strftime('%Y%m%dT%H%M')
+    marker = STATE_DIR / f"paused_said-{key}"
+    try:
+        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+    except FileExistsError:
+        return
+    except OSError:
+        return
+    body = (f"Keep-up is paused until {until.strftime('%Y-%m-%d %H:%M')} UTC: Claude's plan limit was reached "
+            f"while answering Orion's review (thread {job.get('thread')}). Nothing was lost: this try is given back, "
+            "and keep-up answers after that time. Until then Orion's questions on every PR wait for a person.")
+    if _pr_comment(job, body, what="paused_comment"):
+        return
+    marker.unlink(missing_ok=True)   # not said: the next limited run tries again
+
+
+def _pr_comment(job: dict[str, Any], body: str, *, what: str) -> bool:
+    """One gh pr comment. True only when gh says it posted; a failure is logged with gh's words."""
+    try:
+        proc = subprocess.run(["gh", "pr", "comment", str(int(job["pr"])), "--body-file", "-"], input=body,
+                              text=True, capture_output=True, timeout=30, check=False, cwd=str(lib.REPO_ROOT))
+    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError) as exc:
+        log(f"{what}_failed pr={job.get('pr')} err={type(exc).__name__}")
+        return False
+    if proc.returncode != 0:
+        log(f"{what}_failed pr={job.get('pr')} err={(proc.stderr or proc.stdout or '').strip()[:200]!r}")
+        return False
+    log(f"{what} pr={job.get('pr')} thread={job.get('thread')}")
+    return True
+
+
 def say_gave_up(job: dict[str, Any], *, code: int, tail: str) -> None:
     """The last keep-up try for this Orion turn failed: say so on the PR, where Juniper reads, instead of
     leaving an exit code in a log nobody reads (a lapsed sign-in, issue #4183, lands here)."""
-    body = (f"Keep-up could not answer Orion's review (thread {job.get('thread')}) after {MAX_ATTEMPTS} tries; "
+    body = (f"Keep-up could not answer Orion's review (thread {job.get('thread')}) after {MAX_ATTEMPTS} tries "
+            f"(last try: {'forked from the author transcript' if job.get('origin') == 'fork' else 'fresh start'}); "
             f"last exit {code}. Orion's questions still wait for a session. Log: {job.get('log') or STATE_DIR}\n\n"
             "Last output:\n\n" + "```text\n" + tail.replace("```", "'''") + "\n```")
-    try:
-        subprocess.run(["gh", "pr", "comment", str(int(job["pr"])), "--body-file", "-"], input=body, text=True,
-                       capture_output=True, timeout=30, check=False, cwd=str(lib.REPO_ROOT))
-        log(f"gave_up_comment pr={job.get('pr')} thread={job.get('thread')}")
-    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError):
-        log(f"gave_up_comment_failed pr={job.get('pr')}")
+    _pr_comment(job, body, what="gave_up_comment")
 
 
 def launch(thread: dict[str, Any], turn: dict[str, Any], worktree: str) -> int:

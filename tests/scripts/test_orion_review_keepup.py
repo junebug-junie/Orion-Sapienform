@@ -513,3 +513,80 @@ def test_the_list_call_is_tried_twice(monkeypatch):
     monkeypatch.setattr(ku.time, "sleep", lambda s: None)
     assert ku.sweep() == []
     assert calls == [ku.LIST_TIMEOUT_S, ku.LIST_TIMEOUT_S]
+
+
+# --- origin and pause, recorded by the runner (Orion, PR #4237 round 2) -----------------------------
+
+
+def _keepup_lines():
+    return (ku.STATE_DIR / "keepup.log").read_text().splitlines()
+
+
+def test_run_ended_records_origin_fork_when_the_fork_answers(tmp_path, monkeypatch):
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\necho 'KEEPUP_DONE pr=4200'\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    assert [ln for ln in _keepup_lines() if "run_ended" in ln][-1].endswith("origin=fork")
+
+
+def test_run_ended_records_origin_fresh_after_a_failed_fork(tmp_path, monkeypatch):
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, "cat > /dev/null\ncase \"$*\" in *--resume*) exit 1;; esac\necho 'KEEPUP_DONE pr=4200'\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    assert [ln for ln in _keepup_lines() if "run_ended" in ln][-1].endswith("origin=fresh")
+
+
+def test_gave_up_comment_names_the_origin(tmp_path, monkeypatch):
+    bodies = []
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append(kw.get("input")) or
+                        subprocess.CompletedProcess(args, 0, "", ""))
+    ku.say_gave_up({"pr": 4200, "thread": "abc", "origin": "fork"}, code=1, tail="x")
+    assert "forked from the author transcript" in bodies[0]
+
+
+def test_a_pause_is_said_once_on_the_pr(monkeypatch):
+    bodies = []
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append((args, kw.get("input"))) or
+                        subprocess.CompletedProcess(args, 0, "", ""))
+    until = datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
+    ku.say_paused({"pr": 4200, "thread": "abc"}, until=until)
+    ku.say_paused({"pr": 4201, "thread": "def"}, until=until)
+    assert len(bodies) == 1 and bodies[0][0][:4] == ["gh", "pr", "comment", "4200"]
+    assert "paused until 2026-12-02 15:20 UTC" in bodies[0][1]
+
+
+def test_a_failed_pause_comment_is_logged_and_tried_again(monkeypatch):
+    calls = []
+
+    def gh(args, **kw):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1 if len(calls) == 1 else 0, "", "HTTP 401: Bad credentials")
+
+    monkeypatch.setattr(ku.subprocess, "run", gh)
+    until = datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
+    ku.say_paused({"pr": 4200, "thread": "abc"}, until=until)
+    assert any("paused_comment_failed" in ln and "Bad credentials" in ln for ln in _keepup_lines())
+    ku.say_paused({"pr": 4200, "thread": "abc"}, until=until)
+    assert len(calls) == 2
+
+
+def test_a_guessed_reset_time_does_not_post_again(monkeypatch):
+    bodies = []
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append(1) or
+                        subprocess.CompletedProcess(args, 0, "", ""))
+    first = ku._now() + timedelta(hours=1)
+    ku.pause(first)
+    ku.say_paused({"pr": 4200, "thread": "abc"}, until=first)
+    ku.say_paused({"pr": 4201, "thread": "def"}, until=first + timedelta(minutes=7))
+    assert len(bodies) == 1
+
+
+def test_gave_up_comment_failure_is_logged(monkeypatch):
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, "", "boom"))
+    ku.say_gave_up({"pr": 4200, "thread": "abc"}, code=1, tail="x")
+    assert any("gave_up_comment_failed" in ln and "boom" in ln for ln in _keepup_lines())

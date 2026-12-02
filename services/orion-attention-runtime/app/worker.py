@@ -12,6 +12,12 @@ from orion.attention.field_attention.candidate_precision_weighted import (
     NODE_TARGET_PREDICTION_ERROR_EWMA_ALPHA,
     NODE_TARGET_PREDICTION_ERROR_MIN_VARIANCE,
 )
+from orion.attention.field_attention.goal_verdict import (
+    EPISODE_GAP,
+    GOAL_VERDICT_RULE,
+    STALE_HOLD_MAX,
+    effective_discount,
+)
 from orion.attention.field_attention.goal_provenance import (
     qualified_node_targets,
     DominanceStreak,
@@ -427,6 +433,8 @@ class AttentionRuntimeWorker:
         if not should_emit or winner is None:
             return None
         goal = FieldGoalProvenanceV1(
+            failure_discount=self._goal_failure_discount(winner.target_id, datetime.now(timezone.utc)),
+            failure_discount_held_s=getattr(self, "_goal_discount_held_s", None),
             subject="attention",
             model_layer="field_attention",
             entity_id=winner.target_id,
@@ -510,20 +518,135 @@ class AttentionRuntimeWorker:
             logger.exception(failure_event)
             return False
 
+    # Act consequence bets Patch 2 (#3953): the failure discount per target is read from field_goal_episode at most
+    # once a minute (one indexed query), never per announcement. A restart reads it again; no verdict row = none.
+    _GOAL_DISCOUNT_REFRESH = timedelta(seconds=60)
+
+    def _goal_failure_discount(self, target_id: str, now: datetime) -> float | None:
+        """The target's failure discount (stored state, halved per 72 h without a verdict), or None. It is stamped on
+        the announcement only; priority stays the field's measurement. Never raises.
+
+        Side effect: ``self._goal_discount_held_s`` = seconds since the last good read when the returned value is a
+        HELD one (the read is failing), else None; the producer stamps it on the goal as failure_discount_held_s, so a
+        held discount is visible on the stored episode row, not only in this log (Orion r4 on #4106)."""
+        self._goal_discount_held_s = None
+        try:
+            at = getattr(self, "_goal_discounts_at", None)
+            if at is None or now - at >= self._GOAL_DISCOUNT_REFRESH:
+                rows = self._store.load_goal_failure_discounts()
+                self._goal_discounts_at = now
+                if isinstance(rows, dict):
+                    self._release_rule_reset_targets(rows, now)
+                    self._goal_discounts = rows
+                    self._goal_discounts_read_at = now
+                    self._goal_discounts_stale = False
+                else:
+                    # The read failed (Orion's review of #4106, Q8). Hold the last good values and say so, so "could
+                    # not read" never looks like "no failures yet". Held FROZEN at the last good read (round 3): a
+                    # held value that kept halving could drift toward 0 and read as recovery nobody saw. Held at most
+                    # one half-life (round 4): past that nothing is applied, so a dead store cannot pin a target.
+                    self._goal_discounts_stale = True
+                    held_at = getattr(self, "_goal_discounts_read_at", None)
+                    if held_at is None:
+                        logger.warning("goal_failure_discounts_unread: no read has succeeded since start; no discount "
+                                       "is stamped on any target")
+                    elif now - held_at > STALE_HOLD_MAX:
+                        logger.warning("goal_failure_discounts_stale_expired held_from=%s age_s=%.0f: held longer "
+                                       "than %.0f h, no discount is stamped until a read works", held_at.isoformat(),
+                                       (now - held_at).total_seconds(), STALE_HOLD_MAX.total_seconds() / 3600)
+                    else:
+                        logger.warning("goal_failure_discounts_stale held_from=%s age_s=%.0f targets=%d: holding "
+                                       "the last read", held_at.isoformat(), (now - held_at).total_seconds(),
+                                       len(getattr(self, "_goal_discounts", {}) or {}))
+            row = getattr(self, "_goal_discounts", {}).get(target_id)
+            if not row:
+                return None
+            clock = now
+            held_s = None
+            if getattr(self, "_goal_discounts_stale", False):
+                read_at = getattr(self, "_goal_discounts_read_at", None) or now
+                if now - read_at > STALE_HOLD_MAX:
+                    return None
+                clock, held_s = read_at, round((now - read_at).total_seconds(), 1)
+            discount = effective_discount(row[0], row[1], clock)
+            if discount <= 0:
+                return None
+            self._goal_discount_held_s = held_s
+            return round(discount, 4)
+        except Exception:  # noqa: BLE001 -- a discount read must not cost the goal
+            logger.debug("goal_failure_discount_failed", exc_info=True)
+            return None
+
+    def _release_rule_reset_targets(self, rows: dict, now: datetime) -> None:
+        """Once, on the first good read after start (a GOAL_VERDICT_RULE bump ships with a rebuild, so it always lands
+        on a fresh process): a target whose latest graded verdict is of an older rule, with no current-rule verdict and
+        a discount still in force, had that discount released to 0 by the bump. That is on purpose (its evidence was
+        graded under the old rule) and is logged, never silent (Orion r4 on #4106)."""
+        if getattr(self, "_goal_rule_reset_checked", False):
+            return
+        old = self._store.load_goal_rule_reset_targets()
+        if old is None:
+            return  # retried on the next good read
+        self._goal_rule_reset_checked = True
+        for target, rule, stored, ended in old:
+            if target not in rows and effective_discount(stored, ended, now) > 0:
+                logger.warning("goal_failure_discount_rule_reset target=%s old_rule=%s rule=%s discount_was=%.3f: no "
+                               "verdict under the current rule; the discount is released to 0", target, rule,
+                               GOAL_VERDICT_RULE, effective_discount(stored, ended, now))
+
+    def _goal_episode_started(self, goal: FieldGoalProvenanceV1) -> bool:
+        """True when this published goal starts a new want: another target, or the 10-min gap passed (the sql-writer's
+        fold rule). The first goal after a restart counts as a start."""
+        prev = getattr(self, "_last_published_goal", None)
+        self._last_published_goal = (goal.field_target_id, goal.ts)
+        return prev is None or prev[0] != goal.field_target_id or goal.ts - prev[1] > EPISODE_GAP
+
+    def _read_goal_now(self, goal: FieldGoalProvenanceV1) -> None:
+        """Integration gate: read the now once per new goal episode and close it with its cites (app/goal_now.py),
+        in the background so a slow durable-runs never delays the goal."""
+        url = str(getattr(self._settings, "attention_durable_runs_url", "") or "").strip()
+        if not url:
+            return
+        from app.goal_now import has_now_evidence, read_goal_now
+
+        if not has_now_evidence(goal.field_target_id):
+            # Nothing in the now is about this target yet (no act family, no evidence kinds): a read could only
+            # close with no cites, which would read as "read, cited nothing" in the integration report.
+            return
+
+        tasks = getattr(self, "_goal_now_tasks", None)
+        if tasks is None:
+            tasks = self._goal_now_tasks = set()
+        task = asyncio.create_task(asyncio.to_thread(
+            read_goal_now, url, artifact_id=goal.artifact_id, target_id=goal.field_target_id))
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
     async def _publish_goal(self, goal: FieldGoalProvenanceV1) -> None:
+        payload = goal.model_dump(mode="json")
+        for key in ("failure_discount", "failure_discount_held_s"):
+            if payload.get(key) is None:
+                # An undiscounted goal stays byte-identical to before Patch 2 (consumer-first: readers are extra=forbid).
+                payload.pop(key, None)
         published = await self._publish_envelope(
             kind=goal.kind,
             channel=self._settings.channel_goal_proposal,
-            payload=goal.model_dump(mode="json"),
+            payload=payload,
             log_label="attention_runtime_goal_provenance",
             failure_event="field_goal_provenance_publish_failed",
         )
         if published:
             logger.info(
                 "field_goal_provenance_published artifact_id=%s field_target_id=%s "
-                "salience=%.3f streak=%d",
+                "salience=%.3f streak=%d failure_discount=%s",
                 goal.artifact_id,
                 goal.field_target_id,
                 goal.salience_score,
                 self._node_streak.count,
+                goal.failure_discount,
             )
+            try:
+                if self._goal_episode_started(goal):
+                    self._read_goal_now(goal)
+            except Exception:  # noqa: BLE001 -- the now read is a side read; the goal is already out
+                logger.debug("goal_now_schedule_failed", exc_info=True)

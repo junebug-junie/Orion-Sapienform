@@ -114,6 +114,9 @@ class ClaimResult:
     observed: Any = None
     status: str = "UNKNOWN"  # HOLDS | DRIFTED | MANUAL | SKIPPED | ERROR
     detail: str = ""
+    # Optional second SQL column: the raw value behind a boolean band verdict,
+    # so a drift shows which bound broke (e.g. 3 vs 783), not just True -> False.
+    context: Any = None
 
     @property
     def drifted(self) -> bool:
@@ -401,6 +404,8 @@ def evaluate_claim(
                 cur.execute(claim.sql)
                 row = cur.fetchone()
             result.observed = row[0] if row else None
+            if row is not None and len(row) > 1:
+                result.context = row[1]
     except Exception as exc:  # noqa: BLE001 -- a broken claim must not kill the board
         result.status = "ERROR"
         result.detail = str(exc)
@@ -416,6 +421,9 @@ def evaluate_claim(
     result.status = "HOLDS" if same else "DRIFTED"
     if not same:
         result.detail = f"recorded {recorded!r} on {claim.recorded_at}, live reads {result.observed!r}"
+    if result.context is not None:
+        sep = "; " if result.detail else ""
+        result.detail = f"{result.detail}{sep}value behind it: {result.context!r}"
     return result
 
 

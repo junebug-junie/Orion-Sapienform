@@ -65,8 +65,10 @@ def test_missing_source_row_raises(rows):
 
 
 def test_lived_answer_lines_cap():
-    lines = extract.lived_answer_lines([{"question_id": "lived.q", "content": "x" * 2000}])
-    assert len(lines) == 1 and len(lines[0]) <= 800 and lines[0].endswith("…")
+    from orion.substrate.relational.adapters.self_definition_ctx import LIVED_ANSWERS_CHAR_BUDGET
+
+    lines = extract.lived_answer_lines([{"question_id": "lived.q", "content": "word " * 2000}])
+    assert len(lines) == 1 and len(lines[0]) <= LIVED_ANSWERS_CHAR_BUDGET and lines[0].endswith("…")
 
 
 def test_committed_fixture_loads_and_matches_design():

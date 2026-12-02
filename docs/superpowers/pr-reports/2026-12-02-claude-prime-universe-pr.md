@@ -150,6 +150,22 @@ A security-focused review subagent found 3 must-fix issues and several smaller o
   - Evidence: `test_key_file_is_private_and_stable`.
 - Not fixed, ticketed in #4199: `claude ...; echo $?` reports tmux's exit code; pairing cannot be revoked per browser (rotate by deleting the key file); `/live.json` shows session names and folders to the tailnet without pairing.
 
+Orion's first review (round 1, answered by an unattended keep-up run), fixed in `fix(dev-universe): Orion r1 on #4192`:
+
+- Finding: the README said deleting the key file rotates it, but the server held the key in memory until restart, and an attached terminal stayed open.
+  - Fix: `KeyFile` re-reads the key when the file changes; each open terminal checks every 2 s and closes (code 4001) on rotation, and fails closed if the key cannot be read.
+  - Evidence: `test_key_file_rotates_without_restart`, `test_deleting_the_key_unpairs_browsers_and_closes_open_terminals`, `test_key_watcher_fails_closed_when_the_key_cannot_be_read`.
+- Finding: red threads showed brightness only, and their count had no baseline.
+  - Fix: the panel shows shared-file count and Jaccard; `run_snapshot_eval.py` prints a shuffled baseline. Live 2026-12-02: one shared file is chance (20 seen, 26.7 shuffled); two or more is not (5 seen, 1.3 shuffled, p = 0.004).
+  - Evidence: node test `an overlap thread names its shared-file count and Jaccard value`; eval output.
+- Finding: CI did not run `orion/dev_economics/tests`, though the map reuses its human-turn filter.
+  - Fix: `dev-universe-tests.yml` runs them and triggers on `orion/dev_economics/**`.
+- Finding: terminal tests left dead `cc-test-*` sockets in the live tmux folder that the map and the SSH login check scan.
+  - Fix: tests use a private `TMUX_TMPDIR`.
+- Finding: the CDN test checked four named files only.
+  - Fix: it now checks every non-vendored served file for remote script, style and module loads.
+- Design rules added: Patch 1 never proxies `/term` through Hub (#4193 comment); Patch 4 fetches over HTTP, never mounts the key folder, registers in `organs.yaml`, and guards `snapshot.prime` (#4250).
+
 ## Restart required
 
 ```text
@@ -173,7 +189,8 @@ New SSH shells pick up the claude-in-tmux wrapper. Sessions already running are 
   - Concern: the wrapper changes how plain `claude` starts on athena.
   - Mitigation: `CLAUDE_NO_TMUX=1`, `command claude`, or `scripts/install_claude_tmux.sh --uninstall`. Scripted calls are never wrapped.
 - Billing for Agent SDK workers is UNVERIFIED. The design blocks Patch 2 on checking it.
-- Issues opened: #4193 (Patch 1: live map in Hub), #4199 (exit code, per-browser revoke, unpaired live.json). Issues closed: none.
+- Issues opened: #4193 (Patch 1: live map in Hub), #4199 (exit code, per-browser revoke, unpaired live.json), #4249 (session-start hook caps open tickets at 300; real count 432), #4250 (Patch 4 rules). Issues closed: none.
+- CI: `Static repo gates` fails on main too (sentience instrument reviews older than 90 days), ticketed as #4155. Not caused by this PR.
 
 ## PR link
 

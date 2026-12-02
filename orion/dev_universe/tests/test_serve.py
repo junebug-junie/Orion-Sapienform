@@ -232,3 +232,33 @@ def test_no_page_loads_third_party_script_from_any_own_file():
         text = (serve.STATIC_DIR / name).read_text()
         assert "cdn." not in text, name
         assert not REMOTE_LOAD.search(text), (name, REMOTE_LOAD.search(text).group(0))
+
+
+def test_key_watcher_fails_closed_when_the_key_cannot_be_read(tmp_path, monkeypatch):
+    monkeypatch.setattr(serve, "KEY_WATCH_SECONDS", 0.05)
+    calls = {"n": 0}
+
+    def flaky_key():
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise PermissionError("key unreadable")
+        return KEY
+
+    async def held_bridge(name, send, receive, rows, cols):
+        await send(b"attached")
+        async for _ in receive():
+            pass
+        return 0
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    app = serve.make_app(snapshots=snaps, lives=lives, key=flaky_key, allowed_hosts={"127.0.0.1"},
+                         allowed_origins={ORIGIN}, tmux_exists=lambda n: True, bridge=held_bridge)
+
+    async def fn(c):
+        c.session.cookie_jar.update_cookies({serve.COOKIE: KEY})
+        ws = await c.ws_connect(f"/term/ws?s=cc-a&t={serve.term_token(KEY, 'cc-a')}", headers={"Origin": ORIGIN})
+        assert (await ws.receive_bytes()) == b"attached"
+        await asyncio.wait_for(ws.receive(), timeout=5)
+        assert ws.close_code == 4001
+    _run(app, fn)

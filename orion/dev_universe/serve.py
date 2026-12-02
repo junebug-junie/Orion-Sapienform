@@ -267,7 +267,11 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
         async def watch_key():
             while not ws.closed:
                 await asyncio.sleep(KEY_WATCH_SECONDS)
-                if not hmac.compare_digest(key_of().encode(), key.encode()):
+                try:
+                    same = hmac.compare_digest(key_of().encode(), key.encode())
+                except Exception:  # cannot read or rewrite the key: fail closed
+                    same = False
+                if not same:
                     await ws.close(code=4001, message=b"pairing key rotated")
                     return
 

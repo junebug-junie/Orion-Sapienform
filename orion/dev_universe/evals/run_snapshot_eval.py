@@ -57,11 +57,18 @@ def overlap_baseline(s: dict, trials: int = 500, seed: int = 0) -> dict:
         seen = _cross_pairs([(i, set(fs)) for i, fs in sets], galaxy_of, m)
         null = []
         for _ in range(trials):
-            rng.shuffle(pool)
-            k, dealt = 0, []
-            for sid, fs in sets:
-                dealt.append((sid, set(pool[k:k + len(fs)])))
-                k += len(fs)
+            # Redeal when a session gets the same file twice: a real session edits a file
+            # once, and a doubled file would shrink the shuffled count.
+            for _try in range(200):
+                rng.shuffle(pool)
+                k, dealt = 0, []
+                for sid, fs in sets:
+                    dealt.append((sid, set(pool[k:k + len(fs)])))
+                    k += len(fs)
+                if all(len(d) == len(fs) for (_, d), (_, fs) in zip(dealt, sets)):
+                    break
+            else:
+                return {"status": "skipped", "reason": "could not deal files without repeats"}
             null.append(_cross_pairs(dealt, galaxy_of, m))
         out[f"shared_ge_{m}"] = {"seen": seen, "shuffled_mean": round(sum(null) / trials, 2),
                                  "p_shuffled_ge_seen": round(sum(v >= seen for v in null) / trials, 3)}

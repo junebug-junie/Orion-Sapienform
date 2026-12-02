@@ -110,14 +110,20 @@ instruments:
       - id: narrative_diversity
         question: >-
           How many distinct reason_narrative SHAPES has the reducer emitted in the
-          retained window (about 7 days)? A shape is the narrative with quoted ids
-          and numbers masked, so a new loop id or a new bias value is not a new
-          kind of explanation.
+          last 7 days? A shape is the narrative with quoted ids, numbers and the
+          unread-source list masked, so a new loop id, a new bias value or a
+          different set of unread sources is not a new kind of explanation.
+          Retention is 168 h (SUBSTRATE_ATTENTION_SELF_MODEL_LOG_RETENTION_HOURS),
+          so the WHERE and retention agree today; the WHERE keeps the window fixed
+          if retention grows.
         sql: >-
-          SELECT count(DISTINCT regexp_replace(regexp_replace(
-          self_model_json->>'reason_narrative', '''[^'']*''', '<id>', 'g'),
+          SELECT count(DISTINCT regexp_replace(regexp_replace(regexp_replace(
+          self_model_json->>'reason_narrative',
+          'could not be read: [^)]*', 'could not be read: <sources>', 'g'),
+          '''[^'']*''', '<id>', 'g'),
           '[-+]?[0-9]+(\.[0-9]+)?', '#', 'g'))
           FROM substrate_attention_self_model
+          WHERE created_at > now() - interval '7 days'
         recorded: 9
         recorded_at: 2026-12-02
         blocks: O3
@@ -126,22 +132,28 @@ instruments:
           2,851 rows and rose by about one a tick, because loop ids and
           bias/effort numbers sit inside the templates -- a claim that drifts
           every tick catches nothing. The 9 shapes: no-winner x 4 causes (two
-          naming unread camera sources), bottom-up x 4 causes, top-down
-          override. Raw-count history follows (not comparable to 9).
+          with unread sources), bottom-up x 4 causes, top-down override. Per
+          day it is 4-7 (2026-11-25..12-02): rare causes (bias_did_not_flip_winner,
+          unread sources) set the 7-day union, so the count moves when a rare
+          cause comes or goes. Any move, up or down, is a DRIFT on purpose: it
+          means "re-read the finding", not "regression". Raw-count history
+          follows (not comparable to 9).
           Was 5 when Objective 7 was closed on 2026-08-20 ("too template-thin for
           the legibility bar"). It moved to 16 and nothing noticed for 13 days.
           This claim is the reason this file exists.
       - id: branch_coverage
-        question: "How many distinct attention_reason branches has the reducer taken in the retained window (about 7 days)?"
+        question: "How many distinct attention_reason branches has the reducer taken in the last 7 days?"
         sql: >-
           SELECT count(DISTINCT self_model_json->>'attention_reason')
           FROM substrate_attention_self_model
+          WHERE created_at > now() - interval '7 days'
         recorded: 2
         recorded_at: 2026-12-02
         blocks: O3
         note: >-
           2026-12-02: bottom_up_salience 2,710, top_down_override 141 -- the
-          override branch now fires live. field_salience_only still 0; it fires
+          override branch now fires live, 10-29 rows every day 2026-11-25..12-02,
+          so a 7-day window without it would be a real change, not retention luck. field_salience_only still 0; it fires
           only when the broadcast lane is stale or absent (unchanged). History
           follows.
           2026-09-02: 100% bottom_up_salience across all rows. Zero top_down_override, zero
@@ -468,11 +480,14 @@ instruments:
       (correlation-of-correlations 0.9940 -> 0.3948). Not run since; the script
       is unchanged since 2026-07-21. Both runs were dominated by
       node:substrate.* prediction-error nodes that are all retired now. A live
-      6 h read of substrate_attention_frames (2026-12-02) shows a different,
-      smaller universe -- 7 targets (body_joint, room_joint, room, body,
-      world:chat, two camera scene-change nodes) and 46% of frames with no
-      dominant target. A re-run would be a new baseline, not a third point on
-      the old line, and must treat empty frames explicitly.
+      72 h read of substrate_attention_frames (2026-12-02, 122,302 frames)
+      shows a different universe: 12 targets, none of them a retired node --
+      node:prediction.{room_joint, body_joint, room, body, chat_turn},
+      world:{reading, chat, play}, the room and walkway camera scene-change
+      nodes, and the strain and street alarms -- and 51% of frames with no
+      dominant target (8-87% per hour, so a short window's share is noise). A
+      re-run would be a new baseline, not a third point on the old line, and
+      must treat empty frames explicitly.
     last_reviewed: 2026-12-02
     claims:
       - id: top1_concentration_root_caused
@@ -530,8 +545,14 @@ instruments:
         note: >-
           Re-read 2026-12-02 against orion_worldview (read-only Cypher). Status
           values are Orion-written and open-ended (open 516, revised 172,
-          supported 121, refuted 51, plus a tail of others), so count refuted
-          by exact value. Original note follows.
+          supported 121, refuted 51, plus a tail: active 13, tested 8, empty 6,
+          confirmed 2, proposed 2, held, confirmed_mechanism,
+          retired_unresolvable, formed). No variant of "refuted" (refut / falsif /
+          reject, any case) exists besides the exact word. The downward-revision
+          leg reads PriorRevision from/to confidence, not status words, so a new
+          status word cannot zero it. 3 priors sit at confidence 0 with status
+          "open". Still manual: nothing re-runs this Cypher read between reviews.
+          Original note follows.
           Run live 2026-09-02 -- the first time since the loop was deployed.
           26 distinct run_ids; 9 priors (4 refuted, 4 supported, 1 open); and real
           downward revisions recorded as PriorRevision nodes, e.g.

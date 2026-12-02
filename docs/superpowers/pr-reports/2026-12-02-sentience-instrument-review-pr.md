@@ -14,7 +14,7 @@ Fixes #4155
 - **ast_hot_reducer**: STALE. The narrative is no longer "a fixed template with one substituted slot": twelve cause sentences since 2026-09-04 and a no-winner sentence since 2026-10-10; live it has 9 shapes. `top_down_override` now fires (141 of 2,851 retained rows). All prediction-error domains are retired, so its PE fields read None by design. `field_salience_only` has still never fired.
 - **prediction_error_domains**: Mostly accurate (retirement chain through 2026-11-24 checked). Added what the module still holds and why it is not a prediction error: codebase churn (node retired) and camera picture-change size (feeds camera scene change, #3827). Alarms left the PE slot 2026-11-24.
 - **goal_provenance**: STALE. `PREDICTION_ERROR_NATIVE_TARGETS` is empty since 2026-11-24, so no body signal can name a goal. Live 24 h attention-runtime log: winners are only `world:chat`, `node:substrate.perception`, `node:prediction.room_joint`; zero body goals (was 6,005 of 6,005 body goals on 2026-11-10).
-- **emergent_clustering_probe**: STALE by omission. Still AMBIGUOUS, never re-run, script unchanged since 2026-07-21. Both old runs were dominated by now-retired `node:substrate.*` nodes. Live 6 h: 7 targets, 46% of frames empty. A re-run is a new baseline.
+- **emergent_clustering_probe**: STALE by omission. Still AMBIGUOUS, never re-run, script unchanged since 2026-07-21. Both old runs were dominated by now-retired `node:substrate.*` nodes. Live 72 h (corrected after Orion's review): 12 targets, none retired, 51% of frames empty (8-87% per hour). A re-run is a new baseline.
 - **curiosity_worldview**: STALE on one line. "Contributes nothing to O3" is wrong since 2026-09-06: the curiosity lane of `attention_schema_surface` reports which prior a run tested. Detector re-read live: still PASS (330 runs with a revision, 129 downward revisions, 51 refuted priors). Removed the claim that README 15d is still wrong (it was fixed).
 
 ## Outcome moved
@@ -98,7 +98,13 @@ No restart required.
 - Severity: low
 - Concern: `narrative_diversity` now asks a different question. A future template change will (correctly) drift it.
 - Mitigation: the note records the change and the old raw values.
-- Issues opened: #4195 (two other full-lane drifts, not in CI). Issues closed: #4155.
+- Issues opened: #4195 (two other full-lane drifts, not in CI), #4221 (Orion's read role cannot read the O3 tables, needs-juniper), #4222 (full-lane drift and manual claims never re-run automatically). Issues closed: #4155.
+
+## Orion review round 1 (fixed)
+
+- Shape mask now also masks the unread-source list; both claims pin `WHERE created_at > now() - interval '7 days'` (retention is 168 h). Still 9 and 2 live. Per-day shapes are 4-7; the note says any move, up or down, is a DRIFT on purpose.
+- Clustering narrative re-read over 72 h instead of 6 h (the 6 h target list was too narrow).
+- not_self_grading note lists the full status tail and says why a new status word cannot zero the downward-revision leg.
 
 ## PR link
 

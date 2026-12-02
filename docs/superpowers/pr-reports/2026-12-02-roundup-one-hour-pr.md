@@ -15,7 +15,7 @@ Hub's round-up loop submits a durable run per round. Each attempt's turn budget 
 
 ## Architecture touched
 
-orion-hub config only, plus a comment in orion-durable-runs.
+orion-hub config, two log lines (Hub round-up loop, held-turn budget in `orion/hub/turn_orchestrator.py`), plus a comment in orion-durable-runs.
 
 ## Files changed
 
@@ -42,6 +42,7 @@ orion-hub config only, plus a comment in orion-durable-runs.
 ## Tests run
 
 ```text
+cd services/orion-hub && pytest -q tests/test_curiosity_held_turn_finalize.py tests/test_session_roundup_loop.py tests/test_reading_turn_listener.py tests/test_curiosity_investigation.py tests/test_turn_orchestrator_{cockpit_hops,ws_frames,utterance_origin}.py -> all passed (Postgres variants skip locally, run in CI)
 cd services/orion-hub && pytest -q tests/test_session_roundup_loop.py  -> 76 passed, 54 skipped (the Postgres variants run in CI)
 ```
 
@@ -68,6 +69,13 @@ None run. Config only. Hub picks the values up when it restarts.
   - Fix: the comment now says 3 x 4320 s = 12960 s. The 21600 s horizon stays above the 18000 s deadline.
   - Evidence: the subagent review found no functional problems. It checked the schema cap (7200), the durable-runs attempt timer, the harness RPC waits (8300 and 8940 s), the reserve math (exactly 3600 s of tool loop), and the recon overdue bound (18000 + 1800).
 
+- Finding (Orion review 2, Q2): when carried cut-short text shrinks a round's prompt budget, nothing logged it.
+  - Fix: `session_roundup_loop._submit` logs `session_roundup_carry_budget roundup= carry_chars= budget= threads_budget= taken= left_held=` for every round that carries.
+  - Evidence: `test_a_carried_round_logs_what_the_carry_took_from_the_prompt_budget`. Live today: no carried rounds (0 `session_roundup_resumed` lines, recon carry_pending=0).
+- Finding (Orion review 2, Q4): the 330 s reserve could not be checked per attempt.
+  - Fix: `turn_orchestrator._held_turn_budgets` logs `held_turn_budget corr= motor_sec= reply_budget_sec= finalize_gap_sec=` per held turn. The reserve itself was already enforced at runtime (#4126); sizing it from data is #4274.
+  - Evidence: three new tests in `test_curiosity_held_turn_finalize.py`. Subagent review: no material findings; its one nit (deadline but no motor budget) is now tested.
+
 ## Restart required
 
 ```bash
@@ -81,7 +89,7 @@ scripts/safe_docker_build.sh orion-hub up -d   # from the primary main checkout 
 - Mitigation: `scripts/session_roundup_recon.py seats`, with the before/after comparison in #4142.
 - Rollback, stated exactly: the new numbers are also the code defaults (`settings.py`) and the compose fallbacks, so deleting the keys does NOT roll back. The live `services/orion-hub/.env` pins both keys (4320, 18000; `docker exec orion-athena-hub printenv` shows the same), so rollback there is: set them to 1800 and 10800 in that file and restart Hub. On a host whose `.env` lacks the keys, rollback is reverting this PR. This is deliberate: `.env_example` and the defaults must match the live intended value.
 
-Issues: closes #4182 once deployed. Opened #4224 (a thread cut short every round never fails; no wait age shown), from Orion's review Q3.
+Issues: closes #4182 once deployed. From Orion's review 2: opened #4273 (seats readout per family + backlog depth), #4274 (size the finalize reserve from round-up data), #4275 (needs-juniper: accept up to 3 x 72-min holds). Opened #4224 (a thread cut short every round never fails; no wait age shown), from Orion's review Q3.
 
 ## PR link
 

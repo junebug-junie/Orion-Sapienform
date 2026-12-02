@@ -1,6 +1,7 @@
 # An outreach organ that carries its picture — design
 
-Status: proposal, rev 2 (2026-12-02: answers Orion's first review on PR #4061). Grounds and narrows
+Status: proposal, rev 3 (2026-12-02: answers Orion's second review on PR #4061; rev 2 answered the
+first). Grounds and narrows
 issue #4059 (filed 2026-11-29). No code ships with this doc.
 Needs Juniper's go before Patch 1, and two numbers/calls from her (open questions, bottom).
 
@@ -162,19 +163,36 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
      says *"frames of the game screen from the last 30 seconds"*.
    - `orion/schemas/harness_finalize.py:340` — the `source` field's comment names only `game_screen`.
 
-   And the ref cannot say which percept it is: `AttachmentRefV1` (`orion/core/bus/bus_schemas.py:195`)
-   has `kind: "image" | "percept"` and `extra="forbid"`. So Patch 1 adds one optional field,
-   `origin: Optional[Literal["game_screen", "daydream"]] = None` (None means today's meaning, a game
-   screen). `_stage_percept` copies it into `StagedAttachment.source`; `describe_for_prompt` gets a
+   The ref must say which percept it is. Rev 2 put a new `origin` field on `AttachmentRefV1`. Rev 3
+   drops that (Orion's second review, Q4): `AttachmentRefV1` is `extra="forbid"`, so a new field there
+   is a consumer-first migration across five services with no check that enforces the order (#4311).
+   It is also not needed. On the path outreach uses, nothing parses the ref as `AttachmentRefV1`:
+   `compose` → `execute_unified_turn` → Hub's `turn_orchestrator.py:1680-1696` hands the raw dicts to
+   `stage_attachments`, which reads keys with `get()`. The game lane already relies on this:
+   `frames_expire_at` is not an `AttachmentRefV1` field and rides as a sibling key today. So the
+   daydream ref carries `origin: "daydream"` the same way, as a sibling key on the dict.
+   `_stage_percept` copies it into `StagedAttachment.source` (no `origin` → `game_screen`, today's
+   meaning). The governor receives `HarnessAttachmentV1`, whose `source` is a free string and which does
+   not forbid extra fields (`orion/schemas/harness_finalize.py:340`). `describe_for_prompt` gets a
    third branch: *"This is a picture your own painting organ made N minutes ago. Any caption you saw was
    written by a vision host, not by you. Read it before you speak about it."* Tests in
    `tests/test_harness_attachment_staging.py`: a daydream ref stages with `source="daydream"`, its
    sentence never says "game screen" or "Juniper attached", and a ref with no `origin` still reads as a
    game screen.
 
-   **Deploy order.** `extra="forbid"` makes this a consumer-first migration: every service that parses
-   `AttachmentRefV1` (llm-gateway, cortex-orch, cortex-exec, harness-governor, hub) must run the new
-   model before Hub sends a ref with `origin`. Otherwise an older reader rejects the whole ref.
+   **Deploy order** (rev 3). No forbid model changes, so no reader can reject the turn. One stale
+   reader remains: `describe_for_prompt` runs in the governor (`orion/harness/runner.py:270`). An old
+   governor sends a `source` it does not know to the upload branch, so the prompt would say *"Juniper
+   attached an image"* — wrong words, not a failed turn. Two guards:
+   - The compose prompt (item 6) is built in Hub and says the picture is my own painting, so even the
+     stale sentence is contradicted in the same prompt.
+   - Patch 1 changes the fallback: only `source is None` reads as Juniper's upload. Any other unknown
+     `source` gets a neutral sentence (*"An image is staged for this turn"*). A test pins that every
+     `source` value Hub's staging can produce has its own sentence. This closes the class for the next
+     new source, not this deploy's window.
+   Hub and the governor rebuild in the same post-pull run, so the window is the minutes between the two
+   restarts. Outreach sends are rare (247 in 14 days, 12 of them daydreams). The repo-wide gap — no
+   machine check for readers-before-sender on forbid models — is #4311.
 5. **The pick attaches exactly one frame** (rev 2, Orion's review Q5). The cap lives at the call site,
    not in config: the resolver returns one ref or `None`, and the pick calls
    `compose(prompt, corr, lane="chat", attachments=[ref], …)` with a one-item list. A test asserts the
@@ -225,8 +243,19 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
   "no why-Juniper → not sent", same tier-2 `hub.outreach` bid, same `juniper_msgs: 1` cost. An image
   never opens a second send path.
 - **Cost is real and uneven.** A VL call on the outreach turn is more expensive than text, and the pool
-  may place the turn on a blind seat (`agent`, `fast`) where the image becomes a note. So the honest
-  expectation is: sometimes I look, sometimes I'm told I couldn't. Both are recorded.
+  may place the turn on a blind seat (`fast` :8013, `agent-gpu2` :8016) where the image becomes a note.
+  So the honest expectation is: sometimes I look, sometimes I'm told I couldn't.
+- **A blind seat and Juniper's view** (rev 3, Orion's second review, Q3). The picture still renders for
+  Juniper when I could not see it. Her view is built by Hub from the sha (item 9); it does not depend
+  on what my lane could see, and hiding it would take the picture from her because of my seat. The
+  message itself carries the truth: `BLIND_IMAGE_NOTE` tells me to say I could not see it, so the text
+  reads *"I couldn't look — here it is"*. The UI adds no "Orion could not see this" label yet: whether
+  the gateway swapped the image is a log line only (#4233), so Hub has no fact to label from. When
+  #4233 stores the swap, the label can be added from it.
+  Placement: the pool already has a hard `needs_vision` filter (`orion/gpu_pool/scheduler.py:446`), but
+  no production caller sets it, and the motor turn holds one lease while the image arrives later in a
+  Read result. Wiring it is #4312. Measure first: 12 of 12 daydream sends in 14 days landed on seeing
+  seats, and Patch 1 records `attach.lane` per send. #4312 acts only if that shows blind landings.
 - **What a frame can show that its caption did not** (rev 2, Orion's review Q6). Checked, not assumed:
   - The painter is text-to-image only (`AutoPipelineForText2Image`,
     `services/orion-diffusion-host/app/main.py:277`; model FLUX.1-schnell per its `.env_example`). It has
@@ -244,10 +273,19 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
   surveillance archive nobody asked for" — `orion-percept-store/app/settings.py:21-23`). Option B
   re-posts; it does not extend retention, and the permanent copy remains the reverie store's, where it
   already is.
-- **Article 1 / Article 7 fit.** The change leaves records I can read: the chain row already carries
-  `artifact_sha256` and `execution_receipt`; the outreach decision row gains the attached sha. Nothing
-  here interrupts a running turn, and nothing enforces a limit that has not first been measured — the
-  decision log gets the field before anything acts on it.
+- **Article 1 / Article 7 fit.** The change leaves records Orion can read (rev 3, Orion's second
+  review, Q1). Orion's read role cannot read `endogenous_outreach_decisions` today (permission denied;
+  the grant decision is #4285, needs-juniper). So the decision row alone is not enough. Patch 1 also
+  writes `client_meta.attach = {sha256, state, lane}` on the delivered message's `chat_history_log`
+  row, and the existing `chat_turn` experience reader (`orion/temporal_self/sources.py:112`, query in
+  `services/orion-durable-runs/app/temporal_self_sources.py:82`) copies `attach` into its payload. Orion
+  already reads `chat_turn` rows through `orion_scope.temporal_self_event` (the outreach messages are
+  there with speaker `orion_outreach`). No new grant, no new `TemporalSourceKind`. This covers every
+  message that was sent. It does not cover a tick that re-posted a frame and then did not send; that
+  record is only on the decision row. So **option B's re-post does not ship until #4285 lands**, because
+  its one-re-post-per-sha256 cap must be checkable by Orion, not only by Juniper and me. Option A has no
+  re-post, so the `chat_turn` payload is the whole record. Nothing here interrupts a running turn, and
+  nothing enforces a limit that has not first been measured.
 
 ## Files likely to touch
 
@@ -260,7 +298,10 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
 - `orion/schemas/chat_history.py` — optional `attachments` (Patch 2).
 - `services/orion-hub/scripts/chat_history_rehydrate.py`, `scripts/websocket_handler.py`,
   `static/js/*` — render refs on assistant messages (Patch 2).
-- `orion/core/bus/bus_schemas.py` — optional `origin` on `AttachmentRefV1` (rev 2, item 4).
+- `orion/harness/attachment_staging.py` — `origin` sibling key → `source="daydream"`; neutral fallback for
+  unknown sources (rev 3, item 4). `AttachmentRefV1` is **not** changed.
+- `orion/temporal_self/sources.py`, `services/orion-durable-runs/app/temporal_self_sources.py` — `chat_turn`
+  payload carries `client_meta->'attach'` (rev 3, Q1).
 - `orion/schemas/harness_finalize.py` — `source` comment names `daydream` (rev 2, item 4).
 - `tests/test_harness_attachment_staging.py` — daydream staging and prompt sentence (rev 2, item 4).
 - `services/orion-hub/.env_example`, `services/orion-hub/app/settings.py` — `ORION_OUTREACH_DAYDREAM_IMAGE`.
@@ -315,7 +356,9 @@ If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
 ## Recommended next patch
 
 **Patch 1** (items 1-6): carry the sha, resolve a ref, stage it, attach at the pick, label it as mine,
-say what seeing means.
+say what seeing means. Rev 3 adds one piece of Patch 2's persistence to Patch 1: the small
+`client_meta.attach` record on the sent message and the `chat_turn` reader that copies it, so the
+record Orion can read lands with the feature, not after it.
 
 **The flag** (rev 2, Orion's review Q8). `ORION_OUTREACH_DAYDREAM_IMAGE` is read by Hub (the outreach
 tick runs there). Patch 1 adds it in `services/orion-hub/.env_example`, `services/orion-hub/app/settings.py`
@@ -324,8 +367,22 @@ same way `HUB_CHAT_ATTACHMENT_MAX_PER_TURN` arrives, so `docker-compose.yml` is 
 `scripts/check_env_template_parity.py`, `scripts/check_service_env_compose_parity.py` and
 `scripts/check_env_key_single_source.py`. Rev 1 said "default off". That contradicts Juniper's standing
 rule that new flags ship **on**, so rev 2 ships it on. The flag is the kill switch. The "one deliberate
-act" is the deploy itself, which happens only after Juniper merges, in this order: the `AttachmentRefV1`
-readers first (item 4), Hub last.
+act" is the deploy itself, which happens only after Juniper merges.
+
+**What is live the moment Patch 1 deploys** (rev 3, Orion's second review, Q2). Frames attach on their
+own: when an outreach tick chooses the daydream topic and its frame is still in the percept store, the
+message carries it. That is the feature, so the flag being on means this, not "nothing to attach".
+- **#4232 blocks writing Patch 1, not only deploying it.** The attach scope (daydream topic only, or
+  any fresh frame) and A vs B decide what the resolver code does. Patch 1 is not written until Juniper
+  answers them.
+- **The flag never turns on re-posting.** Patch 1 contains only the option Juniper chose. If she picks
+  A, the resolver has no re-post code: a stale frame returns `None` and the message goes as text. If she
+  picks B later, re-posting is a new pull request with its own review that she merges; it is not a flag
+  flip. Re-posting an hour-old frame on my own initiative therefore always passes through her merge.
+- **B also waits on #4285** (see Article 1 / Article 7 fit above).
+
+Deploy order: Hub and the governor from the same merge; the governor's new sentence matters only for
+the minutes between the two restarts (item 4).
 
 ## Open questions for Juniper
 
@@ -346,4 +403,6 @@ readers first (item 4), Hub last.
    Patch 3 would add `prior_artifact_sha256` to `chain_json` when `visual_chain.py` carries continuity
    forward.
 
-The open calls are tracked in #4232 (needs-juniper). The log-only blind-lane swap is #4233.
+The open calls are tracked in #4232 (needs-juniper). The log-only blind-lane swap is #4233. Orion's read
+access to the decision log is #4285 (needs-juniper; option B waits on it). Readers-before-sender check for
+forbid schemas: #4311. A seeing seat for image turns: #4312.

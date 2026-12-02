@@ -59,6 +59,11 @@ None run. Config only. Hub picks the values up when it restarts.
 
 ## Review findings fixed
 
+- Finding (Orion review 1, Q1): the `session_roundup` act still said "ESTIMATE ... no completed runs yet", but 155 runs had completed.
+  - Fix: the comment and the criterion text now give the measured first-grant-to-completed spread (p50 686 s, p90 2667 s, p99 8586 s, max 8989 s, all on the old 1800 s attempt). The 21600 s horizon stays: it is above the 18000 s deadline.
+  - Evidence: `durable_admission_runs` + `durable_resource_events` queried live 2026-12-02; `tests/test_run_acts.py` 46 passed.
+- Finding (Orion review 1, Q5): the rollback line said "set the two keys back", which fails silently where the keys are unset.
+  - Fix: the Risks section states the rollback exactly.
 - Finding: the comment in `run_acts.py` still said "3 attempts x 1800 s fits in 6000 s".
   - Fix: the comment now says 3 x 4320 s = 12960 s. The 21600 s horizon stays above the 18000 s deadline.
   - Evidence: the subagent review found no functional problems. It checked the schema cap (7200), the durable-runs attempt timer, the harness RPC waits (8300 and 8940 s), the reserve math (exactly 3600 s of tool loop), and the recon overdue bound (18000 + 1800).
@@ -73,9 +78,10 @@ scripts/safe_docker_build.sh orion-hub up -d   # from the primary main checkout 
 
 - Severity: medium
 - Concern: three rounds at once can now hold agent seats for up to 72 minutes each, so Orion's curiosity and memory work waits longer.
-- Mitigation: `scripts/session_roundup_recon.py seats`, with the before/after comparison in #4142. To roll back, set the two keys back to 1800 and 10800.
+- Mitigation: `scripts/session_roundup_recon.py seats`, with the before/after comparison in #4142.
+- Rollback, stated exactly: the new numbers are also the code defaults (`settings.py`) and the compose fallbacks, so deleting the keys does NOT roll back. The live `services/orion-hub/.env` pins both keys (4320, 18000; `docker exec orion-athena-hub printenv` shows the same), so rollback there is: set them to 1800 and 10800 in that file and restart Hub. On a host whose `.env` lacks the keys, rollback is reverting this PR. This is deliberate: `.env_example` and the defaults must match the live intended value.
 
-Issues: closes #4182 once deployed.
+Issues: closes #4182 once deployed. Opened #4224 (a thread cut short every round never fails; no wait age shown), from Orion's review Q3.
 
 ## PR link
 

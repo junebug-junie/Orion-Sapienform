@@ -13,6 +13,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, get_args
 from zoneinfo import ZoneInfo
 
 from orion.schemas.sky_dossier import SkyDossierV1, SkyFactV1, SkyHopV1, SkyRowV1, SkyStatusV1
+from orion.schemas.temporal_self import split_citing_ref
 from orion.sky_trail.blind import hidden_gap, keeps_arm, scrub
 from orion.sky_trail.db import NoGrant, SkyDb, SkyDbError
 from orion.sky_trail.hops import GENERIC_HOP, HOPS, HopResult, clip_value, detail_of, gap_of, soft_query
@@ -138,7 +139,7 @@ def _resolve_experience(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     res: HopResult = hop(ev, ctx.db)
     payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
     label = now_label(kind, ev.get("label"), ev.get("verdict"), payload)
-    severity, rule = rule_of(ev.get("verdict"))
+    severity, rule = rule_of(ev.get("verdict"), payload)
     detail = res.detail or detail_of({k: payload.get(k) for k in DETAIL_KEYS})
     if severity in ("red", "amber") and not detail:
         gaps.append("no reason text on the source row or in the experience payload")
@@ -168,7 +169,10 @@ def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
         return _not_found(ref, ctx, "citation")
     u = rows[0]
     at = _epoch(u.get("at"))
-    event_id, organ, citing = str(u["event_id"]), str(u["citing_organ"]), str(u.get("citing_ref") or "")
+    event_id, organ, raw_citing = str(u["event_id"]), str(u["citing_organ"]), str(u.get("citing_ref") or "")
+    # A cite code wrote (citing_ref "<run ref>|seed:<seed ref>", reverie #4090) is not the organ's own cite: the run
+    # ref is the work, the seed ref is what code matched, and the dossier says who wrote it.
+    citing, seed_ref = split_citing_ref(raw_citing)
     trail = [SkyHopV1(ref=f"experience:{event_id}", relation="cited experience", label=event_id,
                       source="experience_use.event_id")]
     gaps: list[str] = []
@@ -183,8 +187,18 @@ def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     src = "experience_use"
     facts = [SkyFactV1(name="citing organ", value=organ, source=f"{src}.citing_organ"),
              SkyFactV1(name="cited at", value=clock(at), source=f"{src}.cited_at"),
-             SkyFactV1(name="citing ref", value=citing, source=f"{src}.citing_ref"),
+             SkyFactV1(name="citing ref", value=raw_citing, source=f"{src}.citing_ref"),
              SkyFactV1(name="shown id", value=u.get("shown_id"), source=f"{src}.shown_id")]
+    if seed_ref is not None:
+        facts.append(SkyFactV1(name="cite written by", value=f"code, via seed {seed_ref} (not {organ}'s model)",
+                               source=f"{src}.citing_ref"))
+        return _dossier(ref, ctx, title=f"Code linked an experience to {organ}'s work (via seed)", at=at,
+                        plain=f"Code, not {organ}'s model, linked the experience {event_id} to {citing} at {clock(at)}: "
+                              f"that work grew from {seed_ref}, and this experience is about {seed_ref} (exact id "
+                              f"match). {organ.capitalize()} did not cite it itself.",
+                        status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
+                        trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
+                                                  fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)
     return _dossier(ref, ctx, title=f"{organ.capitalize()} used an experience", at=at,
                     plain=f"{organ.capitalize()} cited the experience {event_id} at {clock(at)}, while working on "
                           f"{citing or 'an unnamed piece of work'}.",

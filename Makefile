@@ -96,8 +96,10 @@ check-chat-route-poachers:
 # Code that asks a model for text goes through cortex-orch / cortex-exec, or has an entry in
 # config/integration/cortex_routing.yaml with a reason. New entries must be "decided", never
 # "unreviewed". --report prints the audit (who uses cortex, who calls a model directly).
+# The tests need pytest: PYTEST_PYTHON=/mnt/scripts/Orion-Sapienform/.venv/bin/python make check-cortex-routing
 check-cortex-routing:
 	@python3 scripts/check_cortex_routing.py
+	@$(or $(PYTEST_PYTHON),python3) -m pytest tests/test_check_cortex_routing.py -q -p no:cacheprovider
 
 # One owner per tuned env key. Some numbers are restated in a service's
 # .env_example, its compose default, a Field(...) default, and prose deriving a

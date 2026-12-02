@@ -99,10 +99,13 @@ def _run(root: Path, registry: dict, base=gate.SEEDING) -> gate.Result:
     return gate.evaluate(registry, scans, base_registry=base, root=root)
 
 
-def _entry(status="unreviewed", rails=("bus_gateway",), reason="why", ref="#1"):
+def _entry(status="unreviewed", rails=("bus_gateway",), reason="why", ref="#1",
+           decided_by="juniper", decided_on="2026-12-01"):
     entry = {"rails": list(rails), "status": status, "reason": reason}
-    if status == "decided" and ref is not None:
-        entry["ref"] = ref
+    if status == "decided":
+        for key, value in (("ref", ref), ("decided_by", decided_by), ("decided_on", decided_on)):
+            if value is not None:
+                entry[key] = value
     return entry
 
 
@@ -241,14 +244,75 @@ def test_load_base_registry_seeding_then_real_base(tmp_path):
 
 
 def test_decided_entry_needs_a_ref_that_resolves(tmp_path):
-    root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT, "docs/why.md": "decided"})
+    root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT,
+                            "docs/why.md": "Juniper: services/orion-a/app/t.py stays off cortex.",
+                            "README.md": "Orion. A generic page that records no decision."})
     def failures(ref):
         return _run(root, {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("decided", ref=ref)}}).failures
     assert any("needs a ref" in f for f in failures(None))
-    assert any("neither '#N' nor a path" in f for f in failures("docs/missing.md"))
-    assert any("neither '#N' nor a path" in f for f in failures("issue 12"))
+    assert any("neither '#N' nor a file" in f for f in failures("docs/missing.md"))
+    assert any("neither '#N' nor a file" in f for f in failures("issue 12"))
+    assert any("neither '#N' nor a file" in f for f in failures("docs"))   # a directory is not a record
+    # an existing page that does not name the file is not a decision record (Orion, #4140 review 3)
+    assert any("does not name services/orion-a/app/t.py" in f for f in failures("README.md"))
     assert failures("#4140") == []
     assert failures("docs/why.md#section") == []
+
+
+def test_ref_cannot_be_a_listing_the_file_itself_or_outside_the_repo(tmp_path):
+    """Review of Orion review 3's fix: files that name every entry would record any decision."""
+    repo = tmp_path / "repo"
+    path = "services/orion-a/app/t.py"
+    root = _tree(repo, {path: DIRECT, gate.REGISTRY: f"bypass:\n  {path}: {{}}\n",
+                        gate.AUDIT: f"| {path} | bus_gateway |", "docs/other.md": "about services/orion-a/app/t.pyc"})
+    (tmp_path / "outside.md").write_text(f"{path} stays off cortex")
+    def failures(ref):
+        return _run(root, {"zones": {}, "bypass": {path: _entry("decided", ref=ref)}}).failures
+    assert any("records no decision" in f for f in failures(gate.REGISTRY))
+    assert any("records no decision" in f for f in failures(gate.AUDIT))
+    assert any("records no decision" in f for f in failures(path))
+    assert any("in the repo" in f for f in failures("../outside.md"))
+    assert any("in the repo" in f for f in failures(str(tmp_path / "outside.md")))
+    assert any("does not name" in f for f in failures("docs/other.md"))   # t.pyc is not t.py
+
+
+def test_zone_ref_must_name_the_prefix_as_a_whole_path(tmp_path):
+    root = _tree(tmp_path, {"docs/hub.md": "services/orion-hub/app/main.py is the hub",
+                            "docs/hu.md": "Zone services/orion-hu: a model server."})
+    assert "does not name" in gate.ref_problem("docs/hub.md", root, "services/orion-hu")
+    assert gate.ref_problem("docs/hu.md", root, "services/orion-hu") is None
+    assert gate.ref_problem("docs/hub.md", root, "services/orion-hub") is None   # prefix followed by "/"
+
+
+def test_unquoted_yaml_date_is_read_as_a_date():
+    reg = gate.load_registry_text("bypass:\n  x.py: {status: decided, decided_by: juniper, decided_on: 2026-07-05}\n"
+                                  "  y.py: {status: decided, decided_by: juniper, decided_on: 2026-07-05 10:00:00}\n")
+    assert gate.decided_problems(reg["bypass"]["x.py"]) == []
+    assert any("YYYY-MM-DD" in p for p in gate.decided_problems(reg["bypass"]["y.py"]))
+
+
+def test_decided_entry_needs_who_and_when(tmp_path):
+    root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT})
+    def failures(**kw):
+        return _run(root, {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("decided", **kw)}}).failures
+    assert failures() == []
+    assert any("needs decided_by" in f for f in failures(decided_by=None))
+    assert any("needs decided_by" in f for f in failures(decided_by="  "))
+    assert any("YYYY-MM-DD" in f for f in failures(decided_on=None))
+    assert any("YYYY-MM-DD" in f for f in failures(decided_on="last week"))
+    assert any("YYYY-MM-DD" in f for f in failures(decided_on="2026-13-01"))
+    assert any("in the future" in f for f in failures(decided_on="2999-01-01"))
+    # an unreviewed entry carries neither
+    assert _run(root, {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry()}}).failures == []
+
+
+def test_real_decided_entries_carry_who_when_and_a_ref():
+    registry = gate.load_registry_text((REPO / gate.REGISTRY).read_text(encoding="utf-8"))
+    decided = {p: e for p, e in registry["bypass"].items() if (e or {}).get("status") == "decided"}
+    assert decided, "the FCC entries are decided"
+    for path, entry in decided.items():
+        assert gate.decided_problems(entry) == [], path
+        assert gate.ref_problem(entry.get("ref"), REPO, path) is None, path
 
 
 def _cli_repo(tmp_path: Path) -> Path:
@@ -279,9 +343,11 @@ def test_cli_goes_red_on_a_new_unreviewed_bypass_against_a_real_base(tmp_path, c
     assert "NEW bypass entry" in out and "seeding" not in out
     # the same entry, decided with a ref, passes and is printed for the reviewer
     reg.write_text(reg.read_text().replace("status: unreviewed, reason: new}",
-                                           "status: decided, reason: new, ref: '#9'}"))
+                                           "status: decided, reason: new, ref: '#9', "
+                                           "decided_by: juniper, decided_on: '2026-12-01'}"))
     assert gate.main(["--root", str(root), "--base", "main", "--require-base"]) == 0
-    assert "services/orion-new/app/thinker.py [bus_gateway, ref #9]" in capsys.readouterr().out
+    assert ("services/orion-new/app/thinker.py [bus_gateway, ref #9, by juniper on 2026-12-01]"
+            in capsys.readouterr().out)
 
 
 def test_cli_without_a_merge_base_fails_under_require_base(tmp_path, capsys):
@@ -296,11 +362,17 @@ def test_new_or_widened_zone_needs_a_ref_and_is_printed(tmp_path):
     # widening: a whole service directory added as a zone with no ref fails, though it hides the call
     wide = {"zones": {"services/orion-b": "the rail", "services/orion-a": "trust me"}, "bypass": {}}
     assert any("NEW zone" in f and "services/orion-a" in f for f in _run(root, wide, base=base).failures)
-    ok = {"zones": {"services/orion-b": "the rail", "services/orion-a": {"reason": "model server", "ref": "#7"}},
+    no_who = {"zones": {"services/orion-b": "the rail", "services/orion-a": {"reason": "model server", "ref": "#7"}},
+              "bypass": {}}
+    assert any("NEW zone" in f and "decided_by" in f for f in _run(root, no_who, base=base).failures)
+    ok = {"zones": {"services/orion-b": "the rail",
+                    "services/orion-a": {"reason": "model server", "ref": "#7", "decided_by": "juniper",
+                                         "decided_on": "2026-12-01"}},
           "bypass": {}}
     res = _run(root, ok, base=base)
     assert res.failures == []
-    assert any(d.startswith("zone services/orion-a [new zone, ref #7]") for d in res.new_decided)
+    assert any(d.startswith("zone services/orion-a [new zone, ref #7, by juniper on 2026-12-01]")
+               for d in res.new_decided)
     # a zone already at the merge base needs nothing new
     assert _run(root, base, base=base).failures == []
 

@@ -8,6 +8,8 @@ Most of Orion's thinking does not go through cortex.
 
 In the last 7 days the model gateway answered 47,061 calls. Only 8,861 of them (19%) came from cortex-exec. Of those, only 4,878 carried a verb name.
 
+These numbers are a snapshot of 2026-12-01; the 7-day window moves every day. Nothing recomputes them yet (#4261). To get today's numbers, rerun the query under the table below; `orion_readonly` can read `llm_call_usage` since #4164.
+
 - 11,488 calls (24%) were Claude Code chat turns (FCC). That route is a decision, not drift. It is also 83% of all tokens.
 - 22,381 calls (48%) came from 9 services that call the gateway on the bus themselves.
 - 4,331 calls (9%) came over the gateway's OpenAI-style HTTP door with no caller name. Checked 2026-12-02: about 550 a day are AI Town (its containers run on circe, and its route is `quick_background`, set in `services/orion-ai-town/scripts/wire_llm_gateway.sh`; Node code, which the check cannot read). The rest come in bursts on the `memory_distill` route (2,051 on 11-24, 454 on 12-01): operator scripts such as `scripts/memory_supersede_pass.py`, which `scripts/check_leased_lane_callers.py` covers.
@@ -16,11 +18,11 @@ In the last 7 days the model gateway answered 47,061 calls. Only 8,861 of them (
 
 A call through cortex becomes a traced verb. The bus carries a verb request and result, a cortex result, cortex-exec grammar atoms, and an rpc_health hop timing.
 
-A direct call is not invisible. The gateway writes one row per call to `llm_call_usage` (tokens, time, route, the calling service, the correlation id if the caller sent one). What a direct call loses is the "why": no verb says what Orion was doing, and no result event says what came back.
+A direct call is not invisible. The gateway writes one row per call to `llm_call_usage` (tokens, time, route, the correlation id if the caller sent one, and in `holder` the calling service for bus calls only; on the HTTP doors `holder` is a fixed label, `http:openai` or `http:anthropic`, that names no caller). What a direct call loses is the "why": no verb says what Orion was doing, and no result event says what came back.
 
 ## Live traffic per caller (7 days)
 
-From `llm_call_usage`, grouped by `holder` (the service the gateway's GPU hold names):
+From `llm_call_usage`, grouped by `holder`. For a bus call, `holder` is the `source.name` the caller put on its envelope (`services/orion-llm-gateway/app/main.py`, `holder = typed_req.source.name`). For an HTTP call it is the door's fixed label (`HOLDER_OPENAI`, `HOLDER_ANTHROPIC` in `services/orion-llm-gateway/app/pool_placement.py`); only an operator eval can override it, with the `x-orion-operator-holder` header. So the two `http:` rows below are doors, not callers; the names in the first column come from the 2026-12-01 investigation, not from the table:
 
 | Caller | Path | Calls | With a verb name | Million tokens |
 |---|---|---|---|---|
@@ -174,9 +176,9 @@ What it reads: Python string constants and names, by AST (docstrings and comment
 
 What it does not see:
 
-- A new file that reuses a client file already on the list. Only the file that builds the request is listed. Today 22 files import a listed client (for example the four topic-foundry modules that use its `llm_client.py`, and the Hub's `main.py` reaching the gateway through `curiosity_finding_register`). curiosity-peer reaches Claude by asking room-companion on the bus. For this, the live census is the gateway's `llm_call_usage.holder` column, as in the table above.
+- A new file that reuses a client file already on the list. Only the file that builds the request is listed. Today 22 files import a listed client (for example the four topic-foundry modules that use its `llm_client.py`, and the Hub's `main.py` reaching the gateway through `curiosity_finding_register`). curiosity-peer reaches Claude by asking room-companion on the bus. For a bus caller, the live census is the gateway's `llm_call_usage.holder` column: a new service shows up there under its own name. For an HTTP caller there is no live census today: `holder` is the fixed door label, so a new HTTP caller (a new AI Town container, a new script on the OpenAI door) joins the `http:openai` row unseen. Correction 2026-12-02 (Orion, review 3): an earlier version of this file said `holder` covered both. #4260 makes the gateway record the HTTP caller.
 - Top-level `scripts/` (four direct callers today). `scripts/check_leased_lane_callers.py` already gates those.
-- Code that is not Python. AI Town is Node; its gateway calls are most of the 4,331 unnamed HTTP calls.
+- Code that is not Python. AI Town is Node; its gateway calls are most of the 4,331 unnamed HTTP calls. The gateway does not record which HTTP caller sent a call (see the bullet above), so a change in AI Town's traffic is not visible per caller either.
 - Top-level `scripts/` (operator tools run by hand). This is a scope choice, not a decision about cortex. `scripts/check_leased_lane_callers.py` covers them, and its rule is about GPU holds and lanes, not tracing. So the `memory_distill` bursts (for example `scripts/memory_supersede_pass.py`, run by hand; no timer or cron found) have no cortex status anywhere. Whether such passes should run as cortex verbs is open in #4162.
 - cortex-exec's own calls. It is a zone, so the check never flags it. About 3,900 of its calls a week carry no verb name (metacog 2,108, agent 1,646). Tracked in #4163.
 - A path or envelope kind built from pieces at runtime.

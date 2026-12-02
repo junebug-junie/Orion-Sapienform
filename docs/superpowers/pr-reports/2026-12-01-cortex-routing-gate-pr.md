@@ -24,7 +24,7 @@ No runtime code. A static check, its registry, CI, Makefile, CLAUDE.md, and docs
 
 - `scripts/check_cortex_routing.py`: the gate and the `--report` audit (AST scan, registry rules, merge-base ratchet).
 - `config/integration/cortex_routing.yaml`: zones (the rail and model servers) and 24 bypass entries (3 decided FCC, 21 unreviewed).
-- `tests/test_check_cortex_routing.py`: 35 tests (detector shapes, false positives, every gate rule, merge-base loading in a temp git repo, the real tree green).
+- `tests/test_check_cortex_routing.py`: 44 test items from 34 test functions (two are parametrized) (detector shapes, false positives, every gate rule, merge-base loading in a temp git repo, the real tree green).
 - `docs/reports/2026-12-01-cortex-routing-audit.md`: the audit, with live `llm_call_usage` numbers and a recommendation per caller.
 - `.github/workflows/orion-static-gates.yml`: new step (gate with `--require-base`, plus its tests).
 - `Makefile`: `check-cortex-routing` target.
@@ -52,7 +52,7 @@ No runtime code. A static check, its registry, CI, Makefile, CLAUDE.md, and docs
 ## Tests run
 
 ```text
-.venv/bin/python -m pytest tests/test_check_cortex_routing.py -q   -> 39 passed
+.venv/bin/python -m pytest tests/test_check_cortex_routing.py -q -p no:cacheprovider   -> 44 passed (run from the worktree root with the primary checkout's /mnt/scripts/Orion-Sapienform/.venv)
 .venv/bin/python scripts/check_cortex_routing.py                    -> ok (24 direct model callers, all registered; seeding)
 .venv/bin/python scripts/check_cortex_routing.py --require-base     -> exit 0
 .venv/bin/python scripts/check_integration_seam.py                  -> OK
@@ -112,6 +112,20 @@ Not applicable: no service code, image or compose change.
 - Finding (Orion review 2): audit numbers were not checkable without database access.
   - Fix: raw query output pasted next to the query, with its run time.
 
+- Finding (Orion review 3): the audit offered `llm_call_usage.holder` as the live census for callers the gate cannot see. On the HTTP doors `holder` is a fixed label (`http:openai`, `http:anthropic`), so it names no caller there.
+  - Fix: audit and the gate's docstring corrected: `holder` names bus callers only. The gateway change that records the HTTP caller is #4260.
+  - Evidence: `services/orion-llm-gateway/app/pool_placement.py:63-64`, `passthrough_proxy.py:71`, `main.py:573`.
+- Finding (Orion review 3): the census numbers are a snapshot that goes stale.
+  - Fix: the audit says so and points to the query; a view Orion can read is #4261.
+- Finding (Orion review 3): test counts disagreed (35, 38, 39).
+  - Fix: one count, 44 items from 34 functions, with the exact command.
+- Finding (Orion review 3): a decided `ref` could be any existing path (README.md passed); no who or when.
+  - Fix: a decided entry needs `decided_by` and `decided_on` (a real date, not in the future); a path ref must name the entry's file (a zone's ref must name its prefix). The FCC entries now cite the PRs Juniper merged that shipped each file: #817 (unified turn; its spec, section 2, decides "fcc is the universal motor"), #2514 (warm pool), #812 (Hub agent-claude).
+  - Evidence: `test_decided_entry_needs_a_ref_that_resolves`, `test_decided_entry_needs_who_and_when`, `test_real_decided_entries_carry_who_when_and_a_ref`.
+- Finding (code review of the review-3 fix): a ref could be the registry or the audit (both name every entry), a zone prefix matched as a substring (`services/orion-hu` inside `services/orion-hub/...`), and a `../` ref could leave the repo; new zones needed no who or when.
+  - Fix: refs to the registry, the audit, or the file itself are refused; the subject must appear as a whole path; the ref must resolve inside the repo; a new zone needs `decided_by` and `decided_on` too.
+  - Evidence: `test_ref_cannot_be_a_listing_the_file_itself_or_outside_the_repo`, `test_zone_ref_must_name_the_prefix_as_a_whole_path`, `test_unquoted_yaml_date_is_read_as_a_date`, `test_new_or_widened_zone_needs_a_ref_and_is_printed`.
+
 ## Restart required
 
 ```text
@@ -124,7 +138,7 @@ No restart required.
 - Severity: low. Concern: cortex-exec is a zone, so its ~3,900 weekly calls with no verb are never flagged (#4163).
 - Severity: low. Concern: cortex does not carry a caller's GPU hold, and its image pass-through is UNVERIFIED live; CLAUDE.md says such callers write a decided entry (#4162).
 - Severity: low. Concern: renaming a listed file makes a new entry that must be `decided`. Mitigation: the safe direction; the reviewer sees it.
-- Issues opened: #4139 (graph-compression summaries can never succeed; none live), #4162 (order, owner and date for the 21 unreviewed callers), #4163 (cortex-exec calls with no verb), #4164 (grant Orion's read role).
+- Issues opened: #4139 (graph-compression summaries can never succeed; none live), #4162 (order, owner and date for the 21 unreviewed callers), #4163 (cortex-exec calls with no verb), #4164 (grant Orion's read role), #4260 (gateway records the HTTP caller), #4261 (keep the traffic census current).
 - Issues closed: none.
 - Needs Juniper: which `unreviewed` callers to mark `decided` (audit recommends the room companion and the Graphiti trial), and which to migrate first.
 

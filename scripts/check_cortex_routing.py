@@ -22,9 +22,10 @@ What counts as a direct model call (a "bypass"). One file can hold more than one
 
 Only Python string constants and names are read (AST). Docstrings and comments never count. Not seen:
 a path or kind assembled from pieces; a new file that reuses a listed client module (only the file that
-builds the request is listed; the gateway's llm_call_usage.holder column is the live census for that);
-non-Python code (AI Town); top-level scripts/ (scripts/check_leased_lane_callers.py covers them). This is
-a review gate, not a runtime fence. A file in scope that does not parse fails the gate.
+builds the request is listed); non-Python code (AI Town); top-level scripts/ (scripts/check_leased_lane_callers.py
+covers them). The gateway's llm_call_usage.holder column names the calling service for bus calls only: on the
+HTTP doors it is a fixed label ("http:openai", "http:anthropic"), so a new HTTP caller is not visible there
+either. This is a review gate, not a runtime fence. A file in scope that does not parse fails the gate.
 
 What counts as using cortex (reported by --report only; the gate never needs it): the file names
 orion:cortex:request, orion:cortex:exec:request*, orion:cortex:gateway:request or orion:verb:request,
@@ -36,7 +37,8 @@ The registry is config/integration/cortex_routing.yaml:
   zones     path prefixes that ARE the model rail or serve it (cortex-exec, the gateway, the model
             servers, the bus transport). Not scanned. Each has a reason.
   bypass    one entry per file that calls a model directly: its rails, a status and a reason.
-            status: decided    a reviewed choice to stay off cortex (reason says why);
+            status: decided    a reviewed choice to stay off cortex (reason says why, ref says where it
+                               was decided, decided_by says who, decided_on says when);
             status: unreviewed found by the 2026-12-01 audit, nobody has decided. Migrate it to
                                cortex, or have Juniper mark it decided.
 
@@ -48,9 +50,12 @@ Rules (each one fails the gate):
   3. an entry is stale: the file is gone, or it no longer calls a model directly (delete the entry:
      that is the ratchet moving the right way);
   4. an entry is missing a status or a reason, or names a path inside a zone; a zone that is NEW since
-     the merge base (a new or wider prefix) has no ref, written as {reason, ref}: a zone takes every
+     the merge base (a new or wider prefix) has no ref, written as {reason, ref, decided_by, decided_on}: a zone takes every
      model call under it out of this gate, so it is a decision too, and is printed for review; a "decided" entry has no
-     ref: "#N" (the issue or PR where the decision was made) or a repo path that exists and records it;
+     ref: "#N" (the issue or PR where the decision was made) or a repo path that exists and names the entry's
+     file as a whole path (a zone's ref names its prefix), so a generic page such as README.md does not
+     pass, and the registry or the audit (which list every entry) do not count; or it has no decided_by
+     (who decided) or no decided_on (YYYY-MM-DD, not in the future). A new zone needs the same three;
   5. an entry is NEW since the merge base with origin/main and its status is not "decided". New code
      cannot be "unreviewed": route it through cortex, or write the decision. New decided entries, and
      entries that turned "decided", are printed so a reviewer reads each one. A decided entry cannot go
@@ -73,6 +78,7 @@ import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
+from datetime import date
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping, Optional
 
@@ -373,25 +379,64 @@ class Result:
 
 
 _ISSUE_REF_RE = re.compile(r"^#\d+$")
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 
 def zone_reason(value: Any) -> str:
-    """A zone is "prefix: reason" or "prefix: {reason, ref}" (a zone new since the merge base needs the ref)."""
+    """A zone is "prefix: reason" or "prefix: {reason, ref, decided_by, decided_on}" (a new zone needs the mapping)."""
     if isinstance(value, Mapping):
         value = value.get("reason")
     return str(value or "").strip()
 
 
-def ref_problem(ref: Any, root: Path) -> Optional[str]:
-    """None when a decided entry's ref points at where the decision was made: "#N" or an existing repo path."""
+# Files that name every entry, so they would "record" any decision: the registry and the audit that seeded it.
+AUDIT = "docs/reports/2026-12-01-cortex-routing-audit.md"
+_LISTING_FILES = frozenset({REGISTRY, AUDIT})
+
+
+def ref_problem(ref: Any, root: Path, subject: str) -> Optional[str]:
+    """None when a ref points at where a decision was made: "#N", or a repo file (not the registry, the audit,
+    or the subject itself) whose text names ``subject`` (the entry's file, or a zone's prefix) as a whole path.
+    Naming the subject keeps a generic page from passing. A "#N" is checked by shape only: the gate runs offline."""
     ref = str(ref or "").strip()
     if not ref:
         return "a decided entry needs a ref: '#N' (issue or PR) or a repo path that records the decision"
     if _ISSUE_REF_RE.match(ref):
         return None
-    if not (root / ref.split("#", 1)[0]).exists():
-        return f"ref {ref!r} is neither '#N' nor a path that exists"
+    rel = ref.split("#", 1)[0]
+    base = root.resolve()
+    target = (base / rel).resolve()
+    if not target.is_relative_to(base) or not target.is_file():
+        return f"ref {ref!r} is neither '#N' nor a file that exists in the repo"
+    rel_posix = target.relative_to(base).as_posix()
+    if rel_posix in _LISTING_FILES or rel_posix == subject:
+        return f"ref {ref!r} lists every entry (or is the file itself), so it records no decision"
+    # A whole-path mention: "services/orion-hu" must not match inside "services/orion-hub/...".
+    pattern = r"(?<![\w./-])" + re.escape(subject.rstrip("/")) + r"(?![\w.-])"
+    if not re.search(pattern, target.read_text(encoding="utf-8", errors="replace")):
+        return f"ref {ref!r} does not name {subject}, so it does not record this decision"
     return None
+
+
+def decided_problems(entry: Mapping[str, Any], today: Optional[date] = None) -> list[str]:
+    """Who decided and when, for a decided entry."""
+    out = []
+    if not str(entry.get("decided_by") or "").strip():
+        out.append("a decided entry needs decided_by (who decided)")
+    raw = str(entry.get("decided_on") or "").strip()
+    try:
+        when = date.fromisoformat(raw) if _DATE_RE.match(raw) else None
+    except ValueError:
+        when = None
+    if when is None:
+        out.append(f"decided_on must be a date YYYY-MM-DD, got {raw!r}")
+    elif when > (today or date.today()):
+        out.append(f"decided_on {raw} is in the future")
+    return out
+
+
+def _who_when(entry: Mapping[str, Any]) -> str:
+    return f"by {entry.get('decided_by')} on {entry.get('decided_on')}"
 
 
 def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
@@ -436,8 +481,10 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
         if not str(entry.get("reason") or "").strip():
             res.failures.append(f"{path}: no reason")
         if status == "decided":
-            problem = ref_problem(entry.get("ref"), root)
+            problem = ref_problem(entry.get("ref"), root, path)
             if problem:
+                res.failures.append(f"{path}: {problem}")
+            for problem in decided_problems(entry):
                 res.failures.append(f"{path}: {problem}")
         bad = [r for r in entry.get("rails") or [] if r not in RAILS]
         if bad or not entry.get("rails"):
@@ -453,13 +500,16 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
         for prefix, value in sorted(zones.items()):
             if prefix in base_zones:
                 continue
-            ref = value.get("ref") if isinstance(value, Mapping) else None
-            problem = ref_problem(ref, root)
-            if problem:
+            mapping = value if isinstance(value, Mapping) else {}
+            problems = [p for p in [ref_problem(mapping.get("ref"), root, prefix)] if p]
+            problems += decided_problems(mapping)
+            if problems:
                 res.failures.append(f"zone {prefix}: NEW zone. It removes every model call under {prefix}/ from "
-                                    f"this gate, so it is a decision: write it as {{reason, ref}}. {problem}")
+                                    f"this gate, so it is a decision: write it as {{reason, ref, decided_by, "
+                                    f"decided_on}}. {'; '.join(problems)}")
             else:
-                res.new_decided.append(f"zone {prefix} [new zone, ref {ref}]: {zone_reason(value)}")
+                res.new_decided.append(f"zone {prefix} [new zone, ref {mapping.get('ref')}, {_who_when(mapping)}]: "
+                                       f"{zone_reason(value)}")
         base_bypass = base_registry.get("bypass") or {}
         for path, entry in sorted(bypass.items()):
             entry = entry or {}
@@ -474,14 +524,15 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
                 elif added:
                     res.new_decided.append(f"{path} [new rail {', '.join(added)}]: {entry.get('reason')}")
                 elif old.get("status") != "decided" and entry.get("status") == "decided":
-                    res.new_decided.append(f"{path} [now decided, ref {entry.get('ref')}]: {entry.get('reason')}")
+                    res.new_decided.append(f"{path} [now decided, ref {entry.get('ref')}, {_who_when(entry)}]: "
+                                           f"{entry.get('reason')}")
                 continue
             if entry.get("status") != "decided":
                 res.failures.append(f"{path}: NEW bypass entry with status {entry.get('status')!r}. New code cannot "
                                     f"be 'unreviewed'. {FIX}")
             else:
-                res.new_decided.append(f"{path} [{', '.join(entry.get('rails') or [])}, ref {entry.get('ref')}]: "
-                                       f"{entry.get('reason')}")
+                res.new_decided.append(f"{path} [{', '.join(entry.get('rails') or [])}, ref {entry.get('ref')}, "
+                                       f"{_who_when(entry)}]: {entry.get('reason')}")
     return res
 
 

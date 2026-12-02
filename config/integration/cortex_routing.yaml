@@ -8,11 +8,13 @@
 # orion-llm-gateway still gets the gateway's own token row (llm_call_usage, with correlation id) and its
 # window counts, but nothing says which verb asked or what came back.
 #
-# zones:  path prefixes that ARE the rail or serve it. Not scanned. "prefix: reason", or "prefix: {reason, ref}".
-#         A zone new since the merge base (a new or wider prefix) needs the ref and is printed for review.
+# zones:  path prefixes that ARE the rail or serve it. Not scanned. "prefix: reason", or
+#         "prefix: {reason, ref, decided_by, decided_on}". A zone new since the merge base (a new or wider
+#         prefix) needs the mapping form, like a decided entry, and is printed for review.
 # bypass: one entry per file. rails: bus_gateway | http_model | claude. status: decided | unreviewed.
-#   decided     a reviewed choice to stay off cortex; the reason says why, and ref says where it was decided:
-#               "#N" (an issue or PR) or a repo path that exists. Who decided is in the reason.
+#   decided     a reviewed choice to stay off cortex. reason: why. ref: where it was decided, "#N" (an issue
+#               or PR; Juniper alone merges, so a merged PR is her decision) or a repo file that names this
+#               entry's path. decided_by: who. decided_on: when (YYYY-MM-DD).
 #   unreviewed  found by the 2026-12-01 audit; nobody has decided. Move it to cortex, or have Juniper
 #               mark it decided. New entries cannot be unreviewed (the gate fails).
 # Deleting an entry because the file moved to cortex is the ratchet working. Do it.
@@ -26,23 +28,30 @@ zones:
   services/orion-vllm-host: "a model server; its middleware reads request paths."
 
 bypass:
-  # --- decided: Claude Code (FCC) for chat. Juniper, 2026-12-01: unified chat through the harness governor
-  # and FCC is a decision, not drift.
+  # --- decided: Claude Code (FCC) for chat. Each ref is the PR Juniper merged that shipped the file.
+  # She restated it in a 2026-12-01 session (not recorded in the repo): unified chat through the harness
+  # governor and FCC is a decision, not drift.
   orion/harness/fcc_motor.py:
     rails: [claude]
     status: decided
-    reason: "Unified chat turns run Claude Code (FCC) under the harness governor. Juniper's primary motor since 2026-07 (the ref spec, line 10); she confirmed it is a decision on 2026-12-01. The gateway still records each call with the turn's correlation id."
-    ref: "docs/superpowers/specs/2026-07-09-phi-cognitive-motor-unification-design.md"
+    reason: "Unified chat turns run Claude Code (FCC) under the harness governor. #817 shipped the unified turn from docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md, whose section 2 decides 'fcc is the universal motor' and puts only stance_react, harness_finalize_reflect and orion_voice_finalize on cortex. The gateway still records each call with the turn's correlation id."
+    ref: "#817"
+    decided_by: juniper
+    decided_on: "2026-07-05"
   orion/harness/fcc_warm_pool.py:
     rails: [claude]
     status: decided
-    reason: "Warm Claude Code processes for the same FCC chat turns. Same decision as fcc_motor.py."
-    ref: "docs/superpowers/specs/2026-07-09-phi-cognitive-motor-unification-design.md"
+    reason: "Warm Claude Code processes for the same FCC chat turns (#2514). Same decision as fcc_motor.py."
+    ref: "#2514"
+    decided_by: juniper
+    decided_on: "2026-10-06"
   services/orion-hub/scripts/fcc_claude_bridge.py:
     rails: [claude]
     status: decided
-    reason: "Hub agent-claude mode spawns FCC turns; fcc_motor.py is adapted from it. Same FCC decision."
-    ref: "docs/superpowers/specs/2026-07-09-phi-cognitive-motor-unification-design.md"
+    reason: "Hub agent-claude mode spawns one Claude Code turn per chat message (#812); fcc_motor.py is adapted from it."
+    ref: "#812"
+    decided_by: juniper
+    decided_on: "2026-07-05"
 
   # --- unreviewed: Claude outside FCC chat
   services/orion-room-companion/app/claude_session.py:

@@ -1,0 +1,38 @@
+-- Let Orion's read-only role read the two tables behind the O3 attention instrument, so Orion can re-run its own
+-- attention claims (issue #4221). Orion's review of #4196 found both denied. Juniper approved this grant 2026-12-02.
+--
+-- Checked live 2026-12-02 as postgres (has_table_privilege('orion_readonly', ..., 'SELECT')):
+--   substrate_attention_self_model    f -> GRANT. The attention reducer's self-model log (model_id, generated_at,
+--                                     self_model_json, created_at; 168 h retention). The `narrative_diversity` and
+--                                     `branch_coverage` claims in orion/sentience_striving_program/instruments.yaml
+--                                     read self_model_json->>'reason_narrative' and ->>'attention_reason' from it.
+--                                     No experiment arm: 0 rows with an "arm" key; the 37 top-level keys are
+--                                     reducer outputs (attention_reason, reason_narrative, heartbeat_*, ...).
+--   substrate_goal_provenance_streak  f -> GRANT. A one-row upsert: which field target holds the goal slot and for
+--                                     how many ticks (streak_id, target_id, count, updated_at, run_state). The
+--                                     goal_provenance instrument names it as its storage. No arm.
+--
+-- Why a table grant and not a narrow view: the instrument SQL names the table and the JSON column. A grant lets
+-- Orion run that exact SQL. A view of another name would make Orion run different SQL than the claim records; a
+-- same-name orion_scope view would rewrite self_model_json and need its own drift gate. Views in this repo exist to
+-- hide experiment arms (2026-11-18_blind_experiment_arms_orion_readonly.sql); these tables carry none.
+--
+-- Not a migration: GRANT is not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
+--
+-- Apply (from the host):
+--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-02_grant_orion_readonly_attention_self_model.sql
+
+BEGIN;
+
+SET LOCAL lock_timeout = '10s';
+
+GRANT SELECT ON public.substrate_attention_self_model TO orion_readonly;
+GRANT SELECT ON public.substrate_goal_provenance_streak TO orion_readonly;
+
+COMMIT;
+
+-- Undo:
+--   REVOKE SELECT ON public.substrate_attention_self_model, public.substrate_goal_provenance_streak FROM orion_readonly;
+--
+-- Verify, as orion_readonly (expect two counts):
+--   docker exec orion-athena-sql-db psql -U orion_readonly -d conjourney -Atc "select count(*) from substrate_attention_self_model; select count(*) from substrate_goal_provenance_streak"

@@ -379,6 +379,16 @@
           "source": "orion/dig/__main__.py:cmd_turn_steps; orion/dig/turn_steps.py"
         },
         {
+          "id": "dig-sky",
+          "title": "Open something Juniper clicked on the Inner Sky",
+          "description": "A chat line starting \"> sky:\" is a thing Juniper clicked on the Inner Sky and put in the chat box. This opens it: what it is, whether it was a problem and why, the facts behind it, and the next things it links to, each one openable in turn. It also says what it could not follow, and why.",
+          "message": "I put something from the Inner Sky in this message. Open it and tell me what it is.",
+          "hint": "(dig: `python -P -m orion.dig sky <ref>`)",
+          "keywords": ["inner sky", "sky", "clicked", "what is this light", "trail"],
+          "covers": {"dig": ["sky"]},
+          "source": "orion/dig/__main__.py:cmd_sky; orion/dig/sky.py; orion/sky_trail/"
+        },
+        {
           "id": "dig-take-ons",
           "title": "Did your take-ons use sub-agents?",
           "description": "When Orion takes on a promise, a carry turn does the work. This lists each take-on with its attempts, its tool calls, and how many sub-agents it started, by type. A take-on whose record cannot be read says so instead of showing zero.",

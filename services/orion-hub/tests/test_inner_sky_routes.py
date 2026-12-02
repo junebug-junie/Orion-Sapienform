@@ -17,7 +17,7 @@ for p in (str(REPO_ROOT), str(HUB_ROOT)):
         sys.path.insert(0, p)
 
 from scripts import inner_sky_routes as isr  # noqa: E402
-from scripts import inner_sky_verdicts as isv  # noqa: E402
+from orion.sky_trail import verdicts as isv  # noqa: E402
 
 ORGAN_OF = {"vision_percept": "camera", "gpu_wait": "body", "curiosity_run": "curiosity", "prime_thought": "prime"}
 T = datetime(2026, 11, 25, 1, 0, tzinfo=timezone.utc)
@@ -28,7 +28,8 @@ def test_a_blank_label_gets_the_same_words_orion_is_shown():
            "verdict": None, "payload_json": {"entities": ["chair", "desk", "door"]}, "salience": None}
     out = isr.shape_event(row, ORGAN_OF)
     assert out == {"id": "vision_percept:1", "t": T.timestamp(), "organ": "camera", "kind": "vision_percept",
-                   "label": "saw chair, desk, door", "salience": None, "verdict": None, "severity": None}
+                   "label": "saw chair, desk, door", "salience": None, "verdict": None, "severity": None,
+                   "ref": "experience:vision_percept:1", "corr": None}
 
 
 def test_payload_as_json_text_and_unknown_kind_are_handled():
@@ -240,3 +241,54 @@ def test_an_unknown_verdict_is_neutral_and_reported_not_guessed():
     assert report["trouble"] == {"red": 1}
     assert report["unsorted_verdicts"] == {"total_meltdown": 1}
     assert report["slow_links"] == 1 and report["verdict"] == "PASS"
+
+
+
+# --- GET /api/inner-sky/explain (the trail resolver behind the side card) ---------------------------------------
+
+class _FakeDb:
+    def __init__(self, rules):
+        self.rules = rules
+
+    def query(self, sql, params=None):
+        for needle, out in self.rules:
+            if needle in sql:
+                return [dict(r) for r in out]
+        return []
+
+
+def _explain_client(monkeypatch, rules) -> TestClient:
+    monkeypatch.setattr(isr, "_sky_db", lambda: _FakeDb(rules))
+    app = FastAPI()
+    app.include_router(isr.router)
+    return TestClient(app)
+
+
+def test_explain_bad_ref_is_400_and_unknown_shape_is_404(monkeypatch):
+    c = _explain_client(monkeypatch, [])
+    assert c.get("/api/inner-sky/explain", params={"ref": "bogus:1"}).status_code == 400
+    assert c.get("/api/inner-sky/explain", params={"ref": "experience:no_such_kind:1"}).status_code == 404
+
+
+def test_explain_pruned_ref_is_200_unknown_with_the_oldest_kept_date(monkeypatch):
+    c = _explain_client(monkeypatch, [("min(occurred_at)", [{"oldest": "2026-10-31T04:00:00+00:00"}])])
+    r = c.get("/api/inner-sky/explain", params={"ref": "experience:gpu_wait:gone"})
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"]["severity"] == "unknown" and body["trail"] == []
+    assert "2026-10-31" in body["gaps"][0] and body["dig"] == "dig sky experience:gpu_wait:gone"
+
+
+def test_explain_never_reads_through_temporal_self_now(monkeypatch):
+    called = []
+    monkeypatch.setattr(isr.httpx, "get", lambda *a, **k: called.append(a) or (_ for _ in ()).throw(RuntimeError()))
+    c = _explain_client(monkeypatch, [("min(occurred_at)", [{"oldest": "2026-10-31"}])])
+    c.get("/api/inner-sky/explain", params={"ref": "experience:gpu_wait:gone"})
+    assert not any("/temporal-self/now" in str(a) for a in called)
+
+
+def test_explain_with_no_database_is_503(monkeypatch):
+    monkeypatch.setattr(isr, "_pg_engine", lambda: None)
+    app = FastAPI()
+    app.include_router(isr.router)
+    assert TestClient(app).get("/api/inner-sky/explain", params={"ref": "organ:body"}).status_code == 503

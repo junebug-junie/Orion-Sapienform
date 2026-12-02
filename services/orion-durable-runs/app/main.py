@@ -239,8 +239,12 @@ def _sweep_saver(saver: Any) -> Any:
     LangGraph's AsyncPostgresSaver (3.1.2, aio.py `_cursor`) takes one asyncio.Lock per saver for every call,
     and `alist` keeps it until the listing ends. Live 2026-12-02: the sweep's `alist(None)` over 84.5k
     checkpoints ran 3-5 min every 120 s, and every run-status read and checkpoint write waited for it. A
-    separate saver has its own lock; the pool gives each its own connection. Same tables, same serde."""
-    return type(saver)(saver.conn, serde=saver.serde)
+    separate saver has its own lock; the pool gives each its own connection. Same tables, same serde.
+    None for a saver with no connection (a test double): the runner then lists on the shared saver."""
+    conn = getattr(saver, "conn", None)
+    if conn is None:
+        return None
+    return type(saver)(conn, serde=saver.serde)
 
 
 def _build_situation(saver: Any):

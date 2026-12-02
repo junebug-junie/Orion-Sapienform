@@ -126,3 +126,4 @@ def test_main_builds_a_separate_saver_on_the_same_pool() -> None:
     assert sweep.conn is saver.conn            # same pool, same tables
     assert sweep.lock is not saver.lock        # its own lock: the point of the change
     assert sweep.serde is saver.serde
+    assert main_mod._sweep_saver(object()) is None   # a test double without a pool: the runner keeps one saver

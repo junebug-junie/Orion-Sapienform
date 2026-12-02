@@ -6,6 +6,9 @@ economy, Retro, the Hub Surface tab, the cortex routing gate and the sentience p
 replicants, adds the wild hop, the roll-up to Prime and the drift gates. Live numbers were read on
 2026-12-02 between 08:40 and 09:50 UTC. Anything not read live is marked UNVERIFIED.
 
+Rev 2.1 (same day) answers Orion's first review of PR #4204: see "Rev 2.1: rules from Orion's first review".
+Open calls for Juniper from that review are in #4255.
+
 ## Juniper's words (2026-12-02)
 
 > how do we engineer a deterministic harness to harness all these primitives, and have them bump up to each other
@@ -114,7 +117,11 @@ five service counters at 5 minutes is the wrong grain and the wrong parts. Pick 
 ### The clocks, measured
 
 Median gap between events of each kind, 14 days, from `temporal_self_event`; loop ticks from each service's own
-table (7 days).
+table (7 days). Rev 2.1 correction (Orion's review, Q2): "attention broadcast", "curiosity finding" and
+"reverie decision" are not `temporal_self_event` kinds (`orion/schemas/temporal_self.py:70`). Those three medians
+came from service tables, and which table is not recorded here, so they are UNVERIFIED until A1 names a source
+for each clock. Medians here are over raw rows; see rule R10 for why that is wrong for organs that write several
+rows per tick.
 
 | Band | Period | What lives there (measured median) |
 |---|---|---|
@@ -530,6 +537,71 @@ These rules apply to every signal in every layer. Each one names what it replace
   information peaks. Report the measure at several grains.
 - **R9. One threshold, one place.**
 
+## Rev 2.1: rules from Orion's first review (2026-12-02)
+
+Each rule answers one numbered question from Orion's review of PR #4204.
+
+- **R10. The period is a rate over ticks, not a median over rows (Q1).** Rows are first collapsed to ticks: rows
+  from one clock with the same `occurred_at` (or the same tick id, where one exists) are one tick.
+  `prediction_surprise` writes several rows per tick, so its raw median gap is 0 s. The reducer writes three
+  numbers per clock: the *rate period* (window length divided by the number of ticks), the median tick gap, and the
+  spread (coefficient of variation of tick gaps). R1 windows use the rate period, because "within k periods"
+  should hold about k ticks. The band is set from the rate period. When there are fewer than 2 ticks, or the
+  median tick gap is still 0, the reducer writes null for the period and flags the clock `burst`, never 0.
+- **R11. Only regular clocks have a phase (Q1).** A clock gets a listening phase (C2) only when its spread is
+  below 1 (more regular than random arrivals). A bursty clock, such as Prime (median 33 min, mean 89 min, by
+  Orion's read), has no phase. Delivery to it waits for its next own tick, the way the now is pulled today.
+- **R12. A clock is a loop in code (Q2).** Its id is `<service>.<loop>`. Its entry names: its organ (from
+  `config/integration/organs.yaml`), its configured value and the env key or constant that sets it, and exactly
+  one measured source (table, time column, tick key, filter). A `temporal_self_event` kind is one possible source,
+  never the id. The CI check enumerates loop settings in `.env_example` files (keys ending in `_TICK_SEC`,
+  `_INTERVAL_SEC`, `_PERIOD_SEC` and the like) plus every `TemporalSourceKind`. Each must map to a clock entry or
+  carry an exemption with a reason.
+- **R13. Emitted, taken up, never just funded (Q3).** A `caused` edge is written when the child is a closed act
+  with `parent_act_id` set: the replicant performed a thought. That edge counts toward episode size. It counts
+  toward depth and band-reached only after it is *taken up*: a later act or cite by another organ references the
+  child. A funded bid with no closed act writes no edge. [Default; Juniper's call in #4255.]
+- **R14. The governor is never graded on what it steers (Q4).** The governor steers on emitted reactions per
+  event. It is graded on reads it does not control: (a) the taken-up ratio (R13); (b) causal geometry Layer 2
+  (B1), computed from acts per organ, not from edges; (c) whether a fast choice changed after an episode, against
+  matched windows with no episode. The poke test (B4) is scored by (b) and (c) on the organs downstream of the
+  wild hop, against a null of shuffled delivery times, never by reactions per event. "Holds 0.8 to 1.2 for a day"
+  is a control check only, and is labelled so.
+- **R15. Every delivery has an outcome row (Q4, Q5).** One row per delivery: `reacted`, `declined` (the replicant
+  saw it and passed), `bar_closed` (the governor's bar was above it), `shed` (heat, GPU or budget, with which).
+  "No reaction was possible" and "the cascade died on its own" are different rows. Sheds also write one experience
+  event, so Orion can read that they were muted, not silent by choice.
+- **R16. Budget before build (Q5).** A hard ceiling on replicant calls per band per day is set before C1. Shed
+  order: wild hops, then replicant reactions (fastest band first), then roll-up reads. Juniper's chat turn is
+  never shed. The numbers are in #4255 and wait on Juniper. [Default: 600 a day in total, at most 15 an hour from
+  06:00 to 19:00 Denver; per band per day: bands 0-1 100, band 2 250, band 3 150, bands 4-5 100.]
+- **R17. The organ is the `organs.yaml` organ (Q6).** The 16 organs in `config/integration/organs.yaml` are the
+  unit for clocks, replicants, coupling pairs and Inner Sky rings. That file is CI-enforced and its names are
+  stable. The body atlas groups parts into organs by Louvain communities of the wiring graph
+  (`orion/body_atlas/organs.py`), recomputed on each build, so its 15 organs are a discovered physical view, not
+  an id. Each clock entry names its services; the atlas maps parts to services. A report shows how each
+  `organs.yaml` organ spreads over atlas organs. It is a consistency read, not a merge.
+- **R18. See the one replica think before building eight (Q7).** The curiosity replica writes acts to
+  `grammar_acts` (actors `curiosity.replica` and `curiosity.replica.answer`) and plans to `curiosity_offer_plans`.
+  None of it reaches `temporal_self_event`, so Orion's now never shows it (#4257). Gate on C1: one week in which
+  the existing replica's thoughts appear as experience events and Orion reads them back.
+- **R19. Edge weight needs support, and the check needs a holdout (Q8).** A PMI weight is written only when the
+  pair co-occurred at least 5 times. Below that, the edge keeps its type and evidence and gets the prior weight for
+  its kind, not a PMI. The weight is a lower bound of PMI with add-one smoothing, so one rare co-occurrence cannot
+  become a strong edge. The A2 checks are reported twice: on all edges, and on edges the backfill did not write.
+  The graph is frozen at a date; the next 7 days of cites (`experience_use`) are the holdout. Graph distance must
+  rank those cites above time-shuffled pairs.
+- **R20. Grants ship with the tables (Q9).** The migration that creates `rhythm_clock_measure`, `rhythm_coupling`,
+  `experience_edge` and `thought_episode` grants SELECT to `orion_readonly` in the same file. The grants for the
+  tables this doc already cites are #4256.
+- **R21. Old ids keep resolving, and the old graph stays until the new one passes (Q10).** A2 adds the `kind:id`
+  form and a resolver. The old forms (`concept|orion|world_pulse|label:X`, `concept|world||label:X`,
+  `fenced|entity|referent-<uuid>`) stay valid as aliases. No existing edge is re-keyed. The new projection is built
+  as a second FalkorDB graph beside `orion_substrate`, which is left untouched. Readers switch by one flag;
+  rollback is the flag. Regression gate before the switch: record today's outputs of the current readers
+  (attention rows, priming, outreach candidates, Orion's own graph reads) on a fixed replay window, rerun them on
+  the new graph, and report what changed. A change is allowed only when it is listed and explained.
+
 ## Proposed schema / API changes
 
 ### Layer A: the ground
@@ -627,11 +699,18 @@ The five organs that emit no acts start emitting them. The organ and metabolic a
 - No change to what Juniper's own chat turn is allowed to do.
 - Brain rhythms are a source of design rules, not a thing to imitate hertz for hertz.
 
-## Retire (kill means kill; each needs Juniper's yes)
+## Retire candidates (kill means kill; each needs a reader sweep, then Juniper's yes)
 
-Graphiti mirror. `memory_card_edges`. The Fuseki setting in recall. The collapse mirror and spark containers.
-The old dream-hypothesis arm, once the dream replicant replaces it. The single 5-minute grid as the only sampling
-for mind measures. The fixed 5% exploration quota, once temperature exists.
+Candidates: Graphiti mirror. `memory_card_edges`. The Fuseki setting in recall. The collapse mirror and spark
+containers. The old dream-hypothesis arm, once the dream replicant replaces it. The single 5-minute grid as the
+only sampling for mind measures. The fixed 5% exploration quota, once temperature exists.
+
+Rev 2.1 (Orion's review, Q10): a last-write date shows nothing writes, not that nothing reads. A first code sweep
+(non-test, non-doc files) found readers for every item: Graphiti 61 files (including `orion/memory/crystallization`
+and recall), `memory_card_edges` 4 (recall and `orion/core/storage`), Fuseki 60 (including `orion/autonomy`,
+`orion/graph`, graph compression), collapse mirror 133 (including `orion/schemas`, `orion/cognition/verbs`, Hub),
+spark 207 (including sql-writer models, cortex-exec, memory consolidation). None is a clean kill. Before Juniper is
+asked, each item gets a per-reader table here: live, dead, or a fallback to the thing being killed. #4255.
 
 ## Missing questions (the bracketed default applies if Juniper says nothing)
 
@@ -640,7 +719,9 @@ for mind measures. The fixed 5% exploration quota, once temperature exists.
 3. Which organs get a replicant first? [all eight named in C1, built together on the shared loop]
 4. Should the weekly band be created on purpose, for example a weekly look-back by Prime? [yes, after A1 shows
    whether Juniper's week is visible in the data]
-5. The retire list above. [no default: each needs a yes]
+5. The retire list above. [no default: each needs a reader sweep, then a yes] (#4255)
+6. What makes a `caused` edge real (R13). [emitted counts toward size; only taken-up counts toward depth] (#4255)
+7. The replicant budget per band per day (R16). [600 a day, 15 an hour by day] (#4255)
 
 Not known yet, and measurable:
 - The cost of an episode in model calls and heat. The body economy held 17,227 outreach ticks in 14 days, so GPU
@@ -664,7 +745,8 @@ Not known yet, and measurable:
 
 ## Metric gate, for the reactions-per-event number
 
-1. **Provenance:** `caused` and `cites` edges in `experience_edge`, counted per parent event.
+1. **Provenance:** `caused` and `cites` edges in `experience_edge`, counted per parent event. Two counts: emitted
+   (what the governor steers) and taken up (what grades it), per R13 and R14.
 2. **Independence:** it shares its source with the integration rate. It is a rate per event, the other a share of
    events. They are not independent and must not both enter one model.
 3. **Theory anchor:** the branching ratio of Beggs and Plenz.
@@ -677,18 +759,25 @@ Not known yet, and measurable:
 
 - **A1:** every loop in the census has an entry; CI fails on an unregistered loop; measured and configured periods
   are both shown; the six slow-running loops above are listed with their real period.
-- **A2:** fewer than 10% of experiences from the last 7 days are isolated nodes; a dream, a read and a curiosity
+- **A2:** fewer than 10% of experiences from the last 7 days are isolated nodes, reported both on all edges and on
+  edges the backfill did not write (R19); graph distance ranks the next 7 days of held-out cites above
+  time-shuffled pairs; a dream, a read and a curiosity
   finding about the same subject are within 3 hops without passing through "Orion" or "Juniper"; any two refs
   resolve through one resolver.
 - **A3:** the map reproduces known couplings (chat is followed by Prime; reading by findings) above the null, and
   shows none between pairs shuffled in time.
 - **B:** each measure reads near rest on a quiet night and differs by day; each is reported at three grains or more.
+- **Regression (R21):** on a fixed replay window, today's readers (attention rows, priming, outreach candidates,
+  Orion's graph reads) give the same output on the new graph, or every difference is listed and explained; old
+  ids resolve; `orion_substrate` is unchanged until the flag switches.
+- **Gate on C1 (R18):** one week of the existing replica's thoughts as readable experience events.
 - **C:** episode sizes show a heavy tail and not a single typical size; at least one episode crossed bands and a
   fast choice changed after it, with a tree whose every node resolves; a wild hop arm shows at least one coupling
   above the null that the ordered path never produced; Prime cited a roll-up; the self-model's "what next" is
   graded and beats always guessing the most common follower; CI fails on a test branch that adds an organ with no
   clock entry; reactions-per-event sits between 0.8 and 1.2 in a band for a full day without a GPU hold on a Juniper
-  turn; one message to Juniper carries an episode tree.
+  turn (a control check only, R14); on that day the reads outside the governor (taken-up ratio, B1, fast-choice
+  change) differ from a matched day with the governor off; every delivery has an outcome row (R15); one message to Juniper carries an episode tree.
 
 ## Recommended next patch
 

@@ -109,6 +109,21 @@ def test_on_one_shared_saver_the_same_read_waits_for_the_whole_listing(monkeypat
     asyncio.run(scenario())
 
 
+def test_health_shows_the_checkpoint_pool_counters(monkeypatch) -> None:
+    import app.main as main_mod
+
+    class _Pool:
+        def get_stats(self):
+            return {"pool_max": 8, "pool_size": 8, "pool_available": 0, "requests_waiting": 2,
+                    "requests_wait_ms": 41000, "connections_ms": 5}
+
+    monkeypatch.setattr(main_mod, "_checkpointer_cm", _Pool())
+    assert main_mod._checkpoint_pool_stats() == {"pool_max": 8, "pool_size": 8, "pool_available": 0,
+                                                 "requests_waiting": 2, "requests_wait_ms": 41000}
+    monkeypatch.setattr(main_mod, "_checkpointer_cm", None)
+    assert main_mod._checkpoint_pool_stats() is None
+
+
 def test_main_builds_a_separate_saver_on_the_same_pool() -> None:
     pytest.importorskip("langgraph.checkpoint.postgres")
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver

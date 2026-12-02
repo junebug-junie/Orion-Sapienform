@@ -564,7 +564,8 @@ def test_first_fit_never_starves_a_big_thread_past_the_threads_older_than_it():
     they never push it back. Simulated: 6 older threads, then a big one, then 3 new small threads every round."""
     budget = 20000
     big = (_thread("big"), [_turn("m", spec_text="s" * 15000)], [])
-    older = [(_thread(f"o{i}"), [_turn("m", spec_text="s" * 9000)], []) for i in range(6)]
+    # 11000 each: two never share a round (22000 > budget), whatever the prompt's framing costs.
+    older = [(_thread(f"o{i}"), [_turn("m", spec_text="s" * 11000)], []) for i in range(6)]
     queue = older + [big]
     rounds_before_big = 0
     for r in range(20):

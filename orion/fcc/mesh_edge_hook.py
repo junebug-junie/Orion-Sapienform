@@ -46,17 +46,23 @@ _GH_READ_GROUPS = frozenset({"auth", "help", "version", "completion", "config", 
                              "status", "run", "workflow", "cache", "extension", "codespace", "gpg-key", "ssh-key"})
 # gh's own flags in the subcommand place. _GH_CALL reads `gh --version` as a subcommand named "--version", which
 # no list had, so a read-only round-up turn was refused `gh --version` (Orion, PR #4134 r3 Q7). Mapped to the plain
-# subcommand they mean (only when nothing follows them, _gh_group); any other leading flag stays unknown, so it is
-# still checked, never trusted.
+# subcommand they mean (only when nothing follows them in that call, _gh_group); any other leading flag stays
+# unknown, so it is still checked, never trusted.
 _GH_GLOBAL_FLAGS = {"--version": "version", "--help": "help", "-h": "help"}
 
 
-def _gh_group(m: "re.Match[str]") -> str:
-    """The subcommand of one gh call. A help/version flag counts as its subcommand only when no subcommand follows
-    it (`gh --version`); `gh -h pr comment ...` keeps the raw flag, which no list has, so it is checked."""
-    group, nxt = (m.group(1) or "").lower(), (m.group(2) or "")
-    if group in _GH_GLOBAL_FLAGS and (not nxt or nxt.startswith("-")):
-        return _GH_GLOBAL_FLAGS[group]
+_GH_CALL_END = re.compile(r"[\n;&|)]")
+
+
+def _gh_group(m: "re.Match[str]", cmd: str) -> str:
+    """The subcommand of one gh call. A help/version flag counts as its subcommand only when it is the LAST word of
+    that call (`gh --version`, `gh --help | head`); `gh -h pr comment ...` or `gh --version -R o/r pr merge 5`
+    keep the raw flag, which no list has, so they are checked."""
+    group = (m.group(1) or "").lower()
+    if group in _GH_GLOBAL_FLAGS:
+        rest = _GH_CALL_END.split(cmd[m.end(1):], maxsplit=1)[0]
+        if not rest.strip():
+            return _GH_GLOBAL_FLAGS[group]
     return group
 
 
@@ -79,7 +85,7 @@ def _unfold(command: str) -> str:
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
-        group, verb = _gh_group(m), (m.group(2) or "").lower()
+        group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
             tail = cmd[m.end(1):].split("\n", 1)[0]
             if _GH_API_WRITE.search(" " + tail):
@@ -109,7 +115,7 @@ def read_only_violation(command: str) -> bool:
     GitHub's API."""
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
-        group, verb = _gh_group(m), (m.group(2) or "").lower()
+        group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
             if _GH_API_WRITE.search(" " + cmd[m.end(1):].split("\n", 1)[0]):
                 return True

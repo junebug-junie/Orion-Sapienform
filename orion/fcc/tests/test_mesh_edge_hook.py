@@ -295,6 +295,9 @@ def test_read_only_flag_blocks_every_github_write(command):
 @pytest.mark.parametrize("command", [
     "gh --repo o/r pr comment 1 --body x",   # an unknown leading flag is still checked, never trusted
     "gh -h pr comment 1 --body x",           # a help flag does not hide the write after it
+    "gh --version -R o/r pr comment 1 --body x",
+    "gh --help --repo o/r pr merge 5",
+    "gh -h -R o/r pr comment 1 --body x",
     # Known limit, kept: a GET with -f fields reads as a write (gh sends -f as a body unless -X GET; the hook
     # does not try to tell). Use the query string instead: gh api 'search/issues?q=...'.
     "gh api -X GET search/issues -f q=repo:o/r",
@@ -323,6 +326,7 @@ def _assert_read_only_refused(command):
     # Orion, PR #4134 r3 Q7: gh's own flags were read as an unknown subcommand and refused.
     "gh --version",
     "gh --help",
+    "gh --help | head -5",
     "gh version",
     # file contents and check runs, both plain GETs
     "gh api repos/o/r/contents/services/x.py?ref=feat/y --jq .content",

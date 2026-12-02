@@ -882,7 +882,27 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
+        # The checkpointer's connection pool (max 8): the resume sweep's listing keeps one connection for minutes
+        # on its own saver, so a read waiting for a connection shows here (requests_waiting, requests_wait_ms).
+        "checkpoint_pool": _checkpoint_pool_stats(),
     }
+
+
+_POOL_STAT_KEYS = ("pool_min", "pool_max", "pool_size", "pool_available", "requests_waiting", "requests_num",
+                   "requests_queued", "requests_wait_ms", "requests_errors", "usage_ms")
+
+
+def _checkpoint_pool_stats() -> dict[str, Any] | None:
+    """psycopg_pool's counters for the checkpointer pool (None before it opens). get_stats() counts since start."""
+    pool = _checkpointer_cm
+    get_stats = getattr(pool, "get_stats", None)
+    if get_stats is None:
+        return None
+    try:
+        stats = get_stats()
+    except Exception:  # noqa: BLE001 -- health never fails on a counter
+        return None
+    return {k: stats[k] for k in _POOL_STAT_KEYS if k in stats}
 
 
 @app.post("/core-pages/{slug}/fold")

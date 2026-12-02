@@ -1044,6 +1044,7 @@ class SessionRoundupLoop:
             return self._tick_result(results, in_flight, skip)
         due = sorted(fresh, key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
         slot = 1
+        taken = 0
         # Up to max_concurrent rounds at once, each with the oldest threads that fit its prompt. A thread in a
         # round is ``reading``, so it is never selected for a second round while the first is in flight.
         while due and len(in_flight) < self.max_concurrent:
@@ -1059,6 +1060,7 @@ class SessionRoundupLoop:
                 results.append({"skipped": "nothing_fits", "due": len(due)})
                 break
             chosen = set(selection.thread_ids)
+            taken += len(chosen)
             await mark_round(pool, roundup_id, selection.thread_ids,
                              [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
             due = [c for c in due if c[0]["thread_id"] not in chosen]
@@ -1083,7 +1085,7 @@ class SessionRoundupLoop:
             logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s due=%s taken=%s oldest_wait_min=%.0f",
                         ",".join(t["thread_id"] for t in left),
                         ",".join(str(t["pr_number"]) for t in left if t.get("pr_number")) or "-", len(in_flight),
-                        len(fresh), len(fresh) - len(left), max(waits) if waits else 0.0)
+                        len(fresh), taken, max(waits) if waits else 0.0)
         out = self._tick_result(results, in_flight, {} if results else {"skipped": "nothing_started"})
         out["left_held"] = [t["thread_id"] for t in left]
         return out
@@ -1727,6 +1729,7 @@ class SessionRoundupLoop:
 
     def status(self) -> Dict[str, Any]:
         now = self._clock()
+        flaps = self._durable_flaps(now)
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "pr_comments": self.pr_comments,
                 "prompt_max_chars": self.prompt_max_chars, "budget_chars": self.budget_chars,
                 "max_concurrent": self.max_concurrent,
@@ -1736,8 +1739,8 @@ class SessionRoundupLoop:
                                         if self._durable_outages else None),
                 "durable_outages": [{"since": s.isoformat(), "back": b.isoformat()} for s, b in self._durable_outages
                                     if (now - b).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC],
-                "durable_outages_1h": self._durable_flaps(now)[0],
-                "durable_down_min_1h": round(self._durable_flaps(now)[1] / 60, 1),
+                "durable_outages_1h": flaps[0],
+                "durable_down_min_1h": round(flaps[1] / 60, 1),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

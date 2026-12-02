@@ -47,7 +47,16 @@ Recall writes nothing under `/app/app`. The only files opened there are reads (`
 
 ## Deploy (after merge, with Juniper's OK)
 
-`scripts/safe_docker_build.sh orion-recall up -d --no-build` from clean synced main. Then `docker inspect orion-athena-recall --format '{{json .Mounts}}'` should show `"RW":false`, and `/health` should answer.
+`scripts/safe_docker_build.sh orion-recall up -d --no-build` from clean synced main. Then:
+
+1. `docker inspect orion-athena-recall --format '{{json .Mounts}}'` shows `"RW":false`, and `/health` answers.
+2. Live proof without waiting for a canary window: one exec through the door, from its only allowed caller:
+   `docker exec orion-athena-harness-governor docker -H tcp://orion-athena-docker-door:2375 exec orion-athena-recall ls /app/app`
+   It should pass, and the door's record (`/mnt/storage-warm/orion-record/docker-<date>.jsonl` on the host) should show `"decision": "allow"`.
+
+What runs: the bind mirrors the host's primary checkout, so recall runs whatever that checkout holds when the container starts. `:ro` changes who can edit that code from inside the container. It does not change which code is live. A look inside recall shows the host tree's state.
+
+Old `__pycache__` files in `services/orion-recall/app/` (gitignored) stay. After `:ro`, Python can't refresh them. It checks each source file's timestamp, ignores any stale bytecode, and compiles in memory at start. No cleanup needed.
 
 ## Review findings fixed
 
@@ -57,6 +66,9 @@ Recall writes nothing under `/app/app`. The only files opened there are reads (`
   - Fix: parse the mode list and the long form; added `test_mode_parsing`.
   - Evidence: 3 passed; with `:ro` removed, the bind test fails.
 - Finding: the report named only one read in `/app/app`. Fix: it now names both.
+- Orion r1 Q2: the test covered every host bind, but the door only cares about code binds.
+  - Fix: the test is scoped to code binds (source under the repo root, `/mnt/scripts`, `.` or `~`).
+- Orion r1 Q1/Q3: added a live exec proof through the door, plus a plain note on which code runs and on `__pycache__`.
 
 ## Risks / concerns
 

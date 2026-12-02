@@ -36,12 +36,29 @@ def _bind_is_read_only(volume) -> bool | None:
     return "ro" in modes
 
 
-def test_every_host_bind_is_read_only() -> None:
-    checked = [(v, _bind_is_read_only(v)) for v in _volumes()]
-    binds = [(v, ro) for v, ro in checked if ro is not None]
-    assert binds, "recall has no host bind; update this test if that changed on purpose"
-    for volume, read_only in binds:
-        assert read_only, f"recall bind must be read-only for the Docker door: {volume}"
+# Code binds only: the door refuses a writable bind under /mnt/scripts (code the host runs), not a
+# writable data folder, so a future data bind should not trip this test (Orion's review, #4169).
+CODE_SOURCE_PREFIXES = ("${ORION_HOST_REPO_ROOT", "/mnt/scripts", ".", "~")
+
+
+def _source(volume) -> str:
+    if isinstance(volume, dict):
+        return str(volume.get("source") or "")
+    return str(volume).split(":/", 1)[0] if ":-" in str(volume) else str(volume).split(":", 1)[0]
+
+
+def test_every_code_bind_is_read_only() -> None:
+    code_binds = [
+        v for v in _volumes()
+        if _bind_is_read_only(v) is not None and _source(v).startswith(CODE_SOURCE_PREFIXES)
+    ]
+    assert code_binds, "recall has no code bind; update this test if that changed on purpose"
+    for volume in code_binds:
+        assert _bind_is_read_only(volume), f"recall code bind must be read-only for the Docker door: {volume}"
+
+
+def test_data_bind_is_not_this_tests_business() -> None:
+    assert not "/mnt/storage-warm/recall:/data".startswith(CODE_SOURCE_PREFIXES)
 
 
 def test_mode_parsing() -> None:

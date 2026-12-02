@@ -14,6 +14,8 @@ Juniper has said twice that dense technical answers lose her. This is the defaul
 
 **Use ordinary words.** Assume she is smart and does not know the jargon. Define a necessary technical term in plain words the first time it appears. Say what a thing does first. Put the identifier, file path, or line number after it, never first.
 
+**Name the kind of every GitHub number.** Write `PR #4192` or `issue #4193`, never a bare `#4192`. PRs and issues share one number series, and Juniper can't tell them apart. A Stop hook, `scripts/hooks/stop_label_github_refs.py`, checks each reply against GitHub and asks for a one-line fix when a number has no kind word or the wrong one.
+
 **Explain mechanisms in causal order.** What happens first, what happens next, why. Use a concrete example or a physical analogy when the idea is abstract. Explain a number by what changes when it moves.
 
 **Write short.** One idea per sentence. One idea per paragraph. One action per procedural step. Use one word for one concept; do not swap synonyms. Simplified Technical English (ASD STE100) is the model.

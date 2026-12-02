@@ -135,3 +135,57 @@ def test_a_restarted_pool_still_caps_a_held_turns_off_hold_call():
         again = await rt3.acquire(_hold("cur-r", "background", turn="run-r"))   # replay of the same request
         assert again.lease_id == h.lease_id and rt3._turn_holds.get("run-r") == h.lease_id
     run(go())
+
+
+def test_a_capped_off_hold_call_still_gets_a_seat_while_its_hold_idles():
+    # Orion's review of #4265, Q1: capped to background, the call can no longer use its own hold's idle
+    # gap (H3 needs strictly higher). It must still be granted: a metacog call goes home to `fast`, where
+    # no hold of its turn sits. Live 7 days to 12-02: 455 such calls, all granted on fast, max wait 1.9 s.
+    async def go():
+        rt, _ = make()
+        await boot(rt)
+        h = await rt.acquire(_hold("read-q1", "background", turn="turn-q1"))
+        assert h.status == "granted" and h.grant.role == "agent"   # hold idle: no child in flight
+        off = await rt.acquire(acq("metacog", "draft-q1", priority="system", turn_correlation_id="turn-q1"))
+        row = await rt.store.lease(off.lease_id)
+        assert row["priority"] == "background"
+        assert off.status == "granted" and off.grant.role == "fast"
+    run(go())
+
+
+@pytest.mark.parametrize("work_class,priority,expected", [
+    ("judge", "system", "system"),             # the exemption, keyed on the class the caller's route maps to
+    ("judge", "background", "background"),     # a judge already at background stays there (never raised)
+    ("judge", "interactive", "interactive"),   # a protected priority is never touched on the turn path
+    ("metacog", "system", "background"),       # any other class at system is capped
+    ("agent", "system", "background"),
+])
+def test_the_turn_path_when_class_and_priority_disagree(work_class, priority, expected):
+    # Q4: the pool trusts work_class (the gateway maps route -> class + priority from config/gpu_pool.yaml).
+    # Whatever pair arrives, the turn path only ever lowers `system`, and only a `judge` class escapes it.
+    async def go():
+        rt, _ = make()
+        await boot(rt)
+        await rt.acquire(_hold("read-q4", "background", turn="turn-q4"))
+        r = await rt.acquire(acq(work_class, f"q4-{work_class}-{priority}", priority=priority,
+                                 turn_correlation_id="turn-q4"))
+        assert (await rt.store.lease(r.lease_id))["priority"] == expected
+    run(go())
+
+
+def test_every_use_of_the_judge_exemption_is_logged(caplog):
+    # Q4: the alarm. A judge of a held background turn kept at system leaves one countable line.
+    import logging
+
+    from app import runtime as runtime_mod
+
+    async def go():
+        rt, _ = make()
+        await boot(rt)
+        await rt.acquire(_hold("read-q4l", "background", turn="turn-q4l"))
+        with caplog.at_level(logging.INFO, logger=runtime_mod.logger.name):
+            await rt.acquire(acq("judge", "judge-q4l", priority="system", turn_correlation_id="turn-q4l"))
+            await rt.acquire(acq("judge", "judge-free", priority="system", turn_correlation_id="no-hold-turn"))
+        lines = [r.getMessage() for r in caplog.records if "gpu_pool_priority_cap_exempt" in r.getMessage()]
+        assert len(lines) == 1 and "turn=turn-q4l" in lines[0] and "kept=system" in lines[0]
+    run(go())

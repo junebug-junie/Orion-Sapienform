@@ -479,13 +479,21 @@ class PoolRuntime:
         requested = str(request.get("priority") or "system")
         if requested not in TURN_CAPPABLE:
             return requested   # never Juniper's turn, the senses, urgent work or Prime
-        if request.get("work_class") in TURN_CAP_EXEMPT_CLASSES:
-            return requested   # the 5b judge: capping it starves it on gpu1's one slot (priority_ceiling.py)
         hold_id = self._turn_holds.get(request.get("turn_correlation_id"))
         if hold_id is None:
             return requested
         hold = await self.store.lease(hold_id)
         if hold is None or hold.get("kind") != "hold" or hold.get("status") not in HOLD_CEILING_STATUSES:
+            return requested
+        if request.get("work_class") in TURN_CAP_EXEMPT_CLASSES:
+            # The 5b judge: capping it starves it on gpu1's one slot (priority_ceiling.py). work_class is
+            # what the caller's route maps to; the pool does not re-check it. So every use of the exemption
+            # is logged: the count is the alarm that it grew past the judge (Orion's review of #4265, Q4).
+            if capped_priority(self.cfg.priorities, requested, hold.get("priority")) != requested:
+                logger.info("gpu_pool_priority_cap_exempt lease=%s holder=%s class=%s kept=%s hold=%s "
+                            "hold_priority=%s turn=%s", lease_id, request.get("holder"), request.get("work_class"),
+                            requested, hold.get("lease_id"), hold.get("priority"),
+                            request.get("turn_correlation_id") or "-")
             return requested
         return self._log_cap(lease_id, request, requested, hold, why="turn")
 

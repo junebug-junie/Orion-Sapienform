@@ -14,6 +14,7 @@ import json
 import subprocess
 import sys
 from collections import Counter
+from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
@@ -25,6 +26,8 @@ SQL = """
 select json_agg(r order by r.created_at) from (
   select c.lease_id, c.holder, c.work_class, c.priority, c.turn_correlation_id t, c.hold_lease_id,
          h.priority hold_pri, c.created_at,
+         (select min(e.created_at) from gpu_pool_events e where e.lease_id = c.hold_lease_id
+            and e.event in ('released','expired','cancelled','aborted')) hold_ended,
          (select sum(held_ms) from gpu_pool_events e where e.lease_id = c.lease_id
             and e.event in ('released','expired','cancelled','aborted')) held_ms
   from gpu_pool_leases c left join gpu_pool_leases h on h.lease_id = c.hold_lease_id
@@ -34,18 +37,29 @@ select json_agg(r order by r.created_at) from (
 PROTECTED = {"urgent", "interactive", "perception", "starved"}
 
 
+def _hold_live(hold_ended: str | None, at: str | None) -> bool:
+    """The hold had not ended when the call arrived. A missing time counts as live."""
+    if not hold_ended or not at:
+        return True
+    return datetime.fromisoformat(str(at)) < datetime.fromisoformat(str(hold_ended))
+
+
 def replay(rows: list[dict]) -> tuple[Counter, Counter, Counter]:
     moved, moved_n, protected = Counter(), Counter(), Counter()
-    turn_hold: dict[str, str] = {}
+    # turn -> (hold priority, when the hold ended or None). The pool caps a turn's off-hold call only
+    # while the hold is live (runtime HOLD_CEILING_STATUSES); a call after the hold ended is not moved
+    # (Orion's review of #4265, Q5: 10 calls / ~1 GPU-min of 7 days were counted before this check).
+    turn_hold: dict[str, tuple[str, str | None]] = {}
     for r in rows:
         minutes = float(r.get("held_ms") or 0) / 60000.0
         if r.get("hold_lease_id"):
             new = capped_priority(PRIORITIES, r["priority"], r.get("hold_pri"))
             if r.get("t") and r.get("hold_pri"):
-                turn_hold[r["t"]] = r["hold_pri"]
+                turn_hold[r["t"]] = (r["hold_pri"], r.get("hold_ended"))
         elif r["priority"] in TURN_CAPPABLE and r.get("t") in turn_hold \
-                and r["work_class"] not in TURN_CAP_EXEMPT_CLASSES:
-            new = capped_priority(PRIORITIES, r["priority"], turn_hold[r["t"]])
+                and r["work_class"] not in TURN_CAP_EXEMPT_CLASSES \
+                and _hold_live(turn_hold[r["t"]][1], r.get("created_at")):
+            new = capped_priority(PRIORITIES, r["priority"], turn_hold[r["t"]][0])
         else:
             new = r["priority"]
         if new != r["priority"]:

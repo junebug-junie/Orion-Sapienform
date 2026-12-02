@@ -62,3 +62,18 @@ def test_turn_index_is_bounded_and_keeps_the_newest():
     idx.put(None, "h")
     idx.put("t4", "")
     assert idx.get(None) is None and idx.get("t4") is None
+
+
+def test_the_replay_moves_a_turn_call_only_while_its_hold_is_live():
+    # Orion's review of #4265, Q5: the pool caps a turn's off-hold call only while the hold is live.
+    from orion.gpu_pool.evals.priority_ceiling_replay import replay
+
+    child = {"lease_id": "c", "holder": "http:anthropic", "work_class": "agent", "priority": "system",
+             "t": "turn-1", "hold_lease_id": "h", "hold_pri": "background",
+             "hold_ended": "2026-12-02T10:00:00+00:00", "created_at": "2026-12-02T09:00:00+00:00", "held_ms": 60000}
+    during = {"lease_id": "m1", "holder": "cortex-exec", "work_class": "metacog", "priority": "system", "t": "turn-1",
+              "hold_lease_id": None, "created_at": "2026-12-02T09:30:00.5+00:00", "held_ms": 60000}
+    after = dict(during, lease_id="m2", created_at="2026-12-02T10:00:01+00:00")
+    moved, moved_n, protected = replay([child, during, after])
+    turn_rows = {k: n for k, n in moved_n.items() if k[2] == "turn"}
+    assert sum(turn_rows.values()) == 1 and not protected

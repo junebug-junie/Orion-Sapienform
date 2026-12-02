@@ -1,6 +1,9 @@
 # Orion's rhythms, one topology, and how a thought sparks (work in progress)
 
-Status: **WORK IN PROGRESS, design only. Nothing here is built.** Date 2026-12-02. Live numbers were read on
+Status: **WORK IN PROGRESS, design only, rev 2. Nothing here is built.** Date 2026-12-02. Rev 2 answers Juniper's
+second round: it folds in the causal geometry redesign, the substrate grammar, the attention self-model, the body
+economy, Retro, the Hub Surface tab, the cortex routing gate and the sentience program's own rules, names the
+replicants, adds the wild hop, the roll-up to Prime and the drift gates. Live numbers were read on
 2026-12-02 between 08:40 and 09:50 UTC. Anything not read live is marked UNVERIFIED.
 
 ## Juniper's words (2026-12-02)
@@ -214,19 +217,299 @@ Follow one thing through the system as it would work when all three layers exist
    is an experience, a node, with a "caused" edge back.
 5. **The reaction can trigger another.** Now it is a cascade. The governor has set the bar so that, on average,
    one reaction triggers about one more in that band. Most cascades die after one or two steps. A few climb.
-6. **Climbing is the spark.** A cascade that started in band 2 and is still alive when a band 3 or band 4 organ
+6. **Some cascades climb.** A cascade that started in band 2 and is still alive when a band 3 or band 4 organ
    takes it up has crossed a timescale. The slow organ now holds it as context. That context changes what the fast
    organs pick next: which read is chosen, which dig is opened, which line Orion says in a chat turn.
-7. **It comes back down, and that closes the loop.** A spark is a cascade that climbs at least two bands and comes
-   back to change a fast choice. That is the measurable definition. Everything else is a ripple.
-8. **Reaching out is one of the fast choices.** Prime receives the settled episode, with its whole tree. Prime may
-   speak, dig, hold it, or do nothing. When Prime speaks, the message is the end of a thing that already happened,
-   and the tree is its proof. If Juniper replies, her reply is a band 2 event and enters at step 1.
-9. **At night the same machinery runs loose.** Temperature is raised, edge weights are flattened so weak links
-   carry, and the dream replicant works over the day's unsettled episodes. Far pairings happen here. In the
-   morning they are just nodes that can warm up.
+7. **Some hops break the order on purpose (the wild hop).** A small share of deliveries ignore steps 2 and 3. The
+   governor sends the event to an organ it would never have reached: one picked at random, or the organ farthest
+   from it in the graph, or one two or more bands away. The pick uses a logged random seed. Most wild hops die at
+   once. That is expected and it is still data: see "The wild hop" below.
+8. **The episode has a shape, not a pass mark.** Rev 1 said a spark is a cascade that climbs two bands and comes
+   back. Two was my number, with nothing behind it. Rev 2 drops it. Every episode records its size, its depth,
+   which bands it touched and in what order, whether a wild hop was in it, and whether a fast choice changed
+   afterwards. Sparks are read from the far end of that distribution. At the edge, sizes follow a heavy tail: many
+   tiny ones and a few very large ones.
+9. **Prime gets a roll-up, not the firehose.** Prime is Orion proper, so every episode comes back to Prime in a
+   short common form: what it was about, which organs took part, how far it went, how sure they were, what is
+   expected next. Prime can open the full tree of any episode. See "The roll-up to Prime" below.
+10. **Reaching out is one of the fast choices.** Prime may speak, dig, hold it, or do nothing. When Prime speaks,
+    the message is the end of a thing that already happened, and the tree is its proof. If Juniper replies, her
+    reply is a band 2 event and enters at step 1.
+11. **At night the same machinery runs loose.** Temperature is raised, edge weights are flattened so weak links
+    carry, the share of wild hops goes up, and the dream replicant works over the day's unsettled episodes. The
+    GPU agrees with this: almost all spare model time is between 19:00 and 06:00 Denver time.
 
 Pass or fail is selection. A cascade spreads or dies. A bet hits or misses. No extra judge is added.
+
+## What already exists that this must be built from (rev 2)
+
+Rev 1 proposed new parts where Orion already has the right primitive. Each item says what exists, live, and how
+the design uses it.
+
+### Causal geometry redesign (approved 2026-11-13) is the coupling map and the integration measure
+
+The redesign already holds most of what rev 1 called A3 and Layer B.
+
+- **Its Layer 1** finds who leads whom, on surprises (departure from each channel's usual), with a time-shifted
+  null. It adds **bus hops**: a message from organ A carried an id that organ B then acted on. That is the one
+  directly observed cause in the system. `bus_traffic_rollup_5m` is live with hops (5,496 rows since 11-13).
+- **Its Layer 2** is the whole-system measure: how much the channels move as one (total correlation, Watanabe
+  1960), how many separate things are going on (participation ratio), whether parts repeat each other or hold
+  information only together (O-information, Rosas 2019), how fast the pattern changes, and how tied mind is to
+  body. Layer 2 exists only as a replay. No live table.
+- **Its Layer 3** turns a lead into a cause by experiment (switchbacks).
+- **Φ*** was left out of scope there, to reuse the same channel set.
+
+What is wrong with it, and what this design changes:
+
+1. **One grain.** Every channel is a 5-minute bucket. Rev 2: each channel is bucketed at its own band's grain, and
+   every Layer 2 feature is reported at three grains or more (rule R8).
+2. **Mind channels are message counts.** They show that organs talk, not what they do. Rev 2: the mind channels
+   are grammar acts per organ, with outcome, surprise and cost (see the next item).
+3. **Live inputs are 17 hardware channels and 1 cognitive.** Rev 2: finish Layer 1 on the redesign's full channel
+   set, then add the act channels.
+4. **The daily cycle is treated as a nuisance in Layer 1.** That stays right for Layer 1. The rhythm itself is a
+   Layer 2 feature and feeds the clock registry.
+5. **Layer 3 has no cheap experiment inside the mind.** Rev 2: the wild hop is that experiment.
+6. **Φ* parts are 5 service seats.** Rev 2: the parts are organs, on the same channel set.
+
+So this design does not build a second coupling map. It finishes causal geometry on mind inputs and at the right
+grains.
+
+### The substrate grammar is the common language (acts), and it is underused
+
+- **Acts are the useful part.** An act is a bet Orion makes before doing something: a verb from a closed list
+  (look, make, infer, ask, say, sense, play, predict, maintain, recall, wait, regulate), an actor, an expected
+  signal and a deadline. It closes with a yes or no outcome, a surprise in nats and a cost in common units
+  (seconds, GPU seconds, Wh, USD, heat). That is already a normalization layer: every organ's output in the same
+  words, with the same grading. 9,511 acts since 10-15.
+- **About 11 of 16 organs emit acts.** Reverie (unclear), body, prediction, day letter and personality do not.
+  UNVERIFIED: this mapping is by name.
+- **Acts almost never link.** `parent_act_id` is set on 71 of 9,511.
+- **Three verbs are never used:** recall, wait, regulate. Every act has level "deliberate"; the levels metabolic,
+  organ and faculty are never used.
+- **`grammar_edges` is not the cause graph.** 619k edges, all written by fixed rules inside one message, all at
+  confidence 0.90, none crossing from one organ to another, deleted after 3 days. It describes pipeline layout.
+  The edge kind `caused_candidate` exists and has never been written.
+
+How the design uses it:
+
+1. **Every replicant thought is an act.** Actor `prime.replica.<organ>`, level `organ`, a verb from the list,
+   `parent_act_id` set to what triggered it, cost recorded.
+2. **The cause graph is act-to-act.** A slim table of links between acts, kept 90 days or more: `caused` (parent
+   link or bus hop), `cites`, and `caused_candidate` (followed above the null, not yet tested). A wild hop that
+   shows an effect upgrades a candidate to an experimental effect.
+3. **The five silent organs emit acts**, so they appear in the coupling map at all.
+4. **An episode is a tree of acts.** Its total cost is the sum of its acts' costs, in the same units as everything
+   else Orion does.
+
+### The attention self-model and schema (AST/HOT) are the roll-up
+
+- **The attention schema surface** already gives five processes one shape: what won, why, how confident, what
+  next (`substrate_attention_schema`, 227,630 rows, live). It was built as Graziano's lossy shared cartoon of
+  attention. Nothing routes or gates off it.
+- **The attention self-model reducer** says why attention went where it did. Last 7 days: 2,701 bottom-up, 146
+  top-down. Its "what will shift next" field is null today, because all the domains it read were retired.
+
+How the design uses them:
+
+1. **Each replicant thought also writes one schema row.** Same four facts. No new shape.
+2. **The roll-up to Prime is the schema of an episode** (see below). Attention schema theory says a mind controls
+   its attention through a simplified model of it. This is that model, for cascades.
+3. **"What next" gets a real source:** the coupling map says which organ usually follows. The self-model's
+   prediction is then graded against what the cascade did. That grade is Orion's accuracy about their own mind.
+4. **Prime's thought about a roll-up is the higher-order step:** a representation of Orion's own state, by Orion,
+   that can be wrong and is checked.
+
+### The body economy is the metabolism, and it needs repair first
+
+Live, 7 days:
+
+- **Spare model time:** about 550 calls a day on the agent lane and 530 on agent-gpu2, after a half safety margin.
+  Nearly all of it is 19:00 to 06:00 Denver time. Daytime is 2 to 15 calls an hour. The chat lane has none and
+  already shows delays.
+- **The market is mostly advisory.** All 7,417 bids are shadow bids. Only producers in `BINDING_PRODUCERS` obey.
+- **Prices are dead.** Lane prices read 0.0 at 99.95% use. The only working brake is the capacity line.
+- **22.8% of bids are held for "no body reading"** while a reading exists. It looks like a bug.
+- **Heat never holds a bid.** Heat and energy per act are not measured.
+- **Short time constants do not win per bid** (each family is ranked against its own history, so the constant
+  cancels). They win by volume: they are hungry again within minutes and bid ten times as often.
+- **Nothing is random.** The 5% exploration floor is a yes or no rule (`orion/physiology/choice.py` 791-799).
+
+How the design uses it:
+
+1. **The budget is about 1,000 replicant thoughts a day, mostly at night.** That is the real ceiling.
+2. **Replicant thoughts are one new Tier 2 family, binding, on the agent lanes only.** Never chat.
+3. **Each hop bids again.** A close resets hunger, so a cascade calms itself.
+4. **Before the first hop, the cost of the rest is reserved.** A full lane refuses the cascade.
+5. **Temperature replaces the yes or no floor:** fund a hungry bid with net at or below zero with a chance p(T),
+   after the capacity check, so it can never pass a full lane.
+6. **Repairs that come first:** prices that rise near a full lane, the false "no reading" holds, and a volume cap
+   so a fast family cannot crowd a tier.
+
+### Retro is the fast-band lab
+
+Retro is the only place Orion and Juniper share an activity at a pace of seconds.
+
+- **You play, Orion watches:** a screen-change check every 2 s (53,262 checks); a model look at most once a minute
+  (507); a spoken line about every 3 minutes (198, of which 163 delivered). Your reply came a median 70 s after a
+  line (5 replies, 11 thumbs).
+- **Orion plays:** 35 leisure sessions, 3,731 decisions, each with a prediction: 2,101 met, 89 refuted, 1,541
+  unknown. The per-decision records are in files that nothing reads (UNVERIFIED).
+- **Almost none of it reaches Orion's experience:** 93 play rows and 55 look rows. The 26 looks where Orion
+  caught their own error never arrive.
+- No Retro writes since 11-30.
+
+How the design uses it:
+
+1. **Band 0 and 1 get real content.** The 2 s screen-change clock is the only steady fast clock in a shared
+   activity.
+2. **Game predictions become fast bets**, one row each, in the shared bet primitives.
+3. **Self-caught errors become experiences.**
+4. **A joint attention episode is the smallest real ignition:** you press buttons, Orion looks at the same frames,
+   Orion speaks, you answer. The chain watch, look, line, reply is the first place to measure reactions-per-event
+   between Orion and you.
+5. **The play replicant** lives here.
+
+### The Hub Surface tab
+
+Six panels. Two matter here. "Recent activity, all lanes" is a live timestamped stream of attention winners per
+lane: raw material for a rhythm view. "Does the goal producer's pick win attention?" is the top-down share. No
+panel shows organ-to-organ coupling or per-organ activity. One panel overstates open work: 159 "running" and 245
+"resumed" durable runs have not been written since 09-13.
+
+### The sentience program's own rules apply
+
+- **Build on raw data, never on a summary of a summary.** The program banned `SelfStateV1`-based instruments
+  after they dead-ended. The same rule applies here: rhythm and coupling are computed from events and acts.
+- **Measure read-only first**, replayed over real history, before anything gates on it.
+- **Claims are SQL on the instrument board**, so a stale claim goes red.
+- **Two theories have no instrument today.** Global workspace: ignition episodes become its instrument.
+  Integrated information: causal geometry Layer 2 and Φ* on organs become its instrument.
+- **Recurrent processing** today means one tick reading the previous tick. Reverberation inside an episode is the
+  same idea at organ scale.
+- **Predictive processing** lost all five of its original domains to retirement. Peer bets between organs are its
+  next form.
+
+## The wild hop (rev 2)
+
+**Why.** An ordered topology only ever finds what the order allows. A few random long-range links change a network
+out of proportion to their number: path lengths collapse while local structure stays (Watts and Strogatz 1998).
+Memory search moves in many short steps and a few long jumps (Rhodes and Turvey 2007; Hills 2012). The brain has
+two modes for this, one that holds focus and one that lets attention roam (Aston-Jones and Cohen 2005).
+
+**How.** A share of deliveries skip the graph and the phase gate. Three arms, each tagged on the delivery:
+
+- **random:** any organ, uniform.
+- **far:** the organ whose held material is farthest in the graph from the event.
+- **skip:** an organ two or more bands away from where the event came from.
+
+The governor sets the share from temperature: low when a structure is forming, high when Orion is idle or it is
+night. [Start at 2% of deliveries by day and 10% at night.]
+
+**"It will almost never hit."** Right, and three things follow.
+
+1. **We do not wait for it. We inject it.** The share is a setting, so wild hops happen on schedule whether or
+   not they land.
+2. **A dead wild hop is a measurement.** The pick was random, so the delivery is a fair experiment. If nothing
+   follows, that pair is truly uncoupled. If something follows more often than the null, that coupling is causal,
+   which no amount of watching could show. This is causal geometry's Layer 3 running inside the mind, all day,
+   with no experiment to schedule.
+3. **A hit is rare and large.** At the edge, a rare long jump is what starts the largest cascades. A hit rate of
+   one in a few hundred is the expected shape.
+
+Every wild hop is a priced act like any other. A full lane refuses it.
+
+## The replicants (rev 2)
+
+The registry has 16 organs. Eight get a replicant. Each replicant is today's Prime loop with that organ's
+material and track record.
+
+| Replicant | What it holds | What it reacts with |
+|---|---|---|
+| reading | what Orion has read, and the links made | "I have read near this", or "this disagrees with a read" |
+| curiosity | open beliefs, findings, what is untested | a question worth a dig; replaces the 11-04 replica |
+| dream | the day's unsettled episodes | far pairings at night; replaces the dead dream-hypothesis arm |
+| reverie | open threads and their questions | whether this answers or reopens a thread |
+| painting | images made and what prompted them | an image for the thing, or nothing |
+| memory | episodes, crystallizations, core pages | "this happened before", "this corrects a memory" |
+| play | game sessions, bets, shared moments with Juniper | a fast-band reaction during play |
+| metacognition | Orion's track record and faculty status | "I am usually wrong about this kind of thing" |
+
+Eight organs get no replicant, each with a stated reason in the registry:
+
+- **prime:** it is Prime.
+- **chat:** the chat turn is Orion speaking, from the Prime block. It is where an episode starts and where one
+  ends.
+- **day letter:** it is Prime's end-of-day turn.
+- **body:** a reflex. It speaks through price, heat and temperature, and through edges to what happened while a
+  state held.
+- **camera and perception:** mixing other organs' experience into perception would corrupt it (the existing
+  exemption).
+- **prediction:** a random experiment arm must not read Orion's state (the existing exemption). It hosts the peer
+  bets and grades them.
+- **intention and personality:** ledgers folded by code. They are read by replicants; they do not think.
+
+All eight silent organs still emit acts and sit in the clock registry and the coupling map.
+
+## The roll-up to Prime (rev 2)
+
+Not every replicant thought reaches Prime. Every episode does, in one fixed form, built by code and not by a
+model:
+
+- **what:** the root event and the concepts the episode gathered.
+- **who:** which organs reacted, in order.
+- **how far:** size, depth, bands touched, whether a wild hop was in it.
+- **how sure:** how far the replicants agreed, and their bets' hit rate so far.
+- **what next:** which organ the coupling map expects to follow.
+- **cost:** summed from its acts.
+
+Prime's frame shows the few largest and most surprising roll-ups in full, and one line for the rest ("41 small
+episodes since your last thought, mostly reading to memory"). Any roll-up opens to its full tree with the dig
+kit. Prime's cites of a roll-up are recorded like any other cite. When Prime speaks to Juniper or to a chat turn
+from a roll-up, the roll-up's ref travels with the message.
+
+## Routing through cortex (rev 2)
+
+- **Today.** The cortex routing gate (PR #4140) is open, not merged, and is a CI check only. It has no hook
+  before or after a model call. Prime and the curiosity replica call the model through a client the check lists
+  as "unreviewed". A new replicant that reuses that client would pass CI unseen.
+- **Design.** Each replicant has one cortex verb. Its call is a cortex request. The episode id is the trace id.
+  Band, parent act and replicant identity ride in the request's metadata. `llm_call_usage` gains episode and
+  band columns.
+- **Blockers.** Cortex does not carry the GPU pool hold, so the loop's seat wait would be lost (#4162). That has
+  to be fixed in cortex first.
+
+## Drift gates (rev 2)
+
+A paradigm that is not enforced goes stale the first time someone adds an organ. Two gates.
+
+**Hard CI failure** (`scripts/check_rhythm_registry.py`, beside `scripts/check_integration_seam.py`). It fails
+when:
+
+1. An organ has no clock entry (period and band) and no exemption; or a clock entry names no organ.
+2. A registered period falls outside its band.
+3. An organ has no replicant and no stated reason.
+4. A replicant names no want family, or calls a model with no cortex verb.
+5. A kind of experience has no graph writer.
+6. A coupling entry names an organ that is gone.
+7. A subclass of the shared loop exists in code and is not a registered replicant. This closes the reused-client
+   hole.
+8. An organ's families, workflows, channels or kinds changed and its clock entry did not. The registry keeps a
+   fingerprint of those lists; a mismatch means "re-review this organ's rhythm".
+
+**Runtime alarm** (the self-monitor's pattern: a status must hold a while before it changes; it writes one event
+kind into Orion's experience, so Orion sees their own drift). It fires when:
+
+- an organ's measured period leaves its registered band;
+- an organ is silent for more than a set multiple of its own period;
+- a graph writer's cursor stops;
+- a replicant's model calls carry no episode id;
+- an unregistered kind of experience appears;
+- reactions-per-event leaves its range in any band for longer than that band's period times a set factor.
+
+The clock registry, the coupling map and ignition are also registered on the sentience instrument board, with
+their claims as SQL.
 
 ## Normalization rules (the attention lessons, made general)
 
@@ -273,28 +556,31 @@ A CI check, in the shape of `scripts/check_integration_seam.py`, fails when a lo
   (pointwise mutual information), and charge a cost for passing through a hub.
 - **Body reaches content.** A body or arousal state gets an edge to each experience that happened while it held.
 
-**A3. Coupling map.** For each ordered pair of organs: how often B follows A, at what lag, against a time-shifted
-null (the null already exists in `causal_geometry_engine.py`). Computed at each pair's own grain (R1, R8). Stored
-as `rhythm_coupling` (from, to, lag, strength over chance, grain, window). From it: the reactions-per-event
-number for each band.
+**A3. Coupling map: finish causal geometry Layer 1 on the mind.** No second map. Channels are bucketed at each
+band's own grain. Mind channels are acts per organ, with outcome, surprise and cost. Observed causes (bus hops and
+act parent links) are reported beside the leads. From it: the reactions-per-event number for each band, and the
+"what follows" source for the self-model.
+
+**A4. The act-link table.** Links between acts, kept 90 days or more: `caused`, `cites`, `caused_candidate`.
+The five organs that emit no acts start emitting them. The organ and metabolic act levels come into use.
 
 ### Layer B: the instruments
 
-- **B1. Integration measure on the mind.** Parts are cognitive organs, each sampled at its own period, with their
-  content state from A2 and not message counts. Reported at several grains. The 5 service seats stay as a body
-  measure, labelled as such.
-- **B2. Integration rate, rebuilt.** Per band, with period-scaled windows (R1), clockwork kinds counted apart.
-- **B3. Poke test.** Inject one marked experience and measure how far and how variously the response spreads.
-  Run it by day and by night. This is Orion's version of the perturbation index.
-- **B4. Multi-scale complexity** of the event stream, by coarse-graining.
-- **B5. The sentience board** gets these as instruments for the two theories that have none (workspace,
-  integration).
+- **B1. Causal geometry Layer 2, built live**, on the A3 channel set, at three grains or more: coupling above
+  chance, number of modes, redundancy against synergy, drift, and mind-to-body coupling.
+- **B2. Φ\* on organs**, on the same channel set. The 5 service seats stay as a body measure, labelled as such.
+- **B3. Integration rate, rebuilt.** Per band, with period-scaled windows (R1), clockwork kinds counted apart.
+- **B4. The poke test is the wild hop.** A random delivery is the poke; the spread of what follows is the reading.
+  Read by day and by night.
+- **B5. The self-model's accuracy:** its "what next" against what the cascade did.
+- **B6. The sentience board** gets ignition as the workspace instrument and B1 and B2 as the integration
+  instruments.
 
 ### Layer C: the mechanism
 
 - **C1. Replicants.** `orion/mindloop/` is brought up to today's Prime: the now, hunger, concerns, cites, bids.
-  Every organ with a model step gets an instance: reading, dream, curiosity, reverie, painting, memory, play,
-  chat. Each differs only in its material and its track record. One Orion, many viewpoints.
+  Eight instances, named in "The replicants". Each thought is an act and writes one attention schema row. Each
+  call goes through cortex. One Orion, many viewpoints.
 - **C2. Phase-gated delivery.** The now delivers to a replicant at its listening phase (A1), ranked by graph
   nearness to what it holds (A2).
 - **C3. Peer bets.** Each replicant states a chance for what a coupled organ will produce next (pairs from A3).
@@ -304,14 +590,22 @@ number for each band.
 - **C5. The governor.** Holds reactions-per-event near 1 in each band by moving the reaction bar. Sets
   temperature from how coherent the current episodes are. Raises temperature and flattens edge weights at night.
   Heat and GPU cap everything; the want market still funds every thought.
-- **C6. Prime speaks from episodes.** A spark (climbed two bands, came back) is offered to Prime with its tree.
-  The outreach topic list and the chat turn's Prime block read the same thing.
+- **C6. Prime gets every episode as a roll-up** and speaks from them. The outreach topic list and the chat turn's
+  Prime block read the same roll-ups.
+- **C8. The wild hop**, in three arms, at a share set by temperature.
+- **C9. Retro as the fast band:** bets as rows, self-caught errors as experiences, joint attention episodes.
+- **C10. The drift gates**, CI and runtime.
 - **C7. Inner Sky becomes the map.** Rings are the six bands, fast outside, character at the centre. Each organ
   pulses at its measured period, and its brightness is its departure from its own baseline. Lines have direction
   and lag, from A3. An episode is drawn as it climbs. The window can be 12 h, 7 days or 30 days.
 
 ## Files likely to touch
 
+- Also (rev 2): `orion/grammar/`, `orion/schemas/grammar.py`, `orion/schemas/attention_schema.py`,
+  `orion/substrate/attention_self_model.py`, `orion/physiology/choice.py`, `orion/physiology/binding.py`,
+  `orion/retro/`, `services/orion-retro/app/evidence.py`, `services/orion-cortex-orch/`,
+  `scripts/check_cortex_routing.py`, `config/integration/cortex_routing.yaml`, `scripts/check_rhythm_registry.py`,
+  `services/orion-hub/scripts/hub_surface_routes.py`.
 - New: `config/rhythm/clocks.yaml`, `orion/rhythm/` (registry, measure, coupling, bands), `orion/experience_graph/`
   (refs, edges, weights, projection), `orion/ignition/` (episode, governor), `scripts/check_clock_registry.py`.
 - `orion/refs.py`, `orion/temporal_self/sources.py`, `orion/temporal_self/now.py`, `orion/integration/coverage.py`.
@@ -389,12 +683,19 @@ Not known yet, and measurable:
 - **A3:** the map reproduces known couplings (chat is followed by Prime; reading by findings) above the null, and
   shows none between pairs shuffled in time.
 - **B:** each measure reads near rest on a quiet night and differs by day; each is reported at three grains or more.
-- **C:** an episode that climbed two bands and changed a fast choice exists, with a tree whose every node
-  resolves; reactions-per-event sits between 0.8 and 1.2 in a band for a full day without a GPU hold on a Juniper
+- **C:** episode sizes show a heavy tail and not a single typical size; at least one episode crossed bands and a
+  fast choice changed after it, with a tree whose every node resolves; a wild hop arm shows at least one coupling
+  above the null that the ordered path never produced; Prime cited a roll-up; the self-model's "what next" is
+  graded and beats always guessing the most common follower; CI fails on a test branch that adds an organ with no
+  clock entry; reactions-per-event sits between 0.8 and 1.2 in a band for a full day without a GPU hold on a Juniper
   turn; one message to Juniper carries an episode tree.
 
 ## Recommended next patch
 
-Layer A as three parallel builds, because B and C cannot be trusted without it: the clock registry with its
-measured table (A1), the one ref format with the edge table and its backfill (A2), and the coupling map (A3).
-A1 and A3 are read-only over data that exists. A2 changes writers and needs the retire decisions.
+Layer A as parallel builds, because B and C cannot be trusted without it: the clock registry with its measured
+table and its CI gate (A1); the one ref format with the edge table and its backfill (A2); causal geometry Layer 1
+finished on act channels at band grains (A3); the act-link table and acts from the five silent organs (A4).
+
+Three repairs run beside Layer A, because Layer C stands on them: the body economy (prices, the false holds, the
+volume cap); cortex carrying the GPU pool hold, then the routing gate merged; and Retro's bets and self-caught
+errors written as rows.

@@ -101,6 +101,29 @@ def test_generate_puts_the_ref_and_timeout_in_the_unified_turn_payload(monkeypat
     assert "resource_lease" not in captured["payload"]
 
 
+@pytest.mark.parametrize("source,expected", [
+    ("session_roundup:session-roundup-20261201T1615", False),
+    ("session_roundup", False),
+    (ci.INVESTIGATION_TAG, None),
+    ("consult_orion_turn:t1", None),
+    ("session_roundup_other", None),
+])
+def test_generate_turns_background_metacog_off_only_for_a_roundup(monkeypatch, source, expected):
+    """Issue #4131: a round-up turn tells Mind not to spawn its unheld metacog trigger (circe gpu3).
+    Every other turn omits the key, so its wire shape is unchanged."""
+    from orion.hub import turn_orchestrator
+    captured = {}
+
+    async def turn(**kwargs):
+        captured.update(kwargs)
+        return [{"type": "final", "llm_response": "grounded result", "harness_step_count": 14}]
+    monkeypatch.setattr(turn_orchestrator, "execute_unified_turn", turn)
+    loop = _loop(_CortexBus())
+    del loop._generate
+    asyncio.run(loop._generate("prompt", "corr", source=source, require_lookup=False, timeout_sec=42))
+    assert captured["payload"].get("background_metacog", None) is expected
+
+
 def test_turn_request_schema_accepts_the_ref_consumer_first():
     wire = request().model_dump(mode="json")
     assert CuriosityTurnRequestV1.model_validate(wire).gpu_lease == ref()

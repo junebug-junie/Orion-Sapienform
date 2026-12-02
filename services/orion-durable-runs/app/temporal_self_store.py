@@ -395,8 +395,9 @@ SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_j
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
   AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
-  -- A cite code wrote (reverie's seed cite, citing_ref '...|seed:<ref>', #4090) does not mean anyone attended to this
-  -- surprise: it does not take it out of the hunger read.
+  -- Code-expanded cites do not count as attending to this surprise: a stance's arc cite (integration patch 7d,
+  -- citing_ref '...|arc:<id>') credits every event behind the arc (#4120), and a reverie seed cite ('...|seed:<ref>',
+  -- #4090) was written by code. Both marks: orion/schemas/temporal_self.py CODE_CITE_MARKS.
   AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id
                   AND {sql_model_cite("u.citing_ref")})
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
@@ -440,6 +441,25 @@ SHOWN_FOR_UPDATE_SQL = SHOWN_BY_ID_SQL + " FOR UPDATE"
 USED_FOR_SHOWN_SQL = "SELECT event_id FROM experience_use WHERE shown_id = %(s)s"
 # Closing a read (#3498): the first close stamps it; a later close of the same row keeps the first time.
 CLOSE_SHOWN_SQL = "UPDATE experience_shown SET closed_at = COALESCE(closed_at, %(at)s) WHERE shown_id = %(s)s"
+# Integration patch 7d (POST /temporal-self/arcs/use): the arcs' evidence refs, and the experiences behind them
+# (exact match on source_table || ':' || source_ref; split at the first ':' so the pair compares column by column).
+ARC_EVIDENCE_SQL = """
+SELECT arc_id, CASE WHEN jsonb_typeof(arc_json->'evidence_refs') = 'array'
+                    THEN arc_json->'evidence_refs' ELSE '[]'::jsonb END AS evidence_refs
+FROM temporal_self_arc WHERE arc_id = ANY(%(ids)s)
+"""
+EVENTS_BY_REF_SQL = """
+SELECT e.event_id, e.source_table || ':' || e.source_ref AS ref, e.occurred_at
+FROM temporal_self_event e
+JOIN unnest(%(tables)s::text[], %(refs)s::text[]) AS k(t, r) ON e.source_table = k.t AND e.source_ref = k.r
+"""
+# The arc read's shown row: written closed and never moving a cursor; a retry of the same decision (same shown_id)
+# keeps the first row.
+INSERT_ARC_SHOWN_SQL = """
+INSERT INTO experience_shown (shown_id, reader_organ, reader_run_ref, event_ids, since, shown_at, advances_cursor)
+VALUES (%(shown_id)s, %(reader_organ)s, %(reader_run_ref)s, %(event_ids)s, %(shown_at)s, %(shown_at)s, false)
+ON CONFLICT (shown_id) DO NOTHING
+"""
 INSERT_USE_SQL = """
 INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at)
 VALUES (%(use_id)s, %(event_id)s, %(citing_organ)s, %(citing_ref)s, %(shown_id)s, %(cited_at)s)
@@ -565,6 +585,50 @@ class ExperienceStore:
                     if rows:
                         await cur.executemany(INSERT_USE_SQL, rows)
                     await cur.execute(CLOSE_SHOWN_SQL, {"s": shown_id, "at": closed_at or datetime.now(timezone.utc)})
+        return result
+
+    async def arc_evidence(self, arc_ids: Iterable[str]) -> tuple[dict[str, list[str]], dict[str, tuple[str, datetime]]]:
+        """(arc_id -> its evidence_refs, for the arcs that exist; "<table>:<ref>" -> (event_id, occurred_at) for every
+        experience one of those refs names exactly). Read only."""
+        ids = sorted({str(a) for a in arc_ids if str(a).strip()})
+        if not ids:
+            return {}, {}
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                arcs = {str(r["arc_id"]): [str(x) for x in (r["evidence_refs"] or [])]
+                        for r in await (await conn.execute(ARC_EVIDENCE_SQL, {"ids": ids})).fetchall()}
+                pairs = sorted({tuple(ref.split(":", 1)) for refs in arcs.values() for ref in refs
+                                if ":" in ref and ref.split(":", 1)[0] and ref.split(":", 1)[1]})
+                events: dict[str, tuple[str, datetime]] = {}
+                if pairs:
+                    rows = await (await conn.execute(EVENTS_BY_REF_SQL, {
+                        "tables": [p[0] for p in pairs], "refs": [p[1] for p in pairs]})).fetchall()
+                    events = {str(r["ref"]): (str(r["event_id"]), r["occurred_at"]) for r in rows}
+        return arcs, events
+
+    async def record_arc_use(self, *, shown_id: str, reader_organ: str, reader_run_ref: str, event_ids: list[str],
+                             shown_at: datetime, decide: Callable[[dict, list[str]], Any]) -> Any:
+        """One transaction: write the arc read's shown row (closed at once, never moving a cursor; kept as first
+        written on a retry), lock it, let ``decide(shown, already_used)`` (orion.temporal_self.now.record_arc_use)
+        choose against the STORED row, insert its uses (idempotent per (shown_id, event_id)), and close the row."""
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                    await cur.execute(INSERT_ARC_SHOWN_SQL, {
+                        "shown_id": shown_id, "reader_organ": reader_organ, "reader_run_ref": reader_run_ref,
+                        "event_ids": event_ids, "shown_at": shown_at})
+                    await cur.execute(SHOWN_FOR_UPDATE_SQL, {"s": shown_id})
+                    shown = await cur.fetchone()
+                    await cur.execute(USED_FOR_SHOWN_SQL, {"s": shown_id})
+                    already = [r["event_id"] for r in await cur.fetchall()]
+                    result = decide(dict(shown), already)
+                    rows = [u.model_dump() for u in result.uses]
+                    if rows:
+                        await cur.executemany(INSERT_USE_SQL, rows)
+                    await cur.execute(CLOSE_SHOWN_SQL, {"s": shown_id, "at": shown_at})
         return result
 
     async def rate_inputs(self, lo: datetime, hi: datetime) -> tuple[dict[str, int], list[tuple[str, str, str]], dict[str, int]]:

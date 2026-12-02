@@ -11,9 +11,9 @@ with value 1 only records that the output exists; the act stays open. The resolv
   organs.yaml`` says both: an organ's ``families`` are act actors, its ``temporal_sources`` are its
   experience kinds. One turn's correlation_id also carries other organs' rows (attention_row, gpu_wait,
   chat_turn), so without the kind match a cite of the turn's attention row would credit every act on the
-  turn. A reverie cite code wrote from an exact id match (``citing_ref`` "...|seed:<ref>", services/orion-thought/
-  app/reverie.py SEED_CITE_MARK) is not a use there: no model attested it. (b) the act's ``act_downstream_use`` row
-  with ``used``.
+  turn. Code-expanded cites do not count on this path: an arc-spread cite (citing_ref holds ``|arc:``, integration
+  patch 7d, #4120) and a reverie seed cite code wrote from an exact id match (``|seed:``, #4090). Both marks live in
+  orion/schemas/temporal_self.py CODE_CITE_MARKS. (b) the act's ``act_downstream_use`` row with ``used``.
 * **unused** (0, ``expired``) at the horizon, when the output was observable: an experience of the act's
   own organ landed with its correlation_id, or its downstream-use row is ``linked``.
 * **unobservable** (void, never graded) at the horizon, when neither link path exists: no reader's
@@ -151,7 +151,12 @@ DUE_OUTPUT_USED_SQL = text(
                   JOIN experience_use eu ON eu.event_id = e.event_id
                  WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
                    AND eu.cited_at >= a.start_at
-                   AND __NOT_SEED_CITE__
+                   -- Code-expanded cites are not a use here: an arc-spread cite (integration patch 7d, citing_ref
+                   -- '...|arc:<id>') credits every event behind a cited arc, not this act's output in particular
+                   -- (#4120; path (b) still counts the arc-level link; the act_downstream_use kill patch is blocked
+                   -- until #4120 decides how arc cites count here, or painting/dream/retro bets could only expire
+                   -- unused); a reverie seed cite (#4090, '...|seed:<ref>') was written by code, not a model.
+                   AND __NOT_CODE_CITE__
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL
                 SELECT d.first_use_at AS t, d.site AS site
@@ -163,5 +168,5 @@ DUE_OUTPUT_USED_SQL = text(
      WHERE u.first_use_at IS NOT NULL OR a.due_at < :expired_before
      ORDER BY a.start_at
      LIMIT :limit
-    """.replace("__NOT_SEED_CITE__", sql_model_cite("eu.citing_ref"))
+    """.replace("__NOT_CODE_CITE__", sql_model_cite("COALESCE(eu.citing_ref, '')"))
 )

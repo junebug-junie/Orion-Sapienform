@@ -8,11 +8,13 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
 
 from __future__ import annotations
 
-from orion.schemas.temporal_self import SEED_CITE_MARK, sql_model_cite
+from orion.schemas.temporal_self import SEED_CITE_MARK, sql_not_seed_cite
 
-# A cite code wrote (citing_ref "...|seed:<ref>", reverie #4090) is not a reader's use: the metric, the cites-made
-# count and the reads split count the readers' own cites only. Code cites get their own line (VIA_SEED_SQL).
-_MODEL_CITE = sql_model_cite("u.citing_ref")
+# A seed cite code wrote (citing_ref "...|seed:<ref>", reverie #4090) is not a reader's use: the metric, the
+# cites-made count and the reads split leave it out and show it on its own line (VIA_SEED_SQL). Arc cites
+# (#4097, "|arc:") stay IN the rate, as #4097 decided; whether both code-expanded kinds should follow one rule is
+# #4186. (Prime hunger and output_used exclude both: orion/schemas/temporal_self.py sql_model_cite.)
+_MODEL_CITE = sql_not_seed_cite("u.citing_ref")
 
 # Experiences recorded in the window (by when they happened), per source kind.
 RATE_KINDS_SQL = """
@@ -40,18 +42,68 @@ FROM experience_use u
 WHERE u.cited_at >= %(lo)s AND u.cited_at < %(hi)s AND position('{SEED_CITE_MARK}' IN u.citing_ref) > 0
 GROUP BY u.citing_organ
 """
-# Now reads per reader organ in the window, split three ways (#3498): cited (a valid use), closed with no cite
+# Integration patch 7d: uses that came through an arc cite (the stance of any turn, POST /temporal-self/arcs/use; citing_ref
+# "<decision ref>|arc:<id>"). Shown as its own line so one arc cite reads as one decision, not up to 12 uses.
+VIA_ARC_SQL = """
+SELECT citing_organ, count(*) AS uses,
+  count(DISTINCT split_part(citing_ref, '|arc:', 1)) AS decisions,
+  count(DISTINCT split_part(citing_ref, '|arc:', 2)) AS arcs
+FROM experience_use
+WHERE cited_at >= %(lo)s AND cited_at < %(hi)s AND position('|arc:' IN citing_ref) > 0
+GROUP BY citing_organ
+"""
+# Stance arc reads (integration patch 7d): one closed shown row per stance decision whose shown arcs held an
+# experience, under the turn's own organ (run ref "thought_decision:<corr>", ARC_RUN_REF_PREFIX). Not now reads:
+# counted next to the via-arc line. capped: reads that reached ARC_USE_MAX_EVENTS (12) uses, so events may have been
+# dropped (exactly 12 events behind the cited arcs also counts; rejected_over_cap is logged, not stored, and this
+# count survives the log).
+ARC_READS_SQL = """
+SELECT s.reader_organ, count(*) AS reads,
+  count(*) FILTER (WHERE NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_no_use,
+  count(*) FILTER (WHERE (SELECT count(*) FROM experience_use u WHERE u.shown_id = s.shown_id) >= 12) AS reads_capped
+FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
+  AND COALESCE(s.reader_run_ref, '') LIKE 'thought_decision:%%'
+GROUP BY s.reader_organ
+"""
+# Broken vs quiet, per organ (patch 7d; Orion's review rounds 1 and 2 of #4097): stance decisions whose day cue
+# showed arcs, grouped by the turn's workflow label (harness_turn_trace.workflow, the value Hub sends as
+# StanceReactRequestV1.turn_workflow), whether the stance cited an arc, and whether an arc read was stored for it.
+# The report maps each label to its organ with the same rule the route uses (stance_reader_organ), so it shows per
+# organ decisions vs stored reads, and the decisions the route would refuse: no label, or a label no organ claims.
+# That last list is the live re-check of the label map after merge. thought_decision.created_at is UTC without a
+# zone. A decision shown only arcs with no experience stores nothing by design. Needs read access to thought_decision.
+STANCE_DECISIONS_BY_TURN_SQL = """
+SELECT t.workflow,
+  (jsonb_typeof(d.day_citations->'cited_valid') = 'array'
+   AND jsonb_array_length(d.day_citations->'cited_valid') > 0) AS citing,
+  -- reader_run_ref has no index: bound by shown_at (an arc read is written at decision time) to use the time index
+  EXISTS (SELECT 1 FROM experience_shown s WHERE s.shown_at >= %(lo)s::timestamptz - interval '1 hour'
+          AND s.reader_run_ref = 'thought_decision:' || d.correlation_id) AS stored,
+  count(*) AS n
+FROM thought_decision d
+LEFT JOIN harness_turn_trace t ON t.correlation_id = d.correlation_id  -- correlation_id is its primary key
+WHERE d.created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND d.created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
+  AND COALESCE((d.day_citations->>'shown')::int, 0) > 0
+GROUP BY 1, 2, 3
+"""
+# Now reads per reader organ in the window (stance arc reads excluded), split three ways (#3498): cited (a valid use), closed with no cite
 # ("read the now and cited nothing": the reader's model ran and used none of it), and not closed (the model never
 # saw it: a refusal, a timeout, a preempted turn; a reader that does not close; or a turn still running at report
 # time). A row with a use counts as cited even if it predates closed_at. Reads stored before closed_at existed
 # (deployed 2026-11-24) read as not closed, so the first day's reports overstate that column.
+# A read that showed nothing (zero items) has nothing to cite: it is neither "cited nothing" nor "never closed", and
+# counts only as reads_empty (#4191: dream.carry leaves an empty read open on purpose, the day dream closes its own).
+# A read whose only uses are code-written seed cites (#4090) counts as "cited nothing": its reader's model cited none.
 NOW_READS_SQL = f"""
 SELECT s.reader_organ, count(*) AS reads,
-  count(*) FILTER (WHERE s.closed_at IS NOT NULL
+  count(*) FILTER (WHERE s.closed_at IS NOT NULL AND COALESCE(cardinality(s.event_ids), 0) > 0
                      AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id
                                      AND {_MODEL_CITE})) AS reads_no_cite,
-  count(*) FILTER (WHERE s.closed_at IS NULL
+  count(*) FILTER (WHERE s.closed_at IS NULL AND COALESCE(cardinality(s.event_ids), 0) > 0
                      AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id
-                                     AND {_MODEL_CITE})) AS reads_unclosed
-FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s GROUP BY s.reader_organ
+                                     AND {_MODEL_CITE})) AS reads_unclosed,
+  count(*) FILTER (WHERE COALESCE(cardinality(s.event_ids), 0) = 0) AS reads_empty
+FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
+  AND COALESCE(s.reader_run_ref, '') NOT LIKE 'thought_decision:%%'
+GROUP BY s.reader_organ
 """

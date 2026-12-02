@@ -101,7 +101,7 @@ def test_seed_cite_mark_matches_the_output_used_guard():
     from orion.grammar.output_used import DUE_OUTPUT_USED_SQL
 
     mark = importlib.import_module("app.reverie").SEED_CITE_MARK
-    assert f"position('{mark}' IN eu.citing_ref) = 0" in str(DUE_OUTPUT_USED_SQL)
+    assert f"position('{mark}' IN COALESCE(eu.citing_ref, '')) = 0" in str(DUE_OUTPUT_USED_SQL)
 
 
 def test_live_summary_is_counts_per_seed_kind_never_a_rate():

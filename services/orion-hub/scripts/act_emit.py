@@ -383,14 +383,15 @@ async def publish_look_opened(bus: Any, *, want_id: str, sitting_id: str) -> boo
         return False
 
 
-async def publish_look_closed(bus: Any, *, want_id: str, sitting_id: str, produced: bool, note: str = "") -> bool:
+async def publish_look_closed(bus: Any, *, want_id: str, sitting_id: str, produced: bool, note: str = "",
+                              ran: bool | None = None) -> bool:
     if bus is None or not _enabled():
         return False
     try:
         from orion.grammar.acts import act_closed_event
         from orion.grammar.publish import publish_grammar_event
 
-        event = act_closed_event(_look_act(want_id, sitting_id), produced=produced, note=note[:500],
+        event = act_closed_event(_look_act(want_id, sitting_id), produced=produced, note=note[:500], ran=ran,
                                  source_service="orion-hub", source_component="retro_watch.act",
                                  correlation_id=str(want_id))
         await publish_grammar_event(bus, event, source_name="orion-hub", correlation_id=UUID(str(want_id)))

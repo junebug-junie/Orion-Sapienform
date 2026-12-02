@@ -37,7 +37,7 @@ CREATE TABLE substrate_action_outcomes (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), baseline DOUBLE PRECISION NOT NULL,
     observed_after DOUBLE PRECISION NOT NULL, observed_delta DOUBLE PRECISION NOT NULL,
     predicted_delta DOUBLE PRECISION NOT NULL, prediction_error DOUBLE PRECISION NOT NULL,
-    surprise_nats DOUBLE PRECISION NOT NULL, posterior_mean DOUBLE PRECISION NOT NULL,
+    surprise_nats DOUBLE PRECISION NOT NULL, surprise_kind TEXT, posterior_mean DOUBLE PRECISION NOT NULL,
     posterior_variance DOUBLE PRECISION NOT NULL, posterior_n INTEGER NOT NULL,
     co_predictors INTEGER NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION, claim_upheld BOOLEAN,
     arm TEXT NOT NULL DEFAULT 'dispatched', baseline_bin SMALLINT NOT NULL DEFAULT 0,
@@ -237,6 +237,17 @@ def test_a_code_written_reverie_seed_cite_is_not_a_use(session):
     assert _row(session, act.act_id)["closed_at"] is None
     _cite(session, eid, at=t0 + timedelta(minutes=2), ref="reverie_question:q1")
     assert resolve_due_acts(session).closed_output_used == 1
+
+
+def test_an_arc_spread_cite_is_not_a_use(session):
+    """Integration patch 7d: a stance arc cite credits every event behind the cited arc, not this output (#4120)."""
+    t0 = datetime.now(timezone.utc) - timedelta(minutes=10)
+    act = _open(session, "arc", at=t0, corr="c-arc")
+    _producer_close(session, act, produced=True, at=t0 + timedelta(seconds=30), corr="c-arc")
+    _cite(session, _experience(session, "c-arc"), at=t0 + timedelta(minutes=1), organ="curiosity",
+          ref="thought_decision:corr-1|arc:aaaaaaaaaaaaaaaa")
+    assert resolve_due_acts(session).closed_output_used == 0
+    assert _row(session, act.act_id)["closed_at"] is None
 
 
 def test_failed_producer_close_keeps_its_failure_note(session):

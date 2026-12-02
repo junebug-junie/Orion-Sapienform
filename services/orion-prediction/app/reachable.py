@@ -28,10 +28,13 @@ are the past hours; weight = 0.5 ** (age / 60 days).
                                Juniper typed to Claude Code in the last hour / 1-3 h ago / not for
                                6 h: juniper_affective_state_log.message_count, her own typed words
                                only (orion-cocreation-signals). 4x lift overall, 3x in cold hours.
-        hub_lt15m / hub_15_60m Juniper had the Hub open and in view in the 15 min before the origin /
-                               15-60 min before and not in the last 15 (hub_attention_minute, orion-hub
-                               #3179, live 2026-11-11). Her rule: looking at the Hub means reachable.
-                               The first sign of cold-hour skill (#3578, 2026-11-25; 14 days, P 0.87).
+        hub_lt15m / hub_15_60m Juniper had the Hub open and in view in [h-20m, h-5m) / in [h-65m, h-20m)
+                               and not in the nearer window (hub_attention_minute, orion-hub #3179, live
+                               2026-11-11). Both windows end 5 min before the origin (HUB_GAP, #3945): a
+                               message typed in the first minutes of the hour starts before the hour, and
+                               that composing must not count as "looking" (8 of 29 warm Hub message hours
+                               had their first message in the first 5 min). Her rule: looking at the Hub
+                               means reachable. First sign of cold-hour skill (#3578; 14 days, P 0.87).
         hub_unknown            the hour's 60 min window starts before the sensor's first minute: hub
                                features are 0 there and this flag soaks it up, so the months before the
                                sensor still train every other rule without reading as "not looking". It
@@ -51,6 +54,12 @@ better -- no alpha, no pass/fail. Two subsets:
 A Wilcoxon / sign test on daily differences is the wrong test here: most days have no message, the
 model wins each of them by a hair, and the sign test calls that significant even where the mean loss
 is worse (seen in the replay). The paired test is on the mean.
+
+Hub arm (#3945): every forecast also stores p_no_hub, the same model refit at the same origin without the
+two Hub looking columns (hub_unknown, an era flag, stays in both). verdict()["hub_vs_no_hub"] grades the served p against it on the same hours (all and
+cold). Pre-registered bar (2026-11-25): read at 14 and 28 live days after deploy, the 28-day read is
+final; live P(hub better) below 0.5 on all hours means the Hub inputs may not be cited as helping. They
+stay in either way: they are Juniper's prior.
 
 Served: always the model with Juniper's rules. State and base are graded beside it, never instead of
 it. More data moves each rule; nothing waits for a significance line.
@@ -114,8 +123,24 @@ PRIORS = {
 }
 _PRIOR_MEAN = np.array([PRIORS[f][0] for f in FEATURES])
 _PRIOR_STRENGTH = np.array([PRIORS[f][1] for f in FEATURES])
-HUB_RECENT = timedelta(minutes=15)           # hub_lt15m: an attended minute in [h - 15 min, h)
-HUB_BACK = timedelta(minutes=60)             # hub_15_60m: in [h - 60 min, h - 15 min) and not in the last 15
+HUB_GAP = timedelta(minutes=5)               # both hub windows end at h - 5 min (composing spill, #3945)
+HUB_RECENT = timedelta(minutes=15)           # hub_lt15m: an attended minute in [h - 20 min, h - 5 min)
+HUB_BACK = timedelta(minutes=60)             # hub_15_60m: in [h - 65 min, h - 20 min) and not in the nearer window
+HUB_REACH = HUB_GAP + HUB_BACK               # how far before the origin the hub inputs look
+# The no-Hub arm drops the two looking inputs only. hub_unknown stays: it is an era flag (1 before the
+# sensor, 0 at every live origin), not a Hub reading, and dropping it would credit any base-rate drift
+# between the eras to the Hub (review 2026-12-01: a synthetic 2% -> 10% step with no Hub minutes at all
+# read P(hub better) 0.996 with it dropped, an exact tie with it kept).
+HUB_LOOKING = ("hub_lt15m", "hub_15_60m")
+_NO_HUB = np.array([f not in HUB_LOOKING for f in FEATURES])
+HUB_MIN_DAYS = 14                            # the first pre-registered live read (#3945); none shown before
+HUB_MIN_ON_HOURS = 20                        # fewer hours with a looking input on: the Hub barely ran, no P
+FULL_DAY_HOURS = 20                          # a local day with fewer graded hours is a stub (deploy day, outage)
+HUB_WINDOW = "v2:[h-20m,h-5m),[h-65m,h-20m)" # stored per row: v1 rows (before #3945) used [h-15m,h),[h-60m,h-15m)
+# An hour is outreach-exposed when an unsolicited Orion message landed in [h - HUB_REACH, h + 1 h): far
+# enough back that a notification could have opened the Hub inside the looking windows, and through the
+# hour itself, where it could have drawn her reply. Exposure, not "her message was a reply", so dropping
+# these hours does not select on the outcome.
 COVERED_FRAC = 0.9                           # share of the prior 6 h the typing log must cover
 CALIBRATION_BINS = (0.0, 0.02, 0.05, 0.15, 0.4, 1.0)
 _HOUR_NS = 3_600_000_000_000
@@ -146,8 +171,9 @@ def _local(origins_ns: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
 def _count_before(ev_ns: np.ndarray, ev_w: np.ndarray, at: np.ndarray, back_h: float, skip_h: float = 0.0):
     """Sum of ev_w over events in [at - back_h, at - skip_h)."""
     cum = np.concatenate([[0.0], np.cumsum(ev_w)])
-    hi = np.searchsorted(ev_ns, at - int(skip_h * _HOUR_NS), side="left")
-    lo = np.searchsorted(ev_ns, at - int(back_h * _HOUR_NS), side="left")
+    # round, not int(): 65 min = 1.08333 h, and int() of 1.08333 h in ns lands 1 ns short of the edge
+    hi = np.searchsorted(ev_ns, at - round(skip_h * _HOUR_NS), side="left")
+    lo = np.searchsorted(ev_ns, at - round(back_h * _HOUR_NS), side="left")
     return cum[hi] - cum[lo]
 
 
@@ -158,10 +184,11 @@ def features(hours: np.ndarray, msg_ns: np.ndarray, typed_ns: np.ndarray,
     before each hour.
 
     ``hub_ns``: start times of minutes Juniper had the Hub open and in view (sorted). A minute row is
-    stamped at its start, so the minute [m, m + 1 min) counts for hour h only when m < h: the hub
-    windows are [h - 15 min, h) and [h - 60 min, h - 15 min). ``hub_since_ns``: the sensor's first
-    minute. Hours whose 60 min window starts before it (or every hour, when None) read hub_unknown = 1
-    with both hub features 0, so the months before the sensor do not teach "not looking"."""
+    stamped at its start, so the minute [m, m + 1 min) counts in a window [a, b) when a <= m < b. The
+    hub windows end HUB_GAP before the hour: [h - 20 min, h - 5 min) and [h - 65 min, h - 20 min).
+    ``hub_since_ns``: the sensor's first minute. Hours whose window starts before it (or every hour,
+    when None) read hub_unknown = 1 with both hub features 0, so the months before the sensor do not
+    teach "not looking"."""
     if len(msg_ns):
         i_last = np.searchsorted(msg_ns, hours, side="left") - 1
         since = np.where(i_last >= 0, (hours - msg_ns[np.maximum(i_last, 0)]) / _HOUR_NS, np.inf)
@@ -175,12 +202,12 @@ def features(hours: np.ndarray, msg_ns: np.ndarray, typed_ns: np.ndarray,
     if hub_since_ns is None:
         hub_known = np.zeros(len(hours), bool)
     else:
-        hub_known = hours - _ns_td(HUB_BACK) >= hub_since_ns
+        hub_known = hours - _ns_td(HUB_REACH) >= hub_since_ns
     hub = np.zeros(0, dtype=np.int64) if hub_ns is None else hub_ns
     ones = np.ones(len(hub))
-    h15 = hub_known & (_count_before(hub, ones, hours, HUB_RECENT / timedelta(hours=1)) > 0)
-    h60 = hub_known & ~h15 & (_count_before(hub, ones, hours, HUB_BACK / timedelta(hours=1),
-                                            HUB_RECENT / timedelta(hours=1)) > 0)
+    hr_ = lambda td: td / timedelta(hours=1)  # noqa: E731
+    h15 = hub_known & (_count_before(hub, ones, hours, hr_(HUB_GAP + HUB_RECENT), hr_(HUB_GAP)) > 0)
+    h60 = hub_known & ~h15 & (_count_before(hub, ones, hours, hr_(HUB_REACH), hr_(HUB_GAP + HUB_RECENT)) > 0)
     cols = [b == 0, b == 1, b == 2, b == 3, (hr >= 3) & (hr < 8), (wd >= 5) & (hr < 12),
             (hr >= 18) | (hr < 3), wd == 0, (wd < 5) & ((hr == 15) | (hr == 16)), c1, c13 & ~c1, ~c6,
             h15, h60, ~hub_known]
@@ -275,9 +302,10 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     out = {"origin": origin, "window_end": origin + WINDOW, "hours_since": hours_since, "state_bucket": bucket,
            "local_hour": datetime.fromtimestamp(o_ns / 1e9, tz=LOCAL_TZ).hour, "n_messages": int(len(ts)),
            "features": {k: bool(v) for k, v in zip(FEATURES, x0)}}
+    out["fit"] = {"hub_window": HUB_WINDOW, "arm": "prior", "typing_log_covered": None}
     if not len(ts):
         p0 = PRIOR_POS / PRIOR_HOURS
-        return {**out, "p": p0, "p_state": p0, "p_baseline": p0}
+        return {**out, "p": p0, "p_state": p0, "p_baseline": p0, "p_no_hub": p0}
     # Fixed window, not "from the first message": live reads exactly LOOKBACK of messages, and the
     # replay must train on the same rows (review 2026-11-10).
     start = o_ns - int(LOOKBACK.total_seconds() * 1e9)
@@ -298,13 +326,25 @@ def forecast(messages: Sequence[datetime], origin: datetime,
         known = cov(hours - six, hours) >= COVERED_FRAC * six / 1e9
         origin_known = bool(cov(np.array([o_ns - six]), np.array([o_ns]))[0] >= COVERED_FRAC * six / 1e9)
     out["typing_log_covered"] = origin_known
+    out["fit"] = {**out["fit"], "arm": "state_fallback", "typing_log_covered": origin_known}
+    fallback = {"p": p_state, "p_state": p_state, "p_baseline": base, "p_no_hub": p_state}
     if not origin_known or y[known].sum() == 0:
-        return {**out, "p": p_state, "p_state": p_state, "p_baseline": base}
+        return {**out, **fallback}
     beta = fit_logit(X[known], y[known], w[known])
+    out["activity_ran"] = beta is not None  # every return above serves p_state as p (tick reads this)
     if beta is None:
-        return {**out, "p": p_state, "p_state": p_state, "p_baseline": base}
+        return {**out, **fallback}
     p = float(expit(beta[0] + x0 @ beta[1:]))
-    return {**out, "p": p, "p_state": p_state, "p_baseline": base}
+    # The no-Hub arm (#3945): the same rows, weights and priors, without the two Hub looking columns. When
+    # its own fit fails it reads None, never the served p: a copy would grade as a tie.
+    b2 = fit_logit(X[known][:, _NO_HUB], y[known], w[known], _PRIOR_MEAN[_NO_HUB], _PRIOR_STRENGTH[_NO_HUB])
+    p_no_hub = None if b2 is None else float(expit(b2[0] + x0[_NO_HUB] @ b2[1:]))
+    # Both arms' fitted coefficients, so a reader can see where the gap comes from (intercept and
+    # hub_unknown shift when the looking columns leave; Orion's review of #4099).
+    coef = lambda b, names: {"bias": round(float(b[0]), 4), **{k: round(float(v), 4) for k, v in zip(names, b[1:])}}  # noqa: E731
+    out["fit"] = {**out["fit"], "arm": "rules", "coef": coef(beta, FEATURES),
+                  "coef_no_hub": None if b2 is None else coef(b2, [f for f in FEATURES if f not in HUB_LOOKING])}
+    return {**out, "p": p, "p_state": p_state, "p_baseline": base, "p_no_hub": p_no_hub}
 
 
 def outcome(messages: Iterable[datetime], origin: datetime) -> tuple[bool, int]:
@@ -353,6 +393,69 @@ def _subset_verdict(rows: Sequence[dict]) -> dict:
     return out
 
 
+def _hub_on(r: dict) -> bool:
+    f = r.get("features") or {}
+    return bool(f.get("hub_lt15m") or f.get("hub_15_60m"))
+
+
+def mark_outreach(rows: Sequence[dict], outreach: Sequence[datetime]) -> list[dict]:
+    """Each row with ``outreach`` set: True when an unsolicited Orion message landed in
+    [origin - HUB_REACH, origin + WINDOW)."""
+    ts = np.array(sorted(_ns(t) for t in outreach), dtype=np.int64)
+    out = []
+    for r in rows:
+        lo, hi = _ns(r["origin"] - HUB_REACH), _ns(r["origin"] + WINDOW)
+        out.append({**r, "outreach": bool(np.searchsorted(ts, hi) - np.searchsorted(ts, lo))})
+    return out
+
+
+def hub_vs_no_hub(rows: Sequence[dict]) -> dict:
+    """The served p (with the hub inputs) against p_no_hub on the same settled hours.
+
+    Only rows that carry p_no_hub (issued after #3945, so all on the v2 Hub windows) count, and only
+    full local days (>= FULL_DAY_HOURS graded hours): a 2-hour deploy-day stub would otherwise weigh as
+    much as a full day. Subsets: all, cold, and hub_on (hours with a looking input on: where a real Hub
+    effect has to live; outside them the two arms differ only by refit). The gap is hub - no hub per
+    local day in nats (negative = the hub inputs help); prob_better = P(hub better). Gap and P appear
+    only from HUB_MIN_DAYS days, with a message hour and HUB_MIN_ON_HOURS hub-on hours: a silent Hub
+    sensor makes both arms converge and P drift to 0.5 for a reason that is not predictive value.
+    n_tied counts hours where the two arms are equal by construction (state fallback); gap_untied is the
+    same read without them, so their dilution shows. Each subset needs its own HUB_MIN_DAYS full days.
+    no_outreach drops outreach-exposed hours (mark_outreach); it is absent when rows were not marked.
+    Pre-registered (spec): only ``all`` carries the bar; cold, hub_on and no_outreach are descriptive."""
+    paired = [r for r in rows if r.get("p_no_hub") is not None]
+    per_day: dict = {}
+    for r in paired:
+        per_day.setdefault(r["origin"].astimezone(LOCAL_TZ).date(), []).append(r)
+    full = [r for d, rs in per_day.items() if len(rs) >= FULL_DAY_HOURS for r in rs]
+    n_on_all = sum(1 for r in full if _hub_on(r))
+    per_day_full = {d for d, rs in per_day.items() if len(rs) >= FULL_DAY_HOURS}
+    marked = any("outreach" in r for r in full)
+
+    def one(sub):
+        hub, nohub = _day_means(sub, "p"), _day_means(sub, "p_no_hub")
+        days = sorted(hub)
+        ll = lambda key: float(np.mean([log_loss(r[key], r["happened"], P_CLIP) for r in sub])) if sub else None  # noqa: E731
+        out = {"n_hours": len(sub), "n_days": len(days), "n_hours_with_message": sum(1 for r in sub if r["happened"]),
+               "n_hours_hub_on": sum(1 for r in sub if _hub_on(r)), "n_tied": sum(1 for r in sub if r["p"] == r["p_no_hub"]),
+               "n_hours_outreach": sum(1 for r in sub if r.get("outreach")),
+               "first_origin": min(r["origin"] for r in sub) if sub else None,
+               "log_loss": {"hub": ll("p"), "no_hub": ll("p_no_hub")},
+               "gap_per_day": None, "gap_se": None, "prob_better": None, "gap_untied": None}
+        if len(days) >= HUB_MIN_DAYS and out["n_hours_with_message"] and n_on_all >= HUB_MIN_ON_HOURS:
+            out.update(_gap(np.array([hub[d] for d in days]), np.array([nohub[d] for d in days])))
+            untied = [r for r in sub if r["p"] != r["p_no_hub"]]
+            uh, un = _day_means(untied, "p"), _day_means(untied, "p_no_hub")
+            ud = sorted(uh)
+            out["gap_untied"] = _gap(np.array([uh[d] for d in ud]), np.array([un[d] for d in ud])) if len(ud) >= 2 else None
+        return out
+
+    return {"n_partial_days_dropped": len(per_day) - len(per_day_full), "hub_window": HUB_WINDOW,
+            "all": one(full), "cold": one([r for r in full if r["state_bucket"] >= COLD_BUCKET]),
+            "hub_on": one([r for r in full if _hub_on(r)]),
+            "no_outreach": one([r for r in full if not r.get("outreach")]) if marked else None}
+
+
 def calibration(rows: Sequence[dict], key: str = "p") -> list[dict]:
     """The grader's binary bins (orion.prediction.grading.calibration) on this forecast's own edges, in
     the shape the live grade has always shown."""
@@ -371,6 +474,7 @@ def verdict(rows: Iterable[dict]) -> dict:
     rows = [r for r in rows if r.get("happened") is not None]
     out = {"all": _subset_verdict(rows), "cold": _subset_verdict([r for r in rows if r["state_bucket"] >= COLD_BUCKET])}
     out["calibration"] = calibration(rows)
+    out["hub_vs_no_hub"] = hub_vs_no_hub(rows)
     # Always the model that carries Juniper's rules (2026-11-10: "why are you going for perfection?").
     # State and base stay as reported comparisons; they do not veto it.
     out["served"] = MODEL
@@ -394,7 +498,9 @@ class Reachable:
         self.last_pass: dict = {}
 
     def _verdict(self, now: datetime) -> dict:
-        return verdict(self.store.reachable_rows(now - timedelta(days=VERDICT_DAYS), settled_only=True))
+        since = now - timedelta(days=VERDICT_DAYS)
+        rows = self.store.reachable_rows(since, settled_only=True)
+        return verdict(mark_outreach(rows, self.store.orion_outreach_times(since - HUB_REACH, now)))
 
     def tick(self, now: datetime | None = None) -> dict:
         now = now or datetime.now(timezone.utc)
@@ -404,9 +510,11 @@ class Reachable:
             msgs = self.store.juniper_messages(origin - LOOKBACK, origin)
             typed = self.store.juniper_claude_typed(origin - LOOKBACK, origin)
             coverage = self.store.juniper_typing_coverage(origin - LOOKBACK - timedelta(hours=6), origin)
-            hub = self.store.juniper_hub_minutes(origin - LOOKBACK - HUB_BACK, origin)
+            hub = self.store.juniper_hub_minutes(origin - LOOKBACK - HUB_REACH, origin)
             f = forecast(msgs, origin, typed, coverage, hub, self.store.juniper_hub_since())
-            served = self._verdict(now)["served"]
+            # The row says which model's p it holds: when the activity model did not run (no messages, origin
+            # uncovered, no known message hour, or the fit failed), p is the state model's and served says so.
+            served = self._verdict(now)["served"] if f.get("activity_ran") else STATE_MODEL
             row = {**f, "forecast_id": f"reachable:{origin.strftime('%Y-%m-%dT%H')}", "issued_at": now,
                    "model": MODEL, "served": served, "settled_at": None, "happened": None, "n_in_window": None}
             issued = self.store.insert_reachable(row)

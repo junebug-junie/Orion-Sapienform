@@ -589,18 +589,14 @@ def split_citing_ref(citing_ref: str) -> tuple[str, str | None]:
     return (run_ref, seed or None) if sep else (run_ref, None)
 
 
-# Every mark of a code-expanded cite (one the reader's model did not name one by one). A new kind of code-written
-# cite (for example #4097's arc cites, "|arc:") adds its mark HERE, so every model-only reader below excludes it too.
-CODE_CITE_MARKS: tuple[str, ...] = (SEED_CITE_MARK,)
-
-
 def sql_not_seed_cite(column: str) -> str:
     """SQL condition: the experience_use row in ``column`` (its citing_ref) is not a code-written seed cite."""
     return f"position('{SEED_CITE_MARK}' IN {column}) = 0"
 
 
 def sql_model_cite(column: str) -> str:
-    """SQL condition: the citing_ref in ``column`` carries none of CODE_CITE_MARKS (the reader's model made the cite)."""
+    """SQL condition: the citing_ref in ``column`` carries none of CODE_CITE_MARKS (no code-expanded cite: neither a
+    reverie seed cite nor a stance arc cite). CODE_CITE_MARKS is defined after ARC_CITE_MARK, below."""
     return " AND ".join(f"position('{m}' IN {column}) = 0" for m in CODE_CITE_MARKS)
 
 
@@ -685,6 +681,86 @@ class ExperienceUseResultV1(_Forbid):
     rejected_over_cap: list[str] = Field(default_factory=list)
 
 
+# --- Chat stance arc cites -> experience_use (integration patch 7d) ------------------------------
+# Spec: docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md. The chat stance shows the
+# model up to 7 arcs of Orion's day and keeps only the arc cites it showed (thought_decision.day_citations). orion-thought
+# posts those to orion-durable-runs POST /temporal-self/arcs/use: one closed experience_shown row (the events behind
+# the SHOWN arcs) and one experience_use row per event behind a CITED arc (at most ARC_USE_MAX_EVENTS, round robin
+# across cited arcs, newest first). HTTP only, no bus channel.
+
+ARC_USE_MAX_EVENTS = 12  # expansion cap per decision: lost nothing on the 2026-11-16 replay week (6 lost 6 acts)
+ARC_USE_MAX_ARCS = 16  # the cue shows at most 7 arcs (60-day max); 16 is a safety bound, not a cap that bites
+# The two markers readers branch on (pinned by orion/temporal_self/tests/test_arc_use.py against every SQL that uses
+# them): an arc read's run ref starts with ARC_RUN_REF_PREFIX, and an arc use's citing_ref holds ARC_CITE_MARK.
+ARC_RUN_REF_PREFIX = "thought_decision:"
+ARC_CITE_MARK = "|arc:"
+# Every mark of a code-expanded cite (one a reader's model did not name one by one): reverie's seed cites (#4090) and the
+# chat stance's arc-spread cites (#4097). A new kind adds its mark HERE; sql_model_cite (Prime hunger, output_used)
+# then excludes it too. The coverage rate keeps arc cites (#4097) and leaves out seed cites; one rule for both is #4186.
+CODE_CITE_MARKS: tuple[str, ...] = (SEED_CITE_MARK, ARC_CITE_MARK)
+
+
+def _bare_arc_id(value: Any) -> str:
+    s = str(value or "").strip()
+    return s[4:] if s.startswith("arc:") else s
+
+
+class ArcCitesV1(_Forbid):
+    """One stance decision's arc read (``shown_arc_ids``) and its gated arc cites (``cited_arc_ids``, each one
+    shown). Ids are bare or ``arc:<id>``. ``reader_run_ref`` is ``thought_decision:<correlation_id>``.
+
+    The stance runs on every unified turn, not only Juniper's chat: a reading, a curiosity run, a PR field note, a
+    reminiscence. ``turn_workflow`` is the turn's own label (Hub's ``turn_workflow_label``, the one written to
+    harness_turn_trace.workflow); the server maps it to the citing organ (orion.temporal_self.now.stance_reader_organ)."""
+
+    turn_workflow: str = Field(min_length=1, max_length=120)
+    # The decision's ref. The prefix is how the coverage report tells an arc read from a now read (NOW_READS_SQL).
+    reader_run_ref: str = Field(min_length=18, max_length=200, pattern=r"^thought_decision:\S+$")
+    shown_arc_ids: list[str] = Field(min_length=1, max_length=ARC_USE_MAX_ARCS)
+    cited_arc_ids: list[str] = Field(default_factory=list, max_length=ARC_USE_MAX_ARCS)
+
+    @field_validator("shown_arc_ids", "cited_arc_ids", mode="before")
+    @classmethod
+    def _bare_ids(cls, v: Any) -> Any:
+        if not isinstance(v, list):
+            return v
+        out: list[str] = []
+        for x in v:
+            a = _bare_arc_id(x)
+            if a and a not in out:
+                out.append(a)
+        return out
+
+    @model_validator(mode="after")
+    def _cited_were_shown(self) -> "ArcCitesV1":
+        unshown = [a for a in self.cited_arc_ids if a not in self.shown_arc_ids]
+        if unshown:
+            raise ValueError(f"cited arcs that were not shown: {unshown}")
+        return self
+
+
+class ArcUseResultV1(_Forbid):
+    """What ``POST /temporal-self/arcs/use`` stored. Each use's ``citing_ref`` is ``<reader_run_ref>|arc:<id>``, the
+    arc it came through. ``arcs_without_events``: cited arcs no ``temporal_self_event`` row stands behind (binding and
+    attention arcs). ``rejected_over_cap``: events past ARC_USE_MAX_EVENTS, counted and dropped. ``stored`` false: the
+    shown arcs held no experience, so nothing was written (no empty "read, cited nothing" row).
+
+    What an arc use means, and what it does not: the stance named an arc it was shown (the citation gate checked the
+    id), and the experiences behind that arc are credited. It is NOT evidence that the reply depended on each of
+    those (up to 12) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
+    arc X sits in". Readers that need attention to one experience ignore arc uses (Prime hunger, output_used; #4120)."""
+
+    schema_version: Literal["temporal_self.arc_use.v1"] = "temporal_self.arc_use.v1"
+    shown_id: str
+    citing_organ: str
+    stored: bool = True
+    shown_events: int = 0
+    uses: list[ExperienceUseRowV1] = Field(default_factory=list, max_length=ARC_USE_MAX_EVENTS)
+    arcs_without_events: list[str] = Field(default_factory=list)
+    rejected_not_shown: list[str] = Field(default_factory=list)
+    rejected_over_cap: list[str] = Field(default_factory=list)
+
+
 class OrganUseV1(_Forbid):
     organ: str
     experiences: int = 0
@@ -728,11 +804,6 @@ class HungerSurpriseV1(_Forbid):
     label: str = Field(default="", max_length=NOW_LABEL_MAX)
     occurred_at: AwareDatetime
     surprise_nats: float = Field(ge=0.0)
-    # Deploy bridge, one release (removed in Patch B, #4103): the orion-mind before B0 requires both, so B0's
-    # durable-runs still sends them (the bar, and n = 0: "too little history", which that mind never wakes on).
-    # Nothing in B0 reads them.
-    source_p90: float | None = Field(default=None, ge=0.0)
-    source_n: int | None = Field(default=None, ge=0)
 
 
 class HungerJuniperV1(_Forbid):

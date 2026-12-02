@@ -6,8 +6,9 @@ from datetime import datetime, timedelta, timezone
 from orion.memory.pages.fold import PageSource, juniper_words
 from orion.memory.pages.guard import (
     ANCHOR_FIRST, ANCHOR_REVIEWED, EPOCH, FLAG_CITE_LOSS, FLAG_CLAIMS_MISSING, FLAG_LARGE_REWRITE,
-    FLAG_QUOTE_NOT_HERS, FLAG_QUOTE_RELEASED, FLAG_STEADY_SHRINK, PageVersion, RecordState, Veto, corrections_between, guard_report,
-    page_refs, page_sentences, pin_check, pin_note, pins_for, rolling_anchor,
+    FLAG_QUOTE_NOT_HERS, FLAG_QUOTE_RELEASED, FLAG_STEADY_SHRINK, PageVersion, RecordState, Veto, corrections_between,
+    guard_report, page_refs, page_sentences, pin_check, pin_note, pins_for, rolling_anchor, veto_check, veto_note,
+    veto_retry_note,
 )
 from orion.memory.pages.guard_sql import (
     episode_ids, error_kinds, guard_row, ids_by_kind, prompt_quotes_from_rows, records_from_rows, with_prompt_quotes,
@@ -300,6 +301,72 @@ def test_only_uuid_ids_are_queried_for_uuid_kinds():
     assert records_from_rows(refs, [])["episode_memory:m1"].gone_at == EPOCH
 
 
+
+# --------------------------------------------------------------------------- vetoes (#3588)
+
+DOG_VETO = Veto(created_at=T0, refs=("episode_memory:m1",), claim="Biscuit is her dog, a small terrier who naps in the sun.")
+
+
+def test_a_vetoed_claim_cannot_come_back_through_another_record():
+    again = [S_PRON, "Biscuit is her dog, a small terrier who naps in the sun [episode_memory:m9]."] + FULL[2:]
+    check = veto_check(" ".join(again), [DOG_VETO])
+    assert check.claims == [0] and not check.ok
+    assert veto_check(" ".join([S_PRON] + FULL[2:]), [DOG_VETO]).ok
+
+
+def test_a_claim_veto_ignores_her_quoted_words_and_a_quote_veto_catches_them():
+    claim = Veto(created_at=T0, refs=("episode_memory:m4",), claim='She once told me "the garden is where I think best".')
+    kept_quote = 'Juniper says "the garden is where I think best" about her mornings outside [episode_memory:m4].'
+    assert veto_check(kept_quote, [claim]).ok                       # her words stay; Orion's framing changed
+    quote = Veto(created_at=T0, quote="the garden is where I think best", claim=S_QUOTE)
+    assert veto_check(kept_quote, [quote]).quotes == [0]
+
+
+def test_veto_note_lists_claims_and_quotes_and_the_retry_names_only_a_count():
+    note = veto_note([DOG_VETO, Veto(created_at=T0, quote="the garden is where I think best", claim="x")])
+    assert "Biscuit is her dog" in note and '"the garden is where I think best"' in note
+    assert veto_note([]) is None
+    assert "2 thing(s)" in veto_retry_note(2) and "Biscuit" not in veto_retry_note(2)
+
+
+
+def test_a_claim_veto_on_an_almost_all_quote_sentence_never_blocks_the_fold():
+    claim = Veto(created_at=T0, refs=("episode_memory:m4",), claim='Juniper says "the garden is where I think best".')
+    again = 'Juniper says "the garden is where I think best" [episode_memory:m4].'
+    assert veto_check(again, [claim]).ok                            # her pinned quote must be able to stay
+    assert pins_for(" ".join(FULL), [QUOTE_SOURCE], [claim]).pinned == ["the garden is where I think best"]
+    assert '"..."' in veto_note([claim]) and "the garden" not in veto_note([claim])
+
+
+def test_a_quote_veto_inside_a_longer_pinned_quote_releases_the_pin():
+    page = 'She said "the garden is where I think best every spring" [episode_memory:m4].'
+    veto = Veto(created_at=T0, quote="the garden is where I think best", claim="x")
+    pins = pins_for(page, [src("episode_memory:m4", "She said the garden is where I think best every spring.")], [veto])
+    assert pins.pinned == [] and pins.vetoed == ["the garden is where I think best every spring"]
+
+
+def test_a_corrected_fact_is_not_the_vetoed_claim_and_short_claims_match_only_exactly():
+    town = Veto(created_at=T0, claim="Juniper lives in Millbrook, Vermont.")
+    assert veto_check("Juniper lives in Burlington, Vermont [person_fact:f9].", [town]).ok
+    assert not veto_check("Juniper still lives in Millbrook, Vermont [person_fact:f9].", [town]).ok
+    kind = Veto(created_at=T0, claim="She is kind.")
+    assert veto_check("She is kind to every dog she meets [episode_memory:m1].", [kind]).ok
+    assert not veto_check("She is kind [episode_memory:m1].", [kind]).ok
+
+
+
+def test_second_review_edges_empty_claim_short_quote_possessive_and_review_strictness():
+    quote_only = 'Juniper says "the garden is where I think best" [episode_memory:m4].'
+    assert veto_check(quote_only, [Veto(created_at=T0, claim="")]).ok                      # empty claim never gates
+    short_quote = Veto(created_at=T0, claim='She calls it "home".')                         # a 1-word quote is never pinned
+    assert not veto_check('She calls it "home" [episode_memory:m1].', [short_quote]).ok
+    poss = Veto(created_at=T0, claim="Juniper's dog Biscuit naps in the sun.")
+    assert not veto_check("Biscuit naps in the sun on the porch [episode_memory:m1].", [poss]).ok
+    q = Veto(created_at=T0, claim='Juniper says "the garden is where I think best".')
+    assert veto_check(quote_only, [q]).ok                                                   # the fold may keep it
+    assert not veto_check(quote_only, [q], review=True).ok                                  # but it is not an anchor
+
+
 def test_a_hard_deleted_cited_record_explains_the_loss_and_is_not_cite_loss():
     # Q8: a looked-up ref with no row is gone since EPOCH (records_from_rows), never "servable because unknown".
     dropped = [s for s in FULL if s is not S_BIKE]
@@ -339,6 +406,12 @@ def test_record_rows_carry_supersede():
     out = records_from_rows(["episode_memory:m1"], [{"ref": "episode_memory:m1", "text": "t", "created_at": T0,
                                                      "gone_at": None, "corrects": True}])
     assert out["episode_memory:m1"].corrects
+
+
+def test_the_same_vetoed_claim_on_several_versions_is_one_prompt_line():
+    # Orion's review of #4112 (Q10): vetoes stack per version; the prompt does not.
+    twice = [DOG_VETO, Veto(created_at=T0 + timedelta(days=1), refs=("episode_memory:m1",), claim=DOG_VETO.claim)]
+    assert veto_note(twice).count("Biscuit is her dog") == 1
 
 
 def test_an_over_cap_quote_flags_only_on_the_fold_it_leaves():
@@ -400,3 +473,44 @@ def test_a_review_after_the_previous_fold_marks_the_anchor_as_moved():
                         reviewed_at=hist[-1].created_at + timedelta(hours=2), previous_reviewed_version=2)
     assert back.anchor_moved                                              # v2 -> v1: moved back
     assert not guard_report(CID, v(4, FULL[:4]), hist).anchor_moved     # first-version anchor never "moves"
+
+
+def test_a_quote_veto_gates_only_quoted_occurrences():
+    # Orion's #4112 review, round 2 (Q1): the same words in ordinary prose are not her quote.
+    veto = Veto(created_at=T0, quote="the front door")
+    prose = "The delivery van blocked the front door all afternoon [episode_memory:m1]."
+    assert veto_check(prose, [veto]).ok
+    quoted = 'She said "the front door" sticks in winter [episode_memory:m1].'
+    assert veto_check(quoted, [veto]).quotes == [0]
+    assert veto_check(quoted, [Veto(created_at=T0, quote="front door")]).ok       # under PIN_MIN_WORDS: never gates
+
+
+def test_drop_vetoed_removes_only_the_vetoed_sentences_word_for_word():
+    from orion.memory.pages.guard import drop_vetoed
+
+    page = ('Juniper uses she/her [person_fact:f1]. Biscuit is her small brown dog who naps daily [episode_memory:m1]. '
+            'She said "the garden is where I think best". [episode_memory:m4] She rides to the lake [episode_memory:m5].'
+            "\nShe drinks mint tea every morning [episode_memory:m2].")
+    claim = Veto(created_at=T0, claim="Biscuit is her small brown dog who naps daily.", refs=("episode_memory:m1",))
+    new, n = drop_vetoed(page, [claim])
+    assert n == 1 and veto_check(new, [claim]).ok
+    before = [(s.text, s.refs) for s in page_sentences(page)]
+    assert [(s.text, s.refs) for s in page_sentences(new)] == [before[0], before[2], before[3], before[4]]
+    quote = Veto(created_at=T0, quote="the garden is where I think best")
+    new, n = drop_vetoed(page, [quote])
+    after = [(s.text, s.refs) for s in page_sentences(new)]
+    assert n == 1 and after == [before[0], before[1], before[3], before[4]]   # its after-the-period cite left with it
+    assert drop_vetoed(page, []) == (page, 0)
+
+
+def test_drop_vetoed_keeps_a_cite_that_opens_a_line():
+    # Round-3 code review: a cite at the start of a line belongs to its own sentence and must survive.
+    from orion.memory.pages.guard import drop_vetoed
+
+    page = ("[episode_memory:a] Juniper likes tea. Biscuit is her small brown dog who naps daily [episode_memory:b]. "
+            "[episode_memory:c] She walks daily.")
+    claim = Veto(created_at=T0, claim="Biscuit is her small brown dog who naps daily.", refs=("episode_memory:b",))
+    new, n = drop_vetoed(page, [claim])
+    before = [(s.text, s.refs) for s in page_sentences(page)]
+    assert n == 1 and [(s.text, s.refs) for s in page_sentences(new)] == [before[0], before[2]]
+    assert before[0][1] == ["episode_memory:a"]

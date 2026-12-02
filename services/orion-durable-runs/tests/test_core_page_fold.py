@@ -40,11 +40,13 @@ def settings(**kw):
 
 class FakePool:
     def __init__(self, *, current=None, newest=NOW - timedelta(hours=2), top=0, history=None, reviewed=None,
-                 records=None, guard_fails=False, review_table=True, attempts_today=0, attempt_table=True,
-                 evidence=None):
+                 records=None, guard_fails=False, review_table=True, vetoes=None, veto_table=True,
+                 attempts_today=0, attempt_table=True, evidence=None):
         self.current, self.newest, self.top = current, newest, top
         self.history = history if history is not None else ([current] if current else [])
         self.reviewed, self.records, self.guard_fails, self.review_table = reviewed, records or [], guard_fails, review_table
+        self.vetoes, self.veto_table = vetoes or [], veto_table
+        self.last_attempt_before = None
         self.guard_rows: list[dict] = []
         self.attempt_rows: list[dict] = []
         self.attempts_today, self.attempt_table = attempts_today, attempt_table
@@ -72,14 +74,33 @@ class FakePool:
                 pool.rollbacks += 1
 
             async def execute(self, sql, params=None):
+                if "FROM memory_page_veto" in sql:
+                    if not pool.veto_table:
+                        from psycopg.errors import UndefinedTable
+
+                        raise UndefinedTable('relation "memory_page_veto" does not exist')
+                    if "veto_newest" in sql:   # greatest(created_at, coalesce(revoked_at, created_at)), all rows
+                        times = [max(v["created_at"], v.get("revoked_at") or v["created_at"]) for v in pool.vetoes]
+                        return Cur([{"veto_newest": max(times, default=None)}])
+                    return Cur([v for v in pool.vetoes if not v.get("revoked_at")])
                 if "INSERT INTO memory_page_fold_guard" in sql:
                     pool.guard_rows.append(dict(params))
                     return Cur([])
                 if "to_regclass" in sql:
-                    return Cur([{"ok": pool.veto_valve}])
+                    return Cur([{"ok": pool.veto_valve and pool.veto_table}])
                 if "INSERT INTO memory_page_fold_tick" in sql:
                     pool.tick_rows.append(dict(params))
                     return Cur([])
+                if "last_attempt" in sql:
+                    if not pool.attempt_table:
+                        from psycopg.errors import UndefinedTable
+
+                        raise UndefinedTable('relation "memory_page_fold_attempt" does not exist')
+                    return Cur([{"last_attempt": pool.last_attempt_before}])
+                if "vetoed_claim_returned" in sql:   # VETO_REFUSED_TODAY_SQL, from the stored attempt rows
+                    kinds = {"vetoed_claim_returned", "vetoed_quote_returned"}
+                    return Cur([{"n": sum(1 for r in pool.attempt_rows if kinds & set(r["error_kinds"])
+                                          and r["local_date"] == params["day"])}])
                 if "memory_page_fold_attempt" in sql:
                     if not pool.attempt_table:
                         from psycopg.errors import UndefinedTable
@@ -427,6 +448,8 @@ class OriginPool:
                     return Cur([{"v": pool.top}])
                 if "FROM self_concept_history" in sql:
                     return Cur([])
+                if "FROM memory_page_veto" in sql:
+                    return Cur([])
                 raise AssertionError(sql)
 
         yield Conn()
@@ -683,6 +706,51 @@ def test_a_dry_run_reports_flags_and_writes_no_guard_row():
     assert result.decision == "would_write" and result.guard is not None and pool.guard_rows == []
 
 
+
+# --------------------------------------------------------------------------- vetoes (#3588)
+
+DOG_VETO_ROW = {"created_at": OLD, "refs": ["episode_memory:m-biscuit"], "quote": None, "claim": "Our Biscuit is a dog."}
+
+
+def test_a_fold_that_says_a_vetoed_claim_again_is_rejected_and_the_prompt_names_it():
+    pool = FakePool(vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool)                                   # GOOD still says "Our Biscuit is a dog [S3]."
+    result = h.tick()
+    assert result.decision == "rejected" and h.published == [] and result.vetoes == 1
+    assert result.errors == ["vetoed_claim_returned: 1"]
+    assert "Juniper vetoed these claims" in h.calls[0] and "- Our Biscuit is a dog." in h.calls[0]
+    h.folder._folded_on = None
+    h.tick()
+    assert "said 1 thing(s) Juniper vetoed" in h.calls[1]
+
+
+def test_a_fold_that_honors_the_veto_is_published():
+    honest = "Juniper uses she/her [S1]. She lives in Millbrook, Vermont [S2]. Juniper told me Biscuit naps a lot [S3]."
+    h = Harness(pool=FakePool(vetoes=[DOG_VETO_ROW]), answer=honest)
+    assert h.tick().decision == "folded"
+
+
+def test_no_veto_table_yet_means_no_vetoes():
+    pool = FakePool(veto_table=False)
+    h = Harness(pool=pool)
+    result = h.tick()
+    assert result.decision == "folded" and result.vetoes == 0 and "vetoed" not in h.calls[0]
+    # A half deploy is visible (Orion #4112 round 3, Q5): the attempt row says the veto table is missing.
+    assert result.veto_table_missing and "veto_table_missing" in pool.attempt_rows[-1]["error_kinds"]
+
+
+
+def test_a_claim_veto_on_her_quote_sentence_does_not_block_the_fold_that_keeps_her_pinned_words(monkeypatch):
+    _with_quote_source(monkeypatch)
+    veto = {"created_at": OLD, "refs": [f"episode_memory:{QUOTE_ID}"], "quote": None,
+            "claim": 'She says "the garden is where I think best".'}
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3, vetoes=[veto])
+    h = Harness(pool=pool, answer=WITH_QUOTE)            # keeps the pinned quote, framing unchanged
+    result = h.tick()
+    assert result.decision == "folded" and result.pinned_quotes == 1
+    assert 'She says "..."' in h.calls[0]                 # the veto line hides her words; the pin line keeps them
+
+
 # --------------------------------------------------------------------------- Orion's review of #4105
 
 
@@ -836,6 +904,31 @@ def test_her_quote_written_without_quotation_marks_is_rejected(monkeypatch):
     assert result.decision == "rejected" and result.errors == ["dropped_pinned_quote: 1 of 1"]
 
 
+def test_a_fresh_veto_is_a_change_the_fold_answers():
+    # Orion's review of #4112 (Q2): a veto alone must not wait for an unrelated record to change.
+    current = {"version": 2, "content": "Page [person_fact:f-pron].", "created_at": OLD}
+    quiet = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2)
+    assert Harness(pool=quiet).tick().decision == "no_new_sources"
+    veto = {**DOG_VETO_ROW, "created_at": OLD + timedelta(hours=1)}
+    after = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2, vetoes=[veto])
+    result = Harness(pool=after).tick()
+    assert result.decision == "rejected" and result.errors == ["vetoed_claim_returned: 1"]   # GOOD says it again
+    # Undoing an old veto is a change too: the claim may come back.
+    undone = {**DOG_VETO_ROW, "created_at": OLD - timedelta(hours=2), "revoked_at": OLD + timedelta(hours=1)}
+    pool = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2, vetoes=[undone])
+    assert Harness(pool=pool).tick().decision == "folded"
+
+
+def test_a_veto_gets_one_night_of_tries_not_every_night():
+    # Review finding: a claim the model keeps saying must not spend every night's attempts forever.
+    current = {"version": 2, "content": "Page [person_fact:f-pron].", "created_at": OLD}
+    veto = {**DOG_VETO_ROW, "created_at": OLD + timedelta(hours=1)}
+    pool = FakePool(current=current, newest=OLD - timedelta(hours=1), top=2, vetoes=[veto])
+    pool.last_attempt_before = OLD + timedelta(hours=2)        # an earlier night already tried with this veto
+    h = Harness(pool=pool)
+    assert h.tick().decision == "no_new_sources" and h.calls == []
+
+
 def test_a_tick_that_raises_before_an_attempt_still_leaves_a_heartbeat():
     pool = FakePool()
     h = Harness(pool=pool)
@@ -880,20 +973,71 @@ def test_the_tick_upsert_conflicts_on_the_tables_primary_key():
     assert [c.strip() for c in pk.split(",")] == [c.strip() for c in target.split(",")]
 
 
-def test_a_pin_with_no_veto_table_is_stamped_on_attempt_and_tick_rows_until_the_table_exists():
-    # Orion #4105 round 3, Q1: the pin running with no per-quote valve is visible in the rows.
-    pool = FakePool()
-    pool.veto_valve = False
+VETOED_PAGE = {"version": 3, "created_at": OLD,
+               "content": "Juniper uses she/her [person_fact:f-pron]. Our Biscuit is a dog [episode_memory:m-biscuit]. "
+                          "She lives in Millbrook, Vermont [episode_memory:m-town]."}
+
+
+def test_a_refused_veto_night_ships_the_live_page_without_the_vetoed_sentence():
+    # #4157 / Orion #4112 round 3, Q1: every try refused for the veto -> no model call, the vetoed
+    # sentence dropped from the live page, every other sentence word for word, recorded with a reason.
+    pool = FakePool(current=VETOED_PAGE, top=3, vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool)                                   # GOOD keeps saying "Our Biscuit is a dog"
+    assert [h.tick().decision for _ in range(3)] == ["rejected"] * 3
+    calls = len(h.calls)
+    result = h.tick()
+    assert result.decision == "veto_fallback" and result.veto_fallback_dropped == 1 and len(h.calls) == calls
+    row = h.published[-1][2]
+    assert row.version == 4 and row.content == ("Juniper uses she/her [person_fact:f-pron]. "
+                                                "She lives in Millbrook, Vermont [episode_memory:m-town].")
+    assert pool.attempt_rows[-1]["decision"] == "veto_fallback" and pool.attempt_rows[-1]["error_kinds"] == ["veto_fallback"]
+    assert pool.attempt_rows[-1]["version"] == 4
+    assert __import__("json").loads(pool.guard_rows[-1]["detail"])["veto_fallback"] == 1
+    assert h.tick().decision == "done_today"                 # once a day
+
+
+def test_the_veto_fallback_never_runs_without_a_refused_veto_night():
+    pool = FakePool(current=VETOED_PAGE, top=3, vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool, fail_llm=True)                    # three llm failures: not a veto refusal
+    assert [h.tick().decision for _ in range(3)] == ["llm_failed"] * 3
+    assert h.tick().decision == "attempts_spent" and h.published == []
+
+
+def test_the_veto_fallback_refuses_to_leave_an_empty_page():
+    only = {**VETOED_PAGE, "content": "Our Biscuit is a dog [episode_memory:m-biscuit]."}
+    pool = FakePool(current=only, top=3, vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool)
+    for _ in range(3):
+        h.tick()
+    result = h.tick()
+    assert result.decision == "veto_fallback_blocked" and result.errors == ["veto_fallback_empty: 1"]
+    assert h.published == [] and pool.attempt_rows[-1]["decision"] == "veto_fallback_blocked"
+    assert h.tick().decision == "attempts_spent"             # tried once today, not every tick
+
+
+def test_the_veto_fallback_never_runs_in_a_dry_run():
+    pool = FakePool(current=VETOED_PAGE, top=3, vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool)
+    for _ in range(3):
+        h.tick()
+    assert h.tick(dry_run=True).decision == "attempts_spent" and h.published == []
+    assert h.tick().decision == "veto_fallback"
+
+
+def test_a_missing_veto_table_is_one_kind_on_attempt_and_tick_rows_until_it_exists():
+    # Orion #4105 round 3, Q1, reconciled on #4112: the half deploy reads veto_table_missing once (the veto
+    # read and the table check agree), on attempt and tick rows, and stops once the table exists.
+    pool = FakePool(veto_table=False)
     Harness(pool=pool).tick()
-    assert "pinned_without_veto_valve" in pool.attempt_rows[-1]["error_kinds"]
-    assert pool.tick_rows[-1]["notes"] == ["pinned_without_veto_valve"]
-    pool.veto_valve = True                                  # #4112's migration applied
-    Harness(pool=pool, now=NOW.replace(hour=20)).tick()    # a later tick, outside the window
+    kinds = pool.attempt_rows[-1]["error_kinds"]
+    assert kinds.count("veto_table_missing") == 1 and "pinned_without_veto_valve" not in kinds
+    assert pool.tick_rows[-1]["notes"] == ["veto_table_missing"]
+    pool.veto_table = True
+    Harness(pool=pool, now=NOW.replace(hour=20)).tick()
     assert pool.tick_rows[-1]["notes"] == []
-    off = FakePool()
-    off.veto_valve = False
-    Harness(pool=off, core_page_pin_quotes=False).tick()   # no pin, nothing to stamp
-    assert off.tick_rows[-1]["notes"] == [] and "pinned_without_veto_valve" not in off.attempt_rows[-1]["error_kinds"]
+    off = FakePool(veto_table=False)
+    Harness(pool=off, now=NOW.replace(hour=20), core_page_pin_quotes=False).tick()
+    assert off.tick_rows[-1]["notes"] == ["veto_table_missing"]       # vetoes matter with the pin off too
 
 
 def test_not_started_writes_one_row_per_page_per_denver_day_with_the_reason():

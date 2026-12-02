@@ -291,11 +291,12 @@ def pins_for(previous: str | None, sources: Iterable[PinSource], vetoes: Sequenc
     the quote is released."""
     out = PinCheck()
     srcs = [s for s in sources if s.text]
-    quote_vetoes = [_norm(v.quote) for v in vetoes if v.quote]
+    quote_vetoes = [v.quote for v in vetoes if v.quote]
     words = 0
     for quote in pinned_quotes(previous or ""):
         size = len(_norm(quote).split())
-        if _norm(quote) in quote_vetoes:
+        # A pinned quote that holds a vetoed quote is released too: keeping it would keep the vetoed words.
+        if any(_holds(quote, q) for q in quote_vetoes):
             out.vetoed.append(quote)
         elif not any(_holds(s.text, quote) for s in srcs):
             # Her verified words are always inside their record's text, and check_page refuses a quote its
@@ -354,6 +355,149 @@ def pin_note(pins: PinCheck, *, fallback: bool = False) -> str | None:
             "writes it without the quotation marks, is thrown away.")
 
 
+# --------------------------------------------------------------------------- vetoes (the second gate)
+
+
+# Names every sentence of a page is about: they say nothing about which claim it is.
+_SUBJECT_NAMES = frozenset({"juniper", "orion"})
+# A vetoed claim counts as said again when one new sentence holds this share of its words (outside
+# quotes, names left out), and at least VETO_MIN_WORDS of them. Strict enough that a corrected fact
+# ("lives in <new town>") is not the vetoed one; rewording past it is possible, and the prompt asks too.
+VETO_SHARE = 0.75
+VETO_MIN_WORDS = 2
+
+
+def _outside_quotes(text: str) -> str:
+    for span in quoted_spans(text):
+        text = text.replace(span, " ")
+    return text
+
+
+def _claim_words(text: str) -> set[str]:
+    """Content words of a sentence outside its quotes, names (and "Juniper's") left out: a claim veto
+    is about Orion's framing, and Juniper's quoted words stay pinned through it (spec amendment
+    2026-11-18)."""
+    words = {w[:-2] if w.endswith("'s") else w for w in _content_words(_outside_quotes(text))}
+    return words - _SUBJECT_NAMES
+
+
+def veto_gates(v: Veto) -> bool:
+    """Can the fold check this veto? A claim veto on a sentence that is almost only Juniper's quote
+    (fewer than VETO_MIN_WORDS words of framing) cannot: her quote stays pinned, so a gate on it would
+    reject every fold. It is still in the prompt; removing her words is what a quote veto is for."""
+    if v.quote:
+        # Only a pinnable quote gates (the Hub refuses shorter ones); a 1-2 word "quote" would be ordinary words.
+        return len(_norm(v.quote).split()) >= PIN_MIN_WORDS
+    if not _norm(v.claim):
+        return False   # an empty claim would match every quote-only sentence
+    pinnable = [q for q in quoted_spans(v.claim) if len(_norm(q).split()) >= PIN_MIN_WORDS]
+    return not (pinnable and len(_claim_words(v.claim)) < VETO_MIN_WORDS)
+
+
+@dataclass
+class VetoCheck:
+    claims: list[int] = field(default_factory=list)   # indexes into vetoes: a vetoed claim came back
+    quotes: list[int] = field(default_factory=list)   # a vetoed quote came back
+
+    @property
+    def ok(self) -> bool:
+        return not self.claims and not self.quotes
+
+
+def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> VetoCheck:
+    """Does the new page say a vetoed claim again, or hold a vetoed quote? A veto attaches to the
+    claim, not to one record, so a claim cannot come back through another record that says the same.
+
+    The rule: one sentence holds VETO_SHARE of the claim's words outside quotes (names left out) and at
+    least VETO_MIN_WORDS of them, whatever it cites; a claim with fewer words matches only the same
+    sentence. ``review`` (the Hub's review check, never the fold): a claim veto that does not gate the
+    fold (``veto_gates``) still matches the same whole sentence, word for word."""
+    out = VetoCheck()
+    parsed = page_sentences(new)
+    sentences = [_claim_words(s.text) for s in parsed]
+    bare = [_norm(_outside_quotes(s.text)) for s in parsed]
+    whole = {_norm(s.text) for s in parsed}
+    for i, v in enumerate(vetoes):
+        if v.quote:
+            # Only her words shown as a quote: the same words in Orion's own unquoted prose are not her quote
+            # (Orion's #4112 review, round 2: a 3-word quote veto refused ordinary sentences).
+            if veto_gates(v) and quoted_on(new, v.quote):
+                out.quotes.append(i)
+            continue
+        if not veto_gates(v):
+            if review and _norm(v.claim) and _norm(v.claim) in whole:
+                out.claims.append(i)
+            continue
+        words = _claim_words(v.claim)
+        if len(words) < VETO_MIN_WORDS:
+            # Too short to match by words ("She is kind."): only the same sentence counts.
+            if _norm(_outside_quotes(v.claim)) in bare:
+                out.claims.append(i)
+            continue
+        if any(len(words & s) >= VETO_MIN_WORDS and len(words & s) / len(words) >= VETO_SHARE for s in sentences):
+            out.claims.append(i)
+    return out
+
+
+def drop_vetoed(content: str, vetoes: Sequence[Veto]) -> tuple[str, int]:
+    """The veto fallback (#4157): ``content`` (a stored page) without the sentences that say a vetoed
+    claim or hold a vetoed quote, by the same rule as the gate (``veto_check``). Every other sentence
+    stays word for word with its cites. Deterministic, no model. Returns (new content, sentences dropped).
+    A cite written after a dropped sentence's period ("... . [ref] Next") goes with it."""
+    out_lines: list[str] = []
+    dropped = 0
+    for line in (content or "").splitlines():
+        if not line.strip():
+            out_lines.append(line)
+            continue
+        kept: list[str] = []
+        last_dropped = False
+        for piece in split_sentences(line):
+            lead = _LEADING_CITES.match(piece)
+            # A cite at the start of a piece belongs to the sentence before it on this line, as in
+            # page_sentences; one that opens the line stays with its own sentence.
+            if lead and (kept or last_dropped):
+                if not last_dropped:
+                    kept[-1] = kept[-1] + " " + lead.group(0).strip()
+                piece = piece[lead.end():].strip()
+            if not _norm(_clean(_STORED_CITE.sub("", piece))):
+                if piece and kept and not last_dropped:   # a bare trailing cite: it belongs to the sentence before
+                    kept[-1] = kept[-1] + " " + piece
+                continue
+            if not veto_check(piece, vetoes).ok:
+                dropped += 1
+                last_dropped = True
+                continue
+            kept.append(piece)
+            last_dropped = False
+        if kept:
+            out_lines.append(" ".join(kept))
+    return "\n".join(out_lines).strip(), dropped
+
+
+def veto_note(vetoes: Sequence[Veto]) -> str | None:
+    """The prompt lines that tell the model what Juniper vetoed. The same claim or quote vetoed on several
+    versions is one line: vetoes stack per version, the prompt must not."""
+    claims = list({_norm(v.claim): v.claim for v in vetoes if v.claim and not v.quote}.values())
+    quotes = list({_norm(v.quote): v.quote for v in vetoes if v.quote}.values())
+    lines: list[str] = []
+    if claims:
+        lines.append("Juniper vetoed these claims on my page. Do not say them again, in any words, even if a "
+                     'record says them. Her own quoted words (shown as "...") may stay, said another way:')
+        for c in claims:
+            for span in quoted_spans(c):
+                c = c.replace(span, "...")
+            lines.append(f"- {c}")
+    if quotes:
+        lines.append("Juniper vetoed these quotes of her words. Leave them out: " + "; ".join(f'"{q}"' for q in quotes))
+    return "\n".join(lines) or None
+
+
+def veto_retry_note(returned: int) -> str:
+    return (f"Your last page was thrown away because it said {returned} thing(s) Juniper vetoed. Leave out every "
+            "vetoed claim and quote listed above.")
+
+
 # --------------------------------------------------------------------------- flags
 
 
@@ -404,6 +548,9 @@ class GuardReport:
     # Juniper set the anchor (a review) after the previous version was folded: this is the first fold
     # measured against it, so its anchor comparisons can include changes older than tonight.
     anchor_moved: bool = False
+    # The version was not folded by the model: the veto fallback dropped this many vetoed sentences from
+    # the live page after every try on the veto's night was refused (``drop_vetoed``).
+    veto_fallback: int = 0
 
     def detail(self) -> dict[str, Any]:
         """What the guard row stores (refs and sentence indexes, never page text)."""
@@ -413,6 +560,7 @@ class GuardReport:
             "fixed_anchor": self.fixed_anchor.as_dict() if self.fixed_anchor else None,
             "fixed_anchor_kind": self.fixed_anchor_kind,
             "anchor_moved": self.anchor_moved,
+            "veto_fallback": self.veto_fallback,
             "rolling_anchor": self.rolling_anchor.as_dict() if self.rolling_anchor else None,
             "shrink_run": self.shrink_run,
             "shrink_reasons": list(self.shrink_reasons),

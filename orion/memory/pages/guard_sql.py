@@ -9,6 +9,8 @@ Tables (``services/orion-sql-db/manual_migration_memory_page_guard_v1.sql``):
   Written by orion-durable-runs right after it publishes the version.
 - ``memory_page_review``: one row each time Juniper reviews a page version (Hub page view). The
   newest review is the guard's fixed anchor.
+- ``memory_page_veto`` (``manual_migration_memory_page_veto_v1.sql``): one row per vetoed claim or
+  quote. Written by the Hub page view; read by the fold, which must not say a vetoed claim again.
 - ``memory_page_fold_attempt``: one row per real fold attempt that tried the LLM call (folded,
   rejected, llm_failed, publish_failed, error), with error kinds and pin counts, never page text. A night
   whose attempts were all pin-rejected leaves rows here and no guard row, so "no guard row" is never
@@ -31,11 +33,28 @@ from dataclasses import replace
 from orion.memory.pages.fold import (
     EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND, PageSource, juniper_words,
 )
-from orion.memory.pages.guard import EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState
+from orion.memory.pages.guard import EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState, Veto
 
 HISTORY_SQL = (
     "SELECT version, content, created_at FROM self_concept_history "
     "WHERE concept_id = %(cid)s AND produced_by = %(by)s ORDER BY version"
+)
+# Juniper's active vetoes on a page (Hub page view, issue #3588). The fold must honor every one.
+VETO_SQL = (
+    "SELECT created_at, refs, quote, claim FROM memory_page_veto "
+    "WHERE concept_id = %(cid)s AND revoked_at IS NULL ORDER BY created_at"
+)
+# The newest veto activity on a page (a veto set or undone): a change the fold must answer, like a new
+# source. Without it a veto waits, live in the prompt, for some unrelated record to change.
+VETO_NEWEST_SQL = (
+    "SELECT max(greatest(created_at, coalesce(revoked_at, created_at))) AS veto_newest FROM memory_page_veto "
+    "WHERE concept_id = %(cid)s"
+)
+# The newest real attempt on an earlier Denver day: a veto older than it has had its night of tries, so
+# it stops counting as a change (a claim the model keeps saying must not spend every night's attempts).
+LAST_ATTEMPT_BEFORE_SQL = (
+    "SELECT max(attempted_at) AS last_attempt FROM memory_page_fold_attempt "
+    "WHERE concept_id = %(cid)s AND local_date < %(day)s"
 )
 # The review in effect when a given version was folded (the newest one written before it).
 REVIEWED_BEFORE_SQL = (
@@ -125,10 +144,16 @@ ON CONFLICT (concept_id, local_date, decision) DO UPDATE SET
     ticks = memory_page_fold_tick.ticks + 1,
     notes = EXCLUDED.notes
 """
+# Real attempts today that a veto refused: the veto fallback runs only after the veto's night was refused.
+VETO_REFUSED_TODAY_SQL = (
+    "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s "
+    "AND error_kinds && ARRAY['vetoed_claim_returned', 'vetoed_quote_returned']::text[]"
+)
 # Is the veto table there? NULL until #4112's migration: the pin then runs with no per-quote valve.
 VETO_VALVE_SQL = "SELECT to_regclass('public.memory_page_veto') IS NOT NULL AS ok"
-# Error kind / tick note: the pin is on and no veto valve exists yet (only CORE_PAGE_PIN_QUOTES=false).
-PINNED_WITHOUT_VETO_VALVE = "pinned_without_veto_valve"
+# Error kind / tick note: memory_page_veto does not exist (its migration not applied), so the fold runs with
+# no vetoes. One kind whichever read found it; on #4105 alone this was pinned_without_veto_valve.
+VETO_TABLE_MISSING = "veto_table_missing"
 ATTEMPTS_TODAY_SQL = (
     "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s"
 )
@@ -189,6 +214,17 @@ def records_from_rows(refs: Iterable[str], rows: Iterable[Mapping[str, Any]]) ->
         for rid in ids:
             ref = f"{kind}:{rid}"
             out[ref] = found.get(ref) or RecordState(ref=ref, gone_at=EPOCH)
+    return out
+
+
+def vetoes_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[Veto]:
+    out = []
+    for r in rows:
+        created = r.get("created_at")
+        if not isinstance(created, datetime):
+            continue
+        out.append(Veto(created_at=created, refs=tuple(r.get("refs") or ()), quote=(r.get("quote") or None),
+                        claim=str(r.get("claim") or "")))
     return out
 
 

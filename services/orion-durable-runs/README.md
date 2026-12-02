@@ -938,8 +938,8 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   day's count is read back after a restart. A night the read of her verified words failed carries the error
   kind `her_words_unreadable` (the pin fell back to every quote a source holds, and the prompt does not call
   them hers). Every loop tick, attempt or not, upserts its decision into `memory_page_fold_tick` (page, Denver
-  day, decision, first/last time, count): the heartbeat for nights with no attempt. Its `notes` carry `pinned_without_veto_valve` while the pin is on
-  and `memory_page_veto` does not exist (the same kind is on attempt rows). With no bus the folders never start;
+  day, decision, first/last time, count): the heartbeat for nights with no attempt. Its `notes` carry `veto_table_missing` while `memory_page_veto`
+  does not exist (the same kind is on attempt rows; on #4105 alone it read `pinned_without_veto_valve`). With no bus the folders never start;
   then one `not_started` row per page per Denver day records the reason (nothing, if the database is down too). Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
   `memory_page_fold_guard` row per version (migration `manual_migration_memory_page_guard_v1.sql`). Each
   row holds drift flags against the previous version, the fixed anchor (the last version Juniper reviewed in
@@ -949,6 +949,15 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   still shown in quotation marks that only Orion's wording holds (review, never rewrite). Logic:
   `orion/memory/pages/guard.py`.
   Read-only replay over live versions: `scripts/core_page_guard_replay.py --live-sources`.
+- **Vetoes (#3588):** each tick reads Juniper's active vetoes (`memory_page_veto`, written by the Hub page
+  view). The prompt lists them. A fold that says a vetoed claim again (75% of its words outside quotes,
+  names left out), or holds a vetoed quote, is rejected (`vetoed_claim_returned` / `vetoed_quote_returned`, counts only). Before the migration
+  (`manual_migration_memory_page_veto_v1.sql`) there are no vetoes and the fold runs as before; each attempt row then
+  carries the error kind `veto_table_missing` and the log says so once, so a half deploy is visible.
+  Veto fallback (#4157): when the day's attempts are spent, at least one of them was refused for a veto, and the live page
+  still says a vetoed claim, the next tick publishes the live page with the vetoed sentences dropped (no model
+  call, every other sentence word for word; attempt decision `veto_fallback`, guard detail `veto_fallback: N`).
+  Once a Denver day. Refused (`veto_fallback_blocked`) when the drop would empty the page or drop a pinned quote.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.
 - **`page:origin` "how I came to be" (issue #3462, 2026-11-19):** the same tick folds a second page

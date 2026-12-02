@@ -62,6 +62,29 @@ def test_a_prompt_argument_is_wrapped(tmp_path):
     assert out.startswith("tmux -L cc-"), out
 
 
+def test_wrapper_returns_claudes_exit_status_not_tmuxs(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    # The fake tmux "runs" the session and the pane-died hook saved Claude's status 7.
+    _stub_path(tmp_path)
+    tm = tmp_path / "bin" / "tmux"
+    tm.write_text('#!/bin/sh\n[ "$3" = has-session ] && exit 1\n'
+                  f'for a; do case "$a" in cc-*) n="$a";; esac; done; printf "status=7\\n" > {ended}/$n.txt\nexit 0\n')
+    tm.chmod(0o755)
+    script_file = tmp_path / "rc.sh"
+    script_file.write_text(f'source "{FN}"\nclaude; echo "rc=$?" > {tmp_path}/rc\n')
+    env = {"PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin", "LOG": str(tmp_path / "log"), "HOME": str(tmp_path),
+           "ORION_CC_ENDED_DIR": str(ended)}
+    subprocess.run(["script", "-qec", f"bash {script_file}", "/dev/null"], env=env, cwd=tmp_path,
+                   capture_output=True, text=True, timeout=20)
+    assert (tmp_path / "rc").read_text().strip() == "rc=7"
+
+
+def test_claude_resume_is_the_same_as_claude_reopen():
+    out = subprocess.run(["bash", "-c", f'source "{FN}"; declare -f claude-resume'], capture_output=True, text=True).stdout
+    assert "claude-reopen" in out
+
+
 def test_escape_hatch_and_nested_tmux_run_claude_directly(tmp_path):
     assert _call(tmp_path, "", {"CLAUDE_NO_TMUX": "1"}).strip() == "claude"
     assert _call(tmp_path, "", {"TMUX": "/tmp/x,1,0"}).strip() == "claude"
@@ -90,7 +113,9 @@ def test_installer_round_trip(tmp_path):
     subprocess.run([str(script)], env=env, check=True, capture_output=True)  # idempotent
     text = rc.read_text()
     assert text.count(">>> orion claude-tmux >>>") == 1 and "export KEEP=1" in text and "claude() {" in text
-    assert (tmp_path / "cfg" / "orion" / "claude-tmux.conf").exists()
+    conf = (tmp_path / "cfg" / "orion" / "claude-tmux.conf").read_text()
+    assert "@HOOK@" not in conf and str(tmp_path / "cfg" / "orion" / "claude-tmux-hook.sh") in conf
+    assert os.access(tmp_path / "cfg" / "orion" / "claude-tmux-hook.sh", os.X_OK)
     subprocess.run([str(script), "--uninstall"], env=env, check=True, capture_output=True)
     assert rc.read_text() == "export KEEP=1\n"
 

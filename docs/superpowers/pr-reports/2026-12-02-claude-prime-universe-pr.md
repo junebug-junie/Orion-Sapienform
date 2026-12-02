@@ -166,6 +166,14 @@ Orion's first review (round 1, answered by an unattended keep-up run), fixed in 
   - Fix: it now checks every non-vendored served file for remote script, style and module loads.
 - Design rules added: Patch 1 never proxies `/term` through Hub (#4193 comment); Patch 4 fetches over HTTP, never mounts the key folder, registers in `organs.yaml`, and guards `snapshot.prime` (#4250).
 
+
+### Ended sessions were vanishing (Juniper, 2026-12-02 11:41Z)
+
+Juniper reported lost sessions: `claude-reopen` said nothing was waiting. Evidence from athena: four wrapped sessions (cc-main-1147, -81a9, -9f40, -9c14) ended between 11:00 and 11:46. In each one Claude itself exited (its transcript ends with the normal exit records; no out-of-memory kill; cc-main-9f40 had survived its SSH logout at 10:05 by 1.5 hours). Because Claude was the only program in the pane, tmux closed the session with it, and nothing recorded the session id. `claude-reopen` also hid a session that was open in another window. I can't tell why each Claude exited, because nothing saved it.
+
+- Fix: tmux keeps the pane when Claude exits (`remain-on-exit`), with a message; Enter closes it. A `session-created` hook copies the session id from `~/.claude/sessions/<pid>.json` while Claude runs, and a `pane-died` hook saves id, folder, time and exit status to `~/.orion/dev-universe/ended/`. `claude-reopen` (also `claude-resume`) lists running, open-elsewhere, ended and recently closed sessions, and resumes an ended one by id. The wrapper returns Claude's exit status (closes item 1 of #4199).
+- Evidence: `test_ended_session_keeps_its_pane_and_saves_its_session_id` (real tmux), `test_wrapper_returns_claudes_exit_status_not_tmuxs`, `test_claude_resume_is_the_same_as_claude_reopen`, installer test checks the hook path. Live: a real Claude started with the installed config, `/exit` → pane kept with "Claude ended", saved `session=eb4acfb7-…`, listed as ended; Enter from an attached client closed it; then listed as closed with the same id.
+
 ## Restart required
 
 ```text

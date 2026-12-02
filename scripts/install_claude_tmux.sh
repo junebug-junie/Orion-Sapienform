@@ -36,7 +36,7 @@ strip_block() {
 if [ "${1:-}" = "--uninstall" ]; then
   backup
   strip_block
-  rm -f "$conf_dir/claude-tmux.conf"
+  rm -f "$conf_dir/claude-tmux.conf" "$conf_dir/claude-tmux-hook.sh"
   echo "removed the claude-tmux block from $rc"
   exit 0
 fi
@@ -45,7 +45,8 @@ command -v tmux >/dev/null || { echo "tmux is not installed" >&2; exit 1; }
 backup
 strip_block
 mkdir -p "$conf_dir"
-cp "$here/claude_tmux.conf" "$conf_dir/claude-tmux.conf"
+install -m 755 "$here/claude_tmux_hook.sh" "$conf_dir/claude-tmux-hook.sh"
+sed "s#@HOOK@#$conf_dir/claude-tmux-hook.sh#g" "$here/claude_tmux.conf" > "$conf_dir/claude-tmux.conf"
 # A file without a final newline would glue the marker onto its last line.
 if [ -s "$rc" ] && [ -n "$(tail -c1 "$rc")" ]; then
   echo >> "$rc"

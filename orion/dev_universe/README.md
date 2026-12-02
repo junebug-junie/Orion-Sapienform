@@ -32,7 +32,8 @@ A session started with plain `claude` on athena now runs inside its own tmux ser
 
 - Setup, once per user: `scripts/install_claude_tmux.sh`. It adds a managed block to `~/.bashrc` and writes `~/.config/orion/claude-tmux.conf`. `--uninstall` removes both. It backs up `.bashrc` first.
 - Escape hatch: `CLAUDE_NO_TMUX=1 claude`, or `command claude`. Scripted calls (`-p`, `--version`, subcommands) and shells without a terminal are never wrapped.
-- Reopening from a terminal: an SSH login says how many sessions are waiting. `claude-reopen` lists them and attaches the one you pick.
+- Reopening from a terminal: `claude-reopen` (or `claude-resume`) lists every Claude session in tmux: running with no window, running in another window (joining shares the screen), and ended in the last 3 days. Picking an ended one runs `claude --resume <id>` in its folder. An SSH login prints one line with the counts.
+- When Claude exits, its tmux pane stays on the screen ("Claude ended … Press Enter to close") instead of vanishing. Hooks in `scripts/claude_tmux_hook.sh` save each session's id, folder, end time and exit status to `~/.orion/dev-universe/ended/`, so an ended session can always be resumed. Plain `claude` returns Claude's own exit status.
 - Sessions started before this change are live, but they cannot be opened. Their terminal is a window on another machine.
 - Claude Code background sessions (`claude --bg`) are listed but not opened.
 

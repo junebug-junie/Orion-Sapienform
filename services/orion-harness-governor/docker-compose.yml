@@ -42,6 +42,9 @@ services:
       # is cosmetic state claude recreates on its own.
       - ${HARNESS_FCC_CLAUDE_BIN_HOST:-${HOME}/.local/bin/claude}:/usr/local/bin/claude:ro
       - ${HARNESS_FCC_GH_BIN_HOST:-${HOME}/.local/bin/gh}:/usr/local/bin/gh:ro
+      # The shim above execs the real gh; HOME here is /root with no ~/.local/bin, so the real binary is mounted
+      # beside it (scripts/gh_shim.sh looks there). Without it Orion's `gh pr diff` died with exit 127 (issue #4113).
+      - ${HOME}/.local/bin/gh.real:/usr/local/bin/gh.real:ro
       # GitNexus global registry (~/.gitnexus/registry.json) — index is built on
       # the host; MCP inside the container discovers it via this read-only mount.
       # The per-repo .gitnexus/ index arrives through the repo mount above.

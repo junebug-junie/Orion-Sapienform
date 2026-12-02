@@ -32,6 +32,11 @@
           },
           {
             "type": "command",
+            "command": "sh \"$CLAUDE_PROJECT_DIR/scripts/install_gh_shim.sh\" --session-start",
+            "timeout": 10
+          },
+          {
+            "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/session_start_open_tickets.py\"",
             "timeout": 12
           },
@@ -105,6 +110,16 @@
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/bare_graphify_update_guard.py\""
           },
+          {
+            "type": "command",
+            "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pr_draft_gate.py\"",
+            "timeout": 45
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__.*[Gg]it[Hh]ub.*__(create_pull_request|update_pull_request|merge_pull_request)",
+        "hooks": [
           {
             "type": "command",
             "command": "python3 \"$CLAUDE_PROJECT_DIR/scripts/hooks/pr_draft_gate.py\"",

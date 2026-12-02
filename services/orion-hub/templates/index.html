@@ -316,6 +316,23 @@
         </summary>
         <div id="peopleList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
       </details>
+      <!-- Orion's memory pages (issue #3588): every version of page:juniper, page:origin,
+           page:lately and page:anchor from GET /api/memory-pages (scripts/memory_page_routes.py),
+           with a diff to the previous version or the fixed anchor, each sentence's cites, and the
+           flattening guard's flags (#3553). Wired by static/js/memory-pages.js. -->
+      <details id="memoryPagesCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <summary class="flex items-center justify-between cursor-pointer">
+          <h2 class="text-xl font-bold text-white inline">Orion's memory pages</h2>
+          <span id="memoryPagesStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </summary>
+        <div id="memoryPagesTabs" class="mt-2 flex flex-wrap gap-2"></div>
+        <div id="memoryPagesVetoes" class="mt-1 space-y-1"></div>
+        <p id="memoryPagesScope" class="text-[11px] text-gray-500">A veto applies to the page it is set on. Orion's self-definition (the "who you are" part of Orion's prompt) is not one of these pages: it has no veto yet, so nothing here changes it (issue #4145).</p>
+        <div class="mt-2 flex flex-col md:flex-row gap-4">
+          <div id="memoryPagesVersions" class="md:w-64 max-h-[32rem] overflow-y-auto pr-1"></div>
+          <div id="memoryPagesDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
+        </div>
+      </details>
       <div class="w-full flex flex-col md:flex-row gap-6 items-stretch">
       
       <!-- Cognitive EKG is a drawer: open by default (as before); collapsing it pans it
@@ -421,6 +438,10 @@
 
         <div id="attachmentChipRow" class="hidden flex flex-wrap gap-2"></div>
         <div id="attachmentStatus" class="om-attach-status"></div>
+        <!-- Inner Sky pocket: things clicked on the sky, kept 24 h in this browser. Ask Orion inserts a
+             "> sky:" quote into the chat box, never sends. static/js/sky-pocket.js -->
+        <div id="skyPocketTray" class="sky-pocket-tray" aria-label="Pocket from the Inner Sky" hidden></div>
+        <div id="skyPocketStatus" class="sky-pocket-status" aria-live="polite"></div>
 
         <div id="composerRow" class="flex items-center gap-2">
           <button id="recordButton" class="bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-2 border border-gray-700" title="Hold to talk" aria-label="Hold to talk">
@@ -4910,6 +4931,7 @@
   <script src="/static/js/hub-clock.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="/static/js/organ-signals-graph-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -4972,6 +4994,8 @@
   <script src="/static/js/cabinet-live-audio.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-message-tray.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/orion-abilities.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/inner-sky-core.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/sky-pocket.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub-attention-tracker.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/claude-address.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/app.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

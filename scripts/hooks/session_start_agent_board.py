@@ -29,7 +29,7 @@ def main() -> None:
         return
     session_id = read_session_id_from_stdin_hook_payload()
     try:
-        context = render_checkin_context(board_config_from_env(), session_id=session_id)
+        context = render_checkin_context(board_config_from_env(), session_id=session_id, compact=True)
     except Exception:
         return
     payload = {

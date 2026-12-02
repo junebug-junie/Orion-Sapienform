@@ -260,6 +260,13 @@ Logs: `temporal_self_cue corr=... chars=... arcs=... fetch_ms=...`,
 `temporal_self_cue_skipped corr=... reason=stale|wrong_day|fetch_failed|invalid_frame|disabled`,
 `temporal_self_day_citations corr=... label=...`. Kill switch: `TEMPORAL_SELF_STANCE_CUE_ENABLED=false`.
 
+Integration patch 7d: after a decision whose cue showed arcs, a background task posts the shown arc ids and the
+arc ids the citation gate kept (`day_citations.cited_valid`) to durable-runs `POST /temporal-self/arcs/use`,
+with the turn's `turn_workflow` (set by Hub). The experiences behind the cited arcs become `experience_use` rows
+of the turn's own organ (at most 12 per decision). A turn with no workflow label posts nothing
+(`arc_use_skipped reason=no_turn_workflow`). Bounded to 3 s, never adds wait to the turn and never fails it. Logs:
+`arc_use corr=... workflow=... organ=... uses=K over_cap=J`, or `arc_use_failed corr=... status=|err=`. Kill switch: `TEMPORAL_SELF_ARC_USE_ENABLED=false`.
+
 ## Personality read-back for stance_react (personality graph, spec rev 2)
 
 What Orion keeps coming back to, in Orion's own words, read back as a record, not an instruction.

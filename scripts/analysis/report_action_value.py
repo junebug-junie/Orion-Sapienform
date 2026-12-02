@@ -84,6 +84,9 @@ SELECT dispatch_kind,
   FROM substrate_action_outcomes
  WHERE observed_at > now() - make_interval(days => :days)
    AND arm = 'dispatched'
+   -- KL rows only: an act close after shared bet primitives Patch B stores -ln q(y), another unit, which would
+   -- top a ranking by total nats for a unit reason. to_jsonb reads NULL before the surprise_kind migration.
+   AND to_jsonb(substrate_action_outcomes) ->> 'surprise_kind' IS DISTINCT FROM 'surprisal'
  GROUP BY 1, 2, 3, 4
  ORDER BY total_nats DESC
 """

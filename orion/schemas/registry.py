@@ -768,7 +768,9 @@ from orion.schemas.temporal_self import (
     ArcAttentionSummaryV1,
     ArcBindingV1,
     ArcBodySummaryV1,
+    ArcCitesV1,
     ArcSummaryV1,
+    ArcUseResultV1,
     DayCitationCheckV1,
     ExpectationRefV1,
     ExperienceCitesV1,
@@ -791,6 +793,7 @@ from orion.schemas.temporal_self import (
     TemporalSelfStateV1,
 )
 from orion.schemas.field_state import FieldEdgeV1, FieldStateV1
+from orion.schemas.sky_dossier import SkyDossierV1, SkyFactV1, SkyHopV1, SkyRowV1, SkyStatusV1
 from orion.schemas.self_reading import SelfReadingsBlockV1, SelfReadingV1
 from orion.schemas.self_signal_outcome import SelfSignalHourV1, SelfSignalOutcomeAssociationV1
 from orion.schemas.causal_geometry import (
@@ -1540,6 +1543,13 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "SelfReadingsBlockV1": SelfReadingsBlockV1,
     "TemporalSelfDayBlockV1": TemporalSelfDayBlockV1,
     "DayCitationCheckV1": DayCitationCheckV1,
+    # Inner Sky trail resolver (spec 2026-11-29-inner-sky-ask-orion): HTTP payload of orion-hub
+    # GET /api/inner-sky/explain and the JSON `dig sky` writes. No bus channel.
+    "SkyDossierV1": SkyDossierV1,
+    "SkyStatusV1": SkyStatusV1,
+    "SkyFactV1": SkyFactV1,
+    "SkyHopV1": SkyHopV1,
+    "SkyRowV1": SkyRowV1,
     # Orion's now (integration design 2026-11-15, Part A patch 1): HTTP payloads of orion-durable-runs
     # GET /temporal-self/now, POST /temporal-self/now/use and GET /temporal-self/integration. No bus channel.
     "TemporalNowV1": TemporalNowV1,
@@ -1548,6 +1558,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "ExperienceUseRowV1": ExperienceUseRowV1,
     "ExperienceUseResultV1": ExperienceUseResultV1,
     "ExperienceUseRateV1": ExperienceUseRateV1,
+    # Integration patch 7d: POST /temporal-self/arcs/use on orion-durable-runs (chat stance arc cites). No bus channel.
+    "ArcCitesV1": ArcCitesV1,
+    "ArcUseResultV1": ArcUseResultV1,
     # Prime hunger (integration design Part B, patch 5): GET /temporal-self/hunger on orion-durable-runs. No bus channel.
     "TemporalHungerInputsV1": TemporalHungerInputsV1,
     "HungerSurpriseV1": HungerSurpriseV1,

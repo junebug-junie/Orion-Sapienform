@@ -10,6 +10,42 @@ from __future__ import annotations
 
 from orion.self_monitor.record import Ungradeable
 
+# Tables with a column named like a stated chance (p, predicted, stated_p, probability, coverage, confidence,
+# probs, quantiles) that the organ does NOT read through an adapter in collect.SOURCES, each with the reason.
+# Shared bet primitives rule (Primitive 1): a bet family counts as graded only when it has a SettledBetV1
+# adapter; test_stated_p_tables_have_adapters.py finds every such table in the DDL and fails on one that is
+# neither read nor listed here, and on an entry here that no DDL defines any more.
+NOT_GRADED_STATED_P: dict[str, str] = {
+    "prediction_exceedance": "flat at p = 0 since 2026-11-15 (#3987): an adapter would hand out a near-perfect "
+                             "Brier for nothing (shared bet primitives spec, Primitive 1)",
+    "prediction_act_chain_forecast": "categorical (a distribution over next verbs), a model-selection grade in "
+                                     "orion-prediction, not a yes/no or range bet",
+    "prediction_joint_surprise": "p is a conformal tail probability of what was seen, computed after the reading, "
+                                 "not a chance stated before it",
+    "vision_handoff": "coverage is the share of the window the camera recorded, not a stated chance; the gap "
+                      "band states no coverage level",
+    "episode_distill_run": "coverage is the share of an episode the distiller read",
+    "grammar_atoms": "extraction confidence of a grammar atom, never settled by an outcome",
+    "grammar_compactions": "extraction confidence, never settled by an outcome",
+    "grammar_edges": "extraction confidence, never settled by an outcome",
+    "grammar_projections": "extraction confidence, never settled by an outcome",
+    "grammar_temporal_hops": "extraction confidence, never settled by an outcome",
+    "repair_pressure_appraisal_log": "appraisal confidence of a repair-pressure level, never settled by an outcome",
+    "social_participant_continuity": "social-memory confidence in a continuity summary, never settled",
+    "social_peer_style_hint": "social-memory confidence in a style hint, never settled",
+    "social_room_ritual_summary": "social-memory confidence in a ritual summary, never settled",
+    "substrate_attention_schema": "attention-schema confidence tier; #3936 would stamp it as an act's p on "
+                                  "grammar_acts (graded there), not grade this table",
+    "topic_foundry_edges": "topic-model edge confidence, never settled",
+    "vision_events": "detector confidence of a camera event, never settled",
+    "world_pulse_digest_item": "confidence attached to a news digest item, never settled",
+    "memory_crystallizations": "confidence in a crystallized memory, never settled by an outcome",
+    "memory_crystallization_links": "confidence in a memory link, never settled by an outcome",
+    "memory_crystallization_claims": "confidence in a crystallized claim, never settled by an outcome",
+    "memory_cards": "confidence in a memory card (text label), never settled by an outcome",
+    "memory_concept_relation_decisions": "confidence in a concept-relation decision, never settled by an outcome",
+}
+
 UNGRADEABLE: tuple[Ungradeable, ...] = (
     # "reverie.expectation" (room-camera claims, never settled) left 2026-11-24: the expectations were
     # retired with the reverie narration chain (reveries that ask, Patch 1), so the faculty is gone.

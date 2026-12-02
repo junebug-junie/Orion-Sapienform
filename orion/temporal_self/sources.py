@@ -248,6 +248,20 @@ def action_outcome(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
         verdict=f"claim_upheld={word}",
         payload={"dispatch_kind": row.get("dispatch_kind"), "target_id": row.get("target_id"),
                  "prediction_error": row.get("prediction_error"),
+                 # Which act this grade belongs to (Orion's review of #4086, question 3): an act row's dispatch_id
+                 # is its grammar_acts.act_id (live 12-01: 942 of 942 in 3 days), so a wake on this row can be
+                 # looked up. Only when the read selected them (older fixtures do not).
+                 **({"act_id": row.get("dispatch_id")}
+                    if row.get("dispatch_id") and str(row.get("dispatch_kind") or "").startswith("act:") else {}),
+                 **({"signal_id": row.get("signal_id")} if row.get("signal_id") else {}),
+                 # How many closes the act ledger's pooled estimate rests on after this one (Orion's review of
+                 # #4103, question 5): the now's label names the chance's basis. Only when the read selected it.
+                 **({"posterior_n": int(row["posterior_n"])} if row.get("posterior_n") is not None
+                    and str(row.get("dispatch_kind") or "").startswith("act:") else {}),
+                 # An outreach act's chance is Juniper's usual reply rate for that hour, stored as the row's baseline
+                 # (orion/grammar/reply_base_rate.py; Jeffreys-smoothed, never 0). Every other act row stores 0.
+                 **({"base_rate": float(row["baseline"])} if _finite(row.get("baseline"))
+                    and str(row.get("dispatch_kind") or "").startswith("act:") else {}),
                  # Orion's now (integration patch 1): the row's own surprisal, for temporal_self_event
                  # .surprise_nats and the prediction organ's salience. Absent on rows read before it.
                  **({"surprise_nats": _finite(row.get("surprise_nats"))} if "surprise_nats" in row else {}),

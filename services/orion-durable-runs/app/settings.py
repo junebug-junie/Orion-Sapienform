@@ -121,6 +121,10 @@ class Settings(BaseSettings):
     # before a replacement child, so waking paintings get thought's single slot in between.
     dream_carry_child_window_sec: float = Field(2400.0, gt=0.0, alias="DREAM_CARRY_CHILD_WINDOW_SEC")
     dream_carry_child_retry_gap_sec: float = Field(900.0, ge=0.0, alias="DREAM_CARRY_CHILD_RETRY_GAP_SEC")
+    # dream.carry reads Orion's now (#3972): GET /temporal-self/now?organ=dream once before hop 0 (reader_run_ref
+    # dream_carry:<run_id>), shown to the opening hop; its cites are posted to /temporal-self/now/use at finish,
+    # which closes the read. false: no read, no close, the opening prompt is the pre-#3972 one.
+    dream_carry_now_enabled: bool = Field(True, alias="DREAM_CARRY_NOW_ENABLED")
 
     # Memory episode redesign Stage 1 (2026-10-02, SHADOW): subscribe orion:memory:episode:closed
     # and distill each closed episode into episode_memory* tables. Kill switch: false stops new
@@ -147,6 +151,9 @@ class Settings(BaseSettings):
     # while the latest precision eval passed. No index or a failed answer = propose only (never a
     # word-only fallback). MAX_CHECKS caps MODEL CALLS per episode (1-3 per pair).
     memory_supersede_enabled: bool = Field(True, alias="MEMORY_SUPERSEDE_ENABLED")
+    # Apply-only switch (#4101, #4147): off = the check still runs and proposes (audit rows, held links)
+    # but nothing is applied. Off until Juniper says yes to write-time apply with no per-pair review.
+    memory_supersede_apply: bool = Field(False, alias="MEMORY_SUPERSEDE_APPLY")
     memory_supersede_chroma_url: str = Field("http://orion-athena-vector-db:8000", alias="MEMORY_SUPERSEDE_CHROMA_URL")
     memory_supersede_embed_url: str = Field("http://orion-athena-vector-host:8320/embedding",
                                             alias="MEMORY_SUPERSEDE_EMBED_URL")
@@ -535,6 +542,10 @@ class Settings(BaseSettings):
     core_page_fold_max_tokens: int = Field(3000, ge=500, le=16384, alias="CORE_PAGE_FOLD_MAX_TOKENS")
     # Folds (LLM calls) per Denver day, failed ones included; a pass ends the day.
     core_page_fold_max_attempts_per_day: int = Field(3, ge=1, le=10, alias="CORE_PAGE_FOLD_MAX_ATTEMPTS_PER_DAY")
+    # Flattening guard (#3553): a fold that drops a pinned verbatim quote of Juniper's (one a record the
+    # fold can cite still holds, and no quote veto names) is rejected. false = the quote check is off;
+    # the drift flags (memory_page_fold_guard) are still written.
+    core_page_pin_quotes: bool = Field(True, alias="CORE_PAGE_PIN_QUOTES")
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

@@ -132,12 +132,12 @@ FROM dream_hypothesis WHERE created_at >= %(lo)s AND created_at < %(hi)s
     # inspect) stopped with dispatch; reading a kind that cannot arrive any more is a dead source.
     SourceQuery("action_outcome", """
 SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats,
-  surprise_kind
+  surprise_kind, dispatch_id, signal_id, posterior_n, baseline
 FROM substrate_action_outcomes WHERE observed_at >= %(lo)s AND observed_at < %(hi)s
   AND (dispatch_kind LIKE 'act:%%' OR dispatch_kind = 'self_regulate')
 UNION ALL
 SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats,
-  surprise_kind
+  surprise_kind, dispatch_id, signal_id, posterior_n, baseline
 FROM substrate_action_outcomes WHERE observed_at IS NULL AND created_at >= %(lo)s AND created_at < %(hi)s
   AND (dispatch_kind LIKE 'act:%%' OR dispatch_kind = 'self_regulate')
 """, surprise_kind_from="substrate_action_outcomes"),

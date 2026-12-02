@@ -514,6 +514,13 @@ def test_maybe_render_mcp_config_passes_github_toolsets_from_fcc_env(
         assert github_env["GITHUB_READ_ONLY"] == "0"
     finally:
         mcp_config.cleanup_mcp_config(path)
+    # A session round-up turn (#4141): the GitHub MCP server is read-only whatever ~/.fcc/.env says.
+    path = motor._maybe_render_mcp_config(correlation_id="corr-motor-ro", github_read_only=True)
+    try:
+        github_env = json.loads(path.read_text(encoding="utf-8"))["mcpServers"]["github"]["env"]
+        assert github_env["GITHUB_READ_ONLY"] == "1"
+    finally:
+        mcp_config.cleanup_mcp_config(path)
 
 
 def test_maybe_render_mcp_config_defaults_github_toolsets_when_env_absent(

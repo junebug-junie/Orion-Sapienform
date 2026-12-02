@@ -143,6 +143,8 @@ _DB_DEPENDENT_MODULES = {
     # 2026-12-01 (act consequence bets Patch 2, goal episode verdicts): its fixture skips with no database; listed so
     # a set-but-unreachable URI skips it too. Runs in sql-writer-integration.
     "test_field_goal_verdict_integration",
+    # 2026-12-01 (shared bet primitives Patch B, act surprise is -ln q(y)): same shape; runs in sql-writer-integration.
+    "test_act_surprisal_integration",
 }
 
 _TESTS_DIR = Path(__file__).resolve().parent

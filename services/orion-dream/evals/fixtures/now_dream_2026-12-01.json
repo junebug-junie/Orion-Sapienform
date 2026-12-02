@@ -1,0 +1,65 @@
+{
+ "source": "experience_shown reader_organ=dream, newest row (dream_day:dream-day-2026-11-30, shown 2026-12-01 08:07Z); labels via orion.temporal_self.now.now_label, organs via config/integration/organs.yaml",
+ "items": [
+  {
+   "event_id": "field_dominance_run:field-dominance-run:attention.frame:tick_125bead00f45:field_attention_policy.v1",
+   "organ": "metacognition",
+   "label": "field dominance run: world:reading"
+  },
+  {
+   "event_id": "retro_play:sitting:d9f1529affde4b6195e913b4023451e8",
+   "organ": "play",
+   "label": "retro play: Juniper played The Legend of Zelda: Goddess of Wisdom (Remake) for 1 h 17 min. Orion watched: 31 notes"
+  },
+  {
+   "event_id": "curiosity_run:2e63bfeb9610",
+   "organ": "curiosity",
+   "label": "curiosity run: tested 1, moved 1, formed 4"
+  },
+  {
+   "event_id": "gpu_wait:3a93cf107cb74675817c93e18af92ea7",
+   "organ": "body",
+   "label": "durable-runs:reading-d6d5b7d7-fb94-508d-bb2b-7e5272430077 waited 2110264 ms for a GPU [granted]"
+  },
+  {
+   "event_id": "prediction_surprise:23015",
+   "organ": "prediction",
+   "label": "prediction surprise: athena.cabinet_temp_c shed > 34.0: forecast 0%, not crossed (max 21.07) [not_crossed]"
+  },
+  {
+   "event_id": "consolidation_window_close:d7da4325-c690-475e-846b-cc6f43f800cb",
+   "organ": "memory",
+   "label": "memory window closed (legacy:unknown_phase+llm)"
+  },
+  {
+   "event_id": "reverie_question:30b9e128-ae59-4c77-b3c4-22a25b5f74e1",
+   "organ": "reverie",
+   "label": "reverie question: refused (ref_not_in_seed)"
+  },
+  {
+   "event_id": "prime_thought:act_f079cdf34d8d49945c6820c5",
+   "organ": "prime",
+   "label": "prime thought: woke: my question \"What specific items or context were 'in hand' for the next outreach or self-inquiry run as promised in the curiosity run\" (act act_1dda62f979a73... | concerns +0 -1 …"
+  },
+  {
+   "event_id": "personality_choice:choice:prime:bd4932c102ea4f14",
+   "organ": "personality",
+   "label": "personality choice: Prime waits instead of acting (declined all 3 options) [declined_all]"
+  },
+  {
+   "event_id": "visual_run:c2ca333c-aa49-4ee0-a091-e4b7f67414be",
+   "organ": "painting",
+   "label": "visual run"
+  },
+  {
+   "event_id": "chat_turn:6de39103-3356-454f-9916-de228885d370",
+   "organ": "chat",
+   "label": "chat turn by orion_outreach"
+  },
+  {
+   "event_id": "reading_turn:act_0620d3cca39df91498e77f9a",
+   "organ": "reading",
+   "label": "reading turn: stage1_completed: https://arxiv.org/pdf/2611.37953v1"
+  }
+ ]
+}

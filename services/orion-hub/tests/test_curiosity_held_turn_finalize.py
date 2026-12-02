@@ -141,3 +141,41 @@ def test_held_turn_limit_counts_from_receipt(monkeypatch):
                                  gpu_lease=_ref())
     asyncio.run(loop._turn_result_for(req, hold_lock=False))
     assert 899.0 < loop._generate.await_args.kwargs["timeout_sec"] <= 899.75
+
+
+# --- issue #4126: pre-motor time must come out of the motor, never out of finalize ---------------
+
+
+def test_pre_motor_time_comes_out_of_the_motor_and_finalize_keeps_its_reserve(monkeypatch):
+    # Round-up attempt: 1770 s turn, 330 s reserve. The appraisal and the thought took 300 s before the motor
+    # started (live: 60-350 s). Before the fix the motor still got 1440 s and finalize was left ~20 s
+    # (session-roundup-20261201T1400: "finalize cut after 7s", no final frame, the 3.9k draft thrown away).
+    _, _, payload, _ = _generate_with(
+        monkeypatch, [{"type": "final", "llm_response": "grounded", "harness_step_count": 14}],
+        timeout_sec=1770, gpu_lease=_ref())
+    assert payload["inference_timeout_sec"] == 1440.0
+    assert payload["harness_finalize_reserve_sec"] == 330.0
+    # The motor starts 300 s into the turn: what is left is 1470 s.
+    motor_start_payload = {**payload, ci.REPLY_DEADLINE_PAYLOAD_KEY: time.monotonic() + 1470.0}
+    inference, reply = turn_orchestrator._held_turn_budgets(motor_start_payload)
+    assert reply - inference >= 330.0 - 1.0, "finalize must keep its whole reserve"
+    assert inference <= 1470.0 - 330.0
+    assert inference >= 1470.0 - 330.0 - 15.0   # the motor gets what is really left, not less
+
+
+def test_unheld_turn_sends_no_reserve(monkeypatch):
+    _, _, payload, _ = _generate_with(
+        monkeypatch, [{"type": "final", "llm_response": "grounded", "harness_step_count": 14}], timeout_sec=900)
+    assert "harness_finalize_reserve_sec" not in payload
+
+
+def test_failed_turn_carries_its_unfinished_draft_but_never_as_the_answer(monkeypatch):
+    # A held turn whose motor timed out and whose finalize was cut: the draft rides on the failure (debug),
+    # so a durable run that carries cut-short work hands it to its retry. The turn still fails.
+    frame = {"type": "turn_error", "phase": "finalize", "error": "fcc_timeout", "partial_draft": DRAFT}
+    text, debug, _, _ = _generate_with(monkeypatch, [frame], timeout_sec=900, gpu_lease=_ref())
+    assert text == "" and debug["error"] == "no_final_frame"
+    assert debug["partial_draft"] == DRAFT.strip()[:8000]
+    overflow = {**frame, "context_overflow": True}
+    _, debug2, _, _ = _generate_with(monkeypatch, [overflow], timeout_sec=900, gpu_lease=_ref())
+    assert "partial_draft" not in debug2

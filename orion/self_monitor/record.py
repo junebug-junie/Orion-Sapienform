@@ -35,6 +35,27 @@ Slow sources (``SLOW_SOURCE_WINDOWS``): a source that settles about once a month
 its own window and half-life, so ``MIN_GRADED`` answers can ever sit in the window together;
 ``collect.py`` reads those sources that far back.
 
+Series break (shared bet primitives, Patch C): a faculty key has no signal in it, so when a family switches what
+it bets on (``artifact_produced`` -> ``output_used``), its bets arrive under a new ``belief_key`` and old and
+new would blend in one window. ``reduce_bets`` derives the break from the data: inside a faculty with more
+than one ``belief_key`` in the window, the newest key is the one whose first ``made_at`` (the act's
+``opened_at``) is latest, and it is a switch only when no older key opened a bet after that moment. Keys that
+keep opening side by side are two live bet families, not a switch (live 2026-12-01: a retro line said to
+Juniper bets ``juniper_replied``, one said to a guest bets ``artifact_produced``, both then under
+``act.hub.retro_commentary.say``; #4098 split them apart by signal, ``adapters.SIGNAL_FACULTY_NAMES``, and since
+#4137 the delivered side is a masked receipt, ``adapters.RECEIPT_SPLITS``); they
+blend as before, and a cut-over to one of them would silently drop the other. A known pair of concurrent families
+belongs in ``SIGNAL_FACULTY_NAMES``; the blend is the fallback for one nobody has listed yet.
+(Known limit: a rare family whose earlier bets aged out while the frequent one paused reads as
+the newest key; it needs ``SERIES_CUTOVER`` graded answers in the window before that can drop anything.) The grade keeps reading the older keys until the newest has ``SERIES_CUTOVER``
+graded answers (upheld/refuted, settled by the world or Juniper; bets sharing an ``answer_key`` count once,
+as for ``MIN_GRADED``) in the window, then reads only the newest.
+Bets of the series not being graded still count as executed attempts, so a new signal whose acts fail to
+run still shows as ``broken``. The streak fields still count every bet (only a failed-to-start streak is read). If
+the older keys fall below ``MIN_GRADED`` graded answers before the cut-over, both series blend instead, so a
+slow faculty is not ``unknown`` for days. No new row type, no hand-written timestamp. When the old key's bets age out
+of the window, one key is left and the faculty reduces as before.
+
 Held status (``advance`` / ``advance_carry``): a new candidate replaces the held status only after it has held for
 ``HOLD`` consecutive evaluations, so one bad hour does not flip a faculty (trailing-window
 thresholds need hysteresis).
@@ -59,6 +80,9 @@ BROKEN_STREAK = 5
 CALIBRATION_SLACK = 0.05
 HOLD = 3
 Z = 1.96
+# Graded answers (units) the newest belief_key of a faculty needs in the window before the grade cuts over to it
+# (#3953 acceptance 3b: switching a family's signal must not flip its status in the first 30 new bets).
+SERIES_CUTOVER = 30
 
 _GRADING_SETTLERS = ("world", "juniper")
 
@@ -152,15 +176,19 @@ def _slack(p: float) -> float:
 
 def reduce_faculty(faculty: str, bets: Sequence[SettledBetV1], *, now: datetime,
                    window_days: float = WINDOW_DAYS, pooled_belief: Optional[str] = None,
-                   half_life_days: float = HALF_LIFE_DAYS) -> FacultyRecordV1:
+                   half_life_days: float = HALF_LIFE_DAYS,
+                   held_out: frozenset[str] = frozenset()) -> FacultyRecordV1:
     """``pooled_belief``: the belief key this faculty shares with other faculties, if any (set by
-    ``reduce_bets``). Calibration is not judged then (rule 4)."""
+    ``reduce_bets``). Calibration is not judged then (rule 4). ``held_out``: bet ids of the series the
+    grade does not read (series break, set by ``reduce_bets``); they still count as executed attempts."""
     start = now - timedelta(days=window_days)
     bets = [b for b in bets if start <= b.settled_at <= now]
-    graded = [b for b in bets if b.outcome in ("upheld", "refuted") and b.settled_by in _GRADING_SETTLERS]
+    settled = [b for b in bets if b.outcome in ("upheld", "refuted") and b.settled_by in _GRADING_SETTLERS]
+    graded = [b for b in settled if b.bet_id not in held_out]
+    executed_elsewhere = [b for b in settled if b.bet_id in held_out]
     failed = [b for b in bets if b.outcome == "failed_to_execute"]
     expired = [b for b in bets if b.outcome == "expired_unsettled"]
-    attempts = graded + failed
+    attempts = graded + executed_elsewhere + failed
     kinds = sorted({b.claim_kind for b in bets})
     claim_kind = kinds[0] if len(kinds) == 1 else None
 
@@ -289,6 +317,63 @@ def reduce_faculty(faculty: str, bets: Sequence[SettledBetV1], *, now: datetime,
     )
 
 
+def _is_graded(bet: SettledBetV1) -> bool:
+    return bet.outcome in ("upheld", "refuted") and bet.settled_by in _GRADING_SETTLERS
+
+
+def _answers(bets: Iterable[SettledBetV1]) -> int:
+    """Independent answers among these bets: one per answer_key, one per bet without a key (as _units)."""
+    return len({b.answer_key or f"bet:{b.bet_id}" for b in bets})
+
+
+def _spans(fbets: Sequence[SettledBetV1], now: datetime, window_days: float):
+    """(bets in the window with a key, key -> first made_at, the newest key, keys open side by side?)."""
+    start = now - timedelta(days=window_days)
+    inside = [b for b in fbets if start <= b.settled_at <= now and b.belief_key]
+    first: dict[str, datetime] = {}
+    last: dict[str, datetime] = {}
+    for bet in inside:
+        if bet.belief_key not in first or bet.made_at < first[bet.belief_key]:
+            first[bet.belief_key] = bet.made_at
+        if bet.belief_key not in last or bet.made_at > last[bet.belief_key]:
+            last[bet.belief_key] = bet.made_at
+    if len(first) < 2:
+        return inside, first, None, False
+    newest = max(first, key=lambda k: (first[k], k))
+    return inside, first, newest, any(last[k] >= first[newest] for k in last if k != newest)
+
+
+def series_shape(fbets: Sequence[SettledBetV1], *, now: datetime, window_days: float) -> Optional[str]:
+    """None (fewer than two belief keys in the window), "side_by_side" (two live families) or "switch"."""
+    _, _, newest, concurrent = _spans(fbets, now, window_days)
+    return None if newest is None else ("side_by_side" if concurrent else "switch")
+
+
+def series_break(fbets: Sequence[SettledBetV1], *, now: datetime,
+                 window_days: float) -> tuple[frozenset[str], Optional[str]]:
+    """The faculty's series break, derived from its bets: (bet ids the grade does not read, a reason line),
+    or (empty, None) when the window holds fewer than two belief keys. See the module docstring."""
+    inside, first, newest, concurrent = _spans(fbets, now, window_days)
+    if newest is None:
+        return frozenset(), None
+    if concurrent:
+        # keys open side by side: two live families, not a switch; blended, and said so
+        return frozenset(), f"belief keys open side by side, blended: {', '.join(sorted(first))}"
+    n_new = _answers(b for b in inside if b.belief_key == newest and _is_graded(b))
+    n_old = _answers(b for b in inside if b.belief_key != newest and _is_graded(b))
+    since = first[newest].astimezone(timezone.utc).strftime("%Y-%m-%d %H:%MZ")
+    cut = n_new >= SERIES_CUTOVER
+    if not cut and n_old < MIN_GRADED:
+        # The older keys have aged below the graded minimum: grading them alone would read "unknown" for days
+        # in a slow faculty. Blend (the reading before the switch existed) until the new key has enough.
+        return frozenset(), (f"series break: {newest} since {since}; {n_new}/{SERIES_CUTOVER} new graded answers, "
+                             f"older keys down to {n_old} graded, blended")
+    held = frozenset(b.bet_id for b in inside if (b.belief_key == newest) != cut)
+    which = "new key only" if cut else "older keys until the new key has enough"
+    return held, (f"series break: {newest} since {since}; {n_new}/{SERIES_CUTOVER} new graded answers, "
+                  f"grading {which}")
+
+
 def reduce_bets(bets: Iterable[SettledBetV1], *, now: datetime, window_days: float = WINDOW_DAYS,
                 ungradeable: Iterable[Ungradeable] = ()) -> list[FacultyRecordV1]:
     """Group by faculty and reduce. Each bet_id counts once (first seen wins)."""
@@ -305,8 +390,9 @@ def reduce_bets(bets: Iterable[SettledBetV1], *, now: datetime, window_days: flo
             if bet.belief_key:
                 owners[bet.belief_key].add(faculty)
 
-    def pooled(fbets: list[SettledBetV1]) -> Optional[str]:
-        shared = sorted({b.belief_key for b in fbets if b.belief_key and len(owners[b.belief_key]) > 1})
+    def pooled(fbets: list[SettledBetV1], held: frozenset[str]) -> Optional[str]:
+        shared = sorted({b.belief_key for b in fbets
+                         if b.belief_key and b.bet_id not in held and len(owners[b.belief_key]) > 1})
         return shared[0] if shared else None
 
     def windowing(fbets: list[SettledBetV1]) -> tuple[float, float]:
@@ -318,7 +404,12 @@ def reduce_bets(bets: Iterable[SettledBetV1], *, now: datetime, window_days: flo
     records = []
     for f, b in sorted(by_faculty.items()):
         win, half = windowing(b)
-        records.append(reduce_faculty(f, b, now=now, window_days=win, pooled_belief=pooled(b), half_life_days=half))
+        held, note = series_break(b, now=now, window_days=win)
+        record = reduce_faculty(f, b, now=now, window_days=win, pooled_belief=pooled(b, held),
+                                half_life_days=half, held_out=held)
+        if note:
+            record = record.model_copy(update={"reasons": [*record.reasons, note]})
+        records.append(record)
     known = {r.faculty for r in records}
     start = now - timedelta(days=window_days)
     for u in ungradeable:

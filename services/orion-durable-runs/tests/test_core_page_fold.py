@@ -1010,3 +1010,12 @@ def test_the_veto_fallback_refuses_to_leave_an_empty_page():
     assert result.decision == "veto_fallback_blocked" and result.errors == ["veto_fallback_empty: 1"]
     assert h.published == [] and pool.attempt_rows[-1]["decision"] == "veto_fallback_blocked"
     assert h.tick().decision == "attempts_spent"             # tried once today, not every tick
+
+
+def test_the_veto_fallback_never_runs_in_a_dry_run():
+    pool = FakePool(current=VETOED_PAGE, top=3, vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool)
+    for _ in range(3):
+        h.tick()
+    assert h.tick(dry_run=True).decision == "attempts_spent" and h.published == []
+    assert h.tick().decision == "veto_fallback"

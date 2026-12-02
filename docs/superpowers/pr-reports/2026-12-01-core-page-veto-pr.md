@@ -112,7 +112,7 @@ Not run. No dependency change. Live path UNVERIFIED until deploy and a first rea
 
 ## Orion's review, round 3 (thread 089000d8f53f)
 
-1. Shipped the fallback (Fixes #4157). When the day's attempts are spent, at least one was refused for a veto, and the live page still says a vetoed claim, the next tick publishes the live page with the vetoed sentences dropped (`guard.drop_vetoed`, same rule as the gate, no model call). Every other sentence stays word for word with its cites. Recorded: attempt decision `veto_fallback` (error kind `veto_fallback`, version set), guard detail `veto_fallback: N`, a card line. Once a Denver day. Refused as `veto_fallback_blocked` (`veto_fallback_empty` / `veto_fallback_pinned_quote`) when the drop would empty the page or drop a pinned quote of hers.
+1. Shipped the fallback (Fixes #4157). When the day's attempts are spent, at least one of them was refused for a veto, and the live page still says a vetoed claim, the next tick publishes the live page with the vetoed sentences dropped (`guard.drop_vetoed`, same rule as the gate, no model call). Every other sentence stays word for word with its cites. Recorded: attempt decision `veto_fallback` (error kind `veto_fallback`, version set), guard detail `veto_fallback: N`, a card line. Once a Denver day. Refused as `veto_fallback_blocked` (`veto_fallback_empty`, `veto_fallback_still_vetoed`, `veto_fallback_pinned_quote`) when the drop would empty the page, leave the claim matched, or drop a pinned quote of hers. Never in a dry run.
 2. Rehearsal on live prose, read-only, deterministic path (the replay tooling has no model path): 45 newest-version sentences of page:juniper v14, page:origin v14, page:lately v10. Veto each, then a correction that changes one word: refused on 41, passed on 4. For the 41, the fallback publishes a page with exactly one sentence dropped, every other sentence word for word, and the vetoed claim gone (41 of 41). 1 of the 41 sentences holds a quoted span of 3+ words: if that quote is hers and pinned, the fallback refuses (`veto_fallback_pinned_quote`). The corrected fact itself does not ship that night; it waits for #4156 or for a fold that words it differently. UNVERIFIED until live: the model's real behaviour under a veto plus a correction, the nightly timing, and the Hub render.
 3. Nothing reads vetoes outside the page they were set on: not self:definition, not other pages. No interim read added to the self-inquiry writer (that would decide #4145 in code). Interim noted on #4145.
 4. The card lists the page's active vetoes, one line each (version, claim or quote), each with Undo. The banner names the version the veto was set on and points to that list, so Undo is reachable from the live version.
@@ -129,6 +129,13 @@ Not run. No dependency change. Live path UNVERIFIED until deploy and a first rea
 6. With a veto active: the fold leaves the claim out, or the tab shows ✕ and the banner names the veto's version; a fully refused night is followed by a `veto_fallback` attempt and a version without the sentence.
 
 ## Review findings fixed
+
+- Finding (round-3 code review): `drop_vetoed` lost a cite that opens a line, so the sentence after it shipped uncited.
+  - Fix: a cite at the start of a line stays with its own sentence (the `page_sentences` rule).
+  - Evidence: `test_drop_vetoed_keeps_a_cite_that_opens_a_line`.
+- Finding: the fallback had no dry-run guard. Fix: it never runs in a dry run. Evidence: `test_the_veto_fallback_never_runs_in_a_dry_run`.
+- Finding: one error kind covered "empty" and "still matched". Fix: `veto_fallback_still_vetoed` is separate. Docs say "at least one try refused for a veto", which is what the code checks.
+- Not changed: after a restart, a refused fallback can run once more that day (one extra attempt row, never a second publish).
 
 - Finding (round-2 code review): the card's veto marks used exact matching while the review route used `veto_check`, so a version could show no veto and still answer 409.
   - Fix: `has_veto` adds `veto_check(content, active, review=True)`; quote marks use the same quoted-span rule as the gate.

@@ -501,3 +501,16 @@ def test_drop_vetoed_removes_only_the_vetoed_sentences_word_for_word():
     after = [(s.text, s.refs) for s in page_sentences(new)]
     assert n == 1 and after == [before[0], before[1], before[3], before[4]]   # its after-the-period cite left with it
     assert drop_vetoed(page, []) == (page, 0)
+
+
+def test_drop_vetoed_keeps_a_cite_that_opens_a_line():
+    # Round-3 code review: a cite at the start of a line belongs to its own sentence and must survive.
+    from orion.memory.pages.guard import drop_vetoed
+
+    page = ("[episode_memory:a] Juniper likes tea. Biscuit is her small brown dog who naps daily [episode_memory:b]. "
+            "[episode_memory:c] She walks daily.")
+    claim = Veto(created_at=T0, claim="Biscuit is her small brown dog who naps daily.", refs=("episode_memory:b",))
+    new, n = drop_vetoed(page, [claim])
+    before = [(s.text, s.refs) for s in page_sentences(page)]
+    assert n == 1 and [(s.text, s.refs) for s in page_sentences(new)] == [before[0], before[2]]
+    assert before[0][1] == ["episode_memory:a"]

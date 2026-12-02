@@ -454,8 +454,10 @@ def drop_vetoed(content: str, vetoes: Sequence[Veto]) -> tuple[str, int]:
         last_dropped = False
         for piece in split_sentences(line):
             lead = _LEADING_CITES.match(piece)
-            if lead:
-                if kept and not last_dropped:
+            # A cite at the start of a piece belongs to the sentence before it on this line, as in
+            # page_sentences; one that opens the line stays with its own sentence.
+            if lead and (kept or last_dropped):
+                if not last_dropped:
                     kept[-1] = kept[-1] + " " + lead.group(0).strip()
                 piece = piece[lead.end():].strip()
             if not _norm(_clean(_STORED_CITE.sub("", piece))):

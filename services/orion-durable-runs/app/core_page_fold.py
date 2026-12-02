@@ -296,7 +296,8 @@ class CorePageFolder:
                 return result
             await self._restore_attempts(today)
             if self._attempts.get(today, 0) >= int(s.core_page_fold_max_attempts_per_day):
-                fallback = await self._veto_fallback(today, now, rows, current, top_version, result)
+                fallback = await self._veto_fallback(today, now, rows, current, top_version, result,
+                                                     dry_run=dry_run)
                 if fallback is not None:
                     return fallback
                 result.decision = "attempts_spent"
@@ -393,14 +394,14 @@ class CorePageFolder:
         return result
 
     async def _veto_fallback(self, today: date, now: datetime, rows: dict, current: Any, top_version: int,
-                             result: FoldResult) -> FoldResult | None:
-        """#4157: every try on the veto's night was refused for the veto, and the live page still says
-        the vetoed claim. Publish the live page with the vetoed sentences dropped (``drop_vetoed``, no
+                             result: FoldResult, *, dry_run: bool = False) -> FoldResult | None:
+        """#4157: today's attempts are spent, at least one was refused for a veto, and the live page still
+        says the vetoed claim. Publish the live page with the vetoed sentences dropped (``drop_vetoed``, no
         model call), once a Denver day. Refused (decision ``veto_fallback_blocked``) when the drop would
         leave no sentence or drop one of Juniper's pinned quotes (a claim veto keeps her words; a quote
         veto is how she removes them). None: the fallback does not apply."""
         vetoes = list(self._vetoes)
-        if (not vetoes or current is None or self._fallback_on == today
+        if (dry_run or not vetoes or current is None or self._fallback_on == today
                 or veto_check(current.content, vetoes).ok):
             return None
         try:
@@ -425,8 +426,11 @@ class CorePageFolder:
         pins = pin_check(current.content, new_text, sources, vetoes) if pin_quotes else PinCheck()
         pins.fallback = bool(result.her_words_error)
         result.pinned_quotes, result.pins_dropped = len(pins.pinned), len(pins.dropped)
-        if not dropped or not page_sentences(new_text) or not veto_check(new_text, vetoes).ok:
+        if not page_sentences(new_text):
             result.decision, result.errors = "veto_fallback_blocked", ["veto_fallback_empty: 1"]
+        elif not dropped or not veto_check(new_text, vetoes).ok:
+            # The page as a whole still matches a veto that no single sentence does: nothing safe to drop.
+            result.decision, result.errors = "veto_fallback_blocked", ["veto_fallback_still_vetoed: 1"]
         elif pins.dropped:
             result.decision = "veto_fallback_blocked"
             result.errors = [f"veto_fallback_pinned_quote: {len(pins.dropped)}"]

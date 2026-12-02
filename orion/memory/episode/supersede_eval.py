@@ -36,6 +36,9 @@ LABELS = ("act", "no_act")
 MIN_REAL_POSITIVES = 1
 MIN_REAL_HARD_NEGATIVES = 5
 MIN_TRUE_POSITIVES = 1
+# A version that acts on almost nothing must not pass (Orion, #4101). Every recorded v3 pass so
+# far sits at 0.60-0.71; this floor only fails a sharp drop.
+MIN_RECALL = 0.5
 
 
 @dataclass(frozen=True)
@@ -139,6 +142,7 @@ def score(items: Sequence[EvalItem], decisions: Iterable[Decision]) -> dict[str,
     false_acts: list[dict[str, str]] = []
     by_source: dict[str, dict[str, int]] = {}
     relation_hits = relation_n = 0
+    real_tp = real_fn = 0   # the real labelled positives on their own (Orion, #4101/#4151)
     for it in items:
         d = by_id.get(it.item_id)
         src = by_source.setdefault(f"{it.kind}:{it.source}", {"n": 0, "acted": 0, "correct": 0})
@@ -148,6 +152,9 @@ def score(items: Sequence[EvalItem], decisions: Iterable[Decision]) -> dict[str,
             continue
         src["acted"] += int(d.acted)
         if it.label == "act":
+            if it.kind == "real":
+                real_tp += int(d.acted)
+                real_fn += int(not d.acted)
             if d.acted:
                 tp += 1
                 src["correct"] += 1
@@ -177,6 +184,8 @@ def score(items: Sequence[EvalItem], decisions: Iterable[Decision]) -> dict[str,
         fail.append(f"true_positives={tp}<{MIN_TRUE_POSITIVES}")
     if errors:
         fail.append(f"errors={errors}")
+    if (tp + fn) and tp / (tp + fn) < MIN_RECALL:
+        fail.append(f"recall={tp / (tp + fn):.3f}<{MIN_RECALL}")
     if real_pos < MIN_REAL_POSITIVES:
         fail.append(f"real_positives={real_pos}<{MIN_REAL_POSITIVES}")
     if real_hard < MIN_REAL_HARD_NEGATIVES:
@@ -187,6 +196,8 @@ def score(items: Sequence[EvalItem], decisions: Iterable[Decision]) -> dict[str,
         "positives": tp + fn, "negatives": fp + tn, "real_positives": real_pos, "real_hard_negatives": real_hard,
         "acted": acted, "tp": tp, "fp": fp, "fn": fn, "tn": tn, "errors": errors,
         "precision": (tp / acted) if acted else None, "recall": (tp / (tp + fn)) if (tp + fn) else None,
+        "real_tp": real_tp, "real_positive_items": real_tp + real_fn,
+        "real_recall": (real_tp / (real_tp + real_fn)) if (real_tp + real_fn) else None,
         "hard_negative_false_acts": hard_false, "false_acts": false_acts,
         "relation_accuracy": (relation_hits / relation_n) if relation_n else None,
         "by_source": by_source, "passed": not fail, "fail_reasons": fail,

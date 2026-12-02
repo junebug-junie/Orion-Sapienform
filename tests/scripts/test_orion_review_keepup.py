@@ -1,0 +1,402 @@
+"""scripts/orion_review_keepup.py: which Orion turns get a keep-up run, and what the run is told.
+
+Unit level: the Hub calls, gh and claude are never reached. Lock files, the sessions dir and the
+transcripts dir are real files under tmp_path.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import orion_review_keepup as ku  # noqa: E402
+
+NOW = datetime(2026, 12, 2, 6, 0, tzinfo=timezone.utc)
+OWNER = "11111111-2222-3333-4444-555555555555"
+
+
+@pytest.fixture(autouse=True)
+def dirs(tmp_path, monkeypatch):
+    for name in ("STATE_DIR", "WAITER_LOCK_DIR", "SESSIONS_DIR", "PROJECTS_DIR"):
+        path = tmp_path / name.lower()
+        path.mkdir()
+        monkeypatch.setattr(ku, name, path)
+    return tmp_path
+
+
+def thread(**kw):
+    base = {"thread_id": "abc123def456", "pr_number": 4200, "status": "waiting", "branch": "feat/x",
+            "session_id": OWNER, "title": "feat: x"}
+    return {**base, **kw}
+
+
+def turn(seq, speaker, *, minutes_ago=30, **meta):
+    return {"turn_id": f"t{seq}", "seq": seq, "speaker": speaker, "body": "1. Why?",
+            "created_at": (NOW - timedelta(minutes=minutes_ago)).isoformat(), "meta": meta}
+
+
+# --- waiting_turn -------------------------------------------------------------------------------------
+
+
+def test_orion_questions_with_no_reply_wait():
+    turns = [turn(1, "session"), turn(2, "hub"), turn(3, "orion")]
+    assert ku.waiting_turn(thread(), turns)["turn_id"] == "t3"
+
+
+def test_a_session_reply_after_orion_clears_it():
+    turns = [turn(1, "session"), turn(3, "orion"), turn(4, "session")]
+    assert ku.waiting_turn(thread(), turns) is None
+
+
+@pytest.mark.parametrize("meta", [{"no_questions": True}, {"closing_note": True}])
+def test_no_questions_or_closing_note_never_waits(meta):
+    assert ku.waiting_turn(thread(), [turn(1, "session"), turn(2, "orion", **meta)]) is None
+
+
+def test_a_requeued_turn_is_not_orions_answer():
+    turns = [turn(1, "session"), turn(2, "orion"), turn(3, "session"), turn(4, "orion", requeued=True)]
+    assert ku.waiting_turn(thread(), turns) is None
+
+
+def test_closed_thread_or_no_pr_never_waits():
+    turns = [turn(1, "session"), turn(2, "orion")]
+    assert ku.waiting_turn(thread(status="closed"), turns) is None
+    assert ku.waiting_turn(thread(pr_number=None), turns) is None
+
+
+# --- decide ----------------------------------------------------------------------------------------
+
+
+def _hold(path: Path):
+    fh = path.open("w")
+    fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    return fh
+
+
+def _session(state: str, *, pid: int | None = None):
+    data = {"pid": pid or os.getpid(), "sessionId": OWNER, "status": state}
+    (ku.SESSIONS_DIR / "1.json").write_text(json.dumps(data))
+
+
+def _transcript(age_s: float):
+    proj = ku.PROJECTS_DIR / "-mnt-x"
+    proj.mkdir(exist_ok=True)
+    path = proj / f"{OWNER}.jsonl"
+    path.write_text("{}\n")
+    stamp = NOW.timestamp() - age_s
+    os.utime(path, (stamp, stamp))
+
+
+def test_starts_when_nothing_else_answers():
+    assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == ""
+
+
+def test_fresh_answer_is_left_to_the_session_waiter_first():
+    assert ku.decide(thread(), turn(3, "orion", minutes_ago=2), now=NOW, attempts={}) == "in_grace"
+
+
+def test_live_waiter_lock_skips():
+    fh = _hold(ku.WAITER_LOCK_DIR / "abc123def456.lock")
+    try:
+        assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == "live_waiter"
+    finally:
+        fh.close()
+
+
+def test_run_in_flight_skips_and_a_released_lock_does_not():
+    lock = ku.run_lock(4200)
+    fh = _hold(lock)
+    assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == "run_in_flight"
+    fh.close()
+    assert lock.exists()
+    assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == ""
+
+
+def test_busy_owner_writing_its_transcript_is_left_alone():
+    _session("busy")
+    _transcript(age_s=60)
+    assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == "owner_working"
+
+
+def test_busy_owner_with_a_still_transcript_is_stuck_so_the_run_goes():
+    _session("busy")
+    _transcript(age_s=ku.BUSY_STALE_S + 60)
+    assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == ""
+
+
+def test_idle_owner_does_not_block():
+    _session("idle")
+    _transcript(age_s=10)
+    assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == ""
+
+
+def test_dead_owner_pid_does_not_count_as_busy():
+    proc = subprocess.Popen([sys.executable, "-c", "pass"])
+    proc.wait()
+    _session("busy", pid=proc.pid)
+    _transcript(age_s=10)
+    assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == ""
+
+
+def test_attempts_are_capped_and_spaced():
+    t = turn(3, "orion")
+    now = NOW.timestamp()
+    recent = {"t3": [now - 60]}
+    assert ku.decide(thread(), t, now=NOW, attempts=recent) == "attempts_spent"
+    spaced = {"t3": [now - ku.RETRY_AFTER_S - 1]}
+    assert ku.decide(thread(), t, now=NOW, attempts=spaced) == ""
+    spent = {"t3": [now - 99999] * ku.MAX_ATTEMPTS}
+    assert ku.decide(thread(), t, now=NOW, attempts=spent) == "attempts_spent"
+
+
+def test_record_attempt_round_trips():
+    ku.record_attempt("t9")
+    ku.record_attempt("t9")
+    assert len(ku.load_attempts()["t9"]) == 2
+
+
+# --- the run -----------------------------------------------------------------------------------------
+
+
+def test_command_forks_the_owner_transcript_when_it_exists():
+    _transcript(age_s=10)
+    cmd = ku.command(OWNER, resume=True)
+    assert cmd[:2] == [ku.CLAUDE_BIN, "-p"]
+    assert cmd[cmd.index("--resume") + 1] == OWNER and "--fork-session" in cmd
+    assert cmd[cmd.index("--permission-mode") + 1] == "auto"
+    denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--resume")]
+    assert "Bash(gh pr merge:*)" in denied and "Bash(git push --force:*)" in denied
+    assert any("safe_docker_build" in d for d in denied)
+
+
+def test_command_starts_fresh_without_a_transcript_or_when_asked():
+    assert "--resume" not in ku.command(OWNER, resume=True)
+    _transcript(age_s=10)
+    assert "--resume" not in ku.command(OWNER, resume=False)
+
+
+def test_a_session_id_that_is_not_an_id_is_never_globbed():
+    assert ku.transcript_exists("../../etc/passwd") is False
+    assert ku.transcript_exists("") is False
+
+
+def test_prompt_carries_orions_words_the_reply_command_and_the_merge_rule():
+    text = ku.build_prompt(thread(), turn(3, "orion"))
+    assert "1. Why?" in text
+    assert "reply --thread abc123def456 --pr 4200" in text
+    assert "Never merge the PR" in text and "Never deploy" in text
+    assert "Never force-push" in text
+    assert "KEEPUP_DONE pr=4200" in text
+    assert "Keep-up run (unattended, standing in for" in text
+    assert "leave the PR in draft" in text
+
+
+def _gh(monkeypatch, stdout, code=0):
+    calls = []
+
+    def fake_run(args, **kw):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, code, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(ku.subprocess, "run", fake_run)
+    return calls
+
+
+def test_closed_pr_is_remembered(monkeypatch):
+    calls = _gh(monkeypatch, json.dumps({"state": "MERGED", "labels": []}))
+    assert ku.pr_gate(4200) == "pr_not_open"
+    assert ku.pr_gate(4200) == "pr_not_open"
+    assert len(calls) == 1
+
+
+def test_gh_failure_is_not_read_as_closed(monkeypatch):
+    _gh(monkeypatch, "", code=1)
+    assert ku.pr_gate(4200) == "gh_failed"
+    assert 4200 not in ku._closed_prs()
+
+
+def test_a_needs_juniper_pr_is_on_hold(monkeypatch):
+    _gh(monkeypatch, json.dumps({"state": "OPEN", "labels": [{"name": "needs-juniper"}]}))
+    assert ku.pr_gate(4200) == "pr_on_hold"
+    _gh(monkeypatch, json.dumps({"state": "OPEN", "labels": [{"name": "bug"}]}))
+    assert ku.pr_gate(4200) == ""
+
+
+def test_kill_switch(monkeypatch):
+    monkeypatch.setenv("ORION_REVIEW_KEEPUP", "0")
+    assert ku.main([]) == 0
+    assert not (ku.STATE_DIR / "keepup.log").exists()
+
+
+def test_sweep_starts_one_run_per_waiting_thread_and_respects_slots(monkeypatch):
+    threads = {f"th{i}": thread(thread_id=f"th{i}abcdef", pr_number=4200 + i) for i in range(5)}
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "thread_view",
+                        lambda tid: (threads[tid[:3]], [turn(1, "session"), turn(2, "orion")]))
+    monkeypatch.setattr(ku, "_now", lambda: NOW)
+    monkeypatch.setattr(ku, "pr_gate", lambda n: "")
+    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: "(new worktree)")
+    started = []
+    monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["pr_number"]) or 1)
+    monkeypatch.setattr(ku, "MAX_PARALLEL", 3)
+    report = ku.sweep()
+    assert started == [4200, 4201, 4202]
+    assert [r["skip"] for r in report[3:]] == ["no_free_slot", "no_free_slot"]
+
+
+def test_waiter_hook_never_arms_inside_a_keepup_run():
+    hook = ROOT / "scripts" / "hooks" / "wait_for_orion_answer.py"
+    payload = {"tool_input": {"command": "python3 scripts/orion_session_thread.py reply --thread abc --body x"},
+               "tool_response": {"stdout": "Hub receipt: held as session thread abc123def456."}}
+    env = {**os.environ, "ORION_REVIEW_KEEPUP_RUN": "1", "ORION_HUB_URL": "http://127.0.0.1:9"}
+    start = time.monotonic()
+    proc = subprocess.run([sys.executable, str(hook)], input=json.dumps(payload), env=env,
+                          capture_output=True, text=True, timeout=30)
+    assert proc.returncode == 0
+    assert time.monotonic() - start < 10
+
+
+def test_the_sweeps_own_lock_is_not_a_run():
+    guard = _hold(ku.STATE_DIR / "sweep.lock")
+    run = _hold(ku.STATE_DIR / "th1abcdef.lock")
+    try:
+        assert ku.running_runs() == 1
+    finally:
+        guard.close()
+        run.close()
+    assert ku.running_runs() == 0
+
+
+NOTE_BODY = "NO QUESTIONS\nYour round-2 answers all check out at branch head 4d0fdaf51."
+
+
+def test_no_questions_with_a_note_still_waits_for_a_reply():
+    # Hub did not flag it, the draft gate counts it as asked, and a note may hold a request.
+    turns = [turn(1, "session"), {**turn(2, "orion"), "body": NOTE_BODY}]
+    assert ku.waiting_turn(thread(), turns)["turn_id"] == "t2"
+
+
+def _fake_claude(tmp_path, script: str) -> str:
+    path = tmp_path / "claude"
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_run_job_falls_back_to_fresh_when_resume_fails(tmp_path, monkeypatch, capfd):
+    _transcript(age_s=10)
+    calls = tmp_path / "calls"
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, f'echo "$@" >> {calls}\ncat > /dev/null\ncase "$*" in *--resume*) exit 1;; esac\nexit 0\n'))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc123def456"}))
+    assert ku.run_job(job) == 0
+    lines = calls.read_text().splitlines()
+    assert len(lines) == 2 and "--resume" in lines[0] and "--resume" not in lines[1]
+
+
+def test_run_job_sends_the_prompt_on_stdin(tmp_path, monkeypatch):
+    got = tmp_path / "stdin"
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, f"cat > {got}\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "x" * 300000, "owner": "", "pr": 4200, "thread": "abc123def456"}))
+    assert ku.run_job(job) == 0
+    assert len(got.read_text()) == 300000
+
+
+def test_launch_holds_a_per_pr_lock_not_handed_to_children(monkeypatch, tmp_path):
+    seen = {}
+
+    class P:
+        pid = 42
+
+    def fake_popen(argv, **kw):
+        seen["argv"] = argv
+        return P()
+
+    monkeypatch.setattr(ku.subprocess, "Popen", fake_popen)
+    ku.launch(thread(), turn(3, "orion"), str(tmp_path))
+    argv = seen["argv"]
+    assert argv[:3] == ["flock", "-n", "-o"] and argv[3] == str(ku.run_lock(4200))
+    assert "--run-job" in argv
+    job = json.loads(Path(argv[-1]).read_text())
+    assert "1. Why?" in job["prompt"] and job["owner"] == OWNER
+
+
+def _sweep_env(monkeypatch, threads):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
+    monkeypatch.setattr(ku, "_now", lambda: NOW)
+    monkeypatch.setattr(ku, "pr_gate", lambda n: "")
+    started = []
+    monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["thread_id"]) or 1)
+    return started
+
+
+def test_two_threads_on_one_pr_start_one_run(monkeypatch):
+    threads = {t: thread(thread_id=t) for t in ("aaaa1111", "bbbb2222")}
+    started = _sweep_env(monkeypatch, threads)
+    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: "(new worktree)")
+    report = ku.sweep()
+    assert started == ["aaaa1111"] and report[1]["skip"] == "pr_already_taken"
+
+
+def test_a_dirty_worktree_is_skipped(monkeypatch, tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "f").write_text("a")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "f"], check=True)
+    started = _sweep_env(monkeypatch, {"aaaa1111": thread(thread_id="aaaa1111")})
+    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: str(tmp_path))
+    report = ku.sweep()
+    assert started == [] and report[0]["skip"] == "worktree_dirty"
+
+
+def test_one_threads_error_does_not_stop_the_sweep(monkeypatch):
+    threads = {t: thread(thread_id=t, pr_number=n) for t, n in (("aaaa1111", 1), ("bbbb2222", 2))}
+    started = _sweep_env(monkeypatch, threads)
+
+    def wt(th, create=True):
+        if th["thread_id"] == "aaaa1111":
+            raise subprocess.TimeoutExpired("git", 60)
+        return "(new worktree)"
+
+    monkeypatch.setattr(ku, "ensure_worktree", wt)
+    report = ku.sweep()
+    assert report[0]["skip"] == "error:TimeoutExpired" and started == ["bbbb2222"]
+
+
+def test_a_bad_branch_name_gets_no_worktree():
+    assert ku.ensure_worktree(thread(branch="--upload-pack=x")) == ""
+    assert ku.ensure_worktree(thread(branch="bad..name")) == ""
+
+
+def test_the_last_failed_try_comments_on_the_pr(tmp_path, monkeypatch):
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\necho 'sign-in expired'\nexit 1\n"))
+    said = []
+    monkeypatch.setattr(ku, "say_gave_up", lambda job, code, tail: said.append((job["attempt"], code, tail)))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    assert said == []
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "abc", "attempt": ku.MAX_ATTEMPTS}))
+    ku.run_job(job)
+    assert said and said[0][1] == 1 and "sign-in expired" in said[0][2]
+
+
+def test_a_run_that_ends_with_keepup_done_says_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\necho 'KEEPUP_DONE pr=4200 replied=yes'\n"))
+    said = []
+    monkeypatch.setattr(ku, "say_gave_up", lambda *a, **k: said.append(1))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "abc", "attempt": ku.MAX_ATTEMPTS}))
+    assert ku.run_job(job) == 0 and said == []

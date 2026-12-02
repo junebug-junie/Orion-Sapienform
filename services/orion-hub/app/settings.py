@@ -272,18 +272,25 @@ class Settings(BaseSettings):
     HUB_CONSULT_NOTIFY_TIMEOUT_SEC: float = Field(default=20.0)
     # ── Session threads (scripts/session_roundup_loop.py) ─────────────
     # Coding sessions write to Orion (POST /api/session-threads/message); Hub holds each message
-    # and, once per interval, submits ONE durable Orion turn (session_roundup.orion_turn) over every
-    # held thread. Nothing held: nothing submitted. Needs the curiosity turn loop
+    # and, once per interval, submits durable Orion turns (session_roundup.orion_turn) over the held
+    # threads, up to MAX_CONCURRENT at once. Nothing held: nothing submitted. Needs the curiosity turn loop
     # (HUB_CURIOSITY_INVESTIGATION_ENABLED + HUB_CURIOSITY_KICKOFF_VIA_CORTEX), like consults.
     # Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
     HUB_SESSION_ROUNDUP_ENABLED: bool = Field(default=True)
     # One round-up per bucket of this many seconds (900: every 15 minutes, aligned to UTC).
     HUB_SESSION_ROUNDUP_INTERVAL_SEC: float = Field(default=900.0)
     HUB_SESSION_ROUNDUP_TICK_SEC: float = Field(default=120.0)
-    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt.
+    # The most round-ups in flight at once. Each holds one agent-class GPU lease (seats: circe gpu1 agent,
+    # gpu2 agent-gpu2, hecate agent-deep when lent, circe gpu0 chat when lent; never gpu3). 3 = one per agent seat;
+    # a round past the free seats waits in the GPU pool's queue. 1 = one round at a time (the old behavior).
+    HUB_SESSION_ROUNDUP_MAX_CONCURRENT: int = Field(default=3, ge=1, le=8)
+    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt. Goes to 4320 (up to an hour
+    # of tool-loop time + ~6 min warm-up + the 330 s finalize reserve + 30 s grace; 2026-12-01, Juniper) in a
+    # follow-up, AFTER orion-durable-runs and Hub run the 7200 s brief cap: a Hub on older code refuses any brief
+    # above 3600 and every round would fail (consumer-first).
     HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC: float = Field(default=1800.0)
-    # A round still waiting or retrying this long after its hour started is failed by durable-runs
-    # (the run's admission deadline); its threads are held for the next round-up.
+    # A round still waiting or retrying this long after its bucket started is failed by durable-runs
+    # (the run's admission deadline); its threads are held for the next round-up. Goes to 18000 with the above.
     HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC: float = Field(default=10800.0)
     # The most characters one round-up prompt holds (the brief allows 120000). Threads that do not
     # fit stay held for the next hour, oldest first.

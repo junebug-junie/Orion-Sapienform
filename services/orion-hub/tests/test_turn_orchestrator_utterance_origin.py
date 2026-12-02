@@ -183,6 +183,31 @@ async def test_execute_unified_turn_omits_origin_when_unset() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("payload,expected", [
+    ({"background_metacog": False}, False), ({"background_metacog": True}, True), ({}, True),
+])
+async def test_execute_unified_turn_forwards_background_metacog(payload: dict, expected: bool) -> None:
+    """Issue #4131: Hub sets payload["background_metacog"]=False on a round-up; the stance request carries it
+    as a field (never in stance_inputs, which is rendered into the prompt)."""
+    harness_client_run = AsyncMock(return_value=_harness_run())
+    patches = _hub_client_patches(thought=_thought(), harness_run=harness_client_run)
+    with patches[0], patches[1] as react_mock, patches[2]:
+        await execute_unified_turn(
+            bus=MagicMock(),
+            correlation_id=_CORR_ID,
+            session_id="sess-1",
+            user_message="round-up",
+            payload=dict(payload),
+            emit_observation_fn=lambda **_kwargs: None,
+            utterance_origin="orion",
+        )
+
+    stance_req = react_mock.await_args.args[0]
+    assert stance_req.background_metacog is expected
+    assert "background_metacog" not in stance_req.stance_inputs
+
+
+@pytest.mark.asyncio
 async def test_run_unified_turn_passes_juniper_utterance_origin() -> None:
     captured: dict = {}
 

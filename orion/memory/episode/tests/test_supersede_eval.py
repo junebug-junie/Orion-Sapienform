@@ -52,7 +52,47 @@ def test_abstaining_on_everything_is_safe_but_does_not_pass():
     items = _set()
     r = e.score(items, [e.Decision(it.item_id, False) for it in items])
     assert not r["passed"] and r["recall"] == 0.0 and r["precision"] is None and r["fp"] == 0
-    assert r["fail_reasons"] == ["true_positives=0<1"]
+    assert r["fail_reasons"] == ["true_positives=0<1", f"recall=0.000<{e.MIN_RECALL}"]
+
+
+def test_a_recall_drop_below_the_floor_fails_even_with_no_false_acts():
+    """Orion, #4101: a version that acts on almost nothing must not open the gate."""
+    items = _set(pos=4)
+    acted = {"p0"}  # 1 of 4 positives: recall 0.25
+    r = e.score(items, [e.Decision(it.item_id, it.item_id in acted, "correction") for it in items])
+    assert r["fp"] == 0 and r["recall"] == 0.25 and not r["passed"]
+    assert r["fail_reasons"] == [f"recall=0.250<{e.MIN_RECALL}"]
+    acted = {"p0", "p1"}  # 2 of 4: at the floor, passes
+    r = e.score(items, [e.Decision(it.item_id, it.item_id in acted, "correction") for it in items])
+    assert r["passed"] and r["recall"] == 0.5
+
+
+def test_real_positives_are_scored_on_their_own():
+    """Orion, #4101 (#4151): pooled recall can be all synthetic; the real positives get their own count."""
+    items = [_item("r0", "act"), _item("r1", "act"), _item("s0", "act", kind="synthetic"),
+             _item("s1", "act", kind="synthetic")] + [_item(f"n{i}", "no_act") for i in range(5)]
+    acted = {"s0", "s1"}
+    r = e.score(items, [e.Decision(it.item_id, it.item_id in acted, "correction") for it in items])
+    assert r["recall"] == 0.5 and r["real_tp"] == 0 and r["real_positive_items"] == 2 and r["real_recall"] == 0.0
+    spec = importlib.util.spec_from_file_location("memory_supersede_eval_real", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.real_line(r).startswith("real positives acted: 0/2 items (real recall 0.000")
+
+
+def test_the_eval_row_records_the_config_the_gate_matches():
+    import argparse
+
+    spec = importlib.util.spec_from_file_location("memory_supersede_eval_cfg", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    args = argparse.Namespace(repeats=2, set="all", timeout=180.0)
+    run = {"repeats": 2, "config": mod.run_config(args),
+           "summary": {"passed": True, "false_acts": [{"item_id": "x@0"}]}}
+    summary = mod.record_summary(run)
+    assert summary["max_tokens"] == s.CHECK_MAX_TOKENS
+    assert summary["config"]["vote_temperature"] == s.VOTE_TEMPERATURE and summary["config"]["repeats"] == 2
+    assert summary["false_act_items"] == ["x@0"] and "false_acts" not in summary
 
 
 def test_synthetic_fixtures_load_and_cover_every_relation():
@@ -74,7 +114,7 @@ def test_the_rules_layer_stops_protected_rows_before_the_model():
 
     async def ask(prompt, *, temperature=0.0):
         asked.append(prompt)
-        return json.dumps({"a_kind": "lasting_state", "b_says_a_wrong_or_changed": "yes", "same_referent": "yes",
+        return json.dumps({"a_kind": "lasting_state", "b_says_a_wrong_or_changed": "yes", "same_referent": "yes", "b_agrees_with_a": "no",
                            "relation": "correction", "same_attribute": "yes", "confidence": 1.0, "reason": "r"})
 
     d = asyncio.run(mod.decide_v3(pending, ask, 3))
@@ -135,7 +175,7 @@ def test_group_items_score_the_clear_target_rule():
     spec.loader.exec_module(mod)
 
     async def ask(prompt, *, temperature=0.0):
-        return json.dumps({"a_kind": "event", "b_says_a_wrong_or_changed": "yes", "same_referent": "yes",
+        return json.dumps({"a_kind": "event", "b_says_a_wrong_or_changed": "yes", "same_referent": "yes", "b_agrees_with_a": "no",
                            "relation": "correction", "same_attribute": "yes", "confidence": 1.0, "reason": "r"})
 
     d = asyncio.run(mod.decide_v3(group, ask, 3))      # both targets qualify on her path: no clear target

@@ -12,7 +12,8 @@ Cron runs this every 5 minutes (scripts/install_orion_review_keepup_cron.sh). Ea
    MAX_ATTEMPTS runs.
 4. Starts `claude -p` in the PR's worktree, cut at RUN_TIMEOUT_S, the prompt on stdin. It forks the
    owning session's transcript when one exists (the run starts with that session's memory of the PR);
-   when that resume fails within RESUME_FAIL_S, it starts fresh. A worktree with uncommitted changes
+   when that resume fails within RESUME_FAIL_S, it starts fresh. A second attempt always starts fresh, so
+   a retry does not repeat a fork that already failed. The reply's first line says which start it had. A worktree with uncommitted changes
    is skipped: another agent may be mid-edit there. One run per PR at a time (lock keyed by PR). Permission mode auto. Juniper, 2026-12-02: "Claude can do whatever to the PR. i still
    have final approval of the merge." The prompt forbids merge and deploy.
 
@@ -55,10 +56,19 @@ CLAUDE_BIN = os.environ.get("ORION_REVIEW_KEEPUP_CLAUDE") or "claude"
 PERMISSION_MODE = os.environ.get("ORION_REVIEW_KEEPUP_PERMISSION_MODE") or "auto"
 # Hard denies on the run's command line, on top of the repo hooks a -p run still loads
 # (pr_draft_gate.py refuses gh pr merge; destructive_git_guard.py) and auto mode's own classifier.
-DENIED_TOOLS = ("Bash(gh pr merge:*)", "Bash(gh api *merge*)", "Bash(scripts/safe_docker_build.sh:*)",
-                "Bash(./scripts/safe_docker_build.sh:*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
-                "Bash(git push --force-with-lease:*)", "Bash(git reset --hard:*)", "Bash(docker:*)",
-                "Bash(sudo:*)", "Bash(crontab:*)")
+_DENIED_COMMANDS = ("gh pr merge:*", "gh api *merge*", "scripts/safe_docker_build.sh:*",
+                    "./scripts/safe_docker_build.sh:*", "git push --force:*", "git push -f:*",
+                    "git push --force-with-lease:*", "git reset --hard:*", "docker:*", "sudo:*", "crontab:*")
+# Claude Code checks deny rules against the command AFTER PreToolUse hooks rewrite it. On athena the
+# user-level RTK hook (~/.claude/hooks/rtk-fcc-gate.sh) turns `gh pr merge 1` into `rtk gh pr merge 1`, so
+# a bare `Bash(gh pr merge:*)` never fires (live 2026-12-02: the merge help ran under that deny rule; the
+# same rule refused it once user settings were left out). Each rule therefore also gets its `rtk ` form,
+# and `rtk proxy` (RTK's unfiltered pass-through) is denied outright.
+DENIED_TOOLS = tuple(f"Bash({c})" for c in _DENIED_COMMANDS) + tuple(
+    f"Bash(rtk {c})" for c in _DENIED_COMMANDS) + ("Bash(rtk proxy:*)",)
+# run_job fills this into the prompt per try: Orion reads whether the answer had the author's memory.
+ORIGIN_SLOT = "<<KEEPUP_ORIGIN>>"
+ORIGIN_TEXT = {True: "forked from the author's transcript", False: "fresh start, without the author's transcript"}
 HOLD_LABELS = ("needs-juniper",)   # a PR waiting on Juniper's call: keep-up never touches it
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
@@ -284,7 +294,8 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
         "Never touch the primary checkout at " + str(lib.REPO_ROOT) + ".\n"
         "- Work only in this worktree. Follow CLAUDE.md.\n"
         "- Start your reply to Orion with this line: 'Keep-up run (unattended, standing in for the PR's "
-        "author session).' Orion and Juniper must be able to tell a stand-in's words from the author's.\n"
+        f"author session; {ORIGIN_SLOT}).' Orion and Juniper must be able to tell a stand-in's words from the "
+        "author's, and a run that holds the author's memory from one that started cold.\n"
         "- Answer every numbered question by number. Mark the PR ready only when every question has a real "
         "answer. If any answer waits on Juniper, or the design itself is undecided, change no code, say which "
         "questions wait on her, file a needs-juniper ticket, and leave the PR in draft.\n"
@@ -313,15 +324,19 @@ def run_job(job_path: Path) -> int:
     resume that fails within RESUME_FAIL_S (no transcript found, say) falls back to a fresh session."""
     job = json.loads(job_path.read_text(encoding="utf-8"))
     prompt, owner = job["prompt"], job.get("owner") or ""
-    tries = [True, False] if transcript_exists(owner) else [False]
+    # Attempt 1 forks the author; a later attempt starts fresh. A fork that ran past RESUME_FAIL_S and still
+    # failed did start (it may have pushed or replied), so it gets no fresh rerun in this job, and the
+    # retry must not fork the same transcript into the same failure.
+    first = int(job.get("attempt") or 1) <= 1
+    tries = [True, False] if first and transcript_exists(owner) else [False]
     code = 1
     for resume in tries:
         cmd = command(owner, resume=resume)
         print(f"# {_now().isoformat()} {shlex.join(cmd)} <prompt on stdin>", flush=True)
         start = time.monotonic()
         try:
-            proc = subprocess.run(cmd, input=prompt, text=True, timeout=RUN_TIMEOUT_S, check=False,
-                                  capture_output=True)
+            proc = subprocess.run(cmd, input=prompt.replace(ORIGIN_SLOT, ORIGIN_TEXT[resume]), text=True,
+                                  timeout=RUN_TIMEOUT_S, check=False, capture_output=True)
             code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
         except subprocess.TimeoutExpired as exc:
             code, output = 124, f"{exc.stdout or ''}\n# cut at {RUN_TIMEOUT_S}s"

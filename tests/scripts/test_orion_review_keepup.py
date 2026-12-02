@@ -406,4 +406,59 @@ def test_runs_turn_code_mode_on_so_a_code_mode_session_can_be_resumed():
     cmd = ku.command(OWNER, resume=False)
     settings = json.loads(cmd[cmd.index("--settings") + 1])
     assert settings["env"]["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"] == "1"
-    assert all(":*" not in d[:-2] for d in ku.DENIED_TOOLS)   # :* only as a trailing prefix
+    assert all(":*" not in d[:-2] for d in ku.DENIED_TOOLS)   # :* only as a trailing prefix (shape; the
+    # matching itself: test_denied_commands_stay_denied_after_the_rtk_rewrite and the live smoke in the PR report)
+
+
+def _rule_matches(rule: str, command: str) -> bool:
+    """Claude Code's Bash rule shapes, as far as this list uses them: `X:*` is a prefix, `*` a wildcard."""
+    import fnmatch
+    inner = rule[len("Bash("):-1]
+    if inner.endswith(":*"):
+        return command == inner[:-2] or command.startswith(inner[:-2] + " ")
+    return fnmatch.fnmatchcase(command, inner)
+
+
+@pytest.mark.parametrize("command", [
+    # The forms athena's user-level RTK hook rewrites these to (rtk-fcc-gate.sh, checked live 2026-12-02);
+    # Claude Code checks deny rules against the rewritten command, so each must still be denied.
+    "rtk gh pr merge 4200", "rtk gh api repos/o/r/pulls/1/merge -X PUT", "rtk git push --force",
+    "rtk git push -f origin x", "rtk git push --force-with-lease", "rtk docker ps", "sudo rtk ls",
+    "rtk proxy gh pr merge 4200",
+    # and the plain forms, for a host without RTK
+    "gh pr merge 4200", "gh api repos/o/r/pulls/1/merge", "git push --force", "docker ps",
+    "scripts/safe_docker_build.sh orion-hub up", "git reset --hard", "crontab -l",
+])
+def test_denied_commands_stay_denied_after_the_rtk_rewrite(command):
+    assert any(_rule_matches(r, command) for r in ku.DENIED_TOOLS), command
+
+
+def test_an_ordinary_push_and_pr_ready_are_not_denied():
+    for command in ("rtk git push origin HEAD", "git push", "rtk gh pr ready 4200", "rtk gh pr checks 4200"):
+        assert not any(_rule_matches(r, command) for r in ku.DENIED_TOOLS), command
+
+
+def test_the_reply_says_whether_the_run_had_the_authors_memory(tmp_path, monkeypatch):
+    _transcript(age_s=10)
+    got = tmp_path / "stdin"
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, f'cat >> {got}\necho >> {got}\ncase "$*" in *--resume*) exit 1;; esac\nexit 0\n'))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": ku.build_prompt(thread(), turn(3, "orion")), "owner": OWNER,
+                               "pr": 4200, "thread": "abc123def456", "attempt": 1}))
+    assert ku.run_job(job) == 0
+    text = got.read_text()
+    assert ku.ORIGIN_SLOT not in text
+    assert ku.ORIGIN_TEXT[True] in text and ku.ORIGIN_TEXT[False] in text   # the fork, then the fresh retry
+
+
+def test_a_second_attempt_starts_fresh_instead_of_forking_again(tmp_path, monkeypatch):
+    _transcript(age_s=10)
+    calls = tmp_path / "calls"
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, f'echo "$@" >> {calls}\ncat > /dev/null\nexit 1\n'))
+    monkeypatch.setattr(ku, "say_gave_up", lambda job, code, tail: None)
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 2}))
+    ku.run_job(job)
+    lines = calls.read_text().splitlines()
+    assert len(lines) == 1 and "--resume" not in lines[0]

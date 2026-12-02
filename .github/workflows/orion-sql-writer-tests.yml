@@ -110,7 +110,9 @@ jobs:
             services/orion-sql-writer/evals/test_storage_write_replay_eval.py \
             services/orion-sql-writer/evals/test_act_ledger_calibration_eval.py \
             services/orion-sql-writer/evals/test_act_surprisal_replay_eval.py \
-            tests/test_act_ledger_contract.py
+            tests/test_act_ledger_contract.py \
+            orion/grammar/tests/test_output_used.py \
+            tests/test_output_used_families.py
 
   sql-writer-integration:
     name: SQL writer — Postgres grammar integration

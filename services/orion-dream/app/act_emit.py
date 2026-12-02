@@ -96,14 +96,13 @@ def _basis(horizon: float) -> str:
 
 def cycle_act(cycle_id: str, *, horizon: float) -> ActV1:
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor=ACTOR,
         verb=VERB,
         key=str(cycle_id),
-        signal_id="artifact_produced",
-        horizon_sec=horizon,
-        basis=_basis(horizon),
+        **act_signal_for(VERB, ACTOR, horizon_sec=horizon, basis=_basis(horizon)),
         object_ref=f"dream_cycle:{cycle_id}",
         test_before=f"dream_cycle:{cycle_id}",
     )

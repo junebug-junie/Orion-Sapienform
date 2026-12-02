@@ -1,0 +1,33 @@
+# Act actors that bet output_used: "another organ used what this act made" (act consequence bets, Patch 1b).
+#
+# Spec: docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md, Patch 1b (#3953).
+# Read by orion/grammar/output_used_families.py act_signal_for(verb, actor). Every act-open call site
+# that used to write "artifact_produced" calls that helper. A listed actor opens its acts with
+# signal output_used and Juniper's 24 h horizon; an unlisted actor keeps artifact_produced and its
+# producer's own horizon. The resolver (orion/grammar/output_used.py) grades the listed acts.
+#
+# Entries are ACTOR names (grammar_acts.actor), never verbs: "look" is two actors (#4004 Q7).
+#
+# An actor is listed only when its observed cite lag (act open -> first credited use) has a 14-day max
+# under 12 h, half the horizon. Re-check before adding one:
+#   POSTGRES_URI=... python -P -m orion.grammar.evals.output_used_rollout_gate
+# It exits 1 when a listed actor fails.
+#
+# The image of every service that opens a listed actor's acts must COPY this file
+# (tests/test_output_used_families.py checks the Dockerfiles). A service without it opens artifact_produced.
+#
+# Never listed:
+#   durable.session_roundup: Orion's review round-ups; the review loop must not grade itself (#4008).
+#   hub.retro_commentary: its guest / Juniper split in orion/self_monitor (SIGNAL_FACULTY_NAMES,
+#     RECEIPT_SPLITS) is keyed on signal; a doer in those tables stays out of this file.
+#
+# Remove an actor to switch it back. Its old artifact_produced key and the new one are both kept by the
+# self-monitor series break (orion/self_monitor/record.py, SERIES_CUTOVER).
+actors:
+  - thought.painting
+  - hub.world_pulse_read
+  - hub.retro_watch
+  - dream.cycle
+# Not yet: hub.retro_leisure. A day-one candidate in the spec (6 uses in 14 d to 2026-11-25), but on
+# 2026-12-02 it had 0 credited uses in 14 d (17 acts, 16 observable), so its cite lag cannot be shown
+# under 12 h. It waits until the gate passes.

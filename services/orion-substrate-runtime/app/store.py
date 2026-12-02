@@ -123,13 +123,18 @@ def _sanitize_url_stream_id(stream_id: str) -> str:
     return stream_id
 
 
+class AlarmReadMisuse(ValueError):
+    """A caller passed a non-alarm node to the alarm-only read SQL. A code bug, never a DB outage:
+    a caller logs it apart from a transient read failure (#4187 Orion r1 Q4)."""
+
+
 def _require_alarm_signal_node(node_id: str) -> None:
     """The alarm read SQL carries no scale predicate, so it is for the alarms only. A camera's
     history is read current scale only (PE retire Patch 3)."""
     from orion.substrate.signal_history import SIGNAL_KIND_ALARM, signal_kind_for
 
     if signal_kind_for(node_id) != SIGNAL_KIND_ALARM:
-        raise ValueError(f"alarm signal-history SQL is for alarm nodes only, not {node_id!r}")
+        raise AlarmReadMisuse(f"alarm signal-history SQL is for alarm nodes only, not {node_id!r}")
 
 
 def _retention_settings_from_app(settings: Settings) -> ReceiptRetentionSettings:

@@ -117,6 +117,37 @@ def test_a_failed_tick_backs_off():
     assert calls == [1]
 
 
+def test_a_wrong_node_refusal_is_logged_as_a_bug_not_a_db_failure(caplog):
+    """#4187 Orion r1 Q4: the alarm-only SQL refusing a node is a code bug. It gets its own
+    ERROR key on every retry, never the transient tick_failed path, and fires no event."""
+    import logging
+
+    from app.store import AlarmReadMisuse
+
+    w = _worker(lambda now: _reading(now))
+    w._store = SimpleNamespace(
+        fetch_alarm_event_times=lambda **kw: (_ for _ in ()).throw(AlarmReadMisuse("not an alarm")))
+    with caplog.at_level(logging.INFO, logger="orion.substrate.runtime"):
+        w._strain_attention_tick()
+        w._strain_failed_at -= w._STRAIN_FAILURE_BACKOFF  # retry past the back-off
+        w._strain_attention_tick()
+    msgs = [r.getMessage() for r in caplog.records]
+    bugs = [m for m in msgs if m.startswith("substrate_strain_news_misconfigured")]
+    assert len(bugs) == 2 and all("not an alarm" in m for m in bugs)
+    assert not any("tick_failed" in m for m in msgs)
+    assert [r.levelno for r in caplog.records if r.getMessage() in bugs] == [logging.ERROR] * 2
+    assert w.writes == [] and w.recorded == [] and w._strain_news_state is None
+
+
+def test_the_store_refusal_is_the_bug_class():
+    """The store's wrong-node refusal raises the class the worker separates out."""
+    from app.store import AlarmReadMisuse, _require_alarm_signal_node
+
+    with pytest.raises(AlarmReadMisuse):
+        _require_alarm_signal_node("node:substrate.perception")
+    _require_alarm_signal_node(STRAIN_NODE_ID)
+
+
 def test_warming_history_writes_rest_and_spends_no_event():
     w = _worker(lambda now: _reading(now), history_rows=10)
     w._strain_attention_tick()

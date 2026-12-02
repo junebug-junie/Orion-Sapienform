@@ -81,6 +81,11 @@ Strain seed source: 11 strain events (value > 0) in 7 d; street 24 h via the new
 The three touched evals were compiled (py_compile), not run end to end.
 ```
 
+Orion r1 (keep-up run, 2026-12-02): parity re-run live and recorded with the exact queries, role
+(`postgres`) and time in `docs/superpowers/pr-reports/2026-12-02-alarms-signal-only-evidence.md`,
+plus EXPLAIN (ANALYZE) of attention-runtime's read before and after. Parity holds on all five nodes.
+The three touched evals are still not run live: UNVERIFIED, tracked in #4235.
+
 ## Docker/build/smoke checks
 
 ```text
@@ -95,6 +100,13 @@ No Docker build run: no dependency, compose or Dockerfile change. Not deployed (
 - Finding: three evals read alarm values from the PE table, which has 0 alarm rows, so their alarm results were always empty.
   - Fix: they read `HISTORY_WITH_MOVED_SOURCE_SQL`.
   - Evidence: py_compile; live query of the same source returns 390 street rows in 24 h.
+- Finding (Orion r1 Q4): a wrong-node refusal from the alarm-only SQL went through the same broad
+  `except` as a DB outage, so a code bug read as a flapping database.
+  - Fix: the store raises `AlarmReadMisuse` (a `ValueError`); the strain tick logs it as
+    `substrate_strain_news_misconfigured` at ERROR on every retry. The generic retry warning now
+    names the exception class and message.
+  - Evidence: `test_a_wrong_node_refusal_is_logged_as_a_bug_not_a_db_failure`,
+    `test_the_store_refusal_is_the_bug_class`.
 - Finding: branch one commit behind origin/main.
   - Fix: fetched and rebased; already up to date.
 
@@ -117,7 +129,7 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 - Concern: a service left on the old image keeps running the two-table SQL. That is harmless: the PE side has 0 alarm rows, so it returns the same rows (live numbers above).
 - Mitigation: rebuild the five services above after merge.
 - Concern: the substrate-runtime strain seed now has no PE fallback. Live it has 0 alarm PE rows, so nothing is lost.
-- Issues: Fixes #3831. No issues opened.
+- Issues: Fixes #3831. Opened #4234 (no live check that alarms keep landing in the signal table and stay out of the PE table) and #4235 (verify-live: run the three changed evals with before/after numbers).
 
 ## PR link
 

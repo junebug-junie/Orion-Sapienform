@@ -132,7 +132,7 @@ from .reducer_health import (
     record_tick,
 )
 from .settings import Settings, get_settings
-from .store import BiometricsSubstrateStore
+from .store import AlarmReadMisuse, BiometricsSubstrateStore
 from .world_model_features import (
     WorldModelFeatureDims,
     assemble_world_model_trajectory_step,
@@ -2307,11 +2307,20 @@ class BiometricsSubstrateWorker:
                 wrote,
             )
             self._strain_failed_at = None
-        except Exception:
+        except AlarmReadMisuse as exc:
+            # A code bug (wrong node for the alarm-only SQL), not a flapping DB: its own key, at
+            # ERROR on every retry, so it never reads as a transient outage. Strain news stays
+            # dark (no seed, no event stepped -- an onset is never re-fired) until the code is fixed.
+            logger.error("substrate_strain_news_misconfigured error=%s", exc)
+            self._strain_failed_at = now
+        except Exception as exc:
             if self._strain_failed_at is None:
                 logger.exception("substrate_strain_news_tick_failed")
             else:
-                logger.warning("substrate_strain_news_tick_failed again; backing off")
+                logger.warning(
+                    "substrate_strain_news_tick_failed again; backing off error=%s: %s",
+                    type(exc).__name__, exc,
+                )
             self._strain_failed_at = now
 
     async def _strain_attention_tick_loop(self) -> None:

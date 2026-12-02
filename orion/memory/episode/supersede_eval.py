@@ -36,6 +36,9 @@ LABELS = ("act", "no_act")
 MIN_REAL_POSITIVES = 1
 MIN_REAL_HARD_NEGATIVES = 5
 MIN_TRUE_POSITIVES = 1
+# A version that acts on almost nothing must not pass (Orion, #4101). Every recorded v3 pass so
+# far sits at 0.60-0.71; this floor only fails a sharp drop.
+MIN_RECALL = 0.5
 
 
 @dataclass(frozen=True)
@@ -177,6 +180,8 @@ def score(items: Sequence[EvalItem], decisions: Iterable[Decision]) -> dict[str,
         fail.append(f"true_positives={tp}<{MIN_TRUE_POSITIVES}")
     if errors:
         fail.append(f"errors={errors}")
+    if (tp + fn) and tp / (tp + fn) < MIN_RECALL:
+        fail.append(f"recall={tp / (tp + fn):.3f}<{MIN_RECALL}")
     if real_pos < MIN_REAL_POSITIVES:
         fail.append(f"real_positives={real_pos}<{MIN_REAL_POSITIVES}")
     if real_hard < MIN_REAL_HARD_NEGATIVES:

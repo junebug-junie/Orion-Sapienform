@@ -8,7 +8,9 @@
 
 ## Outcome moved
 
-The write-time correction gate was closed: the last v3.5 eval (11-24) failed on this pair, so no corrections applied. v3.6 passes and opens the gate after deploy.
+The write-time correction gate was closed: the last v3.5 eval (11-24) failed on this pair, so no corrections applied. v3.6 passes its eval.
+
+After Orion's second review the gate also checks the eval's answer limit (`summary.max_tokens`). The two recorded v3.6 passes were written before the eval stored its config, so they do not count. **After deploy the gate stays closed (`eval_gate:eval_missing`), the same as live today.** It opens only when someone records a new v3.6 eval at 300 tokens. That step waits on Juniper's answer on #4147 (write-time apply with no per-pair review).
 
 | | v3.5 (11-24, run 739dd259) | v3.6 (12-01, run 0f9f5c5e) |
 |---|---|---|
@@ -36,14 +38,21 @@ The fix costs no recall: the same real corrections act as before.
 - `orion/memory/episode/tests/test_supersede.py`: regression tests (agreeing B never acts; missing field never acts; prompt carries the field).
 - `orion/memory/episode/tests/test_supersede_eval.py`: fixtures carry the new field.
 - `services/orion-durable-runs/app/episode_distill_graph.py`, `scripts/memory_supersede_pass.py`, `scripts/memory_supersede_eval.py`: max_tokens 200 -> 300.
-- `services/orion-durable-runs/tests/test_episode_distill_graph.py`: expects 300.
+- `services/orion-durable-runs/tests/test_episode_distill_graph.py`: expects 300, the shared constant.
+
+Orion round 2:
+
+- `orion/memory/episode/supersede.py`: `CHECK_MAX_TOKENS = 300`, shared by all callers; `eval_gate` matches it against the eval row's `summary.max_tokens`.
+- `orion/memory/episode/supersede_eval.py`: `MIN_RECALL = 0.5` floor in `passed` (recorded v3 passes: 0.60 to 0.71).
+- `scripts/memory_supersede_eval.py`: the eval row stores its config (max_tokens, vote temperature, min confidence, repeats, set, timeout).
+- `scripts/memory_supersede_pass.py`: `dry-run --new-since/--new-until` (only rows written in the window are the newer side) and an exclusive lock on `--dir`.
 
 ## Schema / bus / API changes
 
-- Added: none (vote audit JSON gains `b_agrees`).
+- Added: none (vote audit JSON gains `b_agrees`; eval row summary gains `max_tokens` and `config`, no migration).
 - Removed: none
 - Renamed: none
-- Behavior changed: a correction or update must disagree with A's own claim.
+- Behavior changed: a correction or update must disagree with A's own claim. The eval gate also needs a matching `max_tokens` and recall >= 0.5.
 - Compatibility notes: v3.5 dry-run plans are now stale (version mismatch) and will not apply; that is intended.
 
 ## Env/config changes
@@ -54,7 +63,7 @@ The fix costs no recall: the same real corrections act as before.
 
 ```text
 .venv/bin/python -m pytest orion/memory/episode/tests services/orion-durable-runs/tests/test_episode_distill_graph.py -q
-446 passed, 38 skipped
+454 passed, 38 skipped (the 38 are Postgres tests; CI runs them)
 ```
 
 ## Evals run
@@ -94,7 +103,9 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: low
 - Concern: `scripts/memory_supersede_pass.py dry-run` was not re-run over the backfill (1,912 checks, long GPU run). The eval holds the exact pair, 2 of 2 runs, 0 acts.
 - Mitigation: run the dry run after deploy; per #3721, no pair is applied without Juniper reviewing it.
-- Issues: fixes #3833. Opened #4147 (verify-live). Commented #3715 (gate closes silently).
+- Concern: no eval has ever acted on a real positive (real confirmation_revise items 0 of 10 in every v3 run). Recall comes from synthetic items only. In the closed window, distill asked 236 pairs and linked 0.
+- Concern: 8 of 26 episodes written 11-24..12-01 (23 rows) have no supersede run at all.
+- Issues: fixes #3833. Opened #4147 (verify-live). Commented #3715 (gate closes silently). Round 2: see the Orion reply on the PR for the issues opened.
 
 ## PR link
 

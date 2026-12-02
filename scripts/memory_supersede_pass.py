@@ -10,6 +10,10 @@ Three commands. Every file goes to --dir (default /tmp/memory-supersede-pass/, m
 
     # 1. Dry run (writes NOTHING to the database): snapshot, progress log, pair list, report.
     .venv/bin/python scripts/memory_supersede_pass.py dry-run
+    #    Only rows written in a window as the newer side (e.g. the closed-gate stretch, #4101); give
+    #    it its own --dir and --manifest so the full pass's files stay as they are:
+    .venv/bin/python scripts/memory_supersede_pass.py dry-run --new-since 2026-11-24 --new-until 2026-12-02 \
+        --dir /tmp/memory-supersede-window/ --manifest /tmp/memory-supersede-window/manifest.json
     tail -f /tmp/memory-supersede-pass/progress.log
 
     # 2. Apply the pairs Juniper reviewed (every pair in pairs.jsonl, or --only/--exclude ids).
@@ -57,7 +61,7 @@ REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO))
 
 from orion.memory.episode.supersede import (  # noqa: E402
-    ACTOR_PASS, CHECK_VERSION, Candidate, CheckRecord, Corpus, Link, MemoryRow, candidates_for, check_pairs,
+    ACTOR_PASS, CHECK_MAX_TOKENS, CHECK_VERSION, Candidate, CheckRecord, Corpus, Link, MemoryRow, candidates_for, check_pairs,
     cosine, dedupe_links, load_corpus, undone_pairs,
 )
 
@@ -83,6 +87,20 @@ def private_dir(path: Path) -> Path:
     path.mkdir(parents=True, exist_ok=True)
     os.chmod(path, 0o700)
     return path
+
+
+def dir_lock(out: Path) -> Any:
+    """An exclusive lock on --dir (Orion, #4101): a second dry run on the same directory while one is
+    running exits at once instead of spending the GPU twice. The lock goes with the process."""
+    import fcntl
+
+    f = (out / ".dry_run.lock").open("a")
+    try:
+        fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        f.close()
+        raise SystemExit(f"another dry run holds {out}/.dry_run.lock: wait for it or use another --dir")
+    return f
 
 
 def write_private(path: Path, text: str) -> None:
@@ -123,7 +141,7 @@ async def gateway_ask(client: Any, url: str, route: str, prompt: str, *, timeout
     while True:
         try:
             resp = await client.post(f"{url.rstrip('/')}/v1/chat/completions", timeout=timeout, json={
-                "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": 300,
+                "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": CHECK_MAX_TOKENS,
                 "temperature": float(temperature), "response_format": {"type": "json_object"},
                 "chat_template_kwargs": {"enable_thinking": False}})
         except httpx.TimeoutException:
@@ -192,11 +210,36 @@ def cacheable(answer: str) -> bool:
     return parse_vote(answer).error is None
 
 
+def parse_utc(value: str) -> datetime:
+    """--new-since / --new-until: an ISO date or time; a time without a zone is UTC."""
+    when = datetime.fromisoformat(value)
+    return when if when.tzinfo else when.replace(tzinfo=timezone.utc)
+
+
+def in_window(row: MemoryRow, since: Optional[datetime], until: Optional[datetime]) -> bool:
+    """Whether a row was written in [since, until). No window: every row. A row with no write time
+    is outside any window (it cannot be placed in it)."""
+    if since is None and until is None:
+        return True
+    when = row.created_at
+    if when is None:
+        return False
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return (since is None or when >= since) and (until is None or when < until)
+
+
 def plan_candidates(corpus: Corpus, vecs: Optional[dict[str, list[float]]],
-                    excluded: frozenset[tuple[str, str]] = frozenset()) -> list[tuple[MemoryRow, list[Candidate]]]:
-    """(new row, its candidates) for every live row that has any."""
+                    excluded: frozenset[tuple[str, str]] = frozenset(), *,
+                    new_since: Optional[datetime] = None,
+                    new_until: Optional[datetime] = None) -> list[tuple[MemoryRow, list[Candidate]]]:
+    """(new row, its candidates) for every live row that has any. With a window, only rows written
+    in it are the newer side (e.g. the 11-24..12-01 rows the closed eval gate never applied, #4101);
+    their candidates still come from the whole live corpus."""
     out = []
     for new in corpus.rows:
+        if not in_window(new, new_since, new_until):
+            continue
         cands = candidates_for(new, corpus, dense=dense_for(new, corpus, vecs), excluded=excluded)
         if cands:
             out.append((new, cands))
@@ -211,6 +254,7 @@ async def cmd_dry_run(args: argparse.Namespace) -> int:
     if args.route.startswith(("fast", "quick", "metacog")):
         raise SystemExit("the supersede check never runs on the fast or metacog lanes")
     out = private_dir(Path(args.dir))
+    _dir_lock = dir_lock(out)  # held until this process exits: one dry run per --dir at a time
     async with await psycopg.AsyncConnection.connect(args.dsn, row_factory=dict_row) as conn:
         # The first statement of the connection's one transaction (SET SESSION CHARACTERISTICS
         # here would only cover later transactions, not this one).
@@ -223,7 +267,8 @@ async def cmd_dry_run(args: argparse.Namespace) -> int:
         corpus = await load_corpus(conn)
         excluded = await undone_pairs(conn)
     vecs = None if args.no_dense else await dense_matrix(args.chroma, args.embed_url, args.collection)
-    groups = plan_candidates(corpus, vecs, excluded)
+    groups = plan_candidates(corpus, vecs, excluded, new_since=getattr(args, "new_since", None),
+                             new_until=getattr(args, "new_until", None))
     if args.max_checks:  # cap on candidate PAIRS, at whole rows: a row's candidates are never split
         capped, n = [], 0   # (a split list could fake Juniper's "one clear target"); the first row
                             # is always kept, so the cap can be exceeded by up to one row
@@ -252,7 +297,8 @@ async def cmd_dry_run(args: argparse.Namespace) -> int:
     progress = Progress(out / "progress.log", n_pairs)
     progress.line(f"start: {len(snap)} active rows snapshotted, {len(corpus.rows)} live, "
                   f"{n_pairs} candidate pairs, dense={'on' if vecs is not None else 'off'}, "
-                  f"{len(cache)} cached answers")
+                  f"{len(cache)} cached answers, new-row window "
+                  f"{getattr(args, 'new_since', None)}..{getattr(args, 'new_until', None)}")
     records: list[CheckRecord] = []
     links: list[Link] = []
     started = datetime.now(timezone.utc)
@@ -780,6 +826,10 @@ def main() -> int:
     d.add_argument("--collection", default="orion_lived_memory")
     d.add_argument("--no-dense", action="store_true")
     d.add_argument("--max-checks", type=int, default=0, help="stop after this many pairs (0 = all)")
+    d.add_argument("--new-since", type=parse_utc, default=None,
+                   help="only rows written at or after this ISO date/time (UTC) are the newer side")
+    d.add_argument("--new-until", type=parse_utc, default=None,
+                   help="only rows written before this ISO date/time (UTC) are the newer side")
     d.add_argument("--record-db", action="store_true",
                    help="also write the run's audit row to memory_supersede_run (otherwise dry-run writes "
                         "nothing to the database)")

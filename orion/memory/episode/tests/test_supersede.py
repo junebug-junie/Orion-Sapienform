@@ -311,7 +311,9 @@ class _GateConn:
     async def execute(self, sql, params):
         if self.exc:
             raise self.exc
-        assert "memory_supersede_eval_run" in sql and params == (s.CHECK_VERSION, s.VOTES, s.EVAL_ROUTE)
+        assert "memory_supersede_eval_run" in sql and params == (s.CHECK_VERSION, s.VOTES, s.EVAL_ROUTE,
+                                                                  str(s.CHECK_MAX_TOKENS))
+        assert "summary->>'max_tokens'" in sql
         row = self.row
 
         class Cur:

@@ -334,6 +334,10 @@ ACTING_RELATIONS = frozenset({REL_UPDATE, REL_CORRECTION})
 
 VOTES = 3
 VOTE_TEMPERATURE = 0.7
+# Answer limit for one vote. Every caller (distill graph, pass, eval) sends this, and the eval gate
+# only counts an eval run recorded at this limit (Orion, #4101: a pass must be tied to the budget it
+# was measured at).
+CHECK_MAX_TOKENS = 300
 MIN_CONFIDENCE = 0.8
 
 # What A describes. Only a lasting state can be UPDATED (a later change makes it no longer current);
@@ -981,18 +985,21 @@ def links_to_apply(plan: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:
 # A pass expires: the model behind the memory_distill route can change under a fixed check version.
 EVAL_MAX_AGE_DAYS = 30
 EVAL_ROUTE = "memory_distill"   # the route write time asks on
+# The eval config must match too: a run recorded before the eval stored its max_tokens (summary
+# has no max_tokens) never opens the gate (Orion, #4101).
 EVAL_GATE_SQL = ("SELECT passed, check_version, finished_at FROM memory_supersede_eval_run "
                  "WHERE check_version = %s AND votes = %s AND route = %s AND finished_at IS NOT NULL "
+                 "AND summary->>'max_tokens' = %s "
                  "ORDER BY finished_at DESC LIMIT 1")
 
 
 async def eval_gate(conn: Any, *, check_version: str = CHECK_VERSION, votes: int = VOTES,
-                    now: Optional[datetime] = None) -> tuple[bool, str]:
+                    max_tokens: int = CHECK_MAX_TOKENS, now: Optional[datetime] = None) -> tuple[bool, str]:
     """(open, why). Open only when the most recent finished eval run for ``check_version`` at the
-    production vote count and route passed, less than ``EVAL_MAX_AGE_DAYS`` ago. Any read failure (table
+    production vote count, route and answer limit passed, less than ``EVAL_MAX_AGE_DAYS`` ago. Any read failure (table
     missing, permissions, a dead connection) reads as closed."""
     try:
-        row = await _fetchone(conn, EVAL_GATE_SQL, (check_version, int(votes), EVAL_ROUTE))
+        row = await _fetchone(conn, EVAL_GATE_SQL, (check_version, int(votes), EVAL_ROUTE, str(int(max_tokens))))
     except Exception as exc:  # noqa: BLE001 -- unknown is closed
         return False, f"eval_unreadable:{type(exc).__name__}"
     if row is None:

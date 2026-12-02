@@ -230,7 +230,7 @@ async def gateway_ask(client: Any, url: str, route: str, prompt: str, *, tempera
     started, tries = time.monotonic(), 0
     while True:
         resp = await client.post(f"{url.rstrip('/')}/v1/chat/completions", timeout=timeout, json={
-            "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": 300,
+            "model": route, "messages": [{"role": "user", "content": prompt}], "max_tokens": S.CHECK_MAX_TOKENS,
             "temperature": float(temperature), "response_format": {"type": "json_object"},
             "chat_template_kwargs": {"enable_thinking": False}})
         if resp.status_code == 503 and time.monotonic() - started < 1800:
@@ -339,6 +339,8 @@ async def cmd_run(args: argparse.Namespace) -> int:
            "started_at": started.isoformat(timespec="seconds"),
            "finished_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
            "route": args.route, "votes": args.votes, "repeats": args.repeats, "calls": calls[0], "model": ",".join(sorted(SEEN_MODELS)),
+           # The config the run was measured under (Orion, #4101). The gate matches max_tokens.
+           "config": run_config(args),
            "summary": result,
            "decisions": [decision_dict(d) for d in decisions]}
     out = RUNS_DIR / f"{started.strftime('%Y%m%dT%H%M%SZ')}-{args.checker}.json"
@@ -355,6 +357,25 @@ async def cmd_run(args: argparse.Namespace) -> int:
         await record(args.dsn, run)
         print(f"recorded eval run {run['run_id']} passed={result['passed']}")
     return 0 if result["passed"] else 1
+
+
+def run_config(args: argparse.Namespace) -> dict[str, Any]:
+    return {"max_tokens": S.CHECK_MAX_TOKENS, "vote_temperature": S.VOTE_TEMPERATURE,
+            "min_confidence": S.MIN_CONFIDENCE, "repeats": args.repeats, "set": args.set,
+            "timeout_sec": args.timeout}
+
+
+def record_summary(run: dict[str, Any]) -> dict[str, Any]:
+    """The ids-free summary stored on the eval row, with the config the run was measured under.
+    ``max_tokens`` sits at the top level: supersede.EVAL_GATE_SQL matches it."""
+    s = run["summary"]
+    summary = {k: v for k, v in s.items() if k != "false_acts"}
+    summary["repeats"] = run.get("repeats")
+    summary["false_act_items"] = [f["item_id"] for f in s["false_acts"]]
+    config = dict(run.get("config") or {})
+    summary["config"] = config
+    summary["max_tokens"] = config.get("max_tokens")
+    return summary
 
 
 def record_guard(args: argparse.Namespace) -> None:
@@ -378,9 +399,7 @@ async def record(dsn: str, run: dict[str, Any]) -> None:
     from psycopg.types.json import Jsonb
 
     s = run["summary"]
-    summary = {k: v for k, v in s.items() if k != "false_acts"}
-    summary["repeats"] = run.get("repeats")
-    summary["false_act_items"] = [f["item_id"] for f in s["false_acts"]]
+    summary = record_summary(run)
     async with await psycopg.AsyncConnection.connect(dsn, autocommit=True) as conn:
         await conn.execute(RECORD_SQL, (
             run["run_id"], run["check_version"], run["started_at"], run["finished_at"], s["passed"], s["n"], s["real"],

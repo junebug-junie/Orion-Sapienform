@@ -117,13 +117,14 @@ instruments:
           so the WHERE and retention agree today; the WHERE keeps the window fixed
           if retention grows.
         sql: >-
+          SELECT n BETWEEN 4 AND 20, n FROM (
           SELECT count(DISTINCT regexp_replace(regexp_replace(regexp_replace(
           self_model_json->>'reason_narrative',
           'could not be read: [^)]*', 'could not be read: <sources>', 'g'),
           '''[^'']*''', '<id>', 'g'),
-          '[-+]?[0-9]+(\.[0-9]+)?', '#', 'g')) BETWEEN 4 AND 20
+          '[-+]?[0-9]+(\.[0-9]+)?', '#', 'g')) AS n
           FROM substrate_attention_self_model
-          WHERE created_at > now() - interval '7 days'
+          WHERE created_at > now() - interval '7 days') shapes
         recorded: true
         recorded_at: 2026-12-02
         blocks: O3

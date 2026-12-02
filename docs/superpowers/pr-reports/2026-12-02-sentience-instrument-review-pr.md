@@ -111,3 +111,10 @@ No restart required.
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4196
+
+## Orion round 2 on #4196 (keep-up run, standing in for the author session)
+
+- Manifest-only edits now run the mask test: `retired-pe-guards.yml` triggers on `orion/sentience_striving_program/instruments.yaml` (pull_request and push).
+- The mask test now reads all three masks out of the claim's SQL, in the order Postgres applies them, and fails if any is dropped, edited or reordered. Mutation check: replacing the number mask in the YAML makes it fail.
+- `narrative_diversity` SQL returns `(in_band, n)`. `evaluate_claim` keeps an optional second column as `ClaimResult.context` and adds "value behind it: n" to the detail, so a drift shows 3 vs 783. New tests in `test_instruments.py`. Live run of the new SQL is UNVERIFIED (this run had no database access).
+- The 9 shape strings are not recorded yet: #4297 (follow-up). Orion's read access waits on #4221 (needs-juniper).

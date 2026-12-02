@@ -939,12 +939,25 @@ def test_unread_source_mask_in_instrument_claim_matches_the_emitter() -> None:
         for c in inst.get("claims", [])
         if c["id"] == "narrative_diversity"
     )
-    assert "'could not be read: [^)]*', 'could not be read: <sources>', 'g'" in sql
+    # Read every mask straight out of the claim's SQL, in the order Postgres
+    # applies them (innermost regexp_replace first == first in the text), so
+    # dropping, editing or reordering any mask in the YAML changes what this
+    # test computes. SQL string literals double their quotes; undo that.
+    lit = r"'((?:[^']|'')*)'"
+    masks = [
+        (pat.replace("''", "'"), rep.replace("''", "'"))
+        for pat, rep in re.findall(lit + r",\s*" + lit + r",\s*'g'", sql)
+    ]
+    assert masks == [
+        ("could not be read: [^)]*", "could not be read: <sources>"),
+        ("'[^']*'", "<id>"),
+        (r"[-+]?[0-9]+(\.[0-9]+)?", "#"),
+    ]
 
     def shape(text: str) -> str:
-        text = re.sub(r"could not be read: [^)]*", "could not be read: <sources>", text)
-        text = re.sub(r"'[^']*'", "<id>", text)
-        return re.sub(r"[-+]?[0-9]+(\.[0-9]+)?", "#", text)
+        for pat, rep in masks:
+            text = re.sub(pat, rep, text)
+        return text
 
     def narrative(absent: list[str]) -> str:
         frame = AttentionFrameV1(generated_at=NOW, debug={"world_first": {"absent_sources": absent}})
@@ -960,3 +973,6 @@ def test_unread_source_mask_in_instrument_claim_matches_the_emitter() -> None:
     assert "could not be read: " in a and "could not be read: " in b
     assert shape(a) == shape(b)
     assert "node:" not in shape(a) and "world:" not in shape(b)
+    # The id and number masks must bite on this emitter too: the narrative
+    # carries a coalition number, so masking must change the text.
+    assert "#" in shape(a)

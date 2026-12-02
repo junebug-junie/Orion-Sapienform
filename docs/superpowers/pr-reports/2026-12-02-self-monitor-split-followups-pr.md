@@ -48,6 +48,8 @@ The self-monitor organ (`orion/self_monitor`) grades closed acts per faculty. #4
 - `orion/self_monitor/tests/test_self_monitor_split_followups.py`, `orion/self_monitor/tests/test_self_monitor_reachable.py`, `services/orion-hub/tests/test_retro_prime_attention_hub.py`: tests.
 - `.github/workflows/self-monitor-tests.yml`: run on `config/grammar/**`.
 - Orion r1 (Q3): `adapters.Masked` has a `receipt` flag; `collect` counts "going dark" from that flag, not from the reason text. Test: `test_a_reworded_receipt_reason_still_counts_toward_going_dark` (fails on the old text match).
+- Orion r2 (Q2): `gate.py` says plainly that the no-signal admit on a split doer is fail-open (`ActV1.expect` is optional at metabolic level), and `decide_act` says callers must pass a built, non-metabolic act. Test: `test_an_act_with_no_expect_on_a_split_doer_is_admitted_fail_open`.
+- Orion r2 (Q4): `test_the_deploy_and_a_restart_write_no_burst`. The checkpoint carry holds every faculty of the last evaluation, so the first evaluation after deploy and a resumed one write rows only for faculties new since. Fails if the `prev is None` guard is dropped.
 
 ## Schema / bus / API changes
 
@@ -119,7 +121,12 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 - Severity: low. Concern: the "appeared" row fires again if a quiet faculty leaves the 7-day window and comes back. Mitigation: once per return, tested; a returning faculty usually reads unknown first, which writes nothing.
 - Severity: low. Concern: a dark graded side is said only in the reasons, not in the cue or a self-question. Mitigation: filed #4216.
 - UNVERIFIED: the grant, the `retro_line_unannounced` log line and the appeared row on the live path, until merge and deploy. Tracked in #4271 (verify-live).
-- The grant is not applied by the post-pull path (GRANT is not on the auto-apply allowlist; #4236 re-applies only the act-outcome view file). The agent applies it right after merge.
+- Orion r2 (Q1): nothing in the line gate reads who plays (`orion/retro/commentary.py` `gate`), so a line in an unannounced sitting is possible. The log fires on the player value at line time, the same value the `retro_line.player_stated` column stores. So #4271's check counts `retro_line` rows with `player_stated IS NULL` (line time), not sittings whose final value is NULL: a line said before the page was answered lands in a sitting that later reads `juniper`. Why the 2 live unannounced sittings made 0 line attempts is UNVERIFIED (the live read was refused in the keep-up run).
+- Orion r2 (Q3): `scripts/sql/2026-11-18_grant_orion_readonly_retro_line.sql` exists since 11-18 but was never applied (Orion read `f` at 18:35Z). Applying it waits on Juniper's word on #3741. Until then the #4271 check posts both counts on #4271 and this PR, where Orion reads.
+- Orion r1 (Q3): `adapters.Masked` has a `receipt` flag; `collect` counts "going dark" from that flag, not from the reason text. Test: `test_a_reworded_receipt_reason_still_counts_toward_going_dark` (fails on the old text match).
+- Orion r2 (Q2): `gate.py` says plainly that the no-signal admit on a split doer is fail-open (`ActV1.expect` is optional at metabolic level), and `decide_act` says callers must pass a built, non-metabolic act. Test: `test_an_act_with_no_expect_on_a_split_doer_is_admitted_fail_open`.
+- Orion r2 (Q4): `test_the_deploy_and_a_restart_write_no_burst`. The checkpoint carry holds every faculty of the last evaluation, so the first evaluation after deploy and a resumed one write rows only for faculties new since. Fails if the `prev is None` guard is dropped.
+ (GRANT is not on the auto-apply allowlist; #4236 re-applies only the act-outcome view file). The agent applies it right after merge.
 - Issues: closed #4181 with Orion's own live evidence. Opened #4216 and #4271 (verify-live). Commented evidence on #4130. Commented on #4179 (the lag-1 check must gate `reliable`, not only report).
 
 ## PR link

@@ -205,6 +205,19 @@ def test_decide_act_reads_the_faculty_from_the_act_being_opened() -> None:
     assert guest.faculty == DELIVERED_LINES and guest.admit and guest.status == "unknown"
 
 
+def test_an_act_with_no_expect_on_a_split_doer_is_admitted_fail_open() -> None:
+    # Orion's review of #4218, round 2, Q2: ActV1.expect is optional at metabolic level, so an act with no signal
+    # reaches the gate. It is admitted as unknown even though the Juniper record reads unreliable: pinned, not hidden.
+    from orion.schemas.grammar import ActV1
+
+    calls: list = []
+    act = ActV1(act_id="act-no-expect", level="metabolic", actor="hub.retro_commentary", verb="say", object_ref=REF)
+    assert act.expect is None
+    d = _gate(calls).decide_act(act, now=NOW)
+    assert d.admit and not d.probe and d.status == "unknown" and d.reason == f"unknown:{SPLIT_WITHOUT_SIGNAL_REASON}"
+    assert calls == []  # the Juniper record was never read
+
+
 # --- Q5: a faculty that appears; juniper.reachable's name ------------------------------------------------------------
 
 
@@ -249,3 +262,21 @@ def test_the_first_evaluation_stays_quiet_for_quiet_statuses() -> None:
 def test_reachable_name_says_what_the_record_shows() -> None:
     # The settle counts any non-Orion chat message; nothing in the row says Juniper wrote it (#4130).
     assert plain_name("juniper.reachable") == "guesses that a non-Orion chat message arrives within the hour"
+
+
+def test_the_deploy_and_a_restart_write_no_burst() -> None:
+    # Orion's review of #4218, round 2, Q4. The checkpoint's carry holds an entry for every faculty of the last
+    # evaluation (host.evaluate writes out[faculty] for each one), so the first evaluation after this deploy, and
+    # an evaluation resumed from the checkpoint after a restart, write rows only for faculties that are new since.
+    faculties = [_rec("turn.self.steps", "reliable"), _rec("juniper.reachable", "reliable"),
+                 _rec("act.thought.painting.make", "unreliable"), _rec("act.new.thing", "unknown")]
+    first = evaluate(_state(*faculties), None, now=NOW)
+    live_carry = mark_recorded(first.carry, first.changes, now=NOW)  # what the checkpoint holds before the deploy
+    deploy = evaluate(_state(*faculties), live_carry, now=NOW + timedelta(hours=1))
+    assert deploy.changes == []
+    resumed = evaluate(_state(*faculties), dict(live_carry), now=NOW + timedelta(hours=1))  # restart: same checkpoint
+    assert resumed.changes == []
+    # A carry written before the "recorded" field existed stays quiet too (prev is not None).
+    old = {k: {kk: vv for kk, vv in v.items() if kk not in ("recorded", "row_at")} for k, v in live_carry.items()}
+    assert [c.faculty for c in evaluate(_state(*faculties), old, now=NOW + timedelta(hours=1)).changes] == [
+        "act.thought.painting.make"]  # only the notable one, as before this PR

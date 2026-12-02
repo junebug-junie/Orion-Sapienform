@@ -302,7 +302,10 @@ class ActGate:
                             now=now, enabled=False)
         if not signal_id and is_split_doer(actor, verb):
             # A doer graded per signal, asked without one: the gate cannot tell which record this act belongs to
-            # (a guest line would be judged on the Juniper record). Unknown admits; an ActV1 always carries a signal.
+            # (a guest line would be judged on the Juniper record). Unknown admits. This is fail-open: ActV1.expect
+            # is optional (required only above metabolic level, orion/schemas/grammar.py), so a metabolic or
+            # hand-built act with no expect lands here even when the Juniper record reads unreliable (Orion's
+            # review of #4218, round 2). The only producer today, act_emit._line_act, always sets a signal.
             logger.info("self_monitor_gate_split_doer_without_signal actor=%s verb=%s", actor, verb)
             return act_gate(SelfMonitorView(known=False, reason=SPLIT_WITHOUT_SIGNAL_REASON), faculty,
                             last_attempt_at=None, now=now, probe_interval_sec=self.probe_interval_sec)
@@ -348,7 +351,11 @@ class ActGate:
 
     def decide_act(self, act: Any, *, now: datetime, job_key: Optional[str] = None) -> GateDecision:
         """``decide`` for the act the caller is about to open (an ``ActV1``): actor, verb, object and signal all
-        come from the act itself, so a split doer is always gated on the record its act will be graded on."""
+        come from the act itself, so a split doer is gated on the record its act will be graded on.
+
+        Callers must pass a built, non-metabolic act (``orion.grammar.acts.build_act``), which always carries
+        ``expect.signal_id``. An act with no ``expect`` (legal at metabolic level, or built by hand) on a split doer
+        is admitted as unknown, whatever the Juniper record says: the fail-open of ``decide`` with no signal."""
         expect = getattr(act, "expect", None)
         return self.decide(str(act.actor), str(act.verb), str(getattr(act, "object_ref", None) or ""), now=now,
                            job_key=job_key, signal_id=getattr(expect, "signal_id", None) or None)

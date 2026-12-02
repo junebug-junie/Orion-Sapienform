@@ -17,6 +17,22 @@ The three habits, counted per week over Orion's Hub replies longer than 200 char
 | Retells what Juniper told them before | 4% | about 20% | 38% |
 | ", not X" contrast | 8% | 54-68% | 77% |
 
+**Build note (Patch 1, 2026-12-02): the table above is superseded.** It came from an ad hoc detector. Juniper did not approve the two word sets, so only ", not X" is built (`orion/personality/voice_habits.py`). Its blind-label check passed: precision 0.94, recall 1.0 on 60 replies (`orion/personality/voice_habits_quality.json`). The frozen detector, re-run with `scripts/analysis/measure_tone_dial_baseline.py --window-days 75 --voice-habits` on 2026-12-02, gives the ", not X" share of Orion's Hub replies over 200 characters:
+
+| ISO week | n | ", not X" | Served model |
+|---|---|---|---|
+| Oct 5 | 27 | 26% | Qwen3.6 |
+| Oct 12 | 30 | 33% | Qwen3.6 (28), other (2) |
+| Oct 19 | 26 | 19% | Qwen3.6 |
+| Oct 26 | 56 | 20% | Qwen3.6 18% (44), flash-next 27% (11) |
+| Nov 2 | 52 | 54% | flash-next |
+| Nov 9 | 35 | 51% | flash-next |
+| Nov 16 | 34 | 68% | flash-next |
+| Nov 23 | 69 | 61% | flash-next 59% (66), no model (3) |
+| Nov 30 (partial) | 21 | 81% | flash-next |
+
+On Qwen3.6 the share sat at 18-33%. It has never been near 8% with this detector. On flash-next it is 51-81%. The other two habit rows above are history only: no detector for them exists in the repo.
+
 Where they come from, as far as we can tell:
 
 - The retelling rose with the memory upgrades. It is not echo: a reply repeats under 1% of Juniper's current message word for word. Orion is retelling from memory.

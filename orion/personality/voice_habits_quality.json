@@ -1,0 +1,31 @@
+{
+  "bar": {
+    "precision": 0.8,
+    "recall": 0.6
+  },
+  "checked_on_host": "athena",
+  "habits": {
+    "contrast_not": {
+      "fn": 0,
+      "fp": 2,
+      "passes": true,
+      "precision": 0.9355,
+      "recall": 1.0,
+      "tn": 29,
+      "tp": 29
+    }
+  },
+  "labels": {
+    "finished_at": "2026-12-02T22:57:03.158544+00:00",
+    "juniper_spot_check": "pending",
+    "labeler": "blind agent session (definitions only)"
+  },
+  "sample": {
+    "definitions_sha256": "1f228ad45257a7c180faa4883dba1c3f0238609347312630909e5a164168154d",
+    "n": 60,
+    "rule": "chat_history_log rows with source='hub_orion' and length(response) > 200, created_at in [2026-10-05, 2026-12-01) UTC, one row per correlation_id (newest), grouped by ISO week (Monday); weeks are filled round-robin in week order, each week's rows shuffled with random.Random(seed), until n are picked.",
+    "sample_sha256": "f40ba1512ef4bbd02bee7147478a6b67f95a7e58905412aaac5d6e668696985f",
+    "seed": 4096
+  },
+  "unmeasurable_or_missing": 0
+}

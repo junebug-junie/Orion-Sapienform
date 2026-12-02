@@ -87,8 +87,9 @@ LEFT JOIN LATERAL (
   SELECT s.raw->>'fcc_served_model' AS served_model
   FROM cockpit_turn_sighting s
   WHERE s.correlation_id = h.correlation_id
-    AND s.stage = 'finalize'
-    AND s.raw->>'fcc_served_model' IS NOT NULL
+    -- CASE makes Postgres check the stage before it reads raw: raw holds whole motor prompts,
+    -- and reading it for every stage row timed the query out at 60 s (2026-12-02; 1.2 s now).
+    AND CASE WHEN s.stage = 'finalize' THEN s.raw->>'fcc_served_model' IS NOT NULL ELSE false END
   ORDER BY s.seq DESC
   LIMIT 1
 ) m ON true

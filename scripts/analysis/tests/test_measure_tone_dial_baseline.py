@@ -209,3 +209,11 @@ def test_build_report_voice_habits_flag_adds_section():
     with_voice = build_report(rows, [], window_days=7, voice_habits=True)
     assert with_voice["voice_habits_by_week"]["all"][0]["n"] == 1
     assert "voice_habits_by_week:all" in render_summary(with_voice)
+
+
+def test_sql_history_checks_stage_before_reading_raw():
+    """raw holds whole motor prompts; reading it for every stage row timed the query out."""
+    from measure_tone_dial_baseline import SQL_HISTORY
+
+    assert "CASE WHEN s.stage = 'finalize' THEN s.raw->>'fcc_served_model' IS NOT NULL ELSE false END" in SQL_HISTORY
+    assert "h.source" in SQL_HISTORY

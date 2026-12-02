@@ -74,7 +74,7 @@ def test_more_left_out_than_graded_says_the_graded_side_is_going_dark() -> None:
 
 def test_a_non_split_mask_never_reads_as_going_dark() -> None:
     # juniper.reachable leaves out hours the activity model did not run; that is not a split's receipts.
-    masked = {("prediction_reachable_forecast", "juniper.reachable", "hours the activity model did not run"): [30, 42]}
+    masked = {("prediction_reachable_forecast", "juniper.reachable", "hours the activity model did not run"): [30, 42, 0]}
     reachable = FacultyRecordV1(
         faculty="juniper.reachable", sources=["prediction_reachable_forecast"], gradeability="graded",
         window_start=NOW - timedelta(days=7), window_end=NOW, n_bets=12, n_graded=12, n_failed_to_execute=0,
@@ -82,6 +82,18 @@ def test_a_non_split_mask_never_reads_as_going_dark() -> None:
     out = _count_masked([reachable], masked, now=NOW, window_days=7.0)[0]
     assert "left out 30 of 42 settled rows: hours the activity model did not run" in out.reasons
     assert not any("going dark" in r for r in out.reasons), out.reasons
+
+
+def test_a_reworded_receipt_reason_still_counts_toward_going_dark(monkeypatch) -> None:
+    # Orion's review of #4218, Q3: the count used to match the mask's reason text, so rewording the text in
+    # RECEIPT_SPLITS silently stopped the "going dark" line. The receipt flag on Masked is the key now.
+    key = ("hub.retro_commentary", "say", "artifact_produced")
+    monkeypatch.setitem(adapters.RECEIPT_SPLITS, key, "reworded receipt reason")
+    rows = [_row(i, "juniper_replied", 0.0, 1 + i) for i in range(12)]
+    rows += [_row(i, "artifact_produced", 1.0, 2 + i) for i in range(30)]
+    jl = _records(rows)[JUNIPER_LINES]
+    assert "left out 30 of 42 settled rows: reworded receipt reason" in jl.reasons, jl.reasons
+    assert "graded side going dark: 12 graded, 30 left out" in jl.reasons, jl.reasons
 
 
 def test_every_row_left_out_reads_unknown_and_says_why() -> None:

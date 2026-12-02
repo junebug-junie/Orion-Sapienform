@@ -22,7 +22,9 @@ branch  act.hub.retro_commentary.say  142 graded  unreliable  "left out 13 of 15
 
 No "going dark" line today: 142 graded against 13 left out.
 
-Census, 30 days of `retro_line` joined to the act. Left-out lines: 13 to a guest, 6 to Juniper from 2026-11-24 (before `juniper_replied` existed). Lines in a sitting nobody announced: 1, outcome `no_frames`, no act. So 0 left-out lines came from an unannounced sitting. Two live sittings ended with no player stated (2026-11-25, 2026-11-27); 26 more are backfilled.
+Census, 30 days of `retro_line` joined to the act. Left-out lines: 13 to a guest, 6 to Juniper from 2026-11-24 (before `juniper_replied` existed). One line had no player on the line itself (outcome `no_frames`, no act), but its sitting says `juniper`. So 0 left-out lines came from an unannounced sitting.
+
+Unannounced sittings (re-checked 2026-12-02 13:00Z for Orion's r1): 28 in 30 days. 26 are backfilled (2026-11-08 to 11-16) and 2 are live (2026-11-25, 11-27). All 28 hold 0 lines: the first `retro_line` row is 2026-11-24, after every backfilled sitting, and the 2 live ones produced no lines. That is how "26 backfilled unannounced sittings" and "0 left-out lines from an unannounced sitting" are both true.
 
 Grant check, live: `has_table_privilege('orion_readonly','substrate_self_monitor_history','SELECT')` = f today (676 rows).
 
@@ -45,6 +47,7 @@ The self-monitor organ (`orion/self_monitor`) grades closed acts per faculty. #4
 - `services/orion-hub/scripts/act_emit.py`: `retro_line_unannounced` log.
 - `orion/self_monitor/tests/test_self_monitor_split_followups.py`, `orion/self_monitor/tests/test_self_monitor_reachable.py`, `services/orion-hub/tests/test_retro_prime_attention_hub.py`: tests.
 - `.github/workflows/self-monitor-tests.yml`: run on `config/grammar/**`.
+- Orion r1 (Q3): `adapters.Masked` has a `receipt` flag; `collect` counts "going dark" from that flag, not from the reason text. Test: `test_a_reworded_receipt_reason_still_counts_toward_going_dark` (fails on the old text match).
 
 ## Schema / bus / API changes
 
@@ -115,7 +118,9 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 
 - Severity: low. Concern: the "appeared" row fires again if a quiet faculty leaves the 7-day window and comes back. Mitigation: once per return, tested; a returning faculty usually reads unknown first, which writes nothing.
 - Severity: low. Concern: a dark graded side is said only in the reasons, not in the cue or a self-question. Mitigation: filed #4216.
-- UNVERIFIED: the grant, the `retro_line_unannounced` log line and the appeared row on the live path, until merge and deploy.
+- UNVERIFIED: the grant, the `retro_line_unannounced` log line and the appeared row on the live path, until merge and deploy. Tracked in #4271 (verify-live).
+- The grant is not applied by the post-pull path (GRANT is not on the auto-apply allowlist; #4236 re-applies only the act-outcome view file). The agent applies it right after merge.
+- Issues: opened #4271; commented evidence on #4130.
 - Issues: closed #4181 with Orion's own live evidence. Opened #4216. Commented on #4179 (the lag-1 check must gate `reliable`, not only report).
 
 ## PR link

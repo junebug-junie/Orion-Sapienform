@@ -93,11 +93,12 @@ def first_line(exc: BaseException) -> str:
 def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter,
                masked: Optional[dict[tuple[str, str, str], list[int]]] = None) -> tuple[list[SettledBetV1], Optional[str]]:
     """Adapt one source's rows. Returns the bets and an error line when any row failed. ``masked``, when
-    given, gathers (source, faculty, why) -> [rows masked, settled rows of that faculty] for the rows the adapter left
+    given, gathers (source, faculty, why) -> [rows masked, settled rows of that faculty, receipt rows among the masked]
+    for the rows the adapter left
     out on purpose. "Settled rows of that faculty" is its masked rows plus its bets, so a source that feeds many
     faculties (grammar_acts) still reads "left out 13 of 157", not "of" every act in the window."""
     bets: list[SettledBetV1] = []
-    mine: dict[tuple[str, str], int] = {}
+    mine: dict[tuple[str, str], list[int]] = {}
     bad, total, example = 0, 0, ""
     for row in rows:
         total += 1
@@ -108,15 +109,18 @@ def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter,
             example = example or first_line(exc)
             continue
         if isinstance(bet, adapters.Masked):
-            mine[(bet.faculty, bet.why)] = mine.get((bet.faculty, bet.why), 0) + 1
+            got = mine.setdefault((bet.faculty, bet.why), [0, 0])
+            got[0] += 1
+            got[1] += int(bet.receipt)
         elif bet is not None:
             bets.append(bet)
     if masked is not None:
-        for (faculty, why), n in mine.items():
-            of = sum(m for (f, _), m in mine.items() if f == faculty) + sum(1 for b in bets if b.faculty == faculty)
-            got = masked.setdefault((name, faculty, why), [0, 0])
+        for (faculty, why), (n, receipts) in mine.items():
+            of = sum(m for (f, _), (m, _r) in mine.items() if f == faculty) + sum(1 for b in bets if b.faculty == faculty)
+            got = masked.setdefault((name, faculty, why), [0, 0, 0])
             got[0] += n
             got[1] += of
+            got[2] += receipts
     return bets, (f"{name}: adapter failed on {bad}/{total} rows, e.g. {example}" if bad else None)
 
 
@@ -155,10 +159,10 @@ def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, s
     no graded bets instead of freezing. "of M" counts that faculty's settled rows (masked plus bets)."""
     notes: dict[str, list[tuple[str, str]]] = {}
     left_out: dict[str, int] = {}
-    for (source, faculty, why), (n, total) in sorted(masked.items()):
+    for (source, faculty, why), (n, total, receipts) in sorted(masked.items()):
         notes.setdefault(faculty, []).append((source, f"left out {n} of {total} settled rows: {why}"))
-        if why in _RECEIPT_WHYS:
-            left_out[faculty] = left_out.get(faculty, 0) + n
+        if receipts:
+            left_out[faculty] = left_out.get(faculty, 0) + receipts
     out = [r.model_copy(update={"reasons": [*r.reasons, *(note for _, note in notes.pop(r.faculty)),
                                             *_dark(r.n_graded, left_out.get(r.faculty, 0))]})
            if r.faculty in notes else r for r in faculties]
@@ -168,11 +172,6 @@ def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, s
                                             "reasons": [*empty.reasons, *(note for _, note in lines),
                                                         *_dark(0, left_out.get(faculty, 0))]}))
     return out
-
-
-# Only a split doer's receipts count toward "going dark": other masks (juniper.reachable's hours the activity model did
-# not run) leave rows out for a different reason, and the faculty is not split.
-_RECEIPT_WHYS = frozenset(adapters.RECEIPT_SPLITS.values())
 
 
 def _dark(graded: int, left_out: int) -> list[str]:

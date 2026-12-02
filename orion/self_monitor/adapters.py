@@ -79,6 +79,9 @@ class Masked(NamedTuple):
 
     faculty: str
     why: str
+    # A split doer's receipt (RECEIPT_SPLITS), counted toward "graded side going dark". A structured flag, so rewording
+    # the reason text never stops the count (Orion's review of #4218, Q3).
+    receipt: bool = False
 
 # A name is a plain word (hyphens allowed, no digits): ids, hashes and versions carry digits.
 _NAME = re.compile(r"^[a-z][a-z_-]*$")
@@ -188,7 +191,7 @@ def grammar_act(row: Row) -> Union[SettledBetV1, Masked, None]:
     verb = str(row.get("verb") or "unknown")
     receipt = RECEIPT_SPLITS.get((actor, verb, str(row.get("signal_id") or "")))
     if receipt is not None:
-        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), receipt)
+        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), receipt, receipt=True)
     return SettledBetV1(
         bet_id=f"grammar_acts:{row['act_id']}",
         faculty=act_faculty(actor, verb, str(row.get("object_ref") or ""), row.get("signal_id")),

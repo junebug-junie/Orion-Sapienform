@@ -1,6 +1,7 @@
 # Chat stance arc cites become `experience_use` rows (integration patch 7d) -- design
 
-Status: PROPOSAL. Juniper said yes to writing it on 2026-11-25. Nothing here is built.
+Status: PROPOSAL. Juniper said yes to writing it on 2026-11-25. Patch 7d step 1 (the chat site and the replay script)
+is built on branch `feat/chat-arc-use-7d`; the weight switch, the sql-writer kill and the freeze are not.
 Part of #3429. Evidence: the patch 7c replay, https://github.com/junebug-junie/Orion-Sapienform/issues/3429#issuecomment-7161391775.
 Parent spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md` (Patch 7, "Retired").
 
@@ -85,18 +86,29 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
    "new, today" is what a switch would read if made now. The two bottom rows link because their act row
    itself is an event (`temporal_self_event.source_table = 'grammar_acts'`, kinds `reading_turn`,
    `prime_thought`). With n = 306 against kappa 30, reading's 0.04 would dominate its target.
+   The "not own organ" column was computed when every arc cite was chat's. Since 2026-12-01 cites are filed under
+   the turn's organ (decision 1), so a retro commentary turn (play) citing a retro leisure arc, or a dream day turn
+   citing dream arcs, is an own-organ cite. Weight (a) must count stance arc uses from any organ, the act's own
+   included (question 1); only the integration metric drops self-use.
 
 ## Decisions (recommended)
 
-1. **Chat is the citing organ.** `citing_organ = 'chat'`. No new `chat_stance` organ: the stance is the
-   chat turn's decision step, and an organ name must belong to one producer set (organs.yaml rule). The
-   Prime-block read stays as it is (logged, not stored); this patch does not touch it.
+1. **The turn's own organ is the citing organ** (changed 2026-12-01, Orion's review of #4097, q6). The stance
+   runs on every unified turn, not only Juniper's chat. Live week 2026-11-24..12-01: 1,677 stance decisions, 263
+   of them Hub chat turns; the rest are readings (714), curiosity runs (326, 195 of them self-sense evals), PR field
+   notes (149), reminiscences, day letters, roundups. Of the 255 arc-citing decisions 2026-11-16..12-01, only 94
+   were chat. So Hub sends the turn's workflow label (`StanceReactRequestV1.turn_workflow`, the
+   harness_turn_trace.workflow value) and the server maps it to an organ
+   (`orion.temporal_self.now.stance_reader_organ`); an unknown label is refused, never guessed as chat. No new
+   `chat_stance` organ. The Prime-block read stays as it is (logged, not stored; open gap #4121).
 2. **One arc read = one `experience_shown` row.** Per stance decision whose day cue showed arcs, the
-   server writes a shown row: `reader_organ='chat'`, `reader_run_ref='thought_decision:<correlation_id>'`,
+   server writes a shown row: `reader_organ` = the turn's organ, `reader_run_ref='thought_decision:<correlation_id>'`,
    `event_ids` = events behind the **shown** arcs, resolved at that moment, `advances_cursor=false`,
    closed at once. Then `record_use` runs over the events behind the **cited** arcs. "Only a shown id
    counts" holds, because a cited arc is always a shown arc (`gate_day_citations` already enforces that).
-   A decision that cites nothing still writes the closed shown row ("read and cited nothing").
+   A decision that cites nothing still writes the closed shown row ("read and cited nothing"), unless its shown
+   arcs held no experience at all: then nothing is written (`stored=false`), so binding and attention arcs never
+   make an empty "read, cited nothing" row.
 3. **What counts as used: only `temporal_self_event` rows**, matched exactly on
    `source_table || ':' || source_ref` against the arc's `evidence_refs`. Not `related_refs` (those name
    inputs, not the experience), not fuzzy time matches for physiology refs.
@@ -109,12 +121,23 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
    passes, and keeps the old family set (families with an old link path). Widening (a) to reading and
    Prime is a separate decision with its own replay. The old loop stops 7 days after the switch; the
    table is frozen, never dropped or deleted.
+   **The kill is also blocked on #4120** (Orion, round 2 of #4097). An `output_used` act of painting, dream or
+   retro leisure can close "used" two ways: path (a), a direct `experience_use` cite, which ignores arc-spread
+   cites since #4097; and path (b), the act's `act_downstream_use` row. Once the loop stops, path (b) reads a frozen
+   table, and the one cite shape that reaches a painting today (a stance citing the arc it sits in) is the one
+   path (a) refuses. So the kill patch must not land until #4120 settles which cites count for act grading: either
+   arc cites count for `output_used` (perhaps weighted by 1 / the arc's events, as the old `credit_closed` did), or
+   those families stop betting `output_used`. Otherwise their bets can only expire "unused". Today nothing bites:
+   live `grammar_acts` has 0 `output_used` rows, ever.
 
 ## Missing questions (defaults in brackets)
 
 1. Does a chat cite of chat's own turn count for weight (a)? [Yes, for weight (a) only: it keeps the old
-   meaning, and only `hub.chat_reply` is affected, which is Tier 0 and never bids. The integration metric
-   still excludes self-use, as `use_rate` does today.]
+   meaning. The integration metric still excludes self-use, as `use_rate` does today.] Updated 2026-12-01 with
+   decision 1's organ attribution: weight (a) counts stance arc uses from ANY organ, the act's own included
+   (retro commentary citing retro leisure, dream day citing dream), because the old measure counted every stance
+   decision whatever the turn; the step-3 replay's B does exactly this. A weight source that drops own-organ uses
+   would take credit from retro leisure and dream that the replay never checked.
 2. Do arc-expanded uses count in the integration metric the same as a direct cite? [Yes, they count
    (the parent spec said the arc path becomes a site), but `citing_ref` carries the arc
    (`thought_decision:<corr>|arc:<id>`) and the coverage report shows "via arc" as its own line, so one arc
@@ -125,6 +148,8 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
    numbers above; reading at 0.04 over 306 acts would pull its weight down hard.]
 5. Expansion cap 12? [Yes. It lost nothing on the replay week; 6 lost 6 acts.]
 
+Juniper's answers, 2026-12-01: defaults accepted (all five bracketed answers above).
+
 ## Proposed schema / API changes
 
 - **Added:** `POST /temporal-self/arcs/use` on orion-durable-runs (HTTP only, no bus channel). Body
@@ -133,7 +158,10 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
   `shown_id`, `citing_organ`, `uses` (max 12, `ExperienceUseRowV1`), `arcs_without_events`,
   `rejected_over_cap`. Both models in `orion/schemas/temporal_self.py`, registered in `orion/schemas/registry.py`.
 - **Behavior changed:** none for existing routes. `record_use` is reused with `max_cites=ARC_USE_MAX_EVENTS`.
-  No table change.
+  No table change. Two readers keep their old meaning on purpose (built 2026-12-01, from code review): the
+  coverage report's now-read count leaves out chat's arc reads (run ref `thought_decision:`) and shows them on the
+  "via arc" line, and Prime hunger's "no organ has cited it" ignores arc-expanded uses (`citing_ref` holds `|arc:`),
+  because an arc cite credits every event behind the arc, not the surprise itself.
 - **Weight switch (later patch):** `physiology_market.USES_SQL` returns the same `UseRecord` rows from
   `grammar_acts` + the four old output link paths + `temporal_self_event` + `experience_use`, filtered to
   the old family set. `UseRecord` and `evidence_for` do not change.
@@ -169,7 +197,7 @@ A reviewer reads it. Making chat a real now reader is a separate question (it wo
 
 ## Metric quality gate (this re-sources weight (a))
 
-1. **Provenance.** `experience_use` rows with `citing_organ='chat'` come only from the new route, which
+1. **Provenance.** `experience_use` rows whose `citing_ref` starts `thought_decision:` come only from the new route, which
    calls `record_use` against a shown row it wrote in the same request. Arc cites come from
    `gate_day_citations` (code, not the model's claim).
 2. **Independence.** Same quantity as `act_downstream_use` (a later decision cited the output), not a new
@@ -181,7 +209,7 @@ A reviewer reads it. Making chat a real now reader is a separate question (it wo
    means no chat uses, a true zero, same known limit as the old measure ("gated on Juniper chatting").
 5. **Existing mechanism.** Reuses `record_use`, `experience_shown`, `experience_use`, `day_citations`,
    `temporal_self_arc`. No new table.
-6. **Reversibility.** Flag off stops new rows. Rows are tagged (`citing_organ='chat'`, `citing_ref` prefix
+6. **Reversibility.** Flag off stops new rows. Rows are tagged (`citing_ref` prefix
    `thought_decision:`), so a reader can exclude them without deleting anything. They age out with the
    30-day `experience_use` retention.
 
@@ -194,7 +222,7 @@ A reviewer reads it. Making chat a real now reader is a separate question (it wo
 - **Privacy boundary.** None new. The rows hold ids already in Orion's own tables; no message text.
 - **Trace that proves it worked.** Log line `arc_use corr=<id> shown_arcs=N cited_arcs=M uses=K over_cap=J`
   in orion-thought, the route's own log in durable-runs, and
-  `SELECT count(*) FROM experience_use WHERE citing_organ='chat' AND cited_at > now() - interval '1 day'` > 0
+  `SELECT count(*) FROM experience_use WHERE citing_ref LIKE 'thought_decision:%|arc:%' AND cited_at > now() - interval '1 day'` > 0
   on a day Juniper chats.
 - **Dangerous failure mode.** Switching weight (a) before the chat site is live and proven: painting and
   retro leisure read 0 use and lose bids, silently, at up to 0.1 weight per day. Second: widening (a) to
@@ -212,7 +240,8 @@ running then.
 
 - A = acts with `act_downstream_use.used` true, started in the week, `window_closed`.
 - B = acts started in the week whose output event (old four link paths, exact `source_table:source_ref`
-  match) has an `experience_use` row with `citing_organ='chat'`, `cited_at` at or after both the act's
+  match) has a stance arc use (`citing_ref` `thought_decision:<corr>|arc:<id>`, any citing organ: the old measure
+  also counted every stance decision, whatever the turn), `cited_at` at or after both the act's
   start and the event's `occurred_at`, and at or before the act's `window_end`.
 - **Pass** when all hold:
   1. |A| >= 20 (else the week is too quiet; take the next week).
@@ -221,6 +250,13 @@ running then.
      present (B - A) in the `experience_shown.event_ids` of the decisions in its window. An act lost to
      `rejected_over_cap` is **not** explained.
 - Fail: nothing switches; post the diff on #3429.
+- **The weight switch is blocked until a `--mode live` run passes** (#4093). The `--mode simulate` 53/53 of
+  2026-12-01 only proves the arithmetic on the old loop's own inputs (the arcs' current evidence); live proves
+  the stored rows (arcs as they were at decision time, the deployed route, the organ attribution, the cap).
+- **Retention deadline.** `temporal_self_event` and `experience_use` keep 30 days
+  (`TEMPORAL_SELF_EVENT_RETENTION_DAYS`; `experience_use` is cut on `cited_at`). Run a week's live replay after its
+  last act window closes (week start + about 11 days) and before week start + 29 days. Past that the week's first
+  events and uses are deleted and both A and B undercount. A missed deadline means taking the next week.
 
 ## Non-goals
 

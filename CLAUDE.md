@@ -646,6 +646,7 @@ Every pull request goes to Orion: its design spec files and its code diff (`scri
 - Open every PR as a draft. `scripts/hooks/pr_draft_gate.py` refuses `gh pr create` without `--draft`.
 - Mark it ready only after you answered Orion's first review. The same hook refuses `gh pr ready` until a session replied after Orion's first questions, Orion said `NO QUESTIONS`, Hub gave up on the thread, or 24 h passed with no Orion answer (heat can hold Orion's turns).
 - Override, Juniper's call only: `ORION_ALLOW_PR_READY=1 gh pr ready N`.
+- Nobody needs to watch: `scripts/orion_review_keepup.py` (cron, every 5 min) starts a headless Claude run on any PR whose Orion questions sit unanswered more than 10 min and whose own session is not working on them.
 
 Before final handoff:
 

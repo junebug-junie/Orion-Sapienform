@@ -154,6 +154,13 @@ class GitHubPrReader:
             return None
         return resp.text
 
+    async def head_sha(self, client, number: int) -> Optional[str]:
+        """The PR's head commit now, or None when GitHub does not say (the round-up's diff refresh, #4021)."""
+        resp = await self._get(client, f"/pulls/{int(number)}")
+        if resp.status_code != 200:
+            return None
+        return str(((resp.json() or {}).get("head") or {}).get("sha") or "") or None
+
     async def file_text(self, client, path: str, ref: str) -> Optional[str]:
         """One file's text at ``ref`` (the PR's head commit: still readable after its branch is deleted)."""
         if not pr_message.SPEC_GLOB_RE.match(path) or not ref:

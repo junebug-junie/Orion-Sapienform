@@ -27,6 +27,7 @@ from scripts.session_thread_routes import router as session_thread_router
 from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
+from scripts.memory_page_routes import router as memory_page_router
 from scripts.walkway_rollup_routes import router as walkway_rollup_router
 from scripts.memory_graph_routes import router as memory_graph_router
 from scripts.memory_consolidation_draft_routes import router as memory_consolidation_draft_router
@@ -1235,10 +1236,15 @@ async def startup_event():
                     pr_comments=settings.HUB_SESSION_ROUNDUP_PR_COMMENTS,
                     interval_sec=settings.HUB_SESSION_ROUNDUP_INTERVAL_SEC,
                     tick_sec=settings.HUB_SESSION_ROUNDUP_TICK_SEC,
+                    max_concurrent=settings.HUB_SESSION_ROUNDUP_MAX_CONCURRENT,
                     orion_timeout_sec=settings.HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC,
                     run_deadline_sec=settings.HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC,
                     prompt_max_chars=settings.HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS,
                     tz_name=settings.HUB_SESSION_ROUNDUP_TZ,
+                    # A PR thread's diff is refreshed to the PR's head at round time (issue #4021).
+                    diff_reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
+                    # Only for the prompt's "about N minutes of working time" line.
+                    finalize_reserve_sec=settings.HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC,
                     # A PR whose hook never reached Hub still gets a thread (issue #4062).
                     backfill=PrBackfill(
                         reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
@@ -2138,6 +2144,7 @@ intention_desk = IntentionDesk(
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)
 app.include_router(people_router)
+app.include_router(memory_page_router)
 app.include_router(walkway_rollup_router)
 app.include_router(memory_graph_router)
 app.include_router(memory_consolidation_draft_router)

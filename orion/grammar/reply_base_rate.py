@@ -116,8 +116,8 @@ def juniper_reply_base_rate(conn: Any, *, opened_at: datetime, horizon_sec: floa
     base rate 0.530 against mean outcome 0.531, so the bias is small). ~5 ms per act live
     (chat_history_log 1,162 rows; no created_at index needed at this size).
 
-    ``surprise_nats`` on the act is still scored against the pooled posterior; only ``predicted``,
-    ``error`` and the outcome row's baseline are hour-relative. ``predicted_n`` on an outreach act is
+    ``predicted``, ``error``, the outcome row's baseline and ``surprise_nats`` (-ln q(y) of the stated p, shared bet
+    primitives Patch B) are hour-relative; the posterior update still uses the pooled posterior. ``predicted_n`` on an outreach act is
     the number of history days, and ``cold_start`` is False."""
     opened = _aware(opened_at)
     first = conn.execute(_FIRST_TURN_SQL).scalar()

@@ -61,6 +61,12 @@ case "$1" in
   *) echo "usage: $0 [--check | --session-start | --force-from-here]" >&2; exit 2 ;;
 esac
 
+if [ -e "$BIN/gh.real" ] && [ ! -f "$BIN/gh.real" ]; then
+  # Docker creates a missing bind-mount source as a root-owned directory (Hub/harness-governor mount gh.real).
+  # Never write the shim over the real gh because of that: stop and say how to fix it.
+  echo "refused: $BIN/gh.real exists but is not a file (a directory docker created?). Remove it (sudo rmdir $BIN/gh.real), then run this again." >&2
+  exit 1
+fi
 if [ ! -e "$BIN/gh.real" ]; then
   [ -e "$BIN/gh" ] && head -c 4 "$BIN/gh" | grep -q ELF || { echo "no real gh binary at $BIN/gh" >&2; exit 1; }
   mv "$BIN/gh" "$BIN/gh.real"

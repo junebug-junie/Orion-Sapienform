@@ -323,6 +323,8 @@ def build_light_mind_request(
         utterance_origin=utterance_origin,
         # A held turn's Mind phases run on its own GPU seat (orion-mind engine, held_call_route).
         gpu_lease=request.gpu_lease,
+        # False on a session round-up: Mind must not spawn its unheld metacog trigger (issue #4131).
+        background_metacog=request.background_metacog,
     )
 
 

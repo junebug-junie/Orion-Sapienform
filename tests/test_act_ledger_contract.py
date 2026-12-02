@@ -200,3 +200,86 @@ def test_v1_reader_model_rejects_v2_fields_which_is_why_producers_wait():
 
     with pytest.raises(ValidationError):
         ActCostV1.model_validate({"seconds": 1.0, "gpu_slot_s_by_lane": {"fast": 1.0}})
+
+
+# --- shared bet primitives Patch B: act surprise is -ln q(y) -----------------------------------------------
+
+
+def test_act_surprise_is_the_surprisal_of_the_stated_p():
+    import math
+
+    from orion.grammar import act_ledger
+
+    assert act_ledger.ACT_SURPRISE == "surprisal" and act_ledger.ACT_SURPRISE_Q_FLOOR == 0.01
+    assert act_ledger.act_surprise_nats(0.9, 1.0, kl_nats=0.3) == (-math.log(0.9), "surprisal")
+    s, kind = act_ledger.act_surprise_nats(0.9, 0.0, kl_nats=0.3)
+    assert s == pytest.approx(-math.log(0.1)) and kind == "surprisal"
+    # Floor: one miss costs at most -ln 0.01 = 4.6 nats; the floor is below only, so a sure hit costs 0.
+    assert act_ledger.act_surprise_nats(1.0, 0.0, kl_nats=0.3)[0] == -math.log(0.01)
+    assert act_ledger.act_surprise_nats(1.0, 1.0, kl_nats=0.3)[0] == 0.0
+
+
+def test_an_expired_close_keeps_its_kl_and_never_reads_as_surprisal():
+    # Orion's review of #4103, question 6: the clock closed it at the horizon, nobody reported an outcome. -ln q(y)
+    # of that 0 at p = 0.99 would be a 4.6-nat surprise about an outcome nobody saw.
+    import math
+
+    from orion.grammar import act_ledger
+
+    assert act_ledger.act_surprise_nats(0.99, 0.0, kl_nats=0.02, source="expired") == (0.02, "kl")
+    for source in ("producer", "resolver"):
+        assert act_ledger.act_surprise_nats(0.99, 0.0, kl_nats=0.02, source=source)[1] == "surprisal"
+    # An expired output_used close is observed (the resolver looked: made, and nobody used it), so it is surprisal.
+    s, kind = act_ledger.act_surprise_nats(0.99, 0.0, kl_nats=0.02, source="expired", signal_id="output_used")
+    assert kind == "surprisal" and s == pytest.approx(-math.log(0.01))
+    assert act_ledger.act_surprise_nats(0.99, 0.0, kl_nats=0.02, source="expired",
+                                        signal_id="artifact_produced") == (0.02, "kl")
+
+
+def test_kl_path_still_exists_when_act_surprise_is_not_surprisal(monkeypatch):
+    from orion.grammar import act_ledger
+
+    monkeypatch.setattr(act_ledger, "ACT_SURPRISE", "kl")
+    assert act_ledger.act_surprise_nats(0.9, 0.0, kl_nats=0.3) == (0.3, "kl")
+
+
+# --- #4125: a close can say the act could not run -----------------------------------------------------------------
+
+
+def test_a_close_that_could_not_run_keeps_its_kl_and_never_reads_as_surprisal():
+    from orion.grammar import act_ledger
+
+    # A confident act that never got to run (no GPU seat, run deadline, cancel): the 0 stays the grade, the unit is KL.
+    assert act_ledger.act_surprise_nats(0.95, 0.0, kl_nats=0.02, source="producer", ran=False) == (0.02, "kl")
+    # Not said (None) is today's behaviour: a producer miss is surprisal.
+    s, kind = act_ledger.act_surprise_nats(0.95, 0.0, kl_nats=0.02, source="producer", ran=None)
+    assert kind == "surprisal" and s == pytest.approx(-__import__("math").log(0.05))
+
+
+def test_ran_false_needs_value_zero_and_unsaid_ran_is_not_on_the_wire():
+    from datetime import datetime, timezone
+
+    from pydantic import ValidationError
+
+    from orion.schemas.grammar import ActOutcomeV1
+
+    at = datetime(2026, 12, 1, tzinfo=timezone.utc)
+    with pytest.raises(ValidationError):
+        ActOutcomeV1(value=1.0, observed_at=at, ran=False)
+    # Consumer-first: a close that does not say ran dumps exactly as before the field existed.
+    assert "ran" not in ActOutcomeV1(value=0.0, observed_at=at).model_dump(mode="json")
+    said = ActOutcomeV1(value=0.0, observed_at=at, ran=False)
+    assert said.model_dump(mode="json")["ran"] is False
+    assert ActOutcomeV1.model_validate(said.model_dump(mode="json")).ran is False
+
+
+def test_act_closed_event_carries_ran_only_when_false():
+    from orion.grammar.acts import act_closed_event, build_act
+
+    act = build_act(actor="hub.retro_watch", verb="look", key="w1", signal_id="artifact_produced", horizon_sec=60.0,
+                    basis="artifact_produced")
+    no_seat = act_closed_event(act, produced=False, ran=False, source_service="orion-hub", source_component="t")
+    assert no_seat.act.outcome.ran is False and no_seat.act.outcome.value == 0.0
+    plain = act_closed_event(act, produced=False, source_service="orion-hub", source_component="t")
+    assert plain.act.outcome.ran is None
+    assert "ran" not in plain.model_dump(mode="json")["act"]["outcome"]

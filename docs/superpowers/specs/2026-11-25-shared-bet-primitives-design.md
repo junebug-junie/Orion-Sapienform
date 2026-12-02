@@ -259,6 +259,10 @@ Prime's act gate (`services/orion-mind/app/prime_loop.py:70,283`) and the self-s
   faculty). The gated grade keeps using old-key bets until the new key has n >= 30 graded bets, then cuts
   over. This replaces #3953's hand-written `series_break` row: same guarantee (acceptance 3b), no new row
   type, no deploy-time timestamp to drift.
+- **Built in Patch C (2026-12-01), one guard added.** It is a switch only when no older key opened a bet
+  after the newest key's first bet. Live, `act.hub.retro_commentary.say` opens `juniper_replied` (lines to
+  Juniper) and `artifact_produced` (lines to a guest) side by side; a cut-over there would have dropped
+  every Juniper line after 30 guest lines. Concurrent keys blend as before (#4098).
 
 ## Files likely to touch
 
@@ -431,3 +435,78 @@ Built as designed, with one addition and one file name change.
 - **Replay result (5 whole weeks, 10-26..11-30, ln 10 bar, cap 10):** 21, 4, 11, 1 and 26 candidates a week, all
   `action_outcome`. Bursts by family: `actions.journal.make` 11 of 21 (10-26 week), `hub.retro_watch.look` 19 of 26
   (11-23 week). The cap was full on 384 of 10,081 reads, and no row over the bar was ever left out (`missed = 0`).
+
+
+## Build notes: Patch B (2026-12-01)
+
+Built as designed. Stacked on B0 (#4086).
+
+- `close_act` writes `surprise_nats = -ln q(y)` for a graded close, from the code constant `ACT_SURPRISE = "surprisal"`
+  (`orion/grammar/act_ledger.py`), and `surprise_kind` on `grammar_acts` and `substrate_action_outcomes`. The
+  math is one shared function, `orion.prediction.surprisal.outcome_surprisal`; the B0 replay now imports it too.
+  The floor is below only: q(y) is raised to 0.01, so a miss costs at most 4.6 nats and a sure hit costs 0.
+- Ungraded closes (void, unobservable, not_graded) and the output_used "I made it" deferral write neither column.
+  Acceptance 8 ("every new act row has surprise_kind") is read as every graded row.
+- The migration's REQUIRED-BY header now names `orion-sql-writer` too: every close names the column, so the writer
+  must not start before it exists. Live 12-01: the column does not exist yet.
+- **7-day replay** (`services/orion-sql-writer/evals/act_surprisal_replay.py --live --days 7`, 12-01 11:21Z, 2,129
+  graded closes): 20 closes reach s >= ln 10, 17 misses and 3 hits. The design's replay said 12 and 0. The 3 hits are
+  `hub.retro_commentary.say` lines stated at 0.088-0.092 that Juniper engaged with; the bar treats an unlikely hit as
+  news, as intended. Misses: `hub.retro_watch.look` 12, `durable.session_roundup.ask` 3, `durable.pr_field_note.make` 2.
+  Acceptance 3a: 275 closes (12.9%) reach ln 2, from 14 families.
+
+## Build notes: Patch B, Orion's review round 1 (2026-12-01)
+
+- **Unreported closes keep their KL** (question 6). A graded close the clock wrote because nobody reported an outcome
+  (`outcome_source = 'expired'` on any signal but `output_used`: `orion.grammar.act_ledger.outcome_unreported`) writes
+  `surprise_kind = 'kl'` and the KL, not -ln q(y). An expired `output_used` close stays surprisal: there the resolver
+  looked, and the output was made and nobody used it. The grade (outcome
+  row, posterior update) is unchanged. Live 10-20..12-01: all 147 graded expired closes were "no producer close within
+  horizon" on `artifact_produced`, max simulated surprisal 4.18 nats. This also covers the deploy case: an act left open
+  while the writer could not close it, later closed by the resolver, never becomes a surprise. KL, not NULL, because
+  `substrate_action_outcomes.surprise_nats` is NOT NULL. Both replays skip expired rows.
+- **Execution failures are not separable yet** (question 1). 17 of the 17 over-bar misses in the 7 days to 12-01 are an
+  act that could not run (GPU seat deadline, workflow deadline, harness failure, cancelled). No structured field tells
+  them apart from a bet that ran and missed: `ActOutcomeV1` has only value, observed_at, source and note, and all 17 are
+  `source = producer`. Matching note text is not allowed, so B leaves them in. Design decision filed for Juniper (see the
+  PR report).
+- **Unit label in the now** (question 7, #4102). An `action_outcome` label ends with what its surprise is:
+  "-ln chance (pooled, n=N)" (N is the row's `posterior_n`, its count after this close), "(cold start)" at n <= 1,
+  "(her usual reply rate this hour)" for an outreach act stamped with Juniper's base rate (the row's `baseline`), or
+  "KL of a belief update" (no kind: a row before the switch, or the cooling act). The grant file
+  `scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql` adds `surprise_kind` to Orion's read-only view;
+  re-apply it after the migration.
+- **Window numbers reconciled** (question 9). Weeks are ISO weeks (Monday 00:00Z).
+  - Spec "26, 4, 11, 1, 11" (measured 11-25): weeks of 10-26..11-23, the last one only two days old, and Prime's own
+    thought act still counted.
+  - B0 report "21, 4, 11, 1, 26": whole weeks 10-26..11-29, Prime's own thought act dropped (5 rows in the 10-26 week).
+  - Now (12-01, expired closes dropped): 14, 21, 4, 10, 1, 26 for the six weeks 10-19..11-29. Graded closes per week:
+    364, 1,675, 1,484, 1,498, 1,308, 2,125. Per 1,000 graded closes: 38.5, 12.5, 2.7, 6.7, 0.8, 12.2.
+  - 1,490 (spec, 7 days to 11-25), 2,121 and 2,129 (two B runs on 12-01 at 11:47Z and 11:21Z), 2,162 (Orion, 16:29Z),
+    2,176 (12-01 17:33Z): rolling 7-day windows read at different times. The jump is retro play: `hub.retro_watch.look`
+    went from 5 to 494 graded closes and `hub.retro_commentary.say` from 0 to 128 between the weeks of 11-16 and 11-23.
+  - The replay now prints `candidates_per_1000_closes` beside the count. Acceptance 4a's live rate is read against
+    both, because the count moves with play volume.
+- **Per-cause collapse** (questions 2 and 3): not changed here; data added to #4110. Over 10-19..11-29, 538 of 12,097
+  replayed reads had a full cap; in 315 of them one family held every place (`hub.retro_watch.look` 274,
+  `hub.outreach.say` 41). No over-bar row died unseen (76 of 76 reached hunger at least once), so the 11-28 thumbs-up
+  rows were never displaced; the 11-26 seat burst (21:18-22:27Z) left the 24 h lookback about 3 hours before the first one (11-28 01:16Z).
+- **No band around ln 10** (question 4). `hub.retro_commentary.say` on `juniper_replied` is stamped 0.09-0.75 in 7 days,
+  most rows 0.10-0.14, so its thumbs-up wakes will come and go as the estimate drifts across 0.10. That is expected; a
+  hysteresis band would need a design decision and is not added.
+
+## Build notes: Patch B, "could not run" (#4125, 2026-12-01)
+
+Juniper chose option A. An act close can say the act could not run: `ActOutcomeV1.ran = False`, optional, None = not said. `close_act` still grades it 0 (outcome row, posterior update), but writes the KL with `surprise_kind = 'kl'`, the same treatment as an unreported expired close. So it never reaches Prime's hunger.
+
+- Producers set it from structured state only. Retro look: the GPU pool gave no seat. Durable run: cancelled; `workflow_deadline` with no failed attempt; or a failure whose exception class means the request reached no listener or got no seat (`HarnessTurnNotRun`, `RpcNoListener`, `RpcPublishedToNobody`, `LeaseUnavailable`). A turn that ran and missed (no receipt, empty, cut short) stays a miss.
+- The grade stays 0 on purpose: the bet is "the artifact gets produced", and the family's record and price should learn that runs fail. Only the surprise unit changes.
+- Replay, 7 days to 12-01 18:35Z: over-bar misses 17 -> 2. 91 could-not-run closes keep KL. One of the 2 ran (a 39-step field-note turn cut short by its time budget). The other is an old `workflow_deadline` close whose attempt count was not stored.
+- Deploy order: sql-writer and substrate-runtime before durable-runs and hub (consumer-first). A close without `ran` serializes as before.
+
+## Build notes: Patch B, Orion's review round 2 (2026-12-02)
+
+- Acceptance 4a's expected range, restated under the not-run rule (#4125): candidates a week 21, 4, 10, 1, 7 for the weeks 10-26..11-23 (was 21, 4, 11, 1, 26); per 1,000 graded closes 12.5, 2.7, 6.7, 0.8, 3.3. The B0 replay now skips could-not-run closes with the same eval-only `replay_ran` as the Patch B replay (`orion/grammar/evals/act_replay_ran.py`).
+- Grade of a could-not-run close: unchanged here (still 0 in the posterior and the faculty record). Whether to void it: #4174 (Juniper).
+- `ran` is kept only in the close event, not in the tables or the now: #4175.
+- The read-only view's `surprise_kind` has a live gate: `scripts/check_orion_readonly_view_live.py` (run after the grant file is re-applied).

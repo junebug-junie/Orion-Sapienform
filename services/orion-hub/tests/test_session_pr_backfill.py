@@ -704,7 +704,7 @@ def test_a_round_that_cannot_hold_every_thread_logs_which_prs_wait(monkeypatch, 
         big = "y" * 30000
         await send_pr(w, pr=501, spec=big)
         await send_pr(w, pr=502, session="sess-B", branch="feat/b", spec=big)
-        w.loop = w.make_loop(prompt_max_chars=40000)
+        w.loop = w.make_loop(prompt_max_chars=40000, max_concurrent=1)
         w.clock.to_next_hour()
         tick = await w.loop.tick()
         assert tick["started"] and len(tick["left_held"]) == 1

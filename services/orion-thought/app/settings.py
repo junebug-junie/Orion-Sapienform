@@ -629,6 +629,11 @@ class ThoughtSettings(BaseSettings):
     reverie_now_fetch_timeout_sec: float = Field(
         2.0, gt=0.0, le=5.0, alias="ORION_REVERIE_NOW_FETCH_TIMEOUT_SEC"
     )
+    # The now read holds the seed's refs (GET ...&held=<ref>, #3783; app/reverie.py seed_held_refs). Rows whose own
+    # ids equal one rank first and are marked; a question that names that ref cites them (check_question), so a
+    # reverie question cites the experience it grew from. Kill switch: false = the read holds nothing and only ids
+    # the model named are cited (the old behaviour).
+    reverie_now_held_enabled: bool = Field(True, alias="ORION_REVERIE_NOW_HELD_ENABLED")
 
     # --- Integration patch 7b: the painting reads Orion's now (app/visual_chain.py compute_visual_plan) ---
     # Before the interpret call (visual_context_interpret, the painting's one model step) a waking painting

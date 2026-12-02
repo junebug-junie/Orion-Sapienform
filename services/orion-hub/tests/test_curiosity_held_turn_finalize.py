@@ -101,6 +101,33 @@ def test_motor_budget_is_clamped_to_the_reply_budget():
     assert inference == reply and reply <= 190.0
 
 
+def test_held_turn_logs_the_motor_budget_and_the_finalize_gap(caplog):
+    # Orion's review of #4194 (Q4): the reserve is real at runtime; this line shows per attempt what the motor got
+    # and what was kept for finalize, so the 330 s can be checked against round-up data.
+    deadline = time.monotonic() + 1000.0
+    with caplog.at_level("INFO", logger="orion.hub.turn_orchestrator"):
+        inference, reply = turn_orchestrator._held_turn_budgets(
+            {"inference_timeout_sec": 5000.0, ci.REPLY_DEADLINE_PAYLOAD_KEY: deadline,
+             "harness_finalize_reserve_sec": 330.0}, "corr-1")
+    [line] = [r.getMessage() for r in caplog.records if "held_turn_budget" in r.getMessage()]
+    assert line.startswith("held_turn_budget corr=corr-1 motor_sec=")
+    gap = float(line.split("finalize_gap_sec=")[1])
+    assert abs(gap - 330.0) < 0.5 and abs((reply - inference) - gap) < 0.5
+
+
+def test_held_turn_without_a_motor_budget_logs_dashes(caplog):
+    with caplog.at_level("INFO", logger="orion.hub.turn_orchestrator"):
+        turn_orchestrator._held_turn_budgets({ci.REPLY_DEADLINE_PAYLOAD_KEY: time.monotonic() + 100.0}, "c")
+    [line] = [r.getMessage() for r in caplog.records if "held_turn_budget" in r.getMessage()]
+    assert "motor_sec=- " in line and line.endswith("finalize_gap_sec=-")
+
+
+def test_unheld_turn_logs_no_budget_line(caplog):
+    with caplog.at_level("INFO", logger="orion.hub.turn_orchestrator"):
+        turn_orchestrator._held_turn_budgets({"inference_timeout_sec": 42}, "corr-2")
+    assert not [r for r in caplog.records if "held_turn_budget" in r.getMessage()]
+
+
 def test_no_deadline_leaves_the_request_unchanged():
     assert turn_orchestrator._held_turn_budgets({"inference_timeout_sec": 42}) == (42, None)
     assert turn_orchestrator._held_turn_budgets({}) == (None, None)

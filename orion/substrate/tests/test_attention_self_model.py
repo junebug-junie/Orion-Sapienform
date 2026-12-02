@@ -917,3 +917,62 @@ def test_no_winner_with_unreadable_sources_says_so() -> None:
     )
     model = reduce_attention_self_model(broadcast, _field_frame(), now=NOW)
     assert "2 source(s) could not be read" in model.reason_narrative
+
+
+def test_unread_source_mask_in_instrument_claim_matches_the_emitter() -> None:
+    """The narrative_diversity claim in the sentience instruments manifest masks
+    the unread-source list with `could not be read: [^)]*`. That regex only works
+    while this emitter closes the list with ")". Bind them: two ticks with
+    different unread sources (including more than the 4 named) must mask to the
+    same shape, and the manifest must still carry the exact regex mirrored here.
+    """
+    import re
+    from pathlib import Path
+
+    import yaml
+
+    manifest = Path(__file__).resolve().parents[3] / "orion" / "sentience_striving_program" / "instruments.yaml"
+    doc = yaml.safe_load(manifest.read_text())
+    sql = next(
+        c["sql"]
+        for inst in doc["instruments"]
+        for c in inst.get("claims", [])
+        if c["id"] == "narrative_diversity"
+    )
+    # Read every mask straight out of the claim's SQL, in the order Postgres
+    # applies them (innermost regexp_replace first == first in the text), so
+    # dropping, editing or reordering any mask in the YAML changes what this
+    # test computes. SQL string literals double their quotes; undo that.
+    lit = r"'((?:[^']|'')*)'"
+    masks = [
+        (pat.replace("''", "'"), rep.replace("''", "'"))
+        for pat, rep in re.findall(lit + r",\s*" + lit + r",\s*'g'", sql)
+    ]
+    assert masks == [
+        ("could not be read: [^)]*", "could not be read: <sources>"),
+        ("'[^']*'", "<id>"),
+        (r"[-+]?[0-9]+(\.[0-9]+)?", "#"),
+    ]
+
+    def shape(text: str) -> str:
+        for pat, rep in masks:
+            text = re.sub(pat, rep, text)
+        return text
+
+    def narrative(absent: list[str]) -> str:
+        frame = AttentionFrameV1(generated_at=NOW, debug={"world_first": {"absent_sources": absent}})
+        broadcast = AttentionBroadcastProjectionV1(
+            generated_at=NOW, frame=frame, selected_action_type="none",
+            selected_open_loop_id=None, attended_node_ids=[], dwell_ticks=0,
+            coalition_stability_score=0.3,
+        )
+        return reduce_attention_self_model(broadcast, _field_frame(), now=NOW).reason_narrative
+
+    a = narrative(["node:substrate.perception", "node:substrate.perception_walkway"])
+    b = narrative(["world:chat", "node:x", "node:y", "node:z", "node:w"])
+    assert "could not be read: " in a and "could not be read: " in b
+    assert shape(a) == shape(b)
+    assert "node:" not in shape(a) and "world:" not in shape(b)
+    # The id and number masks must bite on this emitter too: the narrative
+    # carries a coalition number, so masking must change the text.
+    assert "#" in shape(a)

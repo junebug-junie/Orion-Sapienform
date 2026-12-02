@@ -1238,6 +1238,12 @@ class SessionRoundupLoop:
         selection = core.select_for_prompt(cands, budget_chars=self.budget_chars - carry_chars, nonce=nonce)
         # Only the carried work of threads this round actually took (first fit may leave some held).
         chosen_ids = set(selection.thread_ids)
+        if carry_chars:
+            # Carried text shrinks what is left for the threads (Orion's review of #4194, Q2): a line per round, so
+            # a round that took fewer threads because of a carry is visible next to session_roundup_left_held.
+            logger.info("session_roundup_carry_budget roundup=%s carry_chars=%s budget=%s threads_budget=%s taken=%s "
+                        "left_held=%s", roundup_id, carry_chars, self.budget_chars, self.budget_chars - carry_chars,
+                        len(selection.thread_ids), len(selection.left_held))
         carried = [(r, t) for r, t, tids in carries if tids & chosen_ids]
         for r, t, tids in carries:
             if tids & chosen_ids:

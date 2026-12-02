@@ -259,6 +259,30 @@ def opened_event(family: RunActFamily, state: dict[str, Any], *, opened_at: date
                             session_id=_session(state), at=opened_at)
 
 
+# Exception classes whose failure means the work never ran: the request reached no listener, or the GPU pool gave no
+# seat. admitted_graph.failed_attempt writes last_error as "<ExceptionClass>: ..." (after "retry_skipped_insufficient_time: "
+# when the deadline left no room for a retry), so the class is read from that fixed position, never from the message.
+NOT_RUN_EXCEPTIONS = frozenset({"HarnessTurnNotRun", "RpcNoListener", "RpcPublishedToNobody", "LeaseUnavailable"})
+_RETRY_SKIPPED = "retry_skipped_insufficient_time: "
+
+
+def run_could_not_run(status: str, last_error: Any, attempt: Any = 0) -> bool:
+    """True when a run's terminal state says its act could not run (ActOutcomeV1.ran False, #4125):
+    * cancelled;
+    * failed on its deadline ("workflow_deadline") before any attempt failed (attempt 0): no attempt ever ran;
+    * failed on an exception whose class is in NOT_RUN_EXCEPTIONS (also inside a skipped retry).
+    Any other failure (a turn that ran and came back empty or without its receipt, a model error, a deadline after a
+    failed attempt) is not said: it stays a miss."""
+    if status == "cancelled":
+        return True
+    if status != "failed" or not isinstance(last_error, str):
+        return False
+    if last_error == "workflow_deadline":
+        return not int(attempt or 0)
+    error = last_error[len(_RETRY_SKIPPED):] if last_error.startswith(_RETRY_SKIPPED) else last_error
+    return error.split(":", 1)[0] in NOT_RUN_EXCEPTIONS
+
+
 def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, opened_at: datetime,
                  grant_entry_id: str, closed_at: datetime) -> GrammarEventV1:
     act = build_run_act(family, state, opened_at=opened_at, grant_entry_id=grant_entry_id)
@@ -274,6 +298,7 @@ def closed_event(family: RunActFamily, state: dict[str, Any], *, status: str, op
     return act_closed_event(
         act, produced=produced, source_service=SOURCE_SERVICE,
         source_component=f"durable_run.{family.family}.act", note=note,
+        ran=False if run_could_not_run(status, error, state.get("attempt")) else None,
         cost=ActCostV1(seconds=round(wall, 3)) if wall >= 0 else None,
         correlation_id=str(state.get("correlation_id") or "") or None,
         session_id=_session(state), at=closed_at)

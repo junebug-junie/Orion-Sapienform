@@ -37,7 +37,7 @@ from orion.memory import lived_memory
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CHAT_KIND, CORRECTION_RE, EPISODE_MEMORY_KIND, CurrentPage, FoldSpec, PageCheck, PageSource,
-    _as_date, check_page, length_rule, render_text, source_lines,
+    _as_date, check_page, juniper_words, length_rule, render_text, source_lines,
 )
 
 PAGE_LATELY = "page:lately"
@@ -188,7 +188,8 @@ def sources_from_rows(episode_rows: Iterable[Mapping[str, Any]], chat_rows: Iter
         text = f"Juniper said: {said}" + (f" I answered: {answer}" if answer else "")
         out.append(PageSource(
             ref=f"{CHAT_KIND}:{row['record_id']}", kind=CHAT_KIND, text=text,
-            label="Hub chat, not yet distilled into a memory", when=_local_date(row.get("created_at"))))
+            label="Hub chat, not yet distilled into a memory", when=_local_date(row.get("created_at")),
+            juniper_words=juniper_words(CHAT_KIND, said)))   # her prompt only, never my answer
     return sorted(out, key=lambda s: (s.when is None, s.when or date.min))
 
 
@@ -275,6 +276,7 @@ FOLD_SPEC = FoldSpec(
     sources=lambda rows: sources_from_rows(rows.get("episodes", []), rows.get("chat", [])),
     prompt=build_fold_prompt,
     check=check_lately_page,
+    rolling_window=True,
 )
 
 __all__ = [

@@ -550,6 +550,11 @@ class ThoughtSettings(BaseSettings):
     temporal_self_cue_fetch_timeout_sec: float = Field(
         0.5, gt=0.0, le=5.0, alias="TEMPORAL_SELF_CUE_FETCH_TIMEOUT_SEC"
     )
+    # Integration patch 7d (app/temporal_self_cue.py post_arc_use): after a stance decision whose day cue showed arcs,
+    # post the shown arcs and the gated arc cites to POST /temporal-self/arcs/use on TEMPORAL_SELF_FRAME_URL, so the
+    # experiences behind the cited arcs count as used by chat (experience_use). Runs after the decision, in the
+    # background, bounded; a failure is logged and never touches the turn. Kill switch: false = no post, no rows.
+    temporal_self_arc_use_enabled: bool = Field(True, alias="TEMPORAL_SELF_ARC_USE_ENABLED")
 
     # --- Personality graph read-back (app/personality_cue.py; spec 2026-10-16 rev 2) ---
     # What Orion keeps coming back to, in Orion's own words, rendered by a fixed template

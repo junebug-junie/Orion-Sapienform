@@ -14,7 +14,12 @@ from sqlalchemy import create_engine, text
 logger = logging.getLogger("orion.substrate.felt_state_reader")
 
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
+# Set True on ctx when the lived-answers read FAILED (error, not "no rows"), so
+# the turn's projection log says "read_failed" instead of "no answers" (#4119).
+LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
 _LIVED_ANSWERS_CACHE_TTL_SEC = 300
+# A failed read is retried after this long, not after the full cache TTL.
+_LIVED_ANSWERS_FAIL_RETRY_SEC = 30
 _LIVED_ANSWERS_MAX_AGE_SEC = 30 * 86400
 
 _TRUTHY = {"1", "true", "yes", "on"}
@@ -259,6 +264,7 @@ class SubstrateFeltStateReader:
         self._max_age_sec = max_age_sec
         self._engine = _shared_engine(database_url) if enabled else None
         self._cache: dict[str, tuple[Any, float]] = {}
+        self._lived_read_failed_at: float | None = None
 
     def _fetch_lived_answers(self) -> list[dict[str, Any]] | None:
         """Latest row per pinned lived concept_id, or None when nothing to serve."""
@@ -311,8 +317,12 @@ class SubstrateFeltStateReader:
     def _hydrate_lived_answers(self, ctx: dict) -> None:
         if ctx.get(LIVED_ANSWERS_CTX_KEY) is not None:
             return
+        failed_at = self._lived_read_failed_at
+        if failed_at is not None and (time.monotonic() - failed_at) <= _LIVED_ANSWERS_FAIL_RETRY_SEC:
+            ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
+            return
         cached = self._cache.get(LIVED_ANSWERS_CTX_KEY)
-        if cached is not None:
+        if failed_at is None and cached is not None:
             payload, fetched_at = cached
             if (time.monotonic() - fetched_at) <= _LIVED_ANSWERS_CACHE_TTL_SEC:
                 if payload is not None:
@@ -321,9 +331,12 @@ class SubstrateFeltStateReader:
         try:
             payload = self._fetch_lived_answers()
         except Exception:
-            logger.debug("felt-state lived answers hydrate failed", exc_info=True)
-            self._cache[LIVED_ANSWERS_CTX_KEY] = (None, time.monotonic())
+            logger.warning("felt-state lived answers read failed; retry in %ss", _LIVED_ANSWERS_FAIL_RETRY_SEC, exc_info=True)
+            self._lived_read_failed_at = time.monotonic()
+            self._cache.pop(LIVED_ANSWERS_CTX_KEY, None)
+            ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
             return
+        self._lived_read_failed_at = None
         if payload is None:
             self._cache[LIVED_ANSWERS_CTX_KEY] = (None, time.monotonic())
             return

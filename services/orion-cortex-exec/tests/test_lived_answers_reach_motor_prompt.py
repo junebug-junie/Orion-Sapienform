@@ -311,3 +311,33 @@ def test_reader_with_nothing_fresh_reads_as_no_answers_not_lane_absent(monkeypat
     assert ctx["orion_lived_answers"] == []
     status, _ = _projection_status(caplog, ctx)
     assert status == "no_answers"
+
+
+def test_projection_says_read_failed_not_no_answers(caplog) -> None:
+    """Review round 2 Q3: a failed database read is its own status."""
+    from app.chat_stance import LIVED_ANSWERS_READ_FAILED_KEY
+
+    failed = {**_ctx(), "orion_lived_answers": [], LIVED_ANSWERS_READ_FAILED_KEY: True}
+    status, _lines = _projection_status(caplog, failed)
+    assert status == "read_failed"
+
+
+def test_projection_log_names_dropped_and_blank_answers(caplog) -> None:
+    """Review round 2 Q2: the log line names each answer that did not become a
+    line and what each kept line got, and is a warning when one is missing."""
+    import logging
+
+    from app.chat_stance import apply_lived_self_to_ctx, _project_identity_from_beliefs
+
+    ctx = _ctx()
+    ctx["orion_lived_answers"] = list(ctx["orion_lived_answers"]) + [
+        {"question_id": "lived.care", "content": "   ", "evidence_refs": []}
+    ]
+    apply_lived_self_to_ctx(ctx)
+    with caplog.at_level(logging.INFO, logger="orion.cortex.exec.chat_stance"):
+        _project_identity_from_beliefs(_identity_yaml_beliefs(), ctx)
+    rec = [r for r in caplog.records if "lived_answers_projection" in r.getMessage()][-1]
+    msg = rec.getMessage()
+    assert rec.levelno == logging.WARNING
+    assert "dropped=care" in msg
+    assert "alloc=alive:" in msg and ",becoming:" in msg

@@ -823,9 +823,12 @@ strip_self_definition_lines = _strip_self_definition_lines
 # here would cut an answer Orion already fitted (was 900 until 2026-11-03).
 _SELF_DEFINITION_CHAT_CAP = 1200
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
+# Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_FAILED_KEY.
+LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
 # Rendering rule shared with the model-replay eval (orion/evals/model_replay/extract.py).
 from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402
     LIVED_MARKER_PREFIX,
+    _lived_slug,
     lived_answer_lines as _lived_answer_lines,
 )
 
@@ -959,18 +962,36 @@ def _lived_lines_for_projection(ctx: Dict[str, Any]) -> list[str]:
     elif answers:
         lines = _lived_answer_lines(answers)
         status = "rebuilt"
+    elif ctx.get(LIVED_ANSWERS_READ_FAILED_KEY):
+        status = "read_failed"
     elif raw_answers is None:
         status = "lane_absent"
     else:
         status = "no_answers"
-    log = logger.warning if status in ("rebuilt", "lane_absent") else logger.info
+    # Name every answer that did not become a line (dropped by the budget, or
+    # blank), and what each kept line got. Review round 2 Q2.
+    shown = {
+        line[len(LIVED_MARKER_PREFIX):].split("):", 1)[0].strip(): len(line) for line in lines
+    }
+    dropped = [
+        slug
+        for slug in (_lived_slug(str(row.get("question_id") or "")) for row in answers)
+        if slug not in shown
+    ]
+    log = (
+        logger.warning
+        if status in ("rebuilt", "lane_absent", "read_failed") or dropped
+        else logger.info
+    )
     log(
-        "lived_answers_projection corr=%s status=%s answers=%d lines=%d chars=%d",
+        "lived_answers_projection corr=%s status=%s answers=%d lines=%d chars=%d alloc=%s dropped=%s",
         ctx.get("correlation_id") or "",
         status,
         len(answers),
         len(lines),
         sum(len(line) for line in lines),
+        ",".join(f"{slug}:{n}" for slug, n in shown.items()) or "-",
+        ",".join(dropped) or "-",
     )
     return lines
 

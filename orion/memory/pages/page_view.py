@@ -16,7 +16,9 @@ from datetime import datetime
 from typing import Any, Iterable, Mapping, Sequence
 
 from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans, render_text
-from orion.memory.pages.guard import PageSentence, anchor_version, page_refs, page_sentences, pinned_quotes
+from orion.memory.pages.guard import (
+    PageSentence, Veto, anchor_version, page_refs, page_sentences, pinned_quotes, quoted_on, veto_check,
+)
 
 PAGE_SLUGS: dict[str, str] = {
     "juniper": "page:juniper", "origin": "page:origin", "lately": "page:lately", "anchor": "page:anchor",
@@ -124,9 +126,9 @@ def veto_marks(sentences: Sequence[Mapping[str, Any]], version: int,
             (int(v["version"]) == version and int(v["sentence_index"]) == s["index"])
             or _norm(str(v.get("claim") or "")) == _norm(s["text"]))), None)
         row["veto_id"] = claim["veto_id"] if claim else None
-        spans = {_norm(q) for q in quoted_spans(s["text"])}
+        # Same rule as the fold's gate (guard.veto_check): the vetoed words inside any quoted span.
         row["vetoed_quotes"] = [{"quote": v["quote"], "veto_id": v["veto_id"]} for v in vetoes
-                                if v.get("quote") and _norm(v["quote"]) in spans]
+                                if v.get("quote") and quoted_on(s["text"], str(v["quote"]))]
         row["quotes"] = [q for q in quoted_spans(s["text"]) if len(_norm(q).split()) >= 3]
         out.append(row)
     return out
@@ -155,6 +157,8 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
     guards = {int(g["version"]): g for g in guard_rows}
     review_list = [dict(r) for r in reviews]
     veto_list = [dict(v) for v in vetoes]
+    active = [Veto(created_at=x.get("created_at"), refs=tuple(x.get("refs") or ()), quote=x.get("quote") or None,
+                   claim=str(x.get("claim") or "")) for x in veto_list]
     reviewed_versions = [int(r["version"]) for r in review_list]
     anchor_v, anchor_kind = fixed_anchor_version(list(fold_versions), reviewed_versions)
     anchor_content = known[anchor_v]["content"] if anchor_v in known else None
@@ -186,8 +190,11 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
             "diff_anchor_counts": diff_counts(diff_anchor) if diff_anchor is not None else None,
         })
         marks = out_versions[-1]["sentences"]
+        # The review route's own check (veto_check, review=True), so the mark, the live-page line and the
+        # 409 agree: a claim said again in 75% of its words counts, not only the same sentence.
         out_versions[-1]["has_veto"] = (any(int(x["version"]) == v for x in veto_list)
-                                        or any(s["veto_id"] or s["vetoed_quotes"] for s in marks))
+                                        or any(s["veto_id"] or s["vetoed_quotes"] for s in marks)
+                                        or not veto_check(content, active, review=True).ok)
         prev_content = content
     return {
         "slug": slug, "concept_id": concept_id, "reviewable": slug in REVIEWABLE,

@@ -111,3 +111,20 @@ def test_guard_summary_carries_anchor_moved():
     assert guard_summary({"flags": [], "detail": {"anchor_moved": True}})["anchor_moved"] is True
     assert guard_summary({"flags": [], "detail": {}})["anchor_moved"] is False
     assert guard_summary({"flags": [], "detail": {"pins": {"fallback": True}}})["her_words_unchecked"] is True
+
+
+def test_has_veto_uses_the_same_rule_as_the_review_route():
+    # Code review of #4112 round 2: the mark, the live-page line and the 409 must agree.
+    rows = [{"version": 1, "content": "Biscuit is her small brown dog who naps daily [episode_memory:m1].",
+             "created_at": T0, "produced_by": "core_page_fold"},
+            {"version": 2, "content": "Biscuit is her small brown dog who naps often [episode_memory:m2]. "
+                                      'She said "the garden is where I think best of all" [episode_memory:m4].',
+             "created_at": T0 + timedelta(days=1), "produced_by": "core_page_fold"}]
+    claim = {"veto_id": "a", "version": 1, "sentence_index": 0, "claim": "Biscuit is her small brown dog who naps daily.",
+             "refs": ["episode_memory:m1"], "quote": None, "created_at": T0}
+    view = page_view("juniper", rows, vetoes=[claim])
+    assert [v["has_veto"] for v in view["versions"]] == [True, True]      # v2 says it again in 75% of its words
+    quote = {"veto_id": "b", "version": 2, "sentence_index": 1, "claim": "x", "refs": [], "quote": "the garden is where I think best",
+             "created_at": T0}
+    v2 = page_view("juniper", rows, vetoes=[quote])["versions"][1]
+    assert v2["has_veto"] and v2["sentences"][1]["vetoed_quotes"][0]["veto_id"] == "b"   # inside a longer quote

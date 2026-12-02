@@ -112,6 +112,10 @@ Not run. No dependency change. Live path UNVERIFIED until deploy and a first rea
 
 ## Review findings fixed
 
+- Finding (round-2 code review): the card's veto marks used exact matching while the review route used `veto_check`, so a version could show no veto and still answer 409.
+  - Fix: `has_veto` adds `veto_check(content, active, review=True)`; quote marks use the same quoted-span rule as the gate.
+  - Evidence: `test_has_veto_uses_the_same_rule_as_the_review_route`.
+
 - Finding (blocker): a claim veto on a sentence that is mostly her pinned quote rejected every fold.
   - Fix: names left out of claim words; a claim veto with fewer than 2 framing words around a quote does not gate; the prompt shows the claim with her words as "...".
   - Evidence: `test_a_claim_veto_on_an_almost_all_quote_sentence_never_blocks_the_fold`, `test_a_claim_veto_on_her_quote_sentence_does_not_block_the_fold_that_keeps_her_pinned_words`.

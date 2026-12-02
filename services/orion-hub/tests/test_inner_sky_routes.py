@@ -52,6 +52,17 @@ def test_a_cite_names_both_organs_and_falls_back_to_the_id_prefix_when_the_event
     assert (out["from"], out["kind"], out["label"]) == ("body", "gpu_wait", "")
 
 
+def test_a_code_written_seed_cite_is_marked_via_seed():
+    """#4090 review round 2: citing_ref "<run>|seed:<ref>" is a cite code wrote, not the citing organ's own."""
+    row = {"event_id": "memory_episode:m1", "citing_organ": "reverie", "cited_at": T, "source_kind": "memory_episode",
+           "citing_ref": "reverie_question:q1|seed:episode_memory:m1", "label": None, "verdict": None,
+           "payload_json": {}}
+    out = isr.shape_cite(row, ORGAN_OF)
+    assert out["via"] == "seed" and out["seed_ref"] == "episode_memory:m1"
+    plain = isr.shape_cite({**row, "citing_ref": "reverie_question:q1"}, ORGAN_OF)
+    assert plain["via"] == "model" and plain["seed_ref"] is None
+
+
 def _client(monkeypatch, rows, cites) -> TestClient:
     calls: dict[str, Any] = {}
 

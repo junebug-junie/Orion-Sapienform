@@ -1,0 +1,67 @@
+"""Work done for a hold never outranks the hold (2026-12-02, issue #4217).
+
+A durable run asks the pool for a hold at its admission priority (reading, curiosity, consult,
+field notes: `background`). Every model call of its turn then names a route, and a route has its
+own priority (`agent` is `system`). Before this rule the pool admitted each call at the ROUTE's
+priority, so 7 days to 12-02 showed ~17,000 GPU-minutes of background turns labelled `system`:
+
+1. A child (a call attached to the hold, H2) ran inside the hold's slot, so the label did not move
+   it in the queue -- but every reader of `gpu_pool_leases.priority` / `gpu_pool_events.priority`
+   (body economy, Hub panels, the shed drain check) counted Orion's background work as system work.
+2. A call that LEAVES the hold for the same turn really did queue at system: the finalize 5b judge
+   of a turn held on the gpu2 seat goes to route `judge` (system) with no hold ref
+   (orion/harness/finalize.py resolve_finalize_judge_placement), ahead of Prime and every other
+   system call, for a background turn.
+
+The rule, applied by the pool at admission (services/orion-gpu-pool/app/runtime.py):
+- a child runs at the lower of its route's priority and its hold's priority;
+- a one-shot call whose `turn_correlation_id` is a turn the pool has seen running under a live
+  hold (one of the hold's children carried it, or it is the hold's own) runs at the lower of its
+  route's priority and that hold's priority.
+
+It only ever lowers. Juniper's turns, Prime, perception and the senses take no hold and share no
+turn id with one, so they are untouched. A system hold (session round-up, Orion's day letter, retro
+commentary) keeps system; an urgent hold's calls keep their route's priority (system <= urgent).
+"""
+from __future__ import annotations
+
+from collections import OrderedDict
+from typing import Optional, Sequence
+
+# Turns remembered per pool process. A turn makes tens of calls over minutes; 4096 turns is days of
+# held work. Lost on a pool restart: a judge call of a turn that started before the restart and made
+# no call since then keeps its route's priority (the old behaviour) -- never a higher one.
+TURN_INDEX_MAX = 4096
+
+
+def capped_priority(priorities: Sequence[str], requested: str, ceiling: Optional[str]) -> str:
+    """`requested`, lowered to `ceiling` when it would outrank it. `priorities` is highest first
+    (config/gpu_pool.yaml `priorities`). Unknown names change nothing: never raise, never guess."""
+    if not ceiling or ceiling not in priorities or requested not in priorities:
+        return requested
+    return ceiling if priorities.index(requested) < priorities.index(ceiling) else requested
+
+
+class TurnHoldIndex:
+    """turn_correlation_id -> the hold lease that turn runs under. Bounded, oldest first out.
+    The pool checks the hold is still live before using an entry, so a stale entry is harmless."""
+
+    def __init__(self, max_turns: int = TURN_INDEX_MAX) -> None:
+        self._max = max(1, int(max_turns))
+        self._by_turn: OrderedDict[str, str] = OrderedDict()
+
+    def put(self, turn_correlation_id: Optional[str], hold_lease_id: Optional[str]) -> None:
+        turn, hold = str(turn_correlation_id or "").strip(), str(hold_lease_id or "").strip()
+        if not turn or not hold:
+            return
+        self._by_turn[turn] = hold
+        self._by_turn.move_to_end(turn)
+        while len(self._by_turn) > self._max:
+            self._by_turn.popitem(last=False)
+
+    def get(self, turn_correlation_id: Optional[str]) -> Optional[str]:
+        turn = str(turn_correlation_id or "").strip()
+        return self._by_turn.get(turn) if turn else None
+
+    def __len__(self) -> int:
+        return len(self._by_turn)

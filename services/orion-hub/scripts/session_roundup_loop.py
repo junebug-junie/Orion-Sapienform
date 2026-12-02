@@ -87,6 +87,13 @@ OVERDUE_GRACE_SEC = 1800.0
 DURABLE_DOWN_WARN_SEC = 1800.0
 # A round whose threads were released while its run had not ended (an overdue round, cancelled): counted as in
 # flight (it may still hold a GPU seat) until durable-runs shows the run final, or this long at most.
+# What binds what (Orion, PR #4205 r2 Q1): the run's admission deadline (bucket + run_deadline_sec) binds both the
+# turn budget (orion_timeout_sec) and this cap. durable-runs clips each attempt to min(timeout_sec, deadline - now)
+# and fails a run at a node boundary past it (admission_runtime.py execute / guard; tests
+# test_turn_limit_sent_to_hub_is_clamped_to_the_run_deadline, test_urgent_turn_running_at_its_deadline_fails_...),
+# and the pool refuses a grant past it (reason "deadline"). A drain starts only once a round is overdue, i.e.
+# OVERDUE_GRACE_SEC after that deadline, so a working durable-runs has already ended the turn and freed the seat.
+# The cap only bounds a broken durable-runs (worker stuck, run paused): seat counted until deadline + grace + cap.
 DRAIN_MAX_SEC = 3600.0
 # Ended durable-runs outages Hub remembers for the draft gate: well past its wait (24 h default; an outage that ended
 # before a PR's wait began counts nothing), bounded in count.

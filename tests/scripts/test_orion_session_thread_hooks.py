@@ -841,9 +841,15 @@ def test_ready_waits_for_the_answer_to_orions_first_review():
     assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, no_questions=True)], now=now,
                               durable_down_since=down)[0] is True   # an outage never blocks a real review
     assert gate.ready_verdict({**fresh, "status": "failed"}, [_session_turn(1)], now=now, durable_down_since=down)[0] is True
+    # Outage state unknown (Hub's status read failed): fail closed on the wait path only (Orion, PR #4205 r2 Q2).
+    ok, why = gate.ready_verdict(old, [_session_turn(1)], now=now, durable_known=False)
+    assert ok is False and "could not be read" in why
+    assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, no_questions=True)], now=now,
+                              durable_known=False)[0] is True   # unknown state never blocks a real review
+    assert gate.ready_verdict({**fresh, "status": "failed"}, [_session_turn(1)], now=now, durable_known=False)[0] is True
 
 
-def test_the_gate_reads_hubs_durable_outage_and_treats_an_unread_status_as_up():
+def test_the_gate_reads_hubs_durable_outage_and_marks_an_unread_status_unknown():
     from datetime import datetime, timezone
 
     class Lib:
@@ -859,16 +865,20 @@ def test_the_gate_reads_hubs_durable_outage_and_treats_an_unread_status_as_up():
         def log(self, line):
             self.logged.append(line)
 
-    since, last = gate.durable_outage(Lib({"durable_down_since": "2026-12-02T08:58:00+00:00",
-                                            "durable_last_outage": {"since": "2026-12-01T10:00:00+00:00",
-                                                                    "back": "2026-12-01T15:00:00+00:00"}}))
+    since, last, known = gate.durable_outage(Lib({"durable_down_since": "2026-12-02T08:58:00+00:00",
+                                                   "durable_last_outage": {"since": "2026-12-01T10:00:00+00:00",
+                                                                           "back": "2026-12-01T15:00:00+00:00"}}))
+    assert known is True
     assert since == datetime(2026, 12, 2, 8, 58, tzinfo=timezone.utc)
     assert last == [(datetime(2026, 12, 1, 10, tzinfo=timezone.utc), datetime(2026, 12, 1, 15, tzinfo=timezone.utc))]
-    assert gate.durable_outage(Lib({"durable_down_since": None})) == (None, [])
+    assert gate.durable_outage(Lib({"durable_down_since": None})) == (None, [], True)
+    # Unread: unknown, never "up" (Orion, PR #4205 r2 Q2). ready_verdict then refuses on the wait path.
     lib = Lib(RuntimeError("hub down"))
-    assert gate.durable_outage(lib) == (None, []) and "durable_status_unread" in lib.logged[0]
+    assert gate.durable_outage(lib) == (None, [], False) and "durable_status_unread" in lib.logged[0]
+    lib = Lib(["not", "a", "status"])
+    assert gate.durable_outage(lib) == (None, [], False) and "not_an_object" in lib.logged[0]
     # A Hub that lists every ended outage: all are read (Orion, PR #4205 r1 Q4).
-    _, spans = gate.durable_outage(Lib({"durable_down_since": None, "durable_outages": [
+    _, spans, _ = gate.durable_outage(Lib({"durable_down_since": None, "durable_outages": [
         {"since": "2026-12-01T10:00:00+00:00", "back": "2026-12-01T11:00:00+00:00"},
         {"since": "2026-12-01T13:00:00+00:00", "back": "2026-12-01T15:00:00+00:00"}, {"since": None}]}))
     assert len(spans) == 2

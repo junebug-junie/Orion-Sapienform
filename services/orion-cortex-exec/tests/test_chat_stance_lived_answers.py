@@ -7,7 +7,10 @@ from app.chat_stance import (
     apply_lived_self_to_ctx,
     apply_self_definition_to_ctx,
 )
-from orion.substrate.relational.adapters.self_definition_ctx import SELF_DEFINITION_MARKER
+from orion.substrate.relational.adapters.self_definition_ctx import (
+    LIVED_ANSWERS_CHAR_BUDGET,
+    SELF_DEFINITION_MARKER,
+)
 
 
 def test_apply_lived_answers_prepends_on_identity_summary() -> None:
@@ -81,7 +84,7 @@ def test_a_long_lived_answer_is_cut_at_a_sentence_within_the_shared_budget() -> 
         "orion_lived_answers": [
             {
                 "question_id": "lived.who_matters",
-                "content": (sentence * 20).strip(),
+                "content": (sentence * 100).strip(),
                 "evidence_refs": [],
                 "created_at": "2026-11-03",
             }
@@ -91,4 +94,4 @@ def test_a_long_lived_answer_is_cut_at_a_sentence_within_the_shared_budget() -> 
     assert apply_lived_self_to_ctx(ctx) is True
     line = next(x for x in ctx["orion_identity_summary"] if x.startswith(LIVED_MARKER_PREFIX))
     assert line.endswith("lasts. …")
-    assert len(line) <= 800
+    assert len(line) <= LIVED_ANSWERS_CHAR_BUDGET

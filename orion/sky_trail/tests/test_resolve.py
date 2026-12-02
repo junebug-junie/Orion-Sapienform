@@ -230,7 +230,7 @@ def test_gpu_holder_line_counts_its_leases():
         {"holder": "http:anthropic", "priority": "system", "t": 1764459000.0, "held_ms": 60000.0},
         {"holder": "http:anthropic", "priority": "system", "t": 1764459040.0, "held_ms": 30000.0}))
     labels = [h.label for h in _go("experience:gpu_wait:006ff733", db).trail]
-    assert "http:anthropic (system) held it 1 min 30 s of the wait, over 2 leases" in labels
+    assert "http:anthropic (system) held it 1 min 30 s of the wait, in total over 2 leases" in labels
 
 
 class _RefusingRunner:
@@ -272,7 +272,7 @@ def test_overlapping_holders_say_their_times_are_not_shares_of_the_wait():
         {"holder": "http:anthropic", "priority": "system", "t": 1764459053.0, "held_ms": 600000.0},
         {"holder": "durable-runs:reading-x", "priority": "background", "t": 1764459053.0, "held_ms": 600000.0}))
     d = _go("experience:gpu_wait:006ff733", db)
-    assert "holders below overlap" in d.plain
+    assert "http:anthropic and durable-runs:reading-x held gpu1 at the same time" in d.plain
 
 
 def test_holders_one_after_another_get_no_overlap_line():
@@ -292,3 +292,19 @@ def test_a_link_count_says_it_is_a_lifetime_total():
     d = resolve("link:vision-retina-office->vision-frame-router", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS,
                 graph=lambda: graph, now=NOW)
     assert "361541 times since the count began (a lifetime total, never reset" in d.plain
+
+
+def test_the_overlap_line_names_two_shown_holders_that_really_overlapped():
+    # a's two leases run back to back (never with each other); d's one lease spans the wait, so d and a overlap.
+    # The sum and the named pair use only the three shown lines.
+    start = GPU_EVENT["at"] - GPU_EVENT["payload_json"]["waited_ms"] / 1000.0
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "a", "priority": "system", "t": start + 300, "held_ms": 300000.0},
+        {"holder": "a", "priority": "system", "t": start + 600, "held_ms": 300000.0},
+        {"holder": "b", "priority": "system", "t": start + 669, "held_ms": 69000.0},
+        {"holder": "c", "priority": "system", "t": start + 50, "held_ms": 40000.0},
+        {"holder": "d", "priority": "system", "t": start + 669, "held_ms": 669000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert [h.label.split(" ")[0] for h in d.trail if h.relation == "held the card"] == ["d", "a", "b"]
+    assert "d and a held gpu1 at the same time" in d.plain

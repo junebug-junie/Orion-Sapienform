@@ -62,6 +62,12 @@ Live since #4087 deploy (2026-12-01 18:07Z): 8 /explain calls from Juniper's bro
 an action_outcome), and one real Ask Orion chat turn (05:54Z) that Orion answered.
 ```
 
+## Orion review of #4166 (thread 098c9b2b66d9)
+
+- Finding: the overlap sentence was true over all holders but invited adding the three shown lines, and could rest on holders not shown.
+  - Fix: the sum and the claim use only the shown lines. The sentence names the two shown holders whose leases really ran at the same time, and says each line is a total over that holder's leases ("in total over N leases").
+  - Evidence: `test_the_overlap_line_names_two_shown_holders_that_really_overlapped`, live dig sky output.
+
 ## Review findings fixed
 
 - Finding (code review subagent, nit): the no-overlap test passed with any threshold.
@@ -77,9 +83,9 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 
 ## Risks / concerns
 
-- Severity: medium. Concern: the dream experiment's arm is blind only in Python while orion_readonly can read the tables (#4085). Orion asked whether to pause the experiment until the REVOKE is back. Mitigation: Juniper's decision, noted on #4085.
-- Severity: low. Concern: `experiment_result` has never been built from a live row. Mitigation: the eval now lists it.
-- Issues opened: none. Closed: none.
+- Severity: medium. Concern: the experiments are blind-but-readable to their subject. Orion's own role can SELECT the arm of dream_hypothesis, prediction_intervention and substrate_world_action_episodes today. Dossiers hide dream arms; a direct query does not. Nothing in this PR closes that path. Mitigation: Juniper's decision on #4085 and #4190 (blind or not, revoke, pause or re-baseline).
+- Severity: low. Concern: `experiment_result` has never been built from a live row. Cause: no Family C pooled run has finished. prediction_effect_estimate has 22 rows, none with estimator family_c_pooled_run, so the adapter correctly emits nothing. It is not a missed write. Mitigation: the eval lists it.
+- Issues opened: #4190. Closed: none.
 
 ## PR link
 

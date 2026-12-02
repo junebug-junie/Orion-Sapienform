@@ -249,10 +249,10 @@ def _reading_of(run_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[SkyFactV1]
 
 
 def _holders_during(role: str, start: float, end: float, self_holder: str,
-                    db: SkyDb) -> list[tuple[str, str, float, int]]:
-    """(holder, priority, seconds held inside [start, end], leases) for every release of this role's cards in the
-    wait. These are other leases than the waiting one: the waiting lease's own rows never name who held the card.
-    A role with more than one slot can show holders whose times add up to more than the wait."""
+                    db: SkyDb) -> list[tuple[str, str, float, int, list[tuple[float, float]]]]:
+    """(holder, priority, seconds held inside [start, end], leases, the clipped lease intervals) for every release
+    of this role's leases in the wait. These are other leases than the waiting one: the waiting lease's own rows
+    never name who held the card. The filter is the pool role (live, role "agent" has only ever had card gpu1)."""
     rows = db.query(
         f"SELECT holder, priority, extract(epoch FROM generated_at) AS t, held_ms FROM {rel('gpu_pool_events')} "
         "WHERE event = 'released' AND role = :role "
@@ -260,7 +260,7 @@ def _holders_during(role: str, start: float, end: float, self_holder: str,
         {"role": role, "start": start, "end": end},
     )
     total: dict[tuple[str, str], float] = {}
-    leases: dict[tuple[str, str], int] = {}
+    spans: dict[tuple[str, str], list[tuple[float, float]]] = {}
     for r in rows:
         if r.get("holder") == self_holder or r.get("held_ms") is None or r.get("t") is None:
             continue
@@ -269,8 +269,17 @@ def _holders_during(role: str, start: float, end: float, self_holder: str,
         if overlap > 0:
             key = (str(r.get("holder")), str(r.get("priority") or "?"))
             total[key] = total.get(key, 0.0) + overlap
-            leases[key] = leases.get(key, 0) + 1
-    return sorted(((h, p, s, leases[(h, p)]) for (h, p), s in total.items()), key=lambda x: -x[2])
+            spans.setdefault(key, []).append((max(t - held, start), min(t, end)))
+    return sorted(((h, p, s, len(spans[(h, p)]), spans[(h, p)]) for (h, p), s in total.items()), key=lambda x: -x[2])
+
+
+def _first_overlap(shown: list[tuple[str, str, float, int, list[tuple[float, float]]]]) -> Optional[tuple[str, str]]:
+    """The first two shown holders whose leases ran at the same time (by more than 1 s), else None."""
+    for i, (h1, _, _, _, s1) in enumerate(shown):
+        for h2, _, _, _, s2 in shown[i + 1:]:
+            if any(min(b1, b2) - max(a1, a2) > 1.0 for a1, b1 in s1 for a2, b2 in s2):
+                return h1, h2
+    return None
 
 
 def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
@@ -327,19 +336,21 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         except SkyDbError as exc:
             held = []
             out.gaps.append(gap_of(exc))
-        for h, p, s, n in held[:TOP_HOLDERS]:
-            over = f", over {n} leases" if n > 1 else ""
+        for h, p, s, n, _ in held[:TOP_HOLDERS]:
+            over = f", in total over {n} leases" if n > 1 else ""
             out.trail.append(SkyHopV1(ref=None, relation="held the card",
                                       label=f"{h} ({p}) held it {duration_words(s * 1000)} of the wait{over}",
                                       source="gpu_pool_events released rows inside the wait"))
-        if held and sum(s for _, _, s, _ in held) > end - start + 1:
-            # More than one slot on these cards: leases overlap, so the holders' times are not shares of the wait.
-            out.plain.append(f"The {role} GPU serves more than one lease at a time, so the holders below overlap: "
-                             "their times add up to more than the wait.")
+        shown = held[:TOP_HOLDERS]
+        if shown and sum(x[2] for x in shown) > end - start + 1 and (pair := _first_overlap(shown)):
+            # Only an overlap between two shown lines is claimed; each line is one holder's total over its leases.
+            out.plain.append(f"Each holder's time below is its total over all its leases. {pair[0]} and {pair[1]} "
+                             f"held {card_words} at the same time ({card_words} serves more than one lease at once), "
+                             "so the times add up to more than the wait.")
         if len(held) > TOP_HOLDERS:
             out.facts.append(SkyFactV1(name="other holders in the wait", value=str(len(held) - TOP_HOLDERS),
                                        source="gpu_pool_events released rows inside the wait"))
-        if priority == "background" and any(p == "system" for _, p, _, _ in held):
+        if priority == "background" and any(x[1] == "system" for x in held):
             out.plain.append("Background work waits behind system work by design.")
     else:
         out.title = f"GPU pool: {holder} {event}"

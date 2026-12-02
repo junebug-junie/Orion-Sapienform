@@ -331,9 +331,11 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                 except Exception:  # cannot read or rewrite the key: fail closed
                     same = False
                 if not same:
+                    cut["reason"] = "key_rotated"
                     await ws.close(code=4001, message=b"pairing key rotated")
                     return
 
+        cut: dict[str, str | None] = {"reason": None}
         attach_id = secrets.token_hex(4)
         started = time.time()
         log_attach({"event": "attach", "at": started, "attach_id": attach_id, "tmux": name,
@@ -349,11 +351,12 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
             attached[name] -= 1
             if not attached[name]:
                 del attached[name]
-            if not ws.closed:
+            if not ws.closed:  # the tmux side ended first: the session exited or was detached
+                cut["reason"] = cut["reason"] or "session_ended"
                 await ws.close(message=b"session detached")
             ended = time.time()
             log_attach({"event": "detach", "at": ended, "attach_id": attach_id, "tmux": name,
-                        "seconds": round(ended - started, 1), "close_code": ws.close_code})
+                        "seconds": round(ended - started, 1), "reason": cut["reason"] or "browser_closed"})
         return ws
 
     app = web.Application(middlewares=[host_guard])

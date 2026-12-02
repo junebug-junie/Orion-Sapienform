@@ -37,15 +37,17 @@ A session started with plain `claude` on athena now runs inside its own tmux ser
 - Sessions started before this change are live, but they cannot be opened. Their terminal is a window on another machine.
 - Claude Code background sessions (`claude --bg`) are listed but not opened.
 
-**Key.** The terminal is a real shell into a Claude session, so it is locked. Pair a browser once with `/pair?key=<key>`. The key is in `~/.orion/dev-universe/key` (mode 600). Deleting that file rotates the key while the server runs: every browser must pair again, and every open terminal closes within 2 seconds. Two browsers can attach the same session at once, as with two tmux windows; the panel shows "also open in N other window(s)". Never mount this folder into a container: it holds the key. Every request must carry an allowed Host header. The terminal websocket also needs the exact Origin (scheme, host and port) and a 10-minute token that only the `/term` page carries. Only `cc-*` tmux servers can be attached, and their tmux prefix key is off, so a browser cannot open a plain shell through tmux. Third-party scripts are vendored in `static/vendor/`; nothing loads from a CDN.
+**Key.** The terminal is a real shell into a Claude session, so it is locked. Pair a browser once with `/pair?key=<key>`. The key is in `~/.orion/dev-universe/key` (mode 600). Deleting that file rotates the key while the server runs: every browser must pair again, and every open terminal closes within 2 seconds. Two browsers can attach the same session at once, as with two tmux windows; the panel shows "also open in N other window(s)". Whatever any attached browser types lands in the transcript as Juniper's own turn, so every attach and detach is appended to `~/.orion/dev-universe/attach.jsonl` (mode 600) and printed: time, tmux session, browser (User-Agent), address, Origin, how many other browsers were attached, and why it detached (`browser_closed`, `key_rotated`, `session_ended`). Never mount this folder into a container: it holds the key. Every request must carry an allowed Host header. The terminal websocket also needs the exact Origin (scheme, host and port) and a 10-minute token that only the `/term` page carries. Only `cc-*` tmux servers can be attached, and their tmux prefix key is off, so a browser cannot open a plain shell through tmux. Third-party scripts are vendored in `static/vendor/`; nothing loads from a CDN.
 
 Live state comes from `claude agents --json`, joined to tmux panes by process id (`live.py`).
 
 ## Data and privacy
 
-The page is read-only. The only writes are `~/.orion/dev-universe/snapshot.json` and a parse cache. Neither is committed.
+The page is read-only. The only writes are `~/.orion/dev-universe/snapshot.json`, a parse cache, and the attach log. None is committed.
 
-Anyone who can reach the server can read `/snapshot.json` and `/live.json`. No pairing is needed for those two; pairing guards only the terminal. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these two routes must move behind pairing first (#4199).
+Anyone who can reach the server can read `/snapshot.json` and `/live.json`. No pairing is needed for those two; pairing guards only the terminal. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these two routes must move behind pairing first (#4199). The server enforces this at start: before it binds a non-loopback address it reads `tailscale status --json` and refuses to start when any peer belongs to another login, is shared in, or the list cannot be read. `--allow-foreign-peers` overrides. It checks once, at start; a device that joins later is caught at the next restart.
+
+`cost_estimate_usd` is Claude Code's own list-price estimate. It is not a bill, and it has not been checked against real billing (#4192 review, follow-up ticket).
 
 Per session, the snapshot holds:
 
@@ -67,4 +69,5 @@ PYTHONPATH=. python orion/dev_universe/evals/run_snapshot_eval.py            # l
 PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
   node orion/dev_universe/evals/universe_browser_smoke.cjs http://127.0.0.1:8790 /tmp   # needs serve.py running
 node orion/dev_universe/evals/terminal_browser_smoke.cjs http://<host>:8790 "$(cat ~/.orion/dev-universe/key)" <live-session-id> /tmp   # a live cc-* session
+PYTHONPATH=. python orion/dev_universe/evals/terminal_loopback_smoke.py   # own server + throwaway tmux on loopback: attach, input, key rotation, attach log
 ```

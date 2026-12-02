@@ -40,6 +40,11 @@ jobs:
       - name: Transcript filter tests (shared with Orion's cost and affect readings)
         if: ${{ !cancelled() }}
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider --junitxml=test-results/dev_economics.xml orion/dev_economics/tests
+      - name: Terminal smoke on loopback (real serve.py process, real tmux attach, key rotation, attach log)
+        if: ${{ !cancelled() }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: PYTHONPATH=. python orion/dev_universe/evals/terminal_loopback_smoke.py
       - name: Layout, search and docking tests (node:test)
         if: ${{ !cancelled() }}
         run: |

@@ -225,8 +225,10 @@ def test_deleting_the_key_unpairs_browsers_and_closes_open_terminals(tmp_path, m
 
     snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
     lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    events = []
     app = serve.make_app(snapshots=snaps, lives=lives, key=keys.current, allowed_hosts={"127.0.0.1"},
-                         allowed_origins={ORIGIN}, tmux_exists=lambda n: True, bridge=held_bridge)
+                         allowed_origins={ORIGIN}, tmux_exists=lambda n: True, bridge=held_bridge,
+                         attach_log=events.append)
 
     async def fn(c):
         await c.get(f"/pair?key={old}", allow_redirects=False)
@@ -240,7 +242,12 @@ def test_deleting_the_key_unpairs_browsers_and_closes_open_terminals(tmp_path, m
         assert (await (await c.get("/live.json")).json())["paired"] is False
         assert (await c.get("/term?s=cc-a")).status == 403
         assert keys.current() != old
+        for _ in range(100):
+            if any(e["event"] == "detach" for e in events):
+                break
+            await asyncio.sleep(0.02)
     _run(app, fn)
+    assert [e.get("reason") for e in events if e["event"] == "detach"] == ["key_rotated"]
 
 
 def test_no_page_loads_third_party_script_from_any_own_file():
@@ -321,7 +328,7 @@ def test_every_attach_and_detach_is_logged_with_the_browser(tmp_path):
         ("browser-one", 0, "cc-a"), ("browser-two", 1, "cc-a")]
     assert all(e["remote"] == "127.0.0.1" and e["origin"] == ORIGIN for e in attaches)
     assert {e["attach_id"] for e in detaches} == {e["attach_id"] for e in attaches}
-    assert all(e["seconds"] >= 0 for e in detaches)
+    assert all(e["seconds"] >= 0 and e["reason"] == "browser_closed" for e in detaches)
 
 
 def test_attach_log_file_is_private_and_append_only(tmp_path):
@@ -391,3 +398,29 @@ def test_main_refuses_a_tailnet_bind_with_foreign_or_unknown_peers(tmp_path, mon
     # Loopback never asks tailscale.
     monkeypatch.setattr(serve, "_tailscale_status", lambda: (_ for _ in ()).throw(AssertionError("asked")))
     assert serve.main(["--host", "127.0.0.1", "--state-dir", str(tmp_path / "s")]) == 0
+
+
+def test_detach_reason_when_the_tmux_side_ends_first(tmp_path):
+    events = []
+
+    async def ends_now(name, send, receive, rows, cols):
+        await send(b"attached")
+        return 0  # the Claude session exited: tmux closes the client
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    app = serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1"},
+                         allowed_origins={ORIGIN}, tmux_exists=lambda n: True, bridge=ends_now,
+                         attach_log=events.append)
+
+    async def fn(c):
+        await c.get(f"/pair?key={KEY}", allow_redirects=False)
+        ws = await c.ws_connect(f"/term/ws?s=cc-a&t={serve.term_token(KEY, 'cc-a')}", headers={"Origin": ORIGIN})
+        await ws.receive_bytes()
+        await ws.receive()  # the server's close
+        for _ in range(100):
+            if any(e["event"] == "detach" for e in events):
+                break
+            await asyncio.sleep(0.02)
+    _run(app, fn)
+    assert [e.get("reason") for e in events if e["event"] == "detach"] == ["session_ended"]

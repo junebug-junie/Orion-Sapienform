@@ -85,9 +85,10 @@ FROM gpu_pool_events WHERE generated_at >= '2026-11-25' AND generated_at < '2026
   AND role IN ('agent','agent-gpu2','chat') GROUP BY 1,2 ORDER BY 1,2;
 ```
 
-**Held hours by how the hold ended (Orion, PR #4205 r3 Q3).** `held_h` above, `roundup_held_h`, and the CSV
-sum `held_ms` on `released` only. Both sides of #4142 keep that rule, so the comparison stays like for like, but it
-drops the holds that ended another way. Here they are beside it, for the same window (2026-11-25 00:00Z to
+**Held hours by how the hold ended (Orion, PR #4205 r3 Q3).** This table shows the seat-hours that the
+released-only rule leaves out. `held_h` above, `roundup_held_h`, and the CSV sum `held_ms` on `released` only. Both
+sides of #4142 keep that rule, so the comparison stays like for like, but it drops the holds that ended another
+way. Here they are beside it, for the same window (2026-11-25 00:00Z to
 2026-12-02 08:51Z, roles agent, agent-gpu2, chat). Each hold is one grant to the next end event on its lease, timed
 from the event timestamps (`cancelled` carries no `held_ms`):
 
@@ -104,13 +105,16 @@ other       cancelled       3     0.00
 other       (after cut)    10        -
 ```
 
-So released-only drops 1.55 of 28.31 round-up seat-hours (5.5%) and 31.96 of 698.99 other seat-hours (4.6%).
-`dead_lettered` adds no seat time: in this table every `dead_lettered` comes in the same millisecond as an
-`expired` on `heartbeat_lost`, after the pool already took the seat back. These non-clean ends are not stuck seats.
+When the pool expires a hold and releases the lease in the same step, it emits `expired` and then `released` a few
+ms later, both with the full `held_ms`. The table counts that hold once, under `expired`; the released-only sum
+already includes it (33 other holds, 1.69 h; no round-up ones). So released-only drops 1.55 of 28.31 round-up
+seat-hours (5.5%) and 30.27 of 698.99 other seat-hours (4.3%). `dead_lettered` adds no seat time: every
+`dead_lettered` comes a few milliseconds after an `expired` on `heartbeat_lost`, after the pool already took the
+seat back. These non-clean ends are not stuck seats.
 `expired` means the holder stopped heartbeating and the pool freed the seat within about 90 s. Round-up
 `dead_lettered` holds were 0 before the deploy and 24 on 2026-12-02 after it (heartbeat RPC timeouts; #4268/#4269,
-#4267). A `released` that follows an expiry on the same lease repeats part of that span in `held_ms`, which is
-why the `held_ms` sum (669.49 h other, 26.76 h round-up) and the timestamp sum differ slightly. Query:
+#4267). The `held_ms` sum (669.49 h other) and the timestamp sum (667.03 h) differ by those 1.69 h of same-step
+`expired`+`released` holds plus 0.31 h of releases whose grant was before the window. Query:
 
 ```sql
 SET TIME ZONE 'UTC';
@@ -256,12 +260,14 @@ of #4133. That was wrong, for the reason in step 4.
 - `holds_ended_past_deadline` above 0, or `open_holds_past_deadline` above 0: durable-runs kept a turn past its
   deadline. File a bug on durable-runs' deadline clip.
 - `open_holds` above 0 with `open_holds_past_deadline` = 0: normal. A round is holding a seat right now.
+- Limit: `max_rounds_holding_at_once` counts closed holds only, so a breach still in progress reads low until its
+  holds end. While one is suspected, read `open_holds` and the pool's live lease list as well.
 
 **How the query reads a hold.** One lease can be granted several times: the pool takes the seat back on
 `heartbeat_lost` and grants it again later. So a hold is one `granted` event up to the next end event on the same
 lease. The end events are `released`, `expired`, `aborted`, `cancelled` and `dead_lettered`. `recalled` is not an
 end: it asks the holder to give the seat back, and the hold goes on until one of the end events (all 17 recalled
-round-up leases in the 7 days ended later with released, expired or aborted). A hold with no end event yet is not
+recalls, on 16 round-up leases, in the 7 days all ended later with released, expired or aborted). A hold with no end event yet is not
 stretched to "now". It is counted on its own line (`open_holds`), so a lost end event cannot report a breach that
 did not happen. Times are UTC. The deadline is bucket + `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` (live 18000 s = 5 h,
 read from the Hub container 2026-12-02); change `5 hours` in the SQL if that value changes.

@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional, Sequence
 
 from orion.schemas.dream_cycle import FORMED_FROM_PREFIX
@@ -39,12 +40,22 @@ _REFUTED = "refuted"
 _RETIRED = "retired_unresolvable"
 _OPEN = "open"
 
-TAKE_FOR_OFFER_SQL = """
+# The experiment restarted here (issue #4085, Juniper 2026-12-02). Until then Orion's read-only role could read every
+# hypothesis's arm (a default privilege reopened the 2026-11-18 blind), so no hypothesis made before this moment is
+# offered or scored: Orion may have seen its arm. The time is when
+# scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql committed live, read after the commit.
+RESTARTED_AT = datetime(2026, 12, 2, 10, 53, 1, tzinfo=timezone.utc)
+_SINCE_RESTART = f"created_at >= TIMESTAMPTZ '{RESTARTED_AT.isoformat()}'"
+
+# The scorecard's rows: offered hypotheses made after the restart.
+OFFERED_SQL = f"SELECT hypothesis_id, arm FROM dream_hypothesis WHERE offered_at IS NOT NULL AND {_SINCE_RESTART}"
+
+TAKE_FOR_OFFER_SQL = f"""
 UPDATE dream_hypothesis
    SET offered_at = now(), offered_run_id = $1
  WHERE hypothesis_id IN (
         SELECT hypothesis_id FROM dream_hypothesis
-         WHERE offered_at IS NULL AND expires_at > now()
+         WHERE offered_at IS NULL AND expires_at > now() AND {_SINCE_RESTART}
          ORDER BY random()
          LIMIT $2
          FOR UPDATE SKIP LOCKED)

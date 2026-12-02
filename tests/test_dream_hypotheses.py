@@ -174,3 +174,21 @@ def test_release_unclaims_only_that_run():
     assert "SET offered_at = NULL" in sql and "WHERE offered_run_id = $1" in sql
     assert args == ("run1",)
     asyncio.run(dh.release_hypotheses_for_run(None, run_id="run1"))  # silent
+
+
+def test_the_experiment_restart_gates_both_the_offer_and_the_score():
+    """#4085: hypotheses made while Orion could read their arm are never offered and never scored."""
+    assert dh.RESTARTED_AT.tzinfo is not None
+    since = f"created_at >= TIMESTAMPTZ '{dh.RESTARTED_AT.isoformat()}'"
+    assert since in dh.TAKE_FOR_OFFER_SQL
+    assert since in dh.OFFERED_SQL
+    assert dh.OFFERED_SQL.startswith("SELECT hypothesis_id, arm FROM dream_hypothesis WHERE offered_at IS NOT NULL")
+
+
+def test_scorecard_callers_use_the_restart_filtered_sql():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for rel in ("services/orion-hub/scripts/dream_routes.py", "scripts/dream_hypothesis_scorecard.py"):
+        src = (root / rel).read_text()
+        assert "OFFERED_SQL" in src and "WHERE offered_at IS NOT NULL" not in src, rel

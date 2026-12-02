@@ -997,6 +997,10 @@ if [ "$DRY_RUN" != "1" ]; then
     RUN_ACTIVE=0
     rebuild_log "DONE rebuilt=$REBUILT failed=${FAILED# }"
     echo "rebuild_services_from_git_diff.sh: run log: $REBUILD_LOG"
+    # Orion's read-only role must not read an experiment arm (#4190, #4085). Read-only; never fails the pull.
+    if [ -f "$REPO_ROOT/scripts/check_orion_readonly_blind_live.py" ]; then
+        (cd "$REPO_ROOT" && python3 scripts/check_orion_readonly_blind_live.py </dev/null 2>&1) || true
+    fi
 fi
 
 if [ -n "${FAILED//[$'\n\r\t ']}" ]; then

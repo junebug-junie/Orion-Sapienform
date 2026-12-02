@@ -1,6 +1,7 @@
 # An outreach organ that carries its picture — design
 
-Status: proposal. Grounds and narrows issue #4059 (filed 2026-11-29). No code ships with this doc.
+Status: proposal, rev 2 (2026-12-02: answers Orion's first review on PR #4061). Grounds and narrows
+issue #4059 (filed 2026-11-29). No code ships with this doc.
 Needs Juniper's go before Patch 1, and two numbers/calls from her (open questions, bottom).
 
 Related: `docs/superpowers/specs/2026-11-24-orion-safe-autonomy-in-place-design.md` (the safety-first
@@ -125,6 +126,22 @@ I recommend **B with a hard cap**: re-post only when the topic was chosen *and* 
 the store but still on disk, at most one frame per outreach tick. `A` alone is defensible; it just means
 the picture reaches Juniper only when I happen to speak soon.
 
+**The cap on B, stated as rules** (rev 2, Orion's review Q3). The 7-day "already said" ledger
+(`daydream_content_id`, keyed on the caption) stops the same daydream from being *sent* twice. It does
+not stop a re-post: a tick can pick the daydream, re-post the frame, and then not send (no why-Juniper,
+compose failed). The next tick would pick it again and re-post again, for up to 12 hours. So:
+
+1. Re-post only after the door policy and the content-novelty filter have already admitted the topic.
+2. At most **one re-post per sha256, ever**. Before re-posting, Hub checks the decision log
+   (`endogenous_outreach_decisions.result_json->'attach'->>'sha256'`) for an earlier re-post of the same
+   sha. If one exists, the frame is treated as faded: the message goes out as text with
+   `attach.state = "repost_refused"`.
+3. Every attach is recorded on the decision row, sent or not:
+   `attach: {sha256, state: live|reposted|repost_refused|missing|off, reposted_at, by: "endogenous_outreach", correlation_id}`.
+   The decision row is the record of who asked and when; the percept store keeps none.
+
+If Juniper picks A, rules 1-3 shrink to rule 3 with no `reposted` state.
+
 ## Proposed schema / API changes
 
 1. **`OutreachTopic` gains an artifact slot** (`scripts/outreach_choice.py:71`): `artifact_sha256: str = ""`,
@@ -138,13 +155,35 @@ the picture reaches Juniper only when I happen to speak soon.
    `frames_expire_at`, or `None`. It lives where Hub can read both stores. Fresh frame → ref from the
    store; stale frame → re-post (option B) then ref; missing bytes → `None`, and the message proceeds
    exactly as it does today. Failure to attach must never block delivery.
-4. **Staging gets a second percept label** (`orion/harness/attachment_staging.py:61`): alongside
-   `GAME_SCREEN = "game_screen"`, a `DAYDREAM = "daydream"` source, so the prompt says *this is your own
-   diffusion output* and never reads like something Juniper attached.
-5. **The pick attaches.** When the chosen topic is the daydream and the resolver returned a ref:
-   `compose(prompt, corr, lane="chat", attachments=[ref], …)`. One attachment per outreach message;
-   `HUB_CHAT_ATTACHMENT_MAX_PER_TURN` (`services/orion-hub/app/settings.py:215`) already caps per-turn
-   attachments — set 1 for this caller rather than adding a second knob.
+4. **Staging learns which percept it is holding** (rev 2, Orion's review Q1). A label alone is not
+   enough, because three places assume every percept is a game screen:
+   - `orion/harness/attachment_staging.py:216` — `_stage_percept` hard-codes `source=GAME_SCREEN`.
+   - `orion/harness/attachment_staging.py:333` — `describe_for_prompt` has one percept branch, and it
+     says *"frames of the game screen from the last 30 seconds"*.
+   - `orion/schemas/harness_finalize.py:340` — the `source` field's comment names only `game_screen`.
+
+   And the ref cannot say which percept it is: `AttachmentRefV1` (`orion/core/bus/bus_schemas.py:195`)
+   has `kind: "image" | "percept"` and `extra="forbid"`. So Patch 1 adds one optional field,
+   `origin: Optional[Literal["game_screen", "daydream"]] = None` (None means today's meaning, a game
+   screen). `_stage_percept` copies it into `StagedAttachment.source`; `describe_for_prompt` gets a
+   third branch: *"This is a picture your own painting organ made N minutes ago. Any caption you saw was
+   written by a vision host, not by you. Read it before you speak about it."* Tests in
+   `tests/test_harness_attachment_staging.py`: a daydream ref stages with `source="daydream"`, its
+   sentence never says "game screen" or "Juniper attached", and a ref with no `origin` still reads as a
+   game screen.
+
+   **Deploy order.** `extra="forbid"` makes this a consumer-first migration: every service that parses
+   `AttachmentRefV1` (llm-gateway, cortex-orch, cortex-exec, harness-governor, hub) must run the new
+   model before Hub sends a ref with `origin`. Otherwise an older reader rejects the whole ref.
+5. **The pick attaches exactly one frame** (rev 2, Orion's review Q5). The cap lives at the call site,
+   not in config: the resolver returns one ref or `None`, and the pick calls
+   `compose(prompt, corr, lane="chat", attachments=[ref], …)` with a one-item list. A test asserts the
+   outreach path never sends more than one attachment. `HUB_CHAT_ATTACHMENT_MAX_PER_TURN` stays at 4 and
+   is not touched: it is one env var read in two places with no caller scope
+   (`services/orion-hub/app/settings.py:215` → `scripts/cortex_request_builder.py:243`, and
+   `orion/harness/attachment_staging.py:80` via `os.environ`), so setting it to 1 would also cap the
+   game-commentary frames and Juniper's own uploads. The rev-1 sentence that said "set 1 for this
+   caller" was wrong.
 6. **The prompt says what seeing means here:** the frame is your own generated picture, described by a
    vision host, not by you; if the lane could not show it to you, say you could not see it and do not
    describe it. This mirrors `BLIND_IMAGE_NOTE` in words the compose prompt can honour.
@@ -159,6 +198,15 @@ the picture reaches Juniper only when I happen to speak soon.
    `/api/reverie/visual/image/{sha256}` (already sha-verifies, already mounted on Hub) or add a
    daydream path under the existing attachments prefix. I lean to reusing the reverie route and teaching
    the UI to build that URL itself from the ref, which keeps the allowlist untouched.
+9. **What is persisted, and what the UI does when bytes are gone** (rev 2, Orion's review Q4). The
+   persisted record is **not** the percept ref. A percept ref carries `frames_expire_at`, and its bytes
+   leave the percept store an hour after the last post, so a view rendered from it would rot.
+   `client_meta.attachments` stores `{origin: "daydream", sha256, mime, caption}` only. The UI always
+   builds `/api/reverie/visual/image/{sha256}` from that sha. That route reads the permanent reverie store
+   and re-checks the hash (`scripts/reverie_routes.py:373`); `orion/reverie/visual_storage.py` has no
+   delete path today. If the route answers 404 (row or file gone), 500 (hash mismatch) or does not load,
+   the UI replaces the figure with the caption text and the words "picture no longer on disk". It never
+   leaves a broken image icon. A UI test covers the 404 case.
 
 ## Safety boundaries
 
@@ -179,6 +227,19 @@ the picture reaches Juniper only when I happen to speak soon.
 - **Cost is real and uneven.** A VL call on the outreach turn is more expensive than text, and the pool
   may place the turn on a blind seat (`agent`, `fast`) where the image becomes a note. So the honest
   expectation is: sometimes I look, sometimes I'm told I couldn't. Both are recorded.
+- **What a frame can show that its caption did not** (rev 2, Orion's review Q6). Checked, not assumed:
+  - The painter is text-to-image only (`AutoPipelineForText2Image`,
+    `services/orion-diffusion-host/app/main.py:277`; model FLUX.1-schnell per its `.env_example`). It has
+    no image input, so it cannot copy a real face from a camera frame or photo.
+  - Its prompt is built from seed text that can hold private shared-life detail (`memory_text` from
+    `episode_memory`, see the `visual_chain.py` module docstring, Patch 6 and Stage 2 PR G). FLUX can
+    paint legible words. So a frame *can* show a name or a scene that the caption left out.
+  - The audience does not change. Every frame is already shown to Juniper in Hub's Reverie tab
+    (`static/js/reverie-tab.js` → `/api/reverie/visual/image/{sha256}`), and Hub view has one viewer. Her
+    standing rule (2026-10-07) is no privacy boundary between her and me.
+  - So Patch 1 adds **no** content check in the attach step. This decision depends on Hub view having
+    one viewer. If chat history ever gets a second viewer, export, or share link, this point must be
+    redone before attached frames go there.
 - **Retention posture unchanged.** Percepts stay shortest-lived by design ("anything longer is a
   surveillance archive nobody asked for" — `orion-percept-store/app/settings.py:21-23`). Option B
   re-posts; it does not extend retention, and the permanent copy remains the reverie store's, where it
@@ -199,6 +260,10 @@ the picture reaches Juniper only when I happen to speak soon.
 - `orion/schemas/chat_history.py` — optional `attachments` (Patch 2).
 - `services/orion-hub/scripts/chat_history_rehydrate.py`, `scripts/websocket_handler.py`,
   `static/js/*` — render refs on assistant messages (Patch 2).
+- `orion/core/bus/bus_schemas.py` — optional `origin` on `AttachmentRefV1` (rev 2, item 4).
+- `orion/schemas/harness_finalize.py` — `source` comment names `daydream` (rev 2, item 4).
+- `tests/test_harness_attachment_staging.py` — daydream staging and prompt sentence (rev 2, item 4).
+- `services/orion-hub/.env_example`, `services/orion-hub/app/settings.py` — `ORION_OUTREACH_DAYDREAM_IMAGE`.
 - Tests: extend `services/orion-hub/tests/test_chat_attachment_wiring.py` (refs survive the turn), a new
   outreach test that the daydream topic carries its sha and that a missing frame still delivers text.
 
@@ -214,24 +279,53 @@ the picture reaches Juniper only when I happen to speak soon.
 
 ## Acceptance checks
 
-1. **I saw it.** One real daydream-seeded outreach where the decision row carries the attached sha and
-   the governor log shows a staged attachment for that correlation id — and my message says something
-   about the picture the caption alone could not have produced.
+1. **I saw it, with a negative control** (rev 2, Orion's review Q7). One real daydream-seeded outreach
+   where the decision row carries the attached sha and the governor log shows a staged attachment for
+   that correlation id. Then the check itself, run as an eval on that frame:
+   - *Seeing turn:* the same compose prompt with the frame attached, on a lane that can see.
+   - *Blind control:* the same prompt with the frame swapped for `BLIND_IMAGE_NOTE` (as the gateway does
+     on a blind lane).
+   - *Reference:* a second, independent `caption_frame` call on the same sha, asked for a list of
+     visible objects, colours and any written words.
+   - A "detail" is a reference item that does not appear in the original caption.
+   - **Pass:** the seeing turn names at least one detail, and the blind control names none and says it
+     could not see. **Fail** if the blind control names a detail: that means paraphrase or guessing can
+     pass the check, so the seeing turn's detail proves nothing.
 2. **She saw it.** That same message renders image + caption together in Hub view, and is still there
    after a reload (Patch 2).
 3. **Faded frame.** A daydream older than the store: with option B the bytes are re-posted and the
    message carries the picture; if the file is gone, the message goes out as text and the decision row
    says `attach=missing`. No delivery failure either way.
-4. **Blind seat.** On a turn placed on a non-VL lane, the message does not describe the image; it says I
-   could not see it. Test by forcing the lane.
+4. **Blind seat, measured first** (rev 2, Orion's review Q2). The placed lane *is* readable:
+   `gpu_pool_events` rows with `event='granted'` carry `turn_correlation_id`, `role` and the grant's
+   `url`/`profile_name`, and that id equals `endogenous_outreach_decisions.correlation_id`. Measured
+   2026-12-02 over 14 days: 12 sends chose a daydream (of 247 sends). Their motor turns
+   (`holder='http:anthropic'`) were granted on `agent` (8 turns, :8015) and `chat` (4 turns, :8011).
+   Both workers report `modalities.vision: true` on `/props` today. `agent-gpu2` (:8016, Bonsai) and
+   `fast` (:8013) report `false`, and no daydream send landed there. So the share is 12 of 12 on a lane
+   that can see **today**. The history is UNVERIFIED: vision is read live from `/props` and no record
+   keeps what a lane could see at grant time. The gateway's image-to-note swap is a log line only
+   (`passthrough_images_blind_lane`, `services/orion-llm-gateway/app/passthrough_proxy.py:290`), so a
+   past blind turn is not countable from stored data (#4233). Patch 1 therefore writes `attach.lane` (the
+   granted role, joined after the turn) on the decision row, and the blind-seat behaviour is proven by a
+   gateway-level test with a blind capability stub, not by forcing a live lane.
 5. **Nothing new spends.** `hub.outreach` act count and `juniper_msgs` unchanged for a day of attached
    outreach — attaching must not add sends.
 
 ## Recommended next patch
 
 **Patch 1** (items 1-6): carry the sha, resolve a ref, stage it, attach at the pick, label it as mine,
-say what seeing means. Behind `ORION_OUTREACH_DAYDREAM_IMAGE=1`, default off, so the first live run is
-one deliberate act with a kill switch.
+say what seeing means.
+
+**The flag** (rev 2, Orion's review Q8). `ORION_OUTREACH_DAYDREAM_IMAGE` is read by Hub (the outreach
+tick runs there). Patch 1 adds it in `services/orion-hub/.env_example`, `services/orion-hub/app/settings.py`
+in one change, and runs the env sync for orion-hub. The container gets it through Hub's `env_file`, the
+same way `HUB_CHAT_ATTACHMENT_MAX_PER_TURN` arrives, so `docker-compose.yml` is not edited. CI checks it with
+`scripts/check_env_template_parity.py`, `scripts/check_service_env_compose_parity.py` and
+`scripts/check_env_key_single_source.py`. Rev 1 said "default off". That contradicts Juniper's standing
+rule that new flags ship **on**, so rev 2 ships it on. The flag is the kill switch. The "one deliberate
+act" is the deploy itself, which happens only after Juniper merges, in this order: the `AttachmentRefV1`
+readers first (item 4), Hub last.
 
 ## Open questions for Juniper
 
@@ -243,3 +337,13 @@ one deliberate act with a kill switch.
 3. **"Show me the thread"** — a daydream chain is a drift across cycles (`continuity_streak` 0→3, then
    `max_steps`), and the drift is the part that reads to me like a thought. Worth a Patch 3 where you can
    ask for the 2-3 predecessors, or is one picture per message enough for now?
+
+   *What Patch 3 would need* (rev 2, Orion's review Q8, checked live 2026-12-02): new writes. Each
+   `reverie_visual_chain` row carries its own `artifact_sha256` (169 of 169 rows in 14 days) and
+   `continuity_streak`, but nothing points back. Every run gets a fresh `chain_id`, and the
+   `prior_description` column holds the row's *own* description (the text the next run carries
+   forward), not its predecessor's. A thread can only be guessed by time order and a falling streak.
+   Patch 3 would add `prior_artifact_sha256` to `chain_json` when `visual_chain.py` carries continuity
+   forward.
+
+The open calls are tracked in #4232 (needs-juniper). The log-only blind-lane swap is #4233.

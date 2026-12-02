@@ -60,11 +60,12 @@ STANCE_DECISIONS_BY_TURN_SQL = """
 SELECT t.workflow,
   (jsonb_typeof(d.day_citations->'cited_valid') = 'array'
    AND jsonb_array_length(d.day_citations->'cited_valid') > 0) AS citing,
-  EXISTS (SELECT 1 FROM experience_shown s WHERE s.reader_run_ref = 'thought_decision:' || d.correlation_id) AS stored,
+  -- reader_run_ref has no index: bound by shown_at (an arc read is written at decision time) to use the time index
+  EXISTS (SELECT 1 FROM experience_shown s WHERE s.shown_at >= %(lo)s::timestamptz - interval '1 hour'
+          AND s.reader_run_ref = 'thought_decision:' || d.correlation_id) AS stored,
   count(*) AS n
 FROM thought_decision d
-LEFT JOIN LATERAL (SELECT h.workflow FROM harness_turn_trace h WHERE h.correlation_id = d.correlation_id
-                   LIMIT 1) t ON TRUE
+LEFT JOIN harness_turn_trace t ON t.correlation_id = d.correlation_id  -- correlation_id is its primary key
 WHERE d.created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND d.created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
   AND COALESCE((d.day_citations->>'shown')::int, 0) > 0
 GROUP BY 1, 2, 3

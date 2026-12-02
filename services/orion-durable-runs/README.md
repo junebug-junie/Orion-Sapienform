@@ -1209,7 +1209,7 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
 - `POST /temporal-self/arcs/use` (`ArcCitesV1`: `turn_workflow`, `reader_run_ref`
   `thought_decision:<corr>`, `shown_arc_ids`, `cited_arc_ids`) -> `ArcUseResultV1` (integration patch 7d, spec
   `docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md`). A stance decision's arc
-  read, filed under the turn's own organ (`stance_reader_organ(turn_workflow)`: a reading turn's cites are
+  read, filed under the turn's own organ (each organ's `stance_workflows` in `config/integration/organs.yaml`, matched by `stance_reader_organ`: a reading turn's cites are
   reading's, Juniper's chat is chat's; an unmapped label is a 422). Shown arcs with no experience behind them write
   nothing (`stored=false`). Otherwise one `experience_shown` row holding the experiences behind the shown arcs (exact match of an arc's `evidence_refs`
   on `source_table:source_ref`), written closed with `advances_cursor=false`, and one `experience_use` row per

@@ -95,7 +95,8 @@ def _stance_cue(rows: list[tuple[Optional[str], bool, bool, int]], registry: Org
             no_label["citing"] += n if citing else 0
             continue
         if organ is None:
-            unmapped[str(label)] = unmapped.get(str(label), 0) + n
+            key = str(label).split(":", 1)[0]  # session_roundup:<id>-style labels count as one family
+            unmapped[key] = unmapped.get(key, 0) + n
             continue
         o = per.setdefault(organ, {"decisions": 0, "citing": 0, "stored": 0, "citing_stored": 0})
         o["decisions"] += n
@@ -146,6 +147,7 @@ def render(rep: Mapping[str, Any]) -> str:
         for organ, v in (sc.get("organs") or {}).items():
             lines.append(f"  stance {organ}: {v['decisions']} decisions shown arcs, {v['citing']} cited, "
                          f"{v['stored']} arc reads stored ({v['citing_stored']} of the citing ones)")
+        # Like BROKEN?, a false alarm when an organ's citing decisions cited only arcs with no experience behind them.
         if sc.get("missing_organs") and not gap:
             lines.append(f"  MISSING? citing decisions stored nothing for: {', '.join(sc['missing_organs'])}")
         nl, um = sc.get("refused_no_label") or {}, sc.get("refused_unmapped") or {}

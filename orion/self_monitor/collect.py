@@ -154,15 +154,28 @@ def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, s
     the source was read, so this is not a source error, and the held status drops as for any faculty with
     no graded bets instead of freezing. "of M" counts that faculty's settled rows (masked plus bets)."""
     notes: dict[str, list[tuple[str, str]]] = {}
+    left_out: dict[str, int] = {}
     for (source, faculty, why), (n, total) in sorted(masked.items()):
         notes.setdefault(faculty, []).append((source, f"left out {n} of {total} settled rows: {why}"))
-    out = [r.model_copy(update={"reasons": [*r.reasons, *(note for _, note in notes.pop(r.faculty))]})
+        left_out[faculty] = left_out.get(faculty, 0) + n
+    out = [r.model_copy(update={"reasons": [*r.reasons, *(note for _, note in notes.pop(r.faculty)),
+                                            *_dark(r.n_graded, left_out[r.faculty])]})
            if r.faculty in notes else r for r in faculties]
     for faculty, lines in notes.items():
         empty = reduce_faculty(faculty, [], now=now, window_days=window_days)
         out.append(empty.model_copy(update={"sources": sorted({s for s, _ in lines}),
-                                            "reasons": [*empty.reasons, *(note for _, note in lines)]}))
+                                            "reasons": [*empty.reasons, *(note for _, note in lines),
+                                                        *_dark(0, left_out[faculty])]}))
     return out
+
+
+def _dark(graded: int, left_out: int) -> list[str]:
+    """The graded side of a split faculty going dark (Orion's review of #4137, round 2): when more rows are left out
+    than graded, say so on the reasons, so a shrinking grade never reads as a quiet one. Live 2026-12-02 the retro
+    game line grades 142 and leaves out 13, so nothing is added today."""
+    if left_out <= graded:
+        return []
+    return [f"graded side going dark: {graded} graded, {left_out} left out"]
 
 
 def erred_sources(state: SelfMonitorStateV1) -> set[str]:

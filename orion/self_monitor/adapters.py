@@ -107,7 +107,7 @@ def _float(value: Any) -> Optional[float]:
 # signal in it, so two families that open side by side blend into one reliability number (Patch C's series break
 # only separates a family that REPLACES another). A (actor, verb, signal) listed here gets its own faculty:
 # ``<faculty>.<name>``. Live 2026-12-01: a game line said to Juniper bets ``juniper_replied`` (~10% hit, her thumb
-# up or reply inside 5 minutes), a line said to a guest or to nobody named bets ``artifact_produced``
+# up or reply inside 5 minutes), a line said to a guest or in a sitting nobody announced bets ``artifact_produced``
 # (services/orion-hub/scripts/act_emit.py ``_line_act``). The Juniper lines keep ``act.hub.retro_commentary.say``.
 # Keyed on the structured signal column, never on note text. The act gate (gate.py) maps each ledger row with its
 # own signal too, so the gate counts the same attempts the grade does.
@@ -122,8 +122,14 @@ SIGNAL_FACULTY_NAMES: dict[tuple[str, str, str], str] = {
 # faculty, so the count shows on its reasons.
 RECEIPT_SPLITS: dict[tuple[str, str, str], str] = {
     ("hub.retro_commentary", "say", "artifact_produced"):
-        "lines to a guest or nobody named (closed as delivered when opened, so they cannot miss)",
+        "lines to a guest, or in a sitting nobody announced (it may be Juniper; closed as delivered when opened, "
+        "so they cannot miss)",
 }
+
+
+def is_split_doer(actor: str, verb: str) -> bool:
+    """A doer and verb graded per signal (``SIGNAL_FACULTY_NAMES``): its faculty depends on the act's signal."""
+    return any(a == actor and v == verb for a, v, _ in SIGNAL_FACULTY_NAMES)
 
 
 def act_faculty(actor: str, verb: str, object_ref: str, signal_id: Optional[str] = None) -> str:

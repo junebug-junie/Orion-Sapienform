@@ -696,8 +696,17 @@ async def lifespan(app: FastAPI):
                                          market_getter=lambda: market, bus_getter=lambda: rpc_bus)
                 _cooling_act_task = asyncio.create_task(cooling_act.run(_stop))
         if _settings.orion_core_pages_enabled:
-            if rpc_bus is None:
+            if rpc_bus is None and _checkpointer_cm is None:
+                logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
+            elif rpc_bus is None:
                 logger.warning("core_page_fold_not_started reason=no_bus")
+                # Leave a readable trace per page per Denver day (memory_page_fold_tick, decision not_started),
+                # so "no tick rows" means the database or the container is down, not only the bus.
+                from app.core_page_fold import run_not_started_forever, selected_specs
+
+                _core_pages_task = asyncio.create_task(run_not_started_forever(
+                    _checkpointer_cm, [s.concept_id for s in selected_specs(_settings.core_page_fold_pages)],
+                    "no_bus", _stop))
             else:
                 # Core memory pages: Orion's page:juniper, page:origin and page:lately, folded overnight one
                 # after the other (app/core_page_fold.py; CORE_PAGE_FOLD_PAGES picks which).

@@ -25,9 +25,14 @@
 # self-monitor series break (orion/self_monitor/record.py, SERIES_CUTOVER).
 actors:
   - thought.painting
-  - hub.world_pulse_read
   - hub.retro_watch
   - dream.cycle
+# Not yet: hub.world_pulse_read. It passes the lag gate (max 33,336 s, 14 d to 2026-12-02), but its organ's only
+# experience, reading_turn, is built from a CLOSED act (orion/temporal_self/sources.py reading_turn), and its
+# downstream-use path is no_link_path. An output_used act stays open until it is used, so nothing could ever be
+# cited and every read would expire unused at 24 h (code review of Patch 1b). It needs a producer-time experience
+# first (#4258). tests/test_output_used_families.py fails if a listed actor's organ has no experience
+# kind that exists before the act closes.
 # Not yet: hub.retro_leisure. A day-one candidate in the spec (6 uses in 14 d to 2026-11-25), but on
 # 2026-12-02 it had 0 credited uses in 14 d (17 acts, 16 observable), so its cite lag cannot be shown
 # under 12 h. It waits until the gate passes.

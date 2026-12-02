@@ -16,7 +16,7 @@ every call site names the act it opens, and the log line names both.
 A producer's "I made it" close (value 1) of an ``output_used`` act does not close it; the resolver does
 (orion/grammar/output_used.py). Its "nothing made" close (value 0) is a graded 0.
 
-The file is read once per process. A missing file logs a warning and switches nobody: that is the state
+The file is read once per process. A missing file logs it (info) and switches nobody: that is the state
 of every service image that does not open a listed actor's acts. tests/test_output_used_families.py keeps
 every listed actor's producer image carrying the file.
 """
@@ -79,7 +79,9 @@ def load_output_used_actors(path: Optional[Path] = None) -> frozenset[str]:
     key = str(p)
     if key not in _CACHE:
         if not p.exists():
-            logger.warning("output_used_families_missing path=%s every act opens artifact_produced", p)
+            # Expected in images that open no listed actor's acts; tests/test_output_used_families.py keeps every
+            # listed actor's producer image carrying the file.
+            logger.info("output_used_families_missing path=%s no actor bets output_used in this process", p)
             _CACHE[key] = frozenset()
         else:
             import yaml

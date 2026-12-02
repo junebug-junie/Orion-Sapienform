@@ -17,7 +17,7 @@ from orion.grammar.evals import output_used_rollout_gate as gate
 from orion.schemas.grammar import ActSignal
 
 REPO = Path(__file__).resolve().parents[1]
-DAY_ONE = {"thought.painting", "hub.world_pulse_read", "hub.retro_watch", "dream.cycle"}
+DAY_ONE = {"thought.painting", "hub.retro_watch", "dream.cycle"}
 
 
 # --- config -------------------------------------------------------------------------------------
@@ -27,6 +27,8 @@ def test_the_checked_in_file_lists_the_day_one_actors_that_passed_the_gate():
     assert listed == DAY_ONE
     # hub.retro_leisure was a day-one candidate; it failed the gate on 2026-12-02 (0 credited uses in 14 d).
     assert "hub.retro_leisure" not in listed
+    # hub.world_pulse_read passed the lag gate, but its only experience exists after the act closes (below).
+    assert "hub.world_pulse_read" not in listed
 
 
 def test_never_listed_actors():
@@ -131,18 +133,34 @@ def literal_act_open_sites(path: Path) -> list[int]:
     """Lines where an act-open call (build_act / ActExpectV1) gets signal_id from a literal "artifact_produced",
     directly, in a conditional, or through a **{"signal_id": ...} dict."""
     tree = ast.parse(path.read_text(encoding="utf-8"))
+    consts = _module_constants(tree)
+
+    def bad(v: ast.AST) -> bool:
+        return _has_literal(v) or any(isinstance(n, ast.Name) and n.id in consts for n in ast.walk(v))
+
     hits = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call) or _call_name(node) not in _OPENERS:
             continue
         for kw in node.keywords:
-            if kw.arg == "signal_id" and _has_literal(kw.value):
+            if kw.arg == "signal_id" and bad(kw.value):
                 hits.append(node.lineno)
             if kw.arg is None and isinstance(kw.value, ast.Dict):
                 for k, v in zip(kw.value.keys, kw.value.values):
-                    if isinstance(k, ast.Constant) and k.value == "signal_id" and _has_literal(v):
+                    if isinstance(k, ast.Constant) and k.value == "signal_id" and bad(v):
                         hits.append(node.lineno)
     return hits
+
+
+def _module_constants(tree: ast.Module) -> set[str]:
+    """Module-level names bound to the literal (``SIGNAL = "artifact_produced"``)."""
+    names = set()
+    for node in tree.body:
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Constant) \
+                and node.value.value == "artifact_produced":
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            names |= {t.id for t in targets if isinstance(t, ast.Name)}
+    return names
 
 
 def _source_files():
@@ -159,10 +177,7 @@ def _source_files():
 def test_no_act_open_site_writes_artifact_produced_literally():
     offenders = []
     for p in _source_files():
-        try:
-            lines = literal_act_open_sites(p)
-        except (SyntaxError, UnicodeDecodeError):
-            continue
+        lines = literal_act_open_sites(p)   # a file that does not parse fails here, never skipped
         offenders += [f"{p.relative_to(REPO)}:{n}" for n in lines]
     assert offenders == [], ("call orion.grammar.output_used_families.act_signal_for instead of writing "
                              f"signal_id='artifact_produced' at an act open: {offenders}")
@@ -177,8 +192,10 @@ def test_the_sweep_check_catches_each_shape(tmp_path):
         'ActExpectV1(signal_id="artifact_produced", horizon_sec=1, basis="b")\n'
         'build_act(**act_signal_for("make", "a.b", horizon_sec=1, basis="artifact_produced by 1s"))\n'
         'x = {"signal_id": "artifact_produced"}\n'
+        'SIGNAL = "artifact_produced"\n'
+        'build_act(signal_id=SIGNAL, horizon_sec=1, basis="b")\n'
     )
-    assert literal_act_open_sites(f) == [1, 2, 3, 4]
+    assert literal_act_open_sites(f) == [1, 2, 3, 4, 8]
 
 
 # --- deploy: every listed actor's producer image carries the file --------------------------------------
@@ -201,6 +218,37 @@ def test_every_listed_actor_has_its_producer_images_named_and_they_copy_the_file
             assert "config/grammar/output_used_families.yaml" in text, f"{dockerfile} must COPY the file ({actor})"
 
 
+# --- a listed actor's output must be citable while its act is still open ---------------------------
+
+def _experience_kinds_read_from_act_closes() -> dict[str, bool]:
+    """kind -> True when its source query reads grammar_acts (an act-close experience), from the durable-runs
+    source list (services/orion-durable-runs/app/temporal_self_sources.py SourceQuery("kind", "<sql>"))."""
+    tree = ast.parse((REPO / "services/orion-durable-runs/app/temporal_self_sources.py").read_text(encoding="utf-8"))
+    out = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and _call_name(node) == "SourceQuery" and len(node.args) >= 2 \
+                and isinstance(node.args[0], ast.Constant) and isinstance(node.args[1], ast.Constant):
+            out[node.args[0].value] = "from grammar_acts" in str(node.args[1].value).lower()
+    return out
+
+
+def test_every_listed_actor_has_an_experience_that_exists_before_its_act_closes():
+    """The resolver credits a use only when another organ cites an experience of the act's own organ
+    (orion/grammar/output_used.py). An output_used act stays open until then, so an organ whose experiences are
+    all built from closed acts (reading_turn) could never be credited: every act would expire unused."""
+    from orion.integration.organs import load_organs
+
+    reg = load_organs()
+    by_kind = _experience_kinds_read_from_act_closes()
+    assert by_kind.get("reading_turn") is True        # the case this guards
+    for actor in fam.load_output_used_actors():
+        organs = [o for o, spec in reg.raw.items() if actor in ((spec or {}).get("families") or [])]
+        assert len(organs) == 1, (actor, organs)
+        kinds = [k for k in reg.kinds_of(organs[0]) if k != "action_outcome"]
+        usable = [k for k in kinds if by_kind.get(k) is False]
+        assert usable, f"{actor} ({organs[0]}): every experience kind {kinds} is read from closed acts or unknown"
+
+
 # --- rollout gate (pure part) --------------------------------------------------------------------
 
 def _row(actor, lag=None, value=1.0, source="producer", observable=True):
@@ -215,5 +263,12 @@ def test_gate_passes_only_under_half_the_horizon_and_reports_produced_and_used_a
     assert g.passes and g.lag_max == 4000.0 and g.lag_p50 == 100.0
     late = gate.gate_actor("a.b", rows + [_row("a.b", 43200.0)], listed=True)
     assert not late.passes and "half the horizon" in late.reason
+    # After a switch the producer's "made it" close defers: it shows only as cost_json.seconds.
+    switched = [dict(_row("e.f", 50.0, source="resolver"), signal_id="output_used", producer_seconds="12.5"),
+                dict(_row("e.f", None, value=None, source=None), signal_id="output_used", producer_seconds="3.0"),
+                dict(_row("e.f", None, value=0.0, source="producer"), signal_id="output_used", producer_seconds="1"),
+                dict(_row("e.f", None, value=None, source=None), signal_id="output_used", producer_seconds=None)]
+    s = gate.gate_actor("e.f", switched, listed=True)
+    assert (s.produced, s.producer_zero, s.used) == (2, 1, 1)
     none = gate.gate_actor("c.d", [_row("c.d", None)], listed=False)
     assert not none.passes and none.reason == "no observed use in the window"

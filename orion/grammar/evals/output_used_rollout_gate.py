@@ -46,12 +46,12 @@ GATE_SQL = """
     ), kinds AS (
         SELECT * FROM unnest(CAST(:kind_actors AS text[]), CAST(:kinds AS text[])) AS t(actor, kind)
     ), acts AS (
-        SELECT a.act_id, a.actor, a.correlation_id, a.outcome_value, a.outcome_source,
-               COALESCE(a.opened_at, a.created_at) AS start_at
+        SELECT a.act_id, a.actor, a.correlation_id, a.outcome_value, a.outcome_source, a.signal_id,
+               a.cost_json->>'seconds' AS producer_seconds, COALESCE(a.opened_at, a.created_at) AS start_at
           FROM grammar_acts a
          WHERE a.actor = ANY(CAST(:candidates AS text[])) AND COALESCE(a.opened_at, a.created_at) >= :since
     )
-    SELECT a.actor, a.outcome_value, a.outcome_source,
+    SELECT a.actor, a.outcome_value, a.outcome_source, a.signal_id, a.producer_seconds,
            EXTRACT(EPOCH FROM (u.first_use_at - a.start_at)) AS lag_sec,
            (EXISTS (SELECT 1 FROM temporal_self_event e JOIN kinds k ON k.kind = e.source_kind
                      WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
@@ -101,13 +101,25 @@ def _pct(sorted_vals: Sequence[float], q: float) -> float:
     return sorted_vals[k - 1]
 
 
+def _producer_zero(r: Mapping[str, Any]) -> bool:
+    return r.get("outcome_source") == "producer" and r.get("outcome_value") is not None and r["outcome_value"] < 1.0
+
+
+def _produced(r: Mapping[str, Any]) -> bool:
+    """A producer "made it" close. On an output_used act that close defers (the row stays open or is closed later
+    by the resolver), so it shows only as the producer's wall time in cost_json.seconds (the same reading as
+    orion/physiology/appetite.py ActRecord.production_grade)."""
+    if r.get("signal_id") == "output_used":
+        return not _producer_zero(r) and r.get("producer_seconds") is not None
+    return r.get("outcome_source") == "producer" and (r.get("outcome_value") or 0) >= 1.0
+
+
 def gate_actor(actor: str, rows: Iterable[Mapping[str, Any]], *, listed: bool,
                max_lag_sec: float = ROLLOUT_MAX_LAG_SEC) -> ActorGate:
     rows = [r for r in rows if r["actor"] == actor]
     lags = sorted(float(r["lag_sec"]) for r in rows if r.get("lag_sec") is not None)
-    produced = sum(1 for r in rows if r.get("outcome_source") == "producer" and (r.get("outcome_value") or 0) >= 1.0)
-    zero = sum(1 for r in rows if r.get("outcome_source") == "producer" and r.get("outcome_value") is not None
-               and r["outcome_value"] < 1.0)
+    zero = sum(1 for r in rows if _producer_zero(r))
+    produced = sum(1 for r in rows if _produced(r))
     observable = sum(1 for r in rows if r.get("observable"))
     if not lags:
         passes, reason = False, "no observed use in the window"

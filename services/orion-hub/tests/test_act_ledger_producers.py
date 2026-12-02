@@ -119,11 +119,10 @@ async def test_read_look_act_open_and_close_share_identity():
     await act_emit.publish_read_closed(bus, _seed(), produced=False, note="no_read_evidence")
     opened, closed = bus.events()
     assert opened.act.act_id == closed.act.act_id
-    # hub.world_pulse_read is listed in config/grammar/output_used_families.yaml (act consequence bets, Patch 1b):
-    # it bets that another organ uses the reading, with the 24 h horizon, and keeps its own deadline in the basis.
-    assert opened.act.verb == "look" and opened.act.expect.signal_id == "output_used"
-    assert opened.act.expect.horizon_sec == 86400.0
-    assert opened.act.expect.basis.startswith("output_used by 86400s") and act_emit.READ_BASIS[:40] in opened.act.expect.basis
+    # hub.world_pulse_read is NOT listed in config/grammar/output_used_families.yaml (Patch 1b): its only experience,
+    # reading_turn, exists only after the act closes, so an output_used read could never be credited.
+    assert opened.act.verb == "look" and opened.act.expect.signal_id == "artifact_produced"
+    assert opened.act.expect.horizon_sec == act_emit.READ_HORIZON_SEC and opened.act.expect.basis == act_emit.READ_BASIS
     assert opened.act.object_ref == "https://example.org/a"
     assert closed.act.outcome.value == 0.0 and closed.act.outcome.note == "no_read_evidence"
 

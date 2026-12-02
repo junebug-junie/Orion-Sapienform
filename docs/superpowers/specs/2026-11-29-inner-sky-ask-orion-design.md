@@ -15,8 +15,11 @@ back-pointer is enough to walk to the real story. Done by hand for the line abov
 > At 4:30 PM a background **reading run** got the agent GPU (gpu1 on circe) after waiting **11 min 10 s**.
 > The run was Orion reading the paper `arxiv.org/pdf/2611.12197`, asked for by **world pulse** at 2:50 PM.
 > "Granted" means it worked; nothing failed. It waited because foreground work had the card first:
-> Hub's Claude calls (`http:anthropic`, system priority, one held it 16 min) and another reading run
-> (15.5 min). Background work waits behind system work by design.
+> Hub's Claude calls (`http:anthropic`, system priority, 7 leases, 9 min 9 s of the wait in total) and another
+> reading run (one 15.6-min lease, 8 min 51 s of it inside the wait). gpu1 serves more than one lease at once, so
+> these overlap. Background work waits behind system work by design.
+> (Corrected 2026-12-02 from live `gpu_pool_events` released rows, read 2026-12-02. The first draft said "one held
+> it 16 min"; no row supports that: the longest single http:anthropic lease in the wait was 3 min 21 s.)
 
 Hops: `temporal_self_event` → `gpu_pool_events` (by `source_ref`) → holder
 `durable-runs:reading-<id>` → `reading_durable_turn.run_id` → the seed's URL and `requested_by`; and
@@ -230,7 +233,7 @@ First hand-written hops, ranked by 7-day volume and by how often a row is red/am
 ```text
 > sky: experience:gpu_wait:006ff733dece4f9186431049a51e0b80 · 4:30 PM · normal (granted) · read 2026-11-29
 > A background reading run waited 11 min 10 s for the agent GPU, then got it.
-> Trail: reading arxiv.org/pdf/2611.12197 (asked by world pulse) · card held by http:anthropic 16 min
+> Trail: durable run reading-6f662602…: reading.turn, completed · reading https://arxiv.org/pdf/2611.12197 (asked by world_pulse) · http:anthropic (system) held it 9 min 9 s of the wait, in total over 7 leases
 > Open further: dig sky experience:gpu_wait:006ff733dece4f9186431049a51e0b80
 ```
 

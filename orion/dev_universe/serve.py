@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import hashlib
 import hmac
 import json
 import os
@@ -36,9 +37,16 @@ STATIC_FILES = {
     "universe.html": "text/html",
     "universe.js": "text/javascript",
     "universe-core.js": "text/javascript",
-    "terminal.html": "text/html",
     "terminal.js": "text/javascript",
+    # Third-party code is vendored, never loaded from a CDN: these pages share an origin
+    # with the terminal websocket, so any script on them could drive a Claude session.
+    "vendor/three.module.min.js": "text/javascript",
+    "vendor/OrbitControls.js": "text/javascript",
+    "vendor/xterm.js": "text/javascript",
+    "vendor/addon-fit.js": "text/javascript",
+    "vendor/xterm.css": "text/css",
 }
+TERM_TOKEN_SECONDS = 600
 COOKIE = "du_key"
 # A forced rebuild runs gh and re-reads transcripts; one per this many seconds is plenty.
 MIN_REFRESH_SECONDS = 15.0
@@ -78,8 +86,10 @@ class LiveCache:
 
 def load_or_create_key(state_dir: Path) -> str:
     state_dir.mkdir(parents=True, exist_ok=True)
+    os.chmod(state_dir, 0o700)
     path = state_dir / "key"
     if path.exists():
+        os.chmod(path, 0o600)
         key = path.read_text().strip()
         if len(key) >= 32:
             return key
@@ -102,9 +112,27 @@ def _hostname(value: str | None) -> str:
     return value.split(":", 1)[0].lower()
 
 
+def term_token(key: str, name: str, now: float | None = None) -> str:
+    exp = int((now or time.time()) + TERM_TOKEN_SECONDS)
+    sig = hmac.new(key.encode(), f"{name}:{exp}".encode(), hashlib.sha256).hexdigest()
+    return f"{exp}.{sig}"
+
+
+def check_term_token(key: str, name: str, token: str, now: float | None = None) -> bool:
+    exp_s, _, sig = (token or "").partition(".")
+    if not exp_s.isdigit() or int(exp_s) < (now or time.time()):
+        return False
+    want = hmac.new(key.encode(), f"{name}:{exp_s}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig.encode(), want.encode())
+
+
 def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_hosts: set[str],
-             tmux_exists=live_mod.tmux_exists, bridge=terminal_mod.bridge) -> web.Application:
+             allowed_origins: set[str], tmux_exists=live_mod.tmux_exists,
+             bridge=terminal_mod.bridge) -> web.Application:
+    """allowed_origins: exact scheme://host:port values. A page on another port of the same
+    host is same-site to the browser and gets the cookie, so the port must match too."""
     allowed = {h.lower() for h in allowed_hosts}
+    origins = {o.lower().rstrip("/") for o in allowed_origins}
 
     def paired(request: web.Request) -> bool:
         got = request.cookies.get(COOKIE, "")
@@ -125,6 +153,12 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_ho
 
     async def static_file(request):
         name = request.match_info["name"]
+        if name not in STATIC_FILES:
+            raise web.HTTPNotFound()
+        return static(name)
+
+    async def vendor_file(request):
+        name = "vendor/" + request.match_info["name"]
         if name not in STATIC_FILES:
             raise web.HTTPNotFound()
         return static(name)
@@ -154,14 +188,25 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_ho
     async def term_page(request):
         if not paired(request):
             return web.Response(status=403, text="This browser is not paired. Open the pairing link once.")
-        return static("terminal.html")
+        name = request.query.get("s", "")
+        if not live_mod.TMUX_NAME_RE.match(name):
+            raise web.HTTPNotFound()
+        # The websocket also needs this per-page token. Another origin cannot read this page,
+        # so holding the cookie alone is not enough to open a session.
+        html = (STATIC_DIR / "terminal.html").read_text().replace("{{TERM_TOKEN}}", term_token(key, name))
+        csp = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
+               f"connect-src 'self' ws://{request.host}; img-src 'self' data:; frame-ancestors 'none'")
+        return web.Response(text=html, content_type="text/html",
+                            headers={"Cache-Control": "no-store", "Content-Security-Policy": csp})
 
     async def term_ws(request):
         if not paired(request):
             return web.Response(status=403, text="not paired")
-        if _hostname(request.headers.get("Origin")) not in allowed:
+        if (request.headers.get("Origin") or "").lower().rstrip("/") not in origins:
             return web.Response(status=403, text="origin not allowed")
         name = request.query.get("s", "")
+        if not check_term_token(key, name, request.query.get("t", "")):
+            return web.Response(status=403, text="missing or expired page token; reload the page")
         if not live_mod.TMUX_NAME_RE.match(name) or not await asyncio.get_running_loop().run_in_executor(None, tmux_exists, name):
             return web.Response(status=404, text="no such Claude tmux session")
         try:
@@ -192,7 +237,8 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_ho
     app = web.Application(middlewares=[host_guard])
     app.add_routes([
         web.get("/", index), web.get("/index.html", index), web.get("/favicon.ico", favicon),
-        web.get("/static/{name}", static_file), web.get("/snapshot.json", snapshot_json),
+        web.get("/static/{name}", static_file), web.get("/static/vendor/{name}", vendor_file),
+        web.get("/snapshot.json", snapshot_json),
         web.get("/live.json", live_json), web.get("/pair", pair),
         web.get("/term", term_page), web.get("/term/ws", term_ws),
     ])
@@ -210,8 +256,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="extra Host header name to accept, e.g. athena (repeatable)")
     args = ap.parse_args(argv)
     key = load_or_create_key(args.state_dir)
+    hosts = {args.host, "127.0.0.1", "localhost", *args.allow_host}
     app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days), lives=LiveCache(), key=key,
-                   allowed_hosts={args.host, "127.0.0.1", "localhost", *args.allow_host})
+                   allowed_hosts=hosts, allowed_origins={f"http://{h}:{args.port}" for h in hosts})
     print(f"Claude universe on http://{args.host}:{args.port}/  (pair a browser once: "
           f"http://{args.host}:{args.port}/pair?key=<contents of {args.state_dir / 'key'}>)", flush=True)
     web.run_app(app, host=args.host, port=args.port, print=None)

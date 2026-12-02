@@ -36,7 +36,7 @@ A session started with plain `claude` on athena now runs inside its own tmux ser
 - Sessions started before this change are live, but they cannot be opened. Their terminal is a window on another machine.
 - Claude Code background sessions (`claude --bg`) are listed but not opened.
 
-**Key.** The terminal is a real shell into a Claude session, so it is locked. Pair a browser once with `/pair?key=<key>`. The key is in `~/.orion/dev-universe/key` (mode 600), and deleting that file rotates it. Every request must carry an allowed Host header, and the terminal websocket an allowed Origin. Only `cc-*` tmux servers can be attached, never an arbitrary command.
+**Key.** The terminal is a real shell into a Claude session, so it is locked. Pair a browser once with `/pair?key=<key>`. The key is in `~/.orion/dev-universe/key` (mode 600), and deleting that file rotates it. Every request must carry an allowed Host header. The terminal websocket also needs the exact Origin (scheme, host and port) and a 10-minute token that only the `/term` page carries. Only `cc-*` tmux servers can be attached, and their tmux prefix key is off, so a browser cannot open a plain shell through tmux. Third-party scripts are vendored in `static/vendor/`; nothing loads from a CDN.
 
 Live state comes from `claude agents --json`, joined to tmux panes by process id (`live.py`).
 

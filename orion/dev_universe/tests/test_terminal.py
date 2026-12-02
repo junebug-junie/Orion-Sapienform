@@ -36,18 +36,33 @@ def test_bridge_round_trip_and_detach_keeps_session():
 
             task = asyncio.create_task(terminal.bridge(name, send, receive, rows=24, cols=80))
             await asyncio.sleep(1.0)
-            await inbox.put('{"resize": [30, 100]}')
+            await inbox.put(b'\x00{"resize": [30, 100]}')
+            await inbox.put(b'\x00{"resize": ["a", 1]}')  # malformed control: ignored, not fatal
+            await inbox.put(b'\x00{"resize": [1e999, 1]}')
+            await inbox.put('{"resize": [1, 1]}')  # typed text that looks like JSON is still typed
             await inbox.put("hello-from-browser\r")
-            for _ in range(50):
-                if b"hello-from-browser" in seen:
-                    break
-                await asyncio.sleep(0.1)
+
+            async def wait_for(marker: bytes) -> bytes:
+                for _ in range(80):
+                    if marker in seen:
+                        break
+                    await asyncio.sleep(0.1)
+                return bytes(seen)
+
+            before_paste = await wait_for(b"hello-from-browser")
+            # tmux sends screen redraws, not a byte stream, so earlier text can scroll away;
+            # what matters is that a big paste does not wedge the bridge.
+            await inbox.put("x" * 200_000 + "\r")
+            await inbox.put("after-paste\r")
+            after_paste = await wait_for(b"after-paste")
             await inbox.put(None)  # the tab closed
             await asyncio.wait_for(task, timeout=10)
-            return bytes(seen)
+            return before_paste, after_paste
 
-        seen = asyncio.run(go())
-        assert b"hello-from-browser" in seen
+        before_paste, after_paste = asyncio.run(go())
+        assert b"hello-from-browser" in before_paste
+        assert b'{"resize": [1, 1]}' in before_paste
+        assert b"after-paste" in after_paste
         alive = subprocess.run(["tmux", "-L", name, "has-session"], capture_output=True)
         assert alive.returncode == 0, "closing the browser tab must not end the Claude session"
     finally:
@@ -65,3 +80,27 @@ def test_bridge_refuses_other_names():
         await terminal.bridge("bash", send, receive)
     with pytest.raises(ValueError):
         asyncio.run(go())
+
+
+def test_parse_control_rejects_malformed():
+    assert terminal.parse_control(b'\x00{"resize": [30, 100]}') == (30, 100)
+    for bad in (b"\x00{}", b"\x00not json", b'\x00{"resize": ["a", 1]}', b'\x00{"resize": [1e999, 1]}',
+                b'\x00{"resize": [1, 2, 3]}', b"\x00\xff"):
+        assert terminal.parse_control(bad) is None, bad
+
+
+def test_claude_tmux_conf_turns_the_prefix_off_in_real_tmux():
+    """No prefix key: Ctrl+B reaches Claude, and an attached browser cannot reach
+    new-window or the command prompt through tmux."""
+    from pathlib import Path
+    conf = Path(__file__).resolve().parents[3] / "scripts" / "claude_tmux.conf"
+    name = f"cc-conf-{uuid.uuid4().hex[:6]}"
+    subprocess.run(["tmux", "-L", name, "-f", str(conf), "new-session", "-d", "-s", name, "--", "cat"], check=True)
+    try:
+        show = lambda opt: subprocess.run(["tmux", "-L", name, "show", "-gv", opt], capture_output=True, text=True).stdout.strip()
+        assert show("prefix") == "None" and show("prefix2") == "None"
+        keys = subprocess.run(["tmux", "-L", name, "list-keys", "-T", "prefix"], capture_output=True, text=True).stdout
+        assert keys.strip() == ""
+        assert show("escape-time") == "10"
+    finally:
+        subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)

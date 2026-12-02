@@ -17,7 +17,9 @@ def _stub_path(tmp_path: Path) -> str:
     bin_dir.mkdir()
     for tool in ("tmux", "claude"):
         f = bin_dir / tool
-        f.write_text(f'#!/bin/sh\necho "{tool} $*" >> "$LOG"\n')
+        # The fake tmux has no servers: has-session fails, like a fresh name.
+        guard = '[ "$3" = has-session ] && exit 1\n' if tool == "tmux" else ""
+        f.write_text(f'#!/bin/sh\n{guard}echo "{tool} $*" >> "$LOG"\n')
         f.chmod(0o755)
     return f"{bin_dir}:/usr/bin:/bin"
 
@@ -26,13 +28,14 @@ def _call(tmp_path, args: str, env_extra: dict | None = None, tty: bool = True) 
     log = tmp_path / "log"
     log.write_text("")
     # script(1) gives the shell a real terminal so the tty check is exercised.
-    inner = f'source "{FN}"; claude {args}'
+    script_file = tmp_path / "run.sh"
+    script_file.write_text(f'source "{FN}"\nclaude {args}\n')
     env = {"PATH": _stub_path(tmp_path) if not (tmp_path / "bin").exists() else f"{tmp_path / 'bin'}:/usr/bin:/bin",
            "LOG": str(log), "HOME": str(tmp_path), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), **(env_extra or {})}
     if tty:
-        cmd = ["script", "-qec", f"bash -c '{inner}'", "/dev/null"]
+        cmd = ["script", "-qec", f"bash {script_file}", "/dev/null"]
     else:
-        cmd = ["bash", "-c", inner]
+        cmd = ["bash", str(script_file)]
     subprocess.run(cmd, env=env, cwd=tmp_path, stdin=subprocess.DEVNULL if not tty else None,
                    capture_output=True, text=True, timeout=20)
     return log.read_text()
@@ -49,9 +52,14 @@ def test_interactive_claude_starts_in_its_own_tmux_server(tmp_path):
     assert f"new-session -s {name} -c {tmp_path} -- claude --model opus" in out
 
 
-@pytest.mark.parametrize("args", ["-p hi", "--print x", "--version", "mcp list", "agents", "--bg"])
+@pytest.mark.parametrize("args", ["-p hi", "--print x", "--version", "mcp list", "agents", "--bg", "some-new-subcommand"])
 def test_scripted_and_subcommand_calls_run_claude_directly(tmp_path, args):
     assert _call(tmp_path, args).strip() == f"claude {args}"
+
+
+def test_a_prompt_argument_is_wrapped(tmp_path):
+    out = _call(tmp_path, '"fix the bug"')
+    assert out.startswith("tmux -L cc-"), out
 
 
 def test_escape_hatch_and_nested_tmux_run_claude_directly(tmp_path):
@@ -85,3 +93,38 @@ def test_installer_round_trip(tmp_path):
     assert (tmp_path / "cfg" / "orion" / "claude-tmux.conf").exists()
     subprocess.run([str(script), "--uninstall"], env=env, check=True, capture_output=True)
     assert rc.read_text() == "export KEEP=1\n"
+
+
+def _install(tmp_path, rc_text: str | None, *args: str, symlink: bool = False):
+    rc = tmp_path / ".bashrc"
+    if rc_text is not None:
+        if symlink:
+            real = tmp_path / "dotfiles-bashrc"
+            real.write_text(rc_text)
+            rc.symlink_to(real)
+        else:
+            rc.write_text(rc_text)
+    env = {**os.environ, "BASHRC": str(rc), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "HOME": str(tmp_path)}
+    return rc, subprocess.run([str(REPO / "scripts" / "install_claude_tmux.sh"), *args], env=env,
+                              capture_output=True, text=True)
+
+
+def test_installer_handles_missing_final_newline(tmp_path):
+    rc, _ = _install(tmp_path, "export KEEP=1")
+    assert "export KEEP=1\n# >>> orion claude-tmux >>>" in rc.read_text()
+    _install(tmp_path, None, "--uninstall")
+    assert rc.read_text().strip() == "export KEEP=1"
+
+
+def test_installer_refuses_unbalanced_markers(tmp_path):
+    text = "a\n# >>> orion claude-tmux >>>\nb\nimportant=1\n"
+    rc, proc = _install(tmp_path, text, "--uninstall")
+    assert proc.returncode != 0 and "refusing" in proc.stderr
+    assert rc.read_text() == text
+
+
+def test_installer_keeps_a_symlinked_bashrc_a_symlink(tmp_path):
+    rc, proc = _install(tmp_path, "export KEEP=1\n", symlink=True)
+    assert proc.returncode == 0 and rc.is_symlink()
+    assert "claude() {" in (tmp_path / "dotfiles-bashrc").read_text()
+    assert list(tmp_path.glob(".bashrc.orion-backup.*"))

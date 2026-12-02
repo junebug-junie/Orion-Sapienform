@@ -13,13 +13,16 @@ __orion_cc_should_wrap() {
   [ -n "$TMUX" ] && return 1
   [ -t 0 ] && [ -t 1 ] || return 1
   command -v tmux >/dev/null 2>&1 || return 1
-  case "$1" in
-    agents|attach|auth|auto-mode|doctor|gateway|import|install|logs|mcp|plugin|plugins|purge|respawn|rm|stop|update|setup-token|config|migrate-installer) return 1 ;;
-  esac
   local a
   for a in "$@"; do
     case "$a" in -p|--print|-v|--version|-h|--help|--bg|--background) return 1 ;; esac
   done
+  # Wrap only an interactive start: no arguments, flags first, or a prompt (it has a space).
+  # A bare first word is a subcommand (mcp, update, agents, ...): those run directly, so a
+  # new subcommand can never have its output swallowed by tmux.
+  if [ $# -gt 0 ] && [[ "$1" != -* ]] && [[ "$1" != *" "* ]]; then
+    return 1
+  fi
   return 0
 }
 
@@ -29,7 +32,7 @@ __orion_cc_name() {
   slug=${base#Orion-Sapienform-}
   [ "$base" = "Orion-Sapienform" ] && slug=main
   slug=$(printf '%s' "$slug" | tr -c 'A-Za-z0-9_-' '-' | cut -c1-40)
-  printf 'cc-%s-%04x' "$slug" $((RANDOM % 65536))
+  printf 'cc-%s-%04x' "$slug" $(( ((RANDOM << 15) | RANDOM) & 0xffff ))
 }
 
 claude() {
@@ -37,8 +40,12 @@ claude() {
     command claude "$@"
     return
   fi
-  local name conf_args=()
+  local name conf_args=() tries=0
   name=$(__orion_cc_name)
+  while tmux -L "$name" has-session 2>/dev/null && [ $tries -lt 5 ]; do
+    name=$(__orion_cc_name)
+    tries=$((tries + 1))
+  done
   [ -f "$__orion_cc_conf" ] && conf_args=(-f "$__orion_cc_conf")
   tmux -L "$name" "${conf_args[@]}" new-session -s "$name" -c "$PWD" -- claude "$@"
 }
@@ -50,8 +57,9 @@ __orion_cc_detached() {
   for sock in "$dir"/cc-*; do
     [ -S "$sock" ] || continue
     name=$(basename "$sock")
-    tmux -L "$name" has-session 2>/dev/null || continue
-    [ "$(tmux -L "$name" display-message -p '#{session_attached}' 2>/dev/null)" = "0" ] && printf '%s\n' "$name"
+    # A wedged tmux server must not stall every SSH login: one second each, at most.
+    timeout 1 tmux -L "$name" has-session 2>/dev/null || continue
+    [ "$(timeout 1 tmux -L "$name" display-message -p '#{session_attached}' 2>/dev/null)" = "0" ] && printf '%s\n' "$name"
   done
 }
 
@@ -60,7 +68,7 @@ claude-reopen() {
   while IFS= read -r n; do [ -n "$n" ] && names+=("$n"); done < <(__orion_cc_detached)
   if [ ${#names[@]} -eq 0 ]; then echo "No Claude sessions are waiting. Map: $__orion_cc_map"; return 0; fi
   for i in "${!names[@]}"; do
-    printf '  %d) %s  (%s)\n' $((i + 1)) "${names[$i]}" "$(tmux -L "${names[$i]}" display-message -p '#{pane_current_path}' 2>/dev/null)"
+    printf '  %d) %s  (%s)\n' $((i + 1)) "${names[$i]}" "$(timeout 1 tmux -L "${names[$i]}" display-message -p '#{pane_current_path}' 2>/dev/null)"
   done
   read -r -p "Open which one? " pick
   [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le ${#names[@]} ] || return 0

@@ -4,7 +4,8 @@
 <meta charset="utf-8">
 <title>Claude session</title>
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<meta name="term-token" content="{{TERM_TOKEN}}">
+<link rel="stylesheet" href="/static/vendor/xterm.css">
 <style>
   html,body { margin:0; height:100%; background:#04060d; color:#dfe6ff; font:13px system-ui, sans-serif; }
   #bar { height:30px; display:flex; align-items:center; gap:10px; padding:0 12px; border-bottom:1px solid rgba(140,160,255,.18); }
@@ -16,8 +17,8 @@
 <body>
 <div id="bar"><b id="name"></b><span id="state">connecting…</span><span class="k">Closing this tab leaves the session running.</span></div>
 <div id="term"></div>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<script src="/static/vendor/xterm.js"></script>
+<script src="/static/vendor/addon-fit.js"></script>
 <script src="/static/terminal.js"></script>
 </body>
 </html>

@@ -1,5 +1,5 @@
-import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.160.0/+esm';
-import { OrbitControls } from 'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/controls/OrbitControls.js/+esm';
+import * as THREE from 'three';
+import { OrbitControls } from '/static/vendor/OrbitControls.js';
 
 const U = window.UniverseCore;
 const COLORS = { prime: 0xffd27a, galaxy: 0x9fb4ff, session: 0xbfe0ff, worktree: 0x6fd6a8, pr: 0xc89bff, spec: 0x7fd3ff, issue: 0xff8f70 };

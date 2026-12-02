@@ -26,8 +26,11 @@ SQL = """
 select json_agg(r order by r.created_at) from (
   select c.lease_id, c.holder, c.work_class, c.priority, c.turn_correlation_id t, c.hold_lease_id,
          h.priority hold_pri, c.created_at,
-         (select min(e.created_at) from gpu_pool_events e where e.lease_id = c.hold_lease_id
-            and e.event in ('released','expired','cancelled','aborted')) hold_ended,
+         -- Truly terminal only: a durable run's hold is retryable, so `aborted` re-queues it and `expired`
+         -- moves it to retry_wait; the pool still caps its turn in both (HOLD_CEILING_STATUSES).
+         -- generated_at is the pool's own clock (created_at is the sql-writer's insert time).
+         (select min(e.generated_at) from gpu_pool_events e where e.lease_id = c.hold_lease_id
+            and e.event in ('released','cancelled','dead_lettered','unavailable')) hold_ended,
          (select sum(held_ms) from gpu_pool_events e where e.lease_id = c.lease_id
             and e.event in ('released','expired','cancelled','aborted')) held_ms
   from gpu_pool_leases c left join gpu_pool_leases h on h.lease_id = c.hold_lease_id

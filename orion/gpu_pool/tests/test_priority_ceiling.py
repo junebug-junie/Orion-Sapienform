@@ -77,3 +77,16 @@ def test_the_replay_moves_a_turn_call_only_while_its_hold_is_live():
     moved, moved_n, protected = replay([child, during, after])
     turn_rows = {k: n for k, n in moved_n.items() if k[2] == "turn"}
     assert sum(turn_rows.values()) == 1 and not protected
+
+
+def test_the_replay_sql_ends_a_hold_only_at_a_terminal_event():
+    # Code review of rev 2: a retryable hold survives `aborted` (re-queued) and `expired` (retry_wait),
+    # and the pool keeps capping its turn then. Only these end it.
+    import re
+
+    from orion.gpu_pool.evals.priority_ceiling_replay import SQL
+
+    ended = re.search(r"min\(e\.generated_at\).*?event in \(([^)]*)\)\) hold_ended", SQL, re.S)
+    assert ended, "hold_ended must use the pool's clock (generated_at)"
+    events = {x.strip().strip("'") for x in ended.group(1).split(",")}
+    assert events == {"released", "cancelled", "dead_lettered", "unavailable"}

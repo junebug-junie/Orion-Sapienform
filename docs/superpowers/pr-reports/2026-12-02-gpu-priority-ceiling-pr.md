@@ -90,9 +90,9 @@ scripts/check_env_template_parity.py         PASS
 Mutation check: with the two runtime cap lines removed, 5 of 7 runtime ceiling tests fail.
 ```
 
-Rev 2 (Orion's review): services/orion-gpu-pool/tests/test_priority_ceiling_runtime.py 19 passed (adds a capped call still gets a seat, class/priority mismatch, exemption log); orion/gpu_pool/tests/test_priority_ceiling.py 173 passed (adds replay hold liveness); orion-cortex-exec metacog/firebreak/gateway tests 131 passed (adds refused-draft reason).
+Rev 2 (Orion's review): services/orion-gpu-pool/tests/test_priority_ceiling_runtime.py 19 passed (adds a capped call still gets a seat, class/priority mismatch, exemption log); orion/gpu_pool/tests/test_priority_ceiling.py 174 passed (adds replay hold liveness and its terminal-event list); orion-cortex-exec metacog/firebreak/gateway tests 131 passed (adds refused-draft reason).
 
-The replay is close to exact: in 7 days only 4 granted calls had no end event (all still running at query time), so `held_ms` misses almost nothing. Rev 1 also moved 10 turn-path calls (~1 GPU-min) made after their hold ended; rev 2 skips them, as the pool does.
+The replay is close to exact: in 7 days only 4 granted calls had no end event (all still running at query time), so `held_ms` misses almost nothing. Rev 1 never checked that the hold was still live. Rev 2 does, as the pool does: a hold ends only at `released`, `cancelled`, `dead_lettered` or `unavailable` on the pool's clock (`generated_at`). A durable run's hold survives `aborted` and `expired` (it is re-queued), and the pool keeps capping its turn then. With that rule the check drops 1 turn-path call of 369.
 
 The gate: `test_no_child_ranks_above_its_hold_for_any_route` attaches a call on EVERY route in `config/gpu_pool.yaml` under a background, system and urgent hold and fails if any stored priority ranks above the hold (or above the route). `test_background_and_chat_lanes_never_raise_a_named_route` plans every route on those lanes against the real config.
 
@@ -100,11 +100,11 @@ The gate: `test_no_child_ranks_above_its_hold_for_any_route` attaches a call on 
 
 ```text
 python orion/gpu_pool/evals/priority_ceiling_replay.py --days 7   # rev 2: turn path only while the hold is live
-rows=45203 moved_calls=18248 moved_gpu_min=16878
-  http:anthropic               agent           child system->background  calls=10024  gpu_min=14275
-  orion-mind                   agent           child system->background  calls=3973   gpu_min=1373
-  cortex-exec                  agent           child system->background  calls=3865   gpu_min=1208
-  cortex-exec                  metacog         turn  system->background  calls=360    gpu_min=20
+rows=45074 moved_calls=18270 moved_gpu_min=16878
+  http:anthropic               agent           child system->background  calls=10037  gpu_min=14278
+  orion-mind                   agent           child system->background  calls=3972   gpu_min=1370
+  cortex-exec                  agent           child system->background  calls=3867   gpu_min=1207
+  cortex-exec                  metacog         turn  system->background  calls=368    gpu_min=21
   orion-durable-runs           memory_distill  child system->background  calls=26     gpu_min=2
 protected_turn_path_moved_gpu_min=0
 ```
@@ -139,7 +139,8 @@ Not run. No Dockerfile, dependency or compose change. Deploy is after merge, fro
   - Not fixed here: topic foundry stores a keyword guess as a finished enrichment (#4293).
 - Q3: post-deploy checks moved to `gpu_pool_events` (#4294). Grants stay with Juniper: #4286 (`gpu_pool_leases`), #4171 (`durable_resource_events`).
 - Q4: the pool trusts `work_class`. Each use of the judge exemption now logs `gpu_pool_priority_cap_exempt`; #4294 check 2 counts it. No end date; #4266 decides. Test: `test_the_turn_path_when_class_and_priority_disagree`.
-- Q5: replay skips calls after the hold ended (`_hold_live`). Test: `test_the_replay_moves_a_turn_call_only_while_its_hold_is_live`.
+- Q5: replay skips calls after the hold truly ended (`_hold_live`; terminal events only, pool clock). Tests: `test_the_replay_moves_a_turn_call_only_while_its_hold_is_live`, `test_the_replay_sql_ends_a_hold_only_at_a_terminal_event`.
+- Code review of rev 2 (subagent): the first liveness rule ended a hold at `aborted`/`expired`, which a retryable hold survives, and used the sql-writer's clock. Fixed as above.
 - Q6: outreach placement does not change (commented on #4262).
 
 ## Restart required

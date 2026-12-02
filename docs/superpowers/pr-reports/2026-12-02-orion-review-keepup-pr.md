@@ -101,6 +101,15 @@ A real unattended run was NOT started: the session's auto-mode safety check refu
   - Fix: `sweep.lock` is excluded.
   - Evidence: `test_the_sweeps_own_lock_is_not_a_run`.
 
+- Orion round 1 (thread f4cefd04a616):
+  - A failed `gh` call now reads `gh_failed`, not `pr_not_open`.
+  - Each reply starts with a stand-in line.
+  - The PR stays in draft unless every question has an answer.
+  - `needs-juniper` is a hold the sweeper honors.
+  - Hard `--disallowedTools` denies on the run's command line.
+  - A failed last try posts a PR comment.
+  - Evidence: 37 tests in `tests/scripts/test_orion_review_keepup.py`.
+
 ## Restart required
 
 ```bash
@@ -115,7 +124,7 @@ scripts/install_orion_review_keepup_cron.sh
 - Severity: medium. Concern: a live but stuck owner session can come back while a keep-up run works in the same worktree. Mitigation: the run commits and pushes, and the owner sees the reply on the thread.
 - Severity: low. Concern: old open drafts (#4020, #4027, #4061) get runs too. That is intended, because a PR left open is a PR someone wants finished.
 - Live behavior is UNVERIFIED until one run ends with KEEPUP_DONE.
-- Issues opened: #4183. Issues closed: none.
+- Issues opened: #4183, #4214, #4215. Issues closed: none.
 
 ## PR link
 

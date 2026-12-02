@@ -17,7 +17,9 @@ Cron runs this every 5 minutes (scripts/install_orion_review_keepup_cron.sh). Ea
    have final approval of the merge." The prompt forbids merge and deploy.
 
 At most MAX_PARALLEL runs at once. Logs: ~/.orion/review_keepup/ (keepup.log, one file per run).
-Kill switch: ORION_REVIEW_KEEPUP=0. --dry-run prints what it would start and starts nothing.
+A PR labelled needs-juniper is never touched. The run's command line denies merge, deploy, force-push,
+docker, sudo and crontab (DENIED_TOOLS); the repo's hooks still load in -p mode. A last try that fails
+posts a PR comment. Kill switch: ORION_REVIEW_KEEPUP=0. --dry-run prints what it would start and starts nothing.
 """
 from __future__ import annotations
 
@@ -51,6 +53,13 @@ RESUME_FAIL_S = float(os.environ.get("ORION_REVIEW_KEEPUP_RESUME_FAIL_S") or 120
 RUN_TIMEOUT_S = int(os.environ.get("ORION_REVIEW_KEEPUP_RUN_TIMEOUT_S") or 3600)
 CLAUDE_BIN = os.environ.get("ORION_REVIEW_KEEPUP_CLAUDE") or "claude"
 PERMISSION_MODE = os.environ.get("ORION_REVIEW_KEEPUP_PERMISSION_MODE") or "auto"
+# Hard denies on the run's command line, on top of the repo hooks a -p run still loads
+# (pr_draft_gate.py refuses gh pr merge; destructive_git_guard.py) and auto mode's own classifier.
+DENIED_TOOLS = ("Bash(gh pr merge:*)", "Bash(gh api:*merge*)", "Bash(scripts/safe_docker_build.sh:*)",
+                "Bash(./scripts/safe_docker_build.sh:*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
+                "Bash(git push --force-with-lease:*)", "Bash(git reset --hard:*)", "Bash(docker:*)",
+                "Bash(sudo:*)", "Bash(crontab:*)")
+HOLD_LABELS = ("needs-juniper",)   # a PR waiting on Juniper's call: keep-up never touches it
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 
@@ -264,8 +273,9 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
     return "\n\n".join([
         f"Nobody is watching this run. Juniper set up scripts/orion_review_keepup.py so Orion's PR reviews get "
         f"answered within minutes, without her prompting a session. Orion answered PR #{number} "
-        f"(branch {thread.get('branch')}) and no session has replied. You own this PR now. Juniper's rule: "
-        f"you may do anything to this PR; she alone merges.",
+        f"(branch {thread.get('branch')}) and no session has replied. You stand in for the session that "
+        f"wrote it (session {thread.get('session_id') or 'unknown'}). Juniper's rule: you may do anything to "
+        f"this PR; she alone merges.",
         lib.pending_text([row], woke=True),
         "Also, in this run:\n"
         "- Merge origin/main into the branch and resolve any conflicts. Never force-push, never rewrite history.\n"
@@ -273,13 +283,19 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
         "- Never merge the PR. Never deploy (no scripts/safe_docker_build.sh up, no live writes). "
         "Never touch the primary checkout at " + str(lib.REPO_ROOT) + ".\n"
         "- Work only in this worktree. Follow CLAUDE.md.\n"
+        "- Start your reply to Orion with this line: 'Keep-up run (unattended, standing in for the PR's "
+        "author session).' Orion and Juniper must be able to tell a stand-in's words from the author's.\n"
+        "- Answer every numbered question by number. Mark the PR ready only when every question has a real "
+        "answer. If any answer waits on Juniper, or the design itself is undecided, change no code, say which "
+        "questions wait on her, file a needs-juniper ticket, and leave the PR in draft.\n"
         f"- End with one line: KEEPUP_DONE pr={number} replied=<yes|no> ready=<yes|no> and one line on what is left.",
     ])
 
 
 def command(owner: str, *, resume: bool) -> list[str]:
     """The claude command line; the prompt goes on stdin (an argument can be too long for exec)."""
-    cmd = [CLAUDE_BIN, "-p", "--permission-mode", PERMISSION_MODE, "--output-format", "text"]
+    cmd = [CLAUDE_BIN, "-p", "--permission-mode", PERMISSION_MODE, "--output-format", "text",
+           "--disallowedTools", *DENIED_TOOLS]
     if resume and transcript_exists(owner):
         cmd += ["--resume", owner, "--fork-session"]
     return cmd
@@ -301,15 +317,34 @@ def run_job(job_path: Path) -> int:
         print(f"# {_now().isoformat()} {shlex.join(cmd)} <prompt on stdin>", flush=True)
         start = time.monotonic()
         try:
-            code = subprocess.run(cmd, input=prompt, text=True, timeout=RUN_TIMEOUT_S, check=False).returncode
-        except subprocess.TimeoutExpired:
-            print(f"# cut at {RUN_TIMEOUT_S}s", flush=True)
-            return 124
+            proc = subprocess.run(cmd, input=prompt, text=True, timeout=RUN_TIMEOUT_S, check=False,
+                                  capture_output=True)
+            code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+        except subprocess.TimeoutExpired as exc:
+            code, output = 124, f"{exc.stdout or ''}\n# cut at {RUN_TIMEOUT_S}s"
+        print(output, flush=True)
         if code == 0 or not resume or time.monotonic() - start > RESUME_FAIL_S:
             break
         print(f"# resume failed in {time.monotonic() - start:.0f}s (exit {code}); starting fresh", flush=True)
-    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code}")
+    done = "KEEPUP_DONE" in output and code == 0
+    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code} done={done}")
+    if not done and int(job.get("attempt") or 1) >= MAX_ATTEMPTS:
+        say_gave_up(job, code=code, tail=output[-600:])
     return code
+
+
+def say_gave_up(job: dict[str, Any], *, code: int, tail: str) -> None:
+    """The last keep-up try for this Orion turn failed: say so on the PR, where Juniper reads, instead of
+    leaving an exit code in a log nobody reads (a lapsed sign-in, issue #4183, lands here)."""
+    body = (f"Keep-up could not answer Orion's review (thread {job.get('thread')}) after {MAX_ATTEMPTS} tries; "
+            f"last exit {code}. Orion's questions still wait for a session. Log: {job.get('log') or STATE_DIR}\n\n"
+            "Last output:\n\n" + "```text\n" + tail.replace("```", "'''") + "\n```")
+    try:
+        subprocess.run(["gh", "pr", "comment", str(int(job["pr"])), "--body-file", "-"], input=body, text=True,
+                       capture_output=True, timeout=30, check=False, cwd=str(lib.REPO_ROOT))
+        log(f"gave_up_comment pr={job.get('pr')} thread={job.get('thread')}")
+    except (OSError, subprocess.TimeoutExpired, KeyError, ValueError):
+        log(f"gave_up_comment_failed pr={job.get('pr')}")
 
 
 def launch(thread: dict[str, Any], turn: dict[str, Any], worktree: str) -> int:
@@ -319,8 +354,10 @@ def launch(thread: dict[str, Any], turn: dict[str, Any], worktree: str) -> int:
     stem = f"{_now().strftime('%Y%m%dT%H%M%S')}-pr{thread.get('pr_number')}-{thread_id}"
     out = STATE_DIR / f"{stem}.log"
     job = STATE_DIR / f"{stem}.job.json"
+    attempt = len(load_attempts().get(str(turn["turn_id"])) or []) + 1
     job.write_text(json.dumps({"prompt": build_prompt(thread, turn), "owner": str(thread.get("session_id") or ""),
-                               "pr": thread.get("pr_number"), "thread": thread_id}), encoding="utf-8")
+                               "pr": thread.get("pr_number"), "thread": thread_id, "attempt": attempt,
+                               "log": str(out)}), encoding="utf-8")
     # flock -o: the lock is not handed to claude's own children, so a straggler never holds it.
     argv = ["flock", "-n", "-o", str(run_lock(thread["pr_number"])),
             "timeout", "--kill-after=60", str(RUN_TIMEOUT_S * 2 + 120),
@@ -351,23 +388,31 @@ def _closed_prs() -> set[int]:
         return set()
 
 
-def pr_is_open(number: int) -> bool:
-    """True when GitHub says OPEN. A PR seen merged or closed is remembered: it never reopens here."""
+def pr_gate(number: int) -> str:
+    """'' when the PR is open and not on hold, else why not: pr_not_open (GitHub said MERGED or CLOSED,
+    remembered), pr_on_hold (a HOLD_LABELS label), or gh_failed (gh could not answer: auth, network; never
+    read as closed)."""
     if number in _closed_prs():
-        return False
+        return "pr_not_open"
     try:
-        proc = subprocess.run(["gh", "pr", "view", str(number), "--json", "state", "--jq", ".state"],
+        proc = subprocess.run(["gh", "pr", "view", str(number), "--json", "state,labels"],
                               cwd=str(lib.REPO_ROOT), capture_output=True, text=True, timeout=20, check=False)
-    except (OSError, subprocess.TimeoutExpired):
-        return False
-    state = proc.stdout.strip() if proc.returncode == 0 else ""
+        data = json.loads(proc.stdout) if proc.returncode == 0 else None
+    except (OSError, subprocess.TimeoutExpired, ValueError):
+        data = None
+    if not isinstance(data, dict) or not data.get("state"):
+        return "gh_failed"
+    state = str(data["state"])
     if state in ("MERGED", "CLOSED"):
         try:
             STATE_DIR.mkdir(parents=True, exist_ok=True)
             _closed_path().write_text(json.dumps(sorted(_closed_prs() | {number})[-5000:]), encoding="utf-8")
         except OSError:
             pass
-    return state == "OPEN"
+    if state != "OPEN":
+        return "pr_not_open"
+    labels = {str(lab.get("name")) for lab in data.get("labels") or [] if isinstance(lab, dict)}
+    return "pr_on_hold" if labels & set(HOLD_LABELS) else ""
 
 
 def decide(thread: dict[str, Any], turn: dict[str, Any] | None, *, now: datetime,
@@ -418,8 +463,8 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
         why = decide(thread, turn, now=now, attempts=attempts)
         if why == "nothing_waiting":
             continue
-        if not why and not pr_is_open(int(thread["pr_number"])):
-            why = "pr_not_open"
+        if not why:
+            why = pr_gate(int(thread["pr_number"]))
         if not why and int(thread["pr_number"]) in seen_prs:
             why = "pr_already_taken"
         if not why and slots <= 0:

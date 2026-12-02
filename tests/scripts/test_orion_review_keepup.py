@@ -174,6 +174,9 @@ def test_command_forks_the_owner_transcript_when_it_exists():
     assert cmd[:2] == [ku.CLAUDE_BIN, "-p"]
     assert cmd[cmd.index("--resume") + 1] == OWNER and "--fork-session" in cmd
     assert cmd[cmd.index("--permission-mode") + 1] == "auto"
+    denied = cmd[cmd.index("--disallowedTools") + 1:cmd.index("--resume")]
+    assert "Bash(gh pr merge:*)" in denied and "Bash(git push --force:*)" in denied
+    assert any("safe_docker_build" in d for d in denied)
 
 
 def test_command_starts_fresh_without_a_transcript_or_when_asked():
@@ -194,19 +197,39 @@ def test_prompt_carries_orions_words_the_reply_command_and_the_merge_rule():
     assert "Never merge the PR" in text and "Never deploy" in text
     assert "Never force-push" in text
     assert "KEEPUP_DONE pr=4200" in text
+    assert "Keep-up run (unattended, standing in for" in text
+    assert "leave the PR in draft" in text
 
 
-def test_closed_pr_is_remembered(monkeypatch):
+def _gh(monkeypatch, stdout, code=0):
     calls = []
 
     def fake_run(args, **kw):
         calls.append(args)
-        return subprocess.CompletedProcess(args, 0, stdout="MERGED\n", stderr="")
+        return subprocess.CompletedProcess(args, code, stdout=stdout, stderr="")
 
     monkeypatch.setattr(ku.subprocess, "run", fake_run)
-    assert ku.pr_is_open(4200) is False
-    assert ku.pr_is_open(4200) is False
+    return calls
+
+
+def test_closed_pr_is_remembered(monkeypatch):
+    calls = _gh(monkeypatch, json.dumps({"state": "MERGED", "labels": []}))
+    assert ku.pr_gate(4200) == "pr_not_open"
+    assert ku.pr_gate(4200) == "pr_not_open"
     assert len(calls) == 1
+
+
+def test_gh_failure_is_not_read_as_closed(monkeypatch):
+    _gh(monkeypatch, "", code=1)
+    assert ku.pr_gate(4200) == "gh_failed"
+    assert 4200 not in ku._closed_prs()
+
+
+def test_a_needs_juniper_pr_is_on_hold(monkeypatch):
+    _gh(monkeypatch, json.dumps({"state": "OPEN", "labels": [{"name": "needs-juniper"}]}))
+    assert ku.pr_gate(4200) == "pr_on_hold"
+    _gh(monkeypatch, json.dumps({"state": "OPEN", "labels": [{"name": "bug"}]}))
+    assert ku.pr_gate(4200) == ""
 
 
 def test_kill_switch(monkeypatch):
@@ -221,7 +244,7 @@ def test_sweep_starts_one_run_per_waiting_thread_and_respects_slots(monkeypatch)
     monkeypatch.setattr(ku.lib, "thread_view",
                         lambda tid: (threads[tid[:3]], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "_now", lambda: NOW)
-    monkeypatch.setattr(ku, "pr_is_open", lambda n: True)
+    monkeypatch.setattr(ku, "pr_gate", lambda n: "")
     monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: "(new worktree)")
     started = []
     monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["pr_number"]) or 1)
@@ -314,7 +337,7 @@ def _sweep_env(monkeypatch, threads):
     monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
     monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "_now", lambda: NOW)
-    monkeypatch.setattr(ku, "pr_is_open", lambda n: True)
+    monkeypatch.setattr(ku, "pr_gate", lambda n: "")
     started = []
     monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["thread_id"]) or 1)
     return started
@@ -355,3 +378,25 @@ def test_one_threads_error_does_not_stop_the_sweep(monkeypatch):
 def test_a_bad_branch_name_gets_no_worktree():
     assert ku.ensure_worktree(thread(branch="--upload-pack=x")) == ""
     assert ku.ensure_worktree(thread(branch="bad..name")) == ""
+
+
+def test_the_last_failed_try_comments_on_the_pr(tmp_path, monkeypatch):
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\necho 'sign-in expired'\nexit 1\n"))
+    said = []
+    monkeypatch.setattr(ku, "say_gave_up", lambda job, code, tail: said.append((job["attempt"], code, tail)))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    assert said == []
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "abc", "attempt": ku.MAX_ATTEMPTS}))
+    ku.run_job(job)
+    assert said and said[0][1] == 1 and "sign-in expired" in said[0][2]
+
+
+def test_a_run_that_ends_with_keepup_done_says_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\necho 'KEEPUP_DONE pr=4200 replied=yes'\n"))
+    said = []
+    monkeypatch.setattr(ku, "say_gave_up", lambda *a, **k: said.append(1))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "abc", "attempt": ku.MAX_ATTEMPTS}))
+    assert ku.run_job(job) == 0 and said == []

@@ -29,6 +29,8 @@ Rows that change after insert (stated, so a live/replay difference is never a su
 
 from __future__ import annotations
 
+import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
@@ -38,6 +40,8 @@ from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
 from orion.temporal_self.day import as_utc
 from orion.temporal_self.sources import ADAPTERS, ROOM_STREAMS, STREET_STORY_KINDS
+
+logger = logging.getLogger(__name__)
 
 STATEMENT_TIMEOUT = "30s"  # a stalled read fails the window (retried next step), never hangs it
 
@@ -67,6 +71,10 @@ class SourceQuery:
     optional_table: str | None = None
     # More tables the query needs, checked the same way (a join across several new tables).
     also_requires: tuple[str, ...] = ()
+    # The table whose surprise_kind column the query selects (manual_migration_act_surprise_kind_v1.sql, B0). While
+    # that column is missing the query reads it as NULL (a KL row to every reader), so a database without the
+    # migration costs only the field, never the whole chronicle window (Orion's review of #4086, question 8).
+    surprise_kind_from: str | None = None
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
@@ -123,14 +131,16 @@ FROM dream_hypothesis WHERE created_at >= %(lo)s AND created_at < %(hi)s
     # cooling world act's ``self_regulate`` rows. The dispatch ladder's own kinds (summarize, maintain,
     # inspect) stopped with dispatch; reading a kind that cannot arrive any more is a dead source.
     SourceQuery("action_outcome", """
-SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats
+SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats,
+  surprise_kind
 FROM substrate_action_outcomes WHERE observed_at >= %(lo)s AND observed_at < %(hi)s
   AND (dispatch_kind LIKE 'act:%%' OR dispatch_kind = 'self_regulate')
 UNION ALL
-SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats
+SELECT id, observed_at, created_at, claim_upheld, dispatch_kind, target_id, prediction_error, surprise_nats,
+  surprise_kind
 FROM substrate_action_outcomes WHERE observed_at IS NULL AND created_at >= %(lo)s AND created_at < %(hi)s
   AND (dispatch_kind LIKE 'act:%%' OR dispatch_kind = 'self_regulate')
-"""),
+""", surprise_kind_from="substrate_action_outcomes"),
     # Time is the trigger's naive-UTC timestamp; the metacog row is written up to ~9 min later
     # (live p99 12.7 s, max 532 s), so the TEXT row time is only a lower-bounded superset. The
     # indexed TEXT prefix (a day wider, either separator) keeps it off a 611 MB seq scan; the
@@ -292,14 +302,15 @@ WHERE status = 'closed' AND closed_at >= %(lo)s AND closed_at < %(hi)s AND strea
     # The seed title joins by the seed id ('reading:<uuid>') or a digest seed's request id.
     SourceQuery("reading_turn", """
 SELECT a.act_id, a.object_ref, a.correlation_id, a.opened_at, a.closed_at, a.outcome_value, a.outcome_note,
-  a.surprise_nats, s.title AS seed_title
+  a.surprise_nats, a.surprise_kind, s.title AS seed_title
 FROM grammar_acts a LEFT JOIN LATERAL (
   SELECT title FROM world_pulse_read_seed s
   WHERE s.seed_id = 'reading:' || a.correlation_id OR s.request_id::text = a.correlation_id
   ORDER BY s.created_at DESC LIMIT 1) s ON true
 WHERE a.verb = 'look' AND a.actor = 'hub.world_pulse_read' AND a.opened_at >= %(lo)s
   AND a.closed_at >= %(lo)s::timestamptz + interval '1 day' AND a.closed_at < %(hi)s
-""", slack=timedelta(days=1), optional_table="grammar_acts", also_requires=("world_pulse_read_seed",)),
+""", slack=timedelta(days=1), optional_table="grammar_acts", also_requires=("world_pulse_read_seed",),
+        surprise_kind_from="grammar_acts"),
     # A scored exceedance forecast, available at scored_at (scored up to ~11 min after its window ends).
     # Joint-surprise rows scored for a target inside the same window ride along as related refs.
     SourceQuery("prediction_surprise", """
@@ -327,11 +338,12 @@ FROM dream_day WHERE created_at >= %(lo)s AND created_at < %(hi)s
     # A Prime thought: a closed prime/infer act, available at closed_at. Most close in seconds; one
     # closed 2.3 days late (live, to 11-15), so opened_at is widened by three days.
     SourceQuery("prime_thought", """
-SELECT act_id, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note, surprise_nats
+SELECT act_id, object_ref, correlation_id, opened_at, closed_at, outcome_value, outcome_note, surprise_nats,
+  surprise_kind
 FROM grammar_acts
 WHERE verb = 'infer' AND actor = 'prime' AND opened_at >= %(lo)s
   AND closed_at >= %(lo)s::timestamptz + interval '3 days' AND closed_at < %(hi)s
-""", slack=timedelta(days=3), optional_table="grammar_acts"),
+""", slack=timedelta(days=3), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
     # One reverie (reveries that ask, Patch 1): one reverie_question row, available at created_at. The question
     # text is the label (orion-thought checked it before writing); seed_material is never read here.
     SourceQuery("reverie_question", """
@@ -345,7 +357,7 @@ FROM reverie_question WHERE created_at >= %(lo)s AND created_at < %(hi)s
     # durable_run:intention-<concern_id>) rides along when one ran (a refused order has none).
     SourceQuery("intention_close", """
 SELECT a.act_id, a.object_ref, a.trace_id, a.correlation_id, a.opened_at, a.closed_at, a.outcome_value,
-  a.outcome_note, a.surprise_nats, r.act_id AS run_act_id, r.outcome_note AS run_outcome_note
+  a.outcome_note, a.surprise_nats, a.surprise_kind, r.act_id AS run_act_id, r.outcome_note AS run_outcome_note
 FROM grammar_acts a LEFT JOIN LATERAL (
   SELECT act_id, outcome_note FROM grammar_acts r
   WHERE r.verb = 'make' AND r.opened_at >= a.opened_at AND r.opened_at <= a.closed_at AND r.actor = 'durable.intention'
@@ -353,7 +365,7 @@ FROM grammar_acts a LEFT JOIN LATERAL (
   ORDER BY r.opened_at ASC LIMIT 1) r ON true
 WHERE a.actor = 'prime' AND a.verb = 'make' AND a.object_ref LIKE 'intention:%%' AND a.opened_at >= %(lo)s
   AND a.closed_at >= %(lo)s::timestamptz + interval '4 days' AND a.closed_at < %(hi)s
-""", slack=timedelta(days=4), optional_table="grammar_acts"),
+""", slack=timedelta(days=4), optional_table="grammar_acts", surprise_kind_from="grammar_acts"),
     # A written day letter: one orion_day_letter row a Denver day, available at created_at. Only the threads
     # section is read (carry_forward_md); the letter body is counted, never copied.
     SourceQuery("day_letter", """
@@ -373,6 +385,16 @@ WHERE e.lane = 'prime' AND e.occurred_at >= %(lo)s
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
+# A live column of a table on the search path (dropped columns excluded).
+COLUMN_EXISTS_SQL = """
+SELECT EXISTS (SELECT 1 FROM pg_attribute WHERE attrelid = to_regclass(%(t)s) AND attname = %(c)s
+  AND attnum > 0 AND NOT attisdropped) AS present"""
+_SURPRISE_KIND_COL = re.compile(r"(?<![\w.])(?:a\.)?surprise_kind\b")
+
+
+def without_surprise_kind(sql: str) -> str:
+    """The query with its surprise_kind column read as NULL (the table has no such column yet)."""
+    return _SURPRISE_KIND_COL.sub("NULL::text AS surprise_kind", sql)
 
 # One visit (sources.py "one visit", rule 1): the handoff loop's own same-passage links for these
 # stories (the statuses the Hub story card shows as "came from the door camera ..."). ``ambiguous``
@@ -449,6 +471,23 @@ class SourceReader:
         self._pool = pool
         self._tz = tz_name
         self._exclude = frozenset(exclude_kinds)
+        self._has_surprise_kind: set[str] = set()  # tables seen WITH the column (a present column stays present)
+        self._warned_surprise_kind: set[str] = set()
+
+    async def _surprise_kind_sql(self, conn: Any, q: SourceQuery) -> str:
+        table = q.surprise_kind_from
+        if table is None or table in self._has_surprise_kind:
+            return q.sql
+        present = await _fetch(conn, COLUMN_EXISTS_SQL, {"t": table, "c": "surprise_kind"})
+        if present and present[0]["present"]:
+            self._has_surprise_kind.add(table)
+            return q.sql
+        if table not in self._warned_surprise_kind:
+            self._warned_surprise_kind.add(table)
+            logger.warning("temporal_self_source_column_missing table=%s column=surprise_kind kind=%s: read as NULL "
+                           "(apply services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql)",
+                           table, q.kind)
+        return without_surprise_kind(q.sql)
 
     async def read(
         self, lo: datetime, hi: datetime, *, ticks: bool = True, kinds: Optional[Iterable[str]] = None,
@@ -471,7 +510,7 @@ class SourceReader:
                     if needed and not await _tables_present(conn, needed):
                         continue
                     qlo = lo - q.slack
-                    rows = await _fetch(conn, q.sql, {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
+                    rows = await _fetch(conn, await self._surprise_kind_sql(conn, q), {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})

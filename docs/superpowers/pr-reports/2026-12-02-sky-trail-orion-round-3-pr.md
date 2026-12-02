@@ -47,7 +47,7 @@ After:
 ## Tests run
 
 ```text
-PYTHONPATH=. pytest -q orion/sky_trail/tests orion/dig/tests/test_sky_cmd.py -> 62 passed
+PYTHONPATH=. pytest -q orion/sky_trail/tests orion/dig/tests/test_sky_cmd.py -> 63 passed
 ```
 
 ## Evals run
@@ -105,12 +105,19 @@ No Docker build. Python only, inside the existing Hub image.
 - Question: the role fallback is dead code.
   - Fix: deleted. Every role must name at least one card (`orion/gpu_pool/config.py:216`, `min_length=1`) and live 0 of 242,696 granted rows have no card. A wait row with no card now says so and reads nothing. Test: `test_a_wait_row_with_no_cards_says_so_and_reads_no_role_holders` (replaces `test_a_wait_with_no_cards_names_the_role_gpu`).
 - Question: a malformed `cards` value vanishes from both numbers.
-  - Fix: the unplaced count now takes any `cards` that is not a non-empty JSON array of strings. Live it counts 16 rows, the same as the empty ones; on test values it flags a bare string, an object, `[1]`, `[]`, JSON null and SQL NULL, and passes `["gpu1"]`. Test: `test_the_unplaced_predicate_counts_every_shape_but_a_list_of_names`.
+  - Fix: the unplaced count now takes any `cards` that is not a JSON array holding at least one card name. Live it counts 16 rows, the same as the empty ones; on test values it flags a bare string, an object, `5`, `[1]`, `[]`, JSON null and SQL NULL, and passes `["gpu1"]` and `["gpu1", null]` (the holder read places that one, so it is not counted twice). Test: `test_the_unplaced_predicate_counts_every_shape_with_no_card_name`.
 - Question: can one lease be released twice?
   - Result: no. `released` is the lease graph's only final state (`orion/gpu_pool/lease_graph.py:21`) and no transition leaves it; swaps and lending emit other event names. A repeated `lease_id` would be a duplicate write, so the guard stays, and a skip is now a gap on the card, not silent. The no-pair sum test now uses real lease ids. Tests: `test_a_lease_released_twice_counts_once`, `test_a_sum_past_the_wait_says_why_even_with_no_shown_pair`.
 - Also found: a lease released from `retry_wait` writes a `held_ms` counted from its old grant. Commented on #4239.
 
 ## Review findings fixed
+
+- Finding (code review subagent, round 2, minor): "names no card" was wrong for a bare-string `cards`.
+  - Fix: the card says "no usable card". Evidence: the wording tests.
+- Finding (minor): `["gpu1", null]` would be both a named holder and an unplaced row.
+  - Fix: a row is unplaced only when its array has no string. Evidence: live shape check above.
+- Finding (minor): an experience with no time read a 1970 window and claimed "cannot say who held it".
+  - Fix: no time is a gap and no read. Test: `test_a_wait_with_no_time_is_a_gap_not_a_1970_window`.
 
 - Finding (code review subagent, minor): the fallback text blamed one holder's own leases, but many sub-second handoffs can also push the sum past the wait.
   - Fix: the fallback now says "some leases ran at the same time", which names no cause.

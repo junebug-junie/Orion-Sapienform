@@ -291,19 +291,20 @@ def _holders_during(cards: list[str], start: float, end: float, self_holder: str
     return sorted(((h, p, s, len(spans[(h, p)]), spans[(h, p)]) for (h, p), s in total.items()), key=lambda x: -x[2])
 
 
-# A release row the card filter can place names its cards as a non-empty JSON array of strings. Anything else (SQL
-# NULL, JSON null, [], a bare string, an object, an array holding a non-string) is counted as unplaced, so a new
+# A release row the card filter can place names its cards as a JSON array holding at least one string. Anything else
+# (SQL NULL, JSON null, [], a bare string, an object, an array with no string in it) is counted as unplaced, so a new
 # shape from a producer shows up as a number on the card instead of vanishing from both the holders and the count.
+# An array with one string beside junk (["gpu1", null]) is placed by the holder read, so it is not counted twice.
 _UNPLACED_CARDS = ("(CASE WHEN cards IS NULL THEN true "
                    "WHEN jsonb_typeof(cards::jsonb) <> 'array' THEN true "
                    "WHEN jsonb_array_length(cards::jsonb) = 0 THEN true "
-                   "ELSE EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(cards::jsonb) AS e "
-                   "WHERE jsonb_typeof(e) <> 'string') END)")
+                   "ELSE NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(cards::jsonb) AS e "
+                   "WHERE jsonb_typeof(e) = 'string') END)")
 
 
 def _unnamed_releases(start: float, end: float, self_holder: str, db: SkyDb, gaps: list[str]) -> int:
-    """Release rows in the wait that the holder read cannot place (#4239): every row whose cards is not a non-empty
-    JSON array of strings. One of them may have held the card, so the card says how many instead of reading their
+    """Release rows in the wait that the holder read cannot place (#4239): every row whose cards is not a JSON array
+    holding at least one string. One of them may have held the card, so the card says how many instead of reading their
     absence as nobody."""
     got = soft_query(
         db,
@@ -378,9 +379,11 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         held, read_ok, unnamed = [], False, 0
         end = float(ev.get("at") or 0.0)
         start = end - float(waited or 0.0) / 1000.0
-        if waited_any and not card_list:
+        if waited_any and ev.get("at") is None:
+            out.gaps.append("the wait has no time, so its window is unknown and no holder was read")
+        elif waited_any and not card_list:
             # No grant writes this shape today (every role has a card); if one does, say so and do not guess a card.
-            out.plain.append("This wait row names no card, so this card cannot say who held the GPU.")
+            out.plain.append("This wait row names no usable card, so this card cannot say who held the GPU.")
         elif waited_any:
             try:
                 held = _holders_during(card_list, start, end, holder, db, out.gaps)
@@ -389,14 +392,14 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
                 out.gaps.append(gap_of(exc))
             unnamed = _unnamed_releases(start, end, holder, db, out.gaps)
         if unnamed:
-            out.facts.append(SkyFactV1(name="release rows in the wait that name no card",
+            out.facts.append(SkyFactV1(name="release rows in the wait that name no usable card",
                                        value=str(unnamed),
                                        source="gpu_pool_events released rows with no usable cards (#4239)"))
         if read_ok and not held:
             # An empty holder list is missing data, not a claim that nobody held the card.
             rows_words = "1 release row in the wait names" if unnamed == 1 else f"{unnamed} release rows in the wait name"
             out.plain.append(f"No other holder's release row on {card_words} covers part of the wait, so this card "
-                             "cannot say who held it" + (f"; {rows_words} no card, and one of them may have."
+                             "cannot say who held it" + (f"; {rows_words} no usable card, and one of them may have."
                                                          if unnamed else "."))
         for h, p, s, n, _ in held[:TOP_HOLDERS]:
             over = f", in total over {n} leases" if n > 1 else ""

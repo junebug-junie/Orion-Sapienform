@@ -384,8 +384,8 @@ def test_no_named_holder_says_the_card_cannot_tell_and_counts_unnamed_releases()
     d = _go("experience:gpu_wait:006ff733", db)
     assert not [h for h in d.trail if h.relation == "held the card"]
     assert ("No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it; "
-            "3 release rows in the wait name no card, and one of them may have.") in d.plain
-    assert any(f.name == "release rows in the wait that name no card" and f.value == "3" for f in d.facts)
+            "3 release rows in the wait name no usable card, and one of them may have.") in d.plain
+    assert any(f.name == "release rows in the wait that name no usable card" and f.value == "3" for f in d.facts)
     count_sql = next(q for q in db.sql if "count(*) AS n" in q and "jsonb_typeof(cards::jsonb) <> 'array'" in q)
     assert "coalesce(role" not in count_sql  # a row with a role but no card is counted too
 
@@ -395,7 +395,7 @@ def test_no_named_holder_and_no_unnamed_rows_still_says_it_cannot_tell():
     db.rules[-1:] = [("count(*) AS n", rows({"n": 0})), ("event = 'released'", rows())]
     d = _go("experience:gpu_wait:006ff733", db)
     assert "No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it." in d.plain
-    assert not any(f.name.startswith("release rows in the wait that name no card") for f in d.facts)
+    assert not any(f.name.startswith("release rows in the wait that name no usable card") for f in d.facts)
 
 
 def test_a_failed_holder_read_is_a_gap_not_a_claim_about_holders():
@@ -411,7 +411,7 @@ def test_unnamed_count_shows_beside_named_holders_and_one_row_is_singular():
     db.rules.insert(-1, ("count(*) AS n", rows({"n": 1})))
     d = _go("experience:gpu_wait:006ff733", db)
     assert any(h.label.startswith("http:anthropic (system) held it") for h in d.trail if h.relation == "held the card")
-    assert any(f.name == "release rows in the wait that name no card" and f.value == "1" for f in d.facts)
+    assert any(f.name == "release rows in the wait that name no usable card" and f.value == "1" for f in d.facts)
     assert "cannot say who held it" not in d.plain
 
 
@@ -421,7 +421,7 @@ def test_only_the_waiting_holders_own_release_still_says_the_card_cannot_tell():
         {"lease_id": "own", "holder": GPU_ROW["holder"], "priority": "background", "t": GPU_EVENT["at"], "held_ms": 60000.0}))]
     d = _go("experience:gpu_wait:006ff733", db)
     assert ("No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it; "
-            "1 release row in the wait names no card, and one of them may have.") in d.plain
+            "1 release row in the wait names no usable card, and one of them may have.") in d.plain
 
 
 def test_a_wait_row_with_no_cards_says_so_and_reads_no_role_holders():
@@ -429,7 +429,7 @@ def test_a_wait_row_with_no_cards_says_so_and_reads_no_role_holders():
     db = gpu_db()
     db.rules[2] = ("FROM public.gpu_pool_events WHERE \"event_id\"", rows({**GPU_ROW, "cards": []}))
     d = _go("experience:gpu_wait:006ff733", db)
-    assert "This wait row names no card, so this card cannot say who held the GPU." in d.plain
+    assert "This wait row names no usable card, so this card cannot say who held the GPU." in d.plain
     assert not any("event = 'released'" in q for q in db.sql)
     assert not [h for h in d.trail if h.relation == "held the card"]
 
@@ -445,8 +445,17 @@ def test_a_wait_under_one_second_is_still_read():
     assert "No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it." in d.plain
 
 
-def test_the_unplaced_predicate_counts_every_shape_but_a_list_of_names():
+def test_the_unplaced_predicate_counts_every_shape_with_no_card_name():
     from orion.sky_trail.hops import _UNPLACED_CARDS
     for shape in ("IS NULL", "jsonb_typeof(cards::jsonb) <> 'array'", "jsonb_array_length(cards::jsonb) = 0",
-                  "jsonb_typeof(e) <> 'string'"):
+                  "NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(cards::jsonb) AS e WHERE jsonb_typeof(e) = 'string')"):
         assert shape in _UNPLACED_CARDS
+
+
+def test_a_wait_with_no_time_is_a_gap_not_a_1970_window():
+    db = gpu_db()
+    db.rules[0] = ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows({**GPU_EVENT, "at": None}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "the wait has no time, so its window is unknown and no holder was read" in d.gaps
+    assert "cannot say who held it" not in d.plain
+    assert not any("event = 'released'" in q for q in db.sql)

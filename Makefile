@@ -1,4 +1,4 @@
-.PHONY: check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch
+.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch
 
 SERVICE ?=
 ARGS ?=
@@ -42,6 +42,14 @@ test-hub:
 
 test-actions:
 	@./scripts/test_orion_actions.sh $(ARGS)
+
+# Read-only env parity gate: fails (exit 1) when a key this branch added or
+# changed in a services/*/.env_example is missing from or differs in the live
+# .env, or an in-scope key is missing. Prints key names only, never values.
+# Exit 2: the check could not run fully. Same check pr_draft_gate.py runs on
+# `gh pr create` when the diff touches an .env_example.
+env-check:
+	@python3 scripts/sync_local_env_from_example.py --check $(ARGS)
 
 # NOTE: CLAUDE.md §17 describes a `make agent-check` target chaining
 # check_env_template_parity.py, check_schema_registry.py, check_bus_channels.py,

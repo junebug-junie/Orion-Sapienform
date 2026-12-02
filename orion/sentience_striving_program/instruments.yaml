@@ -109,8 +109,8 @@ instruments:
     claims:
       - id: narrative_diversity
         question: >-
-          How many distinct reason_narrative SHAPES has the reducer emitted in the
-          last 7 days? A shape is the narrative with quoted ids, numbers and the
+          Has the reducer emitted between 4 and 20 distinct reason_narrative SHAPES
+          in the last 7 days? A shape is the narrative with quoted ids, numbers and the
           unread-source list masked, so a new loop id, a new bias value or a
           different set of unread sources is not a new kind of explanation.
           Retention is 168 h (SUBSTRATE_ATTENTION_SELF_MODEL_LOG_RETENTION_HOURS),
@@ -121,10 +121,10 @@ instruments:
           self_model_json->>'reason_narrative',
           'could not be read: [^)]*', 'could not be read: <sources>', 'g'),
           '''[^'']*''', '<id>', 'g'),
-          '[-+]?[0-9]+(\.[0-9]+)?', '#', 'g'))
+          '[-+]?[0-9]+(\.[0-9]+)?', '#', 'g')) BETWEEN 4 AND 20
           FROM substrate_attention_self_model
           WHERE created_at > now() - interval '7 days'
-        recorded: 9
+        recorded: true
         recorded_at: 2026-12-02
         blocks: O3
         note: >-
@@ -134,10 +134,14 @@ instruments:
           every tick catches nothing. The 9 shapes: no-winner x 4 causes (two
           with unread sources), bottom-up x 4 causes, top-down override. Per
           day it is 4-7 (2026-11-25..12-02): rare causes (bias_did_not_flip_winner,
-          unread sources) set the 7-day union, so the count moves when a rare
-          cause comes or goes. Any move, up or down, is a DRIFT on purpose: it
-          means "re-read the finding", not "regression". Raw-count history
-          follows (not comparable to 9).
+          unread sources) set the 7-day union; three of the 9 shapes appear on
+          2026-11-26 only, so an equality claim on 9 would read DRIFT the day that
+          date leaves the window. Orion's #4196 review caught this. So the claim is
+          a band, not a value: the masked 7-day count was 9 on 2026-12-02 and
+          the per-day count never fell below 4. Falling under 4 means the reducer is
+          back toward one fixed sentence (the 2026-08-20 failure); rising over 20
+          means the mask has leaked ids or numbers again (the raw count read 783).
+          Inside the band it holds. Raw-count history follows (not comparable).
           Was 5 when Objective 7 was closed on 2026-08-20 ("too template-thin for
           the legibility bar"). It moved to 16 and nothing noticed for 13 days.
           This claim is the reason this file exists.

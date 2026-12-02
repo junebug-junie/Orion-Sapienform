@@ -20,7 +20,9 @@
 
 ## Architecture touched
 
-- `orion/self_monitor` only (pure code), plus one CI path list. No service, bus, schema or env change.
+- `orion/self_monitor` (pure code), plus one CI path list.
+- One service: `services/orion-prediction/app/reachable.py` (Orion round 1). The forecast row now says which model's number it holds. It only reaches live rows after orion-prediction rebuilds from main once this PR merges (#4167).
+- No bus, schema or env change.
 
 ## Files changed
 
@@ -101,6 +103,10 @@ python -P -m orion.self_monitor.series_replay --days 7 --step-hours 6   (59,534 
 No image built. orion-prediction's reachable tests ran inside the existing orion-prediction-prediction image (pandas/scipy), worktree mounted read-only.
 ```
 
+Round 2 (Orion review, after merging origin/main):
+- `orion/self_monitor/tests` -> 173 passed. `services/orion-prediction tests/test_reachable.py` -> 35 passed (main's no-Hub arm merged in; the stamp line survives).
+- Guard check for #4128: with `feat/ask-claude-ask-memory`'s migration copied in, `test_stated_p_tables_have_adapters.py` fails and names `ask_claude_ask_log`. File removed after.
+
 ## Review findings fixed
 
 - Finding: if the old key fell below 10 graded bets before the new key reached 30, the faculty read "unknown" for days. This happens to any faculty with fewer than 30 bets a week.
@@ -122,7 +128,10 @@ No image built. orion-prediction's reachable tests ran inside the existing orion
 ## Restart required
 
 ```text
-No restart required for this PR to be correct. orion-durable-runs (self-monitor host) and orion-prediction (the served stamp) pick it up on their next normal rebuild from main. Until orion-prediction rebuilds, rows keep saying reachable_activity_logit and the p == p_state fallback masks them.
+Two rebuilds after merge (the agent that deploys does both):
+- orion-prediction: needed for the served stamp. Its container was rebuilt 2026-12-02 05:38Z from main, before this PR merged, so it does not have the stamp. Until it rebuilds, rows keep saying reachable_activity_logit and the p == p_state fallback masks them. Live check after the rebuild: #4167.
+- orion-durable-runs (self-monitor host): picks up the series break and the juniper.reachable faculty.
+Neither restart is needed for correctness: the self-monitor is right with or without the stamp.
 ```
 
 ## Risks / concerns
@@ -133,10 +142,10 @@ No restart required for this PR to be correct. orion-durable-runs (self-monitor 
 - Severity: low
 - Concern: one old-key act opened after the switch (a deploy race) makes the whole window read as concurrent, so the bets blend again. The reason line says so.
 - Mitigation: visible in the reasons. A producer restart ends the old key.
-- UNVERIFIED: spec acceptance 6, the cut-over half. The replay now runs on live data and shows the blend and side-by-side paths on act.hub.retro_commentary.say, but no family has switched yet, so the hold-then-flip has only the unit test and the replay test. Re-run `python -P -m orion.self_monitor.series_replay` after #3953 Patch 1b ships.
-- UNVERIFIED: the served stamp on live rows (needs the orion-prediction rebuild after merge).
+- UNVERIFIED, waits on a deploy: the served stamp on live rows. Needs the orion-prediction rebuild after merge. The deploying agent runs the census in #4167.
+- UNVERIFIED, waits on a deploy and then a person: spec acceptance 6, the cut-over half. No family has switched yet, so the hold-then-flip has only the unit test and the replay test. Nothing runs `series_replay` on a schedule (not CI, not cron). The agent that deploys #3953 Patch 1b must run it, then again once the new key has about 30 graded answers. Steps in #4168.
 - Severity: low. Concern: while #4098 is open, the cue prints the retro commentary number mixed from two bets ("works 15%"). Mitigation: #4098 commented with the live numbers; it should land next.
-- Issues opened: #4098, #4128 (ask_claude_ask_log exists live with no code on main, needs-juniper), #4129 (stated-p tripwire is name-based and repo-only), #4130 (reachable settles on any non-Orion user session), #4132 (verdict() grades hours the activity model did not run). Issues closed: none.
+- Issues opened: #4098, #4128 (ask_claude_ask_log exists live with no code on main, needs-juniper), #4129 (stated-p tripwire is name-based and repo-only), #4130 (reachable settles on any non-Orion user session), #4132 (verdict() grades hours the activity model did not run). #4167 (verify live: served stamp after the orion-prediction rebuild), #4168 (verify live: series cut-over after #3953 Patch 1b). Issues closed: none (#4128 was closed by Juniper's drop of the empty table).
 
 ## PR link
 

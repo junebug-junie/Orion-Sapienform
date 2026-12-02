@@ -1149,9 +1149,10 @@ class SessionRoundupLoop:
                 tids = sorted(t for t, r in pointers.items() if r == rid)
                 logger.warning("session_roundup_carry_unreadable roundup=%s from=%s err=%s threads=%s", roundup_id,
                                rid, err, ",".join(tids))
-                self.carry_unreadable = (self.carry_unreadable + [{
-                    "at": self._clock().isoformat(), "roundup": roundup_id, "from": rid, "err": err,
-                    "threads": tids}])[-20:]
+                if not any(u["from"] == rid for u in self.carry_unreadable):   # once per lost run, not per round
+                    self.carry_unreadable = (self.carry_unreadable + [{
+                        "at": self._clock().isoformat(), "roundup": roundup_id, "from": rid, "err": err,
+                        "threads": tids}])[-20:]
                 continue
             out.append((rid, text, {t for t, r in pointers.items() if r == rid}))
         return out
@@ -1176,8 +1177,9 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001
             logger.warning("session_roundup_recon_failed err=%s", type(exc).__name__)
             return None
+        # A lost carry is news for as long as its pointer could have been used (the carry's own 24 h clock).
         unreadable = [u for u in self.carry_unreadable
-                      if (now - datetime.fromisoformat(u["at"])).total_seconds() <= RECON_LOOKBACK_HOURS * 3600]
+                      if (now - datetime.fromisoformat(u["at"])).total_seconds() <= core.CARRY_MAX_AGE_SEC]
         report["alert"] = bool(report["alert"] or unreadable)
         report["counts"] = {**report["counts"], "carry_unreadable": len(unreadable)}
         self.last_recon = {"at": now.isoformat(), "alert": report["alert"], "counts": report["counts"],

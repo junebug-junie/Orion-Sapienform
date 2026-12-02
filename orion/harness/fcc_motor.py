@@ -744,9 +744,12 @@ def _maybe_render_mcp_config(
     reading_binding=None,
     reading_only=False,
     warm_binding_files: Optional[Tuple[Path, Path]] = None,
+    github_read_only: bool = False,
 ) -> Optional[Path]:
     """``warm_binding_files`` = (reading, introspect) files a warm slot rewrites per
-    turn; the reading/introspect servers then follow whichever turn is bound."""
+    turn; the reading/introspect servers then follow whichever turn is bound.
+    ``github_read_only`` (session round-up turns): the GitHub MCP server runs read-only whatever
+    ~/.fcc/.env says, so no GitHub write goes around the Bash hook."""
     from orion.fcc.mcp_config import render_mcp_config
     from orion.introspect.binding import introspect_binding_for_turn, introspect_enabled, outward_tools_attached
 
@@ -755,6 +758,8 @@ def _maybe_render_mcp_config(
     if not _env_truthy("HARNESS_FCC_MCP_ENABLED"):
         return None
     env = load_fcc_env(expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env")))
+    if github_read_only:
+        env = {**env, "GITHUB_READ_ONLY": "1"}
     include_aitown = _env_truthy("HARNESS_AITOWN_ENABLED")
     include_context_mode = _env_truthy("HARNESS_FCC_CONTEXT_MODE_ENABLED")
     if _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
@@ -1351,6 +1356,7 @@ async def run_fcc_turn(
             correlation_id=correlation_id,
             **({"reading_binding": reading_binding, "reading_only": reading_only}
                if reading_binding is not None or reading_only else {}),
+            **({"github_read_only": True} if gh_read_only else {}),
         )
     except McpPreflightError as exc:
         yield {"type": "error", "error": str(exc), "error_code": exc.error_code}
@@ -1536,6 +1542,7 @@ async def _resume_held_final(
             resume_mcp = _maybe_render_mcp_config(
                 correlation_id=correlation_id,
                 **({"reading_binding": reading_binding} if reading_binding is not None else {}),
+                **({"github_read_only": True} if gh_read_only else {}),
             )
     except Exception:  # noqa: BLE001 -- McpPreflightError included: keep the original answer
         logger.warning("fcc_resume_mcp_failed corr=%s reason=%s", correlation_id, reason, exc_info=True)

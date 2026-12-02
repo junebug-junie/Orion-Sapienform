@@ -88,6 +88,7 @@ def test_uncovered_typing_log_is_not_read_as_not_typing():
     gap = [(T0 - timedelta(days=1), origin - timedelta(hours=6))]
     down = R.forecast(msgs, origin, typed, gap)
     assert not down["typing_log_covered"] and down["p"] == down["p_state"]
+    assert covered["activity_ran"] and not down.get("activity_ran")
 
 
 def test_hours_before_the_log_existed_are_left_out_of_training():
@@ -483,6 +484,25 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     assert row["p_no_hub"] is not None and row["fit"]["hub_window"] == R.HUB_WINDOW
     live = rc.live(o + timedelta(hours=1, minutes=12))
     assert live["current"]["served_p"] > 0 and live["grade"]["all"]["vs_baseline"] is None
+
+
+def test_tick_stamps_the_model_whose_p_the_row_holds(monkeypatch):
+    # Orion's review of #4100: when the activity model did not run, p is the state model's, and the row
+    # must say so in served (the self-monitor grades only activity-model hours, by that field).
+    o = datetime(2026, 11, 10, 3, 0, tzinfo=timezone.utc)
+    msgs = _bursty(40)
+    ran = _Store(msgs)
+    R.Reachable(ran).tick(o + timedelta(minutes=2))
+    (row,) = ran.rows.values()
+    assert row["served"] == R.MODEL and row["p"] != row["p_state"]
+    monkeypatch.setattr(R, "fit_logit", lambda *a, **k: None)
+    failed = _Store(msgs)
+    R.Reachable(failed).tick(o + timedelta(minutes=2))
+    (row,) = failed.rows.values()
+    assert row["served"] == R.STATE_MODEL and R.served_p(row, row["served"]) == row["p_state"]
+    empty = _Store([])
+    R.Reachable(empty).tick(o + timedelta(minutes=2))
+    assert next(iter(empty.rows.values()))["served"] == R.STATE_MODEL
 
 
 def test_gap_se_is_direct_not_capped_and_matches_paired_win_p():

@@ -338,6 +338,7 @@ class AdmissionRuntime:
                                                DREAM_CARRY_DEFAULT_CHILD_WINDOW_SEC)),
                 child_retry_gap_sec=float(getattr(settings, "dream_carry_child_retry_gap_sec",
                                                   DREAM_CARRY_DEFAULT_CHILD_RETRY_GAP_SEC)),
+                **self._carry_now_deps(),
             ), admission_deps, runner._checkpointer),
         }
         # Back-compat alias used by older tests that reach for `.graph`.
@@ -448,6 +449,30 @@ class AdmissionRuntime:
             judge=self._dream_day_judge(runner)
             if getattr(self.settings, "dream_day_grounding_gate_enabled", True) else None,
         )
+
+    def _carry_now_deps(self) -> dict:
+        """dream.carry reads Orion's now (#3972): the same read/close the day dream uses (app/dream_day_store.py),
+        stored under reader_run_ref ``dream_carry:<run_id>``. DREAM_CARRY_NOW_ENABLED=false: neither."""
+        if not getattr(self.settings, "dream_carry_now_enabled", True):
+            return {}
+        from app import dream_day_store as store
+        from app.dream_carry_graph import NOW_LOOKBACK, now_run_ref
+
+        async def read_now(run_id: str):
+            # An explicit since= read: it never moves the dream organ's cursor, which dream.day reads from. since is
+            # the later of 24 h ago and the dream organ's newest closed read (a carry's or the day dream's), so a carry
+            # does not repeat what the last dream reader already saw.
+            since = self.now() - NOW_LOOKBACK
+            try:
+                last = await store.last_dream_read(self.pool)
+            except Exception:  # noqa: BLE001 -- no previous read known: the 24 h window
+                last = None
+            if last is not None and last > since:
+                since = last
+            return await store.read_now(run_id, run_ref=now_run_ref(run_id), since=since)
+
+        return {"read_now": read_now,
+                "close_now": lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref)}
 
     def _dream_day_judge(self, runner):
         """The grounding gate's model call: the local route the run holds (DREAM_DAY_ROUTE), tool-free, JSON only,

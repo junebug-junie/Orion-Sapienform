@@ -39,8 +39,7 @@ def test_experiment_tables_are_revoked_and_never_granted_whole():
 
 
 def test_views_leave_the_arm_out():
-    for name in ("prediction_intervention", "substrate_world_action_episodes", "personality_evidence",
-                 "attention_loop_outcome", "dream_day"):
+    for name in ("personality_evidence", "attention_loop_outcome", "dream_day"):
         cols = [c.strip() for c in _view(name).split(",")]
         assert "arm" not in cols and "*" not in cols, name
         assert f"GRANT SELECT ON orion_scope.{name} TO orion_readonly;" in BODY
@@ -48,8 +47,10 @@ def test_views_leave_the_arm_out():
     assert "material" not in _view("dream_day")
     assert "meta - 'arm' AS meta" in _view("personality_evidence")
     assert "features_at_close - 'arm' AS features_at_close" in _view("attention_loop_outcome")
-    for col in ("eligibility", "expected_effect", "settlement", "outcome"):
-        assert f"{col} - 'arm' AS {col}" in _view("substrate_world_action_episodes")
+    # A view without arm still leaked it (settlement_state); these two get no view at all.
+    for name in ("prediction_intervention", "substrate_world_action_episodes"):
+        assert f"DROP VIEW IF EXISTS orion_scope.{name};" in BODY
+        assert f"VIEW orion_scope.{name} AS" not in BODY
 
 
 def test_gate_reads_every_grant_in_the_file():

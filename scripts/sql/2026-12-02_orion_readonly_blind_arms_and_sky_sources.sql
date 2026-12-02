@@ -11,10 +11,11 @@
 --
 -- BLIND (checked live 2026-12-02 as postgres):
 --   dream_hypothesis (arm, ref_a, ref_b), dream_cycle (cycle_json)  t -> REVOKE. Re-pins the 11-18 file.
---   prediction_intervention.arm                                     t -> REVOKE; view without arm.
---   substrate_world_action_episodes.arm                             t -> REVOKE; view without arm (and without a
---       top-level "arm" key in its jsonb columns). services/orion-sql-db/manual_migration_world_action_episodes_v1.sql:36
---       granted this table; that grant must not be re-run while this file is in force.
+--   prediction_intervention.arm                                     t -> REVOKE, no view.
+--   substrate_world_action_episodes.arm                             t -> REVOKE, no view. A view without arm still
+--       gave it away: settlement_state is NULL on all 17 control rows and 'expired' on all 14 treated rows (code review,
+--       live 2026-12-02). Neither table is an Inner Sky source, so Orion loses no sky row.
+--       services/orion-sql-db/manual_migration_world_action_episodes_v1.sql granted this table; that grant is removed.
 --   curiosity_offer_decisions, substrate_signal_control_cells       f -> pinned with a no-op REVOKE.
 --
 -- SKY SOURCE ROWS (#4123). Tables named in temporal_self_event.source_table that orion_readonly could not read.
@@ -27,8 +28,8 @@
 -- The vision tables are in that list: this is Juniper's answer to #3390 for the ones the sky names.
 --
 -- WHAT THIS DOES NOT COVER. A column can still give the arm away by proxy (#4039 found one in substrate_action_outcomes).
--- No proxy search was done for prediction_intervention or substrate_world_action_episodes. Nested "arm" keys deeper
--- than the top level of a jsonb column are not stripped.
+-- attention_loop_outcome: only treated cooling acts produce a loop outcome, so the 8 rows tell Orion an act ran (the
+-- same nominal mask as #4039). Nested "arm" keys deeper than the top level of a jsonb column are not stripped.
 --
 -- Not a migration: GRANT / REVOKE / CREATE VIEW are not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
 --
@@ -50,13 +51,9 @@ REVOKE ALL ON public.substrate_world_action_episodes FROM orion_readonly;
 REVOKE ALL ON public.curiosity_offer_decisions FROM orion_readonly;
 REVOKE ALL ON public.substrate_signal_control_cells FROM orion_readonly;
 
-CREATE OR REPLACE VIEW orion_scope.prediction_intervention AS
-SELECT intervention_id, action, started_at, ended_at, experiment_id, source, notes, created_at
-FROM public.prediction_intervention;
-
-CREATE OR REPLACE VIEW orion_scope.substrate_world_action_episodes AS
-SELECT episode_id, template, dispatch_kind, target_id, decided_at, open_loop_id, broadcast_log_id, node_id, proposal_id, decision_id, dispatch_frame_id, eligibility - 'arm' AS eligibility, expected_effect - 'arm' AS expected_effect, shed_id, settlement_state, settlement - 'arm' AS settlement, scoring_due_at, scored_at, outcome - 'arm' AS outcome, loop_outcome_id, created_at, updated_at
-FROM public.substrate_world_action_episodes;
+-- A first apply on 2026-12-02 made views of these two; settlement_state leaked the arm through one. Gone.
+DROP VIEW IF EXISTS orion_scope.prediction_intervention;
+DROP VIEW IF EXISTS orion_scope.substrate_world_action_episodes;
 
 -- Sky source tables with an arm inside: readable only through a view.
 REVOKE ALL ON public.personality_evidence FROM orion_readonly;
@@ -75,8 +72,6 @@ CREATE OR REPLACE VIEW orion_scope.dream_day AS
 SELECT day, run_id, status, produced, note, memories_written, memory_ids, items_dropped, refs_dropped, memories_rejected, plan_rejected, kept, dropped, new, plan, day_text, day_refs, read, now_shown_id, turn_correlation_id, created_at, memories_unsupported, memories_unjudged, grounding
 FROM public.dream_day;
 
-GRANT SELECT ON orion_scope.prediction_intervention TO orion_readonly;
-GRANT SELECT ON orion_scope.substrate_world_action_episodes TO orion_readonly;
 GRANT SELECT ON orion_scope.personality_evidence TO orion_readonly;
 GRANT SELECT ON orion_scope.attention_loop_outcome TO orion_readonly;
 GRANT SELECT ON orion_scope.dream_day TO orion_readonly;
@@ -102,7 +97,6 @@ COMMIT;
 --     public.attention_salience_trace, public.curiosity_run_outcomes, public.memory_consolidation_windows,
 --     public.reverie_visual_attempt, public.orion_day_letter, public.vision_presence_transition,
 --     public.vision_motion_story, public.vision_office_session, public.vision_handoff_street_outbox FROM orion_readonly;
---   DROP VIEW orion_scope.prediction_intervention, orion_scope.substrate_world_action_episodes,
---     orion_scope.personality_evidence, orion_scope.attention_loop_outcome, orion_scope.dream_day;
+--   DROP VIEW orion_scope.personality_evidence, orion_scope.attention_loop_outcome, orion_scope.dream_day;
 --
 -- Verify: python3 scripts/check_orion_readonly_blind_live.py   (exit 0)

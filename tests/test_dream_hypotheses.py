@@ -176,16 +176,29 @@ def test_release_unclaims_only_that_run():
     asyncio.run(dh.release_hypotheses_for_run(None, run_id="run1"))  # silent
 
 
-def test_the_experiment_restart_gates_both_the_offer_and_the_score():
-    """#4085: hypotheses made while Orion could read their arm are never offered and never scored."""
+def test_the_experiment_restart_gates_the_offer():
+    """#4085: hypotheses made while Orion could read their arm are never offered again."""
     assert dh.RESTARTED_AT.tzinfo is not None
-    since = f"created_at >= TIMESTAMPTZ '{dh.RESTARTED_AT.isoformat()}'"
-    assert since in dh.TAKE_FOR_OFFER_SQL
-    assert since in dh.OFFERED_SQL
-    assert dh.OFFERED_SQL.startswith("SELECT hypothesis_id, arm FROM dream_hypothesis WHERE offered_at IS NOT NULL")
+    assert f"created_at >= TIMESTAMPTZ '{dh.RESTARTED_AT.isoformat()}'" in dh.TAKE_FOR_OFFER_SQL
+    assert dh.OFFERED_SQL == "SELECT hypothesis_id, arm, created_at FROM dream_hypothesis WHERE offered_at IS NOT NULL"
 
 
-def test_scorecard_callers_use_the_restart_filtered_sql():
+def test_the_score_counts_only_hypotheses_made_after_the_restart():
+    old = (dh.RESTARTED_AT.replace(day=1)).isoformat()
+    new = dh.RESTARTED_AT.replace(hour=23).isoformat()
+    offered = [{"hypothesis_id": "h-old", "arm": "dream", "created_at": old},
+               {"hypothesis_id": "h-new", "arm": "control", "created_at": new}]
+    priors = [{"prior_id": "p1", "formed_from": f"{FORMED_FROM_PREFIX}h-old", "status": "supported", "times_tested": 2},
+              {"prior_id": "p2", "formed_from": f"{FORMED_FROM_PREFIX}h-new", "status": "open", "times_tested": 0},
+              {"prior_id": "p3", "formed_from": f"{FORMED_FROM_PREFIX}h-gone", "status": "open", "times_tested": 0}]
+    card = score_hypotheses(offered, priors).as_dict()
+    assert card["arms"]["dream"]["offered"] == 0 and card["arms"]["control"]["offered"] == 1
+    assert card["arms"]["control"]["adopted"] == 1
+    assert card["pre_restart_priors"] == 1 and card["unmatched_priors"] == 1
+    assert card["restarted_at"] == dh.RESTARTED_AT.isoformat()
+
+
+def test_scorecard_callers_use_the_shared_sql():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]

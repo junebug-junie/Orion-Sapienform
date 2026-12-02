@@ -29,11 +29,12 @@ SELECT c.table_schema || '.' || c.table_name || '.' || c.column_name
  WHERE c.table_schema IN ('public', 'orion_scope')
    AND (c.column_name IN ('arm', 'arm_propensities', 'value_arm_propensity', 'cycle_json')
         OR (c.table_name = 'dream_hypothesis' AND c.column_name IN ('ref_a', 'ref_b'))
-        OR (c.table_name = 'dream_day' AND c.column_name = 'material'))
+        OR (c.table_name = 'dream_day' AND c.column_name = 'material')
+        OR (c.table_name = 'substrate_world_action_episodes' AND c.column_name = 'settlement_state'))
    AND has_column_privilege('orion_readonly', format('%I.%I', c.table_schema, c.table_name), c.column_name, 'SELECT')
  ORDER BY 1
 """
-DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace = 'public'::regnamespace "
+DEFAULT_ACL_SQL = ("SELECT count(*) FROM pg_default_acl WHERE defaclnamespace IN (0, 'public'::regnamespace) "
                    "AND defaclacl::text LIKE '%orion_readonly=%'")
 
 

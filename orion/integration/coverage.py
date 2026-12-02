@@ -8,11 +8,11 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
 
 from __future__ import annotations
 
-from orion.schemas.temporal_self import SEED_CITE_MARK, sql_not_seed_cite
+from orion.schemas.temporal_self import SEED_CITE_MARK, sql_model_cite
 
 # A cite code wrote (citing_ref "...|seed:<ref>", reverie #4090) is not a reader's use: the metric, the cites-made
 # count and the reads split count the readers' own cites only. Code cites get their own line (VIA_SEED_SQL).
-_MODEL_CITE = sql_not_seed_cite("u.citing_ref")
+_MODEL_CITE = sql_model_cite("u.citing_ref")
 
 # Experiences recorded in the window (by when they happened), per source kind.
 RATE_KINDS_SQL = """

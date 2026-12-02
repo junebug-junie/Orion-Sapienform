@@ -2,6 +2,8 @@
 
 ## Summary
 
+Fixes #4114. Fixes #4116. Fixes #4118.
+
 - The reverie now read (`GET /temporal-self/now?organ=reverie`) now holds the seed's refs (`held=`, the exact-id match the server already has from #3783). Rows about the seed's material rank first and come back marked.
 - Code (`check_question`) cites a shown row the server matched to a ref the ACCEPTED question names. Model-named cites still count only when shown. No accepted question, no seed-grounded cite. Cap stays 3.
 - The rendered now marks matched lines `(about: <ref>)`, and the prompt says what that mark means.
@@ -99,6 +101,22 @@ experience_use rows with citing_organ='reverie' for memory_episode:/dream_day:/f
 ```
 
 ## Review findings fixed
+
+Orion's round 2 (thread 2f12a9e3ecc7), commits 8f6208603 and the follow-up:
+
+- Finding: the 3-slot cap dropped a cite the model named in favour of a code cite, silently.
+  - Fix: the model's cites first, code's fill what is left; a dropped code cite is logged `reverie_seed_cites_capped`.
+  - Evidence: `test_the_models_cites_come_first_and_code_cites_fill_what_is_left`.
+- Finding: the sky trail, dig organs and Inner Sky would show a code cite as reverie's own.
+  - Fix: one mark and helpers in `orion/schemas/temporal_self.py` (`SEED_CITE_MARK`, `CODE_CITE_MARKS`, `split_citing_ref`, `sql_model_cite`); every reader splits "via seed"; the coverage rate, cites-made and reads split count model cites only, with a separate via-seed line (Fixes #4118). Prime hunger ignores code cites (Fixes #4114).
+  - Evidence: tests in `orion/sky_trail/tests/test_resolve.py`, `orion/dig/tests/test_organs.py`, `services/orion-hub/tests/test_inner_sky_routes.py`, `inner-sky-core.test.js`, `tests/test_report_integration_coverage.py`, and real-Postgres `services/orion-durable-runs/tests/test_seed_cites_postgres.py`.
+- Finding: an import fault in the image looked like "the now is unavailable".
+  - Fix: the read path no longer imports `orion.temporal_self.now` (`NOW_MAX_HELD_REFS` moved to the schema); an ImportError reads `import_error:<module>` at warning; `reverie_now` logs `held=off|n about_seed=n`.
+  - Evidence: `test_the_held_now_read_does_not_import_the_servers_now_module`, `test_an_import_failure_reads_as_import_error_not_as_the_server`.
+- Finding: the Postgres guards were string checks.
+  - Fix: real-Postgres tests assert the consequence (act stays open; surprise stays in hunger; held rows by each id column, Fixes #4116); both guards were removed by hand and the tests failed (mutants killed).
+- Finding (review subagent): the Inner Sky page would break on a cached older core script; #4097 composes only if both filters survive its merge.
+  - Fix: script tags bumped to v=3 (test pins it); `CODE_CITE_MARKS` is where #4097's "|arc:" mark goes, so one helper excludes both.
 
 Orion's first review (thread 2f12a9e3ecc7), round 2 commit:
 

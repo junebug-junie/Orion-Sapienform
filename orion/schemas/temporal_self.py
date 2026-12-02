@@ -589,9 +589,19 @@ def split_citing_ref(citing_ref: str) -> tuple[str, str | None]:
     return (run_ref, seed or None) if sep else (run_ref, None)
 
 
+# Every mark of a code-expanded cite (one the reader's model did not name one by one). A new kind of code-written
+# cite (for example #4097's arc cites, "|arc:") adds its mark HERE, so every model-only reader below excludes it too.
+CODE_CITE_MARKS: tuple[str, ...] = (SEED_CITE_MARK,)
+
+
 def sql_not_seed_cite(column: str) -> str:
     """SQL condition: the experience_use row in ``column`` (its citing_ref) is not a code-written seed cite."""
     return f"position('{SEED_CITE_MARK}' IN {column}) = 0"
+
+
+def sql_model_cite(column: str) -> str:
+    """SQL condition: the citing_ref in ``column`` carries none of CODE_CITE_MARKS (the reader's model made the cite)."""
+    return " AND ".join(f"position('{m}' IN {column}) = 0" for m in CODE_CITE_MARKS)
 
 
 class TemporalNowItemV1(_Forbid):

@@ -174,7 +174,8 @@ function feedEvent(e) { feedAdd(`<span class="dot" style="background:${colorOf(e
 function feedCite(c) {
   // A seed cite (code-written, #4090) reads as code linking the experience, never as the organ's own use.
   const what = c.via === 'seed' ? esc(core.citeText(c)) : `<b>${esc(nice(c.by))}</b> used a ${esc(nice(c.from))} experience${c.label ? `: ${esc(c.label.slice(0, 90))}` : ''}`;
-  feedAdd(`<span class="dot" style="background:var(--gold)"></span><time>${hhmm(c.t)}</time><span class="what">${what}</span>`, 'bind', c.ref, core.citeText({ ...c, label: '' }));
+  const title = c.via === 'seed' ? core.citeText({ ...c, label: '' }) : `${nice(c.by)} used a ${nice(c.from)} experience`;
+  feedAdd(`<span class="dot" style="background:var(--gold)"></span><time>${hhmm(c.t)}</time><span class="what">${what}</span>`, 'bind', c.ref, title);
 }
 const feedPick = (ev) => { const li = ev.target.closest('li[data-ref]'); if (li) openCard(li.dataset.ref, li.dataset.title); };
 feedList.addEventListener('click', feedPick);

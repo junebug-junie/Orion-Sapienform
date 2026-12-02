@@ -10,18 +10,21 @@
 
 The write-time correction gate was closed: the last v3.5 eval (11-24) failed on this pair, so no corrections applied. v3.6 passes its eval.
 
-After Orion's second review the gate also checks the eval's answer limit (`summary.max_tokens`). The two recorded v3.6 passes were written before the eval stored its config, so they do not count. **After deploy the gate stays closed (`eval_gate:eval_config_mismatch`), the same as live today.** It opens only when someone records a new v3.6 eval at 300 tokens. That step waits on Juniper's answer on #4147 (write-time apply with no per-pair review).
+After Orion's second review the gate also checks the eval's answer limit (`summary.max_tokens`). The two recorded v3.6 passes were written before the eval stored its config, so they do not count. **After deploy the gate stays closed (`eval_gate:eval_config_mismatch`), the same as live today.** It opens only when someone records a new v3.6 eval at 300 tokens.
 
-| | v3.5 (11-24, run 739dd259) | v3.6 (12-01, run 0f9f5c5e) |
-|---|---|---|
-| passed | no | **yes** |
-| false acts | 1 | **0** |
-| hard-negative false acts | 1 | **0** |
-| precision | 0.96 | 1.00 |
-| recall | 0.706 | 0.706 |
-| answer errors | 0 | 0 |
+After Orion's third review there is also an apply-only switch, `MEMORY_SUPERSEDE_APPLY`, **off by default**. With it off, the check still runs and proposes (audit rows, held links), but nothing is applied, and every plan says `apply_switch_off:MEMORY_SUPERSEDE_APPLY`. Turning it on is Juniper's yes on #4147 (write-time apply with no per-pair review). Both the gate and the switch must be open before anything applies.
 
-The fix costs no recall: the same real corrections act as before.
+| | v3.5 (11-24, run 739dd259) | v3.6 at 200 tokens (run 0f9f5c5e) | v3.6 at 300 tokens (run b434a2c4) |
+|---|---|---|---|
+| passed | no | **yes** | **yes** |
+| false acts | 1 | **0** | **0** |
+| hard-negative false acts | 1 | **0** | **0** |
+| precision | 0.96 | 1.00 | 1.00 |
+| recall (pooled) | 0.706 | 0.706 | **0.647** |
+| real labelled positives acted | 0 of 10 | 0 of 10 | 0 of 10 |
+| answer errors | 0 | 0 | 0 |
+
+At the 300-token limit production uses, recall is 0.647 (update positives 6 of 8 instead of 8 of 8). All of the recall is synthetic: in every v3 eval (v3.1 to v3.6) the real labelled positives acted 0 of 10 (#4151). The eval now prints and stores real recall as its own number.
 
 ## Current architecture
 
@@ -45,6 +48,12 @@ Orion round 2:
 - `orion/memory/episode/supersede.py`: `CHECK_MAX_TOKENS = 300`, shared by all callers; `eval_gate` matches it against the eval row's `summary.max_tokens`.
 - `orion/memory/episode/supersede_eval.py`: `MIN_RECALL = 0.5` floor in `passed` (recorded v3 passes: 0.60 to 0.71).
 - `scripts/memory_supersede_eval.py`: the eval row stores its config (max_tokens, vote temperature, min confidence, repeats, set, timeout).
+Orion round 3:
+
+- `services/orion-durable-runs` (`settings.py`, `.env_example`, `docker-compose.yml`, `app/admission_runtime.py`): `MEMORY_SUPERSEDE_APPLY`, default false, passed to the plan as `apply_switch`.
+- `orion/memory/episode/supersede.py`: `apply_switch` on `plan_for_new_rows`; off adds `apply_switch_off:<name>` to `refused_because`.
+- `orion/memory/episode/supersede_eval.py`, `scripts/memory_supersede_eval.py`: `real_tp`, `real_positive_items`, `real_recall` on the score; the run prints a "real positives acted" line.
+- Tests: `test_the_apply_switch_off_proposes_but_holds`, `services/orion-durable-runs/tests/test_supersede_apply_switch.py`, `test_real_positives_are_scored_on_their_own`.
 - `scripts/memory_supersede_pass.py`: `dry-run --new-since/--new-until` (only rows written in the window are the newer side) and an exclusive lock on `--dir`.
 
 ## Schema / bus / API changes
@@ -57,13 +66,15 @@ Orion round 2:
 
 ## Env/config changes
 
-- None. No `.env_example` changed.
+- Added `MEMORY_SUPERSEDE_APPLY=false` to `services/orion-durable-runs/.env_example`, `settings.py` (default false) and `docker-compose.yml` (default false).
+- Local `.env` synced: `sync_local_env_from_example.py --all-keys orion-durable-runs` added `MEMORY_SUPERSEDE_APPLY='false'`; `--check` exit 0 (ok for this HEAD).
+- Setting `MEMORY_SUPERSEDE_APPLY=true` in the live .env (then a rebuild of orion-durable-runs) is Juniper's call on #4147.
 
 ## Tests run
 
 ```text
 .venv/bin/python -m pytest orion/memory/episode/tests services/orion-durable-runs/tests/test_episode_distill_graph.py -q
-453 passed, 38 skipped (the 38 are Postgres tests; CI runs them)
+457 passed, 38 skipped (the 38 are Postgres tests; CI runs them), plus services/orion-durable-runs/tests/test_supersede_apply_switch.py
 ```
 
 ## Evals run

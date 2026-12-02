@@ -47,7 +47,7 @@ The page is read-only. The only writes are `~/.orion/dev-universe/snapshot.json`
 
 Anyone who can reach the server can read `/snapshot.json` and `/live.json`. No pairing is needed for those two; pairing guards only the terminal. Today that means every device on the tailnet, and every one of them is under Juniper's own login (checked 2026-12-02: 10 nodes, one login), plus Orion, which reads it on purpose. If a device that belongs to anyone else joins the tailnet, these two routes must move behind pairing first (#4199). The server enforces this at start: before it binds a non-loopback address it reads `tailscale status --json` and refuses to start when any peer belongs to another login, is shared in, or the list cannot be read. `--allow-foreign-peers` overrides. It checks once, at start; a device that joins later is caught at the next restart.
 
-`cost_estimate_usd` is Claude Code's own list-price estimate. It is not a bill, and it has not been checked against real billing (#4192 review, follow-up ticket).
+`cost_estimate_usd` is Claude Code's own list-price estimate. It is not a bill, and it has not been checked against real billing. A resumed, forked or compacted session starts from its parent's running total, so summing it across sessions counts the parent again: on 2026-12-02 at least $475.67 of a $4,723.90 sum was such double counting, in 5 sessions. Never sum it. The map says "includes the session it continues" on those sessions.
 
 Per session, the snapshot holds:
 

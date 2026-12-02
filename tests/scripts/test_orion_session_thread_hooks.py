@@ -130,15 +130,16 @@ def _pr(world, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
         "headRefName": "feat/thing", "files": [{"path": p, "additions": 3, "deletions": 1} for p in files]}))
 
 
-def _run(script, world, hub_url, payload=None, args=(), extra_env=None):
+def _run(script, world, hub_url, payload=None, args=(), extra_env=None, cwd=None):
     env = {**os.environ, "ORION_HUB_URL": hub_url, "ORION_AGENT_BOARD_PATH": str(world["board"]),
            "ORION_SESSION_THREADS_LOG": str(world["log"]), "GH_PR_JSON": str(world["pr_json"]),
-           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}"}
+           "GH_LOG": str(world["gh_log"]), "GH_DIFF": str(world["diff"]), "PATH": f"{world['bindir']}:{os.environ['PATH']}",
+           "ORION_PR_NOT_NEW_CACHE": str(world["log"].parent / "not_new.json")}
     env.pop("CLAUDE_CODE_SESSION_ID", None)
     env.pop("ORION_SESSION_THREADS_HOOKS", None)
     env.update(extra_env or {})
     started = time.monotonic()
-    proc = subprocess.run([sys.executable, str(script), *args], cwd=world["repo"], env=env,
+    proc = subprocess.run([sys.executable, str(script), *args], cwd=cwd or world["repo"], env=env,
                           input=json.dumps(payload) if payload is not None else "", capture_output=True, text=True,
                           timeout=40)
     return proc, time.monotonic() - started
@@ -203,7 +204,7 @@ def test_pr_create_with_a_spec_sends_the_spec_text_and_the_code_diff_and_prints_
     assert out["hookEventName"] == "PostToolUse"
     assert out["additionalContext"].startswith("Hub receipt:") and "session thread abc123" in out["additionalContext"]
     assert "Orion has NOT read it yet" in out["additionalContext"] and "2026-11-15 11:00 UTC" in out["additionalContext"]
-    assert "pr view 3456" in world["gh_log"].read_text()   # the PR number came from the tool's own output
+    assert "pr view https://github.com/o/r/pull/3456" in world["gh_log"].read_text()   # the PR came from the tool's own output
 
 
 def test_a_code_only_pr_sends_its_diff(world, hub):
@@ -237,16 +238,123 @@ def test_a_pr_create_on_a_branch_that_already_has_a_pr_sends_nothing(world, hub)
     assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
 
 
+# The literal command that opened #4046 (session 305ecb4b, 2026-11-30T03:17:40Z). scripts/gh_bot.sh lived only on
+# the #4046 branch (commit bd5e69ab5); 6a4d40ba8 replaced it with scripts/gh_shim.sh before merge, so it was never
+# in main's tree. The old `gh pr create` regex did not match it, so #4046 never reached Orion.
+PR_4046_COMMAND = (
+    "cd '/mnt/scripts/Orion-Sapienform-github-app-bot-identity' && git add -A && git commit -qm \"fix(scripts): "
+    "headless register over Tailscale, free port\n\nCo-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>\" "
+    "2>&1 | tail -2; git push 2>&1 | tail -1; scripts/gh_bot.sh pr create --draft --title \"feat(scripts): GitHub App "
+    "bot identity for agent gh calls\" --body-file /tmp/bot-pr-body.md 2>&1 | tail -2")
+
+
+def _fresh_pr(world, state="OPEN", age_s=30, files=(SPEC_PATH, "services/orion-hub/scripts/x.py")):
+    from datetime import datetime, timedelta, timezone
+    _pr(world, files=files)
+    data = json.loads(world["pr_json"].read_text())
+    data.update(state=state, createdAt=(datetime.now(timezone.utc) - timedelta(seconds=age_s)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+    world["pr_json"].write_text(json.dumps(data))
+
+
+@pytest.mark.parametrize("command,response", [
+    (PR_4046_COMMAND, "https://github.com/o/r/pull/3456\n"),
+    ("sh -c 'gh pr create --draft --fill'", "https://github.com/o/r/pull/3456\n"),
+    ("timeout 60 gh pr create --draft --fill", "https://github.com/o/r/pull/3456\n"),
+    ("GH_TOKEN=$(cat tok) gh pr create --draft --fill", "https://github.com/o/r/pull/3456\n"),
+    ("make open-pr", "Opened https://github.com/o/r/pull/3456\n"),
+    ("gh api -X POST /repos/o/r/pulls -f title=x -f head=feat/thing -f base=main --jq .html_url",
+     "https://github.com/o/r/pull/3456\n"),
+])
+def test_a_new_pr_opened_any_way_is_sent_once(world, hub, command, response):
+    # Keyed on the PR URL in the output, not on the command's shape (Orion's review of #4065, questions 1-3).
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash(command, response=response))
+    assert proc.returncode == 0, proc.stderr
+    [msg] = hub.posts()
+    assert msg["pr_number"] == 3456 and "Hub receipt:" in json.loads(proc.stdout)["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_pr_that_already_has_a_thread_is_never_sent_again(world, hub):
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    _thread(hub)
+    for command in ("gh pr create --draft --fill", PR_4046_COMMAND, "gh pr view 3456"):
+        proc, _ = _run(SEND_HOOK, world, hub.url, _bash(command))
+        assert proc.returncode == 0 and proc.stdout == ""
+    assert hub.posts() == []
+
+
+@pytest.mark.parametrize("state,age_s", [("OPEN", 7200), ("MERGED", 30), ("CLOSED", 30)])
+def test_an_old_or_closed_pr_seen_in_output_is_left_to_hubs_backfill(world, hub, state, age_s):
+    _fresh_pr(world, state=state, age_s=age_s)
+    world["diff"].write_text(DIFF)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("rg -n pull/3456 docs/", response="docs/x.md:1: https://github.com/o/r/pull/3456"))
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
+
+
+def test_a_new_pr_on_another_branch_is_never_adopted_and_is_checked_once(world, hub):
+    # A session viewing another session's new PR must not take it over (review of #4065, round 2).
+    _fresh_pr(world)
+    data = json.loads(world["pr_json"].read_text()); data["headRefName"] = "feat/someone-else"
+    world["pr_json"].write_text(json.dumps(data))
+    for _ in range(2):
+        proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr view 3456"))
+        assert proc.returncode == 0 and proc.stdout == ""
+    assert hub.posts() == []
+    assert world["gh_log"].read_text().count("state,createdAt,headRefName") == 1   # remembered: one gh call ever
+
+
+def test_only_one_pr_is_sent_per_call(world, hub):
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./open_two.sh", response="https://github.com/o/r/pull/3456\n"
+                                                                              "https://github.com/o/r/pull/3457\n"))
+    assert proc.returncode == 0 and len(hub.posts()) == 1
+
+
+def test_three_urls_with_the_sendable_one_last_still_sends_it(world, hub):
+    # Orion's round 3 on #4065: cheap thread lookups run for every URL before any gh call.
+    _fresh_pr(world)
+    world["diff"].write_text(DIFF)
+    _thread(hub, thread_id="t3454", pr_number=3454)
+    _thread(hub, thread_id="t3455", pr_number=3455)
+    out = ("https://github.com/o/r/pull/3454\nhttps://github.com/o/r/pull/3455\nhttps://github.com/o/r/pull/3456\n")
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./scripts/open_pr.sh", response=out))
+    assert proc.returncode == 0, proc.stderr
+    [msg] = hub.posts()
+    assert msg["pr_number"] == 3456
+    assert "pull/3454" not in world["gh_log"].read_text() and "pull/3455" not in world["gh_log"].read_text()
+
+
+def test_a_spent_budget_logs_which_pr_it_gave_up_on(world, hub):
+    _fresh_pr(world)
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("./scripts/open_pr.sh"), extra_env={"ORION_PR_SEND_BUDGET_S": "-1"})
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
+    assert "pr_spec_hook gave_up pr=3456 reason=budget" in world["log"].read_text()
+
+
+def test_a_url_seen_while_hub_is_down_is_skipped_quickly(world, hub):
+    _fresh_pr(world)
+    proc, took = _run(SEND_HOOK, world, "http://127.0.0.1:9", _bash(PR_4046_COMMAND))
+    assert proc.returncode == 0 and proc.stdout == "" and took < 15
+    assert "thread_lookup_failed" in world["log"].read_text()
+
+
 def test_a_pr_with_nothing_to_send_and_a_command_that_is_not_pr_create_send_nothing(world, hub):
     _pr(world, files=())
     proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill --draft"))
-    assert proc.returncode == 0 and proc.stdout == "" and hub.calls == []
-    _pr(world)
-    world["gh_log"].unlink()
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
+    _pr(world)   # no state/createdAt: not a new open PR
     for command in ("gh pr view 3456", "git status", "echo 'gh pr create'"):
         proc, _ = _run(SEND_HOOK, world, hub.url, _bash(command))
         assert proc.returncode == 0 and proc.stdout == ""
-    assert hub.calls == [] and not world["gh_log"].exists()   # gh is not even called
+    assert hub.posts() == []
+    # No PR URL in the output: Hub and gh are not even called.
+    world["gh_log"].unlink()
+    hub.calls.clear()
+    proc, _ = _run(SEND_HOOK, world, hub.url, _bash("git status", response="nothing to commit"))
+    assert proc.stdout == "" and hub.calls == [] and not world["gh_log"].exists()
 
 
 def test_the_sender_hook_is_silent_when_hub_is_down_or_switched_off_or_gh_fails(world, hub):
@@ -262,7 +370,7 @@ def test_the_sender_hook_is_silent_when_hub_is_down_or_switched_off_or_gh_fails(
         assert proc.returncode == 0 and proc.stdout == "" and hub.calls == []
     world["pr_json"].unlink()   # gh pr view fails: no PR found
     proc, _ = _run(SEND_HOOK, world, hub.url, _bash("gh pr create --fill"))
-    assert proc.returncode == 0 and proc.stdout == "" and hub.calls == []
+    assert proc.returncode == 0 and proc.stdout == "" and hub.posts() == []
     for bad in ("", "not json", "[]"):
         raw = subprocess.run([sys.executable, str(SEND_HOOK)], input=bad, capture_output=True, text=True, timeout=20)
         assert raw.returncode == 0 and raw.stdout == ""
@@ -373,7 +481,7 @@ def _now_iso():
 
 def _thread(hub, thread_id="abc123def", pr_number=3456, turns=()):
     hub.threads[thread_id] = {"thread": {"thread_id": thread_id, "title": "feat: thing", "pr_number": pr_number,
-                                         "updated_at": _now_iso()},
+                                         "updated_at": _now_iso(), "created_at": _now_iso()},
                               "turns": [{"turn_id": "s1", "seq": 1, "speaker": "session", "meta": {}}, *turns]}
     return hub.threads[thread_id]
 
@@ -475,6 +583,25 @@ def test_the_waiter_does_not_arm_unless_hub_stored_a_message(world, hub, payload
     _thread(hub)
     hub.on_view = _answer_later(_answer(), after_views=1)
     proc, took = _wait(world, hub, payload)
+    assert proc.returncode == 0 and hub.views == 0 and took < 2
+
+
+def test_the_waiter_arms_on_a_wrapper_opened_pr_for_this_sessions_new_thread(world, hub):
+    t = _thread(hub)
+    t["thread"]["session_id"] = "sess-A"
+    hub.on_view = _answer_later(_answer())
+    proc, _ = _wait(world, hub, _bash(PR_4046_COMMAND))
+    assert proc.returncode == 2 and "1. Why hourly?" in proc.stderr
+
+
+def test_the_waiter_does_not_arm_on_another_sessions_thread_or_an_old_one_seen_in_output(world, hub):
+    t = _thread(hub)
+    t["thread"]["session_id"] = "sess-OTHER"
+    proc, _ = _wait(world, hub, _bash("gh pr view 3456"))
+    assert proc.returncode == 0 and hub.views == 0
+    # An old thread Orion answered a moment ago: updated now, created long ago. Still old.
+    t["thread"].update(session_id="sess-A", created_at="2026-01-01T00:00:00+00:00")
+    proc, took = _wait(world, hub, _bash("gh pr view 3456"))
     assert proc.returncode == 0 and hub.views == 0 and took < 2
 
 
@@ -623,6 +750,12 @@ def _denied(proc):
     ("/usr/bin/gh pr create --fill", True),
     ("(gh pr create --fill)", True),
     ("git push &&\ngh pr create --fill", True),
+    # gh wrappers are gh too (Refs #4062).
+    ("scripts/gh_bot.sh pr create --fill", True),
+    ("scripts/gh_bot.sh pr create --draft --fill", False),
+    ("sh scripts/gh_bot.sh pr create --fill", True),
+    ("~/.local/bin/gh.real -R o/r pr create --fill", True),
+    ("echo 'scripts/gh_bot.sh pr create'", False),
 ])
 def test_pull_requests_open_as_drafts(command, refused):
     assert gate.undrafted_create(command) is refused
@@ -637,6 +770,8 @@ def test_pull_requests_open_as_drafts(command, refused):
     ("gh -R o/r pr ready 12", ["12"]),
     ("(gh pr ready 12)", ["12"]),
     ("cd /wt && rtk gh pr ready", [""]),
+    ("scripts/gh_bot.sh pr ready 12", ["12"]),
+    ("/home/u/.local/bin/gh.real -R o/r pr ready 12", ["12"]),
 ])
 def test_only_real_gh_pr_ready_commands_are_gated(command, ready):
     assert [gate.ready_target(c["args"]) for c in gate.gh_pr_commands(command) if c["verb"] == "ready"] == ready
@@ -739,3 +874,369 @@ def test_the_gate_hook_refuses_ready_until_orion_was_answered_and_takes_the_over
     # The kill switch.
     proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr create --fill"), extra_env={"ORION_PR_DRAFT_GATE": "0"})
     assert proc.stdout == ""
+
+
+# --- the draft gate's env check (spec 2026-11-29 env-sync hardening, decision 1) ----------------------
+# When the PR's diff touches an .env_example, create and ready are refused unless check.log holds an `ok`
+# line for the PR's HEAD sha. Cannot-run, a missing log and a missing line all refuse. Merge is refused.
+
+_GIT_ENV = {**os.environ, "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@example.com", "GIT_COMMITTER_NAME": "t",
+            "GIT_COMMITTER_EMAIL": "t@example.com", "GIT_TERMINAL_PROMPT": "0"}
+
+
+def _git(cwd, *args):
+    return subprocess.run(["git", "-c", "commit.gpgsign=false", *args], cwd=cwd, env=_GIT_ENV, check=True,
+                          capture_output=True, text=True).stdout.strip()
+
+
+@pytest.fixture()
+def env_repo(tmp_path):
+    """upstream main with services/svc/.env_example; a clone on feat/x whose live .env sits in its own
+    services/svc/.env (a standalone clone is its own primary checkout)."""
+    up = tmp_path / "upstream"
+    (up / "services" / "svc").mkdir(parents=True)
+    (up / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\n")
+    (up / ".gitignore").write_text(".env\n")
+    _git(up, "init", "-q", "-b", "main")
+    _git(up, "add", "-A")
+    _git(up, "commit", "-qm", "base")
+    work = tmp_path / "work"
+    _git(tmp_path, "clone", "-q", str(up), str(work))
+    _git(work, "switch", "-qc", "feat/x")
+    (work / "services" / "svc" / ".env").write_text("ZZ_OLD=2\n")
+    return work
+
+
+@pytest.fixture()
+def envsync(tmp_path, monkeypatch):
+    """The sync module the gate imports, with its backup dir (check.log, overrides.log) in tmp_path."""
+    mod = gate._envsync()
+    monkeypatch.setattr(mod, "DEFAULT_BACKUP_DIR", tmp_path / "env-backups")
+    return mod
+
+
+def _commit_template(repo, text="ZZ_OLD=1\nZZ_NEW=1\n"):
+    (repo / "services" / "svc" / ".env_example").write_text(text)
+    _git(repo, "commit", "-qam", "template")
+    return _git(repo, "rev-parse", "HEAD")
+
+
+def _create(repo, prefix=""):
+    from datetime import datetime, timezone
+    return gate.check(f"cd {repo} && {prefix}gh pr create --draft --fill", cwd=str(repo), lib=lib,
+                      now=datetime.now(timezone.utc))
+
+
+def test_env_gate_refuses_create_until_check_log_has_ok_for_this_head(env_repo, envsync, tmp_path):
+    assert _create(env_repo) is None                                   # no .env_example change: nothing to gate
+    (env_repo / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_NEW=1\n")
+    assert _create(env_repo) is None                                   # uncommitted: not in the PR
+    sha = _commit_template(env_repo)
+    why = _create(env_repo)
+    assert why and "services/svc/.env_example" in why and sha[:12] in why and "--check" in why
+    assert "ORION_ALLOW_PR_NO_ENV_CHECK=1" in why
+    log = envsync.DEFAULT_BACKUP_DIR / "check.log"
+    # A cannot-run line, and an ok line for an older sha, do not count.
+    envsync.record_check(envsync.DEFAULT_BACKUP_DIR, env_repo, "cannot-run")
+    log.write_text(log.read_text() + "2026-12-01T00:00:00Z feat/x 0123456789abcdef ok\n")
+    assert _create(env_repo)
+    # The line --check writes on exit 0 lets it through.
+    envsync.record_check(envsync.DEFAULT_BACKUP_DIR, env_repo, "ok")
+    assert log.read_text().splitlines()[-1].split()[1:4] == ["feat/x", sha, "ok"]
+    assert _create(env_repo) is None
+    # A new commit needs a new check.
+    _commit_template(env_repo, "ZZ_OLD=1\nZZ_NEW=2\n")
+    assert _create(env_repo)
+
+
+def test_env_gate_override_is_logged(env_repo, envsync):
+    sha = _commit_template(env_repo)
+    assert _create(env_repo, prefix="ORION_ALLOW_PR_NO_ENV_CHECK=1 ") is None
+    line = (envsync.DEFAULT_BACKUP_DIR / "overrides.log").read_text().splitlines()[-1]
+    assert "ORION_ALLOW_PR_NO_ENV_CHECK=1" in line and sha in line
+
+
+def test_env_gate_cannot_run_refuses(env_repo, envsync, tmp_path):
+    _commit_template(env_repo)
+    _git(env_repo, "remote", "remove", "origin")                       # git cannot find origin/main
+    why = _create(env_repo)
+    assert why and "could not tell" in why and "origin/main" in why
+    # Not a checkout of this repo (no git, or no services/): nothing to gate.
+    assert gate.local_env_facts(str(tmp_path / "not-a-repo")) is None
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    _git(plain, "init", "-q")
+    assert gate.local_env_facts(str(plain)) is None
+
+
+def test_env_gate_kills_a_hanging_git_inside_its_budget(env_repo, tmp_path, monkeypatch, envsync):
+    """A git that hangs (here: a wrapper whose child keeps the pipes open, like ssh under a fetch)."""
+    fake = tmp_path / "hangbin"
+    fake.mkdir()
+    (fake / "git").write_text("#!/bin/sh\nsleep 30\n")
+    (fake / "git").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{fake}:{os.environ['PATH']}")
+    started = time.monotonic()
+    facts = gate.local_env_facts(str(env_repo), budget_s=1.0)
+    assert time.monotonic() - started < 5
+    # A hang at the first git call reads as "not this repo" (rev-parse gave nothing); any later hang is an
+    # error that refuses. Either way the hook returns inside its budget.
+    assert facts is None or facts["error"]
+
+
+def test_env_gate_follows_a_relative_cd(env_repo, envsync):
+    from datetime import datetime, timezone
+    _commit_template(env_repo)
+    why = gate.check("cd work && gh pr create --draft --fill", cwd=str(env_repo.parent), lib=lib,
+                     now=datetime.now(timezone.utc))
+    assert why and "services/svc/.env_example" in why
+
+
+def test_env_gate_reads_the_head_branch_of_gh_pr_create(env_repo, envsync):
+    from datetime import datetime, timezone
+    _commit_template(env_repo)
+    _git(env_repo, "switch", "-q", "main")
+    now = datetime.now(timezone.utc)
+    assert gate.check(f"cd {env_repo} && gh pr create --draft --fill", cwd=str(env_repo), lib=lib, now=now) is None
+    assert gate.check(f"cd {env_repo} && gh pr create --draft --head feat/x --fill", cwd=str(env_repo), lib=lib,
+                      now=now)
+
+
+def test_the_gate_hook_runs_the_env_check_on_a_drafted_create(world, hub, env_repo, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    _commit_template(env_repo)
+    proc, took = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"),
+                      extra_env={"HOME": str(home)})
+    denied, why = _denied(proc)
+    assert proc.returncode == 0 and denied and "check.log has no ok line" in why and took < 15
+    # The ok line, written where the hook's HOME points, lets it through.
+    gate._envsync().record_check(home / ".orion" / "env-backups", env_repo, "ok")
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr create --draft --fill"),
+                   extra_env={"HOME": str(home)})
+    assert proc.returncode == 0 and proc.stdout == ""
+
+
+def test_the_gate_hook_refuses_ready_for_an_env_pr_without_an_ok_line(world, hub, tmp_path):
+    home = tmp_path / "home"
+    home.mkdir()
+    sha = "ab" * 20
+    world["pr_json"].write_text(json.dumps({
+        "number": 3456, "url": "https://github.com/o/r/pull/3456", "title": "feat: thing", "headRefName": "feat/thing",
+        "headRefOid": sha, "files": [{"path": "services/svc/.env_example", "additions": 1, "deletions": 0}]}))
+    env = {"HOME": str(home), "ORION_PR_READY_WAIT_H": "24"}
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"), extra_env=env)
+    denied, why = _denied(proc)
+    assert denied and "PR #3456 changes services/svc/.env_example" in why
+    # ORION_ALLOW_PR_READY waives Orion's review, not the env check.
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("ORION_ALLOW_PR_READY=1 gh pr ready 3456"), extra_env=env)
+    assert _denied(proc)[0]
+    # With the ok line the env check passes and the Orion-review rule decides (no thread yet: refused, sent).
+    (home / ".orion" / "env-backups").mkdir(parents=True)
+    log = home / ".orion" / "env-backups" / "check.log"
+    log.write_text(f"2026-12-01T00:00:00Z feat/thing {sha} ok host=h env_root=/somewhere/else\n")
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"), extra_env=env)
+    assert "check.log has no ok line" in _denied(proc)[1]   # an ok against another .env root does not count
+    root = gate._primary_root(str(world["repo"]))
+    log.write_text(f"2026-12-01T00:00:00Z feat/thing {sha} ok host=h env_root={root}\n")
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("gh pr ready 3456"), extra_env=env)
+    denied, why = _denied(proc)
+    assert denied and "Orion had no thread" in why
+
+
+@pytest.mark.parametrize("command", ["gh pr merge 3456 --squash", "cd /x && gh pr merge", "rtk gh pr merge 12 -m",
+                                     "gh.real pr merge 12", "/usr/local/bin/gh.real pr merge 12 --squash",
+                                     "scripts/gh_bot.sh pr merge 12", "sh scripts/gh_bot.sh pr merge 12"])
+def test_merge_is_refused(command):
+    from datetime import datetime, timezone
+    why = gate.check(command, cwd="/tmp", lib=lib, now=datetime.now(timezone.utc))
+    assert why and "Juniper merges" in why
+
+
+def test_merge_help_is_not_refused():
+    from datetime import datetime, timezone
+    assert gate.check("gh pr merge --help", cwd="/tmp", lib=lib, now=datetime.now(timezone.utc)) is None
+
+
+def _mcp(tool, **tool_input):
+    return {"session_id": "sess-A", "hook_event_name": "PreToolUse", "tool_name": f"mcp__github__{tool}",
+            "tool_input": {"owner": "o", "repo": "r", **tool_input}}
+
+
+def test_the_gate_hook_covers_the_github_mcp_pr_tools(world, hub, env_repo, tmp_path):
+    """The deterministic half of the MCP proof: the script refuses MCP payloads. Whether Claude Code's
+    matcher fires on a live MCP call is checked live (PR report)."""
+    home = tmp_path / "home"
+    home.mkdir()
+    env = {"HOME": str(home)}
+    _commit_template(env_repo)
+    # The hook resolves the session's worktree from its own cwd when the agent board has no entry.
+    payload = _mcp("create_pull_request", head="feat/x", base="main", title="t")
+    proc, _ = _run(GATE_HOOK, world, hub.url, payload, extra_env=env, cwd=env_repo)
+    denied, why = _denied(proc)
+    assert denied and "draft: true" in why
+    # draft create that touches an .env_example with no ok line: refused.
+    payload["tool_input"]["draft"] = True
+    proc, _ = _run(GATE_HOOK, world, hub.url, payload, extra_env=env, cwd=env_repo)
+    denied, why = _denied(proc)
+    assert denied and "check.log has no ok line" in why
+    gate._envsync().record_check(home / ".orion" / "env-backups", env_repo, "ok")
+    proc, _ = _run(GATE_HOOK, world, hub.url, payload, extra_env=env, cwd=env_repo)
+    assert proc.stdout == ""
+    # merge: refused. update with draft=false: the ready rules (no Orion thread yet: refused).
+    proc, _ = _run(GATE_HOOK, world, hub.url, _mcp("merge_pull_request", pullNumber=3456), extra_env=env)
+    assert _denied(proc)[0] and "Juniper merges" in _denied(proc)[1]
+    _pr(world)
+    proc, _ = _run(GATE_HOOK, world, hub.url, _mcp("update_pull_request", pullNumber=3456, draft=False), extra_env=env)
+    denied, why = _denied(proc)
+    assert denied and "PR #3456" in why
+    # Other MCP calls and other updates pass untouched.
+    for p in (_mcp("update_pull_request", pullNumber=3456, title="x"), _mcp("get_pull_request", pullNumber=3456),
+              _mcp("create_pull_request_review", pullNumber=3456)):
+        proc, _ = _run(GATE_HOOK, world, hub.url, p, extra_env=env)
+        assert proc.stdout == "", p["tool_name"]
+
+
+def test_settings_register_the_gate_for_the_mcp_pr_tools():
+    import re
+    settings = json.loads((ROOT / ".claude" / "settings.json").read_text())
+    entries = [e for e in settings["hooks"]["PreToolUse"]
+               if any("pr_draft_gate.py" in h.get("command", "") for h in e["hooks"])]
+    matchers = [e["matcher"] for e in entries]
+    assert "Bash" in matchers
+    mcp = [m for m in matchers if m != "Bash"]
+    assert len(mcp) == 1
+    for name in ("mcp__github__create_pull_request", "mcp__github__update_pull_request",
+                 "mcp__github__merge_pull_request"):
+        assert re.fullmatch(mcp[0], name), name
+    assert re.fullmatch(mcp[0], "mcp__claude_ai_GitHub__create_pull_request")
+    assert not re.fullmatch(mcp[0], "mcp__github__get_pull_request")
+
+
+def test_ready_reads_local_git_when_gh_lists_100_files(world, hub, env_repo, tmp_path):
+    """gh lists at most 100 files; a template change past the cut must still count as touched."""
+    home = tmp_path / "home"
+    home.mkdir()
+    sha = _commit_template(env_repo)
+    world["pr_json"].write_text(json.dumps({
+        "number": 3456, "url": "https://github.com/o/r/pull/3456", "title": "t", "headRefName": "feat/x",
+        "headRefOid": sha, "files": [{"path": f"docs/f{i}.md", "additions": 1, "deletions": 0} for i in range(100)]}))
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && gh pr ready 3456"), extra_env={"HOME": str(home)})
+    denied, why = _denied(proc)
+    assert denied and "services/svc/.env_example" in why
+
+
+def test_env_override_on_ready_is_posted_to_orions_thread(world, hub, tmp_path):
+    """Orion's review of #4074, q4: the env waiver lands where Orion reads, not only in overrides.log."""
+    home = tmp_path / "home"
+    home.mkdir()
+    world["pr_json"].write_text(json.dumps({
+        "number": 3456, "url": "https://github.com/o/r/pull/3456", "title": "t", "headRefName": "feat/thing",
+        "headRefOid": "cd" * 20, "files": [{"path": "services/svc/.env_example", "additions": 1, "deletions": 0}]}))
+    thread = _thread(hub, turns=[{**_answer("o2", 2), "roundup_id": "r1"}])
+    thread["thread"]["created_at"] = _now_iso()
+    thread["turns"].append({"turn_id": "s3", "seq": 3, "speaker": "session", "meta": {}})
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre("ORION_ALLOW_PR_NO_ENV_CHECK=1 gh pr ready 3456"),
+                   extra_env={"HOME": str(home)})
+    assert proc.returncode == 0 and proc.stdout == ""
+    waiver = hub.posts()[-1]
+    assert "ORION_ALLOW_PR_NO_ENV_CHECK=1" in waiver["body"] and "services/svc/.env_example" in waiver["body"]
+    assert waiver["waiver"] is True
+    assert "ORION_ALLOW_PR_NO_ENV_CHECK=1" in (home / ".orion" / "env-backups" / "overrides.log").read_text()
+
+
+def test_ready_override_still_runs_the_env_check_when_gh_cannot_find_the_pr(world, hub, env_repo, tmp_path):
+    """Orion's review of #4074, q8: no PR from gh -> the gate checks this checkout's HEAD before the review waiver."""
+    home = tmp_path / "home"
+    home.mkdir()
+    _commit_template(env_repo)
+    world["pr_json"].unlink(missing_ok=True)   # the stand-in gh exits 1: no PR found
+    proc, _ = _run(GATE_HOOK, world, hub.url, _pre(f"cd {env_repo} && ORION_ALLOW_PR_READY=1 gh pr ready"),
+                   extra_env={"HOME": str(home)})
+    denied, why = _denied(proc)
+    assert denied and "services/svc/.env_example" in why
+
+
+def test_create_head_pushed_from_elsewhere_is_fetched_then_checked(env_repo, envsync, tmp_path):
+    """Orion's review of #4074, q8: a --head branch this clone has never seen is fetched, not refused blind."""
+    other = tmp_path / "other"
+    _git(tmp_path, "clone", "-q", str(tmp_path / "upstream"), str(other))
+    _git(other, "switch", "-qc", "feat/elsewhere")
+    (other / "services" / "svc" / ".env_example").write_text("ZZ_OLD=1\nZZ_FAR=1\n")
+    _git(other, "commit", "-qam", "far key")
+    _git(other, "push", "-q", "origin", "feat/elsewhere")
+    sha = _git(other, "rev-parse", "HEAD")
+    facts = gate.local_env_facts(str(env_repo), "feat/elsewhere")
+    assert facts["error"] == "" and facts["sha"] == sha and facts["touched"] == ["services/svc/.env_example"]
+    # A branch that exists nowhere is still cannot-run (refuses).
+    assert gate.local_env_facts(str(env_repo), "feat/nowhere")["error"]
+
+
+def test_mcp_create_for_this_repo_with_no_readable_checkout_is_cannot_run(world, hub, tmp_path, monkeypatch):
+    """Orion's review of #4074, round 2 q5: the tool names this repo; a directory that cannot answer refuses."""
+    from datetime import datetime, timezone
+    monkeypatch.setattr(lib, "REPO_ROOT", tmp_path / "not-a-checkout")
+    why = gate.mcp_check("mcp__github__create_pull_request",
+                         {"owner": "junebug-junie", "repo": "Orion-Sapienform", "head": "feat/x", "draft": True},
+                         cwd=str(tmp_path), lib=lib, now=datetime.now(timezone.utc))
+    assert why and "could not tell" in why
+    # Another repo: not this gate's business.
+    assert gate.mcp_check("mcp__github__create_pull_request",
+                          {"owner": "someone", "repo": "other", "head": "x", "draft": True},
+                          cwd=str(tmp_path), lib=lib, now=datetime.now(timezone.utc)) is None
+
+
+def test_session_start_shows_recent_env_waivers(tmp_path):
+    sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
+    import session_start_worktree_summary as ssw
+    log = tmp_path / "overrides.log"
+    log.write_text("2026-12-01T00:00:00Z\tORION_ALLOW_STALE_ENV_OVERWRITE=1\torion-hub\tHUB_PORT\n"
+                   "2026-11-01T00:00:00Z\t--allow-untouched\told\tX\n")
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 1, 6, tzinfo=timezone.utc).timestamp()
+    note = ssw.env_overrides_note(log, now=now)
+    assert "ORION_ALLOW_STALE_ENV_OVERWRITE=1 orion-hub HUB_PORT" in note and "old" not in note and "(1)" in note
+    assert ssw.env_overrides_note(tmp_path / "absent.log", now=now) == ""
+    # Unreadable is said, never silent (Orion's review of #4074, round 3 q1).
+    assert "not readable" in ssw.env_overrides_note(tmp_path, now=now)
+
+
+def test_session_start_warns_when_every_ok_line_predates_env_root(tmp_path):
+    """Orion's review of #4074, round 3 q3: old ok lines stop counting at merge; say so at session start."""
+    sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
+    import session_start_worktree_summary as ssw
+    log = tmp_path / "check.log"
+    log.write_text("2026-11-30T00:00:00Z main abc ok\n2026-11-30T00:01:00Z main abd ok\n")
+    note = ssw.check_log_note(log)
+    assert "2 ok lines" in note and "make env-check" in note
+    with log.open("a") as fh:
+        fh.write("2026-12-01T00:00:00Z main abe ok host=h env_root=/r\n")
+    assert ssw.check_log_note(log) == ""
+    assert ssw.check_log_note(tmp_path / "absent.log") == ""
+
+
+def test_ready_posts_branch_waivers_that_predate_the_pr_thread(tmp_path, monkeypatch):
+    """Orion's review of #4074, round 3 q1: a waiver logged before the PR had a thread reaches Orion at ready."""
+    import sync_local_env_from_example as envsync
+    log = tmp_path / "overrides.log"
+    log.write_text("2026-12-01T01:00:00Z\t--allow-untouched\torion-hub\tHUB_X\tfeat/x\n"
+                   "2026-12-01T01:00:00Z\t--allow-untouched\torion-hub\tHUB_Y\tfeat/other\n"
+                   "2026-12-01T05:00:00Z\tORION_ALLOW_STALE_ENV_OVERWRITE=1\torion-hub\tHUB_Z\tfeat/x\n"
+                   "2026-12-01T01:00:00Z\tORION_ALLOW_PR_NO_ENV_CHECK=1\tPR #1\tabc\n")
+    monkeypatch.setattr(envsync, "DEFAULT_BACKUP_DIR", tmp_path)
+    from datetime import datetime, timezone
+    before = datetime(2026, 12, 1, 3, tzinfo=timezone.utc)
+    assert gate.branch_waivers("feat/x", before) == [("--allow-untouched", "orion-hub", ["HUB_X"])]
+
+    class L:
+        replies = []
+
+        def reply(self, tid, body, **kw):
+            self.replies.append((tid, body, kw.get("waiver")))
+
+        def log(self, line):
+            pass
+    fake = L()
+    gate.report_branch_waivers(fake, {"thread_id": "t9", "created_at": before.isoformat()}, "feat/x", session_id="s")
+    (tid, body, waiver), = fake.replies
+    assert tid == "t9" and waiver and "orion-hub (HUB_X)" in body and "HUB_Z" not in body

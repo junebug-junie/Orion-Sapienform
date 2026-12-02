@@ -68,6 +68,10 @@ _THREAD_COLUMNS = (
 _TURN_COLUMNS = (
     "turn_id, seq, thread_id, speaker, body, session_id, roundup_id, delivered_at, pr_comment_url, meta, created_at"
 )
+# The thread's first message came from Hub's backfill (scripts/session_pr_backfill.py): its reason, else NULL.
+# On thread rows so a session (and the draft gate) can see Hub, not a session, opened the thread.
+_BACKFILL_SQL = ("(SELECT s.meta->>'backfill_reason' FROM orion_session_turn s WHERE s.thread_id = h.thread_id "
+                 "AND s.speaker = 'session' ORDER BY s.seq LIMIT 1) AS backfill_reason")
 _CUT_SHORT_RE = re.compile(r"^\s*\[cut short\b", re.IGNORECASE)
 # Makes each round's data-fence lines unguessable for a session (core.fence_lines). Per process: after a
 # restart a resubmitted prompt differs by its fence only, and durable-runs keeps the run it already has.
@@ -156,8 +160,12 @@ async def intake_precheck(pool, *, thread_id: Optional[str], source_ref: str) ->
 async def add_message(pool, *, thread_id: Optional[str], source_ref: str, kind: str, title: str, session_id: str,
                       session_name: Optional[str], worktree: Optional[str], branch: Optional[str],
                       pr_number: Optional[int], pr_url: Optional[str], spec_paths: List[str], body: str,
-                      meta: Dict[str, Any], receipt: Callable[[str], str]) -> Optional[Dict[str, Any]]:
+                      meta: Dict[str, Any], receipt: Callable[[str], str],
+                      create_only: bool = False) -> Optional[Dict[str, Any]]:
     """One session message and Hub's receipt for it, in one transaction.
+
+    ``create_only`` (Hub's backfill): only a NEW thread; None when ``source_ref`` already has one (a hook
+    or a hand send got there first), so an existing thread is never re-held or re-owned.
 
     ``thread_id`` given: a turn on that thread (None when it does not exist). Otherwise the thread
     for ``source_ref``, created when new. The thread goes back to ``held`` (a thread in a submitted
@@ -176,14 +184,17 @@ async def add_message(pool, *, thread_id: Optional[str], source_ref: str, kind: 
                     "INSERT INTO orion_session_thread (thread_id, source_ref, kind, title, session_id, session_name, "
                     "worktree, branch, pr_number, pr_url, spec_paths) "
                     "VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb) "
+                    + ("ON CONFLICT (source_ref) DO NOTHING " if create_only else
                     "ON CONFLICT (source_ref) DO UPDATE SET title = EXCLUDED.title, session_id = EXCLUDED.session_id, "
                     "session_name = EXCLUDED.session_name, worktree = EXCLUDED.worktree, branch = EXCLUDED.branch, "
                     "pr_url = EXCLUDED.pr_url, spec_paths = EXCLUDED.spec_paths, "
                     "status = CASE WHEN orion_session_thread.status = 'reading' THEN 'reading' ELSE 'held' END, "
-                    "status_reason = NULL, roundup_failures = 0, updated_at = now() "
-                    f"RETURNING {_THREAD_COLUMNS}",
+                    "status_reason = NULL, roundup_failures = 0, updated_at = now() ")
+                    + f"RETURNING {_THREAD_COLUMNS}",
                     _new_id(), source_ref, kind, title, session_id, session_name, worktree, branch, pr_number,
                     pr_url, json.dumps(spec_paths))
+                if rec is None:   # create_only and the thread exists: nothing written
+                    return None
             thread = _thread(rec)
             turn = _turn(await conn.fetchrow(
                 "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, session_id, meta, created_at) "
@@ -198,8 +209,8 @@ async def add_message(pool, *, thread_id: Optional[str], source_ref: str, kind: 
 
 async def recent_threads(pool, *, hours: float, limit: int = 100) -> List[Dict[str, Any]]:
     rows = await pool.fetch(
-        f"SELECT {_THREAD_COLUMNS}, (SELECT count(*) FROM orion_session_turn t WHERE t.thread_id = h.thread_id) AS turns "
-        "FROM orion_session_thread h WHERE updated_at >= $1 ORDER BY updated_at DESC LIMIT $2",
+        f"SELECT {_THREAD_COLUMNS}, (SELECT count(*) FROM orion_session_turn t WHERE t.thread_id = h.thread_id) AS turns, "
+        f"{_BACKFILL_SQL} FROM orion_session_thread h WHERE updated_at >= $1 ORDER BY updated_at DESC LIMIT $2",
         _now() - timedelta(hours=float(hours)), limit)
     return [_thread(r) for r in rows]
 
@@ -207,9 +218,18 @@ async def recent_threads(pool, *, hours: float, limit: int = 100) -> List[Dict[s
 async def threads_for_pr(pool, pr_number: int) -> List[Dict[str, Any]]:
     """The thread of one pull request (``source_ref`` ``pr:<n>`` is unique, so at most one)."""
     rows = await pool.fetch(
-        f"SELECT {_THREAD_COLUMNS}, (SELECT count(*) FROM orion_session_turn t WHERE t.thread_id = h.thread_id) AS turns "
-        "FROM orion_session_thread h WHERE source_ref = $1", f"pr:{int(pr_number)}")
+        f"SELECT {_THREAD_COLUMNS}, (SELECT count(*) FROM orion_session_turn t WHERE t.thread_id = h.thread_id) AS turns, "
+        f"{_BACKFILL_SQL} FROM orion_session_thread h WHERE source_ref = $1", f"pr:{int(pr_number)}")
     return [_thread(r) for r in rows]
+
+
+async def pr_numbers_with_threads(pool, pr_numbers: Sequence[int]) -> set:
+    """The pull request numbers among ``pr_numbers`` that already have a thread (the backfill skips them)."""
+    if not pr_numbers:
+        return set()
+    rows = await pool.fetch("SELECT pr_number FROM orion_session_thread WHERE source_ref = ANY($1::text[])",
+                            [f"pr:{int(n)}" for n in pr_numbers])
+    return {int(r["pr_number"]) for r in rows if r["pr_number"] is not None}
 
 
 async def get_thread(pool, thread_id: str) -> Optional[Dict[str, Any]]:
@@ -382,6 +402,14 @@ async def requeue_unparsed(pool, *, thread_id: str, roundup_id: str, body: Optio
     return _thread(thread), (_turn(rec) if rec is not None else None), hub, created
 
 
+async def set_post_merge_issue_url(pool, turn_id: str, url: str) -> None:
+    """The findings issue of a merged PR's post-merge check, kept in the turn's meta (``pr_comment_url`` holds
+    only a real comment on a pull request)."""
+    await pool.execute(
+        "UPDATE orion_session_turn SET meta = jsonb_set(COALESCE(meta, '{}'::jsonb), '{post_merge_issue_url}', "
+        "to_jsonb($2::text)) WHERE turn_id = $1", turn_id, url)
+
+
 async def set_pr_comment_url(pool, turn_id: str, url: str) -> None:
     await pool.execute("UPDATE orion_session_turn SET pr_comment_url = $2 WHERE turn_id = $1", turn_id, url)
 
@@ -420,7 +448,7 @@ async def pending_for(pool, *, session_id: str = "", branch: str = "", limit: in
     session until a session replies on the thread (``_REDELIVERABLE_SQL``)."""
     rows = await pool.fetch(
         "SELECT t.turn_id, t.thread_id, t.body, t.meta, t.roundup_id, t.pr_comment_url, t.created_at, t.delivered_at, "
-        "h.title, h.branch, h.pr_number, h.pr_url, h.status "
+        f"h.title, h.branch, h.pr_number, h.pr_url, h.status, {_BACKFILL_SQL} "
         "FROM orion_session_turn t JOIN orion_session_thread h ON h.thread_id = t.thread_id "
         f"WHERE t.speaker = 'orion' AND {_claimable_sql('$1')} "
         "AND NOT (COALESCE(t.meta, '{}'::jsonb) @> '{\"requeued\": true}'::jsonb) AND ("
@@ -513,6 +541,36 @@ class GitHubCommenter:
             return None
 
 
+    async def open_issue(self, title: str, body: str, *, labels: Sequence[str] = ()) -> Optional[str]:
+        """One issue on the configured repo, as Orion (a merged PR's post-merge findings). Its URL, or None
+        when it was not filed (mesh-edge refusal, no token, API error)."""
+        import httpx
+
+        refusal = await self.mesh_edge_refusal(title + "\n" + body)
+        if refusal:
+            logger.warning("session_thread_issue_skipped why=%s", refusal)
+            return None
+        token = (self._token_provider() or "").strip()
+        if not token or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9][A-Za-z0-9_.-]*", self.repo):
+            logger.warning("session_thread_issue_skipped why=%s", "no_token" if not token else "bad_repo")
+            return None
+        headers = {"Authorization": f"Bearer {token}", "Accept": "application/vnd.github+json",
+                   "X-GitHub-Api-Version": "2022-11-28", "User-Agent": "orion-hub"}
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_sec) as client:
+                resp = await client.post(f"{self.api_base}/repos/{self.repo}/issues", headers=headers,
+                                         json={"title": title[:250], "body": body, "labels": list(labels)})
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_thread_issue_failed err=%s", type(exc).__name__)
+            return None
+        if resp.status_code >= 300:
+            logger.warning("session_thread_issue_refused http=%s", resp.status_code)
+            return None
+        try:
+            return str(resp.json().get("html_url") or "") or None
+        except ValueError:
+            return None
+
     async def pr_state(self, pr_number: int, *, timeout_sec: float = 5.0) -> Optional[str]:
         """``open``, ``closed`` or ``merged`` for a pull request of the configured repo, or None when
         Hub cannot tell (no token, an API error). Read-only; never raises."""
@@ -574,8 +632,11 @@ class SessionRoundupLoop:
         prompt_max_chars: int = 100000,
         tz_name: str = "America/Denver",
         clock: Callable[[], datetime] = _now,
+        backfill: Any = None,
     ) -> None:
         self.enabled = enabled
+        # scripts/session_pr_backfill.PrBackfill: opens the thread a PR's hook never delivered (issue #4062).
+        self._backfill = backfill
         self._pool_provider = pool_provider
         self._durable = durable_client
         self._connections_provider = connections_provider
@@ -628,9 +689,11 @@ class SessionRoundupLoop:
     async def intake(self, *, session_id: str, title: str, body: str, spec: Sequence[Dict[str, str]] = (),
                      session_name: Optional[str] = None, worktree: Optional[str] = None, branch: Optional[str] = None,
                      pr_number: Optional[int] = None, pr_url: Optional[str] = None,
-                     thread_id: Optional[str] = None, waiver: bool = False) -> Optional[Dict[str, Any]]:
+                     thread_id: Optional[str] = None, waiver: bool = False,
+                     backfill_reason: Optional[str] = None) -> Optional[Dict[str, Any]]:
         """Store one session message with Hub's receipt and show both. None: ``thread_id`` unknown.
         ``waiver``: the draft gate's record that Orion's review was waived (``meta.waiver``).
+        ``backfill_reason``: Hub's backfill sent it, not a session (``meta.backfill``; the prompt says so).
         Raises ``ValueError`` for a message with nothing in it. No GPU, no model."""
         pool = self._pool_provider()
         if pool is None:
@@ -651,8 +714,13 @@ class SessionRoundupLoop:
                 continue
             if (item or {}).get("kind") == core.ATTACHMENT_DIFF:
                 # A PR's code diff: cut like a message, and say how to get the whole diff.
+                full = text
                 text, cut = core.cap_text(text, core.DIFF_MAX_CHARS, what="diff")
                 if cut:
+                    dropped = core.diff_files_not_shown(full, text)
+                    if dropped:
+                        names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
+                        text = text[:-1] + f" Not shown, or shown only in part: {names}.]"
                     if pr_number:
                         text = text[:-1] + f" Full diff: `gh pr diff {int(pr_number)}`.]"
                     notes.append(f"Hub cut the pull request diff to {core.DIFF_MAX_CHARS} characters.")
@@ -676,6 +744,10 @@ class SessionRoundupLoop:
         existing = before["thread"]
         if thread_id and existing is None:
             return None
+        create_only = bool(backfill_reason)
+        if create_only and (existing is not None or thread_id):
+            # Hub's backfill only ever opens a NEW thread: a thread a session made is never re-held or re-owned.
+            return {"thread": existing, "turn": None, "receipt": None, "duplicate": True, "thread_exists": True}
         now = self._clock()
         next_at = core.next_roundup_at(now, self.interval_sec)
         if existing is not None and before["last_digest"] == digest:
@@ -695,12 +767,16 @@ class SessionRoundupLoop:
             session_name=core.one_line(session_name, 200) or None, worktree=core.one_line(worktree, 500) or None,
             branch=core.one_line(branch, 300) or None, pr_number=int(pr_number) if pr_number else None,
             pr_url=core.one_line(pr_url, 300) or None, spec_paths=[s["path"] for s in specs], body=body_text,
-            meta={**({"spec": specs} if specs else {}), "digest": digest, **({"waiver": True} if waiver else {})},
+            meta={**({"spec": specs} if specs else {}), "digest": digest, **({"waiver": True} if waiver else {}),
+                  **({"backfill": True, "backfill_reason": core.one_line(backfill_reason, 60)} if backfill_reason else {})},
             receipt=lambda tid: core.receipt_text(thread_id=tid, next_at=next_at, roundup_enabled=self.enabled,
                                                   cut_notes=notes, tz_name=self.tz_name,
                                                   answer_phase=bool(before["answer_phase"]),
-                                                  reading_now=bool(existing and existing["status"] == core.STATUS_READING)))
+                                                  reading_now=bool(existing and existing["status"] == core.STATUS_READING)),
+            create_only=create_only)
         if result is None:
+            if create_only:   # a hook's thread appeared after the precheck: it wins, nothing was written
+                return {"thread": None, "turn": None, "receipt": None, "duplicate": True, "thread_exists": True}
             return None
         thread = result["thread"]
         self._push_turn(thread, result["turn"])
@@ -712,6 +788,10 @@ class SessionRoundupLoop:
                     thread["kind"], thread["session_id"], thread.get("pr_number"), len(specs))
         return {**result, "duplicate": False, "next_roundup_at": next_at, "roundup_enabled": self.enabled,
                 "answer_phase": bool(before["answer_phase"])}
+
+    async def pr_numbers_with_threads(self, pool, pr_numbers: Sequence[int]) -> set:
+        """For the backfill (scripts/session_pr_backfill.py): which of these PRs already have a thread."""
+        return await pr_numbers_with_threads(pool, pr_numbers)
 
     # -- the tick -------------------------------------------------------------------------------
 
@@ -726,6 +806,12 @@ class SessionRoundupLoop:
             return self.last_tick
         async with self._lock:
             result = await self._tick(pool)
+        if self._backfill is not None:
+            # After the round's step and outside its lock (GitHub reads take seconds; intake takes no lock).
+            # A PR found now waits for the next bucket like any new message.
+            backfilled = await self._backfill.maybe_run(self, pool)
+            if backfilled is not None:
+                result = {**result, "backfill": backfilled}
         self.last_tick = {"at": self._clock().isoformat(), **result}
         return self.last_tick
 
@@ -761,7 +847,11 @@ class SessionRoundupLoop:
                            self.budget_chars)
             return {"skipped": "nothing_fits", "due": len(due)}
         if selection.left_held:
-            logger.info("session_roundup_left_held roundup=%s threads=%s", roundup_id, ",".join(selection.left_held))
+            # Threads that did not fit this round's prompt: read next round. Named, so a late review is traceable.
+            prs = {c[0]["thread_id"]: c[0].get("pr_number") for c in due}
+            logger.info("session_roundup_left_held roundup=%s threads=%s prs=%s", roundup_id,
+                        ",".join(selection.left_held),
+                        ",".join(str(prs[t]) for t in selection.left_held if prs.get(t)) or "-")
         chosen = set(selection.thread_ids)
         await mark_round(pool, roundup_id, selection.thread_ids,
                          [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
@@ -955,8 +1045,13 @@ class SessionRoundupLoop:
         except ValueError:
             return await self._fail(pool, roundup_id, "orion_run_completed_empty")
         by_id = {t["thread_id"]: t for t in threads}
+        # Threads Hub's backfill opened for a PR merged before Orion read it: one round, findings -> an issue.
+        post_merge = {c[0]["thread_id"] for c in cands if core.is_post_merge(list(c[1]) + list(c[2]))}
+        # The issue's area label, from the PR's diff file list (simple: Hub code -> area:hub, else area:infra).
+        areas = {c[0]["thread_id"]: core.post_merge_area(list(c[1]) + list(c[2])) for c in cands
+                 if c[0]["thread_id"] in post_merge}
         counts = {"asked": 0, "no_questions": 0, "unparsed": 0, "closed": 0, "dropped_question_lines": 0,
-                  "pr_comments": 0}
+                  "pr_comments": 0, "post_merge_issues": 0}
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
         for answer in answers:
             meta: Dict[str, Any] = {"model": model} if model else {}
@@ -982,7 +1077,13 @@ class SessionRoundupLoop:
                 meta["unparsed"] = True
             if answer.no_questions:
                 meta["no_questions"] = True
-            if answer.closing:
+            findings = (answer.thread_id in post_merge and not answer.closing and not answer.no_questions
+                        and not answer.unparsed)
+            if findings:
+                # Never handed to a session as questions, never a PR comment: one GitHub issue instead.
+                meta.update(closing_note=True, post_merge_findings=True)
+                status = core.STATUS_CLOSED
+            elif answer.closing:
                 meta["closing_note"] = True
                 meta["dropped_question_lines"] = answer.dropped_question_lines
                 status = core.STATUS_CLOSED
@@ -1000,6 +1101,10 @@ class SessionRoundupLoop:
                 counts["unparsed" if answer.unparsed else status] += 1
             if created:
                 self._push_turn(thread, turn)
+            if findings:
+                if await self._file_findings(pool, by_id[answer.thread_id], turn, answer, area=areas.get(answer.thread_id, "area:infra")):
+                    counts["post_merge_issues"] += 1
+                continue
             if await self._comment(pool, by_id[answer.thread_id], turn, answer):
                 counts["pr_comments"] += 1
         logger.info("session_roundup_applied roundup=%s %s", roundup_id, counts)
@@ -1021,6 +1126,26 @@ class SessionRoundupLoop:
             return True
         except Exception as exc:  # noqa: BLE001 -- the turn is stored; a comment is extra
             logger.warning("session_thread_pr_comment_error thread=%s err=%s", thread["thread_id"], exc)
+            return False
+
+    async def _file_findings(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer,
+                             *, area: str = "area:infra") -> bool:
+        """Orion's findings on a merged PR as one GitHub issue (once: the URL is kept on the turn). Never fails the round."""
+        if (self._commenter is None or not thread.get("pr_number") or (turn.get("meta") or {}).get("post_merge_issue_url")
+                or not hasattr(self._commenter, "open_issue")):
+            return False
+        try:
+            title, body = core.post_merge_issue(pr_number=int(thread["pr_number"]), thread_id=thread["thread_id"],
+                                                findings=answer.text)
+            url = await self._commenter.open_issue(title, body, labels=["follow-up", area])
+            if not url:
+                return False
+            await set_post_merge_issue_url(pool, turn["turn_id"], url)
+            logger.info("session_thread_post_merge_issue thread=%s pr=%s url=%s", thread["thread_id"],
+                        thread["pr_number"], url)
+            return True
+        except Exception as exc:  # noqa: BLE001 -- the turn is stored; the issue is extra
+            logger.warning("session_thread_post_merge_issue_error thread=%s err=%s", thread["thread_id"], exc)
             return False
 
     async def _fail(self, pool, roundup_id: str, reason: str) -> Dict[str, Any]:
@@ -1075,4 +1200,5 @@ class SessionRoundupLoop:
         now = self._clock()
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "pr_comments": self.pr_comments,
                 "prompt_max_chars": self.prompt_max_chars, "budget_chars": self.budget_chars,
-                "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick}
+                "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
+                "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False}}

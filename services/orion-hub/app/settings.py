@@ -295,6 +295,16 @@ class Settings(BaseSettings):
     HUB_SESSION_ROUNDUP_DURABLE_URL: str = Field(default="http://127.0.0.1:8124")
     # The receipt names the next round-up in UTC and in this zone.
     HUB_SESSION_ROUNDUP_TZ: str = Field(default="America/Denver")
+    # Backfill (scripts/session_pr_backfill.py, issue #4062): a pull request whose hook never reached Hub
+    # still gets a thread. Each round-up tick, at most once per INTERVAL, Hub lists the repo's open PRs
+    # (opened within OPEN_MAX_AGE_DAYS) and PRs merged within MERGED_HOURS on GitHub (ORION_GITHUB_TOKEN)
+    # and opens a thread for any with none, at most MAX_PER_RUN per run (1: at most one late PR per
+    # 15-min round-up, so a backlog never fills one round's prompt). Read-only on GitHub.
+    HUB_SESSION_PR_BACKFILL_ENABLED: bool = Field(default=True)
+    HUB_SESSION_PR_BACKFILL_INTERVAL_SEC: float = Field(default=900.0)
+    HUB_SESSION_PR_BACKFILL_MAX_PER_RUN: int = Field(default=1)
+    HUB_SESSION_PR_BACKFILL_MERGED_HOURS: float = Field(default=48.0)
+    HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS: float = Field(default=14.0)
     # The Claude usage meter (orion-cocreation-signals). The budget gate reads it.
     CHANNEL_CLAUDE_LIMIT: str = Field(default="orion:substrate:claude_limit")
 

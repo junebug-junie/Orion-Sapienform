@@ -112,3 +112,32 @@ def test_a_run_killed_during_the_chat_drain_still_lists_the_service() -> None:
 """.splitlines(keepends=True)
     [run] = crl.died_runs(lines, now=NOW + 40 * 86400, max_age_hours=72 * 30, alive=_dead)
     assert run.unfinished() == ["orion-hub", "orion-thought"]
+
+
+# --- a post-run step stuck in the same failure (Orion's review of #4236, question 4) ---
+
+def _step(ts: str, rest: str) -> str:
+    return f"{ts} pid=1 head=abc {rest}\n"
+
+
+def test_a_step_failing_the_same_way_twice_is_reported_and_clears_on_ok(tmp_path, capsys) -> None:
+    unlisted = "READONLY_VIEW failed reason=view_shows_unlisted_column secret_col (not applied: needs DROP VIEW)"
+    lines = [_step("2026-12-02T08:00:00Z", "READONLY_VIEW ok columns=25 orion_readonly=select"),
+             _step("2026-12-02T09:00:00Z", unlisted),
+             _step("2026-12-02T10:00:00Z", unlisted)]
+    out = crl.stuck_steps(lines)
+    assert len(out) == 1 and "READONLY_VIEW" in out[0] and "reason=view_shows_unlisted_column" in out[0]
+    assert "2026-12-02T10:00:00Z" in out[0]
+    log = tmp_path / "log"
+    log.write_text("".join(lines))
+    crl.main(["--log", str(log), "--session-start"])
+    assert "view_shows_unlisted_column" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert crl.stuck_steps([*lines, _step("2026-12-02T11:00:00Z", "READONLY_VIEW ok columns=25")]) == []
+
+
+def test_one_failure_or_two_different_failures_are_not_stuck() -> None:
+    a = _step("2026-12-02T09:00:00Z", "READONLY_VIEW failed reason=apply_failed rc=3")
+    b = _step("2026-12-02T10:00:00Z", "READONLY_VIEW failed reason=read_failed rc=1")
+    assert crl.stuck_steps([a]) == []
+    assert crl.stuck_steps([a, b]) == []
+    assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", "READONLY_VIEW skipped reason=no_sql_db_container")] * 3) == []

@@ -15,6 +15,10 @@ live process -- naming the step in flight, the services never started, and the
 command that finishes them. An ABORT that left services unfinished is reported
 too: its own stderr may have gone to a terminal that no longer exists (SIGHUP).
 
+It also reports a post-run step that failed the same way on the last STUCK_RUNS deploy runs (Orion's review of
+#4236, question 4). Such steps (READONLY_VIEW) never fail the run by design, so one log line each run would become
+wallpaper. The report stops by itself once the step logs anything but that failure.
+
   --mark           append a DIED line for each one, so it is reported once
                    (the rebuild script runs this at the start of every run)
   --session-start  print a Claude Code SessionStart JSON payload, or nothing
@@ -34,6 +38,9 @@ from pathlib import Path
 LINE = re.compile(r"^(?P<ts>\S+) pid=(?P<pid>\d+) head=(?P<head>\S+) (?P<rest>.*)$")
 RUN = re.compile(r"^RUN base=\S* services=(?P<services>.*?)recreate=(?P<recreate>.*)$")
 CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
+# Post-run steps that log one "<STEP> ok|applied|failed|skipped ..." line per deploy run and never fail it.
+STEP = re.compile(r"^(?P<step>READONLY_VIEW) (?P<verdict>\S+)(?: reason=(?P<reason>\S+))?")
+STUCK_RUNS = 2
 ABORT = re.compile(r"^ABORT reason=(?P<reason>\S+(?: rc=\d+)?) in_flight=(?P<in_flight>.*?) unfinished=(?P<unfinished>.*?) failed=")
 
 
@@ -165,6 +172,25 @@ def report(run: Run) -> str:
     )
 
 
+def stuck_steps(lines, *, runs: int = STUCK_RUNS) -> list[str]:
+    """One text per step whose last `runs` lines are all "failed" with the same reason (one line per deploy run)."""
+    seen: dict[str, list[tuple[str, str, str, str]]] = {}
+    for raw in lines:
+        m = LINE.match(raw.rstrip("\n"))
+        s = STEP.match(m["rest"]) if m else None
+        if s:
+            seen.setdefault(s["step"], []).append((m["ts"], s["verdict"], s["reason"] or "", m["rest"]))
+    out = []
+    for step, rows in seen.items():
+        tail = rows[-runs:]
+        if len(tail) == runs and all(v == "failed" for _, v, _, _ in tail) and len({r for _, _, r, _ in tail}) == 1:
+            ts, _, reason, rest = tail[-1]
+            out.append(f"Post-pull step {step} failed the same way (reason={reason}) on the last {runs} deploy runs, "
+                       f"latest {ts}: {rest[:300]}. The step never fails the run, so nothing else reports it; it "
+                       f"needs a human (docs/agent-contract/docker-deploy.md).")
+    return out
+
+
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     default_log = os.environ.get("ORION_REBUILD_LOG") or str(Path.home() / ".orion" / "post_pull_rebuild.log")
@@ -180,9 +206,9 @@ def main(argv=None) -> int:
         return 0
     now = time.time()
     died = died_runs(lines, now=now, max_age_hours=args.max_age_hours)
-    if not died:
+    texts = [report(r) for r in died] + stuck_steps(lines)
+    if not texts:
         return 0
-    texts = [report(r) for r in died]
     if args.session_start:
         payload = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": "\n".join(texts)}}
         sys.stdout.write(json.dumps(payload))

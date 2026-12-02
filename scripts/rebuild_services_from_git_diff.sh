@@ -541,15 +541,22 @@ export_consult_source() {
 sync_readonly_view() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
     [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
-    local line helper="$REPO_ROOT/scripts/check_orion_readonly_view_live.py"
+    local line errf err helper="$REPO_ROOT/scripts/check_orion_readonly_view_live.py"
     if [ "${ORION_POST_PULL_READONLY_VIEW:-1}" = "0" ]; then
         line="skipped reason=disabled (ORION_POST_PULL_READONLY_VIEW=0)"
     elif [ ! -f "$helper" ]; then
         line="skipped reason=helper_missing"
     else
-        line=$(cd "$REPO_ROOT" && python3 "$helper" --deploy </dev/null 2>/dev/null) || true
+        # stderr is kept: when python itself fails (import error, bad interpreter) its last line is the cause.
+        errf=$(mktemp 2>/dev/null) || errf=""
+        line=$(cd "$REPO_ROOT" && python3 "$helper" --deploy </dev/null 2>"${errf:-/dev/null}") || true
         line=$(printf '%s\n' "$line" | awk 'NF' | tail -n 1)
-        [ -n "$line" ] || line="failed reason=helper_printed_nothing"
+        if [ -z "$line" ]; then
+            err=""
+            [ -n "$errf" ] && err=$(awk 'NF' "$errf" 2>/dev/null | tail -n 1 | cut -c1-200)
+            line="failed reason=helper_printed_nothing${err:+ stderr=$err}"
+        fi
+        [ -n "$errf" ] && rm -f "$errf"
     fi
     echo "rebuild_services_from_git_diff.sh: READONLY_VIEW $line"
     rebuild_log "READONLY_VIEW $line"

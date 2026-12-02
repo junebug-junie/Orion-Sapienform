@@ -14,12 +14,22 @@ the live view already shows a blind column, or when the file itself lists one. P
 (ok | applied | failed | skipped ...) and always exits 0: a view problem never fails the deploy run, the line in
 ~/.orion/post_pull_rebuild.log says what happened. Kill switch (in the rebuild script): ORION_POST_PULL_READONLY_VIEW=0.
 
+Access, not just shape (Orion's review of #4236, question 1): both modes also SELECT the view AS orion_readonly
+(`SET ROLE orion_readonly`, then `SELECT ... LIMIT 0`). A revoked grant reads as "denied", so "ok" means Orion can
+read every listed column. In --deploy mode a denied read is repaired like a missing column: re-apply, check again.
+
+ORION_READONLY_VIEW_PSQL (optional; tests and CI only): the psql command prefix, default
+`docker exec [-i] orion-athena-sql-db psql -U postgres -d conjourney`. tests/test_orion_readonly_view_deploy_pg.py points
+it at a throwaway Postgres to run the real apply path.
+
 Run: python3 scripts/check_orion_readonly_view_live.py [--deploy]
 """
 
 from __future__ import annotations
 
+import os
 import re
+import shlex
 import subprocess
 import sys
 from pathlib import Path
@@ -44,10 +54,32 @@ def file_columns(sql: str) -> list[str]:
     return [c.strip() for c in m.group(1).split(",")]
 
 
+ROLE = "orion_readonly"
+ACCESS_SQL = "SELECT count(*) FROM (SELECT * FROM orion_scope.substrate_action_outcomes LIMIT 0) AS s"
+
+
+def psql_cmd(*, stdin: bool = False) -> list[str]:
+    custom = os.environ.get("ORION_READONLY_VIEW_PSQL", "").strip()
+    if custom:
+        return shlex.split(custom)
+    return ["docker", "exec", *(["-i"] if stdin else []), SQL_DB, *PSQL]
+
+
 def live_columns() -> set[str]:
-    out = subprocess.run(["docker", "exec", SQL_DB, *PSQL, "-Atc", LIVE_SQL],
-                         capture_output=True, text=True, check=True, timeout=60)
+    out = subprocess.run([*psql_cmd(), "-Atc", LIVE_SQL], capture_output=True, text=True, check=True, timeout=60)
     return {line.strip() for line in out.stdout.splitlines() if line.strip()}
+
+
+def role_can_read() -> bool:
+    """True when orion_readonly can SELECT every column of the view, tried as that role. False on "permission denied"
+    (a revoked grant, a view re-created without its GRANT); any other error raises."""
+    out = subprocess.run([*psql_cmd(), "-q", "-At", "-v", "ON_ERROR_STOP=1", "-c", f"SET ROLE {ROLE}", "-c", ACCESS_SQL],
+                         capture_output=True, text=True, timeout=60)
+    if out.returncode == 0 and out.stdout.strip() == "0":
+        return True
+    if "permission denied" in (out.stderr or ""):
+        return False
+    raise subprocess.CalledProcessError(out.returncode or 1, "psql", output=out.stdout, stderr=out.stderr)
 
 
 def missing(want: list[str], have: set[str]) -> list[str]:
@@ -68,7 +100,7 @@ def apply_grant_file() -> None:
     """Re-apply the grant file. It is one BEGIN ... COMMIT, so a failure (say, its migration is not applied yet and
     the view names a column the table lacks) changes nothing."""
     with GRANT_FILE.open() as fh:
-        subprocess.run(["docker", "exec", "-i", SQL_DB, *PSQL, "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
+        subprocess.run([*psql_cmd(stdin=True), "-q", "-v", "ON_ERROR_STOP=1"], stdin=fh,
                        capture_output=True, text=True, check=True, timeout=120)
 
 
@@ -87,7 +119,8 @@ def _no_sql_db(exc: BaseException) -> bool:
 
 
 def deploy_step(read_live: Callable[[], set[str]] = live_columns,
-                apply: Callable[[], None] = apply_grant_file) -> str:
+                apply: Callable[[], None] = apply_grant_file,
+                can_read: Callable[[], bool] = role_can_read) -> str:
     """One verdict line for the post-pull rebuild run. Never raises."""
     try:
         want = file_columns(GRANT_FILE.read_text())
@@ -108,25 +141,33 @@ def deploy_step(read_live: Callable[[], set[str]] = live_columns,
         return (f"failed reason=view_shows_unlisted_column {','.join(extra)} "
                 "(not applied: CREATE OR REPLACE VIEW cannot drop a column; needs DROP VIEW by a human)")
     gap = missing(want, have)
-    if not gap:
-        return f"ok columns={len(want)}"
+    try:
+        readable = can_read() if not gap else False  # a view missing a column is repaired anyway
+    except Exception as exc:  # noqa: BLE001
+        return f"failed reason=access_check_failed {_why(exc)}"
+    if not gap and readable:
+        return f"ok columns={len(want)} {ROLE}=select"
+    before = f"missing_before={','.join(gap) or '-'} access_before={'not_checked' if gap else 'denied'}"
     try:
         apply()
     except Exception as exc:  # noqa: BLE001
-        return f"failed reason=apply_failed missing={','.join(gap)} {_why(exc)}"
+        return f"failed reason=apply_failed {before} {_why(exc)}"
     try:
         after = read_live()
+        readable_after = can_read()
     except Exception as exc:  # noqa: BLE001
-        return f"failed reason=recheck_failed missing_before={','.join(gap)} {_why(exc)}"
+        return f"failed reason=recheck_failed {before} {_why(exc)}"
     still, leaked = missing(want, after), [c for c in NEVER if c in after]
-    if still or leaked:
-        return f"failed reason=still_wrong missing={','.join(still) or '-'} blind_shown={','.join(leaked) or '-'}"
-    return f"applied missing_before={','.join(gap)} columns={len(want)}"
+    if still or leaked or not readable_after:
+        return (f"failed reason=still_wrong missing={','.join(still) or '-'} blind_shown={','.join(leaked) or '-'} "
+                f"{ROLE}={'select' if readable_after else 'denied'}")
+    return f"applied {before} columns={len(want)} {ROLE}=select"
 
 
-def main(read_live: Callable[[], set[str]] = live_columns, argv: list[str] | None = None) -> int:
+def main(read_live: Callable[[], set[str]] = live_columns, argv: list[str] | None = None,
+         can_read: Callable[[], bool] = role_can_read) -> int:
     if "--deploy" in (sys.argv[1:] if argv is None else argv):
-        print(deploy_step(read_live))
+        print(deploy_step(read_live, can_read=can_read))
         return 0
     want = file_columns(GRANT_FILE.read_text())
     have = read_live()
@@ -144,7 +185,11 @@ def main(read_live: Callable[[], set[str]] = live_columns, argv: list[str] | Non
         print(f"FAIL orion_scope.substrate_action_outcomes lacks {', '.join(gap)}: re-apply the grant file "
               f"(after its migration):\n  {APPLY}")
         return 1
-    print(f"ok orion_scope.substrate_action_outcomes has all {len(want)} columns")
+    if not can_read():
+        print(f"FAIL {ROLE} cannot SELECT orion_scope.substrate_action_outcomes (permission denied): re-apply the "
+              f"grant file:\n  {APPLY}")
+        return 1
+    print(f"ok orion_scope.substrate_action_outcomes has all {len(want)} columns and {ROLE} can SELECT it")
     return 0
 
 

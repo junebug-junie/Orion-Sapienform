@@ -1106,6 +1106,7 @@ def _view_helper(stdout: str, rc: int = 0) -> str:
         "import os, sys\n"
         "open(os.environ['REBUILD_TEST_CAPTURE'], 'a').write('view-helper ' + ' '.join(sys.argv[1:]) + '\\n')\n"
         + (f"print({stdout!r})\n" if stdout else "")
+        + (f"sys.stderr.write('Traceback\\nModuleNotFoundError: No module named x\\n')\n" if rc else "")
         + f"raise SystemExit({rc})\n"
     )
 
@@ -1142,7 +1143,9 @@ def test_readonly_view_step_runs_when_a_stack_failed_and_keeps_the_exit_code(tmp
 def test_crashing_readonly_view_helper_never_changes_the_exit_code(tmp_path: Path) -> None:
     completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True, readonly_view_helper=_view_helper("", rc=2))
     assert completed.returncode == 0, completed.stderr
-    assert _view_lines(tmp_path) == ["READONLY_VIEW failed reason=helper_printed_nothing"]
+    # Orion's review of #4236, q3: the cause goes into the line, not to /dev/null.
+    assert _view_lines(tmp_path) == [
+        "READONLY_VIEW failed reason=helper_printed_nothing stderr=ModuleNotFoundError: No module named x"]
 
 
 def test_readonly_view_kill_switch_skips_the_helper(tmp_path: Path) -> None:

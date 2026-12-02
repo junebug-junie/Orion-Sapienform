@@ -3,6 +3,7 @@
 - After every deploy run, the post-pull rebuild now checks Orion's read-only view of act outcomes (`orion_scope.substrate_action_outcomes`) against its grant file.
 - When the live view lacks a column the file lists, the run re-applies the grant file in one transaction and checks again. Before this, re-applying it was a manual step, and on 12-02 nobody took it for about 90 minutes after the deploy.
 - It never applies while the view shows a blind column (`arm`) or a column the file no longer lists. It never fails the deploy run. It logs one `READONLY_VIEW ok|applied|failed|skipped` line.
+- Orion's first review on this PR (4 questions) added: the check now reads the view as `orion_readonly` (shape and access); the real psql path runs in CI against a throwaway Postgres; the helper's stderr goes into the log line; a step that fails the same way twice in a row is reported at every Claude Code session start.
 - Kill switch: `ORION_POST_PULL_READONLY_VIEW=0` (host shell, like the sandbox-sync switch; not a service env key).
 - Answers Orion's round 3 on #4103, question 1. Questions 2 to 4 needed tickets and live evidence, not code (see Risks).
 
@@ -49,7 +50,8 @@ The view comes from `scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.
 
 ```text
 .venv/bin/python -m pytest -q tests/test_orion_readonly_sky_trail_grants_sql.py tests/scripts/test_rebuild_services_from_git_diff.py tests/test_post_pull_apply_migrations.py
-229 passed
+229 passed (first round)
+second round, with test_check_rebuild_log, the real-Postgres step test and the blind-arm test: 253 passed
 .venv/bin/python -m pytest -q tests/test_agent_contract_docs.py   (with the grants test) 16 passed
 bash -n scripts/rebuild_services_from_git_diff.sh   OK
 ```
@@ -85,7 +87,18 @@ The "applied" path has not run live: the view was already fixed by hand at 10:21
 - Finding (nit): the rebuild comment did not say how long `git pull` can wait here.
   - Fix: comment names the ~4 min bound.
   - Evidence: diff.
-- Not fixed (nit): the re-check reads columns as `postgres`, not the `orion_readonly` SELECT privilege. The grant file grants it in the same transaction as the view.
+- Finding (Orion r1 q1): "ok" proved shape, not Orion's access.
+  - Fix: `role_can_read()` runs `SET ROLE orion_readonly` then `SELECT ... LIMIT 0`; a denied read fails the plain check and is repaired in --deploy.
+  - Evidence: live 13:56Z `ok columns=25 orion_readonly=select`; `test_real_access_check_sees_a_revoked_grant_and_the_apply_restores_it`.
+- Finding (Orion r1 q2): the real psql apply path ran nowhere.
+  - Fix: `tests/test_orion_readonly_view_deploy_pg.py` runs the real step through psql against a throwaway Postgres (CI: orion-readonly-blind-guard.yml). Not rehearsed on the live DB: that is a production write and needs Juniper's OK.
+  - Evidence: 4 passed locally against a local initdb cluster.
+- Finding (Orion r1 q3): helper stderr went to /dev/null.
+  - Fix: last stderr line goes into `failed reason=helper_printed_nothing stderr=...`.
+  - Evidence: `test_crashing_readonly_view_helper_never_changes_the_exit_code`.
+- Finding (Orion r1 q4): a repeated failure is only one log line per run.
+  - Fix: `check_rebuild_log.stuck_steps`; the SessionStart hook already runs `check_rebuild_log.py --session-start`.
+  - Evidence: `test_a_step_failing_the_same_way_twice_is_reported_and_clears_on_ok`.
 
 ## Restart required
 

@@ -76,10 +76,14 @@ def test_live_view_check_names_the_missing_column(capsys):
     spec.loader.exec_module(mod)
     cols = mod.file_columns(SQL)
     assert cols == _view_columns()
-    assert mod.main(lambda: set(cols) - {"surprise_kind"}) == 1
+    yes = lambda: True  # noqa: E731
+    assert mod.main(lambda: set(cols) - {"surprise_kind"}, can_read=yes) == 1
     assert "lacks surprise_kind" in capsys.readouterr().out
-    assert mod.main(lambda: set(cols)) == 0
-    assert mod.main(lambda: set(cols) | {"arm"}) == 1  # the blind arm must never show live
+    assert mod.main(lambda: set(cols), can_read=yes) == 0
+    assert mod.main(lambda: set(cols) | {"arm"}, can_read=yes) == 1  # the blind arm must never show live
+    # Orion's review of #4236, q1: shape is not access. A revoked grant fails the plain check too.
+    assert mod.main(lambda: set(cols), can_read=lambda: False) == 1
+    assert "orion_readonly cannot SELECT" in capsys.readouterr().out
 
 
 def _check_module():
@@ -95,8 +99,12 @@ def _check_module():
 class _Live:
     """A fake live view: read() answers the current columns, apply() records the call and swaps in `after`."""
 
-    def __init__(self, before, after=None, apply_exc=None, read_exc=None):
+    def __init__(self, before, after=None, apply_exc=None, read_exc=None, readable=True, readable_after=True):
         self.cols, self.after, self.apply_exc, self.read_exc, self.applied = set(before), after, apply_exc, read_exc, 0
+        self.readable, self.readable_after = readable, readable_after
+
+    def can(self):
+        return self.readable
 
     def read(self):
         if self.read_exc:
@@ -109,12 +117,13 @@ class _Live:
             raise self.apply_exc
         if self.after is not None:
             self.cols = set(self.after)
+        self.readable = self.readable_after
 
 
 def test_deploy_step_leaves_a_complete_view_alone():
     mod = _check_module()
     live = _Live(_view_columns())
-    assert mod.deploy_step(live.read, live.apply) == f"ok columns={len(_view_columns())}"
+    assert mod.deploy_step(live.read, live.apply, live.can) == f"ok columns={len(_view_columns())} orion_readonly=select"
     assert live.applied == 0
 
 
@@ -124,14 +133,14 @@ def test_deploy_step_reapplies_the_grant_file_when_a_column_is_missing():
     mod = _check_module()
     cols = _view_columns()
     live = _Live(set(cols) - {"surprise_kind"}, after=cols)
-    assert mod.deploy_step(live.read, live.apply) == f"applied missing_before=surprise_kind columns={len(cols)}"
+    assert mod.deploy_step(live.read, live.apply, live.can) == f"applied missing_before=surprise_kind access_before=not_checked columns={len(cols)} orion_readonly=select"
     assert live.applied == 1
 
 
 def test_deploy_step_reports_a_view_still_missing_after_the_apply():
     mod = _check_module()
     live = _Live(set(_view_columns()) - {"surprise_kind"})  # the apply changed nothing
-    line = mod.deploy_step(live.read, live.apply)
+    line = mod.deploy_step(live.read, live.apply, live.can)
     assert line.startswith("failed reason=still_wrong missing=surprise_kind")
     assert live.applied == 1
 
@@ -139,7 +148,7 @@ def test_deploy_step_reports_a_view_still_missing_after_the_apply():
 def test_deploy_step_never_applies_when_the_blind_arm_shows():
     mod = _check_module()
     live = _Live(set(_view_columns()) - {"surprise_kind"} | {"arm"})
-    assert mod.deploy_step(live.read, live.apply).startswith("failed reason=view_shows_blind_column arm")
+    assert mod.deploy_step(live.read, live.apply, live.can).startswith("failed reason=view_shows_blind_column arm")
     assert live.applied == 0
 
 
@@ -149,8 +158,8 @@ def test_deploy_step_reports_a_failed_apply_and_never_raises():
     mod = _check_module()
     err = subprocess.CalledProcessError(3, ["psql"], stderr='ERROR:  column "surprise_kind" does not exist\n')
     live = _Live(set(_view_columns()) - {"surprise_kind"}, apply_exc=err)
-    line = mod.deploy_step(live.read, live.apply)
-    assert line.startswith("failed reason=apply_failed missing=surprise_kind rc=3 ERROR:")
+    line = mod.deploy_step(live.read, live.apply, live.can)
+    assert line.startswith("failed reason=apply_failed missing_before=surprise_kind access_before=not_checked rc=3 ERROR:")
 
 
 def test_deploy_step_skips_a_host_without_the_sql_db_container():
@@ -166,7 +175,7 @@ def test_deploy_step_skips_a_host_without_the_sql_db_container():
 def test_deploy_flag_prints_one_line_and_always_exits_zero(capsys):
     mod = _check_module()
     cols = _view_columns()
-    assert mod.main(lambda: set(cols) | {"arm"}, argv=["--deploy"]) == 0
+    assert mod.main(lambda: set(cols) | {"arm"}, argv=["--deploy"], can_read=lambda: True) == 0
     out = capsys.readouterr().out.strip().splitlines()
     assert len(out) == 1 and out[0].startswith("failed reason=view_shows_blind_column")
 
@@ -175,7 +184,7 @@ def test_deploy_step_never_applies_when_the_file_lists_a_blind_column(monkeypatc
     mod = _check_module()
     monkeypatch.setattr(mod, "file_columns", lambda _sql: [*_view_columns(), "arm"])
     live = _Live(set(_view_columns()) - {"surprise_kind"})
-    assert mod.deploy_step(live.read, live.apply).startswith("failed reason=grant_file_lists_blind_column arm")
+    assert mod.deploy_step(live.read, live.apply, live.can).startswith("failed reason=grant_file_lists_blind_column arm")
     assert live.applied == 0
 
 
@@ -183,9 +192,9 @@ def test_deploy_step_never_applies_when_the_view_shows_an_unlisted_column():
     """A column the file stopped listing stays live (CREATE OR REPLACE VIEW cannot drop it): say so, apply nothing."""
     mod = _check_module()
     live = _Live(set(_view_columns()) - {"surprise_kind"} | {"secret_col"})
-    assert mod.deploy_step(live.read, live.apply).startswith("failed reason=view_shows_unlisted_column secret_col")
+    assert mod.deploy_step(live.read, live.apply, live.can).startswith("failed reason=view_shows_unlisted_column secret_col")
     assert live.applied == 0
-    assert mod.main(lambda: set(_view_columns()) | {"secret_col"}) == 1
+    assert mod.main(lambda: set(_view_columns()) | {"secret_col"}, can_read=lambda: True) == 1
 
 
 def test_deploy_step_reports_read_errors_that_are_not_a_missing_container():
@@ -209,7 +218,33 @@ def test_deploy_step_reports_a_failed_recheck_and_an_apply_timeout():
             return super().read()
 
     flaky = _Flaky(set(cols) - {"surprise_kind"})
-    assert mod.deploy_step(flaky.read, flaky.apply).startswith(
-        "failed reason=recheck_failed missing_before=surprise_kind TimeoutExpired")
+    assert mod.deploy_step(flaky.read, flaky.apply, flaky.can).startswith(
+        "failed reason=recheck_failed missing_before=surprise_kind access_before=not_checked TimeoutExpired")
     slow = _Live(set(cols) - {"surprise_kind"}, apply_exc=subprocess.TimeoutExpired(["docker"], 120))
-    assert mod.deploy_step(slow.read, slow.apply).startswith("failed reason=apply_failed missing=surprise_kind TimeoutExpired")
+    assert mod.deploy_step(slow.read, slow.apply, slow.can).startswith("failed reason=apply_failed missing_before=surprise_kind access_before=not_checked TimeoutExpired")
+
+
+def test_deploy_step_repairs_a_view_orion_cannot_read():
+    """Orion's review of #4236, q1: every column present but the GRANT gone -> re-apply, then confirm as orion_readonly."""
+    mod = _check_module()
+    cols = _view_columns()
+    live = _Live(cols, readable=False)
+    assert mod.deploy_step(live.read, live.apply, live.can) == (
+        f"applied missing_before=- access_before=denied columns={len(cols)} orion_readonly=select")
+    assert live.applied == 1
+    stuck = _Live(cols, readable=False, readable_after=False)
+    assert mod.deploy_step(stuck.read, stuck.apply, stuck.can).startswith(
+        "failed reason=still_wrong missing=- blind_shown=- orion_readonly=denied")
+
+
+def test_deploy_step_reports_an_access_check_that_errors():
+    import subprocess
+
+    mod = _check_module()
+
+    def boom():
+        raise subprocess.CalledProcessError(2, "psql", stderr="psql: error: connection refused\n")
+
+    live = _Live(_view_columns())
+    assert mod.deploy_step(live.read, live.apply, boom).startswith("failed reason=access_check_failed rc=2 psql: error")
+    assert live.applied == 0

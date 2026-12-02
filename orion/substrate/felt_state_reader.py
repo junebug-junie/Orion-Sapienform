@@ -309,11 +309,13 @@ class SubstrateFeltStateReader:
         placeholders = ", ".join(f":cid{i}" for i in range(len(all_ids)))
         params = {f"cid{i}": cid for i, cid in enumerate(all_ids)}
         query = text(
-            "SELECT concept_id, entry_id, content, evidence_refs, created_at, version "
+            # Newest row per concept only: an answer uses its newest row, and the gist pairing
+            # (`current_gist`) reads only the newest gist-lineage row.
+            "SELECT DISTINCT ON (concept_id) concept_id, entry_id, content, evidence_refs, created_at, version "
             "FROM self_concept_history "
             f"WHERE concept_id IN ({placeholders}) "
             "AND produced_by = 'curiosity_self_inquiry' "
-            "ORDER BY concept_id, created_at DESC, version DESC"
+            "ORDER BY concept_id, created_at DESC NULLS LAST, version DESC"
         )
         with self._engine.connect() as conn:
             rows = conn.execute(query, params).mappings().all()

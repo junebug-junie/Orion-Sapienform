@@ -808,6 +808,9 @@ def identity_kernel_with_fallbacks(ctx: Dict[str, Any]) -> dict[str, list[str]]:
 # line(s), so every existing consumer of that key -- chat_stance_brief.j2,
 # chat_general.j2, chat_quick.j2, the grounding capsule and therefore the
 # harness prefix's WHO YOU ARE block -- sees it with no template change.
+# Pinned lived answers do NOT ride on it any more: they reach the motor prompt
+# through the capsule's lived_gists and the stance step through its lived_gists
+# input, so the templates above that only print this list see no lived text (#4324).
 # The marker (shared with the identity_yaml adapter, which strips it before
 # persisting the operator snapshot) makes the prepend idempotent.
 from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402

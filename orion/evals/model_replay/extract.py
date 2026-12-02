@@ -104,7 +104,7 @@ def fallback_identity() -> tuple[list[str], list[str]]:
             _literal_list(src, "FALLBACK_JUNIPER_RELATIONSHIP_SUMMARY"))
 
 
-def lived_gist_lines(answers: Sequence[Mapping[str, Any]]) -> list[str]:
+def lived_gist_lines_from_answers(answers: Sequence[Mapping[str, Any]]) -> list[str]:
     """The production rule: cortex-exec's apply_lived_self_to_ctx turns the reader's answers into
     gists with `lived_gists_from_answers`, and the stance inputs render them with the same shared
     renderer. Only answers carrying a current gist render; code never makes a gist from an answer,
@@ -124,7 +124,7 @@ def render_stance_prompt(user_message: str, *, lived_answers: Sequence[Mapping[s
         user_message=user_message,
         orion_identity_summary=orion_lines,
         juniper_relationship_summary=juniper_lines,
-        chat_stance_inputs={"lived_gists": lived_gist_lines(lived_answers)},
+        chat_stance_inputs={"lived_gists": lived_gist_lines_from_answers(lived_answers)},
         stance_inputs=None,
         association="",
     )

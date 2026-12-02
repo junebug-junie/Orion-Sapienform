@@ -372,6 +372,9 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
 4. One log line per turn: `lived_answers_turn corr= hydrated= gists= gist_missing= ... full=
    score= threshold= reason=`. Hub writes the same trace into the motor_boot cockpit hop
    (`summary["lived"]`). Post-deploy check: `scripts/check_lived_lines_in_motor_prompt.sql`.
+5. Deploy order: orion-thought (re-validates the capsule), orion-harness-governor (renders the motor
+   prompt the model receives) and orion-hub first, then the cortex-exec lanes. An old image of any of
+   the first three drops `lived_gists` without an error, and WHO YOU ARE would lose all lived text.
 
 ### LLM lane selection, and who yields (ROADMAP A3)
 

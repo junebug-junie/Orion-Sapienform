@@ -4,7 +4,9 @@
 -- Read-only. Run: psql ... -v since="'2026-12-03 18:00+00'" -f scripts/check_lived_lines_in_motor_prompt.sql
 -- The trace (summary.lived, written by Hub from the capsule's provenance) is the proof; the prompt
 -- check only confirms the block header sits in the 8,000 characters from WHO YOU ARE, so quoted
--- chat text further in cannot match.
+-- chat text further in cannot match. header_in_who proves Hub's rendering only; the governor
+-- renders its own copy, so deploy orion-thought, orion-harness-governor and orion-hub before
+-- cortex-exec (an old image of any of them drops lived_gists silently).
 -- Pass: every row after the restart has carrier = capsule, gists = the number of questions with a
 -- current gist, and header_in_who = (gists > 0). reason says why nothing showed when gists = 0.
 WITH r AS (

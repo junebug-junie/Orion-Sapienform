@@ -69,11 +69,11 @@ def test_missing_source_row_raises(rows):
         extract.build_tasks(cur, ss, rd)
 
 
-def test_lived_gist_lines_never_render_an_answer_without_a_gist():
+def test_lived_gist_lines_from_answers_never_render_an_answer_without_a_gist():
     """A stored brief from before gists existed renders no lived block, as production would:
     code never makes a gist out of an answer."""
-    assert extract.lived_gist_lines([{"question_id": "lived.q", "content": "word " * 2000}]) == []
-    lines = extract.lived_gist_lines([{"question_id": "lived.q", "content": "word " * 2000,
+    assert extract.lived_gist_lines_from_answers([{"question_id": "lived.q", "content": "word " * 2000}]) == []
+    lines = extract.lived_gist_lines_from_answers([{"question_id": "lived.q", "content": "word " * 2000,
                                        "gist": "A short version I wrote myself.", "gist_state": "current"}])
     assert lines[1:] == ["- q: A short version I wrote myself."]
 

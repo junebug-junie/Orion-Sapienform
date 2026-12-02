@@ -292,8 +292,9 @@ async def test_stance_prompt_holds_the_seven_gists_and_no_full_answer(_offline) 
     # No full answer text either, cut or whole.
     assert not any(a["content"][:80] in prompt for a in ctx["orion_lived_answers"])
     assert prompt.count(LIVED_GISTS_HEADER) == 1
-    # The block sits inside WHO YOU ARE, before SOURCES.
-    assert prompt.index("WHO YOU ARE") < prompt.index(LIVED_GISTS_HEADER) < prompt.index("SOURCES (input data")
+    # The block sits inside WHO YOU ARE, after Orion's lines and before Juniper's, as in the motor prefix.
+    assert prompt.index("WHO YOU ARE") < prompt.index("- authored line 9") < prompt.index(LIVED_GISTS_HEADER)
+    assert prompt.index(LIVED_GISTS_HEADER) < prompt.index("\n- j\n") < prompt.index("SOURCES (input data")
 
 
 # --- Acceptance check 18: the stance block's size ---

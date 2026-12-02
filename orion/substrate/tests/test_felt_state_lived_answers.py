@@ -243,6 +243,7 @@ def test_order_is_seed_order_and_gist_ids_are_an_exact_in_list() -> None:
     assert all(a["gist_state"] == "current" and a["gist"] == f"gist for {a['question_id']}" for a in answers)
     sql, params = next((q, p) for q, p in reader._engine.queries if "self_concept_history" in q)
     assert "LIKE" not in sql.upper()
+    assert "DISTINCT ON (concept_id)" in sql, "newest row per concept only"
     assert set(params.values()) == {f"self:lived:{q}" for q in seed} | {f"self:lived_gist:{q}" for q in seed}
     assert "self:lived_gist:lived.voice" not in params.values()
     assert len(reader._engine.queries) == 1, "answers and gists in one query"

@@ -167,3 +167,12 @@ orion-sql-writer needs nothing: the resolver is live since 1a. Prime, curiosity 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4263
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+## Orion round 2 (keep-up run, 2026-12-02)
+
+- Hunger holds output_used acts out of the surprise need until Patch 3's citing-organ gate (>= 3 citing organs, none
+  over 70%). Today every credited use comes from one site, so a use priced near the 0.01 floor (~4.6 nats) would
+  wake Prime on one reader's habit. SQL `_HUNGER_HELD_OUTPUT_USED`, predicate `is_held_output_used_act`, log
+  field `skipped_output_used`, replay eval mirrors it. Real-Postgres test extended.
+- Rollout gate: a listed actor fails when it opened acts in the last 24 h but none output_used ("not switched"), or
+  opened none ("dark"). `--before-switch` skips the not-switched check for the pre-deploy listing decision.

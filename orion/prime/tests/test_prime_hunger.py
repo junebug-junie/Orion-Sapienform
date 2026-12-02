@@ -130,6 +130,14 @@ def test_only_outcome_surprisals_are_read_and_the_cooling_act_never_is():
     assert not hg.is_outcome_surprisal("action_outcome", None)
 
 
+def test_an_output_used_act_is_held_out_of_the_surprise_need_until_patch_3():
+    used = {"dispatch_kind": "act:look", "target_id": "hub.retro_watch", "signal_id": "output_used"}
+    assert hg.is_held_output_used_act("action_outcome", used)
+    assert not hg.is_held_output_used_act("action_outcome", {**used, "signal_id": "artifact_produced"})
+    assert not hg.is_held_output_used_act("action_outcome", {k: v for k, v in used.items() if k != "signal_id"})
+    assert not hg.is_held_output_used_act("retro_look", used)
+
+
 def test_prime_own_thought_act_never_wakes_prime_but_its_other_acts_do():
     own = {"dispatch_kind": "act:infer", "target_id": "prime", "surprise_kind": "surprisal"}
     assert hg.is_own_thought_act("action_outcome", own)

@@ -304,3 +304,33 @@ def test_gate_fails_a_listed_actor_that_still_opens_artifact_produced_after_its_
     assert gate.STALE_WINDOW_SEC == 86400.0
     # The live query returns start_at so the detector has its clock.
     assert "a.start_at" in gate.GATE_SQL.split("FROM acts a")[0]
+
+
+def test_gate_fails_a_listed_actor_never_switched_or_dark_in_the_last_24h():
+    """Orion r2 Q4/Q5 on #4263: stale opens count only after a first output_used open, so a container that was never
+    redeployed (no output_used open at all) passed on its old chat-path uses, and a dark actor (no opens) passed too."""
+    from datetime import datetime, timedelta, timezone
+
+    t0 = datetime(2026, 12, 3, tzinfo=timezone.utc)
+    live = t0 + timedelta(hours=1)
+
+    def at(minutes, signal, lag=100.0):
+        return dict(_row("e.f", lag), signal_id=signal, start_at=t0 + timedelta(minutes=minutes))
+
+    never = [at(0, "artifact_produced"), at(90, "artifact_produced"), at(120, "artifact_produced")]
+    g = gate.gate_actor("e.f", never, listed=True, stale_since=live, live_since=live)
+    assert not g.passes and g.reason.startswith("not switched") and (g.recent_acts, g.recent_output_used_opens) == (2, 0)
+    # Before deploy (--before-switch) the same rows pass: the listing decision reads old opens on purpose.
+    assert gate.gate_actor("e.f", never, listed=True, live_since=live, expect_switched=False).passes
+    # Switched: an output_used open in the window passes.
+    ok = never[:1] + [at(90, "output_used"), at(120, "output_used")]
+    assert gate.gate_actor("e.f", ok, listed=True, stale_since=live, live_since=live).passes
+    # Dark: no open since live_since fails, with or without the switch check.
+    dark = [at(0, "output_used")]
+    for expect in (True, False):
+        g = gate.gate_actor("e.f", dark, listed=True, live_since=live, expect_switched=expect)
+        assert not g.passes and g.reason.startswith("dark") and g.recent_acts == 0
+    # Unlisted actors are never held to either check.
+    assert gate.gate_actor("e.f", dark, listed=False, live_since=live).passes
+    # No live_since (the pure tests above): neither check runs.
+    assert gate.gate_actor("e.f", never, listed=True).recent_acts is None

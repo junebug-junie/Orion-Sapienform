@@ -280,6 +280,20 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
             and (payload.get("dispatch_kind"), payload.get("target_id")) == PRIME_THOUGHT_ACT)
 
 
+# An act that bets output_used (act consequence bets Patch 1b) is held out of the surprise need until Patch 3. The
+# spec's rule: hunger must not read the output_used posterior until at least 3 organs cite act output and no one of
+# them holds more than 70% of the cites. Today every credited use comes from one site, the chat stance's day
+# citations (#4295), so a use of an act whose family is priced near the 0.01 floor would score ~4.6 nats and wake
+# Prime on a single reader's habit (Orion's review of #4263, round 2, question 3). Counted in the log line
+# (skipped_output_used), never read. Patch 3 replaces this hold with the citing-organ gate.
+HELD_ACT_SIGNAL = "output_used"
+
+
+def is_held_output_used_act(source_kind: Any, payload: Any) -> bool:
+    return (str(source_kind or "") == "action_outcome" and isinstance(payload, dict)
+            and payload.get("signal_id") == HELD_ACT_SIGNAL)
+
+
 def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, Any]]:
     """At most ``cap`` rows (each with ``source_kind``, ``surprise_nats``, ``event_id``), ordered by s, largest first.
     Pass 1 takes each kind's single most surprising row, in order of s, until the cap is full; pass 2 fills the

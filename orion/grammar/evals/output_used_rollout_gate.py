@@ -23,8 +23,19 @@ or a container that was not redeployed (``dream.cycle`` opens from two services)
 Only the last ``STALE_WINDOW_SEC`` (24 h) counts, so a fixed image stops failing the gate a day later instead of
 holding it red for the whole ``--days`` window.
 
-Exit 1 when a LISTED actor fails the gate (or has no observed use at all, or has stale opens), so the list
-cannot outrun the data.
+It also catches a switch that never landed and an actor that went dark (Orion's review of #4263, round 2, questions
+4 and 5). Stale opens only count after the first output_used open, so an actor whose container was never redeployed
+has no output_used open at all and would pass on its old chat-path uses. So a LISTED actor FAILS when, in the last
+``STALE_WINDOW_SEC`` (24 h), it opened acts but none bet output_used (``not switched``), or opened no act at all
+(``dark``: nothing can verify the switch, and its new faculty collects no graded answers). ``--before-switch``
+skips the not-switched check, for the listing decision made before deploy; the dark check stays (an actor with no
+recent acts should not be listed on old data alone).
+
+Who runs it: the PR's author session, after the four producer images are redeployed, at deploy + 1 h (switch landed
+for every listed actor), + 24 h and + 48 h (verify-live #4259, which quotes each run). No CI job: it reads live rows.
+
+Exit 1 when a LISTED actor fails the gate (or has no observed use at all, or has stale opens, or is not switched,
+or is dark), so the list cannot outrun the data.
 """
 
 from __future__ import annotations
@@ -99,6 +110,8 @@ class ActorGate:
     used: int
     output_used_opens: int  # acts opened with signal output_used (0 until the switch is deployed)
     stale_opens: int  # artifact_produced opens after this actor's first output_used open (switch did not land)
+    recent_acts: Optional[int]  # acts opened since live_since (None: not checked)
+    recent_output_used_opens: Optional[int]  # of those, output_used opens
     lag_p50: Optional[float]
     lag_p95: Optional[float]
     lag_max: Optional[float]
@@ -126,8 +139,11 @@ def _produced(r: Mapping[str, Any]) -> bool:
 
 
 def gate_actor(actor: str, rows: Iterable[Mapping[str, Any]], *, listed: bool,
-               max_lag_sec: float = ROLLOUT_MAX_LAG_SEC, stale_since: Optional[datetime] = None) -> ActorGate:
-    """``stale_since``: only artifact_produced opens at or after it count as stale (main passes now - 24 h)."""
+               max_lag_sec: float = ROLLOUT_MAX_LAG_SEC, stale_since: Optional[datetime] = None,
+               live_since: Optional[datetime] = None, expect_switched: bool = True) -> ActorGate:
+    """``stale_since``: only artifact_produced opens at or after it count as stale (main passes now - 24 h).
+    ``live_since``: a listed actor with no act opened since it is dark, and (when ``expect_switched``) one whose
+    acts since it include no output_used open is not switched (main passes now - 24 h; None: neither check)."""
     rows = [r for r in rows if r["actor"] == actor]
     lags = sorted(float(r["lag_sec"]) for r in rows if r.get("lag_sec") is not None)
     zero = sum(1 for r in rows if _producer_zero(r))
@@ -138,9 +154,18 @@ def gate_actor(actor: str, rows: Iterable[Mapping[str, Any]], *, listed: bool,
     stale = 0 if first_switched is None else sum(
         1 for r in rows if r.get("signal_id") == "artifact_produced" and r.get("start_at") is not None
         and r["start_at"] > first_switched and (stale_since is None or r["start_at"] >= stale_since))
+    recent = None if live_since is None else [
+        r for r in rows if r.get("start_at") is not None and r["start_at"] >= live_since]
+    recent_ou = None if recent is None else sum(1 for r in recent if r.get("signal_id") == "output_used")
     if listed and stale:
         passes, reason = False, (f"{stale} artifact_produced opens after the first output_used open (last 24 h): an image "
                                  "without config/grammar/output_used_families.yaml, or a container not redeployed")
+    elif listed and recent is not None and expect_switched and recent and not recent_ou:
+        passes, reason = False, (f"not switched: {len(recent)} acts opened in the last 24 h, none output_used "
+                                 "(the producer image was not redeployed, or it lacks the families file)")
+    elif listed and recent is not None and not recent:
+        passes, reason = False, ("dark: no act opened in the last 24 h, so nothing can verify the switch and the "
+                                 "faculty collects no graded answers")
     elif not lags:
         passes, reason = False, "no observed use in the window"
     elif lags[-1] >= max_lag_sec:
@@ -149,14 +174,16 @@ def gate_actor(actor: str, rows: Iterable[Mapping[str, Any]], *, listed: bool,
         passes, reason = True, f"max lag {lags[-1]:.0f}s < {max_lag_sec:.0f}s"
     return ActorGate(actor=actor, listed=listed, acts=len(rows), produced=produced, producer_zero=zero,
                      observable=observable, used=len(lags), output_used_opens=len(switched_at), stale_opens=stale,
+                     recent_acts=None if recent is None else len(recent), recent_output_used_opens=recent_ou,
                      lag_p50=_pct(lags, 0.5) if lags else None, lag_p95=_pct(lags, 0.95) if lags else None,
                      lag_max=lags[-1] if lags else None, passes=passes, reason=reason)
 
 
-def gate_all(rows: Sequence[Mapping[str, Any]], listed: Iterable[str],
-             stale_since: Optional[datetime] = None) -> list[ActorGate]:
+def gate_all(rows: Sequence[Mapping[str, Any]], listed: Iterable[str], stale_since: Optional[datetime] = None,
+             live_since: Optional[datetime] = None, expect_switched: bool = True) -> list[ActorGate]:
     listed = set(listed)
-    return [gate_actor(a, rows, listed=a in listed, stale_since=stale_since) for a in sorted(set(CANDIDATES) | listed)]
+    return [gate_actor(a, rows, listed=a in listed, stale_since=stale_since, live_since=live_since,
+                       expect_switched=expect_switched) for a in sorted(set(CANDIDATES) | listed)]
 
 
 def _live_rows(postgres_url: str, actors: Sequence[str], since: datetime) -> list[dict[str, Any]]:
@@ -183,6 +210,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--days", type=float, default=14.0)
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--before-switch", action="store_true",
+                        help="skip the not-switched check (the listing decision, before the producer images deploy)")
     args = parser.parse_args(argv)
     url = os.environ.get("POSTGRES_URI") or os.environ.get("DATABASE_URL")
     if not url:
@@ -192,16 +221,19 @@ def main(argv: Optional[list[str]] = None) -> int:
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=args.days)
     actors = sorted(set(CANDIDATES) | set(listed))
-    gates = gate_all(_live_rows(url, actors, since), listed, stale_since=now - timedelta(seconds=STALE_WINDOW_SEC))
+    recent_since = now - timedelta(seconds=STALE_WINDOW_SEC)
+    gates = gate_all(_live_rows(url, actors, since), listed, stale_since=recent_since, live_since=recent_since,
+                     expect_switched=not args.before_switch)
     if args.json:
         print(json.dumps([asdict(g) for g in gates], indent=2))
     else:
         print(f"output_used rollout gate, acts opened since {since.isoformat()} ({args.days:g} d); "
               f"bar: max cite lag < {ROLLOUT_MAX_LAG_SEC:.0f}s")
-        print("actor | listed | acts | output_used opens | stale opens | produced 1 | producer 0 | observable | used | "
-              "lag p50 / p95 / max (s) | gate")
+        print("actor | listed | acts | output_used opens | stale opens | acts 24 h / output_used 24 h | produced 1 | "
+              "producer 0 | observable | used | lag p50 / p95 / max (s) | gate")
         for g in gates:
             print(f"{g.actor} | {'yes' if g.listed else 'no'} | {g.acts} | {g.output_used_opens} | {g.stale_opens} | "
+                  f"{g.recent_acts} / {g.recent_output_used_opens} | "
                   f"{g.produced} | {g.producer_zero} | "
                   f"{g.observable} | {g.used} | {_fmt(g.lag_p50)} / {_fmt(g.lag_p95)} / {_fmt(g.lag_max)} | "
                   f"{'PASS' if g.passes else 'FAIL'}: {g.reason}")

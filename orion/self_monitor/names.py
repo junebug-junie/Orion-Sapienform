@@ -31,6 +31,7 @@ _EXACT: dict[str, str] = {
     "act.aitown.session.play": "AI Town sessions",
     "forecast.energy.bill_kwh": "power-bill kWh forecast ranges",
     "forecast.energy.bill_usd": "power-bill dollar forecast ranges",
+    "juniper.reachable": "guesses that Juniper writes to me within the hour",
 }
 # Act verbs -> the plural noun for one try of that act.
 _VERB_NOUNS: dict[str, str] = {

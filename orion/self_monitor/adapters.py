@@ -46,6 +46,17 @@ Vocabulary found live (2026-11-03, 7 days), kept here so a reader can check the 
   records a confidence: the attribution ``score`` is a median top-k cosine that the person model
   rewrites every cycle, and ``face_cosine`` is a similarity, not a probability. So ``stated`` is None
   and these faculties show their hit rate but stay ``ungradeable:no_stated_confidence``.
+* ``prediction_reachable_forecast`` (``services/orion-prediction/app/reachable.py``): one row per hour, P(Juniper
+  sends Orion a message in the hour), ``happened`` once the hour has passed. ``served`` names the model whose p
+  the row holds: ``reachable_activity_logit`` when the activity model ran, ``reachable_state`` when it did not
+  (typing log uncovered for the 6 h before the origin, no messages yet, no known hour with a message, or the
+  logistic fit failed; then ``p`` is the state model's ``p_state``). Only activity-model hours are graded, as in
+  the replay eval; the others come back as ``Masked`` and are counted on the faculty's reasons. Rows written
+  before the producer stamped ``reachable_state`` (2026-12-01, Orion's review of #4100) all say
+  ``reachable_activity_logit``; for those only, ``p == p_state`` marks the hour the activity model did not run.
+  The bet's ``belief_key`` is the served model. Today only ``reachable_activity_logit`` rows become bets, so it
+  never splits the faculty; if a second graded model is ever admitted here, the two read as a series break
+  instead of a silent blend. A renamed activity model would be masked whole, and the count says so.
 """
 
 from __future__ import annotations
@@ -53,13 +64,21 @@ from __future__ import annotations
 import re
 import json
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, NamedTuple, Optional, Union
 
 from orion.grammar.camera_ask_acts import is_juniper_card
 from orion.grammar.promise_acts import is_shadow_signal, is_void_note
 from orion.schemas.self_monitor import SettledBetV1
 
 Row = Mapping[str, Any]
+
+
+class Masked(NamedTuple):
+    """A settled row the faculty's grade leaves out on purpose, by a structured field (not an error):
+    collect counts these per faculty and reason and puts the count on the faculty's reasons."""
+
+    faculty: str
+    why: str
 
 # A name is a plain word (hyphens allowed, no digits): ids, hashes and versions carry digits.
 _NAME = re.compile(r"^[a-z][a-z_-]*$")
@@ -281,6 +300,40 @@ def bill_kwh(row: Row) -> Optional[SettledBetV1]:
 def bill_usd(row: Row) -> Optional[SettledBetV1]:
     """The same bet's pre-tax dollar range against the bill's pre-tax total."""
     return _bill(row, "usd")
+
+
+# reachable.py's model names (an app module, so not importable here).
+REACHABLE_FACULTY = "juniper.reachable"
+REACHABLE_ACTIVITY = "reachable_activity_logit"
+REACHABLE_MASKED_WHY = "hours the activity model did not run (its p was the state model's)"
+
+
+def reachable(row: Row) -> Union[SettledBetV1, Masked, None]:
+    """One settled hour of "will Juniper write to Orion in the next hour?" -- an event bet at the activity
+    model's p. Hours another model served are Masked (module docstring)."""
+    settled = _aware(row.get("settled_at"))
+    happened = row.get("happened")
+    if settled is None or happened is None:
+        return None
+    served = str(row.get("served") or "")
+    stated = _float(row.get("p"))
+    if served != REACHABLE_ACTIVITY or stated is None:
+        return Masked(REACHABLE_FACULTY, REACHABLE_MASKED_WHY)
+    if stated == _float(row.get("p_state")):
+        return Masked(REACHABLE_FACULTY, REACHABLE_MASKED_WHY)  # a row from before served told the truth
+    return SettledBetV1(
+        bet_id=f"prediction_reachable_forecast:{row['forecast_id']}",
+        faculty=REACHABLE_FACULTY,
+        source="prediction_reachable_forecast",
+        made_at=_aware(row["issued_at"]),
+        settled_at=settled,
+        claim_kind="event",
+        stated=stated,
+        outcome="upheld" if happened else "refuted",
+        settled_by="world",
+        belief_key=served,
+        evidence_ref=f"prediction_reachable_forecast:{row['forecast_id']}",
+    )
 
 
 def percept_expectation(row: Row) -> Optional[SettledBetV1]:

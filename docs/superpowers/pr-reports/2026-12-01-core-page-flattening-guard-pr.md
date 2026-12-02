@@ -139,6 +139,10 @@ Found while answering: the guard's sentence splitter gave a cite written after t
 
 ## Review findings fixed
 
+- Finding (round-2 code review): a tick that raised before counting an attempt left no heartbeat row.
+  - Fix: it writes a tick with decision `error`.
+  - Evidence: `test_a_tick_that_raises_before_an_attempt_still_leaves_a_heartbeat`; also tests that a dry run writes no tick and that the upsert's conflict target equals the table's primary key.
+
 - Finding: pinned quotes could pile up past the 350-word cap and block every fold.
   - Fix: `PIN_MAX_WORDS = 70`; quotes past it are released and flagged.
   - Evidence: `test_pins_past_the_word_budget_are_released_not_kept_forever`.

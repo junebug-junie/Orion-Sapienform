@@ -62,12 +62,15 @@ def jaccard(a: set, b: set) -> float | None:
 def summarize(nows: list[dict]) -> dict:
     sizes = [len(n["ids"]) for n in nows]
     day = [n["day_overlap"] for n in nows if n.get("day_overlap") is not None]
+    cands = [n["candidates"] for n in nows]
     overlaps = [j for j in (jaccard(set(p["ids"]), set(n["ids"])) for p, n in zip(nows, nows[1:])) if j is not None]
     return {"nows": len(nows), "empty": sum(1 for s in sizes if s == 0),
             "items_mean": round(sum(sizes) / len(sizes), 2) if sizes else None,
             "label_max": max((n["label_max"] for n in nows), default=0),
             "overlap_with_previous_mean": round(sum(overlaps) / len(overlaps), 3) if overlaps else None,
             "overlap_with_previous_max": max(overlaps, default=None),
+            "candidates_mean": round(sum(cands) / len(cands), 1) if cands else None,
+            "candidates_max": max(cands, default=None),
             "overlap_with_day_dream_mean": round(sum(day) / len(day), 3) if day else None,
             "overlap_with_day_dream_max": max(day, default=None),
             "organs": sorted({o for n in nows for o in n["organs"]})}
@@ -107,7 +110,8 @@ async def run(dsn: str, days: int) -> dict:
                         now = build_now([_now_row(r) for r in rows], "dream", since=since, as_of=as_of,
                                         shown_id="live-read", registry=reg)
                         ids = [i.event_id for i in now.items]
-                        per[name].append({"run_id": c["run_id"], "ids": ids,
+                        total = sum({r["source_kind"]: int(r["kind_total"]) for r in rows}.values())
+                        per[name].append({"run_id": c["run_id"], "ids": ids, "candidates": total,
                                           "organs": sorted({i.organ for i in now.items}),
                                           "label_max": max((len(i.label) for i in now.items), default=0),
                                           "day_overlap": jaccard(set(ids), set(last_day["event_ids"] or []))

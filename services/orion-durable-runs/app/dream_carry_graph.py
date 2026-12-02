@@ -179,10 +179,12 @@ class DreamCarryState(TypedDict, total=False):
     dream_id: str | None
     started_at: str | None
     finished_at: str | None
-    # Orion's now (#3972): read once before hop 0, carried to finish. now_status: ok | unavailable | refused
+    # Orion's now (#3972): read once before hop 0, carried to finish. now_status: ok | empty | unavailable | refused
     # (an orion-dream older than #3972 refused the field; hop 0 asked again without it, read never closed).
     now_status: str | None
     now_shown_id: str | None
+    now_candidates: int | None   # experiences in the read's window (the now shows at most 12 of them)
+    now_dropped: int | None      # of those, cut by the per-organ or total cap
     now_items: list        # DreamDayNowItemV1 dumps, what hop 0 is shown
     now_cites: list        # event ids hop 0 cited, kept to now_items
     now_closed: bool
@@ -283,7 +285,8 @@ def _common_detail(state: dict) -> dict[str, Any]:
 
 def _now_detail(state: dict) -> dict[str, Any]:
     return {"now_status": state.get("now_status"), "now_shown_id": state.get("now_shown_id"),
-            "now_shown": len(state.get("now_items") or []), "now_cites": list(state.get("now_cites") or []),
+            "now_shown": len(state.get("now_items") or []), "now_candidates": state.get("now_candidates"),
+            "now_dropped": state.get("now_dropped"), "now_cites": list(state.get("now_cites") or []),
             "now_closed": bool(state.get("now_closed")), "now_close_error": state.get("now_close_error")}
 
 
@@ -365,8 +368,15 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
             return {"now_status": "unavailable"}
         items = [DreamDayNowItemV1(event_id=i.event_id, organ=i.organ, label=i.label).model_dump(mode="json")
                  for i in view.items[:NOW_MAX_ITEMS]]
-        logger.info("dream_carry_now run=%s shown_id=%s items=%d", state["run_id"], view.shown_id, len(items))
-        return {"now_status": "ok", "now_shown_id": view.shown_id, "now_items": items, "now_cites": []}
+        counts = {"now_candidates": int(view.candidates or 0),
+                  "now_dropped": int(view.dropped_by_organ_cap or 0) + int(view.dropped_by_total_cap or 0)}
+        logger.info("dream_carry_now run=%s shown_id=%s items=%d of %d candidates", state["run_id"], view.shown_id,
+                    len(items), counts["now_candidates"])
+        if not items:
+            # Nothing to show (Orion's review of #4092, round 3): hop 0 gets no now and the read is never closed, so
+            # it is not counted as "read and cited nothing" and never moves the next carry's floor.
+            return {"now_status": "empty", "now_shown_id": view.shown_id, "now_items": [], "now_cites": [], **counts}
+        return {"now_status": "ok", "now_shown_id": view.shown_id, "now_items": items, "now_cites": [], **counts}
 
     async def close_now(state: dict) -> dict:
         """At the run's end (finish done, terminal, or past its grace): post hop 0's cites (possibly none) against the

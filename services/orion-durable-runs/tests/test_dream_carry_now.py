@@ -22,11 +22,11 @@ ITEMS = [("visual_run:vr-1", "painting", "painted a blue porch at dusk"),
          ("office_session:cam0-tr-7", "camera", "Juniper at the desk for 40 min")]
 
 
-def _now(shown_id="shown-1"):
+def _now(shown_id="shown-1", items=True, candidates=0, dropped=0):
     return TemporalNowV1.model_validate({
         "reader_organ": "dream", "shown_id": shown_id, "reader_run_ref": f"dream_carry:{RUN}", "since": AT.isoformat(), "as_of": AT.isoformat(),
         "items": [{"event_id": e, "organ": o, "source_kind": "visual_run", "label": lbl, "occurred_at": AT.isoformat()}
-                  for e, o, lbl in ITEMS]})
+                  for e, o, lbl in (ITEMS if items else [])], "candidates": candidates, "dropped_by_total_cap": dropped})
 
 
 class Now:
@@ -302,3 +302,31 @@ def test_last_dream_read_reads_only_closed_dream_reads():
     assert "closed_at IS NOT NULL" in sql and "reader_organ = %(o)s" in sql and params == {"o": "dream"}
     # both dream readers, and only them (a future dream-organ probe must not move the carry's floor)
     assert "'dream!_day:%%' ESCAPE '!'" in sql and "'dream!_carry:%%' ESCAPE '!'" in sql
+    assert "cardinality(event_ids) > 0" in sql   # an empty read never moves the floor
+
+
+class EmptyNow(Now):
+    async def read(self, run_id):
+        self.reads.append(run_id)
+        return _now(items=False)
+
+
+def test_a_read_that_showed_nothing_is_never_closed():
+    """Orion's review round 3: an empty now is not "read and cited nothing" and must not move any floor."""
+    now = EmptyNow()
+    dream = Dream()
+    result = _run(dream, now)
+    assert result["status"] == "completed" and len(result["hops"]) == 6
+    assert result["now_status"] == "empty" and now.closes == []
+    assert all(not r.now for r in dream.calls if r.step == "text")
+
+
+def test_run_detail_says_how_many_of_how_many_were_shown():
+    class Many(Now):
+        async def read(self, run_id):
+            self.reads.append(run_id)
+            return _now(candidates=37, dropped=35)
+
+    result = _run(Dream(), Many())
+    detail = finish_detail(result)
+    assert detail["now_shown"] == 2 and detail["now_candidates"] == 37 and detail["now_dropped"] == 35

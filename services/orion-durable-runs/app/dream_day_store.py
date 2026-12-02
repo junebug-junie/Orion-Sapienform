@@ -151,10 +151,12 @@ async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[s
 
 # Any CLOSED read by the dream organ: a carry's or the day dream's (#3972; Orion's review of #4092, round 2). A read
 # left open (its model never answered) does not count: those experiences were never seen, so they are offered again.
+# Nor does a read that showed nothing (round 3).
 LAST_DREAM_READ_SQL = """
 SELECT max(shown_at) AS at FROM experience_shown
  WHERE reader_organ = %(o)s AND closed_at IS NOT NULL
    AND (reader_run_ref LIKE 'dream!_day:%%' ESCAPE '!' OR reader_run_ref LIKE 'dream!_carry:%%' ESCAPE '!')
+   AND cardinality(event_ids) > 0
 """
 
 

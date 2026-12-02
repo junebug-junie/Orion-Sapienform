@@ -36,7 +36,7 @@ CREATE TABLE substrate_action_outcomes (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), baseline DOUBLE PRECISION NOT NULL,
     observed_after DOUBLE PRECISION NOT NULL, observed_delta DOUBLE PRECISION NOT NULL,
     predicted_delta DOUBLE PRECISION NOT NULL, prediction_error DOUBLE PRECISION NOT NULL,
-    surprise_nats DOUBLE PRECISION NOT NULL, posterior_mean DOUBLE PRECISION NOT NULL,
+    surprise_nats DOUBLE PRECISION NOT NULL, surprise_kind TEXT, posterior_mean DOUBLE PRECISION NOT NULL,
     posterior_variance DOUBLE PRECISION NOT NULL, posterior_n INTEGER NOT NULL,
     co_predictors INTEGER NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION, claim_upheld BOOLEAN,
     arm TEXT NOT NULL DEFAULT 'dispatched', baseline_bin SMALLINT NOT NULL DEFAULT 0,

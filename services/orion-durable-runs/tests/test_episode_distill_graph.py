@@ -126,7 +126,9 @@ def test_supersede_check_runs_on_the_hold_and_its_links_reach_persist():
         world.grant()
         result = await graph(world, saver, d, link=link).ainvoke(Command(resume={}), CFG)
         assert result["status"] == "completed"
-        assert [b.max_tokens for b in d.check_briefs] == [200] and d.check_briefs[0].timeout_sec <= 120
+        from orion.memory.episode.supersede import CHECK_MAX_TOKENS
+        assert [b.max_tokens for b in d.check_briefs] == [CHECK_MAX_TOKENS] == [300]
+        assert d.check_briefs[0].timeout_sec <= 120
         assert d.persisted[0]["supersede_links"][0]["old_id"] == "old-1"
         assert d.persisted[0]["supersede_plan"]["apply"] == "on"   # the whole plan reaches the audit row
         assert result["supersede"]["asked"] == 1

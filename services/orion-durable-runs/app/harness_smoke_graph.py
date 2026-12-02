@@ -2,7 +2,7 @@
 
     resource_request -> resource_wait -> harness_step -> finish
                                          harness_step (failed attempt) -> retry_wait -> resource_request
-                         harness_step (cut short, consult only) -> retry_wait -> resource_request
+                         harness_step (cut short; consult, intention, round-up) -> retry_wait -> resource_request
 
 The smoke for the durable-run -> harness step seam (``app/harness_step.py``). It proves, on the live
 rail, that a durable run can wait for a GPU pool hold, run a step as a harness turn under it, and
@@ -14,7 +14,7 @@ checkpoint the turn's final text as the step's result -- with retry/resume intac
   ``DURABLE_RUNS_RETRY_MAX_ATTEMPTS`` the run fails with the turn's error, never an empty success;
 * a pool take-back replays the step without spending an attempt;
 * a checkpointed step is never re-run (a restart after it resumes at ``finish``);
-* ``retry_cut_short`` (consult.orion_turn): a turn the FCC motor stopped mid-work
+* ``retry_cut_short`` (consult.orion_turn, intention.carry, session_roundup.orion_turn): a turn the FCC motor stopped mid-work
   (``orion.harness.cut_short.CUT_SHORT_CODES``) is a failed attempt while a retry will still run. The
   retry does NOT get the cut session back: the motor records its own stop as a finished session
   (``fcc_motor._record_session_end`` -> ``completed``; a context ceiling -> ``ceiling``), so the retry
@@ -32,7 +32,7 @@ from __future__ import annotations
 from typing import Any, TypedDict
 
 from app.admitted_graph import (
-    AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, failed_attempt,
+    AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, failed_attempt, listener_wait,
     replay_if_requeued, resource_nodes, retry_wait_node, retry_would_run, taken_back,
 )
 from app.graph import attempt_timeout_sec
@@ -59,6 +59,15 @@ CUT_SHORT_ERROR = "harness_step_cut_short"
 # The retry starts a fresh session, so the earlier attempts' findings go in its prompt, newest kept
 # when they are long.
 CUT_SHORT_CARRY_MAX_CHARS = 16000
+# A step kept from a failed turn's unfinished draft (carry_drafts, last attempt): Hub reads ``cut_short`` and the label.
+CUT_SHORT_LABEL = "[Cut short - not a finished answer.]"
+UNFINISHED_DRAFT_CODE = "unfinished_draft"
+# session_roundup.orion_turn: a turn whose Hub vanished mid-reply (a Hub redeploy) is re-sent at most this many
+# times, no attempt spent (admitted_graph.listener_wait, LOST_IN_FLIGHT). Duplicate-safe: nothing leaves Hub
+# until Hub applies a COMPLETED run (PR comments are posted only in session_roundup_loop._apply), and the turn
+# itself cannot write to GitHub: its Bash hook refuses every GitHub write in round-up turns
+# (orion/fcc/mesh_edge_hook.py --gh-read-only, set by orion/harness/runner.py). Issue #4127.
+SESSION_ROUNDUP_IN_FLIGHT_RESENDS = 2
 CUT_SHORT_CONTINUE_NOTE = (
     "Your earlier attempt at this turn was cut short before you finished (time ran out). This is a new "
     "session: you do not have that attempt's tool results. What it found is below. Do not redo checks it "
@@ -66,15 +75,33 @@ CUT_SHORT_CONTINUE_NOTE = (
 )
 
 
-def carry_cut_short(previous: str | None, text: str, attempt: int) -> str:
-    """The findings carried to the next attempt: every cut attempt's text, newest last, capped from
-    the oldest end."""
-    joined = "\n\n".join(x for x in (previous or "", f"--- Attempt {attempt} (cut short) ---\n{text.strip()}") if x)
-    return joined[-CUT_SHORT_CARRY_MAX_CHARS:]
+def carry_cut_short(previous: str | None, text: str, attempt: int, *, how: str = "cut short") -> str:
+    """The findings carried to the next attempt: every cut attempt's text, newest last, capped to
+    CUT_SHORT_CARRY_MAX_CHARS keeping the start and the newest end. ``how`` names how the attempt ended (a cut-short reply, or an unfinished draft
+    the harness sent back with a failed turn)."""
+    joined = "\n\n".join(x for x in (previous or "", f"--- Attempt {attempt} ({how}) ---\n{text.strip()}") if x)
+    from orion.session_threads.core import keep_ends
+
+    # The start (where the work began, what was planned) and the newest end both survive; the middle goes.
+    return keep_ends(joined, CUT_SHORT_CARRY_MAX_CHARS)
 
 
 def continue_prompt(carried: str, prompt: str) -> str:
     return f"{CUT_SHORT_CONTINUE_NOTE}\n\n{carried}\n\n--- The turn ---\n{prompt}"
+
+
+def roundup_continue_prompt(carried: str, prompt: str) -> str:
+    """A round-up retry: the round's prompt as Hub built it, then the earlier attempts' findings INSIDE the round's
+    data fence (read back from the prompt), quoted -- Orion's drafts quote session text, which must never read as
+    an instruction -- and capped so the prompt stays within the brief's limit."""
+    from orion.schemas.session_roundup_run import SESSION_ROUNDUP_PROMPT_MAX_CHARS
+    from orion.session_threads import core
+
+    m = core.FENCE_NONCE_RE.search(prompt)
+    room = min(CUT_SHORT_CARRY_MAX_CHARS, SESSION_ROUNDUP_PROMPT_MAX_CHARS - len(prompt) - 2000)
+    block = core.carried_block([("this round, earlier attempts", carried)], nonce=m.group(1) if m else "",
+                               note=core.ATTEMPT_CARRY_NOTE, max_chars=room)
+    return f"{prompt}\n{block}" if block else prompt
 
 
 def cut_short_status(record: dict[str, Any]) -> str | None:
@@ -104,6 +131,7 @@ class HarnessSmokeState(TypedDict, total=False):
     steps: dict[str, dict[str, Any]]    # step_key -> the step's result record (harness_step.py)
     harness_turn_meta: dict[str, Any]   # the last issued turn's identity (failed-run detail, cancel)
     cut_short_text: str | None          # retry_cut_short: what the cut attempts found, for the next prompt
+    listener_in_flight_resends: int     # session_roundup: turns whose Hub vanished mid-reply, re-sent (#4127)
 
 
 def _finish_detail(state: dict[str, Any], *, line: str, step_key: str) -> dict[str, Any]:
@@ -168,11 +196,16 @@ def _session_roundup_step(brief: SessionRoundupBriefV1) -> dict[str, Any]:
 
 
 def build_session_roundup_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
-    """session_roundup.orion_turn: the same one-step graph; the step is Orion's hourly read of the messages
-    coding sessions sent. No cut-short retry: a turn cut short ends the run with the honest cut-short text,
-    and Hub holds the threads for the next hour instead of spending two more hour-long attempts."""
+    """session_roundup.orion_turn: the same one-step graph; the step is Orion's read of the messages coding
+    sessions sent (a round every 15 min). A cut-short attempt is retried WITH its findings, as for consults
+    (2026-12-01, Juniper: cut-short work is carried forward, never thrown away), and so is a failed attempt
+    whose harness sent back an unfinished draft. The last attempt keeps the honest cut-short text; Hub never
+    posts it, and points the threads' next round at this run so that round starts from it. A turn whose Hub
+    vanished mid-reply (a redeploy) is re-sent without spending an attempt (#4127)."""
     return build_single_step_harness_graph(run_turn, admission, checkpointer, step_key=SESSION_ROUNDUP_STEP_KEY,
-                                           brief_model=SessionRoundupBriefV1, step_args=_session_roundup_step)
+                                           brief_model=SessionRoundupBriefV1, step_args=_session_roundup_step,
+                                           retry_cut_short=True, in_flight_resends=SESSION_ROUNDUP_IN_FLIGHT_RESENDS,
+                                           carry_prompt=roundup_continue_prompt, carry_drafts=True)
 
 
 def build_harness_smoke_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any):
@@ -196,10 +229,17 @@ def build_intention_carry_graph(run_turn: RunTurn, admission: AdmissionDeps, che
 
 
 def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps, checkpointer: Any, *,
-                                    step_key: str, brief_model: Any, step_args: Any, retry_cut_short: bool = False):
+                                    step_key: str, brief_model: Any, step_args: Any, retry_cut_short: bool = False,
+                                    in_flight_resends: int = 0, carry_prompt: Any = continue_prompt,
+                                    carry_drafts: bool = False):
     """One admitted run, one harness turn: the graph harness.echo_smoke and consult.orion_turn share.
     ``step_args(brief)`` gives the turn's prompt, source_tag, session_id and optional
-    retrieval_query / require_lookup. ``retry_cut_short``: see the module docstring."""
+    retrieval_query / require_lookup. ``retry_cut_short``: see the module docstring.
+    ``in_flight_resends`` > 0: the step is duplicate-safe, so a turn whose listener vanished mid-reply is
+    re-sent that many times per run without spending an attempt (``admitted_graph.listener_wait``).
+    ``carry_prompt(carried, prompt)``: how a retry's prompt carries the earlier attempts' findings.
+    ``carry_drafts`` (round-ups): a failed turn's unfinished draft is carried like a cut-short reply, and on the
+    last attempt it is kept as the step's cut-short text, so it is carried on to the threads' next round."""
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
@@ -216,7 +256,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
         turn_meta = {"turn_correlation_id": correlation_id, "step_key": step_key}
         args = dict(step_args(brief))
         if retry_cut_short and state.get("cut_short_text"):
-            args["prompt"] = continue_prompt(state["cut_short_text"], args["prompt"])
+            args["prompt"] = carry_prompt(state["cut_short_text"], args["prompt"])
 
         async def operation(held: dict[str, Any]) -> dict[str, Any]:
             return await run_harness_step(
@@ -241,8 +281,30 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
             replay = await replay_if_requeued(admission, state, {"status": "waiting_resource"})
             if replay is not None:
                 return {**replay, "harness_turn_meta": turn_meta}
+            if in_flight_resends > 0:
+                parked = await listener_wait(admission, state, exc, waiting={"status": "retrying", "retry_node": None},
+                                             extra={"harness_turn_meta": turn_meta}, attempt_sec=brief.timeout_sec,
+                                             in_flight_resends=in_flight_resends)
+                if parked is not None:
+                    return parked
+            extra: dict[str, Any] = {"harness_turn_meta": turn_meta}
+            draft = str(getattr(exc, "partial_draft", "") or "").strip()
+            if carry_drafts and draft:
+                # The harness ran out of time and sent its unfinished draft back: carried, never thrown away.
+                attempts = int(state.get("attempt") or 0) + 1
+                carried = carry_cut_short(state.get("cut_short_text"), draft, attempts, how="unfinished draft")
+                if not retry_would_run(admission, state, attempt_sec=brief.timeout_sec):
+                    # No retry left: keep it as the step's labelled cut-short text (never an answer; Hub never
+                    # posts it and carries it to the threads' next round), rather than a failure that drops it.
+                    text = f"{CUT_SHORT_LABEL}\n{carried}"
+                    record = {"step_key": step_key, "text": text, "final_len": len(text),
+                              "turn_correlation_id": correlation_id, "debug": {}, "attempts": attempts,
+                              "cut_short": UNFINISHED_DRAFT_CODE}
+                    return {"steps": {**(state.get("steps") or {}), step_key: record}, "harness_turn_meta": turn_meta,
+                            "status": "running", "attempt": 0, "retry_at": None, "last_error": None}
+                extra["cut_short_text"] = carried
             return await failed_attempt(admission, state, exc, waiting={"status": "retrying", "retry_node": None},
-                                        extra={"harness_turn_meta": turn_meta}, attempt_sec=brief.timeout_sec)
+                                        extra=extra, attempt_sec=brief.timeout_sec)
         cut = cut_short_status(record) if retry_cut_short else None
         if cut and retry_would_run(admission, state, attempt_sec=brief.timeout_sec):
             # The pool took the hold back mid-turn: replay, no attempt spent (as on the exception path).

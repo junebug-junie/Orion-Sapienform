@@ -51,13 +51,34 @@ TURN_REPLY_GRACE_SEC = 30.0
 DEBUG_KEYS = ("elapsed_sec", "fcc_elapsed_sec", "harness_step_count", "harness_grounding_status", "fcc_model_label")
 # How much of the step text a state row's detail carries (the checkpoint keeps all of it).
 DETAIL_TEXT_CAP = 2000
+# The most of a failed turn's unfinished draft kept for the retry (Hub caps it at 8000 already).
+PARTIAL_DRAFT_MAX_CHARS = 8000
 
 
 class HarnessStepFailed(RuntimeError):
     """The harness turn came back without usable text (refusal, timeout, empty, wrong turn).
 
     A RuntimeError on purpose: ``admitted_graph.is_deterministic`` treats it as retryable, so the
-    graph's ``failed_attempt`` policy spends one attempt and retries after backoff."""
+    graph's ``failed_attempt`` policy spends one attempt and retries after backoff.
+
+    ``partial_draft``: Orion's unfinished draft when the harness sent one back with the failed turn
+    (Hub's ``debug.partial_draft``), else "". A graph that carries cut-short work hands it to the retry."""
+
+    def __init__(self, message: str, *, partial_draft: str = "") -> None:
+        super().__init__(message)
+        self.partial_draft = partial_draft
+
+
+# Turn errors the runner itself writes when the turn never reached Hub or lost it to a restart
+# (runner.py run_turn: "no_bus", and "rpc:<exception class>" for the bus's no-listener errors).
+TURN_NOT_RUN_ERRORS = frozenset({"no_bus", "rpc:RpcNoListener", "rpc:RpcPublishedToNobody"})
+
+
+class HarnessTurnNotRun(HarnessStepFailed):
+    """A HarnessStepFailed whose turn never ran: the runner's own error code says the request reached no
+    Hub (TURN_NOT_RUN_ERRORS). Same retry policy as its base; the class name is what run_acts reads to
+    close the run's act with ran=False (#4125). A turn that ran and came back empty, refused, cut short
+    or without its receipt stays a plain HarnessStepFailed: that is a real miss."""
 
 
 def harness_step_correlation_id(state: dict[str, Any], step_key: str) -> str:
@@ -106,9 +127,11 @@ async def run_harness_step(
     if result.run_id != request.run_id or result.correlation_id != request.correlation_id:
         raise HarnessStepFailed(f"harness_step_identity_mismatch:{step_key}")
     text = result.text or ""
-    if not result.ok or not text.strip():
-        raise HarnessStepFailed(f"harness_step_failed:{step_key}:{str(result.error or 'empty_generation')[:300]}")
     debug = result.debug if isinstance(result.debug, dict) else {}
+    if not result.ok or not text.strip():
+        failed = HarnessTurnNotRun if (not result.ok and result.error in TURN_NOT_RUN_ERRORS) else HarnessStepFailed
+        raise failed(f"harness_step_failed:{step_key}:{str(result.error or 'empty_generation')[:300]}",
+                     partial_draft=str(debug.get("partial_draft") or "")[:PARTIAL_DRAFT_MAX_CHARS])
     return {
         "step_key": step_key,
         "text": text,

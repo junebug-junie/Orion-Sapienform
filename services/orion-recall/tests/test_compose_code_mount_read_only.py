@@ -8,10 +8,14 @@ file and runs the door's own rule, `host_reach()`, on them, so it checks the rul
 from __future__ import annotations
 
 import importlib.util
+import json
+import os
 import re
+import subprocess
 import sys
 from pathlib import Path
 
+import pytest
 import yaml
 
 SERVICE_DIR = Path(__file__).resolve().parents[1]
@@ -27,19 +31,32 @@ def _door():
     return module
 
 
-def _resolve(text: str) -> str:
-    """${VAR:-default} -> default, ${VAR} -> "" (the door sees the default path on Juniper's host)."""
-    return re.sub(r"\$\{[^}:]*(?::-([^}]*))?\}", lambda m: m.group(1) or "", text)
+def _resolve(text: str, env: dict[str, str] | None = None) -> str:
+    """${VAR} -> env value, else the compose default. No value and no default fails the test.
+
+    An empty source would make host_reach() skip the mount (``if not src: continue``), so a
+    writable bind with no default would pass by accident.
+    """
+    env = os.environ if env is None else env
+
+    def sub(m: re.Match) -> str:
+        name, default = m.group(1), m.group(2)
+        value = env.get(name) or default
+        if not value:
+            raise ValueError(f"compose variable ${{{name}}} has no value and no default: {text!r}")
+        return value
+
+    return re.sub(r"\$\{([^}:]+)(?::-([^}]*))?\}", sub, text)
 
 
-def _mount(volume) -> dict | None:
+def _mount(volume, env: dict[str, str] | None = None) -> dict | None:
     """One compose volume as a docker inspect Mounts entry; None for a named or anonymous volume."""
     if isinstance(volume, dict):  # long form
         if volume.get("type", "volume") != "bind":
             return None
         source, target, rw = str(volume["source"]), str(volume["target"]), not volume.get("read_only")
     else:
-        parts = _resolve(str(volume)).split(":")
+        parts = _resolve(str(volume), env).split(":")
         if len(parts) < 2 or not parts[0].startswith(("/", ".", "~")):
             return None
         source, target = parts[0], parts[1]
@@ -51,7 +68,7 @@ def _mount(volume) -> dict | None:
     return {"Type": "bind", "Source": source, "Destination": target, "RW": rw}
 
 
-def _inspect(service: dict) -> dict:
+def _inspect(service: dict, env: dict[str, str] | None = None) -> dict:
     host = {
         "Privileged": bool(service.get("privileged")),
         "NetworkMode": service.get("network_mode") or "",
@@ -61,7 +78,16 @@ def _inspect(service: dict) -> dict:
         "Devices": service.get("devices") or None,
         "SecurityOpt": service.get("security_opt") or None,
     }
-    mounts = [m for m in (_mount(v) for v in service.get("volumes", [])) if m]
+    mounts = []
+    for volume in service.get("volumes", []):
+        mount = _mount(volume, env)
+        if mount is None:
+            name = (volume.get("source") if isinstance(volume, dict) else str(volume).split(":")[0]) or ""
+            # Only a named volume (no path) or an anonymous one may produce no bind; anything
+            # else is a parse miss, and a missed bind is a bind the door never got to judge.
+            assert not name.startswith(("/", ".", "~", "$")), f"volume not parsed: {volume!r}"
+            continue
+        mounts.append(mount)
     return {"HostConfig": host, "Mounts": mounts}
 
 
@@ -69,17 +95,50 @@ def _recall() -> dict:
     return yaml.safe_load(COMPOSE_PATH.read_text(encoding="utf-8"))["services"]["recall"]
 
 
-def test_door_allows_exec_into_recall() -> None:
-    inspect = _inspect(_recall())
+# The compose default, plus repo roots a host could set in ORION_HOST_REPO_ROOT. All are under the
+# door's HOST_WRITE_PREFIXES, so a writable bind there is refused and a read-only one passes.
+REPO_ROOTS = ["", "/mnt/scripts/Orion-Sapienform", "/home/orion/Orion-Sapienform", "/opt/orion"]
+
+
+@pytest.mark.parametrize("repo_root", REPO_ROOTS)
+def test_door_allows_exec_into_recall(repo_root: str) -> None:
+    inspect = _inspect(_recall(), {"ORION_HOST_REPO_ROOT": repo_root} if repo_root else {})
+    assert len(inspect["Mounts"]) == len(_recall()["volumes"]), "a recall volume produced no mount"
     assert any(m["Destination"] == "/app/app" for m in inspect["Mounts"]), "code bind missing from compose"
     reason = _door().host_reach(inspect)
     assert reason is None, f"Orion's Docker door would refuse exec into recall: {reason}"
 
 
-def test_the_rule_catches_a_writable_code_bind() -> None:
+@pytest.mark.parametrize("repo_root", REPO_ROOTS)
+def test_the_rule_catches_a_writable_code_bind(repo_root: str) -> None:
+    env = {"ORION_HOST_REPO_ROOT": repo_root} if repo_root else {}
     service = dict(_recall())
     service["volumes"] = [v.replace(":ro", "") if isinstance(v, str) else v for v in service["volumes"]]
-    assert _door().host_reach(_inspect(service)).startswith("writable:/mnt/scripts/")
+    expected = repo_root or "/mnt/scripts/Orion-Sapienform"
+    assert _door().host_reach(_inspect(service, env)) == f"writable:{expected}/services/orion-recall/app"
+
+
+def test_a_variable_with_no_default_fails_instead_of_passing() -> None:
+    with pytest.raises(ValueError, match="no value and no default"):
+        _mount("${UNSET_ROOT}/services/orion-recall/app:/app/app", {})
+    assert _mount("${SET_ROOT}/app:/app/app", {"SET_ROOT": "/mnt/scripts/x"})["Source"] == "/mnt/scripts/x/app"
+
+
+def test_an_unparsed_bind_fails() -> None:
+    with pytest.raises(AssertionError, match="volume not parsed"):
+        _inspect({"volumes": ["/only/one/part"]})
+    assert _inspect({"volumes": ["named_vol:/data"]})["Mounts"] == []
+
+
+@pytest.mark.skipif(os.environ.get("ORION_DOOR_LIVE_CHECK") != "1",
+                    reason="live check: run on the host after deploy with ORION_DOOR_LIVE_CHECK=1")
+def test_live_recall_passes_the_door() -> None:
+    """Same rule on the running container's real docker inspect (deploy step, not CI)."""
+    name = os.environ.get("ORION_DOOR_LIVE_CONTAINER", "orion-athena-recall")
+    raw = subprocess.run(["docker", "inspect", name], check=True, capture_output=True, text=True).stdout
+    inspect = json.loads(raw)[0]
+    reason = _door().host_reach(inspect)
+    assert reason is None, f"live {name}: Orion's Docker door refuses exec: {reason}"
 
 
 def test_mount_parsing() -> None:

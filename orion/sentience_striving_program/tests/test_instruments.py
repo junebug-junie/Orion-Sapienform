@@ -496,3 +496,56 @@ def test_absence_counts_agree_with_and_without_ripgrep(tmp_path, monkeypatch):
     without_rg = mod.absence_counts(["present_sym", "absent_sym"], tmp_path)
 
     assert with_rg == without_rg == {"present_sym": 1, "absent_sym": 0}
+
+
+class _OneRowConn:
+    """Minimal DB-API stand-in: every query returns one fixed row."""
+
+    def __init__(self, row):
+        self._row = row
+
+    def cursor(self):
+        conn = self
+
+        class _Cur:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+            def execute(self, sql):
+                pass
+
+            def fetchone(self):
+                return conn._row
+
+        return _Cur()
+
+
+@pytest.mark.parametrize("count", [3, 783])
+def test_band_claim_drift_names_the_value_behind_the_verdict(count):
+    """A boolean band claim that drifts must say which bound broke.
+
+    narrative_diversity returns (in_band, n). Without the second column a drift
+    reads only "recorded True, live reads False", and 3 (the reducer collapsed)
+    looks the same as 783 (a mask leaked).
+    """
+    claim = Claim(
+        id="band", question="q", kind="sql", recorded=True,
+        recorded_at="2026-12-02", sql="SELECT n BETWEEN 4 AND 20, n FROM t",
+    )
+    result = evaluate_claim(claim, conn=_OneRowConn((False, count)), root=REPO_ROOT)
+    assert result.status == "DRIFTED"
+    assert result.context == count
+    assert f"value behind it: {count}" in result.detail
+
+
+def test_band_claim_that_holds_still_shows_its_value():
+    claim = Claim(
+        id="band", question="q", kind="sql", recorded=True,
+        recorded_at="2026-12-02", sql="SELECT n BETWEEN 4 AND 20, n FROM t",
+    )
+    result = evaluate_claim(claim, conn=_OneRowConn((True, 9)), root=REPO_ROOT)
+    assert result.status == "HOLDS"
+    assert result.detail == "value behind it: 9"

@@ -119,6 +119,7 @@ jobs:
             services/orion-sql-writer/evals/test_walkway_count_estimator_eval.py \
             services/orion-sql-writer/evals/test_storage_write_replay_eval.py \
             services/orion-sql-writer/evals/test_act_ledger_calibration_eval.py \
+            services/orion-sql-writer/evals/test_goal_episode_verdict_replay.py \
             services/orion-sql-writer/evals/test_act_surprisal_replay_eval.py \
             tests/test_act_ledger_contract.py \
             orion/grammar/tests/test_output_used.py \
@@ -185,6 +186,7 @@ jobs:
             services/orion-sql-writer/tests/test_promise_acts_integration.py \
             services/orion-sql-writer/tests/test_retro_line_engagement_integration.py \
             services/orion-sql-writer/tests/test_field_goal_episode_integration.py \
+            services/orion-sql-writer/tests/test_field_goal_verdict_integration.py \
             services/orion-sql-writer/tests/test_output_used_acts_integration.py \
             services/orion-sql-writer/tests/test_act_surprisal_integration.py | tee /tmp/act_ledger.log
           if grep -q "SKIPPED" /tmp/act_ledger.log; then echo "act ledger integration tests skipped"; exit 1; fi

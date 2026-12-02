@@ -18,7 +18,7 @@ from orion.schemas.self_monitor import FacultyRecordV1, SelfMonitorStateV1
 from orion.self_monitor import adapters
 from orion.self_monitor.collect import _count_masked, adapt_rows
 from orion.self_monitor.gate import SPLIT_WITHOUT_SIGNAL_REASON, ActGate
-from orion.self_monitor.host import evaluate
+from orion.self_monitor.host import evaluate, mark_recorded
 from orion.self_monitor.names import plain_name
 from orion.self_monitor.record import reduce_bets
 from orion.self_monitor.view import SelfMonitorView
@@ -72,6 +72,18 @@ def test_more_left_out_than_graded_says_the_graded_side_is_going_dark() -> None:
     assert "graded side going dark: 12 graded, 30 left out" in jl.reasons, jl.reasons
 
 
+def test_a_non_split_mask_never_reads_as_going_dark() -> None:
+    # juniper.reachable leaves out hours the activity model did not run; that is not a split's receipts.
+    masked = {("prediction_reachable_forecast", "juniper.reachable", "hours the activity model did not run"): [30, 42]}
+    reachable = FacultyRecordV1(
+        faculty="juniper.reachable", sources=["prediction_reachable_forecast"], gradeability="graded",
+        window_start=NOW - timedelta(days=7), window_end=NOW, n_bets=12, n_graded=12, n_failed_to_execute=0,
+        n_expired=0, weight_graded=8.0, candidate_status="reliable", status="reliable", candidate_held=1, reasons=[])
+    out = _count_masked([reachable], masked, now=NOW, window_days=7.0)[0]
+    assert "left out 30 of 42 settled rows: hours the activity model did not run" in out.reasons
+    assert not any("going dark" in r for r in out.reasons), out.reasons
+
+
 def test_every_row_left_out_reads_unknown_and_says_why() -> None:
     jl = _records([_row(i, "artifact_produced", 1.0, 2 + i) for i in range(5)])[JUNIPER_LINES]
     assert jl.status == "unknown" and jl.n_graded == 0
@@ -83,6 +95,11 @@ def test_every_row_left_out_reads_unknown_and_says_why() -> None:
 
 def _split_actors() -> set[str]:
     return {a for a, _, _ in (*adapters.SIGNAL_FACULTY_NAMES, *adapters.RECEIPT_SPLITS)}
+
+
+def _overlap(listed: set[str]) -> set[str]:
+    # Substring, so "hub.retro_commentary", "hub.retro_commentary.say" and "act.hub.retro_commentary.say" all match.
+    return {s for s in listed for actor in _split_actors() if actor in s}
 
 
 def _strings(node) -> set[str]:
@@ -105,14 +122,17 @@ def test_no_split_doer_switches_to_output_used() -> None:
     import yaml
 
     listed = _strings(yaml.safe_load(OUTPUT_USED_FAMILIES.read_text()))
-    assert not (_split_actors() & listed), sorted(_split_actors() & listed)
+    assert not _overlap(listed), sorted(_overlap(listed))
 
 
 def test_the_overlap_check_sees_an_actor_in_any_yaml_shape() -> None:
     assert "hub.retro_commentary" in _split_actors()
     for shape in (["hub.retro_commentary"], {"families": ["hub.retro_commentary"]},
-                  {"families": [{"actor": "hub.retro_commentary"}]}, {"hub.retro_commentary": {"horizon_sec": 86400}}):
-        assert _split_actors() & _strings(shape), shape
+                  {"families": [{"actor": "hub.retro_commentary", "verb": "say"}]},
+                  {"hub.retro_commentary": {"horizon_sec": 86400}}, ["hub.retro_commentary.say"],
+                  ["act.hub.retro_commentary.say"]):
+        assert _overlap(_strings(shape)), shape
+    assert not _overlap(_strings({"families": ["thought.painting", "dream.cycle", "hub.retro_leisure"]}))
 
 
 # --- Q4: the gate on the split doer ---------------------------------------------------------------------------------
@@ -157,6 +177,8 @@ def test_no_signal_on_a_split_doer_is_admitted_never_judged_on_the_juniper_recor
     assert calls == []
     # a doer that is not split still gates without a signal, as before
     assert not adapters.is_split_doer("thought.painting", "make")
+    assert _gate([]).decide("hub.retro_commentary", "say", REF, now=NOW, signal_id="").reason == \
+        f"unknown:{SPLIT_WITHOUT_SIGNAL_REASON}"
 
 
 def test_decide_act_reads_the_faculty_from_the_act_being_opened() -> None:
@@ -191,6 +213,20 @@ def test_a_faculty_that_appears_while_the_organ_runs_writes_a_row() -> None:
     ev = evaluate(_state(_rec("turn.self.steps", "reliable"), _rec("juniper.reachable", "reliable"),
                          _rec("act.new.thing", "unknown")), carry, now=NOW + timedelta(hours=1))
     assert [(c.faculty, c.from_status, c.to_status) for c in ev.changes] == [("juniper.reachable", None, "reliable")]
+
+
+def test_a_quiet_faculty_that_left_and_comes_back_says_it_appeared_once() -> None:
+    carry = evaluate(_state(_rec("turn.self.steps", "reliable"), _rec("juniper.reachable", "reliable")), None,
+                     now=NOW).carry
+    gone = evaluate(_state(_rec("turn.self.steps", "reliable")), carry, now=NOW + timedelta(hours=1))
+    assert gone.changes == [] and "juniper.reachable" not in gone.carry  # a quiet faculty leaves silently
+    back = evaluate(_state(_rec("turn.self.steps", "reliable"), _rec("juniper.reachable", "reliable")), gone.carry,
+                    now=NOW + timedelta(hours=2))
+    assert [(c.faculty, c.from_status, c.to_status) for c in back.changes] == [("juniper.reachable", None, "reliable")]
+    written = mark_recorded(back.carry, back.changes, now=NOW + timedelta(hours=2))  # the host writes, then marks
+    again = evaluate(_state(_rec("turn.self.steps", "reliable"), _rec("juniper.reachable", "reliable")), written,
+                     now=NOW + timedelta(hours=3))
+    assert again.changes == [], "the row is written once, not every hour"
 
 
 def test_the_first_evaluation_stays_quiet_for_quiet_statuses() -> None:

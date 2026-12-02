@@ -300,9 +300,9 @@ class ActGate:
         if not self.enabled:
             return act_gate(SelfMonitorView(known=False, reason="disabled"), faculty, last_attempt_at=None,
                             now=now, enabled=False)
-        if signal_id is None and is_split_doer(actor, verb):
+        if not signal_id and is_split_doer(actor, verb):
             # A doer graded per signal, asked without one: the gate cannot tell which record this act belongs to
-            # (a guest line would be judged on the Juniper record). Unknown admits; decide_act() never lands here.
+            # (a guest line would be judged on the Juniper record). Unknown admits; an ActV1 always carries a signal.
             logger.info("self_monitor_gate_split_doer_without_signal actor=%s verb=%s", actor, verb)
             return act_gate(SelfMonitorView(known=False, reason=SPLIT_WITHOUT_SIGNAL_REASON), faculty,
                             last_attempt_at=None, now=now, probe_interval_sec=self.probe_interval_sec)
@@ -351,7 +351,7 @@ class ActGate:
         come from the act itself, so a split doer is always gated on the record its act will be graded on."""
         expect = getattr(act, "expect", None)
         return self.decide(str(act.actor), str(act.verb), str(getattr(act, "object_ref", None) or ""), now=now,
-                           job_key=job_key, signal_id=str(getattr(expect, "signal_id", None) or ""))
+                           job_key=job_key, signal_id=getattr(expect, "signal_id", None) or None)
 
     def claim_probe(self, faculty: str, *, now: datetime, job_key: Optional[str] = None) -> bool:
         """Spend the window's probe at the moment the attempt really starts. False: another caller

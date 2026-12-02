@@ -157,16 +157,22 @@ def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, s
     left_out: dict[str, int] = {}
     for (source, faculty, why), (n, total) in sorted(masked.items()):
         notes.setdefault(faculty, []).append((source, f"left out {n} of {total} settled rows: {why}"))
-        left_out[faculty] = left_out.get(faculty, 0) + n
+        if why in _RECEIPT_WHYS:
+            left_out[faculty] = left_out.get(faculty, 0) + n
     out = [r.model_copy(update={"reasons": [*r.reasons, *(note for _, note in notes.pop(r.faculty)),
-                                            *_dark(r.n_graded, left_out[r.faculty])]})
+                                            *_dark(r.n_graded, left_out.get(r.faculty, 0))]})
            if r.faculty in notes else r for r in faculties]
     for faculty, lines in notes.items():
         empty = reduce_faculty(faculty, [], now=now, window_days=window_days)
         out.append(empty.model_copy(update={"sources": sorted({s for s, _ in lines}),
                                             "reasons": [*empty.reasons, *(note for _, note in lines),
-                                                        *_dark(0, left_out[faculty])]}))
+                                                        *_dark(0, left_out.get(faculty, 0))]}))
     return out
+
+
+# Only a split doer's receipts count toward "going dark": other masks (juniper.reachable's hours the activity model did
+# not run) leave rows out for a different reason, and the faculty is not split.
+_RECEIPT_WHYS = frozenset(adapters.RECEIPT_SPLITS.values())
 
 
 def _dark(graded: int, left_out: int) -> list[str]:

@@ -42,7 +42,8 @@ than one ``belief_key`` in the window, the newest key is the one whose first ``m
 ``opened_at``) is latest, and it is a switch only when no older key opened a bet after that moment. Keys that
 keep opening side by side are two live bet families, not a switch (live 2026-12-01: a retro line said to
 Juniper bets ``juniper_replied``, one said to a guest bets ``artifact_produced``, both then under
-``act.hub.retro_commentary.say``; #4098 split them apart by signal, ``adapters.SIGNAL_FACULTY_NAMES``); they
+``act.hub.retro_commentary.say``; #4098 split them apart by signal, ``adapters.SIGNAL_FACULTY_NAMES``, and since
+#4137 the delivered side is a masked receipt, ``adapters.RECEIPT_SPLITS``); they
 blend as before, and a cut-over to one of them would silently drop the other. A known pair of concurrent families
 belongs in ``SIGNAL_FACULTY_NAMES``; the blend is the fallback for one nobody has listed yet.
 (Known limit: a rare family whose earlier bets aged out while the frequent one paused reads as

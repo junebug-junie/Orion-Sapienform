@@ -1,4 +1,4 @@
-# Self-monitor: grade game lines to Juniper apart from delivered guest lines (#4098)
+# Self-monitor: grade game lines to Juniper alone; delivered guest lines are a counted receipt (#4098)
 
 Stacked on #4100 (branch `feat/c-faculty-series-break`). Merge #4100 first. Fixes #4098.
 
@@ -6,51 +6,48 @@ Stacked on #4100 (branch `feat/c-faculty-series-break`). Merge #4100 first. Fixe
 
 - Orion's track record for its game lines now holds one bet, not two. Before, one number mixed "did Juniper react to my line" (about 10% yes) with "was a guest's line delivered" (always yes).
 - The split uses the act's signal column, not note text. A line to Juniper bets `juniper_replied`. A line to a guest, or to nobody named, bets `artifact_produced`.
-- Lines to Juniper keep the old faculty id, `act.hub.retro_commentary.say`. Delivered guest lines get a new one, `act.hub.retro_commentary.say.delivered`.
-- Both get plain names for the cue: "game lines I say to Juniper" and "game lines delivered to a guest or an unnamed player".
-- The split is one table, `SIGNAL_FACULTY_NAMES` in `orion/self_monitor/adapters.py`. Every other doer reads exactly as before.
+- A delivered guest line is not graded at all. Its act opens and closes in one step, so it can never miss (live 30 days: 19 of 19 closed 0.0 s after opening). Grading it would hand out a perfect record for nothing. Its rows are left out and counted on the Juniper-line faculty: "left out 13 of 157 settled rows: lines to a guest or nobody named".
+- The act gate maps each ledger row with its own signal, so it counts the same attempts the grade reads. `ActGate.decide` takes `signal_id`.
+- The Juniper-line faculty's plain name says what is graded: "tries to get a thumbs-up or a reply from Juniper to a game line".
 
 ## Outcome moved
 
-The live report (`python -P -m orion.self_monitor.report`, read-only, 7 days to 2026-12-01):
+Read-only report on live Postgres, main and branch run on the same DB at the same minute (2026-12-02 06:26Z, 7 days):
 
 ```text
-before
-unreliable  act.hub.retro_commentary.say            157 bets  works 15%  stated 19%  (belief keys open side by side, blended)
-after
-unreliable  act.hub.retro_commentary.say            144 bets  works 9%   stated 13%
-reliable    act.hub.retro_commentary.say.delivered   13 bets  works 100% stated 96%
+main    act.hub.retro_commentary.say   157 graded  unreliable  works 15%
+branch  act.hub.retro_commentary.say   144 graded  unreliable  works 9%   reason: left out 13 of 157 settled rows (guest lines)
 ```
 
-Raw ledger check, same window: `juniper_replied` 144 acts, mean outcome 0.097; `artifact_produced` 13 acts, mean 1.000.
-Every other faculty line in the report was unchanged except for new bets that landed between the two runs.
+Full faculty diff, main vs branch (status, n_graded, reliability) over all faculties: only two ids differ. One is the retro line above. The other is `juniper.reachable`, added by #4100 (168 graded, reliable). No other faculty moved.
 
-The cue Orion reads now says "My game lines I say to Juniper (act.hub.retro_commentary.say) work 9% of the time" instead of a 15% number built from two bets. The delivered faculty reads `reliable`, and the cue only prints broken, unreliable or miscalibrated faculties, so it stays out of the cue.
+Who the page was told (30 days of `retro_line`, joined to the act): 183 lines to Juniper in 25 sittings, 14 to a guest in 2 sittings, 1 with nobody named. Since the split shipped (2026-11-25) every line with an act sits on the right side. The 6 mis-bucketed lines are all from 2026-11-24, before `juniper_replied` existed, and are out of the window. `player_stated` can only be `juniper`, `guest` or null (`PlayerStated` literal; the Hub route answers 422 to anything else).
 
 ## Current architecture
 
-The self-monitor organ reads closed acts from `grammar_acts` and groups them into faculties by `act.<actor>.<verb>[.<name>]`. The faculty key had no signal in it. Patch C (#4100) separates a family that switches signal, but on purpose leaves two families that run side by side blended, because cutting over would drop one.
+The self-monitor organ reads closed acts from `grammar_acts` and groups them into faculties by `act.<actor>.<verb>[.<name>]`. The faculty key had no signal in it. Patch C (#4100) separates a family that switches signal, but leaves two families that run side by side blended.
 
 ## Architecture touched
 
-Only `orion/self_monitor`. No service code, no schema, no bus channel, no env key.
+Only `orion/self_monitor`. No service code, no schema, no bus channel, no env key. The gate's ledger SQL gains one selected column (`signal_id`); every caller reads rows by name.
 
 ## Files changed
 
-- `orion/self_monitor/adapters.py`: `act_faculty` takes an optional `signal_id`; `SIGNAL_FACULTY_NAMES` lists the one split; `grammar_act` passes the row's signal.
-- `orion/self_monitor/names.py`: plain names for both faculties.
-- `orion/self_monitor/gate.py`: docstring says the gate reads a split doer unsplit (its ledger read has no signal).
-- `orion/self_monitor/replay.py`: comment, replay mirrors the gate.
-- `orion/self_monitor/record.py`, `tests/test_self_monitor_series_break.py`: comments point at the split; the side-by-side blend stays as the fallback for unlisted families.
-- `orion/self_monitor/tests/test_self_monitor_retro_line_split.py`: new regression tests.
+- `orion/self_monitor/adapters.py`: `act_faculty` takes an optional `signal_id`; `SIGNAL_FACULTY_NAMES` lists the split; `RECEIPT_SPLITS` masks the delivered side.
+- `orion/self_monitor/collect.py`: "left out N of M" counts that faculty's rows, not every row of the source.
+- `orion/self_monitor/gate.py`: ledger SQL selects `signal_id`; rows are mapped with it; `decide(signal_id=...)`.
+- `orion/self_monitor/replay.py`: gate replay reads and maps the signal too.
+- `orion/self_monitor/names.py`: the plain name.
+- `orion/self_monitor/record.py`, `tests/test_self_monitor_series_break.py`: comments point at the split.
+- `orion/self_monitor/tests/test_self_monitor_retro_line_split.py`: regression tests.
 
 ## Schema / bus / API changes
 
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: a new faculty id, `act.hub.retro_commentary.say.delivered`, appears in the self-monitor state.
-- Compatibility notes: the old id keeps the Juniper lines (144 of the 157 bets), so its Temporal Self arcs carry on. Its status stays `unreliable`, so no status-change event fires from the split. The new faculty starts its own arc. Grades are rebuilt from the window each run, so no history is lost.
+- Behavior changed: delivered guest lines leave the `act.hub.retro_commentary.say` grade and are counted on its reasons. `ActGate.decide` gains an optional `signal_id`.
+- Compatibility notes: the faculty id is unchanged and its status stays `unreliable`, so no status-change event fires from the split.
 
 ## Env/config changes
 
@@ -64,18 +61,21 @@ Only `orion/self_monitor`. No service code, no schema, no bus channel, no env ke
 ## Tests run
 
 ```text
-pytest orion/self_monitor/tests                                    177 passed (CI job "Self-monitor organ / record")
-pytest services/orion-thought tests/test_self_track_record_cue.py evals/test_self_track_record_truth_eval.py   16 passed
-pytest services/orion-hub --noconftest tests/test_self_monitor_questions.py   4 passed
-pytest orion/temporal_self                                         366 passed
-pytest orion/mindloop orion/prime/tests/test_prime_consent.py orion/dig/tests/test_look.py orion/grammar/tests/test_promise_acts.py orion/physiology   471 passed
-Mutation: with the SIGNAL_FACULTY_NAMES entry removed, 3 of the 4 new tests fail.
+pytest orion/self_monitor/tests orion/grammar/tests/test_output_used.py orion/prime/tests/test_promise_one_clock_one_bet.py   195 passed
+pytest orion/mindloop orion/temporal_self orion/physiology                                762 passed
+orion-actions tests/test_self_monitor_journal_gate.py tests/test_act_emit.py             28 passed
+orion-thought tests/test_self_track_record_cue.py evals/test_self_track_record_truth_eval.py   16 passed
+orion-hub --noconftest tests/test_self_monitor_questions.py                             4 passed
+orion-hub tests/test_retro_leisure_self_start.py                                        32 passed
+orion-mind tests/test_prime_self_monitor_gate.py tests/test_prime_consent_responder.py  36 passed
+orion-embodiment tests/test_town_self_start.py                                          19 passed
+Mutation: RECEIPT_SPLITS entry removed -> 2 of 6 split tests fail; gate row signal dropped -> 2 of 6 fail.
 ```
 
 ## Evals run
 
 ```text
-python -P -m orion.self_monitor.report   (live Postgres, read-only)   before/after above
+python -P -m orion.self_monitor.report --json on main and on the branch (live Postgres, read-only): diff above
 orion-thought truth eval (every number shown resolves to its record)  passed
 ```
 
@@ -87,34 +87,32 @@ None. Pure library change in orion/self_monitor; no compose, Dockerfile or depen
 
 ## Review findings fixed
 
-- Finding: the gate docstring said the gate and the grader always agree on faculty names. For a split doer they no longer do.
-  - Fix: the docstring now names the exception and says no gate caller gates `hub.retro_commentary`.
-  - Evidence: `orion/self_monitor/gate.py` docstring; `test_the_gate_still_reads_the_unsplit_faculty`.
-- Finding: gate replay maps rows without the signal.
-  - Fix: kept on purpose (replay mirrors the gate) and said so in a comment.
-  - Evidence: `orion/self_monitor/replay.py`.
-- Finding (nit): the delivered faculty can only read 100%, so it could be an empty line in the cue.
-  - Fix: none needed. The cue prints only broken, unreliable or miscalibrated faculties.
-  - Evidence: `NOTABLE` in `orion/self_monitor/cue.py`.
-- Finding (nit): a few new lines ran past 120 characters.
-  - Fix: rewrapped.
-  - Evidence: commit 6b749844c.
+- Finding (Orion r1 Q1): the delivered faculty could only read 100%.
+  - Fix: masked as a receipt, counted on the Juniper faculty's reasons.
+  - Evidence: `test_a_delivered_line_is_a_counted_receipt_not_a_bet`, `test_juniper_lines_are_graded_alone_and_the_receipts_are_counted`.
+- Finding (Orion r1 Q3): the gate read the Juniper-only status but counted both families' attempts.
+  - Fix: the ledger read selects `signal_id` and maps each row with it; `decide` takes `signal_id`.
+  - Evidence: `test_a_gate_on_the_split_doer_reads_one_population` (fails without the fix).
+- Finding (Orion r1 Q5): "game lines I say to Juniper work 9%" read as line quality.
+  - Fix: the name says what is graded (thumb up or reply inside 5 minutes).
+  - Evidence: `test_the_cue_says_what_the_grade_measures`.
+- Earlier review: long lines rewrapped (6b749844c).
 
 ## Restart required
 
 ```text
-After #4100 and this PR merge: rebuild the services that bake orion/self_monitor (orion-durable-runs runs the organ, orion-thought prints the cue, orion-hub mints self-questions) through the normal post-pull rebuild from the primary main checkout. Nothing to restart by hand.
+After #4100 and this PR merge: rebuild the services that bake orion/self_monitor (orion-durable-runs runs the organ, orion-thought prints the cue, orion-hub mints self-questions; orion-actions, orion-mind, orion-embodiment hold the act gate) through the normal post-pull rebuild from the primary main checkout. Nothing to restart by hand.
 ```
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: the act gate still reads hub.retro_commentary as one faculty, because its ledger read has no signal. Nothing gates that doer today.
-- Mitigation: written in the gate docstring; adding `signal_id` to the gate's ledger read is the fix if a gate ever covers it.
+- Concern: UNVERIFIED live: the deployed organ's state, cue text, status-change rows and self-question mints after the change. Verified only through the read-only report on live data.
+- Mitigation: #4181 lists the exact checks for the first 24 h after deploy.
 - Severity: low
-- Concern: UNVERIFIED live: the deployed organ's state, the cue text and the Temporal Self arcs after the split. Verified only through the read-only report on live data.
-- Mitigation: after deploy, run `python -P -m orion.self_monitor.report` and read the self-monitor state for both ids.
-- Issues: closes #4098. None opened.
+- Concern: the cue's "I expect Y%" for act faculties is the ledger's stamped p, not a chance Orion stated. Not shown for this faculty today (it reads unreliable).
+- Mitigation: #4178.
+- Issues: closes #4098. Opened #4178 (stamped-p wording), #4179 (hourly bets treated as independent), #4180 (other receipt-shaped act families), #4181 (verify live). Commented on #4167 (cross-check served against fit.arm) and #4129 (exemptions re-check).
 
 ## PR link
 

@@ -65,6 +65,12 @@ def test_the_signal_splits_the_faculty_only_where_listed() -> None:
     assert f("hub.outreach", "say", "juniper", "juniper_replied") == "act.hub.outreach.say"
 
 
+def test_every_receipt_split_is_also_a_named_split() -> None:
+    # The gate keeps receipts out of the doer's attempts only through SIGNAL_FACULTY_NAMES; a receipt without a name
+    # would be masked by the grade but counted by the gate, the mismatch Orion's review of #4137 named.
+    assert set(adapters.RECEIPT_SPLITS) <= set(adapters.SIGNAL_FACULTY_NAMES)
+
+
 def test_a_delivered_line_is_a_counted_receipt_not_a_bet() -> None:
     masked = adapters.grammar_act(_row(0, "artifact_produced", 1.0, 1))
     assert isinstance(masked, adapters.Masked) and masked.faculty == JUNIPER_LINES

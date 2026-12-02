@@ -289,6 +289,8 @@ class ActGate:
 
     def decide(self, actor: str, verb: str, object_ref: str, *, now: datetime,
                job_key: Optional[str] = None, signal_id: Optional[str] = None) -> GateDecision:
+        # A receipt signal (adapters.RECEIPT_SPLITS) names a faculty the organ never grades, so it reads unknown and is
+        # admitted: the gate can only refuse a faculty with a failing record.
         faculty = act_faculty(actor, verb, object_ref, signal_id)
         if self._job_key_of is None:
             job_key = None

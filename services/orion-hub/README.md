@@ -428,7 +428,10 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   run and no GPU. The threads are marked `reading` before the submit, so a Hub restart resubmits each round under
   its own id and never submits a second run for it. A `reading` thread is never put in another round, and a
   thread is read at most once a bucket. Threads no round could take wait for a later round, oldest first (log
-  line `session_roundup_left_held`).
+  line `session_roundup_left_held`). A round still not ended 30 min past its deadline is failed, its threads are
+  held again, and Hub cancels its durable run (`POST /runs/<id>/cancel`, log `session_roundup_run_cancelled`), so
+  it frees its seat. While durable-runs cannot be reached no round starts or advances; after 30 min Hub logs
+  `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
 - **Untrusted text.** Everything a session wrote sits inside a labelled data fence in the prompt
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text

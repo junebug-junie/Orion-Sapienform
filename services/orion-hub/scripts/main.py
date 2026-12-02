@@ -106,6 +106,7 @@ from orion.physiology.attention_pacing import JUNIPER_DAILY_CAP
 import scripts.tension_outreach_trigger as tension_outreach_trigger
 from scripts.room_claude_relay import RoomClaudeRelay
 from scripts.consult_loop import ConsultLoop, make_priors_reader, make_self_monitor_reader
+from scripts.session_pr_backfill import GitHubPrReader, PrBackfill
 from scripts.session_roundup_loop import GitHubCommenter, SessionRoundupLoop
 from scripts.harness_step_relay import HarnessStepRelay
 from scripts.signals_inspect_cache import SignalsInspectCache
@@ -1238,6 +1239,15 @@ async def startup_event():
                     run_deadline_sec=settings.HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC,
                     prompt_max_chars=settings.HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS,
                     tz_name=settings.HUB_SESSION_ROUNDUP_TZ,
+                    # A PR whose hook never reached Hub still gets a thread (issue #4062).
+                    backfill=PrBackfill(
+                        reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
+                        enabled=settings.HUB_SESSION_PR_BACKFILL_ENABLED,
+                        interval_sec=settings.HUB_SESSION_PR_BACKFILL_INTERVAL_SEC,
+                        max_per_run=settings.HUB_SESSION_PR_BACKFILL_MAX_PER_RUN,
+                        merged_hours=settings.HUB_SESSION_PR_BACKFILL_MERGED_HOURS,
+                        open_max_age_days=settings.HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS,
+                    ),
                 )
                 await session_roundup_loop.start()
             except Exception:  # noqa: BLE001 -- never blocks Hub boot

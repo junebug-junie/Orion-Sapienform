@@ -50,6 +50,25 @@ TURN_CAP_EXEMPT_CLASSES = frozenset({"judge"})
 TURN_INDEX_MAX = 4096
 
 
+def not_a_hold_child_sql(events: str = "gpu_pool_events") -> str:
+    """SQL: the event's lease is NOT a call made inside a hold (Orion's review of #4265, round 2).
+
+    Since #4217 a hold's calls carry the hold's priority, so a background run's calls now read
+    `background` too. Readers that mean "a background run or one-shot is live / waited" (the shed
+    drain proof, Orion's gpu_wait signal, the admission cue, the physiology rhythm) must not start
+    counting those calls: a call inside a hold only waits for its own run's previous call (H2, one
+    slot per hold), and it only runs while its hold is live, which those readers already count.
+    `events` is the gpu_pool_events alias in the caller's query. No % or : in it, so it is safe in
+    both psycopg (%(x)s) and SQLAlchemy text() (:x) queries."""
+    return (f"NOT EXISTS (SELECT 1 FROM gpu_pool_leases hc WHERE hc.lease_id = {events}.lease_id "
+            "AND hc.hold_lease_id IS NOT NULL)")
+
+
+def is_hold_child(row) -> bool:
+    """A live-lease row (gpu_pool_leases / store.live_leases()) that is a call made inside a hold."""
+    return bool(row.get("hold_lease_id"))
+
+
 def capped_priority(priorities: Sequence[str], requested: str, ceiling: Optional[str]) -> str:
     """`requested`, lowered to `ceiling` when it would outrank it. `priorities` is highest first
     (config/gpu_pool.yaml `priorities`). Unknown names change nothing: never raise, never guess."""

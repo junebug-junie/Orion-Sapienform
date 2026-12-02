@@ -270,6 +270,33 @@ def test_heuristic_fallback_is_not_cached(store, monkeypatch):
     assert store.cache == {}
 
 
+def test_a_refused_model_call_stores_nothing_and_the_next_pass_retries(store, monkeypatch):
+    """#4293 / Orion's review of #4265 (Q4): when the model gives no answer (here a pool refusal), the
+    segment used to get a keyword guess stored as a finished enrichment (title = first sentence,
+    confident sentiment, enriched_at set), never retried. Now nothing is written and it is retried."""
+    class _Client:
+        def last_failure(self):
+            return "pool_refused:shed:orion_self_shed"
+
+    monkeypatch.setattr(enrichment_module, "get_llm_client", lambda: _Client())
+    monkeypatch.setattr(enrichment_module, "_llm_enrich", lambda text, tax: store.llm_calls.append(text))
+    run = store.add_run(["refused text"])
+    _enrich(run)
+    seg = store.segments[run][0]
+    assert not seg.get("enriched_at") and not seg.get("enrichment")
+    assert store.last_stats[run]["enrichment_deferred"] == 1
+    assert store.last_stats[run].get("segments_enriched", 0) == 0
+
+    def _ok(text, taxonomy):
+        store.llm_calls.append(text)
+        return {"title": "real answer", "aspects": ["memory"], "meaning": {}, "sentiment": {}}
+
+    monkeypatch.setattr(enrichment_module, "_llm_enrich", _ok)
+    _enrich(run)                                        # the next pass, same run
+    assert seg["enriched_at"] and seg["enrichment"]["title"] == "real answer"
+    assert store.llm_calls == ["refused text", "refused text"]
+
+
 def test_force_bypasses_the_cache_and_overwrites_it(store, monkeypatch):
     texts = ["x", "y"]
     _enrich(store.add_run(texts))

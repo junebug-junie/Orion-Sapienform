@@ -125,6 +125,7 @@ def _run_enrichment(
 
     enriched_count = 0
     failed_count = 0
+    deferred_count = 0
     cache_hits = 0
     enriched_payloads: List[Dict[str, Any]] = []
     # try/finally starts HERE, immediately after the status="running" write,
@@ -178,6 +179,14 @@ def _run_enrichment(
                     continue
                 fresh_attempts += 1
                 enrichment, source = _enrich_segment(segment, taxonomy, chosen_enricher, text_map)
+                if enrichment is None:
+                    # The model was chosen and gave no answer (pool refusal, shed, transport, unparseable
+                    # reply). Nothing is written, so enriched_at stays null and the next pass retries it.
+                    # Before Orion's review of #4265 a keyword guess was stored here as if it were the
+                    # answer, and never retried (#4293).
+                    deferred_count += 1
+                    logger.warning("enrichment_deferred segment_id=%s reason=%s", segment_id, source)
+                    continue
                 # Copy BEFORE update_segment_enrichment: it stamps enriched_at
                 # into the dict, which must not be reused by another segment.
                 cacheable = (
@@ -200,12 +209,13 @@ def _run_enrichment(
                 failed_count += 1
                 logger.warning("Enrichment failed segment_id=%s error=%s", segment_id, exc)
         logger.info(
-            "enrichment_pass run_id=%s enriched=%s cache_hits=%s fresh=%s failed=%s",
+            "enrichment_pass run_id=%s enriched=%s cache_hits=%s fresh=%s failed=%s deferred=%s",
             run_id,
             enriched_count,
             cache_hits,
             fresh_attempts,
             failed_count,
+            deferred_count,
         )
     except Exception:  # noqa: BLE001
         # Deliberately re-raised, not swallowed: before this patch there was
@@ -226,6 +236,7 @@ def _run_enrichment(
         try:
             stats["segments_enriched"] = stats.get("segments_enriched", 0) + enriched_count
             stats["enrichment_failed"] = stats.get("enrichment_failed", 0) + failed_count
+            stats["enrichment_deferred"] = stats.get("enrichment_deferred", 0) + deferred_count
             stats["enrichment_cache_hits"] = stats.get("enrichment_cache_hits", 0) + cache_hits
             stats["enrichment_secs"] = stats.get("enrichment_secs", 0) + _elapsed_secs(started)
 
@@ -323,18 +334,30 @@ def _load_enrichment_spec(run_row: Dict[str, Any]) -> EnrichmentSpec:
 
 def _enrich_segment(
     segment: Dict[str, Any], taxonomy: List[str], enricher: str, text_map: Dict[str, str]
-) -> tuple[Dict[str, Any], str]:
+) -> tuple[Optional[Dict[str, Any]], str]:
     """Return ``(enrichment, source)``; source is ``"llm"`` or ``"heuristic"``.
 
-    The source matters to the cache: an LLM request that failed and fell back
-    to the heuristic must not be stored under the LLM request's key.
+    When the LLM enricher was chosen and the model gave no answer for a non-empty text, return
+    ``(None, "deferred:<why>")``: the caller writes nothing and the next pass retries (#4293). A
+    keyword guess stored in its place looked finished (title = first sentence, confident sentiment)
+    and was never retried. The heuristic runs only when it was chosen, or for an empty text.
     """
     text = _segment_text(segment, text_map)
     if enricher == "llm" and settings.topic_foundry_llm_enable:
         result = _llm_enrich(text, taxonomy)
         if result is not None:
             return _finalize_enrichment(result), "llm"
+        if text:
+            return None, f"deferred:{_last_llm_failure() or 'unknown'}"
     return _finalize_enrichment(_heuristic_enrich(text, taxonomy)), "heuristic"
+
+
+def _last_llm_failure() -> Optional[str]:
+    """Why the model gave no answer, from the client (pool refusal, shed skip, transport, parse)."""
+    try:
+        return get_llm_client().last_failure()
+    except Exception:  # noqa: BLE001 -- a reason is a label; never fail the segment over it
+        return None
 
 
 def _is_substantive(enrichment: Dict[str, Any]) -> bool:
@@ -396,7 +419,7 @@ def _llm_enrich(text: str, taxonomy: List[str]) -> Optional[Dict[str, Any]]:
             max_tokens=None,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("LLM enrichment failed; falling back to heuristic error=%s", exc)
+        logger.warning("LLM enrichment failed; segment deferred error=%s", exc)
         return None
 
 

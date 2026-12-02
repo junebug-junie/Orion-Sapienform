@@ -30,7 +30,8 @@ from typing import Any, Awaitable, Callable
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.gpu_pool.client import WAIT_HOP_LABEL
-from orion.gpu_pool.priority_ceiling import TURN_CAP_EXEMPT_CLASSES, TURN_CAPPABLE, TurnHoldIndex, capped_priority
+from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPABLE, TurnHoldIndex, capped_priority,
+                                             is_hold_child)
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
@@ -840,7 +841,8 @@ class PoolRuntime:
         """The shed RPC. Under the runtime lock: it reads live leases and changes the board."""
         async with self._locked("orion_shed"):
             live = await self.store.live_leases()
-            background_live = sum(1 for r in live if r.get("priority") == "background")
+            # Runs and one-shots, not a hold's calls (they read 'background' since #4217; review of #4265).
+            background_live = sum(1 for r in live if r.get("priority") == "background" and not is_hold_child(r))
             return await self.orion_shed.handle(req, background_live=background_live,
                                                 reflex_active=self.reflex_active() is not None)
 

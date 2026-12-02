@@ -676,6 +676,30 @@ class AttentionRuntimeStore:
         """
     )
 
+    # Orion r4 on #4106: per target, its latest-ending non-void verdict under ANY rule. A target whose latest row is
+    # of an older rule and that has no current-rule row lost its discount to a GOAL_VERDICT_RULE bump.
+    _GOAL_RULE_RESET_SQL = text(
+        """
+        SELECT DISTINCT ON (field_target_id) field_target_id, verdict_rule, failure_discount_after, last_ts
+          FROM field_goal_episode
+         WHERE verdict IN ('completed', 'failed')
+         ORDER BY field_target_id, last_ts DESC, episode_id DESC
+        """
+    )
+
+    def load_goal_rule_reset_targets(self) -> list[tuple[str, str, float, datetime]] | None:
+        """(target, its old rule, stored discount, last_ts) for each target whose latest non-void verdict is under an
+        older rule than GOAL_VERDICT_RULE. The caller keeps the ones with no current-rule row and a positive decayed
+        discount: discounts a rule bump released. None on any DB error."""
+        try:
+            with self._engine.connect() as conn:
+                rows = conn.execute(self._GOAL_RULE_RESET_SQL).mappings().all()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("goal_rule_reset_load_failed error=%s", type(exc).__name__)
+            return None
+        return [(str(r["field_target_id"]), str(r["verdict_rule"]), float(r["failure_discount_after"] or 0.0),
+                 r["last_ts"]) for r in rows if r["verdict_rule"] != GOAL_VERDICT_RULE and r["last_ts"] is not None]
+
     def load_goal_failure_discounts(self) -> dict[str, tuple[float, datetime]] | None:
         """target -> (stored failure_discount_after, last_ts) of its latest-ending non-void episode. The caller decays it
         (orion/attention/field_attention/goal_verdict.py effective_discount). None on any DB error (before

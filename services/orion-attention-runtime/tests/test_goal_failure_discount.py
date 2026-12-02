@@ -52,6 +52,7 @@ def _worker(monkeypatch, discounts=None) -> AttentionRuntimeWorker:
     w._settings = settings_mod.get_settings()
     w._store = MagicMock()
     w._store.load_goal_failure_discounts.return_value = discounts if discounts is not None else {}
+    w._store.load_goal_rule_reset_targets.return_value = []
     w._node_streak = DominanceStreak()
     w._bus = MagicMock()
     return w
@@ -113,14 +114,26 @@ def test_a_hold_lasts_at_most_one_half_life_then_nothing_is_applied(monkeypatch,
 
 
 def test_a_rule_bump_releases_a_discount_in_force_and_says_so(monkeypatch, caplog):
-    # Orion r4 on #4106, Q1: after a GOAL_VERDICT_RULE bump the store has no current-rule row for the target. The
-    # discount goes to 0 on purpose (its evidence was graded under the old rule), and the release is logged.
-    w = _worker(monkeypatch, {"world:chat": (0.8, NOW)})
-    assert w._goal_failure_discount("world:chat", NOW) == 0.8
-    w._store.load_goal_failure_discounts.return_value = {}
+    # Orion r4 on #4106, Q1: a GOAL_VERDICT_RULE bump ships with a rebuild, so the first read of the new process finds
+    # no current-rule row for the target. Its discount goes to 0 on purpose (evidence graded under the old rule), and
+    # that first good read logs the release; later reads do not repeat it.
+    w = _worker(monkeypatch, {})
+    w._store.load_goal_rule_reset_targets.return_value = [("world:chat", "v0", 0.8, NOW - timedelta(hours=1)),
+                                                         ("world:play", "v0", 0.0, NOW - timedelta(hours=1))]
     with caplog.at_level("WARNING", logger="orion.attention.runtime"):
+        assert w._goal_failure_discount("world:chat", NOW) is None
         assert w._goal_failure_discount("world:chat", NOW + timedelta(minutes=2)) is None
-    assert any("goal_failure_discount_rule_reset target=world:chat" in r.getMessage() for r in caplog.records)
+    resets = [r.getMessage() for r in caplog.records if "goal_failure_discount_rule_reset" in r.getMessage()]
+    assert len(resets) == 1 and "target=world:chat old_rule=v0" in resets[0]  # world:play's last verdict had cleared it
+    assert w._store.load_goal_rule_reset_targets.call_count == 1
+
+
+def test_a_target_with_a_current_rule_row_is_not_reported_as_reset(monkeypatch, caplog):
+    w = _worker(monkeypatch, {"world:chat": (0.8, NOW)})
+    w._store.load_goal_rule_reset_targets.return_value = [("world:chat", "v0", 0.8, NOW)]
+    with caplog.at_level("WARNING", logger="orion.attention.runtime"):
+        assert w._goal_failure_discount("world:chat", NOW) == 0.8
+    assert not any("rule_reset" in r.getMessage() for r in caplog.records)
 
 
 def test_a_read_that_never_succeeded_logs_unread_and_stamps_nothing(monkeypatch, caplog):

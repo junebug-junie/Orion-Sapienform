@@ -115,6 +115,13 @@ def _store_rows(sess) -> list[tuple]:
     return [(r[0], r[1]) for r in sess.execute(text(sql), {"rule": GOAL_VERDICT_RULE}).all()]
 
 
+def _rule_reset_rows(sess) -> list[tuple]:
+    """orion-attention-runtime's rule-reset query (AttentionRuntimeStore._GOAL_RULE_RESET_SQL), run as written."""
+    src = (REPO_ROOT / "services/orion-attention-runtime/app/store.py").read_text()
+    sql = re.search(r'_GOAL_RULE_RESET_SQL = text\(\s*"""(.*?)"""', src, re.S).group(1)
+    return [(r[0], r[1], r[2]) for r in sess.execute(text(sql)).all() if r[1] != GOAL_VERDICT_RULE]
+
+
 def _by_start(sess) -> dict[str, FieldGoalEpisodeSQL]:
     return {e.first_ts.astimezone(DEN).strftime("%m-%d %H:%M"): e for e in sess.query(FieldGoalEpisodeSQL).all()}
 
@@ -280,6 +287,8 @@ def test_verdicts_record_their_rule_and_only_current_rule_rows_feed_the_discount
         # The rule changes: the three stored verdicts are now of an old rule.
         sess.execute(text("UPDATE field_goal_episode SET verdict_rule = 'v0'"))
         assert _store_rows(sess) == []  # the producer reads no discount from old-rule rows
+        # ...and its first read after the bump finds the released discount (Orion r4 on #4106).
+        assert _rule_reset_rows(sess) == [("world:chat", "v0", 0.8)]
         _episode(sess, "world:chat", den(1, 20, 40))
         _act(sess, "miss1", den(1, 20, 45), 0.0)
         sess.commit()

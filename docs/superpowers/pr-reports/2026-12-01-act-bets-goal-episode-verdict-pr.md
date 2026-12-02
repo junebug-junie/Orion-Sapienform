@@ -144,6 +144,12 @@ Review of the round-1 commit (subagent, explicit target):
 4. The replay prints how many failed verdicts hold a graded act below the void cut: live 0 of 3.
 5. The replay prints all four flip conditions. Live 2026-12-02: PASS both verdicts (10/3), PASS share 0.77, FAIL 13 graded (needs 20), FAIL graded span 7.0 days (needs 14). The days window is the graded span; the table itself holds 7.1 days.
 
+## Orion's review, round 4 (2026-12-02)
+
+1. The flip check now needs every condition to pass twice: on history re-graded with the code's rule, and on verdicts the grader wrote live under the current `GOAL_VERDICT_RULE`. The replay prints both side by side. A rule bump releases a discount in force to 0 on purpose. The rebuilt producer's first good read finds each target whose latest graded verdict is of an older rule, with no current-rule verdict and a discount still in force, and logs `goal_failure_discount_rule_reset` (review finding: an in-process comparison could never fire, because a bump always restarts the process).
+2. A held discount (the store read is failing) is held frozen for at most 72 h (`STALE_HOLD_MAX`), then nothing is applied and `goal_failure_discounts_stale_expired` is logged. A held value is stamped on the goal as `failure_discount_held_s` (new optional field, omitted when None), so the stored episode row shows it. The replay counts them. Deploy order: `failure_discount_held_s` is a new key on an extra="forbid" model, so rebuild the four goal readers (orion-sql-writer, orion-substrate-runtime, orion-world-pulse, orion-spark-concept-induction) before orion-attention-runtime, the same consumer-first rule as `failure_discount`.
+3. Severity reads the row: a goal_episode `failed` is amber once its payload says `discount_shadow: false`, neutral while in shadow. The replay prints the failed trail line today and once live. Flip checklist added to #4107.
+
 ## Restart required
 
 ```bash

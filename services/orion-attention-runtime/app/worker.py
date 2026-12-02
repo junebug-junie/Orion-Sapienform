@@ -578,13 +578,21 @@ class AttentionRuntimeWorker:
             return None
 
     def _release_rule_reset_targets(self, rows: dict, now: datetime) -> None:
-        """A target that held a discount and is now absent from a good read lost its last current-rule verdict: rows
-        are never deleted, so only a GOAL_VERDICT_RULE bump does that. Its discount is released to 0 on purpose (the
-        evidence was graded under the old rule) and the release is logged, never silent (Orion r4 on #4106)."""
-        for target, (stored, ended) in (getattr(self, "_goal_discounts", {}) or {}).items():
+        """Once, on the first good read after start (a GOAL_VERDICT_RULE bump ships with a rebuild, so it always lands
+        on a fresh process): a target whose latest graded verdict is of an older rule, with no current-rule verdict and
+        a discount still in force, had that discount released to 0 by the bump. That is on purpose (its evidence was
+        graded under the old rule) and is logged, never silent (Orion r4 on #4106)."""
+        if getattr(self, "_goal_rule_reset_checked", False):
+            return
+        old = self._store.load_goal_rule_reset_targets()
+        if old is None:
+            return  # retried on the next good read
+        self._goal_rule_reset_checked = True
+        for target, rule, stored, ended in old:
             if target not in rows and effective_discount(stored, ended, now) > 0:
-                logger.warning("goal_failure_discount_rule_reset target=%s rule=%s: no verdict under the current rule; "
-                               "the discount is released to 0", target, GOAL_VERDICT_RULE)
+                logger.warning("goal_failure_discount_rule_reset target=%s old_rule=%s rule=%s discount_was=%.3f: no "
+                               "verdict under the current rule; the discount is released to 0", target, rule,
+                               GOAL_VERDICT_RULE, effective_discount(stored, ended, now))
 
     def _goal_episode_started(self, goal: FieldGoalProvenanceV1) -> bool:
         """True when this published goal starts a new want: another target, or the 10-min gap passed (the sql-writer's

@@ -98,3 +98,10 @@ def test_seats_prints_consult_wait(monkeypatch, capsys):
     out = capsys.readouterr().out
     assert "c p50" in out and "8.1" in out and "consult.orion_turn" in out
     assert "w.workflow = 'consult.orion_turn'" in seen["sql"]
+
+
+def test_env_file_value_handles_export_and_comments(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("export HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=18000  # five hours\nOTHER=1\n")
+    assert recon._env_file_value(env, "HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC") == "18000"
+    assert recon._env_file_value(tmp_path / "missing", "X") is None

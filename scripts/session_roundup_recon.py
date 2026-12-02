@@ -45,9 +45,10 @@ HUB_SETTINGS_DEFAULT_SEC = 10800.0   # services/orion-hub/app/settings.py; tests
 def _env_file_value(path: Path, key: str):
     try:
         for line in path.read_text(encoding="utf-8").splitlines():
-            name, sep, value = line.partition("=")
-            if sep and name.strip() == key and value.strip():
-                return value.strip().strip("'\"")
+            name, sep, value = line.strip().removeprefix("export ").partition("=")
+            value = value.split(" #", 1)[0].strip().strip("'\"")
+            if sep and name.strip() == key and value:
+                return value
     except OSError:
         return None
     return None

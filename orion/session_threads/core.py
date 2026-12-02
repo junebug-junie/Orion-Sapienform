@@ -556,8 +556,8 @@ def carry_covers_line(covers: Optional[Mapping[str, Mapping[str, Mapping[str, An
     if not parts:
         return ""
     return ("[Hub] What these notes covered when they were written: " + ". ".join(parts) + ". A pull request may "
-            "have moved since: its current head is named in its diff header below. Re-read any code a note talks "
-            "about before you trust it.\n")
+            "have moved since: the head its diff below was cut at is named in that diff's header (a Hub line on the "
+            "diff says so when Hub could not refresh it). Re-read any code a note talks about before you trust it.\n")
 
 
 def carry_covers(turns: Sequence[Dict[str, Any]], roundup_id: str, thread_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:

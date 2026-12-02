@@ -1343,8 +1343,11 @@ class SessionRoundupLoop:
         # Earlier cut-short rounds these threads continue from: the pointer is on the threads' Hub lines, the work
         # on that round's durable run (GET /runs/<id>). Its text comes out of this round's budget.
         # Capped so the threads always keep at least MIN_PROMPT_CHARS (the carry shrinks, never the floor rises).
-        carry_room = max(0, min(core.CARRY_MAX_CHARS, self.budget_chars - MIN_PROMPT_CHARS - len(core.CARRY_NOTE) - 400))
         carries = await self._carried(pool, roundup_id, [c[0]["thread_id"] for c in cands])
+        # The covers line sits outside the carry's own cap: its room comes out of the carry's, not the threads'.
+        covers_chars = len(core.carry_covers_line({r: c for r, _, _, c in carries}))
+        carry_room = max(0, min(core.CARRY_MAX_CHARS,
+                                self.budget_chars - MIN_PROMPT_CHARS - len(core.CARRY_NOTE) - 400 - covers_chars))
         carry_chars = len(core.carried_block([(r, t) for r, t, _, _ in carries], nonce=nonce, max_chars=carry_room,
                                              covers={r: c for r, _, _, c in carries}))
         selection = core.select_for_prompt(cands, budget_chars=self.budget_chars - carry_chars, nonce=nonce)
@@ -1354,8 +1357,6 @@ class SessionRoundupLoop:
         # What each carried note covered (thread, PR, head), for this round's threads only.
         covers = {r: {tid: c.get(tid) or {} for tid in sorted(tids & chosen_ids)} for r, _, tids, c in carries
                   if tids & chosen_ids}
-        heads = _diff_heads(cands)
-        self._round_heads[roundup_id] = {tid: heads[tid] for tid in selection.thread_ids if tid in heads}
         for r, t, tids, _ in carries:
             if tids & chosen_ids:
                 logger.info("session_roundup_resumed roundup=%s from=%s threads=%s chars=%s", roundup_id, r,
@@ -1364,6 +1365,8 @@ class SessionRoundupLoop:
             await release_threads(pool, roundup_id, selection.left_held)
         if not selection.sections:
             return {"skipped": "nothing_fits", "roundup_id": roundup_id}
+        heads = _diff_heads(cands)
+        self._round_heads[roundup_id] = {tid: heads[tid] for tid in selection.thread_ids if tid in heads}
         titles = "; ".join(core.one_line(c[0].get("title"), 120) for c in cands if c[0]["thread_id"] in selection.thread_ids)
         try:
             bucket = session_roundup_bucket(roundup_id)
@@ -1521,9 +1524,11 @@ class SessionRoundupLoop:
 
     async def _apply(self, pool, roundup_id: str, text: str, *, model: Optional[str]) -> Dict[str, Any]:
         self._round_budget.pop(roundup_id, None)
-        heads = self._round_heads.pop(roundup_id, None)
+        # Read, not popped: an apply that raises part-way is applied again next tick with its heads (popped below).
+        heads = self._round_heads.get(roundup_id)
         threads, cands = await self._round(pool, roundup_id)
         if not threads:
+            self._round_heads.pop(roundup_id, None)
             return {"skipped": "round_already_applied", "roundup_id": roundup_id}
         # The prompt's order (the parser trusts headings only in that order), then any thread of the
         # round that has no turn left to show.
@@ -1615,6 +1620,7 @@ class SessionRoundupLoop:
             if await self._comment(pool, by_id[answer.thread_id], turn, answer):
                 counts["pr_comments"] += 1
         logger.info("session_roundup_applied roundup=%s %s", roundup_id, counts)
+        self._round_heads.pop(roundup_id, None)
         return {"applied": roundup_id, **counts}
 
     async def _comment(self, pool, thread: Dict[str, Any], turn: Dict[str, Any], answer: core.ThreadAnswer) -> bool:

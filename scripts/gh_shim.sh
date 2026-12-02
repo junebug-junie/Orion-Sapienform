@@ -34,7 +34,9 @@
 # Read-only turns: with ORION_GH_READ_ONLY=1 (set by orion/harness/fcc_motor.py for session round-up turns,
 # #4141) anything not known to be a read exits 3, whatever token is set. The Bash hook
 # (orion/fcc/mesh_edge_hook.py --gh-read-only) reads only the command text, so a gh call it cannot see (a script
-# Orion wrote, `G=gh; $G pr comment`) is caught here instead (Orion, #4141 r2 Q4).
+# Orion wrote, `G=gh; $G pr comment`) is caught here instead (Orion, #4141 r2 Q4). One more layer, not a seal: a
+# turn can still call gh.real by a path built at run time, drop the switch (`env -u ORION_GH_READ_ONLY`), or send raw
+# HTTP with the token. The guarded risk is an accidental duplicate write on a resend, not a turn that means to write.
 #
 # Host-only env keys (read on the host or in the shell that runs gh; NOT service .env keys, so they are
 # not in any .env_example and the env-sync checks do not cover them; all optional):
@@ -61,7 +63,7 @@ BOT_SCRIPT="${ORION_GH_BOT_SCRIPT:-$HOME/.orion/github-app/github_app_bot.py}"
 BOT=""
 if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then BOT=1; fi
 if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ]; then
-  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""
+  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""; UNKNOWN=""
   for a in "$@"; do
     if [ -n "$PREV" ]; then
       case "$PREV" in -R|--repo) REPO="$a" ;; -X|--method) METHOD="$a" ;; esac
@@ -88,7 +90,7 @@ if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ]; then
             pr|issue|api|repo|release|run|workflow|label|gist|search|browse|status|cache|variable|secret|project|\
             auth|config|extension|alias|ssh-key|gpg-key|codespace|org|ruleset|attestation|completion|help|\
             version|agent-task|preview|copilot) SUB="$a" ;;
-            *) ;;   # not a gh command: a stray flag's value; keep looking
+            *) UNKNOWN=1 ;;   # not a gh command: a stray flag's value (or an extension or alias); keep looking
           esac
         elif [ -z "$VERB" ]; then VERB="$a"; fi ;;
     esac
@@ -110,6 +112,9 @@ if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ]; then
         *) WRITE=1 ;;
       esac ;;
   esac
+  # Read-only: a call whose subcommand is not a gh command (an installed extension, a user alias) is not known to be
+  # a read either.
+  if [ "$ORION_GH_READ_ONLY" = "1" ] && [ -z "$SUB" ] && [ -n "$UNKNOWN" ]; then WRITE=1; fi
   if [ "$ORION_GH_READ_ONLY" = "1" ] && [ -n "$WRITE" ]; then
     echo "gh shim: REFUSED \"gh $SUB ${VERB:-(fields)}\": this turn is read-only on GitHub (ORION_GH_READ_ONLY=1). Hub posts your answer; put what you want to say in your reply." >&2
     exit 3

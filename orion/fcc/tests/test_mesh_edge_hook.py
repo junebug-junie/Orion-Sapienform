@@ -378,3 +378,13 @@ def test_gh_real_is_checked_like_gh():
     assert hook.read_only_violation("/usr/local/bin/gh.real pr comment 1 --body x")
     assert hook.is_github_write("gh.real issue create --title t --body b")
     assert not hook.read_only_violation("gh.real pr view 1")
+
+
+def test_read_only_error_path_fails_closed_when_the_payload_cannot_be_read(monkeypatch):
+    def broken(_p):
+        raise RuntimeError("payload exploded")
+    monkeypatch.setattr(hook, "_command", broken)
+    payload = {"tool_name": "Bash", "tool_input": {"command": "gh workflow run x"}}
+    assert hook._error_path_message(payload, RuntimeError("x"), gh_read_only=True) is not None
+    assert hook._error_path_message({"tool_name": "Bash", "tool_input": {"command": "ls"}}, RuntimeError("x"),
+                                    gh_read_only=True) is None

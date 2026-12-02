@@ -482,3 +482,10 @@ def test_read_only_lets_reads_through(tmp_path, args):
 def test_without_read_only_a_token_holder_writes_as_before(tmp_path):
     out = _run_ro(tmp_path, ["pr", "comment", "1", "--body", "x"], ORION_GH_READ_ONLY="")
     assert out.returncode == 0 and "ran args=pr comment" in out.stdout
+
+
+def test_read_only_refuses_an_extension_or_alias(tmp_path):
+    # Code review: an unknown first word (an installed extension, a user alias) is not known to be a read.
+    out = _run_ro(tmp_path, ["myext", "comment", "1"])
+    assert out.returncode == 3 and "ran" not in out.stdout
+    assert _run_ro(tmp_path, ["myext", "comment", "1"], ORION_GH_READ_ONLY="").returncode == 0

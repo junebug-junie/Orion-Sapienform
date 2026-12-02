@@ -224,7 +224,11 @@ def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_
             return None
         is_write = read_only_violation(command) if gh_read_only else is_github_write(command)
     except Exception:  # noqa: BLE001
-        is_write = gh_read_only and bool(_ANY_GITHUB.search(str(command or "")))
+        try:
+            seen = command if command is not None else json.dumps(payload, default=str)
+        except Exception:  # noqa: BLE001
+            seen = str(payload)
+        is_write = gh_read_only and bool(_ANY_GITHUB.search(str(seen or "")))
     if not is_write:
         return None
     if gh_read_only:

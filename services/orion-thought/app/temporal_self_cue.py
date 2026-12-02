@@ -20,12 +20,12 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 import httpx
 from pydantic import ValidationError
 
-from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1, TemporalSelfStanceCueV1
+from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_HELD_REFS, TemporalNowV1, TemporalSelfStanceCueV1
 from orion.temporal_self.stance_cue import project_stance_cue
 
 from .settings import settings
@@ -118,10 +118,15 @@ class NowRead:
         return self.now is not None
 
 
-async def _get_now(base_url: str, timeout_sec: float, organ: str, run_ref: Optional[str]) -> NowRead:
-    params = {"organ": organ}
+async def _get_now(base_url: str, timeout_sec: float, organ: str, run_ref: Optional[str],
+                   held: Sequence[str] = ()) -> NowRead:
+    params: dict[str, Any] = {"organ": organ}
     if run_ref:
         params["run_ref"] = run_ref[:300]
+    held_refs = [h for h in (str(x or "").strip() for x in held) if h][:NOW_MAX_HELD_REFS]
+    if held_refs:
+        # Repeatable ``held`` (#3783): rows whose own ids equal one rank first and name it in ``held_refs``.
+        params["held"] = held_refs
     try:
         async with httpx.AsyncClient(
             base_url=base_url.rstrip("/"), timeout=httpx.Timeout(timeout_sec), transport=_transport(),
@@ -143,16 +148,21 @@ async def _get_now(base_url: str, timeout_sec: float, organ: str, run_ref: Optio
 
 async def fetch_now_bounded(
     timeout_sec: float, *, organ: str = REVERIE_ORGAN, run_ref: Optional[str] = None, correlation_id: str = "",
+    held: Sequence[str] = (),
 ) -> NowRead:
-    """Orion's now for ``organ``, or a reason it is not available. Never raises, never takes longer
-    than ``timeout_sec``."""
+    """Orion's now for ``organ``, or a reason it is not available. ``held``: refs the reader holds (exact id
+    match on the server). Never raises, never takes longer than ``timeout_sec``."""
     try:
         return await asyncio.wait_for(
-            _get_now(settings.temporal_self_frame_url, timeout_sec, organ, run_ref), timeout_sec)
+            _get_now(settings.temporal_self_frame_url, timeout_sec, organ, run_ref, held), timeout_sec)
     except asyncio.TimeoutError:
         return NowRead(reason="timeout")
+    except ImportError as exc:  # this image cannot import a module the read needs: a build fault, not the server
+        logger.warning("temporal_self_now_import_failed corr=%s module=%s err=%s", correlation_id,
+                       getattr(exc, "name", None) or "?", exc)
+        return NowRead(reason=f"import_error:{getattr(exc, 'name', None) or type(exc).__name__}")
     except Exception as exc:  # noqa: BLE001 -- a reader must never fail its caller
-        logger.debug("temporal_self_now_fetch_failed corr=%s err=%s", correlation_id, type(exc).__name__)
+        logger.info("temporal_self_now_fetch_failed corr=%s err=%s: %s", correlation_id, type(exc).__name__, exc)
         return NowRead(reason=f"error:{type(exc).__name__}")
 
 
@@ -166,11 +176,13 @@ def _age(occurred_at: datetime, as_of: datetime) -> str:
 
 def render_now_block(now: TemporalNowV1, *, as_of: Optional[datetime] = None) -> str:
     """One line per experience, in the server's order (one per organ before any organ's second): the cite token, the
-    code-written label, the organ, how long ago. "" when the now holds nothing. No LLM."""
+    code-written label, the organ, how long ago. A row the server matched to a held ref (``held_refs``, exact id) is
+    marked ``(about: <ref>)`` after its token. "" when the now holds nothing. No LLM."""
     as_of = as_of or datetime.now(timezone.utc)
     lines = []
     for item in now.items:
-        line = f"- [experience:{item.event_id}] {item.label} ({item.organ}, {_age(item.occurred_at, as_of)})"
+        about = f" (about: {', '.join(item.held_refs)})" if item.held_refs else ""
+        line = f"- [experience:{item.event_id}]{about} {item.label} ({item.organ}, {_age(item.occurred_at, as_of)})"
         lines.append(line if len(line) <= NOW_LINE_MAX else line[: NOW_LINE_MAX - 1] + "…")
     return "\n".join(lines)
 

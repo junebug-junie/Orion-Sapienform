@@ -269,6 +269,8 @@ run_prime_hunger_surprisal_replay --weeks 6 (10-19..11-30): PASS; 264 of 12,097 
 act_surprisal_replay --live --days 7: 2,193 graded, 9 unreported keep KL, 89 could-not-run keep KL, 3 misses + 3 hits over ln 10
 ```
 
+Review (round 2, subagent on 63315bd6c): no material findings. Fixed minor ones in 0afac5df1: the live check also fails if `arm` shows in the view; a test pins the replay's built SQL (no placeholder left); a stale noqa.
+
 Files (round 2): `orion/grammar/evals/act_replay_ran.py` (new, moved from the Patch B replay), `orion/prime/evals/run_prime_hunger_surprisal_replay.py` + test, `services/orion-sql-writer/evals/act_surprisal_replay.py`, `scripts/check_orion_readonly_view_live.py` (new) + `tests/test_orion_readonly_sky_trail_grants_sql.py`, `.github/workflows/orion-prime-tests.yml` and `orion-readonly-blind-guard.yml` (paths).
 
 ## PR link

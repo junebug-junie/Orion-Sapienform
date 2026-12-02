@@ -30,9 +30,9 @@ def _worker(reading_fn, *, enabled=True, history_rows=500, event_times=()):
                                   orion_bus_url="redis://unused")
     w.writes, w.recorded = [], []
     w._store = SimpleNamespace(
-        # PE retire Patch 2: the seed reads both tables, the event row lands in the signal table.
-        fetch_signal_event_times_read_both=lambda node_id, since: list(event_times),
-        count_signal_history_read_both=lambda node_id, since: history_rows,
+        # PE retire Patch 2 / #3831: the seed reads the signal table, the event row lands there.
+        fetch_alarm_event_times=lambda node_id, since: list(event_times),
+        count_alarm_signal_history=lambda node_id, since: history_rows,
         save_signal_history_samples=lambda rows: w.recorded.extend(r[:3] for r in rows),
         save_prediction_error_history_samples=lambda samples: w.pe_recorded.extend(samples),
     )
@@ -111,7 +111,7 @@ def test_a_failed_tick_backs_off():
     calls = []
     w = _worker(lambda now: _reading(now))
     w._store = SimpleNamespace(
-        fetch_signal_event_times_read_both=lambda **kw: calls.append(1) or (_ for _ in ()).throw(RuntimeError("db")))
+        fetch_alarm_event_times=lambda **kw: calls.append(1) or (_ for _ in ()).throw(RuntimeError("db")))
     w._strain_attention_tick()
     w._strain_attention_tick()
     assert calls == [1]
@@ -127,7 +127,7 @@ def test_warming_history_writes_rest_and_spends_no_event():
 def test_a_failure_never_raises_out_of_the_tick():
     w = _worker(lambda now: _reading(now))
     w._store = SimpleNamespace(
-        fetch_signal_event_times_read_both=lambda **kw: (_ for _ in ()).throw(RuntimeError("db")))
+        fetch_alarm_event_times=lambda **kw: (_ for _ in ()).throw(RuntimeError("db")))
     w._strain_attention_tick()
     assert w.writes == []
 

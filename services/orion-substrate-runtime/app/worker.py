@@ -2190,7 +2190,7 @@ class BiometricsSubstrateWorker:
         every other tick with a known reading writes a calm 0.0, so the node has the history
         world-first needs to call a 1.0 unusual. An unknown or stale regulation reading writes
         nothing. Each event is also recorded in substrate_node_signal_history directly (PE retire
-        Patch 2; read back through the read-both union with the old PE rows), so a restart
+        Patch 2; read back from that table), so a restart
         rebuilds the budget from it and never re-fires an onset. Fail-open.
         """
         if not self._settings.enable_strain_attention:
@@ -2234,9 +2234,9 @@ class BiometricsSubstrateWorker:
                 local_midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
                 since = min(local_midnight, reading.since, now - timedelta(hours=1))
                 since = max(since, now - WINDOW_7D)
-                # Read-both (PE retire Patch 2): the signal table plus the old PE rows still
-                # inside the 7-day prune, so a restart never forgets an event already spent.
-                times = self._store.fetch_signal_event_times_read_both(
+                # The signal table (PE retire Patch 2; signal-only since #3831), so a restart
+                # never forgets an event already spent.
+                times = self._store.fetch_alarm_event_times(
                     node_id=STRAIN_NODE_ID, since=since
                 )
                 self._strain_news_state = seed_state(times, reading, now, tz)
@@ -2252,7 +2252,7 @@ class BiometricsSubstrateWorker:
                 # value unusual. Until then an event would be spent where attention cannot see
                 # it: build the calm history first, step the news later. Re-counted every
                 # _STRAIN_WARM_RECHECK (cheap while warming, and history can shrink).
-                n = self._store.count_signal_history_read_both(
+                n = self._store.count_alarm_signal_history(
                     node_id=STRAIN_NODE_ID, since=now - WINDOW_7D
                 )
                 self._strain_warm_checked_at = now

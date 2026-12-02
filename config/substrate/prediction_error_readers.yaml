@@ -5,8 +5,8 @@
 # fired", not "how big a surprise" (orion/substrate/prediction_error_freshness.py, ALARM_NODE_IDS).
 # Since PE retire Patch 2 (2026-11-24) they no longer ride the prediction_error slot: their writer puts
 # the value in node metadata signal_value and in substrate_node_signal_history, history readers read
-# both tables (orion/prediction/signal_history_sql.py HISTORY_WITH_MOVED_SOURCE_SQL) until the old PE
-# rows age out, and the gate below also FAILS any producer that writes prediction_error for one of
+# that table only (orion/prediction/signal_history_sql.py HISTORY_WITH_MOVED_SOURCE_SQL; signal-only
+# since #3831, every alarm row, no scale filter), and the gate below also FAILS any producer that writes prediction_error for one of
 # them (moved-node writer fence). Since Patch 3 (2026-11-24) the two cameras (node:substrate.perception,
 # .perception_walkway) are moved too: camera scene change in signal_value / the signal table, read
 # signal-table-only with scale IN ('v2','v2_partial'); the gate fails any producer writing

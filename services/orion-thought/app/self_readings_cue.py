@@ -1,7 +1,7 @@
 """Self-readings for stance_react and reverie (self-calibration spec section C, patch 4).
 
 Reads ``substrate_node_prediction_error_history`` (written by orion-substrate-runtime; the three
-alarms from ``substrate_node_signal_history`` read-both since PE retire Patch 2) read-only
+alarms from ``substrate_node_signal_history`` since PE retire Patch 2) read-only
 into one process-wide ``NodePeHistoryCache`` -- seeded once with 7 days, then topped up
 incrementally (the same cache orion-attention-runtime's field contest uses) -- and renders the
 block with ``orion.attention.self_readings.project_self_readings``. No LLM, no new table.
@@ -37,7 +37,7 @@ from .settings import settings
 logger = logging.getLogger("orion-thought.self_readings")
 
 def _fetch_sql() -> str:
-    """The alarms come read-both from substrate_node_signal_history (PE retire Patch 2)."""
+    """The alarms and cameras come from substrate_node_signal_history (PE retire Patch 2/3)."""
     from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
 
     return (

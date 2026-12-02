@@ -72,14 +72,22 @@ def test_save_signal_samples_writes_a_camera_row_scale():
                        "kind": "scene_change", "scale": "v2"}]
 
 
-def test_read_both_helpers_refuse_a_camera():
-    """The read-both SQL has no scale predicate: a camera must never go through it."""
+def test_alarm_helpers_refuse_a_camera_and_a_pe_node():
+    """The alarm SQL has no scale predicate: a camera must never go through it."""
     import pytest
 
     store = _store(_Engine())
-    for call in (store.count_signal_history_read_both, store.fetch_signal_event_times_read_both):
-        with pytest.raises(ValueError):
-            call(node_id="node:substrate.perception", since=TS)
+    for call in (store.count_alarm_signal_history, store.fetch_alarm_event_times):
+        for node_id in ("node:substrate.perception", "node:prediction.body"):
+            with pytest.raises(ValueError):
+                call(node_id=node_id, since=TS)
+
+
+def test_two_table_helpers_are_gone():
+    """#3831: kill means kill -- no store helper that unions both tables is left to call."""
+    from app.store import BiometricsSubstrateStore
+
+    assert [n for n in dir(BiometricsSubstrateStore) if n.endswith("_both")] == []
 
 
 def test_save_empty_skips_db():
@@ -95,23 +103,14 @@ def test_prune_signal_history_returns_rowcount():
     assert "DELETE FROM substrate_node_signal_history" in sql and params == {"older_than": TS}
 
 
-def test_read_both_defaults_to_the_read_both_ids_and_makes_naive_utc():
-    eng = _Engine(rows=[("node:substrate.cabinet", TS.replace(tzinfo=None), 0.0)])
-    rows = _store(eng).fetch_signal_history_read_both(since=TS)
-    assert rows == [("node:substrate.cabinet", TS, 0.0)]
-    sql, params = eng.executed[0]
-    assert "UNION ALL" in sql
-    # Only the per-node read_both ids (the three alarms); never the cameras (design rev 3, #3827).
-    assert params["since"] == TS
-    assert params["node_ids"] == ["node:substrate.cabinet", "node:substrate.strain", "node:substrate.street"]
-    _store(eng).fetch_signal_history_read_both(since=TS, node_ids=["node:substrate.perception"])
-    assert eng.executed[-1][1]["node_ids"] == []
-
-
-def test_count_and_event_times_read_both_scope_to_one_node():
+def test_alarm_count_and_event_times_read_the_signal_table_for_one_node():
     eng = _Engine(one=(42,))
-    assert _store(eng).count_signal_history_read_both(node_id="node:substrate.strain", since=TS) == 42
-    assert eng.executed[0][1] == {"since": TS, "node_ids": ["node:substrate.strain"]}
+    assert _store(eng).count_alarm_signal_history(node_id="node:substrate.strain", since=TS) == 42
+    sql, params = eng.executed[0]
+    assert params == {"since": TS, "node_id": "node:substrate.strain"}
+    assert "substrate_node_signal_history" in sql and "prediction_error_history" not in sql
+    assert "scale" not in sql  # alarm rows are all 'v1' (#3831)
     eng2 = _Engine(rows=[(TS.replace(tzinfo=None),)])
-    assert _store(eng2).fetch_signal_event_times_read_both(node_id="node:substrate.strain", since=TS) == [TS]
-    assert "value > 0" in eng2.executed[0][0]
+    assert _store(eng2).fetch_alarm_event_times(node_id="node:substrate.strain", since=TS) == [TS]
+    sql2 = eng2.executed[0][0]
+    assert "value > 0" in sql2 and "prediction_error_history" not in sql2

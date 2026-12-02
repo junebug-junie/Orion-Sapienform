@@ -123,13 +123,13 @@ def _sanitize_url_stream_id(stream_id: str) -> str:
     return stream_id
 
 
-def _require_read_both(node_id: str) -> None:
-    """The read-both SQL carries no scale predicate, so it is for read_both nodes (the alarms)
-    only. A camera's history is read signal_only, current scale (PE retire Patch 3)."""
-    from orion.prediction.signal_history_sql import READ_BOTH, history_read_mode
+def _require_alarm_signal_node(node_id: str) -> None:
+    """The alarm read SQL carries no scale predicate, so it is for the alarms only. A camera's
+    history is read current scale only (PE retire Patch 3)."""
+    from orion.substrate.signal_history import SIGNAL_KIND_ALARM, signal_kind_for
 
-    if history_read_mode(node_id) != READ_BOTH:
-        raise ValueError(f"read-both SQL is for read_both nodes only, not {node_id!r}")
+    if signal_kind_for(node_id) != SIGNAL_KIND_ALARM:
+        raise ValueError(f"alarm signal-history SQL is for alarm nodes only, not {node_id!r}")
 
 
 def _retention_settings_from_app(settings: Settings) -> ReceiptRetentionSettings:
@@ -832,9 +832,8 @@ class BiometricsSubstrateStore:
     ) -> list[tuple[str, datetime, float]]:
         """All readings with observed_at >= since, oldest first per node.
 
-        PE retire Patch 2: the moved alarms come from the read-both union (signal table, plus
-        their old PE rows until the 7-day prune), every other node from the PE table
-        (orion/substrate/signal_history.py HISTORY_WITH_MOVED_SOURCE_SQL)."""
+        The moved nodes (alarms, cameras) come from the signal table only, every other node from
+        the PE table (orion/prediction/signal_history_sql.py HISTORY_WITH_MOVED_SOURCE_SQL)."""
         from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
 
         with self._engine.connect() as conn:
@@ -952,8 +951,8 @@ class BiometricsSubstrateStore:
 
     # --- substrate_node_signal_history (manual_migration_node_signal_history_v1.sql) -----------
     # The five non-PE nodes (alarms, camera scene change; orion/substrate/signal_history.py).
-    # Patch 1 of PR #3781 added it beside the PE table. Patch 2: the alarms live only here, and
-    # the read_both helpers union both tables until their old PE rows age out.
+    # Patch 1 of PR #3781 added it beside the PE table. Patch 2: the alarms live only here
+    # (read signal-table-only since #3831).
 
     def save_signal_history_samples(
         self, samples: list[tuple]
@@ -987,49 +986,28 @@ class BiometricsSubstrateStore:
             result = conn.execute(text(PRUNE_SIGNAL_HISTORY_SQL), {"older_than": older_than})
             return int(result.rowcount or 0)
 
-    def fetch_signal_history_read_both(
-        self, *, since: datetime, node_ids: list[str] | None = None
-    ) -> list[tuple[str, datetime, float]]:
-        """Signal nodes' readings since `since` from BOTH tables, one row per (node_id,
-        observed_at), signal table preferred. Oldest first per node."""
-        from orion.prediction.signal_history_sql import READ_BOTH, HISTORY_READ_MODE_BY_NODE_ID
-        from orion.substrate.signal_history import READ_BOTH_SINCE_SQL
+    def count_alarm_signal_history(self, *, node_id: str, since: datetime) -> int:
+        """How many readings one alarm has since `since`, signal table (strain warm-up count)."""
+        from orion.substrate.signal_history import ALARM_COUNT_SINCE_SQL
 
-        # Only nodes whose per-node read rule is read_both (the alarms). Never the cameras: their
-        # old- and new-scale rows must not share a window (design rev 3, PR #3827).
-        both = sorted(n for n, m in HISTORY_READ_MODE_BY_NODE_ID.items() if m == READ_BOTH)
-        ids = [n for n in (node_ids if node_ids is not None else both) if n in both]
-        with self._engine.connect() as conn:
-            rows = conn.execute(
-                text(READ_BOTH_SINCE_SQL), {"since": since, "node_ids": ids}
-            ).fetchall()
-        return [
-            (str(r[0]), r[1] if r[1].tzinfo is not None else r[1].replace(tzinfo=timezone.utc), float(r[2]))
-            for r in rows
-        ]
-
-    def count_signal_history_read_both(self, *, node_id: str, since: datetime) -> int:
-        """How many readings one node has since `since`, both tables (strain warm-up count)."""
-        from orion.substrate.signal_history import READ_BOTH_COUNT_SQL
-
-        _require_read_both(node_id)
+        _require_alarm_signal_node(node_id)
         with self._engine.connect() as conn:
             row = conn.execute(
-                text(READ_BOTH_COUNT_SQL), {"since": since, "node_ids": [node_id]}
+                text(ALARM_COUNT_SINCE_SQL), {"since": since, "node_id": node_id}
             ).fetchone()
         return int(row[0] or 0) if row else 0
 
-    def fetch_signal_event_times_read_both(
+    def fetch_alarm_event_times(
         self, *, node_id: str, since: datetime
     ) -> list[datetime]:
-        """observed_at of one node's non-zero readings since `since`, both tables, oldest first
+        """observed_at of one alarm's non-zero readings since `since`, signal table, oldest first
         (strain news rebuilds its budget from these after a restart)."""
-        from orion.substrate.signal_history import READ_BOTH_EVENT_TIMES_SQL
+        from orion.substrate.signal_history import ALARM_EVENT_TIMES_SQL
 
-        _require_read_both(node_id)
+        _require_alarm_signal_node(node_id)
         with self._engine.connect() as conn:
             rows = conn.execute(
-                text(READ_BOTH_EVENT_TIMES_SQL), {"since": since, "node_ids": [node_id]}
+                text(ALARM_EVENT_TIMES_SQL), {"since": since, "node_id": node_id}
             ).fetchall()
         return [r[0] if r[0].tzinfo is not None else r[0].replace(tzinfo=timezone.utc) for r in rows]
 

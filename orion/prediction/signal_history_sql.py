@@ -17,18 +17,18 @@ from orion.prediction.alarm_nodes import ALARM_NODE_IDS
 SIGNAL_HISTORY_TABLE = "substrate_node_signal_history"
 PE_HISTORY_TABLE = "substrate_node_prediction_error_history"
 
-# How a history reader reads each node that has left the prediction-error slot: a per-node rule,
-# so a later patch flips one node without touching the readers (design rev 3, PR #3827).
-#   read_both    the signal table plus the node's old PE rows, deduped on (node_id, observed_at),
-#                signal table preferred. Patch 2: the three alarms, until their PE rows age out.
-#   signal_only  the signal table only, never the PE table, and only rows of the current scale
-#                (``scale IN ('v2','v2_partial')``). Patch 3 (2026-11-24): the two cameras, because
-#                old- and new-scale camera rows must never share a ranking window -- so the cameras
-#                are deliberately NOT in a read-both union.
+# How a history reader reads each node that has left the prediction-error slot (design rev 3,
+# PR #3827). One rule is left:
+#   signal_only  the signal table only, never the PE table. A camera reads only rows of the
+#                current scale (``scale IN ('v2','v2_partial')``, Patch 3), because old- and
+#                new-scale camera rows must never share a ranking window. An alarm reads every
+#                row with no scale filter: every alarm row is scale 'v1' (the store writes a
+#                4-tuple as 'v1'), so a scale filter would hide all of them.
+# The alarms were read from both tables until their old PE rows aged out; #3831 (2026-12-02,
+# 0 alarm rows left in the PE table) flipped them to signal_only and removed that rule.
 # A node absent from the map is read from the PE table only (every real prediction-error node).
-READ_BOTH = "read_both"
 SIGNAL_ONLY = "signal_only"
-READ_MODES: frozenset[str] = frozenset({READ_BOTH, SIGNAL_ONLY})
+READ_MODES: frozenset[str] = frozenset({SIGNAL_ONLY})
 
 # The two camera scene-change nodes (PE retire Patch 3). Same ids as
 # orion.schemas.attention_candidate.PERCEPTION_NODE_ID / PERCEPTION_WALKWAY_NODE_ID (pinned by a test).
@@ -52,7 +52,7 @@ CALM_CHECK_SCALES: tuple[str, ...] = (SCALE_V2,)
 SCALE_PREDICATE_SQL = "scale IN (" + ", ".join(f"'{s}'" for s in CURRENT_SCALES) + ")"
 
 HISTORY_READ_MODE_BY_NODE_ID: dict[str, str] = {
-    **{node_id: READ_BOTH for node_id in sorted(ALARM_NODE_IDS)},
+    **{node_id: SIGNAL_ONLY for node_id in sorted(ALARM_NODE_IDS)},
     **{node_id: SIGNAL_ONLY for node_id in sorted(CAMERA_NODE_IDS)},
 }
 
@@ -64,7 +64,7 @@ MOVED_SIGNAL_NODE_IDS: frozenset[str] = frozenset(HISTORY_READ_MODE_BY_NODE_ID)
 
 
 def history_read_mode(node_id: object) -> str | None:
-    """``read_both`` / ``signal_only`` for a moved node, None for a PE-table node."""
+    """``signal_only`` for a moved node, None for a PE-table node."""
     return HISTORY_READ_MODE_BY_NODE_ID.get(str(node_id or ""))
 
 
@@ -98,21 +98,18 @@ def glossary_channel_for(node_id: object) -> str:
 
 
 def history_table_for(node_id: object) -> str:
-    """The table a reading of this node is read from, for a provenance ref (``<table>:<node>@<ts>``).
-
-    For a read_both node this names the successor table even for a reading that, until its old
-    PE rows age out (~2026-12-01), may come from the PE table: the ref names the source the
-    reader reads (both tables, deduped on the same primary key), not the physical row."""
+    """The table a reading of this node is read from, for a provenance ref (``<table>:<node>@<ts>``):
+    the signal table for a moved node, the PE table for every other node."""
     return SIGNAL_HISTORY_TABLE if is_moved_signal_node(node_id) else PE_HISTORY_TABLE
 
 
 # --- One history source for every reader (Patch 2) ----------------------------------------------
 # A derived table with no bind parameters (the moved ids are code constants, inlined as literals),
 # so the same text works under sqlalchemy ``:name``, psycopg2 ``%s`` and asyncpg ``$1``. Columns:
-# node_id, observed_at, value. PE rows for every node except the moved ids, plus the read-both
-# union for the moved ids (signal table preferred; old PE rows keep the 7-day window full until
-# they age out). Postgres pushes an outer ``WHERE node_id = ... AND observed_at >= ...`` into both
-# branches (both are DISTINCT ON / UNION ALL columns), so a reader keeps its indexes.
+# node_id, observed_at, value. PE rows for every node except the moved ids, plus the moved ids'
+# rows from the signal table (cameras: current scale only; alarms: every row). Postgres pushes an
+# outer ``WHERE node_id = ... AND observed_at >= ...`` into every UNION ALL branch, so a reader
+# keeps its indexes.
 
 _SAFE_ID = re.compile(r"^[A-Za-z0-9_.:-]+$")
 
@@ -132,36 +129,28 @@ def history_with_moved_source_sql(read_modes: dict[str, str] | None = None) -> s
     if unknown:
         raise ValueError(f"unknown history read mode(s): {sorted(unknown)}")
     moved = _id_array(modes) if modes else None
-    both = [n for n, m in modes.items() if m == READ_BOTH]
     signal_only = [n for n, m in modes.items() if m == SIGNAL_ONLY]
+    cameras = [n for n in signal_only if is_camera_scene_change_node(n)]
+    unscaled = [n for n in signal_only if not is_camera_scene_change_node(n)]
     branches = [
         f"""    SELECT node_id, observed_at, value
     FROM {PE_HISTORY_TABLE}"""
         + (f"\n    WHERE node_id <> ALL({moved})" if moved else "")
     ]
-    if both:
-        ids = _id_array(both)
-        branches.append(f"""    SELECT node_id, observed_at, value FROM (
-        SELECT DISTINCT ON (node_id, observed_at) node_id, observed_at, value
-        FROM (
-            SELECT node_id, observed_at, value, 0 AS pref
-            FROM {SIGNAL_HISTORY_TABLE}
-            WHERE node_id = ANY({ids})
-            UNION ALL
-            SELECT node_id, observed_at, value, 1 AS pref
-            FROM {PE_HISTORY_TABLE}
-            WHERE node_id = ANY({ids})
-        ) both_tables
-        ORDER BY node_id, observed_at, pref
-    ) read_both_rows""")
-    if signal_only:
+    if unscaled:
+        # The alarms: every row, no scale filter. Their rows are all scale 'v1'; the camera scale
+        # predicate here would return zero alarm rows (#3831).
+        branches.append(f"""    SELECT node_id, observed_at, value
+    FROM {SIGNAL_HISTORY_TABLE}
+    WHERE node_id = ANY({_id_array(unscaled)})""")
+    if cameras:
         # Current-scale rows only (Patch 3): the cameras' old clipped-z rows (scale 'v1') never
         # share a ranking window with their scene-change rows. Pinned by a unit test and by
         # scripts/check_pe_alarm_readers.py (any other SQL naming the signal table with a camera
         # id must carry a scale predicate too).
         branches.append(f"""    SELECT node_id, observed_at, value
     FROM {SIGNAL_HISTORY_TABLE}
-    WHERE node_id = ANY({_id_array(signal_only)}) AND {SCALE_PREDICATE_SQL}""")
+    WHERE node_id = ANY({_id_array(cameras)}) AND {SCALE_PREDICATE_SQL}""")
     return "(\n" + "\n    UNION ALL\n".join(branches) + "\n) node_history"
 
 

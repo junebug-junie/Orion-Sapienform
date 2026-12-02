@@ -266,7 +266,7 @@ class AttentionRuntimeStore:
         """World-first (spec 2026-10-07 section A): every node's stored
         readings with observed_at >= since, written by orion-substrate-runtime
         (substrate_node_prediction_error_history; the alarms from
-        substrate_node_signal_history read-both since PE retire Patch 2,
+        substrate_node_signal_history since PE retire Patch 2,
         orion.substrate.signal_history.HISTORY_WITH_MOVED_SOURCE_SQL).
         Read-only here. Feeds orion.attention.pe_history_cache."""
         from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL

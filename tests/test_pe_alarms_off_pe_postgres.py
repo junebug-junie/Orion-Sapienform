@@ -33,27 +33,30 @@ T = NOW - timedelta(minutes=10)
 OLD = NOW - timedelta(days=30)  # outside the read window
 SINCE = NOW - timedelta(hours=1)
 
-# Live column shapes, read 2026-12-02 from orion-athena-sql-db (\d on both tables).
-DDL = """
-CREATE TABLE substrate_node_prediction_error_history (
-    node_id     text             NOT NULL,
-    observed_at timestamptz      NOT NULL,
-    value       double precision NOT NULL,
-    recorded_at timestamptz      NOT NULL DEFAULT now(),
-    PRIMARY KEY (node_id, observed_at)
-);
-CREATE INDEX ON substrate_node_prediction_error_history (observed_at);
-CREATE TABLE substrate_node_signal_history (
-    node_id     text             NOT NULL,
-    observed_at timestamptz      NOT NULL,
-    value       double precision NOT NULL,
-    kind        text             NOT NULL CHECK (kind = ANY (ARRAY['alarm'::text, 'scene_change'::text])),
-    recorded_at timestamptz      NOT NULL DEFAULT now(),
-    scale       text             NOT NULL DEFAULT 'v1',
-    PRIMARY KEY (node_id, observed_at)
-);
-CREATE INDEX ON substrate_node_signal_history (observed_at);
-"""
+# The tables come from the shipped migrations (all idempotent, schema-unqualified), so a migration
+# change reaches this test. LIVE_COLUMNS pins them to the live shapes, read 2026-12-02 from
+# orion-athena-sql-db with \d on both tables.
+MIGRATIONS = [
+    REPO / "services/orion-sql-db/manual_migration_node_prediction_error_history_v1.sql",
+    REPO / "services/orion-sql-db/manual_migration_node_signal_history_v1.sql",
+    REPO / "services/orion-sql-db/manual_migration_node_signal_history_scale_v1.sql",
+]
+LIVE_COLUMNS = {
+    "substrate_node_prediction_error_history": [
+        ("node_id", "text", "NO", None),
+        ("observed_at", "timestamp with time zone", "NO", None),
+        ("value", "double precision", "NO", None),
+        ("recorded_at", "timestamp with time zone", "NO", "now()"),
+    ],
+    "substrate_node_signal_history": [
+        ("node_id", "text", "NO", None),
+        ("observed_at", "timestamp with time zone", "NO", None),
+        ("value", "double precision", "NO", None),
+        ("kind", "text", "NO", None),
+        ("recorded_at", "timestamp with time zone", "NO", "now()"),
+        ("scale", "text", "NO", "'v1'::text"),
+    ],
+}
 
 ALARM = "node:substrate.strain"
 CAMERA = "node:substrate.perception"
@@ -72,12 +75,19 @@ def engine():
     eng = sqlalchemy.create_engine(DSN, connect_args={"options": f"-csearch_path={schema}"})
     try:
         with eng.begin() as conn:
-            conn.exec_driver_sql(DDL)
+            for path in MIGRATIONS:
+                conn.exec_driver_sql(path.read_text(encoding="utf-8"))
+            # The alarm rows the store writes are 4-tuples: no scale, so the column default ('v1')
+            # fills it. That default is the #3831 trap, so alarm rows here take it too.
+            alarm = "INSERT INTO substrate_node_signal_history (node_id, observed_at, value, kind) VALUES (%s, %s, %s, %s)"
+            for row in [
+                (ALARM, T, 1.0, "alarm"),                              # read: alarms are all v1
+                (ALARM, T + timedelta(minutes=1), 0.0, "alarm"),       # a rest reading: counted, not an event
+                (ALARM, OLD, 1.0, "alarm"),                            # outside the window
+            ]:
+                conn.exec_driver_sql(alarm, row)
             sig = "INSERT INTO substrate_node_signal_history (node_id, observed_at, value, kind, scale) VALUES (%s, %s, %s, %s, %s)"
             for row in [
-                (ALARM, T, 1.0, "alarm", "v1"),                                   # read: alarms are all v1
-                (ALARM, T + timedelta(minutes=1), 0.0, "alarm", "v1"),            # a rest reading: counted, not an event
-                (ALARM, OLD, 1.0, "alarm", "v1"),                                 # outside the window
                 (CAMERA, T, 0.4, "scene_change", "v1"),                           # old clipped z: hidden
                 (CAMERA, T + timedelta(minutes=2), 1.5, "scene_change", "v2_partial"),  # current scale: read
                 (WALKWAY, T, 2.5, "scene_change", "v2"),                          # current scale: read
@@ -96,6 +106,25 @@ def engine():
         with admin.begin() as conn:
             conn.exec_driver_sql(f"DROP SCHEMA IF EXISTS {schema} CASCADE")
         admin.dispose()
+
+
+def test_migrated_tables_match_the_live_shapes(engine) -> None:
+    from sqlalchemy import text
+
+    with engine.connect() as conn:
+        for table, expected in LIVE_COLUMNS.items():
+            rows = conn.execute(
+                text(
+                    "SELECT column_name, data_type, is_nullable, column_default FROM information_schema.columns "
+                    "WHERE table_schema = current_schema() AND table_name = :t ORDER BY ordinal_position"
+                ),
+                {"t": table},
+            ).fetchall()
+            assert [tuple(r) for r in rows] == expected, table
+        scales = conn.execute(
+            text("SELECT DISTINCT scale FROM substrate_node_signal_history WHERE kind = 'alarm'")
+        ).fetchall()
+    assert [r[0] for r in scales] == ["v1"]
 
 
 def _history(engine, sql: str):

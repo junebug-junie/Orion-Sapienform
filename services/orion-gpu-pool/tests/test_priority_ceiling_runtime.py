@@ -189,3 +189,27 @@ def test_every_use_of_the_judge_exemption_is_logged(caplog):
         lines = [r.getMessage() for r in caplog.records if "gpu_pool_priority_cap_exempt" in r.getMessage()]
         assert len(lines) == 1 and "turn=turn-q4l" in lines[0] and "kept=system" in lines[0]
     run(go())
+
+
+def test_admitted_events_tie_a_call_to_its_hold_without_the_leases_table():
+    """Orion's review of #4265, round 2, Q7: gpu_pool_events is all Orion can read. Each call's
+    "admitted" event now names the hold it works for: `hold_lease_id` for a call made inside the hold,
+    `turn_hold_lease_id` for a call that left it for the same turn (capped or the exempt judge). So
+    "system grants of a background-held turn = 0" is one query over gpu_pool_events."""
+    async def go():
+        rt, _ = make()
+        await boot(rt)
+        h = await rt.acquire(_hold("cur-9", "background"))
+        c = await rt.attach(attach(h, "call-9", priority="system", turn_correlation_id="turn-9"))
+        off = await rt.acquire(acq("metacog", "off-9", priority="system", turn_correlation_id="turn-9"))
+        judge = await rt.acquire(acq("judge", "judge-9", priority="system", turn_correlation_id="turn-9"))
+        bare = await rt.acquire(acq("metacog", "bare-9", priority="system"))
+        admitted = {e["lease_id"]: e for e in rt.bus.events("admitted")}
+        assert admitted[c.lease_id]["detail"] == {"hold_lease_id": h.lease_id}
+        assert admitted[off.lease_id]["detail"] == {"turn_hold_lease_id": h.lease_id}
+        assert admitted[off.lease_id]["priority"] == "background"
+        assert admitted[judge.lease_id]["detail"] == {"turn_hold_lease_id": h.lease_id}
+        assert admitted[judge.lease_id]["priority"] == "system"       # the exemption, visible as such
+        assert admitted[bare.lease_id]["detail"] == {} and admitted[h.lease_id]["detail"] == {}
+        assert rt._admit_detail == {}                                  # popped by its one event
+    run(go())

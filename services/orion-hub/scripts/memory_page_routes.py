@@ -34,7 +34,7 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, Field
 
 from orion.memory.pages.fold import PRODUCED_BY, _norm, quoted_spans
-from orion.memory.pages.guard import Veto, page_sentences, veto_check
+from orion.memory.pages.guard import PIN_MIN_WORDS, Veto, page_sentences, veto_check
 from orion.memory.pages.page_view import MAX_VERSIONS, PAGE_SLUGS, REVIEWABLE, page_view
 
 from scripts import ask_routes
@@ -258,6 +258,9 @@ async def veto_sentence(slug: str, version: int, body: VetoIn, request: Request)
                 quote = next((q for q in quoted_spans(sentence.text) if _norm(q) == _norm(body.quote)), None)
                 if quote is None:
                     raise HTTPException(status_code=400, detail="quote_not_in_sentence")
+                if len(_norm(quote).split()) < PIN_MIN_WORDS:
+                    # Only a pinnable quote can be vetoed: a 1-2 word span is ordinary words, not her quote.
+                    raise HTTPException(status_code=400, detail="quote_too_short")
             same = await conn.fetchrow(_SAME_VETO_SQL, cid, int(version), body.sentence_index, quote)
             if same is not None:   # a double click: one veto, so one Undo clears it
                 return {"ok": True, "veto_id": same["veto_id"], "concept_id": cid, "version": int(version),

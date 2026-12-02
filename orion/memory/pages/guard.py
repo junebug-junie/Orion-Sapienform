@@ -386,7 +386,8 @@ def veto_gates(v: Veto) -> bool:
     (fewer than VETO_MIN_WORDS words of framing) cannot: her quote stays pinned, so a gate on it would
     reject every fold. It is still in the prompt; removing her words is what a quote veto is for."""
     if v.quote:
-        return True
+        # Only a pinnable quote gates (the Hub refuses shorter ones); a 1-2 word "quote" would be ordinary words.
+        return len(_norm(v.quote).split()) >= PIN_MIN_WORDS
     if not _norm(v.claim):
         return False   # an empty claim would match every quote-only sentence
     pinnable = [q for q in quoted_spans(v.claim) if len(_norm(q).split()) >= PIN_MIN_WORDS]
@@ -416,10 +417,11 @@ def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> Vet
     sentences = [_claim_words(s.text) for s in parsed]
     bare = [_norm(_outside_quotes(s.text)) for s in parsed]
     whole = {_norm(s.text) for s in parsed}
-    text = render_text(new)
     for i, v in enumerate(vetoes):
         if v.quote:
-            if _holds(text, v.quote):
+            # Only her words shown as a quote: the same words in Orion's own unquoted prose are not her quote
+            # (Orion's #4112 review, round 2: a 3-word quote veto refused ordinary sentences).
+            if veto_gates(v) and quoted_on(new, v.quote):
                 out.quotes.append(i)
             continue
         if not veto_gates(v):

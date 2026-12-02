@@ -53,6 +53,8 @@ PR #4108 shows every version, with diffs and a review marker. The fold (`service
 - A claim of fewer than 2 such words matches only the same sentence, word for word.
 - A claim veto on a sentence that is almost only her quote is in the prompt but does not gate. Her pinned quote must be able to stay, and removing her words is what a quote veto is for.
 - Rewording past the rule is possible. The prompt asks the fold not to.
+- A quote veto needs a pinnable quote (3+ words; the route answers 400 `quote_too_short` otherwise) and gates only where those words are inside quotation marks. The same words in Orion's unquoted prose do not refuse a fold.
+- Known cost (#4156): a correction that changes one word of a vetoed sentence is refused on 41 of 45 live sentences.
 
 ## Tests run
 
@@ -99,6 +101,15 @@ Not run. No dependency change. Live path UNVERIFIED until deploy and a first rea
 10. The prompt now lists a claim or quote once, however many versions it was vetoed on. No expiry or cap: a cap would hide a veto the gate still enforces.
 11. The button and migration header now say what the gate does: refused when one sentence repeats most (75%) of the claim's words; a claim in new words can pass.
 
+## Orion's review, round 2 (thread 089000d8f53f)
+
+1. Fixed. The route requires a pinnable quote (3+ words, else 400 `quote_too_short`). `veto_check` now matches a quote veto only inside quotation marks, and `veto_gates` is false for a quote under 3 words. Test: the "front door" case passes.
+2. No fallback today: a page whose veto night is fully refused stays on the vetoed version until Undo or a new source. Ticket #4157 (recommend: drop the vetoed sentence deterministically the next night). The card now says "The live page (vN) still says something you vetoed: Orion reads it until a fold without it passes."
+3. Ran on real prose (read-only, counts only): 45 newest-version sentences. One-word correction refused on 41 of 45; two-word correction refused for every pair on 30 of 45. The cause is the rule, not short claims: a one-word change keeps (n-1)/n of the words, which is 75% or more whenever n is 4 or more. Ticket #4156 (recommend: a sentence that cites a correction record newer than the veto passes).
+4. Agreed; commented on #4145 with your reciprocal-pair finding.
+5. The grant now covers five tables: `memory_page_fold_guard`, `memory_page_review`, `memory_page_fold_attempt`, `memory_page_fold_tick`, `memory_page_veto`. The verify query names all five. The card says self:definition has no veto yet (#4145).
+6. Diff resent at the new head after push (`orion_session_thread.py send --pr 4112`); this report is refreshed to it.
+
 ## Review findings fixed
 
 - Finding (blocker): a claim veto on a sentence that is mostly her pinned quote rejected every fold.
@@ -126,18 +137,20 @@ Not run. No dependency change. Live path UNVERIFIED until deploy and a first rea
 
 ## Restart required
 
-After #4105, #4108 and this merge, from the clean primary main checkout (the post-pull step applies both migrations):
+Same deploy as #4105 and #4108; the exact sequence is in #4108's report. One `git pull` on clean primary main applies both migrations and rebuilds orion-durable-runs and orion-hub. Then apply the grant by hand and run its verify query; all five rows must read true:
 
-```bash
-scripts/safe_docker_build.sh orion-hub up -d
-scripts/safe_docker_build.sh orion-durable-runs up -d
+```sql
+SELECT t, has_table_privilege('orion_readonly', 'public.' || t, 'SELECT')
+FROM unnest(ARRAY['memory_page_fold_guard', 'memory_page_review', 'memory_page_fold_attempt',
+                  'memory_page_fold_tick', 'memory_page_veto']) t;
 ```
 
 ## Risks / concerns
 
+- Issues opened in Orion's round 2: #4156 (veto refuses one-word corrections), #4157 (frozen page, no fallback). Commented: #4145.
 - Issues opened in Orion's round: #4145 (veto scope, needs-juniper); from its code review: #4146 (refused-page errors carry page text into logs and /health; older than this stack). Related: #4143, #4144 (from #4105/#4108 rounds), #4109 (recall).
 
-- Severity: medium. Concern: an active veto plus a model that keeps restating it can spend the night's 3 attempts; the page then stays at yesterday's version. Mitigation: the prompt lists vetoes; Undo in the Hub; no veto can make a fold impossible by construction (quote sentences and nested quotes do not gate).
+- Severity: medium. Concern: an active veto plus a model that keeps restating it can spend the night's 3 attempts; the page then stays at yesterday's version. Mitigation: the prompt lists vetoes; Undo in the Hub; no veto can make a fold impossible by construction (quote sentences and nested quotes do not gate; a quote veto needs 3+ words and gates only quoted occurrences). A correction can still be blocked: #4156.
 - Severity: low. Concern: word overlap is not meaning: a determined rewording passes, and two different claims that share 75% of their words collide.
 - Opened: #4109 (recall does not check hits against vetoes yet; the spec wants both fold and retrieval). Works toward #3588 (closes it together with #4108 once live).
 

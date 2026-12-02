@@ -322,3 +322,21 @@ def test_veto_claim_veto_quote_and_undo_interaction() -> None:
     assert out["quoteVetoedAfterUndo"] == 0
     assert out["post4"] == {"url": "/api/memory-pages/juniper/vetoes/vt-claim/revoke", "body": None}
     assert out["reviewAfterUndo"] == ["I read this version: mark it reviewed", False]
+
+
+def test_the_card_says_self_definition_has_no_veto_and_a_live_vetoed_page_says_so() -> None:
+    # Orion's #4112 review, round 2 (Q2, Q5): "vetoed" must not read as "gone from my prompt".
+    html = (HUB_ROOT / "templates" / "index.html").read_text()
+    assert 'id="memoryPagesScope"' in html and "self-definition" in html and "#4145" in html
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    expr = ("[api.liveVetoLine({versions: [{version: 13, has_veto: true}, {version: 14, has_veto: true}]}),"
+            " api.liveVetoLine({versions: [{version: 13, has_veto: true}, {version: 14, has_veto: false}]}),"
+            " api.liveVetoLine({versions: []})]")
+    script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert "live page (v14) still says something you vetoed" in got[0]
+    assert got[1] == "" and got[2] == ""

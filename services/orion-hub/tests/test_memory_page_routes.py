@@ -252,3 +252,15 @@ def test_review_refuses_a_version_the_fold_did_not_write(monkeypatch):
     assert pool.reviews == []
     page = run(mp.get_page("juniper", _req(pool)))
     assert {v["version"]: v["anchor_candidate"] for v in page["versions"]} == {1: True, 2: True, 3: True, 4: False}
+
+
+def test_a_quote_veto_needs_a_pinnable_quote(monkeypatch):
+    # Orion's #4112 review, round 2 (Q1): a 1-2 word quoted span is ordinary words; vetoing it would
+    # refuse every fold that uses them.
+    short = {"version": 4, "content": 'Biscuit is a "good boy" most days [episode_memory:m4].', "created_at": T0 + timedelta(days=4),
+             "produced_by": "core_page_fold"}
+    monkeypatch.setattr(sys.modules[__name__], "ROWS", [short] + ROWS)
+    pool = FakePool()
+    with pytest.raises(HTTPException) as e:
+        run(mp.veto_sentence("juniper", 4, mp.VetoIn(sentence_index=0, quote="good boy"), _req(pool)))
+    assert e.value.status_code == 400 and e.value.detail == "quote_too_short" and pool.vetoes == []

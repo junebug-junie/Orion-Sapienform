@@ -98,6 +98,15 @@
     return "No guard reading for the newest version." + (a && !unfolded(p) ? " Last fold attempt: " + attemptText(a) + "." : "");
   }
 
+  // The newest version still holds a claim or quote she vetoed: Orion reads that version in every
+  // prompt until a fold without it passes (a refused fold leaves it live). Said plainly, so "vetoed"
+  // is not read as "gone".
+  function liveVetoLine(page) {
+    const last = (page.versions || [])[page.versions.length - 1];
+    if (!last || !last.has_veto) return "";
+    return " The live page (v" + last.version + ") still says something you vetoed: Orion reads it until a fold without it passes.";
+  }
+
   function versionLine(v) {
     const day = v.created_at ? String(v.created_at).slice(0, 10) : "";
     return "v" + v.version + (day ? " · " + day : "") + " · " + v.chars + " chars · " + v.cites + " cites";
@@ -293,7 +302,8 @@
       }
       const page = state.page;
       status.textContent = page.concept_id + ": " + page.versions.length + " versions. Anchor: v" +
-        page.fixed_anchor_version + (page.fixed_anchor_kind === "reviewed" ? " (you reviewed it)" : " (first version)");
+        page.fixed_anchor_version + (page.fixed_anchor_kind === "reviewed" ? " (you reviewed it)" : " (first version)") +
+        liveVetoLine(page);
       clear(list);
       page.versions.slice().reverse().forEach(function (v) {
         const row = el(doc, "button", "block w-full text-left text-xs px-2 py-1 rounded hover:bg-gray-800 text-gray-300");
@@ -403,7 +413,7 @@
 
   const api = { flagText: flagText, shortRef: shortRef, tabLabel: tabLabel, tabTitle: tabTitle, versionLine: versionLine, diffRows: diffRows,
                 countsLine: countsLine, reviewRequest: reviewRequest, reviewLabel: reviewLabel,
-                noDiffLine: noDiffLine, vetoRequest: vetoRequest, revokeRequest: revokeRequest, mount: mount };
+                noDiffLine: noDiffLine, liveVetoLine: liveVetoLine, vetoRequest: vetoRequest, revokeRequest: revokeRequest, mount: mount };
   global.OrionMemoryPages = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined" && typeof global.fetch === "function") {

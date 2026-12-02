@@ -466,3 +466,13 @@ def test_a_review_after_the_previous_fold_marks_the_anchor_as_moved():
                           reviewed_at=hist[-1].created_at - timedelta(hours=2))
     assert not steady.anchor_moved
     assert not guard_report(CID, v(4, FULL[:4]), hist).anchor_moved     # first-version anchor never "moves"
+
+
+def test_a_quote_veto_gates_only_quoted_occurrences():
+    # Orion's #4112 review, round 2 (Q1): the same words in ordinary prose are not her quote.
+    veto = Veto(created_at=T0, quote="the front door")
+    prose = "The delivery van blocked the front door all afternoon [episode_memory:m1]."
+    assert veto_check(prose, [veto]).ok
+    quoted = 'She said "the front door" sticks in winter [episode_memory:m1].'
+    assert veto_check(quoted, [veto]).quotes == [0]
+    assert veto_check(quoted, [Veto(created_at=T0, quote="front door")]).ok       # under PIN_MIN_WORDS: never gates

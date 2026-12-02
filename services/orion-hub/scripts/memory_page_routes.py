@@ -188,7 +188,10 @@ async def get_page(slug: str, request: Request) -> dict[str, Any]:
         logger.warning("memory_pages_read_failed page=%s error=%s", cid, exc)
         raise HTTPException(status_code=503, detail="memory_pages_unavailable") from exc
     view = page_view(key, rows, guard_rows=guards, reviews=reviews, anchor_rows=anchor_rows,
-                     fold_versions=fold_versions or None, truncated=truncated, vetoes=vetoes)
+                     # A reviewable page anchors only on fold versions, even when it has none yet (every
+                     # button then refuses, as the POST does); page:anchor lists all of its versions.
+                     fold_versions=fold_versions if key in REVIEWABLE else (fold_versions or None),
+                     truncated=truncated, vetoes=vetoes)
     view["ok"] = True
     view["notes"] = notes
     return view

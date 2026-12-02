@@ -917,3 +917,47 @@ def test_a_veto_gets_one_night_of_tries_not_every_night():
     pool.last_attempt_before = OLD + timedelta(hours=2)        # an earlier night already tried with this veto
     h = Harness(pool=pool)
     assert h.tick().decision == "no_new_sources" and h.calls == []
+
+
+def test_a_tick_that_raises_before_an_attempt_still_leaves_a_heartbeat():
+    pool = FakePool()
+    h = Harness(pool=pool)
+
+    def boom(*a, **k):
+        raise RuntimeError("sources crashed")
+    h.folder.spec = __import__("dataclasses").replace(h.folder.spec, sources=boom)
+    with pytest.raises(RuntimeError):
+        h.tick()
+    assert pool.attempt_rows == [] and [r["decision"] for r in pool.tick_rows] == ["error"]
+
+
+def test_an_attempt_that_raises_after_counting_leaves_one_error_tick():
+    pool = FakePool()
+    h = Harness(pool=pool)
+
+    def boom(*a, **k):
+        raise RuntimeError("check crashed")
+    h.folder.spec = __import__("dataclasses").replace(h.folder.spec, check=boom)
+    with pytest.raises(RuntimeError):
+        h.tick()
+    assert [r["decision"] for r in pool.attempt_rows] == ["error"] and [r["decision"] for r in pool.tick_rows] == ["error"]
+
+
+def test_a_dry_run_writes_no_heartbeat():
+    pool = FakePool()
+    assert Harness(pool=pool).tick(dry_run=True, force=True).decision == "would_write"
+    assert pool.tick_rows == [] and pool.attempt_rows == []
+
+
+def test_the_tick_upsert_conflicts_on_the_tables_primary_key():
+    import re
+    from pathlib import Path
+
+    from orion.memory.pages.guard_sql import TICK_UPSERT_SQL
+
+    mig = (Path(__file__).resolve().parents[3] / "services" / "orion-sql-db"
+           / "manual_migration_memory_page_guard_v1.sql").read_text()
+    table = mig[mig.index("CREATE TABLE IF NOT EXISTS memory_page_fold_tick"):]
+    pk = re.search(r"PRIMARY KEY \(([^)]*)\)", table).group(1)
+    target = re.search(r"ON CONFLICT \(([^)]*)\)", TICK_UPSERT_SQL).group(1)
+    assert [c.strip() for c in pk.split(",")] == [c.strip() for c in target.split(",")]

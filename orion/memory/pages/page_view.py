@@ -98,6 +98,8 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
                 "claims_explained": len(c.get("claims_explained") or [])}
     return {"flags": list(row.get("flags") or []), "fixed_anchor_version": row.get("fixed_anchor_version"),
             "fixed_anchor_kind": row.get("fixed_anchor_kind"), "anchor_moved": bool(d.get("anchor_moved")),
+            # Her verified words were unreadable at this fold: quote_not_hers could not be judged.
+            "her_words_unchecked": bool((d.get("pins") or {}).get("fallback")),
             "shrink_run": d.get("shrink_run"),
             "shrink_reasons": d.get("shrink_reasons") or [], "previous": _c("previous"),
             "fixed_anchor": _c("fixed_anchor"), "rolling_anchor": _c("rolling_anchor"),

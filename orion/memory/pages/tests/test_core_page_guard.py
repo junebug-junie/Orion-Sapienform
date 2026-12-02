@@ -458,13 +458,20 @@ def test_a_review_after_the_previous_fold_marks_the_anchor_as_moved():
     # Orion #4108 round 2, Q2: re-anchoring to an older version makes old changes show as flags on the
     # next fold. The flags still fire; the row says the anchor moved, so they do not read as tonight's.
     hist = [v(1, FULL), v(2, FULL[:5]), v(3, FULL[:4])]
-    moved = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=1,
+    moved = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=2,
                          reviewed_at=hist[-1].created_at + timedelta(hours=2))
     assert moved.anchor_moved and moved.detail()["anchor_moved"] and moved.fixed_anchor_kind == ANCHOR_REVIEWED
     assert FLAG_CLAIMS_MISSING in moved.flags
     steady = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=1,
                           reviewed_at=hist[-1].created_at - timedelta(hours=2))
     assert not steady.anchor_moved
+    # Re-reviewing the version that already was the anchor (v1, the first version) is not a move.
+    again = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=1,
+                         reviewed_at=hist[-1].created_at + timedelta(hours=2), previous_reviewed_version=None)
+    assert not again.anchor_moved
+    back = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=1,
+                        reviewed_at=hist[-1].created_at + timedelta(hours=2), previous_reviewed_version=2)
+    assert back.anchor_moved                                              # v2 -> v1: moved back
     assert not guard_report(CID, v(4, FULL[:4]), hist).anchor_moved     # first-version anchor never "moves"
 
 

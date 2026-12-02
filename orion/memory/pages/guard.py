@@ -659,12 +659,15 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
                  reviewed_version: int | None = None, records: Mapping[str, RecordState] | None = None,
                  vetoes: Sequence[Veto] = (), pins: PinCheck | None = None,
                  source_refs: Collection[str] | None = None, rolling_window: bool = False,
-                 reviewed_at: datetime | None = None) -> GuardReport:
+                 reviewed_at: datetime | None = None,
+                 previous_reviewed_version: int | None = None) -> GuardReport:
     """Flags for ``new`` against the earlier versions ``history`` (any order; only versions below
     ``new.version`` count). ``rolling_window``: the page's sources are a time window, so a quote
     released with its aged-out record does not raise FLAG_QUOTE_RELEASED (over-cap still does).
     ``reviewed_at``: when the newest review was written. A review after the previous version means the
-    anchor moved since the last fold (``anchor_moved``): the flags still fire, and the row says so."""
+    anchor moved since the last fold (``anchor_moved``): the flags still fire, and the row says so.
+    ``previous_reviewed_version``: the newest review written before the previous version (the review
+    the previous fold used); the anchor moved only if it named another anchor."""
     records = records or {}
     past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
     report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
@@ -685,8 +688,12 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     report.previous = compare("previous", prev, new, records, vetoes, source_refs)
     report.fixed_anchor = compare("fixed_anchor", anchor, new, records, vetoes, source_refs)
     report.fixed_anchor_kind = kind
+    # The anchor the previous fold measured against (the review in effect then, over the versions before
+    # it): a re-review of the same version is not a move.
+    was, _ = fixed_anchor(past[:-1], previous_reviewed_version)
     report.anchor_moved = bool(kind == ANCHOR_REVIEWED and reviewed_at is not None
-                               and _aware(reviewed_at) > _aware(prev.created_at))
+                               and _aware(reviewed_at) > _aware(prev.created_at)
+                               and was is not None and was.version != anchor.version)
     report.rolling_anchor = compare("rolling_anchor", rolling, new, records, vetoes, source_refs)
 
     chain = past + [new]

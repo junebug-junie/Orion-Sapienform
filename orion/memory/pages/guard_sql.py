@@ -56,6 +56,11 @@ LAST_ATTEMPT_BEFORE_SQL = (
     "SELECT max(attempted_at) AS last_attempt FROM memory_page_fold_attempt "
     "WHERE concept_id = %(cid)s AND local_date < %(day)s"
 )
+# The review in effect when a given version was folded (the newest one written before it).
+REVIEWED_BEFORE_SQL = (
+    "SELECT version FROM memory_page_review WHERE concept_id = %(cid)s AND reviewed_at <= %(at)s "
+    "ORDER BY reviewed_at DESC LIMIT 1"
+)
 REVIEWED_SQL = (
     "SELECT version, reviewed_at FROM memory_page_review WHERE concept_id = %(cid)s ORDER BY reviewed_at DESC LIMIT 1"
 )

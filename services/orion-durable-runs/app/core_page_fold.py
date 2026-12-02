@@ -41,15 +41,15 @@ from zoneinfo import ZoneInfo
 from orion.memory.pages import juniper as _juniper
 from orion.memory.pages.registry import FOLD_SPECS, selected_specs  # noqa: F401 -- re-exported for main.py
 from orion.memory.pages.fold import (
-    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PRODUCED_BY, FoldSpec, current_page_from_row, handle_map, retry_note,
-    with_retry_note,
+    CURRENT_PAGE_SQL, MAX_VERSION_SQL, PRODUCED_BY, FoldSpec, PageCheck, current_page_from_row, handle_map,
+    retry_note, with_retry_note,
 )
 from orion.memory.pages.guard import (
-    GuardReport, PageVersion, PinCheck, Veto, guard_report, page_refs, pin_check, pin_note, pin_retry_note, pins_for,
+    GuardReport, PageVersion, PinCheck, Veto, drop_vetoed, guard_report, page_refs, page_sentences, pin_check, pin_note, pin_retry_note, pins_for,
     veto_check, veto_note, veto_retry_note,
 )
 from orion.memory.pages.guard_sql import (
-    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL,
+    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, VETO_REFUSED_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL,
     RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL, LAST_ATTEMPT_BEFORE_SQL, VETO_NEWEST_SQL, VETO_SQL, episode_ids,
     error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows, records_from_rows, versions_from_rows,
     vetoes_from_rows, with_prompt_quotes,
@@ -111,6 +111,10 @@ class FoldResult:
     # The read of her verified quotes failed: tonight's pin fell back to the stricter rule (any quote a
     # source holds is pinned), so it may over-pin, never under-pin.
     her_words_error: str | None = None
+    # memory_page_veto is not migrated: the fold ran with no vetoes. Stored as error kind veto_table_missing.
+    veto_table_missing: bool = False
+    # Veto fallback (#4157): sentences dropped from the live page with no model call.
+    veto_fallback_dropped: int = 0
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -150,6 +154,10 @@ class CorePageFolder:
         self._lock = lock or asyncio.Lock()
         # Juniper's active vetoes on this page, read with the sources each tick (memory_page_veto).
         self._vetoes: list[Veto] = []
+        # memory_page_veto missing at the last read (a half deploy): noted on every attempt row.
+        self._veto_table_missing = False
+        # The Denver date the veto fallback last ran (published or blocked): at most once a day.
+        self._fallback_on: date | None = None
 
     async def _fetch(self) -> tuple[dict[str, list[dict]], dict | None, datetime | None, int]:
         params = {"cid": self.spec.concept_id, "by": PRODUCED_BY}
@@ -163,9 +171,15 @@ class CorePageFolder:
             try:   # last: a missing table must not cut the reads above short
                 veto_rows = [dict(r) for r in await (await conn.execute(VETO_SQL, params)).fetchall()]
                 veto_newest = await (await conn.execute(VETO_NEWEST_SQL, params)).fetchone()
-            except _UndefinedTable:   # memory_page_veto not migrated yet: no vetoes
+            except _UndefinedTable:   # memory_page_veto not migrated yet: no vetoes, and say so
                 await conn.rollback()
                 veto_rows, veto_newest = [], None
+                if not self._veto_table_missing:
+                    logger.warning("core_page_fold_veto_table_missing page=%s: folding with no vetoes",
+                                   self.spec.concept_id)
+                self._veto_table_missing = True
+            else:
+                self._veto_table_missing = False
             veto_at = _aware((veto_newest or {}).get("veto_newest"))
             if veto_at is not None:
                 try:
@@ -248,9 +262,10 @@ class CorePageFolder:
         at = datetime.fromisoformat(result.at)
         row = {"attempt_id": str(uuid.uuid4()), "concept_id": self.spec.concept_id, "attempted_at": at,
                "local_date": at.astimezone(ZONE).date(), "decision": result.decision,
-               "error_kinds": error_kinds(result.errors, her_words_unreadable=bool(result.her_words_error)),
+               "error_kinds": sorted(set(error_kinds(result.errors, her_words_unreadable=bool(result.her_words_error)))
+                                     | ({"veto_table_missing"} if result.veto_table_missing else set())),
                "pinned_quotes": result.pinned_quotes,
-               "pins_dropped": result.pins_dropped, "version": result.version if result.decision == "folded" else None}
+               "pins_dropped": result.pins_dropped, "version": result.version if result.decision in ("folded", "veto_fallback") else None}
         try:
             async with self.pool.connection() as conn:
                 await conn.execute(ATTEMPT_INSERT_SQL, row)
@@ -281,6 +296,9 @@ class CorePageFolder:
                 return result
             await self._restore_attempts(today)
             if self._attempts.get(today, 0) >= int(s.core_page_fold_max_attempts_per_day):
+                fallback = await self._veto_fallback(today, now, rows, current, top_version, result)
+                if fallback is not None:
+                    return fallback
                 result.decision = "attempts_spent"
                 return result
             if written_at is not None and newest is not None and newest <= written_at:
@@ -296,6 +314,7 @@ class CorePageFolder:
         pin_quotes = bool(getattr(s, "core_page_pin_quotes", True))
         vetoes = list(self._vetoes)
         result.vetoes = len(vetoes)
+        result.veto_table_missing = self._veto_table_missing
         if pin_quotes:
             sources = await self._with_her_words(sources, result)
         pins = pins_for(current.content if current else None, sources, vetoes) if pin_quotes else PinCheck()
@@ -371,6 +390,70 @@ class CorePageFolder:
         if report is not None:
             await self._store_guard(report, row.entry_id, now, result)
         logger.info("core_page_folded %s", json.dumps(result.as_dict(with_text=False)))
+        return result
+
+    async def _veto_fallback(self, today: date, now: datetime, rows: dict, current: Any, top_version: int,
+                             result: FoldResult) -> FoldResult | None:
+        """#4157: every try on the veto's night was refused for the veto, and the live page still says
+        the vetoed claim. Publish the live page with the vetoed sentences dropped (``drop_vetoed``, no
+        model call), once a Denver day. Refused (decision ``veto_fallback_blocked``) when the drop would
+        leave no sentence or drop one of Juniper's pinned quotes (a claim veto keeps her words; a quote
+        veto is how she removes them). None: the fallback does not apply."""
+        vetoes = list(self._vetoes)
+        if (not vetoes or current is None or self._fallback_on == today
+                or veto_check(current.content, vetoes).ok):
+            return None
+        try:
+            async with self.pool.connection() as conn:
+                row = await (await conn.execute(VETO_REFUSED_TODAY_SQL,
+                                                {"cid": self.spec.concept_id, "day": today})).fetchone()
+        except Exception as exc:  # noqa: BLE001 -- cannot tell the night was refused: do nothing
+            logger.warning("core_page_fold_veto_fallback_unreadable page=%s %s", self.spec.concept_id,
+                           f"{type(exc).__name__}: {exc}"[:200])
+            return None
+        if int((row or {}).get("n") or 0) < 1:
+            return None
+        self._fallback_on = today
+        result.attempted = True        # stored on memory_page_fold_attempt; no LLM call, no budget left anyway
+        result.vetoes = len(vetoes)
+        new_text, dropped = drop_vetoed(current.content, vetoes)
+        result.veto_fallback_dropped = dropped
+        pin_quotes = bool(getattr(self.settings, "core_page_pin_quotes", True))
+        sources = self.spec.sources(rows)
+        if pin_quotes and sources:
+            sources = await self._with_her_words(sources, result)
+        pins = pin_check(current.content, new_text, sources, vetoes) if pin_quotes else PinCheck()
+        pins.fallback = bool(result.her_words_error)
+        result.pinned_quotes, result.pins_dropped = len(pins.pinned), len(pins.dropped)
+        if not dropped or not page_sentences(new_text) or not veto_check(new_text, vetoes).ok:
+            result.decision, result.errors = "veto_fallback_blocked", ["veto_fallback_empty: 1"]
+        elif pins.dropped:
+            result.decision = "veto_fallback_blocked"
+            result.errors = [f"veto_fallback_pinned_quote: {len(pins.dropped)}"]
+        if result.decision == "veto_fallback_blocked":
+            logger.warning("core_page_fold_veto_fallback_blocked %s", json.dumps(result.as_dict(with_text=False)))
+            return result
+        version = top_version + 1
+        result.version = version
+        result.stored_text = new_text
+        report = await self._guard(new_text, version, now, pins, result, {src.ref for src in sources}, vetoes)
+        if report is not None:
+            report.veto_fallback = dropped
+        refs = page_refs(new_text)
+        check = PageCheck(ok=True, stored_text=new_text, refs=refs, sentence_count=len(page_sentences(new_text)),
+                          word_count=len(new_text.split()))
+        hist = self.spec.history_row(check, version=version, now=now)
+        corr = uuid.uuid5(uuid.NAMESPACE_URL, f"orion:core_page:{self.spec.concept_id}:v{version}")
+        if not await self.publish(SELF_CONCEPT_CHANNEL, SELF_CONCEPT_KIND, hist, corr):
+            result.decision, result.error = "publish_failed", "bus publish failed"
+            self._fallback_on = None   # nothing shipped: the next tick may try again
+            return result
+        self._folded_on = today
+        result.decision = "veto_fallback"
+        result.errors = [f"veto_fallback: {dropped}"]
+        if report is not None:
+            await self._store_guard(report, hist.entry_id, now, result)
+        logger.info("core_page_veto_fallback %s", json.dumps(result.as_dict(with_text=False)))
         return result
 
     async def _with_her_words(self, sources: list, result: FoldResult) -> list:

@@ -110,6 +110,24 @@ Not run. No dependency change. Live path UNVERIFIED until deploy and a first rea
 5. The grant now covers five tables: `memory_page_fold_guard`, `memory_page_review`, `memory_page_fold_attempt`, `memory_page_fold_tick`, `memory_page_veto`. The verify query names all five. The card says self:definition has no veto yet (#4145).
 6. Diff resent at the new head after push (`orion_session_thread.py send --pr 4112`); this report is refreshed to it.
 
+## Orion's review, round 3 (thread 089000d8f53f)
+
+1. Shipped the fallback (Fixes #4157). When the day's attempts are spent, at least one was refused for a veto, and the live page still says a vetoed claim, the next tick publishes the live page with the vetoed sentences dropped (`guard.drop_vetoed`, same rule as the gate, no model call). Every other sentence stays word for word with its cites. Recorded: attempt decision `veto_fallback` (error kind `veto_fallback`, version set), guard detail `veto_fallback: N`, a card line. Once a Denver day. Refused as `veto_fallback_blocked` (`veto_fallback_empty` / `veto_fallback_pinned_quote`) when the drop would empty the page or drop a pinned quote of hers.
+2. Rehearsal on live prose, read-only, deterministic path (the replay tooling has no model path): 45 newest-version sentences of page:juniper v14, page:origin v14, page:lately v10. Veto each, then a correction that changes one word: refused on 41, passed on 4. For the 41, the fallback publishes a page with exactly one sentence dropped, every other sentence word for word, and the vetoed claim gone (41 of 41). 1 of the 41 sentences holds a quoted span of 3+ words: if that quote is hers and pinned, the fallback refuses (`veto_fallback_pinned_quote`). The corrected fact itself does not ship that night; it waits for #4156 or for a fold that words it differently. UNVERIFIED until live: the model's real behaviour under a veto plus a correction, the nightly timing, and the Hub render.
+3. Nothing reads vetoes outside the page they were set on: not self:definition, not other pages. No interim read added to the self-inquiry writer (that would decide #4145 in code). Interim noted on #4145.
+4. The card lists the page's active vetoes, one line each (version, claim or quote), each with Undo. The banner names the version the veto was set on and points to that list, so Undo is reachable from the live version.
+5. Missing migration: the fold runs with no vetoes, logs `core_page_fold_veto_table_missing` once, and every attempt row carries the error kind `veto_table_missing`. The veto and Undo POSTs answer 503 `veto_table_missing`. Live proof: #4159 (verify-live).
+
+## Pre-close live checklist (#4159; the merge does not wait on it)
+
+1. The post-pull step applied both migrations: `memory_page_fold_guard`, `memory_page_review`, `memory_page_fold_attempt`, `memory_page_fold_tick`, `memory_page_veto` exist.
+2. Grant applied by hand; the verify query reads true for all five tables:
+   `SELECT t, has_table_privilege('orion_readonly', 'public.' || t, 'SELECT') FROM unnest(ARRAY['memory_page_fold_guard','memory_page_review','memory_page_fold_attempt','memory_page_fold_tick','memory_page_veto']) t;`
+3. Within 10 minutes: one `memory_page_fold_tick` row per page for today.
+4. After the next 01:00-03:00 Denver window: a guard row per folded page; attempt rows carry no `veto_table_missing`.
+5. Juniper sets one real veto in the Hub, sees it in the page's veto list, and Undoes it from the list (both POSTs 200).
+6. With a veto active: the fold leaves the claim out, or the tab shows ✕ and the banner names the veto's version; a fully refused night is followed by a `veto_fallback` attempt and a version without the sentence.
+
 ## Review findings fixed
 
 - Finding (round-2 code review): the card's veto marks used exact matching while the review route used `veto_check`, so a version could show no veto and still answer 409.
@@ -151,6 +169,7 @@ FROM unnest(ARRAY['memory_page_fold_guard', 'memory_page_review', 'memory_page_f
 
 ## Risks / concerns
 
+- Issues in Orion's round 3: fixes #4157 (fallback); opened #4159 (verify-live); commented #4145 (interim) and #4156.
 - Issues opened in Orion's round 2: #4156 (veto refuses one-word corrections), #4157 (frozen page, no fallback). Commented: #4145.
 - Issues opened in Orion's round: #4145 (veto scope, needs-juniper); from its code review: #4146 (refused-page errors carry page text into logs and /health; older than this stack). Related: #4143, #4144 (from #4105/#4108 rounds), #4109 (recall).
 

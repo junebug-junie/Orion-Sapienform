@@ -67,7 +67,8 @@
   // must not look like a quiet night. Other outcomes (llm_failed, publish_failed, error) are named, not marked.
   function unfolded(p) {
     const a = p.latest_attempt;
-    if (!a || a.decision === "folded" || !a.attempted_at) return false;
+    // veto_fallback published a version too (the vetoed sentence dropped, no model call, #4157).
+    if (!a || a.decision === "folded" || a.decision === "veto_fallback" || !a.attempted_at) return false;
     return !p.latest_at || Date.parse(a.attempted_at) > Date.parse(p.latest_at);
   }
 
@@ -104,7 +105,19 @@
   function liveVetoLine(page) {
     const last = (page.versions || [])[page.versions.length - 1];
     if (!last || !last.has_veto) return "";
-    return " The live page (v" + last.version + ") still says something you vetoed: Orion reads it until a fold without it passes.";
+    const set = (last.vetoes_hit || []).map(function (h) { return h.version; })
+      .filter(function (v, i, a) { return a.indexOf(v) === i; }).sort(function (a, b) { return a - b; });
+    const where = set.length ? " on v" + set.join(", v") : "";
+    return " The live page (v" + last.version + ") still says something you vetoed" + where +
+      ": Orion reads it until a fold without it passes. Undo is in the veto list below.";
+  }
+
+  // The page's active vetoes, one line each, newest last, for the list under the tabs (each with Undo).
+  function vetoListRows(page) {
+    return (page.vetoes || []).map(function (x) {
+      const what = x.quote ? "quote “" + x.quote + "”" : "claim: " + (x.claim || "");
+      return { vetoId: x.veto_id, version: x.version, text: "v" + x.version + " · " + what };
+    });
   }
 
   function versionLine(v) {
@@ -238,6 +251,10 @@
       box.appendChild(el(doc, "div", "text-gray-500", "No guard reading for this version."));
       return box;
     }
+    if (g.veto_fallback) {
+      box.appendChild(el(doc, "div", "text-sky-300", "Written without the model: every fold that night was refused for " +
+        "your veto, so the fold dropped " + g.veto_fallback + " vetoed sentence(s) from the page and kept the rest word for word."));
+    }
     if (!g.flags.length) box.appendChild(el(doc, "div", "text-emerald-400", "No drift flags."));
     g.flags.forEach(function (f) {
       const row = el(doc, "div", "text-amber-300", "⚠ " + flagText(f));
@@ -269,6 +286,7 @@
     const tabs = doc.getElementById("memoryPagesTabs");
     const list = doc.getElementById("memoryPagesVersions");
     const detail = doc.getElementById("memoryPagesDetail");
+    const vetoBox = doc.getElementById("memoryPagesVetoes");   // optional: the page-level veto list
     if (!status || !tabs || !list || !detail) return null;
     const state = { slug: null, page: null, version: null, mode: "prev" };
 
@@ -308,6 +326,7 @@
       status.textContent = page.concept_id + ": " + page.versions.length + " versions. Anchor: v" +
         page.fixed_anchor_version + (page.fixed_anchor_kind === "reviewed" ? " (you reviewed it)" : " (first version)") +
         liveVetoLine(page);
+      renderVetoList(page);
       clear(list);
       page.versions.slice().reverse().forEach(function (v) {
         const row = el(doc, "button", "block w-full text-left text-xs px-2 py-1 rounded hover:bg-gray-800 text-gray-300");
@@ -390,6 +409,24 @@
       return post(vetoRequest(state.slug, version, index, quote), version);
     }
 
+    function renderVetoList(page) {
+      if (!vetoBox) return;
+      clear(vetoBox);
+      const rows = vetoListRows(page);
+      if (!rows.length) return;
+      vetoBox.appendChild(el(doc, "div", "text-[11px] text-gray-400", "Your vetoes on this page (" + rows.length + "):"));
+      rows.forEach(function (r) {
+        const line = el(doc, "div", "text-xs text-rose-300");
+        line.appendChild(el(doc, "span", "", r.text));
+        const undo = el(doc, "button", "ml-2 px-1 rounded border border-gray-700 text-[11px] text-gray-300", "Undo");
+        undo.dataset.action = "undo-veto-list";
+        undo.dataset.vetoId = r.vetoId;
+        undo.addEventListener("click", function () { return revoke(r.vetoId); });
+        line.appendChild(undo);
+        vetoBox.appendChild(line);
+      });
+    }
+
     async function revoke(vetoId) {
       return post(revokeRequest(state.slug, vetoId), state.version);
     }
@@ -417,7 +454,7 @@
 
   const api = { flagText: flagText, shortRef: shortRef, tabLabel: tabLabel, tabTitle: tabTitle, versionLine: versionLine, diffRows: diffRows,
                 countsLine: countsLine, reviewRequest: reviewRequest, reviewLabel: reviewLabel,
-                noDiffLine: noDiffLine, liveVetoLine: liveVetoLine, vetoRequest: vetoRequest, revokeRequest: revokeRequest, mount: mount };
+                noDiffLine: noDiffLine, liveVetoLine: liveVetoLine, vetoListRows: vetoListRows, vetoRequest: vetoRequest, revokeRequest: revokeRequest, mount: mount };
   global.OrionMemoryPages = api;
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   if (typeof document !== "undefined" && typeof global.fetch === "function") {

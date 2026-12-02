@@ -272,7 +272,10 @@ async def veto_sentence(slug: str, version: int, body: VetoIn, request: Request)
                                list(dict.fromkeys(sentence.refs)), quote)
     except HTTPException:
         raise
-    except Exception as exc:  # noqa: BLE001 -- table missing (migration) or DB away: not saved, say so
+    except _SCHEMA_ERRORS as exc:   # migration not applied: say exactly that, not an opaque failure
+        logger.warning("memory_page_veto_table_missing page=%s error=%s", cid, exc)
+        raise HTTPException(status_code=503, detail="veto_table_missing") from exc
+    except Exception as exc:  # noqa: BLE001 -- DB away: not saved, say so
         logger.warning("memory_page_veto_failed page=%s version=%s error=%s", cid, version, exc)
         raise HTTPException(status_code=503, detail="veto_not_saved") from exc
     logger.info("memory_page_vetoed page=%s version=%s sentence=%s quote=%s veto_id=%s", cid, version,
@@ -289,6 +292,9 @@ async def revoke_veto(slug: str, veto_id: str, request: Request) -> dict[str, An
     try:
         async with pool.acquire() as conn:
             row = await conn.fetchrow(_REVOKE_VETO_SQL, str(veto_id), cid)
+    except _SCHEMA_ERRORS as exc:
+        logger.warning("memory_page_veto_table_missing page=%s error=%s", cid, exc)
+        raise HTTPException(status_code=503, detail="veto_table_missing") from exc
     except Exception as exc:  # noqa: BLE001
         logger.warning("memory_page_veto_revoke_failed page=%s error=%s", cid, exc)
         raise HTTPException(status_code=503, detail="veto_not_revoked") from exc

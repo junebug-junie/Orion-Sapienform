@@ -272,3 +272,21 @@ def test_a_reviewable_page_with_no_fold_versions_offers_no_anchor(monkeypatch):
     monkeypatch.setattr(sys.modules[__name__], "ROWS", hand)
     page = run(mp.get_page("juniper", _req(FakePool())))
     assert [v["anchor_candidate"] for v in page["versions"]] == [False, False, False]
+
+
+def test_a_veto_with_no_veto_table_says_the_table_is_missing(monkeypatch):
+    # Orion's #4112 review, round 3 (Q5): a half deploy answers a clear 503, not an opaque failure.
+    real = FakeConn.fetchrow
+
+    async def fetchrow(self, sql, *args):
+        if "memory_page_veto" in sql:
+            raise _missing("memory_page_veto")
+        return await real(self, sql, *args)
+    monkeypatch.setattr(FakeConn, "fetchrow", fetchrow)
+    pool = FakePool()
+    with pytest.raises(HTTPException) as e:
+        run(mp.veto_sentence("juniper", 2, mp.VetoIn(sentence_index=0), _req(pool)))
+    assert e.value.status_code == 503 and e.value.detail == "veto_table_missing" and pool.vetoes == []
+    with pytest.raises(HTTPException) as e:
+        run(mp.revoke_veto("juniper", "vt-x", _req(pool)))
+    assert e.value.status_code == 503 and e.value.detail == "veto_table_missing"

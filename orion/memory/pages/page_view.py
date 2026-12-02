@@ -100,6 +100,7 @@ def guard_summary(row: Mapping[str, Any] | None) -> dict[str, Any] | None:
                 "claims_explained": len(c.get("claims_explained") or [])}
     return {"flags": list(row.get("flags") or []), "fixed_anchor_version": row.get("fixed_anchor_version"),
             "fixed_anchor_kind": row.get("fixed_anchor_kind"), "anchor_moved": bool(d.get("anchor_moved")),
+            "veto_fallback": int(d.get("veto_fallback") or 0),
             # Her verified words were unreadable at this fold: quote_not_hers could not be judged.
             "her_words_unchecked": bool((d.get("pins") or {}).get("fallback")),
             "shrink_run": d.get("shrink_run"),
@@ -195,6 +196,12 @@ def page_view(slug: str, rows: Iterable[Mapping[str, Any]], *, guard_rows: Itera
         out_versions[-1]["has_veto"] = (any(int(x["version"]) == v for x in veto_list)
                                         or any(s["veto_id"] or s["vetoed_quotes"] for s in marks)
                                         or not veto_check(content, active, review=True).ok)
+        # Which vetoes this version still holds (their ids and the versions they were set on), so the card
+        # can name them and offer Undo from the live version.
+        hit = veto_check(content, active, review=True)
+        out_versions[-1]["vetoes_hit"] = [
+            {"veto_id": veto_list[i]["veto_id"], "version": int(veto_list[i]["version"])}
+            for i in sorted(set(hit.claims) | set(hit.quotes))]
         prev_content = content
     return {
         "slug": slug, "concept_id": concept_id, "reviewable": slug in REVIEWABLE,

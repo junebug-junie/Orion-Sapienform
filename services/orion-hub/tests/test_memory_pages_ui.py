@@ -340,3 +340,75 @@ def test_the_card_says_self_definition_has_no_veto_and_a_live_vetoed_page_says_s
     got = json.loads(proc.stdout)
     assert "live page (v14) still says something you vetoed" in got[0]
     assert got[1] == "" and got[2] == ""
+
+
+LIST_DRIVER = r"""
+__DOM__
+ids.memoryPagesVetoes = el("div");
+const PAGES = __PAGES__;
+const posts = [];
+let active = 1;
+const fetchFn = async (url, init) => {
+  if (init && init.method === "POST") { posts.push(url); active = 0; return {ok: true, status: 200, json: async () => ({ok: true})}; }
+  if (url === "/api/memory-pages") return {ok: true, status: 200, json: async () => ({ok: true, notes: [], pages: [
+    {slug: "juniper", concept_id: "page:juniper", versions: 3, latest_version: 3, latest_flags: [], reviewable: true}]})};
+  if (url === "/api/memory-pages/juniper") return {ok: true, status: 200, json: async () => JSON.parse(JSON.stringify(PAGES[active]))};
+  return {ok: false, status: 404, json: async () => ({})};
+};
+const api = require(__JS__);
+const tick = () => new Promise(r => setTimeout(r, 0));
+(async () => {
+  api.mount(doc, fetchFn);
+  await tick(); await tick();
+  await ids.memoryPagesTabs.children[0].handlers.click();
+  await tick();
+  const out = {};
+  out.status = ids.memoryPagesStatus.textContent;
+  out.list = ids.memoryPagesVetoes.textContent;
+  const undo = all(ids.memoryPagesVetoes).filter(n => n.dataset.action === "undo-veto-list");
+  out.undo = undo.map(b => b.dataset.vetoId);
+  await undo[0].handlers.click();
+  await tick();
+  out.posts = posts;
+  out.listAfter = ids.memoryPagesVetoes.textContent;
+  out.statusAfter = ids.memoryPagesStatus.textContent;
+  process.stdout.write(JSON.stringify(out));
+})().catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+def test_the_page_veto_list_names_each_veto_with_undo_and_the_banner_names_its_version() -> None:
+    # Orion's #4112 review, round 3 (Q4): Undo is reachable from the live version, and the banner says
+    # which version the veto was set on.
+    html = (HUB_ROOT / "templates" / "index.html").read_text()
+    assert 'id="memoryPagesVetoes"' in html
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    dom = DRIVER.split("const PAGE = __PAGE__;")[0]
+    script = (LIST_DRIVER.replace("__DOM__", dom).replace("__PAGES__", json.dumps(_veto_payloads()))
+              .replace("__JS__", json.dumps(str(JS))))
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    out = json.loads(proc.stdout)
+    assert "live page (v3) still says something you vetoed on v3" in out["status"]
+    assert "Your vetoes on this page (1)" in out["list"] and "v3 · claim: Juniper uses she/her." in out["list"]
+    assert out["undo"] == ["vt-claim"]
+    assert out["posts"] == ["/api/memory-pages/juniper/vetoes/vt-claim/revoke"]
+    assert out["listAfter"] == "" and "still says" not in out["statusAfter"]
+
+
+def test_a_fallback_attempt_is_not_shown_as_refused_and_the_guard_names_it() -> None:
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("node not available")
+    expr = ("[api.tabLabel({slug: 'juniper', latest_version: 15, latest_at: '2026-12-02T09:00:00+00:00', latest_flags: [],"
+            "   reviewable: true, latest_guarded: true, latest_attempt: {decision: 'veto_fallback',"
+            "   error_kinds: ['veto_fallback'], attempted_at: '2026-12-02T09:00:01+00:00'}}),"
+            " api.vetoListRows({vetoes: [{veto_id: 'q', version: 2, quote: 'the garden is where I think best'}]})[0].text]")
+    script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
+    proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
+    assert proc.returncode == 0, proc.stderr
+    got = json.loads(proc.stdout)
+    assert got[0] == "Juniper (v15)"
+    assert got[1] == "v2 · quote “the garden is where I think best”"

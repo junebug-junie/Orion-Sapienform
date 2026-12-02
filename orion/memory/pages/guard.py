@@ -439,6 +439,40 @@ def veto_check(new: str, vetoes: Sequence[Veto], *, review: bool = False) -> Vet
     return out
 
 
+def drop_vetoed(content: str, vetoes: Sequence[Veto]) -> tuple[str, int]:
+    """The veto fallback (#4157): ``content`` (a stored page) without the sentences that say a vetoed
+    claim or hold a vetoed quote, by the same rule as the gate (``veto_check``). Every other sentence
+    stays word for word with its cites. Deterministic, no model. Returns (new content, sentences dropped).
+    A cite written after a dropped sentence's period ("... . [ref] Next") goes with it."""
+    out_lines: list[str] = []
+    dropped = 0
+    for line in (content or "").splitlines():
+        if not line.strip():
+            out_lines.append(line)
+            continue
+        kept: list[str] = []
+        last_dropped = False
+        for piece in split_sentences(line):
+            lead = _LEADING_CITES.match(piece)
+            if lead:
+                if kept and not last_dropped:
+                    kept[-1] = kept[-1] + " " + lead.group(0).strip()
+                piece = piece[lead.end():].strip()
+            if not _norm(_clean(_STORED_CITE.sub("", piece))):
+                if piece and kept and not last_dropped:   # a bare trailing cite: it belongs to the sentence before
+                    kept[-1] = kept[-1] + " " + piece
+                continue
+            if not veto_check(piece, vetoes).ok:
+                dropped += 1
+                last_dropped = True
+                continue
+            kept.append(piece)
+            last_dropped = False
+        if kept:
+            out_lines.append(" ".join(kept))
+    return "\n".join(out_lines).strip(), dropped
+
+
 def veto_note(vetoes: Sequence[Veto]) -> str | None:
     """The prompt lines that tell the model what Juniper vetoed. The same claim or quote vetoed on several
     versions is one line: vetoes stack per version, the prompt must not."""
@@ -512,6 +546,9 @@ class GuardReport:
     # Juniper set the anchor (a review) after the previous version was folded: this is the first fold
     # measured against it, so its anchor comparisons can include changes older than tonight.
     anchor_moved: bool = False
+    # The version was not folded by the model: the veto fallback dropped this many vetoed sentences from
+    # the live page after every try on the veto's night was refused (``drop_vetoed``).
+    veto_fallback: int = 0
 
     def detail(self) -> dict[str, Any]:
         """What the guard row stores (refs and sentence indexes, never page text)."""
@@ -521,6 +558,7 @@ class GuardReport:
             "fixed_anchor": self.fixed_anchor.as_dict() if self.fixed_anchor else None,
             "fixed_anchor_kind": self.fixed_anchor_kind,
             "anchor_moved": self.anchor_moved,
+            "veto_fallback": self.veto_fallback,
             "rolling_anchor": self.rolling_anchor.as_dict() if self.rolling_anchor else None,
             "shrink_run": self.shrink_run,
             "shrink_reasons": list(self.shrink_reasons),

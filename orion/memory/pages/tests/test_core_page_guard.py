@@ -483,3 +483,21 @@ def test_a_quote_veto_gates_only_quoted_occurrences():
     quoted = 'She said "the front door" sticks in winter [episode_memory:m1].'
     assert veto_check(quoted, [veto]).quotes == [0]
     assert veto_check(quoted, [Veto(created_at=T0, quote="front door")]).ok       # under PIN_MIN_WORDS: never gates
+
+
+def test_drop_vetoed_removes_only_the_vetoed_sentences_word_for_word():
+    from orion.memory.pages.guard import drop_vetoed
+
+    page = ('Juniper uses she/her [person_fact:f1]. Biscuit is her small brown dog who naps daily [episode_memory:m1]. '
+            'She said "the garden is where I think best". [episode_memory:m4] She rides to the lake [episode_memory:m5].'
+            "\nShe drinks mint tea every morning [episode_memory:m2].")
+    claim = Veto(created_at=T0, claim="Biscuit is her small brown dog who naps daily.", refs=("episode_memory:m1",))
+    new, n = drop_vetoed(page, [claim])
+    assert n == 1 and veto_check(new, [claim]).ok
+    before = [(s.text, s.refs) for s in page_sentences(page)]
+    assert [(s.text, s.refs) for s in page_sentences(new)] == [before[0], before[2], before[3], before[4]]
+    quote = Veto(created_at=T0, quote="the garden is where I think best")
+    new, n = drop_vetoed(page, [quote])
+    after = [(s.text, s.refs) for s in page_sentences(new)]
+    assert n == 1 and after == [before[0], before[1], before[3], before[4]]   # its after-the-period cite left with it
+    assert drop_vetoed(page, []) == (page, 0)

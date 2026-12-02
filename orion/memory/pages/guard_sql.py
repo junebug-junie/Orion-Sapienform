@@ -143,6 +143,11 @@ ON CONFLICT (concept_id, local_date, decision) DO UPDATE SET
     last_at = GREATEST(memory_page_fold_tick.last_at, EXCLUDED.last_at),
     ticks = memory_page_fold_tick.ticks + 1
 """
+# Real attempts today that a veto refused: the veto fallback runs only after the veto's night was refused.
+VETO_REFUSED_TODAY_SQL = (
+    "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s "
+    "AND error_kinds && ARRAY['vetoed_claim_returned', 'vetoed_quote_returned']::text[]"
+)
 ATTEMPTS_TODAY_SQL = (
     "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s"
 )

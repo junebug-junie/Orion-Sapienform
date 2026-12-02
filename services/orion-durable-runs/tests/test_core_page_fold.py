@@ -94,6 +94,10 @@ class FakePool:
 
                         raise UndefinedTable('relation "memory_page_fold_attempt" does not exist')
                     return Cur([{"last_attempt": pool.last_attempt_before}])
+                if "vetoed_claim_returned" in sql:   # VETO_REFUSED_TODAY_SQL, from the stored attempt rows
+                    kinds = {"vetoed_claim_returned", "vetoed_quote_returned"}
+                    return Cur([{"n": sum(1 for r in pool.attempt_rows if kinds & set(r["error_kinds"])
+                                          and r["local_date"] == params["day"])}])
                 if "memory_page_fold_attempt" in sql:
                     if not pool.attempt_table:
                         from psycopg.errors import UndefinedTable
@@ -724,9 +728,12 @@ def test_a_fold_that_honors_the_veto_is_published():
 
 
 def test_no_veto_table_yet_means_no_vetoes():
-    h = Harness(pool=FakePool(veto_table=False))
+    pool = FakePool(veto_table=False)
+    h = Harness(pool=pool)
     result = h.tick()
     assert result.decision == "folded" and result.vetoes == 0 and "vetoed" not in h.calls[0]
+    # A half deploy is visible (Orion #4112 round 3, Q5): the attempt row says the veto table is missing.
+    assert result.veto_table_missing and "veto_table_missing" in pool.attempt_rows[-1]["error_kinds"]
 
 
 
@@ -961,3 +968,45 @@ def test_the_tick_upsert_conflicts_on_the_tables_primary_key():
     pk = re.search(r"PRIMARY KEY \(([^)]*)\)", table).group(1)
     target = re.search(r"ON CONFLICT \(([^)]*)\)", TICK_UPSERT_SQL).group(1)
     assert [c.strip() for c in pk.split(",")] == [c.strip() for c in target.split(",")]
+
+
+VETOED_PAGE = {"version": 3, "created_at": OLD,
+               "content": "Juniper uses she/her [person_fact:f-pron]. Our Biscuit is a dog [episode_memory:m-biscuit]. "
+                          "She lives in Millbrook, Vermont [episode_memory:m-town]."}
+
+
+def test_a_refused_veto_night_ships_the_live_page_without_the_vetoed_sentence():
+    # #4157 / Orion #4112 round 3, Q1: every try refused for the veto -> no model call, the vetoed
+    # sentence dropped from the live page, every other sentence word for word, recorded with a reason.
+    pool = FakePool(current=VETOED_PAGE, top=3, vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool)                                   # GOOD keeps saying "Our Biscuit is a dog"
+    assert [h.tick().decision for _ in range(3)] == ["rejected"] * 3
+    calls = len(h.calls)
+    result = h.tick()
+    assert result.decision == "veto_fallback" and result.veto_fallback_dropped == 1 and len(h.calls) == calls
+    row = h.published[-1][2]
+    assert row.version == 4 and row.content == ("Juniper uses she/her [person_fact:f-pron]. "
+                                                "She lives in Millbrook, Vermont [episode_memory:m-town].")
+    assert pool.attempt_rows[-1]["decision"] == "veto_fallback" and pool.attempt_rows[-1]["error_kinds"] == ["veto_fallback"]
+    assert pool.attempt_rows[-1]["version"] == 4
+    assert __import__("json").loads(pool.guard_rows[-1]["detail"])["veto_fallback"] == 1
+    assert h.tick().decision == "done_today"                 # once a day
+
+
+def test_the_veto_fallback_never_runs_without_a_refused_veto_night():
+    pool = FakePool(current=VETOED_PAGE, top=3, vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool, fail_llm=True)                    # three llm failures: not a veto refusal
+    assert [h.tick().decision for _ in range(3)] == ["llm_failed"] * 3
+    assert h.tick().decision == "attempts_spent" and h.published == []
+
+
+def test_the_veto_fallback_refuses_to_leave_an_empty_page():
+    only = {**VETOED_PAGE, "content": "Our Biscuit is a dog [episode_memory:m-biscuit]."}
+    pool = FakePool(current=only, top=3, vetoes=[DOG_VETO_ROW])
+    h = Harness(pool=pool)
+    for _ in range(3):
+        h.tick()
+    result = h.tick()
+    assert result.decision == "veto_fallback_blocked" and result.errors == ["veto_fallback_empty: 1"]
+    assert h.published == [] and pool.attempt_rows[-1]["decision"] == "veto_fallback_blocked"
+    assert h.tick().decision == "attempts_spent"             # tried once today, not every tick

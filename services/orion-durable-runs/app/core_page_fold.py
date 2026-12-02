@@ -368,10 +368,12 @@ class CorePageFolder:
             logger.warning("core_page_guard_unreadable page=%s %s", self.spec.concept_id, result.guard_error)
             return None
         reviewed = (reviewed_row or {}).get("version") if reviewed_row else None
+        reviewed_at = _aware((reviewed_row or {}).get("reviewed_at")) if reviewed_row else None
         report = guard_report(self.spec.concept_id, PageVersion(version=version, content=stored_text, created_at=now),
                               history, reviewed_version=int(reviewed) if reviewed is not None else None,
                               records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs,
-                              rolling_window=bool(getattr(self.spec, "rolling_window", False)))
+                              rolling_window=bool(getattr(self.spec, "rolling_window", False)),
+                              reviewed_at=reviewed_at)
         result.guard = report.summary()
         return report
 

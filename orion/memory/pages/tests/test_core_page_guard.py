@@ -379,3 +379,17 @@ def test_attempt_error_kinds_tell_a_number_refusal_from_a_pin_refusal():
     assert error_kinds(["unbacked_number: 42 in: She has 42 plants."]) == ["unbacked_number"]
     assert error_kinds(["dropped_pinned_quote: 1 of 1"]) == ["dropped_pinned_quote"]
     assert error_kinds([], her_words_unreadable=True) == ["her_words_unreadable"]
+
+
+def test_a_review_after_the_previous_fold_marks_the_anchor_as_moved():
+    # Orion #4108 round 2, Q2: re-anchoring to an older version makes old changes show as flags on the
+    # next fold. The flags still fire; the row says the anchor moved, so they do not read as tonight's.
+    hist = [v(1, FULL), v(2, FULL[:5]), v(3, FULL[:4])]
+    moved = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=1,
+                         reviewed_at=hist[-1].created_at + timedelta(hours=2))
+    assert moved.anchor_moved and moved.detail()["anchor_moved"] and moved.fixed_anchor_kind == ANCHOR_REVIEWED
+    assert FLAG_CLAIMS_MISSING in moved.flags
+    steady = guard_report(CID, v(4, FULL[:4]), hist, reviewed_version=1,
+                          reviewed_at=hist[-1].created_at - timedelta(hours=2))
+    assert not steady.anchor_moved
+    assert not guard_report(CID, v(4, FULL[:4]), hist).anchor_moved     # first-version anchor never "moves"

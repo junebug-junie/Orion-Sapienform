@@ -38,7 +38,7 @@ HISTORY_SQL = (
     "WHERE concept_id = %(cid)s AND produced_by = %(by)s ORDER BY version"
 )
 REVIEWED_SQL = (
-    "SELECT version FROM memory_page_review WHERE concept_id = %(cid)s ORDER BY reviewed_at DESC LIMIT 1"
+    "SELECT version, reviewed_at FROM memory_page_review WHERE concept_id = %(cid)s ORDER BY reviewed_at DESC LIMIT 1"
 )
 
 # One query per cited kind. gone_at: when the record stopped being servable; NULL while it is.

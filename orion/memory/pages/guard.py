@@ -401,6 +401,9 @@ class GuardReport:
     shrink_reasons: list[str] = field(default_factory=list)
     corrections: list[dict[str, Any]] = field(default_factory=list)
     pins: PinCheck | None = None
+    # Juniper set the anchor (a review) after the previous version was folded: this is the first fold
+    # measured against it, so its anchor comparisons can include changes older than tonight.
+    anchor_moved: bool = False
 
     def detail(self) -> dict[str, Any]:
         """What the guard row stores (refs and sentence indexes, never page text)."""
@@ -409,6 +412,7 @@ class GuardReport:
             "previous": self.previous.as_dict() if self.previous else None,
             "fixed_anchor": self.fixed_anchor.as_dict() if self.fixed_anchor else None,
             "fixed_anchor_kind": self.fixed_anchor_kind,
+            "anchor_moved": self.anchor_moved,
             "rolling_anchor": self.rolling_anchor.as_dict() if self.rolling_anchor else None,
             "shrink_run": self.shrink_run,
             "shrink_reasons": list(self.shrink_reasons),
@@ -428,7 +432,7 @@ class GuardReport:
                 "claims_missing": len(c.claims_missing)}
         return {"version": self.version, "flags": list(self.flags), "previous": _c(self.previous),
                 "fixed_anchor": _c(self.fixed_anchor), "fixed_anchor_kind": self.fixed_anchor_kind,
-                "rolling_anchor": _c(self.rolling_anchor), "shrink_run": self.shrink_run}
+                "anchor_moved": self.anchor_moved, "rolling_anchor": _c(self.rolling_anchor), "shrink_run": self.shrink_run}
 
 
 def _vetoes_by(vetoes: Sequence[Veto], at: datetime) -> list[Veto]:
@@ -546,10 +550,13 @@ def rolling_anchor(history: Sequence[PageVersion], at: datetime, days: int = ROL
 def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersion], *,
                  reviewed_version: int | None = None, records: Mapping[str, RecordState] | None = None,
                  vetoes: Sequence[Veto] = (), pins: PinCheck | None = None,
-                 source_refs: Collection[str] | None = None, rolling_window: bool = False) -> GuardReport:
+                 source_refs: Collection[str] | None = None, rolling_window: bool = False,
+                 reviewed_at: datetime | None = None) -> GuardReport:
     """Flags for ``new`` against the earlier versions ``history`` (any order; only versions below
     ``new.version`` count). ``rolling_window``: the page's sources are a time window, so a quote
-    released with its aged-out record does not raise FLAG_QUOTE_RELEASED (over-cap still does)."""
+    released with its aged-out record does not raise FLAG_QUOTE_RELEASED (over-cap still does).
+    ``reviewed_at``: when the newest review was written. A review after the previous version means the
+    anchor moved since the last fold (``anchor_moved``): the flags still fire, and the row says so."""
     records = records or {}
     past = sorted((v for v in history if v.version < new.version), key=lambda v: v.version)
     report = GuardReport(concept_id=concept_id, version=new.version, pins=pins)
@@ -570,6 +577,8 @@ def guard_report(concept_id: str, new: PageVersion, history: Sequence[PageVersio
     report.previous = compare("previous", prev, new, records, vetoes, source_refs)
     report.fixed_anchor = compare("fixed_anchor", anchor, new, records, vetoes, source_refs)
     report.fixed_anchor_kind = kind
+    report.anchor_moved = bool(kind == ANCHOR_REVIEWED and reviewed_at is not None
+                               and _aware(reviewed_at) > _aware(prev.created_at))
     report.rolling_anchor = compare("rolling_anchor", rolling, new, records, vetoes, source_refs)
 
     chain = past + [new]

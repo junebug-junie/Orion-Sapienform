@@ -103,3 +103,10 @@ def test_only_fold_versions_can_be_the_anchor_and_older_versions_get_no_anchor_d
     assert page_view("juniper", rows, reviews=[{"version": 4, "reviewed_at": T0}])["fixed_anchor_version"] == 1
     view = page_view("juniper", _rows(), reviews=[{"version": 2, "reviewed_at": T0}])
     assert view["versions"][0]["diff_anchor"] is None and view["versions"][1]["is_anchor"] is True
+
+
+def test_guard_summary_carries_anchor_moved():
+    from orion.memory.pages.page_view import guard_summary
+
+    assert guard_summary({"flags": [], "detail": {"anchor_moved": True}})["anchor_moved"] is True
+    assert guard_summary({"flags": [], "detail": {}})["anchor_moved"] is False

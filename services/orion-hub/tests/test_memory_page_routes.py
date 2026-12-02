@@ -63,7 +63,7 @@ class FakeConn:
         raise AssertionError(sql)
 
     async def fetchrow(self, sql, *args):
-        return {"?column?": 1} if any(r["version"] == args[1] for r in ROWS) else None
+        return next(({"produced_by": r["produced_by"]} for r in ROWS if r["version"] == args[1]), None)
 
     async def execute(self, sql, *args):
         if not self.db.review_table:
@@ -152,3 +152,18 @@ def test_review_refuses_unknown_pages_versions_and_the_anchor_page():
         run(mp.review_version("juniper", 2, _req(FakePool(review_table=False))))
     assert e.value.status_code == 503
     assert pool.reviews == []
+
+
+def test_review_refuses_a_version_the_fold_did_not_write(monkeypatch):
+    # Orion #4108 round 2, Q3: the guard never anchors on a hand-written version, so the POST says so
+    # instead of saving a review that moves nothing.
+    hand = {"version": 4, "content": "Biscuit is her dog [episode_memory:m4].", "created_at": T0 + timedelta(days=4),
+            "produced_by": "hand"}
+    monkeypatch.setattr(sys.modules[__name__], "ROWS", [hand] + ROWS)
+    pool = FakePool()
+    with pytest.raises(HTTPException) as e:
+        run(mp.review_version("juniper", 4, _req(pool)))
+    assert e.value.status_code == 400 and e.value.detail == "not_an_anchor_candidate"
+    assert pool.reviews == []
+    page = run(mp.get_page("juniper", _req(pool)))
+    assert {v["version"]: v["anchor_candidate"] for v in page["versions"]} == {1: True, 2: True, 3: True, 4: False}

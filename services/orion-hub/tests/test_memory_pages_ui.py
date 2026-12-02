@@ -177,7 +177,8 @@ def test_helpers() -> None:
             " api.tabTitle({slug: 'origin', latest_version: 14, latest_flags: [], reviewable: true, latest_guarded: false,"
             "   latest_attempt: {decision: 'rejected', error_kinds: ['dropped_pinned_quote']}}),"
             " api.tabLabel({slug: 'origin', latest_version: 14, latest_flags: [], reviewable: true, latest_guarded: true}),"
-            " api.tabLabel({slug: 'anchor', latest_version: 1, latest_flags: [], reviewable: false})]")
+            " api.tabLabel({slug: 'anchor', latest_version: 1, latest_flags: [], reviewable: false}),"
+            " api.reviewLabel({reviewed: false, anchor_candidate: false}), api.flagText('quote_not_hers')]")
     script = f"const api = require({json.dumps(str(JS))}); process.stdout.write(JSON.stringify({expr}));"
     proc = subprocess.run([node, "-e", script], capture_output=True, text=True, timeout=30, check=False)
     assert proc.returncode == 0, proc.stderr
@@ -192,3 +193,5 @@ def test_helpers() -> None:
     assert got[9] == "Origin (v14) ?"                            # no guard reading is not an all-clear (Q2)
     assert got[10].startswith("No guard reading") and "rejected (dropped_pinned_quote)" in got[10]
     assert got[11] == "Origin (v14)" and got[12] == "Anchor (v1)"
+    assert got[13].startswith("Not written by the nightly fold")       # Orion's #4108 round 2, Q3
+    assert "Orion's, not yours" in got[14]

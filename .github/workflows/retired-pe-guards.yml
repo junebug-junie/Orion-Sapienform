@@ -6,7 +6,7 @@ name: retired-pe-guards
 # PE retire Patch 3 (2026-11-24): the two cameras became camera scene change.
 # These guards fail if a producer, a reader
 # or a stored-value path comes back (CLAUDE.md 0A "kill means kill"). The
-# mood-arc metacog trigger must stay off until the encoder is retrained.
+# mood-arc anomaly scorer and its metacog trigger retired 2026-12-02 (#4310).
 # No DB, bus or LLM.
 
 on:
@@ -89,12 +89,12 @@ jobs:
             services/orion-substrate-runtime/tests/test_prediction_error_receipt_not_gated.py \
             services/orion-substrate-runtime/tests/test_prediction_error_node_write_not_gated.py \
             services/orion-substrate-runtime/tests/test_worker_codebase_delta_consumer.py
-      - name: equilibrium body signals + quiet mood-arc trigger
+      - name: equilibrium body signals + retired mood-arc trigger
         working-directory: services/orion-equilibrium-service
         run: |
           PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
             tests/test_retired_pe_nodes_not_body_signals.py \
-            tests/test_telemetry_anomaly_trigger_quiet.py
+            tests/test_telemetry_anomaly_trigger_retired.py
       - name: mind digest line gone
         working-directory: services/orion-mind
         run: PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_evidence_bus_synaptic_retired.py

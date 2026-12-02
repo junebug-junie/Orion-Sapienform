@@ -101,3 +101,16 @@ def test_real_view_showing_the_arm_is_never_applied_over(admin):
     mod = _mod()
     assert mod.deploy_step().startswith("failed reason=view_shows_blind_column arm")
     assert mod.role_can_read() is False  # nothing was applied: the grant did not come back
+
+
+def test_real_column_level_revoke_is_a_denied_read_and_the_apply_restores_it(admin):
+    """Orion's review of #4236 round 2, q3: a grant narrowed to some columns. Whatever Postgres words the denial as,
+    the step must call it "denied" and repair it, never raise into access_check_failed."""
+    adm, cols = admin
+    _view(adm, cols)
+    _exec(adm, "REVOKE SELECT ON orion_scope.substrate_action_outcomes FROM orion_readonly")
+    _exec(adm, "GRANT SELECT (id, dispatch_id) ON orion_scope.substrate_action_outcomes TO orion_readonly")
+    mod = _mod()
+    assert mod.role_can_read() is False
+    assert mod.deploy_step() == f"applied missing_before=- access_before=denied columns={len(cols)} orion_readonly=select"
+    assert mod.role_can_read() is True

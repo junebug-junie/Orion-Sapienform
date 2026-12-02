@@ -78,7 +78,9 @@ def role_can_read() -> bool:
     if out.returncode == 0 and out.stdout.strip() == "0":
         return True
     # Only a denied READ means Orion is blind. "permission denied to set role" is the checker's own problem: raise.
-    if re.search(r"permission denied for (view|relation|table|schema)", out.stderr or ""):
+    # "column" (Orion's review of #4236 round 2, q3): a column-level revoke may read "permission denied for column x
+    # of relation y"; the apply repairs it like any other denied read.
+    if re.search(r"permission denied for (view|relation|table|schema|column)", out.stderr or ""):
         return False
     raise subprocess.CalledProcessError(out.returncode or 1, "psql", output=out.stdout, stderr=out.stderr)
 
@@ -119,9 +121,48 @@ def _no_sql_db(exc: BaseException) -> bool:
     return isinstance(exc, subprocess.CalledProcessError) and "No such container" in (exc.stderr or "")
 
 
+def this_host_runs_sql_db() -> bool:
+    """True when this host's deploy list includes orion-sql-db (athena: no include file, so every service; circe: an
+    include file without it). Same host rule as the rebuild script's migration step. Unknown counts as True: a
+    missing container is then reported, never skipped in silence."""
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import rebuild_affected_services as ras  # noqa: PLC0415
+
+        root = Path(__file__).resolve().parents[1]
+        allow = ras.load_host_allowlist(root, ras.detect_mesh_host(root))
+    except Exception:  # noqa: BLE001
+        return True
+    return allow is None or "orion-sql-db" in allow
+
+
+STEP_PREFIX = "READONLY_VIEW "
+
+
+def last_apply_still_wrong() -> bool:
+    """True when this step's previous line in the rebuild log is "failed reason=still_wrong": an apply already ran and
+    did not fix the view, so another apply would repeat the same write every deploy (Orion's review of #4236 round 2,
+    q4). Reads ORION_REBUILD_LOG only (the rebuild script sets it); unset, it never holds."""
+    log = os.environ.get("ORION_REBUILD_LOG", "").strip()
+    if not log:
+        return False
+    try:
+        with open(log, encoding="utf-8", errors="replace") as fh:
+            last = None
+            for raw in fh:
+                parts = raw.split(" ", 3)
+                if len(parts) == 4 and parts[3].startswith(STEP_PREFIX):
+                    last = parts[3]
+    except OSError:
+        return False
+    return bool(last) and last[len(STEP_PREFIX):].startswith("failed reason=still_wrong")
+
+
 def deploy_step(read_live: Callable[[], set[str]] = live_columns,
                 apply: Callable[[], None] = apply_grant_file,
-                can_read: Callable[[], bool] = role_can_read) -> str:
+                can_read: Callable[[], bool] = role_can_read,
+                hosts_sql_db: Callable[[], bool] = this_host_runs_sql_db,
+                apply_held: Callable[[], bool] = last_apply_still_wrong) -> str:
     """One verdict line for the post-pull rebuild run. Never raises."""
     try:
         want = file_columns(GRANT_FILE.read_text())
@@ -130,7 +171,13 @@ def deploy_step(read_live: Callable[[], set[str]] = live_columns,
     try:
         have = read_live()
     except Exception as exc:  # noqa: BLE001 -- the deploy run must go on
-        return "skipped reason=no_sql_db_container" if _no_sql_db(exc) else f"failed reason=read_failed {_why(exc)}"
+        if not _no_sql_db(exc):
+            return f"failed reason=read_failed {_why(exc)}"
+        # Skipped only where no sql-db belongs (circe). On a host that runs it, a missing container is a failure, so
+        # a renamed or vanished container escalates instead of skipping every deploy (round 2, q1).
+        if hosts_sql_db():
+            return f"failed reason=sql_db_container_missing {SQL_DB} {_why(exc)}"
+        return "skipped reason=no_sql_db_on_this_host"
     leaked = [c for c in NEVER if c in have]
     if leaked:
         return f"failed reason=view_shows_blind_column {','.join(leaked)} (not applied: needs a human)"
@@ -149,6 +196,9 @@ def deploy_step(read_live: Callable[[], set[str]] = live_columns,
     if not gap and readable:
         return f"ok columns={len(want)} {ROLE}=select"
     before = f"missing_before={','.join(gap) or '-'} access_before={'not_checked' if gap else 'denied'}"
+    if apply_held():
+        # Same reason as the line before, so the stuck-step report (check_rebuild_log.py) fires on this run.
+        return f"failed reason=still_wrong {before} apply=held (the last apply did not fix it: needs a human)"
     try:
         apply()
     except Exception as exc:  # noqa: BLE001

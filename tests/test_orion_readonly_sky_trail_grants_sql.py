@@ -168,8 +168,54 @@ def test_deploy_step_skips_a_host_without_the_sql_db_container():
 
     mod = _check_module()
     err = subprocess.CalledProcessError(1, ["docker"], stderr="Error response from daemon: No such container: x\n")
-    assert mod.deploy_step(_Live([], read_exc=err).read) == "skipped reason=no_sql_db_container"
-    assert mod.deploy_step(_Live([], read_exc=FileNotFoundError("docker")).read) == "skipped reason=no_sql_db_container"
+    circe = lambda: False  # noqa: E731
+    assert mod.deploy_step(_Live([], read_exc=err).read, hosts_sql_db=circe) == "skipped reason=no_sql_db_on_this_host"
+    assert mod.deploy_step(_Live([], read_exc=FileNotFoundError("docker")).read,
+                           hosts_sql_db=circe) == "skipped reason=no_sql_db_on_this_host"
+
+
+def test_deploy_step_fails_when_the_sql_db_container_is_missing_on_its_own_host():
+    """Orion's review of #4236 round 2, q1: on athena a renamed or vanished container is a failure, not a quiet skip
+    every deploy (the stuck-step report then escalates it)."""
+    import subprocess
+
+    mod = _check_module()
+    err = subprocess.CalledProcessError(1, ["docker"], stderr="Error response from daemon: No such container: x\n")
+    live = _Live([], read_exc=err)
+    line = mod.deploy_step(live.read, live.apply, live.can, hosts_sql_db=lambda: True)
+    assert line.startswith("failed reason=sql_db_container_missing orion-athena-sql-db rc=1"), line
+    assert live.applied == 0
+
+
+def test_this_host_runs_sql_db_follows_the_host_service_list(monkeypatch):
+    """athena has no include file (every service); circe's include file has no orion-sql-db."""
+    mod = _check_module()
+    monkeypatch.setenv("ORION_MESH_HOST", "circe")
+    monkeypatch.delenv("ORION_INCLUDE_SERVICES_FILE", raising=False)
+    assert mod.this_host_runs_sql_db() is False
+    monkeypatch.setenv("ORION_MESH_HOST", "athena")
+    assert mod.this_host_runs_sql_db() is True
+
+
+def test_deploy_step_holds_a_second_apply_after_a_still_wrong(tmp_path, monkeypatch):
+    """Orion's review of #4236 round 2, q4: an apply that did not fix the view is not repeated every deploy. The held
+    line keeps reason=still_wrong so the stuck-step report fires on this run."""
+    mod = _check_module()
+    cols = _view_columns()
+    log = tmp_path / "post_pull_rebuild.log"
+    log.write_text("2026-12-02T09:00:00Z pid=1 head=abc READONLY_VIEW failed reason=still_wrong missing=- "
+                   "blind_shown=- orion_readonly=denied\n")
+    monkeypatch.setenv("ORION_REBUILD_LOG", str(log))
+    live = _Live(cols, readable=False)
+    line = mod.deploy_step(live.read, live.apply, live.can)
+    assert line.startswith("failed reason=still_wrong missing_before=- access_before=denied apply=held"), line
+    assert live.applied == 0
+    # A healthy view is still read and reported ok while held: the hold only stops writes.
+    assert mod.deploy_step(_Live(cols).read, live.apply, lambda: True).startswith("ok ")
+    # Any other last line (a human fixed it, then it broke again): apply as usual.
+    log.write_text(log.read_text() + "2026-12-02T10:00:00Z pid=2 head=abc READONLY_VIEW ok columns=25\n")
+    assert mod.deploy_step(live.read, live.apply, live.can).startswith("applied ")
+    assert live.applied == 1
 
 
 def test_deploy_flag_prints_one_line_and_always_exits_zero(capsys):
@@ -260,6 +306,10 @@ def test_role_can_read_tells_a_denied_read_from_a_denied_set_role(monkeypatch):
         return lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr=stderr)
 
     monkeypatch.setattr(mod.subprocess, "run", fake("ERROR:  permission denied for view substrate_action_outcomes\n"))
+    assert mod.role_can_read() is False
+    # Round 2, q3: a column-level revoke may name the column; still a denied read, still repaired by the apply.
+    monkeypatch.setattr(mod.subprocess, "run",
+                        fake('ERROR:  permission denied for column surprise_kind of relation substrate_action_outcomes\n'))
     assert mod.role_can_read() is False
     monkeypatch.setattr(mod.subprocess, "run", fake('ERROR:  permission denied to set role "orion_readonly"\n'))
     import pytest

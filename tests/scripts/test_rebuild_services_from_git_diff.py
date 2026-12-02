@@ -1184,3 +1184,17 @@ def test_readonly_view_step_runs_after_the_deferred_migration_pass(tmp_path: Pat
     assert calls[-1] == "view-helper --deploy", calls
     events = [ln.split(" ", 4)[3] for ln in _log_lines(tmp_path)]
     assert events.index("READONLY_VIEW") > max(i for i, e in enumerate(events) if e == "DEFERRED-APPLY")
+
+
+def test_readonly_view_helper_reads_the_run_log_and_a_missing_helper_fails(tmp_path: Path) -> None:
+    """Orion's review of #4236 round 2: the helper gets the run's log path (q4: it holds a second apply after a
+    still_wrong), and a missing helper is a failure the stuck-step report can escalate, not a quiet skip (q1)."""
+    helper = ("import os\nprint('ok log=' + os.environ.get('ORION_REBUILD_LOG', 'unset'))\n")
+    completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True, readonly_view_helper=helper)
+    assert completed.returncode == 0, completed.stderr
+    assert _view_lines(tmp_path) == [f"READONLY_VIEW ok log={tmp_path / 'post_pull_rebuild.log'}"]
+    other = tmp_path / "no-helper"
+    other.mkdir()
+    completed, _ = _run(other, plan="orion-a,build", init_git=True)
+    assert completed.returncode == 0, completed.stderr
+    assert _view_lines(other) == ["READONLY_VIEW failed reason=helper_missing"]

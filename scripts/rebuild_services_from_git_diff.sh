@@ -545,11 +545,11 @@ sync_readonly_view() {
     if [ "${ORION_POST_PULL_READONLY_VIEW:-1}" = "0" ]; then
         line="skipped reason=disabled (ORION_POST_PULL_READONLY_VIEW=0)"
     elif [ ! -f "$helper" ]; then
-        line="skipped reason=helper_missing"
+        line="failed reason=helper_missing"
     else
         # stderr is kept: when python itself fails (import error, bad interpreter) its last line is the cause.
         errf=$(mktemp 2>/dev/null) || errf=""
-        line=$(cd "$REPO_ROOT" && python3 "$helper" --deploy </dev/null 2>"${errf:-/dev/null}") || true
+        line=$(cd "$REPO_ROOT" && ORION_REBUILD_LOG="$REBUILD_LOG" python3 "$helper" --deploy </dev/null 2>"${errf:-/dev/null}") || true
         line=$(printf '%s\n' "$line" | awk 'NF' | tail -n 1)
         if [ -z "$line" ]; then
             err=""

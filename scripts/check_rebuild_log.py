@@ -172,8 +172,9 @@ def report(run: Run) -> str:
     )
 
 
-def stuck_steps(lines, *, runs: int = STUCK_RUNS) -> list[str]:
-    """One text per step whose last `runs` lines are all "failed" with the same reason (one line per deploy run)."""
+def stuck_steps(lines, *, runs: int = STUCK_RUNS, now: float | None = None, max_age_hours: float = 72.0) -> list[str]:
+    """One text per step whose last `runs` lines are all "failed" with the same reason (one line per deploy run).
+    Silent once the newest of them is older than max_age_hours (same window as the dead-run report)."""
     seen: dict[str, list[tuple[str, str, str, str]]] = {}
     for raw in lines:
         m = LINE.match(raw.rstrip("\n"))
@@ -185,9 +186,12 @@ def stuck_steps(lines, *, runs: int = STUCK_RUNS) -> list[str]:
         tail = rows[-runs:]
         if len(tail) == runs and all(v == "failed" for _, v, _, _ in tail) and len({r for _, _, r, _ in tail}) == 1:
             ts, _, reason, rest = tail[-1]
+            if now is not None and _age_hours(ts, now) > max_age_hours:
+                continue
             out.append(f"Post-pull step {step} failed the same way (reason={reason}) on the last {runs} deploy runs, "
                        f"latest {ts}: {rest[:300]}. The step never fails the run, so nothing else reports it; it "
-                       f"needs a human (docs/agent-contract/docker-deploy.md).")
+                       f"needs a human (docs/agent-contract/docker-deploy.md). This report clears when the next deploy run "
+                       f"logs anything else for {step}; --mark does not clear it.")
     return out
 
 
@@ -206,7 +210,7 @@ def main(argv=None) -> int:
         return 0
     now = time.time()
     died = died_runs(lines, now=now, max_age_hours=args.max_age_hours)
-    texts = [report(r) for r in died] + stuck_steps(lines)
+    texts = [report(r) for r in died] + stuck_steps(lines, now=now, max_age_hours=args.max_age_hours)
     if not texts:
         return 0
     if args.session_start:

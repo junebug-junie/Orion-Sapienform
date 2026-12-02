@@ -141,3 +141,10 @@ def test_one_failure_or_two_different_failures_are_not_stuck() -> None:
     assert crl.stuck_steps([a]) == []
     assert crl.stuck_steps([a, b]) == []
     assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", "READONLY_VIEW skipped reason=no_sql_db_container")] * 3) == []
+
+
+def test_a_stuck_step_older_than_the_window_is_silent() -> None:
+    old = _step("2026-12-02T09:00:00Z", "READONLY_VIEW failed reason=apply_failed rc=3")
+    later = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc).timestamp()  # 96 h on
+    assert crl.stuck_steps([old, old], now=later, max_age_hours=72.0) == []
+    assert len(crl.stuck_steps([old, old], now=later, max_age_hours=120.0)) == 1

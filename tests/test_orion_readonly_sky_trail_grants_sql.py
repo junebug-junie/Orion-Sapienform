@@ -248,3 +248,21 @@ def test_deploy_step_reports_an_access_check_that_errors():
     live = _Live(_view_columns())
     assert mod.deploy_step(live.read, live.apply, boom).startswith("failed reason=access_check_failed rc=2 psql: error")
     assert live.applied == 0
+
+
+def test_role_can_read_tells_a_denied_read_from_a_denied_set_role(monkeypatch):
+    """Code review of #4236: only a denied READ means Orion is blind; a checker that cannot SET ROLE is an error."""
+    import subprocess
+
+    mod = _check_module()
+
+    def fake(stderr):
+        return lambda *a, **k: subprocess.CompletedProcess(a, 1, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(mod.subprocess, "run", fake("ERROR:  permission denied for view substrate_action_outcomes\n"))
+    assert mod.role_can_read() is False
+    monkeypatch.setattr(mod.subprocess, "run", fake('ERROR:  permission denied to set role "orion_readonly"\n'))
+    import pytest
+
+    with pytest.raises(subprocess.CalledProcessError):
+        mod.role_can_read()

@@ -41,7 +41,7 @@ VIEW_RE = re.compile(r"CREATE OR REPLACE VIEW orion_scope\.substrate_action_outc
 LIVE_SQL = ("SELECT column_name FROM information_schema.columns "
             "WHERE table_schema = 'orion_scope' AND table_name = 'substrate_action_outcomes'")
 SQL_DB = "orion-athena-sql-db"
-PSQL = ["psql", "-U", "postgres", "-d", "conjourney"]
+PSQL = ["psql", "-X", "-U", "postgres", "-d", "conjourney"]  # -X: no .psqlrc output in the read
 APPLY = (f"docker exec -i {SQL_DB} psql -U postgres -d conjourney -v ON_ERROR_STOP=1 "
          "< scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql")
 
@@ -77,7 +77,8 @@ def role_can_read() -> bool:
                          capture_output=True, text=True, timeout=60)
     if out.returncode == 0 and out.stdout.strip() == "0":
         return True
-    if "permission denied" in (out.stderr or ""):
+    # Only a denied READ means Orion is blind. "permission denied to set role" is the checker's own problem: raise.
+    if re.search(r"permission denied for (view|relation|table|schema)", out.stderr or ""):
         return False
     raise subprocess.CalledProcessError(out.returncode or 1, "psql", output=out.stdout, stderr=out.stderr)
 

@@ -52,6 +52,7 @@ The view comes from `scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.
 .venv/bin/python -m pytest -q tests/test_orion_readonly_sky_trail_grants_sql.py tests/scripts/test_rebuild_services_from_git_diff.py tests/test_post_pull_apply_migrations.py
 229 passed (first round)
 second round, with test_check_rebuild_log, the real-Postgres step test and the blind-arm test: 253 passed
+after the second code review: 247 passed (rebuild log, rebuild script, grants, real-Postgres step, post-pull apply)
 .venv/bin/python -m pytest -q tests/test_agent_contract_docs.py   (with the grants test) 16 passed
 bash -n scripts/rebuild_services_from_git_diff.sh   OK
 ```
@@ -99,6 +100,10 @@ The "applied" path has not run live: the view was already fixed by hand at 10:21
 - Finding (Orion r1 q4): a repeated failure is only one log line per run.
   - Fix: `check_rebuild_log.stuck_steps`; the SessionStart hook already runs `check_rebuild_log.py --session-start`.
   - Evidence: `test_a_step_failing_the_same_way_twice_is_reported_and_clears_on_ok`.
+
+Second code review (on the Orion fixes): no material findings. Fixed: only a denied read counts as "Orion cannot read" (a denied SET ROLE is an error); the stuck-step report goes quiet after 72 h and says it clears on the next non-failing run; the default psql runs with -X. Not fixed (nits): a killed run can leave one tiny temp file in /tmp; the denial match reads English server messages (lc_messages is English on live).
+
+Issues opened in round 2: #4272 (verify-live: first live READONLY_VIEW applied line).
 
 ## Restart required
 

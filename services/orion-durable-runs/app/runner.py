@@ -211,9 +211,11 @@ def sweep_window(before: dict | None, after: dict | None, took_s: float) -> dict
     Postgres itself). No counters (no pool yet): only the time."""
     out: dict[str, Any] = {"took_s": round(took_s, 1)}
     if before and after:
+        # psycopg_pool keeps its counters in a Counter: a key appears only after its first event, so a counter missing
+        # BEFORE the sweep was 0 (the first queue wait ever seen must show, not vanish).
         for key in _SWEEP_WINDOW_COUNTERS:
-            if key in before and key in after:
-                out[f"{key}_delta"] = int(after[key]) - int(before[key])
+            if key in after:
+                out[f"{key}_delta"] = int(after[key]) - int(before.get(key, 0))
         for key in ("pool_size", "pool_available", "requests_waiting"):
             if key in after:
                 out[key] = after[key]

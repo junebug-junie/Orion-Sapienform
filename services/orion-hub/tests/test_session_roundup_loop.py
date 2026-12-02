@@ -1604,6 +1604,8 @@ def test_a_failed_round_keeps_its_threads_place_in_line(mode, monkeypatch):
         w.clock.advance(seconds=60)
         (young,) = [(await send_pr(w, pr=799, session="sess-y", branch="feat/young", spec="s" * 5000))["thread"]
                     ["thread_id"]]
+        # The failure lands later than young's message, so a re-stamp would put old BEHIND young (no tie).
+        w.clock.advance(seconds=60)
         w.durable.runs[rid] = {"status": "failed", "error": "boom"}
         await w.loop.tick()
         assert (await state(w, old))[0]["status"] == "held"

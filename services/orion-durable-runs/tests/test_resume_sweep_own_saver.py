@@ -182,3 +182,6 @@ def test_each_sweep_logs_its_own_window_of_pool_counters(monkeypatch, caplog) ->
     # No pool yet (or a counter read that failed): only the time, never a made-up zero.
     assert sweep_window(None, None, 2.04) == {"took_s": 2.0}
     assert sweep_window({"requests_wait_ms": 5}, None, 1.0) == {"took_s": 1.0}
+    # psycopg_pool's counters are a Counter: the first wait of the process has no "before" key. It still shows.
+    first = sweep_window({"requests_num": 5}, {"requests_num": 9, "requests_queued": 2, "requests_wait_ms": 340}, 1.0)
+    assert first["requests_queued_delta"] == 2 and first["requests_wait_ms_delta"] == 340

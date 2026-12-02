@@ -95,6 +95,21 @@ running orion-athena-durable-runs container: AsyncPostgresSaver(conn, pipe=None,
 - Finding: `status()` computed the flapping numbers twice. Fix: once.
 - Finding: the fairness test depended on prompt framing size. Fix: older threads of 11,000 characters, so two never share a round.
 - Finding (kept, ticketed): the sweep still scans every row; only the waiting is gone. Pool use rises by one connection at most while it runs (UNVERIFIED live; now visible on `/health`).
+- Finding (Orion r1 on #4268, Q1): a read-only turn could hide a write on the next line. `gh --version`, `gh status` or `gh search`, then a newline, then `gh pr merge 5` was allowed: the regex's optional second word crossed the line break and ate the next `gh`. The status/search case was open on main too.
+  - Fix (252741b4e): the words after `gh` are joined by spaces or tabs only.
+  - Evidence: seven multi-line refuse cases and three write cases in `orion/fcc/tests/test_mesh_edge_hook.py`.
+- Finding (Orion r1 Q2): `/health`'s pool counters count since start, so they cannot show what one sweep did.
+  - Fix (14b1620f4): each sweep logs `durable_run_sweep_window` with `took_s` and the growth of the pool counters over that sweep. #4269 now has numeric pass criteria built on it.
+  - Evidence: `test_each_sweep_logs_its_own_window_of_pool_counters`; durable-runs suite 1211 passed.
+- Finding (Orion r1 Q4): the fairness bound was untested when a round fails.
+  - Fix (14b1620f4, test only): `test_a_failed_round_keeps_its_threads_place_in_line`. A failed round clears its turns' round id and keeps their time, so the thread goes first next hour.
+- Finding (code review of the r1 fixes): the place-in-line test passed even with a re-stamp, because the re-stamp tied the young thread and the id tie-break chose the old one.
+  - Fix: the clock moves 60 s before the failure, so a re-stamp puts the old thread behind.
+  - Evidence: a mutation that re-stamps failed turns now fails the test.
+- Finding (code review): psycopg_pool keeps counters in a `Counter`, so a key appears only after its first event. The sweep log dropped the first queue wait ever seen.
+  - Fix: a counter missing before the sweep counts as 0.
+  - Evidence: new assertion in `test_each_sweep_logs_its_own_window_of_pool_counters`; psycopg_pool 3.3.1 `get_stats` source read.
+- Finding (code review, kept, ticketed): the read-only guard misses quoted, escaped or `eval`/`bash -c` gh writes. Present on main too. #4296.
 
 ## Restart required
 
@@ -111,7 +126,7 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 - Severity: medium. Concern: the sweep still runs a 3-5 min full scan every ~7 min; it now holds its own pool connection while the main saver takes others (pool max 8, admission claims hold several). Mitigation: `checkpoint_pool` on `/health`; #3374 (apply the prune, needs Juniper) cuts the rows about 9x; #4270 for a newest-per-thread query.
 - Severity: low. Concern: gpu-pool's own lock wait (seat probes inside the lock; hecate's agent-deep times out at 3 s every tick) still delays heartbeats by 1.6 s median, 15.5 s worst. Mitigation: #4267.
 - Severity: low. Concern: Orion's "23.7 min to apply T1000" was a mix-up (T1000 applied 48 s after it finished; 11:12:59 was T1030). No Hub fix was needed for that number.
-- Issues opened: #4267 (gpu-pool probe lock), #4269 (verify-live for this PR), #4270 (sweep reads every checkpoint; newest-per-thread query). Commented: #3374, #4133, #4142. Closed: none.
+- Issues opened: #4267 (gpu-pool probe lock), #4269 (verify-live for this PR), #4270 (sweep reads every checkpoint; newest-per-thread query). Commented: #3374, #4133, #4142, #4269 (numeric pass criteria). Opened in Orion r1 round: #4296 (guard misses quoted/eval'd gh). Closed: none.
 
 ## PR link
 

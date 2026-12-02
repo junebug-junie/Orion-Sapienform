@@ -50,6 +50,10 @@ files:
     class: alarm_aware
     reason: builds the world-first contest candidates; alarms keep their own label via node_signal_label
       and are judged by the trigger rule
+  scripts/check_substrate_ladder_liveness.py:
+    class: alarm_aware
+    reason: alarm PE-absence check (#4234); counts alarm rows in the PE table (must be 0, ids from
+      ALARM_NODE_IDS via orion/substrate_ladder_liveness.py), never reads a value as a surprise size
   services/orion-thought/app/self_readings_cue.py:
     class: alarm_aware
     reason: fills NodePeHistoryCache and hands it to project_self_readings, which counts trigger fires per hour

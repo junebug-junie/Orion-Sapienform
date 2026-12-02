@@ -139,6 +139,36 @@ def load_seed_questions(path: Path | None = None) -> list[SelfQuestion]:
     return out
 
 
+# The voice mirror's pinned question (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md).
+# It stays pinned, so the weekly floor still asks it, but its answer renders whole as the voice note
+# in WHO YOU ARE, never in the shared lived lane, the lived gists, or relevance. Every reader of the
+# "pinned lived" set goes through ``rendered_lived_question_ids`` so chat and evals see one set.
+VOICE_QUESTION_ID = "lived.voice"
+LIVED_CONCEPT_PREFIX = "self:lived:"
+
+
+def rendered_lived_question_ids(path: Path | None = None) -> tuple[str, ...]:
+    """Pinned lived seed questions that render in the shared lived lane, in seed-YAML order.
+
+    That is every ``pinned`` question of family ``lived`` except ``VOICE_QUESTION_ID``. This is a
+    render filter, not an un-pin: ``_needs_pinned_floor`` still sees the voice question as pinned."""
+    return tuple(
+        q.question_id
+        for q in load_seed_questions(path)
+        if q.pinned and q.family == "lived" and q.question_id != VOICE_QUESTION_ID
+    )
+
+
+def rendered_lived_concept_ids(path: Path | None = None) -> tuple[str, ...]:
+    """``rendered_lived_question_ids`` as ``self_concept_history`` concept ids (``self:lived:<id>``)."""
+    return tuple(f"{LIVED_CONCEPT_PREFIX}{qid}" for qid in rendered_lived_question_ids(path))
+
+
+def is_voice_question(question_id: str) -> bool:
+    """True for the voice question, given either its bare id or its ``self:lived:`` concept id."""
+    return str(question_id or "").removeprefix(LIVED_CONCEPT_PREFIX) == VOICE_QUESTION_ID
+
+
 def with_ask_recorded(q: SelfQuestion, *, now: datetime) -> SelfQuestion:
     """Return a copy with ask_count incremented and last_asked_at set."""
     return replace(q, ask_count=q.ask_count + 1, last_asked_at=now)

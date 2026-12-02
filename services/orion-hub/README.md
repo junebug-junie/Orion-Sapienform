@@ -1672,7 +1672,14 @@ newest row of its lineage names the current answer row.
   gist; otherwise a retire row (`retires:self_concept_history:<gist entry_id>`)
   hides the gist until Orion's next answer.
 - Backfill: `scripts/backfill_lived_gists.py` runs the same hops once for current
-  answers with no current gist. Backfill protocol; `--dry-run` writes nothing.
+  answers with no current gist, through `POST /curiosity/api/self-inquiry/backfill-gist`
+  (the hops must run inside Hub's loop). It takes the curiosity run lock (answers
+  `busy` while a run holds it), uses its own session, and runs with no GPU hold, on
+  the curiosity loop's own lane. Backfill protocol; `--dry-run` writes nothing.
+- A catch-up picks the least recently tried question first
+  (`orion:curiosity:self_gist:catch_up_tried`), so one refused gist cannot take every
+  run's slot. `version` on gist rows is informational, as for every
+  `self_concept_history` row; "current" is decided by `created_at`.
 - Logs: `curiosity_self_gist_stored run= question_id= from= chars= check=
   model_label= hop_corr=`, `curiosity_self_gist_refused ... reason=`,
   `curiosity_self_gist_skipped ... reason=no_time_left`,

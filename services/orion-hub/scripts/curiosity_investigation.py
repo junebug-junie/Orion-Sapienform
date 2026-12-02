@@ -432,6 +432,15 @@ SELF_FIT_TOTAL_SEC = 900.0
 # The gist hop (spec 2026-12-02-lived-answers-gist-and-relevance-design.md, section 2) stores its
 # result in the same per-run hash as the fits, field "gist:<question_id>", tied to the answer text.
 SELF_GIST_FIELD_PREFIX = "gist:"
+# question_id -> epoch of its last catch-up attempt, so a question whose gist keeps being refused
+# does not take every run's catch-up slot.
+_SELF_GIST_CATCH_UP_KEY = "orion:curiosity:self_gist:catch_up_tried"
+
+
+def _unless_placeholder(value: str) -> str:
+    """"" for a MERGE placeholder copied unchanged ("<why ...>"), else the value."""
+    text = str(value or "").strip()
+    return "" if text.startswith("<") and text.endswith(">") else text
 
 # Urgent runs (start_urgent). One open run per incident, held by an NX key the
 # must-deliver reporter releases when the run ends; the incident hash is what
@@ -1284,6 +1293,7 @@ class CuriosityInvestigation:
         self.self_naming_enabled = bool(self_naming_enabled)
         self.self_naming_daily_cap = int(self_naming_daily_cap)
         self.self_gist_enabled = bool(self_gist_enabled)
+        self._gist_catch_up_tried: dict[str, float] = {}
         # In-process fallbacks for the Redis state below (tests, or Redis down).
         self._naming_done_today = 0
         self._naming_done_today_date: Optional[str] = None
@@ -4766,6 +4776,7 @@ class CuriosityInvestigation:
         timeout: float,
         reserve: float,
         gpu_lease: GpuLeaseRefV1 | None,
+        session_id: str | None = None,
     ) -> tuple[str, dict]:
         """One short writing turn, the same call shape as the fit hop."""
         return await self._generate(
@@ -4775,6 +4786,7 @@ class CuriosityInvestigation:
             require_lookup=False,
             timeout_sec=timeout + reserve,
             resume_key=resume_key,
+            **({"session_id": session_id} if session_id else {}),
             **(
                 {"gpu_lease": gpu_lease, "fcc_model_label": f"{FCC_LLAMACPP_MODEL_PREFIX}{GPU_LEASE_ROUTE}"}
                 if gpu_lease is not None
@@ -4794,10 +4806,12 @@ class CuriosityInvestigation:
         reserve: float,
         gpu_lease: GpuLeaseRefV1 | None,
         draft: str = "",
-    ) -> Optional[dict[str, Any]]:
-        """Gist hop then check hop for one answer text. Returns the accepted gist record, or None
-        (refused, failed, or no time left -- each logged). ``draft`` skips the gist hop: a retire
-        replacement Orion already wrote goes straight to the check hop."""
+        session_id: str | None = None,
+    ) -> tuple[Optional[dict[str, Any]], str]:
+        """Gist hop then check hop for one answer text. Returns ``(record, "")`` for an accepted
+        gist, else ``(None, reason)`` with reason ``no_time``, ``failed`` or ``refused`` (each
+        logged). ``draft`` skips the gist hop: a retire replacement Orion already wrote goes
+        straight to the check hop."""
         key = f"{run_id}:{origin}:{question_id}"
         hop_corr = str(uuid5(NAMESPACE_URL, f"{correlation_id}:{SELF_GIST_TAG}:{key}"))
         model_label = ""
@@ -4808,18 +4822,18 @@ class CuriosityInvestigation:
                     "curiosity_self_gist_skipped run=%s question_id=%s reason=no_time_left from=%s",
                     run_id, question_id, origin,
                 )
-                return None
+                return None, "no_time"
             try:
                 raw, debug = await self._hop_generate(
                     build_answer_gist_prompt(text), hop_corr, tag=SELF_GIST_TAG,
                     resume_key=f"{run_id}:{SELF_GIST_TAG}:{origin}:{question_id}",
-                    timeout=timeout, reserve=reserve, gpu_lease=gpu_lease,
+                    timeout=timeout, reserve=reserve, gpu_lease=gpu_lease, session_id=session_id,
                 )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning("curiosity_self_gist_failed run=%s question_id=%s err=%s", run_id, question_id, exc)
-                return None
+                return None, "failed"
             model_label = str((debug or {}).get("fcc_model_label") or "")
             draft = accept_gist_text(raw, text)
             if not draft:
@@ -4827,40 +4841,43 @@ class CuriosityInvestigation:
                     "curiosity_self_gist_refused run=%s question_id=%s reply_chars=%s reason=shape from=%s error=%s",
                     run_id, question_id, len(raw or ""), origin, (debug or {}).get("error") or "-",
                 )
-                return None
+                return None, ("failed" if (debug or {}).get("error") and not raw else "refused")
         timeout = min(SELF_FIT_TIMEOUT_SEC, end - time.monotonic() - reserve)
         if timeout < SELF_FIT_MIN_TIMEOUT_SEC:
             logger.info(
                 "curiosity_self_gist_skipped run=%s question_id=%s reason=no_time_left from=%s hop=check",
                 run_id, question_id, origin,
             )
-            return None
+            return None, "no_time"
         check_corr = str(uuid5(NAMESPACE_URL, f"{correlation_id}:{SELF_GIST_CHECK_TAG}:{key}"))
         try:
             raw_check, check_debug = await self._hop_generate(
                 build_gist_check_prompt(text, draft), check_corr, tag=SELF_GIST_CHECK_TAG,
                 resume_key=f"{run_id}:{SELF_GIST_CHECK_TAG}:{origin}:{question_id}",
-                timeout=timeout, reserve=reserve, gpu_lease=gpu_lease,
+                timeout=timeout, reserve=reserve, gpu_lease=gpu_lease, session_id=session_id,
             )
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.warning("curiosity_self_gist_check_failed run=%s question_id=%s err=%s", run_id, question_id, exc)
-            return None
+            return None, "failed"
         outcome, gist = resolve_gist_check(raw_check, answer=text, gist=draft)
         if not gist:
             logger.info(
                 "curiosity_self_gist_refused run=%s question_id=%s reply_chars=%s reason=check_%s from=%s",
                 run_id, question_id, len(raw_check or ""), outcome, origin,
             )
-            return None
+            return None, ("failed" if (check_debug or {}).get("error") and not raw_check else "refused")
+        written_by = model_label or str((check_debug or {}).get("fcc_model_label") or "")
+        if origin == "retire":
+            written_by = "run_turn"  # Orion's own run turn wrote the replacement; the hop only checked it
         return {
             "gist": gist,
             "check": outcome,
-            "model_label": model_label or str((check_debug or {}).get("fcc_model_label") or ""),
+            "model_label": written_by,
             "hop_corr": hop_corr,
             "origin": origin,
-        }
+        }, ""
 
     async def _read_lived_gist_states(self) -> Optional[dict[str, dict[str, Any]]]:
         """question_id -> {answer row, gist state, newest gist row} for every rendered pinned lived
@@ -4949,16 +4966,18 @@ class CuriosityInvestigation:
             if answer.question_id not in pinned or not answer.is_substantive:
                 continue
             own_qids.add(answer.question_id)
-            if await self._read_stored_gist(run_id, answer.question_id, answer.text):
-                continue  # a retried turn already wrote this exact answer's gist
+            # Keyed on the text that is mirrored (the fit when one exists): a retried turn whose fit
+            # changed writes a new gist, because the gist must speak for the row it sits next to.
             text = mirrored_content(await self._with_stored_fit(run_id, answer.question_id, answer))
-            record = await self._write_gist(
+            if await self._read_stored_gist(run_id, answer.question_id, text):
+                continue  # a retried turn already wrote this exact text's gist
+            record, _why = await self._write_gist(
                 text, run_id=run_id, correlation_id=correlation_id, question_id=answer.question_id,
                 origin="own", end=end, reserve=reserve, gpu_lease=gpu_lease,
             )
             if record is None:
                 continue
-            if await self._store_gist(run_id, answer.question_id, answer.text, record):
+            if await self._store_gist(run_id, answer.question_id, text, record):
                 done += 1
                 logger.info(
                     "curiosity_self_gist_stored run=%s question_id=%s from=own chars=%s check=%s "
@@ -4993,13 +5012,22 @@ class CuriosityInvestigation:
         ]
         if not due:
             return 0
-        due.sort(key=lambda item: (item[1]["answer"].get("created_at") is None, item[1]["answer"].get("created_at") or 0))
+        # Least recently tried first, then the oldest answer: a question whose gist keeps being
+        # refused cannot starve the others.
+        tried = await self._catch_up_attempts()
+
+        def _order(item):
+            created = item[1]["answer"].get("created_at")
+            return (tried.get(item[0], 0.0), created is None, created or 0)
+
+        due.sort(key=_order)
         qid, st = due[0]
         answer = st["answer"]
         entry_id = lived_gist_entry_id(run_id, qid, per_question=True)
         if await self._self_concept_entry_exists(entry_id):
             return 0  # a retried turn already caught this one up
-        record = await self._write_gist(
+        await self._record_catch_up_attempt(qid)
+        record, _why = await self._write_gist(
             str(answer.get("content") or "").strip(), run_id=run_id, correlation_id=correlation_id,
             question_id=qid, origin="catch_up", end=end, reserve=reserve, gpu_lease=gpu_lease,
         )
@@ -5049,7 +5077,11 @@ class CuriosityInvestigation:
         retires: list[LivedGistRetire] = await asyncio.to_thread(read_lived_gist_retires, self._reader, run_id)
         if not retires:
             return 0
-        states = await self._read_lived_gist_states() or {}
+        states = await self._read_lived_gist_states()
+        if states is None:
+            # A store outage is not Orion's mistake: nothing is dropped as stale; a retried turn retries.
+            logger.info("curiosity_self_gist_retire_deferred run=%s reason=store_unavailable n=%s", run_id, len(retires))
+            return 0
         done = 0
         for retire in retires:
             st = states.get(retire.question_id) or {}
@@ -5065,20 +5097,30 @@ class CuriosityInvestigation:
             entry_id = lived_gist_entry_id(run_id, retire.question_id, per_question=True) + ":retire"
             if await self._self_concept_entry_exists(entry_id):
                 continue
-            replacement = retire.replacement
-            if replacement.startswith("<") and replacement.endswith(">"):
-                replacement = ""  # the MERGE's own placeholder, copied unchanged
+            replacement = _unless_placeholder(retire.replacement)
             record = None
-            if replacement and self.self_gist_enabled:
+            outcome = "none"
+            if replacement and not self.self_gist_enabled:
+                outcome = "disabled"
+            elif replacement:
                 answer_text = str(answer.get("content") or "").strip()
                 draft = accept_gist_text(replacement, answer_text)
                 if draft:
-                    record = await self._write_gist(
+                    record, why = await self._write_gist(
                         answer_text, run_id=run_id, correlation_id=correlation_id,
                         question_id=retire.question_id, origin="retire", end=end, reserve=reserve,
                         gpu_lease=gpu_lease, draft=draft,
                     )
+                    outcome = why or "accepted"
+                    if why in ("no_time", "failed"):
+                        # Orion's replacement is not lost: nothing is published, a retried turn checks it again.
+                        logger.info(
+                            "curiosity_self_gist_retire_deferred run=%s question_id=%s reason=%s",
+                            run_id, retire.question_id, why,
+                        )
+                        continue
                 else:
+                    outcome = "refused"
                     logger.info(
                         "curiosity_self_gist_refused run=%s question_id=%s reply_chars=%s reason=shape from=retire",
                         run_id, retire.question_id, len(replacement),
@@ -5092,7 +5134,7 @@ class CuriosityInvestigation:
                 continue
             version = await self._next_self_concept_version(lived_gist_concept_id(retire.question_id))
             retire_row = build_lived_gist_retire_write(
-                question_id=retire.question_id, reason=retire.reason,
+                question_id=retire.question_id, reason=_unless_placeholder(retire.reason),
                 retired_gist_entry_id=retire.gist_entry_id, answer_entry_id=answer_entry_id,
                 entry_id=entry_id, version=version,
             )
@@ -5102,10 +5144,38 @@ class CuriosityInvestigation:
                 done += 1
                 logger.info(
                     "curiosity_self_gist_retired run=%s question_id=%s gist_entry=%s replacement=%s",
-                    run_id, retire.question_id, retire.gist_entry_id,
-                    "refused" if replacement else "none",
+                    run_id, retire.question_id, retire.gist_entry_id, outcome,
                 )
         return done
+
+    async def _catch_up_attempts(self) -> dict[str, float]:
+        """question_id -> epoch of its last catch-up attempt (Redis hash; in-process without Redis)."""
+        redis = getattr(self._bus, "redis", None)
+        if redis is None or not hasattr(redis, "hgetall"):
+            return dict(self._gist_catch_up_tried)
+        try:
+            raw = await redis.hgetall(_SELF_GIST_CATCH_UP_KEY) or {}
+        except Exception:  # noqa: BLE001
+            return dict(self._gist_catch_up_tried)
+        out: dict[str, float] = {}
+        for k, v in raw.items():
+            k = k.decode() if isinstance(k, bytes) else str(k)
+            try:
+                out[k] = float(v.decode() if isinstance(v, bytes) else v)
+            except (TypeError, ValueError):
+                continue
+        return out
+
+    async def _record_catch_up_attempt(self, question_id: str) -> None:
+        now = time.time()
+        self._gist_catch_up_tried[question_id] = now
+        redis = getattr(self._bus, "redis", None)
+        if redis is None:
+            return
+        try:
+            await redis.hset(_SELF_GIST_CATCH_UP_KEY, question_id, str(now))
+        except Exception:  # noqa: BLE001
+            logger.info("curiosity_self_gist_catch_up_stamp_failed question_id=%s", question_id)
 
     async def _store_gist(self, run_id: str, question_id: str, source_text: str, record: dict) -> bool:
         return await self._store_fit(run_id, self._gist_field(question_id), source_text, json.dumps(record))
@@ -5125,8 +5195,11 @@ class CuriosityInvestigation:
         self, answer: LivedAnswer, *, answer_entry_id: str, run_id: str, correlation_id: str, per_question: bool,
     ) -> bool:
         """Right after the answer row: the run's own stored gist, paired to that row. No stored
-        gist, no gist row; the answer row is unchanged either way."""
-        record = await self._read_stored_gist(run_id, answer.question_id, answer.text)
+        gist, no gist row; the answer row is unchanged either way. ``answer`` carries its fit, so
+        its mirrored content is the text the gist was written and stored for."""
+        if not self.self_gist_enabled:
+            return False
+        record = await self._read_stored_gist(run_id, answer.question_id, mirrored_content(answer))
         if record is None:
             return False
         version = await self._next_self_concept_version(lived_gist_concept_id(answer.question_id))
@@ -5177,15 +5250,26 @@ class CuriosityInvestigation:
             return {**out, "outcome": "skipped_exists"}
         if dry_run:
             return {**out, "outcome": "would_write"}
+        if self._run_lock.locked():
+            return {**out, "outcome": "busy"}  # never overlap a live curiosity turn; try again later
         run_key = f"backfill-{day}"
-        record = await self._write_gist(
+        async with self._run_lock:
+            return await self._backfill_write(out, question_id, answer, run_key=run_key, entry_id=entry_id)
+
+    async def _backfill_write(
+        self, out: dict, question_id: str, answer: dict, *, run_key: str, entry_id: str,
+    ) -> dict[str, Any]:
+        answer_entry_id = out["answer_entry_id"]
+        # No GPU hold: the hops run on the curiosity loop's own lane, in their own session so they
+        # never read or write the live runs' session history.
+        record, why = await self._write_gist(
             str(answer.get("content") or "").strip(), run_id=run_key,
             correlation_id=str(uuid5(NAMESPACE_URL, f"{SELF_GIST_TAG}:{run_key}:{question_id}")),
             question_id=question_id, origin="backfill", end=time.monotonic() + SELF_FIT_TOTAL_SEC,
-            reserve=0.0, gpu_lease=None,
+            reserve=0.0, gpu_lease=None, session_id=f"{SELF_GIST_TAG}:{run_key}",
         )
         if record is None:
-            return {**out, "outcome": "refused"}
+            return {**out, "outcome": why or "refused"}
         if not await self._publish_gist_record(
             record, run_id=run_key, correlation_id=run_key, question_id=question_id,
             answer_entry_id=answer_entry_id, entry_id=entry_id,

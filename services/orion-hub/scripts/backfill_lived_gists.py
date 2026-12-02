@@ -18,8 +18,10 @@ Backfill protocol (docs/agent-contract/backfill-protocol.md). Files under --out-
 question's answer entry id and gist state), progress.log, report.md, before_after.csv. At most 7
 rows, append-only (no existing row changes), so the snapshot is the plan, not a copy of rows.
 
-Exit codes: 0 done, 2 Hub unreachable or bad reply, 3 HUB_CURIOSITY_SELF_GIST_ENABLED is off
-(nothing generated, nothing written, no files).
+Exit codes: 0 done with no errors, 1 done with errors (see report.md), 2 Hub unreachable or a bad
+reply while planning (nothing written), 3 HUB_CURIOSITY_SELF_GIST_ENABLED is off (nothing
+generated, nothing written, no files). A question that comes back ``busy`` (a live curiosity turn
+held the loop) counts as an error; rerun the script later, it skips what is already written.
 """
 
 from __future__ import annotations
@@ -105,6 +107,10 @@ def run(
     except (urllib.error.URLError, OSError, ValueError) as exc:
         print(f"hub_unreachable: {exc}", file=sys.stderr)
         return 2
+    bad = [p for p in plan if str(p.get("outcome", "")).startswith("http_") or p.get("outcome") == "store_unavailable"]
+    if bad:
+        print(f"bad_reply while planning: {bad[0]}", file=sys.stderr)
+        return 2
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / "snapshot.json").write_text(json.dumps({"day": day, "plan": plan}, indent=2))
     progress = (out_dir / "progress.log").open("a")
@@ -132,7 +138,9 @@ def run(
                 break
             except (urllib.error.URLError, OSError, ValueError) as exc:
                 result = {**step, "outcome": f"error:{type(exc).__name__}"}
-        if str(result.get("outcome", "")).startswith(("error", "http_", "publish_failed", "store_unavailable")):
+        if str(result.get("outcome", "")).startswith(
+            ("error", "http_", "publish_failed", "store_unavailable", "failed", "no_time", "busy")
+        ):
             errors += 1
         results.append(result)
         elapsed = clock() - started
@@ -147,7 +155,7 @@ def run(
         )
     progress.close()
     _write_report(out_dir, day=day, dry_run=dry_run, plan=plan, results=results, errors=errors)
-    return 0
+    return 1 if errors else 0
 
 
 def _write_report(out_dir: Path, *, day: str, dry_run: bool, plan: list[dict], results: list[dict], errors: int) -> None:

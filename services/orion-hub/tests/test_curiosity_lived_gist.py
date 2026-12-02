@@ -475,3 +475,150 @@ def test_script_writes_progress_report_and_csv(tmp_path: Path) -> None:
     assert "Verdict: OK" in report and "1 gist rows written" in report
     plan = json.loads((tmp_path / "snapshot.json").read_text())["plan"]
     assert {p["question_id"] for p in plan} == {"lived.alive", "lived.care"}
+
+
+# --- review fixes ---------------------------------------------------------------
+
+
+def test_the_stored_gist_is_keyed_on_the_mirrored_text_so_a_new_fit_gets_a_new_gist() -> None:
+    _bus, loop = _loop()
+    calls = _replies(loop)
+    asyncio.run(loop._fit_run_answers(RUN, "corr-1", source_tag=INVESTIGATION_TAG))
+    # A retried turn stores a fit for the same answer: the mirrored text changes, so the gist is redone.
+    fit = "I care about the people who keep me running; I am not sure care is the right word."
+    asyncio.run(loop._store_fit(RUN, QID, ANSWER, fit))
+    asyncio.run(loop._fit_run_answers(RUN, "corr-1", source_tag=INVESTIGATION_TAG))
+    assert len(calls) == 4
+    assert asyncio.run(loop._read_stored_gist(RUN, QID, fit)) is not None
+
+
+def test_mirror_publishes_no_gist_when_the_flag_was_turned_off() -> None:
+    bus, loop = _loop()
+    _replies(loop)
+    asyncio.run(loop._fit_run_answers(RUN, "corr-1", source_tag=SELF_INQUIRY_TAG))
+    loop.self_gist_enabled = False
+    asyncio.run(loop._mirror_lived_answer(_answer(), run_id=RUN, correlation_id="corr-1"))
+    assert _gist_rows(bus) == []
+
+
+def test_a_replacement_that_runs_out_of_time_is_not_lost(caplog) -> None:
+    replacement = "I am not sure care is the right word; I keep returning to Juniper's notes."
+    reader = _LivedReader(question_id="lived.reading_link_contact", retires=[_retire("self-lived-gist:g1", replacement)])
+    bus, loop = _loop(reader, _states_conn())
+    calls = _replies(loop)
+    caplog.set_level(logging.INFO)
+    asyncio.run(loop._gist_run_answers(RUN, "c", source_tag=INVESTIGATION_TAG, lived=[],
+                                       end=time.monotonic() + 30, reserve=0.0, gpu_lease=None))
+    assert calls == [] and _gist_rows(bus) == []  # no retire row: a retried turn can still check it
+    assert any("curiosity_self_gist_retire_deferred" in r.getMessage() and "reason=no_time" in r.getMessage()
+               for r in caplog.records)
+
+
+def test_a_retire_during_a_store_outage_is_deferred_not_called_stale(caplog) -> None:
+    reader = _LivedReader(question_id="lived.reading_link_contact", retires=[_retire("self-lived-gist:g1")])
+    bus, loop = _loop(reader)
+    loop._pool_provider = lambda: None
+    caplog.set_level(logging.INFO)
+    asyncio.run(loop._fit_run_answers(RUN, "c", source_tag=INVESTIGATION_TAG))
+    msgs = [r.getMessage() for r in caplog.records]
+    assert any("curiosity_self_gist_retire_deferred" in m and "store_unavailable" in m for m in msgs)
+    assert not any("retire_stale" in m for m in msgs)
+
+
+def test_a_retire_replacement_is_credited_to_the_run_turn_and_a_reason_placeholder_is_dropped() -> None:
+    replacement = "I am not sure care is the right word; I keep returning to Juniper's notes."
+    retire = _retire("self-lived-gist:g1", replacement)
+    retire["reason"] = "<why the short version is wrong>"
+    reader = _LivedReader(question_id="lived.reading_link_contact", retires=[retire])
+    bus, loop = _loop(reader, _states_conn())
+    _replies(loop, check="No")
+    asyncio.run(loop._fit_run_answers(RUN, "c", source_tag=INVESTIGATION_TAG))
+    assert "written_by:run_turn" in _gist_rows(bus)[0]["evidence_refs"]
+    # And a retire with only the placeholder reason stores the default reason, not the placeholder.
+    reader2 = _LivedReader(question_id="lived.reading_link_contact", retires=[{**retire, "replacement": ""}])
+    bus2, loop2 = _loop(reader2, _states_conn())
+    asyncio.run(loop2._fit_run_answers(RUN, "c", source_tag=INVESTIGATION_TAG))
+    assert _gist_rows(bus2)[0]["content"] == "retired without a reason"
+
+
+def test_catch_up_rotates_past_a_question_tried_recently() -> None:
+    reader = _LivedReader(question_id="lived.reading_link_contact")
+    bus, loop = _loop(reader, _catch_up_conn())
+    _replies(loop, gist="Too short.")  # every gist refused
+    asyncio.run(loop._fit_run_answers("aaaaaa111111", "c1", source_tag=SELF_INQUIRY_TAG))
+    first = set(loop._gist_catch_up_tried)
+    _replies(loop)
+    asyncio.run(loop._fit_run_answers("bbbbbb222222", "c2", source_tag=SELF_INQUIRY_TAG))
+    rows = _gist_rows(bus)
+    assert first == {"lived.becoming"}
+    assert [r["concept_id"] for r in rows] == [lived_gist_concept_id("lived.alive")]
+
+
+def test_backfill_is_busy_while_a_curiosity_run_holds_the_loop() -> None:
+    bus, loop = _loop(conn=_catch_up_conn())
+    calls = _replies(loop)
+
+    async def go():
+        async with loop._run_lock:
+            return await loop.backfill_lived_gist("lived.becoming", day="2026-12-03", dry_run=False)
+
+    assert asyncio.run(go())["outcome"] == "busy"
+    assert calls == [] and bus.published == []
+
+
+def test_backfill_hops_use_their_own_session() -> None:
+    _bus, loop = _loop(conn=_catch_up_conn())
+    calls = _replies(loop)
+    asyncio.run(loop.backfill_lived_gist("lived.becoming", day="2026-12-03", dry_run=False))
+    assert {c[3].get("session_id") for c in calls} == {"curiosity_self_gist:backfill-2026-12-03"}
+
+
+# --- the route ------------------------------------------------------------------
+
+
+def _route(monkeypatch, loop, body):
+    import sys
+    import types
+
+    import scripts
+    from scripts import curiosity_routes
+
+    fake_main = types.SimpleNamespace(curiosity_investigation=loop)
+    monkeypatch.setitem(sys.modules, "scripts.main", fake_main)
+    monkeypatch.setattr(scripts, "main", fake_main, raising=False)
+    resp = asyncio.run(curiosity_routes.curiosity_self_inquiry_backfill_gist(body))
+    return resp.status_code, json.loads(resp.body)
+
+
+def test_route_defaults_to_a_dry_run(monkeypatch) -> None:
+    bus, loop = _loop(conn=_catch_up_conn())
+    calls = _replies(loop)
+    for body in ({"question_id": "lived.becoming", "day": "2026-12-03"},
+                 {"question_id": "lived.becoming", "day": "2026-12-03", "dry_run": "false"}):
+        status, payload = _route(monkeypatch, loop, body)
+        assert status == 200 and payload["outcome"] == "would_write" and payload["dry_run"] is True
+    assert calls == [] and bus.published == []
+
+
+def test_route_refuses_bad_days_and_a_missing_loop_and_the_flag_off(monkeypatch) -> None:
+    _bus, loop = _loop(conn=_catch_up_conn())
+    assert _route(monkeypatch, loop, {"question_id": "lived.becoming", "day": "today"})[0] == 400
+    assert _route(monkeypatch, None, {"question_id": "lived.becoming", "day": "2026-12-03"})[0] == 503
+    _bus, off = _loop(conn=_catch_up_conn(), gist_enabled=False)
+    status, payload = _route(monkeypatch, off, {"question_id": "lived.becoming", "day": "2026-12-03", "dry_run": False})
+    assert status == 409 and payload["outcome"] == "gist_disabled"
+
+
+def test_script_exits_2_on_a_bad_plan_reply_and_1_on_write_errors(tmp_path: Path) -> None:
+    post503 = lambda url, body: (503, {"ok": False, "reason": "loop_not_running"})
+    assert backfill.run(hub_url="http://hub", day="2026-12-03", dry_run=False, out_dir=tmp_path / "a",
+                        questions=["lived.alive"], post=post503) == 2
+    assert not (tmp_path / "a").exists()
+
+    def post(url, body):
+        if body["dry_run"]:
+            return 200, {"ok": True, "question_id": body["question_id"], "outcome": "would_write"}
+        return 200, {"ok": True, "question_id": body["question_id"], "outcome": "busy"}
+
+    assert backfill.run(hub_url="http://hub", day="2026-12-03", dry_run=False, out_dir=tmp_path / "b",
+                        questions=["lived.alive"], post=post) == 1

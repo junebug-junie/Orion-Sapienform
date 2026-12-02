@@ -18,7 +18,7 @@ Each needs a yes or no. The recommendation was yes on all three.
 
 ## In progress
 
-- **The voice mirror (design PR: https://github.com/junebug-junie/Orion-Sapienform/pull/4096, rev 3 after Orion's second review).** About once a week, Orion would see up to three rates about how they talk (no example replies), and write a voice note in their own words. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`. Next: Juniper reads it and answers its five missing questions (the new one: will she label 60 replies). Orion reviews the PR. Build only after she approves. Patch 1 is measurement only.
+- **The voice mirror (design PR: https://github.com/junebug-junie/Orion-Sapienform/pull/4096, rev 4 after Orion's third and last review).** About once a week, Orion would see up to three rates about how they talk (no example replies), and write a voice note in their own words. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`. Next: Juniper reads it and answers its six missing questions (newest: will she label 60 replies; may the note be switched off for a while after a model change). Orion reviews the PR. Build only after she approves. Patch 1 is measurement only.
 - **Voice numbers, re-run weekly.** Three rates over Orion's Hub replies longer than 200 characters (`chat_history_log`, `source='hub_orion'`), per ISO week:
   - opens by agreeing or praising: 8% (Oct 19 week), 17-23% (November), 54% (Nov 30 week, n=13);
   - retells what Juniper told them before: 4%, about 20%, 38%;

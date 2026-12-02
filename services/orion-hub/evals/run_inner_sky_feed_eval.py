@@ -8,7 +8,7 @@ Reads the running Hub's /api/inner-sky/events and /api/inner-sky/state (read-onl
 * how many services spoke in the last hour and how many links are live;
 * how many experiences the sky draws as trouble (red/amber), and every verdict word it does NOT sort yet --
   reported, not failed, so a new outcome word gets a deliberate place in inner_sky_verdicts.VERDICT_SEVERITY
-  or VERDICT_NORMAL (scripts/inner_sky_verdicts.py) instead of being painted by guess.
+  or VERDICT_NORMAL (orion/sky_trail/verdicts.py) instead of being painted by guess.
 
 Exit 1 when the sky would show empty lights or a part is down. Usage:
 
@@ -27,7 +27,7 @@ from pathlib import Path
 
 def _verdicts():
     """The page's own verdict table, loaded by file path: it imports nothing, so no settings or package clash."""
-    path = Path(__file__).resolve().parents[1] / "scripts" / "inner_sky_verdicts.py"
+    path = Path(__file__).resolve().parents[3] / "orion" / "sky_trail" / "verdicts.py"
     spec = importlib.util.spec_from_file_location("inner_sky_verdicts", path)
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)  # type: ignore[union-attr]

@@ -71,7 +71,31 @@ h1 { margin: 0; font-family: var(--f-display); font-weight: 600; font-size: 26px
 #legend { left: max(18px, env(safe-area-inset-left, 0px)); bottom: 150px; font-size: 12px; color: var(--muted); line-height: 1.7; max-width: 300px; }
 #legend i { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 7px; vertical-align: -1px; }
 #openFull { display: none; pointer-events: auto; right: 12px; bottom: 12px; cursor: pointer; font: 500 12px var(--f-mono); color: var(--live); background: var(--glass); border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; text-decoration: none; }
+#card { position: fixed; z-index: 4; pointer-events: auto; top: 12px; right: 372px; /* left of the feed, so feed lines stay clickable */ width: min(360px, calc(100vw - 24px)); max-height: calc(100vh - 24px); overflow-y: auto; box-sizing: border-box; background: rgba(10, 12, 26, 0.96); border: 1px solid var(--line); border-radius: 12px; padding: 12px 14px; font-size: 12.5px; line-height: 1.45; overflow-wrap: anywhere; }
+#card .card-head { display: flex; gap: 8px; align-items: flex-start; }
+#card h2 { flex: 1; margin: 0; font: 600 14px var(--f-display); letter-spacing: 0.03em; }
+#card button { font: 500 12px var(--f-mono); color: var(--text); background: #171c38; border: 1px solid var(--line); border-radius: 7px; padding: 5px 9px; cursor: pointer; }
+#card button:disabled { opacity: 0.45; cursor: default; }
+#card button:focus-visible, #feedList li:focus-visible { outline: 2px solid var(--live); outline-offset: 2px; }
+#card .ref { margin-top: 2px; font: 11px var(--f-mono); color: var(--muted); }
+#card .status { margin-top: 8px; font: 12px var(--f-mono); }
+#card .status.sev-red { color: var(--red); } #card .status.sev-amber { color: var(--amber); }
+#card .detail { margin-top: 6px; padding: 6px 8px; border-radius: 6px; background: rgba(255, 59, 78, 0.1); }
+#card .detail.sev-amber { background: rgba(255, 166, 43, 0.1); }
+#card .plain { margin-top: 8px; }
+#card h3 { margin: 10px 0 4px; font: 500 11px var(--f-display); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); }
+#card ul { list-style: none; margin: 0; padding: 0; }
+#card li { padding: 2px 0; }
+#card li small { color: var(--muted); font-family: var(--f-mono); font-size: 10.5px; }
+#card li button.hop { padding: 1px 6px; text-align: left; }
+#card .gaps li { color: var(--warn); }
+#card .card-actions { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
+#card .note { margin-top: 6px; min-height: 1em; font: 11px var(--f-mono); color: var(--muted); }
+#feedList li[data-ref] { cursor: pointer; }
+#feedList li[data-ref]:hover { background: rgba(156, 200, 255, 0.08); }
+#feedList li.picked { outline: 1px solid var(--live); }
 #err { position: fixed; z-index: 9; left: 50%; top: 40%; transform: translate(-50%, -50%); max-width: min(560px, calc(100vw - 32px)); background: #1a0f14; border: 1px solid #ff5d73; color: #ffd6dc; border-radius: 10px; padding: 14px 16px; font: 13px/1.5 var(--f-mono); white-space: pre-wrap; }
+body.embed #card { right: 12px; }
 body.embed #feed, body.embed #legend, body.embed #bar, body.embed .sub, body.embed #focus { display: none; }
 body.embed #top { top: 10px; left: 12px; }
 body.embed h1 { font-size: 15px; }
@@ -81,6 +105,7 @@ body.embed.framed #openFull { display: block; }
 body.embed .label { font-size: 10px; }
 @media (max-width: 860px) {
   #feed, #legend { display: none; }
+  #card { right: 12px; }
   #top { max-width: calc(100vw - 32px); }
   h1 { font-size: 20px; }
   .speeds button:first-child { display: none; }
@@ -133,6 +158,19 @@ body.embed .label { font-size: 10px; }
 
 <a class="hud" id="openFull" href="/static/inner-sky.html" target="_top">Widen ▶</a>
 <div id="tip" hidden></div>
+<!-- Click a comet, feed line, organ, service or link: its dossier (GET /api/inner-sky/explain). Pocket and
+     Ask Orion hand the ref to the Hub (static/js/sky-pocket.js); this page writes nothing to the server. -->
+<aside id="card" hidden aria-label="Selected item" aria-live="polite">
+  <div class="card-head"><h2 id="cardTitle"></h2><button id="cardClose" type="button" aria-label="Close">×</button></div>
+  <div id="cardRef" class="ref"></div>
+  <div id="cardBody"></div>
+  <div class="card-actions">
+    <button id="cardPocket" type="button" title="Keep this in the Hub's pocket for 24 h">Pocket</button>
+    <button id="cardAsk" type="button" title="Put a short quote of this into the Hub chat box (not sent)">Ask Orion</button>
+    <button id="cardCopy" type="button">Copy ref</button>
+  </div>
+  <div id="cardNote" class="note"></div>
+</aside>
 <div id="err" hidden></div>
 
 <script>
@@ -164,7 +202,7 @@ body.embed .label { font-size: 10px; }
   window.addEventListener('unhandledrejection', function (e) { showErr(String(e.reason && (e.reason.stack || e.reason.message) || e.reason)); });
   setTimeout(function () { if (!window.__skyStarted) showErr('Nothing started after 15 s. The 3D library or the feed did not load.'); }, 15000);
 </script>
-<script src="/static/js/inner-sky-core.js?v=1"></script>
-<script type="module" src="/static/js/inner-sky.js?v=1"></script>
+<script src="/static/js/inner-sky-core.js?v=2"></script>
+<script type="module" src="/static/js/inner-sky.js?v=2"></script>
 </body>
 </html>

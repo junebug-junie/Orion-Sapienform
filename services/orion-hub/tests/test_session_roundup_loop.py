@@ -721,6 +721,8 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.advance(minutes=40)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:paused" and tick["strike"] is True
+        # The abandoned run is cancelled in durable-runs, so it does not keep an agent seat (Orion, PR #4134 Q3).
+        assert w.durable.cancels == [rid] and w.durable.runs[rid]["status"] == "cancelled"
         # Paused is not waiting for the pool: a strike, as before (a hung run must not retry for ever).
         assert tick["rounds"][0]["threads"] == 1
         # The overdue round was of an older bucket, so the same tick reads the thread again in this bucket.
@@ -1794,4 +1796,29 @@ def test_an_overdue_message_gets_one_hub_line_from_the_recon(mode, monkeypatch):
         _, turns = await state(w, tid)
         lines = [t for t in turns if (t.get("meta") or {}).get("recon_overdue")]
         assert len(lines) == 1 and lines[0]["speaker"] == "hub" and "no answer from Orion" in lines[0]["body"]
+
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_long_durable_runs_outage_is_logged_and_shown(mode, monkeypatch, caplog):
+    """durable-runs down stops every round (Orion, PR #4134 Q6): after 30 min Hub logs it once a bucket and
+    status() names when it began; the first answer clears it."""
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        w.durable.down = True
+        caplog.set_level("WARNING", logger=srl.logger.name)
+        assert (await w.loop.tick())["for"] == "durable_runs:id_check"
+        since = w.loop.status()["durable_down_since"]
+        assert since is not None
+        assert not [r for r in caplog.records if "session_roundup_durable_down" in r.getMessage()]
+        w.clock.advance(minutes=31)
+        await w.loop.tick()
+        await w.loop.tick()   # same bucket: logged once
+        assert len([r for r in caplog.records if "session_roundup_durable_down" in r.getMessage()]) == 1
+        assert w.loop.status()["durable_down_since"] == since
+        w.durable.down = False
+        await w.loop.tick()
+        assert w.loop.status()["durable_down_since"] is None
+
     run(mode, monkeypatch, scenario)

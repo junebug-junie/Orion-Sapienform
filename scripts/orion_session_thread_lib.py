@@ -24,23 +24,24 @@ from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_HUB_URL = "http://localhost:8080"
-SPEC_GLOB_RE = re.compile(r"^docs/superpowers/specs/[^/]+\.md$")
 PR_URL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/(\d+)")
 # `gh pr create`, as a command of its own: at the start, or after a shell separator / env assignment.
 # `rtk` is this host's CLI proxy: a rewritten command reads `rtk gh pr create`.
 PR_CREATE_RE = re.compile(
     r"(?:^|[;&|(\n]|&&|\|\|)\s*(?:[A-Za-z_][A-Za-z0-9_]*=\S*\s+)*(?:rtk\s+(?:proxy\s+)?)?gh\s+pr\s+create\b")
-MAX_SPEC_FILES = 5
-# A code diff is sent for every PR's non-spec files. Hub cuts it at 40,000 characters and says so.
-WIRE_DIFF_MAX_CHARS = 200000
-# Files whose diff is noise for a reviewer: generated, vendored, lock files. Listed, never shown.
-DIFF_SKIP_RE = re.compile(r"(^|/)(graphify-out|node_modules|__pycache__)/|(^|/)(package-lock\.json|poetry\.lock|"
-                          r"uv\.lock|yarn\.lock)$|\.(min\.js|map|png|jpe?g|gif|ico|pdf|parquet|bin)$")
-_DIFF_START_RE = re.compile(r"^diff --git ", re.MULTILINE)
-_DIFF_HEADER_RE = re.compile(r"^diff --git a/(\S+) b/(\S+)$")
-_DIFF_PATH_RE = re.compile(r"^(?:\+\+\+ b/|rename to |--- a/)(.+?)\t?$", re.MULTILINE)
-# Hub cuts at 40,000 characters and says so; the wire cap only keeps one request small.
-WIRE_SPEC_MAX_CHARS = 200000
+# The message's shape (spec/code split, diff filter, words) lives in orion/session_threads/pr_message.py
+# (stdlib only), shared with Hub's backfill of pull requests this hook never delivered.
+if str(REPO_ROOT) not in sys.path:
+    sys.path.insert(0, str(REPO_ROOT))
+from orion.session_threads import pr_message as _pm  # noqa: E402
+
+SPEC_GLOB_RE = _pm.SPEC_GLOB_RE
+MAX_SPEC_FILES = _pm.MAX_SPEC_FILES
+WIRE_DIFF_MAX_CHARS = _pm.WIRE_DIFF_MAX_CHARS
+WIRE_SPEC_MAX_CHARS = _pm.WIRE_SPEC_MAX_CHARS
+DIFF_SKIP_RE = _pm.DIFF_SKIP_RE
+filter_diff = _pm.filter_diff
+diff_path = _pm.diff_path
 LOG_PATH = Path(os.environ.get("ORION_SESSION_THREADS_LOG", "~/.orion/session_threads_hooks.log")).expanduser()
 
 
@@ -133,7 +134,7 @@ def pr_info(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0, rep
     """``gh pr view`` for a PR number, URL or branch (``repo``: ``-R owner/name``). None when there is no
     PR (or no gh)."""
     args = (["gh", "pr", "view"] + ([ref] if ref else []) + (["-R", repo] if repo else [])
-            + ["--json", "number,url,title,files,headRefName"])   # files carry path, additions, deletions
+            + ["--json", "number,url,title,files,headRefName,headRefOid"])   # files carry path, additions, deletions
     out = _run(args, cwd=cwd, timeout=timeout)
     if not out:
         return None
@@ -146,8 +147,7 @@ def pr_info(ref: str, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0, rep
 
 def spec_paths(pr: dict[str, Any]) -> list[str]:
     """The PR's files that are design specs (docs/superpowers/specs/*.md)."""
-    paths = [str(f.get("path") or "") for f in (pr.get("files") or []) if isinstance(f, dict)]
-    return [p for p in paths if SPEC_GLOB_RE.match(p)][:MAX_SPEC_FILES]
+    return _pm.spec_paths(pr.get("files") or [])
 
 
 def read_spec(path: str, *, worktree: str, branch: str, repo: Path = REPO_ROOT) -> str | None:
@@ -172,62 +172,15 @@ def read_spec(path: str, *, worktree: str, branch: str, repo: Path = REPO_ROOT) 
 
 def code_paths(pr: dict[str, Any]) -> list[str]:
     """The PR's files that are not design specs: the code Orion reviews from the diff."""
-    paths = [str(f.get("path") or "") for f in (pr.get("files") or []) if isinstance(f, dict)]
-    return [p for p in paths if p and not SPEC_GLOB_RE.match(p)]
-
-
-def filter_diff(diff: str) -> tuple[str, list[str]]:
-    """``diff`` (``gh pr diff`` output) without design-spec files (sent whole as specs) and without
-    noise files (``DIFF_SKIP_RE``). Returns the kept diff and the skipped noise paths."""
-    starts = [m.start() for m in _DIFF_START_RE.finditer(diff)]
-    kept, skipped = ([diff[:starts[0]]] if starts and diff[:starts[0]].strip() else []), []
-    for a, b in zip(starts, starts[1:] + [len(diff)]):
-        path = diff_path(diff[a:b])
-        if not path:
-            kept.append(diff[a:b])   # a path Hub cannot read (spaces, git's quoted form): kept, never lost
-            continue
-        if SPEC_GLOB_RE.match(path):
-            continue
-        if DIFF_SKIP_RE.search(path):
-            skipped.append(path)
-            continue
-        kept.append(diff[a:b])
-    return "".join(kept), skipped
-
-
-def diff_path(chunk: str) -> str:
-    """The new path of one file's diff chunk: the ``+++ b/`` line, else ``rename to``, else (a deletion)
-    ``--- a/``, else the header. '' when no plain path can be read (git quotes unusual paths)."""
-    for m in _DIFF_PATH_RE.finditer(chunk):
-        path = m.group(1)
-        if path != "/dev/null" and not path.startswith('"'):
-            return path
-    first = chunk.split("\n", 1)[0]
-    m = _DIFF_HEADER_RE.match(first)
-    return m.group(2) if m else ""
+    return _pm.code_paths(pr.get("files") or [])
 
 
 def pr_diff(number: int, *, cwd: str | Path = REPO_ROOT, timeout: float = 10.0,
-            files: list[dict[str, Any]] | None = None) -> str | None:
-    """The PR's code diff for Orion: a file list, then the diff of every non-spec, non-noise file.
-    None when gh cannot give it or nothing is left. ``files`` (``gh pr view`` files): every code file
-    with its +/- counts goes at the top, so a diff Hub cuts (it keeps the head) still names every file."""
+            files: list[dict[str, Any]] | None = None, head_sha: str = "") -> str | None:
+    """The PR's code diff for Orion (``_pm.diff_attachment`` over ``gh pr diff``). None when gh cannot give
+    it or nothing is left."""
     out = _run(["gh", "pr", "diff", str(int(number)), "--color", "never"], cwd=cwd, timeout=timeout)
-    if not out:
-        return None
-    diff, skipped = filter_diff(out)
-    if not diff.strip():
-        return None
-    head = f"gh pr diff {int(number)} (design spec files are attached separately)"
-    listed = [f for f in (files or []) if isinstance(f, dict) and f.get("path") and not SPEC_GLOB_RE.match(str(f["path"]))]
-    if listed:
-        head += "\nFiles changed:\n" + "\n".join(
-            f"  {f['path']} (+{int(f.get('additions') or 0)} -{int(f.get('deletions') or 0)})" for f in listed[:100])
-        head += f"\n  ... and {len(listed) - 100} more" if len(listed) > 100 else ""
-    if skipped:
-        head += f"; generated, lock or binary files not shown: {', '.join(skipped[:20])}"
-        head += f" and {len(skipped) - 20} more" if len(skipped) > 20 else ""
-    return (head + "\n\n" + diff)[:WIRE_DIFF_MAX_CHARS]
+    return _pm.diff_attachment(number, out, files or [], head_sha=head_sha)
 
 
 def build_pr_message(pr: dict[str, Any], *, session_id: str, worktree: str = "", note: str = "",
@@ -243,32 +196,12 @@ def build_pr_message(pr: dict[str, Any], *, session_id: str, worktree: str = "",
         if text and text.strip():
             specs.append({"path": path, "text": text})
     number = int(pr["number"])
-    code = code_paths(pr)
-    diff = pr_diff(number, cwd=worktree or repo, timeout=diff_timeout, files=list(pr.get("files") or [])) if code else None
-    note = (note or "").strip()
-    if not specs and not diff and not note and not code:
-        return None
-    # The diff goes first: Hub keeps at most core.MAX_SPECS spec files, and the diff must never be the one cut.
-    attachments = ([{"path": f"{len(code)} file(s)", "text": diff, "kind": "diff"}] if diff else []) + specs
-    parts = []
-    if specs:
-        parts.append(f"{len(specs)} design spec file(s)")
-    if diff:
-        parts.append(f"a code diff of {len(code)} file(s)")
-    body = note or (f"Pull request #{number} was opened with {' and '.join(parts)}. "
-                    "The text is attached. Please read it and ask what you want to ask.")
-    if code and not diff:
-        # gh gave no diff (too large for GitHub, a timeout, or only generated/lock/binary files). Orion still
-        # gets a thread naming the files, so the PR is reviewed and the draft gate has a thread to read.
-        listed = ", ".join(code[:50]) + (f" and {len(code) - 50} more" if len(code) > 50 else "")
-        body += (f"\n\nPull request #{number} changes {len(code)} file(s) whose diff could not be attached "
-                 f"(too large, a gh timeout, or only generated, lock or binary files): {listed}. "
-                 f"Read it with your tools if you need it: gh pr diff {number}.")
-    return {
-        "session_id": session_id, "session_name": session_name(worktree), "worktree": worktree, "branch": branch,
-        "pr_number": number, "pr_url": str(pr.get("url") or ""), "title": str(pr.get("title") or f"PR #{number}"),
-        "body": body, "spec": attachments,
-    }
+    files = list(pr.get("files") or [])
+    diff = pr_diff(number, cwd=worktree or repo, timeout=diff_timeout, files=files,
+                   head_sha=str(pr.get("headRefOid") or "")) if code_paths(pr) else None
+    return _pm.build_message(number=number, url=str(pr.get("url") or ""), title=str(pr.get("title") or ""),
+                             branch=branch, files=files, diff=diff, specs=specs, session_id=session_id,
+                             session_name=session_name(worktree), worktree=worktree, note=note)
 
 
 # --- calls -------------------------------------------------------------------------------------
@@ -342,6 +275,9 @@ def pending_text(rows: list[dict[str, Any]], *, woke: bool = False) -> str:
         if row.get("pr_number"):
             head += f" (PR #{row['pr_number']})"
         out.append(head + " ---")
+        if row.get("backfill_reason"):
+            out.append("(Hub opened this thread, not a session: the pull request's own message never reached Hub, "
+                       "so Hub's backfill found it on GitHub and sent its diff and specs.)")
         if meta.get("closing_note"):
             # The thread's rounds of questions are used: Orion read the answers. Nothing to answer.
             out.append("Orion read your answers. Orion's rounds of questions on this thread are used, so nothing "
@@ -405,6 +341,75 @@ def thread_view(thread_id: str, *, timeout: float = 5.0) -> tuple[dict[str, Any]
 
 def recent_threads(*, timeout: float = 5.0) -> list[dict[str, Any]]:
     return list(request("GET", "/api/session-threads?hours=0.1", timeout=timeout).get("threads") or [])
+
+
+# --- a pull request seen in any command's output ---------------------------------------------------
+# The sender hook keys on the PR's URL in a Bash call's output, not on the command's shape: wrappers
+# (scripts/gh_bot.sh opened #4046 and it never reached Orion), `sh -c`, `timeout`, `gh api`, make targets
+# and scripts all print the URL. A URL whose PR has no thread yet, is open, and was created in the last
+# PR_SEND_MAX_AGE_S is sent. A thread that already exists is never sent again.
+PR_SEND_MAX_AGE_S = float(os.environ.get("ORION_PR_SEND_MAX_AGE_S") or 3600)
+_PR_URL_FULL_RE = re.compile(r"https://github\.com/[\w.-]+/[\w.-]+/pull/\d+")
+
+
+def pr_urls(text: str, *, limit: int = 3) -> list[tuple[int, str]]:
+    """Distinct (number, url) pairs for the PR URLs in `text`, first `limit`."""
+    out: list[tuple[int, str]] = []
+    for m in _PR_URL_FULL_RE.finditer(text):
+        url = m.group(0)
+        number = int(url.rsplit("/", 1)[1])
+        if all(n != number for n, _ in out):
+            out.append((number, url))
+        if len(out) >= limit:
+            break
+    return out
+
+
+def threads_for_pr(number: int, *, timeout: float = 3.0) -> list[dict[str, Any]]:
+    """Hub's threads for PR `number`. Raises when Hub cannot answer."""
+    return list(request("GET", f"/api/session-threads?pr={int(number)}", timeout=timeout).get("threads") or [])
+
+
+_NOT_NEW_PATH = Path(os.environ.get("ORION_PR_NOT_NEW_CACHE", "~/.orion/session_threads_not_new_prs.json")).expanduser()
+
+
+def _not_new() -> set[str]:
+    try:
+        return set(json.loads(_NOT_NEW_PATH.read_text(encoding="utf-8")))
+    except Exception:  # noqa: BLE001 -- missing or unreadable: start empty
+        return set()
+
+
+def _remember_not_new(url: str) -> None:
+    try:
+        seen = sorted(_not_new() | {url})[-2000:]
+        _NOT_NEW_PATH.parent.mkdir(parents=True, exist_ok=True)
+        _NOT_NEW_PATH.write_text(json.dumps(seen), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def pr_is_new_open_and_ours(url: str, *, branch: str, cwd: str | Path = REPO_ROOT, timeout: float = 5.0) -> bool:
+    """True when the PR is OPEN, was created less than PR_SEND_MAX_AGE_S ago, and its head branch is
+    `branch` (this session's branch: a session that merely views another session's new PR never adopts it;
+    Hub's backfill owns that case). A PR that fails for a reason that cannot change (closed, old, another
+    branch) is remembered, so a grep over docs full of old PR links costs one gh call per link, ever."""
+    from datetime import datetime, timezone
+    if not branch or url in _not_new():
+        return False
+    out = _run(["gh", "pr", "view", url, "--json", "state,createdAt,headRefName"], cwd=cwd, timeout=timeout)
+    if out is None:
+        return False   # gh failed: maybe a moment; do not remember
+    try:
+        data = json.loads(out or "{}")
+        created = datetime.fromisoformat(str(data.get("createdAt")).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    age = (datetime.now(timezone.utc) - created).total_seconds()
+    ok = data.get("state") == "OPEN" and 0 <= age <= PR_SEND_MAX_AGE_S and data.get("headRefName") == branch
+    if not ok:
+        _remember_not_new(url)
+    return ok
 
 
 RECEIPT_THREAD_RE = re.compile(r"\bthread ([A-Za-z0-9_-]{6,})")

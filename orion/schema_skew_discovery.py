@@ -121,6 +121,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "the POST /temporal-self/now/use body on orion-durable-runs (Orion's now, integration patch 1); its "
         "callers (Prime, reveries, curiosity) are integration patch 3 and send plain JSON over HTTP",
     ),
+    "orion.schemas.temporal_self:ArcCitesV1": (
+        None,
+        "the POST /temporal-self/arcs/use body on orion-durable-runs (integration patch 7d); its one caller, the "
+        "orion-thought chat stance (app/temporal_self_cue.py post_arc_use), sends plain JSON over HTTP",
+    ),
     "orion.schemas.prediction:ActionBetCountsV1": (
         "orion-prediction",
         "app/action_bets.py backoff() builds the per-level counts at quote/place time and stores them on "

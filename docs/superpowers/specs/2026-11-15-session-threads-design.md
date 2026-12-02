@@ -49,7 +49,8 @@ Answered in this build; Juniper may change any of them in review.
   column, no migration) and `orion_session_turn` (speaker
   `session | hub | orion`; `roundup_id`; `delivered_at`; `pr_comment_url`; `meta`).
 - **Durable workflow** `session_roundup.orion_turn` (`orion/schemas/session_roundup_run.py`,
-  `SessionRoundupBriefV1`, registered). Run id `session-roundup-<utc bucket start, YYYYmmddTHHMM>`. Act family
+  `SessionRoundupBriefV1`, registered). Run id `session-roundup-<utc bucket start, YYYYmmddTHHMM>`, and `-r<k>` for
+  the bucket's k-th round (2026-12-01: up to `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` rounds run at once). Act family
   `durable.session_roundup` (`config/physiology/families.yaml`). Additive literal on forbid models:
   consumers deploy first, Hub last.
 - **Hub routes**: `POST /api/session-threads/message`, `GET /api/session-threads?hours=48`,
@@ -179,6 +180,46 @@ it out of draft form after they respond to Orion's first review. this is mandato
 - Not covered: a PR opened outside Claude Code (Cursor, a human's terminal) gets no diff sent and no
   gate. `send --pr N` covers the first by hand.
 
+## Change 2026-11-30: backfill for PRs the hook never delivered (issue #4062)
+
+The hook fires once. #4046 was opened 26 minutes before Hub's container existed, so its message went
+nowhere and Orion never reviewed it. Hub now backfills (`services/orion-hub/scripts/session_pr_backfill.py`):
+
+- On the round-up tick, at most once per 15 minutes, Hub lists open PRs (opened in the last 14 days) and
+  PRs merged in the last 48 hours on GitHub (read-only, Orion's PAT; up to 5 pages of 100 per list).
+- A PR with no thread gets the hook's message, built by the same code (`orion/session_threads/pr_message.py`),
+  with a first line saying why it is late. The first session turn carries `meta.backfill` and
+  `meta.backfill_reason` (`missed_intake` | `merged_before_review`); the prompt labels it as Hub's.
+- Thread rows from `GET /api/session-threads?pr=N`, the thread list and `/pending` carry `backfill_reason`;
+  the session hook prints that Hub opened the thread.
+- Bounds: 1 per run (one late PR per round-up), oldest first; a PR younger than 10 minutes is left to its
+  hook; a PR with any thread is never touched (create-only insert); a PR whose GitHub reads fail 3 runs is
+  given up until Hub restarts.
+- A merged PR is a post-merge defect check: one round, Orion's findings become one GitHub issue
+  (`follow-up` + `area:hub` or `area:infra`), never a PR comment or session questions.
+- A cut diff names the files it does not show, both at intake (40,000 chars) and when the round prompt
+  shrinks a thread to fit. Threads left for the next round are logged with their PR numbers.
+- `GET /api/debug/session-threads` -> `backfill`: health, last run, last error, per-PR failures, given up.
+  Every pass logs `session_pr_backfill_run`; GitHub trouble logs `session_pr_backfill_github_unavailable`.
+- Flag `HUB_SESSION_PR_BACKFILL_ENABLED` (default on).
+
+Acceptance: a PR opened while Hub is down has a thread within one backfill interval of Hub coming back, and
+Orion's questions at the round-up after that.
+
+## Change 2026-12-02: keep-up runs answer Orion with nobody watching
+
+Problem (hooks log, 11-25..12-02): the session's waiter (`wait_for_orion_answer.py`) woke a session 50 times and gave up 30 times. It quits after 4 h, and Orion's first answer on 12 PRs sampled 12-01 came 4-7 h after the send. After that, Orion's questions only reached a session when Juniper typed into it. A closed session never woke.
+
+`scripts/orion_review_keepup.py`, run by cron every 5 min (`scripts/install_orion_review_keepup_cron.sh`, from the primary main checkout):
+
+1. Reads Hub's threads touched in the last 7 days. A thread waits when its newest Orion turn asks questions, no session turn follows it, and it is at least 10 min old (the session's own waiter goes first).
+2. Skips it when a live waiter holds the thread's lock, when the owning session runs, says busy, and wrote its transcript in the last 15 min (busy and silent longer means stuck on a permission prompt), when a keep-up run already holds the thread, or when this Orion turn already had 2 runs (30 min apart).
+3. Otherwise starts `claude -p --permission-mode auto` in the PR's worktree (made from the branch if none exists, fast-forwarded to origin), forking the owning session's transcript when it exists and starting fresh when that resume fails. A worktree with uncommitted tracked changes is skipped. One run per PR at a time. Cut at 1 h. At most 3 at once. The prompt carries Orion's words and the circle-back steps, and adds: merge origin/main, fix CI, never force-push, never merge, never deploy. Juniper 2026-12-02: "Claude can do whatever to the PR. i still have final approval of the merge."
+
+Logs: `~/.orion/review_keepup/` (`keepup.log`, one file per run). Kill switch: `ORION_REVIEW_KEEPUP=0` or `install_orion_review_keepup_cron.sh --remove`. A keep-up run never arms the waiter hook (`ORION_REVIEW_KEEPUP_RUN=1`): it is headless and ends.
+
+A "NO QUESTIONS" turn followed by a note is still a waiting turn: Hub does not flag it, the draft gate counts it as asked, and the note may hold a request. The run replies (briefly) and marks the PR ready.
+
 ## Files likely to touch
 
 - `orion/session_threads/core.py` (pure rules), `orion/schemas/session_roundup_run.py`,
@@ -218,3 +259,24 @@ it out of draft form after they respond to Orion's first review. this is mandato
 Read two weeks of rounds, then decide: does Orion's turn need its tools at all (a no-tools turn is
 cheaper), and should a session's reply reach Orion sooner than the next hour. Wire Cursor hooks if
 Cursor sessions open spec PRs.
+
+
+## 2026-12-01: hour-long reviews, carried cut-short work, current diffs, nothing lost
+
+Why: `docs/superpowers/specs/2026-12-01-session-roundup-waste-and-packing.md` (branch docs/roundup-waste-dive): half
+of round-up GPU time was thrown away, mostly because a turn ran out of time and its work was dropped.
+
+- **Time.** An attempt is 4320 s (`HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC`): up to an hour of tool-loop time, plus
+  warm-up, the 330 s finalize reserve and 30 s grace. The run deadline is 5 h. The prompt says roughly how many
+  minutes Orion has. Finalize always keeps its reserve: the motor's budget is measured when the motor starts (#4126).
+- **Cut-short work is carried.** durable-runs retries a cut-short attempt with its findings, and a failed attempt
+  with its unfinished draft. A round that is still cut short after its last attempt is never posted and is not a
+  strike; its Hub line points (`carry_run_id`) at the run, and the threads' next round starts from that run's
+  text. The work stays in durable-runs; Hub keeps only the pointer.
+- **Packing is first fit** (#3666): the oldest thread is always taken, then every later thread that fits.
+- **The diff is the PR's current head** at round time (#4021).
+- **Nothing lost.** `core.recon` (hourly in Hub, and `scripts/session_roundup_recon.py recon`): every session message
+  has an Orion answer after it, or is younger than 6 h, or sits on a `failed` thread with its reason. Anything else
+  is an alert.
+- **Hub restarts** mid-turn are re-sent by durable-runs without spending an attempt (#4127).
+- **No gpu3.** A round-up turn's metacog side trigger (orion-mind surface instability) is skipped (#4131).

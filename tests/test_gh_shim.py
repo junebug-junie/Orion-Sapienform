@@ -1,0 +1,451 @@
+"""gh shim: bot token only inside Claude Code sessions with no token already set, never for user-only subcommands
+(even after global flags); hooks still match. Also the token script's repo lookup, expiry math and errors."""
+import os, stat, subprocess, sys
+
+import pytest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts" / "hooks"))
+
+
+def _run(tmp_path, args, **env):
+    real = tmp_path / "real_gh"
+    real.write_text('#!/bin/sh\necho "token=$GH_TOKEN args=$*"\n'); real.chmod(real.stat().st_mode | stat.S_IEXEC)
+    bot = tmp_path / "bot.py"
+    bot.write_text("print('BOTTOKEN')\n")
+    base = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_REAL_GH": str(real), "ORION_GH_BOT_SCRIPT": str(bot)}
+    base.update(env)
+    return subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), *args], env=base, capture_output=True, text=True).stdout
+
+
+def test_bot_token_inside_claude_session(tmp_path):
+    assert "token=BOTTOKEN" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1")
+
+
+def test_user_login_outside_claude_session(tmp_path):
+    assert "token= " in _run(tmp_path, ["pr", "list"])
+
+
+def test_off_switch(tmp_path):
+    assert "token= " in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", ORION_GH_AS_USER="1")
+
+
+def test_user_only_subcommands_skip_bot(tmp_path):
+    for sub in ("project", "secret", "auth"):
+        assert "token= " in _run(tmp_path, [sub, "x"], CLAUDECODE="1")
+
+
+def test_global_flags_before_a_user_only_subcommand_still_skip_bot(tmp_path):
+    # Orion's review of #4046, finding 1: `gh -R o/r project list` got the bot token.
+    for args in (["-R", "o/r", "project", "list"], ["--repo", "o/r", "auth", "status"], ["--repo=o/r", "secret", "list"],
+                 ["-R", "o/r", "config", "get", "x"], ["--help"], []):
+        assert "token= " in _run(tmp_path, args, CLAUDECODE="1"), args
+
+
+def test_global_flags_before_a_bot_subcommand_still_get_bot(tmp_path):
+    for args in (["-R", "o/r", "pr", "create", "--fill"], ["--repo=o/r", "pr", "list"], ["-R", "project", "pr", "list"]):
+        assert "token=BOTTOKEN" in _run(tmp_path, args, CLAUDECODE="1"), args
+
+
+def test_an_injected_token_always_wins(tmp_path):
+    # Orion's lanes inject GH_TOKEN (a PAT for orion-sapienform); the shim never overwrites a token it did not mint.
+    assert "token=ORIONPAT" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", GH_TOKEN="ORIONPAT")
+    out = _run(tmp_path, ["pr", "list"], CLAUDECODE="1", GITHUB_TOKEN="ORIONPAT")
+    assert "BOTTOKEN" not in out
+
+
+def test_shim_falls_through_to_an_interpreter_that_works(tmp_path):
+    broken = tmp_path / "broken_py"; broken.write_text("#!/bin/sh\necho 'no jwt' >&2\nexit 3\n"); broken.chmod(0o755)
+    # ORION_GH_BOT_PYTHON fails (like a python3 without PyJWT); python3 on PATH succeeds.
+    assert "token=BOTTOKEN" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(broken))
+
+
+def test_a_failure_other_than_missing_pyjwt_is_not_retried(tmp_path):
+    # Review: retrying "no app" / "no remote" / GitHub down on every interpreter multiplied the wait.
+    count = tmp_path / "count"
+    py = tmp_path / "py4"; py.write_text(f"#!/bin/sh\necho x >> {count}\necho 'no remote' >&2\nexit 4\n"); py.chmod(0o755)
+    real = tmp_path / "real_gh"; real.write_text('#!/bin/sh\necho "token=$GH_TOKEN"\n'); real.chmod(0o755)
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), "pr", "list"], capture_output=True, text=True,
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDECODE": "1", "ORION_REAL_GH": str(real),
+                            "ORION_GH_BOT_SCRIPT": str(tmp_path / "bot.py"), "ORION_GH_BOT_PYTHON": str(py)})
+    assert count.read_text().count("x") == 1 and "no remote" in r.stderr and "token=" in r.stdout
+
+
+def test_repo_flag_is_passed_to_the_token_script(tmp_path):
+    py = tmp_path / "py_repo"; py.write_text('#!/bin/sh\necho "R$ORION_GITHUB_APP_REPO"\n'); py.chmod(0o755)
+    assert "token=Ro/r" in _run(tmp_path, ["-R", "o/r", "pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(py))
+    assert "token=Rx/y" in _run(tmp_path, ["--repo=x/y", "pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(py))
+    assert "token=Rset/r" in _run(tmp_path, ["-R", "o/r", "pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(py),
+                                  ORION_GITHUB_APP_REPO="set/r")
+
+
+def test_orion_gh_bot_python_is_tried_first(tmp_path):
+    pick = tmp_path / "pick_py"; pick.write_text("#!/bin/sh\necho PICKED\n"); pick.chmod(0o755)
+    assert "token=PICKED" in _run(tmp_path, ["pr", "list"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(pick))
+
+
+def test_failed_token_warning_names_the_reason(tmp_path):
+    bot = tmp_path / "nojwt.py"
+    bot.write_text("import sys\nprint('github_app_bot: PyJWT is not installed', file=sys.stderr)\nraise SystemExit(3)\n")
+    real = tmp_path / "real_gh"; real.write_text('#!/bin/sh\necho ran\n'); real.chmod(0o755)
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), "pr", "list"], capture_output=True, text=True,
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDECODE": "1", "ORION_REAL_GH": str(real),
+                            "ORION_GH_BOT_SCRIPT": str(bot)})
+    assert "PyJWT" in r.stderr and "WARNING" in r.stderr and "ran" in r.stdout
+
+
+def test_failed_token_warns_and_runs(tmp_path):
+    real = tmp_path / "real_gh"; real.write_text('#!/bin/sh\necho ran\n'); real.chmod(0o755)
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), "pr", "list"], capture_output=True, text=True,
+                       env={"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDECODE": "1", "ORION_REAL_GH": str(real),
+                            "ORION_GH_BOT_SCRIPT": str(tmp_path / "missing.py")})
+    assert "WARNING" in r.stderr and "ran" in r.stdout
+
+
+def test_draft_gate_still_matches_plain_gh():
+    import pr_draft_gate
+    assert pr_draft_gate.gh_pr_commands("gh pr create --title x")[0]["verb"] == "create"
+
+
+# --- scripts/github_app_bot.py ---------------------------------------------------------------------
+
+def _bot_module():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("github_app_bot_t", ROOT / "scripts" / "github_app_bot.py")
+    m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
+    return m
+
+
+def test_a_cached_token_is_served_without_pyjwt(tmp_path):
+    # PyJWT is imported only when a token is minted. Block it (sys.modules['jwt'] = None) and serve from cache.
+    import json, time
+    (tmp_path / "app.json").write_text(json.dumps({"id": 1, "slug": "s"}))
+    (tmp_path / "tokens-by-repo.json").write_text(json.dumps({"o/r": {"token": "CACHED", "expires_at": time.time() + 3600}}))
+    code = ("import sys, runpy; sys.modules['jwt'] = None; sys.argv = ['bot', 'token']; "
+            f"runpy.run_path({str(ROOT / 'scripts' / 'github_app_bot.py')!r}, run_name='__main__')")
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                       env={**os.environ, "ORION_GITHUB_APP_DIR": str(tmp_path), "ORION_GITHUB_APP_REPO": "o/r",
+                                          "ORION_GITHUB_APP_REPOS": "o/r"})
+    assert r.stdout.strip() == "CACHED", r.stderr
+
+
+def test_expiry_is_utc_even_in_summer_dst():
+    # Orion's review: mktime - timezone was one hour early for a June expiry under America/Denver.
+    import calendar, time
+    m = _bot_module()
+    old = os.environ.get("TZ")
+    os.environ["TZ"] = "America/Denver"; time.tzset()
+    try:
+        assert m._expiry_epoch("2026-06-15T12:00:00Z") == calendar.timegm((2026, 6, 15, 12, 0, 0, 0, 0, 0))
+        assert m._expiry_epoch("2026-11-15T12:00:00Z") == calendar.timegm((2026, 11, 15, 12, 0, 0, 0, 0, 0))
+    finally:
+        if old is None:
+            os.environ.pop("TZ", None)
+        else:
+            os.environ["TZ"] = old
+        time.tzset()
+
+
+def test_repo_comes_from_env_or_git_remote_never_gh(monkeypatch, tmp_path):
+    m = _bot_module()
+    calls = []
+    real_run = m.subprocess.run
+    monkeypatch.setattr(m.subprocess, "run", lambda args, **kw: (calls.append(args), real_run(args, **kw))[1])
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "o/r")
+    assert m._repo() == "o/r" and calls == []
+    monkeypatch.delenv("ORION_GITHUB_APP_REPO")
+    for url in ("git@github.com:junebug-junie/Orion-Sapienform.git", "https://github.com/junebug-junie/Orion-Sapienform",
+                "ssh://git@github.com/junebug-junie/Orion-Sapienform.git"):
+        d = tmp_path / str(abs(hash(url))); d.mkdir()
+        real_run(["git", "init", "-q", str(d)], check=True)
+        real_run(["git", "-C", str(d), "remote", "add", "origin", url], check=True)
+        monkeypatch.chdir(d)
+        assert m._repo() == "junebug-junie/Orion-Sapienform", url
+    assert all(c[0] == "git" for c in calls)
+
+
+def test_repo_without_a_github_remote_names_the_fix(monkeypatch, tmp_path, capsys):
+    import pytest
+    m = _bot_module()
+    monkeypatch.delenv("ORION_GITHUB_APP_REPO", raising=False)
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as e:
+        m._repo()
+    assert e.value.code == 4 and "ORION_GITHUB_APP_REPO" in capsys.readouterr().err
+
+
+def test_missing_pyjwt_names_itself(monkeypatch, capsys):
+    import builtins, pytest
+    m = _bot_module()
+    real_import = builtins.__import__
+    def fake(name, *a, **kw):
+        if name == "jwt":
+            raise ImportError("no jwt")
+        return real_import(name, *a, **kw)
+    monkeypatch.setattr(builtins, "__import__", fake)
+    with pytest.raises(SystemExit) as e:
+        m._jwt_module()
+    assert e.value.code == 3 and "PyJWT" in capsys.readouterr().err
+
+
+def test_register_times_out_with_a_plain_message(monkeypatch, tmp_path, capsys):
+    import pytest
+    m = _bot_module()
+    monkeypatch.setattr(m, "APP_JSON", tmp_path / "app.json")
+    monkeypatch.setattr(m, "PORT", 0)
+    monkeypatch.setattr(m.webbrowser, "open", lambda url: None)
+    monkeypatch.setattr(m.threading.Event, "wait", lambda self, timeout=None: False)
+    with pytest.raises(SystemExit) as e:
+        m.register()
+    assert e.value.code == 1 and "did not complete" in capsys.readouterr().err
+
+
+def test_token_files_are_private_from_creation(tmp_path):
+    m = _bot_module()
+    p = tmp_path / "token.json"
+    m._write_private(p, "x")
+    assert p.read_text() == "x" and (p.stat().st_mode & 0o777) == 0o600
+    p.chmod(0o644); m._write_private(p, "y")
+    assert p.read_text() == "y" and (p.stat().st_mode & 0o777) == 0o600
+
+
+# --- review of #4065: whole-argv -R, fail closed on writes, cache per repo, installer drift check ----
+
+def _nobot(tmp_path, args, **env):
+    bot = tmp_path / "nobot.py"; bot.write_text("import sys\nprint('down', file=sys.stderr)\nraise SystemExit(1)\n")
+    real = tmp_path / "real_gh"; real.write_text('#!/bin/sh\necho "ran token=$GH_TOKEN"\n'); real.chmod(0o755)
+    base = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "CLAUDECODE": "1", "ORION_REAL_GH": str(real),
+            "ORION_GH_BOT_SCRIPT": str(bot)}
+    base.update(env)
+    return subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), *args], env=base, capture_output=True, text=True)
+
+
+def test_repo_flag_anywhere_reaches_the_token_script(tmp_path):
+    py = tmp_path / "py_repo"; py.write_text('#!/bin/sh\necho "R$ORION_GITHUB_APP_REPO"\n'); py.chmod(0o755)
+    assert "token=Rother/repo" in _run(tmp_path, ["pr", "create", "--fill", "-R", "other/repo"], CLAUDECODE="1",
+                                       ORION_GH_BOT_PYTHON=str(py))
+    assert "token=Rx/y" in _run(tmp_path, ["pr", "list", "--repo=x/y"], CLAUDECODE="1", ORION_GH_BOT_PYTHON=str(py))
+
+
+def test_user_only_subcommand_with_repo_after_it_still_skips_bot(tmp_path):
+    assert "token= " in _run(tmp_path, ["project", "list", "-R", "o/r"], CLAUDECODE="1")
+
+
+@pytest.mark.parametrize("args", [
+    ["pr", "create", "--draft", "--fill"], ["-R", "o/r", "pr", "create", "--fill"], ["pr", "comment", "12", "-b", "x"],
+    ["issue", "create", "-t", "x"], ["pr", "ready", "12"], ["pr", "merge", "12"],
+    ["api", "-X", "POST", "/repos/o/r/pulls"], ["api", "--method=PATCH", "/repos/o/r/pulls/1"], ["api", "-XDELETE", "/x"],
+    ["api", "/repos/o/r/issues", "-f", "title=x"],
+    # Verbs not on any list are writes (review round 2): fail closed, not open.
+    ["pr", "revert", "12"], ["release", "delete-asset", "v1", "a.zip"], ["repo", "deploy-key", "add", "k.pub"],
+    ["label", "clone", "o/src"], ["codespace", "create"], ["pr", "-R", "o/r", "create"],
+])
+def test_a_write_without_a_bot_token_is_refused(tmp_path, args):
+    r = _nobot(tmp_path, args)
+    assert r.returncode == 3 and "REFUSED" in r.stderr and "ORION_GH_AS_USER=1" in r.stderr and "ran" not in r.stdout
+
+
+@pytest.mark.parametrize("args", [["pr", "list"], ["pr", "view", "12"], ["api", "/repos/o/r/pulls"],
+                                  ["api", "-X", "GET", "/repos/o/r/pulls", "-f", "state=open"], ["issue", "list"],
+                                  ["-R", "o/r", "pr", "checks", "12"], ["co", "123"], ["run", "view", "1", "--log"], ["search", "prs", "x"],
+                                  ["api", "-H", "Accept: x", "/repos/o/r"], ["status"],
+                                  # Orion's round 2 on #4065: these are reads.
+                                  ["--exclude", "foo", "pr", "list"], ["pr", "checkout", "12"],
+                                  # gh sends GET when there is no -X and no fields, whatever the endpoint.
+                                  ["api", "/repos/o/r/pulls/12/merge"], ["api", "/repos/o/r/issues/1/labels"]])
+def test_a_read_without_a_bot_token_warns_and_runs_as_juniper(tmp_path, args):
+    r = _nobot(tmp_path, args)
+    assert r.returncode == 0 and "WARNING" in r.stderr and "ran token=" in r.stdout
+
+
+def test_the_escape_hatch_writes_as_juniper(tmp_path):
+    r = _nobot(tmp_path, ["pr", "create", "--fill"], ORION_GH_AS_USER="1")
+    assert r.returncode == 0 and "ran token=" in r.stdout and r.stderr == ""
+
+
+def test_shim_carries_a_version_marker():
+    assert (ROOT / "scripts" / "gh_shim.sh").read_text().splitlines()[1].startswith("# orion-gh-shim: ")
+
+
+def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
+    binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_text("#!/bin/sh\nold shim\n")
+    inode = (binp / "gh").stat().st_ino
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app),
+           "ORION_GH_SHIM_EXPECT_WORKTREE": "1"}
+    inst = str(ROOT / "scripts" / "install_gh_shim.sh")
+    chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
+    assert chk.returncode == 1 and "DRIFT" in chk.stderr
+    r = subprocess.run(["sh", inst], env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "refused" in r.stderr   # a worktree, not the primary checkout on main
+    r = subprocess.run(["sh", inst, "--force-from-here"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+    # Same inode: a single-file bind mount (Hub, harness-governor: /usr/local/bin/gh) sees the new text.
+    assert (binp / "gh").stat().st_ino == inode
+    assert (binp / "gh").read_bytes() == (ROOT / "scripts" / "gh_shim.sh").read_bytes()
+    chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
+    assert chk.returncode == 0 and "installed:   # orion-gh-shim:" in chk.stdout
+
+
+def test_token_cache_is_per_repo(tmp_path, monkeypatch):
+    import json, time
+    m = _bot_module()
+    assert m.CACHE.name == "tokens-by-repo.json"   # never the old flat token.json an older install reads
+    monkeypatch.setattr(m, "CACHE", tmp_path / "tokens-by-repo.json")
+    minted = []
+    def fake_call(method, path, token=None, body=None):
+        if path.endswith("/installation"):
+            return {"id": path}
+        minted.append(path)
+        return {"token": f"T{len(minted)}", "expires_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 3600))}
+    monkeypatch.setattr(m, "_call", fake_call)
+    monkeypatch.setattr(m, "_app_jwt", lambda: "jwt")
+    monkeypatch.setenv("ORION_GITHUB_APP_REPOS", "a/one,b/two")
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "a/one")
+    assert m.token() == "T1" and m.token() == "T1"
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "b/two")
+    assert m.token() == "T2"   # never the first repo's token
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "a/one")
+    assert m.token() == "T1" and len(minted) == 2
+    assert set(json.loads((tmp_path / "tokens-by-repo.json").read_text())) == {"a/one", "b/two"}
+
+
+def test_the_refusal_names_the_api_path_not_a_flag_value(tmp_path):
+    r = _nobot(tmp_path, ["api", "-H", "Accept: x", "-f", "a=b", "/repos/o/r/issues"])
+    assert r.returncode == 3 and '"gh api /repos/o/r/issues"' in r.stderr
+
+
+def test_a_repo_outside_the_allowlist_gets_no_bot_token(tmp_path, monkeypatch, capsys):
+    m = _bot_module()
+    monkeypatch.delenv("ORION_GITHUB_APP_REPOS", raising=False)
+    assert m._allowed("junebug-junie/Orion-Sapienform") and m._allowed("JUNEBUG-JUNIE/orion-sapienform")
+    assert not m._allowed("other/repo")
+    monkeypatch.setenv("ORION_GITHUB_APP_REPOS", "a/b, c/d")
+    assert m._allowed("c/d") and not m._allowed("junebug-junie/Orion-Sapienform")
+    monkeypatch.setenv("ORION_GITHUB_APP_REPO", "other/repo")
+    monkeypatch.setattr(m, "_call", lambda *a, **k: (_ for _ in ()).throw(AssertionError("must not call GitHub")))
+    with pytest.raises(SystemExit) as e:
+        m.token()
+    assert e.value.code == 5 and "ORION_GITHUB_APP_REPOS" in capsys.readouterr().err
+
+
+def test_shim_with_a_not_allowed_repo_refuses_writes_and_lets_reads_run(tmp_path):
+    bot = tmp_path / "deny.py"; bot.write_text("import sys\nprint('not in ORION_GITHUB_APP_REPOS', file=sys.stderr)\nraise SystemExit(5)\n")
+    w = _nobot(tmp_path, ["-R", "other/repo", "pr", "create", "--fill"], ORION_GH_BOT_SCRIPT=str(bot))
+    assert w.returncode == 3 and "ORION_GITHUB_APP_REPOS" in w.stderr
+    r = _nobot(tmp_path, ["-R", "other/repo", "pr", "list"], ORION_GH_BOT_SCRIPT=str(bot))
+    assert r.returncode == 0 and "ran token=" in r.stdout
+
+
+def test_session_start_check_is_silent_when_in_sync_or_not_installed_and_warns_on_drift(tmp_path):
+    binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app),
+           "ORION_GH_SHIM_EXPECT_WORKTREE": "1"}
+    inst = str(ROOT / "scripts" / "install_gh_shim.sh")
+    run = lambda: subprocess.run(["sh", inst, "--session-start"], env=env, capture_output=True, text=True)
+    r = run(); assert r.returncode == 0 and r.stdout == ""          # no shim on this host
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_text("#!/bin/sh\nold\n")
+    r = run(); assert r.returncode == 0 and "gh shim DRIFT" in r.stdout
+    subprocess.run(["sh", inst, "--force-from-here"], env=env, check=True, capture_output=True)
+    r = run(); assert r.returncode == 0 and r.stdout == ""
+
+
+@pytest.mark.parametrize("args", [["pr", "create", "--help"], ["-h"], ["issue", "comment", "-h"]])
+def test_help_never_needs_a_token_and_is_never_refused(tmp_path, args):
+    r = _nobot(tmp_path, args)
+    assert r.returncode == 0 and "ran token=" in r.stdout and "REFUSED" not in r.stderr
+
+
+def test_check_compares_with_origin_main_not_this_checkout(tmp_path):
+    # Orion's round 3: an old worktree must neither downgrade the shim nor cry drift wrongly.
+    binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"; app.mkdir()
+    show = lambda f: subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:scripts/{f}"], capture_output=True).stdout
+    main_shim = show("gh_shim.sh")
+    if not main_shim:
+        pytest.skip("no origin/main here")
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_bytes(main_shim)
+    (app / "github_app_bot.py").write_bytes(show("github_app_bot.py"))
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app)}
+    inst = str(ROOT / "scripts" / "install_gh_shim.sh")
+    chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
+    assert chk.returncode == 0, chk.stdout + chk.stderr
+    r = subprocess.run(["sh", inst, "--session-start"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout == ""
+    assert (binp / "gh").read_bytes() == main_shim   # --session-start never installs
+
+
+def _shim_top_level_commands():
+    import re
+    text = (ROOT / "scripts" / "gh_shim.sh").read_text()
+    block = text[text.index("Every top-level gh command"):text.index(') SUB="$a"')]
+    return set(re.findall(r"[a-z][a-z-]*", block.split("\n", 1)[1])) | {"co"}
+
+
+def test_every_top_level_gh_command_is_classified():
+    # A gh upgrade that adds a command must fail here, not drift silently (Orion's round 3 on #4065).
+    import re, shutil
+    real = os.path.expanduser("~/.local/bin/gh.real")
+    gh = real if os.path.exists(real) else None
+    if gh is None:
+        pytest.skip("gh.real is absent on this host")
+    out = subprocess.run([gh, "help"], capture_output=True, text=True).stdout
+    commands, section = set(), ""
+    for line in out.splitlines():
+        if line and not line.startswith(" "):
+            section = line.strip()
+        elif section.endswith("COMMANDS"):
+            m = re.match(r"\s+([a-z][a-z-]*):", line)
+            if m:
+                commands.add(m.group(1))
+    assert len(commands) > 20
+    missing = commands - _shim_top_level_commands()
+    assert not missing, f"add these gh commands to the shim's command list: {sorted(missing)}"
+
+
+# --- #4113: in Orion's containers the real gh sits beside the shim, not in ~/.local/bin -----------------
+
+
+def _container_layout(tmp_path):
+    bindir = tmp_path / "usr_local_bin"; bindir.mkdir()
+    shim = bindir / "gh"; shim.write_bytes((ROOT / "scripts" / "gh_shim.sh").read_bytes()); shim.chmod(0o755)
+    real = bindir / "gh.real"; real.write_text('#!/bin/sh\necho "real gh ran: $*"\n'); real.chmod(0o755)
+    home = tmp_path / "root"; home.mkdir()   # no .local/bin, as in the containers
+    return shim, real, {"PATH": os.environ["PATH"], "HOME": str(home), "GH_TOKEN": "orion-pat"}
+
+
+def test_shim_finds_the_real_gh_beside_itself_in_a_container(tmp_path):
+    shim, _, env = _container_layout(tmp_path)
+    r = subprocess.run([str(shim), "pr", "diff", "4087"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and "real gh ran: pr diff 4087" in r.stdout
+
+
+def test_shim_with_no_real_gh_says_why(tmp_path):
+    shim, real, env = _container_layout(tmp_path)
+    real.unlink()
+    r = subprocess.run([str(shim), "pr", "diff", "4087"], env=env, capture_output=True, text=True)
+    assert r.returncode == 127 and "no real gh binary" in r.stderr
+
+
+def test_orions_containers_mount_the_real_gh_beside_the_shim():
+    for compose in ("services/orion-hub/docker-compose.yml", "services/orion-harness-governor/docker-compose.yml"):
+        text = (ROOT / compose).read_text()
+        assert "/.local/bin/gh.real:/usr/local/bin/gh.real:ro" in text, compose
+
+
+def test_a_directory_named_gh_real_is_not_a_gh(tmp_path):
+    # Docker creates a missing bind source as a directory: the shim must not try to exec it.
+    shim, real, env = _container_layout(tmp_path)
+    real.unlink(); real.mkdir()
+    r = subprocess.run([str(shim), "pr", "diff", "1"], env=env, capture_output=True, text=True)
+    assert r.returncode == 127 and "no real gh binary" in r.stderr
+
+
+def test_installer_refuses_when_gh_real_is_a_directory(tmp_path):
+    home = tmp_path / "home"; binp = home / ".local" / "bin"; binp.mkdir(parents=True)
+    (binp / "gh.real").mkdir()
+    real = binp / "gh"; real.write_bytes(b"\x7fELF fake real gh"); real.chmod(0o755)
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "install_gh_shim.sh"), "--force-from-here"],
+                       env={"PATH": os.environ["PATH"], "HOME": str(home)}, capture_output=True, text=True)
+    assert r.returncode == 1 and "not a file" in r.stderr
+    assert real.read_bytes() == b"\x7fELF fake real gh", "the real gh was overwritten"

@@ -354,9 +354,22 @@ hop stage: retry_wait -> same stage;  deadline / terminal -> finish_dream (parti
   owns it); it only backstops it after deadline + grace + `DURABLE_RUNS_RETRY_MAX_SEC`.
 - Hops in the checkpoint are never redone (the next hop index is `len(hops)`); a replayed image
   submit dedupes on the deterministic child run id.
+- **Orion's now** (#3972, `DREAM_CARRY_NOW_ENABLED`, default true): just before hop 0 the carry reads
+  `GET /temporal-self/now?organ=dream` once (`app/dream_day_store.py read_now`, `reader_run_ref
+  dream_carry:<run_id>`, `since` = the later of 24 h ago and the dream organ's newest closed read (a carry's or the day dream's)) and checkpoints
+  `now_shown_id` and the items. The explicit `since` makes it an inspection read: it never moves the dream
+  organ's cursor, so carries never shrink dream.day's window, and consecutive carries are not shown the same items
+  (`evals/dream_carry_now_live_read.py`, read-only). An orion-dream older than #3972 refuses `now`
+  (`invalid_request`): hop 0 is asked again without it (`dream_carry_now_refused_by_orion_dream`,
+  `now_status=refused`, read never closed), so deploy order costs no carry. Hop 0 alone is shown the items; its `now_cites` are checkpointed, kept to the shown
+  ids. When the run ends at finish (done, terminal, or past its grace), the cites (possibly none) go to
+  `POST /temporal-self/now/use` (`record_cites`, citing ref `dream_carry:<run_id>`), which closes the read.
+  A read whose hop 0 never came back stays open. The now unavailable -> the carry runs as before; a failed
+  close is recorded (`now_close_error`), never a failed run.
 
 `run.completed` detail: `trigger_id`, `hops_planned`, `hops_made`, `stopped_reason`, `dream_id`,
-`child_run_ids`, `retries`. `run.failed` / `run.cancelled` add `error` / `last_error` and the
+`child_run_ids`, `retries`, and `now_status`, `now_shown_id`, `now_shown`, `now_cites`, `now_closed`,
+`now_close_error`. `run.failed` / `run.cancelled` add `error` / `last_error` and the
 in-flight `child_run_id`. The status API adds a `dream_carry` block.
 
 ### Admitted compactor digest (`compactor.digest`, 2026-09-30)
@@ -593,13 +606,19 @@ admitted failure end the run.
 ### Session round-up runs (`session_roundup.orion_turn`, 2026-11-15)
 
 Orion's hourly read of the messages coding sessions sent (Hub: `scripts/session_roundup_loop.py`, design
-`docs/superpowers/specs/2026-11-15-session-threads-design.md`). One run per hour at most, run id
-`session-roundup-<utc hour>`, submitted by Hub only when a thread is held. It is the single-step harness graph
+`docs/superpowers/specs/2026-11-15-session-threads-design.md`). Run id `session-roundup-<utc bucket start>` for a
+bucket's first round and `session-roundup-<utc bucket start>-r<k>` for its k-th (2026-12-01: Hub runs up to
+`HUB_SESSION_ROUNDUP_MAX_CONCURRENT` rounds at once, each with its own threads), submitted by Hub only when a thread is held. It is the single-step harness graph
 (`app/harness_smoke_graph.py` `build_session_roundup_graph`): one turn in the round's own session
 (`orion_<run id>`), lookup not required (the spec text is in the prompt). Hub reads the reply from
 `GET /runs/{run_id}` (`harness_steps.turn.text`). A failed attempt is retried by the shared policy. A cut-short
-turn is NOT retried: the run completes with the cut-short text and its code, and Hub holds the threads for the
-next hour. The run carries an admission deadline (its hour + 3 h). Run act: `ask:durable.session_roundup`
+attempt is retried WITH its findings (`retry_cut_short`, as consults do, 2026-12-01), and so is a failed attempt
+whose harness sent back an unfinished draft (`debug.partial_draft`): the retry's prompt starts with what the
+earlier attempts found. The last attempt keeps the honest cut-short text; Hub never posts it and points the
+threads' next round at this run. A turn whose Hub vanished mid-reply (a Hub redeploy, `RpcNoListener` while
+awaiting the reply) is re-sent up to 2 times without spending an attempt (`SESSION_ROUNDUP_IN_FLIGHT_RESENDS`,
+#4127): nothing leaves Hub until it applies a completed run. The run carries an admission deadline (its bucket +
+`HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC`, 5 h); an attempt is up to 72 min (`brief.timeout_sec` <= 7200). Run act: `ask:durable.session_roundup`
 (`app/run_acts.py`), its own family, tier 2 (design default), shadow bids (not in `BINDING_FAMILIES`).
 Contract: `orion/schemas/session_roundup_run.py`. Deploy order: orion-sql-writer, orion-actions,
 orion-cortex-orch, then orion-durable-runs, then orion-hub last.
@@ -910,6 +929,35 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   passing page. Offline from the host: `scripts/core_page_dry_run.py --page juniper|origin|lately`.
 - **Health:** `/health` -> `core_page_fold` (page:juniper's last decision, version, check; never the page
   text) and `core_page_folds` (the same, per page slug).
+- **Flattening guard (#3553):** before a page is published, the fold checks it against the previous
+  version. A fold that drops a pinned quote of Juniper's words is rejected (`dropped_pinned_quote`). A quote
+  is pinned while a record in the fold's sources holds it as her own words (a person fact, a stance, her chat
+  prompt, or a memory's verified `chat_prompt` evidence quote) and no quote veto names it. It counts as kept
+  only inside quotation marks, under a cite that holds it. The next prompt names the quote. Every real
+  attempt is stored in `memory_page_fold_attempt` (decision, error kinds, pin counts; no page text), and the
+  day's count is read back after a restart. A night the read of her verified words failed carries the error
+  kind `her_words_unreadable` (the pin fell back to every quote a source holds, and the prompt does not call
+  them hers). Every loop tick, attempt or not, upserts its decision into `memory_page_fold_tick` (page, Denver
+  day, decision, first/last time, count): the heartbeat for nights with no attempt. Its `notes` carry `veto_table_missing` while `memory_page_veto`
+  does not exist (the same kind is on attempt rows; on #4105 alone it read `pinned_without_veto_valve`). With no bus the folders never start;
+  then one `not_started` row per page per Denver day records the reason (nothing, if the database is down too). Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
+  `memory_page_fold_guard` row per version (migration `manual_migration_memory_page_guard_v1.sql`). Each
+  row holds drift flags against the previous version, the fixed anchor (the last version Juniper reviewed in
+  `memory_page_review`, else v1) and the 7-day rolling anchor. Flags never stop a fold. A failed guard read
+  or write is logged and noted in `guard_error`; the page still ships. `pinned_quote_released`
+  fires on the fold where a released or over-cap quote actually left the page; `quote_not_hers` flags a quote
+  still shown in quotation marks that only Orion's wording holds (review, never rewrite). Logic:
+  `orion/memory/pages/guard.py`.
+  Read-only replay over live versions: `scripts/core_page_guard_replay.py --live-sources`.
+- **Vetoes (#3588):** each tick reads Juniper's active vetoes (`memory_page_veto`, written by the Hub page
+  view). The prompt lists them. A fold that says a vetoed claim again (75% of its words outside quotes,
+  names left out), or holds a vetoed quote, is rejected (`vetoed_claim_returned` / `vetoed_quote_returned`, counts only). Before the migration
+  (`manual_migration_memory_page_veto_v1.sql`) there are no vetoes and the fold runs as before; each attempt row then
+  carries the error kind `veto_table_missing` and the log says so once, so a half deploy is visible.
+  Veto fallback (#4157): when the day's attempts are spent, at least one of them was refused for a veto, and the live page
+  still says a vetoed claim, the next tick publishes the live page with the vetoed sentences dropped (no model
+  call, every other sentence word for word; attempt decision `veto_fallback`, guard detail `veto_fallback: N`).
+  Once a Denver day. Refused (`veto_fallback_blocked`) when the drop would empty the page or drop a pinned quote.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.
 - **`page:origin` "how I came to be" (issue #3462, 2026-11-19):** the same tick folds a second page
@@ -1206,6 +1254,18 @@ Spec: `docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md`
   (max over closed reads; a since= read never moves it). Readers close only when their model call ran: reverie,
   curiosity, dream, play (retro lines) and Prime (Prime keeps its own since=, so its close only records "read,
   cited nothing").
+- `POST /temporal-self/arcs/use` (`ArcCitesV1`: `turn_workflow`, `reader_run_ref`
+  `thought_decision:<corr>`, `shown_arc_ids`, `cited_arc_ids`) -> `ArcUseResultV1` (integration patch 7d, spec
+  `docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md`). A stance decision's arc
+  read, filed under the turn's own organ (each organ's `stance_workflows` in `config/integration/organs.yaml`, matched by `stance_reader_organ`: a reading turn's cites are
+  reading's, Juniper's chat is chat's; an unmapped label is a 422). Shown arcs with no experience behind them write
+  nothing (`stored=false`). Otherwise one `experience_shown` row holding the experiences behind the shown arcs (exact match of an arc's `evidence_refs`
+  on `source_table:source_ref`), written closed with `advances_cursor=false`, and one `experience_use` row per
+  experience behind a cited arc, at most 12 per decision (round robin across cited arcs, newest first; the rest are
+  counted in `rejected_over_cap`). `citing_ref` is `<reader_run_ref>|arc:<id>`. A cited arc that was not shown is a
+  422; a retry of the same decision stores nothing twice. 404 when `TEMPORAL_SELF_NOW_ENABLED=false`. An arc use
+  means the stance named the arc; it does not prove the reply used each experience in it, so Prime hunger and
+  output_used grading ignore arc uses (#4120).
 - `GET /temporal-self/integration?hours=24` -> `ExperienceUseRateV1`: the integration metric, the share
   of experiences recorded in the window that a different organ cited, validly, within 24 h, per organ;
   and the closed organs.

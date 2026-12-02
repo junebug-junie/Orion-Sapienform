@@ -417,12 +417,22 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   twice is stored once (`duplicate: true`). The route has no login, so it is bounded: at most 50 threads
   waiting and 20 unread messages on one thread (HTTP 429 past that).
 - **The round-up.** Each bucket (`HUB_SESSION_ROUNDUP_INTERVAL_SEC`, 15 min) Hub takes every `held`
-  thread whose message arrived before the bucket started. One round runs at a time. It submits ONE durable run
-  (`session_roundup.orion_turn`, run id `session-roundup-<utc bucket start>`, agent lane, background priority,
-  act family `durable.session_roundup`). No held thread means no run and no GPU. The threads are marked
-  `reading` before the submit, so a Hub restart cannot submit a second run for the same hour. Threads
-  that do not fit the prompt (`HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS`) stay held for the next hour, oldest
-  first (log line `session_roundup_left_held`).
+  thread whose message arrived before the bucket started. Up to `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` rounds
+  (default 3) run at once. Each round is one durable run (`session_roundup.orion_turn`, agent lane, system
+  priority, act family `durable.session_roundup`) holding the threads that fit its prompt
+  (`HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS`), first fit: the oldest thread is always taken, then every later thread
+  that still fits (2026-12-01, #3666; one big diff no longer blocks the small replies behind it). The bucket's first round has run id
+  `session-roundup-<utc bucket start>`, its k-th `session-roundup-<utc bucket start>-r<k>`. Each round holds one
+  agent GPU seat: circe gpu1 or gpu2, hecate or circe gpu0 only while Juniper has lent them, never gpu3 (pinned by
+  `tests/test_session_roundup_gpu_seats.py`). A round past the free seats waits in the GPU pool's queue. Every
+  round in flight is polled on its own, so a slow or failed round never holds up another. No held thread means no
+  run and no GPU. The threads are marked `reading` before the submit, so a Hub restart resubmits each round under
+  its own id and never submits a second run for it. A `reading` thread is never put in another round, and a
+  thread is read at most once a bucket. Threads no round could take wait for a later round, oldest first (log
+  line `session_roundup_left_held`). A round still not ended 30 min past its deadline is failed, its threads are
+  held again, and Hub cancels its durable run (`POST /runs/<id>/cancel`, log `session_roundup_run_cancelled`), so
+  it frees its seat. While durable-runs cannot be reached no round starts or advances; after 30 min Hub logs
+  `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
 - **Untrusted text.** Everything a session wrote sits inside a labelled data fence in the prompt
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text
@@ -434,8 +444,10 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   round `unparsed`: text may sit under the wrong heading, so none of it goes to a PR. An `unparsed`
   reply is sent nowhere (no PR, no session; kept on the thread only in a round of one thread, since in
   a larger round it holds other threads' sections — it stays on the round's durable run), does NOT use one of the thread's
-  rounds of questions, and the thread is read again next hour; it counts as one failure. Empty text, a
-  cut-short turn, or a failed run fails the round: Hub writes a line on each thread, the threads go
+  rounds of questions, and the thread is read again next hour; it counts as one failure. A cut-short round
+  (Orion ran out of time) is never posted and is NOT a strike: durable-runs already retried it with its findings,
+  and Hub's line on each thread carries `carry_run_id`, so the threads' next round starts from that run's text
+  (Orion's answer then records `resumed_from`). Empty text or a failed run fails the round: Hub writes a line on each thread, the threads go
   back to `held`, and after 3 failures in a row a thread stays `failed` until a new message arrives on
   it. A run the body never gave a turn (past its GPU admission deadline before any turn, or still
   waiting for the pool 30 min after it) is not a failure: the threads are held again, count unchanged,
@@ -458,6 +470,33 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   "nothing here needs an answer". Question-like lines Orion wrote anyway are counted in the log line
   `session_thread_questions_dropped`. A new PR or note gets its own rounds. Before its last round, the
   prompt tells Orion how many rounds are left on the thread.
+- **Backfill** (`scripts/session_pr_backfill.py`, issue #4062). The hook is the fast path, and it fires once:
+  if Hub is down when a PR is opened, or the hook misses the command, Orion never hears of the PR. So on
+  the round-up tick, at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC`, Hub lists the repo's open PRs
+  (opened in the last 14 days) and PRs merged in the last 48 hours on GitHub (read-only, Orion's token).
+  Any PR with no thread gets the thread the hook would have sent: same spec files and code diff
+  (`orion/session_threads/pr_message.py`, shared with the hook), with a first line that says why it is late
+  (`meta.backfill_reason`: `missed_intake` or `merged_before_review`; the prompt labels it). A PR younger
+  than 10 minutes is left to its hook. At most 1 per run (one late PR per round-up), oldest first; a PR
+  whose GitHub reads fail 3 runs is skipped until Hub restarts, so it never blocks newer ones. A merged PR
+  is a post-merge defect check: one round, Orion's findings become one GitHub issue (`follow-up`), never
+  session questions or a PR comment. A cut diff names the files it does not show. Thread rows
+  (`?pr=N`, list, pending) carry `backfill_reason` when Hub opened the thread. A PR that has a thread is never
+  touched (also when a hook's thread lands mid-run), so a closed thread is never reopened. After that it is a normal thread: same round-up, same
+  3 rounds, comments only on open PRs. Failures are logged (`session_pr_backfill_*`); the round-up goes on.
+  `GET /api/debug/session-threads` shows `backfill.health` (ok / error / github_unavailable / never),
+  `last_run` (`listed`, `missing`, `sent`, `errors`, `seen`, `left`, `given_up`), `last_error`, `pr_failures` and
+  `given_up`. The diff header names the head commit it was read at. A findings issue URL is kept in the Orion
+  turn's `meta.post_merge_issue_url`, never in `pr_comment_url`. Log lines: every pass that read GitHub logs
+  `session_pr_backfill_run listed= sent= missing= too_young= too_old= bad_date= not_merged= has_thread= capped=
+  errors= given_up=`; `_empty_list` (GitHub listed nothing); `_github_unavailable why=no_token|bad_repo|http_N|<error>`
+  (reads differently from nothing to send); `_failed` (anything else, timeout included); per PR `_sent`,
+  `_pr_failed`, `_refused`, `_thread_exists`, `_bare`, `_no_diff`, `_file_list_cut`; `_list_cut` (5 pages full).
+  GitHub is read at most once per `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` (the tick is 120 s). A round-up
+  that cannot fit every due thread logs `session_roundup_left_held threads=... prs=...`; the round prompt's
+  own cut of a diff names the files it drops. Post-merge findings issues get `follow-up` plus `area:hub`
+  (diff touches services/orion-hub) or `area:infra`; they are not put on the project board (the PAT has
+  `repo` scope only, #4072). Kill switch: `HUB_SESSION_PR_BACKFILL_ENABLED=false` and restart.
 - **Lookup by PR.** `GET /api/session-threads?pr=<n>` returns that pull request's thread (the draft
   gate hook reads it).
 - **Back to the session.** `GET /api/session-threads/pending?session_id=&branch=` returns Orion's turns
@@ -488,19 +527,35 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | Env key | Default | What changes when it moves |
 |---|---|---|
 | `HUB_SESSION_ROUNDUP_ENABLED` | `true` | `false`: messages are still stored, the receipt says Orion will not read them, no run is submitted |
-| `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `900` | how long a message is held; one round-up per bucket |
+| `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `900` | how long a message is held; a thread is read at most once per bucket |
 | `HUB_SESSION_ROUNDUP_TICK_SEC` | `120` | how often Hub checks for a due round or a finished run |
-| `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `1800` | Orion's turn budget per attempt |
-| `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` | `10800` | a round unfinished this long after its hour started is failed by durable-runs; 30 min later Hub stops waiting for it |
+| `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` | `3` | most rounds in flight at once (one agent GPU seat each); `1` = one at a time |
+| `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `1800` | Orion's turn budget per attempt; the prompt tells Orion the rough minutes (attempt - 30 s grace - 6 min warm-up - 330 s finalize reserve). Max 7200. Goes to 4320 (an hour of tool-loop time) once durable-runs and Hub run the 7200 cap |
+| `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` | `10800` | a round unfinished this long after its bucket started is failed by durable-runs; 30 min later Hub stops waiting for it. Goes to 18000 (three 72-min attempts) with the 4320 attempt |
 | `HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS` | `100000` | lower: fewer threads per round, more left held |
 | `HUB_SESSION_ROUNDUP_PR_COMMENTS` | `true` | `false`: nothing is posted on GitHub |
 | `HUB_SESSION_ROUNDUP_GITHUB_REPO` | `junebug-junie/Orion-Sapienform` | the only repo Hub comments on |
 | `HUB_SESSION_ROUNDUP_DURABLE_URL` | `http://127.0.0.1:8124` | orion-durable-runs' HTTP API |
 | `HUB_SESSION_ROUNDUP_TZ` | `America/Denver` | the second clock in the receipt |
+| `HUB_SESSION_PR_BACKFILL_ENABLED` | `true` | `false`: only the hook sends PRs to Orion; a PR opened while Hub is down is never reviewed |
+| `HUB_SESSION_PR_BACKFILL_INTERVAL_SEC` | `900` | how often Hub reads GitHub for PRs with no thread |
+| `HUB_SESSION_PR_BACKFILL_MAX_PER_RUN` | `1` | how many missed PRs one run sends; the rest wait for the next run. 1 = one late PR per 15-minute round-up, so a backlog never crowds hook-sent PRs out of a round |
+| `HUB_SESSION_PR_BACKFILL_MERGED_HOURS` | `48` | how far back a merged PR still gets a late review |
+| `HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS` | `14` | an open PR older than this is not backfilled |
 
 The round-up also needs the curiosity turn loop (`HUB_CURIOSITY_INVESTIGATION_ENABLED` and
 `HUB_CURIOSITY_KICKOFF_VIA_CORTEX`), like consults: that loop serves the durable run's turn.
-Debug: `GET /api/debug/session-threads` (last tick, next round-up time).
+Debug: `GET /api/debug/session-threads` (last tick, next round-up time, `work_minutes`, and `recon`).
+
+- **Current diff.** At round time Hub reads each PR thread's head commit from GitHub. When the attached diff
+  is from an older commit, the round's prompt shows the diff at the current head instead (labelled
+  `current head <sha>, refreshed by Hub at round time`); the stored turn is untouched (#4021).
+- **Nothing lost (recon).** Once an hour Hub runs `core.recon` over 14 days of threads: every session message
+  must have an Orion answer after it, be younger than 6 h, or sit on a `failed` thread with its reason recorded.
+  Otherwise it is OVERDUE (WARNING `session_roundup_recon alert=True`); a thread `reading` past the run deadline
+  is STUCK. Carried cut-short work is listed as pending or expired (24 h). Same check by hand:
+  `python3 scripts/session_roundup_recon.py recon` (exit 1 on an alert). `... seats` prints, per day, how long
+  other agent-lane durable runs waited for a GPU and how many seat-hours round-ups held.
 
 ### 4.1 Endogenous outreach — Orion speaks first
 
@@ -3629,6 +3684,26 @@ trouble. Any other verdict stays neutral; the eval lists it under `unsorted_verd
 
 Live by default; **Replay 12 h** scrubs the window at 60/240/960×. Narrower than 1100 px (the drawer when open) the page is compact; the drawer's ▶ (or the sky's own Widen link) takes the whole row and hides chat until ◀.
 Pure helpers: `static/js/inner-sky-core.js` (tested by `inner-sky-core.test.js`).
+
+### Click, pocket, Ask Orion (spec `docs/superpowers/specs/2026-11-29-inner-sky-ask-orion-design.md`)
+
+Click anything on the sky (a comet, a feed line, an organ, a service, a link) and a side card says what it
+is. The card comes from `GET /api/inner-sky/explain?ref=<sky ref>`, a `SkyDossierV1`: title, plain sentences,
+status (red / amber / normal / unknown, with the verdict rule that fired and the source row's own reason),
+facts that each name their table.column, next hops (each a ref you can open), and `gaps` (hops it tried and
+could not make, and why). No model writes it. 400 = not a sky ref, 404 = an id with no known shape, 503 = no DB.
+A ref past retention is a 200 with severity unknown and a gap naming the oldest row still kept.
+
+- **Sky refs**: `experience:<event_id>`, `cite:<use_id>`, `corr:<correlation_id>`, `organ:<name>`,
+  `service:<id>`, `link:<from>-><to>`, `arc:<arc_id>`. `/events` rows carry `ref` and `corr`; cite rows `ref`.
+- **Pocket**: the card's Pocket button keeps the item in a tray above the chat box (`static/js/sky-pocket.js`,
+  localStorage `orion.sky.pocket.v1`, at most 12 items, each gone after 24 h; refs and titles only).
+- **Ask Orion**: puts a `> sky:` block into the chat box (never sends). Orion opens the ref with
+  `python -P -m orion.dig sky <ref>`, the same resolver (`orion/sky_trail/`) run as `orion_readonly`.
+- Both callers read the same relations (`orion_scope.<table>` when that view exists), and a blind filter
+  (`orion/sky_trail/blind.py`) keeps experiment arms out of every dossier.
+- Evals: `PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py` (live rows, both roles);
+  browser smoke `evals/inner_sky_pocket_browser.cjs` with `evals/inner_sky_pocket_server.py`.
 
 The page never calls `GET /temporal-self/now`: that stores an `experience_shown` row, so a debug view would
 register as Orion seeing something. Uses existing settings only (`POSTGRES_URI`, `FALKORDB_URI`,

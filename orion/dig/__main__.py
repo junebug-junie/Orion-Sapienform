@@ -83,8 +83,9 @@ path of a file with the full result; read only what you need from that file.
   look [<camera>|check]  see a camera now (office/walkway/doorbell), Read the path; check a record.
   watch [off|on] --why "..."  watch a person's game or decline.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
+  sky <ref>              open a "> sky:" line.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
-  notes [append <text>]  this dig's shared notes (hops / turns read each other).
+  notes [append <text>]  this dig's shared notes (hops read each other).
   --dig <id>             before the command: group results under one dig (default: today).
 
 Label what you say from a dig by its source:
@@ -1692,6 +1693,20 @@ def cmd_ref(kind: str, ref_id: str, out: Out) -> str:
     return capped(res.lines, tail=f"full {kind}: {path}")
 
 
+def cmd_sky(args: list[str], out: Out, runner=None) -> str:
+    """`sky <ref>`: the Inner Sky trail resolver (orion/sky_trail), the one the Hub's side card uses."""
+    from orion.dig import sky
+    from orion.sky_trail.resolve import dossier_lines
+
+    try:
+        d = sky.open_ref(sky.parse_args(args), runner)
+    except sky.SkyDigError as exc:
+        raise DigError(f"sky: {exc}") from exc
+    safe = re.sub(r"[^A-Za-z0-9._-]+", "_", d.ref)[:80]
+    path = out.write(f"sky-{safe}", d.model_dump(mode="json"))
+    return capped(dossier_lines(d), tail=f"full dossier: {path}")
+
+
 def cmd_look_check(act_id: str, verdict: str, seen: str, record_id: str, out: Out) -> str:
     """`look check`: one vision record against what Orion saw in that look's frame."""
     from orion.dig import look as lk
@@ -2247,6 +2262,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_consult(a[0] if a else None, out)
         elif ns.command == "gpt":
             text = cmd_gpt(a, out)
+        elif ns.command == "sky":
+            text = cmd_sky(a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):

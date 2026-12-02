@@ -798,6 +798,63 @@ smoothed away:
 
 Follow-up: #3553.
 
+**Built (#3553, 2026-12-01).** `orion/memory/pages/guard.py`, run by the fold tick.
+
+- **The pin is the one gate.** A quote of 3+ words on the previous version is pinned while a record in
+  tonight's sources holds it **as Juniper's own words**: a person fact, a stance, her chat prompt, or an
+  episode memory's verified `chat_prompt` evidence quote (never the memory's own wording, never the
+  page's quotation marks). A quote only Orion's wording holds is counted `not_hers` and never pinned.
+  A pin is **kept** only inside quotation marks, in a sentence that cites a record holding it as her
+  words; her words written as plain prose, or under a cite that does not hold them, are a dropped pin.
+  A fold that drops a pinned quote is rejected and retried with the quote named. A quote veto unpins it;
+  a correction unpins it by superseding its record (the record leaves the sources, the quote is released).
+  A quote whose record left the sources is released; on a time-window page (page:lately) that is
+  routine and does not raise `pinned_quote_released`; over the pin budget always does.
+- **Every real attempt is stored** (`memory_page_fold_attempt`: decision, error kinds, pin counts, no
+  page text). A night whose attempts were all pin-rejected has attempt rows with `dropped_pinned_quote`
+  and no guard row. The fold reads today's count back, so a restart keeps the 3-attempt budget.
+- **A correction excuses a shrink or a loss** only when a cited record supersedes another, its text says
+  "corrected"/"correction" (not bare "correct", not "correctly", not "is not a"), it left the sources, or a
+  veto names it.
+- **Orion reads it.** `scripts/sql/2026-12-01_grant_orion_readonly_memory_page_guard.sql` grants
+  `orion_readonly` SELECT on the three tables (hand-applied: GRANT is not on the auto-apply allowlist).
+- **Three comparisons.** The previous version; the fixed anchor (last version in `memory_page_review`,
+  else v1); the oldest version in the last 7 days.
+- **Flags, stored per version in `memory_page_fold_guard`:** `steady_shrink` (3 shorter folds in a row,
+  or 10%+ shorter than the fixed anchor, with no correction or veto in that window),
+  `uncorrected_cite_loss`, `anchor_claims_missing`, `large_rewrite` (over half the text changed since the
+  previous version), `pinned_quote_released`.
+- **Re-cites are not loss.** A dropped cite whose sentence stayed word for word under another cite is
+  counted, not flagged. Replay over the live versions on 2026-12-01: 23 of 26 dropped cites on
+  page:juniper and 33 of 38 on page:origin were re-cites. Length is measured without cites: page:juniper's
+  3670 -> 3517 chars (v1 -> v3) was cites; its text held at 1734 chars.
+- **Claims match by words, or by cite plus some words**, not by embedding. A sentence rewritten into other
+  words under the same cite reads as missing. Known limit: a true paraphrase with new words and new cites
+  reads as missing too (a false flag, never a silent loss).
+- **Pins have a budget.** Pinned quotes together stay under 70 words, so they can never crowd a page past
+  its word cap. Quotes past it are released and flagged.
+- **Hub page view (#3588, built 2026-12-01).** The "Orion's memory pages" card shows every version with a
+  sentence diff to the previous version or the fixed anchor, each sentence's cites and the guard flags.
+  "Mark reviewed" writes `memory_page_review`: the newest review is the fixed anchor. A version with an
+  active veto cannot be reviewed.
+- **Veto (built 2026-12-01).** "Veto this claim" stores the sentence (cites removed) and its cites in
+  `memory_page_veto`. "Veto quote" stores one quote of Juniper's words. The fold reads every active veto:
+  the prompt lists them, and a page that says a vetoed claim again (75% and at least 2 of its words
+  outside quotes, names left out, in any one sentence, whatever it cites; a claim of fewer words only
+  word for word) or holds a vetoed quote is rejected. A claim veto leaves her quoted words pinned; only a
+  quote veto releases one, and it also releases a longer pinned quote that holds it. A claim veto on a
+  sentence that is almost only her quote is shown to the fold but does not gate it, so it can never block
+  every fold. Rewording past the word rule is possible; the prompt asks the fold not to. Undo sets `revoked_at`. Not built: recall checking hits
+  against vetoes (#4109).
+- **Eval** (`orion/memory/pages/evals/guard_drift.py`, made-up pages): the guard catches 4 of 4 drift
+  scenarios (one is her quote kept as plain prose) with 0 of 4 false flags (one is Orion's own quoted
+  phrase written without quotes). A previous-version-only check catches 1 of 4 and false-flags 1 of 4.
+- **Live check before merge (Orion's review, 2026-12-01).** Six dry-run folds with the guard on, live
+  sources, nothing published: page:origin and page:lately would write, page:juniper would write once and
+  was refused 3 times by the older number check before the pin ran; 0 pin rejections. Replay over all 37
+  stored version changes: 0 would have been refused by the pin. page:juniper pins 1 quote (her verified
+  words) and leaves 1 unpinned (Orion's wording in quotation marks).
+
 ### Outside models and the mesh edge
 
 - **Claude consult briefs are an exception to Decision 4.** A consult brief goes to an

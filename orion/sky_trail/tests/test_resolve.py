@@ -1,0 +1,310 @@
+"""Acceptance checks 1, 2, 4a, 4c, 4d of the spec (fake db; the live eval covers real rows)."""
+from __future__ import annotations
+
+import pytest
+
+from orion.sky_trail import blind, resolve
+from orion.sky_trail.tests.fakes import NOW, ORGAN_OF, ORGANS, FakeDb, denied, pk, rows
+
+GPU_EVENT = {"event_id": "gpu_wait:006ff733", "at": 1764459053.63, "source_kind": "gpu_wait",
+             "source_table": "gpu_pool_events", "source_ref": "006ff733", "correlation_id": "6c20bf13",
+             "subject_ref": None, "related_refs": [], "label": None, "verdict": "granted",
+             "payload_json": {"holder": "durable-runs:reading-6f66", "waited_ms": 669876.9}, "salience": 0.5}
+GPU_ROW = {"event_id": "006ff733", "event": "granted", "holder": "durable-runs:reading-6f66", "priority": "background",
+           "role": "agent", "cards": ["gpu1"], "waited_ms": 669876.9, "reason": None,
+           "detail": {"grant": {"url": "http://x", "model_file": "m.gguf"}}}
+PROMPT = ("url=https://arxiv.org/pdf/2611.12197\nreading_request={'request_id': 'r', 'url': "
+          "'https://arxiv.org/pdf/2611.12197', 'requested_by': 'world_pulse'}")
+
+
+def _go(ref, db):
+    return resolve(ref, db, organ_of=ORGAN_OF, organs=ORGANS, now=NOW)
+
+
+def gpu_db():
+    return FakeDb([
+        ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows(GPU_EVENT)),
+        pk("event_id"),
+        ("FROM public.gpu_pool_events WHERE \"event_id\"", rows(GPU_ROW)),
+        ("count(*) FROM orion_scope.temporal_self_event WHERE correlation_id", rows({"n": 0})),
+        ("FROM public.cockpit_turn_sighting", rows({"m": 0})),
+        ("FROM public.durable_run_workflow", rows({"workflow": "reading.turn", "terminal": "completed"})),
+        ("FROM public.reading_durable_turn", rows({"request_json": {"brief": {"prompt": PROMPT,
+                                                   "retrieval_query": "https://arxiv.org/pdf/2611.12197"}}})),
+        ("event = 'released'", rows({"holder": "http:anthropic", "priority": "system", "t": 1764459000.0,
+                                     "held_ms": 960000.0})),
+    ])
+
+
+def test_check1_gpu_wait_names_the_reading_url_who_asked_and_reads_granted():
+    d = _go("experience:gpu_wait:006ff733", gpu_db())
+    assert (d.status.severity, d.status.rule) == ("normal", "granted")
+    assert d.status.detail is None  # the grant blob is not a reason
+    labels = " ".join(h.label for h in d.trail)
+    assert "arxiv.org/pdf/2611.12197" in labels and "world_pulse" in labels
+    assert "http:anthropic (system)" in labels
+    assert "waited 11 min 10 s" in d.plain and "nothing failed" in d.plain
+    assert d.dig == "dig sky experience:gpu_wait:006ff733"
+
+
+def test_check2_red_metacog_shows_its_source_row_reason():
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {}}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "character varying"),
+                 ("FROM public.orion_metacog", rows({"id": "metacog_1", "trigger_reason": "turn took 94 s"}))])
+    d = _go("experience:metacog_observation:metacog_1", db)
+    assert d.status.severity == "red" and d.status.detail == "turn took 94 s"
+
+
+def test_a_hop_the_role_cannot_read_is_a_gap_not_an_error():
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {},
+          "correlation_id": None}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id"), ("FROM public.orion_metacog", denied("orion_metacog"))])
+    d = _go("experience:metacog_observation:metacog_1", db)
+    assert "no read grant on orion_metacog" in d.gaps
+    assert any("no reason text" in g for g in d.gaps)  # red with no detail says why
+
+
+def _empty_db(oldest="2026-10-31T04:00:00+00:00"):
+    return FakeDb([("min(", rows({"oldest": oldest}))])
+
+
+@pytest.mark.parametrize("ref,what", [("experience:gpu_wait:gone", "experience"), ("cite:gone", "citation"),
+                                      ("arc:gone", "closed arc")])
+def test_check4a_4d_a_pruned_ref_is_unknown_with_the_oldest_kept_date_from_data(ref, what):
+    d = _go(ref, _empty_db())
+    assert d.status.severity == "unknown" and d.trail == []
+    gap = d.gaps[0]
+    assert gap.startswith("past retention") and f"oldest {what} still kept is from 2026-10-31" in gap
+    assert "30" not in gap and "90" not in gap  # never a configured day count
+
+
+def test_check4a_an_open_arc_never_gets_the_retention_gap():
+    arc = {"arc_id": "a1", "kind": "interoception", "subject_ref": "node:x", "began": NOW - 60, "ended": None,
+           "status": "open", "attention_returns": 0, "subject_label": None}
+    db = FakeDb([("FROM public.temporal_self_arc WHERE arc_id", rows(arc))])
+    d = _go("arc:a1", db)
+    assert not any("retention" in g for g in d.gaps)
+    assert d.plain.startswith("An interoception arc")
+
+
+def _outcome_db():
+    ev = {**GPU_EVENT, "event_id": "action_outcome:154475", "source_kind": "action_outcome", "verdict": "claim_upheld=true",
+          "source_table": "substrate_action_outcomes", "source_ref": "154475", "correlation_id": None,
+          "payload_json": {"signal_id": "s"}}
+    row = {"id": 154475, "dispatch_kind": "self_regulate", "frame_dispatch_count": 0, "arm": "randomized_holdback"}
+    return FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "bigint"),
+                   ("FROM orion_scope.substrate_action_outcomes", rows(row))])
+
+
+def test_check4c_action_outcome_hides_arm_and_its_proxy_and_says_so():
+    db = _outcome_db()
+    d = _go("experience:action_outcome:154475", db)
+    assert "arm" not in d.row.fields and "frame_dispatch_count" not in d.row.fields
+    assert not any(f.name in ("arm", "frame_dispatch_count") for f in d.facts)
+    assert any(g.startswith("hidden: experiment blind") for g in d.gaps)
+    assert any("FROM orion_scope.substrate_action_outcomes" in s for s in db.sql)
+
+
+def test_check4c_changing_blind_columns_changes_the_dossier(monkeypatch):
+    monkeypatch.setitem(blind.BLIND_COLUMNS, "substrate_action_outcomes", frozenset({"dispatch_kind"}))
+    d = _go("experience:action_outcome:154475", _outcome_db())
+    assert "dispatch_kind" not in d.row.fields and d.row.fields.get("frame_dispatch_count") == 0
+
+
+@pytest.mark.parametrize("arm,kept", [("explore", False), ("self_inquiry", True)])
+def test_check4c_curiosity_run_arm_is_hidden_except_self_inquiry(arm, kept):
+    ev = {**GPU_EVENT, "event_id": "curiosity_run:r1", "source_kind": "curiosity_run", "verdict": None,
+          "source_table": "curiosity_run_outcomes", "source_ref": "r1", "correlation_id": None,
+          "payload_json": {"arm": arm, "n_tested": 1}}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("run_id"),
+                 ("FROM public.curiosity_run_outcomes", rows({"run_id": "r1", "turn_ok": True}))])
+    d = _go("experience:curiosity_run:r1", db)
+    assert any(f.name == "payload.arm" for f in d.facts) is kept
+    assert (f"'{arm}'" in str(d.model_dump())) is kept  # the arm's value, anywhere in the dossier
+
+
+def test_cite_corr_organ_link_service_resolve_without_a_graph():
+    db = FakeDb([
+        ("FROM public.experience_use WHERE use_id", rows({"use_id": "u1", "event_id": "gpu_wait:1", "citing_organ": "prime",
+                                                          "citing_ref": "x:1", "shown_id": "s", "at": NOW})),
+        ("SELECT 1 AS ok", rows()),
+        ("WHERE correlation_id = :c ORDER BY", rows({"event_id": "chat_turn:c1", "at": NOW, "source_kind": "chat_turn",
+                                                       "label": "hi", "verdict": None, "payload_json": {}})),
+        ("source_kind = ANY(:kinds) ORDER BY", rows({"event_id": "gpu_wait:9", "at": NOW, "source_kind": "gpu_wait",
+                                                      "label": None, "verdict": "granted", "payload_json": {}})),
+        ("count(*) AS n", rows({"n": 4})),
+    ])
+    cite = _go("cite:u1", db)
+    assert cite.trail[0].ref == "experience:gpu_wait:1"
+    corr = _go("corr:c1", db)
+    assert corr.trail[0].ref == "experience:chat_turn:c1" and corr.status.severity == "normal"
+    organ = _go("organ:body", db)
+    assert "4 experiences" in organ.plain and organ.trail
+    link = _go("link:a->b", db)
+    assert link.status.severity == "unknown" and any("no per-message ids" in g for g in link.gaps)
+    svc = _go("service:orion-hub", db)
+    assert svc.gaps
+
+
+def test_link_from_the_bus_graph_reads_slow_as_amber():
+    graph = lambda: {"services": [], "links": [{"a": "a", "b": "b", "n": 9, "last": NOW, "slow": True, "z": 4.2}]}  # noqa: E731
+    d = resolve("link:a->b", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=graph, now=NOW)
+    assert d.status.severity == "amber" and d.trail[0].ref == "service:a"
+
+
+# --- review fixes (2026-12-01) --------------------------------------------------------------------------------
+
+def _dream_db(row, table="dream_hypothesis", kind="dream_hypothesis"):
+    ev = {**GPU_EVENT, "event_id": f"{kind}:d1", "source_kind": kind, "verdict": None, "source_table": table,
+          "source_ref": "d1", "correlation_id": None, "payload_json": {"arm": "dream", "offered_at": None}}
+    return FakeDb([("WHERE event_id = :id", rows(ev)), pk("hypothesis_id" if table == "dream_hypothesis" else "cycle_id"),
+                   (f"FROM public.{table}", rows(row))])
+
+
+def test_offered_dream_hypothesis_hides_arm_and_both_refs():
+    row = {"hypothesis_id": "d1", "arm": "dream", "ref_a": "experience:x", "ref_b": "experience:y",
+           "claim": "c", "offered_at": "2026-11-30T00:00:00+00:00"}
+    d = _go("experience:dream_hypothesis:d1", _dream_db(row))
+    assert set(d.row.fields) == {"hypothesis_id", "claim", "offered_at"}
+    assert "'dream'" not in str(d.model_dump()) and "experience:x" not in str(d.model_dump())
+
+
+def test_a_dream_hypothesis_not_yet_offered_is_hidden_whole():
+    row = {"hypothesis_id": "d1", "arm": "control", "claim": "secret claim", "offered_at": None}
+    d = _go("experience:dream_hypothesis:d1", _dream_db(row))
+    assert "secret claim" not in str(d.model_dump())
+    assert any("not yet offered" in g for g in d.gaps)
+
+
+def test_dream_cycle_hides_cycle_json():
+    row = {"cycle_id": "c1", "trigger": "pressure", "cycle_json": {"pairs": [{"arm": "dream"}]}}
+    d = _go("experience:dream_cycle:d1", _dream_db(row, "dream_cycle", "dream_cycle"))
+    assert "cycle_json" not in d.row.fields and any("experiment blind" in g for g in d.gaps)
+
+
+def test_a_missing_hop_table_is_a_gap_not_a_failed_dossier():
+    from orion.sky_trail.db import NoRelation
+
+    def missing(_p):
+        raise NoRelation("public.durable_run_workflow")
+    db = gpu_db()
+    db.rules.insert(0, ("FROM public.durable_run_workflow", missing))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "public.durable_run_workflow does not exist here" in d.gaps
+
+
+def test_a_backslash_ref_is_refused_before_it_reaches_psql():
+    from orion.sky_trail.refs import SkyRefError
+    with pytest.raises(SkyRefError):
+        _go("corr:abc\\def", FakeDb([]))
+
+
+def test_a_walled_source_row_still_says_why_the_trail_is_empty():
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {},
+          "correlation_id": None}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "character varying"),
+                 ("FROM public.orion_metacog", denied("orion_metacog"))])
+    d = _go("experience:metacog_observation:metacog_1", db)
+    assert d.trail == [] and d.status.severity == "red" and d.status.detail is None
+    assert "no read grant on orion_metacog" in d.gaps
+    assert "no reason text on the source row or in the experience payload" in d.gaps
+
+
+def test_hub_read_of_a_table_orion_cannot_read_says_hub_only():
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:metacog_1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "metacog_1", "verdict": "critical", "payload_json": {}}
+    db = FakeDb([("WHERE event_id = :id", rows(ev)), pk("id", "character varying"),
+                 ("has_table_privilege('orion_readonly'", rows({"ro": False})),
+                 ("FROM public.orion_metacog", rows({"id": "metacog_1", "trigger_reason": "turn took 94 s"}))])
+    d = _go("experience:metacog_observation:metacog_1", db)
+    assert d.status.detail == "turn took 94 s"
+    assert any(g.startswith("hub-only: orion_readonly has no read grant on orion_metacog") for g in d.gaps)
+
+
+def test_gpu_holder_line_counts_its_leases():
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "http:anthropic", "priority": "system", "t": 1764459000.0, "held_ms": 60000.0},
+        {"holder": "http:anthropic", "priority": "system", "t": 1764459040.0, "held_ms": 30000.0}))
+    labels = [h.label for h in _go("experience:gpu_wait:006ff733", db).trail]
+    assert "http:anthropic (system) held it 1 min 30 s of the wait, in total over 2 leases" in labels
+
+
+class _RefusingRunner:
+    """ReadOnlyPsql's own refusal in front of a FakeDb: a statement with a backslash anywhere fails whole."""
+
+    def __init__(self, fake):
+        self.fake, self.refused = fake, []
+
+    def run(self, sql, flags):
+        import json as _json
+        from orion.evals.model_replay.sandbox import psql_meta_refusal
+
+        if (why := psql_meta_refusal(sql)) is not None:
+            self.refused.append(sql)
+            return f"psql: {why}\n", 1
+        return _json.dumps(self.fake.query(sql, {}), default=str) + "\n", 0
+
+
+def test_row_values_with_a_quote_and_a_backslash_cost_one_hop_not_the_dossier():
+    from orion.sky_trail.db import PsqlDb
+
+    ev = {**GPU_EVENT, "event_id": "metacog_observation:m'1", "source_kind": "metacog_observation",
+          "source_table": "orion_metacog", "source_ref": "m'1", "verdict": "ok", "payload_json": {},
+          "correlation_id": "c'or\\r", "subject_ref": "arc'\\x"}
+    fake = FakeDb([("WHERE event_id = ", rows(ev)), pk("id", "character varying"),
+                   ("FROM public.orion_metacog", rows({"id": "m'1"}))])
+    runner = _RefusingRunner(fake)
+    d = _go("experience:metacog_observation:m'1", PsqlDb(runner))
+    assert d.row is not None and d.row.key == "id=m'1"  # the quote went through as a doubled literal
+    assert "WHERE \"id\" = CAST('m''1' AS character varying)" in " ".join(fake.sql)
+    assert runner.refused and all("\\" in s for s in runner.refused)  # only the backslash hops were refused
+    assert any(g.startswith("a hop read failed (psql: psql backslash commands") for g in d.gaps)
+    assert not any("is on no other experience" in g for g in d.gaps)  # a refused count is not a zero
+
+
+def test_overlapping_holders_say_their_times_are_not_shares_of_the_wait():
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "http:anthropic", "priority": "system", "t": 1764459053.0, "held_ms": 600000.0},
+        {"holder": "durable-runs:reading-x", "priority": "background", "t": 1764459053.0, "held_ms": 600000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "http:anthropic and durable-runs:reading-x held gpu1 at the same time" in d.plain
+
+
+def test_holders_one_after_another_get_no_overlap_line():
+    start = GPU_EVENT["at"] - GPU_EVENT["payload_json"]["waited_ms"] / 1000.0
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "http:anthropic", "priority": "system", "t": start + 250, "held_ms": 200000.0},
+        {"holder": "cortex-exec", "priority": "system", "t": start + 500, "held_ms": 200000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert len([h for h in d.trail if h.relation == "held the card"]) == 2
+    assert "overlap" not in d.plain
+
+
+def test_a_link_count_says_it_is_a_lifetime_total():
+    graph = {"services": [], "links": [{"a": "vision-retina-office", "b": "vision-frame-router", "n": 361541,
+                                        "last": NOW - 60, "slow": False}]}
+    d = resolve("link:vision-retina-office->vision-frame-router", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS,
+                graph=lambda: graph, now=NOW)
+    assert "361541 times since the count began (a lifetime total, never reset" in d.plain
+
+
+def test_the_overlap_line_names_two_shown_holders_that_really_overlapped():
+    # a's two leases run back to back (never with each other); d's one lease spans the wait, so d and a overlap.
+    # The sum and the named pair use only the three shown lines.
+    start = GPU_EVENT["at"] - GPU_EVENT["payload_json"]["waited_ms"] / 1000.0
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "a", "priority": "system", "t": start + 300, "held_ms": 300000.0},
+        {"holder": "a", "priority": "system", "t": start + 600, "held_ms": 300000.0},
+        {"holder": "b", "priority": "system", "t": start + 669, "held_ms": 69000.0},
+        {"holder": "c", "priority": "system", "t": start + 50, "held_ms": 40000.0},
+        {"holder": "d", "priority": "system", "t": start + 669, "held_ms": 669000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert [h.label.split(" ")[0] for h in d.trail if h.relation == "held the card"] == ["d", "a", "b"]
+    assert "d and a held gpu1 at the same time" in d.plain

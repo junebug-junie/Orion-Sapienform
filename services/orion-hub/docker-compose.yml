@@ -115,6 +115,9 @@ services:
       # ${HOME}/.gitconfig bind mount (it shadows the image config and cannot be
       # written at runtime).
       - ${HUB_AGENT_GH_BIN_HOST:-${HOME}/.local/bin/gh}:/usr/local/bin/gh:ro
+      # The shim above execs the real gh; HOME here is /root with no ~/.local/bin, so the real binary is mounted
+      # beside it (scripts/gh_shim.sh looks there). Without it every gh call died with exit 127 (issue #4113).
+      - ${HOME}/.local/bin/gh.real:/usr/local/bin/gh.real:ro
       - ${HUB_AGENT_CLAUDE_BIN_HOST:-${HOME}/.local/bin/claude}:/usr/local/bin/claude:ro
       - /var/run/docker.sock:/var/run/docker.sock
       #- /mnt/telemetry/models/whisper/${WHISPER_MODEL_SIZE}:/root/.cache/huggingface/hub/models--distil-whisper--${WHISPER_MODEL_SIZE}
@@ -236,6 +239,7 @@ services:
       - HUB_SESSION_ROUNDUP_ENABLED=${HUB_SESSION_ROUNDUP_ENABLED:-true}
       - HUB_SESSION_ROUNDUP_INTERVAL_SEC=${HUB_SESSION_ROUNDUP_INTERVAL_SEC:-900}
       - HUB_SESSION_ROUNDUP_TICK_SEC=${HUB_SESSION_ROUNDUP_TICK_SEC:-120}
+      - HUB_SESSION_ROUNDUP_MAX_CONCURRENT=${HUB_SESSION_ROUNDUP_MAX_CONCURRENT:-3}
       - HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC=${HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC:-1800}
       - HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC=${HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC:-10800}
       - HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS=${HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS:-100000}
@@ -243,6 +247,12 @@ services:
       - HUB_SESSION_ROUNDUP_GITHUB_REPO=${HUB_SESSION_ROUNDUP_GITHUB_REPO:-junebug-junie/Orion-Sapienform}
       - HUB_SESSION_ROUNDUP_DURABLE_URL=${HUB_SESSION_ROUNDUP_DURABLE_URL:-http://127.0.0.1:8124}
       - HUB_SESSION_ROUNDUP_TZ=${HUB_SESSION_ROUNDUP_TZ:-America/Denver}
+      # Backfill: a PR whose hook never reached Hub still gets a thread (scripts/session_pr_backfill.py).
+      - HUB_SESSION_PR_BACKFILL_ENABLED=${HUB_SESSION_PR_BACKFILL_ENABLED:-true}
+      - HUB_SESSION_PR_BACKFILL_INTERVAL_SEC=${HUB_SESSION_PR_BACKFILL_INTERVAL_SEC:-900}
+      - HUB_SESSION_PR_BACKFILL_MAX_PER_RUN=${HUB_SESSION_PR_BACKFILL_MAX_PER_RUN:-1}
+      - HUB_SESSION_PR_BACKFILL_MERGED_HOURS=${HUB_SESSION_PR_BACKFILL_MERGED_HOURS:-48}
+      - HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS=${HUB_SESSION_PR_BACKFILL_OPEN_MAX_AGE_DAYS:-14}
       - CHANNEL_CLAUDE_LIMIT=${CHANNEL_CLAUDE_LIMIT:-orion:substrate:claude_limit}
       - CHANNEL_ROOM_CLAUDE_REQUEST=${CHANNEL_ROOM_CLAUDE_REQUEST:-orion:room:claude:request}
       - CHANNEL_ROOM_CLAUDE_UTTERANCE=${CHANNEL_ROOM_CLAUDE_UTTERANCE:-orion:room:claude:utterance}

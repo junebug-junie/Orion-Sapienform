@@ -696,8 +696,17 @@ async def lifespan(app: FastAPI):
                                          market_getter=lambda: market, bus_getter=lambda: rpc_bus)
                 _cooling_act_task = asyncio.create_task(cooling_act.run(_stop))
         if _settings.orion_core_pages_enabled:
-            if rpc_bus is None:
+            if rpc_bus is None and _checkpointer_cm is None:
+                logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
+            elif rpc_bus is None:
                 logger.warning("core_page_fold_not_started reason=no_bus")
+                # Leave a readable trace per page per Denver day (memory_page_fold_tick, decision not_started),
+                # so "no tick rows" means the database or the container is down, not only the bus.
+                from app.core_page_fold import run_not_started_forever, selected_specs
+
+                _core_pages_task = asyncio.create_task(run_not_started_forever(
+                    _checkpointer_cm, [s.concept_id for s in selected_specs(_settings.core_page_fold_pages)],
+                    "no_bus", _stop))
             else:
                 # Core memory pages: Orion's page:juniper, page:origin and page:lately, folded overnight one
                 # after the other (app/core_page_fold.py; CORE_PAGE_FOLD_PAGES picks which).
@@ -1343,25 +1352,35 @@ HUNGER_JUNIPER_LOOKBACK_DAYS = 30  # her usual gap between conversations: 30 day
 @app.get("/temporal-self/hunger")
 async def temporal_self_hunger(organ: str):
     """Inputs of Prime's needs that live in Postgres (integration design Part B; drives in orion/prime/hunger.py):
-    other organs' uncited experiences of the last 24 h whose surprisal is above their own kind's 30-day 90th
-    percentile, and Juniper's messages to Orion of the last 30 days (``TemporalHungerInputsV1``). Read-only: no
+    other organs' uncited experiences of the last 24 h whose outcome surprisal is at least ln 10, at most
+    HUNGER_SURPRISES_CAP picked by orion.prime.hunger.pick_surprises (shared bet primitives B0), and Juniper's
+    messages to Orion of the last 30 days (``TemporalHungerInputsV1``). Read-only: no
     ``experience_shown`` row, so polling it never counts as a shown now."""
     from datetime import datetime, timedelta, timezone
 
     from orion.integration.organs import load_organs
+    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_NATS, pick_surprises
     from orion.schemas.temporal_self import (HUNGER_JUNIPER_TIMES_CAP, HUNGER_PROMPT_CAP, HUNGER_SURPRISES_CAP,
                                              TemporalHungerInputsV1)
     from orion.temporal_self.now import now_label
+
+    from app.temporal_self_store import HUNGER_SCAN_LIMIT
 
     store = _now_store()
     registry = load_organs()
     if organ not in registry.organs:
         raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(registry.organs)}")
     as_of = datetime.now(timezone.utc)
-    surprises, msgs, last_event = await _now_read(store.hunger_inputs(
-        lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), hist_lo=as_of - timedelta(days=30), as_of=as_of,
-        own_kinds=registry.kinds_of(organ), cap=HUNGER_SURPRISES_CAP,
+    rows, skipped, msgs, last_event = await _now_read(store.hunger_inputs(
+        lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), as_of=as_of,
+        own_kinds=registry.kinds_of(organ), bar=SURPRISE_BAR_NATS, outcome_kinds=OUTCOME_SURPRISAL_KINDS,
         juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS)))
+    scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
+    rows = [r for r in rows if r["source_kind"] in registry.organ_of]
+    surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
+    logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
+                "skipped_not_surprisal=%d skipped_own_thought=%d", organ, len(rows), len(surprises),
+                len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"])
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(
@@ -1370,9 +1389,8 @@ async def temporal_self_hunger(organ: str):
             "event_id": r["event_id"], "organ": registry.organ_of.get(r["source_kind"], "?"),
             "source_kind": r["source_kind"],
             "label": now_label(r["source_kind"], r.get("label"), r.get("verdict"), r.get("payload_json") or {}),
-            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"]),
-            "source_p90": float(r["p90"]), "source_n": int(r["n"])}
-            for r in surprises if r["source_kind"] in registry.organ_of],
+            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"])}
+            for r in surprises],
         juniper={"message_times": [m["at"] for m in msgs],
                  "last_chat_id": str(last["id"]) if last else None,
                  "last_prompt": " ".join(str((last or {}).get("prompt") or "").split())[:HUNGER_PROMPT_CAP],
@@ -1416,6 +1434,62 @@ async def temporal_self_now_use(body: dict):
     return result.model_dump(mode="json")
 
 
+@app.post("/temporal-self/arcs/use")
+async def temporal_self_arcs_use(body: dict):
+    """Integration patch 7d: one stance decision's arc read and its arc cites (``ArcCitesV1``) become Orion's experience
+    use. The citing organ is the turn's own organ, from ``turn_workflow`` (orion.temporal_self.now.stance_reader_organ:
+    a reading turn's cites are reading's, a curiosity run's are curiosity's, Juniper's chat is chat's); an unmapped
+    label is a 422, never guessed. The shown row (``experience_shown``, run ref ``thought_decision:<corr>``) holds the
+    experiences behind the SHOWN arcs, resolved now, written closed with ``advances_cursor=false``; the experiences
+    behind the CITED arcs become ``experience_use`` rows (at most ARC_USE_MAX_EVENTS, round robin across cited arcs,
+    newest first; citing_ref ``<run ref>|arc:<id>``). Shown arcs that hold no experience write nothing
+    (``stored=false``). A cited arc that was not shown is a 422. Idempotent per decision and per (shown_id, event_id).
+    Off with the now (TEMPORAL_SELF_NOW_ENABLED=false: 404)."""
+    from datetime import datetime, timezone
+
+    from pydantic import ValidationError
+
+    from orion.integration.organs import load_organs
+    from orion.schemas.temporal_self import ArcCitesV1, ArcUseResultV1
+    from orion.temporal_self.now import arc_events, arc_shown_id, record_arc_use, stance_reader_organ
+
+    store = _now_store()
+    try:
+        req = ArcCitesV1.model_validate(body)
+    except ValidationError as exc:  # no context: a model validator's ValueError is not JSON
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
+    registry = load_organs()
+    organ = stance_reader_organ(req.turn_workflow, registry.stance_workflow_organ)
+    if organ is None or organ not in registry.organs:
+        raise HTTPException(422, f"turn workflow {req.turn_workflow!r} maps to no organ "
+                                 "(config/integration/organs.yaml stance_workflows)")
+    arcs, events = await _now_read(store.arc_evidence(req.shown_arc_ids))
+    shown = arc_events([(a, arcs.get(a, [])) for a in req.shown_arc_ids], events)
+    cited = arc_events([(a, arcs.get(a, [])) for a in req.cited_arc_ids], events)
+    at = datetime.now(timezone.utc)
+    shown_id = arc_shown_id(req.reader_run_ref)
+    if not shown.event_ids:
+        # No experience behind any shown arc (binding keepalive refs, broadcast log refs): nothing was read, so no
+        # "read and cited nothing" row.
+        result = ArcUseResultV1(shown_id=shown_id, citing_organ=organ, stored=False,
+                                arcs_without_events=list(cited.without_events))
+    else:
+        def decide(row: dict, already_used: list[str]):
+            return record_arc_use(shown_id=shown_id, reader_organ=row["reader_organ"],
+                                  shown_event_ids=list(row["event_ids"] or []), cited=cited,
+                                  decision_ref=req.reader_run_ref, cited_at=at, already_used=already_used)
+
+        result = await _now_read(store.record_arc_use(shown_id=shown_id, reader_organ=organ,
+                                                      reader_run_ref=req.reader_run_ref, event_ids=shown.event_ids,
+                                                      shown_at=at, decide=decide))
+    logger.info("arc_use_recorded run_ref=%s workflow=%s organ=%s shown_id=%s stored=%s shown_arcs=%d cited_arcs=%d "
+                "shown_events=%d uses=%d arcs_without_events=%d not_shown=%d over_cap=%d", req.reader_run_ref,
+                req.turn_workflow, organ, shown_id, result.stored, len(req.shown_arc_ids), len(req.cited_arc_ids),
+                result.shown_events, len(result.uses), len(result.arcs_without_events),
+                len(result.rejected_not_shown), len(result.rejected_over_cap))
+    return result.model_dump(mode="json")
+
+
 @app.get("/temporal-self/integration")
 async def temporal_self_integration(hours: float = 24.0):
     """The integration metric (experience use rate) over the last ``hours`` (max 30 days): the share of
@@ -1441,7 +1515,7 @@ async def temporal_self_integration(hours: float = 24.0):
 ACT_BY_ID_SQL = """
 SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signal_id, direction,
        horizon_sec, expect_basis, predicted, goal_ref, opened_at, horizon_at, closed_at,
-       outcome_value, outcome_source, outcome_note, error, surprise_nats
+       outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
 

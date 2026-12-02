@@ -12,6 +12,8 @@ on:
       - 'orion/curiosity/value.py'
       - 'orion/schemas/dream_cycle.py'
       - 'tests/test_blind_experiment_arms_sql.py'
+      - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
+      - 'scripts/check_orion_readonly_view_live.py'
       - '.github/workflows/orion-readonly-blind-guard.yml'
   workflow_dispatch:
 permissions:
@@ -49,3 +51,7 @@ jobs:
         run: command -v psql || (sudo apt-get update && sudo apt-get install -y postgresql-client)
       - name: Guard against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_blind_experiment_arms_sql.py
+      # Shape pins for the sky-trail grant file, incl. the drift gate: a migration that adds a column to
+      # substrate_action_outcomes fails until orion_scope.substrate_action_outcomes decides about it (#4102).
+      - name: Sky-trail grant shape
+        run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_sky_trail_grants_sql.py

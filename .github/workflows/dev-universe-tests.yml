@@ -5,17 +5,23 @@ on:
     paths:
       - "orion/dev_universe/**"
       - "orion/dev_economics/claude_code_ingest.py"
+      - "scripts/claude_tmux.bash"
+      - "scripts/claude_tmux.conf"
+      - "scripts/install_claude_tmux.sh"
       - ".github/workflows/dev-universe-tests.yml"
   push:
     branches: [main]
     paths:
       - "orion/dev_universe/**"
       - "orion/dev_economics/claude_code_ingest.py"
+      - "scripts/claude_tmux.bash"
+      - "scripts/claude_tmux.conf"
+      - "scripts/install_claude_tmux.sh"
       - ".github/workflows/dev-universe-tests.yml"
 
 jobs:
   dev-universe:
-    name: Claude universe - snapshot, server, layout
+    name: Claude universe - snapshot, server, terminal, tmux wrapper, layout
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -23,7 +29,9 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install deps
-        run: python -m pip install pytest
+        run: |
+          python -m pip install pytest aiohttp
+          command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
       - name: Snapshot builder and server tests
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dev_universe/tests
       - name: Layout, search and docking tests (node:test)

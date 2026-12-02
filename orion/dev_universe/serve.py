@@ -1,36 +1,48 @@
-"""Serve the Claude universe sketch: the page, its scripts, and a fresh snapshot.
+"""Serve the Claude universe: the map, a fresh snapshot, live session state, and a
+browser terminal into Claude sessions that run in tmux.
 
-Run on the host (it reads ~/.claude transcripts, which no container can see):
+Run on the host (it reads ~/.claude and drives tmux, which no container can):
 
-    python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790
+    python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
 
-Read-only. The only writes are the snapshot and parse cache under
-~/.orion/dev-universe/. GET /snapshot.json rebuilds when the cached snapshot is
-older than --ttl seconds, or on ?refresh=1.
+The map and snapshot are read-only. The terminal is a real shell into a Claude session,
+so it needs a key: pair a browser once with /pair?key=<key> (the key is in
+~/.orion/dev-universe/key and printed at start). Every request must carry an allowed
+Host header, and the terminal websocket an allowed Origin, so a page on another site
+cannot reach it through DNS rebinding or a cross-site websocket.
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
+import hmac
 import json
+import os
+import secrets
 import threading
 import time
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import urlparse
 
+from aiohttp import WSMsgType, web
+
+from orion.dev_universe import live as live_mod
 from orion.dev_universe import snapshot as snapshot_mod
+from orion.dev_universe import terminal as terminal_mod
 
 STATIC_DIR = Path(__file__).parent / "static"
 STATIC_FILES = {
-    "universe.html": "text/html; charset=utf-8",
-    "universe.js": "text/javascript; charset=utf-8",
-    "universe-core.js": "text/javascript; charset=utf-8",
+    "universe.html": "text/html",
+    "universe.js": "text/javascript",
+    "universe-core.js": "text/javascript",
+    "terminal.html": "text/html",
+    "terminal.js": "text/javascript",
 }
-
-
+COOKIE = "du_key"
 # A forced rebuild runs gh and re-reads transcripts; one per this many seconds is plenty.
 MIN_REFRESH_SECONDS = 15.0
+LIVE_TTL_SECONDS = 3.0
 
 
 class SnapshotCache:
@@ -49,58 +61,146 @@ class SnapshotCache:
             return path.read_bytes()
 
 
-def make_handler(cache: SnapshotCache, allowed_hosts: set[str] | None = None):
-    """allowed_hosts: hostnames the Host header may carry. A page on another site that
-    rebinds its DNS name to this address arrives with its own name and is refused."""
-    allowed = {h.lower() for h in (allowed_hosts or {"127.0.0.1", "localhost"})}
+class LiveCache:
+    def __init__(self, source=live_mod.live_sessions, ttl: float = LIVE_TTL_SECONDS):
+        self.source, self.ttl = source, ttl
+        self.lock = threading.Lock()
+        self.at = 0.0
+        self.value: dict | None = None
 
-    class Handler(BaseHTTPRequestHandler):
-        def _send(self, code: int, body: bytes, ctype: str) -> None:
-            self.send_response(code)
-            self.send_header("Content-Type", ctype)
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+    def get(self) -> dict:
+        with self.lock:
+            if self.value is None or time.time() - self.at >= self.ttl:
+                self.value = self.source()
+                self.at = time.time()
+            return self.value
 
-        def do_GET(self) -> None:  # noqa: N802 (http.server API)
-            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
-            if host not in allowed:
-                self._send(403, b"host not allowed", "text/plain")
-                return
-            url = urlparse(self.path)
-            if url.path == "/favicon.ico":
-                self._send(204, b"", "image/x-icon")
-                return
-            if url.path in ("/", "/index.html"):
-                name = "universe.html"
-            elif url.path.startswith("/static/"):
-                name = url.path[len("/static/"):]
-            elif url.path == "/snapshot.json":
-                refresh = parse_qs(url.query).get("refresh") == ["1"]
-                try:
-                    body = cache.get(refresh=refresh)
-                except Exception as exc:  # report the failure, never serve a fake universe
-                    self._send(500, json.dumps({"error": str(exc)[:500]}).encode(), "application/json")
+
+def load_or_create_key(state_dir: Path) -> str:
+    state_dir.mkdir(parents=True, exist_ok=True)
+    path = state_dir / "key"
+    if path.exists():
+        key = path.read_text().strip()
+        if len(key) >= 32:
+            return key
+    key = secrets.token_urlsafe(32)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as fh:
+        fh.write(key + "\n")
+    os.chmod(path, 0o600)
+    return key
+
+
+def _hostname(value: str | None) -> str:
+    if not value:
+        return ""
+    if "://" in value:
+        value = urlparse(value).netloc
+    if value.startswith("["):  # [ipv6]:port
+        end = value.find("]")
+        return value[1:end].lower() if end > 0 else ""
+    return value.split(":", 1)[0].lower()
+
+
+def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_hosts: set[str],
+             tmux_exists=live_mod.tmux_exists, bridge=terminal_mod.bridge) -> web.Application:
+    allowed = {h.lower() for h in allowed_hosts}
+
+    def paired(request: web.Request) -> bool:
+        got = request.cookies.get(COOKIE, "")
+        return bool(got) and hmac.compare_digest(got.encode(), key.encode())
+
+    @web.middleware
+    async def host_guard(request: web.Request, handler):
+        if _hostname(request.headers.get("Host")) not in allowed:
+            return web.Response(status=403, text="host not allowed")
+        return await handler(request)
+
+    def static(name: str) -> web.Response:
+        return web.Response(body=(STATIC_DIR / name).read_bytes(), content_type=STATIC_FILES[name],
+                            charset="utf-8", headers={"Cache-Control": "no-store"})
+
+    async def index(request):
+        return static("universe.html")
+
+    async def static_file(request):
+        name = request.match_info["name"]
+        if name not in STATIC_FILES:
+            raise web.HTTPNotFound()
+        return static(name)
+
+    async def favicon(request):
+        return web.Response(status=204)
+
+    async def snapshot_json(request):
+        refresh = request.query.get("refresh") == "1"
+        try:
+            body = await asyncio.get_running_loop().run_in_executor(None, snapshots.get, refresh)
+        except Exception as exc:  # report the failure, never serve a fake universe
+            return web.json_response({"error": str(exc)[:500]}, status=500)
+        return web.Response(body=body, content_type="application/json", headers={"Cache-Control": "no-store"})
+
+    async def live_json(request):
+        value = await asyncio.get_running_loop().run_in_executor(None, lives.get)
+        return web.json_response({**value, "paired": paired(request)}, headers={"Cache-Control": "no-store"})
+
+    async def pair(request):
+        if not hmac.compare_digest(request.query.get("key", "").encode(), key.encode()):
+            return web.Response(status=403, text="wrong or missing key")
+        resp = web.HTTPFound("/")
+        resp.set_cookie(COOKIE, key, max_age=365 * 86400, httponly=True, samesite="Strict", path="/")
+        raise resp
+
+    async def term_page(request):
+        if not paired(request):
+            return web.Response(status=403, text="This browser is not paired. Open the pairing link once.")
+        return static("terminal.html")
+
+    async def term_ws(request):
+        if not paired(request):
+            return web.Response(status=403, text="not paired")
+        if _hostname(request.headers.get("Origin")) not in allowed:
+            return web.Response(status=403, text="origin not allowed")
+        name = request.query.get("s", "")
+        if not live_mod.TMUX_NAME_RE.match(name) or not await asyncio.get_running_loop().run_in_executor(None, tmux_exists, name):
+            return web.Response(status=404, text="no such Claude tmux session")
+        try:
+            rows, cols = int(request.query.get("rows", 40)), int(request.query.get("cols", 120))
+        except ValueError:
+            rows, cols = 40, 120
+        ws = web.WebSocketResponse(heartbeat=30, max_msg_size=1 << 20)
+        await ws.prepare(request)
+
+        async def receive():
+            async for msg in ws:
+                if msg.type in (WSMsgType.TEXT, WSMsgType.BINARY):
+                    yield msg.data
+                else:
                     return
-                self._send(200, body, "application/json")
-                return
-            else:
-                self._send(404, b"not found", "text/plain")
-                return
-            if name not in STATIC_FILES:
-                self._send(404, b"not found", "text/plain")
-                return
-            self._send(200, (STATIC_DIR / name).read_bytes(), STATIC_FILES[name])
 
-        def log_message(self, fmt: str, *args) -> None:
-            pass
+        async def send(data: bytes):
+            if not ws.closed:
+                await ws.send_bytes(data)
 
-    return Handler
+        try:
+            await bridge(name, send, receive, rows=rows, cols=cols)
+        finally:
+            if not ws.closed:
+                await ws.close(message=b"session detached")
+        return ws
+
+    app = web.Application(middlewares=[host_guard])
+    app.add_routes([
+        web.get("/", index), web.get("/index.html", index), web.get("/favicon.ico", favicon),
+        web.get("/static/{name}", static_file), web.get("/snapshot.json", snapshot_json),
+        web.get("/live.json", live_json), web.get("/pair", pair),
+        web.get("/term", term_page), web.get("/term/ws", term_ws),
+    ])
+    return app
 
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Serve the Claude universe sketch")
+    ap = argparse.ArgumentParser(description="Serve the Claude universe")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8790)
     ap.add_argument("--ttl", type=float, default=120.0)
@@ -109,11 +209,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-host", action="append", default=[],
                     help="extra Host header name to accept, e.g. athena (repeatable)")
     args = ap.parse_args(argv)
-    cache = SnapshotCache(args.state_dir, args.ttl, args.days)
-    allowed = {args.host, "127.0.0.1", "localhost", *args.allow_host}
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(cache, allowed))
-    print(f"Claude universe on http://{args.host}:{args.port}/", flush=True)
-    server.serve_forever()
+    key = load_or_create_key(args.state_dir)
+    app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days), lives=LiveCache(), key=key,
+                   allowed_hosts={args.host, "127.0.0.1", "localhost", *args.allow_host})
+    print(f"Claude universe on http://{args.host}:{args.port}/  (pair a browser once: "
+          f"http://{args.host}:{args.port}/pair?key=<contents of {args.state_dir / 'key'}>)", flush=True)
+    web.run_app(app, host=args.host, port=args.port, print=None)
     return 0
 
 

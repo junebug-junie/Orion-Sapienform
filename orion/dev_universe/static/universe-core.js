@@ -111,6 +111,18 @@
     return typeof url === 'string' && url.startsWith('https://github.com/') ? url : null;
   }
 
+  // Live state from /live.json, keyed by session id. Reports ids the map does not know yet,
+  // so the page can rebuild the snapshot when a new session starts.
+  function mergeLive(model, live) {
+    const bySession = new Map();
+    const unknown = [];
+    for (const s of (live && live.sessions) || []) {
+      bySession.set(s.session_id, s);
+      if (s.kind === 'interactive' && !model.byId.has('session:' + s.session_id)) unknown.push(s.session_id);
+    }
+    return { bySession, unknown };
+  }
+
   // Position at time t (seconds) for a blend m between sky (0) and board (1).
   function positionAt(node, t, m) {
     const c0 = node.center.sky, c1 = node.center.board;
@@ -194,7 +206,7 @@
     return Math.round(m / 1440) + ' d ago';
   }
 
-  const api = { hash32, ageFraction, galaxyCenter, layout, homeGalaxy, pruneDocked, safeUrl, positionAt, search, contextBundle, ago, KINDS, ORBIT };
+  const api = { mergeLive, hash32, ageFraction, galaxyCenter, layout, homeGalaxy, pruneDocked, safeUrl, positionAt, search, contextBundle, ago, KINDS, ORBIT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.UniverseCore = api;
 })(typeof self !== 'undefined' ? self : this);

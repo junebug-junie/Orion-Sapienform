@@ -83,7 +83,7 @@ Claude Code has no built-in full-fidelity handoff (checked 2026-12-02). `/compac
 ### Docking
 
 - **Dock** adds a node to the context you are building. In the sketch it fills a tray you copy from. In v1 it feeds Prime's context directly.
-- **Enter** (v1) opens that worker session itself: the control plane resumes it in tmux, and Hub shows the terminal.
+- **Open** (shipped in this PR, Juniper's option A on 2026-12-02) opens the live session itself in a browser tab. Plain `claude` on athena now starts inside its own tmux server (`scripts/claude_tmux.bash`), so sessions outlive the SSH window. The map server bridges a websocket to `tmux attach` under a pseudo-terminal (`terminal.py`). The terminal is locked by a key paired once per browser, plus Host and Origin allowlists. Tailscale alone is not enough, because carbon-x1 also runs Orion code. Live state comes from `claude agents --json` (`live.py`). Sessions started before tmux, and `claude --bg` background sessions, are listed but cannot be opened. Claude Code's own background sessions were checked as an alternative to tmux. They were rejected for now: Juniper's 4 existing ones have been stuck ("blocked") since July, and they need a per-folder trust step.
 
 ### Search
 

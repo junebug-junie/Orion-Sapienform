@@ -91,6 +91,8 @@ class SessionRecord:
     derived_from: list[dict[str, str]] = field(default_factory=list)
     peers_in: dict[str, int] = field(default_factory=dict)
     bad_lines: int = 0
+    # True for a live session with no transcript yet (Claude writes it at the first message).
+    transcript_missing: bool = False
 
 
 def worktree_of(path: str) -> tuple[str, str, str] | None:
@@ -476,7 +478,7 @@ def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
         anchor = min(roots_of.get(key) or {m.id for m in members})
         members.sort(key=lambda s: s.first_at or "")
         newest = max(members, key=lambda s: s.last_at or "")
-        label = newest.workstream if newest.workstream != "main" else (newest.title or newest.id[:8])
+        label = newest.workstream if newest.workstream != "main" else (newest.title or f"new session {newest.id[:8]}")
         out.append({
             "id": f"galaxy:{anchor}",
             "label": _clip(label, 60),
@@ -552,15 +554,41 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
     }
 
 
+def _live_now() -> dict[str, dict[str, Any]]:
+    """Interactive sessions running right now, by id. A session that just started has no
+    prompt (and maybe no transcript) yet but still belongs on the map."""
+    try:
+        from orion.dev_universe.live import live_sessions
+        return {s["session_id"]: s for s in live_sessions()["sessions"] if s.get("kind") == "interactive"}
+    except Exception:  # noqa: BLE001 - live state is optional here; the map still builds
+        return {}
+
+
+def live_placeholder(live: dict[str, Any], now: datetime) -> SessionRecord:
+    started = live.get("started_at")
+    first = (datetime.fromtimestamp(started / 1000, timezone.utc).isoformat()
+             if isinstance(started, (int, float)) else now.isoformat())
+    rec = SessionRecord(id=live["session_id"], transcript_path="", cwd=live.get("cwd"),
+                        first_at=first, last_at=now.isoformat(), transcript_missing=True)
+    rec.workstream = pick_workstream({}, rec.cwd)
+    return rec
+
+
 def run(*, root: Path = DEFAULT_PROJECTS_ROOT, project_glob: str = DEFAULT_PROJECT_GLOB,
-        state_dir: Path = DEFAULT_STATE_DIR, window_days: float = 14.0, github: bool = True) -> dict[str, Any]:
+        state_dir: Path = DEFAULT_STATE_DIR, window_days: float = 14.0, github: bool = True,
+        live: dict[str, dict[str, Any]] | None = None) -> dict[str, Any]:
     state_dir.mkdir(parents=True, exist_ok=True)
     cache_path = state_dir / "parse-cache.json"
     cache = load_cache(cache_path)
     since = time.time() - window_days * 86400
     sessions, stats = parse_all(iter_session_files(root, project_glob, since), cache)
-    # Sessions with no typed prompt and no work are harness noise (e.g. a hook-only run).
-    sessions = [s for s in sessions if s.human_turns or s.files or s.prs]
+    # Sessions with no typed prompt and no work are harness noise (e.g. a hook-only run),
+    # unless they are running right now.
+    live = _live_now() if live is None else live
+    sessions = [s for s in sessions if s.human_turns or s.files or s.prs or s.id in live]
+    have = {s.id for s in sessions}
+    now = datetime.now(timezone.utc)
+    sessions += [live_placeholder(v, now) for k, v in live.items() if k not in have]
     tmp = cache_path.with_suffix(".tmp")
     tmp.write_text(json.dumps(cache))
     tmp.replace(cache_path)

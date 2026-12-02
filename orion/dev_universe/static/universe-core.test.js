@@ -100,3 +100,13 @@ test('context bundle uses the worktree real path when known', () => {
   const m = U.layout(s2, NOW);
   assert.match(U.contextBundle(m, ['worktree:w1']), /Worktree \/mnt\/scripts\/Orion-Sapienform\/\.worktrees\/w1 \(removed/);
 });
+
+test('mergeLive indexes live sessions and reports ones the map has not drawn yet', () => {
+  const m = U.layout(snap, NOW);
+  const r = U.mergeLive(m, { sessions: [
+    { session_id: 'a', kind: 'interactive' }, { session_id: 'new', kind: 'interactive' }, { session_id: 'bg', kind: 'background' },
+  ] });
+  assert.equal(r.bySession.size, 3);
+  assert.deepEqual(r.unknown, ['new']);
+  assert.deepEqual(U.mergeLive(m, null).unknown, []);
+});

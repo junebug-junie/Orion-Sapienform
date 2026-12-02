@@ -8,7 +8,7 @@ Design: `docs/superpowers/specs/2026-12-02-claude-prime-universe-design.md`.
 On athena, from the repo root:
 
 ```bash
-PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790
+PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 --port 8790 --allow-host athena
 ```
 
 Then open `http://100.92.216.81:8790/` from any machine on the tailnet. Use `--host 127.0.0.1` to keep it on the host only.
@@ -23,6 +23,22 @@ It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl
 - **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files.
 
 Controls: drag to orbit, scroll to zoom, and W/A/S/D/Q/E to fly (Shift for speed). Click a node to fly to it and open its panel. **Dock** adds the node to the tray. **Copy context for Claude** copies pointers you can paste into any session: transcript paths, PR and issue numbers, spec paths. **Board** flattens the map into a top-down view.
+
+## Opening a live session
+
+Live sessions pulse on the map. The session panel says **Live**, with the session's status (idle or busy).
+
+A session started with plain `claude` on athena now runs inside its own tmux server (`cc-<worktree>-<4 hex>`), so it keeps running after the SSH window closes. Its panel has an **Open this session** button, which opens a browser tab attached to that exact session. You type and it answers. Closing the tab only detaches.
+
+- Setup, once per user: `scripts/install_claude_tmux.sh`. It adds a managed block to `~/.bashrc` and writes `~/.config/orion/claude-tmux.conf`. `--uninstall` removes both. It backs up `.bashrc` first.
+- Escape hatch: `CLAUDE_NO_TMUX=1 claude`, or `command claude`. Scripted calls (`-p`, `--version`, subcommands) and shells without a terminal are never wrapped.
+- Reopening from a terminal: an SSH login says how many sessions are waiting. `claude-reopen` lists them and attaches the one you pick.
+- Sessions started before this change are live, but they cannot be opened. Their terminal is a window on another machine.
+- Claude Code background sessions (`claude --bg`) are listed but not opened.
+
+**Key.** The terminal is a real shell into a Claude session, so it is locked. Pair a browser once with `/pair?key=<key>`. The key is in `~/.orion/dev-universe/key` (mode 600), and deleting that file rotates it. Every request must carry an allowed Host header, and the terminal websocket an allowed Origin. Only `cc-*` tmux servers can be attached, never an arbitrary command.
+
+Live state comes from `claude agents --json`, joined to tmux panes by process id (`live.py`).
 
 ## Data and privacy
 
@@ -40,4 +56,5 @@ node --test orion/dev_universe/static/universe-core.test.js
 PYTHONPATH=. python orion/dev_universe/evals/run_snapshot_eval.py            # live, host only
 PUPPETEER_MODULE=services/orion-hub/node_modules/puppeteer \
   node orion/dev_universe/evals/universe_browser_smoke.cjs http://127.0.0.1:8790 /tmp   # needs serve.py running
+node orion/dev_universe/evals/terminal_browser_smoke.cjs http://<host>:8790 "$(cat ~/.orion/dev-universe/key)" <live-session-id> /tmp   # a live cc-* session
 ```

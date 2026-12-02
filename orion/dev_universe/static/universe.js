@@ -9,7 +9,7 @@ const LAYERS = [
   ['worktree', 'Worktrees'], ['pr', 'PRs'], ['spec', 'Specs'], ['issue', 'Issues filed'], ['overlap', 'Overlap threads'], ['prime', 'Prime links'],
 ];
 
-const state = { snap: null, model: null, mode: 0, modeTarget: 0, t: 0, layers: new Set(['worktree', 'pr', 'spec', 'issue', 'overlap']),
+const state = { live: null, liveIdx: new Map(), lastAutoRefresh: 0, snap: null, model: null, mode: 0, modeTarget: 0, t: 0, layers: new Set(['worktree', 'pr', 'spec', 'issue', 'overlap']),
   match: null, selected: null, docked: [], fly: null };
 
 // ---------- scene ----------
@@ -127,6 +127,7 @@ function frame(dt) {
     if (match) { if (match.has(o.node.id)) glow = 2.2; else dim = 0.18; }
     if (state.selected === o.node.id) glow = Math.max(glow, o.node.kind === 'galaxy' ? 1.5 : 2.6);
     if (state.docked.includes(o.node.id)) glow = Math.max(glow, 1.8);
+    if (o.node.kind === 'session' && state.liveIdx.has(o.node.data.id)) glow *= 1.35 + 0.35 * Math.sin(state.t * 3);
     o.sprite.scale.setScalar(o.size * 4 * glow);
     o.sprite.material.opacity = dim; o.core.material.opacity = dim; o.core.material.transparent = dim < 1;
     if (o.label) {
@@ -227,6 +228,21 @@ function linkList(ids) {
   return '<ul>' + ids.map((id) => { const o = objects.get(id); if (!o) return ''; const n = o.node;
     return '<li><a href="#" data-go="' + esc(id) + '">' + esc(kindName(n.kind) + (n.data.number ? ' #' + n.data.number : '') + ': ' + (n.label || id)) + '</a>' + (n.data.state ? ' <span class="k">' + esc(n.data.state) + '</span>' : '') + '</li>'; }).join('') + '</ul>';
 }
+function liveBlock(sessionId) {
+  const s = state.liveIdx.get(sessionId);
+  if (!state.live) return '<p class="k">Live state unknown (not loaded yet).</p>';
+  if (state.live.status !== 'ok') return '<p class="k">Live state unavailable: ' + esc(state.live.error) + '</p>';
+  if (!s) return '<p class="k">Not running now.</p>';
+  let h = '<p><span style="color:#6fd6a8">● Live</span> · ' + esc(s.status || '?') + ' · ' + esc(s.name || '') + '</p>';
+  if (s.open) {
+    if (state.live.paired) h += '<p><button id="openBtn" data-open="' + esc(s.open.tmux) + '">Open this session</button>' + (s.open.attached ? ' <span class="k">also open in ' + s.open.attached + ' other window(s)</span>' : '') + '</p>';
+    else h += '<p class="k">This browser is not paired yet, so it cannot open sessions. Open the pairing link once.</p>';
+  } else if (s.why_not) {
+    h += '<p class="k">' + esc(s.why_not) + '</p>';
+  }
+  return h;
+}
+
 function select(id) {
   state.selected = id;
   const panel = document.getElementById('panel');
@@ -245,11 +261,13 @@ function select(id) {
       if (list.length) h += '<p class="k">' + esc(kindName(kind)) + 's (' + list.length + ')</p>' + linkList(list.map((b) => b.id));
     }
   } else if (n.kind === 'session') {
-    h += '<p><span class="k">First prompt</span><br>' + esc(d.title) + '</p>';
+    h += liveBlock(d.id);
+    if (d.transcript_missing) h += '<p class="k">Just started: no transcript yet (Claude writes it at the first message).</p>';
+    else h += '<p><span class="k">First prompt</span><br>' + esc(d.title) + '</p>';
     if (d.last_prompt && d.last_prompt !== d.title) h += '<p><span class="k">Last prompt</span><br>' + esc(d.last_prompt) + '</p>';
     h += '<p><span class="k">Active</span> ' + esc(U.ago(d.first_at, now)) + ' → ' + esc(U.ago(d.last_at, now)) + ' · ' + d.human_turns + ' prompts · ' + esc(d.model || '?') + (d.cost_usd != null ? ' · $' + d.cost_usd : '') + '</p>';
     if (d.files_total > (d.files || []).length) h += '<p class="k">Showing ' + d.files.length + ' of ' + d.files_total + ' edited files</p>';
-    h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>claude --resume ' + esc(d.id) + '</code><br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code></p>';
+    h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>claude --resume ' + esc(d.id) + '</code>' + (d.transcript_path ? '<br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code>' : '') + '</p>';
     if (Object.keys(d.peers_in || {}).length) h += '<p><span class="k">Messages from other sessions</span> ' + esc(Object.entries(d.peers_in).map(([k, v]) => k + ' ×' + v).join(', ')) + '</p>';
     if (d.files && d.files.length) h += '<details><summary class="k">Files edited (' + d.files.length + ')</summary><ul>' + d.files.map((f) => '<li><code>' + esc(f) + '</code></li>').join('') + '</ul></details>';
   } else {
@@ -265,6 +283,8 @@ function select(id) {
   if (touching.length && n.kind !== 'galaxy') h += '<p class="k">Linked</p>' + linkList([...new Set(touching)].filter((t) => t !== 'prime').slice(0, 60));
   h += '<p><button id="dockBtn">' + (state.docked.includes(id) ? 'Undock' : 'Dock') + '</button></p>';
   panel.innerHTML = h; panel.style.display = 'block';
+  const ob = document.getElementById('openBtn');
+  if (ob) ob.onclick = () => window.open('/term?s=' + encodeURIComponent(ob.getAttribute('data-open')), '_blank', 'noopener');
   document.getElementById('dockBtn').onclick = () => { toggleDock(id); select(id); };
 }
 document.addEventListener('click', (ev) => {
@@ -340,9 +360,26 @@ async function load(refresh) {
   const keep = state.selected && state.model.byId.has(state.selected) ? state.selected : null;
   build(); if (q.value) runSearch(q.value); select(keep); renderDock();
   const src = snap.sources || {}, tr = src.transcripts || {}, gh = src.github || {};
-  status.innerHTML = esc(snap.sessions.length + ' sessions · ' + snap.galaxies.length + ' galaxies · built ' + U.ago(snap.built_at, Date.now()) + ' · last ' + snap.window_days + ' d') +
+  status.innerHTML = '<span id="liveCount" style="color:#6fd6a8"></span> · ' + esc(snap.sessions.length + ' sessions · ' + snap.galaxies.length + ' galaxies · built ' + U.ago(snap.built_at, Date.now()) + ' · last ' + snap.window_days + ' d') +
     '<br>' + esc('transcripts ' + (tr.files ?? '?') + ' (' + (tr.bad_lines ?? 0) + ' bad lines) · GitHub ' + gh.status + (gh.error ? ': ' + gh.error : ''));
 }
+
+async function pollLive() {
+  try {
+    const r = await fetch('/live.json');
+    state.live = await r.json();
+  } catch (err) { state.live = { status: 'unavailable', error: String(err), sessions: [] }; }
+  state.liveIdx = new Map((state.live.sessions || []).map((s) => [s.session_id, s]));
+  if (state.model) {
+    const m = U.mergeLive(state.model, state.live);
+    // A session the map has never seen just started: rebuild once, at most every 30 s.
+    if (m.unknown.length && Date.now() - state.lastAutoRefresh > 30000) { state.lastAutoRefresh = Date.now(); load(true); }
+    else if (state.selected && state.selected.startsWith('session:') && !document.getElementById('panel').matches(':hover')) select(state.selected);
+  }
+  const n = (state.live.sessions || []).filter((s) => s.kind === 'interactive').length;
+  const el = document.getElementById('liveCount'); if (el) el.textContent = n + ' live';
+}
+setInterval(pollLive, 5000); pollLive();
 
 let last = performance.now();
 function loop(now) { const dt = Math.min(0.1, (now - last) / 1000); last = now; if (state.model) frame(dt); else renderer.render(scene, camera); requestAnimationFrame(loop); }

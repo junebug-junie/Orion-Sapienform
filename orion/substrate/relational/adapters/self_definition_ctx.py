@@ -45,87 +45,92 @@ def strip_self_definition_lines(lines) -> list[str]:
     return [str(line) for line in (lines or []) if not str(line).startswith(SELF_DEFINITION_MARKER)]
 
 
-# Pinned lived answers ride on the same key, one line each. The marker starts
-# with SELF_DEFINITION_MARKER on purpose: the identity_yaml adapter's strip
-# keeps them out of the authored snapshot too.
+# Until PR #4138's successor (lived gists, 2026-12-02 spec), pinned lived answers rode on
+# `orion_identity_summary` as lines starting with this marker. Nothing writes them there now;
+# `apply_lived_self_to_ctx` still strips any such line, so an old cached list cannot linger.
 LIVED_MARKER_PREFIX = "In my own words (lived /"
-# Total characters all lived lines may take in the prompt. 7 pinned answers
-# live (seed YAML, 2026-12-02), each fitted by Orion to ~1150-1200 chars, so
-# whole answers would need ~8.7k. 5600 gives each ~800 (about 2/3 of an
-# answer, cut at a sentence end) for ~1.4k tokens on a motor prompt whose
-# median is ~31k chars. The old 800 total fit one answer (issue #4119).
-LIVED_ANSWERS_CHAR_BUDGET = 5600
-# Below this many characters of answer per line, drop the last pinned
-# answers instead of showing every one as a stub.
-LIVED_ANSWER_MIN_CHARS = 240
+
+# The lived block in WHO YOU ARE and in the stance prompt (spec
+# docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md, section 5).
+LIVED_GISTS_HEADER = "What I found when I asked myself (pinned lived questions; my own short versions):"
+LIVED_FULL_HEADER = "In full, because this turn touches it"
 
 
 def _lived_slug(question_id: str) -> str:
     return question_id.split(".", 1)[1] if "." in question_id else question_id
 
 
-def _lived_stamp(answer: dict) -> str:
-    """", v13, 2026-11-29" from the row's version and date, like the self-definition's
-    stamp, so a changed answer reads as changed. Empty when the row carries neither."""
-    parts: list[str] = []
-    version = answer.get("version")
-    if isinstance(version, int) and not isinstance(version, bool):
-        parts.append(f"v{version}")
-    created = str(answer.get("created_at") or "")[:10]
-    if len(created) == 10 and created[4] == "-" and created[7] == "-":
-        parts.append(created)
-    return "".join(f", {p}" for p in parts)
+def _field(item: Any, name: str) -> Any:
+    if isinstance(item, dict):
+        return item.get(name)
+    return getattr(item, name, None)
 
 
-def lived_answer_lines(
-    answers,
-    budget: int = LIVED_ANSWERS_CHAR_BUDGET,
-    min_chars: int = LIVED_ANSWER_MIN_CHARS,
-) -> list[str]:
-    """One prompt line per lived answer, in the order given, sharing ``budget``.
+def _day(raw: Any) -> str:
+    """"2026-11-29" from an ISO timestamp or date, or "" when it is not one."""
+    text = str(raw or "")[:10]
+    return text if len(text) == 10 and text[4] == "-" and text[7] == "-" else ""
 
-    The felt-state reader returns answers in seed-YAML pinned order, so that
-    order is kept. Each answer gets a fair share: short answers take only what
-    they need and the rest is split among the longer ones. An answer over its
-    share is cut at a sentence end (``fit_to_budget``) and marked with "…".
-    If the share would leave fewer than ``min_chars`` of answer per line, the
-    last answers in order are left out."""
-    from orion.text_fit import fit_to_budget
+
+def lived_gists_from_answers(answers) -> tuple[list[dict[str, Any]], dict[str, list[str]]]:
+    """The reader's answer dicts -> ``(gists, states)``.
+
+    ``gists``: ``{"question_id", "gist", "written_at"}`` for each answer whose gist is current, in
+    the order given (the reader's seed-YAML order). ``written_at`` is the date of the answer the
+    gist belongs to. ``states``: question ids whose gist is ``missing``, ``stale`` or ``retired``.
+    The voice question is skipped: its answer renders whole as the voice note (#4096). An answer
+    with no ``gist_state`` (an old cached reader payload, or a stored eval brief) counts as
+    ``missing``; code never makes a gist out of an answer."""
     from orion.curiosity.self_question_pool import is_voice_question
 
-    min_chars = max(1, int(min_chars))
-
-    items: list[tuple[str, str]] = []
+    gists: list[dict[str, Any]] = []
+    states: dict[str, list[str]] = {"missing": [], "stale": [], "retired": []}
     for answer in answers or []:
         if not isinstance(answer, dict):
             continue
-        # Second guard for the voice note, which renders whole in WHO YOU ARE. The reader is not
-        # the only source of this list: a caller that sets ctx["orion_lived_answers"] itself makes
-        # apply_lived_self_to_ctx skip the reader, and model replay renders stored
-        # brief.lived_answers. Neither is filtered by the pinned set, so the guard lives here too.
-        if is_voice_question(str(answer.get("question_id") or "")):
+        qid = str(answer.get("question_id") or "").strip()
+        if not qid or is_voice_question(qid):
             continue
-        content = str(answer.get("content") or "").strip().replace("\n", " ")
-        if not content:
+        gist = str(answer.get("gist") or "").strip()
+        state = str(answer.get("gist_state") or "")
+        if state == "current" and gist:
+            gists.append({"question_id": qid, "gist": gist, "written_at": answer.get("created_at")})
+        elif state in ("stale", "retired"):
+            states[state].append(qid)
+        else:
+            states["missing"].append(qid)
+    return gists, states
+
+
+def lived_gist_lines(gists, full: Any = None) -> list[str]:
+    """THE lived-block renderer: the WHO YOU ARE prefix, the stance prompt and the model-replay
+    eval all call this, so the three cannot drift.
+
+    One line per gist, in the order given, never cut: a gist is Orion's own short version and the
+    producer already refused any outside 30-200 characters. Then, when ``full`` is given, the one
+    full answer this turn touches. The voice question is skipped in both (its note renders whole,
+    #4096). Empty when there is nothing to show. ``gists`` items and ``full`` may be dicts or
+    ``LivedGistV1`` / ``LivedFullAnswerV1``."""
+    from orion.curiosity.self_question_pool import is_voice_question
+
+    body: list[str] = []
+    for item in gists or []:
+        qid = str(_field(item, "question_id") or "").strip()
+        if not qid or is_voice_question(qid):
             continue
-        slug = _lived_slug(str(answer.get("question_id") or ""))
-        items.append((f"{LIVED_MARKER_PREFIX} {slug}{_lived_stamp(answer)}): ", content))
-    while items and budget // len(items) - max(len(p) for p, _ in items) < min_chars:
-        items.pop()
-    if not items:
-        return []
-    # Water-fill: the smallest needs are met in full first.
-    needs = [len(p) + len(c) for p, c in items]
-    alloc = [0] * len(items)
-    remaining = budget
-    for k, idx in enumerate(sorted(range(len(items)), key=needs.__getitem__)):
-        alloc[idx] = min(needs[idx], remaining // (len(items) - k))
-        remaining -= alloc[idx]
-    lines: list[str] = []
-    for (prefix, content), room in zip(items, alloc):
-        text = fit_to_budget(content, room - len(prefix))
-        if text:
-            lines.append(prefix + text)
+        text = " ".join(str(_field(item, "gist") or "").split())
+        if not text:
+            continue
+        day = _day(_field(item, "written_at"))
+        body.append(f"- {_lived_slug(qid)}{f' ({day})' if day else ''}: {text}")
+    lines = [LIVED_GISTS_HEADER, *body] if body else []
+    if full is not None:
+        qid = str(_field(full, "question_id") or "").strip()
+        text = str(_field(full, "text") or "").strip()
+        if qid and text and not is_voice_question(qid):
+            day = _day(_field(full, "written_at"))
+            lines.append(f"{LIVED_FULL_HEADER} (lived / {_lived_slug(qid)}{f', answer of {day}' if day else ''}):")
+            lines.append(text)
     return lines
 
 

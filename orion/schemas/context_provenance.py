@@ -67,6 +67,19 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "Latest self:definition row from self_concept_history (Orion's own words, written "
             "during a self-inquiry curiosity run); hydrated by the felt-state reader.",
         ),
+        _entry(
+            "orion_lived_gists",
+            "live_runtime_projection",
+            "Orion's own short versions of the pinned lived answers (self:lived_gist:<qid> rows in "
+            "self_concept_history, paired to the current self:lived:<qid> answer by the felt-state "
+            "reader); set by cortex-exec apply_lived_self_to_ctx, rendered in WHO YOU ARE.",
+        ),
+        _entry(
+            "orion_lived_full",
+            "live_runtime_projection",
+            "The one full pinned lived answer a Juniper turn touches (relevance pick in cortex-exec); "
+            "rendered in WHO YOU ARE under the gists.",
+        ),
         _entry("juniper_relationship_summary", "static_identity_config", "Relationship summary lines."),
         _entry(
             "orion_core_page_juniper",
@@ -251,6 +264,8 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
 # the six meaningful kinds above.
 PLUMBING_KEYS: frozenset[str] = frozenset(
     {
+        # Lived-lane trace: question ids, counts and a reason, never text (capsule provenance["lived"]).
+        "orion_lived_trace",
         "metadata",
         "lane",
         "user_id",

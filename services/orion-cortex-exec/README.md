@@ -355,6 +355,24 @@ If `self_state` is absent, stale, or fails to parse, metacog-lane scoring falls 
 
 **Tests:** `tests/test_situation_provider.py` (mocks `urlopen`; covers live-model-reported, gateway-unreachable degrade, route-missing-from-response degrade, disabled-by-default, and TTL caching).
 
+### Pinned lived answers: Orion's gists in WHO YOU ARE
+
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md` (#4136).
+
+1. Identity inject runs `apply_lived_self_to_ctx` (`app/chat_stance.py`). It hydrates
+   `orion_lived_answers` (the felt-state reader pairs each answer with its newest gist row,
+   `self:lived_gist:<qid>`) and sets `ctx["orion_lived_gists"]` (current gists, seed order) and
+   `ctx["orion_lived_trace"]`. No lived text goes on `orion_identity_summary` any more.
+2. `build_chat_stance_inputs` adds `lived_gists` (rendered lines); `stance_react.j2` shows them as
+   their own block. The stance step never sees a full answer.
+3. `build_grounding_capsule` (`app/grounding_capsule.py`) fills `lived_gists`, `lived_full` (from
+   `ctx["orion_lived_full"]`, set by the relevance pick in build patch 3) and
+   `provenance["lived"]`. The harness prefix renders the block after the self-definition and
+   page:origin (`lived_gist_lines`, `orion/substrate/relational/adapters/self_definition_ctx.py`).
+4. One log line per turn: `lived_answers_turn corr= hydrated= gists= gist_missing= ... full=
+   score= threshold= reason=`. Hub writes the same trace into the motor_boot cockpit hop
+   (`summary["lived"]`). Post-deploy check: `scripts/check_lived_lines_in_motor_prompt.sql`.
+
 ### LLM lane selection, and who yields (ROADMAP A3)
 
 Two orthogonal things decide where a step's LLM call goes, and they are easy to confuse:

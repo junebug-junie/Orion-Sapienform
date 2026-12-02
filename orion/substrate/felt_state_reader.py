@@ -245,6 +245,28 @@ def _pinned_lived_concept_ids() -> tuple[str, ...]:
         return ()
 
 
+def _lived_question_texts() -> dict[str, str]:
+    """question_id -> the seed YAML question text, or {} when the seed cannot load."""
+    try:
+        from orion.curiosity.self_question_pool import load_seed_questions
+
+        return {q.question_id: q.text for q in load_seed_questions()}
+    except Exception:
+        logger.debug("lived question texts unavailable", exc_info=True)
+        return {}
+
+
+def _row_recency(row: Any) -> tuple[float, int]:
+    """Sort key, newest last: created_at then version. A row without a time sorts oldest."""
+    ts = row.get("created_at")
+    if isinstance(ts, datetime):
+        stamp = (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).timestamp()
+    else:
+        stamp = float("-inf")
+    version = row.get("version")
+    return stamp, version if isinstance(version, int) and not isinstance(version, bool) else 0
+
+
 @functools.lru_cache(maxsize=None)
 def _shared_engine(database_url: str) -> Any:
     """One pool per database URL for every reader in the process.
@@ -266,30 +288,48 @@ class SubstrateFeltStateReader:
         self._lived_read_failed_at: float | None = None
 
     def _fetch_lived_answers(self) -> list[dict[str, Any]] | None:
-        """Latest row per pinned lived concept_id, or None when nothing to serve."""
+        """Latest row per pinned lived concept_id, each paired with its gist, or None when nothing
+        to serve.
+
+        One query reads the answer lineages and the gist lineages (``self:lived_gist:<qid>``) by an
+        exact ``IN`` list, never ``LIKE``. Each answer dict carries ``entry_id``, ``question_text``
+        (seed YAML), ``gist`` ("" unless current), ``gist_state`` and ``gist_entry_id``; the gist
+        pairing is ``current_gist`` (orion/curiosity/self_inquiry.py): only the newest gist row
+        counts, and only when it names this answer's entry id. Seed-YAML order."""
         if self._engine is None:
             return None
         concept_ids = _pinned_lived_concept_ids()
         if not concept_ids:
             return None
-        placeholders = ", ".join(f":cid{i}" for i in range(len(concept_ids)))
-        params = {f"cid{i}": cid for i, cid in enumerate(concept_ids)}
+        from orion.curiosity.self_inquiry import GIST_STATE_CURRENT, current_gist, lived_gist_concept_id
+
+        qid_by_concept = {cid: cid.removeprefix("self:lived:") for cid in concept_ids}
+        gist_concept_by_qid = {qid: lived_gist_concept_id(qid) for qid in qid_by_concept.values()}
+        all_ids = list(concept_ids) + list(gist_concept_by_qid.values())
+        placeholders = ", ".join(f":cid{i}" for i in range(len(all_ids)))
+        params = {f"cid{i}": cid for i, cid in enumerate(all_ids)}
         query = text(
-            "SELECT concept_id, content, evidence_refs, created_at, version "
+            "SELECT concept_id, entry_id, content, evidence_refs, created_at, version "
             "FROM self_concept_history "
             f"WHERE concept_id IN ({placeholders}) "
             "AND produced_by = 'curiosity_self_inquiry' "
-            "ORDER BY concept_id, created_at DESC"
+            "ORDER BY concept_id, created_at DESC, version DESC"
         )
         with self._engine.connect() as conn:
             rows = conn.execute(query, params).mappings().all()
         if not rows:
             return None
+        gist_rows: dict[str, list[Any]] = {cid: [] for cid in gist_concept_by_qid.values()}
         latest_by_concept: dict[str, dict[str, Any]] = {}
         now = datetime.now(timezone.utc)
         for row in rows:
             concept_id = str(row.get("concept_id") or "")
-            if not concept_id or concept_id in latest_by_concept:
+            if concept_id in gist_rows:
+                # A plain dict: the pairing helpers read refs off a dict (a SQLAlchemy RowMapping is
+                # not one, and attribute access on it finds nothing).
+                gist_rows[concept_id].append(dict(row))
+                continue
+            if concept_id not in qid_by_concept or concept_id in latest_by_concept:
                 continue
             ts = row.get("created_at")
             if ts is None:
@@ -299,12 +339,13 @@ class SubstrateFeltStateReader:
             age = (now - ts).total_seconds()
             if age > _LIVED_ANSWERS_MAX_AGE_SEC:
                 continue
-            question_id = concept_id.removeprefix("self:lived:")
+            question_id = qid_by_concept[concept_id]
             evidence = row.get("evidence_refs")
             if not isinstance(evidence, list):
                 evidence = []
             latest_by_concept[concept_id] = {
                 "question_id": question_id,
+                "entry_id": str(row.get("entry_id") or ""),
                 "content": str(row.get("content") or ""),
                 "evidence_refs": [str(v) for v in evidence],
                 "created_at": ts.isoformat(),
@@ -312,6 +353,16 @@ class SubstrateFeltStateReader:
             }
         if not latest_by_concept:
             return None
+        texts = _lived_question_texts()
+        for answer in latest_by_concept.values():
+            qid = answer["question_id"]
+            lineage = sorted(gist_rows[gist_concept_by_qid[qid]], key=_row_recency, reverse=True)
+            state, newest = current_gist(answer["entry_id"], lineage)
+            current = state == GIST_STATE_CURRENT
+            answer["question_text"] = texts.get(qid, "")
+            answer["gist"] = str(newest.get("content") or "").strip() if current else ""
+            answer["gist_state"] = state
+            answer["gist_entry_id"] = str(newest.get("entry_id") or "") if current else ""
         return [latest_by_concept[cid] for cid in concept_ids if cid in latest_by_concept]
 
     def _hydrate_lived_answers(self, ctx: dict) -> None:

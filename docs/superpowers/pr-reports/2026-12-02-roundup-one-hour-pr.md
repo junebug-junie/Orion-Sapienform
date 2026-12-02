@@ -1,0 +1,84 @@
+## Summary
+
+- Orion gets up to one hour of working time per PR review attempt, as Juniper asked on 2026-12-01.
+- `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` goes from 1800 to 4320. That is 60 minutes of tool loop, plus about 6 minutes of warm-up, the 330 s write-up reserve, and 30 s grace.
+- `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` goes from 10800 to 18000, so three 72-minute attempts still fit in one round.
+- This is config only. #4141 (merged and deployed 2026-12-02 08:06 UTC) made every consumer accept it first. Follow-up from #4182.
+
+## Outcome moved
+
+Before this change, a review that ran past 24 minutes of work was cut short. With this change, Orion can work up to 60 minutes before writing up.
+
+## Current architecture
+
+Hub's round-up loop submits a durable run per round. Each attempt's turn budget comes from `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC`. The brief allows up to 7200 s since #4141.
+
+## Architecture touched
+
+orion-hub config only, plus a comment in orion-durable-runs.
+
+## Files changed
+
+- `services/orion-hub/.env_example`, `app/settings.py`, `docker-compose.yml`, `README.md`: the new values 4320 and 18000.
+- `services/orion-durable-runs/app/run_acts.py`: a stale comment about attempt length (review finding).
+
+## Schema / bus / API changes
+
+- Added: none
+- Removed: none
+- Renamed: none
+- Behavior changed: round-up attempts can run up to 72 minutes.
+- Compatibility notes: needs the 7200 s brief cap from #4141, which is now live. If Hub is rolled back to before #4141, every round fails at brief validation, and that failure is logged.
+
+## Env/config changes
+
+- Added keys: none
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: yes
+- local `.env` synced: `sync_local_env_from_example.py --force-keys HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC,HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC orion-hub`. Backup at `~/.orion/env-backups/orion-hub.env.20261202T080800Z`. `--check` ok.
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+cd services/orion-hub && pytest -q tests/test_session_roundup_loop.py  -> 76 passed, 54 skipped (the Postgres variants run in CI)
+```
+
+## Evals run
+
+```text
+None. Round-ups have no eval harness. Live proof is tracked in #4133.
+```
+
+## Docker/build/smoke checks
+
+```text
+None run. Config only. Hub picks the values up when it restarts.
+```
+
+## Review findings fixed
+
+- Finding: the comment in `run_acts.py` still said "3 attempts x 1800 s fits in 6000 s".
+  - Fix: the comment now says 3 x 4320 s = 12960 s. The 21600 s horizon stays above the 18000 s deadline.
+  - Evidence: the subagent review found no functional problems. It checked the schema cap (7200), the durable-runs attempt timer, the harness RPC waits (8300 and 8940 s), the reserve math (exactly 3600 s of tool loop), and the recon overdue bound (18000 + 1800).
+
+## Restart required
+
+```bash
+scripts/safe_docker_build.sh orion-hub up -d   # from the primary main checkout after merge (the post-pull rebuild does this)
+```
+
+## Risks / concerns
+
+- Severity: medium
+- Concern: three rounds at once can now hold agent seats for up to 72 minutes each, so Orion's curiosity and memory work waits longer.
+- Mitigation: `scripts/session_roundup_recon.py seats`, with the before/after comparison in #4142. To roll back, set the two keys back to 1800 and 10800.
+
+Issues: closes #4182 once deployed.
+
+## PR link
+
+(this PR)
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)

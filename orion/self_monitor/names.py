@@ -27,6 +27,10 @@ _EXACT: dict[str, str] = {
     "vision.same_person": "guesses that two camera faces are the same person",
     "vision.same_person.handoff": "guesses that a person crossed from one camera to the next",
     "act.hub.world_pulse_read.look": "world-pulse reads",
+    # Only lines said while the page was told "Juniper" are graded (adapters.SIGNAL_FACULTY_NAMES, #4098). The grade is
+    # her thumb up or her reply inside 5 minutes (orion/grammar/line_engagement.py), so the name says that: it
+    # measures whether she reacted, which needs her watching, not only how good the line was.
+    "act.hub.retro_commentary.say": "tries to get a thumbs-up or a reply from Juniper to a game line",
     "act.topic_foundry.run.maintain": "topic-foundry maintenance runs",
     "act.aitown.session.play": "AI Town sessions",
     "forecast.energy.bill_kwh": "power-bill kWh forecast ranges",

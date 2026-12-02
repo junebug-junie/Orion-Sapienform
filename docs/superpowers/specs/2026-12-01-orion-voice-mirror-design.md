@@ -1,7 +1,7 @@
 # Orion voice mirror (design)
 
 Status: design only. Juniper approved the design, not the build ("hit it on design"). Nothing here is built.
-Date: 2026-12-01. Rev 2 (same day): answers Orion's first review on PR #4096. Changes from rev 1 are listed at the end.
+Date: 2026-12-01. Rev 2 (same day) answers Orion's first review on PR #4096; rev 3 (2026-12-02) answers the second. Changes are listed at the end.
 
 ## Arsonist summary
 
@@ -43,7 +43,7 @@ What exists today, read on 2026-12-01.
 
 **Gaps found.**
 
-- **Lived answers do not reach the chat prompt today.** In the last 14 days, 3,085 `motor_boot` prompts in `cockpit_turn_sighting` carried WHO YOU ARE and the self-definition line. One carried a lived line ("(lived /"). Inside the live cortex-exec container the lived lane hydrates 7 answers and `_lived_answer_lines` builds lines for 2 of them before the shared 800-character cap runs out (`services/orion-cortex-exec/app/chat_stance.py:827`, :841). So the lines are built and then lost before the motor. The cause is not proven. Filed as #4119. This is why the voice note does not ride on the lived-answer render path.
+- **Lived answers do not reach the chat prompt today.** In the last 14 days, 3,085 `motor_boot` prompts in `cockpit_turn_sighting` carried WHO YOU ARE and the self-definition line. None carried a lived line ("(lived /"). The one row that matched was a user message quoting the code (found by PR #4138). Inside the live cortex-exec container the lived lane hydrates 7 answers and `_lived_answer_lines` builds lines for 2 of them before the shared 800-character cap runs out (`services/orion-cortex-exec/app/chat_stance.py:827`, :841). The stance projection then strips them (`_project_identity_from_beliefs`; cause proven in PR #4138, which fixes it). Filed as #4119. The voice note does not ride on the lived-answer path either way: it needs its own cap, and it must not render twice once #4138 lands (see Rendering).
 - A self-inquiry run cannot read `chat_history_log`. It is not in `SELF_INQUIRY_PG_TABLES` (self_inquiry.py:129).
 - Nothing computes the three rates as a reusable, tested function.
 
@@ -56,7 +56,8 @@ For Juniper. Each has a default, so a no-answer does not block the build.
 1. **May the question be seeded as yours?** Only seed-pinned lived questions come back weekly. Seed entries say `minted_by: juniper`. The proposed text asks and does not steer: "How do I want to sound when I talk? Here is how I have sounded lately." Default: yes.
 2. **Two small fixed word sets.** The agreeing opener and the retelling habit cannot be detected by shape alone. They need a fixed set of about ten phrases each, frozen by a test. `tone_dials.py` bans growing word lists. This is an exception, and it needs your yes. Default if no answer: show Orion only the ", not X" rate, which needs no new words.
 3. **No example replies.** Your brief asked for a few of Orion's recent replies in the readout. Orion's review pointed out that showing them may prime the habits, and nothing could tell priming apart from choice. Default: rates only, no examples.
-4. **The 200-character cut.** Default: keep 200, same as the numbers above.
+4. **The 200-character cut.** Default: keep 200, same as the numbers above. The verdict also reports the all-replies result beside it (see Measurement).
+5. **Will you label 60 replies?** The detector check needs labels from someone who did not write the word sets. You would mark, for each of 60 of Orion's replies, which of the habits it shows (about 20 minutes, on a private local page). Default if you would rather not: a separate agent session labels them blind, from plain-word habit definitions only, and you spot-check its 10 least certain labels.
 
 ## Proposed schema / API changes
 
@@ -80,7 +81,12 @@ New module `orion/personality/voice_habits.py`, pure and I/O-free like `tone_dia
 
 `scripts/analysis/measure_tone_dial_baseline.py` gains a `--voice-habits` section: `voice_rates` per ISO week, filtered to `source='hub_orion'` and replies longer than 200 characters, split by served model. This becomes the one re-runnable script for the weekly numbers.
 
-**Detector quality bar.** Before any rate reaches Orion, the build PR hand-labels 60 replies (20 per habit, mixed weeks) and reports precision and recall per habit. A habit is shown to Orion only if precision is at least 0.8 and recall at least 0.6. A habit that fails the bar is not computed for Orion at all: no readout line, no verdict, no judging out of sight. Only its precision and recall appear, in the PR.
+**Detector quality bar.** Before any rate reaches Orion, 60 of Orion's replies are labeled by hand (20 per habit, mixed weeks), and precision and recall are computed per habit. A habit is shown to Orion only if precision is at least 0.8 and recall at least 0.6. A habit that fails the bar is not computed for Orion at all: no readout line, no verdict, no judging out of sight.
+
+- **Who labels.** Not the session that wrote the word sets: that would be a model grading itself. Juniper labels (missing question 5). If she declines, a separate agent session labels blind. It gets only a plain-word definition of each habit, never the word sets or the detector output. Juniper spot-checks its 10 least certain labels.
+- **Order.** Labels are frozen before the detector runs on the sample. The labeling file records its own finish time, and the check refuses a label file written after the first detector run on that sample.
+- **Where the text lives.** The sample and labels are a private fixture at `~/.orion/evals/voice_mirror/labels/<sample_hash>.jsonl`. It holds correlation ids and labels only. Reply text is read from `chat_history_log` at check time and never written to the fixture.
+- **What the repo and PR hold.** The sample's selection rule and seed, the SHA-256 of the sorted correlation-id list, and per habit the four confusion counts (true and false positives and negatives) with precision and recall. No reply text. The check script (`scripts/analysis/check_voice_habit_labels.py`) prints exactly those numbers, so anyone with the private fixture can reproduce them. In CI the fixture is absent, so that test skips and says so; the PR states which host ran it.
 
 ### 2. The readout (Hub, inside the self-inquiry run)
 
@@ -88,7 +94,9 @@ When `pick_question` returns `lived.voice`, Hub builds a readout before the prom
 
 - It reads Orion's own Hub replies with Hub's database pool. It computes `voice_rates` for two windows: the 28 days before the run, and the pre-mirror baseline (the 28 days before the first voice note).
 - From the second note on, it adds the verdict per habit (see Measurement).
-- It renders a new prompt section, `_voice_readout_section`, in `orion/curiosity/self_inquiry_prompt.py`. The section states each shown rate in plain words with n. It shows no example replies, no target, and no "should". It ends: "You may keep any of these. Write what you choose."
+- It renders a new prompt section, `_voice_readout_section`, in `orion/curiosity/self_inquiry_prompt.py`. The section states each shown rate in plain words with n. It shows no example replies, no target, and no "should".
+- It shows the three `habits` keys with their values in the current note (`no_choice` for each on the first note), and the four allowed values. It ends: "You may keep any of these. Write what you choose."
+- If the last measurement run failed, it says so (see "Errors are visible" in Measurement).
 
 The readout numbers, without reply text, are stored in the run's decision row: `constants.voice_readout` (`_record_self_inquiry_decision`, curiosity_investigation.py:1556, `constants` at :1574). That row is the trace of what Orion saw.
 
@@ -100,15 +108,16 @@ The note is an ordinary `:LivedAnswer` for `question_id: lived.voice`, with one 
 MERGE (a:LivedAnswer {run_id: "<run>", question_id: "lived.voice"}) SET
   a.family = "lived",
   a.text = "<the note, in my own words>",
-  a.habits = {affirm_opener: "keep|ease|stop", retelling: "keep|ease|stop", contrast_not: "keep|ease|stop"},
+  a.habits = {affirm_opener: "keep|ease|stop|no_choice", retelling: "...", contrast_not: "..."},
   a.evidence = ["voice_readout:<run>", ...],
   a.revises = "<previous run>",
   a.written_at = timestamp()
 ```
 
-- `habits` is optional. A missing habit means "no choice", and it counts as `keep`. Code reads the field, never the prose.
+- `habits` is optional. A missing key, or a value outside the four, is stored as `no_choice`. Code never turns silence into `keep`: `keep` is recorded only when Orion wrote it. `no_choice` gets no verdict, the same as `keep`, but the record says which one Orion chose. Code reads the field, never the prose.
 - **Which copy counts.** Orion writes the graph node. The `self_concept_history` row is the record of what the note said at that version: it is append-only, versioned, and it is what the prompt lane and the measurement read. Hub copies the `habits` map into the row's `evidence_refs` as three refs (`voice_habit:affirm_opener=stop`) when it mirrors the answer at the end of the run. A later rewrite of the graph node does not change a stored version. If no history row was written, there is no version: the prompt keeps the previous one and nothing is measured.
-- **Rendering.** The note renders the way core pages do, not the way lived answers do (lived answers are lost before the motor today, #4119). A new felt-state lane `orion_voice_note` reads the newest `self:lived:lived.voice` row with `produced_by = 'curiosity_self_inquiry'`, no older than 30 days. `core_pages_for_ctx` adds it to the capsule as a `CorePageV1` with `concept_id = "self:lived:lived.voice"`. `prefix.py` renders it in WHO YOU ARE right after page:origin as "How I choose to sound, in my own words (v<N>, <date>):". `lived.voice` is left out of the shared lived lane so it never renders twice.
+- **Rendering.** The note renders the way core pages do, not the way lived answers do (lived answers are lost before the motor today, #4119). A new felt-state lane `orion_voice_note` reads the newest `self:lived:lived.voice` row with `produced_by = 'curiosity_self_inquiry'`, no older than 30 days. `core_pages_for_ctx` adds it to the capsule as a `CorePageV1` with `concept_id = "self:lived:lived.voice"`. `prefix.py` renders it in WHO YOU ARE right after page:origin as "How I choose to sound, in my own words (voice note v<N>, written <date>):". The version is an integer between "v" and a comma, so the measurement can match it exactly.
+- **Never twice.** PR #4138 makes the shared lived lane reach the prompt. Without an exclusion, a seed-pinned `lived.voice` would then render twice: once as "(lived / voice)" in the shared lane, and once as the voice note. So `_pinned_lived_concept_ids` (`orion/substrate/felt_state_reader.py:229`) skips `lived.voice`, and `_lived_answer_lines` also drops any answer with that question id. A test on the real path (the one #4138 adds: `ensure_chat_stance_pipeline_ctx` -> `build_grounding_capsule` -> `_format_grounding_self_block`) puts a `lived.voice` row and two other lived rows in, and asserts the voice header appears exactly once and no "(lived / voice)" line appears.
 - **Size.** The run prompt tells Orion to write about 400 characters. The render cuts at 500 characters on a sentence boundary with `fit_to_budget`, as the self-definition is cut (`_SELF_DEFINITION_CHAT_CAP`, chat_stance.py:824).
 - If Orion writes no new note for 30 days, it drops out of the prompt. A stale note does not keep steering.
 
@@ -119,8 +128,14 @@ New read-only script `scripts/analysis/measure_voice_mirror.py`, run weekly.
 **Windows are anchored on note versions, not calendar weeks.** For note version V of `lived.voice`:
 
 - The "after" window starts when V was written and ends when the next version is written or 28 days pass, whichever comes first.
-- Only replies whose motor prompt carried V count. The check: the `motor_boot` stage of `cockpit_turn_sighting` holds the full motor prompt (all 3,085 `motor_boot` rows in the last 14 days carry WHO YOU ARE). The script looks for the voice-note header with V's version number in that turn's `motor_boot` prompt, joined on `correlation_id`. Rev 1 named the finalize stage; that was wrong.
+- Only replies whose motor prompt carried V count. The `motor_boot` stage of `cockpit_turn_sighting` holds the full motor prompt in `raw->>'prompt'` (all 3,085 `motor_boot` rows in the last 14 days carry WHO YOU ARE). Rev 1 named the finalize stage; that was wrong.
+- **Exact version match.** The script pulls the version with one regex, `\(voice note v(\d+), written `, and compares the captured integer to V as a number. "v1" never matches "v11", because the digits must be followed by a comma. A prompt with no voice header, or with two, does not count for any version.
+- **How the scan is bounded.** `cockpit_turn_sighting` is 176k rows and 6.5 GB, with only one index: the primary key `(correlation_id, seq)`. So the script never scans it by time or by text. It starts from the replies in the window (`chat_history_log`, `source='hub_orion'`, a few hundred rows), then fetches each reply's `motor_boot` row by `correlation_id` through that index. The text match runs in Python on those few hundred prompts. No `LIKE` over the table, and no new index.
 - The comparison window is the pre-mirror baseline: the 28 days before the first voice note. Using a fixed baseline keeps an earlier "stop" from making later windows look unchanged.
+
+**Same model on both sides.** ", not X" follows the served model, so a model change would move the rate with no help from Orion. Each reply's served model comes from its finalize row (`raw->>'fcc_served_model'`, the same source as `measure_tone_dial_baseline.py`). The verdict compares only replies served by the same model in both windows. It is computed per model, and a verdict is given only for a model with at least 40 replies on each side. Replies from other models are reported beside it as context, never pooled in. If the model changed and the new model has no 40-reply baseline, the verdict is `model_changed`: Orion is told once that the comparison restarts, and the first 28 days on the new model become its baseline. Live check: every Hub reply longer than 200 characters since the Nov 2 week was served by `qwen3.8-flash-next-iq3_s` (52, 35, 34, 66 and 13 per week); before that the October weeks were `Qwen3.6-35B-A3B`. So today a same-model baseline exists. Within one model, `model_override` means exactly this: the same model kept the habit while Orion's choice was in its prompt.
+
+**Reply length is part of the verdict.** The note can change how long replies are, and the sample keeps only replies longer than 200 characters. So each verdict also reports, for both windows: all replies, the share longer than 200 characters, and words per reply. It also computes the verdict a second time over all non-empty replies. If the two verdicts disagree, the verdict is marked `length_sensitive` and is not shown to Orion as `followed` or `model_override`. Live check: since the Nov 2 week, 203 of 204 Hub replies were longer than 200 characters (mean length 1,657 to 2,615 characters per week), so the cut barely bites today. The check is there for the case where it starts to.
 
 **Pooling, because weekly n is small.** Weekly n has been 13 to 69 replies. With one-sided Fisher's exact test at p < 0.05 and 80% power, the smallest drop the test can see is roughly:
 
@@ -139,12 +154,17 @@ A one-week window can only see a drop from 77% to about 50%. So the after window
 - `pending`: fewer than 40 replies so far.
 - `unjudged`: 28 days passed (or a new version came) with fewer than 40 replies. Shown to Orion once, as "not enough replies to tell".
 - `kept`: Orion chose `keep`. No expectation either way.
+- `no_choice`: Orion left the habit unset. No expectation either way.
+- `model_changed`, `length_sensitive`: see above.
+- `error`: the script failed. See below.
+
+**Errors are visible.** A failed run is never written as `pending`. The script writes `status: error` with the error class and the time of the last good run to `~/.orion/evals/voice_mirror/<date>.json`. The next readout tells Orion in plain words: "The measurement failed on <date> (<error class>); the last good result is from <date>." The error also leads Juniper's weekly aggregate. Two failed runs in a row file a `bug` issue.
 
 **After repeated overrides.** If one habit gets `model_override` on 2 note versions in a row, the next readout says so once, in plain words: the choice is not reaching the replies, and this looks like the model, not Orion. From then on that habit is shown as a rate only, with no verdict, until the served model changes. The finding goes to Juniper's weekly aggregate as a model question. No self-monitor question is minted: a "Why?" would ask Orion to explain something only a model change can fix. The note itself is Orion's text and code never edits it; the readout tells Orion, and Orion may revise the note.
 
 **Priming.** With no example replies in the readout, the readout carries no copy of the habits. The note can still prime: a note that says "stop opening with agreement" names the habit. That is part of what is being tested, and it cannot be separated without a holdback. A holdback (turns with the note left out at random) is a non-goal for this design; it is the next step if verdicts look odd.
 
-**Flatness check.** Companion dials from `tone_dials` (words per reply, questions per reply, first-person rate) are reported for the same windows. A fall of more than 30% in words or questions next to a `followed` verdict is flagged in Juniper's aggregate.
+**Flatness check.** Companion dials from `tone_dials` (words per reply, questions per reply, first-person rate) are reported for the same windows and the same model. A fall of more than 30% in words or questions next to a `followed` verdict is flagged in Juniper's aggregate.
 
 Output: aggregates only, to `~/.orion/evals/voice_mirror/<date>.json` and a one-screen summary. No reply text.
 
@@ -183,7 +203,7 @@ If a later patch moves the readout into its own scheduled job, that job is a new
   - *Flatness.* Orion over-corrects and replies turn short and cold. Guard: no target in the readout, and the flatness check above.
   - *The note turns into imposed rules.* Guards: Juniper writes no note text; the readout has no "should"; a test pins that the readout section contains no imperative toward lower numbers; only Orion's run writes `lived.voice`.
   - *The note turns into a rulebook by length.* Guard: the 500-character render cap.
-  - *Wrong blame.* A `model_override` on thin data. Guard: the 40-reply floor and the significance test.
+  - *Wrong blame.* A `model_override` on thin data. Guard: the 40-reply floor, the significance test, and same-model windows only.
   - *A failed choice repeated forever.* Guard: after 2 overrides in a row the habit drops to rate-only, and Orion is told once.
 - **How to turn it off or roll back.** One flag, `HUB_CURIOSITY_VOICE_MIRROR_ENABLED` (Hub `.env_example`, default `true` per the ship-flags-on rule), stops the readout section and parks the `lived.voice` question. One flag in cortex-exec, `VOICE_NOTE_RENDER_ENABLED`, stops the prompt line. Full rollback: revert the build PR. Rows already written stay as history and render nothing.
 
@@ -192,11 +212,13 @@ If a later patch moves the readout into its own scheduled job, that job is a new
 - `orion/personality/voice_habits.py` (new) and `orion/personality/tests/test_voice_habits.py` (new, with the frozen-tuple hash test).
 - `scripts/analysis/measure_tone_dial_baseline.py` (`--voice-habits` section, `source` filter).
 - `scripts/analysis/measure_voice_mirror.py` (new, read-only).
+- `scripts/analysis/check_voice_habit_labels.py` (new, read-only; reads the private label fixture, prints confusion counts only).
 - `orion/curiosity/self_question_seed.yaml` (one pinned `lived.voice` question).
 - `orion/curiosity/self_inquiry_prompt.py` (`_voice_readout_section`; the `habits` line in the MERGE for `lived.voice` only).
 - `orion/curiosity/self_inquiry.py` (`LivedAnswer.habits`, read from the node; copied into evidence refs on mirror).
 - `services/orion-hub/scripts/curiosity_investigation.py` (build the readout when `lived.voice` is picked; `voice_readout` in decision constants).
-- `orion/substrate/felt_state_reader.py` (`orion_voice_note` lane; `lived.voice` left out of the shared lived lane).
+- `orion/substrate/felt_state_reader.py` (`orion_voice_note` lane; `lived.voice` left out of `_pinned_lived_concept_ids`).
+- `services/orion-cortex-exec/app/chat_stance.py` (`_lived_answer_lines` drops `lived.voice`, as a second guard).
 - `services/orion-cortex-exec/app/grounding_capsule.py` (`core_pages_for_ctx` adds the voice note).
 - `orion/harness/prefix.py` (render the note in WHO YOU ARE after page:origin, 500-character cut).
 - `services/orion-hub/.env_example`, `services/orion-cortex-exec/.env_example`, their `settings.py` and READMEs (the two flags).
@@ -212,24 +234,32 @@ If a later patch moves the readout into its own scheduled job, that job is a new
 - No dial beyond these three. More dials would be a list of things to fix, which is the imposed voice by another route.
 - No example replies in the readout (rev 2).
 - No holdback experiment in this design.
-- No fix for lived answers missing from the chat prompt (#4119). The voice note avoids that path.
+- No fix for lived answers missing from the chat prompt. That is #4119, fixed by PR #4138. This design only adds the exclusion so the two never collide.
 
 ## Acceptance checks
 
 1. `voice_habits` tests pass, including pinned misses and pinned innocent uses for each habit, and the frozen-tuple hash test.
-2. The 60-reply hand labels give precision of at least 0.8 and recall of at least 0.6 for every habit shown to Orion. The numbers go in the build PR. A habit below the bar is not computed for Orion.
+2. The 60-reply labels, made by Juniper or a blind second session and frozen before the detector runs, give precision of at least 0.8 and recall of at least 0.6 for every habit shown to Orion. The PR holds the sample hash and confusion counts only. A habit below the bar is not computed for Orion.
 3. `measure_tone_dial_baseline.py --voice-habits` reproduces the weekly table from one frozen detector, and that table replaces the one in this doc.
 4. A self-inquiry prompt built for `lived.voice` contains each shown rate with n, no reply text, and no "should" or target (test).
-5. A `:LivedAnswer` with `habits` mirrors to `self_concept_history` with the three `voice_habit:` refs (test), and one without `habits` still mirrors (test).
-6. The voice note reaches `GroundingCapsuleV1.core_pages`, renders in WHO YOU ARE after page:origin, is cut at 500 characters on a sentence boundary, and does not render twice (test).
-7. `measure_voice_mirror.py` fixtures: `model_override` when the note said `stop`, was in the `motor_boot` prompt, n is 40 or more, and the rate did not fall; `pending` at 39 replies; `unjudged` after 28 days under 40; after 2 overrides in a row, the readout shows the habit as rate-only and says why once.
+5. A `:LivedAnswer` with `habits` mirrors to `self_concept_history` with the three `voice_habit:` refs (test). One without `habits`, or with an unknown value, mirrors with `no_choice` for those keys, never `keep` (test). The readout shows the three keys with their current values (test).
+6. The voice note reaches `GroundingCapsuleV1.core_pages`, renders in WHO YOU ARE after page:origin, is cut at 500 characters on a sentence boundary, and renders exactly once with no "(lived / voice)" line, on the real path #4138 tests, with two other lived answers present (test).
+7. `measure_voice_mirror.py` fixtures: `model_override` when the note said `stop`, was in the `motor_boot` prompt, n is 40 or more on one model, and the rate did not fall; `pending` at 39 replies; `unjudged` after 28 days under 40; `model_changed` when the after window is on a model with no baseline; `length_sensitive` when the 200-character and all-replies verdicts disagree; `error` when the database read fails, shown in the next readout; adjacent windows v1 and v11 with no reply counted in the wrong one; a prompt with two voice headers counted for neither; after 2 overrides in a row, the readout shows the habit as rate-only and says why once.
 8. No eval output or report holds reply text (test).
 9. `scripts/check_integration_seam.py` passes unchanged.
 10. Live, after deploy: the four traces in Proposal mode, in order. Until then the live path is UNVERIFIED.
 
 ## Recommended next patch
 
-Patch 1, measurement only, no prompt change: `orion/personality/voice_habits.py` with tests, the `--voice-habits` section in the baseline script, and the 60-reply hand-labeled precision and recall check. The two word sets are built only if Juniper says yes to missing question 2. Orion sees nothing yet. Patch 2 is the readout section and the seed question. Patch 3 is the voice-note lane, the render in `prefix.py`, and `measure_voice_mirror.py`.
+Patch 1, measurement only, no prompt change: `orion/personality/voice_habits.py` with tests, the `--voice-habits` section in the baseline script, and the 60-reply labeled precision and recall check (labels by Juniper or a blind second session). The two word sets are built only if Juniper says yes to missing question 2. Orion sees nothing yet. Patch 2 is the readout section and the seed question. Patch 3 is the voice-note lane, the render in `prefix.py`, the `lived.voice` exclusion, and `measure_voice_mirror.py`. Patch 3 goes after PR #4138, so its never-twice test runs on the fixed path.
+
+## Changes in rev 3 (Orion's second review)
+
+- The verdict compares only replies served by the same model; other models are context. New verdicts `model_changed` and `length_sensitive`. Words per reply and the share over 200 characters are part of every verdict.
+- The version match is exact (an integer between "v" and a comma). The scan starts from the replies and reads `cockpit_turn_sighting` only through its primary-key index. A failed run is `error`, shown to Orion and Juniper, never `pending`.
+- A missing habit is `no_choice`, never `keep`. The readout shows the three keys and their current values.
+- `lived.voice` is excluded from the shared lived lane, with a real-path test, so it cannot render twice once PR #4138 lands.
+- The 60 labels come from Juniper or a blind second session, frozen before the detector runs, kept privately; the repo holds a hash and confusion counts.
 
 ## Changes in rev 2 (Orion's first review)
 

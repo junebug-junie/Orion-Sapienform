@@ -269,6 +269,24 @@ def test_history_source_sql_refuses_unsafe_literals_and_unknown_modes() -> None:
     with pytest.raises(ValueError, match="neither an alarm nor a camera"):
         sh.history_with_moved_source_sql({"node:substrate.new_signal": sh.SIGNAL_ONLY})
 
+
+def test_a_moved_node_of_unknown_kind_fails_loud_and_names_itself() -> None:
+    """Intended failure mode (#4187): the shared history SQL is built at import, so a constants
+    mistake (a new moved node that is neither an alarm nor a camera) raises when attention-runtime,
+    equilibrium, thought or hub import it and the container restart-loops. Loud at boot, never a
+    silent wrong-scale read. The error must name the node so the crash log says what to fix."""
+    from orion.prediction import signal_history_sql
+
+    bad = "node:substrate.new_signal"
+    modes = {**signal_history_sql.HISTORY_READ_MODE_BY_NODE_ID, bad: sh.SIGNAL_ONLY}
+    with pytest.raises(ValueError) as exc:
+        signal_history_sql.history_with_moved_source_sql(modes)
+    assert bad in str(exc.value)
+    for good in [*ALARMS, *CAMERAS]:
+        assert good not in str(exc.value)
+    # The constant every reader imports is the import-time build of the live map.
+    assert signal_history_sql.HISTORY_WITH_MOVED_SOURCE_SQL == signal_history_sql.history_with_moved_source_sql()
+
 def test_every_moved_node_is_signal_only_and_the_two_table_rule_is_gone() -> None:
     """#3831: the alarms' old PE rows aged out (0 rows live 2026-12-02), so all five moved nodes
     are signal_only and the read-both rule no longer exists."""

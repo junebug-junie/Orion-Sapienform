@@ -1899,12 +1899,96 @@ def test_a_draining_round_stops_counting_after_the_drain_cap(mode, monkeypatch):
         await send_pr(w)
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
-        w.durable.runs[rid] = {"status": "paused"}
+        w.durable.runs[rid] = {"status": "running"}
         w.clock.advance(hours=5, minutes=40)
         assert not (await w.loop.tick()).get("started_rounds")   # cancel failed: the seat is counted
         w.clock.advance(seconds=srl.DRAIN_MAX_SEC)
         tick = await w.loop.tick()
-        assert tick["drained"] == rid and tick["status"] == "gave_up:paused" and tick["started_rounds"]
+        assert tick["drained"] == rid and tick["status"] == "gave_up:running" and tick["started_rounds"]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_overdue_run_that_holds_no_seat_or_ends_on_cancel_is_not_drained(mode, monkeypatch):
+    """Review finding: a paused or still-queued run holds no GPU seat, so it must not take a round slot while its
+    cancel lands; a run that is final right after the cancel does not either."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+        cancels = []
+
+        async def noop_cancel(run_id):
+            cancels.append(run_id)
+            return True
+
+        w.durable.cancel = noop_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "waiting_resource"}
+        w.clock.advance(hours=5, minutes=40)
+        tick = await w.loop.tick()
+        assert cancels == [rid] and tick["started_rounds"] and not w.loop._draining
+        rid2 = tick["started_rounds"][0]
+        w.durable.cancel = FakeDurable.cancel.__get__(w.durable)   # the fake's cancel ends the run at once
+        w.durable.runs[rid2] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        tick = await w.loop.tick()
+        assert w.durable.runs[rid2]["status"] == "cancelled" and tick["started_rounds"] and not w.loop._draining
+
+    run(mode, monkeypatch, scenario)
+
+
+class NotReadyDiffReader(FakeDiffReader):
+    def ready(self):
+        return "no_token"
+
+
+class BrokenClientDiffReader(FakeDiffReader):
+    def client(self):
+        raise RuntimeError("no connection")
+
+
+@pytest.mark.parametrize("reader_cls,err", [(NotReadyDiffReader, "Hub's GitHub reader is not ready: no_token"),
+                                            (BrokenClientDiffReader, "RuntimeError")])
+def test_a_reader_that_cannot_read_github_at_all_marks_every_attached_diff(monkeypatch, reader_cls, err):
+    async def scenario(w):
+        w.loop = w.make_loop(diff_reader=reader_cls("b" * 40, NEW_RAW))
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        await w.loop.intake(session_id="sess-B", title="a note", body="no PR here")
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert f"Hub could not read pull request #3456 from GitHub at round time ({err})" in prompt
+        assert prompt.count("Hub could not read pull request") == 1   # the note thread has no diff: no note
+
+    run("fake", monkeypatch, scenario)
+
+
+class EmptyDiffReader(FakeDiffReader):
+    async def diff(self, client, number):
+        return ""
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_empty_head_or_empty_diff_is_said_in_the_prompt(mode, monkeypatch):
+    async def scenario(w):
+        for reader, said in ((FakeDiffReader("", NEW_RAW), "GitHub gave no head commit"),
+                             (EmptyDiffReader("c" * 40, NEW_RAW), "the branch moved to cccccccccccc but GitHub gave an empty diff")):
+            w.loop = w.make_loop(diff_reader=reader)
+            w.loop._diff_reader = reader
+            w.durable.submits.clear()
+            tid = (await send_pr(w, spec=None, pr=3460 if said.startswith("GitHub") else 3461,
+                                 branch=f"feat/{len(said)}"))["thread"]["thread_id"]
+            await w.loop.intake(session_id="sess-A", title="t", body="diff attached", thread_id=tid,
+                                spec=[{"path": "1 file(s)", "text": OLD_DIFF.replace("3456", "x"), "kind": "diff"}])
+            w.clock.to_next_hour()
+            await w.loop.tick()
+            assert said in w.durable.submits[-1]["prompt"]
+            w.durable.finish(w.durable.submits[-1]["run_id"], answer((tid, core.NO_QUESTIONS)))
+            await w.loop.tick()
 
     run(mode, monkeypatch, scenario)
 

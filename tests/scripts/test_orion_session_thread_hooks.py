@@ -859,11 +859,30 @@ def test_the_gate_reads_hubs_durable_outage_and_treats_an_unread_status_as_up():
         def log(self, line):
             self.logged.append(line)
 
-    since = gate.durable_down_since(Lib({"durable_down_since": "2026-12-02T08:58:00+00:00"}))
+    since, last = gate.durable_outage(Lib({"durable_down_since": "2026-12-02T08:58:00+00:00",
+                                            "durable_last_outage": {"since": "2026-12-01T10:00:00+00:00",
+                                                                    "back": "2026-12-01T15:00:00+00:00"}}))
     assert since == datetime(2026, 12, 2, 8, 58, tzinfo=timezone.utc)
-    assert gate.durable_down_since(Lib({"durable_down_since": None})) is None
+    assert last == (datetime(2026, 12, 1, 10, tzinfo=timezone.utc), datetime(2026, 12, 1, 15, tzinfo=timezone.utc))
+    assert gate.durable_outage(Lib({"durable_down_since": None})) == (None, None)
     lib = Lib(RuntimeError("hub down"))
-    assert gate.durable_down_since(lib) is None and "durable_status_unread" in lib.logged[0]
+    assert gate.durable_outage(lib) == (None, None) and "durable_status_unread" in lib.logged[0]
+
+
+def test_an_outage_that_just_ended_extends_the_wait_by_its_length():
+    """Review finding: a thread that waited 23 h, then 5 h of outage, must not go ready the minute durable-runs is
+    back: Orion had no chance to read. The outage's part inside the wait is added to the wait."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+    thread = {"thread_id": "t1", "status": "held", "created_at": (now - timedelta(hours=28)).isoformat()}
+    outage = (now - timedelta(hours=5, minutes=1), now - timedelta(minutes=1))
+    ok, why = gate.ready_verdict(thread, [_session_turn(1)], now=now, last_outage=outage)
+    assert ok is False   # 28 h - 5 h of outage = 23 h counted
+    ok, why = gate.ready_verdict(thread, [_session_turn(1)], now=now + timedelta(hours=1, minutes=1), last_outage=outage)
+    assert ok is True and "300 min of durable-runs outage not counted" in why
+    # An outage that ended before the thread opened counts nothing.
+    early = (now - timedelta(days=3), now - timedelta(days=2))
+    assert gate.ready_verdict(thread, [_session_turn(1)], now=now, last_outage=early)[0] is True
 
 
 def test_the_gate_hook_refuses_ready_until_orion_was_answered_and_takes_the_override(world, hub):

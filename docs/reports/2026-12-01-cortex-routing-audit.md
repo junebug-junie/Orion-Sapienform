@@ -10,7 +10,7 @@ In the last 7 days the model gateway answered 47,061 calls. Only 8,861 of them (
 
 - 11,488 calls (24%) were Claude Code chat turns (FCC). That route is a decision, not drift. It is also 83% of all tokens.
 - 22,381 calls (48%) came from 9 services that call the gateway on the bus themselves.
-- 4,331 calls (9%) came over the gateway's OpenAI-style HTTP door with no caller name. My guess is AI Town's NPCs (Node code, which the check cannot read). UNVERIFIED.
+- 4,331 calls (9%) came over the gateway's OpenAI-style HTTP door with no caller name. Checked 2026-12-02: about 550 a day are AI Town (its containers run on circe, and its route is `quick_background`, set in `services/orion-ai-town/scripts/wire_llm_gateway.sh`; Node code, which the check cannot read). The rest come in bursts on the `memory_distill` route (2,051 on 11-24, 454 on 12-01): operator scripts such as `scripts/memory_supersede_pass.py`, which `scripts/check_leased_lane_callers.py` covers.
 
 ## What "going through cortex" buys
 
@@ -28,7 +28,7 @@ From `llm_call_usage`, grouped by `holder` (the service the gateway's GPU hold n
 | cortex-exec | bus, through cortex | 8,861 | 4,878 | 73.5 |
 | orion-recall | bus, direct | 5,514 | 0 | 1.7 |
 | orion-mind | bus, direct | 5,169 | 0 | 18.1 |
-| unnamed (probably AI Town) | HTTP, OpenAI style | 4,331 | 0 | 5.2 |
+| unnamed (AI Town, plus operator scripts) | HTTP, OpenAI style | 4,331 | 0 | 5.2 |
 | orion-topic-foundry | bus, direct | 4,035 | 0 | 2.3 |
 | vision-council | bus, direct | 3,771 | 0 | 7.8 |
 | Hub retro planner | bus, direct | 1,363 | 0 | 2.1 |
@@ -128,8 +128,8 @@ These need a design decision before they move:
 
 - orion-recall lived rewrite (5,514). One call on every chat turn. Routing it through orch and exec adds two bus hops to each turn.
 - orion-mind (5,169). cortex-orch already starts the mind run, but the calls inside it skip cortex-exec. A cheaper middle step: have mind set `options.verb` on each call, so the gateway row at least names what it was for.
-- vision-council (3,771). Its calls carry images. I have not checked that a cortex verb passes image attachments through.
-- orion-durable-runs (263). The run already holds a GPU pool hold and passes it to the gateway. I have not checked that cortex carries a caller's hold.
+- vision-council (3,771). Its calls carry images. Cortex carries image attachments in code (`orion/schemas/cortex/contracts.py` `attachments`; cortex-exec `_attachments_from_ctx`). UNVERIFIED live.
+- orion-durable-runs (263). The run already holds a GPU pool hold and passes it to the gateway. Cortex does not carry a caller's hold: nothing in cortex-orch, cortex-exec or the cortex schemas names one (code search, 2026-12-02). So these stay off cortex until it does (#4162).
 - Hub retro planner and retro watch (1,725). Game timing.
 - cortex-orch's auto-depth router and memory extractor (744). They run inside cortex but before or outside any verb.
 
@@ -155,6 +155,7 @@ What it does not see:
 
 - A new file that reuses a client file already on the list. Only the file that builds the request is listed. Today 22 files import a listed client (for example the four topic-foundry modules that use its `llm_client.py`, and the Hub's `main.py` reaching the gateway through `curiosity_finding_register`). curiosity-peer reaches Claude by asking room-companion on the bus. For this, the live census is the gateway's `llm_call_usage.holder` column, as in the table above.
 - Top-level `scripts/` (four direct callers today). `scripts/check_leased_lane_callers.py` already gates those.
-- Code that is not Python. AI Town is Node; its gateway calls are the likely source of the 4,331 unnamed HTTP calls.
+- Code that is not Python. AI Town is Node; its gateway calls are most of the 4,331 unnamed HTTP calls.
+- cortex-exec's own calls. It is a zone, so the check never flags it. About 3,900 of its calls a week carry no verb name (metacog 2,108, agent 1,646). Tracked in #4163.
 - A path or envelope kind built from pieces at runtime.
 - Perception models that are not text generation through the gateway (whisper, embeddings, the vision host's own captioner).

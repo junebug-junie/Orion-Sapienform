@@ -47,7 +47,8 @@ Rules (each one fails the gate):
      entry that gains a rail must be "decided", and is printed for the reviewer);
   3. an entry is stale: the file is gone, or it no longer calls a model directly (delete the entry:
      that is the ratchet moving the right way);
-  4. an entry is missing a status or a reason, or names a path inside a zone;
+  4. an entry is missing a status or a reason, or names a path inside a zone; a "decided" entry has no
+     ref: "#N" (the issue or PR where the decision was made) or a repo path that exists and records it;
   5. an entry is NEW since the merge base with origin/main and its status is not "decided". New code
      cannot be "unreviewed": route it through cortex, or write the decision. New decided entries, and
      entries that turned "decided", are printed so a reviewer reads each one. A decided entry cannot go
@@ -81,7 +82,7 @@ RAILS = ("bus_gateway", "http_model", "claude")
 STATUSES = ("decided", "unreviewed")
 FIX = (
     "Fix: send the call through cortex (a CortexClientRequest on orion:cortex:request, or a "
-    "CortexExecRequestPayload on orion:cortex:exec:request*), or add a 'decided' entry with a reason to "
+    "CortexExecRequestPayload on orion:cortex:exec:request*), or add a 'decided' entry with a reason and a ref to "
     + REGISTRY
     + "."
 )
@@ -369,6 +370,21 @@ class Result:
     notes: list[str] = field(default_factory=list)
 
 
+_ISSUE_REF_RE = re.compile(r"^#\d+$")
+
+
+def ref_problem(ref: Any, root: Path) -> Optional[str]:
+    """None when a decided entry's ref points at where the decision was made: "#N" or an existing repo path."""
+    ref = str(ref or "").strip()
+    if not ref:
+        return "a decided entry needs a ref: '#N' (issue or PR) or a repo path that records the decision"
+    if _ISSUE_REF_RE.match(ref):
+        return None
+    if not (root / ref.split("#", 1)[0]).exists():
+        return f"ref {ref!r} is neither '#N' nor a path that exists"
+    return None
+
+
 def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
              base_registry: Any, root: Path) -> Result:
     res = Result()
@@ -410,6 +426,10 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
             res.failures.append(f"{path}: status must be one of {list(STATUSES)}, got {status!r}")
         if not str(entry.get("reason") or "").strip():
             res.failures.append(f"{path}: no reason")
+        if status == "decided":
+            problem = ref_problem(entry.get("ref"), root)
+            if problem:
+                res.failures.append(f"{path}: {problem}")
         bad = [r for r in entry.get("rails") or [] if r not in RAILS]
         if bad or not entry.get("rails"):
             res.failures.append(f"{path}: rails must be a non-empty subset of {list(RAILS)}, got {entry.get('rails')!r}")
@@ -432,13 +452,14 @@ def evaluate(registry: Mapping[str, Any], scans: Mapping[str, FileScan], *,
                 elif added:
                     res.new_decided.append(f"{path} [new rail {', '.join(added)}]: {entry.get('reason')}")
                 elif old.get("status") != "decided" and entry.get("status") == "decided":
-                    res.new_decided.append(f"{path} [now decided]: {entry.get('reason')}")
+                    res.new_decided.append(f"{path} [now decided, ref {entry.get('ref')}]: {entry.get('reason')}")
                 continue
             if entry.get("status") != "decided":
                 res.failures.append(f"{path}: NEW bypass entry with status {entry.get('status')!r}. New code cannot "
                                     f"be 'unreviewed'. {FIX}")
             else:
-                res.new_decided.append(f"{path} [{', '.join(entry.get('rails') or [])}]: {entry.get('reason')}")
+                res.new_decided.append(f"{path} [{', '.join(entry.get('rails') or [])}, ref {entry.get('ref')}]: "
+                                       f"{entry.get('reason')}")
     return res
 
 

@@ -99,8 +99,11 @@ def _run(root: Path, registry: dict, base=gate.SEEDING) -> gate.Result:
     return gate.evaluate(registry, scans, base_registry=base, root=root)
 
 
-def _entry(status="unreviewed", rails=("bus_gateway",), reason="why"):
-    return {"rails": list(rails), "status": status, "reason": reason}
+def _entry(status="unreviewed", rails=("bus_gateway",), reason="why", ref="#1"):
+    entry = {"rails": list(rails), "status": status, "reason": reason}
+    if status == "decided" and ref is not None:
+        entry["ref"] = ref
+    return entry
 
 
 def test_unregistered_direct_call_fails(tmp_path):
@@ -235,6 +238,56 @@ def test_load_base_registry_seeding_then_real_base(tmp_path):
     # no such ref: no base at all (the caller decides whether that fails)
     base, note = gate.load_base_registry(tmp_path, "nope/missing")
     assert base is None and "no merge base" in note
+
+
+def test_decided_entry_needs_a_ref_that_resolves(tmp_path):
+    root = _tree(tmp_path, {"services/orion-a/app/t.py": DIRECT, "docs/why.md": "decided"})
+    def failures(ref):
+        return _run(root, {"zones": {}, "bypass": {"services/orion-a/app/t.py": _entry("decided", ref=ref)}}).failures
+    assert any("needs a ref" in f for f in failures(None))
+    assert any("neither '#N' nor a path" in f for f in failures("docs/missing.md"))
+    assert any("neither '#N' nor a path" in f for f in failures("issue 12"))
+    assert failures("#4140") == []
+    assert failures("docs/why.md#section") == []
+
+
+def _cli_repo(tmp_path: Path) -> Path:
+    """A git repo whose main branch already has the registry (the state after this PR merges)."""
+    _git(tmp_path, "init", "-q", "-b", "main")
+    _tree(tmp_path, {"services/orion-old/app/t.py": DIRECT,
+                     gate.REGISTRY: "zones: {}\nbypass:\n  services/orion-old/app/t.py: "
+                                    "{rails: [bus_gateway], status: unreviewed, reason: old}\n"})
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-q", "-m", "base")
+    _git(tmp_path, "checkout", "-q", "-b", "feat/new-caller")
+    return tmp_path
+
+
+def test_cli_goes_red_on_a_new_unreviewed_bypass_against_a_real_base(tmp_path, capsys):
+    """End to end, as CI runs it: main(--require-base) with a real merge base, not the seeding path."""
+    root = _cli_repo(tmp_path)
+    assert gate.main(["--root", str(root), "--base", "main", "--require-base"]) == 0
+    assert "seeding" not in capsys.readouterr().out
+    _tree(root, {"services/orion-new/app/thinker.py": DIRECT})
+    reg = root / gate.REGISTRY
+    reg.write_text(reg.read_text() + "  services/orion-new/app/thinker.py: "
+                   "{rails: [bus_gateway], status: unreviewed, reason: new}\n")
+    _git(root, "add", "-A")
+    _git(root, "commit", "-q", "-m", "new caller")
+    assert gate.main(["--root", str(root), "--base", "main", "--require-base"]) == 1
+    out = capsys.readouterr().out
+    assert "NEW bypass entry" in out and "seeding" not in out
+    # the same entry, decided with a ref, passes and is printed for the reviewer
+    reg.write_text(reg.read_text().replace("status: unreviewed, reason: new}",
+                                           "status: decided, reason: new, ref: '#9'}"))
+    assert gate.main(["--root", str(root), "--base", "main", "--require-base"]) == 0
+    assert "services/orion-new/app/thinker.py [bus_gateway, ref #9]" in capsys.readouterr().out
+
+
+def test_cli_without_a_merge_base_fails_under_require_base(tmp_path, capsys):
+    root = _cli_repo(tmp_path)
+    assert gate.main(["--root", str(root), "--base", "nope/missing", "--require-base"]) == 1
+    assert "cannot check new entries" in capsys.readouterr().out
 
 
 def test_decided_cannot_go_back_to_unreviewed(tmp_path):

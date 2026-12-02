@@ -10,7 +10,8 @@
 #
 # zones:  path prefixes that ARE the rail or serve it. Not scanned.
 # bypass: one entry per file. rails: bus_gateway | http_model | claude. status: decided | unreviewed.
-#   decided     a reviewed choice to stay off cortex; the reason says why.
+#   decided     a reviewed choice to stay off cortex; the reason says why, and ref says where it was decided:
+#               "#N" (an issue or PR) or a repo path that exists. Who decided is in the reason.
 #   unreviewed  found by the 2026-12-01 audit; nobody has decided. Move it to cortex, or have Juniper
 #               mark it decided. New entries cannot be unreviewed (the gate fails).
 # Deleting an entry because the file moved to cortex is the ratchet working. Do it.
@@ -30,14 +31,17 @@ bypass:
     rails: [claude]
     status: decided
     reason: "Unified chat turns run Claude Code (FCC) under the harness governor. Juniper's decision (2026-12-01). The gateway still records each call with the turn's correlation id."
+    ref: "#4140"
   orion/harness/fcc_warm_pool.py:
     rails: [claude]
     status: decided
     reason: "Warm Claude Code processes for the same FCC chat turns. Same decision as fcc_motor.py."
+    ref: "#4140"
   services/orion-hub/scripts/fcc_claude_bridge.py:
     rails: [claude]
     status: decided
     reason: "Hub agent-claude mode spawns FCC turns; fcc_motor.py is adapted from it. Same FCC decision."
+    ref: "#4140"
 
   # --- unreviewed: Claude outside FCC chat
   services/orion-room-companion/app/claude_session.py:

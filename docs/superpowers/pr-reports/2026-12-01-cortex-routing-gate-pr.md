@@ -30,6 +30,7 @@ No runtime code. A static check, its registry, CI, Makefile, CLAUDE.md, and docs
 - `Makefile`: `check-cortex-routing` target.
 - `CLAUDE.md`: "Cortex routing gate" rule under the Integration gate.
 - `scripts/check_leased_lane_callers.py`: lists the new gate as an owner. It names inference paths in its own detector, which the lane gate read as a model call (first CI run).
+- `scripts/sql/2026-12-02_grant_orion_readonly_llm_call_usage.sql`: lets Orion's read role read `llm_call_usage` and `compression_artifacts`. Applied by hand after Juniper's yes (#4164).
 
 ## Schema / bus / API changes
 
@@ -51,7 +52,7 @@ No runtime code. A static check, its registry, CI, Makefile, CLAUDE.md, and docs
 ## Tests run
 
 ```text
-.venv/bin/python -m pytest tests/test_check_cortex_routing.py -q   -> 35 passed
+.venv/bin/python -m pytest tests/test_check_cortex_routing.py -q   -> 38 passed
 .venv/bin/python scripts/check_cortex_routing.py                    -> ok (24 direct model callers, all registered; seeding)
 .venv/bin/python scripts/check_cortex_routing.py --require-base     -> exit 0
 .venv/bin/python scripts/check_integration_seam.py                  -> OK
@@ -92,6 +93,17 @@ Not applicable: no service code, image or compose change.
 - Finding: the doc overclaimed ("any file", "10 services"); reuse of a listed client and top-level `scripts/` are not seen.
   - Fix: doc corrected; both listed under "What it does not see", with the live `holder` census as the backstop.
 
+- Finding (Orion review 1): the ratchet was never proven red against a real merge base; CI on this PR runs in seeding.
+  - Fix: end-to-end tests run `main(--require-base)` in a temp git repo whose main already has the registry.
+  - Evidence: `test_cli_goes_red_on_a_new_unreviewed_bypass_against_a_real_base`, `test_cli_without_a_merge_base_fails_under_require_base`.
+- Finding (Orion review 1): a `decided` entry pointed at nothing; who decided and where was not checkable.
+  - Fix: a decided entry needs `ref`: `#N` or a repo path that exists. The three FCC entries cite #4140.
+  - Evidence: `test_decided_entry_needs_a_ref_that_resolves`.
+- Finding (Orion review 1): the 4,331 unnamed calls were a guess.
+  - Fix: checked live. About 550 a day are AI Town (running on circe, route `quick_background`); the rest are operator-script bursts on `memory_distill`. Audit updated.
+- Finding (Orion review 1): Orion's read role cannot read `llm_call_usage`.
+  - Fix: grant file added; applying it waits on Juniper (#4164).
+
 ## Restart required
 
 ```text
@@ -101,9 +113,10 @@ No restart required.
 ## Risks / concerns
 
 - Severity: low. Concern: a new file that reuses a listed client is not flagged (22 such files today). Mitigation: documented; the gateway's `holder` column shows any new calling service live.
-- Severity: low. Concern: 4,331 weekly calls arrive over the gateway's OpenAI HTTP door with no holder; I believe they are AI Town (Node, not scanned). UNVERIFIED.
+- Severity: low. Concern: cortex-exec is a zone, so its ~3,900 weekly calls with no verb are never flagged (#4163).
+- Severity: low. Concern: cortex does not carry a caller's GPU hold, and its image pass-through is UNVERIFIED live; CLAUDE.md says such callers write a decided entry (#4162).
 - Severity: low. Concern: renaming a listed file makes a new entry that must be `decided`. Mitigation: the safe direction; the reviewer sees it.
-- Issues opened: #4139 (graph-compression summaries can never succeed; none live).
+- Issues opened: #4139 (graph-compression summaries can never succeed; none live), #4162 (order, owner and date for the 21 unreviewed callers), #4163 (cortex-exec calls with no verb), #4164 (grant Orion's read role).
 - Issues closed: none.
 - Needs Juniper: which `unreviewed` callers to mark `decided` (audit recommends the room companion and the Graphiti trial), and which to migrate first.
 

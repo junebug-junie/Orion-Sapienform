@@ -126,8 +126,8 @@ PYTHONPATH=. .venv/bin/python -m orion.dev_universe.serve --host 100.92.216.81 -
   - Concern: three.js loads from jsdelivr without SRI, the same as Inner Sky.
   - Mitigation: none in this PR. It goes with Patch 1 when the page moves into Hub.
 - Billing for Agent SDK workers is UNVERIFIED. The design blocks Patch 2 on checking it.
-- Issues opened: see the PR link section. Issues closed: none.
+- Issues opened: #4193 (Patch 1: live map in Hub). Issues closed: none.
 
 ## PR link
 
-(filled after `gh pr create --draft`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4192

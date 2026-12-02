@@ -10,8 +10,10 @@
 --   acts_used_n             of those, acts that closed with outcome 1
 --   failure_discount_after  the target's discount state right after this episode, replayed in episode-end order
 --                           (0..0.8; orion/attention/field_attention/goal_verdict.py replay_discount_states)
---   verdict_detail_json     the serving acts, their outcomes and reply base rates, the reason, and the goal
---                           producer's now cites for the episode
+--   verdict_detail_json     the serving acts, their outcomes and reply base rates, the reason, the goal
+--                           producer's now cites for the episode, and whether the discount was in shadow
+--   verdict_rule            the grading rule that wrote the verdict (goal_verdict.py GOAL_VERDICT_RULE); the discount
+--                           reads only rows of the current rule, so a rule change restarts the stored evidence
 -- Readers: orion-attention-runtime (latest-ending non-void row per target, once a minute, on the existing
 -- ix_field_goal_episode_target_last_ts; it reads no discount while these columns are missing) and orion-durable-runs'
 -- chronicle (the goal_episode experience, read by verdict_at; the partial index below). orion-durable-runs is a
@@ -32,6 +34,7 @@ ALTER TABLE field_goal_episode ADD COLUMN IF NOT EXISTS acts_n integer;
 ALTER TABLE field_goal_episode ADD COLUMN IF NOT EXISTS acts_used_n integer;
 ALTER TABLE field_goal_episode ADD COLUMN IF NOT EXISTS failure_discount_after double precision;
 ALTER TABLE field_goal_episode ADD COLUMN IF NOT EXISTS verdict_detail_json jsonb;
+ALTER TABLE field_goal_episode ADD COLUMN IF NOT EXISTS verdict_rule text;
 
 CREATE INDEX CONCURRENTLY IF NOT EXISTS ix_field_goal_episode_verdict_at
     ON field_goal_episode (verdict_at) WHERE verdict_at IS NOT NULL;

@@ -95,5 +95,8 @@ def test_goal_episode_read_returns_only_window_verdicts_through_the_adapter():
         assert failed.verdict == "failed" and failed.payload["failure_discount_after"] == 0.8
         assert failed.related_refs == ["act:a2", "field_goal:artifact-ep-failed"]
         assert failed.label.startswith("I wanted world:chat for 20 min; 1 act(s) served it, 0 landed: failed")
+        # A row that does not record discount_shadow reads as shadow (Orion r3 on #4106); verdict_rule is selected.
+        assert failed.label.endswith("shadow grade, my attention does not use it yet)")
+        assert failed.payload["discount_shadow"] is True and failed.payload["verdict_rule"] is None
 
     with_db(scenario)

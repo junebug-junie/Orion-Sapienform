@@ -92,7 +92,9 @@ def test_a_failed_read_holds_the_last_values_and_logs_stale_not_no_failures(monk
     w._store.load_goal_failure_discounts.return_value = None  # the store's answer to a DB error
     with caplog.at_level("WARNING", logger="orion.attention.runtime"):
         held = w._goal_failure_discount("world:chat", NOW + timedelta(hours=73))
-    assert held == 0.4  # held, and still halving on its own clock
+    assert held == 0.8  # held FROZEN at the last good read: a held value never decays into fake recovery (r3 Q2)
+    w._store.load_goal_failure_discounts.return_value = {"world:chat": (0.8, NOW)}
+    assert w._goal_failure_discount("world:chat", NOW + timedelta(hours=74)) == 0.4  # a good read: the clock runs again
     assert any("goal_failure_discounts_stale" in r.getMessage() for r in caplog.records)
 
 
@@ -269,7 +271,10 @@ def test_both_schema_registries_resolve_the_goal_with_the_new_field():
 def test_goal_context_ignores_the_discount_in_shadow_and_applies_it_live(monkeypatch):
     import orion.substrate.attention.goal_context as gc
 
+    from orion.attention.field_attention import goal_verdict as gv
+
     assert gc.GOAL_FAILURE_DISCOUNT_SHADOW is True  # Patch 2 ships in shadow (7 days of verdicts first)
+    assert gv.GOAL_FAILURE_DISCOUNT_SHADOW is True  # one definition; the grader records it on each verdict
     store = gc.GoalContextStore()
     store.update_from_goal(_goal(failure_discount=0.5))
     assert store.current().priority == pytest.approx(0.9)

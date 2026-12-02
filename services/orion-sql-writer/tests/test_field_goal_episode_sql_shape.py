@@ -138,7 +138,8 @@ def test_migration_matches_models_and_fits_allowlist() -> None:
     rb = drift.parse_required_by(text)
     assert rb is not None and not rb.errors
     # The verdict file alters a table that already exists live: still auto-appliable (nullable columns, CONCURRENTLY).
-    assert added == {"verdict", "verdict_at", "acts_n", "acts_used_n", "failure_discount_after", "verdict_detail_json"}
+    assert added == {"verdict", "verdict_at", "acts_n", "acts_used_n", "failure_discount_after", "verdict_detail_json",
+                     "verdict_rule"}
     assert drift.auto_apply_refusals(verdict_text, {"field_goal_episode", "field_goal_episode_artifact"}) == []
     rb = drift.parse_required_by(verdict_text)
     assert rb is not None and not rb.errors

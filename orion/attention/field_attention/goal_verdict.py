@@ -67,6 +67,22 @@ DISCOUNT_MIN = 0.2
 DISCOUNT_MAX = 0.8
 DISCOUNT_HALF_LIFE = timedelta(hours=72)
 
+# The grading rule's version, stored on every verdict (field_goal_episode.verdict_rule). Bump it whenever
+# grade_episode or the void cut changes what a verdict means (#4172 would). Verdicts are written once and never
+# re-graded, so the discount replay (orion-sql-writer app/field_goal_verdict.py restate_target) and the goal
+# producer's discount read use only rows of the CURRENT rule: a rule change restarts the stored evidence instead of
+# mixing two rules in one 14-day window (Orion's review of #4106, round 3). The replay eval re-grades history with the
+# code's rule, so its flip counter is never mixed.
+GOAL_VERDICT_RULE = "v1"
+
+# SHADOW (moved here from orion/substrate/attention/goal_context.py so the grader can record it on each verdict).
+# The goal producer stamps a target's failure_discount and the sql-writer stores the would-be discount on every
+# goal-episode verdict, but attention does not use it yet. Flip to False only through a reviewed PR that quotes one
+# live run of services/orion-sql-writer/evals/goal_episode_verdict_replay.py showing every flip condition PASS. A code
+# constant, not an env key, so shadow and live can never be mixed by a stale .env. While on, each verdict says
+# "shadow" on the trail (orion/temporal_self/sources.py goal_episode), so "failed" never reads as acted on.
+GOAL_FAILURE_DISCOUNT_SHADOW = True
+
 
 @dataclass(frozen=True)
 class ActTarget:

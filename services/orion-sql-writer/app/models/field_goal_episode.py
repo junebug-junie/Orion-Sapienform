@@ -55,6 +55,9 @@ class FieldGoalEpisodeSQL(Base):
     # (orion/attention/field_attention/goal_verdict.py replay_discount_states).
     failure_discount_after = Column(Float, nullable=True)
     verdict_detail_json = Column(_JSONB, nullable=True)
+    # The grading rule that wrote this verdict (goal_verdict.GOAL_VERDICT_RULE). The discount reads only rows of the
+    # current rule, so a rule change never mixes two rules in one window (Orion's review of #4106, round 3).
+    verdict_rule = Column(String, nullable=True)
 
 
 class FieldGoalEpisodeArtifactSQL(Base):

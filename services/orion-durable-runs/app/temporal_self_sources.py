@@ -390,7 +390,7 @@ WHERE e.lane = 'prime' AND e.occurred_at >= %(lo)s
     # this query would fail the whole window).
     SourceQuery("goal_episode", """
 SELECT episode_id, field_target_id, first_artifact_id, first_ts, last_ts, verdict, verdict_at, acts_n, acts_used_n,
-  failure_discount_after, verdict_detail_json
+  failure_discount_after, verdict_detail_json, verdict_rule
 FROM field_goal_episode WHERE verdict_at >= %(lo)s AND verdict_at < %(hi)s
 """, optional_table="field_goal_episode"),
 )

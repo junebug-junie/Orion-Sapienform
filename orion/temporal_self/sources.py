@@ -1253,8 +1253,12 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     acts_n, used_n = row.get("acts_n"), row.get("acts_used_n")
     span = f" for {mins} min" if mins is not None else ""
     served = f"; {acts_n} act(s) served it, {used_n or 0} landed" if isinstance(acts_n, int) else ""
-    label = f"I wanted {target}{span}{served}: {verdict} ({GOAL_VERDICT_WORDS[verdict]})"
     detail = _json(row.get("verdict_detail_json")) or {}
+    # While the discount is in shadow the verdict changes nothing Orion attends to; the line says so (Orion r3 on
+    # #4106). A row that does not record it reads as shadow: it can never read as acted on by default.
+    shadow = not isinstance(detail, Mapping) or detail.get("discount_shadow", True) is not False
+    words = GOAL_VERDICT_WORDS[verdict] + ("; shadow grade, my attention does not use it yet" if shadow else "")
+    label = f"I wanted {target}{span}{served}: {verdict} ({words})"
     acts = detail.get("acts") if isinstance(detail, Mapping) else None
     act_refs = [f"act:{a['act_id']}" for a in (acts or []) if isinstance(a, Mapping) and a.get("act_id")]
     first = row.get("first_artifact_id")
@@ -1267,7 +1271,8 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         label=clip(label), verdict=verdict,
         payload={"field_target_id": row.get("field_target_id"), "first_ts": _iso(row.get("first_ts")),
                  "last_ts": _iso(row.get("last_ts")), "acts_n": acts_n, "acts_used_n": used_n,
-                 "failure_discount_after": _finite(row.get("failure_discount_after")),
+                 "failure_discount_after": _finite(row.get("failure_discount_after")), "discount_shadow": shadow,
+                 "verdict_rule": row.get("verdict_rule"),
                  "reason": detail.get("reason") if isinstance(detail, Mapping) else None},
     )
 

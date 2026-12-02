@@ -22,7 +22,7 @@ import pytest
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
-from orion.attention.field_attention.goal_verdict import ActTarget
+from orion.attention.field_attention.goal_verdict import GOAL_FAILURE_DISCOUNT_SHADOW, GOAL_VERDICT_RULE, ActTarget
 from orion.schemas.field_goal import FieldGoalProvenanceV1
 
 from app.field_goal_episode import fold_goal
@@ -112,7 +112,7 @@ def _store_rows(sess) -> list[tuple]:
     """orion-attention-runtime's own query (AttentionRuntimeStore._GOAL_FAILURE_DISCOUNTS_SQL), run as written."""
     src = (REPO_ROOT / "services/orion-attention-runtime/app/store.py").read_text()
     sql = re.search(r'_GOAL_FAILURE_DISCOUNTS_SQL = text\(\s*"""(.*?)"""', src, re.S).group(1)
-    return [(r[0], r[1]) for r in sess.execute(text(sql)).all()]
+    return [(r[0], r[1]) for r in sess.execute(text(sql), {"rule": GOAL_VERDICT_RULE}).all()]
 
 
 def _by_start(sess) -> dict[str, FieldGoalEpisodeSQL]:
@@ -259,3 +259,34 @@ def test_an_act_that_never_settles_closes_its_episode_void(factory):
         ep = _by_start(sess)["11-28 20:00"]
         assert (ep.verdict, ep.acts_n, ep.verdict_detail_json["reason"]) == ("void", 1, UNSETTLED_REASON)
         assert ep.failure_discount_after == 0.0
+
+
+
+def test_verdicts_record_their_rule_and_only_current_rule_rows_feed_the_discount(factory):
+    # Orion r3 on #4106, Q3: verdicts are written once; a window that mixed two rules would be evidence for a rule
+    # that no longer exists. Old-rule rows stay as history, but neither the replay nor the producer's read uses them.
+    with factory() as sess:
+        for day in (28, 29, 30):
+            _episode(sess, "world:chat", den(day, 20, 40))
+            _act(sess, f"miss{day}", den(day, 20, 45), 0.0)
+        sess.commit()
+        grade_pending(sess, now=NOW, targets=TARGETS)
+        sess.commit()
+        eps = _by_start(sess)
+        assert {e.verdict_rule for e in eps.values()} == {GOAL_VERDICT_RULE}
+        assert eps["11-30 20:40"].verdict_detail_json["discount_shadow"] is GOAL_FAILURE_DISCOUNT_SHADOW is True
+        assert _store_rows(sess) == [("world:chat", 0.8)]
+
+        # The rule changes: the three stored verdicts are now of an old rule.
+        sess.execute(text("UPDATE field_goal_episode SET verdict_rule = 'v0'"))
+        assert _store_rows(sess) == []  # the producer reads no discount from old-rule rows
+        _episode(sess, "world:chat", den(1, 20, 40))
+        _act(sess, "miss1", den(1, 20, 45), 0.0)
+        sess.commit()
+        assert grade_pending(sess, now=datetime(2026, 12, 2, 11, 0, tzinfo=DEN), targets=TARGETS)["failed"] == 1
+        sess.commit()
+        # One current-rule failure is not a run of three: no discount, and the old rows were not restated.
+        eps = _by_start(sess)
+        assert eps["12-01 20:40"].failure_discount_after == 0.0
+        assert eps["11-30 20:40"].failure_discount_after == 0.8
+        assert _store_rows(sess) == [("world:chat", 0.0)]

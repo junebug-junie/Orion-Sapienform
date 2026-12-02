@@ -44,12 +44,10 @@ from orion.substrate.attention.top_down import GoalContext
 _ACTIVE_STATES = {"proposed", "active", "planned", "executing"}
 
 # Act consequence bets Patch 2 (#3953, spec docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md):
-# SHADOW. The goal producer stamps a target's failure_discount and the sql-writer stores the would-be discount on
-# every goal-episode verdict, but attention does not use it yet. Flip to False only after 7 days of verdicts show
-# the completed/failed split per target, and not if more than 90% of episodes read completed (the bind would still
-# be too loose). Off: GoalContext.priority = priority * (1 - failure_discount). A code constant, not an env key, so
-# shadow and live can never be mixed by a stale .env (same rule as STREET_RHYTHM_SHADOW).
-GOAL_FAILURE_DISCOUNT_SHADOW = True
+# SHADOW, defined once in orion/attention/field_attention/goal_verdict.py (the grader records it on each verdict).
+# Off: GoalContext.priority = priority * (1 - failure_discount). A code constant, not an env key, so shadow and live
+# can never be mixed by a stale .env (same rule as STREET_RHYTHM_SHADOW).
+from orion.attention.field_attention.goal_verdict import GOAL_FAILURE_DISCOUNT_SHADOW  # noqa: E402
 
 # Real default TBD by measurement once the producer has live cadence data (see
 # design doc Part B, Acceptance check 7) -- 4h is a conservative placeholder,

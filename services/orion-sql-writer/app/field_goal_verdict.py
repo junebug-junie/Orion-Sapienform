@@ -34,6 +34,8 @@ from typing import Any, Optional
 from sqlalchemy import bindparam, text
 
 from orion.attention.field_attention.goal_verdict import (
+    GOAL_FAILURE_DISCOUNT_SHADOW,
+    GOAL_VERDICT_RULE,
     REPLY_SIGNAL,
     VOID,
     ActTarget,
@@ -135,11 +137,14 @@ def _verdict(sess: Any, episode: FieldGoalEpisodeSQL, rows: list[Any], now: date
 
 
 def restate_target(sess: Any, target_id: str, now: datetime) -> None:
-    """Replay the target's discount state in episode-end order and store it on every row of the replay window."""
+    """Replay the target's discount state in episode-end order and store it on every row of the replay window.
+    Only verdicts of the current rule count (GOAL_VERDICT_RULE): verdicts are written once, and a window that mixed two
+    rules would be evidence for a rule that no longer exists."""
     rows = (
         sess.query(FieldGoalEpisodeSQL)
         .filter(FieldGoalEpisodeSQL.field_target_id == target_id,
                 FieldGoalEpisodeSQL.verdict.isnot(None),
+                FieldGoalEpisodeSQL.verdict_rule == GOAL_VERDICT_RULE,
                 FieldGoalEpisodeSQL.last_ts >= now - REPLAY_WINDOW)
         .order_by(FieldGoalEpisodeSQL.last_ts, FieldGoalEpisodeSQL.episode_id)
         .all()
@@ -161,12 +166,15 @@ def grade_one(sess: Any, episode: FieldGoalEpisodeSQL, target: ActTarget, now: d
     episode.verdict_at = now
     episode.acts_n = verdict.acts_n
     episode.acts_used_n = verdict.acts_used_n
+    episode.verdict_rule = GOAL_VERDICT_RULE
     episode.verdict_detail_json = {
         "reason": verdict.reason,
         "verb": target.verb,
         "acts": [{"act_id": r.act_id, "outcome_value": r.outcome_value,
                   "reply_base_rate": rates.get(r.act_id)} for r in rows],
         "now_cites": now_cites(sess, episode),
+        # The trail says "shadow" on a verdict graded while attention ignored the discount (Orion r3 on #4106).
+        "discount_shadow": GOAL_FAILURE_DISCOUNT_SHADOW,
     }
     episode.updated_at = now
     sess.flush()

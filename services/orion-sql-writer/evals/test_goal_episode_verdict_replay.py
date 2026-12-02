@@ -13,6 +13,8 @@ from goal_episode_verdict_replay import (  # noqa: E402
     baseline_check,
     baseline_pairs,
     expected_completion,
+    failed_with_low_rate_act,
+    flip_conditions,
     flip_ready,
     go_live_ok,
     graded_span_days,
@@ -20,7 +22,7 @@ from goal_episode_verdict_replay import (  # noqa: E402
     summarize,
 )
 
-from orion.attention.field_attention.goal_verdict import EpisodeVerdict  # noqa: E402
+from orion.attention.field_attention.goal_verdict import EpisodeVerdict, ServingAct  # noqa: E402
 
 T = datetime(2026, 12, 1, tzinfo=timezone.utc)
 
@@ -52,10 +54,11 @@ def test_flip_needs_twenty_graded_episodes_over_fourteen_days_not_just_the_share
     few = [ep(i, "completed" if i % 2 else "failed") for i in range(11)]
     s = summarize(few, {})["world:chat"]
     assert go_live_ok(s)
-    assert flip_ready(s, 30.0) == (False, "11 graded episodes, needs 20")
+    assert flip_ready(s, 30.0) == (False, ">= 20 graded episodes (11)")
+    assert flip_ready(s, 6.9) == (False, ">= 20 graded episodes (11); graded span >= 14 days (6.9 days)")
     many = [ep(i, "completed" if i % 2 else "failed") for i in range(24)]
     s = summarize(many, {})["world:chat"]
-    assert flip_ready(s, 6.9) == (False, "6.9 days of episodes, needs 14")
+    assert flip_ready(s, 6.9) == (False, "graded span >= 14 days (6.9 days)")
     assert flip_ready(s, 14.0) == (True, "ok")
     only_completed = summarize([ep(i, "completed") for i in range(24)], {})["world:chat"]
     assert flip_ready(only_completed, 30.0)[0] is False
@@ -90,3 +93,21 @@ def test_the_flip_span_counts_graded_episodes_only():
     eps = [ep(0, "failed"), ep(24, "completed"), ep(400, None), ep(500, "void")]
     assert graded_span_days(eps) == 1.0
     assert graded_span_days([ep(0, "failed")]) == 0.0
+
+
+def test_every_flip_condition_is_listed_with_its_own_pass_or_fail():
+    # Orion r3 on #4106, Q5: the first failing condition must not hide the others.
+    s = summarize([ep(i, "completed" if i % 2 else "failed") for i in range(11)], {})["world:chat"]
+    assert [(name, ok) for name, ok, _ in flip_conditions(s, 7.0)] == [
+        ("both completed and failed verdicts", True), ("completed share <= 0.90", True),
+        (">= 20 graded episodes", False), ("graded span >= 14 days", False)]
+
+
+def test_a_failed_verdict_with_a_night_act_is_counted():
+    # Orion r3 on #4106, Q4: void is all-or-nothing, so a 03:00 act's silence can sit inside a failed verdict.
+    failed = EpisodeVerdict("failed", "", 2, 0)
+    night, evening = ServingAct("n", True, 0.0, 0.02), ServingAct("e", True, 0.0, 0.22)
+    assert failed_with_low_rate_act(failed, [night, evening])
+    assert not failed_with_low_rate_act(failed, [evening])
+    assert not failed_with_low_rate_act(EpisodeVerdict("completed", "", 2, 1), [night, evening])
+    assert not failed_with_low_rate_act(failed, [ServingAct("u", True, None, 0.02)])  # ungraded acts do not count

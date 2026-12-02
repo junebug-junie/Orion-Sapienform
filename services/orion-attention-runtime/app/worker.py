@@ -527,9 +527,12 @@ class AttentionRuntimeWorker:
                 if isinstance(rows, dict):
                     self._goal_discounts = rows
                     self._goal_discounts_read_at = now
+                    self._goal_discounts_stale = False
                 else:
-                    # The read failed (Orion's review of #4106, Q8). Hold the last good values (they still halve by
-                    # their own clock) and say so, so "could not read" never looks like "no failures yet".
+                    # The read failed (Orion's review of #4106, Q8). Hold the last good values and say so, so "could
+                    # not read" never looks like "no failures yet". Held FROZEN at the last good read (round 3, Q2):
+                    # a held value that kept halving could drift toward 0 and read as recovery that nobody saw.
+                    self._goal_discounts_stale = True
                     held_at = getattr(self, "_goal_discounts_read_at", None)
                     if held_at is None:
                         logger.warning("goal_failure_discounts_unread: no read has succeeded since start; no discount "
@@ -541,7 +544,10 @@ class AttentionRuntimeWorker:
             row = getattr(self, "_goal_discounts", {}).get(target_id)
             if not row:
                 return None
-            discount = effective_discount(row[0], row[1], now)
+            clock = now
+            if getattr(self, "_goal_discounts_stale", False):
+                clock = getattr(self, "_goal_discounts_read_at", None) or now
+            discount = effective_discount(row[0], row[1], clock)
             return round(discount, 4) if discount > 0 else None
         except Exception:  # noqa: BLE001 -- a discount read must not cost the goal
             logger.debug("goal_failure_discount_failed", exc_info=True)

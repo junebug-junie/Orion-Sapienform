@@ -25,7 +25,8 @@ def test_a_verdict_becomes_one_experience_at_its_verdict_time():
     assert ev.event_id == "goal_episode:episode-artifact-1"
     assert ev.source_kind == "goal_episode" and ev.source_table == "field_goal_episode"
     assert ev.occurred_at == T and ev.verdict == "completed"
-    assert ev.label == "I wanted world:chat for 38 min; 4 act(s) served it, 3 landed: completed (an act of mine landed)"
+    assert ev.label == ("I wanted world:chat for 38 min; 4 act(s) served it, 3 landed: completed (an act of mine landed;"
+                        " shadow grade, my attention does not use it yet)")
     # The serving acts, the first announcement, and what the producer's now cites said the want was about.
     assert ev.related_refs == ["act:a1", "act:a2", "field_goal:artifact-1", "chat_turn:77"]
     assert ev.payload["failure_discount_after"] == 0.0 and ev.payload["reason"] == "an act landed"
@@ -34,7 +35,7 @@ def test_a_verdict_becomes_one_experience_at_its_verdict_time():
 
 def test_void_and_failed_say_so_in_plain_words():
     assert S.goal_episode(row(verdict="void", acts_used_n=0)).label.endswith(
-        ": void (no verdict, Juniper is rarely there at that hour)")
+        ": void (no verdict, Juniper is rarely there at that hour; shadow grade, my attention does not use it yet)")
     ev = S.goal_episode(row(verdict="failed", acts_used_n=0, failure_discount_after=0.8,
                             verdict_detail_json='{"reason": "no serving act landed", "acts": []}'))
     assert ev.verdict == "failed" and ev.payload["failure_discount_after"] == 0.8 and ev.related_refs == [
@@ -50,3 +51,18 @@ def test_no_verdict_no_experience():
 def test_goal_episode_belongs_to_the_field_goals_organ_and_never_folds_into_an_arc():
     assert load_organs().organ_of["goal_episode"] == "field_goals"
     assert "goal_episode" in S.EXPERIENCE_ONLY_KINDS and "field_goal_episode" in S.EXPERIENCE_ONLY_TABLES
+
+
+def test_a_failed_verdict_reads_as_shadow_until_the_grader_says_the_discount_is_live():
+    # Orion r3 on #4106, Q1: while the discount is in shadow, "failed" must not read as acted on.
+    shadow = S.goal_episode(row(verdict="failed", acts_n=2, acts_used_n=0,
+                                verdict_detail_json={"reason": "no serving act landed", "discount_shadow": True}))
+    assert shadow.label == ("I wanted world:chat for 38 min; 2 act(s) served it, 0 landed: failed (none of my acts"
+                            " landed; shadow grade, my attention does not use it yet)")
+    assert shadow.payload["discount_shadow"] is True
+    assert len(shadow.label) < S.LABEL_MAX  # never clipped
+    live = S.goal_episode(row(verdict="failed", acts_used_n=0, verdict_detail_json={"discount_shadow": False}))
+    assert live.label.endswith(": failed (none of my acts landed)") and live.payload["discount_shadow"] is False
+    from orion.sky_trail.verdicts import severity_of
+
+    assert severity_of("failed") is None  # neutral colour either way: an outcome of wanting, not breakage

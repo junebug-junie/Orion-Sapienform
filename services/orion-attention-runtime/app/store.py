@@ -14,6 +14,7 @@ from orion.attention.field_attention.candidate_precision_weighted import (
     advance_precision_baseline,
 )
 from orion.attention.field_attention.goal_provenance import DominanceStreak
+from orion.attention.field_attention.goal_verdict import GOAL_VERDICT_RULE
 from orion.attention.frame_rollup import ROLLUP_UPSERT_SQL, upsert_params
 from orion.schemas.field_attention_frame import FieldAttentionFrameV1
 from orion.schemas.field_state import FieldStateV1
@@ -670,7 +671,7 @@ class AttentionRuntimeStore:
         """
         SELECT DISTINCT ON (field_target_id) field_target_id, failure_discount_after, last_ts
           FROM field_goal_episode
-         WHERE verdict IN ('completed', 'failed')
+         WHERE verdict IN ('completed', 'failed') AND verdict_rule = :rule
          ORDER BY field_target_id, last_ts DESC, episode_id DESC
         """
     )
@@ -682,7 +683,8 @@ class AttentionRuntimeStore:
         "could not read" (None) from "read, no verdict rows" ({}) and logs them differently (Orion's review of #4106)."""
         try:
             with self._engine.connect() as conn:
-                rows = conn.execute(self._GOAL_FAILURE_DISCOUNTS_SQL).mappings().all()
+                rows = conn.execute(self._GOAL_FAILURE_DISCOUNTS_SQL,
+                                    {"rule": GOAL_VERDICT_RULE}).mappings().all()
         except Exception as exc:  # noqa: BLE001
             logger.warning("goal_failure_discounts_load_failed error=%s", type(exc).__name__)
             return None

@@ -13,6 +13,8 @@ the discount state. Writes nothing (a READ ONLY transaction). Prints:
   observed completed episodes against what those rates alone predict (does a verdict say more than her habit?);
   how many verdicts flip if the void cut moves to --void-rate; verdicts of episodes an outreach act served, by
   Denver hour; and the live shadow rows (announcements that carried failure_discount, with the would-be priority).
+* (round 3) every flip condition with PASS/FAIL, the table's own age next to the graded span, how many failed verdicts
+  hold a graded act below the void cut, and the stored verdicts by grading rule.
 
 Usage:
   POSTGRES_URI=postgresql://... python services/orion-sql-writer/evals/goal_episode_verdict_replay.py [--days 30] [--void-rate 0.15]
@@ -36,6 +38,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from orion.attention.field_attention.goal_verdict import (  # noqa: E402
     COMPLETED,
+    GOAL_VERDICT_RULE,
     FAILED,
     VOID,
     VOID_REPLY_BASE_RATE,
@@ -103,18 +106,35 @@ def go_live_ok(summary: TargetSummary) -> bool:
     return share is not None and share <= GO_LIVE_MAX_COMPLETED_SHARE
 
 
-def flip_ready(summary: TargetSummary, days_covered: float) -> tuple[bool, str]:
-    """The full go-live check: the share check, plus enough graded episodes over at least one discount window."""
+def flip_conditions(summary: TargetSummary, graded_span: float) -> list[tuple[str, bool, str]]:
+    """Every go-live condition with its own pass/fail (Orion r3 on #4106, Q5), so no failing condition hides behind
+    the first one. The days condition measures the GRADED span: days between the first and last completed/failed
+    episode end (graded_span_days), not the age of the episode table, which is always at least as long."""
     graded = summary.counts[COMPLETED] + summary.counts[FAILED]
-    if not summary.counts[COMPLETED] or not summary.counts[FAILED]:
-        return False, "needs both completed and failed verdicts"
-    if not go_live_ok(summary):
-        return False, f"completed share above {GO_LIVE_MAX_COMPLETED_SHARE:.2f}: the bind is too loose"
-    if graded < GO_LIVE_MIN_GRADED:
-        return False, f"{graded} graded episodes, needs {GO_LIVE_MIN_GRADED}"
-    if days_covered < GO_LIVE_MIN_DAYS:
-        return False, f"{days_covered:.1f} days of episodes, needs {GO_LIVE_MIN_DAYS:.0f}"
-    return True, "ok"
+    share = summary.completed_share
+    return [
+        ("both completed and failed verdicts", bool(summary.counts[COMPLETED] and summary.counts[FAILED]),
+         f"completed {summary.counts[COMPLETED]}, failed {summary.counts[FAILED]}"),
+        (f"completed share <= {GO_LIVE_MAX_COMPLETED_SHARE:.2f}", go_live_ok(summary),
+         "n/a" if share is None else f"{share:.2f}"),
+        (f">= {GO_LIVE_MIN_GRADED} graded episodes", graded >= GO_LIVE_MIN_GRADED, f"{graded}"),
+        (f"graded span >= {GO_LIVE_MIN_DAYS:.0f} days", graded_span >= GO_LIVE_MIN_DAYS, f"{graded_span:.1f} days"),
+    ]
+
+
+def flip_ready(summary: TargetSummary, days_covered: float) -> tuple[bool, str]:
+    """The full go-live check: every condition passes. The reason names every failing condition."""
+    failing = [f"{name} ({val})" for name, ok, val in flip_conditions(summary, days_covered) if not ok]
+    return (not failing, "ok" if not failing else "; ".join(failing))
+
+
+def failed_with_low_rate_act(verdict: Optional[EpisodeVerdict], acts: Iterable[ServingAct],
+                             cut: float = VOID_REPLY_BASE_RATE) -> bool:
+    """A failed verdict that holds at least one graded act whose reply base rate is below the void cut (Orion r3 on
+    #4106, Q4): void is all-or-nothing, so a night act's silence can count as a strike when another act was in her day."""
+    if verdict is None or verdict.verdict != FAILED:
+        return False
+    return any(a.outcome_value is not None and a.reply_base_rate is not None and a.reply_base_rate < cut for a in acts)
 
 
 def expected_completion(actor_rates: Iterable[Optional[float]]) -> Optional[float]:
@@ -191,6 +211,7 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
     episode_acts: dict[str, list] = {}
     alt: dict[str, Optional[EpisodeVerdict]] = {}
     shadow: list[tuple[str, float, Optional[float]]] = []
+    serving: dict[str, list[ServingAct]] = {}
     with engine.connect() as conn:
         conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         eps = conn.execute(text(_EPISODES_SQL), {"targets": sorted(targets), "since": since}).fetchall()
@@ -207,6 +228,7 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
                     br = juniper_reply_base_rate(conn, opened_at=r.opened_at, horizon_sec=float(r.horizon_sec))
                     rate = br.rate if br else None
                 acts.append(ServingAct(r.act_id, r.closed_at is not None, r.outcome_value, rate))
+            serving[ep.episode_id] = acts
             replayed.append(Replayed(ep.episode_id, ep.field_target_id, ep.last_ts, grade_episode(acts)))
             alt[ep.episode_id] = grade_episode(acts, void_rate=void_rate)
             payload = ep.first_payload_json if isinstance(ep.first_payload_json, dict) else {}
@@ -217,7 +239,19 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
         replay_discounts(replayed)
         summary = summarize(replayed, acts_by_episode)
 
-        print(f"goal episode verdict replay, last {days} days (read-only)")
+        table_lo = conn.execute(text("SELECT min(first_ts) FROM field_goal_episode")).scalar()
+        table_days = 0.0 if table_lo is None else (datetime.now(timezone.utc) - table_lo).total_seconds() / 86400.0
+        print(f"goal episode verdict replay, last {days} days (read-only); the episode table itself holds "
+              f"{table_days:.1f} days (oldest first_ts {table_lo})")
+        has_rule = conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name = 'field_goal_episode'"
+                                     " AND column_name = 'verdict_rule'")).first() is not None
+        if has_rule:
+            by_rule = conn.execute(text("SELECT coalesce(verdict_rule, '(none)') AS r, count(*) AS n FROM "
+                                        "field_goal_episode WHERE verdict IS NOT NULL GROUP BY 1 ORDER BY 1")).fetchall()
+            print(f"  stored verdicts by rule (current {GOAL_VERDICT_RULE}; only current-rule rows feed the "
+                  f"discount): " + (", ".join(f"{r.r} {r.n}" for r in by_rule) or "none"))
+        else:
+            print("  stored verdicts: none (the verdict columns are not migrated yet); every number below is a replay")
         for s in summary.values():
             t = targets[s.target]
             covered = graded_span_days(r for r in replayed if r.target == s.target)
@@ -228,9 +262,14 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
                   f"{'n/a' if share is None else f'{share:.2f}'}; would end discounted {s.discounted}")
             print(f"    go-live share check (completed share <= {GO_LIVE_MAX_COMPLETED_SHARE:.2f}): "
                   f"{'PASS' if go_live_ok(s) else 'FAIL (do not ship the discount)'}")
-            ok, why = flip_ready(s, covered)
-            print(f"    flip check (share + >= {GO_LIVE_MIN_GRADED} graded + graded span >= {GO_LIVE_MIN_DAYS:.0f} days): "
-                  f"{'READY' if ok else 'NOT READY: ' + why}")
+            ok, _ = flip_ready(s, covered)
+            print(f"    flip check: {'READY' if ok else 'NOT READY'} (graded span, not table age, is the days window)")
+            for name, passed, val in flip_conditions(s, covered):
+                print(f"      {'PASS' if passed else 'FAIL'}  {name}: {val}")
+            mixed = [r.episode_id for r in replayed if r.target == s.target
+                     and failed_with_low_rate_act(r.verdict, serving[r.episode_id])]
+            print(f"    failed verdicts holding at least one graded act below the void cut "
+                  f"{VOID_REPLY_BASE_RATE:.2f}: {len(mixed)} of {s.counts[FAILED]}" + ("" if not mixed else ": " + ", ".join(mixed)))
 
             totals = {r.actor: (int(r.n), float(r.hits or 0.0)) for r in conn.execute(
                 text(_ACTOR_RATE_SQL), {"verb": t.verb, "actors": sorted(t.actors), "since": since}).fetchall()}

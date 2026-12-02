@@ -332,6 +332,10 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
             out.trail.append(SkyHopV1(ref=None, relation="held the card",
                                       label=f"{h} ({p}) held it {duration_words(s * 1000)} of the wait{over}",
                                       source="gpu_pool_events released rows inside the wait"))
+        if held and sum(s for _, _, s, _ in held) > end - start + 1:
+            # More than one slot on these cards: leases overlap, so the holders' times are not shares of the wait.
+            out.plain.append(f"The {role} GPU serves more than one lease at a time, so the holders below overlap: "
+                             "their times add up to more than the wait.")
         if len(held) > TOP_HOLDERS:
             out.facts.append(SkyFactV1(name="other holders in the wait", value=str(len(held) - TOP_HOLDERS),
                                        source="gpu_pool_events released rows inside the wait"))

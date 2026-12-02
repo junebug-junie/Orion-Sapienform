@@ -74,6 +74,8 @@ def main(argv: list[str] | None = None) -> int:
     for k in sorted(live_kinds - known_experience_kinds()):
         fails.append(f"live source_kind {k!r} is not a TemporalSourceKind: its dots open a 404, not a dossier")
     hub_only: dict[str, list[int]] = collections.defaultdict(lambda: [0, 0])
+    # A kind with no live row has never had a dossier built from real data: GENERIC_OK only says a reason is written.
+    never_live = sorted(known_experience_kinds() - live_kinds)
     hopped: dict[str, dict[str, list[int]]] = {"hub": collections.defaultdict(lambda: [0, 0]),
                                                "orion_readonly": collections.defaultdict(lambda: [0, 0])}
     for event_id in ids:
@@ -114,6 +116,8 @@ def main(argv: list[str] | None = None) -> int:
     for kind, (h, n) in sorted(hub_only.items()):
         if h:
             print(f"  {kind}: {h}/{n}")
+    print("\nkinds never built from a live row (no rows in the view; only fake-DB tests cover them):")
+    print("  " + (", ".join(never_live) or "none"))
     print("\norion_readonly grant per hop table:")
     for g in grants:
         print(f"  {g['t']}: {'yes' if g['ro'] else 'NO (a gap for dig sky)'}")

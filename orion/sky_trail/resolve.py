@@ -139,7 +139,7 @@ def _resolve_experience(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     res: HopResult = hop(ev, ctx.db)
     payload = ev.get("payload_json") if isinstance(ev.get("payload_json"), Mapping) else {}
     label = now_label(kind, ev.get("label"), ev.get("verdict"), payload)
-    severity, rule = rule_of(ev.get("verdict"))
+    severity, rule = rule_of(ev.get("verdict"), payload)
     detail = res.detail or detail_of({k: payload.get(k) for k in DETAIL_KEYS})
     if severity in ("red", "amber") and not detail:
         gaps.append("no reason text on the source row or in the experience payload")

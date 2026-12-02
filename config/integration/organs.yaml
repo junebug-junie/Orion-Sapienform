@@ -255,6 +255,20 @@ organs:
     temporal_sources: [personality_choice]
     reads_now: null
     exempt_read: "choices are made by Prime; the personality loop folds them and reads no other organ (design call, #3457)"
+  field_goals:
+    # Act consequence bets Patch 2 (#3953): goal_episode is one goal episode (a run of Orion wanting one field
+    # target, orion-sql-writer field_goal_episode) that got its verdict from the acts that served it
+    # (config/goals/act_targets.yaml): completed / failed / void, with the target's failure discount after it.
+    # Written by orion-sql-writer app/field_goal_verdict.py; the chronicle reads it by verdict_at. No magnitude:
+    # salience NULL.
+    # The goal producer (orion-attention-runtime) reads the now once per new goal episode of a target that names
+    # now_evidence_kinds in config/goals/act_targets.yaml (GET /temporal-self/now?organ=field_goals) and closes it
+    # with POST /temporal-self/now/use, citing the shown items of those kinds (world:chat -> chat_turn: the turns
+    # the want is about). Its own
+    # goal_episode verdicts never appear in its now (the now never shows the reader's own organ): it reads its
+    # discount state from field_goal_episode once a minute instead, so no state depends on what the now surfaces.
+    temporal_sources: [goal_episode]
+    reads_now: services/orion-attention-runtime/app/goal_now.py
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

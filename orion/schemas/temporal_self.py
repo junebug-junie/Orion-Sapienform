@@ -145,6 +145,11 @@ TemporalSourceKind = Literal[
     "day_letter",
     # one Prime choice the personality loop folded (personality_evidence, lane prime)
     "personality_choice",
+    # Act consequence bets Patch 2 (#3953): one goal episode that got its verdict (field_goal_episode: completed /
+    # failed / void, with the target's failure discount after it). Experience only (no arc folds it).
+    # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
+    # orion-prediction) before orion-durable-runs writes the first goal_episode event.
+    "goal_episode",
 ]
 
 ArcKind = Literal[

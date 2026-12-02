@@ -11,6 +11,7 @@ re-delivered artifact, because fold_goal serializes on one advisory lock.
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import uuid
@@ -32,6 +33,9 @@ from app.models.field_goal_episode import FieldGoalEpisodeArtifactSQL, FieldGoal
 
 pytestmark = pytest.mark.integration
 MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_field_goal_episode_v1.sql"
+# Act consequence bets Patch 2: the model carries the verdict columns, so the table needs them too (the same order
+# the deploy needs: the migration before the writer).
+VERDICT_MIGRATION = REPO_ROOT / "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
 T0 = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 
 
@@ -57,6 +61,11 @@ def factory():
     with engine.begin() as conn:
         conn.exec_driver_sql(MIGRATION.read_text())
         conn.exec_driver_sql(MIGRATION.read_text())  # re-runnable (IF NOT EXISTS)
+    with engine.execution_options(isolation_level="AUTOCOMMIT").connect() as conn:
+        # CONCURRENTLY indexes: statement by statement, outside a transaction (as the post-pull applier runs it).
+        for stmt in re.sub(r"--[^\n]*", "", VERDICT_MIGRATION.read_text()).split(";"):
+            if stmt.strip():
+                conn.exec_driver_sql(stmt)
     try:
         yield sessionmaker(bind=engine)
     finally:

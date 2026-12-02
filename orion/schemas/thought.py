@@ -278,6 +278,11 @@ class StanceReactRequestV1(BaseModel):
     # an old orion-thought silently ignores it: deploy orion-thought (and
     # orion-recall, PR #2416) before orion-hub starts sending it.
     retrieval_query: str | None = Field(default=None, max_length=1000)
+    # False = this turn never spawns Mind's unheld background metacog trigger, which runs on circe gpu3.
+    # Set by the producer (Hub sets False on a session round-up, issue #4131). orion-thought copies it to
+    # MindRunRequestV1. Not in stance_inputs, because every stance_inputs key is rendered into the prompt.
+    # Additive on a non-forbid model: deploy orion-mind, then orion-thought, then orion-hub.
+    background_metacog: bool = True
 
 
 def __getattr__(name: str) -> object:

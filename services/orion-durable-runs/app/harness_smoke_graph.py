@@ -64,7 +64,9 @@ CUT_SHORT_LABEL = "[Cut short - not a finished answer.]"
 UNFINISHED_DRAFT_CODE = "unfinished_draft"
 # session_roundup.orion_turn: a turn whose Hub vanished mid-reply (a Hub redeploy) is re-sent at most this many
 # times, no attempt spent (admitted_graph.listener_wait, LOST_IN_FLIGHT). Duplicate-safe: nothing leaves Hub
-# until Hub applies a COMPLETED run (PR comments are posted only in session_roundup_loop._apply). Issue #4127.
+# until Hub applies a COMPLETED run (PR comments are posted only in session_roundup_loop._apply), and the turn
+# itself cannot write to GitHub: its Bash hook refuses every GitHub write in round-up turns
+# (orion/fcc/mesh_edge_hook.py --gh-read-only, set by orion/harness/runner.py). Issue #4127.
 SESSION_ROUNDUP_IN_FLIGHT_RESENDS = 2
 CUT_SHORT_CONTINUE_NOTE = (
     "Your earlier attempt at this turn was cut short before you finished (time ran out). This is a new "
@@ -74,11 +76,14 @@ CUT_SHORT_CONTINUE_NOTE = (
 
 
 def carry_cut_short(previous: str | None, text: str, attempt: int, *, how: str = "cut short") -> str:
-    """The findings carried to the next attempt: every cut attempt's text, newest last, capped from
-    the oldest end. ``how`` names how the attempt ended (a cut-short reply, or an unfinished draft
+    """The findings carried to the next attempt: every cut attempt's text, newest last, capped to
+    CUT_SHORT_CARRY_MAX_CHARS keeping the start and the newest end. ``how`` names how the attempt ended (a cut-short reply, or an unfinished draft
     the harness sent back with a failed turn)."""
     joined = "\n\n".join(x for x in (previous or "", f"--- Attempt {attempt} ({how}) ---\n{text.strip()}") if x)
-    return joined[-CUT_SHORT_CARRY_MAX_CHARS:]
+    from orion.session_threads.core import keep_ends
+
+    # The start (where the work began, what was planned) and the newest end both survive; the middle goes.
+    return keep_ends(joined, CUT_SHORT_CARRY_MAX_CHARS)
 
 
 def continue_prompt(carried: str, prompt: str) -> str:

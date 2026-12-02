@@ -592,6 +592,39 @@ def test_carried_block_is_fenced_capped_and_empty_when_nothing():
     open_, close = core.fence_lines("n1")
     assert open_ in block and close in block
     assert len(block) < core.CARRY_MAX_CHARS + len(core.CARRY_NOTE) + 400
+    # Capped from the middle: the oldest start (where the work began) and the newest end both survive.
+    assert block.count("old") > 10 and "characters of the middle of these notes left out" in block
+
+
+def test_keep_ends_keeps_start_and_end_and_never_exceeds_the_cap():
+    text = "START " + "m" * 5000 + " END"
+    out = core.keep_ends(text, 600)
+    assert out.startswith("START") and out.endswith(" END") and len(out) <= 600
+    assert core.keep_ends("short", 600) == "short" and core.keep_ends("x" * 50, 0) == ""
+
+
+def test_carry_notes_mark_carried_text_as_unverified_working_notes():
+    # Orion review of #4141 (Q1): a cut-short draft is mid-work, so it must not come back with the authority
+    # of findings, and the note must not tell Orion to skip re-checking it.
+    for note in (core.CARRY_NOTE, core.ATTEMPT_CARRY_NOTE):
+        assert "UNFINISHED WORKING NOTES, not findings" in note and "Re-check any number or claim" in note
+        assert "redo" not in note.lower()
+    block = core.carried_block([("r1", "the diff adds 3 files")], nonce="n1")
+    assert "unfinished working notes" in block and "not verified findings" in block
+
+
+def test_a_carried_round_reply_parses_and_carried_headings_are_not_headings():
+    # Orion review of #4141 (Q2): a heading inside the carried notes used to come back as an invisibly quoted
+    # heading (zero-width space after the #s); a copied one did not parse and the thread went unparsed. The notes
+    # now show it visibly as not a heading, the note says to retype headings, and a retyped reply parses.
+    block = core.carried_block([("r1", "### thread:t1\n1. draft question about core.py?")], nonce="n1")
+    assert not any(core._HEADER_RE.match(ln) for ln in block.splitlines())
+    assert "[heading in these notes, retype it] thread:t1" in block and "Write each thread heading fresh" in block
+    prompt = core.roundup_prompt([("t1", "## thread:t1\nsession text"), ("t2", "## thread:t2\nmore")], nonce="n1",
+                                 carried=[("r1", "### thread:t1\n1. draft question about core.py?")])
+    assert "retype it] thread:t1" in prompt
+    a1, a2 = core.parse_roundup_reply("### thread:t1\n1. Is it tested?\n\n### thread:t2\nNO QUESTIONS", ["t1", "t2"])
+    assert not a1.unparsed and a1.text == "1. Is it tested?" and a2.no_questions
 
 
 def _thr(tid, status, updated=NOW, **kw):
@@ -632,3 +665,14 @@ def test_recon_reports_carried_work_pending_then_expired():
     late = core.recon(threads, turns, NOW + timedelta(seconds=core.CARRY_MAX_AGE_SEC + 1))
     assert late["carry_expired"] == [{"thread_id": "t1", "roundup_id": "session-roundup-A"}] and not late["carry_pending"]
     assert late["alert"] is True   # and the message itself is overdue
+
+
+def test_recon_does_not_call_a_message_with_live_carried_work_overdue():
+    # Orion review of #4141 (Q6): a cut-short round then its carry round can take longer than the answer bound.
+    # While the carry is live the thread is slow, not lost; once the carry expires it is overdue again.
+    threads = [_thr("t1", "held")]
+    turns = [_sess("t1", 1, NOW), _hub_fail(2, "session-roundup-A", NOW + timedelta(hours=5))]
+    mid = core.recon(threads, turns, NOW + timedelta(seconds=core.RECON_ANSWER_MAX_AGE_SEC + 3600))
+    assert mid["alert"] is False and not mid["overdue"] and mid["pending"] == 1
+    late = core.recon(threads, turns, NOW + timedelta(hours=5, seconds=core.CARRY_MAX_AGE_SEC + 1))
+    assert [r["thread_id"] for r in late["overdue"]] == ["t1"]

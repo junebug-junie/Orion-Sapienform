@@ -194,7 +194,9 @@ def test_carried_findings_are_capped_keeping_the_newest():
     from app.harness_smoke_graph import CUT_SHORT_CARRY_MAX_CHARS, carry_cut_short
 
     carried = carry_cut_short("x" * CUT_SHORT_CARRY_MAX_CHARS, "newest finding", 2)
-    assert len(carried) == CUT_SHORT_CARRY_MAX_CHARS and carried.endswith("newest finding")
+    # The start and the newest end survive; the middle goes (Orion review of #4141, Q3).
+    assert len(carried) <= CUT_SHORT_CARRY_MAX_CHARS and carried.endswith("newest finding")
+    assert carried.startswith("x") and "characters of the middle of these notes left out" in carried
 
 
 def test_the_motor_ends_a_timed_out_turn_as_finished_so_a_retry_is_a_fresh_session():

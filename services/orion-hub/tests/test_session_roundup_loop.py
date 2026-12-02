@@ -721,6 +721,8 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.clock.advance(minutes=40)
         tick = await w.loop.tick()
         assert tick["why"] == "orion_run_overdue:paused" and tick["strike"] is True
+        # The abandoned run is cancelled in durable-runs, so it does not keep an agent seat (Orion, PR #4134 Q3).
+        assert w.durable.cancels == [rid] and w.durable.runs[rid]["status"] == "cancelled"
         # Paused is not waiting for the pool: a strike, as before (a hung run must not retry for ever).
         assert tick["rounds"][0]["threads"] == 1
         # The overdue round was of an older bucket, so the same tick reads the thread again in this bucket.
@@ -1690,6 +1692,31 @@ def test_a_cut_short_round_is_no_strike_and_the_next_round_continues_from_it(mod
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_a_carry_whose_run_is_gone_is_logged_and_counted_on_recon(mode, monkeypatch):
+    # Orion review of #4141 (Q3): a live pointer to a run that can no longer be read starts from zero, but never
+    # silently: a WARNING line, and the recon summary counts it and raises its alert.
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": CUT, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        rid1 = (await w.loop.tick())["failed"]
+        w.durable.runs.pop(rid1)   # the run record is gone; the thread's pointer still reads live
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert core.CARRY_NOTE not in w.durable.submits[-1]["prompt"]
+        [u] = w.loop.carry_unreadable
+        assert u["from"] == rid1 and u["threads"] == [tid] and u["err"] == "not_found"
+        w.loop._recon_at = None
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        recon = w.loop.status()["recon"]
+        assert recon["counts"]["carry_unreadable"] == 1 and recon["alert"] is True
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_the_prompt_tells_orion_roughly_how_much_working_time_it_has(mode, monkeypatch):
     async def scenario(w):
         await send_pr(w)
@@ -1794,4 +1821,29 @@ def test_an_overdue_message_gets_one_hub_line_from_the_recon(mode, monkeypatch):
         _, turns = await state(w, tid)
         lines = [t for t in turns if (t.get("meta") or {}).get("recon_overdue")]
         assert len(lines) == 1 and lines[0]["speaker"] == "hub" and "no answer from Orion" in lines[0]["body"]
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_long_durable_runs_outage_is_logged_and_shown(mode, monkeypatch, caplog):
+    """durable-runs down stops every round (Orion, PR #4134 Q6): after 30 min Hub logs it once a bucket and
+    status() names when it began; the first answer clears it."""
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        w.durable.down = True
+        caplog.set_level("WARNING", logger=srl.logger.name)
+        assert (await w.loop.tick())["for"] == "durable_runs:id_check"
+        since = w.loop.status()["durable_down_since"]
+        assert since is not None
+        assert not [r for r in caplog.records if "session_roundup_durable_down" in r.getMessage()]
+        w.clock.advance(minutes=31)
+        await w.loop.tick()
+        await w.loop.tick()   # same bucket: logged once
+        assert len([r for r in caplog.records if "session_roundup_durable_down" in r.getMessage()]) == 1
+        assert w.loop.status()["durable_down_since"] == since
+        w.durable.down = False
+        await w.loop.tick()
+        assert w.loop.status()["durable_down_since"] is None
+
     run(mode, monkeypatch, scenario)

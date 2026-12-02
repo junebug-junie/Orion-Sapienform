@@ -52,6 +52,9 @@ class MindRunRequestV1(BaseModel):
     # configured MIND_*_MODEL_ROUTE. Added 2026-11-12 (Juniper: world-pulse work never on fast or
     # metacog). The model ignores unknown fields, so either service may deploy first.
     gpu_lease: GpuLeaseRefV1 | None = None
+    # False = this run never spawns the unheld background metacog trigger, which runs on circe gpu3.
+    # Set by the producer (copied from StanceReactRequestV1; False on a session round-up, issue #4131).
+    background_metacog: bool = True
 
 
 class MindSnapshotFacetV1(BaseModel):

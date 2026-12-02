@@ -83,6 +83,8 @@ _CUT_SHORT_RE = re.compile(r"^\s*\[cut short\b", re.IGNORECASE)
 _FENCE_SECRET = secrets.token_hex(16)
 # A run with no end in sight this long after its own deadline: Hub stops waiting for it.
 OVERDUE_GRACE_SEC = 1800.0
+# durable-runs unreachable this long: Hub logs session_roundup_durable_down (once a bucket) and status() shows it.
+DURABLE_DOWN_WARN_SEC = 1800.0
 MIN_PROMPT_CHARS = 8000
 BUDGET_RESTORE_SEC = 86400.0
 UNPARSED_REASON = "orion_reply_unparsed"
@@ -697,6 +699,9 @@ class SessionRoundupLoop:
         # "about N minutes" line.
         self.finalize_reserve_sec = max(0.0, float(finalize_reserve_sec))
         self.last_recon: Dict[str, Any] = {}
+        # Carry pointers whose round's run could not be read back (missing, or no text): the next round started
+        # those threads from zero. Newest last, capped; counted on the recon summary (status()).
+        self.carry_unreadable: List[Dict[str, Any]] = []
         self._recon_at: Optional[datetime] = None
         # scripts/session_pr_backfill.PrBackfill: opens the thread a PR's hook never delivered (issue #4062).
         self._backfill = backfill
@@ -718,6 +723,9 @@ class SessionRoundupLoop:
         # The budget each round in flight was built to (this process only): a sizing refusal of a round built
         # BEFORE another round's refusal already cut the budget does not cut it a second time.
         self._round_budget: Dict[str, int] = {}
+        # A durable-runs outage: when it began, and the bucket it was last logged in (_durable_seen).
+        self._durable_down_since: Optional[datetime] = None
+        self._durable_down_warned: Optional[datetime] = None
         self.tz_name = tz_name
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -875,8 +883,9 @@ class SessionRoundupLoop:
             result = await self._tick(pool)
         took = (self._clock() - began).total_seconds()
         if took > self.tick_sec:
-            # Every round in flight is polled, and every finished one applied (PR comments), under one lock: a tick
-            # longer than the tick interval makes the next one skip as busy. Seen, not hidden.
+            # Every round in flight is polled, and every finished one applied (PR comments, 15 s per call), in one
+            # tick. The loop awaits each tick before it sleeps, so a slow tick delays the next one (no tick is
+            # skipped, and a finished round's reply is applied inside the slow tick itself). Seen, not hidden.
             logger.warning("session_roundup_tick_slow took=%.1fs tick_sec=%s rounds=%s", took, self.tick_sec,
                            len(result.get("rounds") or []))
         recon = await self._maybe_recon(pool)
@@ -979,11 +988,14 @@ class SessionRoundupLoop:
             roundup_id = session_roundup_run_id(start, slot)
             if not await roundup_exists(pool, roundup_id):
                 try:
-                    if await self._durable.get_run(roundup_id) is None:
-                        return roundup_id, slot
+                    existing = await self._durable.get_run(roundup_id)
                 except Exception as exc:  # noqa: BLE001 -- durable-runs down: start nothing this tick
                     logger.warning("session_roundup_id_check_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
+                    self._durable_seen(False)
                     return None
+                self._durable_seen(True)
+                if existing is None:
+                    return roundup_id, slot
             slot += 1
 
     def _tick_result(self, results: List[Dict[str, Any]], in_flight: Sequence[str],
@@ -1132,7 +1144,14 @@ class SessionRoundupLoop:
                 err = "not_found"
             text = str((((run or {}).get("harness_steps") or {}).get(SESSION_ROUNDUP_STEP_KEY) or {}).get("text") or "")
             if not text.strip():
-                logger.warning("session_roundup_carry_unreadable roundup=%s from=%s err=%s", roundup_id, rid, err)
+                # The pointer is live but its work is gone: this round starts those threads from zero. Said on a
+                # WARNING line and counted on the recon summary, never silent.
+                tids = sorted(t for t, r in pointers.items() if r == rid)
+                logger.warning("session_roundup_carry_unreadable roundup=%s from=%s err=%s threads=%s", roundup_id,
+                               rid, err, ",".join(tids))
+                self.carry_unreadable = (self.carry_unreadable + [{
+                    "at": self._clock().isoformat(), "roundup": roundup_id, "from": rid, "err": err,
+                    "threads": tids}])[-20:]
                 continue
             out.append((rid, text, {t for t, r in pointers.items() if r == rid}))
         return out
@@ -1148,18 +1167,27 @@ class SessionRoundupLoop:
         try:
             threads = await recent_threads(pool, hours=RECON_LOOKBACK_HOURS, limit=2000)
             turns = await thread_turns(pool, [t["thread_id"] for t in threads]) if threads else []
+            # A message can wait up to an hour for its bucket, then one whole round (deadline + grace): never call
+            # that overdue (with the 5 h deadline that is 6.5 h, past the 6 h default).
             report = core.recon(threads, turns, now,
+                                answer_max_age_sec=max(core.RECON_ANSWER_MAX_AGE_SEC,
+                                                       3600 + self.run_deadline_sec + OVERDUE_GRACE_SEC),
                                 reading_max_age_sec=self.run_deadline_sec + OVERDUE_GRACE_SEC)
         except Exception as exc:  # noqa: BLE001
             logger.warning("session_roundup_recon_failed err=%s", type(exc).__name__)
             return None
+        unreadable = [u for u in self.carry_unreadable
+                      if (now - datetime.fromisoformat(u["at"])).total_seconds() <= RECON_LOOKBACK_HOURS * 3600]
+        report["alert"] = bool(report["alert"] or unreadable)
+        report["counts"] = {**report["counts"], "carry_unreadable": len(unreadable)}
         self.last_recon = {"at": now.isoformat(), "alert": report["alert"], "counts": report["counts"],
+                           "carry_unreadable": unreadable[-20:],
                            "overdue": report["overdue"][:20], "stuck": report["stuck"][:20],
                            "carry_expired": report["carry_expired"][:20]}
         line = ("session_roundup_recon alert=%s overdue=%s stuck=%s recorded_failures=%s pending=%s carry_pending=%s "
-                "carry_expired=%s threads=%s")
+                "carry_expired=%s carry_unreadable=%s threads=%s")
         args = (report["alert"], len(report["overdue"]), len(report["stuck"]), len(report["recorded_failures"]),
-                report["pending"], len(report["carry_pending"]), len(report["carry_expired"]),
+                report["pending"], len(report["carry_pending"]), len(report["carry_expired"]), len(unreadable),
                 ",".join(r["thread_id"] for r in report["overdue"] + report["stuck"]) or "-")
         (logger.warning if report["alert"] else logger.info)(line, *args)
         for row in report["overdue"]:
@@ -1245,6 +1273,7 @@ class SessionRoundupLoop:
             code, body = await self._durable.submit(request.model_dump(mode="json"))
         except Exception as exc:  # noqa: BLE001 -- durable-runs down: the next tick submits again
             logger.warning("session_roundup_submit_failed roundup=%s err=%s", roundup_id, exc)
+            self._durable_seen(False)
             return {"waiting": roundup_id, "for": "durable_runs"}
         if code == 409:
             # The run already exists (a restart between submit and the read): adopt it.
@@ -1273,7 +1302,9 @@ class SessionRoundupLoop:
         try:
             run = await self._durable.get_run(roundup_id)
         except Exception as exc:  # noqa: BLE001 -- unreachable: ask again next tick
+            self._durable_seen(False)
             return {"waiting": roundup_id, "for": f"durable_runs:{type(exc).__name__}"}
+        self._durable_seen(True)
         if run is None:
             if resubmit:   # marked but never submitted (a restart in between): submit it now
                 return await self._submit(pool, roundup_id)
@@ -1291,6 +1322,9 @@ class SessionRoundupLoop:
             # would block every later round: Hub stops waiting and holds the threads again.
             overdue = self._overdue_sec(roundup_id)
             if overdue is not None and overdue > 0:
+                # Stop the run too: its threads go back to held and are read by a new round, so a run left going
+                # would hold an agent seat for a reply Hub never reads (its id is never polled again).
+                await self._cancel_run(roundup_id)
                 return await self._fail(pool, roundup_id, f"orion_run_overdue:{status or 'unknown'}")
             return {"waiting": roundup_id, "for": f"orion_run:{status or 'unknown'}"}
         from orion.harness.cut_short import CUT_SHORT_CODES
@@ -1305,6 +1339,36 @@ class SessionRoundupLoop:
             # Never posted. Its work stays on this run, and the threads' next round continues from it.
             return await self._fail(pool, roundup_id, CUT_SHORT_REASON, carry_run_id=roundup_id)
         return await self._apply(pool, roundup_id, text, model=debug.get("fcc_model_label"))
+
+    async def _cancel_run(self, roundup_id: str) -> None:
+        """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised."""
+        cancel = getattr(self._durable, "cancel", None)
+        if cancel is None:
+            return
+        try:
+            accepted = await cancel(roundup_id)
+            logger.info("session_roundup_run_cancelled roundup=%s accepted=%s", roundup_id, bool(accepted))
+        except Exception as exc:  # noqa: BLE001 -- the round is failed either way; the run's deadline still ends it
+            logger.warning("session_roundup_run_cancel_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
+
+    def _durable_seen(self, up: bool) -> None:
+        """Track a durable-runs outage. While it lasts no round starts and none advances, so it is logged once
+        per bucket after DURABLE_DOWN_WARN_SEC and shown in status() (durable_down_since)."""
+        now = self._clock()
+        if up:
+            if self._durable_down_since is not None:
+                logger.info("session_roundup_durable_back down_for_min=%.0f",
+                            (now - self._durable_down_since).total_seconds() / 60)
+            self._durable_down_since, self._durable_down_warned = None, None
+            return
+        if self._durable_down_since is None:
+            self._durable_down_since = now
+        down_sec = (now - self._durable_down_since).total_seconds()
+        bucket = core.bucket_start(now, self.interval_sec)
+        if down_sec >= DURABLE_DOWN_WARN_SEC and self._durable_down_warned != bucket:
+            self._durable_down_warned = bucket
+            logger.warning("session_roundup_durable_down since=%s minutes=%.0f: no PR review round starts or "
+                           "advances until durable-runs answers", self._durable_down_since.isoformat(), down_sec / 60)
 
     def _overdue_sec(self, roundup_id: str) -> Optional[float]:
         """Seconds past the round's deadline plus grace (negative: not yet). None: id not a bucket."""
@@ -1511,6 +1575,7 @@ class SessionRoundupLoop:
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "pr_comments": self.pr_comments,
                 "prompt_max_chars": self.prompt_max_chars, "budget_chars": self.budget_chars,
                 "max_concurrent": self.max_concurrent,
+                "durable_down_since": self._durable_down_since.isoformat() if self._durable_down_since else None,
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

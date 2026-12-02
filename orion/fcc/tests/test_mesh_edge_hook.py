@@ -269,3 +269,51 @@ def test_near_verbatim_body_file_is_blocked_by_the_shingle_check(tmp_path: Path)
     assert "bakery" not in msg
     (tmp_path / "ok.md").write_text("## Summary\n\nThe bakery sensor reports every ten minutes.\n", encoding="utf-8")
     assert hook.decide(_bash("gh pr create --body-file ok.md", cwd=str(tmp_path)), guard_loader=lambda: guard) is None
+
+
+# --- round-up turns: read-only on GitHub (#4141) ---------------------------------------------
+
+@pytest.mark.parametrize("command", [
+    "gh pr comment 12 --body-file notes.md",
+    "gh issue create --title t --body-file b.md",
+    "gh api -X POST repos/o/r/issues/1/comments -F body=@b.md",
+    "curl -s -X POST https://api.github.com/repos/o/r/issues -d @b.json",
+])
+def test_read_only_flag_blocks_every_github_write(command):
+    def no_guard():
+        raise AssertionError("a read-only turn's write is refused before the guard loads")
+
+    msg = hook.decide(_bash(command), guard_loader=no_guard, gh_read_only=True)
+    assert msg == hook.READ_ONLY_MESSAGE
+    assert "read-only on GitHub" in msg and "Hub posts your answer" in msg
+
+
+@pytest.mark.parametrize("command", [
+    "gh pr view 12 --json body,comments",
+    "gh pr diff 12",
+    "gh api repos/o/r/pulls/1",
+    "gh api -X GET repos/o/r/pulls/1/comments",
+    "git log --oneline",
+])
+def test_read_only_flag_allows_reads(command):
+    assert hook.decide(_bash(command), guard_loader=lambda: GUARD, gh_read_only=True) is None
+
+
+def test_without_the_flag_a_clean_write_still_passes():
+    assert hook.decide(_bash("gh pr comment 12 --body hello"), guard_loader=lambda: GUARD) is None
+
+
+def test_hook_entry_carries_the_flag_only_when_asked():
+    assert hook.READ_ONLY_FLAG not in hook.hook_entry("python")["hooks"][0]["command"]
+    assert hook.hook_entry("python", gh_read_only=True)["hooks"][0]["command"].endswith(hook.READ_ONLY_FLAG)
+
+
+def test_main_reads_the_flag(monkeypatch, capsys):
+    import io
+
+    payload = json.dumps(_bash("gh pr comment 12 --body hello"))
+    monkeypatch.setattr(sys, "stdin", io.StringIO(payload))
+    assert hook.main([hook.READ_ONLY_FLAG]) == 2
+    assert "read-only on GitHub" in capsys.readouterr().err
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_bash("gh pr view 12"))))
+    assert hook.main([hook.READ_ONLY_FLAG]) == 0

@@ -35,6 +35,7 @@ from orion.schemas.temporal_self import (
     NOW_HELD_REFS_CAP,
     NOW_LABEL_MAX,
     NOW_MAX_CITES,
+    NOW_MAX_HELD_REFS,
     NOW_MAX_ITEMS,
     NOW_MAX_PER_ORGAN,
     NOW_RELATED_REFS_CAP,
@@ -265,7 +266,6 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
 # ``arc:<arc_id>`` and ``prime_concern:<concern_id>``). A row is about a held ref when one of its own ids equals one
 # of the ref's keys. Exact id equality only: no text, no word list.
 NOW_MAX_HELD = 3  # held-concern rows that rank first (more of them compete as ordinary rows)
-NOW_MAX_HELD_REFS = 12  # refs a reader may pass (Prime: 3 slots x event_ref, arc, concern id; with room)
 HELD_TAIL_MIN = 12  # a ref's last ":" segment is a key only when at least this long (no "2026-11-23"-size ids)
 ARC_REF_PREFIX = "arc:"
 

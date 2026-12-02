@@ -104,6 +104,24 @@ def test_seed_cite_mark_matches_the_output_used_guard():
     assert f"position('{mark}' IN eu.citing_ref) = 0" in str(DUE_OUTPUT_USED_SQL)
 
 
+def test_live_summary_is_counts_per_seed_kind_never_a_rate():
+    r = replay()
+    rows = [
+        {"seed_kind": "far_memory", "accepted": True, "seed_cites": 1, "model_cites": 0, "none_given": False,
+         "refs_named": 2, "seed_refs": 2, "refused_reason": None},
+        {"seed_kind": "far_memory", "accepted": True, "seed_cites": 0, "model_cites": 1, "none_given": False,
+         "refs_named": 1, "seed_refs": 2, "refused_reason": None},
+        {"seed_kind": "far_memory", "accepted": False, "seed_cites": 0, "model_cites": 0, "none_given": False,
+         "refs_named": 0, "seed_refs": 2, "refused_reason": "too_long"},
+        {"seed_kind": "absence", "accepted": False, "seed_cites": 0, "model_cites": 0, "none_given": True,
+         "refs_named": 0, "seed_refs": 1, "refused_reason": None},
+    ]
+    s = r.live_summary(rows)
+    assert s["far_memory"] == {"n": 3, "accepted": 2, "accepted_with_seed_cite": 1, "accepted_with_model_cite": 1,
+                               "none_reason": 0, "named_every_seed_ref": 1, "refused:too_long": 1}
+    assert s["absence"]["n"] == 1 and s["absence"]["none_reason"] == 1
+
+
 def test_held_seats_respect_the_caps():
     r = replay()
     from orion.temporal_self.now import held_lookup

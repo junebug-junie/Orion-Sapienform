@@ -25,6 +25,7 @@ from orion.schemas.temporal_self import (
     TemporalSelfEventV1,
     TemporalSelfFrameV1,
     TemporalSelfStateV1,
+    sql_not_seed_cite,
 )
 from orion.temporal_self.arcs import AVAILABLE_AT_KINDS
 from orion.integration.coverage import RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
@@ -394,7 +395,10 @@ SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_j
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
   AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
-  AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id)
+  -- A cite code wrote (reverie's seed cite, citing_ref '...|seed:<ref>', #4090) does not mean anyone attended to this
+  -- surprise: it does not take it out of the hunger read.
+  AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id
+                  AND {sql_not_seed_cite("u.citing_ref")})
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
 LIMIT %(scan)s
 """

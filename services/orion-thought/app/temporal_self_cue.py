@@ -25,7 +25,7 @@ from typing import Any, Iterable, Optional, Sequence
 import httpx
 from pydantic import ValidationError
 
-from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1, TemporalSelfStanceCueV1
+from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_HELD_REFS, TemporalNowV1, TemporalSelfStanceCueV1
 from orion.temporal_self.stance_cue import project_stance_cue
 
 from .settings import settings
@@ -123,8 +123,6 @@ async def _get_now(base_url: str, timeout_sec: float, organ: str, run_ref: Optio
     params: dict[str, Any] = {"organ": organ}
     if run_ref:
         params["run_ref"] = run_ref[:300]
-    from orion.temporal_self.now import NOW_MAX_HELD_REFS
-
     held_refs = [h for h in (str(x or "").strip() for x in held) if h][:NOW_MAX_HELD_REFS]
     if held_refs:
         # Repeatable ``held`` (#3783): rows whose own ids equal one rank first and name it in ``held_refs``.
@@ -159,8 +157,12 @@ async def fetch_now_bounded(
             _get_now(settings.temporal_self_frame_url, timeout_sec, organ, run_ref, held), timeout_sec)
     except asyncio.TimeoutError:
         return NowRead(reason="timeout")
+    except ImportError as exc:  # this image cannot import a module the read needs: a build fault, not the server
+        logger.warning("temporal_self_now_import_failed corr=%s module=%s err=%s", correlation_id,
+                       getattr(exc, "name", None) or "?", exc)
+        return NowRead(reason=f"import_error:{getattr(exc, 'name', None) or type(exc).__name__}")
     except Exception as exc:  # noqa: BLE001 -- a reader must never fail its caller
-        logger.debug("temporal_self_now_fetch_failed corr=%s err=%s", correlation_id, type(exc).__name__)
+        logger.info("temporal_self_now_fetch_failed corr=%s err=%s: %s", correlation_id, type(exc).__name__, exc)
         return NowRead(reason=f"error:{type(exc).__name__}")
 
 

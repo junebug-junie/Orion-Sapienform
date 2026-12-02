@@ -55,6 +55,7 @@ from orion.gpu_pool.shed import is_gpu_pool_refusal, shed_reason_from_error
 from orion.regulation.arousal_read import read_arousal_async
 from orion.reverie.semantic_lift import infra_vocabulary_hit
 from orion.schemas.cortex.schemas import PlanExecutionArgs, PlanExecutionRequest
+from orion.schemas.temporal_self import SEED_CITE_MARK, seed_citing_ref  # noqa: F401 -- SEED_CITE_MARK re-exported
 from orion.schemas.reverie import (
     MAX_EXPERIENCE_CITES,
     MAX_REVERIE_NONE_REASON_CHARS,
@@ -108,9 +109,8 @@ REVERIE_QUESTION_MAX_TOKENS = 1024
 FOCUS_RPC_TIMEOUT_SEC = 10.0
 FOCUS_INVOCATION_CONTEXT = "reverie"
 LIVED_MEMORY_COLLECTION = "orion_lived_memory"
-# A code-written cite's citing_ref is "reverie_question:<id>|seed:<seed ref>" (experience_use); a model-made cite's
-# is "reverie_question:<id>". orion/grammar/output_used.py does not count a "|seed:" use as an act's output used.
-SEED_CITE_MARK = "|seed:"
+# A code-written cite's citing_ref is "reverie_question:<id>|seed:<seed ref>" (experience_use; the mark and its helpers
+# live in orion/schemas/temporal_self.py); a model-made cite's is "reverie_question:<id>".
 
 
 class ReverieLlmUnavailable(RuntimeError):
@@ -212,12 +212,19 @@ async def build_reverie_now_cue(correlation_id: str, *, run_ref: str, seed_refs:
             cue = NowCue(now_block=render_now_block(read.now), shown_id=read.now.shown_id,
                          shown_event_ids=tuple(i.event_id for i in read.now.items),
                          seed_refs_by_event=seed_refs_by_event(read.now.items, held_map))
-            logger.info("reverie_now corr=%s shown_id=%s items=%d about_seed=%d", correlation_id, cue.shown_id,
-                        len(cue.shown_event_ids), len(cue.seed_refs_by_event))
+            # One line per read: held=off (ORION_REVERIE_NOW_HELD_ENABLED=false) vs held=<n refs>, and about_seed=0
+            # is a held read the server matched nothing for (a miss, readable).
+            logger.info("reverie_now corr=%s shown_id=%s items=%d held=%s about_seed=%d", correlation_id,
+                        cue.shown_id, len(cue.shown_event_ids), len(held_map) if held_map else "off",
+                        len(cue.seed_refs_by_event))
             return cue
         reason = read.reason
+    except ImportError as exc:  # this image cannot import the read's own module: a build fault
+        reason = f"import_error:{getattr(exc, 'name', None) or type(exc).__name__}"
     except Exception as exc:  # noqa: BLE001 -- a reverie must never fail on this read
         reason = f"error:{type(exc).__name__}"
+    # reason: disabled (ORION_REVERIE_NOW_ENABLED=false) | not_found (the server's now is off) | unreachable:<err> /
+    # timeout / http_<n> / invalid (the server) | import_error:<module> (this image) | error:<type> (anything else).
     logger.info("reverie_now_unavailable corr=%s reason=%s", correlation_id, reason)
     return NowCue(reason=reason)
 
@@ -254,7 +261,7 @@ async def record_reverie_now_use(cue: NowCue, question: ReverieQuestionV1) -> No
         if unmapped:
             logger.warning("reverie_seed_cites_unmapped q=%s n=%d", question.question_id, unmapped)
         for ref, cites in by_ref.items():
-            seeded = await post_now_use(cue.shown_id, cites, f"{base_ref}{SEED_CITE_MARK}{ref}"[:300],
+            seeded = await post_now_use(cue.shown_id, cites, seed_citing_ref(base_ref, ref)[:300],
                                         settings.reverie_now_fetch_timeout_sec,
                                         correlation_id=question.correlation_id or "")
             stored += len((seeded or {}).get("uses") or [])
@@ -346,8 +353,10 @@ def check_question(
     question only) the shown rows the server matched to one of the question's refs by exact id (``now_seed_refs``:
     shown event id -> seed refs, NowCue.seed_refs_by_event). The question grew from that material, so it grew from
     the experience the material is. A seed ref the question does not name cites nothing; no accepted question, no
-    seed-grounded cite. Seed-grounded first, then the model's, at most MAX_EXPERIENCE_CITES. ``seed_cites`` names the
-    cites code wrote that the model did not name itself (stored on the row and posted with a ``|seed:`` citing_ref).
+    seed-grounded cite. The model's own cites first, then code's, at most MAX_EXPERIENCE_CITES: a cite the model
+    made is never pushed out by one code wrote (#4090 review round 2); a code cite the cap drops is logged.
+    ``seed_cites`` names the cites code wrote that the model did not name itself (stored on the row and posted with a
+    ``|seed:`` citing_ref).
 
     Refusals, in order: unparseable; too_long; no_refs / ref_not_in_seed; machinery_words (the structural
     vocabulary check orion/reverie/semantic_lift.py infra_vocabulary_hit); near_duplicate (word-set Jaccard
@@ -398,8 +407,13 @@ def check_question(
         return out
     # Accepted: the question grew from its named refs, so it cites the shown rows about them.
     model_cites = list(out["cites"])
-    out["cites"] = merge_cites(seed_grounded_cites(out["refs"], now_seed_refs or {}, now_event_ids), model_cites)
+    grounded = [c for c in seed_grounded_cites(out["refs"], now_seed_refs or {}, now_event_ids) if c not in model_cites]
+    out["cites"] = merge_cites(model_cites, grounded)
     out["seed_cites"] = [c for c in out["cites"] if c not in model_cites]
+    dropped = [c for c in grounded if c not in out["cites"]]
+    if dropped:
+        logger.info("reverie_seed_cites_capped kept_model=%d kept_seed=%d dropped_seed=%s", len(model_cites),
+                    len(out["seed_cites"]), ",".join(dropped)[:300])
     return out
 
 

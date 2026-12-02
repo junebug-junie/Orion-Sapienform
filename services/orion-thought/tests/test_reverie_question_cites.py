@@ -93,13 +93,21 @@ def test_a_question_with_no_grounding_produces_no_cite():
     assert stray["refused_reason"] == "ref_not_in_seed" and stray["cites"] == []
 
 
-def test_seed_grounded_cites_come_first_then_the_models_capped_at_three():
-    out = chk(_q([MEM_A, MEM_B], cites=["experience:c1", "experience:m1", "experience:c2"]),
-                               seed=_far_seed(), now_event_ids=["m1", "m2", "c1", "c2"],
-                               now_seed_refs={"m1": (MEM_A,), "m2": (MEM_B,)})
-    assert out["cites"] == ["m1", "m2", "c1"]
-    # m1 was also named by the model: only m2 is code's own.
-    assert out["seed_cites"] == ["m2"]
+def test_the_models_cites_come_first_and_code_cites_fill_what_is_left(caplog):
+    """#4090 review round 2: a cite the model named is never pushed out of the 3 slots by one code wrote."""
+    import logging
+
+    # The model named 3: they keep all 3 slots; code's m2 is dropped, and the drop is logged.
+    with caplog.at_level(logging.INFO, logger="orion-thought.reverie"):
+        out = chk(_q([MEM_A, MEM_B], cites=["experience:c1", "experience:m1", "experience:c2"]),
+                  seed=_far_seed(), now_event_ids=["m1", "m2", "c1", "c2"],
+                  now_seed_refs={"m1": (MEM_A,), "m2": (MEM_B,)})
+    assert out["cites"] == ["c1", "m1", "c2"] and out["seed_cites"] == []
+    assert "reverie_seed_cites_capped" in caplog.text and "dropped_seed=m2" in caplog.text
+    # The model named 1: code fills the rest, in shown order; m1 named by both counts as the model's.
+    out = chk(_q([MEM_A, MEM_B], cites=["experience:m1"]), seed=_far_seed(), now_event_ids=["m1", "m2", "m3"],
+              now_seed_refs={"m1": (MEM_A,), "m2": (MEM_B,), "m3": (MEM_A,)})
+    assert out["cites"] == ["m1", "m2", "m3"] and out["seed_cites"] == ["m2", "m3"]
 
 
 # --- the read: held refs go out, held_refs come back mapped to seed refs ------------------------------------

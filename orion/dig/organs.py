@@ -35,6 +35,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
 from orion.integration.coverage import NOW_READS_SQL, RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
+from orion.schemas.temporal_self import split_citing_ref
 from orion.temporal_self.now import OrganRegistry, now_label, use_rate
 
 ZONE = ZoneInfo("America/Denver")
@@ -290,9 +291,16 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             acts.setdefault(organ, []).append((f"{actor} {verb}", _int(r["opened"]), _int(r["closed"])))
 
     cited_by_organ: dict[str, list[Mapping[str, Any]]] = {}  # citing organ -> its valid cites today
+    seeded_by_organ: dict[str, list[tuple[Mapping[str, Any], str]]] = {}  # citing organ -> code-written seed cites
     cited_of: dict[str, dict[str, int]] = {}  # cited organ -> citing organ -> cites today
     for r in rows.get("cited", []):
         citing = str(r["citing_organ"])
+        _run_ref, seed_ref = split_citing_ref(str(r.get("citing_ref") or ""))
+        if seed_ref is not None:
+            # Code wrote this cite (reverie #4090: an exact id match to the question's seed), not the organ's model:
+            # listed on its own line, never as the organ's cite and never as a use of the cited organ.
+            seeded_by_organ.setdefault(citing, []).append((r, seed_ref))
+            continue
         cited_by_organ.setdefault(citing, []).append(r)
         owner = registry.organ_of.get(str(r["source_kind"]))
         if owner and owner != citing:
@@ -353,6 +361,12 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             L.append(f"  cited from {owner}: {_q(_label(r))} {_ref(r)}")
         if len(mine) > CITED_SHOWN:
             L.append(f"  {len(mine) - CITED_SHOWN} more cites today")
+        seeded = seeded_by_organ.get(organ, [])
+        if seeded:
+            L.append(f"  via seed (code-written, not {organ}'s own cite): {len(seeded)} today")
+            for r, seed_ref in seeded[:CITED_SHOWN]:
+                owner = registry.organ_of.get(str(r["source_kind"]), "?")
+                L.append(f"    via seed from {owner}: {_q(_label(r))} {_ref(r)} (code matched {seed_ref})")
         by = cited_of.get(organ, {})
         if o.used_by_other:
             L.append(f"  closed: {o.used_by_other} of its {o.experiences} experiences cited by another organ"

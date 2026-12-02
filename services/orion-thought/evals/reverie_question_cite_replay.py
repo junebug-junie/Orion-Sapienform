@@ -136,17 +136,40 @@ def summarize(results: Sequence[Replayed]) -> dict[str, Any]:
             "reads_losing_rows": sum(bool(r.dropped_kinds) for r in results), "dropped": dict(dropped.most_common())}
 
 
+# Post-deploy (#4117), counts per seed kind with n, on questions asked AFTER --since (new question texts, not
+# yesterday's questions re-scored). A question's cites come from experience_use: "|seed:" = code-written, plain =
+# the model's own. Effect side: how the questions themselves look before vs after (accepted, refusal mix, refs named).
 LIVE_SQL = """
-SELECT q.seed_kind, count(*) AS questions,
-       count(*) FILTER (WHERE q.question IS NOT NULL AND q.refused_reason IS NULL AND cardinality(q.refs) > 0)
-         AS accepted,
-       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM experience_use u WHERE u.citing_organ = 'reverie'
-         AND u.citing_ref LIKE 'reverie_question:' || q.question_id || '|seed:%')) AS with_seed_cite,
-       count(*) FILTER (WHERE EXISTS (SELECT 1 FROM experience_use u WHERE u.citing_organ = 'reverie'
-         AND u.citing_ref = 'reverie_question:' || q.question_id)) AS with_model_cite
-FROM reverie_question q WHERE q.created_at > now() - make_interval(days => :days)
-GROUP BY q.seed_kind ORDER BY q.seed_kind
+SELECT q.question_id, q.seed_kind, q.created_at, q.question IS NOT NULL AND q.refused_reason IS NULL
+         AND q.none_reason IS NULL AS accepted,
+       q.refused_reason, q.none_reason IS NOT NULL AS none_given, cardinality(q.refs) AS refs_named,
+       cardinality(q.seed_refs) AS seed_refs,
+       (SELECT count(*) FROM experience_use u WHERE u.citing_organ = 'reverie'
+         AND u.citing_ref LIKE 'reverie_question:' || q.question_id || :mark || '%') AS seed_cites,
+       (SELECT count(*) FROM experience_use u WHERE u.citing_organ = 'reverie'
+         AND u.citing_ref = 'reverie_question:' || q.question_id) AS model_cites,
+       left(coalesce(q.question, q.none_reason, ''), 120) AS text
+FROM reverie_question q WHERE q.created_at >= :lo AND q.created_at < :hi
+ORDER BY q.created_at
 """
+
+
+def live_summary(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, int]]:
+    """Per seed kind: n questions, accepted, accepted with a seed cite, accepted with a model cite, refusals by
+    reason, none_reasons, and how many named every seed ref. Counts only, never a percentage. Pure."""
+    out: dict[str, dict[str, int]] = {}
+    for r in rows:
+        k = out.setdefault(str(r["seed_kind"]), Counter())
+        k["n"] += 1
+        k["accepted"] += int(bool(r["accepted"]))
+        k["accepted_with_seed_cite"] += int(bool(r["accepted"]) and int(r["seed_cites"] or 0) > 0)
+        k["accepted_with_model_cite"] += int(bool(r["accepted"]) and int(r["model_cites"] or 0) > 0)
+        k["none_reason"] += int(bool(r["none_given"]))
+        k["named_every_seed_ref"] += int(bool(r["accepted"]) and int(r["refs_named"] or 0) >= int(r["seed_refs"] or 1))
+        if r.get("refused_reason"):
+            k[f"refused:{r['refused_reason']}"] += 1
+    return {k: dict(v) for k, v in out.items()}
+
 
 
 def main() -> int:
@@ -154,6 +177,7 @@ def main() -> int:
     ap.add_argument("--days", type=int, default=7)
     ap.add_argument("--show", type=int, default=20)
     ap.add_argument("--live-seed-cites", action="store_true", help="count what deployed code wrote (post-deploy)")
+    ap.add_argument("--since", help="deploy time (ISO, UTC): --live-seed-cites compares questions asked before vs after")
     args = ap.parse_args()
 
     from sqlalchemy import create_engine, text
@@ -171,12 +195,30 @@ def main() -> int:
     eng = create_engine(dsn)
     results: list[Replayed] = []
     if args.live_seed_cites:
+        from datetime import datetime, timezone
+
+        from orion.schemas.temporal_self import SEED_CITE_MARK
+
+        now = datetime.now(timezone.utc)
+        since = datetime.fromisoformat(args.since.replace("Z", "+00:00")) if args.since else now - timedelta(days=args.days)
         with eng.connect() as c:
             c.execute(text("SET TRANSACTION READ ONLY"))
-            for r in c.execute(text(LIVE_SQL), {"days": args.days}):
-                m = r._mapping
-                print(f"{m['seed_kind']}: questions={m['questions']} accepted={m['accepted']} "
-                      f"with_seed_cite={m['with_seed_cite']} with_model_cite={m['with_model_cite']}")
+            q = lambda lo, hi: [dict(r._mapping) for r in c.execute(text(LIVE_SQL), {  # noqa: E731
+                "lo": lo, "hi": hi, "mark": SEED_CITE_MARK})]
+            after = q(since, now)
+            before = q(since - (now - since), since) if args.since else []
+        for label, rows in (("before", before), ("after", after)):
+            if not rows and label == "before":
+                continue
+            print(f"{label} ({len(rows)} questions):")
+            for kind, k in sorted(live_summary(rows).items()):
+                print(f"  {kind}: " + " ".join(f"{name}={v}" for name, v in sorted(k.items())))
+        # The negative case, readable: every accepted question after --since with no code-written cite.
+        misses = [r for r in after if r["accepted"] and not int(r["seed_cites"] or 0)]
+        print(f"accepted with no seed cite: {len(misses)} (grep orion-thought logs for 'reverie_now' with this "
+              f"question's run ref: about_seed=0 = the server matched nothing; held=off = the switch was off)")
+        for r in misses[: args.show]:
+            print(f"  - {r['question_id']} ({r['seed_kind']}): {r['text']}")
         return 0
     with eng.connect() as c:
         c.execute(text("SET TRANSACTION READ ONLY"))

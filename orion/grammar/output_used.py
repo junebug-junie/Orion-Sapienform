@@ -35,6 +35,7 @@ from sqlalchemy import text
 
 from orion.grammar.promise_acts import VOID_NOTE_PREFIX
 from orion.schemas.grammar import ActOutcomeV1
+from orion.schemas.temporal_self import sql_not_seed_cite
 
 OUTPUT_USED_SIGNAL = "output_used"
 
@@ -150,7 +151,7 @@ DUE_OUTPUT_USED_SQL = text(
                   JOIN experience_use eu ON eu.event_id = e.event_id
                  WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
                    AND eu.cited_at >= a.start_at
-                   AND position('|seed:' IN eu.citing_ref) = 0
+                   AND __NOT_SEED_CITE__
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL
                 SELECT d.first_use_at AS t, d.site AS site
@@ -162,5 +163,5 @@ DUE_OUTPUT_USED_SQL = text(
      WHERE u.first_use_at IS NOT NULL OR a.due_at < :expired_before
      ORDER BY a.start_at
      LIMIT :limit
-    """
+    """.replace("__NOT_SEED_CITE__", sql_not_seed_cite("eu.citing_ref"))
 )

@@ -568,6 +568,30 @@ NOW_MAX_PER_ORGAN = 2
 NOW_MAX_CITES = 3
 NOW_RELATED_REFS_CAP = 8
 NOW_HELD_REFS_CAP = 4
+NOW_MAX_HELD_REFS = 12  # refs a reader may pass as held= (Prime: 3 slots x event_ref, arc, concern id; with room)
+
+# An experience_use row's ``citing_ref`` is the citing run's own output ref. A cite CODE wrote (not the reader's
+# model) appends a mark and what it came through: "<run ref>|seed:<seed ref>" (reverie, #4090: a shown row the
+# server matched by exact id to a ref the accepted question names). The one definition: the writer
+# (services/orion-thought/app/reverie.py) and every reader (output_used, Prime hunger, coverage, dig organs, the
+# sky trail, Inner Sky) use these, never the literal.
+SEED_CITE_MARK = "|seed:"
+
+
+def seed_citing_ref(run_ref: str, seed_ref: str) -> str:
+    """The citing_ref of a code-written seed cite."""
+    return f"{run_ref}{SEED_CITE_MARK}{seed_ref}"
+
+
+def split_citing_ref(citing_ref: str) -> tuple[str, str | None]:
+    """(the run ref, the seed ref when code wrote this cite via seed, else None)."""
+    run_ref, sep, seed = str(citing_ref or "").partition(SEED_CITE_MARK)
+    return (run_ref, seed or None) if sep else (run_ref, None)
+
+
+def sql_not_seed_cite(column: str) -> str:
+    """SQL condition: the experience_use row in ``column`` (its citing_ref) is not a code-written seed cite."""
+    return f"position('{SEED_CITE_MARK}' IN {column}) = 0"
 
 
 class TemporalNowItemV1(_Forbid):
@@ -626,7 +650,8 @@ class ExperienceCitesV1(_Forbid):
     posts once its model call ran, never for a read the model never saw."""
 
     shown_id: str = Field(min_length=1)
-    citing_ref: str = Field(min_length=1, max_length=300)  # the citing run's own output ref
+    # The citing run's own output ref; a code-written cite adds SEED_CITE_MARK and the ref it came through.
+    citing_ref: str = Field(min_length=1, max_length=300)
     cites: list[str] = Field(default_factory=list, max_length=32)  # event ids, bare or "experience:<id>"
 
 

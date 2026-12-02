@@ -125,6 +125,22 @@ def test_check4c_curiosity_run_arm_is_hidden_except_self_inquiry(arm, kept):
     assert (f"'{arm}'" in str(d.model_dump())) is kept  # the arm's value, anywhere in the dossier
 
 
+def test_a_code_written_seed_cite_is_not_shown_as_the_organs_own_cite():
+    """#4090 review round 2: citing_ref "<run>|seed:<ref>" is a cite code wrote; the dossier says so."""
+    db = FakeDb([
+        ("FROM public.experience_use WHERE use_id", rows({"use_id": "u2", "event_id": "memory_episode:m1",
+                                                          "citing_organ": "reverie",
+                                                          "citing_ref": "reverie_question:q1|seed:episode_memory:m1",
+                                                          "shown_id": "s", "at": NOW})),
+        ("SELECT 1 AS ok", rows()),
+    ])
+    d = _go("cite:u2", db)
+    assert "via seed" in d.title and "did not cite it itself" in d.plain and "Reverie cited" not in d.plain
+    assert "reverie_question:q1" in d.plain and "episode_memory:m1" in d.plain
+    assert any(f.name == "cite written by" and "code" in str(f.value) for f in d.facts)
+    assert d.trail[-1].label == "reverie: reverie_question:q1"
+
+
 def test_cite_corr_organ_link_service_resolve_without_a_graph():
     db = FakeDb([
         ("FROM public.experience_use WHERE use_id", rows({"use_id": "u1", "event_id": "gpu_wait:1", "citing_organ": "prime",

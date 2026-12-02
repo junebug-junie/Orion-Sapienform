@@ -462,3 +462,54 @@ def test_a_second_attempt_starts_fresh_instead_of_forking_again(tmp_path, monkey
     ku.run_job(job)
     lines = calls.read_text().splitlines()
     assert len(lines) == 1 and "--resume" not in lines[0]
+
+
+# --- Claude's plan limit (live 2026-12-02 13:20-15:20Z) ----------------------------------------------
+
+LIMIT_OUT = "You've hit your 5-hour limit · resets 3:20pm (UTC)\n"
+
+
+def test_limit_reset_time_is_read_from_the_output():
+    now = datetime(2026, 12, 2, 13, 55, tzinfo=timezone.utc)
+    assert ku.limit_reset_at(LIMIT_OUT, now=now) == datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
+    late = datetime(2026, 12, 2, 16, 0, tzinfo=timezone.utc)
+    assert ku.limit_reset_at(LIMIT_OUT, now=late).day == 3
+    assert ku.limit_reset_at("You've hit your weekly limit", now=now) == now + timedelta(hours=1)
+    assert ku.limit_reset_at("KEEPUP_DONE pr=1", now=now) is None
+
+
+def test_a_limited_run_refunds_its_attempt_pauses_and_says_nothing(tmp_path, monkeypatch):
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, f"cat > /dev/null\necho \"{LIMIT_OUT.strip()}\"\nexit 1\n"))
+    said = []
+    monkeypatch.setattr(ku, "say_gave_up", lambda *a, **k: said.append(1))
+    ku.record_attempt("t7")
+    ku.record_attempt("t7")
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "abc", "attempt": ku.MAX_ATTEMPTS,
+                               "turn": "t7"}))
+    ku.run_job(job)
+    assert said == []
+    assert len(ku.load_attempts()["t7"]) == 1
+    assert ku.paused_until(now=ku._now()) is not None
+
+
+def test_a_paused_sweep_starts_nothing(monkeypatch):
+    ku.pause(ku._now() + timedelta(minutes=30))
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no Hub call")))
+    report = ku.sweep()
+    assert report[0]["skip"] == "usage_limit"
+
+
+def test_the_list_call_is_tried_twice(monkeypatch):
+    calls = []
+
+    def flaky(*a, **k):
+        calls.append(k.get("timeout"))
+        if len(calls) == 1:
+            raise TimeoutError("timed out")
+        return {"threads": []}
+
+    monkeypatch.setattr(ku.lib, "request", flaky)
+    monkeypatch.setattr(ku.time, "sleep", lambda s: None)
+    assert ku.sweep() == []
+    assert calls == [ku.LIST_TIMEOUT_S, ku.LIST_TIMEOUT_S]

@@ -3,6 +3,9 @@
 - Keep-up runs now turn Code Mode on (`--settings '{"env":{"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE":"1"}}'`), so they can resume the author session's transcript. Before, every resume failed in 1 to 2 seconds and the run started fresh, without the author's memory of the PR.
 - The deny rule `Bash(gh api:*merge*)` becomes `Bash(gh api *merge*)`. Claude Code warned that a `:*` in the middle is read as a literal colon plus a wildcard.
 
+- Claude's plan limit is not a failed try. On 2026-12-02 from 13:20 to 15:20 UTC every run printed "You've hit your 5-hour limit · resets 3:20pm (UTC)" and failed within seconds. Ten runs spent both tries on 5 Orion turns (#4020, #4061, #4187, #4194, #4237). Each of those PRs got a "Keep-up could not answer" comment, and the turns were never retried. Now a limited run gives back its try, posts no comment, and pauses the sweep until the reset time.
+- The sweep's call to Hub now waits 30 s and tries twice. Five sweeps on 12-02 failed with "TimeoutError: timed out" at 10 s.
+
 ## Outcome moved
 
 Keep-up runs start with the author session's context instead of from nothing. Live on 2026-12-02 at 11:15Z, the first cron tick after #4185 started runs on #4187, #4061 and #4020. Every log shows: "Failed to resume session: This session was started in Code Mode (experimental), which is off in this run ... # resume failed in 1s (exit 1); starting fresh".
@@ -41,7 +44,7 @@ Keep-up runs start with the author session's context instead of from nothing. Li
 ## Tests run
 
 ```text
-pytest tests/scripts/test_orion_review_keepup.py -q   -> 38 passed
+pytest tests/scripts/test_orion_review_keepup.py -q   -> 60 passed
 ```
 
 ## Evals run
@@ -58,6 +61,8 @@ claude -p --settings <code mode on> --session-id S "Remember the word heron."   
 (from /tmp) claude -p --resume S --fork-session "What word?"                            -> "Failed to resume session: ... started in Code Mode"
 ```
 This also settles the cross-folder question from the #4185 review: a resume finds the session from another directory.
+
+Live state fix, 2026-12-02 22:04Z: I took back the tries those 10 limited runs spent (backup `~/.orion/review_keepup/attempts.json.bak-20261202-limit`). The dry run now lists #4020, #4061 and #4187 again.
 
 ## Review findings fixed
 

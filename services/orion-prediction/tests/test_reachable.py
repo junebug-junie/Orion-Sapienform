@@ -239,14 +239,25 @@ def test_hub_minutes_at_or_after_origin_change_nothing():
     assert a == b and not a["features"]["hub_lt15m"]
 
 
-def test_hub_windows_are_half_open_on_minute_start():
+def test_hub_windows_are_half_open_on_minute_start_and_end_five_minutes_early():
     origin = T0 + timedelta(days=41, hours=10)
     f = lambda m: R.forecast([T0], origin, hub=[origin - timedelta(minutes=m)], hub_since=T0)["features"]  # noqa: E731
-    assert f(1)["hub_lt15m"] and f(15)["hub_lt15m"] and not f(15)["hub_15_60m"]
-    assert f(16)["hub_15_60m"] and not f(16)["hub_lt15m"]
-    assert f(60)["hub_15_60m"] and not f(61)["hub_15_60m"] and not f(61)["hub_lt15m"]
-    both = R.forecast([T0], origin, hub=[origin - timedelta(minutes=m) for m in (5, 30)], hub_since=T0)["features"]
-    assert both["hub_lt15m"] and not both["hub_15_60m"]        # 15-60 excludes the last 15
+    # [h-20m, h-5m): the last 5 min before the hour are composing spill, not looking (#3945)
+    for m in (1, 5):
+        assert not f(m)["hub_lt15m"] and not f(m)["hub_15_60m"]
+    assert f(6)["hub_lt15m"] and f(20)["hub_lt15m"] and not f(20)["hub_15_60m"]
+    assert f(21)["hub_15_60m"] and not f(21)["hub_lt15m"]
+    assert f(65)["hub_15_60m"] and not f(66)["hub_15_60m"] and not f(66)["hub_lt15m"]
+    both = R.forecast([T0], origin, hub=[origin - timedelta(minutes=m) for m in (10, 30)], hub_since=T0)["features"]
+    assert both["hub_lt15m"] and not both["hub_15_60m"]        # the far window excludes the near one
+
+
+def test_a_hub_minute_in_the_last_five_minutes_changes_nothing():
+    msgs, hub = _hub_leads(40)
+    origin = T0 + timedelta(days=41, hours=10)
+    a = R.forecast(msgs, origin, hub=hub, hub_since=T0)
+    b = R.forecast(msgs, origin, hub=hub + [origin - timedelta(minutes=m) for m in (1, 3, 5)], hub_since=T0)
+    assert a == b
 
 
 def test_hours_before_the_hub_sensor_read_unknown_not_not_looking():
@@ -263,7 +274,7 @@ def test_hours_before_the_hub_sensor_read_unknown_not_not_looking():
     assert none["features"]["hub_unknown"] and not none["features"]["hub_15_60m"]
     # the pre-sensor stretch is kept in training (not masked) but cannot teach "not looking": messages
     # there with no hub rows must not drag the hub lift below what the sensor-era data alone shows
-    busy = early + [origin - timedelta(minutes=5)]
+    busy = early + [origin - timedelta(minutes=10)]
     with_unknown = R.forecast(msgs, origin, hub=busy, hub_since=since)
     as_not_looking = R.forecast(msgs, origin, hub=busy, hub_since=T0 - timedelta(days=200))
     assert with_unknown["p"] > as_not_looking["p"]
@@ -277,6 +288,131 @@ def test_hub_attention_raises_p_in_cold_hours():
     assert quiet["state_bucket"] >= R.COLD_BUCKET and looking["state_bucket"] == quiet["state_bucket"]
     assert looking["features"]["hub_lt15m"] and not quiet["features"]["hub_lt15m"]
     assert looking["p"] > 3 * quiet["p"]
+
+
+def test_no_hub_arm_is_blind_to_hub_minutes_and_differs_from_served():
+    msgs, hub = _hub_leads(60)
+    origin = T0 + timedelta(days=61, hours=20)
+    quiet = R.forecast(msgs, origin, hub=hub, hub_since=T0)
+    looking = R.forecast(msgs, origin, hub=hub + [origin - timedelta(minutes=10)], hub_since=T0)
+    assert quiet["p_no_hub"] == looking["p_no_hub"]
+    assert looking["p"] > 3 * looking["p_no_hub"]
+    assert 0 < quiet["p_no_hub"] < 1
+
+
+def test_no_hub_arm_follows_the_state_fallback():
+    assert R.forecast([], T0)["p_no_hub"] == R.PRIOR_POS / R.PRIOR_HOURS
+    msgs, typed = _typing_leads(60)
+    origin = T0 + timedelta(days=61, hours=10)
+    down = R.forecast(msgs, origin, typed, [(T0 - timedelta(days=1), origin - timedelta(hours=6))])
+    assert down["p"] == down["p_no_hub"] == down["p_state"]
+
+
+def _replay_hub(msgs, hub, days):
+    rows = []
+    for h in range(24 * 7, 24 * days):
+        o = T0 + timedelta(hours=h)
+        rows.append({**R.forecast(msgs, o, hub=hub, hub_since=T0), "happened": R.outcome(msgs, o)[0]})
+    return rows
+
+
+def _full_days(rows):
+    by = {}
+    for r in rows:
+        by.setdefault(r["origin"].astimezone(R.LOCAL_TZ).date(), []).append(r)
+    return [r for rs in by.values() if len(rs) >= R.FULL_DAY_HOURS for r in rs]
+
+
+def test_hub_vs_no_hub_grades_a_planted_hub_signal_and_skips_rows_without_the_arm():
+    msgs, hub = _hub_leads(45, seed=3)
+    rows = _replay_hub(msgs, hub, 45)
+    v = R.verdict(rows)["hub_vs_no_hub"]
+    full = _full_days(rows)
+    assert v["all"]["n_hours"] == len(full) < len(rows) and v["n_partial_days_dropped"] >= 1
+    assert v["cold"]["n_hours"] < len(full)
+    assert v["hub_on"]["n_hours"] == v["all"]["n_hours_hub_on"] > R.HUB_MIN_ON_HOURS
+    assert v["all"]["log_loss"]["hub"] < v["all"]["log_loss"]["no_hub"]
+    assert v["all"]["prob_better"] > 0.99 and v["cold"]["prob_better"] > 0.99, v
+    # the effect lives where the input is on
+    assert v["hub_on"]["gap_per_day"] < v["all"]["gap_per_day"]
+    # rows issued before the arm existed carry no p_no_hub: they are not graded as a tie
+    old = [{**r, "p_no_hub": None} for r in rows[:300]]
+    v2 = R.verdict(old + rows[300:])["hub_vs_no_hub"]
+    assert v2["all"]["n_hours"] == len(_full_days(rows[300:]))
+    assert v2["all"]["first_origin"] >= rows[300]["origin"]
+
+
+def test_a_silent_hub_sensor_gives_counts_not_a_verdict():
+    msgs, hub = _hub_leads(45, seed=3)
+    rows = _replay_hub(msgs, [], 45)          # sensor "up" since T0 but never a minute
+    v = R.verdict(rows)["hub_vs_no_hub"]
+    assert v["all"]["n_days"] >= R.HUB_MIN_DAYS and v["all"]["n_hours_hub_on"] == 0
+    assert v["all"]["prob_better"] is None and v["hub_on"]["n_hours"] == 0
+
+
+def test_fallback_hours_are_counted_as_ties_and_the_row_says_why():
+    msgs, hub = _hub_leads(45, seed=3)
+    rows = _replay_hub(msgs, hub, 45)
+    forced = [{**r, "p": r["p_state"], "p_no_hub": r["p_state"], "fit": {**r["fit"], "arm": "state_fallback"}}
+              for r in rows[-48:]]
+    v = R.verdict(rows[:-48] + forced)["hub_vs_no_hub"]
+    assert v["all"]["n_tied"] >= sum(1 for r in _full_days(rows[:-48] + forced) if r in forced)
+    f = rows[-1]["fit"]
+    assert f["arm"] == "rules" and f["hub_window"] == R.HUB_WINDOW
+    assert "hub_lt15m" in f["coef"] and "hub_lt15m" not in f["coef_no_hub"]
+    assert "hub_unknown" in f["coef_no_hub"] and "bias" in f["coef_no_hub"]
+    assert R.forecast([], T0)["fit"]["arm"] == "prior"
+    # the same read without the tied hours, so their dilution is visible (Orion r2 q7)
+    assert v["all"]["gap_untied"]["gap_per_day"] is not None
+
+
+def test_each_subset_needs_its_own_fourteen_days():
+    msgs, hub = _hub_leads(45, seed=3)
+    few = [m for m in hub if m < T0 + timedelta(days=7 + 10)]     # the Hub ran only for 10 graded days
+    v = R.verdict(_replay_hub(msgs, few, 45))["hub_vs_no_hub"]
+    assert v["all"]["prob_better"] is not None and v["all"]["n_hours_hub_on"] >= R.HUB_MIN_ON_HOURS
+    assert v["hub_on"]["n_days"] < R.HUB_MIN_DAYS and v["hub_on"]["prob_better"] is None
+
+
+def test_outreach_exposure_window_reaches_back_with_the_hub_and_through_the_hour():
+    o = T0 + timedelta(days=3)
+    row = {"origin": o}
+    at = lambda m: R.mark_outreach([row], [o + timedelta(minutes=m)])[0]["outreach"]  # noqa: E731
+    assert at(-65) and at(0) and at(59)
+    assert not at(-66) and not at(60)
+
+
+def test_no_outreach_subset_drops_exposed_hours_and_is_absent_when_unmarked():
+    msgs, hub = _hub_leads(45, seed=3)
+    rows = _replay_hub(msgs, hub, 45)
+    assert R.verdict(rows)["hub_vs_no_hub"]["no_outreach"] is None
+    sent = [r["origin"] + timedelta(minutes=30) for r in rows[::5]]
+    v = R.verdict(R.mark_outreach(rows, sent))["hub_vs_no_hub"]
+    assert v["all"]["n_hours_outreach"] > 0
+    assert v["no_outreach"]["n_hours"] == v["all"]["n_hours"] - v["all"]["n_hours_outreach"]
+
+
+def test_base_rate_drift_at_sensor_start_is_not_credited_to_the_hub():
+    # summer 2 %/h, then 10 %/h from the day the sensor starts, and no Hub minute ever: the Hub cannot
+    # have helped, so the arm must tie (review 2026-12-01)
+    rng = np.random.default_rng(7)
+    since = T0 + timedelta(days=40)
+    msgs = sorted(T0 + timedelta(hours=h, minutes=10) for h in range(24 * 60)
+                  if rng.random() < (0.10 if T0 + timedelta(hours=h) >= since else 0.02))
+    rows = []
+    for h in range(24 * 41, 24 * 60):
+        o = T0 + timedelta(hours=h)
+        rows.append({**R.forecast(msgs, o, hub=(), hub_since=since), "happened": R.outcome(msgs, o)[0]})
+    assert all(abs(r["p"] - r["p_no_hub"]) < 1e-6 for r in rows)
+
+
+def test_hub_vs_no_hub_reads_none_before_any_arm_row():
+    v = R.verdict([{**r, "p_no_hub": None} for r in _replay(_bursty(25), 25)])["hub_vs_no_hub"]
+    assert v["all"]["n_hours"] == 0 and v["all"]["prob_better"] is None
+    # fewer than HUB_MIN_DAYS days with the arm: counts shown, no P
+    rows = _replay(_bursty(15), 15)
+    early = R.verdict(rows)["hub_vs_no_hub"]["all"]
+    assert early["n_days"] < R.HUB_MIN_DAYS and early["n_hours"] == len(_full_days(rows)) and early["prob_better"] is None
 
 
 class _Store:
@@ -298,6 +434,9 @@ class _Store:
 
     def juniper_hub_since(self):
         return self.hub_since
+
+    def orion_outreach_times(self, start, end):
+        return []
 
     def reachable_exists(self, origin):
         return any(r["origin"] == origin for r in self.rows.values())
@@ -325,7 +464,8 @@ class _Store:
 def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     o = datetime(2026, 11, 10, 3, 0, tzinfo=timezone.utc)
     store = _Store([o - timedelta(minutes=30), o + timedelta(minutes=20)],
-                   hub=[o - timedelta(hours=3), o - timedelta(minutes=40), o + timedelta(minutes=1)],
+                   hub=[o - timedelta(hours=3), o - timedelta(minutes=40), o - timedelta(minutes=3),
+                        o + timedelta(minutes=1)],
                    hub_since=o - timedelta(days=2))
     rc = R.Reachable(store)
     assert rc.tick(o + timedelta(minutes=2))["issued"] == "reachable:2026-11-10T03"
@@ -338,8 +478,9 @@ def test_tick_issues_once_per_hour_only_early_and_settles_after_grace():
     assert row["happened"] is True and row["n_in_window"] == 1
     # the 03:00 forecast saw only the 02:30 message
     assert row["n_messages"] == 1 and row["state_bucket"] == 0
-    # ... and the 02:20 Hub minute (15-60 min back), not the 03:01 one
+    # ... and the 02:20 Hub minute (far window), not 02:57 (last 5 min: spill) nor 03:01
     assert row["features"]["hub_15_60m"] and not row["features"]["hub_lt15m"] and not row["features"]["hub_unknown"]
+    assert row["p_no_hub"] is not None and row["fit"]["hub_window"] == R.HUB_WINDOW
     live = rc.live(o + timedelta(hours=1, minutes=12))
     assert live["current"]["served_p"] > 0 and live["grade"]["all"]["vs_baseline"] is None
 

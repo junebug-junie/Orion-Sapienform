@@ -40,6 +40,10 @@ The repository already documents and contains:
 - **The vector writer lets the sender pick the collection.** `services/orion-vector-writer/app/main.py` `_pick_collection()` returns `payload_collection` whenever the envelope carries one, then calls `get_or_create_collection`. Any bus publisher can write into any collection, including a new one.
 - **The bus has no authenticated caller identity.** `ORION_BUS_URL` is a password-less Redis URL, and `ServiceRef.name` (`orion/core/bus/bus_schemas.py`) is a caller-supplied string. Any process that reaches Redis can claim any service name.
 - **Orion's read-only database role is `orion_readonly`** (used by the `orion/dig` CLIs). Any receipt table must grant it SELECT.
+- **How to rerun the Chroma check.** The 2026-12-02 listing ran on the athena host shell: `curl -s http://127.0.0.1:8500/api/v1/collections`. Port 8500 is published on all interfaces (`"${PORT}:8000"` in `services/orion-vector-db/docker-compose.yml`, no host IP). `localhost` inside a bridge-network container is that container, so the same call from a container gets no connection. From a container on the `app-net` docker network use `http://orion-athena-vector-db:8000/api/v1/collections`. Hub runs with `network_mode: host`, so from Hub it is `http://127.0.0.1:8500`. Binding the port to `127.0.0.1` is tracked in #4283.
+- **Who reaches the shared Chroma today.** Hub's reading search and curiosity search (`HUB_READING_SEARCH_CHROMA_URL`, `HUB_CURIOSITY_SEARCH_CHROMA_URL` = `http://127.0.0.1:8500`), host scripts (`scripts/memory_supersede_pass.py`, recall evals, `backfill_lived_memory_index.py`), and containers by docker name on port 8000 (vector writer, recall). No checked-in config reaches it from another host. Port 8010 is the vector writer's own API; port 8320 is the embedding host (`orion-vector-host`), not the writer.
+- **Where the research organs run.** Curiosity investigation and the reading index loop run inside Hub (`services/orion-hub/app/curiosity_investigation.py`), which uses the host network. Hub cannot join a private docker network.
+- **Recall's BM25 is not built per query.** `LivedMemoryRecall.snapshot()` rebuilds `BM25` over every live record when the 60-second snapshot expires (`SNAPSHOT_TTL_SEC = 60.0`). Document frequencies live in memory only. Nothing is persisted.
 
 Consequence: a reference collection placed in the shared Chroma would sit one name away from `orion_chat` and `orion_lived_memory`, separated by convention only. The adapter can enforce the corpus boundary for callers that go through it. Nothing today stops a process from going around it. Choosing the isolation level and the caller-identity mechanism is a decision for Juniper (see "Open decisions"); implementation does not start until she picks.
 
@@ -65,6 +69,16 @@ Before implementation, document and test all of the following:
 - **Fail closed:** missing identity, unknown corpus, invalid source class, or unavailable boundary check returns an error; it must not fall back to a broad/shared-memory query.
 - **Chat exclusion evidence:** tests and a live audit must demonstrate that returned reference passages do not enter chat prompt assembly, chat-memory retrieval, or personal-memory collections. Provide a read-only inspection path Orion can run to verify this.
 
+### Orion's read-only inspection path (fixed now, built with the adapter)
+
+Orion checks the boundary with SQL as `orion_readonly`. Orion does not need network access to Chroma or the adapter.
+
+1. **Which collections the retriever read.** Every search writes one receipt row that names the Chroma server and the collection it actually queried, taken from the client call, not from config. Check: `SELECT chroma_server, collection, count(*) FROM reference_retrieval_run GROUP BY 1, 2;` returns exactly one server and one collection.
+2. **Refused crossings.** Every refused request (unknown corpus, unknown caller, a collection name that is not the reference collection) writes a row with `status = 'refused'` and the reason. The boundary test at stage 2 asks for `orion_chat` and `orion_lived_memory` through the adapter. Check: those rows exist with `status = 'refused'`.
+3. **No chat leak.** Every passage ID starts with the fixed prefix `refpsg:`. Chat prompts are kept in `cockpit_turn_sighting` (`stage = 'motor_boot'`, `raw->>'prompt'`), which `orion_readonly` can read today. Check: `SELECT count(*) FROM cockpit_turn_sighting WHERE raw::text LIKE '%refpsg:%';` returns 0. The same probe runs against `chat_history_log`.
+
+Table and column names are final unless preflight finds a clash; any rename updates this section in the same patch.
+
 A dedicated collection within existing Chroma may be acceptable **only if** the access boundary is proven. A separate database is not automatically safer and is not justified without a concrete threat, isolation, or capability requirement. If the shared Chroma setup cannot enforce the boundary, stop and resolve that before implementation rather than shipping a configuration-only separation.
 
 ## Source provenance and independence
@@ -86,6 +100,17 @@ The initial allowlist excludes Orion-generated artifacts, including PR reports, 
 
 If a future curation workflow intentionally publishes an Orion-authored artifact, it must preserve its origin and show it to the caller as **Orion-authored / derived**, never as independent corroboration. The ingestion check must reject self-generated material by default; provenance cannot be an optional metadata field.
 
+Text written by coding sessions about Orion (design specs, PR reports, READMEs, agent memory, graphify output) is excluded by the same rule. It is written about Orion's body by agents inside the project, so it is not independent support.
+
+What the ingestion check tests, in order. Each failure rejects the source:
+
+1. The file's resolved real path (symlinks followed) is under the one configured external library root. That root is outside the repository and outside every worktree. Juniper is the only one who adds files there.
+2. The path is not under any denied root: the repository checkout and its worktrees, `~/.claude`, `~/.orion`, `graphify-out`, and the Chroma or Postgres data directories.
+3. `source_class` is one value from a closed list (book, paper, article, vendor_documentation, standard). A missing or unknown value fails. A field that is present but empty fails.
+4. Author or publisher is present and is not Orion, Juniper's agents, or a session.
+
+The check cannot read authorship from the text itself. The real wall is rule 1: only files Juniper puts in the library root can enter. Rules 2-4 catch mistakes.
+
 ## Retrieval implementation
 
 ### First choice: existing Orion components
@@ -101,6 +126,14 @@ The spec does not select a second BM25 implementation yet.
 The current recall BM25 operates on live personal-memory records. Do **not** call that recall service or its personal-memory corpus from Reference Retrieval. During preflight, determine whether its ranking code can be cleanly extracted as a shared, corpus-agnostic library with common tests and parameters, or whether a small independent lexical index is the safer ownership boundary.
 
 Recommended default: move `tokenize`, `BM25`, and `rrf` out of `services/orion-recall/app/lived_memory.py` into one shared `orion/` module with one test file, and have recall import it unchanged (same k1, b, RRF k). Reference retrieval then builds its own index over its own corpus with the same scorer. A fork is allowed only if preflight shows the reference corpus needs different tokenization, and then the two must carry different names.
+
+The shared module stays an in-memory scorer. It has no persisted index. Reference retrieval builds its index once at adapter start and again after each ingest; the curated corpus changes rarely. Stage 3 measures the rebuild time and memory. A persisted index (stored document frequencies plus a rebuild command) is added only if that measurement shows the rebuild is too slow.
+
+Guards for the move, all required in the same patch:
+
+1. Before moving any code, add a pinned test: a fixed corpus and fixed queries, with the exact current `tokenize` output, `BM25` scores, and `rrf` order written into the test. It must pass before and after the move with no edits.
+2. The existing recall tests pass unchanged: 160 test functions in `services/orion-recall/tests/test_lived_*.py`, including the direct `tokenize` and `BM25` tests in `test_lived_memory.py`.
+3. The replay eval (`services/orion-recall/evals/run_lived_memory_replay_eval.py`) runs on the host-local labelled bank (`~/.orion/evals/lived_memory_recall_bank.json`, 22 referring items) before and after. Hit counts must match exactly. The bank is the golden set; `recall_telemetry` is a log, not a label set.
 
 The requirement is one documented lexical scoring implementation for the reference corpus—not two subtly different BM25 variants whose relevance scores or evaluation results are treated as interchangeable. Lexical and vector scores are not directly comparable; use rank fusion or a measured normalization method.
 
@@ -152,6 +185,14 @@ These are different events:
 - **used:** the organ explicitly marked the passage as materially influencing a named output, finding, or decision.
 
 The adapter may add technical metadata such as caller identity, timestamp, and retrieval-run ID. It must not invent `use_kind`, mark an opened passage as used, or infer endorsement.
+
+Enforcement that Orion can read the receipts, three layers:
+
+1. **The adapter refuses to serve.** At start and before each search, the adapter runs `SELECT has_table_privilege('orion_readonly', 'reference_retrieval_run', 'SELECT')`. If the answer is false, search returns `unavailable` with reason `receipts_unreadable_by_orion`. An unreadable receipt table therefore means no searches ran, never searches Orion cannot see.
+2. **A CI test pins the grant file.** The migration that creates the receipt tables has a matching `scripts/sql/<date>_grant_orion_readonly_reference_retrieval.sql`, and a test fails if a receipt table has no grant line.
+3. **The live grant gate.** #4040 (a live check that every grant file is applied) covers this table once it exists.
+
+GRANT is not on the post-pull auto-apply allowlist, so the grant file is applied by hand once, after Juniper says yes (the same path as #4256). Layer 1 makes that safe: until the grant is applied, the adapter stays off.
 
 Preflight must identify the actual persistence table/store for these receipts and establish an Orion-readable, read-only query path. If no suitable store or reader exists, specify the smallest addition and its ownership before implementation. Receipts must be inspectable by Orion; they are not a hidden observability register.
 
@@ -229,6 +270,7 @@ Each stage is a separate reviewable change. No broad memory refactor is bundled 
 
 - **Juniper, #4251:** where the reference corpus lives. Verified 2026-12-02: shared Chroma has no auth, so it cannot enforce access by itself. Options: adapter-only wall in shared Chroma, a second Chroma container only the adapter reaches, or Chroma token auth for every consumer.
 - **Juniper, #4252:** how a calling organ is identified. Verified 2026-12-02: the bus has no authenticated identity.
+- **Keep-up recommendation (2026-12-02, round 2):** #4251 option B: a second Chroma container with no host port, on a private docker network that only the reference adapter joins. It leaves the shared Chroma untouched, so Hub's reading and curiosity search, the host scripts, the vector writer (:8010), and the embedding host (:8320) keep working as they do today. For #4252, option C cannot wall Curiosity or Reading: both run in Hub, which uses the host network and cannot join a private docker network. The adapter would need a host port, and anything on athena could reach it. So the recommendation is option A: bind the adapter to `127.0.0.1` only, keep a `ServiceRef.name` allowlist, and state plainly that it is convention, not authentication. Per-organ secrets (option B) buy little while both organs share one Hub process that also holds the docker socket.
 - What is the existing lexical component's reusable boundary, if any?
 - Which existing embedding profile is suitable without destabilizing current consumers?
 - What is the canonical approved external-source directory/library?

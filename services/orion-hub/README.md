@@ -1643,6 +1643,45 @@ is built by the same module. Check it live:
 `python services/orion-hub/evals/run_self_answer_fit_eval.py --since <date>`
 (exit 1 on any row cut mid-word at exactly 1200).
 
+**Orion writes a short version of each pinned lived answer (the gist).**
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md`.
+After the fit hop, inside the same time budget and GPU hold, the same model gets
+two more short turns per pinned lived answer (every seed-pinned `lived.*`
+question except `lived.voice`):
+
+1. The gist hop (`curiosity_self_gist`): "write the one or two sentences you most
+   want to carry into every conversation". `accept_gist_text` refuses anything
+   under 30 or over 200 characters, error text, or a reply that shares under half
+   its words with the answer. It never cuts.
+2. The check hop (`curiosity_self_gist_check`): Orion sees the answer and the gist
+   side by side and answers yes or no on the first line: would a reader of only the
+   gist believe something the answer does not say? `no` accepts; `yes` with a
+   corrected version accepts the correction once; anything else refuses.
+
+The accepted gist waits in the run's fit hash (field `gist:<question_id>`) and is
+published right after the answer row as its own `self_concept_history` row:
+`concept_id = self:lived_gist:<question_id>`, first evidence ref
+`self_concept_history:<answer entry_id>`, plus `written_by:<model label>` and
+`gist_from:own|catch_up|backfill|retire`. A reader shows a gist only when the
+newest row of its lineage names the current answer row.
+
+- Catch-up: each self-inquiry run also writes at most one gist for another pinned
+  question whose current answer has no current gist (oldest answer first).
+- Retire: every self-inquiry and investigation prompt shows the current gists with
+  a `:LivedGistRetire` MERGE. A replacement that passes both checks becomes the new
+  gist; otherwise a retire row (`retires:self_concept_history:<gist entry_id>`)
+  hides the gist until Orion's next answer.
+- Backfill: `scripts/backfill_lived_gists.py` runs the same hops once for current
+  answers with no current gist. Backfill protocol; `--dry-run` writes nothing.
+- Logs: `curiosity_self_gist_stored run= question_id= from= chars= check=
+  model_label= hop_corr=`, `curiosity_self_gist_refused ... reason=`,
+  `curiosity_self_gist_skipped ... reason=no_time_left`,
+  `curiosity_self_gist_retire_stale`.
+- `HUB_CURIOSITY_SELF_GIST_ENABLED=true` (default). `false` stops every gist
+  writer, including the backfill script; a retire still hides a gist.
+
+Nothing in chat reads the gist rows until the consumer patch lands.
+
 **Self priors stay on the self line.** Priors with `line = "self"` are shown
 only on self-inquiry kickoff. They are **excluded** from situation world-priors
 and from endogenous outreach talkable-prior fetches — lived answers reach chat

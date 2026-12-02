@@ -30,11 +30,18 @@ The repository already documents and contains:
 - A persistent Chroma service: `services/orion-vector-db`.
 - A vector writer: `services/orion-vector-writer`, consuming existing vector-upsert envelopes and writing to Chroma.
 - An embedding host: `services/orion-vector-host`, with an existing embedding request/result path and local model configuration.
-- A live-memory lexical BM25 implementation in `services/orion-recall/app/lived_memory.py` (Okapi parameters currently documented as k1=1.2, b=0.75), plus lexical fallback and ranking logic in that recall path.
-- Recall's Chroma semantic retrieval was removed in May 2026. The vector services remain for other mesh consumers. Do not describe the old recall-vector path as active.
-- The vector store is multi-purpose and has had memory-related collections and upsert paths. Its presence does **not** prove that a safe reference collection or safe query boundary already exists.
+- A live-memory lexical BM25 implementation in `services/orion-recall/app/lived_memory.py` (`class BM25`, Okapi k1=1.2, b=0.75), plus `rrf()` rank fusion and `lexical_fallback` in the same file. It is service-internal code, not a shared package.
+- Recall's lived-memory path is hybrid and **active**: it embeds the query through `orion-vector-host /embedding` (bge-large), reads the `orion_lived_memory` collection in the same Chroma (`RECALL_LIVED_MEMORY_CHROMA_URL=http://orion-athena-vector-db:8000`), fuses with BM25 by RRF, and reranks through `orion-vector-host /rerank` (cross-encoder). An earlier revision of this spec said recall's Chroma retrieval was removed; that was wrong.
+- The vector store is multi-purpose. Its presence does **not** prove that a safe reference collection or safe query boundary already exists.
 
-These are repository findings, not proof that a reference-RAG path is ready to deploy. Preflight must inspect current code, live configuration, collection inventory, permissions, and resource use before selecting the implementation.
+### Preflight facts verified 2026-12-02 (keep-up run)
+
+- **Chroma has no access control.** `services/orion-vector-db/docker-compose.yml` sets `CHROMA_MULTI_TENANT=true` and `CHROMA_ALLOW_RESET=true` but configures no auth provider, and publishes port 8500 on the host. A plain `GET http://localhost:8500/api/v1/collections` from the host, with no credentials, listed all 12 live collections: `doc_semantic_drift`, `orion_atlas_concepts`, `orion_chat`, `orion_curiosity`, `orion_day_letter_parts`, `orion_dreams`, `orion_lived_memory`, `orion_main_store`, `orion_memory_crystallizations`, `orion_reading_results`, `orion_social_room`, `orion_worldview_beliefs`. All sit in the default tenant/database. "Multi-tenant" here is a namespace, not a wall.
+- **The vector writer lets the sender pick the collection.** `services/orion-vector-writer/app/main.py` `_pick_collection()` returns `payload_collection` whenever the envelope carries one, then calls `get_or_create_collection`. Any bus publisher can write into any collection, including a new one.
+- **The bus has no authenticated caller identity.** `ORION_BUS_URL` is a password-less Redis URL, and `ServiceRef.name` (`orion/core/bus/bus_schemas.py`) is a caller-supplied string. Any process that reaches Redis can claim any service name.
+- **Orion's read-only database role is `orion_readonly`** (used by the `orion/dig` CLIs). Any receipt table must grant it SELECT.
+
+Consequence: a reference collection placed in the shared Chroma would sit one name away from `orion_chat` and `orion_lived_memory`, separated by convention only. The adapter can enforce the corpus boundary for callers that go through it. Nothing today stops a process from going around it. Choosing the isolation level and the caller-identity mechanism is a decision for Juniper (see "Open decisions"); implementation does not start until she picks.
 
 ## Corpus boundary and access control
 
@@ -92,6 +99,8 @@ The existing embedding host is the first candidate for embedding generation. Pre
 The spec does not select a second BM25 implementation yet.
 
 The current recall BM25 operates on live personal-memory records. Do **not** call that recall service or its personal-memory corpus from Reference Retrieval. During preflight, determine whether its ranking code can be cleanly extracted as a shared, corpus-agnostic library with common tests and parameters, or whether a small independent lexical index is the safer ownership boundary.
+
+Recommended default: move `tokenize`, `BM25`, and `rrf` out of `services/orion-recall/app/lived_memory.py` into one shared `orion/` module with one test file, and have recall import it unchanged (same k1, b, RRF k). Reference retrieval then builds its own index over its own corpus with the same scorer. A fork is allowed only if preflight shows the reference corpus needs different tokenization, and then the two must carry different names.
 
 The requirement is one documented lexical scoring implementation for the reference corpus—not two subtly different BM25 variants whose relevance scores or evaluation results are treated as interchangeable. Lexical and vector scores are not directly comparable; use rank fusion or a measured normalization method.
 
@@ -218,7 +227,8 @@ Each stage is a separate reviewable change. No broad memory refactor is bundled 
 
 ## Open decisions after preflight
 
-- Can existing Chroma safely host a reference corpus with enforceable access restrictions, or is stronger isolation required?
+- **Juniper, #4251:** where the reference corpus lives. Verified 2026-12-02: shared Chroma has no auth, so it cannot enforce access by itself. Options: adapter-only wall in shared Chroma, a second Chroma container only the adapter reaches, or Chroma token auth for every consumer.
+- **Juniper, #4252:** how a calling organ is identified. Verified 2026-12-02: the bus has no authenticated identity.
 - What is the existing lexical component's reusable boundary, if any?
 - Which existing embedding profile is suitable without destabilizing current consumers?
 - What is the canonical approved external-source directory/library?

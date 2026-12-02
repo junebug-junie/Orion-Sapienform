@@ -265,6 +265,9 @@ def test_history_source_sql_refuses_unsafe_literals_and_unknown_modes() -> None:
         sh.history_with_moved_source_sql({"node:x'; drop table t; --": sh.SIGNAL_ONLY})
     with pytest.raises(ValueError):
         sh.history_with_moved_source_sql({"node:substrate.cabinet": "both_please"})
+    # A moved node that is neither an alarm nor a camera never gets the unscaled alarm branch.
+    with pytest.raises(ValueError, match="neither an alarm nor a camera"):
+        sh.history_with_moved_source_sql({"node:substrate.new_signal": sh.SIGNAL_ONLY})
 
 def test_every_moved_node_is_signal_only_and_the_two_table_rule_is_gone() -> None:
     """#3831: the alarms' old PE rows aged out (0 rows live 2026-12-02), so all five moved nodes

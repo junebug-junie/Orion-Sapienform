@@ -131,7 +131,12 @@ def history_with_moved_source_sql(read_modes: dict[str, str] | None = None) -> s
     moved = _id_array(modes) if modes else None
     signal_only = [n for n, m in modes.items() if m == SIGNAL_ONLY]
     cameras = [n for n in signal_only if is_camera_scene_change_node(n)]
-    unscaled = [n for n in signal_only if not is_camera_scene_change_node(n)]
+    unscaled = [n for n in signal_only if n in ALARM_NODE_IDS]
+    # Only an alarm may be read with no scale filter. A new moved node must say which it is.
+    other = sorted(set(signal_only) - set(cameras) - set(unscaled))
+    if other:
+        _id_array(other)  # an unsafe literal is refused first, as everywhere else
+        raise ValueError(f"signal_only node(s) neither an alarm nor a camera: {other}")
     branches = [
         f"""    SELECT node_id, observed_at, value
     FROM {PE_HISTORY_TABLE}"""

@@ -25,7 +25,8 @@ A thread whose rounds of questions are all used (Orion asked on it before; the a
 answers) is not waited on: Orion writes only a closing note there, never questions. Exit 0 at once.
 Hub down: keeps trying. Never exits 2 for an error.
 
-Kill switch: ORION_SESSION_THREADS_HOOKS=0. Test knobs: ORION_ANSWER_WAIT_POLL_S (60),
+Kill switch: ORION_SESSION_THREADS_HOOKS=0. A keep-up run (scripts/orion_review_keepup.py, env
+ORION_REVIEW_KEEPUP_RUN=1) never arms: it is headless and ends, and the keep-up sweep is its waiter. Test knobs: ORION_ANSWER_WAIT_POLL_S (60),
 ORION_ANSWER_WAIT_MAX_S (14400, inside the 14700 s hook timeout in .claude/settings.json),
 ORION_ANSWER_ARM_LOOKUP_S (45).
 """
@@ -117,7 +118,7 @@ def main() -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
     import orion_session_thread_lib as lib
 
-    if not lib.hooks_enabled():
+    if not lib.hooks_enabled() or os.environ.get("ORION_REVIEW_KEEPUP_RUN") == "1":
         return 0
     thread_id = _armed_thread(lib, payload, command)
     if not thread_id:

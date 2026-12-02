@@ -313,7 +313,14 @@ def has_questions(row: dict[str, Any]) -> bool:
     thread's rounds of questions are used: services/orion-hub session threads, round rule), and
     not a re-queued reply Hub could not cut (sent nowhere; the thread is read again)."""
     meta = row.get("meta") or {}
-    return not (meta.get("no_questions") or meta.get("closing_note") or meta.get("requeued"))
+    if meta.get("no_questions") or meta.get("closing_note") or meta.get("requeued"):
+        return False
+    # A turn stored before Hub read "NO QUESTIONS" + a note as no questions (orion/session_threads/core.py).
+    if str(REPO_ROOT) not in sys.path:
+        sys.path.insert(0, str(REPO_ROOT))
+    from orion.session_threads import core
+
+    return not core.is_no_questions(str(row.get("body") or ""))
 
 
 def answer_phase(turns: list[dict[str, Any]]) -> bool:

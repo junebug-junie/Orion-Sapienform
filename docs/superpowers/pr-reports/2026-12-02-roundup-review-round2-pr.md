@@ -36,7 +36,7 @@
 - Added: `durable_last_outage` ({since, back} or null) on `GET /api/debug/session-threads` (debug surface, additive).
 - Removed: none. Renamed: none.
 - Behavior changed: as in Summary.
-- Compatibility notes: the gate treats a Hub without the field (or unreachable) as "no outage", same as before.
+- Compatibility notes: the gate treats a Hub without the field as "no outage". A Hub whose status cannot be read is "unknown": the 24 h wait does not end (Orion r2 Q2); a real review still marks the PR ready.
 
 ## Env/config changes
 
@@ -56,7 +56,7 @@
 46 passed, 14 skipped (first commit)
 ```
 
-New tests: `test_an_overdue_round_whose_run_is_not_final_after_the_cancel_keeps_its_seat_counted`, `test_a_draining_round_stops_counting_after_the_drain_cap`, `test_an_overdue_run_that_holds_no_seat_or_ends_on_cancel_is_not_drained`, `test_a_failed_diff_refresh_is_said_in_the_prompt_not_hidden`, `test_a_reader_that_cannot_read_github_at_all_marks_every_attached_diff`, `test_an_empty_head_or_empty_diff_is_said_in_the_prompt`, `test_the_first_failed_durable_runs_call_is_logged_with_its_error`, `test_an_outage_that_just_ended_extends_the_wait_by_its_length`, `test_the_gate_reads_hubs_durable_outage_and_treats_an_unread_status_as_up`, plus outage cases in `test_ready_waits_for_the_answer_to_orions_first_review`.
+New tests: `test_an_overdue_round_whose_run_is_not_final_after_the_cancel_keeps_its_seat_counted`, `test_a_draining_round_stops_counting_after_the_drain_cap`, `test_an_overdue_run_that_holds_no_seat_or_ends_on_cancel_is_not_drained`, `test_a_failed_diff_refresh_is_said_in_the_prompt_not_hidden`, `test_a_reader_that_cannot_read_github_at_all_marks_every_attached_diff`, `test_an_empty_head_or_empty_diff_is_said_in_the_prompt`, `test_the_first_failed_durable_runs_call_is_logged_with_its_error`, `test_an_outage_that_just_ended_extends_the_wait_by_its_length`, `test_the_gate_reads_hubs_durable_outage_and_marks_an_unread_status_unknown`, plus outage cases in `test_ready_waits_for_the_answer_to_orions_first_review`.
 
 ## Evals run
 
@@ -99,6 +99,15 @@ Not run (task rule: no deploy, no restart). Live evidence gathered read-only: se
 - Q7: hourly export `gpu_pool_hourly_2026-11-25_to_2026-12-02T0851Z.csv`; the README's "no prune job" was wrong (sql-writer, 30 days).
 - Code review (two subagent passes): nothing material. Fixed minors: a re-cancel that lands frees the slot in the same tick; `status()` filters aged outages; the keep window is 7 days so it outlasts any wait setting in use.
 
+## Orion review round 2 on this PR (thread 2fb0b0f6ed31), answered by an unattended keep-up run
+
+- Q1 drain cap vs turn budget: the run's admission deadline binds both. durable-runs clips each attempt to the deadline and the pool refuses grants past it; the drain starts 30 min after the deadline. Written at `DRAIN_MAX_SEC`. No behavior change.
+- Q2 fail open: fixed. `durable_outage()` returns `known=False` when Hub's status cannot be read; `ready_verdict(durable_known=False)` refuses on the 24 h path only. Restart window: #4264, not fixed here.
+- Q3 audit store: the README gains a check Orion can run on `gpu_pool_events` (max concurrent round-up leases; leases held past their round's deadline). Not run live in this run (DB reads refused): UNVERIFIED. Grant: #4171 (needs Juniper).
+- Q4 the one number: daily p90 seat wait from `session_roundup_recon.py seats` (durable_resource_events); baseline 19.8-28.3 min. Written in the README.
+- Q5 priority: README gives the by-priority query and pins #4141's deploy time; the export itself is #4292.
+- Code review (subagent) on the round-2 diff: the gate change and the comment were sound. Fixed in the README SQL: cancelled holds emit `cancelled`, not `released`, so they now end a lease; the deadline is computed in UTC whatever the session zone; 5 min slack so a turn that runs to its deadline is not a false breach; hour buckets in UTC.
+
 ## Restart required
 
 ```bash
@@ -111,11 +120,12 @@ The draft gate is a host hook: no restart.
 ## Risks / concerns
 
 - Severity: low. Concern: `_draining` lives in Hub's memory only. Mitigation: documented; worst case is the pre-patch behavior until the old run ends.
-- Severity: low. Concern: the gate only knows outages Hub saw since it started (a restart forgets them). Mitigation: an ongoing outage always refuses; #4264 filed.
+- Severity: low. Concern: the gate only knows outages Hub saw since it started (a restart forgets them). Mitigation: an ongoing outage and an unreadable Hub status both refuse; the restart window stays open until #4264.
 - Issues opened: #4203 (round-up turns keep no record of their GitHub reads), #4202 (verify-live: cancel frees the seat within one heartbeat; needs-juniper, a forced test is a production write).
 - Issues updated: #4142 (baseline file, tripwire, A/B design), #4133 (first live rounds; split packing vs concurrency).
 - Issues opened (round 1): #4264 (outage spans live only in Hub memory).
 - Issues updated (round 1): #4142, #4133 (measurement plans), #4202 (why no live drain line yet; evidence without forcing).
+- Issues opened (round 2): #4292 (export the baseline by priority before #4265 deploys; rows prune ~12-25).
 - Issues closed: none.
 
 ## PR link

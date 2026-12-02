@@ -1061,7 +1061,8 @@ def recon(threads: Sequence[Dict[str, Any]], turns: Sequence[Dict[str, Any]], no
     ``reading_max_age_sec`` (the run deadline plus Hub's grace) is ``stuck`` -- an alert. A carried
     cut-short round (``carry_pointers``) is ``carry_pending`` until an answer comes after it, and
     ``carry_expired`` once older than ``carry_max_age_sec`` with no answer (recorded here; the next round
-    starts from zero). Pure: the Hub loop and scripts/session_roundup_recon.py both call it."""
+    starts from zero). Live carried work keeps a waiting message out of ``overdue`` only while the message is
+    younger than ``carry_max_age_sec``: a carry chain cannot hide a message for longer than that. Pure: the Hub loop and scripts/session_roundup_recon.py both call it."""
     out: Dict[str, Any] = {"overdue": [], "recorded_failures": [], "stuck": [], "pending": 0,
                            "carry_pending": [], "carry_expired": []}
     by_thread: Dict[str, List[Dict[str, Any]]] = {}
@@ -1083,8 +1084,10 @@ def recon(threads: Sequence[Dict[str, Any]], turns: Sequence[Dict[str, Any]], no
                    "alerted": any(t.get("speaker") == SPEAKER_HUB and (t.get("meta") or {}).get("recon_overdue")
                                   and int(t["seq"]) > int(oldest["seq"]) for t in mine)}
             # Past the bound but with live carried work: a cut-short round made progress and the next one
-            # continues it. Slow, not lost (Orion review of #4141, Q6). The carry's own 24 h clock still ends it.
-            if age <= answer_max_age_sec or live:
+            # continues it. Slow, not lost (Orion review of #4141, Q6). The exemption ends when the message itself
+            # is older than the carry clock: each new cut restarts the carry pointer's own clock, so a chain re-cut
+            # every round would otherwise never be overdue (Orion, #4254 r1 Q2).
+            if age <= answer_max_age_sec or (live and age <= carry_max_age_sec):
                 out["pending"] += 1
             elif thread.get("status") == STATUS_FAILED:
                 out["recorded_failures"].append(row)

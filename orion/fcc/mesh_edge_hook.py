@@ -41,7 +41,9 @@ MAX_FILE_BYTES = 1_000_000
 # Any gh invocation (bare, absolute path, after a pipe/subshell). Every gh call counts as a write
 # unless it is a known read: an unknown subcommand is checked, not trusted.
 # `gh.real` is the real binary behind Orion's gh shim (scripts/gh_shim.sh): the same command, so the same check.
-_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/])gh(?:\.real)?\s+([a-z-]+)(?:\s+([a-z-]+))?", re.IGNORECASE)
+# The words after gh are split by spaces or tabs only, never a newline: a newline starts a new command, so
+# `gh version\ngh pr comment` is two calls (Orion, #4254 r1 Q1: `\s+` let `version` swallow the next line's `gh`).
+_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/])gh(?:\.real)?[ \t]+([a-z-]+)(?:[ \t]+([a-z-]+))?", re.IGNORECASE)
 _GH_READ_VERBS = frozenset({"view", "list", "status", "diff", "checks", "browse", "search", "ls"})
 _GH_READ_GROUPS = frozenset({"auth", "help", "version", "completion", "config", "alias", "search", "browse",
                              "status", "run", "workflow", "cache", "extension", "codespace", "gpg-key", "ssh-key"})

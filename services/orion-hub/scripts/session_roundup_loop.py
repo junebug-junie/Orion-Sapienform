@@ -355,7 +355,9 @@ def _diff_heads(cands) -> Dict[str, Dict[str, Any]]:
 
 
 def _run_correlation_id(roundup_id: str) -> str:
-    """The round's durable run correlation id; gpu_pool_events.turn_correlation_id of its GPU hold is this value."""
+    """The round's durable run correlation id. In gpu_pool_events.turn_correlation_id it names only the run's own
+    GPU hold (holder durable-runs:<roundup id>), never the turn's model calls: those carry the turn's id
+    (turn_correlation_id in the record below), which is fresh per attempt."""
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"orion:session_roundup:{roundup_id}"))
 
 
@@ -1293,13 +1295,19 @@ class SessionRoundupLoop:
                       if (now - datetime.fromisoformat(u["at"])).total_seconds() <= core.CARRY_MAX_AGE_SEC]
         report["alert"] = bool(report["alert"] or unreadable)
         report["counts"] = {**report["counts"], "carry_unreadable": len(unreadable)}
-        self.last_recon = {"at": now.isoformat(), "alert": report["alert"], "counts": report["counts"],
+        bounds = {"run_deadline_sec": self.run_deadline_sec, "answer_max_age_sec": answer_max,
+                  "reading_max_age_sec": reading_max}
+        self.last_recon = {"at": now.isoformat(), "alert": report["alert"], "counts": report["counts"], "bounds": bounds,
                            "carry_unreadable": unreadable[-20:],
                            "overdue": report["overdue"][:20], "stuck": report["stuck"][:20],
                            "carry_expired": report["carry_expired"][:20]}
-        line = ("session_roundup_recon alert=%s overdue=%s stuck=%s recorded_failures=%s pending=%s carry_pending=%s "
+        # One line per hourly pass, alert or not, with the bounds it used: a quiet hour reads as "checked, fine",
+        # not as "never ran" (Orion, #4254 r1 Q3). INFO when calm, WARNING on an alert.
+        line = ("session_roundup_recon alert=%s overdue_after_h=%.2f stuck_after_h=%.2f run_deadline_sec=%.0f "
+                "overdue=%s stuck=%s recorded_failures=%s pending=%s carry_pending=%s "
                 "carry_expired=%s carry_unreadable=%s threads=%s")
-        args = (report["alert"], len(report["overdue"]), len(report["stuck"]), len(report["recorded_failures"]),
+        args = (report["alert"], answer_max / 3600, reading_max / 3600, float(self.run_deadline_sec),
+                len(report["overdue"]), len(report["stuck"]), len(report["recorded_failures"]),
                 report["pending"], len(report["carry_pending"]), len(report["carry_expired"]), len(unreadable),
                 ",".join(r["thread_id"] for r in report["overdue"] + report["stuck"]) or "-")
         (logger.warning if report["alert"] else logger.info)(line, *args)
@@ -1350,6 +1358,12 @@ class SessionRoundupLoop:
                                 self.budget_chars - MIN_PROMPT_CHARS - len(core.CARRY_NOTE) - 400 - covers_chars))
         carry_chars = len(core.carried_block([(r, t) for r, t, _, _ in carries], nonce=nonce, max_chars=carry_room,
                                              covers={r: c for r, _, _, c in carries}))
+        if carries and not carry_chars and any(str(t or "").strip() for _, t, _, _ in carries):
+            # No room left for the notes at all (a small budget, or a very long covers line): they are not in
+            # this prompt, and this round's answer ends their pointer. Said, with a count (Orion, #4254 r1 Q6).
+            logger.warning("session_roundup_carry_dropped roundup=%s notes=%s from=%s covers_chars=%s budget_chars=%s",
+                           roundup_id, len(carries), ",".join(r for r, _, _, _ in carries), covers_chars,
+                           self.budget_chars)
         selection = core.select_for_prompt(cands, budget_chars=self.budget_chars - carry_chars, nonce=nonce)
         # Only the carried work of threads this round actually took (first fit may leave some held).
         chosen_ids = set(selection.thread_ids)
@@ -1466,7 +1480,8 @@ class SessionRoundupLoop:
         if step.get("cut_short") or debug.get("harness_grounding_status") in CUT_SHORT_CODES or _CUT_SHORT_RE.match(text):
             # Never posted. Its work stays on this run, and the threads' next round continues from it.
             return await self._fail(pool, roundup_id, CUT_SHORT_REASON, carry_run_id=roundup_id)
-        return await self._apply(pool, roundup_id, text, model=debug.get("fcc_model_label"))
+        return await self._apply(pool, roundup_id, text, model=debug.get("fcc_model_label"),
+                                 turn_correlation_id=step.get("turn_correlation_id"))
 
     async def _cancel_run(self, roundup_id: str) -> bool:
         """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised.
@@ -1522,7 +1537,8 @@ class SessionRoundupLoop:
             return None
         return (self._clock() - bucket).total_seconds() - self.run_deadline_sec - OVERDUE_GRACE_SEC
 
-    async def _apply(self, pool, roundup_id: str, text: str, *, model: Optional[str]) -> Dict[str, Any]:
+    async def _apply(self, pool, roundup_id: str, text: str, *, model: Optional[str],
+                     turn_correlation_id: Optional[str] = None) -> Dict[str, Any]:
         self._round_budget.pop(roundup_id, None)
         # Read, not popped: an apply that raises part-way is applied again next tick with its heads (popped below).
         heads = self._round_heads.get(roundup_id)
@@ -1559,8 +1575,12 @@ class SessionRoundupLoop:
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
         # The per-round record on each answer (Orion, #4141 r2 Q7; no migration: turn meta is JSONB). The turn row
         # already has roundup_id. head_sha: the PR head this round's diff was cut at (None: no PR, or Hub restarted
-        # mid-round and lost it: head_recorded False). run_correlation_id joins gpu_pool_events.turn_correlation_id.
-        record = {"run_correlation_id": _run_correlation_id(roundup_id),
+        # mid-round and lost it: head_recorded False). run_correlation_id joins gpu_pool_events.turn_correlation_id
+        # for the run's own GPU hold only (holder durable-runs:<roundup id>); no model call of the turn carries it.
+        # turn_correlation_id is the answering turn's own id (durable-runs harness_step_correlation_id, fresh per
+        # attempt): it joins harness_turn_trace.correlation_id (served model, timings) and the turn's model-call
+        # rows in gpu_pool_events (Orion, #4254 r1 Q4). None when durable-runs did not send it.
+        record = {"run_correlation_id": _run_correlation_id(roundup_id), "turn_correlation_id": turn_correlation_id,
                   "round_threads": [a.thread_id for a in answers], "head_recorded": heads is not None}
         for answer in answers:
             meta: Dict[str, Any] = {"model": model} if model else {}

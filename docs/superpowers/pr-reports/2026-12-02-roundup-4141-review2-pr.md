@@ -9,6 +9,8 @@
 - cortex-orch forwards `background_metacog` to the Mind request (Q6).
 - Each Orion answer's turn meta records `head_sha`, `head_recorded`, `round_threads`, `run_correlation_id`; the seats readout adds consult wait p50/p90 (Q7).
 
+- Orion's first review of this PR (r1): the gh matcher no longer reads across a newline (`gh version` then a write on the next line was missed); the carry exemption in recon ends when the waiting message passes the 24 h carry clock; Hub's hourly recon line names its bounds; each answer also records the turn's own `turn_correlation_id`; Mind's metacog skip line names its turn; a carry dropped for lack of room is a WARNING with a count; `session_roundup_recon.py rounds` reads the per-round record.
+
 Stacked on draft #4205 (base `fix/roundup-review-round2`): both touch `session_roundup_loop.py`. Merge #4205 first; GitHub then retargets this PR to main.
 
 ## Outcome moved
@@ -34,14 +36,15 @@ Hub round-up loop and core (orion-hub), mesh-edge hook and fcc_motor (harness-go
 - `scripts/gh_shim.sh` (marker 8): `ORION_GH_READ_ONLY=1` refuses non-reads and unknown subcommands, whatever token is set. Normal sessions unchanged.
 - `orion/harness/fcc_motor.py`: `_build_subprocess_env(gh_read_only=)` sets or pops `ORION_GH_READ_ONLY`.
 - `services/orion-cortex-orch/app/mind_runtime.py`: forwards `metadata.background_metacog` (only an explicit False turns it off).
-- `tests/test_roundup_github_read_only_contract.py`: the rule and its four layers, one test each.
+- `tests/test_roundup_github_read_only_contract.py`: the rule and its four layers, one test each; a read on one line cannot hide a write on the next (r1 Q1).
+- `services/orion-mind/app/uncertainty_metacog.py`: the `background_metacog_off` skip line carries `correlation_id` and `session_id` (r1 Q5).
 - Tests: `services/orion-hub/tests/test_session_roundup_loop.py`, `test_session_threads_core.py`, `orion/fcc/tests/test_mesh_edge_hook.py`, `tests/test_gh_shim.py`, `tests/scripts/test_session_roundup_recon.py`, `services/orion-cortex-orch/tests/test_mind_background_metacog.py`.
 - `.github/workflows/session-threads-tests.yml`, `mind-tier-by-caller-tests.yml`: run the new tests.
 - `docs/superpowers/specs/2026-11-15-session-threads-design.md`: two lines pointing at the rule and the record.
 
 ## Schema / bus / API changes
 
-- Added: turn meta keys `head_sha`, `head_recorded`, `round_threads`, `run_correlation_id` (Orion answers); `carry_heads` (cut-short Hub lines). JSONB, no migration. No reader outside the loop (checked in review).
+- Added: turn meta keys `head_sha`, `head_recorded`, `round_threads`, `run_correlation_id`, `turn_correlation_id` (Orion answers); `carry_heads` (cut-short Hub lines). JSONB, no migration. Reader: `scripts/session_roundup_recon.py rounds` (r1 Q7).
 - Removed: none. Renamed: none.
 - Behavior changed: cortex-orch's Mind request carries `background_metacog`.
 - Compatibility notes: old Hub lines without `carry_heads` read as "head not recorded".
@@ -86,7 +89,7 @@ Not run. No image change (Python and a bind-mounted shell script).
   - Evidence: `test_read_only_refuses_an_extension_or_alias`.
 - Finding: the covers line sat outside the carry cap and could squeeze threads below their minimum room.
   - Fix: its length comes out of the carry's room.
-  - Evidence: loop tests pass; budget code in `_submit`.
+  - Evidence: `test_a_long_covers_line_shrinks_neither_the_notes_nor_the_thread_floor` (fails with `covers_chars` removed from `carry_room`: thread budget 5234 < 8000); `test_carried_notes_with_no_room_are_dropped_with_a_warning_not_silently`.
 - Finding: covers wording was wrong when #4205's stale-diff note is on the diff.
   - Fix: reworded; `_diff_heads` reads the header under the note.
   - Evidence: `test_the_recorded_head_is_the_one_orion_read_when_the_refresh_failed`.
@@ -121,8 +124,9 @@ The shim is a single-file bind mount: containers keep the old file until they ar
 - Severity: low. Concern: a deliberate bypass of read-only (gh.real, `env -u`, raw HTTP with the token). Mitigation: accepted; #4246.
 - Severity: low. Concern: `head_sha` is lost if Hub restarts mid-round. Mitigation: `head_recorded: false` says so.
 - UNVERIFIED: no live round-up has yet run with the shim guard, the covers line, or the per-round record. Proof after deploy: a round-up turn's meta has `head_sha`; `docker exec orion-athena-harness-governor grep -m1 '^# orion-gh-shim:' /usr/local/bin/gh` prints 8 (#4077 standing check).
-- Q6 proof: no query readable by `orion_readonly` ties a gpu3 metacog grant to a round-up; the grant's correlation id does not match the round's hold. Evidence used: orion-mind logged `mind_llm_surface_instability_metacog_skipped reason=background_metacog_off` 9 times since its 08:52 UTC restart (only round-up turns set that flag).
-- Issues opened: #4246 (follow-up, accepted risk), #4247 (bug). Issues closed: none.
+- Q6 proof (restated, r1 Q5): join the turn's own id, not the round's. `select count(*) from gpu_pool_events e join harness_turn_trace h on h.correlation_id = e.turn_correlation_id::text where h.workflow like 'session_roundup%' and e.work_class='metacog'`. Live 2026-12-02: 12-01 had 25 of 46 round-up turns take a metacog lease (role fast, gpu3); the last one was 06:59Z on 12-02; 0 of 46 round-up turns since 07:00Z (main's #4131 skip). After deploy this query must stay 0. The round's uuid5 never appears on a model call, so a query on it reads 0 whatever happens.
+- Anyone with docker or host psql access reads the round-up tables as postgres today; `orion_readonly` cannot (#4171). The `rounds` readout uses that same psql path.
+- Issues opened: #4246 (follow-up, accepted risk), #4247 (bug). Issues commented (r1): #4287, #4289, #4290, #4291, #4171. Issues closed: none.
 
 ## PR link
 

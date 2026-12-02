@@ -57,6 +57,19 @@ def test_layer2_the_bash_hook_is_installed_read_only_and_refuses_writes():
     assert hook.decide({"tool_name": "Bash", "tool_input": {"command": "gh pr view 1"}}, gh_read_only=True) is None
 
 
+@pytest.mark.parametrize("first", ["gh version", "gh help", "gh status", "gh auth", "gh pr view 1"])
+def test_layer2_a_read_on_one_line_does_not_hide_a_write_on_the_next(first):
+    """Orion, #4254 r1 Q1: the matcher's second word crossed a newline, so `gh version\\ngh pr comment` read as
+    one call `gh version gh` and the write on line 2 passed both checks."""
+    command = f"{first}\ngh pr comment 1 --body hi"
+    assert hook.read_only_violation(command)
+    assert hook.is_github_write(command)
+    assert hook.decide({"tool_name": "Bash", "tool_input": {"command": command}}, gh_read_only=True) \
+        == hook.READ_ONLY_MESSAGE
+    if first != "gh auth":  # gh auth is refused in a read-only turn on its own
+        assert not hook.read_only_violation(f"{first}\ngh pr diff 1")
+
+
 def test_layer3_the_turn_env_switches_the_shim_to_read_only(monkeypatch):
     monkeypatch.setenv(fcc_motor.GH_READ_ONLY_ENV, "1")   # inherited from a container: never leaks into other turns
     on = fcc_motor._build_subprocess_env(fcc_server_url="http://fcc", auth_token="t", gh_read_only=True)

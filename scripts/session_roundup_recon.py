@@ -3,6 +3,7 @@
 
   python3 scripts/session_roundup_recon.py recon [--days 14]   # exit 1 when an alert is found
   python3 scripts/session_roundup_recon.py seats [--days 7]    # per-day table, before/after comparison
+  python3 scripts/session_roundup_recon.py rounds [--days 7]   # the per-round record on each Orion answer
 
 recon (orion/session_threads/core.py ``recon``, the same check Hub runs every hour and shows on its round-up
 status): every session message has an Orion answer after it, or is younger than the bound, or its thread is
@@ -13,6 +14,11 @@ expired (the next round then starts from zero).
 seats: per UTC day, how long non-review durable runs on the agent lane (``llm.route.agent``) waited from
 ``run.accepted`` to their first ``run.resource_granted``, and how many GPU seat-hours round-ups held (grant to
 release/expiry per lease, from ``durable_resource_events``). Run it before and 7 days after a round-up change.
+
+rounds: one row per Orion answer that carries the per-round record (turn meta, PR #4254): round-up id, thread,
+PR, the PR head the round's diff was cut at, whether Hub still had the heads when it applied the round, and the
+answering turn's own id (joins harness_turn_trace.correlation_id and gpu_pool_events.turn_correlation_id). The last
+line counts rounds with head_recorded false. Answers older than the record have no row.
 
 Reads live Postgres through ``--psql`` (default: the athena sql-db container). Never writes.
 """
@@ -192,6 +198,33 @@ FROM (SELECT generate_series(date_trunc('day', now() - make_interval(days => {da
 """
 
 
+ROUNDS_SQL = """
+SELECT coalesce(json_agg(r ORDER BY r.created_at), '[]') FROM (
+  SELECT u.created_at, u.roundup_id, u.thread_id, h.pr_number, u.meta->>'head_sha' AS head_sha,
+         (u.meta->>'head_recorded')::boolean AS head_recorded, u.meta->>'turn_correlation_id' AS turn_correlation_id,
+         u.meta->>'run_correlation_id' AS run_correlation_id
+  FROM orion_session_turn u JOIN orion_session_thread h ON h.thread_id = u.thread_id
+  WHERE u.speaker = 'orion' AND u.meta ? 'head_recorded' AND u.created_at >= now() - make_interval(days => {days})) r
+"""
+
+
+def cmd_rounds(args) -> int:
+    rows = psql_json(args.psql, ROUNDS_SQL.format(days=int(args.days))) or []
+    not_recorded = sorted({r["roundup_id"] for r in rows if r.get("head_recorded") is False})
+    rounds = sorted({r["roundup_id"] for r in rows})
+    if args.json:
+        print(json.dumps({"rows": rows, "rounds": len(rounds), "head_not_recorded_rounds": not_recorded}, indent=2))
+        return 0
+    print(f"{'answered (UTC)':<20} {'round-up':<32} {'thread':<13} {'PR':>6} {'head':<13} {'recorded':<9} turn id")
+    for r in rows:
+        f = lambda v: "-" if v is None else str(v)  # noqa: E731
+        print(f"{str(r['created_at'])[:19]:<20} {f(r['roundup_id']):<32} {f(r['thread_id']):<13} {f(r['pr_number']):>6} "
+              f"{f(r['head_sha']):<13} {f(r['head_recorded']):<9} {f(r.get('turn_correlation_id'))}")
+    print(f"rounds: {len(rounds)}  with head_recorded false: {len(not_recorded)}"
+          + (f" ({', '.join(not_recorded)})" if not_recorded else ""))
+    return 0
+
+
 def cmd_seats(args) -> int:
     rows = psql_json(args.psql, SEATS_SQL.format(days=int(args.days), consult=CONSULT_WORKFLOW))
     if args.json:
@@ -222,8 +255,10 @@ def main(argv=None) -> int:
     r.add_argument("--reading-max-age-sec", type=float, default=None, help="override the stuck bound")
     s = sub.add_parser("seats")
     s.add_argument("--days", type=int, default=7)
+    d = sub.add_parser("rounds")
+    d.add_argument("--days", type=int, default=7)
     args = ap.parse_args(argv)
-    return cmd_recon(args) if args.cmd == "recon" else cmd_seats(args)
+    return {"recon": cmd_recon, "seats": cmd_seats, "rounds": cmd_rounds}[args.cmd](args)
 
 
 if __name__ == "__main__":

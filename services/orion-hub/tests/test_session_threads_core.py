@@ -686,6 +686,17 @@ def test_recon_does_not_call_a_message_with_live_carried_work_overdue():
     assert [r["thread_id"] for r in late["overdue"]] == ["t1"]
 
 
+def test_a_carry_chain_cannot_hide_a_message_past_the_carry_clock():
+    # Orion, #4254 r1 Q2: each new cut-short round writes a fresh carry line, so the carry pointer's own 24 h clock
+    # restarts every cut. The exemption now ends when the waiting message itself passes that clock.
+    threads = [_thr("t1", "held")]
+    turns = [_sess("t1", 1, NOW)] + [_hub_fail(2 + i, f"session-roundup-{i}", NOW + timedelta(hours=5 * (i + 1)))
+                                     for i in range(5)]
+    at = NOW + timedelta(seconds=core.CARRY_MAX_AGE_SEC + 3600)   # newest carry is 1 h old and live
+    out = core.recon(threads, turns, at)
+    assert out["carry_pending"] and [r["thread_id"] for r in out["overdue"]] == ["t1"] and out["alert"] is True
+
+
 # --- Orion's second review of #4141 -------------------------------------------------------------------------
 
 

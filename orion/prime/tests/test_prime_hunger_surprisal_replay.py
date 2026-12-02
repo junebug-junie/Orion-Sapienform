@@ -71,6 +71,14 @@ def test_lifetime_reach_names_the_starved_row_and_wakes_spend_the_budget():
     assert rep["wakes"] == 3 and rep["per_day_mean"] == 1.5 and rep["busiest_days"][0]["families"] == {"f": 3}
 
 
+def test_pull_sql_has_no_placeholder_left(monkeypatch):
+    sent = []
+    monkeypatch.setattr(rp, "_psql", lambda sql: sent.append(sql) or [])
+    rp.pull(T - timedelta(days=1), T)
+    assert len(sent) == 2 and not any("%(" in s for s in sent)
+    assert "'ran', (SELECT" in sent[0] and "'note', outcome_note" in sent[0]
+
+
 def test_could_not_run_closes_never_reach_hunger():
     """Orion's review of #4103, round 2, question 2: the B0 replay mirrors #4125's not-run rule (same replay_ran as
     the Patch B replay), so a seat refusal or a cancelled run is not counted as a hunger candidate."""

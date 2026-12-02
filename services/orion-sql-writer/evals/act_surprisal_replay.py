@@ -39,7 +39,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from orion.grammar.act_ledger import ACT_SURPRISE_Q_FLOOR, outcome_unreported  # noqa: E402
-from orion.grammar.evals.act_replay_ran import RAN_JSON_SQL, replay_ran  # noqa: E402,F401  (re-exported for tests)
+from orion.grammar.evals.act_replay_ran import RAN_JSON_SQL, replay_ran  # noqa: E402
 from orion.prediction.surprisal import bernoulli_entropy, bet_terms, outcome_surprisal  # noqa: E402
 
 LN10 = math.log(10.0)

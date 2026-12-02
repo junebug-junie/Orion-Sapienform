@@ -79,3 +79,4 @@ def test_live_view_check_names_the_missing_column(capsys):
     assert mod.main(lambda: set(cols) - {"surprise_kind"}) == 1
     assert "lacks surprise_kind" in capsys.readouterr().out
     assert mod.main(lambda: set(cols)) == 0
+    assert mod.main(lambda: set(cols) | {"arm"}) == 1  # the blind arm must never show live

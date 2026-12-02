@@ -46,9 +46,18 @@ def missing(want: list[str], have: set[str]) -> list[str]:
     return [c for c in want if c not in have]
 
 
+# Columns the view must never show live (the blind-arm rule; see the grant file's header).
+NEVER = ("arm",)
+
+
 def main(read_live: Callable[[], set[str]] = live_columns) -> int:
     want = file_columns(GRANT_FILE.read_text())
-    gap = missing(want, read_live())
+    have = read_live()
+    leaked = [c for c in NEVER if c in have]
+    if leaked:
+        print(f"FAIL orion_scope.substrate_action_outcomes shows {', '.join(leaked)} to orion_readonly")
+        return 1
+    gap = missing(want, have)
     if gap:
         print(f"FAIL orion_scope.substrate_action_outcomes lacks {', '.join(gap)}: re-apply the grant file "
               f"(after its migration):\n  {APPLY}")

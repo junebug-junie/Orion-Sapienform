@@ -206,6 +206,20 @@ nowhere and Orion never reviewed it. Hub now backfills (`services/orion-hub/scri
 Acceptance: a PR opened while Hub is down has a thread within one backfill interval of Hub coming back, and
 Orion's questions at the round-up after that.
 
+## Change 2026-12-02: keep-up runs answer Orion with nobody watching
+
+Problem (hooks log, 11-25..12-02): the session's waiter (`wait_for_orion_answer.py`) woke a session 50 times and gave up 30 times. It quits after 4 h, and Orion's first answer on 12 PRs sampled 12-01 came 4-7 h after the send. After that, Orion's questions only reached a session when Juniper typed into it. A closed session never woke.
+
+`scripts/orion_review_keepup.py`, run by cron every 5 min (`scripts/install_orion_review_keepup_cron.sh`, from the primary main checkout):
+
+1. Reads Hub's threads touched in the last 7 days. A thread waits when its newest Orion turn asks questions, no session turn follows it, and it is at least 10 min old (the session's own waiter goes first).
+2. Skips it when a live waiter holds the thread's lock, when the owning session runs, says busy, and wrote its transcript in the last 15 min (busy and silent longer means stuck on a permission prompt), when a keep-up run already holds the thread, or when this Orion turn already had 2 runs (30 min apart).
+3. Otherwise starts `claude -p --permission-mode auto` in the PR's worktree (made from the branch if none exists, fast-forwarded to origin), forking the owning session's transcript when it exists and starting fresh when that resume fails. A worktree with uncommitted tracked changes is skipped. One run per PR at a time. Cut at 1 h. At most 3 at once. The prompt carries Orion's words and the circle-back steps, and adds: merge origin/main, fix CI, never force-push, never merge, never deploy. Juniper 2026-12-02: "Claude can do whatever to the PR. i still have final approval of the merge."
+
+Logs: `~/.orion/review_keepup/` (`keepup.log`, one file per run). Kill switch: `ORION_REVIEW_KEEPUP=0` or `install_orion_review_keepup_cron.sh --remove`. A keep-up run never arms the waiter hook (`ORION_REVIEW_KEEPUP_RUN=1`): it is headless and ends.
+
+A "NO QUESTIONS" turn followed by a note is still a waiting turn: Hub does not flag it, the draft gate counts it as asked, and the note may hold a request. The run replies (briefly) and marks the PR ready.
+
 ## Files likely to touch
 
 - `orion/session_threads/core.py` (pure rules), `orion/schemas/session_roundup_run.py`,

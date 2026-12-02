@@ -149,7 +149,7 @@ FAMILIES: dict[str, RunActFamily] = {
         "ESTIMATE, not measured (no completed runs yet, 2026-11-13)"),
     # Session threads (2026-11-15, orion/schemas/session_roundup_run.py): Orion's hourly read of the messages
     # coding sessions sent. Its OWN family, so a round-up never spends the consult family's hunger or history.
-    # Tier 2 is the design's default (config/physiology/families.yaml; Juniper may change it in review). No run
+    # Tier 1 upkeep (Juniper 2026-11-30, config/physiology/families.yaml; it was tier 2, the design default). No run
     # has completed, so the horizon is a bound from the run's own limits: 3 attempts x 1800 s + backoff + agent-lane
     # queue waits; 21600 s, so a slow but live turn is not expired while it still runs.
     "session_roundup": RunActFamily(
@@ -179,7 +179,7 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
     design default 2026-11-07), pr.field_note (make; tier-1 upkeep, Juniper
     2026-11-04 -- named here so each note is an act with a measured cost), consult.orion_turn
     (ask; tier 2, Juniper 2026-11-12), intention.carry (make; tier 1, Juniper 2026-11-13),
-    session_roundup.orion_turn (ask; tier 2, design default 2026-11-15), dream.day (make; actor dream.cycle,
+    session_roundup.orion_turn (ask; tier 1, Juniper 2026-11-30), dream.day (make; actor dream.cycle,
     the existing tier-1 family, graded by the run's own ``produced``). Excluded on purpose:
 
     * urgent curiosity runs (``brief.urgent`` set): an incident report a sensor alarm forced

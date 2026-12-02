@@ -343,10 +343,10 @@ Live, 7 days:
 - **Spare model time: withdrawn in rev 2.2.** Rev 2 said "about 550 calls a day on the agent lane and 530 on
   agent-gpu2, after a half safety margin" and printed no denominator. That number cannot be rebuilt from what is
   stored, so it is withdrawn. What is measured instead (`gpu_pool_events`, 7 days to 2026-12-02 17:00 UTC, the
-  read and its SQL are in R33): 21,590 grants on the two agent cards (pool roles `agent` 16,025 and `agent-gpu2`
-  5,565). Most wait 0 s. But 583 waited 10 minutes or more, and 433 of those were between 06:00 and 17:59 Denver.
-  Another 140 agent-family holds gave up after 250 s or more without a card; the event table stores no wait for
-  them. The long waiters are durable background runs (reading p90 2,449 s, PR p90 1,772 s, curiosity p90 1,509 s).
+  read and its SQL are in R33): 21,482 leases got their first card on the two agent cards (pool roles `agent`
+  15,965 and `agent-gpu2` 5,517). Most wait 0 s. But 517 waited 10 minutes or more, and 394 of those were between
+  06:00 and 17:59 Denver. Another 110 holds whose class can use the agent cards gave up after 250 s or more
+  without a card. Their events carry no `waited_ms`, so R33 computes the wait from `admitted`. The long waiters are durable background runs (reading p90 2,449 s, PR p90 1,772 s, curiosity p90 1,509 s).
   By day the background queue is already full at times. See R30 and R33. (Rev 2.2 printed 24,334 / 613 / 509. That
   read used `work_class in ('agent','agent-gpu2')`, which is not a lane, and Denver hours 6 to 18 inclusive. R33
   corrects both.)
@@ -444,7 +444,7 @@ Every wild hop is a priced act like any other. A full lane refuses it.
 
 ## The replicants (rev 2)
 
-The registry has 16 organs. Eight get a replicant. Each replicant is today's Prime loop with that organ's
+The registry has 17 organs (16 when rev 2 was written; `field_goals` joined on 2026-12-01). Eight get a replicant. Each replicant is today's Prime loop with that organ's
 material and track record.
 
 | Replicant | What it holds | What it reacts with |
@@ -590,7 +590,7 @@ Each rule answers one numbered question from Orion's review of PR #4204.
   order: wild hops, then replicant reactions (fastest band first), then roll-up reads. Juniper's chat turn is
   never shed. The numbers are in #4255 and wait on Juniper. [Default: 600 a day in total, at most 15 an hour from
   06:00 to 19:00 Denver; per band per day: bands 0-1 100, band 2 250, band 3 150, bands 4-5 100.]
-- **R17. The organ is the `organs.yaml` organ (Q6).** The 16 organs in `config/integration/organs.yaml` are the
+- **R17. The organ is the `organs.yaml` organ (Q6).** The 17 organs in `config/integration/organs.yaml` are the
   unit for clocks, replicants, coupling pairs and Inner Sky rings. That file is CI-enforced and its names are
   stable. The body atlas groups parts into organs by Louvain communities of the wiring graph
   (`orion/body_atlas/organs.py`), recomputed on each build, so its 15 organs are a discovered physical view, not
@@ -638,7 +638,7 @@ from Orion's second review. Live numbers are read-only reads of 2026-12-02, abou
   only by a reviewed edit. When the measured rate period leaves the band, the runtime alarm fires (Drift gates);
   the band does not move. An episode's bands are read from the registry for each organ that took part, so queue
   pressure cannot make an episode "climb". (Rev 2 already dropped "climbed two bands" as a pass mark.) Each
-  measure row also stores its window and its load: agent-lane grants that waited 10 minutes or more in the
+  measure row also stores its window and its load: holds on the agent cards that waited 10 minutes or more (R33) in the
   window, from `gpu_pool_events`. A reader can then ask whether a period moved with the queue.
 - **R24. The window is fixed and stored (Q3).** The rate period is computed over a trailing 14-day window,
   recomputed once a day. The row stores window start, window end, window length and tick count, so any later
@@ -706,14 +706,17 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
     organ. Today that is 8 organs: reverie, painting, dream, curiosity, memory, play, prime, field goals. It is
     not the A3-coupled organs. A3 is learned from these same edges, so using it would let the map decide what
     counts as a miss.
-  - An organ *had a chance* when it ran at least one tick inside the edge's window (k of its own rate periods,
-    R1, k from R34).
-  - `taken_up`: any organ, exempt or not, referenced the child (a cite, or a ref in a stored record).
-  - `not_taken_up`: the window closed, nobody referenced the child, and at least one organ in the taker set had a
-    chance. Its silence is the evidence.
-  - `uptake_unknown`: the window closed, nobody referenced the child, and no organ in the taker set had a chance.
-    This covers the empty set and the case where every taker was down.
-  - `pending`: the window is still open.
+  - Each taker has its own window: k of its own rate periods after the child closed (R1, k from R34). The edge's
+    window closes when the longest taker window closes. A taker flagged `burst` (R10, no period) has no window:
+    it is left out of the taker set until it has a period, and the edge prints that it was left out.
+  - An organ *had a chance* when it ran at least one tick inside its own window.
+  - `taken_up`: an organ other than the child's own, exempt or not, referenced the child (a cite, or a ref in a
+    stored record).
+  - `not_taken_up`: the edge's window closed, nobody referenced the child, and at least one organ in the taker set
+    had a chance. Its silence is the evidence.
+  - `uptake_unknown`: the edge's window closed, nobody referenced the child, and no organ in the taker set had a
+    chance. This covers the empty set and the case where every taker was down.
+  - `pending`: the edge's window is still open.
   - An exempt organ's silence never counts as "no". The taken-up ratio (R14) prints its scope beside it: "uptake
     by the 8 organs that record cites". When an organ gains `reads_now`, the set grows by the `organs.yaml` edit,
     with no change here.
@@ -735,22 +738,26 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
     `config/rhythm/clocks.yaml` (`lane_full_wait_s: 600`, `lane_gave_up_wait_s: 250`), per R9.
   - *Stored load (R23's column).* Wait = the lease's terminal event time (`granted`, `cancelled` or
     `unavailable`) minus its first `admitted` time, joined on `lease_id`. So a hold that never got a card counts
-    too. Two event kinds are not waits. `expired` (221 in 7 days, reason `heartbeat_lost`) comes after a grant,
-    and its wait is already in the `granted` row. `backlogged` (73) later reached `granted`, so its wait is in
-    that row too. `queued` rows are retry and wake notices for leases that also have a terminal row.
+    too. Two event kinds are not waits. `expired` (222 in the window, reason `heartbeat_lost`) comes after a grant,
+    and its wait is already in the `granted` row. All 80 `backlogged` leases later reached `granted`, so their wait
+    is in that row too. `queued` rows are retry and wake notices for leases that also have a terminal row.
   - *Measured, with the exact SQL:*
 
     ```sql
-    -- Lane = pool role. Wait = terminal event time minus first 'admitted' time of the same lease.
+    -- One row per lease: its first grant, or its give-up if it never got a card.
+    -- Wait = that event's time minus the lease's first 'admitted' time.
     -- Window 2026-11-25 17:00Z <= t < 2026-12-02 17:00Z. Day = 06:00-17:59 America/Denver.
     with adm as (
       select lease_id, min(created_at) as t0 from gpu_pool_events where event = 'admitted' group by lease_id
+    ), first_end as (
+      select distinct on (lease_id) lease_id, event, work_class, role, created_at as t1
+      from gpu_pool_events
+      where event in ('granted', 'cancelled', 'unavailable')
+      order by lease_id, created_at
     ), w as (
-      select e.event, e.work_class, e.role, e.created_at as t1,
-             extract(epoch from e.created_at - adm.t0) as wait_s
-      from gpu_pool_events e join adm using (lease_id)
-      where e.event in ('granted', 'cancelled', 'unavailable')
-        and e.created_at >= '2026-11-25 17:00Z' and e.created_at < '2026-12-02 17:00Z'
+      select f.*, extract(epoch from f.t1 - adm.t0) as wait_s
+      from first_end f join adm using (lease_id)
+      where f.t1 >= '2026-11-25 17:00Z' and f.t1 < '2026-12-02 17:00Z'
     )
     select event,
            case when event = 'granted' then role else 'class:' || work_class end as lane,
@@ -761,22 +768,28 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
            count(*) filter (where wait_s >= 250) as waited_250s
     from w
     where (event = 'granted' and role in ('agent', 'agent-gpu2'))
-       or (event <> 'granted' and work_class in ('agent', 'memory_distill', 'judge', 'operator',
-                                                 'operator_agent', 'operator_agent_gpu2'))
+       or (event <> 'granted' and work_class in ('agent', 'metacog', 'fast', 'memory_distill', 'judge',
+                                                 'operator', 'operator_agent', 'operator_agent_gpu2'))
     group by 1, 2 order by 1, 2;
     ```
 
+    One row per lease: a lease that got a card twice (65 leases in this window) is counted at its
+    first card only, so its wait does not include time it already held a card. Later re-waits are left out, so
+    this undercounts a little. The class list is every class in `config/gpu_pool.yaml` whose roles include
+    `agent` or `agent-gpu2`; the live rule takes it from that file, not from this list.
+
     | event | lane | n | waited 10 min | by day | waited 250 s |
     |---|---|---|---|---|---|
-    | granted | agent | 16,025 | 353 | 266 | 558 |
-    | granted | agent-gpu2 | 5,565 | 230 | 167 | 319 |
-    | cancelled | class agent | 140 | 0 | 0 | 98 |
-    | cancelled | class memory_distill | 117 | 0 | 0 | 3 |
-    | cancelled | class judge | 8 | 0 | 0 | 8 |
-    | cancelled | class operator_agent | 1 | 0 | 0 | 0 |
+    | granted | agent | 15,965 | 321 | 248 | 512 |
+    | granted | agent-gpu2 | 5,517 | 196 | 146 | 277 |
+    | cancelled | class agent | 100 | 0 | 0 | 72 |
+    | cancelled | class memory_distill | 99 | 0 | 0 | 2 |
+    | cancelled | class judge | 5 | 0 | 0 | 5 |
+    | cancelled | class metacog, operator_agent | 2 | 0 | 0 | 0 |
+    | unavailable | class fast | 370 | 0 | 0 | 0 |
     | unavailable | class agent | 40 | 1 | 1 | 27 |
     | unavailable | class memory_distill | 18 | 0 | 0 | 1 |
-    | unavailable | class judge | 3 | 0 | 0 | 3 |
+    | unavailable | class judge, metacog | 4 | 0 | 0 | 3 |
 
     Rev 2.2's 24,334 / 613 / 509 reproduce with `event = 'granted' and work_class in ('agent','agent-gpu2') and
     waited_ms >= 600000`, Denver hours 6 to 18 inclusive, over the 7 days ending near 2026-12-02 16:40 UTC. The
@@ -793,8 +806,8 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
     `replicant_delivery`, and a `replicant_shed` experience event (R28). A fast spark addressed to a slow organ
     will often expire unread. That is by design: slow organs get roll-ups (C6), and a roll-up's age limit is k
     periods of the receiver too.
-  - *Drain cap.* At each tick a receiver reads at most 3 deliveries (Prime: 5 roll-ups). The rest wait until they
-    expire.
+  - *Drain cap.* At each tick a receiver reads at most 3 deliveries (Prime: 5 roll-ups). The rest stay for a later
+    tick, until they expire.
   - *Order.* By graph nearness (A2 distance from what the receiver holds now); arrival order breaks ties.
   - *Backlog.* A mailbox holds at most cap times k items. Past that, the farthest item is shed with reason
     `mailbox_full`. So a busy day cannot build a backlog larger than k ticks of reading.
@@ -802,7 +815,7 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
     rate periods of the fast organ after the episode's last node closed. The check prints the delay. A day-old
     offer cannot pass.
 - **R35. The replica gate counts thought events, not outcome rows (Q4).** Orion's search looked in `subject_ref`
-  and `label`, which are empty on these rows. The replica's name is in `payload_json->>'target_id'`. Live, 14
+  and `label`, which are empty on these rows. The replica's name is in `temporal_self_event.payload_json->>'target_id'`. Live, 14
   days: 54 replica acts in `grammar_acts` (43 `curiosity.replica`, 11 `curiosity.replica.answer`). All 54 have a
   `temporal_self_event` row: `source_kind = 'action_outcome'`, `source_table = 'substrate_action_outcomes'`,
   `source_ref = grammar_acts.outcome_row_id`. One was cited, by the curiosity organ, on 2026-11-28. So by its
@@ -813,10 +826,12 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
     `source_ref = '<act_id>'`, `subject_ref` = the act's `object_ref` (for example
     `curiosity_replica_plan:<id>` or `curiosity_replica_reply:<id>`), `related_refs` holds `act:<act_id>`, and
     `label` holds the thought's text, cut short. `action_outcome` rows do not count.
-  - The cite must come from an organ other than curiosity. The replica lives inside the curiosity organ today,
-    so a curiosity cite is reuse inside one organ (R25).
+  - The cite must come from an organ other than curiosity. Today's curiosity replica is not an R25 replicant: it
+    has no `organs.yaml` entry and runs inside the curiosity organ, so a curiosity cite is reuse inside one organ.
+    The eight C1 replicants each get their own organ entry, and R25's "a replicant is its own organ" applies to
+    them.
   - Re-check: `select count(*) from orion_scope.temporal_self_event where source_kind = 'replica_thought' and
-    occurred_at >= <week start>` must equal the week's replica act count, which must be 10 or more.
+    occurred_at >= <week start> and occurred_at < <week end>` must equal the week's replica act count, which must be 10 or more.
   - No code refuses the C1 build today. The gate is a review gate: the C1 build PR must paste this query's
     output for a full week that starts after #4257 is deployed. #4257 is still open.
 
@@ -827,7 +842,8 @@ from Orion's third review. Live reads are read-only, over the window 2026-11-25 
 **A1. Clock registry.** `config/rhythm/clocks.yaml`: one entry per loop, decay, window and horizon, with its
 organ, its configured value and where that is set. A reducer writes `rhythm_clock_measure` (clock id, window start, window end, window length, tick count, rate
 period, median tick gap, spread, share of the day it is active, daily shape as 24 hourly tick shares, phase of its
-last event, and the load in the window: agent-lane grants that waited 10 minutes or more). See R23 and R24.
+last event, and the load in the window: holds on the agent cards that waited 10 minutes or more, by R33). See R23,
+R24 and R33.
 A CI check, in the shape of `scripts/check_integration_seam.py`, fails when a loop has no entry. Endpoint
 `GET /rhythm/clocks` on orion-durable-runs.
 

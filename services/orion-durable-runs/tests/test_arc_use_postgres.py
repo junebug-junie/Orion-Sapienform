@@ -120,8 +120,12 @@ def test_arc_use_store_on_postgres():
             await conn.execute(
                 "INSERT INTO experience_shown (shown_id, reader_organ, reader_run_ref, event_ids, since, shown_at) "
                 "VALUES ('prime-read', 'prime', 'prime_thought:x', '{}', %(lo)s, now())", win)
-            now_reads = {r["reader_organ"]: r["reads"]
-                         for r in await (await conn.execute(NOW_READS_SQL, win)).fetchall()}
+            now_rows = {r["reader_organ"]: r for r in await (await conn.execute(NOW_READS_SQL, win)).fetchall()}
+            now_reads = {o: r["reads"] for o, r in now_rows.items()}
+        # #4191: prime's read showed nothing and was never closed: it counts only as empty
+        assert (now_rows["prime"]["reads_empty"], now_rows["prime"]["reads_unclosed"],
+                now_rows["prime"]["reads_no_cite"]) == (1, 0, 0)
+        async with pool.connection() as conn:
             arc_reads = {r["reader_organ"]: (r["reads"], r["reads_no_use"], r["reads_capped"])
                          for r in await (await conn.execute(ARC_READS_SQL, win)).fetchall()}
         assert now_reads == {"prime": 1} and arc_reads == {"chat": (1, 0, 1)}  # 12 uses: it hit the cap

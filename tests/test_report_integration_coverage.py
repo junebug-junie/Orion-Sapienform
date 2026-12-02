@@ -117,3 +117,17 @@ def test_stance_line_splits_by_organ_lists_refusals_and_flags_a_silent_organ():
     assert "  stance reading: 53 decisions shown arcs, 3 cited, 0 arc reads stored" in text
     assert "MISSING? citing decisions stored nothing for: reading" in text
     assert "refused by the route: 2 with no turn label (2 cited); unmapped labels" in text and "brand_new_turn" in text
+
+
+def test_an_empty_read_counts_only_as_empty():
+    """#4191: a now read that showed nothing has nothing to cite: neither "cited nothing" nor "never closed"."""
+    from orion.integration.coverage import NOW_READS_SQL
+
+    assert "COALESCE(cardinality(s.event_ids), 0) = 0) AS reads_empty" in NOW_READS_SQL
+    assert NOW_READS_SQL.count("COALESCE(cardinality(s.event_ids), 0) > 0") == 2  # no-cite and unclosed both skip it
+    rep = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={"dream": (3, 1, 0, 2)}, lo=LO, hi=HI,
+                               registry=load_organs(), missing_tables=[])
+    by = {o["organ"]: o for o in rep["organs"]}
+    assert (by["dream"]["reads_no_cite"], by["dream"]["reads_unclosed"], by["dream"]["reads_empty"]) == (1, 0, 2)
+    line = next(ln for ln in rep_mod.render(rep).splitlines() if ln.startswith("dream"))
+    assert line.split()[1:6] == ["0", "3", "1", "0", "2"]

@@ -57,7 +57,7 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
                  arc_reads: Optional[Mapping[str, tuple[int, ...]]] = None,
                  stance: Optional[list[tuple[Optional[str], bool, bool, int]]] = None) -> dict[str, Any]:
     """Pure: the report from the reads. ``reads``: organ -> (now reads, closed reads with no cite, reads never
-    closed); a missing count reads as 0. ``via_arc``: citing organ -> (uses, decisions, arcs) through arc cites.
+    closed, reads that showed nothing (#4191)); a missing count reads as 0. ``via_arc``: citing organ -> (uses, decisions, arcs) through arc cites.
     ``arc_reads``: organ -> (arc reads, arc reads with no use, arc reads that hit the 12-use cap): stance arc reads,
     never counted as now reads. ``stance``: rows (turn workflow label or None, cited an arc, arc read stored, count) for
     stance decisions whose day cue showed arcs, or None when thought_decision could not be read (old shape: (stance
@@ -66,9 +66,9 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
     rate = use_rate(kind_counts, uses, window_start=lo, window_end=hi, registry=registry, cites_made=cites_made)
     organs = []
     for o in rate.organs:
-        r, r0, ru = (tuple(reads.get(o.organ, ())) + (0, 0, 0))[:3]
+        r, r0, ru, re_ = (tuple(reads.get(o.organ, ())) + (0, 0, 0, 0))[:4]
         organs.append({"organ": o.organ, "experiences": o.experiences, "now_reads": r, "reads_no_cite": r0,
-                       "reads_unclosed": ru,
+                       "reads_unclosed": ru, "reads_empty": re_,
                        "cites_made": o.cites_made, "cites_received": o.used_by_other,
                        "closed": o.used_by_other > 0, "rate": o.rate})
     return {"window_start": lo.isoformat(), "window_end": hi.isoformat(), "experiences": rate.experiences,
@@ -121,10 +121,10 @@ def _via_arc_row(organ: str, via_arc: Optional[Mapping[str, tuple[int, int, int]
 
 def render(rep: Mapping[str, Any]) -> str:
     lines = [f"Integration coverage {rep['window_start'][:16]}Z .. {rep['window_end'][:16]}Z"]
-    lines.append(f"{'organ':<14}{'lived':>8}{'reads':>7}{'no-cite':>9}{'unclosed':>10}{'cites':>7}{'used-by':>9}  closed")
+    lines.append(f"{'organ':<14}{'lived':>8}{'reads':>7}{'no-cite':>9}{'unclosed':>10}{'empty':>7}{'cites':>7}{'used-by':>9}  closed")
     for o in rep["organs"]:
         lines.append(f"{o['organ']:<14}{o['experiences']:>8}{o['now_reads']:>7}{o['reads_no_cite']:>9}"
-                     f"{o['reads_unclosed']:>10}"
+                     f"{o['reads_unclosed']:>10}{o['reads_empty']:>7}"
                      f"{o['cites_made']:>7}{o['cites_received']:>9}  {'yes' if o['closed'] else 'no'}")
     rate = rep["experience_use_rate"]
     lines.append(f"experience use rate: {rep['used_by_other']} / {rep['experiences']} = "
@@ -187,7 +187,8 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
             if not missing:
                 arc_reads = {r["reader_organ"]: (int(r["reads"]), int(r["reads_no_use"]), int(r["reads_capped"]))
                              for r in conn.execute(ARC_READS_SQL, params).fetchall()}
-                reads = {r["reader_organ"]: (int(r["reads"]), int(r["reads_no_cite"]), int(r["reads_unclosed"]))
+                reads = {r["reader_organ"]: (int(r["reads"]), int(r["reads_no_cite"]), int(r["reads_unclosed"]),
+                                             int(r["reads_empty"]))
                          for r in conn.execute(NOW_READS_SQL, params).fetchall()}
             try:  # a savepoint: a role without thought_decision access still gets the rest of the report
                 with conn.transaction():

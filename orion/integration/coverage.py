@@ -75,12 +75,15 @@ GROUP BY 1, 2, 3
 # saw it: a refusal, a timeout, a preempted turn; a reader that does not close; or a turn still running at report
 # time). A row with a use counts as cited even if it predates closed_at. Reads stored before closed_at existed
 # (deployed 2026-11-24) read as not closed, so the first day's reports overstate that column.
+# A read that showed nothing (zero items) has nothing to cite: it is neither "cited nothing" nor "never closed", and
+# counts only as reads_empty (#4191: dream.carry leaves an empty read open on purpose, the day dream closes its own).
 NOW_READS_SQL = """
 SELECT s.reader_organ, count(*) AS reads,
-  count(*) FILTER (WHERE s.closed_at IS NOT NULL
+  count(*) FILTER (WHERE s.closed_at IS NOT NULL AND COALESCE(cardinality(s.event_ids), 0) > 0
                      AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_no_cite,
-  count(*) FILTER (WHERE s.closed_at IS NULL
-                     AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_unclosed
+  count(*) FILTER (WHERE s.closed_at IS NULL AND COALESCE(cardinality(s.event_ids), 0) > 0
+                     AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_unclosed,
+  count(*) FILTER (WHERE COALESCE(cardinality(s.event_ids), 0) = 0) AS reads_empty
 FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
   AND COALESCE(s.reader_run_ref, '') NOT LIKE 'thought_decision:%%'
 GROUP BY s.reader_organ

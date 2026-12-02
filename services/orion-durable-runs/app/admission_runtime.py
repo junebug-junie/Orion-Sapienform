@@ -460,10 +460,11 @@ class AdmissionRuntime:
 
         async def read_now(run_id: str):
             # An explicit since= read: it never moves the dream organ's cursor, which dream.day reads from. since is
-            # the later of 24 h ago and the previous closed carry read, so carries do not repeat each other's items.
+            # the later of 24 h ago and the dream organ's newest closed read (a carry's or the day dream's), so a carry
+            # does not repeat what the last dream reader already saw.
             since = self.now() - NOW_LOOKBACK
             try:
-                last = await store.last_carry_read(self.pool)
+                last = await store.last_dream_read(self.pool)
             except Exception:  # noqa: BLE001 -- no previous read known: the 24 h window
                 last = None
             if last is not None and last > since:

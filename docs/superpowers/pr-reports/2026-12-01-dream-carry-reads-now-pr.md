@@ -130,11 +130,16 @@ orion-dream image needs no new dependency. No deploy (task rule).
   - Fix: hop 0 refused with `invalid_request` naming `now` is asked again without it (log `dream_carry_now_refused_by_orion_dream`, `now_status=refused`, read never closed).
   - Evidence: `test_an_old_orion_dream_refusing_the_now_costs_no_carry` (checks the retried wire dump has no `now`), `test_an_invalid_request_not_about_the_now_still_stops`.
 - Finding (Orion r1 q7): a 24 h window lets consecutive carries see the same items.
-  - Fix: since = the later of 24 h ago and the previous closed carry read (`dream_day_store.last_carry_read`).
-  - Evidence: `evals/dream_carry_now_live_read.py` on 22 real carries (2026-11-17..12-01): mean overlap with the previous carry 0.092 (max 0.263) under 24 h, 0.0 with the shipped window; 0 empty nows; longest label 200.
+  - Fix: since = the later of 24 h ago and the dream organ's newest closed read, a carry's or the day dream's (`dream_day_store.last_dream_read`; widened in round 2 so the first carry after deploy does not repeat the morning's day dream).
+  - Evidence (SIMULATED, `evals/dream_carry_now_live_read.py`, read-only): 21 real carries of the last 14 days, against the 7 real closed day-dream reads. No carry read exists yet, so each earlier carry's start stands in for its read (assumes every carry closed; 22 of 22 made all 6 hops). Under 24 h: overlap with the previous carry 0.078 mean (max 0.2), with the latest day-dream read 0.068 mean (max 0.263). With the shipped window: 0.0 for both. 0 empty nows; longest label 200.
 - Finding (Orion r1 q6): a carried dream can quote now labels.
   - Fix: tests that an echoed label reaches the published dream without its tag, and that no outside-model module reads published dreams.
   - Evidence: `services/orion-dream/tests/test_dream_carry_now.py`.
+- Finding (Orion r2 q1): tags the model echoed into its passage counted as cites, so a contract slip the code repairs could become an experience_use row and drop a surprise from Prime's hunger.
+  - Fix: only the explicit `cites` key counts; prose tags are stripped and never counted.
+  - Evidence: `test_a_tag_echoed_in_prose_alone_is_never_a_cite`; noted on #4120.
+- Finding (Orion r2 q4): `advances_cursor=false` had no live check.
+  - Fix: added to #4091's check (the next day-dream read's since is the day dream's own cursor).
 - Review subagent round 2 (minor): log blamed `now` for any invalid_request (now requires `now` in the reason); eval assumed every carry closed (now uses real closed reads when they exist); ESCAPE clause asserted in the SQL test.
 - Not fixed (documented): a crash between the GET and the checkpoint re-reads and leaves the first row open. Rare, harmless to any cursor, and dream.day has the same pattern.
 
@@ -150,8 +155,10 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 
 - Severity: low. Concern: deploy order. Mitigated in code: an old orion-dream's refusal is retried without the now, so either order works; that one carry simply goes without the now.
 - Severity: low. Concern: carry cites are experience_use rows read by Prime's hunger (a cited surprise leaves the hunger list) and, once output_used acts exist (0 today), by output_used grading. They are model-attested cites, like curiosity's, so they count. Mitigation: #4120 asks for one shared rule for which uses count.
+- Severity: low. Concern: a carry whose read stays open (hop 0 never back, or refused) does not move the next carry's window, so the next carry is offered the same items. Intended: that model never saw them. The overlap numbers above are simulated, not live.
+- Severity: low. Concern: labels are code-written (`now_label`), but they can quote stored text, including Orion's own prime_thought words and reading_turn URLs. A published dream may echo them. Mitigation: dreams stay off outside-model paths (test), but that module list is hand-written (#4160).
 - Severity: low. Concern: live proof is `UNVERIFIED`: nothing is deployed. Fixed-when check after deploy: `SELECT reader_run_ref, shown_at, closed_at FROM experience_shown WHERE reader_run_ref LIKE 'dream_carry:%' ORDER BY shown_at DESC` shows rows with `closed_at` set.
-- Issues: Fixes #3972 (code part). Opened #4091 (`verify-live`: live proof after deploy) and #4120 (`design`: one shared rule for which experience_use rows count). Closed: none.
+- Issues: Fixes #3972 (code part). Opened #4091 (`verify-live`: live proof after deploy, including the cursor), #4120 (`design`: one shared rule for which experience_use rows count) and #4160 (`follow-up`: derive the outside-model module list the privacy tests read). Closed: none.
 
 ## PR link
 

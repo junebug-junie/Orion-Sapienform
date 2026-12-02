@@ -177,7 +177,7 @@ def test_runtime_wiring_follows_the_flag_and_reads_as_an_inspection_read(monkeyp
     async def no_last(pool):
         return None
 
-    monkeypatch.setattr(store, "last_carry_read", no_last)
+    monkeypatch.setattr(store, "last_dream_read", no_last)
     on = AdmissionRuntime._carry_now_deps(_runtime())
     assert set(on) == {"read_now", "close_now"} and AdmissionRuntime._carry_now_deps(_runtime(False)) == {}
     seen = []
@@ -190,7 +190,7 @@ def test_runtime_wiring_follows_the_flag_and_reads_as_an_inspection_read(monkeyp
     assert seen[1].method == "POST" and seen[1].url.path == "/temporal-self/now/use"
 
 
-def test_a_carry_reads_from_the_previous_closed_carry_read(monkeypatch):
+def test_a_carry_reads_from_the_previous_closed_dream_read(monkeypatch):
     """Orion's review q7: consecutive carries must not be shown the same top items. since = the later of 24 h ago
     and the previous closed carry read; a store failure falls back to the 24 h window."""
     from app import dream_day_store as store
@@ -207,10 +207,10 @@ def test_a_carry_reads_from_the_previous_closed_carry_read(monkeypatch):
 
     seen = []
     _mock_http(monkeypatch, seen)
-    monkeypatch.setattr(store, "last_carry_read", recent)
+    monkeypatch.setattr(store, "last_dream_read", recent)
     asyncio.run(AdmissionRuntime._carry_now_deps(_runtime())["read_now"](RUN))
     assert datetime.fromisoformat(dict(seen[-1].url.params)["since"]) == last
-    monkeypatch.setattr(store, "last_carry_read", broken)
+    monkeypatch.setattr(store, "last_dream_read", broken)
     asyncio.run(AdmissionRuntime._carry_now_deps(_runtime())["read_now"](RUN))
     assert datetime.fromisoformat(dict(seen[-1].url.params)["since"]) == AT - NOW_LOOKBACK
 
@@ -272,7 +272,7 @@ def test_settings_ship_the_flag_on():
     assert "DREAM_CARRY_NOW_ENABLED=true" in env
 
 
-def test_last_carry_read_reads_only_closed_carry_reads():
+def test_last_dream_read_reads_only_closed_dream_reads():
     from app import dream_day_store as store
 
     seen = []
@@ -296,8 +296,7 @@ def test_last_carry_read_reads_only_closed_carry_reads():
                     return False
             return Ctx()
 
-    at = asyncio.run(store.last_carry_read(Pool()))
+    at = asyncio.run(store.last_dream_read(Pool()))
     assert at == datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc)
     sql, params = seen[0]
-    assert "closed_at IS NOT NULL" in sql and "dream!_carry:%%" in sql and "ESCAPE '!'" in sql
-    assert params == {"o": "dream"}
+    assert "closed_at IS NOT NULL" in sql and "reader_organ = %(o)s" in sql and params == {"o": "dream"}

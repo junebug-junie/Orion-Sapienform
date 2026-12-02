@@ -356,7 +356,7 @@ hop stage: retry_wait -> same stage;  deadline / terminal -> finish_dream (parti
   submit dedupes on the deterministic child run id.
 - **Orion's now** (#3972, `DREAM_CARRY_NOW_ENABLED`, default true): just before hop 0 the carry reads
   `GET /temporal-self/now?organ=dream` once (`app/dream_day_store.py read_now`, `reader_run_ref
-  dream_carry:<run_id>`, `since` = the later of 24 h ago and the previous closed carry read) and checkpoints
+  dream_carry:<run_id>`, `since` = the later of 24 h ago and the dream organ's newest closed read (a carry's or the day dream's)) and checkpoints
   `now_shown_id` and the items. The explicit `since` makes it an inspection read: it never moves the dream
   organ's cursor, so carries never shrink dream.day's window, and consecutive carries are not shown the same items
   (`evals/dream_carry_now_live_read.py`, read-only). An orion-dream older than #3972 refuses `now`

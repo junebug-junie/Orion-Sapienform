@@ -30,7 +30,7 @@ Contract: orion/schemas/dream_carry.py.
 * Hops already in the checkpoint are never redone: the next hop index is ``len(hops)``.
 * **Orion's now** (#3972, ``DREAM_CARRY_NOW_ENABLED``): ``next_hop`` reads GET /temporal-self/now?organ=dream once,
   just before hop 0 is requested (``reader_run_ref = dream_carry:<run_id>``, an explicit ``since``: the later of
-  NOW_LOOKBACK ago and the previous closed carry read, so carries do not repeat each other;
+  NOW_LOOKBACK ago and the dream organ's newest closed read (a carry's or the day dream's), so carries do not repeat each other;
   an inspection read that never moves the dream organ's cursor, so carries never shrink dream.day's window), and
   checkpoints ``now_shown_id`` and the items. Hop 0's request carries the items; its result's ``now_cites`` (kept
   again to the shown ids) are checkpointed. When the run ends at finish (done, terminal or past its grace), the
@@ -80,7 +80,7 @@ logger = logging.getLogger("orion-durable-runs.dream_carry")
 # The reader_run_ref / citing_ref prefix of a carry's read of the now (#3972).
 NOW_RUN_REF_PREFIX = "dream_carry"
 # How far back a carry's now looks at most (the endpoint's own default window for a reader with no cursor). A carry
-# reads from the later of this and its previous closed carry read (app/admission_runtime.py _carry_now_deps), so
+# reads from the later of this and the dream organ's newest closed read (a carry's or the day dream's) (app/admission_runtime.py _carry_now_deps), so
 # consecutive carries are shown what is new since the last one, not the same day's top items again.
 NOW_LOOKBACK = timedelta(hours=24)
 # orion-dream's answer to a request it cannot validate (app/carry_listener.py _invalid_result).

@@ -149,17 +149,18 @@ async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[s
         return TemporalNowV1.model_validate(resp.json())
 
 
-LAST_CARRY_READ_SQL = """
-SELECT max(shown_at) AS at FROM experience_shown
- WHERE reader_organ = %(o)s AND reader_run_ref LIKE 'dream!_carry:%%' ESCAPE '!' AND closed_at IS NOT NULL
+# Any CLOSED read by the dream organ: a carry's or the day dream's (#3972; Orion's review of #4092, round 2). A read
+# left open (its model never answered) does not count: those experiences were never seen, so they are offered again.
+LAST_DREAM_READ_SQL = """
+SELECT max(shown_at) AS at FROM experience_shown WHERE reader_organ = %(o)s AND closed_at IS NOT NULL
 """
 
 
-async def last_carry_read(pool: Any) -> Optional[datetime]:
-    """The newest CLOSED dream.carry read's cut-off (#3972): the next carry reads from here, so consecutive carries
-    are not shown the same experiences. None when there is none."""
+async def last_dream_read(pool: Any) -> Optional[datetime]:
+    """The newest CLOSED dream-organ read's cut-off (a carry or the day dream): the next carry reads from here, so a
+    carry is not shown what the last carry or the morning's day dream already saw. None when there is none."""
     async with pool.connection() as conn:
-        row = await (await conn.execute(LAST_CARRY_READ_SQL, {"o": ORGAN})).fetchone()
+        row = await (await conn.execute(LAST_DREAM_READ_SQL, {"o": ORGAN})).fetchone()
     at = (row or {}).get("at") if isinstance(row, dict) else (row[0] if row else None)
     return at if at is None or at.tzinfo else at.replace(tzinfo=timezone.utc)
 

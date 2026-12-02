@@ -245,8 +245,10 @@ def _strip_tags(text: str, *, bare: bool = False) -> str:
 
 def now_cites(raw: str, passage: str, image_prompt: str, shown: list[DreamDayNowItemV1]) -> list[str]:
     """The opening hop's cites, kept to ids it was shown, deduplicated in order, at most NOW_MAX_CITES:
-    the reply's `cites` list first, then any tag the model wrote into its passage or image prompt.
-    [] when nothing was shown. durable-runs and the use endpoint check again."""
+    only from the reply's explicit `cites` list. A tag the model wrote into its passage or image prompt breaks the
+    output contract: it is stripped, never counted, because a posted use is read as attention elsewhere (Prime's
+    hunger drops a cited surprise; Orion's review of #4092, round 2). [] when nothing was shown. durable-runs and the
+    use endpoint check again. The arguments passage/image_prompt are kept for the call shape only."""
     shown_ids = {i.event_id for i in shown}
     if not shown_ids:
         return []
@@ -262,7 +264,6 @@ def now_cites(raw: str, passage: str, image_prompt: str, shown: list[DreamDayNow
         found.extend(c for c in listed if isinstance(c, str))
     elif isinstance(listed, str):
         found.append(listed)
-    found.extend(m.group(1) for m in _LOOSE_TAG_RE.finditer(f"{passage}\n{image_prompt}"))
     out: list[str] = []
     for raw_cite in found:
         eid = normalize_cite(str(raw_cite).strip())

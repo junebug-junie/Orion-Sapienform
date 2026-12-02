@@ -73,9 +73,22 @@ def test_opening_hop_returns_only_shown_cites_and_strips_tags_from_the_picture()
 
     result = asyncio.run(handle_text(_req(now=NOW), llm))
     assert result.status == "done"
-    assert result.now_cites == ["visual_run:vr-1", "office_session:cam0-tr-7"]
+    # Only the explicit cites list counts: the tag stripped from the picture prompt is never a cite.
+    assert result.now_cites == ["visual_run:vr-1"]
     assert "experience" not in result.hop.passage and "experience" not in result.hop.image_prompt
     assert result.hop.passage == "A blue porch glows." and result.hop.image_prompt == "a blue porch at dusk"
+
+
+def test_a_tag_echoed_in_prose_alone_is_never_a_cite():
+    """Orion's review round 2: a tag in the passage is a contract slip the code repairs, not an attestation. It must
+    not become an experience_use row (Prime's hunger would drop that surprise)."""
+    from app.carry import handle_text
+
+    async def llm(prompt, lease, timeout):
+        return json.dumps({"passage": f"A porch [experience:{NOW[0].event_id}].", "image_prompt": "a porch"})
+
+    result = asyncio.run(handle_text(_req(now=NOW), llm))
+    assert result.status == "done" and result.now_cites == [] and "experience" not in result.hop.passage
 
 
 def test_text_without_tags_is_left_exactly_as_written():

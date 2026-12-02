@@ -248,18 +248,16 @@ def _reading_of(run_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[SkyFactV1]
         facts, gaps
 
 
-def _holders_during(role: str, cards: list[str], start: float, end: float, self_holder: str,
-                    db: SkyDb) -> list[tuple[str, str, float, int, list[tuple[float, float]]]]:
+def _holders_during(cards: list[str], start: float, end: float, self_holder: str, db: SkyDb,
+                    gaps: list[str]) -> list[tuple[str, str, float, int, list[tuple[float, float]]]]:
     """(holder, priority, seconds held inside [start, end], leases, the clipped lease intervals) for every release
     in the wait on a card the waiting lease wanted. These are other leases than the waiting one: the waiting lease's
     own rows never name who held the card. The filter is each release's own cards column, so "held gpu1" is read,
-    not inferred from the role; with no cards on the waiting row it falls back to the pool role."""
-    params: dict[str, object] = {"role": role, "start": start, "end": end}
-    if cards:
-        params.update({f"c{i}": json.dumps([c]) for i, c in enumerate(cards)})
-        on = "(" + " OR ".join(f"cards::jsonb @> CAST(:c{i} AS jsonb)" for i in range(len(cards))) + ")"
-    else:
-        on = "role = :role"
+    never inferred from the role. A grant always names a card (every role has at least one, RoleSpec.cards
+    min_length=1), so there is no role fallback: a wait row with no card is not read at all."""
+    params: dict[str, object] = {"start": start, "end": end}
+    params.update({f"c{i}": json.dumps([c]) for i, c in enumerate(cards)})
+    on = "(" + " OR ".join(f"cards::jsonb @> CAST(:c{i} AS jsonb)" for i in range(len(cards))) + ")"
     rows = db.query(
         f"SELECT lease_id, holder, priority, extract(epoch FROM generated_at) AS t, held_ms "
         f"FROM {rel('gpu_pool_events')} WHERE event = 'released' AND {on} "
@@ -269,13 +267,16 @@ def _holders_during(role: str, cards: list[str], start: float, end: float, self_
     total: dict[tuple[str, str], float] = {}
     spans: dict[tuple[str, str], list[tuple[float, float]]] = {}
     seen: set[str] = set()
+    repeats = 0
     for r in rows:
         if r.get("holder") == self_holder or r.get("held_ms") is None or r.get("t") is None:
             continue
-        # A lease released twice would count its hold twice and fake an overlap. Live, every released row has its own
-        # lease_id (55,985 of 55,985 over 8 days, 2026-12-02), so this guard costs nothing and skips only a repeat.
+        # `released` is the lease graph's only final state (orion/gpu_pool/lease_graph.py FINAL): no transition leaves
+        # it, so one lease is released once. A second row for the same lease_id is a duplicate write, not more
+        # contention; it is skipped (it would double the hold and fake an overlap) and said as a gap, not hidden.
         if (lease := r.get("lease_id")) is not None:
-            if lease in seen:
+            if str(lease) in seen:
+                repeats += 1
                 continue
             seen.add(str(lease))
         t, held = float(r["t"]), float(r["held_ms"]) / 1000.0
@@ -284,19 +285,30 @@ def _holders_during(role: str, cards: list[str], start: float, end: float, self_
             key = (str(r.get("holder")), str(r.get("priority") or "?"))
             total[key] = total.get(key, 0.0) + overlap
             spans.setdefault(key, []).append((max(t - held, start), min(t, end)))
+    if repeats:
+        gaps.append(f"{repeats} release row(s) in the wait repeat a lease_id already counted; a lease is released "
+                    "once, so these are duplicate writes and were skipped")
     return sorted(((h, p, s, len(spans[(h, p)]), spans[(h, p)]) for (h, p), s in total.items()), key=lambda x: -x[2])
 
 
-def _unnamed_releases(start: float, end: float, self_holder: str, by_card: bool, db: SkyDb, gaps: list[str]) -> int:
-    """Release rows in the wait that the holder read cannot place (#4239). With the card filter that is every row
-    naming no card (SQL NULL, JSON null or []); with the role fallback, rows naming no card and no role. One of them
-    may have held the card, so the card says how many instead of reading their absence as nobody."""
-    no_card = "(cards IS NULL OR cards::jsonb IN ('[]'::jsonb, 'null'::jsonb))"
+# A release row the card filter can place names its cards as a non-empty JSON array of strings. Anything else (SQL
+# NULL, JSON null, [], a bare string, an object, an array holding a non-string) is counted as unplaced, so a new
+# shape from a producer shows up as a number on the card instead of vanishing from both the holders and the count.
+_UNPLACED_CARDS = ("(CASE WHEN cards IS NULL THEN true "
+                   "WHEN jsonb_typeof(cards::jsonb) <> 'array' THEN true "
+                   "WHEN jsonb_array_length(cards::jsonb) = 0 THEN true "
+                   "ELSE EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(cards::jsonb) AS e "
+                   "WHERE jsonb_typeof(e) <> 'string') END)")
+
+
+def _unnamed_releases(start: float, end: float, self_holder: str, db: SkyDb, gaps: list[str]) -> int:
+    """Release rows in the wait that the holder read cannot place (#4239): every row whose cards is not a non-empty
+    JSON array of strings. One of them may have held the card, so the card says how many instead of reading their
+    absence as nobody."""
     got = soft_query(
         db,
-        f"SELECT count(*) AS n FROM {rel('gpu_pool_events')} WHERE event = 'released' AND {no_card} "
-        + ("" if by_card else "AND coalesce(role, '') = '' ")
-        + "AND holder IS DISTINCT FROM :me AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
+        f"SELECT count(*) AS n FROM {rel('gpu_pool_events')} WHERE event = 'released' AND {_UNPLACED_CARDS} "
+        "AND holder IS DISTINCT FROM :me AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
         {"me": self_holder, "start": start, "end": end},
         gaps,
     )
@@ -359,29 +371,33 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         out.title = f"{subject[:1].upper()}{subject[1:]} waited {wait_words} for a GPU"
         out.plain.append(f"{who} waited {wait_words} for the {role} GPU ({card_words}), then got it.")
         out.plain.append("\"Granted\" means it worked; nothing failed.")
-        long_wait = bool(waited) and float(waited) >= 1000
-        try:
-            end = float(ev.get("at") or 0.0)
-            start = end - float(waited or 0.0) / 1000.0
-            held = _holders_during(role, [str(c) for c in cards] if isinstance(cards, list) else [],
-                                   start, end, holder, db) if long_wait else []
-            read_ok = True
-        except SkyDbError as exc:
-            held, read_ok = [], False
-            out.gaps.append(gap_of(exc))
-        by_card = isinstance(cards, list) and bool(cards)
-        unnamed = _unnamed_releases(start, end, holder, by_card, db, out.gaps) if long_wait else 0
+        # Every granted wait is read, whatever its length: the gpu_wait card exists from 500 ms, and a card that is
+        # silent about who held the GPU reads like nobody did. Each card names holders or says it cannot.
+        waited_any = bool(waited) and float(waited) > 0
+        card_list = [str(c) for c in cards] if isinstance(cards, list) else []
+        held, read_ok, unnamed = [], False, 0
+        end = float(ev.get("at") or 0.0)
+        start = end - float(waited or 0.0) / 1000.0
+        if waited_any and not card_list:
+            # No grant writes this shape today (every role has a card); if one does, say so and do not guess a card.
+            out.plain.append("This wait row names no card, so this card cannot say who held the GPU.")
+        elif waited_any:
+            try:
+                held = _holders_during(card_list, start, end, holder, db, out.gaps)
+                read_ok = True
+            except SkyDbError as exc:
+                out.gaps.append(gap_of(exc))
+            unnamed = _unnamed_releases(start, end, holder, db, out.gaps)
         if unnamed:
             out.facts.append(SkyFactV1(name="release rows in the wait that name no card",
                                        value=str(unnamed),
-                                       source="gpu_pool_events released rows with no cards (#4239)"))
-        if read_ok and long_wait and not held:
+                                       source="gpu_pool_events released rows with no usable cards (#4239)"))
+        if read_ok and not held:
             # An empty holder list is missing data, not a claim that nobody held the card.
-            where = card_words if by_card else f"the {role} GPU"
             rows_words = "1 release row in the wait names" if unnamed == 1 else f"{unnamed} release rows in the wait name"
-            out.plain.append(f"No other holder's release row on {where} covers part of the wait, so this card cannot "
-                             "say who held it" + (f"; {rows_words} no card, and one of them may have." if unnamed
-                                                  else "."))
+            out.plain.append(f"No other holder's release row on {card_words} covers part of the wait, so this card "
+                             "cannot say who held it" + (f"; {rows_words} no card, and one of them may have."
+                                                         if unnamed else "."))
         for h, p, s, n, _ in held[:TOP_HOLDERS]:
             over = f", in total over {n} leases" if n > 1 else ""
             out.trail.append(SkyHopV1(ref=None, relation="held the card",

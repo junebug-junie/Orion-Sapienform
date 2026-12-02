@@ -13,7 +13,8 @@ Before:
 - A service card said "published N messages in total". N is a sum over the Channel edges the bus graph still holds, and `stale_channel_node_cleanup.py` deletes Channel nodes.
 
 After:
-- The holder query filters on `cards::jsonb @> '["gpu1"]'`. It falls back to the role only when the waiting row names no card.
+- The holder query filters on `cards::jsonb @> '["gpu1"]'`. There is no role fallback: a wait row with no card says so and reads nothing.
+- Every granted wait is read, not only waits of 1 s or more. Each GPU wait card names holders or says it cannot.
 - The card says "Each holder's time below is its total over all its leases." Then it either names the two holders that overlapped or says "some leases ran at the same time".
 - Service: "... messages on the channels the bus graph still holds, since the graph began counting (not all time: a channel removed by cleanup takes its count with it)."
 - Link: "... (a running total since the bus graph began counting; not all time, and not today's traffic)."
@@ -28,7 +29,7 @@ After:
 
 ## Files changed
 
-- `orion/sky_trail/hops.py`: card filter; the sum-past-the-wait line always prints.
+- `orion/sky_trail/hops.py`: card filter, no role fallback; every wait is read; unplaced-cards count covers any shape that is not a list of card names; a repeated `lease_id` is a gap; the sum-past-the-wait line always prints.
 - `orion/sky_trail/resolve.py`: wording of the service and link counts.
 - `orion/sky_trail/tests/test_resolve.py`: one role on two cards, the no-pair sum, the service wording; the link test is renamed.
 
@@ -46,13 +47,15 @@ After:
 ## Tests run
 
 ```text
-PYTHONPATH=. pytest -q orion/sky_trail/tests orion/dig/tests/test_sky_cmd.py -> 52 passed
+PYTHONPATH=. pytest -q orion/sky_trail/tests orion/dig/tests/test_sky_cmd.py -> 62 passed
 ```
 
 ## Evals run
 
 ```text
-No eval change. run_sky_dossier_eval.py runs on #4238's branch with 0 FAIL; this branch touches only wording and the holder filter.
+PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py --recent 60 --old 20 -> 0 FAIL (2026-12-02, this branch, live read-only).
+Live resolve as orion_readonly of experience:gpu_wait:656c689af2ae464c8785425244f80673 (fast, 669 ms): the card now says
+"No other holder's release row on gpu3 covers part of the wait, so this card cannot say who held it." Before: nothing.
 UNVERIFIED live: the new wording shows after the Hub redeploy.
 ```
 
@@ -84,6 +87,29 @@ No Docker build. Python only, inside the existing Hub image.
 - Question: is the cleanup scheduled, and can the card name a start date?
   - Result: nothing schedules `stale_channel_node_cleanup.py`; it is run by hand. The graph stores no first-seen time. The card now says both. Producer fix filed as #4277.
 
+## Orion review of #4240, round 2 (thread 7d6cb32c2afc; answered by an unattended keep-up run)
+
+- Question: the round 1 counts were not cards. Card-level numbers, joined to `temporal_self_event` (`source_kind='gpu_wait'`, granted), last 8 days, read-only 2026-12-02:
+
+  | role | cards | waited >= 1 s | holder by card | holder by role |
+  |---|---|---|---|---|
+  | agent | 745 | 733 | 709 | 709 |
+  | agent-gpu2 | 405 | 398 | 332 | 300 |
+  | fast | 256 | 71 | 0 | 0 |
+  | chat | 116 | 111 | 102 | 102 |
+  | diffusion | 44 | 35 | 24 | 0 |
+
+  The cards that change on screen from the card filter: about 32 agent-gpu2 and 24 diffusion. The 133-of-819 and 27-of-39 numbers counted all granted rows, not cards.
+- Question: waits under 1 s say nothing.
+  - Fix: every granted wait is read. 185 fast cards and about 33 others now name holders or say they cannot. Test: `test_a_wait_under_one_second_is_still_read`. Only 1 of 256 fast waits has any release inside it; filed #4304.
+- Question: the role fallback is dead code.
+  - Fix: deleted. Every role must name at least one card (`orion/gpu_pool/config.py:216`, `min_length=1`) and live 0 of 242,696 granted rows have no card. A wait row with no card now says so and reads nothing. Test: `test_a_wait_row_with_no_cards_says_so_and_reads_no_role_holders` (replaces `test_a_wait_with_no_cards_names_the_role_gpu`).
+- Question: a malformed `cards` value vanishes from both numbers.
+  - Fix: the unplaced count now takes any `cards` that is not a non-empty JSON array of strings. Live it counts 16 rows, the same as the empty ones; on test values it flags a bare string, an object, `[1]`, `[]`, JSON null and SQL NULL, and passes `["gpu1"]`. Test: `test_the_unplaced_predicate_counts_every_shape_but_a_list_of_names`.
+- Question: can one lease be released twice?
+  - Result: no. `released` is the lease graph's only final state (`orion/gpu_pool/lease_graph.py:21`) and no transition leaves it; swaps and lending emit other event names. A repeated `lease_id` would be a duplicate write, so the guard stays, and a skip is now a gap on the card, not silent. The no-pair sum test now uses real lease ids. Tests: `test_a_lease_released_twice_counts_once`, `test_a_sum_past_the_wait_says_why_even_with_no_shown_pair`.
+- Also found: a lease released from `retry_wait` writes a `held_ms` counted from its old grant. Commented on #4239.
+
 ## Review findings fixed
 
 - Finding (code review subagent, minor): the fallback text blamed one holder's own leases, but many sub-second handoffs can also push the sum past the wait.
@@ -100,7 +126,8 @@ scripts/safe_docker_build.sh orion-hub up -d --build
 ## Risks / concerns
 
 - Severity: low. Concern: holders from release rows with no cards (#4239) are no longer counted on GPU cards. Before, they were not counted either: the role filter missed them. Mitigation: #4239.
-- Issues opened: #4239, #4277. Closed: none.
+- Issues opened: #4239, #4277, #4304. Commented: #4239. Closed: none.
+- CI: "Static repo gates" fails on a 91-day staleness check of 5 instrument narratives. Main fails the same way (#4155); this PR does not touch it.
 
 ## PR link
 

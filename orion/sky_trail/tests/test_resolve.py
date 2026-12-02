@@ -354,8 +354,8 @@ def test_a_sum_past_the_wait_says_why_even_with_no_shown_pair():
     wait = GPU_EVENT["payload_json"]["waited_ms"]
     db = gpu_db()
     db.rules[-1] = ("event = 'released'", rows(
-        {"holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait},
-        {"holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait}))
+        {"lease_id": "L1", "holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait},
+        {"lease_id": "L2", "holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait}))
     d = _go("experience:gpu_wait:006ff733", db)
     assert "Each holder's time below is its total over all its leases. some leases ran at the same time" in d.plain
 
@@ -375,6 +375,7 @@ def test_a_lease_released_twice_counts_once():
     d = _go("experience:gpu_wait:006ff733", db)
     assert [h.label for h in d.trail if h.relation == "held the card"] == ["a (system) held it 10 min of the wait"]
     assert "at the same time" not in d.plain
+    assert any(g.startswith("1 release row(s) in the wait repeat a lease_id") for g in d.gaps)  # skipped, not hidden
 
 
 def test_no_named_holder_says_the_card_cannot_tell_and_counts_unnamed_releases():
@@ -385,8 +386,8 @@ def test_no_named_holder_says_the_card_cannot_tell_and_counts_unnamed_releases()
     assert ("No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it; "
             "3 release rows in the wait name no card, and one of them may have.") in d.plain
     assert any(f.name == "release rows in the wait that name no card" and f.value == "3" for f in d.facts)
-    count_sql = next(q for q in db.sql if "count(*) AS n" in q and "'null'::jsonb" in q)
-    assert "coalesce(role" not in count_sql  # with the card filter, a row with a role but no card is counted too
+    count_sql = next(q for q in db.sql if "count(*) AS n" in q and "jsonb_typeof(cards::jsonb) <> 'array'" in q)
+    assert "coalesce(role" not in count_sql  # a row with a role but no card is counted too
 
 
 def test_no_named_holder_and_no_unnamed_rows_still_says_it_cannot_tell():
@@ -423,10 +424,29 @@ def test_only_the_waiting_holders_own_release_still_says_the_card_cannot_tell():
             "1 release row in the wait names no card, and one of them may have.") in d.plain
 
 
-def test_a_wait_with_no_cards_names_the_role_gpu():
+def test_a_wait_row_with_no_cards_says_so_and_reads_no_role_holders():
+    # No live grant has this shape (every role has a card); if one appears the card says it, never infers by role.
     db = gpu_db()
     db.rules[2] = ("FROM public.gpu_pool_events WHERE \"event_id\"", rows({**GPU_ROW, "cards": []}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "This wait row names no card, so this card cannot say who held the GPU." in d.plain
+    assert not any("event = 'released'" in q for q in db.sql)
+    assert not [h for h in d.trail if h.relation == "held the card"]
+
+
+def test_a_wait_under_one_second_is_still_read():
+    # gpu_wait cards start at 500 ms; a short wait names its holders or says it cannot, never stays silent.
+    short = {**GPU_EVENT, "payload_json": {**GPU_EVENT["payload_json"], "waited_ms": 600.0}}
+    db = gpu_db()
+    db.rules[0] = ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows(short))
+    db.rules[2] = ("FROM public.gpu_pool_events WHERE \"event_id\"", rows({**GPU_ROW, "waited_ms": 600.0}))
     db.rules[-1:] = [("count(*) AS n", rows({"n": 0})), ("event = 'released'", rows())]
     d = _go("experience:gpu_wait:006ff733", db)
-    assert "No other holder's release row on the agent GPU covers part of the wait" in d.plain
-    assert any("count(*) AS n" in q and "coalesce(role, '') = ''" in q for q in db.sql)
+    assert "No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it." in d.plain
+
+
+def test_the_unplaced_predicate_counts_every_shape_but_a_list_of_names():
+    from orion.sky_trail.hops import _UNPLACED_CARDS
+    for shape in ("IS NULL", "jsonb_typeof(cards::jsonb) <> 'array'", "jsonb_array_length(cards::jsonb) = 0",
+                  "jsonb_typeof(e) <> 'string'"):
+        assert shape in _UNPLACED_CARDS

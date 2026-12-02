@@ -248,16 +248,23 @@ def _reading_of(run_id: str, db: SkyDb) -> tuple[list[SkyHopV1], list[SkyFactV1]
         facts, gaps
 
 
-def _holders_during(role: str, start: float, end: float, self_holder: str,
+def _holders_during(role: str, cards: list[str], start: float, end: float, self_holder: str,
                     db: SkyDb) -> list[tuple[str, str, float, int, list[tuple[float, float]]]]:
     """(holder, priority, seconds held inside [start, end], leases, the clipped lease intervals) for every release
-    of this role's leases in the wait. These are other leases than the waiting one: the waiting lease's own rows
-    never name who held the card. The filter is the pool role (live, role "agent" has only ever had card gpu1)."""
+    in the wait on a card the waiting lease wanted. These are other leases than the waiting one: the waiting lease's
+    own rows never name who held the card. The filter is each release's own cards column, so "held gpu1" is read,
+    not inferred from the role; with no cards on the waiting row it falls back to the pool role."""
+    params: dict[str, object] = {"role": role, "start": start, "end": end}
+    if cards:
+        params.update({f"c{i}": json.dumps([c]) for i, c in enumerate(cards)})
+        on = "(" + " OR ".join(f"cards::jsonb @> CAST(:c{i} AS jsonb)" for i in range(len(cards))) + ")"
+    else:
+        on = "role = :role"
     rows = db.query(
         f"SELECT holder, priority, extract(epoch FROM generated_at) AS t, held_ms FROM {rel('gpu_pool_events')} "
-        "WHERE event = 'released' AND role = :role "
+        f"WHERE event = 'released' AND {on} "
         "AND generated_at BETWEEN to_timestamp(:start) AND to_timestamp(:end)",
-        {"role": role, "start": start, "end": end},
+        params,
     )
     total: dict[tuple[str, str], float] = {}
     spans: dict[tuple[str, str], list[tuple[float, float]]] = {}
@@ -332,7 +339,8 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
         try:
             end = float(ev.get("at") or 0.0)
             start = end - float(waited or 0.0) / 1000.0
-            held = _holders_during(role, start, end, holder, db) if waited and float(waited) >= 1000 else []
+            held = _holders_during(role, [str(c) for c in cards] if isinstance(cards, list) else [],
+                                   start, end, holder, db) if waited and float(waited) >= 1000 else []
         except SkyDbError as exc:
             held = []
             out.gaps.append(gap_of(exc))
@@ -342,11 +350,14 @@ def gpu_pool_hop(ev: Mapping[str, Any], db: SkyDb) -> HopResult:
                                       label=f"{h} ({p}) held it {duration_words(s * 1000)} of the wait{over}",
                                       source="gpu_pool_events released rows inside the wait"))
         shown = held[:TOP_HOLDERS]
-        if shown and sum(x[2] for x in shown) > end - start + 1 and (pair := _first_overlap(shown)):
-            # Only an overlap between two shown lines is claimed; each line is one holder's total over its leases.
-            out.plain.append(f"Each holder's time below is its total over all its leases. {pair[0]} and {pair[1]} "
-                             f"held {card_words} at the same time ({card_words} serves more than one lease at once), "
-                             "so the times add up to more than the wait.")
+        if shown and sum(x[2] for x in shown) > end - start + 1:
+            # Each line is one holder's total over its leases. A pair is named only when two shown lines overlapped;
+            # otherwise the overlap is inside one holder's own leases.
+            pair = _first_overlap(shown)
+            why = (f"{pair[0]} and {pair[1]} held {card_words} at the same time" if pair
+                   else "some of one holder's own leases ran at the same time")
+            out.plain.append(f"Each holder's time below is its total over all its leases. {why} ({card_words} serves "
+                             "more than one lease at once), so the times add up to more than the wait.")
         if len(held) > TOP_HOLDERS:
             out.facts.append(SkyFactV1(name="other holders in the wait", value=str(len(held) - TOP_HOLDERS),
                                        source="gpu_pool_events released rows inside the wait"))

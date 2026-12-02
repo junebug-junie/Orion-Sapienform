@@ -312,7 +312,7 @@ def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
             plain = f"{ref.id} is not on the bus graph."
         else:
             at = svc.get("last")
-            facts += [SkyFactV1(name="messages published (lifetime)", value=svc.get("n"), source="orion_bus_synapse PUBLISHES.count"),
+            facts += [SkyFactV1(name="messages published (since the bus graph began counting)", value=svc.get("n"), source="orion_bus_synapse PUBLISHES.count"),
                       SkyFactV1(name="last published", value=clock(at), source="orion_bus_synapse PUBLISHES.last_seen_epoch")]
             for link in body.get("links") or []:
                 if ref.id in (link.get("a"), link.get("b")):
@@ -320,7 +320,9 @@ def _resolve_service(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                                           label=f"{link['a']} -> {link['b']}: {link.get('n')} hops"
                                                 + (" (slow now)" if link.get("slow") else ""),
                                           source="orion_bus_synapse CAUSALLY_FOLLOWED_BY"))
-            plain = f"{ref.id} has published {svc.get('n')} messages in total; the last at {clock(at)}."
+            plain = (f"{ref.id} has published {svc.get('n')} messages on the channels the bus graph still holds, since the graph "
+                     "began counting (not all time: a channel removed by cleanup takes its count with it). "
+                     f"The last at {clock(at)}.")
     return _dossier(ref, ctx, title=f"Service {ref.id}", plain=plain, at=at,
                     status=SkyStatusV1(severity="normal", rule="a service has no verdict"), facts=facts,
                     trail=trail[:12], gaps=gaps)
@@ -347,13 +349,13 @@ def _resolve_link(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
         else:
             at = link.get("last")
             src = "orion_bus_synapse CAUSALLY_FOLLOWED_BY"
-            facts += [SkyFactV1(name="hops (lifetime)", value=link.get("n"), source=f"{src}.count"),
+            facts += [SkyFactV1(name="hops (since the bus graph began counting)", value=link.get("n"), source=f"{src}.count"),
                       SkyFactV1(name="last hop", value=clock(at), source=f"{src}.last_seen_epoch"),
                       SkyFactV1(name="latest hop z-score", value=link.get("z"), source=f"{src}.latency_zscore")]
             if link.get("slow"):
                 severity, rule = "amber", "latest hop slower than z 3 (slow link)"
             plain = (f"A message from {a} was followed by one from {b} {link.get('n')} times since the count began "
-                     "(a lifetime total, never reset; not today's traffic). "
+                     "(a running total since the bus graph began counting; not all time, and not today's traffic). "
                      f"The last hop was at {clock(at)}" + (", and it was slow for this link." if link.get("slow") else "."))
     return _dossier(ref, ctx, title=f"Link {a} -> {b}", plain=plain, at=at,
                     status=SkyStatusV1(severity=severity, rule=rule), facts=facts, trail=trail, gaps=gaps)

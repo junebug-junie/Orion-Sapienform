@@ -1,6 +1,8 @@
 """Acceptance checks 1, 2, 4a, 4c, 4d of the spec (fake db; the live eval covers real rows)."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from orion.sky_trail import blind, resolve
@@ -286,12 +288,12 @@ def test_holders_one_after_another_get_no_overlap_line():
     assert "overlap" not in d.plain
 
 
-def test_a_link_count_says_it_is_a_lifetime_total():
+def test_a_link_count_says_it_counts_since_the_graph_began():
     graph = {"services": [], "links": [{"a": "vision-retina-office", "b": "vision-frame-router", "n": 361541,
                                         "last": NOW - 60, "slow": False}]}
     d = resolve("link:vision-retina-office->vision-frame-router", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS,
                 graph=lambda: graph, now=NOW)
-    assert "361541 times since the count began (a lifetime total, never reset" in d.plain
+    assert "361541 times since the count began (a running total since the bus graph began counting; not all time" in d.plain
 
 
 def test_the_overlap_line_names_two_shown_holders_that_really_overlapped():
@@ -308,3 +310,40 @@ def test_the_overlap_line_names_two_shown_holders_that_really_overlapped():
     d = _go("experience:gpu_wait:006ff733", db)
     assert [h.label.split(" ")[0] for h in d.trail if h.relation == "held the card"] == ["d", "a", "b"]
     assert "d and a held gpu1 at the same time" in d.plain
+
+
+def test_holders_are_read_by_the_card_each_release_names_not_by_role():
+    # One role spanning two cards: the gpu2 lease of the same role never held gpu1, so it is not a holder here.
+    db = gpu_db()
+    released = [
+        {"holder": "on-gpu1", "priority": "system", "t": GPU_EVENT["at"] - 10, "held_ms": 60000.0, "cards": ["gpu1"]},
+        {"holder": "on-gpu2", "priority": "system", "t": GPU_EVENT["at"] - 10, "held_ms": 60000.0, "cards": ["gpu2"]},
+    ]
+
+    def by_card(p):
+        want = {json.loads(v)[0] for k, v in p.items() if k.startswith("c")}
+        return [dict(r) for r in released if want & set(r["cards"])] if want else [dict(r) for r in released]
+
+    db.rules[-1] = ("event = 'released'", by_card)
+    d = _go("experience:gpu_wait:006ff733", db)
+    held = [h.label.split(" ")[0] for h in d.trail if h.relation == "held the card"]
+    assert held == ["on-gpu1"]
+    assert any("cards::jsonb @> CAST(:c0 AS jsonb)" in s and "role = :role" not in s for s in db.sql)
+
+
+def test_a_sum_past_the_wait_says_why_even_with_no_shown_pair():
+    # One holder's two leases overlap each other: no two shown holders overlap, yet the line still explains the sum.
+    start = GPU_EVENT["at"] - GPU_EVENT["payload_json"]["waited_ms"] / 1000.0
+    wait = GPU_EVENT["payload_json"]["waited_ms"]
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait},
+        {"holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "Each holder's time below is its total over all its leases. some of one holder's own leases ran" in d.plain
+
+
+def test_a_service_count_says_it_is_only_what_the_graph_still_holds():
+    graph = {"services": [{"id": "whisper-tts", "n": 555220, "last": NOW - 60}], "links": []}
+    d = resolve("service:whisper-tts", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)
+    assert "555220 messages on the channels the bus graph still holds, since the graph began counting" in d.plain

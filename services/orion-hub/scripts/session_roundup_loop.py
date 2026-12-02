@@ -85,6 +85,10 @@ _FENCE_SECRET = secrets.token_hex(16)
 OVERDUE_GRACE_SEC = 1800.0
 # durable-runs unreachable this long: Hub logs session_roundup_durable_down (once a bucket) and status() shows it.
 DURABLE_DOWN_WARN_SEC = 1800.0
+# A round whose threads were released while its run had not ended (an overdue round, cancelled): counted as in
+# flight (it may still hold a GPU seat) until durable-runs shows the run final, or this long at most.
+DRAIN_MAX_SEC = 3600.0
+_FINAL_RUN_STATUSES = ("completed", "failed", "cancelled", "abandoned")
 MIN_PROMPT_CHARS = 8000
 BUDGET_RESTORE_SEC = 86400.0
 UNPARSED_REASON = "orion_reply_unparsed"
@@ -299,6 +303,33 @@ async def release_threads(pool, roundup_id: str, thread_ids: Sequence[str]) -> N
                 "UPDATE orion_session_thread SET status = 'held', last_roundup_id = NULL, updated_at = now() "
                 "WHERE thread_id = ANY($2::text[]) AND last_roundup_id = $1 AND status = 'reading'",
                 roundup_id, list(thread_ids))
+
+
+def _with_stale_diff_note(thread, new, earlier, shown, old, number, err: str):
+    """This round's copy of a thread whose diff Hub could not refresh from GitHub: the attached diff stays, with a Hub
+    line on top saying so, so Orion never reads a possibly old diff as the pull request's head (Orion, PR #4134 r2
+    Q7). The stored turn is untouched."""
+    note = (f"[Hub could not read pull request #{int(number)} from GitHub at round time ({core.one_line(err, 160)}). "
+            "This is the diff attached earlier; the branch may have moved since. Read the current code with "
+            f"`gh pr diff {int(number)}` before asking about it, and say so in your answer if that read fails too.]\n")
+    stale = {**old, "text": note + str(old.get("text") or "")}
+    specs = [stale if s is old else s for s in shown["meta"]["spec"]]
+    swap = {**shown, "meta": {**shown["meta"], "spec": specs}}
+    return thread, [swap if t is shown else t for t in new], [swap if t is shown else t for t in earlier]
+
+
+def _all_with_stale_diff_note(cands, err: str):
+    """``_with_stale_diff_note`` for every PR thread of the round that has a diff attached (the whole refresh failed)."""
+    out = []
+    for thread, new, earlier in cands:
+        shown = _shown_spec_turn(thread, new, earlier) if thread.get("pr_number") else None
+        old = next((s for s in ((shown or {}).get("meta") or {}).get("spec") or []
+                    if s.get("kind") == core.ATTACHMENT_DIFF), None)
+        if shown is None or old is None or thread.get("pr_state") == "closed":
+            out.append((thread, new, earlier))
+            continue
+        out.append(_with_stale_diff_note(thread, new, earlier, shown, old, thread["pr_number"], err))
+    return out
 
 
 async def store_answer(pool, *, thread_id: str, roundup_id: str, body: str, meta: Dict[str, Any],
@@ -723,6 +754,12 @@ class SessionRoundupLoop:
         # The budget each round in flight was built to (this process only): a sizing refusal of a round built
         # BEFORE another round's refusal already cut the budget does not cut it a second time.
         self._round_budget: Dict[str, int] = {}
+        # Rounds whose threads went back to held while their run was not yet final (an overdue round's cancel is
+        # seen by durable-runs at the run's next lease heartbeat, up to DURABLE_RUNS_LEASE_HEARTBEAT_SEC later): round
+        # id -> when. Counted in _in_flight so Hub never starts a round past max_concurrent while the old run still
+        # holds a seat (Orion, PR #4134 r2 Q6). This process only: a restart forgets it (the run's own deadline and
+        # durable-runs' cancel still end it).
+        self._draining: Dict[str, datetime] = {}
         # A durable-runs outage: when it began, and the bucket it was last logged in (_durable_seen).
         self._durable_down_since: Optional[datetime] = None
         self._durable_down_warned: Optional[datetime] = None
@@ -901,9 +938,35 @@ class SessionRoundupLoop:
         return self.last_tick
 
     async def _in_flight(self, pool) -> List[str]:
-        """The rounds in flight: every round-up id a ``reading`` thread carries (a thread is in one round at most)."""
-        return sorted({t["last_roundup_id"] for t in await threads_with_status(pool, core.STATUS_READING)
-                       if t.get("last_roundup_id")})
+        """The rounds in flight: every round-up id a ``reading`` thread carries (a thread is in one round at most),
+        plus every round still draining (``_draining``: its threads are held again, its run may still hold a seat)."""
+        reading = {t["last_roundup_id"] for t in await threads_with_status(pool, core.STATUS_READING)
+                   if t.get("last_roundup_id")}
+        return sorted(reading | set(self._draining))
+
+    async def _check_draining(self, roundup_id: str) -> Dict[str, Any]:
+        """A draining round: drop it once its run is final (or gone, or DRAIN_MAX_SEC passed); otherwise ask
+        durable-runs to cancel it again (the first cancel may have failed) and keep counting its seat."""
+        since = self._draining.get(roundup_id) or self._clock()
+        try:
+            run = await self._durable.get_run(roundup_id)
+        except Exception as exc:  # noqa: BLE001 -- unreachable: keep counting the seat, ask again next tick
+            self._durable_seen(False, err=exc)
+            return {"waiting": roundup_id, "for": f"draining:durable_runs:{type(exc).__name__}"}
+        self._durable_seen(True)
+        status = str((run or {}).get("status") or "")
+        if run is None or status in _FINAL_RUN_STATUSES:
+            self._draining.pop(roundup_id, None)
+            logger.info("session_roundup_seat_freed roundup=%s status=%s draining_sec=%.0f", roundup_id,
+                        status or "not_found", (self._clock() - since).total_seconds())
+            return {"drained": roundup_id, "status": status or "not_found"}
+        if (self._clock() - since).total_seconds() >= DRAIN_MAX_SEC:
+            self._draining.pop(roundup_id, None)
+            logger.warning("session_roundup_drain_gave_up roundup=%s status=%s: its run did not end within %ss of "
+                           "its cancel; Hub stops counting its seat", roundup_id, status or "unknown", DRAIN_MAX_SEC)
+            return {"drained": roundup_id, "status": f"gave_up:{status or 'unknown'}"}
+        await self._cancel_run(roundup_id)
+        return {"waiting": roundup_id, "for": f"draining:{status or 'unknown'}"}
 
     async def _tick(self, pool) -> Dict[str, Any]:
         from orion.schemas.session_roundup_run import session_roundup_bucket, session_roundup_run_id
@@ -915,6 +978,9 @@ class SessionRoundupLoop:
         # Every round in flight advances on its own: one round's failure or slow run never blocks another.
         for roundup_id in await self._in_flight(pool):
             try:
+                if roundup_id in self._draining:
+                    results.append(await self._check_draining(roundup_id))
+                    continue
                 results.append(await self._poll(pool, roundup_id))
             except Exception as exc:  # noqa: BLE001 -- the next round still gets its step
                 logger.exception("session_roundup_poll_failed roundup=%s", roundup_id)
@@ -991,7 +1057,7 @@ class SessionRoundupLoop:
                     existing = await self._durable.get_run(roundup_id)
                 except Exception as exc:  # noqa: BLE001 -- durable-runs down: start nothing this tick
                     logger.warning("session_roundup_id_check_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
-                    self._durable_seen(False)
+                    self._durable_seen(False, err=exc)
                     return None
                 self._durable_seen(True)
                 if existing is None:
@@ -1065,15 +1131,16 @@ class SessionRoundupLoop:
         is untouched), and its header names the head commit. Best effort: on any error the attached diff stays,
         and its own header still names the commit it was taken at."""
         reader = self._diff_reader
-        if reader is None or (getattr(reader, "ready", lambda: None)() is not None):
+        if reader is None:
             return cands
-        from orion.session_threads import pr_message
-
+        not_ready = getattr(reader, "ready", lambda: None)()
+        if not_ready is not None:
+            return _all_with_stale_diff_note(cands, f"Hub's GitHub reader is not ready: {core.one_line(not_ready, 120)}")
         try:
             return await self._refresh_diffs(reader, cands)
-        except Exception as exc:  # noqa: BLE001 -- the attached diffs stay
+        except Exception as exc:  # noqa: BLE001 -- the attached diffs stay, each marked as possibly old
             logger.warning("session_roundup_diff_refresh_failed err=%s", type(exc).__name__)
-            return cands
+            return _all_with_stale_diff_note(cands, type(exc).__name__)
 
     async def _refresh_diffs(self, reader, cands):
         from orion.session_threads import pr_message
@@ -1100,9 +1167,9 @@ class SessionRoundupLoop:
                     files = await reader.files(client, int(number))
                     text = pr_message.diff_attachment(int(number), await reader.diff(client, int(number)), files,
                                                       head_sha=head)
-                except Exception as exc:  # noqa: BLE001 -- the attached diff stays
+                except Exception as exc:  # noqa: BLE001 -- the attached diff stays, marked as possibly old
                     logger.warning("session_roundup_diff_refresh_failed pr=%s err=%s", number, type(exc).__name__)
-                    out.append((thread, new, earlier))
+                    out.append(_with_stale_diff_note(thread, new, earlier, shown, old, number, type(exc).__name__))
                     continue
                 if not text:
                     out.append((thread, new, earlier))
@@ -1275,7 +1342,7 @@ class SessionRoundupLoop:
             code, body = await self._durable.submit(request.model_dump(mode="json"))
         except Exception as exc:  # noqa: BLE001 -- durable-runs down: the next tick submits again
             logger.warning("session_roundup_submit_failed roundup=%s err=%s", roundup_id, exc)
-            self._durable_seen(False)
+            self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": "durable_runs"}
         if code == 409:
             # The run already exists (a restart between submit and the read): adopt it.
@@ -1304,7 +1371,7 @@ class SessionRoundupLoop:
         try:
             run = await self._durable.get_run(roundup_id)
         except Exception as exc:  # noqa: BLE001 -- unreachable: ask again next tick
-            self._durable_seen(False)
+            self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": f"durable_runs:{type(exc).__name__}"}
         self._durable_seen(True)
         if run is None:
@@ -1326,7 +1393,10 @@ class SessionRoundupLoop:
             if overdue is not None and overdue > 0:
                 # Stop the run too: its threads go back to held and are read by a new round, so a run left going
                 # would hold an agent seat for a reply Hub never reads (its id is never polled again).
-                await self._cancel_run(roundup_id)
+                if not await self._cancel_run(roundup_id):
+                    # Not yet final (durable-runs sees a cancel at the run's next lease heartbeat), or the cancel
+                    # failed: its seat is still counted until the run ends (_check_draining).
+                    self._draining[roundup_id] = self._clock()
                 return await self._fail(pool, roundup_id, f"orion_run_overdue:{status or 'unknown'}")
             return {"waiting": roundup_id, "for": f"orion_run:{status or 'unknown'}"}
         from orion.harness.cut_short import CUT_SHORT_CODES
@@ -1342,21 +1412,34 @@ class SessionRoundupLoop:
             return await self._fail(pool, roundup_id, CUT_SHORT_REASON, carry_run_id=roundup_id)
         return await self._apply(pool, roundup_id, text, model=debug.get("fcc_model_label"))
 
-    async def _cancel_run(self, roundup_id: str) -> None:
-        """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised."""
+    async def _cancel_run(self, roundup_id: str) -> bool:
+        """Best effort: ask durable-runs to cancel an abandoned round's run. A failure is logged, never raised.
+        True when the run is final right after the cancel (it no longer holds a seat); False when it may still hold
+        one: the cancel failed, or durable-runs ends a running step only at its next lease heartbeat."""
         cancel = getattr(self._durable, "cancel", None)
         if cancel is None:
-            return
+            return True
         try:
             accepted = await cancel(roundup_id)
             logger.info("session_roundup_run_cancelled roundup=%s accepted=%s", roundup_id, bool(accepted))
         except Exception as exc:  # noqa: BLE001 -- the round is failed either way; the run's deadline still ends it
             logger.warning("session_roundup_run_cancel_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
+            return False
+        try:
+            run = await self._durable.get_run(roundup_id)
+        except Exception:  # noqa: BLE001
+            return False
+        return run is None or str(run.get("status") or "") in _FINAL_RUN_STATUSES
 
-    def _durable_seen(self, up: bool) -> None:
+    def _durable_seen(self, up: bool, err: Optional[BaseException] = None) -> None:
         """Track a durable-runs outage. While it lasts no round starts and none advances, so it is logged once
-        per bucket after DURABLE_DOWN_WARN_SEC and shown in status() (durable_down_since)."""
+        per bucket after DURABLE_DOWN_WARN_SEC and shown in status() (durable_down_since). The call that first
+        failed is logged with its error (session_roundup_durable_unreachable), so a short outage has a cause on
+        record (Orion, PR #4134 r2 Q5: two durable_back lines after the deploy had none)."""
         now = self._clock()
+        if not up and self._durable_down_since is None:
+            logger.info("session_roundup_durable_unreachable err=%s",
+                        core.one_line(f"{type(err).__name__}: {err}" if err is not None else "unknown", 300))
         if up:
             if self._durable_down_since is not None:
                 logger.info("session_roundup_durable_back down_for_min=%.0f",

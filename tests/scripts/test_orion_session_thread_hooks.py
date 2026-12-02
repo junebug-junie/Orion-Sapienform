@@ -834,6 +834,36 @@ def test_ready_waits_for_the_answer_to_orions_first_review():
     assert gate.ready_verdict(fresh, [*asked, {**waived, "meta": {}}], now=now)[0] is False
     # NO QUESTIONS first: nothing to answer.
     assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, no_questions=True)], now=now)[0] is True
+    # A durable-runs outage (Orion, PR #4134 r2 Q5): no round-up can run, so the 24 h wait does not end during it.
+    down = now - timedelta(hours=3)
+    ok, why = gate.ready_verdict(old, [_session_turn(1)], now=now, durable_down_since=down)
+    assert ok is False and "cannot reach durable-runs" in why
+    assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, no_questions=True)], now=now,
+                              durable_down_since=down)[0] is True   # an outage never blocks a real review
+    assert gate.ready_verdict({**fresh, "status": "failed"}, [_session_turn(1)], now=now, durable_down_since=down)[0] is True
+
+
+def test_the_gate_reads_hubs_durable_outage_and_treats_an_unread_status_as_up():
+    from datetime import datetime, timezone
+
+    class Lib:
+        def __init__(self, reply):
+            self.reply, self.logged = reply, []
+
+        def request(self, method, path, timeout=4.0):
+            assert path == "/api/debug/session-threads"
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+
+        def log(self, line):
+            self.logged.append(line)
+
+    since = gate.durable_down_since(Lib({"durable_down_since": "2026-12-02T08:58:00+00:00"}))
+    assert since == datetime(2026, 12, 2, 8, 58, tzinfo=timezone.utc)
+    assert gate.durable_down_since(Lib({"durable_down_since": None})) is None
+    lib = Lib(RuntimeError("hub down"))
+    assert gate.durable_down_since(lib) is None and "durable_status_unread" in lib.logged[0]
 
 
 def test_the_gate_hook_refuses_ready_until_orion_was_answered_and_takes_the_override(world, hub):

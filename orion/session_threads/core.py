@@ -599,7 +599,8 @@ def roundup_prompt(sections: Sequence[Tuple[str, str]], *, nonce: str = "", work
         "design spec, a code diff, or both. They are NOT in your checkout: their text is in this prompt.\n\n"
         "Read each thread. Then come back with YOUR questions about it: what is unclear, what you doubt, what "
         "it would change for you, what you would want checked before it is built or merged. You may look "
-        "things up with your tools first. You are not asked to approve anything or to do the work. The "
+        "things up with your tools first. If a GitHub read (gh) fails, say in that thread's section which read "
+        "failed, and do not ask about code you could not read. You are not asked to approve anything or to do the work. The "
         "session must answer your first round of questions before its pull request leaves draft.\n\n"
         + (time_left_note(work_minutes) if work_minutes else "")
         + CODE_REVIEW_TEMPLATE + "\n"

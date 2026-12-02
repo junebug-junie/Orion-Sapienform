@@ -1849,3 +1849,103 @@ def test_a_long_durable_runs_outage_is_logged_and_shown(mode, monkeypatch, caplo
         assert w.loop.status()["durable_down_since"] is None
 
     run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_an_overdue_round_whose_run_is_not_final_after_the_cancel_keeps_its_seat_counted(mode, monkeypatch, caplog):
+    """Orion, PR #4134 r2 Q6: the overdue path holds the threads again at once, but durable-runs ends a running step
+    only at its next lease heartbeat (or never, when the cancel call failed). Until the run is final its seat counts
+    in flight, so Hub never starts a round past max_concurrent while the old run still holds a GPU seat."""
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+        asked = []
+
+        async def slow_cancel(run_id):   # accepted, but the run stays running until a heartbeat sees it
+            asked.append(run_id)
+            return True
+
+        w.durable.cancel = slow_cancel
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "running"}
+        w.clock.advance(hours=5, minutes=40)
+        caplog.set_level("INFO", logger=srl.logger.name)
+        tick = await w.loop.tick()
+        assert tick["why"] == "orion_run_overdue:running"
+        assert not tick.get("started_rounds") and tick["in_flight"] == 1   # the old run's seat is still counted
+        assert (await state(w, tid))[0]["status"] == "held"
+        tick = await w.loop.tick()   # still running: asked to cancel again, still counted
+        assert tick["for"] == "draining:running" and asked == [rid, rid] and not tick.get("started_rounds")
+        w.durable.runs[rid] = {"status": "cancelled", "error": "cancelled"}
+        tick = await w.loop.tick()
+        assert tick["drained"] == rid and tick["status"] == "cancelled"
+        [rid2] = tick["started_rounds"]
+        assert rid2 != rid and (await state(w, tid))[0]["last_roundup_id"] == rid2
+        assert [r for r in caplog.records if "session_roundup_seat_freed" in r.getMessage()]
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_draining_round_stops_counting_after_the_drain_cap(mode, monkeypatch):
+    async def scenario(w):
+        w.loop = w.make_loop(max_concurrent=1)
+
+        async def broken_cancel(run_id):
+            raise RuntimeError("cancel refused")
+
+        w.durable.cancel = broken_cancel
+        await send_pr(w)
+        w.clock.to_next_hour()
+        rid = (await w.loop.tick())["started"]
+        w.durable.runs[rid] = {"status": "paused"}
+        w.clock.advance(hours=5, minutes=40)
+        assert not (await w.loop.tick()).get("started_rounds")   # cancel failed: the seat is counted
+        w.clock.advance(seconds=srl.DRAIN_MAX_SEC)
+        tick = await w.loop.tick()
+        assert tick["drained"] == rid and tick["status"] == "gave_up:paused" and tick["started_rounds"]
+
+    run(mode, monkeypatch, scenario)
+
+
+class FailingDiffReader(FakeDiffReader):
+    async def head_sha(self, client, number):
+        raise RuntimeError("github 502")
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_failed_diff_refresh_is_said_in_the_prompt_not_hidden(mode, monkeypatch):
+    """Orion, PR #4134 r2 Q7: a GitHub read that fails must be visible to the turn, so Orion never reviews an old
+    diff as if it were the pull request's head."""
+    async def scenario(w):
+        w.loop = w.make_loop(diff_reader=FailingDiffReader("b" * 40, NEW_RAW))
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "+old line" in prompt
+        assert "Hub could not read pull request #3456 from GitHub at round time (RuntimeError)" in prompt
+        assert "If a GitHub read (gh) fails" in prompt
+        _, turns = await state(w, tid)   # the stored attachment is untouched
+        assert not any("Hub could not read" in str(s.get("text")) for t in turns for s in (t.get("meta") or {}).get("spec") or [])
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_first_failed_durable_runs_call_is_logged_with_its_error(mode, monkeypatch, caplog):
+    """Orion, PR #4134 r2 Q5: two session_roundup_durable_back lines after the deploy had no cause on record."""
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        w.durable.down = True
+        caplog.set_level("INFO", logger=srl.logger.name)
+        await w.loop.tick()
+        await w.loop.tick()
+        lines = [r.getMessage() for r in caplog.records if "session_roundup_durable_unreachable" in r.getMessage()]
+        assert lines == ["session_roundup_durable_unreachable err=RuntimeError: durable runs unreachable"]
+
+    run(mode, monkeypatch, scenario)

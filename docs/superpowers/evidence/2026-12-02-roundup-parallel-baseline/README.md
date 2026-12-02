@@ -1,0 +1,125 @@
+# Round-up baseline before parallel rounds (#4134, #4141), and the first live rounds after
+
+Saved 2026-12-02 ~09:20Z for issue #4142 (seat-wait before/after) and #4133 (parallel rounds verify-live), at Orion's
+request (PR #4134 review round 2, Q1). The "before" gets harder to rebuild every hour, so it is written down here.
+
+Deploy: orion-athena-hub started 2026-12-02 08:51:18Z with HUB_SESSION_ROUNDUP_MAX_CONCURRENT=3,
+HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC=4320, HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS=100000. durable-runs started
+08:48:52Z (restart count 0), harness-governor 08:50:57Z, orion-mind 08:52:33Z, thought 08:55:43Z.
+
+## 1. Seat wait for other agent-lane runs (durable_resource_events)
+
+`python3 scripts/session_roundup_recon.py seats --days 8`, run 2026-12-02 09:46Z. runs = non-review durable runs on
+llm.route.agent; p50/p90/max = minutes from run.accepted to first run.resource_granted; seat-h = GPU seat-hours
+round-ups held. 2026-12-02 is a partial day (00:00-09:46Z) that straddles the deploy.
+
+```text
+day          runs  p50 min  p90 min  max min  roundup seat-h  leases
+2026-11-25    143     37.4     83.5    120.3            3.36      24
+2026-11-26    219     16.5     52.3    277.9            3.79      14
+2026-11-27    149      5.2     22.4     67.8            0.28       3
+2026-11-28    136      9.6     28.3     80.5             0.0       0
+2026-11-29    154      6.0     26.6     71.1            0.81       3
+2026-11-30    145      9.7     24.4     35.8            3.59      21
+2026-12-01    165      5.3     19.8     36.4            12.2      48
+2026-12-02     16      0.0      5.6      8.8            4.73      36
+```
+
+Note: #4142's body has 2026-12-01 as 107 runs / 8.00 seat-h. That copy was taken before the day ended; the row
+above is the whole day.
+
+## 2. GPU pool leases on the agent-class roles (gpu_pool_events), before the deploy
+
+Per UTC day and role, 2026-11-25 00:00Z to 2026-12-02 08:51Z. grants = `granted` events; wait = waited_ms of
+grants; held_h = sum of held_ms on `released`; roundup_held_h = the part whose holder names a session-roundup run.
+
+```text
+day        role        grants  p50 wait min  p90 wait min  held_h  roundup_held_h
+2026-11-25 agent        2776   0.0  0.5  40.6  2.0
+2026-11-25 agent-gpu2    875   0.0  0.6  60.0  1.0
+2026-11-25 chat          298   0.0  0.0   1.4  -
+2026-11-26 agent        2689   0.0  0.4  43.0  1.2
+2026-11-26 agent-gpu2    960   0.0  0.6  64.5  2.4
+2026-11-26 chat          259   0.0  0.0   1.5  -
+2026-11-27 agent        1977   0.0  0.3  33.0  0.3
+2026-11-27 agent-gpu2    791   0.0  0.3  50.0  -
+2026-11-27 chat          404   0.0  0.0   5.8  -
+2026-11-28 agent        1817   0.0  0.3  30.2  -
+2026-11-28 agent-gpu2    509   0.0  0.0  43.6  -
+2026-11-28 chat          804   0.0  0.0   5.3  -
+2026-11-29 agent        2034   0.0  0.3  36.8  0.3
+2026-11-29 agent-gpu2    716   0.0  0.4  55.5  0.5
+2026-11-29 chat          813   0.0  0.0   5.4  -
+2026-11-30 agent        2138   0.0  0.1  34.1  2.7
+2026-11-30 agent-gpu2    791   0.0  0.0  58.4  0.9
+2026-11-30 chat          954   0.0  0.0   7.3  -
+2026-12-01 agent        2282   0.0  0.2  32.4  4.0
+2026-12-01 agent-gpu2    759   0.0  0.0  47.5  5.0
+2026-12-01 chat         1434   0.0  0.3  19.2  2.2
+2026-12-02 agent         534   0.0  0.0   8.8  2.8   (00:00-08:51Z)
+2026-12-02 agent-gpu2    151   0.0  0.0   9.0  1.4   (00:00-08:51Z)
+2026-12-02 chat          251   0.0  0.0   2.8  0.1   (00:00-08:51Z)
+```
+
+The raw table is 55,070 rows (21 MB) for these roles and dates, too big for git. It stays in Postgres
+(gpu_pool_events has no prune job for this range as of this note). Query:
+
+```sql
+SELECT to_char(date_trunc('day',generated_at),'YYYY-MM-DD') d, role, count(*) FILTER (WHERE event='granted'),
+  percentile_cont(0.5) WITHIN GROUP (ORDER BY waited_ms) FILTER (WHERE event='granted') / 60000,
+  percentile_cont(0.9) WITHIN GROUP (ORDER BY waited_ms) FILTER (WHERE event='granted') / 60000,
+  sum(held_ms) FILTER (WHERE event='released') / 3600000,
+  sum(held_ms) FILTER (WHERE event='released' AND holder LIKE '%session-roundup%') / 3600000
+FROM gpu_pool_events WHERE generated_at >= '2026-11-25' AND generated_at < '2026-12-02 08:51Z'
+  AND role IN ('agent','agent-gpu2','chat') GROUP BY 1,2 ORDER BY 1,2;
+```
+
+## 3. Packing before the deploy (orion_session_turn, 7 days to 2026-12-02 09:20Z)
+
+Threads per round (distinct threads with an Orion turn per roundup_id):
+
+```text
+threads in round   rounds
+1                  62
+2                  20
+3                   6
+5                   4
+```
+
+Rounds per 15-minute bucket: no bucket had more than one round with an Orion answer (no `-r2` id before the
+deploy).
+
+Threads waiting at each bucket start (a proxy: threads with a session message in the 24 h before the bucket and
+no Orion turn after it by the bucket start; it also counts gate waiver records and messages on threads Orion had
+closed, so it over-counts):
+
+```text
+threads waiting   buckets (of 674)
+0                 484
+1                  30
+2                  22
+3                  21
+4                  15
+5+                102
+```
+
+## 4. First live rounds after the deploy (durable_resource_events, 08:50Z-09:20Z)
+
+GPU seats each round-up run held (grant -> release):
+
+```text
+run                                lane    granted   released  secs  reason
+session-roundup-20261202T0800      agent   08:51:44  08:51:46     2  listener_absent (Hub still starting)
+session-roundup-20261202T0800-r2   chat    08:52:47  08:52:51     5  listener_absent
+session-roundup-20261202T0745      agent   08:55:41  09:03:17   455  completed
+session-roundup-20261202T0800      chat    09:04:58  09:14:29   571  completed
+session-roundup-20261202T0800-r2   agent   09:14:30  (held at 09:20)
+```
+
+Up to 3 rounds were in flight (Hub log `in_flight=3`), but at no moment did two round-ups hold a GPU seat at once:
+the other agent-class seats were held by other work (agent-gpu2 and chat by run 1b4c758565e6 from 08:54/09:05,
+pr-field-note-4134 on agent 09:03-09:10), so the extra rounds waited in the pool queue (positions 1 and 2 at 09:03).
+
+Metacog side calls (#4131): orion-mind logged `mind_llm_surface_instability_metacog_skipped
+reason=background_metacog_off` for all three round-up mind runs after the deploy (T0745, T0800, T0800-r2), and no
+metacog trigger for a round-up session.

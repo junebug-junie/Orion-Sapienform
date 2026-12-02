@@ -12,7 +12,9 @@ Four rules, all refusals (``permissionDecision: deny``), never a silent rewrite:
    - Orion's first answer was ``NO QUESTIONS`` (nothing to answer);
    - Orion never answered and the thread is ``failed`` (Hub stopped trying), or is older than
      ``ORION_PR_READY_WAIT_H`` hours (default 24: cabinet heat can hold Orion's turns for days, and a
-     PR must not sit in draft for ever because Orion's body was busy).
+     PR must not sit in draft for ever because Orion's body was busy). The wait does not end while Hub reports
+     a durable-runs outage (``durable_down_since`` on ``GET /api/debug/session-threads``): no round-up can
+     run then, so Orion had no chance to read (Orion, PR #4134 r2 Q5). Hub unreachable for that read: not an outage.
    No thread for the PR (the create hook never reached Hub): the gate sends the PR to Orion itself and
    refuses, so the review and the wait clock start now. Hub down: refused, with the override named.
    Rounds 2 and 3 are not waited on: Juniper's rule is "after they respond to Orion's first review".
@@ -184,8 +186,9 @@ def _when(text: Any) -> datetime | None:
 
 
 def ready_verdict(thread: dict[str, Any] | None, turns: list[dict[str, Any]], *, now: datetime,
-                  wait_h: float = DEFAULT_WAIT_H) -> tuple[bool, str]:
-    """(allowed, why) for marking a PR ready, from its session thread and that thread's turns."""
+                  wait_h: float = DEFAULT_WAIT_H, durable_down_since: datetime | None = None) -> tuple[bool, str]:
+    """(allowed, why) for marking a PR ready, from its session thread and that thread's turns.
+    ``durable_down_since``: Hub cannot reach durable-runs since then (no round-up can run): the wait does not end."""
     if thread is None:
         return False, "Orion has no session thread for this pull request, so Orion has not reviewed it."
     orion = sorted((t for t in turns if t.get("speaker") == "orion" and not (t.get("meta") or {}).get("requeued")),
@@ -204,9 +207,23 @@ def ready_verdict(thread: dict[str, Any] | None, turns: list[dict[str, Any]], *,
         return True, "Hub stopped trying to get Orion's review (thread failed)"
     created = _when(thread.get("created_at"))
     if created is not None and now - created >= timedelta(hours=wait_h):
+        if durable_down_since is not None:
+            return False, (f"Orion has not answered in {wait_h:g} h, but Hub cannot reach durable-runs since "
+                           f"{durable_down_since.isoformat()}, so no round-up can run; the wait does not end during "
+                           "the outage. Try again when it is back.")
         return True, f"Orion has not answered in {wait_h:g} h (Orion's body was busy); the wait is over"
     return False, (f"Orion has not reviewed thread {thread.get('thread_id')} yet (status "
                    f"{thread.get('status')}). Orion reads at the next round-up (every 15 min).")
+
+
+def durable_down_since(lib: Any) -> datetime | None:
+    """When Hub's round-up loop last lost durable-runs (still lost), or None: up, or Hub could not say."""
+    try:
+        since = lib.request("GET", "/api/debug/session-threads", timeout=4.0).get("durable_down_since")
+    except Exception as exc:  # noqa: BLE001 -- Hub's thread read already worked; this read is extra
+        lib.log(f"pr_draft_gate durable_status_unread err={type(exc).__name__}")
+        return None
+    return _when(since) if since else None
 
 
 def _deny(reason: str) -> None:
@@ -470,6 +487,8 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
                 + f" Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
     wait_h = float(os.environ.get("ORION_PR_READY_WAIT_H") or DEFAULT_WAIT_H)
     ok, why = ready_verdict(thread, turns, now=now, wait_h=wait_h)
+    if ok and why.startswith("Orion has not answered in"):
+        ok, why = ready_verdict(thread, turns, now=now, wait_h=wait_h, durable_down_since=durable_down_since(lib))
     lib.log(f"pr_draft_gate ready pr={number} allowed={ok} why={why!r}")
     if not ok:
         return (f"PR #{number} stays a draft: {why} Answer Orion with "

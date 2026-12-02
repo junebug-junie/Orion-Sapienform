@@ -254,6 +254,7 @@ REF = "self_bet_bin:more_steps_than_usual:0.1-0.2"
 
 
 def check(answer, **kw):
+    kw.setdefault("open_texts", [])
     return rev().check_question(answer, seed=_seed(), **kw)
 
 
@@ -285,7 +286,7 @@ def test_machinery_words_are_refused():
 
 def test_too_long_unparseable_and_none_reason():
     assert check({"question": "x" * 301, "refs": [REF]})["refused_reason"] == "too_long"
-    assert rev().check_question(None, seed=_seed())["refused_reason"] == "unparseable"
+    assert rev().check_question(None, seed=_seed(), open_texts=[])["refused_reason"] == "unparseable"
     assert check({"question": None, "none_reason": None})["refused_reason"] == "unparseable"
     none = check({"question": None, "none_reason": "Too few bets to tell."})
     assert none["refused_reason"] is None and none["none_reason"] == "Too few bets to tell."
@@ -341,8 +342,9 @@ def test_prompt_renders_the_seed_and_warns_on_unrecognised():
 
 
 class Fake:
-    def __init__(self, *, level="idle", ask_raises=None, answer=None, routes=0):
+    def __init__(self, *, level="idle", ask_raises=None, answer=None, routes=0, now_seed=None):
         self.level, self.ask_raises, self.routes = level, ask_raises, routes
+        self.now_seed, self.now_refs = dict(now_seed or {}), None
         self.answer = answer if answer is not None else {
             "question": "Which kinds of turns do I call short that run long?", "why": "bets miss",
             "refs": [REF], "cites": ["experience:e1"], "none_reason": None}
@@ -370,8 +372,10 @@ class Fake:
         async def open_texts():
             return []
 
-        async def now_cue(corr, run_ref):
-            return r.NowCue(now_block="[experience:e1] x", shown_id="s1", shown_event_ids=("e1",))
+        async def now_cue(corr, run_ref, refs=()):
+            self.now_refs = tuple(refs)
+            return r.NowCue(now_block="[experience:e1] x", shown_id="s1", shown_event_ids=("e1",),
+                            seed_refs_by_event=self.now_seed)
 
         async def ask(seed, corr, now_block, thread=None):
             self.asked += 1
@@ -420,6 +424,33 @@ def test_a_quiet_poll_writes_one_question_routes_it_and_records_the_cites(clean_
     assert f.uses == [("s1", ["e1"])]
     # The stretch is spent: the next poll writes nothing.
     assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and len(f.persisted) == 1
+
+
+def test_the_poll_holds_the_seed_refs_and_cites_the_shown_row_it_grew_from(clean_state):
+    """Rate finding on #3429: the model named no cite, but the shown row e1 is about the seed's ref and the
+    question names that ref, so the stored row and the close both carry e1."""
+    answer = {"question": "Which kinds of turns do I call short that run long?", "why": "bets miss",
+              "refs": [REF], "cites": [], "none_reason": None}
+    f = Fake(answer=answer, now_seed={"e1": (REF,)})
+    q = asyncio.run(clean_state.run_reverie_once(f.deps()))
+    assert f.now_refs == (REF,)
+    assert q.cites == ["e1"] and f.persisted[0].cites == ["e1"] and f.uses == [("s1", ["e1"])]
+    assert f.persisted[0].seed_cites == ["e1"]  # code wrote it; the model named none
+
+
+def test_a_failed_persist_posts_only_the_models_cites(clean_state):
+    """#4090 review: a code cite must point at a stored row, so a question that failed to save posts none."""
+    answer = {"question": "Which kinds of turns do I call short that run long?", "why": "bets miss",
+              "refs": [REF], "cites": [], "none_reason": None}
+    f = Fake(answer=answer, now_seed={"e1": (REF,)})
+    deps = f.deps()
+
+    async def fail(q):
+        return False
+
+    deps.persist = fail
+    assert asyncio.run(clean_state.run_reverie_once(deps)) is None
+    assert f.uses == [("s1", [])]
 
 
 def test_engaged_arousal_writes_nothing(clean_state):

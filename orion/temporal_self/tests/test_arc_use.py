@@ -246,11 +246,18 @@ def test_the_arc_markers_are_the_ones_every_reader_matches():
     r = record_arc_use(shown_id="s", reader_organ="chat", shown_event_ids=ae.event_ids, cited=ae,
                        decision_ref=f"{ARC_RUN_REF_PREFIX}c1", cited_at=T)
     assert all(u.citing_ref == f"{ARC_RUN_REF_PREFIX}c1{ARC_CITE_MARK}a" for u in r.uses)
+    # Prime hunger and output_used exclude every code-expanded cite through one helper (#4090 folded the arc mark into
+    # CODE_CITE_MARKS); pin the helper's output and that both readers call it on the right column. Read as text: the
+    # reducer gate job has no sqlalchemy (output_used.py builds a sqlalchemy text()).
+    from orion.schemas.temporal_self import CODE_CITE_MARKS, sql_model_cite
+
+    assert ARC_CITE_MARK in CODE_CITE_MARKS
+    assert f"position('{ARC_CITE_MARK}' IN u.citing_ref) = 0" in sql_model_cite("u.citing_ref")
+    assert f"position('{ARC_CITE_MARK}' IN COALESCE(eu.citing_ref, '')) = 0" in sql_model_cite("COALESCE(eu.citing_ref, '')")
     hunger = (REPO / "services/orion-durable-runs/app/temporal_self_store.py").read_text()
-    assert f"position('{ARC_CITE_MARK}' IN u.citing_ref) = 0" in hunger
-    # read as text: the reducer gate job has no sqlalchemy (output_used.py builds a sqlalchemy text())
+    assert 'AND {sql_model_cite("u.citing_ref")})' in hunger
     output_used = (REPO / "orion/grammar/output_used.py").read_text()
-    assert f"position('{ARC_CITE_MARK}' IN COALESCE(eu.citing_ref, '')) = 0" in output_used
+    assert """sql_model_cite("COALESCE(eu.citing_ref, '')")""" in output_used
     assert f"position('{ARC_CITE_MARK}' IN citing_ref) > 0" in VIA_ARC_SQL
     assert f"COALESCE(s.reader_run_ref, '') NOT LIKE '{ARC_RUN_REF_PREFIX}%%'" in NOW_READS_SQL
     assert f"COALESCE(s.reader_run_ref, '') LIKE '{ARC_RUN_REF_PREFIX}%%'" in ARC_READS_SQL

@@ -1433,6 +1433,8 @@ async def _execute_unified_turn_body(
         # caller-side fallback and needs orion-thought's.
         caller_handles_lane_fallback=payload.get("source") == "endogenous_outreach",
         retrieval_query=stance_retrieval_query,
+        # Only an explicit False turns it off (a session round-up, set by Hub's _generate, issue #4131).
+        background_metacog=payload.get("background_metacog", True) is not False,
     )
     await _deliver_cockpit_frames(
         [

@@ -489,3 +489,24 @@ def test_read_only_refuses_an_extension_or_alias(tmp_path):
     out = _run_ro(tmp_path, ["myext", "comment", "1"])
     assert out.returncode == 3 and "ran" not in out.stdout
     assert _run_ro(tmp_path, ["myext", "comment", "1"], ORION_GH_READ_ONLY="").returncode == 0
+
+
+def test_read_only_catches_a_gh_call_inside_a_written_script(tmp_path):
+    # Orion, #4141 thread ccd0398781bc: a script written with the Write tool and run as `bash notes.sh` never shows
+    # "gh" to the Bash hook. The shim sits on PATH as `gh` (as in harness-governor: /usr/local/bin/gh) and the turn's
+    # ORION_GH_READ_ONLY=1 reaches the script's own children, so the write is refused there.
+    binp = tmp_path / "bin"; binp.mkdir()
+    shim = binp / "gh"; shim.write_text((ROOT / "scripts" / "gh_shim.sh").read_text())
+    shim.chmod(shim.stat().st_mode | stat.S_IEXEC)
+    real = binp / "gh.real"
+    real.write_text('#!/bin/sh\necho "ran args=$*"\n'); real.chmod(real.stat().st_mode | stat.S_IEXEC)
+    script = tmp_path / "notes.sh"
+    script.write_text('#!/bin/bash\ngh pr view 1\nG=gh\n$G pr comment 1 --body "from a script"\necho after=$?\n')
+    env = {"PATH": f"{binp}:{os.environ['PATH']}", "HOME": str(tmp_path), "GH_TOKEN": "ORIONPAT",
+           "ORION_GH_BOT_SCRIPT": str(tmp_path / "missing.py")}
+    on = subprocess.run(["bash", str(script)], env={**env, "ORION_GH_READ_ONLY": "1"}, capture_output=True, text=True)
+    assert "ran args=pr view 1" in on.stdout          # the read still runs
+    assert "ran args=pr comment" not in on.stdout     # the write never reached the real gh
+    assert "after=3" in on.stdout and "read-only on GitHub" in on.stderr
+    off = subprocess.run(["bash", str(script)], env=env, capture_output=True, text=True)
+    assert "ran args=pr comment 1 --body from a script" in off.stdout   # without the switch: unchanged

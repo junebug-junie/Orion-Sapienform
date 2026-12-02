@@ -57,12 +57,17 @@ ORDER BY decided_at DESC LIMIT 1
 """
 
 READOUT_TIMEOUT_SEC = 45.0
+LAST_GOOD_TIMEOUT_SEC = 5.0
 
 
 async def _last_good_date(pool: Any, arm: str) -> Optional[str]:
-    try:
+    async def _read() -> Any:
         async with pool.acquire() as conn:
-            value = await conn.fetchval(LAST_GOOD_SQL, arm)
+            return await conn.fetchval(LAST_GOOD_SQL, arm)
+
+    try:
+        # This runs right after a failed read, most likely a busy pool: bounded, never a hang.
+        value = await asyncio.wait_for(_read(), timeout=LAST_GOOD_TIMEOUT_SEC)
     except Exception:  # noqa: BLE001 -- the date is context for an error line, never a new failure
         return None
     return value.date().isoformat() if value is not None else None
@@ -88,7 +93,10 @@ async def read_voice_readout(
     try:
         async def _read() -> list:
             async with pool.acquire() as conn:
-                return await conn.fetch(READOUT_SQL, start, anchor)
+                # The server stops the query too, so a timed-out read does not keep running.
+                async with conn.transaction():
+                    await conn.execute(f"SET LOCAL statement_timeout = {int(timeout_sec * 1000)}")
+                    return await conn.fetch(READOUT_SQL, start, anchor)
 
         rows = await asyncio.wait_for(_read(), timeout=timeout_sec)
     except Exception as exc:  # noqa: BLE001

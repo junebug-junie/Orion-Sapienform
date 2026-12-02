@@ -1553,7 +1553,13 @@ is shown or stored. The numbers go to the decision row as `constants.voice_reado
 note as the `:LivedAnswer` and records a choice per habit (`a.habit_contrast_not = keep|ease|stop|no_choice`);
 the mirrored `self:lived:lived.voice` row carries them as `voice_habit:<name>=<value>` refs. A missing
 or unknown value is `no_choice`, never `keep`. An investigation run never offers or mirrors
-`lived.voice`. Off: `lived.voice` is never picked and no readout is built.
+`lived.voice`. Off: `lived.voice` stays listed in Orion's question pool but is never picked, and no
+readout is built. Right after a model switch the newest model may have only a few replies; n is shown
+beside every rate, so a small n there is expected. The readout read is bounded (45 s, with a server-side
+`statement_timeout`); a cold read of 196 replies took about 16 s on 2026-12-02 and grows with reply
+count. A failed or slow read shows Orion "The measurement failed on <date>" and keeps their current
+choices in the MERGE. On the durable finish path Hub re-reads the voice node from the graph, so a
+durable-runs build without the habit fields cannot reset a choice to `no_choice`.
 
 **Finding register** (curiosity event wants step 2, since 2026-11-15,
 `HUB_CURIOSITY_FINDING_REGISTER_ENABLED`, default true). After every finished curiosity turn (both

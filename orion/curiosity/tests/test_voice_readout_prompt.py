@@ -162,3 +162,19 @@ def test_previous_answer_shown_with_its_choices() -> None:
                                run_id="r0", habits={"contrast_not": "stop"})
     prompt = _prompt(_readout(prev.habits), previous=prev)
     assert "contrast_not = stop" in prompt and "Plain and warm." in prompt
+
+
+def test_failed_readout_prompt_still_offers_the_habit_line() -> None:
+    """Review of Patch 2: a failed read listed the choice but the MERGE had no habit line, so a
+    choice reset to no_choice on every failed read."""
+    failed = failed_readout("TimeoutError", choices={"contrast_not": "stop"}, failed_at="2026-12-09",
+                            last_good_at="2026-12-02")
+    prompt = _prompt(failed)
+    assert "contrast_not = stop" in prompt
+    assert prompt.count('a.habit_contrast_not = "<keep|ease|stop|no_choice>",') == 2
+
+
+def test_first_write_carries_the_habit_line_too() -> None:
+    prompt = _prompt(_readout())
+    first_call = prompt.split("YOUR FIRST TOOL CALL", 1)[1].split("  2. Look", 1)[0]
+    assert 'a.habit_contrast_not = "<keep|ease|stop|no_choice>"' in first_call

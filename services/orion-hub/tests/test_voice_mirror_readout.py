@@ -37,6 +37,19 @@ class _Conn:
         self.calls.append((sql, args))
         return self.last_good
 
+    async def execute(self, sql, *args):
+        self.executed = getattr(self, "executed", []) + [sql]
+
+    def transaction(self):
+        class _Tx:
+            async def __aenter__(self):
+                return None
+
+            async def __aexit__(self, *a):
+                return False
+
+        return _Tx()
+
 
 class _Pool:
     def __init__(self, conn):
@@ -69,6 +82,7 @@ def test_readout_counts_rows_from_the_window() -> None:
     assert r.left_out["other_models"] == 1 and r.choices == {"contrast_not": "stop"}
     sql, (start, end) = conn.calls[0]
     assert sql == READOUT_SQL and (end - start).days == 28 and end == NOW
+    assert conn.executed == ["SET LOCAL statement_timeout = 45000"]
 
 
 def test_readout_sql_reads_sightings_by_key_and_checks_stage_first() -> None:
@@ -83,6 +97,29 @@ def test_failed_read_is_an_error_with_the_last_good_date_never_empty() -> None:
                                        choices={}, arm="self_inquiry"))
     assert r.error == "RuntimeError" and r.rates is None
     assert r.failed_at == "2026-12-09" and r.last_good_at == "2026-12-02"
+
+
+def test_last_good_lookup_is_bounded(monkeypatch) -> None:
+    import scripts.voice_readout as vr
+
+    class _Hang(_Conn):
+        async def fetchval(self, sql, *args):
+            await asyncio.sleep(5)
+
+    monkeypatch.setattr(vr, "LAST_GOOD_TIMEOUT_SEC", 0.01)
+    r = asyncio.run(read_voice_readout(_Pool(_Hang(fail=RuntimeError("busy"))), now=NOW,
+                                       shown_habits=["contrast_not"], choices={}, arm="self_inquiry"))
+    assert r.error == "RuntimeError" and r.last_good_at is None
+
+
+def test_constants_hold_no_reply_text() -> None:
+    import json
+
+    conn = _Conn(rows=[_row("a", LONG_CONTRAST, "flash"), _row("b", LONG_PLAIN, "flash")])
+    r = asyncio.run(read_voice_readout(_Pool(conn), now=NOW, shown_habits=["contrast_not"],
+                                       choices={}, arm="self_inquiry"))
+    blob = json.dumps(r.as_constants())
+    assert "choice, not a rule" not in blob and "cache was cold" not in blob
 
 
 def test_slow_read_times_out_as_an_error() -> None:
@@ -142,6 +179,8 @@ def test_readout_is_built_before_the_decision_row_and_handed_to_the_prompt() -> 
         return min(c.lineno for c in calls if getattr(c.func, "attr", None) == name)
 
     assert first("_build_voice_readout") < first("_record_self_inquiry_decision")
+    # The readout needs the previous note's choices, so the previous answer is read first.
+    assert first("_read_previous_lived") < first("_build_voice_readout")
     prompt = next(c for c in calls if getattr(c.func, "id", None) == "build_self_inquiry_prompt")
     assert any(k.arg == "voice_readout" for k in prompt.keywords)
 

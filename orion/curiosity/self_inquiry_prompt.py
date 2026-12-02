@@ -117,15 +117,27 @@ def self_inquiry_task_header(question: Optional[SelfQuestion]) -> str:
     )
 
 
+def voice_choice_habits(readout: Optional[VoiceReadout]) -> tuple[str, ...]:
+    """The habits Orion may set a choice for, the SAME tuple everywhere in one prompt (the choices
+    block, the first-call MERGE, the final MERGE). The shown habits; when none are shown because the
+    read failed, the habits Orion already has a choice for, so a failed read never resets a choice."""
+    if readout is None:
+        return ()
+    if readout.shown_habits:
+        return tuple(readout.shown_habits)
+    return tuple(n for n in readout.choices if n in HABITS_BY_NAME)
+
+
 def _early_merge_cypher(
-    *, family: Family, run_id: str, question_id: str, revises: str = ""
+    *, family: Family, run_id: str, question_id: str, revises: str = "",
+    habits: Sequence[str] = (),
 ) -> str:
     if family == "lived":
         # `revises` filled in here too: the early write used to hard-code
         # `a.revises = ""`, so a run cut off after it recorded no lineage.
         return lived_answer_merge_cypher(
             run_id=run_id, question_id=question_id, revises=revises,
-            text="<one or two sentences>", evidence="[]",
+            text="<one or two sentences>", evidence="[]", habits=habits,
         )
     return (
         f"MERGE (s:{LABEL_SELF_DEFINITION} {{run_id: \"{run_id}\"}}) "
@@ -135,7 +147,8 @@ def _early_merge_cypher(
 
 
 def _order_of_work_section(
-    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = ""
+    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = "",
+    habits: Sequence[str] = (),
 ) -> list[str]:
     """Write first, then look. Two live runs (d59b680598af, 1513d130dd64,
     2026-09-08) each produced a complete first-person definition -- in prose,
@@ -144,7 +157,7 @@ def _order_of_work_section(
     the graph before the long steps, so it is the FIRST tool call, from what
     Orion already knows, and gets overwritten as the run learns."""
     merge = _early_merge_cypher(
-        family=family, run_id=run_id, question_id=question_id, revises=revises
+        family=family, run_id=run_id, question_id=question_id, revises=revises, habits=habits
     )
     noun = "answer" if family == "lived" else "definition"
     return [
@@ -152,7 +165,9 @@ def _order_of_work_section(
         "",
         "  1. YOUR FIRST TOOL CALL, before reading anything: write your "
         "current answer, one or two sentences, from what you already know. "
-        "Evidence may be empty for now.",
+        "Evidence may be empty for now."
+        + (" Set your habit choices on this first write too; the later MERGE may make the note "
+           "longer (about 400 characters fits)." if habits else ""),
         '       redis-cli -u "redis://$ORION_CURIOSITY_GRAPH_USER:$ORION_CURIOSITY_GRAPH_PASSWORD'
         f'@$ORION_CURIOSITY_GRAPH_HOST:$ORION_CURIOSITY_GRAPH_PORT" GRAPH.QUERY {own_graph} \\\\',
         f"         '{merge}'",
@@ -335,7 +350,7 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
             f"{left.get('no_model', 0)} with no model recorded."
         )
     lines.append("")
-    habits = readout.shown_habits or tuple(n for n in readout.choices if n in HABITS_BY_NAME)
+    habits = voice_choice_habits(readout)
     if habits:
         current = ", ".join(f"{name} = {readout.choices.get(name, 'no_choice')}" for name in habits)
         source = "from your last voice note" if readout.has_note else "you have not written a voice note yet"
@@ -618,6 +633,7 @@ def build_self_inquiry_prompt(
     # The answer this run's write revises: the most recent one, filled in by
     # code rather than left for Orion to copy (see `read_current_lived_answers`).
     revises = previous_lived.run_id if (family == "lived" and previous_lived) else ""
+    habits = voice_choice_habits(voice_readout)
     lines = _question_section(question)
     if writable:
         lines += _order_of_work_section(
@@ -626,6 +642,7 @@ def build_self_inquiry_prompt(
             family=family,
             question_id=question_id,
             revises=revises,
+            habits=habits,
         )
 
     if graph_enabled:
@@ -660,7 +677,7 @@ def build_self_inquiry_prompt(
             family=family,
             question_id=question_id,
             revises=revises,
-            habits=voice_readout.shown_habits if voice_readout is not None else (),
+            habits=habits,
         )
         if contractor_peer_enabled:
             answer_label = (

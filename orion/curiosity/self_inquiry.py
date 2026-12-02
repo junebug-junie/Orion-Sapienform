@@ -228,13 +228,13 @@ LATEST_SELF_DEFINITION_CYPHER = (
 
 SELF_DEFINITION_COUNT_CYPHER = f"MATCH (s:{LABEL_SELF_DEFINITION}) RETURN count(s) AS n"
 
-_LIVED_ANSWER_FIELDS = (
-    "a.run_id AS run_id, a.question_id AS question_id, a.family AS family, "
-    "a.text AS text, a.evidence AS evidence, "
-    "a.revises AS revises, a.written_at AS written_at, "
+_LIVED_ANSWER_FIELDS = ", ".join([
+    "a.run_id AS run_id", "a.question_id AS question_id", "a.family AS family",
+    "a.text AS text", "a.evidence AS evidence",
+    "a.revises AS revises", "a.written_at AS written_at",
     # Voice mirror: one flat property per built habit (FalkorDB stores no map properties).
-    + "".join(f", a.{habit_property(n)} AS {habit_property(n)}" for n in HABIT_NAMES).lstrip(", ")
-)
+    *(f"a.{habit_property(n)} AS {habit_property(n)}" for n in HABIT_NAMES),
+])
 
 
 def lived_answer_for_run_cypher(run_id: str) -> str:

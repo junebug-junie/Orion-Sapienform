@@ -241,7 +241,11 @@ def load_quality(path: Path | None = None) -> dict[str, Any]:
     p = path or QUALITY_PATH
     if not p.exists():
         return {}
-    return json.loads(p.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}  # an unreadable record clears no habit; it never crashes a run
+    return data if isinstance(data, dict) else {}
 
 
 def definition_sha(names: Iterable[str]) -> str:

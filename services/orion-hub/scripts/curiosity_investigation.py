@@ -3968,10 +3968,11 @@ class CuriosityInvestigation:
         await self._record_investigation(now, run_id, LINE_SELF_INQUIRY)
         previous_lived = None
         voice_readout: Optional[VoiceReadout] = None
-        if picked.family == "lived":
+        voice = is_voice_question(picked.question_id)
+        if voice:
+            # Read before the decision row, which stores the numbers Orion is shown; the readout
+            # needs the previous note's choices.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
-        if is_voice_question(picked.question_id):
-            # Read before the decision row, which stores the numbers Orion is shown.
             voice_readout = await self._build_voice_readout(now=now, previous=previous_lived)
         await self._record_self_inquiry_decision(run_id, voice_readout=voice_readout)
         # After the decision row, which carries the shown_id (integration patch 3). Started now, awaited
@@ -3993,6 +3994,9 @@ class CuriosityInvestigation:
         peer_briefs = ()
         if self.contractor_peer_enabled:
             peer_briefs = await self._read_peer_briefs_for_nudge()
+        if picked.family == "lived" and not voice:
+            # Other lived questions read here, overlapping now_task.
+            previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
         now_read = await now_task
         prompt = build_self_inquiry_prompt(
             view=view,
@@ -6210,6 +6214,13 @@ class CuriosityInvestigation:
             if family == "lived":
                 if lived_answer is None:
                     lived_answer = await self._read_run_lived_answer(state.run_id)
+                elif is_voice_question(lived_answer.question_id):
+                    # The habit choices live on the node. A durable-runs build older than the voice
+                    # mirror carries no habit_* keys in detail, which would mirror as no_choice; Hub
+                    # reads the node itself (its own field list has them) and prefers that.
+                    from_graph = await self._read_run_lived_answer(state.run_id)
+                    if from_graph is not None:
+                        lived_answer = from_graph
                 await self._mirror_self_inquiry_write(
                     run_id=state.run_id,
                     correlation_id=state.correlation_id,

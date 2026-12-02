@@ -907,7 +907,7 @@ def _metacog_event_evidence_cue(mapping: EvidenceMapping) -> str:
 # (100% of trigger_kind=relational, 74% of telemetry_anomaly, 62% of transport)
 # carried the prompt's *previous* example text verbatim, across every trigger_kind and
 # every timestamp, despite each trigger's upstream evidence being genuinely distinct
-# (the gates that build TRIGGER EVIDENCE -- e.g. telemetry_anomaly_metacog_gate.py --
+# (the gates that build TRIGGER EVIDENCE -- e.g. orion-equilibrium-service's *_metacog_gate.py --
 # already translate real substrate signal correctly; the failure is entirely in this
 # LLM step treating the demonstration as the answer).
 #

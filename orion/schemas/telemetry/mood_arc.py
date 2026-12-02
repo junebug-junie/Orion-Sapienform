@@ -73,6 +73,10 @@ class MoodArcEncoderManifestV1(BaseModel):
     alone can't produce. See orion/mood_arc/README.md's
     "Status" note for the full chain and both caveats.
 
+    **Live consumer retired 2026-12-02** (#4310): the anomaly scorer, its bus
+    channel and every reader were deleted after v4 flagged 100% of windows
+    every day. Manifests and weights stay on disk; nothing live loads them.
+
     2026-07-13 methodology addition (orion/mood_arc/fit_encoder.py, same
     session as this manifest's initial fields): the spec's original single
     shuffle-gate design was found to be too weak on its own -- the corpus's

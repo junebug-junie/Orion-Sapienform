@@ -110,6 +110,9 @@ class VoiceReadout:
     left_out: dict[str, int] = field(default_factory=dict)  # other models, synthetic, no model
     choices: dict[str, str] = field(default_factory=dict)
     error: Optional[str] = None  # error class when the read failed
+    failed_at: Optional[str] = None  # date of this failed read (YYYY-MM-DD)
+    last_good_at: Optional[str] = None  # date of the last readout that did not fail
+    has_note: bool = False  # whether Orion has written a voice note before
 
     def as_constants(self) -> dict[str, Any]:
         return {
@@ -121,6 +124,9 @@ class VoiceReadout:
             "left_out": dict(self.left_out),
             "choices": dict(self.choices),
             "error": self.error,
+            "failed_at": self.failed_at,
+            "last_good_at": self.last_good_at,
+            "has_note": self.has_note,
         }
 
 
@@ -168,7 +174,14 @@ def build_readout(
     )
 
 
-def failed_readout(error_class: str, *, choices: Mapping[str, str], window_days: int = READOUT_WINDOW_DAYS) -> VoiceReadout:
+def failed_readout(
+    error_class: str,
+    *,
+    choices: Mapping[str, str],
+    failed_at: Optional[str] = None,
+    last_good_at: Optional[str] = None,
+    window_days: int = READOUT_WINDOW_DAYS,
+) -> VoiceReadout:
     return VoiceReadout(
         window_days=window_days,
         model=None,
@@ -176,6 +189,8 @@ def failed_readout(error_class: str, *, choices: Mapping[str, str], window_days:
         rates=None,
         choices=normalize_choices(choices),
         error=str(error_class)[:64],
+        failed_at=failed_at,
+        last_good_at=last_good_at,
     )
 
 

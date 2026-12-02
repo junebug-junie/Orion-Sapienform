@@ -806,6 +806,7 @@ async def startup_event():
                 self_inquiry_min_cooldown_sec=settings.HUB_CURIOSITY_SELF_INQUIRY_MIN_COOLDOWN_SEC,
                 self_lived_weight=settings.HUB_CURIOSITY_SELF_LIVED_WEIGHT,
                 self_pinned_floor_days=settings.HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS,
+                voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
                 self_naming_enabled=settings.HUB_CURIOSITY_SELF_NAMING_ENABLED,
                 self_naming_daily_cap=settings.HUB_CURIOSITY_SELF_NAMING_DAILY_CAP,
                 sandbox_repo_root=settings.HUB_CURIOSITY_SANDBOX_REPO_ROOT,

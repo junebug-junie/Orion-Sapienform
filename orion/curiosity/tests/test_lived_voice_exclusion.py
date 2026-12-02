@@ -89,17 +89,32 @@ def test_voice_question_pinned_asked_not_rendered(seed_with_voice: Path) -> None
 
 
 def test_real_seed_readers_agree_with_helper() -> None:
+    """Patch 2 seeds lived.voice (Juniper's yes, 2026-12-02). The readers return the old formula
+    minus exactly that one id, in the same order."""
     from orion.evals.self_sense import pinned_lived_concept_ids
     from orion.substrate.felt_state_reader import _pinned_lived_concept_ids
 
-    # The old formula, with no voice filter. While lived.voice is not in the seed, the helper
-    # must return exactly what the readers returned before it existed. The patch that seeds
-    # lived.voice changes this test on purpose.
     seed = load_seed_questions()
-    assert VOICE_QUESTION_ID not in {q.question_id for q in seed}
-    expected = tuple(f"self:lived:{q.question_id}" for q in seed if q.pinned and q.family == "lived")
-    assert expected  # the real seed pins lived questions
+    voice = [q for q in seed if q.question_id == VOICE_QUESTION_ID]
+    assert len(voice) == 1 and voice[0].pinned and voice[0].family == "lived"
+    assert voice[0].minted_by == "juniper"
+    old = tuple(f"self:lived:{q.question_id}" for q in seed if q.pinned and q.family == "lived")
+    expected = tuple(cid for cid in old if cid != f"self:lived:{VOICE_QUESTION_ID}")
+    assert len(expected) == len(old) - 1
     assert _pinned_lived_concept_ids() == pinned_lived_concept_ids() == expected
+
+
+def test_voice_question_pinned_asked_not_rendered_real_seed() -> None:
+    """The spec's three facts on the real seed file."""
+    from orion.substrate.felt_state_reader import _pinned_lived_concept_ids
+
+    seed = {q.question_id: q for q in load_seed_questions()}
+    now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    pool = [with_ask_recorded(q, now=now - timedelta(days=1)) for qid, q in seed.items() if qid != VOICE_QUESTION_ID]
+    pool.append(with_ask_recorded(seed[VOICE_QUESTION_ID], now=now - timedelta(days=7)))
+    assert pick_question(pool=pool, recent_families=["lived"] * 12, now=now, rng=Random(0)).question_id == VOICE_QUESTION_ID
+    assert VOICE_QUESTION_ID not in rendered_lived_question_ids()
+    assert f"self:lived:{VOICE_QUESTION_ID}" not in _pinned_lived_concept_ids()
 
 
 def test_is_voice_question_accepts_bare_and_concept_ids() -> None:

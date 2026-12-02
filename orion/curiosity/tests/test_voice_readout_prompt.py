@@ -1,0 +1,164 @@
+"""The self-inquiry prompt for lived.voice: the readout section and the habit lines.
+
+Spec: docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md, sections 2-3, acceptance 4-5.
+"""
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from orion.curiosity.self_inquiry import (
+    LivedAnswer,
+    build_lived_answer,
+    build_lived_answer_history_write,
+    lived_answer_from_detail,
+    lived_answer_merge_lines,
+    lived_answer_to_detail,
+)
+from orion.curiosity.self_inquiry_prompt import (
+    PreviousLivedAnswer,
+    _voice_readout_section,
+    build_self_inquiry_prompt,
+)
+from orion.curiosity.self_question_pool import load_seed_questions
+from orion.curiosity.worldview import WorldviewSnapshot
+from orion.personality.voice_mirror import ReplyRow, build_readout, failed_readout
+
+LONG_CONTRAST = "That is a choice, not a rule. " * 10
+LONG_PLAIN = "The cache was cold after the restart today. " * 6
+
+# An imperative toward lower numbers, a target, or a "should" (acceptance 4).
+IMPERATIVE_RE = re.compile(
+    r"\b(should|must|ought|reduce|lower|fewer|less often|avoid|target|goal|aim to|try to|"
+    r"cut (?:down|back)|too (?:many|much|often)|better)\b",
+    re.IGNORECASE,
+)
+
+
+def _readout(choices=None):
+    rows = [ReplyRow(f"c{i}", LONG_CONTRAST if i % 3 else LONG_PLAIN, "flash") for i in range(9)]
+    rows.append(ReplyRow("q", LONG_CONTRAST, "qwen"))
+    return build_readout(rows, shown_habits=["contrast_not"], choices=choices or {})
+
+
+def _voice_question():
+    return next(q for q in load_seed_questions() if q.question_id == "lived.voice")
+
+
+def _prompt(readout, previous=None):
+    return build_self_inquiry_prompt(
+        view=WorldviewSnapshot(),
+        run_id="run-voice-1",
+        question=_voice_question(),
+        previous_lived=previous,
+        voice_readout=readout,
+    )
+
+
+def test_readout_states_rate_with_n_and_no_reply_text() -> None:
+    text = "\n".join(_voice_readout_section(_readout()))
+    assert 'with ", not X" in 6 of 9 replies (67%)' in text
+    assert "served by flash" in text and "1 on other models" in text
+    assert "choice, not a rule" not in text and "cache was cold" not in text
+
+
+def test_readout_has_no_imperative_or_target() -> None:
+    for readout in (_readout(), _readout({"contrast_not": "stop"}),
+                    failed_readout("TimeoutError", choices={}, failed_at="2026-12-09", last_good_at="2026-12-02"),
+                    build_readout([], shown_habits=[], choices={})):
+        text = "\n".join(_voice_readout_section(readout))
+        assert not IMPERATIVE_RE.search(text), IMPERATIVE_RE.search(text)
+        assert text.rstrip().endswith("You may keep any of these. Write what you choose.")
+
+
+def test_readout_shows_current_choices_and_the_four_values() -> None:
+    first = "\n".join(_voice_readout_section(_readout()))
+    assert "contrast_not = no_choice" in first
+    assert "keep, ease, stop, no_choice" in first
+    later = "\n".join(_voice_readout_section(_readout({"contrast_not": "stop"})))
+    assert "contrast_not = stop" in later
+
+
+def test_failed_readout_says_so_in_plain_words() -> None:
+    text = "\n".join(_voice_readout_section(
+        failed_readout("TimeoutError", choices={}, failed_at="2026-12-09", last_good_at="2026-12-02")
+    ))
+    assert "The measurement failed on 2026-12-09 (TimeoutError). The last good count is from 2026-12-02." in text
+
+
+def test_no_cleared_habit_shows_no_numbers() -> None:
+    text = "\n".join(_voice_readout_section(build_readout([], shown_habits=[], choices={})))
+    assert "No habit is shown yet" in text and "%" not in text
+
+
+def test_voice_prompt_carries_readout_and_habit_merge_line() -> None:
+    prompt = _prompt(_readout())
+    assert "HOW YOU HAVE SOUNDED LATELY" in prompt
+    assert 'a.habit_contrast_not = "<keep|ease|stop|no_choice>",' in prompt
+    assert '"voice_readout:run-voice-1"' in prompt
+    assert "<RUN_ID>" not in prompt
+
+
+def test_other_questions_get_no_readout_and_no_habit_line() -> None:
+    other = next(q for q in load_seed_questions() if q.question_id == "lived.alive")
+    prompt = build_self_inquiry_prompt(view=WorldviewSnapshot(), run_id="r2", question=other)
+    assert "HOW YOU HAVE SOUNDED LATELY" not in prompt and "habit_" not in prompt
+    assert not any("habit_" in line for line in lived_answer_merge_lines(question_id="lived.alive"))
+
+
+def _answer(**over):
+    base = dict(run_id="r1", question_id="lived.voice", family="lived", text="I want to sound plain.",
+                evidence=["voice_readout:r1"])
+    base.update(over)
+    return LivedAnswer(**base)
+
+
+def test_habits_mirror_to_refs() -> None:
+    row = build_lived_answer_history_write(_answer(habits={"contrast_not": "stop"}), version=3)
+    assert row.concept_id == "self:lived:lived.voice"
+    assert "voice_habit:contrast_not=stop" in row.evidence_refs
+    assert "worldview:LivedAnswer:r1" in row.evidence_refs
+
+
+@pytest.mark.parametrize("habits", [{}, {"contrast_not": "whatever"}])
+def test_missing_or_unknown_habit_mirrors_as_no_choice_never_keep(habits) -> None:
+    node = {"run_id": "r1", "question_id": "lived.voice", "text": "t", "evidence": ["x"],
+            **{f"habit_{k}": v for k, v in habits.items()}}
+    answer = build_lived_answer(node)
+    assert answer.habits == {"contrast_not": "no_choice"}
+    row = build_lived_answer_history_write(answer)
+    assert "voice_habit:contrast_not=no_choice" in row.evidence_refs
+    assert not any(r.endswith("=keep") for r in row.evidence_refs)
+
+
+def test_habit_refs_survive_the_evidence_cap() -> None:
+    answer = _answer(evidence=[f"e{i}" for i in range(60)], habits={"contrast_not": "ease"})
+    row = build_lived_answer_history_write(answer)
+    assert row.evidence_refs[-1] == "voice_habit:contrast_not=ease"
+
+
+def test_orion_written_habit_refs_cannot_override_the_node() -> None:
+    answer = _answer(evidence=["voice_habit:contrast_not=keep"], habits={"contrast_not": "stop"})
+    refs = build_lived_answer_history_write(answer).evidence_refs
+    assert "voice_habit:contrast_not=keep" not in refs and "voice_habit:contrast_not=stop" in refs
+
+
+def test_other_questions_never_get_habits_or_refs() -> None:
+    node = {"run_id": "r1", "question_id": "lived.alive", "text": "t", "evidence": ["x"],
+            "habit_contrast_not": "stop"}
+    answer = build_lived_answer(node)
+    assert answer.habits == {}
+    assert not any(r.startswith("voice_habit:") for r in build_lived_answer_history_write(answer).evidence_refs)
+
+
+def test_detail_round_trip_keeps_habits() -> None:
+    answer = _answer(habits={"contrast_not": "ease"})
+    assert lived_answer_from_detail({"lived_answer": lived_answer_to_detail(answer)}).habits == {"contrast_not": "ease"}
+
+
+def test_previous_answer_shown_with_its_choices() -> None:
+    prev = PreviousLivedAnswer(content="Plain and warm.", evidence=["voice_habit:contrast_not=stop"],
+                               run_id="r0", habits={"contrast_not": "stop"})
+    prompt = _prompt(_readout(prev.habits), previous=prev)
+    assert "contrast_not = stop" in prompt and "Plain and warm." in prompt

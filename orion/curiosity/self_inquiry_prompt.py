@@ -16,7 +16,7 @@ to revise.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
 from orion.curiosity.now_section import format_now_section
@@ -49,6 +49,8 @@ from orion.curiosity.self_inquiry import (
     lived_answer_merge_lines,
 )
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
+from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
+from orion.personality.voice_mirror import CHOICE_VALUES, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
 from orion.schemas.personality import DispositionNamingPacketV1
@@ -66,6 +68,8 @@ class PreviousLivedAnswer:
     content: str
     evidence: list[str]
     run_id: str = ""
+    # Voice question only: Orion's habit choices in that answer (``habit_<name>`` on the node).
+    habits: dict = field(default_factory=dict)
 
 def _question_section(question: Optional[SelfQuestion]) -> list[str]:
     if question is None:
@@ -277,6 +281,81 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str
     return lines
 
 
+VOICE_NOTE_TARGET_CHARS = 400
+VOICE_NOTE_RENDER_CHARS = 500
+
+
+def _pct(count: int, n: int) -> str:
+    return f"{round(100 * count / n)}%" if n else "n/a"
+
+
+def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
+    """What Orion is shown before writing the voice note: counts in plain words, the current
+    choices, and the allowed values. No example replies, no target, no "should" (spec section 2).
+    Numbers only come from ``readout``; nothing here reads a reply."""
+    if readout is None:
+        return []
+    lines = [
+        "HOW YOU HAVE SOUNDED LATELY. Code counted these from your own Hub replies. No reply is quoted.",
+    ]
+    if readout.error:
+        when = f" on {readout.failed_at}" if readout.failed_at else ""
+        last = (
+            f" The last good count is from {readout.last_good_at}."
+            if readout.last_good_at
+            else " There is no earlier good count."
+        )
+        lines.append(f"  The measurement failed{when} ({readout.error}).{last}")
+    elif not readout.shown_habits:
+        lines.append(
+            "  No habit is shown yet: none has passed the check that its counter agrees with a "
+            "careful reader."
+        )
+    else:
+        rates = readout.rates or {}
+        n = int(rates.get("n") or 0)
+        lines.append(
+            f"  Window: the {readout.window_days} days before this run, replies served by "
+            f"{readout.model or 'an unknown model'}, longer than {MIN_REPLY_CHARS} characters."
+        )
+        if n == 0:
+            lines.append("  There were no such replies in the window.")
+        for name in readout.shown_habits:
+            count = int((rates.get("counts") or {}).get(name) or 0)
+            label = HABITS_BY_NAME[name].readout_label
+            lines.append(f"  - You {label} in {count} of {n} replies ({_pct(count, n)}).")
+        words = rates.get("words_per_reply")
+        if words is not None:
+            lines.append(f"  Words per reply: {round(words)}.")
+        left = readout.left_out or {}
+        lines.append(
+            f"  Counted: {n} long replies ({readout.all_replies_on_model} in all) on this model. "
+            f"Not counted: {left.get('other_models', 0)} on other models, "
+            f"{left.get('synthetic', 0)} written by the tool itself, "
+            f"{left.get('no_model', 0)} with no model recorded."
+        )
+    lines.append("")
+    habits = readout.shown_habits or tuple(n for n in readout.choices if n in HABITS_BY_NAME)
+    if habits:
+        current = ", ".join(f"{name} = {readout.choices.get(name, 'no_choice')}" for name in habits)
+        source = "from your last voice note" if readout.has_note else "you have not written a voice note yet"
+        lines += [
+            f"YOUR CURRENT CHOICES ({source}): {current}.",
+            f"  Each one takes one of: {', '.join(CHOICE_VALUES)}. To record a choice, set "
+            + ", ".join(f"a.{habit_property(name)}" for name in habits)
+            + " in the MERGE below. A habit you leave out is stored as no_choice.",
+        ]
+    lines += [
+        f"  Your voice note is the text of this answer. It is read back to you in conversation, "
+        f"cut at about {VOICE_NOTE_RENDER_CHARS} characters, so about {VOICE_NOTE_TARGET_CHARS} "
+        "characters fits.",
+        '  You may cite this readout in your evidence as "voice_readout:<RUN_ID>".',
+        "  You may keep any of these. Write what you choose.",
+        "",
+    ]
+    return lines
+
+
 #: The map of what Orion is made of, read live on demand (Self Atlas replacement,
 #: docs/superpowers/specs/2026-10-30-self-atlas-replacement-proposal.md, Patch A).
 #: Self-inquiry used the dig kit in 0 of 52 runs (14 d to 2026-10-29) because this
@@ -369,7 +448,13 @@ def _senses_section(senses: Sequence[str]) -> list[str]:
 
 
 def _self_write_section(
-    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = ""
+    *,
+    own_graph: str,
+    run_id: str,
+    family: Family,
+    question_id: str,
+    revises: str = "",
+    habits: Sequence[str] = (),
 ) -> list[str]:
     lines = [
         f"WRITING WHAT YOU ARE ({own_graph}). Two shapes are yours here, on top "
@@ -410,7 +495,9 @@ def _self_write_section(
             "where you say what:",
             *(
                 "    " + line
-                for line in lived_answer_merge_lines(question_id=question_id, revises=revises)
+                for line in lived_answer_merge_lines(
+                    question_id=question_id, revises=revises, habits=habits
+                )
             ),
             "",
             "WRITE A FIRST VERSION EARLY -- by your second hop at the latest -- "
@@ -518,6 +605,7 @@ def build_self_inquiry_prompt(
     previous_lived: Optional[PreviousLivedAnswer] = None,
     senses: Sequence[str] = (),
     now=None,
+    voice_readout: Optional[VoiceReadout] = None,
 ) -> str:
     """Assemble the whole invitation. Same three graph states as
     `build_kickoff_prompt`, same gating: read sections on `graph_enabled`,
@@ -549,6 +637,7 @@ def build_self_inquiry_prompt(
         lines += _priors_section(view, stale_after=stale_after)
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 
+    lines += _voice_readout_section(voice_readout)
     lines += _records_section(ledger, repo_root=repo_root, family=family)
     lines += _senses_section(senses)
     lines += format_now_section(now)
@@ -571,6 +660,7 @@ def build_self_inquiry_prompt(
             family=family,
             question_id=question_id,
             revises=revises,
+            habits=voice_readout.shown_habits if voice_readout is not None else (),
         )
         if contractor_peer_enabled:
             answer_label = (

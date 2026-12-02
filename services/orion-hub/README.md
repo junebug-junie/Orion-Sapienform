@@ -1542,6 +1542,19 @@ arm: no prior was chosen from an offer. Orion's Day, Temporal Self and reading c
 they read investigations. Before this, 97 of 100 philosophical findings (all from self-inquiry) had
 no outcome row.
 
+**Voice mirror** (`HUB_CURIOSITY_VOICE_MIRROR_ENABLED`, default true; spec
+`docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`). Juniper pinned the lived question
+`lived.voice` ("How do I want to sound when I talk?"), so the 7-day floor asks it about weekly. Before
+that run's prompt, Hub reads Orion's own Hub replies of the last 28 days (`scripts/voice_readout.py`,
+read-only) and shows counts for each habit that cleared the blind label check
+(`orion/personality/voice_habits_quality.json`; today only ", not X"). The counts are for the newest
+served model only; other models, `<synthetic>` and no-model replies are counted apart. No reply text
+is shown or stored. The numbers go to the decision row as `constants.voice_readout`. Orion writes the
+note as the `:LivedAnswer` and records a choice per habit (`a.habit_contrast_not = keep|ease|stop|no_choice`);
+the mirrored `self:lived:lived.voice` row carries them as `voice_habit:<name>=<value>` refs. A missing
+or unknown value is `no_choice`, never `keep`. An investigation run never offers or mirrors
+`lived.voice`. Off: `lived.voice` is never picked and no readout is built.
+
 **Finding register** (curiosity event wants step 2, since 2026-11-15,
 `HUB_CURIOSITY_FINDING_REGISTER_ENABLED`, default true). After every finished curiosity turn (both
 lines) Hub writes one row to `curiosity_finding_register`, in the background:

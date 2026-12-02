@@ -1,0 +1,118 @@
+# fix(durable-runs,roundup): Orion's review round 3 on #4134 -- the sweep lock behind the "flapping", visible short outages, gh --version
+
+Stacked on #4205 (`fix/roundup-review-round2`, head f19494f17). The Hub change extends #4205's outage list (`_durable_outages`), so it touches the same lines. Merge #4205 first.
+
+## Summary
+
+- **Root cause of Q2 and Q4, proven live.** durable-runs' resume sweep (`runner.unfinished_threads`, every 120 s) lists every LangGraph checkpoint with `alist(None)`. LangGraph's Postgres saver (3.1.2) takes one lock per saver for every call, and `alist` keeps it until the listing ends. The listing of 84.5k checkpoints took 3-5 minutes. While it ran, every `GET /runs/<id>` and every checkpoint write in durable-runs waited. Hub's 15 s reads timed out (the "flapping"), and a run granted a GPU seat could not wake within the pool's 90 s heartbeat window, so the pool took the seat back.
+- **Fix:** the sweep lists on its own saver over the same connection pool. It has its own lock, so reads and writes no longer wait for it.
+- **Hub:** three or more durable-runs outages ended in an hour now log `session_roundup_durable_flapping` (once per round-up bucket), and `status()` shows `durable_outages_1h` and `durable_down_min_1h`. The old 30-minute warning never fired for the 31 short outages.
+- **Hub:** `session_roundup_left_held` now logs `due`, `taken` and `oldest_wait_min` (Q5's arrivals vs taken). A new test pins first fit's fairness bound: a thread waits at most one round per thread older than it.
+- **mesh-edge hook:** `gh --version` and `gh --help` were refused in read-only round-up turns (the pattern read `--version` as an unknown subcommand). They now pass when nothing follows them in that call. A flag in front of a write is still refused.
+- **/health** on durable-runs shows the checkpoint pool counters (`checkpoint_pool`), so a wait for a connection is visible.
+
+## Outcome moved
+
+- Before: `GET /runs/<id>` on durable-runs got no answer for 3.6 min at a time (probe 12:08:57-12:12:36Z on 12-02), then 11 ms again. Hub logged 31 `durable_back` lines in 3 h and no warning. Finished rounds waited 3-453 s to be applied (median about 60-90 s; most of that is Hub's 120 s tick).
+- After (expected, UNVERIFIED until deploy): status reads stay fast while the sweep runs; `session_roundup_durable_back` and `durable_hold_heartbeat_failed` drop toward zero; no `heartbeat_lost` on a round-up grant caused by a stalled wake. Tracked in the verify-live issue below.
+
+## Current architecture
+
+- durable-runs: one `AsyncPostgresSaver` over an `AsyncConnectionPool` (max 8) serves every graph, the status endpoint and the resume sweep. The sweep runs at boot and every `DURABLE_RUNS_RESUME_SWEEP_SEC` (120 s).
+- Hub's round-up loop reads each in-flight round's run every 120 s tick (15 s client timeout). A failed read only delays applying that round. A new round starts only after durable-runs confirms its id is unused (fails closed). #4205 added the outage list and the first-failure log line.
+- First fit (`core.select_for_prompt`): each round starts with the oldest due thread (cut to fit if it is too big alone), then adds younger threads that fit the remaining room.
+
+## Architecture touched
+
+- `orion-durable-runs`: runner sweep saver, main wiring, `/health` field.
+- `orion-hub`: session round-up loop logging and `status()` fields.
+- `orion/fcc/mesh_edge_hook.py`: used by the FCC `claude -p` turns that Hub and harness-governor spawn.
+
+## Files changed
+
+- `services/orion-durable-runs/app/runner.py`: `sweep_checkpointer` argument; `unfinished_threads` lists on it.
+- `services/orion-durable-runs/app/main.py`: `_sweep_saver` (second saver, same pool, same serde; None for a test double), wired into `DurableRunner`; `checkpoint_pool` on `/health`.
+- `services/orion-durable-runs/tests/test_resume_sweep_own_saver.py`: a status read finishes while the sweep is mid-listing; the same read waits on one shared saver (reproduces the live failure); wiring and health counters.
+- `services/orion-hub/scripts/session_roundup_loop.py`: flapping warning and counts; `left_held` fields.
+- `services/orion-hub/tests/test_session_roundup_loop.py`: flapping test; `left_held` fields.
+- `services/orion-hub/tests/test_session_threads_core.py`: fairness-bound simulation (20 rounds, 3 new small threads per round).
+- `orion/fcc/mesh_edge_hook.py`, `orion/fcc/tests/test_mesh_edge_hook.py`: `_gh_group`; read and refuse cases.
+
+## Schema / bus / API changes
+
+- Added: durable-runs `/health` key `checkpoint_pool`; Hub round-up `status()` keys `durable_outages_1h`, `durable_down_min_1h`; log lines `session_roundup_durable_flapping`, new fields on `session_roundup_left_held`.
+- Removed: none.
+- Renamed: none.
+- Behavior changed: the resume sweep and `GET /runs/unfinished` list on a separate saver. Read-only turns may run `gh --version` / `gh --help`.
+- Compatibility notes: additive JSON keys only; no bus or schema change.
+
+## Env/config changes
+
+- Added keys: none.
+- Removed keys: none.
+- Renamed keys: none.
+- `.env_example` updated: no.
+- local `.env` synced with `python scripts/sync_local_env_from_example.py`: not needed.
+- skipped keys requiring operator action: none.
+
+## Tests run
+
+```text
+services/orion-durable-runs: python -m pytest tests -q -p no:cacheprovider          1210 passed, 162 skipped
+services/orion-hub (session-threads-tests.yml set + test_consult_loop.py)            262 passed, 78 skipped
+  (the skips need ORION_MEMORY_EPISODE_TEST_DATABASE_URL; CI runs them with Postgres)
+lived-memory-recall-tests.yml mesh-edge set + fcc breaker + session_thread hooks      271 passed
+```
+
+## Evals run
+
+```text
+No eval harness covers the round-up loop or the resume sweep. The live evidence below is the check:
+- probe: GET :8124/runs/session-roundup-20261202T1000 every 2 s, 12:07:54-12:13:28Z (no answer 12:08:57-12:12:36)
+- pg_stat_activity: the sweep's unfiltered checkpoint SELECT active 28.6 s -> 194 s (pid 1076376)
+- next sweep started ~12:21:51Z, 120 s after the previous ended
+The verify-live issue turns this into a before/after check after deploy.
+```
+
+## Docker/build/smoke checks
+
+```text
+Not run: no Docker build from this worktree (no new dependency; LangGraph 3.1.2 constructor signature checked inside the
+running orion-athena-durable-runs container: AsyncPostgresSaver(conn, pipe=None, serde=None)).
+```
+
+## Review findings fixed
+
+- Finding: `_sweep_saver` read `saver.conn` on a test double; the lifespan test in `tests/test_personality_loop.py` failed (material).
+  - Fix: return None when the saver has no connection; the runner keeps one saver.
+  - Evidence: full durable-runs suite 1210 passed.
+- Finding: a help/version flag followed by more flags still hid a later write (`gh --version -R o/r pr comment ...`).
+  - Fix: the flag maps to help/version only when it is the last word of that gh call.
+  - Evidence: three new refuse cases in `test_read_only_flag_still_refuses_writes_behind_flags`.
+- Finding: `taken` in `left_held` counted every due thread no longer held, not only threads a round took.
+  - Fix: count the chosen threads in the round loop.
+  - Evidence: `test_threads_that_do_not_fit_stay_held_oldest_first` asserts `due=3 taken=2`.
+- Finding: `status()` computed the flapping numbers twice. Fix: once.
+- Finding: the fairness test depended on prompt framing size. Fix: older threads of 11,000 characters, so two never share a round.
+- Finding (kept, ticketed): the sweep still scans every row; only the waiting is gone. Pool use rises by one connection at most while it runs (UNVERIFIED live; now visible on `/health`).
+
+## Restart required
+
+After #4205 and this PR merge, from the clean primary `main` checkout (the post-pull rebuild does this):
+
+```bash
+scripts/safe_docker_build.sh orion-durable-runs up -d --build
+scripts/safe_docker_build.sh orion-hub up -d --build
+scripts/safe_docker_build.sh orion-harness-governor up -d --build
+```
+
+## Risks / concerns
+
+- Severity: medium. Concern: the sweep still runs a 3-5 min full scan every ~7 min; it now holds its own pool connection while the main saver takes others (pool max 8, admission claims hold several). Mitigation: `checkpoint_pool` on `/health`; #3374 (apply the prune, needs Juniper) cuts the rows about 9x; follow-up issue for a newest-per-thread query.
+- Severity: low. Concern: gpu-pool's own lock wait (seat probes inside the lock; hecate's agent-deep times out at 3 s every tick) still delays heartbeats by 1.6 s median, 15.5 s worst. Mitigation: #4267.
+- Severity: low. Concern: Orion's "23.7 min to apply T1000" was a mix-up (T1000 applied 48 s after it finished; 11:12:59 was T1030). No Hub fix was needed for that number.
+- Issues opened: #4267 (gpu-pool probe lock), verify-live and sweep-query issues (linked below). Commented: #3374, #4133, #4142. Closed: none.
+
+## PR link
+
+(filled after `gh pr create`)

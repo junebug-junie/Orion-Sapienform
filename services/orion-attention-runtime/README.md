@@ -120,6 +120,20 @@ it is deliberately not a schema field, because `FieldGoalProvenanceV1` is `extra
 three consumers and a producer-first deploy of new fields drops every goal until they are rebuilt. Design:
 `docs/superpowers/specs/2026-09-04-attention-schema-surface-design.md`, "The read side".
 
+## Goal failure discount and the now (act consequence bets Patch 2, #3953)
+
+Once a minute the producer reads each target's latest-ending non-void goal episode from
+`field_goal_episode` (written by orion-sql-writer `app/field_goal_verdict.py`) and stamps
+`failure_discount` (0..0.8, halved per 72 h without a verdict) on that target's goals. It never
+changes `priority`. The key is left out when there is no discount, so an undiscounted goal is
+byte-identical to before. `orion/substrate/attention/goal_context.py` ignores the discount while
+`GOAL_FAILURE_DISCOUNT_SHADOW` is on (shipped on; 7 days of verdicts first).
+
+Once per new goal episode (another target, or the 10-min gap) of a target with `now_evidence_kinds`, `app/goal_now.py` reads
+`GET /temporal-self/now?organ=field_goals` on orion-durable-runs (`ATTENTION_DURABLE_RUNS_URL`) and
+closes it with `POST /temporal-self/now/use`, citing the shown items of the target's
+`now_evidence_kinds` (`config/goals/act_targets.yaml`). Nothing depends on what the now shows.
+
 ## Focus history
 
 Each change of the **goal-provenance node winner** closes one `field_dominance_run`

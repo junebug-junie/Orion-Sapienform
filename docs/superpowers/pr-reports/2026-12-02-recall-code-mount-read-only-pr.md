@@ -4,7 +4,7 @@
 
 - Recall's code bind (`services/orion-recall/app` -> `/app/app`) is now read-only (`:ro`).
 - Why: in the 2026-12-01 Docker door canary, the door refused all 3 of Orion's read-only looks into recall. The rule was `writable:/mnt/scripts/.../orion-recall/app`: a turn inside a container that can write host code could change code the host runs. Recall only reads its code, so the write access was never needed.
-- A new test keeps every host bind in recall's compose read-only.
+- A new test runs the door's own rule (`host_reach()`) on recall's compose file, so the door would allow exec into recall.
 
 ## Files changed
 
@@ -23,8 +23,8 @@ None. No env keys changed.
 ## Tests run
 
 ```text
-pytest tests/test_compose_code_mount_read_only.py tests/test_docker_compose_numeric_defaults.py  -> 2 passed
-Same test with :ro removed                                                                       -> 1 failed (the test catches it)
+pytest tests/test_compose_code_mount_read_only.py tests/test_docker_compose_numeric_defaults.py  -> 4 passed
+Same test with :ro removed  -> 1 failed: host_reach says writable:/mnt/scripts/Orion-Sapienform/services/orion-recall/app
 docker compose ... config  -> exit 0; bind renders as read_only: true
 ```
 
@@ -50,7 +50,8 @@ Recall writes nothing under `/app/app`. The only files opened there are reads (`
 `scripts/safe_docker_build.sh orion-recall up -d --no-build` from clean synced main. Then:
 
 1. `docker inspect orion-athena-recall --format '{{json .Mounts}}'` shows `"RW":false`, and `/health` answers.
-2. Live proof without waiting for a canary window: one exec through the door, from its only allowed caller:
+2. Control, captured before deploy (2026-12-02 09:42:49Z): the same exec was refused, `"reason": "writable:/mnt/scripts/Orion-Sapienform/services/orion-recall/app"`.
+3. Live proof without waiting for a canary window: one exec through the door, from its only allowed caller:
    `docker exec orion-athena-harness-governor docker -H tcp://orion-athena-docker-door:2375 exec orion-athena-recall ls /app/app`
    It should pass, and the door's record (`/mnt/storage-warm/orion-record/docker-<date>.jsonl` on the host) should show `"decision": "allow"`.
 
@@ -69,10 +70,16 @@ Old `__pycache__` files in `services/orion-recall/app/` (gitignored) stay. After
 - Orion r1 Q2: the test covered every host bind, but the door only cares about code binds.
   - Fix: the test is scoped to code binds (source under the repo root, `/mnt/scripts`, `.` or `~`).
 - Orion r1 Q1/Q3: added a live exec proof through the door, plus a plain note on which code runs and on `__pycache__`.
+- Orion r2 Q2: the test copied the door's rule, and wrongly (the door also refuses writable binds under /home, /var and others).
+  - Fix: the test now loads `services/orion-docker-door/app/door.py` and runs `host_reach()` on recall's compose mounts and host settings.
+  - Evidence: 4 passed; with `:ro` removed, `host_reach` returns `writable:...` and the test fails.
+- Orion r2 Q5: captured a refusal row for the same exec before deploy (control).
 
 ## Risks / concerns
 
 - Low: a future dev habit of editing code live inside the container stops working. The bind still mirrors the host checkout, so host edits still show up.
-- Issues: Refs #4149. Juniper's decision (2026-12-02): recall read-only; Hub stays blocked (host network). It is recorded on #4149. Close #4149 only after the next canary window shows no recall refusals.
+- Not fixed here, needs Juniper: an allowed exec can reach the Postgres superuser (#4201). Recall holds a superuser DSN; sql-db, already open to exec, has local trust auth. So this PR adds no new power, but Juniper should decide before deploy.
+- Not fixed here: vision organs have the same writable code binds (#4200).
+- Issues opened: #4188, #4200, #4201. Refs #4149. Juniper's decision (2026-12-02): recall read-only; Hub stays blocked (host network). It is recorded on #4149. Close #4149 only after the next canary window shows no recall refusals.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

@@ -137,6 +137,11 @@ Found while answering: the guard's sentence splitter gave a cite written after t
 6. Replay re-run at head; table above republished. Only page:origin's re-cite count moved (33 of 38 -> 32 of 37).
 7. `pinned_quote_released` now fires only on the fold where a released or over-cap quote actually left the page. Review choosing which quotes stay pinned: #4153.
 
+## Orion's review, round 3 (thread 828cdcfa5daf)
+
+1. The pin running with no veto valve is now visible. Each real tick, with the pin on, checks `to_regclass('public.memory_page_veto')`. While it is NULL, every attempt row carries the error kind `pinned_without_veto_valve` and the tick row's `notes` say so. It stops once #4112's migration creates the table. A failed check notes nothing (unknown is not "missing"). Test: `test_a_pin_with_no_veto_table_is_stamped_on_attempt_and_tick_rows_until_the_table_exists`.
+2. Folders that never start (no bus) now write one `not_started` tick row per page per Denver day, with the reason in `notes` (`run_not_started_forever`, retried hourly until the day's rows land). If the database is unreachable too, nothing can be written; only the log line `core_page_fold_not_started` remains. Test: `test_not_started_writes_one_row_per_page_per_denver_day_with_the_reason`.
+
 ## Review findings fixed
 
 - Finding (round-2 code review): a tick that raised before counting an attempt left no heartbeat row.

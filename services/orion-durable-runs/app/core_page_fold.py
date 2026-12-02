@@ -48,7 +48,8 @@ from orion.memory.pages.guard import (
     GuardReport, PageVersion, PinCheck, guard_report, page_refs, pin_check, pin_note, pin_retry_note, pins_for,
 )
 from orion.memory.pages.guard_sql import (
-    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL,
+    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, PINNED_WITHOUT_VETO_VALVE, TICK_UPSERT_SQL, VETO_VALVE_SQL,
+    HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL,
     episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows, records_from_rows,
     versions_from_rows, with_prompt_quotes,
 )
@@ -108,6 +109,8 @@ class FoldResult:
     # The read of her verified quotes failed: tonight's pin fell back to the stricter rule (any quote a
     # source holds is pinned), so it may over-pin, never under-pin.
     her_words_error: str | None = None
+    # Notes for the attempt row's error kinds and the tick row (e.g. pinned_without_veto_valve).
+    notes: list[str] = field(default_factory=list)
 
     def as_dict(self, *, with_text: bool = True) -> dict[str, Any]:
         out = dict(self.__dict__)
@@ -180,17 +183,32 @@ class CorePageFolder:
                                                        page=self.spec.concept_id))
                 raise
             if not dry_run:
+                await self._note_valve(result)
                 if result.attempted:
                     await self._record_attempt(result)
                 await self._record_tick(result)
                 self.last = result
             return result
 
+    async def _note_valve(self, result: FoldResult) -> None:
+        """The pin ships with no per-quote valve until the veto table (#4112) exists: say so on the attempt
+        and tick rows, so a pin running without a veto is visible. Stops once the table exists. A failed
+        read notes nothing (unknown is not "missing")."""
+        if not bool(getattr(self.settings, "core_page_pin_quotes", True)):
+            return
+        try:
+            async with self.pool.connection() as conn:
+                row = await (await conn.execute(VETO_VALVE_SQL)).fetchone()
+        except Exception:  # noqa: BLE001 -- DB away: the tick row cannot be written either
+            return
+        if row is not None and not (row or {}).get("ok") and PINNED_WITHOUT_VETO_VALVE not in result.notes:
+            result.notes.append(PINNED_WITHOUT_VETO_VALVE)
+
     async def _record_tick(self, result: FoldResult) -> None:
         """The heartbeat: this tick's decision, one row per page, Denver day and decision. Never raises."""
         at = datetime.fromisoformat(result.at)
         row = {"concept_id": self.spec.concept_id, "local_date": at.astimezone(ZONE).date(),
-               "decision": result.decision or "unknown", "at": at}
+               "decision": result.decision or "unknown", "at": at, "notes": list(result.notes)}
         try:
             async with self.pool.connection() as conn:
                 await conn.execute(TICK_UPSERT_SQL, row)
@@ -222,7 +240,8 @@ class CorePageFolder:
         at = datetime.fromisoformat(result.at)
         row = {"attempt_id": str(uuid.uuid4()), "concept_id": self.spec.concept_id, "attempted_at": at,
                "local_date": at.astimezone(ZONE).date(), "decision": result.decision,
-               "error_kinds": error_kinds(result.errors, her_words_unreadable=bool(result.her_words_error)),
+               "error_kinds": sorted(set(error_kinds(result.errors, her_words_unreadable=bool(result.her_words_error)))
+                                     | set(result.notes)),
                "pinned_quotes": result.pinned_quotes,
                "pins_dropped": result.pins_dropped, "version": result.version if result.decision == "folded" else None}
         try:
@@ -421,6 +440,41 @@ async def run_folders_forever(folders: list[CorePageFolder], stop: asyncio.Event
                 logger.exception("core_page_fold_tick_failed page=%s", folder.spec.concept_id)
         try:
             await asyncio.wait_for(stop.wait(), timeout=interval)
+        except asyncio.TimeoutError:
+            pass
+
+
+async def record_not_started(pool: Any, concept_ids: list[str], reason: str,
+                             now: datetime | None = None) -> int:
+    """The folders never started (main.py ``core_page_fold_not_started``, e.g. no bus): one tick row per page
+    for today, decision ``not_started``, the reason in notes. Returns the rows written; 0 when the database
+    is unreachable too (then nothing can record it but the log)."""
+    at = now or datetime.now(timezone.utc)
+    written = 0
+    for cid in concept_ids:
+        row = {"concept_id": cid, "local_date": at.astimezone(ZONE).date(), "decision": "not_started", "at": at,
+               "notes": [reason]}
+        try:
+            async with pool.connection() as conn:
+                await conn.execute(TICK_UPSERT_SQL, row)
+            written += 1
+        except Exception as exc:  # noqa: BLE001 -- DB away or table missing: only the log remains
+            logger.warning("core_page_fold_not_started_unrecorded page=%s %s", cid, f"{type(exc).__name__}: {exc}"[:200])
+    return written
+
+
+async def run_not_started_forever(pool: Any, concept_ids: list[str], reason: str, stop: asyncio.Event,
+                                  interval_sec: float = 3600.0, now: Callable[[], datetime] | None = None) -> None:
+    """While the folders are not running: one not_started row per page per Denver day (retried hourly
+    until the day's rows are written)."""
+    clock = now or (lambda: datetime.now(timezone.utc))
+    done: date | None = None
+    while not stop.is_set():
+        today = clock().astimezone(ZONE).date()
+        if done != today and await record_not_started(pool, concept_ids, reason, clock()) == len(concept_ids):
+            done = today
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval_sec)
         except asyncio.TimeoutError:
             pass
 

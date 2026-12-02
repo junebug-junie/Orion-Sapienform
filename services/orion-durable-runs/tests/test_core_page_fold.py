@@ -51,6 +51,7 @@ class FakePool:
         self.evidence = evidence      # None: the module's QUOTE_EVIDENCE
         self.rollbacks = 0
         self.tick_rows: list[dict] = []
+        self.veto_valve = True     # to_regclass('memory_page_veto'): False until #4112's migration
 
     @asynccontextmanager
     async def connection(self):
@@ -74,6 +75,8 @@ class FakePool:
                 if "INSERT INTO memory_page_fold_guard" in sql:
                     pool.guard_rows.append(dict(params))
                     return Cur([])
+                if "to_regclass" in sql:
+                    return Cur([{"ok": pool.veto_valve}])
                 if "INSERT INTO memory_page_fold_tick" in sql:
                     pool.tick_rows.append(dict(params))
                     return Cur([])
@@ -875,3 +878,52 @@ def test_the_tick_upsert_conflicts_on_the_tables_primary_key():
     pk = re.search(r"PRIMARY KEY \(([^)]*)\)", table).group(1)
     target = re.search(r"ON CONFLICT \(([^)]*)\)", TICK_UPSERT_SQL).group(1)
     assert [c.strip() for c in pk.split(",")] == [c.strip() for c in target.split(",")]
+
+
+def test_a_pin_with_no_veto_table_is_stamped_on_attempt_and_tick_rows_until_the_table_exists():
+    # Orion #4105 round 3, Q1: the pin running with no per-quote valve is visible in the rows.
+    pool = FakePool()
+    pool.veto_valve = False
+    Harness(pool=pool).tick()
+    assert "pinned_without_veto_valve" in pool.attempt_rows[-1]["error_kinds"]
+    assert pool.tick_rows[-1]["notes"] == ["pinned_without_veto_valve"]
+    pool.veto_valve = True                                  # #4112's migration applied
+    Harness(pool=pool, now=NOW.replace(hour=20)).tick()    # a later tick, outside the window
+    assert pool.tick_rows[-1]["notes"] == []
+    off = FakePool()
+    off.veto_valve = False
+    Harness(pool=off, core_page_pin_quotes=False).tick()   # no pin, nothing to stamp
+    assert off.tick_rows[-1]["notes"] == [] and "pinned_without_veto_valve" not in off.attempt_rows[-1]["error_kinds"]
+
+
+def test_not_started_writes_one_row_per_page_per_denver_day_with_the_reason():
+    # Orion #4105 round 3, Q2: folders that never started (no bus) still leave a readable row.
+    import asyncio as _asyncio
+
+    from app.core_page_fold import record_not_started, run_not_started_forever
+
+    pool = FakePool()
+    assert _asyncio.run(record_not_started(pool, ["page:juniper", "page:origin"], "no_bus", NOW)) == 2
+    assert [(r["concept_id"], r["decision"], r["notes"]) for r in pool.tick_rows] == [
+        ("page:juniper", "not_started", ["no_bus"]), ("page:origin", "not_started", ["no_bus"])]
+
+    class Down:
+        @asynccontextmanager
+        async def connection(self):
+            raise ConnectionError("db away")
+            yield
+    assert _asyncio.run(record_not_started(Down(), ["page:juniper"], "no_bus", NOW)) == 0   # nothing can be written
+
+    loop_pool = FakePool()
+    clock = iter([NOW, NOW, NOW + timedelta(minutes=5), NOW + timedelta(days=1), NOW + timedelta(days=1)])
+
+    async def go():
+        stop = _asyncio.Event()
+        task = _asyncio.create_task(run_not_started_forever(loop_pool, ["page:juniper"], "no_bus", stop,
+                                                           interval_sec=0.01, now=lambda: next(clock, NOW + timedelta(days=1))))
+        await _asyncio.sleep(0.1)
+        stop.set()
+        await task
+    _asyncio.run(go())
+    days = [r["local_date"] for r in loop_pool.tick_rows]
+    assert len(days) == 2 and days[0] != days[1]          # one row per Denver day, not one per loop

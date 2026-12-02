@@ -80,3 +80,92 @@ def test_live_view_check_names_the_missing_column(capsys):
     assert "lacks surprise_kind" in capsys.readouterr().out
     assert mod.main(lambda: set(cols)) == 0
     assert mod.main(lambda: set(cols) | {"arm"}) == 1  # the blind arm must never show live
+
+
+def _check_module():
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts/check_orion_readonly_view_live.py"
+    spec = importlib.util.spec_from_file_location("check_orion_readonly_view_live_deploy", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class _Live:
+    """A fake live view: read() answers the current columns, apply() records the call and swaps in `after`."""
+
+    def __init__(self, before, after=None, apply_exc=None, read_exc=None):
+        self.cols, self.after, self.apply_exc, self.read_exc, self.applied = set(before), after, apply_exc, read_exc, 0
+
+    def read(self):
+        if self.read_exc:
+            raise self.read_exc
+        return set(self.cols)
+
+    def apply(self):
+        self.applied += 1
+        if self.apply_exc:
+            raise self.apply_exc
+        if self.after is not None:
+            self.cols = set(self.after)
+
+
+def test_deploy_step_leaves_a_complete_view_alone():
+    mod = _check_module()
+    live = _Live(_view_columns())
+    assert mod.deploy_step(live.read, live.apply) == f"ok columns={len(_view_columns())}"
+    assert live.applied == 0
+
+
+def test_deploy_step_reapplies_the_grant_file_when_a_column_is_missing():
+    """Orion's review of #4103, round 3, question 1: on 12-02 the view stayed blind to surprise_kind after the deploy
+    because re-applying the file was a step nobody took. The deploy run now takes it."""
+    mod = _check_module()
+    cols = _view_columns()
+    live = _Live(set(cols) - {"surprise_kind"}, after=cols)
+    assert mod.deploy_step(live.read, live.apply) == f"applied missing_before=surprise_kind columns={len(cols)}"
+    assert live.applied == 1
+
+
+def test_deploy_step_reports_a_view_still_missing_after_the_apply():
+    mod = _check_module()
+    live = _Live(set(_view_columns()) - {"surprise_kind"})  # the apply changed nothing
+    line = mod.deploy_step(live.read, live.apply)
+    assert line.startswith("failed reason=still_wrong missing=surprise_kind")
+    assert live.applied == 1
+
+
+def test_deploy_step_never_applies_when_the_blind_arm_shows():
+    mod = _check_module()
+    live = _Live(set(_view_columns()) - {"surprise_kind"} | {"arm"})
+    assert mod.deploy_step(live.read, live.apply).startswith("failed reason=view_shows_blind_column arm")
+    assert live.applied == 0
+
+
+def test_deploy_step_reports_a_failed_apply_and_never_raises():
+    import subprocess
+
+    mod = _check_module()
+    err = subprocess.CalledProcessError(3, ["psql"], stderr='ERROR:  column "surprise_kind" does not exist\n')
+    live = _Live(set(_view_columns()) - {"surprise_kind"}, apply_exc=err)
+    line = mod.deploy_step(live.read, live.apply)
+    assert line.startswith("failed reason=apply_failed missing=surprise_kind rc=3 ERROR:")
+
+
+def test_deploy_step_skips_a_host_without_the_sql_db_container():
+    """The rebuild script also runs on circe, which has no orion-athena-sql-db."""
+    import subprocess
+
+    mod = _check_module()
+    err = subprocess.CalledProcessError(1, ["docker"], stderr="Error response from daemon: No such container: x\n")
+    assert mod.deploy_step(_Live([], read_exc=err).read) == "skipped reason=no_sql_db_container"
+    assert mod.deploy_step(_Live([], read_exc=FileNotFoundError("docker")).read) == "skipped reason=no_sql_db_container"
+
+
+def test_deploy_flag_prints_one_line_and_always_exits_zero(capsys):
+    mod = _check_module()
+    cols = _view_columns()
+    assert mod.main(lambda: set(cols) | {"arm"}, argv=["--deploy"]) == 0
+    out = capsys.readouterr().out.strip().splitlines()
+    assert len(out) == 1 and out[0].startswith("failed reason=view_shows_blind_column")

@@ -528,6 +528,32 @@ export_consult_source() {
     rebuild_log "CONSULT_EXPORT $line"
 }
 
+# Orion's read-only view of substrate_action_outcomes after a deploy (Orion's
+# review of #4103, round 3, question 1). The view comes from a grant file that
+# is not a migration, so a migration that adds a column leaves the view blind
+# to it until someone re-applies the file; on 2026-12-02 nobody did for ~90 min.
+# scripts/check_orion_readonly_view_live.py --deploy reads the live view and
+# re-applies the grant file only when a column it lists is missing (never when a
+# blind column like "arm" shows). Runs after every deploy run, after the
+# deferred migration pass. Never fails the run. Kill switch:
+# ORION_POST_PULL_READONLY_VIEW=0.
+sync_readonly_view() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line helper="$REPO_ROOT/scripts/check_orion_readonly_view_live.py"
+    if [ "${ORION_POST_PULL_READONLY_VIEW:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_READONLY_VIEW=0)"
+    elif [ ! -f "$helper" ]; then
+        line="skipped reason=helper_missing"
+    else
+        line=$(cd "$REPO_ROOT" && python3 "$helper" --deploy </dev/null 2>/dev/null) || true
+        line=$(printf '%s\n' "$line" | awk 'NF' | tail -n 1)
+        [ -n "$line" ] || line="failed reason=helper_printed_nothing"
+    fi
+    echo "rebuild_services_from_git_diff.sh: READONLY_VIEW $line"
+    rebuild_log "READONLY_VIEW $line"
+}
+
 sync_fcc_sandbox() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
     local line helper="$REPO_ROOT/scripts/sync_fcc_sandbox_after_deploy.sh"
@@ -572,6 +598,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     if [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ]; then
         rebuild_log "NOTHING base=$LOG_BASE (no affected services on this host)"
     fi
+    sync_readonly_view
     record_deploy_state
     export_consult_source
     sync_fcc_sandbox ok
@@ -1001,6 +1028,7 @@ fi
 
 if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     echo "rebuild_services_from_git_diff.sh: failures:$FAILED" >&2
+    sync_readonly_view
     record_deploy_state
     # Some stack did not deploy; the operator finishes it with --services, and
     # that run's success refreshes the sandbox.
@@ -1008,6 +1036,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     exit 1
 fi
 
+sync_readonly_view
 record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok

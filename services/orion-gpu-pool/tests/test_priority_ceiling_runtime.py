@@ -100,3 +100,35 @@ def test_a_system_hold_keeps_system_and_a_released_hold_caps_nothing():
         late = await rt.acquire(acq("judge", "late-1", priority="system", turn_correlation_id="turn-b"))
         assert (await rt.store.lease(late.lease_id))["priority"] == "system"   # the run is over
     run(go())
+
+
+@pytest.mark.parametrize("protected", ["interactive", "perception", "urgent", "starved"])
+def test_the_turn_path_never_lowers_a_protected_priority(protected):
+    # Review 12-02: a caller could reuse a held run's correlation id. Only `system` is capped on this path.
+    async def go():
+        rt, _ = make()
+        await boot(rt)
+        h = await rt.acquire(_hold("bg-p", "background", turn="shared-turn"))
+        c = await rt.attach(attach(h, "pc-1", priority="system", turn_correlation_id="shared-turn"))
+        await rt.release(c.lease_id, "ok")
+        cls = {"perception": "metacog", "starved": "chat"}.get(protected, "chat")
+        r = await rt.acquire(acq(cls, f"p-{protected}", priority=protected, turn_correlation_id="shared-turn"))
+        assert (await rt.store.lease(r.lease_id))["priority"] == protected
+    run(go())
+
+
+def test_a_restarted_pool_still_caps_a_held_turns_judge():
+    # The turn index is in memory: boot rebuilds it from live leases, and a hold replay re-teaches it.
+    async def go():
+        rt, _ = make()
+        await boot(rt)
+        h = await rt.acquire(_hold("cur-r", "background", turn="run-r"))
+        rt2, _ = make(store=rt.store)   # same store, fresh process: empty index until boot
+        assert rt2._turn_holds.get("run-r") is None
+        await boot(rt2)
+        judge = await rt2.acquire(acq("judge", "j-r", priority="system", turn_correlation_id="run-r"))
+        assert (await rt2.store.lease(judge.lease_id))["priority"] == "background"
+        rt3, _ = make(store=rt.store)
+        again = await rt3.acquire(_hold("cur-r", "background", turn="run-r"))   # replay of the same request
+        assert again.lease_id == h.lease_id and rt3._turn_holds.get("run-r") == h.lease_id
+    run(go())

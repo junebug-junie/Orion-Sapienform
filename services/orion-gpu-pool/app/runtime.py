@@ -30,7 +30,7 @@ from typing import Any, Awaitable, Callable
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.gpu_pool.client import WAIT_HOP_LABEL
-from orion.gpu_pool.priority_ceiling import TurnHoldIndex, capped_priority
+from orion.gpu_pool.priority_ceiling import TURN_CAPPABLE, TurnHoldIndex, capped_priority
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
@@ -285,6 +285,7 @@ class PoolRuntime:
                 if role in self.cfg.roles and size:
                     self._ctx_seen.setdefault(role, int(size))
         self._ctx_saved = dict(self._ctx_seen)
+        await self._rebuild_turn_holds()
         # Residents' quiet clocks start at boot (in memory only): nothing says what ran on a card
         # while the pool was down, so a warm-standby seat waits a full standby_after_idle_sec first.
         boot = self.now()
@@ -435,6 +436,9 @@ class PoolRuntime:
             request_id = req.request_id or uuid.uuid4().hex
             existing = await self.store.lease_by_request(request_id)
             if existing is not None:
+                if existing.get("kind") == "hold":
+                    # A run re-asking for its hold (e.g. after a pool restart) re-teaches the turn index.
+                    self._turn_holds.put(existing.get("turn_correlation_id"), existing.get("lease_id"))
                 return await self._reply_for(existing)
             if req.replay_payload is not None and \
                     len(json.dumps(req.replay_payload)) > self.replay_payload_max_bytes:
@@ -453,11 +457,27 @@ class PoolRuntime:
             await self._schedule_and_apply()
             return await self._reply_for(await self.store.lease(lease_id))
 
+    async def _rebuild_turn_holds(self) -> None:
+        """Boot: re-learn which turns run under which holds from the live leases (#4217), so a pool
+        restart does not let a held turn's next one-shot call run above its hold. Best effort."""
+        try:
+            rows = await self.store.live_leases()
+        except Exception:  # noqa: BLE001 -- the index is an optimisation of a cap, never a boot blocker
+            logger.warning("gpu_pool_turn_index_rebuild_failed", exc_info=True)
+            return
+        for row in rows:
+            if row.get("kind") == "hold":
+                self._turn_holds.put(row.get("turn_correlation_id"), row.get("lease_id"))
+            elif row.get("hold_lease_id"):
+                self._turn_holds.put(row.get("turn_correlation_id"), row.get("hold_lease_id"))
+
     async def _turn_ceiling(self, lease_id: str, request: dict[str, Any]) -> str:
         """A one-shot call for a turn that runs under a live hold: never above that hold's priority
         (orion/gpu_pool/priority_ceiling.py). Today this is the finalize 5b judge leaving a gpu2-seat
         hold on route `judge`; any other call that leaves a hold for its turn gets the same cap."""
         requested = str(request.get("priority") or "system")
+        if requested not in TURN_CAPPABLE:
+            return requested   # never Juniper's turn, the senses, urgent work or Prime
         hold_id = self._turn_holds.get(request.get("turn_correlation_id"))
         if hold_id is None:
             return requested

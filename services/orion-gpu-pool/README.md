@@ -245,14 +245,15 @@ A durable run's hold carries the run's admission priority (reading, curiosity, c
 now admits:
 
 - a call attached to a hold (a child) at the lower of its route's priority and the hold's;
-- a one-shot call whose `turn_correlation_id` is a turn running under a live hold (one of the hold's
-  children carried it, or it is the hold's own id) at the lower of the two. This is the finalize judge
-  that leaves a gpu2-seat hold on route `judge`.
+- a one-shot `system` call whose `turn_correlation_id` is a turn running under a hold that is not
+  finished (granted, recalling, or re-queued; one of the hold's children carried the id, or it is the
+  hold's own id) at the lower of the two. This is the finalize judge that leaves a gpu2-seat hold on
+  route `judge`. Interactive, perception, urgent and starved calls are never lowered on this path.
 
 It only lowers. Juniper's turns, Prime and the senses take no hold and are untouched; system holds
 (session round-ups, the day letter, retro commentary) keep `system`. A capped call logs
-`gpu_pool_priority_capped ... why=child|turn`. The turn index is in memory: after a pool restart a
-turn that made no call since keeps its route's priority until its next child call.
+`gpu_pool_priority_capped ... why=child|turn`. The turn index is in memory; boot rebuilds it from live leases
+and a hold replay re-teaches it.
 Code: `orion/gpu_pool/priority_ceiling.py`, `app/runtime.py` (`attach`, `_turn_ceiling`). Gate:
 `tests/test_priority_ceiling_runtime.py` (every route x every hold priority).
 

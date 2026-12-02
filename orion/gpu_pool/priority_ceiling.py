@@ -15,9 +15,10 @@ priority, so 7 days to 12-02 showed ~17,000 GPU-minutes of background turns labe
 
 The rule, applied by the pool at admission (services/orion-gpu-pool/app/runtime.py):
 - a child runs at the lower of its route's priority and its hold's priority;
-- a one-shot call whose `turn_correlation_id` is a turn the pool has seen running under a live
-  hold (one of the hold's children carried it, or it is the hold's own) runs at the lower of its
-  route's priority and that hold's priority.
+- a one-shot `system` call whose `turn_correlation_id` is a turn the pool has seen running under
+  a hold that is not finished (one of the hold's children carried it, or it is the hold's own) runs
+  at the lower of `system` and that hold's priority. Higher priorities are never touched on this
+  path (TURN_CAPPABLE).
 
 It only ever lowers. Juniper's turns, Prime, perception and the senses take no hold and share no
 turn id with one, so they are untouched. A system hold (session round-up, Orion's day letter, retro
@@ -27,6 +28,12 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from typing import Optional, Sequence
+
+# The only priority a call that LEAVES its hold can lose (the turn path). Juniper's turn (interactive),
+# the senses (perception), urgent work and Prime (starved) are never lowered by a turn-id match, even
+# if some caller reused a held run's correlation id for one of them (code review, 2026-12-02). A child
+# (attached to the hold) is always capped: it is the run's own work by construction.
+TURN_CAPPABLE = frozenset({"system"})
 
 # Turns remembered per pool process. A turn makes tens of calls over minutes; 4096 turns is days of
 # held work. Lost on a pool restart: a judge call of a turn that started before the restart and made

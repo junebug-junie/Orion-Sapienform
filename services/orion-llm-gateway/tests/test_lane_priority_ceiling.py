@@ -36,12 +36,22 @@ def _plan(route, **options):
                                   options=options, trace_id="c"))
 
 
-@pytest.mark.parametrize("lane", sorted(VALID_LLM_LANES))
+@pytest.mark.parametrize("lane", ["background", "chat"])
 @pytest.mark.parametrize("route", sorted(CFG.routes))
-def test_no_lane_moves_a_named_route_to_a_higher_priority(route, lane):
+def test_background_and_chat_lanes_never_raise_a_named_route(route, lane):
     plan = _plan(route, llm_lane=lane)
     assert plan.error is None, plan.error
     assert P.index(plan.priority) >= P.index(CFG.routes[route].priority), (route, lane, plan.route)
+
+
+@pytest.mark.parametrize("lane", ["agent", "spark"])
+@pytest.mark.parametrize("route", sorted(CFG.routes))
+def test_agent_and_spark_lanes_keep_their_class_and_log_a_raise(route, lane, caplog):
+    # Not changed on purpose: moving these would also move the call to a smaller model (review 12-02).
+    plan = _plan(route, llm_lane=lane)
+    assert plan.error is None, plan.error
+    raised = P.index(plan.priority) < P.index(CFG.routes[route].priority)
+    assert raised == any("llm_gateway_lane_route_raised_priority" in r.message for r in caplog.records)
 
 
 @pytest.mark.parametrize("route", ["metacog_background", "quick_background"])

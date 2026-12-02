@@ -8,6 +8,14 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
 
 from __future__ import annotations
 
+from orion.schemas.temporal_self import SEED_CITE_MARK, sql_not_seed_cite
+
+# A seed cite code wrote (citing_ref "...|seed:<ref>", reverie #4090) is not a reader's use: the metric, the
+# cites-made count and the reads split leave it out and show it on its own line (VIA_SEED_SQL). Arc cites
+# (#4097, "|arc:") stay IN the rate, as #4097 decided; whether both code-expanded kinds should follow one rule is
+# #4186. (Prime hunger and output_used exclude both: orion/schemas/temporal_self.py sql_model_cite.)
+_MODEL_CITE = sql_not_seed_cite("u.citing_ref")
+
 # Experiences recorded in the window (by when they happened), per source kind.
 RATE_KINDS_SQL = """
 SELECT source_kind, count(*) AS n FROM temporal_self_event
@@ -15,16 +23,24 @@ WHERE occurred_at >= %(lo)s AND occurred_at < %(hi)s GROUP BY source_kind
 """
 # Valid uses of those experiences made within 24 h of when they could first be read (ended_at, else
 # occurred_at; experience_use holds only valid cites).
-RATE_USES_SQL = """
+RATE_USES_SQL = f"""
 SELECT DISTINCT u.event_id, e.source_kind, u.citing_organ
 FROM experience_use u JOIN temporal_self_event e ON e.event_id = u.event_id
-WHERE e.occurred_at >= %(lo)s AND e.occurred_at < %(hi)s
+WHERE e.occurred_at >= %(lo)s AND e.occurred_at < %(hi)s AND {_MODEL_CITE}
   AND u.cited_at < COALESCE((e.payload_json->>'ended_at')::timestamptz, e.occurred_at) + interval '24 hours'
 """
 # Valid cites each organ made in the window.
-RATE_CITES_MADE_SQL = """
-SELECT citing_organ, count(*) AS n FROM experience_use
-WHERE cited_at >= %(lo)s AND cited_at < %(hi)s GROUP BY citing_organ
+RATE_CITES_MADE_SQL = f"""
+SELECT u.citing_organ, count(*) AS n FROM experience_use u
+WHERE u.cited_at >= %(lo)s AND u.cited_at < %(hi)s AND {_MODEL_CITE} GROUP BY u.citing_organ
+"""
+# Cites code wrote via a seed ref (reverie, #4090), per citing organ: shown beside the metric, never in it.
+VIA_SEED_SQL = f"""
+SELECT u.citing_organ, count(*) AS uses,
+  count(DISTINCT split_part(u.citing_ref, '{SEED_CITE_MARK}', 1)) AS runs
+FROM experience_use u
+WHERE u.cited_at >= %(lo)s AND u.cited_at < %(hi)s AND position('{SEED_CITE_MARK}' IN u.citing_ref) > 0
+GROUP BY u.citing_organ
 """
 # Integration patch 7d: uses that came through an arc cite (the stance of any turn, POST /temporal-self/arcs/use; citing_ref
 # "<decision ref>|arc:<id>"). Shown as its own line so one arc cite reads as one decision, not up to 12 uses.
@@ -77,12 +93,15 @@ GROUP BY 1, 2, 3
 # (deployed 2026-11-24) read as not closed, so the first day's reports overstate that column.
 # A read that showed nothing (zero items) has nothing to cite: it is neither "cited nothing" nor "never closed", and
 # counts only as reads_empty (#4191: dream.carry leaves an empty read open on purpose, the day dream closes its own).
-NOW_READS_SQL = """
+# A read whose only uses are code-written seed cites (#4090) counts as "cited nothing": its reader's model cited none.
+NOW_READS_SQL = f"""
 SELECT s.reader_organ, count(*) AS reads,
   count(*) FILTER (WHERE s.closed_at IS NOT NULL AND COALESCE(cardinality(s.event_ids), 0) > 0
-                     AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_no_cite,
+                     AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id
+                                     AND {_MODEL_CITE})) AS reads_no_cite,
   count(*) FILTER (WHERE s.closed_at IS NULL AND COALESCE(cardinality(s.event_ids), 0) > 0
-                     AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id)) AS reads_unclosed,
+                     AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.shown_id = s.shown_id
+                                     AND {_MODEL_CITE})) AS reads_unclosed,
   count(*) FILTER (WHERE COALESCE(cardinality(s.event_ids), 0) = 0) AS reads_empty
 FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
   AND COALESCE(s.reader_run_ref, '') NOT LIKE 'thought_decision:%%'

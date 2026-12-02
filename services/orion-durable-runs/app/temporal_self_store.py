@@ -25,6 +25,7 @@ from orion.schemas.temporal_self import (
     TemporalSelfEventV1,
     TemporalSelfFrameV1,
     TemporalSelfStateV1,
+    sql_model_cite,
 )
 from orion.temporal_self.arcs import AVAILABLE_AT_KINDS
 from orion.integration.coverage import RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
@@ -394,10 +395,11 @@ SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_j
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
   AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
-  -- A stance's arc cite (integration patch 7d, citing_ref '...|arc:<id>') credits every event behind the arc, not
-  -- this surprise in particular: it does not count as attending to it here (#4120).
+  -- Code-expanded cites do not count as attending to this surprise: a stance's arc cite (integration patch 7d,
+  -- citing_ref '...|arc:<id>') credits every event behind the arc (#4120), and a reverie seed cite ('...|seed:<ref>',
+  -- #4090) was written by code. Both marks: orion/schemas/temporal_self.py CODE_CITE_MARKS.
   AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id
-                  AND position('|arc:' IN u.citing_ref) = 0)
+                  AND {sql_model_cite("u.citing_ref")})
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
 LIMIT %(scan)s
 """

@@ -221,7 +221,10 @@ services:
       - SCHEMA_GRAPH_COMPRESSION_REGION_MATERIALIZED_V1=${SCHEMA_GRAPH_COMPRESSION_REGION_MATERIALIZED_V1}
       - MESSAGE_KIND_GRAPH_COMPRESSION_REGION_MATERIALIZED=${MESSAGE_KIND_GRAPH_COMPRESSION_REGION_MATERIALIZED}
     volumes:
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-recall/app:/app/app
+      # Read-only (2026-12-02, #4149): recall only reads its code. A writable code bind makes
+      # Orion's Docker door refuse every exec into recall, because a turn inside it could
+      # change code the host runs.
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-recall/app:/app/app:ro
     ports:
       - "${PORT}:${PORT}"
     healthcheck:

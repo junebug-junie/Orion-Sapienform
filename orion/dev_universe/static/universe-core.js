@@ -77,7 +77,7 @@
 
     for (const o of snap.overlaps || []) {
       if (byId.has('session:' + o.a) && byId.has('session:' + o.b)) {
-        edges.push({ a: 'session:' + o.a, b: 'session:' + o.b, kind: 'overlap', score: o.score, files: o.shared_files });
+        edges.push({ a: 'session:' + o.a, b: 'session:' + o.b, kind: 'overlap', score: o.score, shared: o.shared_count, files: o.shared_files });
       }
     }
     return { nodes, edges, byId };
@@ -107,6 +107,16 @@
   }
 
   // Only GitHub links become clickable; anything else is shown as text.
+  // "2 shared files, Jaccard 0.20": the number behind a red thread's brightness. On
+  // athena's 2026-12-02 snapshot, pairs sharing one file were no more common than with
+  // files shuffled between sessions (18 seen, 23 expected); pairs sharing two or more were
+  // not chance (5 seen, 0.9 expected). See evals/run_snapshot_eval.py overlap_baseline.
+  function overlapLabel(e) {
+    const n = e.shared ?? (e.files || []).length;
+    const j = typeof e.score === 'number' ? e.score.toFixed(2) : '?';
+    return n + ' shared file' + (n === 1 ? '' : 's') + ', Jaccard ' + j;
+  }
+
   function safeUrl(url) {
     return typeof url === 'string' && url.startsWith('https://github.com/') ? url : null;
   }
@@ -212,7 +222,7 @@
     return Math.round(m / 1440) + ' d ago';
   }
 
-  const api = { mergeLive, hash32, ageFraction, galaxyCenter, layout, homeGalaxy, pruneDocked, safeUrl, positionAt, search, contextBundle, ago, KINDS, ORBIT };
+  const api = { mergeLive, hash32, ageFraction, galaxyCenter, layout, homeGalaxy, pruneDocked, safeUrl, overlapLabel, positionAt, search, contextBundle, ago, KINDS, ORBIT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.UniverseCore = api;
 })(typeof self !== 'undefined' ? self : this);

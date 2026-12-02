@@ -279,7 +279,7 @@ function select(id) {
     if (n.kind === 'issue') h += '<p class="k">Filed by the session(s) below: a parked finding.</p>';
   }
   const overl = state.model.edges.filter((e) => e.kind === 'overlap' && (e.a === id || e.b === id));
-  if (overl.length) h += '<p class="k">Overlaps with other galaxies (same files edited)</p><ul>' + overl.map((e) => { const other = e.a === id ? e.b : e.a; return '<li><a href="#" data-go="' + esc(other) + '">' + esc(objects.get(other).node.label) + '</a> <span class="k">' + esc((e.files || []).slice(0, 4).join(', ')) + '</span></li>'; }).join('') + '</ul>';
+  if (overl.length) h += '<p class="k">Overlaps with other galaxies (same files edited). One shared file is common by chance; two or more is a real collision.</p><ul>' + overl.map((e) => { const other = e.a === id ? e.b : e.a; return '<li><a href="#" data-go="' + esc(other) + '">' + esc(objects.get(other).node.label) + '</a> <span class="k">' + esc(U.overlapLabel(e)) + ' · ' + esc((e.files || []).slice(0, 4).join(', ')) + '</span></li>'; }).join('') + '</ul>';
   if (touching.length && n.kind !== 'galaxy') h += '<p class="k">Linked</p>' + linkList([...new Set(touching)].filter((t) => t !== 'prime').slice(0, 60));
   h += '<p><button id="dockBtn">' + (state.docked.includes(id) ? 'Undock' : 'Dock') + '</button></p>';
   panel.innerHTML = h; panel.style.display = 'block';

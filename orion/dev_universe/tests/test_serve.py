@@ -7,6 +7,7 @@ import json
 import os
 import socket
 import stat
+import re
 import time
 
 import aiohttp
@@ -15,6 +16,8 @@ from aiohttp.test_utils import TestClient, TestServer
 from orion.dev_universe import serve
 
 KEY = "k" * 40
+# A script, stylesheet or module fetched from another origin (a plain link to GitHub is fine).
+REMOTE_LOAD = re.compile(r"""(<script[^>]*\ssrc|<link[^>]*\shref|\bimport\b[^;'"]*|\bimport\s*\()\s*=?\s*['"](https?:)?//""", re.I)
 
 
 def _free_port() -> int:
@@ -161,11 +164,6 @@ def test_vendored_scripts_are_served_and_others_are_not(tmp_path):
     _run(_app(tmp_path), fn)
 
 
-def test_no_page_loads_third_party_script():
-    for name in ("universe.html", "universe.js", "terminal.html", "terminal.js"):
-        assert "cdn." not in (serve.STATIC_DIR / name).read_text(), name
-
-
 def test_key_file_is_private_and_stable(tmp_path):
     k1 = serve.load_or_create_key(tmp_path)
     k2 = serve.load_or_create_key(tmp_path)
@@ -182,3 +180,55 @@ def test_hostname_parsing():
     assert serve._hostname("http://100.92.216.81:8790") == "100.92.216.81"
     assert serve._hostname("[::1]:8790") == "::1"
     assert serve._hostname(None) == ""
+
+
+def test_key_file_rotates_without_restart(tmp_path):
+    keys = serve.KeyFile(tmp_path)
+    k1 = keys.current()
+    assert keys.current() == k1  # unchanged file: same key, no rewrite
+    (tmp_path / "key").unlink()
+    k2 = keys.current()
+    assert k2 != k1 and len(k2) >= 32 and (tmp_path / "key").read_text().strip() == k2
+
+
+def test_deleting_the_key_unpairs_browsers_and_closes_open_terminals(tmp_path, monkeypatch):
+    """Revoking is real: no restart, an already-attached terminal is cut too."""
+    monkeypatch.setattr(serve, "KEY_WATCH_SECONDS", 0.05)
+    keys = serve.KeyFile(tmp_path / "state")
+    old = keys.current()
+
+    async def held_bridge(name, send, receive, rows, cols):
+        await send(b"attached")
+        async for _ in receive():
+            pass  # keeps the session attached until the websocket closes
+        return 0
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    app = serve.make_app(snapshots=snaps, lives=lives, key=keys.current, allowed_hosts={"127.0.0.1"},
+                         allowed_origins={ORIGIN}, tmux_exists=lambda n: True, bridge=held_bridge)
+
+    async def fn(c):
+        await c.get(f"/pair?key={old}", allow_redirects=False)
+        token = serve.term_token(old, "cc-a")
+        ws = await c.ws_connect(f"/term/ws?s=cc-a&t={token}", headers={"Origin": ORIGIN})
+        assert (await ws.receive_bytes()) == b"attached"
+        (tmp_path / "state" / "key").unlink()
+        msg = await asyncio.wait_for(ws.receive(), timeout=5)
+        assert msg.type in (aiohttp.WSMsgType.CLOSE, aiohttp.WSMsgType.CLOSED), msg
+        assert ws.close_code == 4001
+        assert (await (await c.get("/live.json")).json())["paired"] is False
+        assert (await c.get("/term?s=cc-a")).status == 403
+        assert keys.current() != old
+    _run(app, fn)
+
+
+def test_no_page_loads_third_party_script_from_any_own_file():
+    """Every non-vendored file the server serves, not a fixed list: a new page cannot
+    quietly add a CDN script to the origin the terminal shares."""
+    own = [n for n in serve.STATIC_FILES if not n.startswith("vendor/")]
+    assert "terminal.js" in own and "universe.html" in own
+    for name in own + ["terminal.html"]:
+        text = (serve.STATIC_DIR / name).read_text()
+        assert "cdn." not in text, name
+        assert not REMOTE_LOAD.search(text), (name, REMOTE_LOAD.search(text).group(0))

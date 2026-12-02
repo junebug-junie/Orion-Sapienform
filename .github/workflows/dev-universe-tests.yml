@@ -4,7 +4,7 @@ on:
   pull_request:
     paths:
       - "orion/dev_universe/**"
-      - "orion/dev_economics/claude_code_ingest.py"
+      - "orion/dev_economics/**"
       - "scripts/claude_tmux.bash"
       - "scripts/claude_tmux.conf"
       - "scripts/install_claude_tmux.sh"
@@ -13,7 +13,7 @@ on:
     branches: [main]
     paths:
       - "orion/dev_universe/**"
-      - "orion/dev_economics/claude_code_ingest.py"
+      - "orion/dev_economics/**"
       - "scripts/claude_tmux.bash"
       - "scripts/claude_tmux.conf"
       - "scripts/install_claude_tmux.sh"
@@ -34,5 +34,7 @@ jobs:
           command -v tmux || (sudo apt-get update && sudo apt-get install -y tmux)
       - name: Snapshot builder and server tests
         run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dev_universe/tests
+      - name: Transcript filter tests (shared with Orion's cost and affect readings)
+        run: PYTHONPATH=. python -m pytest -q -p no:cacheprovider orion/dev_economics/tests
       - name: Layout, search and docking tests (node:test)
         run: node --test orion/dev_universe/static/universe-core.test.js

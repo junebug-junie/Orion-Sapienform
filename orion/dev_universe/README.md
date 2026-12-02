@@ -20,7 +20,7 @@ It must run on the host. It reads `~/.claude/projects/*Orion-Sapienform*/*.jsonl
 - **Claude Prime**: the gold node in the centre. It does not run yet. It shows the repo-wide counts it will own: open issues, issues waiting on Juniper, and open PRs.
 - **Galaxy**: one session, or a chain of sessions joined by compaction or a fork. The galaxy's distance from Prime grows with how long ago it was last active.
 - **Bodies orbiting a galaxy**: worktrees it worked in (green), PRs it linked (violet), specs it edited (blue), and issues it filed (orange). The issues are its parked findings.
-- **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files.
+- **Gold threads**: a body shared by two galaxies. **Red threads**: two sessions in different galaxies that edited the same files. The panel shows how many files they share and the Jaccard value behind the brightness. One shared file is common by chance; `run_snapshot_eval.py` prints the shuffled baseline.
 
 Controls: drag to orbit, scroll to zoom, and W/A/S/D/Q/E to fly (Shift for speed). Click a node to fly to it and open its panel. **Dock** adds the node to the tray. **Copy context for Claude** copies pointers you can paste into any session: transcript paths, PR and issue numbers, spec paths. **Board** flattens the map into a top-down view.
 
@@ -36,7 +36,7 @@ A session started with plain `claude` on athena now runs inside its own tmux ser
 - Sessions started before this change are live, but they cannot be opened. Their terminal is a window on another machine.
 - Claude Code background sessions (`claude --bg`) are listed but not opened.
 
-**Key.** The terminal is a real shell into a Claude session, so it is locked. Pair a browser once with `/pair?key=<key>`. The key is in `~/.orion/dev-universe/key` (mode 600), and deleting that file rotates it. Every request must carry an allowed Host header. The terminal websocket also needs the exact Origin (scheme, host and port) and a 10-minute token that only the `/term` page carries. Only `cc-*` tmux servers can be attached, and their tmux prefix key is off, so a browser cannot open a plain shell through tmux. Third-party scripts are vendored in `static/vendor/`; nothing loads from a CDN.
+**Key.** The terminal is a real shell into a Claude session, so it is locked. Pair a browser once with `/pair?key=<key>`. The key is in `~/.orion/dev-universe/key` (mode 600). Deleting that file rotates the key while the server runs: every browser must pair again, and every open terminal closes within 2 seconds. Two browsers can attach the same session at once, as with two tmux windows; the panel shows "also open in N other window(s)". Never mount this folder into a container: it holds the key. Every request must carry an allowed Host header. The terminal websocket also needs the exact Origin (scheme, host and port) and a 10-minute token that only the `/term` page carries. Only `cc-*` tmux servers can be attached, and their tmux prefix key is off, so a browser cannot open a plain shell through tmux. Third-party scripts are vendored in `static/vendor/`; nothing loads from a CDN.
 
 Live state comes from `claude agents --json`, joined to tmux panes by process id (`live.py`).
 

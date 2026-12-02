@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import subprocess
+import tempfile
 import uuid
 
 import pytest
@@ -13,6 +14,17 @@ import pytest
 from orion.dev_universe import terminal
 
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
+
+
+@pytest.fixture(autouse=True)
+def private_tmux_dir(monkeypatch):
+    """Test tmux servers get their own socket folder. In the real one (/tmp/tmux-<uid>)
+    they left dead cc-test-* sockets that the map and the SSH login check then scan.
+    A short /tmp path, because a tmux socket path must fit in about 100 bytes."""
+    d = tempfile.mkdtemp(prefix="du-tmux-", dir="/tmp")
+    monkeypatch.setenv("TMUX_TMPDIR", d)
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
 
 
 def test_bridge_round_trip_and_detach_keeps_session():

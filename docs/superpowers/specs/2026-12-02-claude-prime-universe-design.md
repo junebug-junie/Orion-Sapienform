@@ -44,7 +44,7 @@ What exists, checked on 2026-12-02:
 | Issue body ("parked finding") | Issue URLs in the result of a tool call that ran `gh issue create`. A REPL script run in the background answers `(dispatched #N)`, so its URL is matched in the later `repl-eval` event for N. | same |
 | Spec body | Edited files under `docs/superpowers/specs/`. | same |
 | Gold thread | One body shared by two galaxies. | `universe-core.layout` |
-| Red thread | Two sessions in different galaxies that edited the same files, including two unrelated sessions in one worktree. Brightness = Jaccard overlap (shared files / all files the two edited). | `snapshot.overlaps` |
+| Red thread | Two sessions in different galaxies that edited the same files, including two unrelated sessions in one worktree. Brightness = Jaccard overlap (shared files / all files the two edited). The panel shows the shared-file count and the Jaccard value. One shared file is chance level (2026-12-02: 20 seen, 24.8 with files shuffled between sessions); two or more is not (5 seen, 1.2 shuffled, p = 0.004). `run_snapshot_eval.py` reports this baseline on every run. A one-file thread still matters as a merge-collision warning; it is not evidence that the two sessions do related work. | `snapshot.overlaps` |
 | Prime | Not running. Holds the repo-wide counts it will own. | `build_snapshot` |
 | Dock tray | Pointers (transcript paths, PR and issue numbers, spec paths) you can paste into any session today, or into Prime later. | `universe-core.contextBundle` |
 
@@ -92,7 +92,10 @@ Claude Code has no built-in full-fidelity handoff (checked 2026-12-02). `/compac
 
 ### Orion
 
-- **v1, read-only.** Orion reads the snapshot and handoff pages through `orion dig` (a new read-only verb). Any summary or embedding Orion makes of them runs on local models only, per Juniper's rule against outside models for Orion's memory and judging. When this lands it must pass the integration gate: register in `config/integration/organs.yaml`, or write an exemption with a reason.
+- **v1, read-only.** Orion reads the snapshot and handoff pages through `orion dig` (a new read-only verb). Any summary or embedding Orion makes of them runs on local models only, per Juniper's rule against outside models for Orion's memory and judging. Rules for that patch (Orion's review of #4192):
+  - **Transport: HTTP GET of `/snapshot.json` from the map server**, once Patch 1 runs it as a systemd unit (it is not running today, so a fetch from Orion's container fails). Never bind-mount `~/.orion/dev-universe` into a container: that folder also holds the pairing `key`, and the key opens a shell into any Claude session. If a file mount is ever needed, the server writes an export folder that holds no key.
+  - **Registration: the same PR registers `dev_universe` in `config/integration/organs.yaml`**, or writes an exemption with a reason and a named owner. `scripts/check_integration_seam.py` cannot see a host-local JSON store, so the reviewer checks this by hand.
+  - **Prime counts are not Prime's work.** `snapshot.prime` holds GitHub counts taken by the snapshot builder; `status: not_running` means no agent produced them. Any reader must treat Prime-attributed content as absent unless `status == "running"`. The patch ships a test that fails if a reader cites `snapshot.prime` as Prime's output while the status is `not_running`.
 - **Later, an actor.** Orion as a node that docks, parks tangents, and asks the control plane to spawn sessions. This changes Orion's autonomy, so it needs its own proposal under CLAUDE.md "Proposal mode". This doc does not authorize it.
 
 ### New Claude tools: use and skip
@@ -140,7 +143,7 @@ prs: [4170]
 ## Read first
 ```
 
-Control plane (host daemon on athena, reachable over Tailscale, Hub proxies it):
+Control plane (host daemon on athena, reachable over Tailscale, Hub proxies it; the browser terminal is not part of it and is never proxied):
 
 - `GET /sessions`: the snapshot plus live state (running, idle, waiting).
 - `POST /sessions` `{prompt, worktree?, from_node?}`: spawn a worker linked to the node it came from.
@@ -157,7 +160,7 @@ Shipped here: `orion/dev_universe/{snapshot.py,serve.py,static/*,tests/*,evals/*
 Next patches:
 
 - Control plane: a new host daemon under `orion/dev_universe/control/` plus a systemd user unit. It is not a Docker service, because it must see `~/.claude` and drive the CLI.
-- Hub: a tab that frames the map and proxies the control plane (`services/orion-hub/scripts/`, `templates/index.html`).
+- Hub: a tab that frames the map and proxies the control plane (`services/orion-hub/scripts/`, `templates/index.html`). The control plane is the Patch 2 daemon; the terminal is never proxied (see Patch 1 rules).
 - Hooks: `.claude/settings.json` gets `SessionStart` and `SessionEnd` adapters next to the existing agent-board hooks.
 - Orion read: `orion/dig/` verb, `config/integration/organs.yaml`.
 
@@ -189,6 +192,12 @@ v1 (Patches 1 to 4):
 ## Recommended next patch
 
 **Patch 1: live map in Hub, still read-only.** Run the server as a systemd user unit on athena. Add a Hub tab that frames it. Add `SessionStart` and `SessionEnd` hooks so new sessions appear without waiting for the snapshot to age out.
+
+Terminal rules for Patch 1 (Orion's review of #4192):
+
+- Hub frames the map page in an iframe. The iframe keeps the map server's own origin (`http://100.92.216.81:8790`), so the terminal's exact-Origin check still holds.
+- Hub never proxies `/term`, `/term/ws` or `/pair`, and Hub's origin is never added to the terminal's allowed origins. Hub pages load scripts from CDNs (`inner-sky.js` imports three.js from jsdelivr; templates load cdn.tailwindcss.com and cdnjs), so any route Hub serves is reachable by third-party code. **Open this session** keeps opening a new tab on the map server's origin. `/term` already sends `frame-ancestors 'none'`, so it cannot be framed.
+- The vendoring rule covers the map server's own pages only (`test_no_page_loads_third_party_script_from_any_own_file`). It does not need to extend to Hub as long as the two rules above hold. Patch 1 adds a test that Hub has no route proxying `/term`.
 
 Then:
 

@@ -7,7 +7,8 @@ Run on the host (it reads ~/.claude and drives tmux, which no container can):
 
 The map and snapshot are read-only. The terminal is a real shell into a Claude session,
 so it needs a key: pair a browser once with /pair?key=<key> (the key is in
-~/.orion/dev-universe/key and printed at start). Every request must carry an allowed
+~/.orion/dev-universe/key). Deleting that file unpairs every browser and closes every
+open terminal within seconds, without a restart. Every request must carry an allowed
 Host header, and the terminal websocket an allowed Origin, so a page on another site
 cannot reach it through DNS rebinding or a cross-site websocket.
 """
@@ -24,6 +25,7 @@ import secrets
 import threading
 import time
 from pathlib import Path
+from typing import Callable
 from urllib.parse import urlparse
 
 from aiohttp import WSMsgType, web
@@ -51,6 +53,8 @@ COOKIE = "du_key"
 # A forced rebuild runs gh and re-reads transcripts; one per this many seconds is plenty.
 MIN_REFRESH_SECONDS = 15.0
 LIVE_TTL_SECONDS = 3.0
+# How often an open terminal checks that the pairing key has not been rotated.
+KEY_WATCH_SECONDS = 2.0
 
 
 class SnapshotCache:
@@ -101,6 +105,35 @@ def load_or_create_key(state_dir: Path) -> str:
     return key
 
 
+class KeyFile:
+    """The pairing key, re-read whenever the key file changes.
+
+    Deleting (or replacing) ~/.orion/dev-universe/key rotates the key while the server
+    runs: the next request makes a new key, every paired browser must pair again, and
+    every open terminal closes within KEY_WATCH_SECONDS. No restart is needed."""
+
+    def __init__(self, state_dir: Path):
+        self.state_dir = state_dir
+        self.lock = threading.Lock()
+        self._sig: tuple | None = None
+        self._key = ""
+
+    def _stat(self) -> tuple | None:
+        try:
+            st = (self.state_dir / "key").stat()
+        except FileNotFoundError:
+            return None
+        return (st.st_ino, st.st_mtime_ns, st.st_size)
+
+    def current(self) -> str:
+        with self.lock:
+            sig = self._stat()
+            if sig is None or sig != self._sig:
+                self._key = load_or_create_key(self.state_dir)
+                self._sig = self._stat()
+            return self._key
+
+
 def _hostname(value: str | None) -> str:
     if not value:
         return ""
@@ -126,17 +159,19 @@ def check_term_token(key: str, name: str, token: str, now: float | None = None) 
     return hmac.compare_digest(sig.encode(), want.encode())
 
 
-def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_hosts: set[str],
+def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[[], str], allowed_hosts: set[str],
              allowed_origins: set[str], tmux_exists=live_mod.tmux_exists,
              bridge=terminal_mod.bridge) -> web.Application:
     """allowed_origins: exact scheme://host:port values. A page on another port of the same
-    host is same-site to the browser and gets the cookie, so the port must match too."""
+    host is same-site to the browser and gets the cookie, so the port must match too.
+    key: the pairing key, or a callable that returns the current one (KeyFile.current)."""
+    key_of: Callable[[], str] = key if callable(key) else (lambda: key)
     allowed = {h.lower() for h in allowed_hosts}
     origins = {o.lower().rstrip("/") for o in allowed_origins}
 
-    def paired(request: web.Request) -> bool:
+    def paired(request: web.Request, key: str | None = None) -> bool:
         got = request.cookies.get(COOKIE, "")
-        return bool(got) and hmac.compare_digest(got.encode(), key.encode())
+        return bool(got) and hmac.compare_digest(got.encode(), (key or key_of()).encode())
 
     @web.middleware
     async def host_guard(request: web.Request, handler):
@@ -179,6 +214,7 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_ho
         return web.json_response({**value, "paired": paired(request)}, headers={"Cache-Control": "no-store"})
 
     async def pair(request):
+        key = key_of()
         if not hmac.compare_digest(request.query.get("key", "").encode(), key.encode()):
             return web.Response(status=403, text="wrong or missing key")
         resp = web.HTTPFound("/")
@@ -193,14 +229,15 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_ho
             raise web.HTTPNotFound()
         # The websocket also needs this per-page token. Another origin cannot read this page,
         # so holding the cookie alone is not enough to open a session.
-        html = (STATIC_DIR / "terminal.html").read_text().replace("{{TERM_TOKEN}}", term_token(key, name))
+        html = (STATIC_DIR / "terminal.html").read_text().replace("{{TERM_TOKEN}}", term_token(key_of(), name))
         csp = ("default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                f"connect-src 'self' ws://{request.host}; img-src 'self' data:; frame-ancestors 'none'")
         return web.Response(text=html, content_type="text/html",
                             headers={"Cache-Control": "no-store", "Content-Security-Policy": csp})
 
     async def term_ws(request):
-        if not paired(request):
+        key = key_of()  # the key this terminal is attached under; rotating it closes the terminal
+        if not paired(request, key):
             return web.Response(status=403, text="not paired")
         if (request.headers.get("Origin") or "").lower().rstrip("/") not in origins:
             return web.Response(status=403, text="origin not allowed")
@@ -227,9 +264,18 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str, allowed_ho
             if not ws.closed:
                 await ws.send_bytes(data)
 
+        async def watch_key():
+            while not ws.closed:
+                await asyncio.sleep(KEY_WATCH_SECONDS)
+                if not hmac.compare_digest(key_of().encode(), key.encode()):
+                    await ws.close(code=4001, message=b"pairing key rotated")
+                    return
+
+        watcher = asyncio.create_task(watch_key())
         try:
             await bridge(name, send, receive, rows=rows, cols=cols)
         finally:
+            watcher.cancel()
             if not ws.closed:
                 await ws.close(message=b"session detached")
         return ws
@@ -255,9 +301,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-host", action="append", default=[],
                     help="extra Host header name to accept, e.g. athena (repeatable)")
     args = ap.parse_args(argv)
-    key = load_or_create_key(args.state_dir)
+    keys = KeyFile(args.state_dir)
+    keys.current()  # make the key file now, so the pairing hint below points at a real file
     hosts = {args.host, "127.0.0.1", "localhost", *args.allow_host}
-    app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days), lives=LiveCache(), key=key,
+    app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days), lives=LiveCache(), key=keys.current,
                    allowed_hosts=hosts, allowed_origins={f"http://{h}:{args.port}" for h in hosts})
     print(f"Claude universe on http://{args.host}:{args.port}/  (pair a browser once: "
           f"http://{args.host}:{args.port}/pair?key=<contents of {args.state_dir / 'key'}>)", flush=True)

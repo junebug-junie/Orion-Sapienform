@@ -119,3 +119,13 @@ test('mergeLive indexes live sessions and reports ones the map has not drawn yet
   assert.deepEqual(r.unknown, ['new']);
   assert.deepEqual(U.mergeLive(m, null).unknown, []);
 });
+
+test('an overlap thread names its shared-file count and Jaccard value', () => {
+  const m = U.layout(snap);
+  const e = m.edges.find((x) => x.kind === 'overlap');
+  assert.equal(e.shared, undefined); // an older snapshot without shared_count falls back to the file list
+  assert.equal(U.overlapLabel(e), '1 shared file, Jaccard 0.50');
+  assert.equal(U.overlapLabel({ shared: 3, score: 0.2, files: ['x'] }), '3 shared files, Jaccard 0.20');
+  const withCount = U.layout({ ...snap, overlaps: [{ ...snap.overlaps[0], shared_count: 2 }] });
+  assert.equal(withCount.edges.find((x) => x.kind === 'overlap').shared, 2);
+});

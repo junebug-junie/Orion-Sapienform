@@ -2,11 +2,12 @@
 
 ## Summary
 
-- An overdue round's threads go back to held at once, but its run can still hold a GPU seat until durable-runs sees the cancel (next lease heartbeat, about 15 s) or for ever if the cancel call failed. Hub now keeps counting that seat (`_draining`) until the run is final, so it never starts a round past `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` while the old run still holds a seat. Runs that hold no seat (waiting, paused, between attempts) are not drained. Cap: 1 h.
+- An overdue round's threads go back to held at once, but its run can still hold a GPU seat until durable-runs sees the cancel (next lease heartbeat, about 15 s) or for ever if the cancel call failed. Hub now keeps counting that seat (`_draining`) until a read right after a cancel shows the run final, so it never starts a round past `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` while the old run holds (or can still be granted) a seat. A run durable-runs cannot find (404) is not taken as final. Cap: 1 h.
 - A GitHub read that fails at round time is now said in the prompt: the old diff stays, with a Hub line on top naming the failure (per-PR error, empty head, empty diff, reader not ready, whole refresh failed). The prompt also tells Orion to say which gh read failed in its own turn and not to ask about code it could not read.
 - The first failed durable-runs call is logged with its error (`session_roundup_durable_unreachable err=...`). After the deploy, Hub logged `durable_back` twice with no cause on record.
-- The draft gate's 24 h no-answer wait pauses during a durable-runs outage: it does not end while Hub reports one, and the last outage that ended is added to the wait (Hub `status()` gains `durable_last_outage`).
-- Dated pre-change baseline for #4142/#4133: `docs/superpowers/evidence/2026-12-02-roundup-parallel-baseline/README.md`.
+- The draft gate's 24 h no-answer wait pauses during a durable-runs outage: it does not end while Hub reports one, and every outage that ended in Hub's last 7 days is added to the wait (Hub `status()` gains `durable_outages` and `durable_last_outage`).
+- Hub's own diff cut ends with "Full diff: `gh pr diff N`. Read the part not shown here with it before asking about that code" (`core.diff_rest_note`), in the stored cut and in the prompt-budget cut.
+- Dated pre-change baseline for #4142/#4133: `docs/superpowers/evidence/2026-12-02-roundup-parallel-baseline/README.md`, with the gpu_pool_events range exported hourly (the table is pruned at 30 days).
 
 ## Outcome moved
 
@@ -72,8 +73,8 @@ Not run (task rule: no deploy, no restart). Live evidence gathered read-only: se
 ## Review findings fixed
 
 - Finding: the drain held a round slot for runs that hold no seat (paused, waiting_resource, queued).
-  - Fix: `_SEATLESS_RUN_STATUSES` are never drained, and a draining run that moves into one is dropped.
-  - Evidence: `test_an_overdue_run_that_holds_no_seat_or_ends_on_cancel_is_not_drained`.
+  - Fix (first pass): seatless runs were not drained. Replaced in Orion's round 1 (Q1): a run whose cancel failed can be granted a seat later, so only a confirmed final status ends the drain.
+  - Evidence: `test_an_overdue_run_whose_cancel_lands_is_not_drained`, `test_a_seatless_run_whose_cancel_failed_stays_counted_until_a_cancel_lands`.
 - Finding: the draft gate opened the moment an outage ended.
   - Fix: Hub exposes `durable_last_outage`; the gate adds its overlap with the wait.
   - Evidence: `test_an_outage_that_just_ended_extends_the_wait_by_its_length`.
@@ -87,6 +88,17 @@ Not run (task rule: no deploy, no restart). Live evidence gathered read-only: se
   - Evidence: tests above.
 - Finding (not fixed, documented): `_draining` is per process; a Hub restart forgets it (the run's own deadline and durable-runs' cancel still end it).
 
+## Orion review round 1 on this PR (thread 2fb0b0f6ed31)
+
+- Q1 seatless escape: removed. The overdue path drains unless a read right after the cancel shows the run final; a draining run is dropped only when final (an accepted cancel shows `cancelled` at once, admission_runtime.control). Tests: `test_a_seatless_run_whose_cancel_failed_stays_counted_until_a_cancel_lands`, `test_an_overdue_run_whose_cancel_lands_is_not_drained`.
+- Q2 not-found: durable_admission_runs rows are never deleted (no delete path; oldest row 2026-09-14), so a 404 is an anomaly. It stays counted until the cap (`session_roundup_drain_run_missing`). Tests: `test_a_draining_run_durable_runs_cannot_find_stays_counted_until_the_cap`, `test_an_overdue_run_missing_right_after_its_cancel_is_drained`.
+- Q3: no live drain evidence yet, because the code is not deployed and no round went overdue in 96 h. Plan in #4202.
+- Q4: every ended outage (7 days, 200 max) is kept and summed by the gate. Restart persistence: #4264.
+- Q5: `core.diff_rest_note`; tests in `test_a_code_diff_is_kept_cut_with_the_gh_command_and_shown_as_a_diff` and `test_the_round_prompt_cut_names_the_diff_files_it_drops`.
+- Q6: measurement plans on #4142 and #4133.
+- Q7: hourly export `gpu_pool_hourly_2026-11-25_to_2026-12-02T0851Z.csv`; the README's "no prune job" was wrong (sql-writer, 30 days).
+- Code review (two subagent passes): nothing material. Fixed minors: a re-cancel that lands frees the slot in the same tick; `status()` filters aged outages; the keep window is 7 days so it outlasts any wait setting in use.
+
 ## Restart required
 
 ```bash
@@ -99,9 +111,11 @@ The draft gate is a host hook: no restart.
 ## Risks / concerns
 
 - Severity: low. Concern: `_draining` lives in Hub's memory only. Mitigation: documented; worst case is the pre-patch behavior until the old run ends.
-- Severity: low. Concern: the gate only knows the LAST outage Hub saw since it started. Mitigation: an ongoing outage always refuses.
+- Severity: low. Concern: the gate only knows outages Hub saw since it started (a restart forgets them). Mitigation: an ongoing outage always refuses; #4264 filed.
 - Issues opened: #4203 (round-up turns keep no record of their GitHub reads), #4202 (verify-live: cancel frees the seat within one heartbeat; needs-juniper, a forced test is a production write).
 - Issues updated: #4142 (baseline file, tripwire, A/B design), #4133 (first live rounds; split packing vs concurrency).
+- Issues opened (round 1): #4264 (outage spans live only in Hub memory).
+- Issues updated (round 1): #4142, #4133 (measurement plans), #4202 (why no live drain line yet; evidence without forcing).
 - Issues closed: none.
 
 ## PR link

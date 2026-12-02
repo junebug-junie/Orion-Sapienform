@@ -88,9 +88,10 @@ DURABLE_DOWN_WARN_SEC = 1800.0
 # A round whose threads were released while its run had not ended (an overdue round, cancelled): counted as in
 # flight (it may still hold a GPU seat) until durable-runs shows the run final, or this long at most.
 DRAIN_MAX_SEC = 3600.0
-# Ended durable-runs outages Hub remembers for the draft gate: longer than its 24 h wait, bounded in count.
-DURABLE_OUTAGES_KEEP_SEC = 48 * 3600.0
-DURABLE_OUTAGES_KEEP = 50
+# Ended durable-runs outages Hub remembers for the draft gate: well past its wait (24 h default; an outage that ended
+# before a PR's wait began counts nothing), bounded in count.
+DURABLE_OUTAGES_KEEP_SEC = 7 * 86400.0
+DURABLE_OUTAGES_KEEP = 200
 # Only these end the drain. A run that holds no seat right now (waiting_resource, paused, retrying) is still drained
 # until a cancel lands: a run whose cancel failed can be granted a seat later (Orion, PR #4205 r1 Q1). durable-runs
 # reports "cancelled" as soon as it accepts a cancel (it sets the run's control and releases its hold in the same
@@ -984,10 +985,13 @@ class SessionRoundupLoop:
             logger.warning("session_roundup_drain_run_missing roundup=%s: durable-runs has no such run; its seat "
                            "stays counted until the drain cap", roundup_id)
             return {"waiting": roundup_id, "for": "draining:not_found"}
-        try:   # the first cancel may have failed: ask again (the next get_run above tells whether it landed)
-            await self._durable.cancel(roundup_id)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("session_roundup_run_cancel_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
+        # The first cancel may have failed: ask again, and read the run right after (_cancel_run). A cancel that
+        # lands frees the slot in this tick.
+        if await self._cancel_run(roundup_id):
+            self._draining.pop(roundup_id, None)
+            logger.info("session_roundup_seat_freed roundup=%s status=cancelled draining_sec=%.0f", roundup_id,
+                        (self._clock() - since).total_seconds())
+            return {"drained": roundup_id, "status": "cancelled"}
         return {"waiting": roundup_id, "for": f"draining:{status or 'unknown'}"}
 
     def _give_up_drain(self, roundup_id: str, status: str) -> Dict[str, Any]:
@@ -1705,7 +1709,8 @@ class SessionRoundupLoop:
                 "durable_last_outage": ({"since": self._durable_outages[-1][0].isoformat(),
                                          "back": self._durable_outages[-1][1].isoformat()}
                                         if self._durable_outages else None),
-                "durable_outages": [{"since": s.isoformat(), "back": b.isoformat()} for s, b in self._durable_outages],
+                "durable_outages": [{"since": s.isoformat(), "back": b.isoformat()} for s, b in self._durable_outages
+                                    if (now - b).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC],
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

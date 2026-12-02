@@ -1974,9 +1974,8 @@ def test_a_seatless_run_whose_cancel_failed_stays_counted_until_a_cancel_lands(m
         tick = await w.loop.tick()
         assert tick["for"] == "draining:running" and not tick.get("started_rounds") and tries == [rid, rid]
         w.durable.cancel = real_cancel
-        tick = await w.loop.tick()   # this cancel lands; the next read sees it final
-        assert tick["for"] == "draining:running" and w.durable.runs[rid]["status"] == "cancelled"
-        tick = await w.loop.tick()
+        tick = await w.loop.tick()   # this cancel lands; the read right after it sees the run final: freed now
+        assert w.durable.runs[rid]["status"] == "cancelled"
         assert tick["drained"] == rid and tick["status"] == "cancelled" and tick["started_rounds"]
 
     run(mode, monkeypatch, scenario)

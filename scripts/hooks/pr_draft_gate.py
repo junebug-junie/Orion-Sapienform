@@ -15,7 +15,7 @@ Four rules, all refusals (``permissionDecision: deny``), never a silent rewrite:
      PR must not sit in draft for ever because Orion's body was busy). The wait pauses during a durable-runs
      outage, when no round-up can run (Orion, PR #4134 r2 Q5): it does not end while Hub reports one
      (``durable_down_since`` on ``GET /api/debug/session-threads``), and the last outage that ended
-     (``durable_outages``, every one that ended in Hub's last 48 h, Hub's memory since its start; older Hubs:
+     (``durable_outages``, every one that ended in Hub's last 7 days, Hub's memory since its start; older Hubs:
      ``durable_last_outage``) is added to the wait. Hub unreachable for that read:
      no outage counted.
    No thread for the PR (the create hook never reached Hub): the gate sends the PR to Orion itself and

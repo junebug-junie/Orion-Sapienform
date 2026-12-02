@@ -112,3 +112,73 @@ def test_a_run_killed_during_the_chat_drain_still_lists_the_service() -> None:
 """.splitlines(keepends=True)
     [run] = crl.died_runs(lines, now=NOW + 40 * 86400, max_age_hours=72 * 30, alive=_dead)
     assert run.unfinished() == ["orion-hub", "orion-thought"]
+
+
+# --- a post-run step stuck in the same failure (Orion's review of #4236, question 4) ---
+
+def _step(ts: str, rest: str) -> str:
+    return f"{ts} pid=1 head=abc {rest}\n"
+
+
+def test_a_step_failing_the_same_way_twice_is_reported_and_clears_on_ok(tmp_path, capsys) -> None:
+    unlisted = "READONLY_VIEW failed reason=view_shows_unlisted_column secret_col (not applied: needs DROP VIEW)"
+    lines = [_step("2026-12-02T08:00:00Z", "READONLY_VIEW ok columns=25 orion_readonly=select"),
+             _step("2026-12-02T09:00:00Z", unlisted),
+             _step("2026-12-02T10:00:00Z", unlisted)]
+    out = crl.stuck_steps(lines)
+    assert len(out) == 1 and "READONLY_VIEW" in out[0] and "reason=view_shows_unlisted_column" in out[0]
+    assert "2026-12-02T10:00:00Z" in out[0]
+    log = tmp_path / "log"
+    log.write_text("".join(lines))
+    crl.main(["--log", str(log), "--session-start"])
+    assert "view_shows_unlisted_column" in json.loads(capsys.readouterr().out)["hookSpecificOutput"]["additionalContext"]
+    assert crl.stuck_steps([*lines, _step("2026-12-02T11:00:00Z", "READONLY_VIEW ok columns=25")]) == []
+
+
+def test_one_failure_or_two_different_failures_are_not_stuck() -> None:
+    a = _step("2026-12-02T09:00:00Z", "READONLY_VIEW failed reason=apply_failed rc=3")
+    b = _step("2026-12-02T10:00:00Z", "READONLY_VIEW failed reason=read_failed rc=1")
+    assert crl.stuck_steps([a]) == []
+    assert crl.stuck_steps([a, b]) == []
+    # Deliberate skips never report: circe has no sql-db, a kill switch is an operator's choice.
+    assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", "READONLY_VIEW skipped reason=no_sql_db_on_this_host")] * 3) == []
+    off = "SANDBOX_SYNC skipped reason=disabled (ORION_POST_PULL_SANDBOX_SYNC=0)"
+    assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", off)] * 3) == []
+
+
+def test_a_step_skipping_the_same_way_twice_is_reported() -> None:
+    """Orion's review of #4236 round 2, q1: a step that skips every run is as blind as one that fails."""
+    skip = "SANDBOX_SYNC skipped reason=turn_in_flight result=skipped_turn_in_flight_external"
+    out = crl.stuck_steps([_step("2026-12-02T09:00:00Z", skip), _step("2026-12-02T10:00:00Z", skip)])
+    assert len(out) == 1 and "SANDBOX_SYNC skipped the same way (reason=turn_in_flight)" in out[0]
+    # The pre-round-2 circe wording stays quiet while it ages out of circe's log.
+    old = "READONLY_VIEW skipped reason=no_sql_db_container"
+    assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", old)] * 2) == []
+
+
+def test_sandbox_sync_and_consult_export_are_watched_too() -> None:
+    """Round 2, q2: the other two never-fail post-run steps. A sandbox retry line counts as the step's next line."""
+    lines = [_step("2026-12-02T09:00:00Z", "SANDBOX_SYNC failed reason=no_verdict rc=137"),
+             _step("2026-12-02T10:00:00Z", "SANDBOX_SYNC retry failed reason=no_verdict rc=137"),
+             _step("2026-12-02T09:00:00Z", "CONSULT_EXPORT failed reason=OSError: disk full"),
+             _step("2026-12-02T10:00:00Z", "CONSULT_EXPORT failed reason=OSError: disk full")]
+    out = crl.stuck_steps(lines)
+    assert [o.split()[2] for o in out] == ["SANDBOX_SYNC", "CONSULT_EXPORT"]
+    # A retry that synced clears it; a pending retry is not a stuck step.
+    synced = _step("2026-12-02T11:00:00Z", "SANDBOX_SYNC retry ok result=synced workspace=/mnt/orion-fcc/repo")
+    assert [o.split()[2] for o in crl.stuck_steps([*lines, synced])] == ["CONSULT_EXPORT"]
+    pending = _step("2026-12-02T11:00:00Z", "SANDBOX_SYNC retry skipped reason=retry_already_pending")
+    assert crl.stuck_steps([pending, pending]) == []
+
+
+def test_a_failed_then_skipped_step_with_one_reason_is_not_stuck() -> None:
+    a = _step("2026-12-02T09:00:00Z", "SANDBOX_SYNC failed reason=x")
+    b = _step("2026-12-02T10:00:00Z", "SANDBOX_SYNC skipped reason=x")
+    assert crl.stuck_steps([a, b]) == []
+
+
+def test_a_stuck_step_older_than_the_window_is_silent() -> None:
+    old = _step("2026-12-02T09:00:00Z", "READONLY_VIEW failed reason=apply_failed rc=3")
+    later = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc).timestamp()  # 96 h on
+    assert crl.stuck_steps([old, old], now=later, max_age_hours=72.0) == []
+    assert len(crl.stuck_steps([old, old], now=later, max_age_hours=120.0)) == 1

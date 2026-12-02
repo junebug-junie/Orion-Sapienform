@@ -1,5 +1,5 @@
 #!/bin/sh
-# orion-gh-shim: 7
+# orion-gh-shim: 8
 # (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
 # with the repo copy byte for byte and prints both marker lines.)
 #
@@ -31,9 +31,15 @@
 # graphql query also needs the token. Reads warn and run as Juniper.
 # To write as Juniper on purpose: ORION_GH_AS_USER=1 gh ...
 #
+# Read-only turns: with ORION_GH_READ_ONLY=1 (set by orion/harness/fcc_motor.py for session round-up turns,
+# #4141) anything not known to be a read exits 3, whatever token is set. The Bash hook
+# (orion/fcc/mesh_edge_hook.py --gh-read-only) reads only the command text, so a gh call it cannot see (a script
+# Orion wrote, `G=gh; $G pr comment`) is caught here instead (Orion, #4141 r2 Q4).
+#
 # Host-only env keys (read on the host or in the shell that runs gh; NOT service .env keys, so they are
 # not in any .env_example and the env-sync checks do not cover them; all optional):
 #   ORION_GH_AS_USER=1      run as Juniper's login (off switch)
+#   ORION_GH_READ_ONLY=1    refuse every gh call that is not a known read (set per turn by Orion's harness)
 #   ORION_GH_BOT_PYTHON     interpreter tried first for the token script
 #   ORION_GH_BOT_SCRIPT     token script path (default ~/.orion/github-app/github_app_bot.py)
 #   ORION_REAL_GH           real gh binary (default ~/.local/bin/gh.real, else gh.real beside this shim)
@@ -52,7 +58,9 @@ if [ -z "$ORION_REAL_GH" ] && ! { [ -f "$REAL" ] && [ -x "$REAL" ]; } && [ -f "$
   REAL="$(dirname "$0")/gh.real"
 fi
 BOT_SCRIPT="${ORION_GH_BOT_SCRIPT:-$HOME/.orion/github-app/github_app_bot.py}"
-if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then
+BOT=""
+if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then BOT=1; fi
+if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ]; then
   SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""
   for a in "$@"; do
     if [ -n "$PREV" ]; then
@@ -102,7 +110,11 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
         *) WRITE=1 ;;
       esac ;;
   esac
-  case "$SUB" in
+  if [ "$ORION_GH_READ_ONLY" = "1" ] && [ -n "$WRITE" ]; then
+    echo "gh shim: REFUSED \"gh $SUB ${VERB:-(fields)}\": this turn is read-only on GitHub (ORION_GH_READ_ONLY=1). Hub posts your answer; put what you want to say in your reply." >&2
+    exit 3
+  fi
+  [ -n "$BOT" ] && case "$SUB" in
     project|secret|auth|config|extension|alias|ssh-key|gpg-key|completion|version|help|"") ;;
     *)
       if [ -n "$REPO" ] && [ -z "$ORION_GITHUB_APP_REPO" ]; then ORION_GITHUB_APP_REPO="$REPO"; export ORION_GITHUB_APP_REPO; fi

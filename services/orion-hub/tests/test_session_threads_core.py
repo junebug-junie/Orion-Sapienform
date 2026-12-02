@@ -684,3 +684,38 @@ def test_recon_does_not_call_a_message_with_live_carried_work_overdue():
     assert mid["alert"] is False and not mid["overdue"] and mid["pending"] == 1
     late = core.recon(threads, turns, NOW + timedelta(hours=5, seconds=core.CARRY_MAX_AGE_SEC + 1))
     assert [r["thread_id"] for r in late["overdue"]] == ["t1"]
+
+
+# --- Orion's second review of #4141 -------------------------------------------------------------------------
+
+
+def test_recon_bounds_follow_the_run_deadline():
+    # Q2: Hub and the recon script both read their bounds here, so they cannot disagree.
+    assert core.recon_bounds(18000) == (3600 + 18000 + 1800, 18000 + 1800)
+    assert core.recon_bounds(10800) == (core.RECON_ANSWER_MAX_AGE_SEC, 10800 + 1800)   # the 6 h floor
+
+
+def test_the_carried_block_names_each_notes_threads_and_pr_heads_outside_the_fence():
+    covers = {"session-roundup-20261202T0900": {"t1": {"pr": 4141, "head": "abcdef1234567890"}, "t2": {"pr": 7},
+                                               "t3": {}}}
+    block = core.carried_block([("session-roundup-20261202T0900", "- found: x")], nonce="n", covers=covers)
+    line = next(x for x in block.splitlines() if x.startswith("[Hub] What these notes covered"))
+    assert "thread:t1 = PR #4141 at head abcdef123456" in line
+    assert "thread:t2 = PR #7, head not recorded" in line and "thread:t3 = no pull request" in line
+    data_open, _ = core.fence_lines("n")
+    assert block.index(line) < block.index(data_open)
+    # No covers: no line (and nothing carried: no block at all).
+    assert "What these notes covered" not in core.carried_block([("r", "x")], nonce="n")
+    assert core.carried_block([], covers=covers) == ""
+
+
+def test_carry_covers_reads_the_heads_off_the_newest_failure_line():
+    turns = [
+        {"thread_id": "t1", "seq": 1, "speaker": "session", "meta": {}},
+        {"thread_id": "t1", "seq": 2, "speaker": "hub", "meta": {"carry_run_id": "r1", "carry_heads": {
+            "t1": {"pr": 1, "head": "old"}}}},
+        {"thread_id": "t1", "seq": 3, "speaker": "hub", "meta": {"carry_run_id": "r1", "carry_heads": {
+            "t1": {"pr": 1, "head": "new"}}}},
+        {"thread_id": "t2", "seq": 1, "speaker": "hub", "meta": {"carry_run_id": "r1"}},   # an older line: no heads
+    ]
+    assert core.carry_covers(turns, "r1", ["t1", "t2"]) == {"t1": {"pr": 1, "head": "new"}, "t2": {}}

@@ -40,7 +40,8 @@ MAX_FILE_BYTES = 1_000_000
 
 # Any gh invocation (bare, absolute path, after a pipe/subshell). Every gh call counts as a write
 # unless it is a known read: an unknown subcommand is checked, not trusted.
-_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/])gh\s+([a-z-]+)(?:\s+([a-z-]+))?", re.IGNORECASE)
+# `gh.real` is the real binary behind Orion's gh shim (scripts/gh_shim.sh): the same command, so the same check.
+_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/])gh(?:\.real)?\s+([a-z-]+)(?:\s+([a-z-]+))?", re.IGNORECASE)
 _GH_READ_VERBS = frozenset({"view", "list", "status", "diff", "checks", "browse", "search", "ls"})
 _GH_READ_GROUPS = frozenset({"auth", "help", "version", "completion", "config", "alias", "search", "browse",
                              "status", "run", "workflow", "cache", "extension", "codespace", "gpg-key", "ssh-key"})
@@ -211,6 +212,31 @@ def hook_entry(python_bin: str, *, gh_read_only: bool = False) -> Dict[str, Any]
     return {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}
 
 
+def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_only: bool) -> Optional[str]:
+    """The answer when decide() raised. Fail open only for calls that are not GitHub writes; a write we could not
+    check is held. A read-only turn judges "write" with its own allowlist (read_only_violation), not
+    is_github_write, which counts `gh workflow run` and `gh auth token` as reads (Orion, #4141 r2 Q3). When even
+    that cannot classify the command, a read-only turn holds anything that names gh, git push or github.com."""
+    command: Optional[str] = None
+    try:
+        command = _command(payload)
+        if command is None:
+            return None
+        is_write = read_only_violation(command) if gh_read_only else is_github_write(command)
+    except Exception:  # noqa: BLE001
+        is_write = gh_read_only and bool(_ANY_GITHUB.search(str(command or "")))
+    if not is_write:
+        return None
+    if gh_read_only:
+        return f"{READ_ONLY_MESSAGE} (The check itself failed: {type(exc).__name__}.)"
+    return (f"{BLOCK_MARKER} Blocked: the mesh-edge check failed on this GitHub write "
+            f"({type(exc).__name__}). GitHub is public; it is held.")
+
+
+# Last resort for a read-only turn whose command could not be classified at all.
+_ANY_GITHUB = re.compile(r"\bgh(?:\.real)?\b|github\.com|\bgit\b[^\n]*\bpush\b", re.IGNORECASE)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     gh_read_only = READ_ONLY_FLAG in (sys.argv[1:] if argv is None else argv)
     repo = str(Path(__file__).resolve().parents[2])
@@ -225,16 +251,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         message = decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
-        # Fail open only for calls that are not GitHub writes; a write we could not check is held.
-        try:
-            command = _command(payload)
-            is_write = command is not None and is_github_write(command)
-        except Exception:  # noqa: BLE001
-            is_write = False
-        if not is_write:
-            return 0
-        message = (f"{BLOCK_MARKER} Blocked: the mesh-edge check failed on this GitHub write "
-                   f"({type(exc).__name__}). GitHub is public; it is held.")
+        message = _error_path_message(payload, exc, gh_read_only=gh_read_only)
     if message is None:
         return 0
     sys.stderr.write(message + "\n")

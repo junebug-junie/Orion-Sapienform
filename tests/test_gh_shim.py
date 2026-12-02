@@ -449,3 +449,36 @@ def test_installer_refuses_when_gh_real_is_a_directory(tmp_path):
                        env={"PATH": os.environ["PATH"], "HOME": str(home)}, capture_output=True, text=True)
     assert r.returncode == 1 and "not a file" in r.stderr
     assert real.read_bytes() == b"\x7fELF fake real gh", "the real gh was overwritten"
+
+
+# --- Read-only turns (Orion, #4141 r2 Q4): ORION_GH_READ_ONLY=1 refuses every non-read, whatever token is set ---
+
+
+def _run_ro(tmp_path, args, **env):
+    real = tmp_path / "real_gh"
+    real.write_text('#!/bin/sh\necho "ran args=$*"\n'); real.chmod(real.stat().st_mode | stat.S_IEXEC)
+    base = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_REAL_GH": str(real),
+            "ORION_GH_BOT_SCRIPT": str(tmp_path / "missing.py"), "GH_TOKEN": "ORIONPAT", "ORION_GH_READ_ONLY": "1"}
+    base.update(env)
+    return subprocess.run(["sh", str(ROOT / "scripts" / "gh_shim.sh"), *args], env=base, capture_output=True, text=True)
+
+
+@pytest.mark.parametrize("args", [["pr", "comment", "1", "--body", "x"], ["workflow", "run", "deploy.yml"],
+                                  ["run", "rerun", "5"], ["auth", "token"], ["issue", "create", "-t", "x"],
+                                  ["api", "-X", "POST", "repos/o/r/issues"], ["api", "repos/o/r/issues", "-f", "t=x"],
+                                  ["-R", "o/r", "pr", "merge", "1"], ["extension", "install", "x/y"]])
+def test_read_only_refuses_writes_even_with_a_token(tmp_path, args):
+    out = _run_ro(tmp_path, args)
+    assert out.returncode == 3 and "read-only on GitHub" in out.stderr and "ran" not in out.stdout
+
+
+@pytest.mark.parametrize("args", [["pr", "view", "1"], ["pr", "diff", "1"], ["api", "repos/o/r/pulls/1"],
+                                  ["pr", "list"], ["search", "prs", "x"], ["--help"], ["run", "view", "5"]])
+def test_read_only_lets_reads_through(tmp_path, args):
+    out = _run_ro(tmp_path, args)
+    assert out.returncode == 0 and "ran args=" in out.stdout
+
+
+def test_without_read_only_a_token_holder_writes_as_before(tmp_path):
+    out = _run_ro(tmp_path, ["pr", "comment", "1", "--body", "x"], ORION_GH_READ_ONLY="")
+    assert out.returncode == 0 and "ran args=pr comment" in out.stdout

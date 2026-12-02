@@ -2032,4 +2032,75 @@ def test_the_first_failed_durable_runs_call_is_logged_with_its_error(mode, monke
         lines = [r.getMessage() for r in caplog.records if "session_roundup_durable_unreachable" in r.getMessage()]
         assert lines == ["session_roundup_durable_unreachable err=RuntimeError: durable runs unreachable"]
 
+
+# --- Orion's second review of #4141: carried notes name their PR head; a per-round record on each answer ---------
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_carried_note_names_the_pr_head_it_read(mode, monkeypatch):
+    # Orion, #4141 r2 Q1: a carried note can talk about code that moved since. Hub says which PR head it read.
+    async def scenario(w):
+        reader = FakeDiffReader("aaaaaaaaaaaa0000000000000000000000000000", NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": CUT, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        rid1 = (await w.loop.tick())["failed"]
+        _, turns = await state(w, tid)
+        assert turns[-1]["meta"]["carry_heads"] == {tid: {"pr": 3456, "head": "aaaaaaaaaaaa"}}
+        # The branch moves before the next round: the note still says what it read, the diff header says the new head.
+        reader.head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        line = next(x for x in prompt.splitlines() if x.startswith("[Hub] What these notes covered"))
+        assert f"{rid1} covered thread:{tid} = PR #3456 at head aaaaaaaaaaaa" in line
+        # Said by Hub, above the fence, never inside the quoted notes.
+        assert prompt.index(line) < prompt.index("carried -- your (Orion's) unfinished working notes")
+        assert "at head bbbbbbbbbbbb" in prompt
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_each_answer_records_its_round_head_and_run(mode, monkeypatch):
+    # Orion, #4141 r2 Q7: a per-round record in the turn meta (no migration), so a review says what it read.
+    async def scenario(w):
+        reader = FakeDiffReader("aaaaaaaaaaaa0000000000000000000000000000", NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        sub = w.durable.submits[-1]
+        _, turns = await state(w, tid)
+        orion = [t for t in turns if t["speaker"] == "orion"][-1]
+        assert orion["roundup_id"] == sub["run_id"]
+        meta = orion["meta"]
+        assert meta["head_sha"] == "aaaaaaaaaaaa" and meta["head_recorded"] is True
+        assert meta["round_threads"] == [tid]
+        assert meta["run_correlation_id"] == sub["json"]["correlation_id"] == srl._run_correlation_id(sub["run_id"])
+        assert w.loop._round_heads == {}   # nothing kept after the round is applied
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_round_applied_after_a_hub_restart_says_its_head_was_not_recorded(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [w.durable.PENDING]
+        w.clock.to_next_hour()
+        assert (await w.loop.tick())["for"] == "orion_run:running"
+        assert w.loop._round_heads
+        w.loop._round_heads.clear()   # what a Hub restart between submit and apply forgets
+        w.durable.finish(w.durable.submits[-1]["run_id"], answer((tid, "1. Is it tested?")))
+        await w.loop.tick()
+        _, turns = await state(w, tid)
+        meta = [t for t in turns if t["speaker"] == "orion"][-1]["meta"]
+        assert meta["head_recorded"] is False and meta["head_sha"] is None
     run(mode, monkeypatch, scenario)

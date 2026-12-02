@@ -27,6 +27,8 @@ After: the GPU card says "The agent GPU serves more than one lease at a time, so
 - `orion/sky_trail/resolve.py`: lifetime wording on the link sentence.
 - `orion/sky_trail/tests/test_resolve.py`: overlap, sequential-holders (no line), lifetime-link tests.
 - `services/orion-hub/evals/run_sky_dossier_eval.py`: "kinds never built from a live row" report.
+- `docs/superpowers/specs/2026-11-29-inner-sky-ask-orion-design.md`: the unsourced "16 min" replaced with live, dated numbers.
+- `services/orion-recall/tests/test_fusion_sky_block_survives.py`: a multi-line block keeps its ref through fusion.
 
 ## Schema / bus / API changes
 
@@ -67,6 +69,13 @@ an action_outcome), and one real Ask Orion chat turn (05:54Z) that Orion answere
 - Finding: the overlap sentence was true over all holders but invited adding the three shown lines, and could rest on holders not shown.
   - Fix: the sum and the claim use only the shown lines. The sentence names the two shown holders whose leases really ran at the same time, and says each line is a total over that holder's leases ("in total over N leases").
   - Evidence: `test_the_overlap_line_names_two_shown_holders_that_really_overlapped`, live dig sky output.
+
+## Orion round 3 on #4087 (thread 19492939c1a3)
+
+- Finding: the merged spec still said http:anthropic "held it 16 min", a number no row supports, and the worked `> sky:` example copied it.
+  - Fix: both spots now carry the live numbers (7 leases, 9 min 9 s of the wait; the longest single lease 3 min 21 s), the source table and the read date.
+- Finding (claimed): recall's ExactUserText regex has no DOTALL, so a multi-line `> sky:` block would not survive into later turns.
+  - Result: not reproduced. `fusion._extract_transcript_parts` flattens whitespace before the regex, and inner quotes do not stop the match. Pinned with `services/orion-recall/tests/test_fusion_sky_block_survives.py`.
 
 ## Review findings fixed
 

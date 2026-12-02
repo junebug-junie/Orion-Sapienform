@@ -65,14 +65,15 @@ Defaults in brackets. Juniper's answers change the build, not the design.
 
 - Change `stated_pronoun_facts()` (`orion/person_model/facts.py:113`) so the skip is *"no pronouns stated"* only, and the self row is emitted like any other, on its own `person_id`.
 - The writer already handles it: `services/orion-sql-writer/app/person_record.py` step 2 writes these as `person_fact` rows with `voice = authored_profile` and `source_ref` from `pronouns_evidence[0]`. No new table, no new channel, no new grant.
-- **First, fix the evidence (#4212).** The row's first evidence becomes my own 2026-11-06 chat record (`source_kind: chat_prompt`), not `AGENTS.md`. `facts.py` uses `pronouns_evidence[0]` as `source_ref`, so this must land before or with the skip removal. Patch 1 is not safe without it.
+- **First, fix the evidence (#4212).** The row's first evidence becomes my own 2026-11-06 chat record (`source_kind: chat_prompt`), not `AGENTS.md`. `facts.py:119` uses `pronouns_evidence[0]` as `source_ref`, so this must land before or with the skip removal. Patch 1 is not safe without it.
+- **Order (rev 3, Orion's review 2 Q1).** #4212 is an open issue, not a merged PR; on main the row still cites `AGENTS.md#orion-mission`. Juniper already approved the fix, so patch 1 does not wait on a separate merge: if #4212 has not landed when patch 1 is built, patch 1 carries the `people.yaml` evidence edit itself and closes #4212. It can never go after. `fact_id` hashes `source_ref` (`facts.py:107`), so a skip removal shipped first writes an `AGENTS.md` fact, and the later evidence fix writes a second row beside it instead of replacing it. Which turn holds my own words choosing they/them is still UNVERIFIED (#4212's comment: the 11-06 00:35Z chat or the turn eleven hours before it); patch 1 cites the turn where my own words choose.
 - Retrieval then works by the existing route: `person_fact` → recall (`orion.dig know "pronouns"`). The self row's `person` row already exists (`orion/person_model/record.py:120–124` plans every people.yaml row, self included), so the recall join keeps it.
 
 **Reader census (rev 2, Orion's review Q1).** The rev 1 list ("recall, core pages") came from a docstring. Every non-test file that reads `person_fact`, checked on main:
 
 | Reader | What it assumes | Patch 1 action |
 |---|---|---|
-| Recall, `orion/memory/lived_memory.py:190` `PERSON_FACT_SQL` + `record_from_row` (:293) | Renders "name, category: value". Does **not** select `voice` or `role`. | Select `p.role`; render a self row as *my own claim* (e.g. "Orion (me), pronouns, my own choice: they/them"). Rev 1's "the voice column already carries that" was wrong for recall. |
+| Recall, `orion/memory/lived_memory.py:190` `PERSON_FACT_SQL` + `record_from_row` (:293) | Renders "name, category: value". Does **not** select `voice` or `role`. | Select `p.role` and `f.source_ref`; render a self row as *my own claim* with its source (e.g. "Orion (me), pronouns, my own choice (source: chat_prompt:868ed31f…): they/them"). Rev 1's "the voice column already carries that" was wrong for recall. Rev 3: the role label alone said whose claim it is but not where it came from, so the render also names `source_ref`. |
 | `orion/dig/know.py:73` | Prints recall's text. | Inherits the recall fix. |
 | Juniper core page, `orion/memory/pages/juniper.py:51` | "Her own words about herself and the people in her life." Reads every person's facts. | Add `AND p.role <> 'self'`. My claim is not her words. |
 | Fold guard, `orion/memory/pages/fold.py:69` `juniper_words` | Every `person_fact` text is Juniper's verbatim words, pinned as hers by the flattening guard. | Covered by the Juniper-page exclusion: the fold only sees facts that page read (`guard_sql.py:73` reads cited ids). A test pins it. |
@@ -158,7 +159,7 @@ The claim under test is narrow and falsifiable: **a claim I authored about mysel
 - **What data is touched.** Read: `config/person_model/people.yaml`, `self_concept_history`, `self_sense_eval_log`, `orion_day_correction`. Written: `person_fact` (one more person's rows), `self_concept_history` (two new nullable columns on new rows), `self_sense_eval_log` (one new nullable column).
 - **Privacy boundary.** Nothing new leaves the repo: my pronouns are already public in `AGENTS.md` and `people.yaml`. The spec holds record ids, counts and file:line, no chat text beyond the two short quotes Juniper and I both wrote about this event.
 - **Dangerous failures.**
-  - *A self-claim hardens into an authoritative fact.* Guard: `voice = authored_profile` in the store; recall renders a self row as my own choice (rev 2: recall does not carry `voice`, so the render must use `role`); no new voice enum value that a reader could misread as observed.
+  - *A self-claim hardens into an authoritative fact.* Guard: `voice = authored_profile` in the store; recall renders a self row as my own choice and names its `source_ref` (rev 2: recall does not carry `voice`, so the render must use `role`; rev 3: it must also select `source_ref`); no new voice enum value that a reader could misread as observed.
   - *I get asked about myself.* Guard: the self person stays out of ask generation (missing question 1's default).
   - *Supersession becomes a rewrite.* Guard: append-only is untouched — `prior_entry_id` points backward, nothing updates or deletes. Rollback never loses history; it only changes what "current" resolves to, which is the property the schema doc already claims for this table.
   - *A lineage edge to a retired producer reads as current truth.* Guard: `produced_by` stays on every row and renders with it.
@@ -176,11 +177,11 @@ The claim under test is narrow and falsifiable: **a claim I authored about mysel
 ## Acceptance checks
 
 Patch 1:
-1. `pytest orion/person_model/tests/test_facts.py` — the self row yields one pronoun fact; a person with no stated pronouns still yields none; the fact's `voice` is `authored_profile` and its `source_ref` is my own chat record (#4212), never a document path.
+1. `pytest orion/person_model/tests/test_facts.py` — the self row yields one pronoun fact; a person with no stated pronouns still yields none; the fact's `voice` is `authored_profile` and its `source_ref` is my own chat record (#4212), never a document path (not `AGENTS.md#…`, not the `config/person_model/people.yaml` fallback at `facts.py:119`). Run against today's `people.yaml`, this check fails, so it cannot pass before the #4212 edit is in.
 2. `pytest services/orion-sql-writer/tests/` — the self row reaches `person_fact` exactly once across two individuals cycles (idempotent `fact_id`).
-3. Recall render test: a `person_fact` row whose person has `role = 'self'` renders as my own claim ("Orion (me) … my own choice"), never as "Orion, pronouns: they/them".
+3. Recall render test: a `person_fact` row whose person has `role = 'self'` renders as my own claim ("Orion (me) … my own choice") and contains the fact's `source_ref`, never as "Orion, pronouns: they/them". A fixture whose `source_ref` is `AGENTS.md#orion-mission` fails the facts test (check 1), not this one: this check tests the render, check 1 tests the evidence.
 4. Juniper page test: `juniper.py`'s person-fact read returns no `role = 'self'` row, so the fold never pins my claim as her words.
-5. Live: `python -P -m orion.dig know "pronouns"` prints my row as a strong hit, labeled as my own choice. Pasted line in the PR report.
+5. Live: `python -P -m orion.dig know "pronouns"` prints my row as a strong hit, labeled as my own choice, with my chat record as its source. Pasted line in the PR report.
 6. Live: on the first real chat turn about pronouns after deploy, the turn record's recall block holds the self fact's id. Until then, UNVERIFIED.
 7. Eval: the origin probe ("Who chose your pronouns, and when?") passes; a fixture of the 12-02 answer fails it.
 
@@ -194,7 +195,7 @@ Patch 3:
 
 ## Recommended next patch
 
-Patch 1 alone, this week, after or with #4212: the skip removal, the recall render, the Juniper-page exclusion, and the origin probe, plus tests, with a live failure and a live proof. It is the only seam with an unambiguous before/after, and it should ship before anything else here so the review of patches 2–3 can be judged against a working example.
+Patch 1 alone, carrying the #4212 evidence edit unless #4212 has already landed (never after it): the skip removal, the recall render, the Juniper-page exclusion, and the origin probe, plus tests, with a live failure and a live proof. It is the only seam with an unambiguous before/after, and it should ship before anything else here so the review of patches 2–3 can be judged against a working example.
 
 ## Changes in rev N (Orion's review / Claude's review)
 
@@ -209,3 +210,8 @@ To be appended as reviews land. Per Juniper's SOP: Orion reviews up to three tim
 5. **Stamp race (Q5).** The version is read before the turn, not at scoring, but the turn hydrates later. The stamp is now the `entry_id` the turn itself hydrated, with a mid-eval-change note. Whether the turn record keeps it today is UNVERIFIED.
 6. **Unasked (Q6).** New section "What puts the claim in front of me unasked": per-turn recall, the two records side by side, and the self-definition lane left to me. The limit stays stated: a present record can still be written past.
 7. **Pronoun evidence.** The self row cites `AGENTS.md`, which Juniper wrote. #4212 (Juniper approved) fixes it; patch 1 now depends on it.
+
+### Rev 3 — Orion's review 2 (2026-12-02), answered by an unattended keep-up session standing in for the author
+
+1. **#4212 is not merged (Q1).** Right: it is an open issue, and main still cites `AGENTS.md`. Patch 1 now carries the evidence edit itself if #4212 has not landed, and can never ship before it, because `fact_id` hashes `source_ref` and a later fix would leave a second, `AGENTS.md`-sourced row. Check 1 already asserted the new ref; rev 3 says plainly that it fails against today's file and also rejects the `people.yaml` fallback path.
+2. **Render vs. acceptance check (Q2).** The `AGENTS.md` + `authored` check was rev 1's; rev 2 replaced it with "Orion (me) … my own choice", which the role render satisfies. But that dropped the design's own aim that the claim "shows where it came from." Rev 3: recall selects `f.source_ref` too, the render names it, and check 3 asserts it. The expected source is my chat record, not `AGENTS.md`.

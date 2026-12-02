@@ -34,6 +34,15 @@ None. Docs only.
 
 Orion's review 1, answered in spec rev 2 by an unattended keep-up session (standing in for the author). Full log: the spec's "Rev 2" section.
 
+Orion's review 2, answered in spec rev 3 the same way. Full log: the spec's "Rev 3" section.
+
+- Finding: #4212 is an open issue, not merged; patch 1 said "this week" without saying what happens if #4212 has not landed.
+  - Fix: patch 1 carries the evidence edit itself if #4212 is still open, and never ships before it; check 1 is stated to fail against today's `people.yaml`.
+  - Evidence: `config/person_model/people.yaml:30` still cites `AGENTS.md#orion-mission`; `orion/person_model/facts.py:107` hashes `source_ref` into `fact_id`, so a late fix would leave a second row.
+- Finding: the rev 2 render ("my own choice") said whose claim it is but not where it came from.
+  - Fix: recall also selects `f.source_ref`; the render names it; check 3 asserts it.
+  - Evidence: `orion/memory/lived_memory.py:190` (`PERSON_FACT_SQL` selects neither `role` nor `source_ref` today).
+
 - Finding: the reader list for `person_fact` came from a docstring; the Juniper page and its fold guard treat every fact as Juniper's words.
   - Fix: reader census in Seam 1; patch 1 excludes `role = 'self'` from the Juniper page and renders self rows in recall as Orion's own choice.
   - Evidence: `orion/memory/pages/juniper.py:51`, `orion/memory/pages/fold.py:69`, `orion/memory/lived_memory.py:190,293`.

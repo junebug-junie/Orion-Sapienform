@@ -50,6 +50,7 @@ class FakePool:
         self.attempts_today, self.attempt_table = attempts_today, attempt_table
         self.evidence = evidence      # None: the module's QUOTE_EVIDENCE
         self.rollbacks = 0
+        self.tick_rows: list[dict] = []
 
     @asynccontextmanager
     async def connection(self):
@@ -72,6 +73,9 @@ class FakePool:
             async def execute(self, sql, params=None):
                 if "INSERT INTO memory_page_fold_guard" in sql:
                     pool.guard_rows.append(dict(params))
+                    return Cur([])
+                if "INSERT INTO memory_page_fold_tick" in sql:
+                    pool.tick_rows.append(dict(params))
                     return Cur([])
                 if "memory_page_fold_attempt" in sql:
                     if not pool.attempt_table:
@@ -746,6 +750,66 @@ def test_an_unreadable_her_words_query_fails_closed(monkeypatch):
     result = Harness(pool=Broken(current=PREV_WITH_QUOTE, top=3), answer=GOOD).tick()
     assert result.decision == "rejected" and result.errors == ["dropped_pinned_quote: 1 of 1"]
     assert "db away" in result.her_words_error and result.guard_error is None
+
+
+def test_a_her_words_fallback_is_stored_on_the_attempt_and_the_prompt_claims_no_speaker(monkeypatch):
+    # Orion #4105 round 2, Q1: the fallback leaves a queryable trace, and the prompt does not call
+    # the pinned quotes Juniper's own words when it could not check that.
+    _with_quote_source(monkeypatch)
+
+    class Broken(FakePool):
+        @asynccontextmanager
+        async def connection(self):
+            async with FakePool.connection(self) as conn:
+                real = conn.execute
+
+                async def execute(sql, params=None):
+                    if "FROM episode_memory_evidence" in sql:
+                        raise RuntimeError("db away")
+                    return await real(sql, params)
+                conn.execute = execute
+                yield conn
+
+    pool = Broken(current=PREV_WITH_QUOTE, top=3)
+    h = Harness(pool=pool, answer=GOOD)
+    h.tick()
+    assert pool.attempt_rows[-1]["error_kinds"] == ["dropped_pinned_quote", "her_words_unreadable"]
+    assert "Juniper's own words on my current page are pinned" not in h.calls[0]
+    assert "could not be checked" in h.calls[0]
+    ok = FakePool(current=PREV_WITH_QUOTE, top=3)
+    h2 = Harness(pool=ok, answer=GOOD)
+    h2.tick()
+    assert "her_words_unreadable" not in ok.attempt_rows[-1]["error_kinds"]
+    assert "Juniper's own words on my current page are pinned" in h2.calls[0]
+
+
+def test_every_tick_leaves_a_heartbeat_row_even_with_no_attempt():
+    # Orion #4105 round 2, Q3: zero-attempt nights are readable (memory_page_fold_tick).
+    pool = FakePool()
+    h = Harness(pool=pool, now=NOW.replace(hour=20))   # outside the Denver window
+    assert h.tick().decision == "outside_window"
+    assert pool.attempt_rows == []
+    assert [(r["decision"], r["concept_id"]) for r in pool.tick_rows] == [("outside_window", PAGE_JUNIPER)]
+    assert pool.tick_rows[0]["local_date"] == NOW.replace(hour=20).astimezone(__import__("app.core_page_fold", fromlist=["ZONE"]).ZONE).date()
+
+
+def test_a_missing_tick_table_never_stops_a_fold():
+    class NoTick(FakePool):
+        @asynccontextmanager
+        async def connection(self):
+            async with FakePool.connection(self) as conn:
+                real = conn.execute
+
+                async def execute(sql, params=None):
+                    if "memory_page_fold_tick" in sql:
+                        raise RuntimeError('relation "memory_page_fold_tick" does not exist')
+                    return await real(sql, params)
+                conn.execute = execute
+                yield conn
+
+    h = Harness(pool=NoTick())
+    assert h.tick().decision == "folded"
+    assert h.folder._tick_store_error
 
 
 def test_an_attempt_that_raises_after_counting_is_still_stored():

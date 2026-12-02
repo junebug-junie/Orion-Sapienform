@@ -27,7 +27,9 @@ def test_replay_reports_counts_and_flags_per_version():
                             T0 + timedelta(days=2))]
     rows = mod.replay_page("page:juniper", versions, {}, None)
     assert [r["version"] for r in rows] == [1, 2, 3]
-    # No record text known, so no record holds the quote: released (flagged), never rejected.
-    assert rows[1]["flags"] == ["pinned_quote_released"] and rows[1]["pin_verdict"] == "released"
+    # No record text known, so no record holds the quote: released, never rejected. v2 kept it, so no
+    # flag (the flag fires only on the fold the quote leaves, Orion #4105 round 2 Q7); v3 dropped it.
+    assert rows[1]["flags"] == [] and rows[1]["pin_verdict"] == "released"
+    assert "pinned_quote_released" in rows[2]["flags"]
     assert "uncorrected_cite_loss" in rows[2]["flags"] and rows[2]["anchor_claims_missing"] == 1
     assert all("garden" not in str(v) for r in rows for v in r.values())

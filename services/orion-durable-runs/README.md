@@ -916,11 +916,17 @@ Not a durable run: it is one LLM call, so it is a tick (`app/core_page_fold.py`)
   prompt, or a memory's verified `chat_prompt` evidence quote) and no quote veto names it. It counts as kept
   only inside quotation marks, under a cite that holds it. The next prompt names the quote. Every real
   attempt is stored in `memory_page_fold_attempt` (decision, error kinds, pin counts; no page text), and the
-  day's count is read back after a restart. Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
+  day's count is read back after a restart. A night the read of her verified words failed carries the error
+  kind `her_words_unreadable` (the pin fell back to every quote a source holds, and the prompt does not call
+  them hers). Every loop tick, attempt or not, upserts its decision into `memory_page_fold_tick` (page, Denver
+  day, decision, first/last time, count): the heartbeat for nights with no attempt. Kill switch: `CORE_PAGE_PIN_QUOTES=false`. After publishing, the fold writes one
   `memory_page_fold_guard` row per version (migration `manual_migration_memory_page_guard_v1.sql`). Each
   row holds drift flags against the previous version, the fixed anchor (the last version Juniper reviewed in
   `memory_page_review`, else v1) and the 7-day rolling anchor. Flags never stop a fold. A failed guard read
-  or write is logged and noted in `guard_error`; the page still ships. Logic: `orion/memory/pages/guard.py`.
+  or write is logged and noted in `guard_error`; the page still ships. `pinned_quote_released`
+  fires on the fold where a released or over-cap quote actually left the page; `quote_not_hers` flags a quote
+  still shown in quotation marks that only Orion's wording holds (review, never rewrite). Logic:
+  `orion/memory/pages/guard.py`.
   Read-only replay over live versions: `scripts/core_page_guard_replay.py --live-sources`.
 - **Off / rollback:** `ORION_CORE_PAGES_ENABLED=false` (here: no fold; cortex-exec: today's RELATIONSHIP).
   Rows are insert-only: to roll back a bad version, publish a copy of the previous one as a new version.

@@ -308,7 +308,7 @@ def test_last_dream_read_reads_only_closed_dream_reads():
 class EmptyNow(Now):
     async def read(self, run_id):
         self.reads.append(run_id)
-        return _now(items=False)
+        return _now(items=False, candidates=5)
 
 
 def test_a_read_that_showed_nothing_is_never_closed():
@@ -319,13 +319,15 @@ def test_a_read_that_showed_nothing_is_never_closed():
     assert result["status"] == "completed" and len(result["hops"]) == 6
     assert result["now_status"] == "empty" and now.closes == []
     assert all(not r.now for r in dream.calls if r.step == "text")
+    detail = finish_detail(result)
+    assert detail["now_status"] == "empty" and detail["now_candidates"] == 5 and detail["now_dropped"] == 5
 
 
 def test_run_detail_says_how_many_of_how_many_were_shown():
     class Many(Now):
         async def read(self, run_id):
             self.reads.append(run_id)
-            return _now(candidates=37, dropped=35)
+            return _now(candidates=37, dropped=10)   # build_now's caps alone undercount: the store cut the rest
 
     result = _run(Dream(), Many())
     detail = finish_detail(result)

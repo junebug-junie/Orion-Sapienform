@@ -140,6 +140,12 @@ orion-dream image needs no new dependency. No deploy (task rule).
   - Evidence: `test_a_tag_echoed_in_prose_alone_is_never_a_cite`; noted on #4120.
 - Finding (Orion r2 q4): `advances_cursor=false` had no live check.
   - Fix: added to #4091's check (the next day-dream read's since is the day dream's own cursor).
+- Finding (Orion r3 q1): a read that showed nothing was closed and moved the carry floor, and the coverage report counted it as "read and cited nothing".
+  - Fix: a zero-item read is `now_status=empty`, never closed; the floor SQL skips empty reads. The coverage report still counts it as unclosed: ticketed as #4191 (that SQL is being rewritten in #4097).
+  - Evidence: `test_a_read_that_showed_nothing_is_never_closed`; floor SQL test asserts `cardinality(event_ids) > 0`.
+- Finding (Orion r3 q2): a carry could not say how much of its window it saw.
+  - Fix: run detail adds `now_candidates` and `now_dropped` ("12 of N shown").
+  - Evidence: `test_run_detail_says_how_many_of_how_many_were_shown`; live-read eval: the shipped window holds 1442 candidates on average (max 3254), 12 shown. That everything unshown falls behind the floor is a property of every now reader: #4189.
 - Review subagent round 2 (minor): log blamed `now` for any invalid_request (now requires `now` in the reason); eval assumed every carry closed (now uses real closed reads when they exist); the floor SQL is pinned to the two dream readers (day dream and carry) in its test.
 - Not fixed (documented): a crash between the GET and the checkpoint re-reads and leaves the first row open. Rare, harmless to any cursor, and dream.day has the same pattern.
 
@@ -158,7 +164,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Severity: low. Concern: a carry whose read stays open (hop 0 never back, or refused) does not move the next carry's window, so the next carry is offered the same items. Intended: that model never saw them. The overlap numbers above are simulated, not live.
 - Severity: low. Concern: labels are code-written (`now_label`), but they can quote stored text, including Orion's own prime_thought words and reading_turn URLs. A published dream may echo them. Mitigation: dreams stay off outside-model paths (test), but that module list is hand-written (#4160).
 - Severity: low. Concern: live proof is `UNVERIFIED`: nothing is deployed. Fixed-when check after deploy: `SELECT reader_run_ref, shown_at, closed_at FROM experience_shown WHERE reader_run_ref LIKE 'dream_carry:%' ORDER BY shown_at DESC` shows rows with `closed_at` set.
-- Issues: Fixes #3972 (code part). Opened #4091 (`verify-live`: live proof after deploy, including the cursor), #4120 (`design`: one shared rule for which experience_use rows count) and #4160 (`follow-up`: derive the outside-model module list the privacy tests read). Closed: none.
+- Issues: Fixes #3972 (code part). Opened #4091 (`verify-live`: live proof after deploy, including the cursor), #4120 (`design`: one shared rule for which experience_use rows count) #4160 (`follow-up`: derive the outside-model module list the privacy tests read), #4189 (`design`: unshown experiences fall behind the cursor) and #4191 (`follow-up`: coverage report counts empty reads). Closed: none.
 
 ## PR link
 

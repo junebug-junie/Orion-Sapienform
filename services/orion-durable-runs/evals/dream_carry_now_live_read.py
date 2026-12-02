@@ -50,6 +50,7 @@ CARRIES_SQL = ("SELECT r.run_id, r.created_at, s.shown_at AS read_at, s.closed_a
 # The day dream's real closed reads (what a carry's window starts from too, since #4092 round 2).
 DAY_READS_SQL = ("SELECT shown_at, closed_at, event_ids FROM experience_shown WHERE reader_organ = 'dream'"
                  " AND reader_run_ref LIKE 'dream!_day:%%' ESCAPE '!' AND closed_at IS NOT NULL AND shown_at >= %(lo)s"
+                 " AND cardinality(event_ids) > 0"
                  " ORDER BY closed_at")
 POLICIES = ("24h", "since_last_carry", "since_last_dream_read")
 SHIPPED = "since_last_dream_read"

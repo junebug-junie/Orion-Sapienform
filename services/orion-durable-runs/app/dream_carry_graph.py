@@ -184,7 +184,7 @@ class DreamCarryState(TypedDict, total=False):
     now_status: str | None
     now_shown_id: str | None
     now_candidates: int | None   # experiences in the read's window (the now shows at most 12 of them)
-    now_dropped: int | None      # of those, cut by the per-organ or total cap
+    now_dropped: int | None      # of those, not shown (any cut)
     now_items: list        # DreamDayNowItemV1 dumps, what hop 0 is shown
     now_cites: list        # event ids hop 0 cited, kept to now_items
     now_closed: bool
@@ -368,8 +368,9 @@ def build_dream_carry_graph(carry: DreamCarryDeps, admission: AdmissionDeps, che
             return {"now_status": "unavailable"}
         items = [DreamDayNowItemV1(event_id=i.event_id, organ=i.organ, label=i.label).model_dump(mode="json")
                  for i in view.items[:NOW_MAX_ITEMS]]
-        counts = {"now_candidates": int(view.candidates or 0),
-                  "now_dropped": int(view.dropped_by_organ_cap or 0) + int(view.dropped_by_total_cap or 0)}
+        # now_dropped: every candidate not shown (the store's per-kind cut, unregistered kinds and build_now's caps).
+        candidates = int(view.candidates or 0)
+        counts = {"now_candidates": candidates, "now_dropped": max(0, candidates - len(view.items[:NOW_MAX_ITEMS]))}
         logger.info("dream_carry_now run=%s shown_id=%s items=%d of %d candidates", state["run_id"], view.shown_id,
                     len(items), counts["now_candidates"])
         if not items:

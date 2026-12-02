@@ -150,6 +150,10 @@
       box.appendChild(row);
     });
     const a = g.fixed_anchor;
+    if (g.her_words_unchecked) {
+      box.appendChild(el(doc, "div", "text-gray-400",
+        "At this fold, whose words the quotes are could not be checked, so a quote of Orion's could not be flagged."));
+    }
     if (a && g.anchor_moved) {
       const moved = el(doc, "div", "text-sky-300",
         "You moved the anchor to v" + a.version + " after the previous fold. The anchor flags on this version can " +

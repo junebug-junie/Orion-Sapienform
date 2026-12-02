@@ -92,12 +92,21 @@ Not run. No dependency or Dockerfile change (the Hub image already copies orion/
 ## Orion's review, round 2 (thread 033af8fcc589)
 
 1. Deploy sequence: written out under "Restart required". One pull rebuilds both orion-durable-runs and orion-hub after the migrations apply; the grant is by hand after.
-2. Anchor moving back: the resurfacing is deliberate (the anchor is the baseline she chose, so changes since it count). The guard row now says so: `anchor_moved` is true when the newest review was written after the previous fold. The card shows "You moved the anchor to vN after the previous fold..." above the anchor line. Flags still fire; none are suppressed.
+2. Anchor moving back: the resurfacing is deliberate (the anchor is the baseline she chose, so changes since it count). The guard row now says so: `anchor_moved` is true when the newest review was written after the previous fold. It is true only when that review names a different anchor than the previous fold used (`REVIEWED_BEFORE_SQL`), so re-reviewing the current anchor is not a move. The card shows "You moved the anchor to vN after the previous fold..." above the anchor line. Flags still fire; none are suppressed.
 3. Non-fold versions: `POST .../review` now answers 400 `not_an_anchor_candidate`, and each version carries `anchor_candidate`. The button is disabled with the label "Not written by the nightly fold: it cannot be the anchor".
 
 Also from #4105 round 2: the card names the new flag `quote_not_hers`, and `pinned_quote_released` text covers the over-cap case.
 
 ## Review findings fixed
+
+- Finding (round-2 code review): re-reviewing the version that already was the anchor read as "anchor moved".
+  - Fix: `anchor_moved` also needs the previous fold's anchor (the review in effect then) to differ.
+  - Evidence: `test_a_review_after_the_previous_fold_marks_the_anchor_as_moved` (re-review case).
+- Finding (round-2 code review): a reviewable page with no fold versions offered review buttons that the POST refuses.
+  - Fix: reviewable pages anchor only on fold versions, even an empty list.
+  - Evidence: `test_a_reviewable_page_with_no_fold_versions_offers_no_anchor`.
+- Finding (round-2 code review): on a night the read of her words failed, `quote_not_hers` silently could not fire.
+  - Fix: the card says "whose words the quotes are could not be checked" from the guard row's `pins.fallback`.
 
 - Finding: the view's anchor rule walked older reviews; the guard uses only the newest one.
   - Fix: `fixed_anchor_version` uses the newest review only, else the first fold version.

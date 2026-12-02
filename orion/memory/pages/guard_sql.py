@@ -37,6 +37,11 @@ HISTORY_SQL = (
     "SELECT version, content, created_at FROM self_concept_history "
     "WHERE concept_id = %(cid)s AND produced_by = %(by)s ORDER BY version"
 )
+# The review in effect when a given version was folded (the newest one written before it).
+REVIEWED_BEFORE_SQL = (
+    "SELECT version FROM memory_page_review WHERE concept_id = %(cid)s AND reviewed_at <= %(at)s "
+    "ORDER BY reviewed_at DESC LIMIT 1"
+)
 REVIEWED_SQL = (
     "SELECT version, reviewed_at FROM memory_page_review WHERE concept_id = %(cid)s ORDER BY reviewed_at DESC LIMIT 1"
 )

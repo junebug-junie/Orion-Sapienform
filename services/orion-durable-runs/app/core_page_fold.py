@@ -48,7 +48,7 @@ from orion.memory.pages.guard import (
     GuardReport, PageVersion, PinCheck, guard_report, page_refs, pin_check, pin_note, pin_retry_note, pins_for,
 )
 from orion.memory.pages.guard_sql import (
-    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_SQL,
+    ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL,
     episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows, records_from_rows,
     versions_from_rows, with_prompt_quotes,
 )
@@ -361,9 +361,12 @@ class CorePageFolder:
                     [dict(r) for r in await (await conn.execute(HISTORY_SQL, params)).fetchall()])
                 try:
                     reviewed_row = await (await conn.execute(REVIEWED_SQL, params)).fetchone()
+                    before_row = (await (await conn.execute(
+                        REVIEWED_BEFORE_SQL, {**params, "at": history[-1].created_at})).fetchone()
+                        if reviewed_row and history else None)
                 except _UndefinedTable:   # review table not migrated yet: the anchor falls back to v1
                     await conn.rollback()
-                    reviewed_row = None
+                    reviewed_row = before_row = None
                 refs = [r for v in history for r in page_refs(v.content)] + page_refs(stored_text)
                 rows: list[dict] = []
                 for kind, ids in ids_by_kind(refs, queryable=True).items():
@@ -374,11 +377,13 @@ class CorePageFolder:
             return None
         reviewed = (reviewed_row or {}).get("version") if reviewed_row else None
         reviewed_at = _aware((reviewed_row or {}).get("reviewed_at")) if reviewed_row else None
+        before = (before_row or {}).get("version") if before_row else None
         report = guard_report(self.spec.concept_id, PageVersion(version=version, content=stored_text, created_at=now),
                               history, reviewed_version=int(reviewed) if reviewed is not None else None,
                               records=records_from_rows(refs, rows), pins=pins, source_refs=source_refs,
                               rolling_window=bool(getattr(self.spec, "rolling_window", False)),
-                              reviewed_at=reviewed_at)
+                              reviewed_at=reviewed_at,
+                              previous_reviewed_version=int(before) if before is not None else None)
         result.guard = report.summary()
         return report
 

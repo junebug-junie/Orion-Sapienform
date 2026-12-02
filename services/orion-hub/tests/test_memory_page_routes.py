@@ -56,7 +56,7 @@ class FakeConn:
         if "ORDER BY version DESC LIMIT" in sql:
             return [r for r in ROWS][: args[1]]
         if "min(version)" in sql:
-            first = min(r["version"] for r in ROWS if r["produced_by"] == args[2])
+            first = min((r["version"] for r in ROWS if r["produced_by"] == args[2]), default=None)
             return [r for r in ROWS if r["version"] in args[1] or r["version"] == first]
         if sql.startswith("SELECT version FROM self_concept_history"):
             return [{"version": r["version"]} for r in ROWS if r["produced_by"] == args[1]]
@@ -167,3 +167,11 @@ def test_review_refuses_a_version_the_fold_did_not_write(monkeypatch):
     assert pool.reviews == []
     page = run(mp.get_page("juniper", _req(pool)))
     assert {v["version"]: v["anchor_candidate"] for v in page["versions"]} == {1: True, 2: True, 3: True, 4: False}
+
+
+def test_a_reviewable_page_with_no_fold_versions_offers_no_anchor(monkeypatch):
+    # Code review of round 2: with no fold rows the view must not treat hand versions as anchor candidates.
+    hand = [dict(r, produced_by="hand") for r in ROWS]
+    monkeypatch.setattr(sys.modules[__name__], "ROWS", hand)
+    page = run(mp.get_page("juniper", _req(FakePool())))
+    assert [v["anchor_candidate"] for v in page["versions"]] == [False, False, False]

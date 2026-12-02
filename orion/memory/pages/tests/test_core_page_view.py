@@ -110,3 +110,4 @@ def test_guard_summary_carries_anchor_moved():
 
     assert guard_summary({"flags": [], "detail": {"anchor_moved": True}})["anchor_moved"] is True
     assert guard_summary({"flags": [], "detail": {}})["anchor_moved"] is False
+    assert guard_summary({"flags": [], "detail": {"pins": {"fallback": True}}})["her_words_unchecked"] is True

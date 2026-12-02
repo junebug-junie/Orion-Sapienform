@@ -145,14 +145,20 @@
 
   // Every token must appear. Returns matched node ids, matches per galaxy, and the
   // bodies that tie two or more galaxies together (where work overlaps).
-  function search(model, query) {
+  // live (optional): /live.json. A running session also matches its tmux name
+  // (cc-main-9f40) and its Claude name, which are not in the snapshot.
+  function search(model, query, live) {
     const tokens = String(query || '').toLowerCase().split(/\s+/).filter(Boolean);
+    const liveText = new Map();
+    for (const s of (live && live.sessions) || []) {
+      liveText.set('session:' + s.session_id, [s.name, s.open && s.open.tmux].filter(Boolean).join(' ').toLowerCase());
+    }
     const matched = new Set();
     const perGalaxy = new Map();
     if (!tokens.length) return { tokens, matched, perGalaxy, overlaps: [] };
     for (const n of model.nodes) {
       if (n.kind === 'prime') continue;
-      const text = nodeText(n);
+      const text = nodeText(n) + ' ' + (liveText.get(n.id) || '');
       if (tokens.every((t) => text.includes(t))) {
         matched.add(n.id);
         const g = n.kind === 'galaxy' ? n.id : n.galaxy;

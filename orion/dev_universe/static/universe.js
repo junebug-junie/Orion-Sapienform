@@ -233,7 +233,7 @@ function liveBlock(sessionId) {
   if (!state.live) return '<p class="k">Live state unknown (not loaded yet).</p>';
   if (state.live.status !== 'ok') return '<p class="k">Live state unavailable: ' + esc(state.live.error) + '</p>';
   if (!s) return '<p class="k">Not running now.</p>';
-  let h = '<p><span style="color:#6fd6a8">● Live</span> · ' + esc(s.status || '?') + ' · ' + esc(s.name || '') + '</p>';
+  let h = '<p><span style="color:#6fd6a8">● Live</span> · ' + esc(s.status || '?') + ' · ' + esc(s.name || '') + (s.open ? ' · <code>' + esc(s.open.tmux) + '</code>' : '') + '</p>';
   if (s.open) {
     if (state.live.paired) h += '<p><button id="openBtn" data-open="' + esc(s.open.tmux) + '">Open this session</button>' + (s.open.attached ? ' <span class="k">also open in ' + s.open.attached + ' other window(s)</span>' : '') + '</p>';
     else h += '<p class="k">This browser is not paired yet, so it cannot open sessions. Open the pairing link once.</p>';
@@ -315,7 +315,7 @@ function renderDock() {
 const q = document.getElementById('q'), results = document.getElementById('results');
 q.addEventListener('input', () => runSearch(q.value));
 function runSearch(text) {
-  state.match = U.search(state.model, text);
+  state.match = U.search(state.model, text, state.live);
   if (!state.match.tokens.length) { results.style.display = 'none'; return; }
   const gal = [...state.match.perGalaxy.entries()].sort((a, b) => b[1] - a[1]);
   let h = '<div class="k">' + state.match.matched.size + ' matches in ' + gal.length + ' galaxies</div>';
@@ -370,6 +370,9 @@ async function pollLive() {
     state.live = await r.json();
   } catch (err) { state.live = { status: 'unavailable', error: String(err), sessions: [] }; }
   state.liveIdx = new Map((state.live.sessions || []).map((s) => [s.session_id, s]));
+  // Search also reads live names (cc-main-9f40): redo it when they change.
+  const sig = (state.live.sessions || []).map((s) => s.session_id + (s.open ? s.open.tmux : '') + (s.name || '')).sort().join('|');
+  if (sig !== state.liveSig) { state.liveSig = sig; if (state.model && q.value) runSearch(q.value); }
   if (state.model) {
     const m = U.mergeLive(state.model, state.live);
     // A session the map has never seen just started: rebuild once, at most every 30 s.

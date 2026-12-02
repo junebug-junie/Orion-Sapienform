@@ -60,6 +60,15 @@ test('search needs every word, and reports bodies shared between galaxies', () =
   assert.ok(U.search(m, 'SKY').matched.has('session:a'));
 });
 
+test('search finds a running session by its tmux name or Claude name', () => {
+  const m = U.layout(snap, NOW);
+  assert.equal(U.search(m, 'cc-main-9f40').matched.size, 0);
+  const live = { status: 'ok', sessions: [{ session_id: 'a', kind: 'interactive', name: 'orion-sapienform-66', open: { tmux: 'cc-main-9f40', attached: 0 } }] };
+  assert.deepEqual([...U.search(m, 'cc-main-9f40', live).matched], ['session:a']);
+  assert.deepEqual([...U.search(m, 'CC-MAIN-9F40', live).matched], ['session:a']);
+  assert.ok(U.search(m, 'orion-sapienform-66', live).matched.has('session:a'));
+});
+
 test('context bundle carries pointers, not invented content', () => {
   const m = U.layout(snap, NOW);
   const text = U.contextBundle(m, ['session:a', 'pr:7', 'prime', 'missing']);

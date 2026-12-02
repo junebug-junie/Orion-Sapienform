@@ -142,3 +142,72 @@ async def test_breaker_fire_is_logged_with_corr_id(monkeypatch, caplog) -> None:
     fired = [r.getMessage() for r in caplog.records if "fcc_repeat_failure_breaker_fired" in r.getMessage()]
     assert len(fired) == 1
     assert "corr=corr-breaker" in fired[0]
+
+
+
+# --- round-up turns: the mesh-edge hook gets --gh-read-only (#4141) ----------------------------
+
+def _mesh_edge_command(argv: list) -> str:
+    (entry,) = [e for e in _hooks(argv) if "mesh_edge_hook.py" in e["hooks"][0]["command"]]
+    return entry["hooks"][0]["command"]
+
+
+@pytest.mark.parametrize("gh_read_only", [False, True])
+def test_build_claude_argv_flags_the_mesh_edge_hook_only_when_read_only(gh_read_only) -> None:
+    from orion.fcc.mesh_edge_hook import READ_ONLY_FLAG
+
+    for kwargs in ({}, {"resume_session_id": "s1"}):
+        argv = motor.build_claude_argv(claude_bin="claude", model_id="m", prompt="p", correlation_id="c",
+                                       gh_read_only=gh_read_only, **kwargs)
+        assert (READ_ONLY_FLAG in _mesh_edge_command(argv)) is gh_read_only
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("gh_read_only", [False, True])
+async def test_run_fcc_turn_passes_read_only_to_the_spawned_argv(monkeypatch, gh_read_only) -> None:
+    from orion.fcc.mesh_edge_hook import READ_ONLY_FLAG
+
+    captured: list = []
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> _FakeProc:
+        captured.extend(args)
+        return _FakeProc(_DONE)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(motor, "_preflight_fcc_server", lambda *a, **k: None)
+    monkeypatch.setattr(motor, "load_fcc_env", _fake_fcc_env)
+    monkeypatch.setattr(motor, "_maybe_render_mcp_config", lambda **k: None)
+    async for _ in motor.run_fcc_turn(
+        prompt="hello", fcc_model_label="MODEL_HAIKU", correlation_id="corr-ro", workspace="/tmp",
+        fcc_server_url="http://127.0.0.1:8082", auth_token="tok", claude_bin="claude", timeout_sec=30.0,
+        gh_read_only=gh_read_only,
+    ):
+        pass
+    assert (READ_ONLY_FLAG in _mesh_edge_command(captured)) is gh_read_only
+
+
+@pytest.mark.asyncio
+async def test_a_read_only_turn_never_tries_the_warm_pool(monkeypatch, caplog) -> None:
+    # A warm slot's hooks are fixed at spawn without the flag, so a read-only turn must spawn.
+    from orion.harness import fcc_warm_pool
+
+    async def fake_exec(*args: Any, **kwargs: Any) -> _FakeProc:
+        return _FakeProc(_DONE)
+
+    async def no_warm(**_: Any):
+        raise AssertionError("a read-only turn must not acquire a warm slot")
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", fake_exec)
+    monkeypatch.setattr(motor, "_preflight_fcc_server", lambda *a, **k: None)
+    monkeypatch.setattr(motor, "load_fcc_env", _fake_fcc_env)
+    monkeypatch.setattr(motor, "_maybe_render_mcp_config", lambda **k: None)
+    monkeypatch.setattr(fcc_warm_pool, "get_warm_pool", lambda: object())
+    monkeypatch.setattr(motor, "_acquire_warm_turn", no_warm)
+    caplog.set_level(logging.INFO, logger=motor.logger.name)
+    async for _ in motor.run_fcc_turn(
+        prompt="hello", fcc_model_label="MODEL_HAIKU", correlation_id="corr-ro-warm", workspace="/tmp",
+        fcc_server_url="http://127.0.0.1:8082", auth_token="tok", claude_bin="claude", timeout_sec=30.0,
+        chat_reply=True, gh_read_only=True,
+    ):
+        pass
+    assert "decision=spawn:gh_read_only" in caplog.text

@@ -115,6 +115,7 @@ class Rig:
         self.db = DB()
         self.log: list = []
         self.bids, self.releases, self.acts, self.posts, self.calls = [], [], [], [], []
+        self.act_ran: list = []
         self.decision = decision
         self.reply = reply if reply is not None else {"content": "Link walks north through a forest clearing.",
                                                       "usage": {"prompt_tokens": 1086}, "raw": SEEN}
@@ -154,8 +155,9 @@ class Rig:
         self.posts.append(data)
         return hashlib.sha256(data).hexdigest()
 
-    async def _act(self, bus, *, opened, want_id, sitting_id, produced=False, note=""):
+    async def _act(self, bus, *, opened, want_id, sitting_id, produced=False, note="", ran=None):
         self.acts.append(("opened" if opened else "closed", want_id, sitting_id, produced, note))
+        self.act_ran.append(ran)
         return True
 
     def press(self, mask=None):
@@ -457,6 +459,7 @@ def test_a_funded_look_takes_frames_at_the_grant_and_stores_one_note_with_its_wa
         # the act: opened after the funded bid, closed 1, both on the want id; the want and the seat let go
         assert [a[0] for a in rig.acts] == ["opened", "closed"] and rig.acts[1][3] is True
         assert rig.acts[1][4].startswith("look stored: Link walks")
+        assert rig.act_ran == [None, None]    # a look that ran does not say ran (only False is sent)
         assert rig.releases == [want.want_id] and rig.log[-2:] == ["released", "bus_closed"]
         c = rig.watch.state.counters
         assert (c["bids_funded"], c["model_calls"], c["notes_stored"], c["failed_looks"]) == (1, 1, 1, 0)
@@ -499,6 +502,7 @@ def test_a_seat_the_pool_refuses_for_heat_closes_the_act_at_zero_and_writes_no_r
             await rig.step(press=True)
         assert [a[0] for a in rig.acts] == ["opened", "closed"] and rig.acts[1][3] is False
         assert "no_seat" in rig.acts[1][4] and not rig.calls and not rig.db.looks
+        assert rig.act_ran == [None, False]   # #4125: no seat = the look could not run, said from the pool's refusal
         assert rig.watch.status()["status"]["code"] == "refused_heat"
         c = rig.watch.state.counters
         assert c["bids_funded"] == 1 and c["failed_looks"] == 1 and c["model_calls"] == 0

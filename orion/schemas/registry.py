@@ -768,7 +768,9 @@ from orion.schemas.temporal_self import (
     ArcAttentionSummaryV1,
     ArcBindingV1,
     ArcBodySummaryV1,
+    ArcCitesV1,
     ArcSummaryV1,
+    ArcUseResultV1,
     DayCitationCheckV1,
     ExpectationRefV1,
     ExperienceCitesV1,
@@ -1556,6 +1558,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "ExperienceUseRowV1": ExperienceUseRowV1,
     "ExperienceUseResultV1": ExperienceUseResultV1,
     "ExperienceUseRateV1": ExperienceUseRateV1,
+    # Integration patch 7d: POST /temporal-self/arcs/use on orion-durable-runs (chat stance arc cites). No bus channel.
+    "ArcCitesV1": ArcCitesV1,
+    "ArcUseResultV1": ArcUseResultV1,
     # Prime hunger (integration design Part B, patch 5): GET /temporal-self/hunger on orion-durable-runs. No bus channel.
     "TemporalHungerInputsV1": TemporalHungerInputsV1,
     "HungerSurpriseV1": HungerSurpriseV1,

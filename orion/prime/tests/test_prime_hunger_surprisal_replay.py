@@ -44,6 +44,18 @@ def test_simulate_reaches_every_row_unless_the_cap_was_full_at_every_read():
                                     "by_family": {"f": 5}}}
 
 
+def test_full_cap_reads_owned_by_one_family_are_counted():
+    """Orion's review of #4103, question 2: one incident (one family's burst) can hold every place in the cap."""
+    burst = [{"event_id": f"b{i}", "source_kind": "action_outcome", "occurred_at": T,
+              "surprise_nats": 3.0 - 0.01 * i, "family": "hub.retro_watch.look"} for i in range(3)]
+    r = rp.simulate(burst, T - timedelta(hours=1), T + timedelta(hours=2), cap=2)
+    assert r["full_reads"] > 0 and r["one_family_full"] == {"hub.retro_watch.look": r["full_reads"]}
+    mixed = burst + [{"event_id": "j", "source_kind": "action_outcome", "occurred_at": T, "surprise_nats": 2.99,
+                      "family": "hub.retro_commentary.say"}]
+    m = rp.simulate(mixed, T - timedelta(hours=1), T + timedelta(hours=2), cap=3)
+    assert m["full_reads"] > 0 and m["one_family_full"] == {}  # 3.0, 2.99 (other family), 2.99: two families
+
+
 def test_lifetime_reach_names_the_starved_row_and_wakes_spend_the_budget():
     """Orion's review of #4086, question 5: with more over-bar rows in a day than the cap, the smallest one can lose
     every read and die unseen; the replay must say so. Question 4: wakes, not reach."""
@@ -57,3 +69,23 @@ def test_lifetime_reach_names_the_starved_row_and_wakes_spend_the_budget():
     assert len(rp.simulate_wakes(rows, T - timedelta(hours=1), T + timedelta(hours=30), budget=2)) == 2
     rep = rp.wake_report(wakes, T, T + timedelta(days=2))
     assert rep["wakes"] == 3 and rep["per_day_mean"] == 1.5 and rep["busiest_days"][0]["families"] == {"f": 3}
+
+
+def test_pull_sql_has_no_placeholder_left(monkeypatch):
+    sent = []
+    monkeypatch.setattr(rp, "_psql", lambda sql: sent.append(sql) or [])
+    rp.pull(T - timedelta(days=1), T)
+    assert len(sent) == 2 and not any("%(" in s for s in sent)
+    assert "'ran', (SELECT" in sent[0] and "'note', outcome_note" in sent[0]
+
+
+def test_could_not_run_closes_never_reach_hunger():
+    """Orion's review of #4103, round 2, question 2: the B0 replay mirrors #4125's not-run rule (same replay_ran as
+    the Patch B replay), so a seat refusal or a cancelled run is not counted as a hunger candidate."""
+    base = {"actor": "hub.retro_watch", "verb": "look", "object_ref": "x", "at": T.isoformat(), "predicted": 0.99,
+            "value": 0, "source": "producer", "signal": "artifact_produced"}
+    acts = [{**base, "act_id": "seat", "note": "look no_seat: pool:deadline"},
+            {**base, "act_id": "said", "note": "", "ran": False},
+            {**base, "act_id": "ran", "note": "look produced nothing"},
+            {**base, "act_id": "run", "actor": "durable.session_roundup", "verb": "ask", "note": "cancelled"}]
+    assert [r["event_id"] for r in rp.rows_from(acts, [])] == ["action_outcome:ran"]

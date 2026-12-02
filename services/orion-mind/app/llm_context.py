@@ -20,6 +20,9 @@ class MindLLMRequestContext:
     # The turn's GPU pool hold ref (JSON form), sent as the gateway's options.gpu_lease so the call
     # attaches to the hold's seat. None for unheld runs.
     gpu_lease: dict[str, Any] | None = None
+    # False = this run never spawns the unheld background metacog trigger, which runs on circe gpu3.
+    # Set by the producer (from MindRunRequestV1; False on a session round-up, issue #4131).
+    background_metacog: bool = True
 
     def envelope_correlation_id(self) -> UUID:
         try:

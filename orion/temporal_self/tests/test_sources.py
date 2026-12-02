@@ -120,6 +120,47 @@ def test_action_outcome_reads_act_rows_only():
     assert S.action_outcome({"id": 4, "observed_at": T, "claim_upheld": True, "dispatch_kind": "act:look"})
 
 
+def test_action_outcome_names_its_act_so_a_wake_can_be_looked_up():
+    """Orion's review of #4086, question 3: the grade row carries the act's id (an act row's dispatch_id is its
+    grammar_acts.act_id) and signal; the now's label shows the id. The cooling act's dispatch_id is not an act id."""
+    from orion.temporal_self.now import now_label
+
+    e = S.action_outcome({"id": 5, "observed_at": T, "claim_upheld": True, "dispatch_kind": "act:make",
+                          "target_id": "actions.journal", "dispatch_id": "act_abc", "signal_id": "sig_1"})
+    assert e.payload["act_id"] == "act_abc" and e.payload["signal_id"] == "sig_1"
+    assert now_label("action_outcome", e.label, None, e.payload) == (
+        "act outcome actions.journal (act:make), act_id act_abc")
+    cool = S.action_outcome({"id": 6, "observed_at": T, "claim_upheld": True, "dispatch_kind": "self_regulate",
+                             "dispatch_id": "reg_1"})
+    assert "act_id" not in cool.payload and "signal_id" not in cool.payload
+
+
+def test_action_outcome_label_names_the_surprise_unit_and_its_basis():
+    """Orion's review of #4103, questions 5 and 7: KL rows (before the switch, the cooling act) and surprisal rows
+    must not sit unlabeled side by side, and a surprisal names what its chance rests on (a pooled estimate)."""
+    from orion.temporal_self.now import now_label
+
+    base = {"id": 7, "observed_at": T, "claim_upheld": False, "dispatch_kind": "act:look",
+            "target_id": "hub.retro_watch", "surprise_nats": 3.0}
+    lab = lambda r: now_label("action_outcome", None, None, S.action_outcome(r).payload)
+    assert lab({**base, "surprise_kind": "surprisal", "posterior_n": 282, "baseline": 0.0}).endswith(
+        "; surprise = -ln chance (pooled, n=282)")
+    assert lab({**base, "surprise_kind": "surprisal", "posterior_n": 1}).endswith("(cold start)")
+    assert lab({**base, "surprise_kind": "surprisal"}).endswith("; surprise = -ln chance")
+    # Outreach: the chance is Juniper's usual reply rate for the hour (the row's baseline), not a pooled estimate.
+    assert lab({**base, "surprise_kind": "surprisal", "posterior_n": 40, "baseline": 0.31}).endswith(
+        "(her usual reply rate this hour)")
+    long_id = {**base, "surprise_kind": "surprisal", "posterior_n": 12345, "target_id": "hub.retro_commentary",
+               "dispatch_id": "act_" + "f" * 32}
+    assert len(now_label("action_outcome", None, "claim_upheld=false", S.action_outcome(long_id).payload)) < 200
+    assert lab(base).endswith("; surprise = KL of a belief update")  # before the switch: no kind, KL
+    assert lab({**base, "surprise_kind": "kl"}).endswith("; surprise = KL of a belief update")
+    no_number = {k: v for k, v in base.items() if k != "surprise_nats"}
+    assert lab(no_number) == "act outcome hub.retro_watch (act:look)"
+    cool = S.action_outcome({**base, "dispatch_kind": "self_regulate", "posterior_n": 5})
+    assert "posterior_n" not in cool.payload  # the cooling act's n is not an act family's
+
+
 def test_act_carrying_kinds_copy_surprise_kind_only_when_the_row_has_one():
     """B0: the act close's surprise_kind rides in the payload (hunger reads only 'surprisal'); a row written before
     the column has none, and its payload stays byte-identical."""

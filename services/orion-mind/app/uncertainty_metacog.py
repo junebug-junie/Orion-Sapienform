@@ -113,6 +113,14 @@ def maybe_publish_llm_surface_instability_trigger(
         return
     if not settings.MIND_LLM_UNCERTAINTY_METACOG_ENABLED:
         return
+    if context is not None and not context.background_metacog:
+        # The producer said this turn must not spawn background metacog (a PR review round-up never uses
+        # circe gpu3, Juniper 2026-12-01). This trigger carries no hold, and cortex-exec runs it on the
+        # background lane -> route metacog -> role fast (gpu3): 23 of 49 round-up turns did that in 48 h
+        # (issue #4131). The round-up's own turn already runs under its agent-class hold.
+        logger.info("mind_llm_surface_instability_metacog_skipped reason=background_metacog_off mind_run_id=%s",
+                    context.mind_run_id)
+        return
     unc = telemetry.llm_uncertainty
     if not isinstance(unc, dict):
         return

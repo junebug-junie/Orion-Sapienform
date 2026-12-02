@@ -193,8 +193,9 @@ def test_lifecycle_on_postgres(monkeypatch):
         async with pool.connection() as conn:
             reads = await (await conn.execute(NOW_READS_SQL, {"lo": real_now - timedelta(days=2),
                                                               "hi": real_now + timedelta(hours=1)})).fetchone()
-        # 5 reads so far: the since= read (unclosed), first + unclosed (closed, no cite), again + the last (unclosed)
-        assert (reads["reads"], reads["reads_no_cite"], reads["reads_unclosed"]) == (5, 2, 3)
+        # 5 reads so far: the since= read (unclosed), first + unclosed (closed, no cite), again + the last (showed
+        # nothing: counted only as empty, #4191, not as never closed)
+        assert (reads["reads"], reads["reads_no_cite"], reads["reads_unclosed"], reads["reads_empty"]) == (5, 2, 1, 2)
 
         before = await main.temporal_self_integration(hours=6)
         assert before["rate"] == 0.0 and before["closed_organs"] == []

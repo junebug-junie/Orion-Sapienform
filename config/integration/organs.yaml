@@ -19,6 +19,12 @@
 #   families            config/physiology/families.yaml families (one organ each, or exempt_families).
 #   workflows           DurableWorkflowV1 values (one organ each, or exempt_workflows).
 #   intention_sources   modules in orion/prime/intention_sources/ (one organ each).
+#   stance_workflows    Hub turn workflow labels (harness_turn_trace.workflow) whose stance decisions belong to this
+#                       organ (integration patch 7d): when such a turn's stance cites an arc of Orion's day, the
+#                       experiences behind it are stored as THIS organ's experience_use (POST /temporal-self/arcs/use,
+#                       citing_ref thought_decision:<corr>|arc:<id>). Matched exactly, then on the part before ":",
+#                       then as a prefix ("curiosity" covers curiosity_investigation); the longest key wins. A label
+#                       no organ claims is refused, never filed under chat. Each key belongs to one organ.
 #   channels            orion/bus/channels.yaml channels that carry this organ's output. Only channels
 #                       ADDED since the merge base with origin/main are checked (exempt_channels otherwise).
 #
@@ -49,6 +55,9 @@ organs:
     # (thought.dream_hop) are the dream's prompt verbatim and never read.
     reads_now: services/orion-thought/app/temporal_self_cue.py
   dream:
+    # Stance arc cites (patch 7d): the day dream turn. When their stance cites a day arc, the experiences behind it
+    # count as dream's use (shown rows reader_organ=dream, run ref thought_decision:<corr>).
+    stance_workflows: [dream_day]
     # dream_day (the day dream, 2026-11-18): one experience per night's dream_day row; experience only, no
     # magnitude yet (salience NULL). The dream.day run reads the now (app/dream_day_store.py: GET
     # /temporal-self/now?organ=dream at gather, its experience: cites to /temporal-self/now/use at persist).
@@ -62,6 +71,9 @@ organs:
     workflows: [dream.carry, dream.day]
     reads_now: services/orion-durable-runs/app/dream_day_store.py
   curiosity:
+    # Stance arc cites (patch 7d): curiosity runs (investigation, self-inquiry, self-fit) and a run's own outreach step. When their stance cites a day arc, the experiences behind it
+    # count as curiosity's use (shown rows reader_organ=curiosity, run ref thought_decision:<corr>).
+    stance_workflows: [curiosity, curiosity_outreach]
     temporal_sources: [curiosity_run]
     salience_magnitude:
       curiosity_run: curiosity_moved_formed
@@ -70,6 +82,9 @@ organs:
     workflows: [curiosity.investigate, curiosity.compaction]
     reads_now: services/orion-hub/scripts/curiosity_now.py
   reading:
+    # Stance arc cites (patch 7d): reading turns (world_pulse_read and its _stage2). When their stance cites a day arc, the experiences behind it
+    # count as reading's use (shown rows reader_organ=reading, run ref thought_decision:<corr>).
+    stance_workflows: [reading, world_pulse_read]
     # reading_turn has no magnitude: the act ledger's surprisal for a finished read falls with the
     # family posterior's age (daily median 0.0253 on 10-16 -> 0.000087 on 11-15), so against 30 days every
     # successful read reads ~0 and only failed fetches read high. It would rank by "this read failed".
@@ -122,6 +137,9 @@ organs:
     reads_now: null
     exempt_read: "orion-prediction forecasts sensor series; no forecast reads experiences yet (design call, #3457). The experiment runner (prediction.experiment) must not read experience: a randomised arm that depends on Orion's state is no longer randomised; its stop rules read sensors and the pool only"
   metacognition:
+    # Stance arc cites (patch 7d): self-sense evals (durable.self_sense_eval), though Hub labels them curiosity_*. When their stance cites a day arc, the experiences behind it
+    # count as metacognition's use (shown rows reader_organ=metacognition, run ref thought_decision:<corr>).
+    stance_workflows: [curiosity_self_sense_eval]
     temporal_sources:
       - metacog_observation
       - faculty_status_changed
@@ -137,6 +155,9 @@ organs:
     reads_now: null
     exempt_read: "no read-back planned in the spec yet (#3457)"
   memory:
+    # Stance arc cites (patch 7d): PR field notes and every reminiscence hop. When their stance cites a day arc, the experiences behind it
+    # count as memory's use (shown rows reader_organ=memory, run ref thought_decision:<corr>).
+    stance_workflows: [pr_field_note, reminiscence]
     temporal_sources: [memory_episode, consolidation_window_close]
     families: [memory.consolidation, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
@@ -147,12 +168,18 @@ organs:
     # conversation, a trigger or a PR, and other organs' experiences would mix into it.
     reads_now: services/orion-durable-runs/app/reminiscence_now.py
   chat:
+    # Stance arc cites (patch 7d): Juniper's chat, consult turns, session roundups and outreach (hub.outreach is a chat family). When their stance cites a day arc, the experiences behind it
+    # count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>).
+    stance_workflows: [chat, consult_orion_turn, session_roundup, endogenous_outreach]
     temporal_sources: [chat_turn]
     families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup]
     workflows: [consult.orion_turn, session_roundup.orion_turn]
     reads_now: null
     exempt_read: "the chat turn does not read the now: its stance reads the day frame's arcs, and those arc cites are stored as experience_use under each turn's own organ through POST /temporal-self/arcs/use (patch 7d). OPEN GAP: the Prime block shows the chat turn the now's top lines and nothing stores whether the reply used them (orion/hub/turn_orchestrator.py _log_prime_citations logs only; #4121)."
   play:
+    # Stance arc cites (patch 7d): retro commentary turns. When their stance cites a day arc, the experiences behind it
+    # count as play's use (shown rows reader_organ=play, run ref thought_decision:<corr>).
+    stance_workflows: [retro_commentary]
     # retro_play also carries a person's own sitting (kind human_play, game company patch 1): Hub's
     # Retro gateway records it (services/orion-hub/scripts/retro_sitting.py). No family: a person
     # playing is not an act of Orion's and nothing bids for it.
@@ -186,6 +213,9 @@ organs:
     families: [prime]
     reads_now: services/orion-mind/app/prime_loop.py
   intention:
+    # Stance arc cites (patch 7d): intention carry turns. When their stance cites a day arc, the experiences behind it
+    # count as intention's use (shown rows reader_organ=intention, run ref thought_decision:<corr>).
+    stance_workflows: [intention_carry]
     # intention_close (integration patch 7a, #3429): one experience per closed Prime make intention:<id> act,
     # produced / not_produced, with the act, its trace and the carry run as refs. No magnitude: salience NULL.
     temporal_sources: [intention_close]
@@ -195,6 +225,9 @@ organs:
     reads_now: null
     exempt_read: "a carry turn reads its own promise's thread only (intention design; design call, #3457)"
   day_letter:
+    # Stance arc cites (patch 7d): the day letter turn. When their stance cites a day arc, the experiences behind it
+    # count as day_letter's use (shown rows reader_organ=day_letter, run ref thought_decision:<corr>).
+    stance_workflows: [orion_day_letter]
     # day_letter (integration patch 7a, #3429): one experience per written letter, its threads as refs
     # (orion_day_letter:<day>#thread<i>, the ref each thread's Prime concern carries). No magnitude.
     temporal_sources: [day_letter]

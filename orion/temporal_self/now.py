@@ -92,6 +92,8 @@ class OrganRegistry:
     organ_of: Mapping[str, str]
     magnitude_rule: Mapping[str, str]  # source kind -> MAGNITUDE_RULES key
     raw: Mapping[str, Any] = field(default_factory=dict)
+    # Hub turn workflow label key -> organ (each organ's stance_workflows; integration patch 7d, stance_reader_organ)
+    stance_workflow_organ: Mapping[str, str] = field(default_factory=dict)
 
     def kinds_of(self, organ: str) -> list[str]:
         return sorted(k for k, o in self.organ_of.items() if o == organ)
@@ -106,6 +108,7 @@ def parse_organs(doc: Mapping[str, Any]) -> OrganRegistry:
     known_kinds = set(get_args(TemporalSourceKind))
     organ_of: dict[str, str] = {}
     rule_of: dict[str, str] = {}
+    stance_of: dict[str, str] = {}
     for name, spec in organs.items():
         spec = spec or {}
         kinds = spec.get("temporal_sources") or []
@@ -123,8 +126,15 @@ def parse_organs(doc: Mapping[str, Any]) -> OrganRegistry:
             if rule not in MAGNITUDE_RULES:
                 raise ValueError(f"organs.yaml: {name}.salience_magnitude.{k} = {rule!r} is not a rule in now.MAGNITUDE_RULES")
             rule_of[k] = str(rule)
+        keys = spec.get("stance_workflows") or []
+        if not isinstance(keys, list) or not all(isinstance(k, str) and k.strip() for k in keys):
+            raise ValueError(f"organs.yaml: {name}.stance_workflows must be a list of workflow labels")
+        for k in keys:
+            if k in stance_of:
+                raise ValueError(f"organs.yaml: stance workflow {k!r} is claimed by both {stance_of[k]} and {name}")
+            stance_of[k] = str(name)
     return OrganRegistry(organs=tuple(str(o) for o in organs), organ_of=organ_of, magnitude_rule=rule_of,
-                         raw=dict(organs))
+                         raw=dict(organs), stance_workflow_organ=stance_of)
 
 
 # --------------------------------------------------------------------------- magnitude and salience
@@ -624,47 +634,31 @@ def arc_events(arcs: Sequence[tuple[str, Sequence[str]]],
 # Which organ cites when a stance decision cites an arc: the turn's own organ. The stance runs on every unified turn
 # (live week of 2026-11-24: 1,677 decisions; 263 Hub chat turns, the rest readings, curiosity runs, field notes,
 # reminiscences, day letters, roundups), so labelling every arc cite "chat" would credit chat with other organs'
-# reading. Keys are Hub's turn_workflow_label values (harness_turn_trace.workflow), matched exactly, then by the
-# part before ":" (consult_orion_turn:t3, session_roundup:<id>, intention_carry:<id>), then by prefix. Organs
-# are config/integration/organs.yaml names; a test checks each one is registered and each live label maps.
-STANCE_WORKFLOW_ORGAN: tuple[tuple[str, str], ...] = (
-    ("chat", "chat"),
-    ("consult_orion_turn", "chat"),
-    ("session_roundup", "chat"),
-    ("endogenous_outreach", "chat"),       # hub.outreach is a chat family
-    ("reading", "reading"),
-    ("world_pulse_read", "reading"),       # also world_pulse_read_stage2 (prefix)
-    ("curiosity_self_sense_eval", "metacognition"),  # durable.self_sense_eval, workflow self_sense_eval
-    ("curiosity_outreach", "curiosity"),   # a curiosity run's own outreach step (endogenous_outreach is chat's)
-    ("curiosity", "curiosity"),            # curiosity_investigation, _self_inquiry, _self_fit (prefix)
-    ("pr_field_note", "memory"),
-    ("reminiscence", "memory"),            # reminiscence_<hop> (prefix)
-    ("dream_day", "dream"),
-    ("orion_day_letter", "day_letter"),
-    ("retro_commentary", "play"),
-    ("intention_carry", "intention"),
-)
+# reading. The map lives in config/integration/organs.yaml (each organ's stance_workflows), parsed into
+# OrganRegistry.stance_workflow_organ, so the file that says what each organ does also says which turns' cites are its.
 
 
-def stance_reader_organ(turn_workflow: Optional[str]) -> Optional[str]:
-    """The organ a stance decision belongs to, from its turn's workflow label; None when the label is unknown (the
-    caller refuses rather than guessing "chat"). Longest matching key wins, so curiosity_self_sense_eval beats
-    curiosity."""
+def stance_reader_organ(turn_workflow: Optional[str], workflow_organ: Mapping[str, str]) -> Optional[str]:
+    """The organ a stance decision belongs to, from its turn's workflow label and the registry's
+    ``stance_workflow_organ``; None when no key matches (the caller refuses rather than guessing "chat"). A key matches
+    the whole label, the part before ":" (consult_orion_turn:t3), or a prefix followed by "_"
+    (world_pulse_read_stage2); the longest matching key wins, so curiosity_self_sense_eval beats curiosity."""
     label = str(turn_workflow or "").strip()
     if not label:
         return None
     head = label.split(":", 1)[0]
     best: Optional[tuple[int, str]] = None
-    for key, organ in STANCE_WORKFLOW_ORGAN:
+    for key, organ in workflow_organ.items():
         if label == key or head == key or head.startswith(key + "_"):
             if best is None or len(key) > best[0]:
                 best = (len(key), organ)
     return best[1] if best else None
 
 
-def arc_shown_id(reader_organ: str, reader_run_ref: str) -> str:
-    """One shown row per decision: a retried post of the same decision lands on the same row (idempotent)."""
-    return hashlib.sha256(f"arc|{reader_organ}|{reader_run_ref}".encode()).hexdigest()[:32]
+def arc_shown_id(reader_run_ref: str) -> str:
+    """One shown row per decision, keyed on the decision alone: a retried post lands on the same row even if the turn's
+    workflow was re-attributed to another organ in between (the first organ written stays; no second set of uses)."""
+    return hashlib.sha256(f"arc|{reader_run_ref}".encode()).hexdigest()[:32]
 
 
 def record_arc_use(

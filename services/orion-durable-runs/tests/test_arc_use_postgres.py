@@ -88,7 +88,7 @@ def test_arc_use_store_on_postgres():
         assert set(events) == {f"chat_history_log:{i}" for i in range(15)} | {"dream_cycle:d1"}
         shown = arc_events([(a, arcs.get(a, [])) for a in (A1, A2, A3)], events)
         cited = arc_events([(a, arcs.get(a, [])) for a in (A1, A2)], events)
-        sid = arc_shown_id("chat", "thought_decision:c1")
+        sid = arc_shown_id("thought_decision:c1")
 
         async def post():
             at = datetime.now(timezone.utc)
@@ -135,24 +135,24 @@ def test_a_chat_arc_cite_does_not_hide_a_surprise_from_prime_hunger():
     from app.temporal_self_store import ExperienceStore
 
     async def body(pool):
+        from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_NATS
+        from psycopg.types.json import Jsonb
+
         now = datetime.now(timezone.utc)
         async with pool.connection() as conn:
-            for i in range(20):
-                await conn.execute(
-                    "INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, surprise_nats) "
-                    "VALUES (%s, 'd', %s, 'dream_cycle', %s)", (f"h{i}", now - timedelta(days=2, minutes=i), 0.1))
+            # an outcome surprisal well above the bar (ln 10 nats), another organ's
             await conn.execute(
-                "INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, surprise_nats) "
-                "VALUES ('big', 'd', %s, 'dream_cycle', 9.0)", (now - timedelta(hours=1),))
+                "INSERT INTO temporal_self_event (event_id, day_id, occurred_at, source_kind, surprise_nats, payload_json) "
+                "VALUES ('big', 'd', %s, 'dream_cycle', 9.0, %s)", (now - timedelta(hours=1), Jsonb({"surprise_kind": "surprisal"})))
             await conn.execute(
                 "INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) "
                 "VALUES ('u1', 'big', 'chat', %s, 's1', now())", (f"thought_decision:c1|arc:{A1}",))
         store = ExperienceStore(pool)
 
         async def surprises():
-            got, _msgs, _last = await store.hunger_inputs(
-                lo=now - timedelta(hours=24), hist_lo=now - timedelta(days=30), as_of=now, own_kinds=["prime_thought"],
-                cap=10, juniper_lo=now - timedelta(days=30))
+            got, _skipped, _msgs, _last = await store.hunger_inputs(
+                lo=now - timedelta(hours=24), as_of=now, own_kinds=["prime_thought"], bar=SURPRISE_BAR_NATS,
+                outcome_kinds=OUTCOME_SURPRISAL_KINDS, juniper_lo=now - timedelta(days=30))
             return [r["event_id"] for r in got]
 
         assert await surprises() == ["big"]

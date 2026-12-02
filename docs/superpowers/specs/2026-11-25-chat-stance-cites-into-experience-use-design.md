@@ -121,6 +121,14 @@ SELECT only. Week = acts started 2026-11-16 00:00Z to 2026-11-23 00:00Z, closed 
    passes, and keeps the old family set (families with an old link path). Widening (a) to reading and
    Prime is a separate decision with its own replay. The old loop stops 7 days after the switch; the
    table is frozen, never dropped or deleted.
+   **The kill is also blocked on #4120** (Orion, round 2 of #4097). An `output_used` act of painting, dream or
+   retro leisure can close "used" two ways: path (a), a direct `experience_use` cite, which ignores arc-spread
+   cites since #4097; and path (b), the act's `act_downstream_use` row. Once the loop stops, path (b) reads a frozen
+   table, and the one cite shape that reaches a painting today (a stance citing the arc it sits in) is the one
+   path (a) refuses. So the kill patch must not land until #4120 settles which cites count for act grading: either
+   arc cites count for `output_used` (perhaps weighted by 1 / the arc's events, as the old `credit_closed` did), or
+   those families stop betting `output_used`. Otherwise their bets can only expire "unused". Today nothing bites:
+   live `grammar_acts` has 0 `output_used` rows, ever.
 
 ## Missing questions (defaults in brackets)
 

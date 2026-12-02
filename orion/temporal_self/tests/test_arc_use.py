@@ -17,7 +17,7 @@ from pydantic import ValidationError
 
 from orion.schemas.registry import resolve
 from orion.schemas.temporal_self import ARC_USE_MAX_EVENTS, ArcCitesV1, ArcUseResultV1
-from orion.temporal_self.now import STANCE_WORKFLOW_ORGAN, arc_events, record_arc_use, record_use, stance_reader_organ
+from orion.temporal_self.now import arc_events, arc_shown_id, parse_organs, record_arc_use, record_use, stance_reader_organ
 
 T = datetime(2026, 11, 20, 12, 0, tzinfo=timezone.utc)
 REPO = Path(__file__).resolve().parents[3]
@@ -201,14 +201,34 @@ LIVE_LABELS = {
 def test_every_live_turn_workflow_maps_to_its_own_registered_organ():
     from orion.integration.organs import load_organs
 
-    organs = set(load_organs().organs)
-    assert {o for _, o in STANCE_WORKFLOW_ORGAN} <= organs
-    assert {label: stance_reader_organ(label) for label in LIVE_LABELS} == LIVE_LABELS
+    reg = load_organs()
+    assert set(reg.stance_workflow_organ.values()) <= set(reg.organs)
+    got = {label: stance_reader_organ(label, reg.stance_workflow_organ) for label in LIVE_LABELS}
+    assert got == LIVE_LABELS
 
 
 def test_an_unknown_or_missing_workflow_is_not_guessed():
-    assert stance_reader_organ(None) is None and stance_reader_organ("") is None
-    assert stance_reader_organ("external_room") is None and stance_reader_organ("chatty") is None
+    from orion.integration.organs import load_organs
+
+    m = load_organs().stance_workflow_organ
+    assert stance_reader_organ(None, m) is None and stance_reader_organ("", m) is None
+    assert stance_reader_organ("external_room", m) is None and stance_reader_organ("chatty", m) is None
+
+
+def test_a_stance_workflow_belongs_to_one_organ_and_lives_in_the_registry():
+    doc = {"organs": {"a": {"stance_workflows": ["x"]}, "b": {"stance_workflows": ["x"]}}}
+    with pytest.raises(ValueError, match="claimed by both"):
+        parse_organs(doc)
+    with pytest.raises(ValueError, match="stance_workflows must be a list"):
+        parse_organs({"organs": {"a": {"stance_workflows": "x"}}})
+    reg = parse_organs({"organs": {"a": {"stance_workflows": ["x", "x_y"]}, "b": {"stance_workflows": ["x_y_z"]}}})
+    assert stance_reader_organ("x_y_z_w", reg.stance_workflow_organ) == "b"  # longest key wins
+
+
+def test_one_shown_row_per_decision_whatever_organ_it_is_filed_under():
+    # Orion round 2: a workflow re-attributed between a post and its retry must not make a second shown row.
+    assert arc_shown_id("thought_decision:c1") == arc_shown_id("thought_decision:c1")
+    assert arc_shown_id("thought_decision:c1") != arc_shown_id("thought_decision:c2")
 
 
 # --------------------------------------------------------------------------- the markers readers branch on (q3)

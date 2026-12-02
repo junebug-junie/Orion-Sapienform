@@ -49,17 +49,25 @@ FROM experience_shown s WHERE s.shown_at >= %(lo)s AND s.shown_at < %(hi)s
   AND COALESCE(s.reader_run_ref, '') LIKE 'thought_decision:%%'
 GROUP BY s.reader_organ
 """
-# Broken vs quiet (patch 7d): stance decisions whose day cue showed arcs, from thought_decision (created_at is UTC
-# without a zone). Next to the arc reads stored in the same window, a gap says the post is failing; both near zero
-# says the stance was quiet. A decision whose shown arcs held no experience stores nothing, so the two never match
-# exactly. Needs read access to thought_decision.
-STANCE_CUE_DECISIONS_SQL = """
-SELECT count(*) AS decisions,
-  count(*) FILTER (WHERE jsonb_typeof(day_citations->'cited_valid') = 'array'
-                     AND jsonb_array_length(day_citations->'cited_valid') > 0) AS citing
-FROM thought_decision
-WHERE created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
-  AND COALESCE((day_citations->>'shown')::int, 0) > 0
+# Broken vs quiet, per organ (patch 7d; Orion's review rounds 1 and 2 of #4097): stance decisions whose day cue
+# showed arcs, grouped by the turn's workflow label (harness_turn_trace.workflow, the value Hub sends as
+# StanceReactRequestV1.turn_workflow), whether the stance cited an arc, and whether an arc read was stored for it.
+# The report maps each label to its organ with the same rule the route uses (stance_reader_organ), so it shows per
+# organ decisions vs stored reads, and the decisions the route would refuse: no label, or a label no organ claims.
+# That last list is the live re-check of the label map after merge. thought_decision.created_at is UTC without a
+# zone. A decision shown only arcs with no experience stores nothing by design. Needs read access to thought_decision.
+STANCE_DECISIONS_BY_TURN_SQL = """
+SELECT t.workflow,
+  (jsonb_typeof(d.day_citations->'cited_valid') = 'array'
+   AND jsonb_array_length(d.day_citations->'cited_valid') > 0) AS citing,
+  EXISTS (SELECT 1 FROM experience_shown s WHERE s.reader_run_ref = 'thought_decision:' || d.correlation_id) AS stored,
+  count(*) AS n
+FROM thought_decision d
+LEFT JOIN LATERAL (SELECT h.workflow FROM harness_turn_trace h WHERE h.correlation_id = d.correlation_id
+                   LIMIT 1) t ON TRUE
+WHERE d.created_at >= (%(lo)s::timestamptz AT TIME ZONE 'UTC') AND d.created_at < (%(hi)s::timestamptz AT TIME ZONE 'UTC')
+  AND COALESCE((d.day_citations->>'shown')::int, 0) > 0
+GROUP BY 1, 2, 3
 """
 # Now reads per reader organ in the window (stance arc reads excluded), split three ways (#3498): cited (a valid use), closed with no cite
 # ("read the now and cited nothing": the reader's model ran and used none of it), and not closed (the model never

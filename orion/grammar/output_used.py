@@ -151,7 +151,8 @@ DUE_OUTPUT_USED_SQL = text(
                    AND eu.cited_at >= a.start_at
                    -- An arc-spread cite (integration patch 7d, citing_ref '...|arc:<id>') credits every event
                    -- behind a cited arc, not this act's output in particular: not a use here (#4120). Path (b)
-                   -- still counts the arc-level link until the act_downstream_use kill patch.
+                   -- still counts the arc-level link; the act_downstream_use kill patch is blocked until #4120
+                   -- decides how arc cites count here, or painting/dream/retro bets could only expire unused.
                    AND position('|arc:' IN COALESCE(eu.citing_ref, '')) = 0
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL

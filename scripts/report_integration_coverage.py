@@ -10,7 +10,7 @@ report". For every organ in ``config/integration/organs.yaml``, over the last ``
 * valid cites it made (``experience_use`` by ``citing_organ``);
 * valid cites it received from OTHER organs (distinct experiences, within 24 h of each);
 * closed: yes when another organ used at least one of its experiences.
-* via arc (integration patch 7d): the uses that came through an arc cite (the chat stance), as uses, decisions
+* via arc (integration patch 7d): the uses that came through an arc cite (the stance of any turn), as uses, decisions
   and arcs, so one cited arc reads as one decision and not as up to 12 cites.
 
 Then the experience use rate and the closed organs, by the same SQL as orion-durable-runs
@@ -43,11 +43,11 @@ from orion.integration.coverage import (  # noqa: E402
     RATE_CITES_MADE_SQL,
     RATE_KINDS_SQL,
     RATE_USES_SQL,
-    STANCE_CUE_DECISIONS_SQL,
+    STANCE_DECISIONS_BY_TURN_SQL,
     VIA_ARC_SQL,
 )
 from orion.integration.organs import load_organs  # noqa: E402
-from orion.temporal_self.now import OrganRegistry, use_rate  # noqa: E402
+from orion.temporal_self.now import OrganRegistry, stance_reader_organ, use_rate  # noqa: E402
 
 
 def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, str]], cites_made: Mapping[str, int],
@@ -55,11 +55,13 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
                  missing_tables: list[str],
                  via_arc: Optional[Mapping[str, tuple[int, int, int]]] = None,
                  arc_reads: Optional[Mapping[str, tuple[int, ...]]] = None,
-                 stance: Optional[tuple[int, int]] = None) -> dict[str, Any]:
+                 stance: Optional[list[tuple[Optional[str], bool, bool, int]]] = None) -> dict[str, Any]:
     """Pure: the report from the reads. ``reads``: organ -> (now reads, closed reads with no cite, reads never
     closed); a missing count reads as 0. ``via_arc``: citing organ -> (uses, decisions, arcs) through arc cites.
     ``arc_reads``: organ -> (arc reads, arc reads with no use, arc reads that hit the 12-use cap): stance arc reads,
-    never counted as now reads. ``stance``: (stance decisions whose day cue showed arcs, of those the ones citing an
+    never counted as now reads. ``stance``: rows (turn workflow label or None, cited an arc, arc read stored, count) for
+    stance decisions whose day cue showed arcs, or None when thought_decision could not be read (old shape: (stance
+    decisions whose day cue showed arcs, of those the ones citing an
     arc), or None when thought_decision could not be read: next to the arc reads, broken vs quiet."""
     rate = use_rate(kind_counts, uses, window_start=lo, window_end=hi, registry=registry, cites_made=cites_made)
     organs = []
@@ -75,9 +77,37 @@ def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, s
             "registered_organs": rate.registered_organs, "organs": organs,
             "unregistered_kinds": rate.unregistered_kinds, "missing_tables": missing_tables,
             "via_arc": [_via_arc_row(o, via_arc, arc_reads) for o in sorted(set(via_arc or {}) | set(arc_reads or {}))],
-            "stance_cue": None if stance is None else {
-                "decisions_shown_arcs": int(stance[0]), "decisions_citing": int(stance[1]),
-                "arc_reads_stored": sum(int((tuple(v) + (0,))[0]) for v in (arc_reads or {}).values())}}
+            "stance_cue": None if stance is None else _stance_cue(stance, registry)}
+
+
+def _stance_cue(rows: list[tuple[Optional[str], bool, bool, int]], registry: OrganRegistry) -> dict[str, Any]:
+    """Per organ: decisions shown arcs, of those citing, of those with an arc read stored; and the decisions the route
+    would refuse, by reason (no label; a label no organ's stance_workflows claims). An organ whose citing decisions
+    stored nothing is listed as missing."""
+    per: dict[str, dict[str, int]] = {}
+    no_label = {"decisions": 0, "citing": 0}
+    unmapped: dict[str, int] = {}
+    for label, citing, stored, n in rows:
+        n = int(n)
+        organ = stance_reader_organ(label, registry.stance_workflow_organ)
+        if not str(label or "").strip():
+            no_label["decisions"] += n
+            no_label["citing"] += n if citing else 0
+            continue
+        if organ is None:
+            unmapped[str(label)] = unmapped.get(str(label), 0) + n
+            continue
+        o = per.setdefault(organ, {"decisions": 0, "citing": 0, "stored": 0, "citing_stored": 0})
+        o["decisions"] += n
+        o["citing"] += n if citing else 0
+        o["stored"] += n if stored else 0
+        o["citing_stored"] += n if (citing and stored) else 0
+    return {"decisions_shown_arcs": sum(int(r[3]) for r in rows),
+            "decisions_citing": sum(int(r[3]) for r in rows if r[1]),
+            "arc_reads_stored": sum(int(r[3]) for r in rows if r[2]),
+            "organs": {k: per[k] for k in sorted(per)},
+            "refused_no_label": no_label, "refused_unmapped": dict(sorted(unmapped.items())),
+            "missing_organs": sorted(k for k, v in per.items() if v["citing"] > 0 and v["citing_stored"] == 0)}
 
 
 def _via_arc_row(organ: str, via_arc: Optional[Mapping[str, tuple[int, int, int]]],
@@ -113,6 +143,16 @@ def render(rep: Mapping[str, Any]) -> str:
                      f"{sc['arc_reads_stored']} arc reads stored"
                      + (" -- BROKEN? decisions saw arcs but nothing was stored (check orion-thought arc_use_failed)"
                         if gap else ""))
+        for organ, v in (sc.get("organs") or {}).items():
+            lines.append(f"  stance {organ}: {v['decisions']} decisions shown arcs, {v['citing']} cited, "
+                         f"{v['stored']} arc reads stored ({v['citing_stored']} of the citing ones)")
+        if sc.get("missing_organs") and not gap:
+            lines.append(f"  MISSING? citing decisions stored nothing for: {', '.join(sc['missing_organs'])}")
+        nl, um = sc.get("refused_no_label") or {}, sc.get("refused_unmapped") or {}
+        if nl.get("decisions") or um:
+            lines.append(f"  refused by the route: {nl.get('decisions', 0)} with no turn label "
+                         f"({nl.get('citing', 0)} cited); unmapped labels (add to an organ's stance_workflows): "
+                         f"{um or 'none'}")
     if rep["unregistered_kinds"]:
         lines.append(f"unregistered kinds (no organ claims them): {rep['unregistered_kinds']}")
     if rep["missing_tables"]:
@@ -149,8 +189,8 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
                          for r in conn.execute(NOW_READS_SQL, params).fetchall()}
             try:  # a savepoint: a role without thought_decision access still gets the rest of the report
                 with conn.transaction():
-                    row = conn.execute(STANCE_CUE_DECISIONS_SQL, params).fetchone()
-                    stance = (int(row["decisions"]), int(row["citing"]))
+                    stance = [(r["workflow"], bool(r["citing"]), bool(r["stored"]), int(r["n"]))
+                              for r in conn.execute(STANCE_DECISIONS_BY_TURN_SQL, params).fetchall()]
             except psycopg.Error:
                 stance = None
     return build_report(kind_counts=kinds, uses=uses, cites_made=made, reads=reads, lo=lo, hi=hi,

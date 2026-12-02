@@ -1452,15 +1452,16 @@ async def temporal_self_arcs_use(body: dict):
         req = ArcCitesV1.model_validate(body)
     except ValidationError as exc:  # no context: a model validator's ValueError is not JSON
         raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
-    organ = stance_reader_organ(req.turn_workflow)
-    if organ is None or organ not in load_organs().organs:
-        raise HTTPException(422, f"turn workflow {req.turn_workflow!r} maps to no registered organ "
-                                 "(orion.temporal_self.now.STANCE_WORKFLOW_ORGAN)")
+    registry = load_organs()
+    organ = stance_reader_organ(req.turn_workflow, registry.stance_workflow_organ)
+    if organ is None or organ not in registry.organs:
+        raise HTTPException(422, f"turn workflow {req.turn_workflow!r} maps to no organ "
+                                 "(config/integration/organs.yaml stance_workflows)")
     arcs, events = await _now_read(store.arc_evidence(req.shown_arc_ids))
     shown = arc_events([(a, arcs.get(a, [])) for a in req.shown_arc_ids], events)
     cited = arc_events([(a, arcs.get(a, [])) for a in req.cited_arc_ids], events)
     at = datetime.now(timezone.utc)
-    shown_id = arc_shown_id(organ, req.reader_run_ref)
+    shown_id = arc_shown_id(req.reader_run_ref)
     if not shown.event_ids:
         # No experience behind any shown arc (binding keepalive refs, broadcast log refs): nothing was read, so no
         # "read and cited nothing" row.

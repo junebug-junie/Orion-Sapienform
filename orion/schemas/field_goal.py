@@ -64,3 +64,7 @@ class FieldGoalProvenanceV1(GraphReadyArtifact):
     # producer sends the key. The producer omits the key when it is None, so an undiscounted goal is byte-identical
     # to before.
     failure_discount: Optional[float] = Field(default=None, ge=0.0, le=0.8)
+    # Seconds since the producer last read the discount store, set only when failure_discount is a HELD value (the read
+    # is failing; held at most 72 h). None = the discount is live from a fresh read. Same consumer-first rule; omitted
+    # when None. Stored with the episode's first announcement (field_goal_episode.first_payload_json).
+    failure_discount_held_s: Optional[float] = Field(default=None, ge=0.0)

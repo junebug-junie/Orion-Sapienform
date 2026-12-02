@@ -128,6 +128,42 @@ def flip_ready(summary: TargetSummary, days_covered: float) -> tuple[bool, str]:
     return (not failing, "ok" if not failing else "; ".join(failing))
 
 
+def live_written(rows: Iterable[tuple[str, str, datetime]]) -> dict[str, list[Replayed]]:
+    """Stored verdicts written LIVE under the current rule, as (target, verdict, episode end) -> Replayed per target."""
+    out: dict[str, list[Replayed]] = {}
+    for target, verdict, ended in rows:
+        out.setdefault(target, []).append(
+            Replayed(f"live-{len(out.get(target, []))}", target, ended, EpisodeVerdict(verdict, "", 0, 0)))
+    return out
+
+
+def flip_ready_live(regraded: TargetSummary, regraded_span: float,
+                    live: Optional[TargetSummary], live_span: float) -> tuple[bool, str]:
+    """The flip needs every condition to pass TWICE: on history re-graded with the code's rule, and on verdicts the
+    grader wrote live under the current GOAL_VERDICT_RULE (Orion r4 on #4106). After a rule bump the re-graded column
+    can pass at once while no live row carries the new rule; the live column cannot."""
+    ok_r, why_r = flip_ready(regraded, regraded_span)
+    if live is None:
+        return False, ("re-graded: " + why_r + "; " if not ok_r else "") + f"live: no verdict written under rule {GOAL_VERDICT_RULE}"
+    ok_l, why_l = flip_ready(live, live_span)
+    reasons = ([f"re-graded: {why_r}"] if not ok_r else []) + ([f"live: {why_l}"] if not ok_l else [])
+    return ok_r and ok_l, "ok" if ok_r and ok_l else "; ".join(reasons)
+
+
+def flip_label_preview(target: str, minutes: int, acts_n: int) -> tuple[str, str]:
+    """(today's trail line, the line once the discount is live) for a failed episode, from the real adapter, so the
+    flip PR can show the word as Orion will read it (Orion r4 on #4106)."""
+    from orion.temporal_self.sources import goal_episode
+
+    now = datetime.now(timezone.utc)
+    base = {"episode_id": "preview", "field_target_id": target, "first_artifact_id": None,
+            "first_ts": now - timedelta(minutes=minutes), "last_ts": now, "verdict": "failed", "verdict_at": now,
+            "acts_n": acts_n, "acts_used_n": 0}
+    shadow = goal_episode({**base, "verdict_detail_json": {"discount_shadow": True}})
+    live = goal_episode({**base, "verdict_detail_json": {"discount_shadow": False}})
+    return shadow.label, live.label
+
+
 def failed_with_low_rate_act(verdict: Optional[EpisodeVerdict], acts: Iterable[ServingAct],
                              cut: float = VOID_REPLY_BASE_RATE) -> bool:
     """A failed verdict that holds at least one graded act whose reply base rate is below the void cut (Orion r3 on
@@ -212,6 +248,7 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
     alt: dict[str, Optional[EpisodeVerdict]] = {}
     shadow: list[tuple[str, float, Optional[float]]] = []
     serving: dict[str, list[ServingAct]] = {}
+    held: list[tuple[str, float]] = []
     with engine.connect() as conn:
         conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         eps = conn.execute(text(_EPISODES_SQL), {"targets": sorted(targets), "since": since}).fetchall()
@@ -236,6 +273,8 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
                 prio = payload.get("priority")
                 d = float(payload["failure_discount"])
                 shadow.append((ep.episode_id, d, None if prio is None else float(prio) * (1.0 - d)))
+                if payload.get("failure_discount_held_s") is not None:
+                    held.append((ep.episode_id, float(payload["failure_discount_held_s"])))
         replay_discounts(replayed)
         summary = summarize(replayed, acts_by_episode)
 
@@ -252,6 +291,11 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
                   f"discount): " + (", ".join(f"{r.r} {r.n}" for r in by_rule) or "none"))
         else:
             print("  stored verdicts: none (the verdict columns are not migrated yet); every number below is a replay")
+        live_rows = live_written(
+            (r.field_target_id, r.verdict, r.last_ts) for r in conn.execute(text(
+                "SELECT field_target_id, verdict, last_ts FROM field_goal_episode WHERE verdict IS NOT NULL"
+                " AND verdict_rule = :rule AND last_ts >= :since ORDER BY last_ts"),
+                {"rule": GOAL_VERDICT_RULE, "since": since}).fetchall()) if has_rule else {}
         for s in summary.values():
             t = targets[s.target]
             covered = graded_span_days(r for r in replayed if r.target == s.target)
@@ -262,10 +306,25 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
                   f"{'n/a' if share is None else f'{share:.2f}'}; would end discounted {s.discounted}")
             print(f"    go-live share check (completed share <= {GO_LIVE_MAX_COMPLETED_SHARE:.2f}): "
                   f"{'PASS' if go_live_ok(s) else 'FAIL (do not ship the discount)'}")
-            ok, _ = flip_ready(s, covered)
-            print(f"    flip check: {'READY' if ok else 'NOT READY'} (graded span, not table age, is the days window)")
-            for name, passed, val in flip_conditions(s, covered):
-                print(f"      {'PASS' if passed else 'FAIL'}  {name}: {val}")
+            lrows = live_rows.get(s.target)
+            live_s = summarize(lrows, {}).get(s.target) if lrows else None
+            live_span = graded_span_days(lrows or [])
+            ok, _ = flip_ready_live(s, covered, live_s, live_span)
+            print(f"    flip check: {'READY' if ok else 'NOT READY'} (every condition must pass on BOTH columns: history "
+                  f"re-graded with rule {GOAL_VERDICT_RULE}, and verdicts written live under it; the days window is the "
+                  f"graded span, not table age)")
+            live_conds = flip_conditions(live_s, live_span) if live_s else None
+            for k, (name, passed, val) in enumerate(flip_conditions(s, covered)):
+                lv = "no live rows" if live_conds is None else (
+                    f"{'PASS' if live_conds[k][1] else 'FAIL'} {live_conds[k][2]}")
+                print(f"      {name}: re-graded {'PASS' if passed else 'FAIL'} {val} | live-written {lv}")
+            fails = [r for r in replayed if r.target == s.target and r.verdict and r.verdict.verdict == FAILED]
+            ex = fails[-1] if fails else None
+            mins = 20 if ex is None else max(1, round((ex.last_ts - next(
+                e.first_ts for e in eps if e.episode_id == ex.episode_id)).total_seconds() / 60))
+            today, after = flip_label_preview(s.target, mins, len(episode_acts[ex.episode_id]) if ex else 1)
+            print(f"    trail line for a failed episode today: {today}")
+            print(f"    the same line once the discount is live (coloured amber): {after}")
             mixed = [r.episode_id for r in replayed if r.target == s.target
                      and failed_with_low_rate_act(r.verdict, serving[r.episode_id])]
             print(f"    failed verdicts holding at least one graded act below the void cut "
@@ -317,6 +376,8 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
         print(f"  live shadow rows (episodes whose first announcement carried failure_discount): {len(shadow)}"
               + ("" if not shadow else "; " + ", ".join(
                   f"{e} d={d:.2f} would-be priority {'n/a' if p is None else f'{p:.3f}'}" for e, d, p in shadow)))
+        print(f"  of those, stamped with a HELD discount (the producer's store read was failing): {len(held)}"
+              + ("" if not held else "; " + ", ".join(f"{e} held {h / 3600:.1f} h" for e, h in held)))
         ref = datetime.now(tz).replace(minute=30, second=0, microsecond=0) - timedelta(days=1)
         for horizon in (1800.0, 36000.0):
             cells = []

@@ -96,7 +96,7 @@ def shape_event(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str
         "label": now_label(kind, row.get("label"), row.get("verdict"), _payload(row.get("payload_json"))),
         "salience": row.get("salience"),
         "verdict": row.get("verdict"),
-        "severity": severity_of(row.get("verdict")),
+        "severity": severity_of(row.get("verdict"), _payload(row.get("payload_json"))),
         "ref": f"experience:{row['event_id']}",
         "corr": row.get("correlation_id") or None,
     }

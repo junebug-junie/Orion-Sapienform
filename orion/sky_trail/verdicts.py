@@ -4,6 +4,7 @@ the one table. Moved here from services/orion-hub/scripts/inner_sky_verdicts.py 
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any, Optional
 
 # What a row's own verdict says happened, for the page's colour: "red" = broken, "amber" = a problem while things
@@ -39,13 +40,25 @@ VERDICT_NORMAL = frozenset({
     # personality_choice (integration patch 7a): Prime chose an option, or chose to wait; both are normal
     "chose", "declined_all",
     # goal_episode (act consequence bets Patch 2): a want's acts landed, did not land, or could not be graded. An
-    # outcome of wanting, not breakage; the discount (in shadow) is where "failed" has an effect.
+    # outcome of wanting, not breakage. "failed" is neutral only while the row says its discount is in shadow; see
+    # VERDICT_SEVERITY_WHEN_LIVE.
     "completed", "failed", "void",
 })
-def severity_of(verdict: Any) -> Optional[str]:
+# Verdicts whose colour depends on the row (Orion r4 on #4106): a goal_episode "failed" is amber once the payload says
+# discount_shadow is False (the failure is cutting attention), and neutral while it is in shadow or unrecorded.
+VERDICT_SEVERITY_WHEN_LIVE: dict[str, str] = {"failed": "amber"}
+
+
+def _live(payload: Any) -> bool:
+    return isinstance(payload, Mapping) and payload.get("discount_shadow") is False
+
+
+def severity_of(verdict: Any, payload: Any = None) -> Optional[str]:
     v = str(verdict or "").strip()
     if not v:
         return None
+    if v in VERDICT_SEVERITY_WHEN_LIVE and _live(payload):
+        return VERDICT_SEVERITY_WHEN_LIVE[v]
     if v in VERDICT_SEVERITY:
         return VERDICT_SEVERITY[v]
     for head, sev in VERDICT_SEVERITY_PREFIX.items():
@@ -54,12 +67,14 @@ def severity_of(verdict: Any) -> Optional[str]:
     return None
 
 
-def rule_of(verdict: Any) -> tuple[str, str]:
+def rule_of(verdict: Any, payload: Any = None) -> tuple[str, str]:
     """(severity, the rule that fired) for a dossier's status. A verdict in no table reads normal, and the rule
     says it is unclassified, so the reader knows it was not sorted on purpose."""
     v = str(verdict or "").strip()
     if not v:
         return "normal", "no verdict on this row"
+    if v in VERDICT_SEVERITY_WHEN_LIVE and _live(payload):
+        return VERDICT_SEVERITY_WHEN_LIVE[v], f"{v} (discount live)"
     if v in VERDICT_SEVERITY:
         return VERDICT_SEVERITY[v], v
     for head, sev in VERDICT_SEVERITY_PREFIX.items():

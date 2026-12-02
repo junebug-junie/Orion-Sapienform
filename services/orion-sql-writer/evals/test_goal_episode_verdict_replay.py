@@ -15,7 +15,10 @@ from goal_episode_verdict_replay import (  # noqa: E402
     expected_completion,
     failed_with_low_rate_act,
     flip_conditions,
+    flip_label_preview,
     flip_ready,
+    flip_ready_live,
+    live_written,
     go_live_ok,
     graded_span_days,
     replay_discounts,
@@ -111,3 +114,22 @@ def test_a_failed_verdict_with_a_night_act_is_counted():
     assert not failed_with_low_rate_act(failed, [evening])
     assert not failed_with_low_rate_act(EpisodeVerdict("completed", "", 2, 1), [night, evening])
     assert not failed_with_low_rate_act(failed, [ServingAct("u", True, None, 0.02)])  # ungraded acts do not count
+
+
+def test_the_flip_needs_live_written_verdicts_not_only_re_graded_history():
+    # Orion r4 on #4106, Q1: after a rule bump the re-graded history can pass at once while no live row has the rule.
+    s = summarize([ep(i, "completed" if i % 2 else "failed") for i in range(24)], {})["world:chat"]
+    assert flip_ready(s, 14.0) == (True, "ok")
+    assert flip_ready_live(s, 14.0, None, 0.0) == (False, "live: no verdict written under rule v1")
+    few = live_written([("world:chat", "failed", T), ("world:chat", "completed", T + timedelta(days=2))])["world:chat"]
+    ok, why = flip_ready_live(s, 14.0, summarize(few, {})["world:chat"], graded_span_days(few))
+    assert not ok and why.startswith("live: >= 20 graded episodes (2)")
+    many = live_written([("world:chat", "completed" if i % 2 else "failed", T + timedelta(days=i * 0.7))
+                         for i in range(24)])["world:chat"]
+    assert flip_ready_live(s, 14.0, summarize(many, {})["world:chat"], graded_span_days(many)) == (True, "ok")
+
+
+def test_the_flip_preview_prints_the_failed_line_with_and_without_the_shadow_clause():
+    today, after = flip_label_preview("world:chat", 32, 1)
+    assert today == after[:-1] + "; shadow grade, my attention does not use it yet)"
+    assert after == "I wanted world:chat for 32 min; 1 act(s) served it, 0 landed: failed (none of my acts landed)"

@@ -66,6 +66,10 @@ DISCOUNT_WINDOW = timedelta(days=14)
 DISCOUNT_MIN = 0.2
 DISCOUNT_MAX = 0.8
 DISCOUNT_HALF_LIFE = timedelta(hours=72)
+# When the discount store cannot be read, the producer holds the last good values frozen for at most one half-life,
+# then applies nothing until a read works (Orion r4 on #4106): the 72 h decay is the only escape for a target nothing
+# can measure, so a dead store must not switch it off for longer than the decay itself would take.
+STALE_HOLD_MAX = DISCOUNT_HALF_LIFE
 
 # The grading rule's version, stored on every verdict (field_goal_episode.verdict_rule). Bump it whenever
 # grade_episode or the void cut changes what a verdict means (#4172 would). Verdicts are written once and never

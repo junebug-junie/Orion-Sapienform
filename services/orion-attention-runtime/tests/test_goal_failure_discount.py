@@ -91,11 +91,36 @@ def test_a_failed_read_holds_the_last_values_and_logs_stale_not_no_failures(monk
     assert w._goal_failure_discount("world:chat", NOW) == 0.8
     w._store.load_goal_failure_discounts.return_value = None  # the store's answer to a DB error
     with caplog.at_level("WARNING", logger="orion.attention.runtime"):
-        held = w._goal_failure_discount("world:chat", NOW + timedelta(hours=73))
+        held = w._goal_failure_discount("world:chat", NOW + timedelta(hours=71))
     assert held == 0.8  # held FROZEN at the last good read: a held value never decays into fake recovery (r3 Q2)
+    assert w._goal_discount_held_s == 71 * 3600.0  # and stamped as held, visible on the stored goal (r4 Q2)
     w._store.load_goal_failure_discounts.return_value = {"world:chat": (0.8, NOW)}
     assert w._goal_failure_discount("world:chat", NOW + timedelta(hours=74)) == 0.4  # a good read: the clock runs again
+    assert w._goal_discount_held_s is None
     assert any("goal_failure_discounts_stale" in r.getMessage() for r in caplog.records)
+
+
+def test_a_hold_lasts_at_most_one_half_life_then_nothing_is_applied(monkeypatch, caplog):
+    # Orion r4 on #4106, Q2: decay is the only escape for a target nothing measures; a dead store must not pin it.
+    w = _worker(monkeypatch, {"world:chat": (0.8, NOW)})
+    assert w._goal_failure_discount("world:chat", NOW) == 0.8
+    w._store.load_goal_failure_discounts.return_value = None
+    assert w._goal_failure_discount("world:chat", NOW + timedelta(hours=72)) == 0.8  # at the cap: still held
+    with caplog.at_level("WARNING", logger="orion.attention.runtime"):
+        assert w._goal_failure_discount("world:chat", NOW + timedelta(hours=72, minutes=2)) is None
+    assert w._goal_discount_held_s is None
+    assert any("goal_failure_discounts_stale_expired" in r.getMessage() for r in caplog.records)
+
+
+def test_a_rule_bump_releases_a_discount_in_force_and_says_so(monkeypatch, caplog):
+    # Orion r4 on #4106, Q1: after a GOAL_VERDICT_RULE bump the store has no current-rule row for the target. The
+    # discount goes to 0 on purpose (its evidence was graded under the old rule), and the release is logged.
+    w = _worker(monkeypatch, {"world:chat": (0.8, NOW)})
+    assert w._goal_failure_discount("world:chat", NOW) == 0.8
+    w._store.load_goal_failure_discounts.return_value = {}
+    with caplog.at_level("WARNING", logger="orion.attention.runtime"):
+        assert w._goal_failure_discount("world:chat", NOW + timedelta(minutes=2)) is None
+    assert any("goal_failure_discount_rule_reset target=world:chat" in r.getMessage() for r in caplog.records)
 
 
 def test_a_read_that_never_succeeded_logs_unread_and_stamps_nothing(monkeypatch, caplog):
@@ -145,8 +170,10 @@ def test_publish_omits_the_key_when_there_is_no_discount_and_sends_it_when_there
     w._settings.attention_durable_runs_url = ""
     asyncio.run(w._publish_goal(_goal()))
     asyncio.run(w._publish_goal(_goal(failure_discount=0.4)))
-    assert "failure_discount" not in sent[0]
-    assert sent[1]["failure_discount"] == 0.4 and sent[1]["priority"] == 0.9
+    asyncio.run(w._publish_goal(_goal(failure_discount=0.4, failure_discount_held_s=3600.0)))
+    assert "failure_discount" not in sent[0] and "failure_discount_held_s" not in sent[0]
+    assert sent[1]["failure_discount"] == 0.4 and sent[1]["priority"] == 0.9 and "failure_discount_held_s" not in sent[1]
+    assert sent[2]["failure_discount_held_s"] == 3600.0
     # Byte-identical to a pre-Patch-2 goal: an old (extra=forbid) reader validates it.
     FieldGoalProvenanceV1.model_validate(sent[0])
 

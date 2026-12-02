@@ -333,6 +333,7 @@ ReverieRefusal = Literal[
     "machinery_words",     # it is about attention / substrate machinery, not the material
     "too_long",            # question or why over its cap
     "unparseable",         # the model's answer was not the JSON asked for
+    "open_texts_unreadable",  # the open questions could not be read, so the duplicate check could not run
 ]
 
 
@@ -376,6 +377,9 @@ class ReverieQuestionV1(BaseModel):
     why: str | None = Field(default=None, max_length=MAX_REVERIE_WHY_CHARS)
     refs: list[str] = Field(default_factory=list, max_length=MAX_REVERIE_SEED_REFS)
     cites: list[str] = Field(default_factory=list, max_length=MAX_EXPERIENCE_CITES)
+    # The subset of ``cites`` code wrote (a shown row the server matched by exact id to a ref the accepted question
+    # names) that the model did not name itself. Stored in question_json; posted with citing_ref "...|seed:<ref>".
+    seed_cites: list[str] = Field(default_factory=list, max_length=MAX_EXPERIENCE_CITES)
     none_reason: str | None = Field(default=None, max_length=MAX_REVERIE_NONE_REASON_CHARS)
     refused_reason: ReverieRefusal | None = None
     refused_detail: str | None = Field(default=None, max_length=300)

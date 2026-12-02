@@ -1181,6 +1181,12 @@ async def lifespan(app: FastAPI):
 
     act_downstream_use_task: asyncio.Task | None = asyncio.create_task(act_downstream_use_loop(settings))
 
+    # Goal episode verdicts (act consequence bets Patch 2): completed / failed / void + the failure discount state.
+    # The loop itself logs DISABLED and returns when FIELD_GOAL_VERDICT_INTERVAL_SEC <= 0.
+    from app.field_goal_verdict import field_goal_verdict_loop
+
+    field_goal_verdict_task: asyncio.Task | None = asyncio.create_task(field_goal_verdict_loop(settings))
+
     # Replays events shed with error='grammar queue full' back into the ledger once the
     # grammar lanes are idle. See app/grammar_fallback_drain.py.
     drain_task: asyncio.Task | None = None
@@ -1303,7 +1309,8 @@ async def lifespan(app: FastAPI):
                         vision_individuals_task, vision_rhythm_task, vision_expect_task, act_resolver_task, world_settlement_task,
                         vision_motion_task, vision_rollup_task, vision_handoff_task, orion_energy_rollup_task,
                         orion_energy_attribution_task, vision_hourly_frames_task,
-                        act_downstream_use_task, ask_event_wants_task, vision_office_sessions_task)
+                        act_downstream_use_task, ask_event_wants_task, vision_office_sessions_task,
+                        field_goal_verdict_task)
             if t is not None
         ]
         for background in pending:

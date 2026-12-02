@@ -43,6 +43,12 @@ from orion.substrate.attention.top_down import GoalContext
 # completed, failed) are ignored.
 _ACTIVE_STATES = {"proposed", "active", "planned", "executing"}
 
+# Act consequence bets Patch 2 (#3953, spec docs/superpowers/specs/2026-11-25-act-consequence-bets-design.md):
+# SHADOW, defined once in orion/attention/field_attention/goal_verdict.py (the grader records it on each verdict).
+# Off: GoalContext.priority = priority * (1 - failure_discount). A code constant, not an env key, so shadow and live
+# can never be mixed by a stale .env (same rule as STREET_RHYTHM_SHADOW).
+from orion.attention.field_attention.goal_verdict import GOAL_FAILURE_DISCOUNT_SHADOW  # noqa: E402
+
 # Real default TBD by measurement once the producer has live cadence data (see
 # design doc Part B, Acceptance check 7) -- 4h is a conservative placeholder,
 # long enough that no plausible real producer cadence trips it accidentally.
@@ -80,8 +86,13 @@ class GoalContextStore:
                 return
             raw_target = getattr(goal, "field_target_id", None)
             target_id = str(raw_target) if raw_target else None
+            priority = max(0.0, min(1.0, float(getattr(goal, "priority", 0.0) or 0.0)))
+            discount = getattr(goal, "failure_discount", None)
+            if discount and not GOAL_FAILURE_DISCOUNT_SHADOW:
+                # Never touches the goal's own priority (the field's measurement); only the bias it carries.
+                priority *= 1.0 - max(0.0, min(0.8, float(discount)))
             self._current = GoalContext(
-                priority=max(0.0, min(1.0, float(getattr(goal, "priority", 0.0) or 0.0))),
+                priority=priority,
                 goal_artifact_id=artifact_id,
                 # Carrying the goal's subject through is what makes top-down
                 # bias able to discriminate at all -- dropping it here was the

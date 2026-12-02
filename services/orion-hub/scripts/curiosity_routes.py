@@ -731,7 +731,8 @@ async def curiosity_self_inquiry_backfill_gist(body: dict[str, Any]) -> JSONResp
         return JSONResponse(content={"ok": False, "reason": "bad_request"}, status_code=400, headers=_NO_CACHE)
     dry_run = (body or {}).get("dry_run", True) is not False
     result = await loop.backfill_lived_gist(question_id, day=day, dry_run=dry_run)
-    logger.warning("curiosity_backfill_gist %s", " ".join(f"{k}={v}" for k, v in result.items()))
+    level = logging.WARNING if result.get("outcome") in ("publish_failed", "store_unavailable", "failed") else logging.INFO
+    logger.log(level, "curiosity_backfill_gist %s", " ".join(f"{k}={v}" for k, v in result.items()))
     status = 409 if result.get("outcome") == "gist_disabled" else 200
     return JSONResponse(content={"ok": status == 200, **result}, status_code=status, headers=_NO_CACHE)
 

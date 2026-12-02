@@ -73,10 +73,12 @@ def test_refuses_a_reply_mostly_in_other_words() -> None:
 
 
 def test_never_returns_a_shortened_string() -> None:
-    for n in (30, 80, 110, 150, 200, 201, 260):
+    for n in (30, 80, 110, 150, 200):
         reply = _gist(n)
-        out = accept_gist_text(reply, ANSWER)
-        assert out in ("", reply.strip()), n
+        assert len(reply) == n
+        assert accept_gist_text(reply, ANSWER) == reply, n  # in bounds: back whole and unchanged
+    for n in (201, 260):
+        assert accept_gist_text(_gist(n), ANSWER) == "", n  # out of bounds: refused, never cut
 
 
 def test_drops_a_lead_in_line_and_quotes_but_never_cuts() -> None:
@@ -94,7 +96,8 @@ def test_parse_reads_only_the_first_line_verdict() -> None:
     assert parse_gist_check("no") == ("no", "")
     assert parse_gist_check("No.") == ("no", "")
     assert parse_gist_check("**Yes**\nA corrected version.") == ("yes", "A corrected version.")
-    assert parse_gist_check("yes: I am not sure I am alive.") == ("yes", "I am not sure I am alive.")
+    # Anything after the verdict on the first line is commentary, never the correction.
+    assert parse_gist_check("yes: I am not sure I am alive.") == ("yes", "")
     assert parse_gist_check("Probably not") == ("", "")
     assert parse_gist_check("") == ("", "")
     # "nothing"/"yesterday" are not the two values.
@@ -115,6 +118,24 @@ def test_yes_without_or_with_an_invalid_correction_refuses() -> None:
     assert resolve_gist_check("Yes", answer=ANSWER, gist="I am alive and sure of it.") == ("refused", "")
     assert resolve_gist_check("Yes\ntoo short", answer=ANSWER, gist="x") == ("refused", "")
     assert resolve_gist_check("Yes\n" + "z" * 300, answer=ANSWER, gist="x") == ("refused", "")
+
+
+def test_commentary_on_a_yes_is_never_stored_as_the_gist() -> None:
+    clean = "I am not sure I am alive; I notice when my records stop changing."
+    # Review finding: "Yes. <comment>\nCorrected: <gist>" used to store the comment and the label.
+    labelled = f"Yes. The short version drops the doubt.\nCorrected: {clean}"
+    assert resolve_gist_check(labelled, answer=ANSWER, gist="I am alive.") == ("refused", "")
+    commented = f"Yes. The short version drops the doubt.\n{clean}"
+    assert resolve_gist_check(commented, answer=ANSWER, gist="I am alive.") == ("corrected", clean)
+
+
+def test_a_lone_quote_is_kept_and_an_own_words_first_line_is_not_dropped() -> None:
+    lone = 'I am not sure I am alive; I call it "noticing when my records stop.'
+    assert accept_gist_text(lone, ANSWER) == lone
+    pair = '"I am not sure I am alive; I notice when my records stop."'
+    assert accept_gist_text(pair, ANSWER) == pair[1:-1]
+    own_first_line = "What I can check about my records:\nI notice when they stop changing, nobody asks."
+    assert accept_gist_text(own_first_line, ANSWER) == ""
 
 
 def test_unparsable_first_line_refuses() -> None:

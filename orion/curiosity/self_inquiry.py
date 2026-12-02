@@ -978,9 +978,20 @@ def accept_gist_text(raw: str, original: str) -> str:
     from orion.cognition.cortex_payload_extract import looks_like_error_text
 
     text = str(raw or "").strip()
-    text = _FIT_LEAD_IN.sub("", text, count=1).strip()
+    lead = _FIT_LEAD_IN.match(text)
+    if lead is not None:
+        # A meta line ("Here is my short version:") is dropped. A first line that uses the
+        # answer's own words is Orion's text, not a lead-in: refuse rather than drop it.
+        lead_words = _content_words(lead.group(0))
+        if lead_words and len(lead_words & _content_words(original)) / len(lead_words) > 0.5:
+            return ""
+        text = text[lead.end():].strip()
     text = " ".join(part.strip() for part in text.splitlines() if part.strip())
-    text = text.strip().strip('"').strip("“”").strip()
+    # Only a matching pair of wrapping quotes is removed; a lone quote is Orion's text.
+    for left, right in (('"', '"'), ("“", "”")):
+        if len(text) >= 2 and text.startswith(left) and text.endswith(right):
+            text = text[1:-1].strip()
+            break
     if not text or looks_like_error_text(text):
         return ""
     if len(text) < GIST_MIN_CHARS or len(text) > GIST_MAX_CHARS:
@@ -992,14 +1003,18 @@ def accept_gist_text(raw: str, original: str) -> str:
 
 
 _CHECK_FIRST_LINE = re.compile(r"^[\s*_`>#-]*(yes|no)\b[\s*_`.,:;!-]*", re.IGNORECASE)
+# A label before a correction ("Corrected:", "Short version: ..."). The correction must be the
+# short version alone, so a labelled reply is refused rather than stored with its label.
+_CHECK_LABEL = re.compile(r"^\s*[A-Za-z][A-Za-z ]{0,39}:")
 
 
 def parse_gist_check(raw: str) -> tuple[str, str]:
     """The check hop's reply as ``(verdict, rest)``. ``verdict`` is "yes", "no" or "" (unparsed).
 
     The first non-empty line must be yes or no (markdown and trailing punctuation allowed). That is
-    a fixed two-value reply format, not a word list over meaning. ``rest`` is everything after that
-    word: on "yes" it holds the corrected short version."""
+    a fixed two-value reply format, not a word list over meaning. ``rest`` is the lines AFTER the
+    first: on "yes" they hold the corrected short version. Anything else on the first line is
+    commentary and never becomes part of a correction."""
     text = str(raw or "").strip()
     if not text:
         return "", ""
@@ -1007,9 +1022,7 @@ def parse_gist_check(raw: str) -> tuple[str, str]:
     m = _CHECK_FIRST_LINE.match(first)
     if m is None:
         return "", ""
-    same_line = first[m.end():].strip()
-    rest = "\n".join(p for p in (same_line, tail.strip()) if p)
-    return m.group(1).lower(), rest
+    return m.group(1).lower(), tail.strip()
 
 
 def resolve_gist_check(raw: str, *, answer: str, gist: str) -> tuple[str, str]:
@@ -1022,7 +1035,8 @@ def resolve_gist_check(raw: str, *, answer: str, gist: str) -> tuple[str, str]:
     if verdict == "no":
         return "no", gist
     if verdict == "yes":
-        corrected = accept_gist_text(rest, answer) if rest else ""
+        labelled = bool(rest) and _CHECK_LABEL.match(rest.splitlines()[0]) is not None
+        corrected = accept_gist_text(rest, answer) if rest and not labelled else ""
         return ("corrected", corrected) if corrected else ("refused", "")
     return "unparsed", ""
 

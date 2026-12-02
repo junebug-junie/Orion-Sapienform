@@ -35,6 +35,15 @@ from typing import Optional, Sequence
 # (attached to the hold) is always capped: it is the run's own work by construction.
 TURN_CAPPABLE = frozenset({"system"})
 
+# Classes the turn path never caps. `judge`: the finalize 5b judge of a turn held on the gpu2 seat leaves
+# the hold for gpu1 (class judge: agent, then chat only while lent). gpu1's agent role has ONE slot
+# (pool /v1/pool, 12-02) and a hold sits on it most of the day, so at background the judge could only use
+# a free slot -- never the idle gap of that hold (H3 needs strictly higher priority) -- and would wait out
+# its budget behind a 10-60 min run. services/orion-durable-runs/tests/test_durable_acceptance.py's
+# gpu2 cases proved it: the judge never ran and the turn finished without its 5b verdict. Kept at its
+# route's priority (system) until Juniper picks a placement (issue linked in the #4217 PR).
+TURN_CAP_EXEMPT_CLASSES = frozenset({"judge"})
+
 # Turns remembered per pool process. A turn makes tens of calls over minutes; 4096 turns is days of
 # held work. Lost on a pool restart: a judge call of a turn that started before the restart and made
 # no call since then keeps its route's priority (the old behaviour) -- never a higher one.

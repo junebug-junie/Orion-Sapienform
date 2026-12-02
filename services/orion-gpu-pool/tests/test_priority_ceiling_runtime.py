@@ -56,15 +56,18 @@ def test_a_background_turns_agent_call_is_recorded_background():
 
 
 def test_a_call_that_leaves_the_hold_for_the_same_turn_is_capped():
-    # The 5b judge of a held turn: no hold ref, route judge (system), same turn id as the children.
+    # A metacog call of a held turn: no hold ref, system route, same turn id as the children.
     async def go():
         rt, _ = make()
         await boot(rt)
         h = await rt.acquire(_hold("cur-1", "background"))
         c = await rt.attach(attach(h, "call-1", priority="system", turn_correlation_id="turn-c"))
         await rt.release(c.lease_id, "ok")
+        off = await rt.acquire(acq("metacog", "off-1", priority="system", turn_correlation_id="turn-c"))
+        assert (await rt.store.lease(off.lease_id))["priority"] == "background"
+        # the 5b judge is exempt: capped, it starves on gpu1's one slot behind any hold there
         judge = await rt.acquire(acq("judge", "judge-1", priority="system", turn_correlation_id="turn-c"))
-        assert (await rt.store.lease(judge.lease_id))["priority"] == "background"
+        assert (await rt.store.lease(judge.lease_id))["priority"] == "system"
         # another turn, Juniper's, is untouched
         mine = await rt.acquire(acq("chat", "juniper-1", priority="interactive", turn_correlation_id="turn-j"))
         assert (await rt.store.lease(mine.lease_id))["priority"] == "interactive"
@@ -117,7 +120,7 @@ def test_the_turn_path_never_lowers_a_protected_priority(protected):
     run(go())
 
 
-def test_a_restarted_pool_still_caps_a_held_turns_judge():
+def test_a_restarted_pool_still_caps_a_held_turns_off_hold_call():
     # The turn index is in memory: boot rebuilds it from live leases, and a hold replay re-teaches it.
     async def go():
         rt, _ = make()
@@ -126,8 +129,8 @@ def test_a_restarted_pool_still_caps_a_held_turns_judge():
         rt2, _ = make(store=rt.store)   # same store, fresh process: empty index until boot
         assert rt2._turn_holds.get("run-r") is None
         await boot(rt2)
-        judge = await rt2.acquire(acq("judge", "j-r", priority="system", turn_correlation_id="run-r"))
-        assert (await rt2.store.lease(judge.lease_id))["priority"] == "background"
+        off = await rt2.acquire(acq("metacog", "j-r", priority="system", turn_correlation_id="run-r"))
+        assert (await rt2.store.lease(off.lease_id))["priority"] == "background"
         rt3, _ = make(store=rt.store)
         again = await rt3.acquire(_hold("cur-r", "background", turn="run-r"))   # replay of the same request
         assert again.lease_id == h.lease_id and rt3._turn_holds.get("run-r") == h.lease_id

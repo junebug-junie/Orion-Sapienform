@@ -248,7 +248,9 @@ now admits:
 - a one-shot `system` call whose `turn_correlation_id` is a turn running under a hold that is not
   finished (granted, recalling, or re-queued; one of the hold's children carried the id, or it is the
   hold's own id) at the lower of the two. This is the finalize judge that leaves a gpu2-seat hold on
-  route `judge`. Interactive, perception, urgent and starved calls are never lowered on this path.
+  route `judge` -- EXCEPT that class `judge` is exempt (`TURN_CAP_EXEMPT_CLASSES`): gpu1's agent role
+  has one slot, so a background judge starved behind any hold there (#4266). Interactive, perception,
+  urgent and starved calls are never lowered on this path.
 
 It only lowers. Juniper's turns, Prime and the senses take no hold and are untouched; system holds
 (session round-ups, the day letter, retro commentary) keep `system`. A capped call logs

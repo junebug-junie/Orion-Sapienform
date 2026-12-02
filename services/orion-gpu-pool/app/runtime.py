@@ -30,7 +30,7 @@ from typing import Any, Awaitable, Callable
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.gpu_pool.client import WAIT_HOP_LABEL
-from orion.gpu_pool.priority_ceiling import TURN_CAPPABLE, TurnHoldIndex, capped_priority
+from orion.gpu_pool.priority_ceiling import TURN_CAP_EXEMPT_CLASSES, TURN_CAPPABLE, TurnHoldIndex, capped_priority
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
@@ -473,11 +473,14 @@ class PoolRuntime:
 
     async def _turn_ceiling(self, lease_id: str, request: dict[str, Any]) -> str:
         """A one-shot call for a turn that runs under a live hold: never above that hold's priority
-        (orion/gpu_pool/priority_ceiling.py). Today this is the finalize 5b judge leaving a gpu2-seat
-        hold on route `judge`; any other call that leaves a hold for its turn gets the same cap."""
+        (orion/gpu_pool/priority_ceiling.py). The finalize 5b judge leaving a gpu2-seat
+        hold on route `judge` is EXEMPT (TURN_CAP_EXEMPT_CLASSES); any other system call that leaves
+        a hold for its turn is capped."""
         requested = str(request.get("priority") or "system")
         if requested not in TURN_CAPPABLE:
             return requested   # never Juniper's turn, the senses, urgent work or Prime
+        if request.get("work_class") in TURN_CAP_EXEMPT_CLASSES:
+            return requested   # the 5b judge: capping it starves it on gpu1's one slot (priority_ceiling.py)
         hold_id = self._turn_holds.get(request.get("turn_correlation_id"))
         if hold_id is None:
             return requested

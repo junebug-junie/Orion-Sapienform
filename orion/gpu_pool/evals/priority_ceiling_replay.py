@@ -19,7 +19,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 from orion.gpu_pool.config import PRIORITIES  # noqa: E402
-from orion.gpu_pool.priority_ceiling import TURN_CAPPABLE, capped_priority  # noqa: E402
+from orion.gpu_pool.priority_ceiling import TURN_CAP_EXEMPT_CLASSES, TURN_CAPPABLE, capped_priority  # noqa: E402
 
 SQL = """
 select json_agg(r order by r.created_at) from (
@@ -43,7 +43,8 @@ def replay(rows: list[dict]) -> tuple[Counter, Counter, Counter]:
             new = capped_priority(PRIORITIES, r["priority"], r.get("hold_pri"))
             if r.get("t") and r.get("hold_pri"):
                 turn_hold[r["t"]] = r["hold_pri"]
-        elif r["priority"] in TURN_CAPPABLE and r.get("t") in turn_hold:
+        elif r["priority"] in TURN_CAPPABLE and r.get("t") in turn_hold \
+                and r["work_class"] not in TURN_CAP_EXEMPT_CLASSES:
             new = capped_priority(PRIORITIES, r["priority"], turn_hold[r["t"]])
         else:
             new = r["priority"]

@@ -1,10 +1,10 @@
 ## Summary
 
-- The GPU pool now enforces one rule: work done for a hold never outranks the hold. A call attached to a durable run's hold is recorded at the lower of its route's priority and the hold's. A one-shot `system` call for a turn that runs under a hold (same turn id) is admitted at the hold's priority.
+- The GPU pool now enforces one rule: work done for a hold never outranks the hold. A call attached to a durable run's hold is recorded at the lower of its route's priority and the hold's. A one-shot `system` call for a turn that runs under a hold (same turn id) is admitted at the hold's priority. One named exception: the finalize judge (see below and #4266).
 - The gateway's background lane now resolves to `metacog_background`. It used to resolve to `metacog` (system), so every call sent on `llm_lane=background` was raised to system.
 - Topic foundry's model calls now name `quick_background`. Unset, they fell to the gateway default `quick` (system).
 - Nothing is raised. Juniper's turns, perception, urgent work, Prime and system holds (session round-ups, the day letter, retro commentary) keep their levels.
-- Fixes #4217. Opened #4262 (endogenous outreach priority, needs Juniper).
+- Fixes #4217. Opened #4262 (endogenous outreach priority) and #4266 (judge placement), both need Juniper.
 
 ## Outcome moved
 
@@ -20,7 +20,7 @@ The issue's cause was half right. Live evidence (7 days to 12-02, `gpu_pool_leas
 | FCC model calls of background holds (`http:anthropic`, route `agent`): reading, curiosity, consult, field note, self-sense, dream, reminiscence | background (admission) | system label, ran in hold slot | 14,464 (9,957) | pool caps children at hold priority |
 | cortex-exec / orion-mind calls inside the same background turns (stance, mind phases) | background | system label, ran in hold slot | 2,555 (7,715) | same |
 | durable-runs memory_distill under a background hold | background | system label | 2 (26) | same |
-| Finalize 5b judge leaving a gpu2-seat background hold (route `judge`) | background | system, real queue position | 146 (372) | pool caps by turn id |
+| Finalize 5b judge leaving a gpu2-seat background hold (route `judge`) | background | system, real queue position | 146 (372) | NOT capped: exempt (`TURN_CAP_EXEMPT_CLASSES`). Capped, it starved on gpu1's one slot and the durable acceptance test lost the 5b verdict. #4266 |
 | cortex-exec metacog calls tied to held background turns (no hold) | background | system | 20 (358) | pool caps by turn id |
 | cortex-exec background exec lane (`log_orion_metacognition` and other `llm_lane=background` verbs; also reverie/dream on that lane) | background (caller asked `*_background`) | system (lane rerouted to `metacog`) | ~184 (2,358, includes the row above) | gateway background lane -> `metacog_background` |
 | orion-topic-foundry labels/enrichment (no route) | background (batch, nobody waits) | system (gateway default `quick`) | 465 (3,994) | settings default `quick_background` |
@@ -51,7 +51,7 @@ No route defaults to system inside the pool (every route has an explicit priorit
 ## Files changed
 
 - `orion/gpu_pool/priority_ceiling.py`: `capped_priority`, `TURN_CAPPABLE`, `TurnHoldIndex`.
-- `services/orion-gpu-pool/app/runtime.py`: child cap in `attach`, turn cap in `acquire`, index rebuild at boot and on hold replay, `gpu_pool_priority_capped` log line.
+- `services/orion-gpu-pool/app/runtime.py`: child cap in `attach`, turn cap in `acquire` (judge exempt), index rebuild at boot and on hold replay, `gpu_pool_priority_capped` log line.
 - `services/orion-llm-gateway/app/lane_routes.py`: background lane -> `metacog_background`; spark/agent fallbacks unchanged.
 - `services/orion-llm-gateway/app/llm_backend.py`: `_log_if_lane_raised`.
 - `services/orion-topic-foundry/app/settings.py`, `.env_example`: `quick_background`.
@@ -95,14 +95,14 @@ The gate: `test_no_child_ranks_above_its_hold_for_any_route` attaches a call on 
 
 ```text
 python orion/gpu_pool/evals/priority_ceiling_replay.py --days 7
-rows=44849 moved_calls=18428 moved_gpu_min=17186
-  http:anthropic   agent          child system->background  calls=9957  gpu_min=14464
-  orion-mind       agent          child system->background  calls=3904  gpu_min=1354
-  cortex-exec      agent          child system->background  calls=3811  gpu_min=1201
-  cortex-exec      judge          turn  system->background  calls=372   gpu_min=146
-  cortex-exec      metacog        turn  system->background  calls=358   gpu_min=20
-  orion-durable-runs memory_distill child system->background calls=26  gpu_min=2
+rows=45021 moved_calls=18112 moved_gpu_min=17049
+  http:anthropic               agent           child system->background  calls=9999   gpu_min=14471
+  orion-mind                   agent           child system->background  calls=3910   gpu_min=1353
+  cortex-exec                  agent           child system->background  calls=3818   gpu_min=1202
+  cortex-exec                  metacog         turn  system->background  calls=359    gpu_min=20
+  orion-durable-runs           memory_distill  child system->background  calls=26     gpu_min=2
 protected_turn_path_moved_gpu_min=0
+exit=0
 ```
 
 ## Docker/build/smoke checks
@@ -122,7 +122,9 @@ Not run. No Dockerfile, dependency or compose change. Deploy is after merge, fro
 - Finding: a pool restart emptied the turn index.
   - Fix: boot rebuilds it from live leases; a hold replay re-teaches it.
   - Evidence: `test_a_restarted_pool_still_caps_a_held_turns_judge`.
-- Finding (accepted, listed in risks): the judge of a gpu2-held background turn loses H3 gap access and is refused at once under a background heat shed.
+- Finding: the judge of a gpu2-held background turn, capped to background, loses H3 gap access.
+  - Fix: CI proved it worse than predicted. gpu1's agent role has one slot, so the capped judge waited behind any hold there and the turn finished without its 5b verdict (`test_durable_acceptance.py` gpu2 cases failed; they pass on main). The judge class is now exempt from the turn cap; placement goes to Juniper in #4266.
+  - Evidence: `test_a_call_that_leaves_the_hold_for_the_same_turn_is_capped` pins judge = system, metacog = background; durable-runs CI on this branch.
 
 ## Restart required
 
@@ -139,10 +141,10 @@ Live check (UNVERIFIED until deployed; run 24 h after the pool restart):
 -- 1. children of background holds stored above background: must be 0
 select count(*) from gpu_pool_leases c join gpu_pool_leases h on h.lease_id = c.hold_lease_id
  where c.created_at > now() - interval '24 hours' and h.priority = 'background' and c.priority <> 'background';
--- 2. judge calls of background-held turns: must be background
-select c.priority, count(*) from gpu_pool_leases c join harness_turn_trace w on w.correlation_id = c.turn_correlation_id
- where c.work_class = 'judge' and c.hold_lease_id is null and c.created_at > now() - interval '24 hours'
-   and w.workflow ~ '^(world_pulse_read|curiosity_|pr_field_note|consult_orion_turn|reminiscence|dream_day)' group by 1;
+-- 2. off-hold system calls of background-held turns (judge exempt, #4266): must be background
+select c.work_class, c.priority, count(*) from gpu_pool_leases c join harness_turn_trace w on w.correlation_id = c.turn_correlation_id
+ where c.work_class <> 'judge' and c.hold_lease_id is null and c.created_at > now() - interval '24 hours'
+   and w.workflow ~ '^(world_pulse_read|curiosity_|pr_field_note|consult_orion_turn|reminiscence|dream_day)' group by 1, 2;
 -- 3. topic foundry and background-lane metacog: no system grants
 select holder, work_class, priority, count(*) from gpu_pool_leases where created_at > now() - interval '24 hours'
  and kind = 'request' and hold_lease_id is null and priority = 'system'
@@ -154,8 +156,8 @@ Also: `docker logs orion-llm-gateway | grep "llm_lane=background" | grep -c "rou
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the finalize judge of a background turn held on the gpu2 seat now queues at background. It can no longer use another background run's idle gap (H3 needs strictly higher priority), and a background heat shed refuses it at once. More judge waits and more 5b fallbacks for those turns are likely. Judge wait today: avg 44 s, p90 127 s at system.
-- Mitigation: that is what background means; Prime and Juniper's work stop waiting behind it. Check after deploy: judge `granted` wait p90 and `unavailable` count for background turns. If the fallback rate is bad, the judge can keep its hold on gpu2 (a quality trade-off, separate decision).
+- Concern: one leak is left on purpose. The finalize judge of a gpu2-held background turn still runs at system (146 GPU-min/week). Capping it starves it: gpu1's agent role has one slot and a hold on it most of the day.
+- Mitigation: #4266 (needs Juniper) lists the placements: keep, background with more fallbacks, a second gpu1 slot, or the judge on the gpu2 hold.
 
 - Severity: low
 - Concern: topic foundry's calls are now refused at once during a background heat shed.
@@ -169,7 +171,7 @@ Also: `docker logs orion-llm-gateway | grep "llm_lane=background" | grep -c "rou
 - Concern: the agent and spark lanes can still raise a caller's background-named route. No live caller does it (gateway log 12-02).
 - Mitigation: `llm_gateway_lane_route_raised_priority` warning makes it visible.
 
-- Issues: fixes #4217. Opened #4262 (endogenous outreach priority, needs Juniper).
+- Issues: fixes #4217. Opened #4262 (endogenous outreach priority) and #4266 (judge placement), both needs-juniper.
 
 ## PR link
 

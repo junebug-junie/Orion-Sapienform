@@ -428,12 +428,16 @@ _URGENT_PARTIAL_DRAFT_MAX_LEN = 8000
 _REPLY_TRANSIT_SLACK_SEC = 10.0
 
 
-def _held_turn_budgets(payload: dict[str, Any]) -> tuple[float | None, float | None]:
+def _held_turn_budgets(
+    payload: dict[str, Any], correlation_id: str | None = None
+) -> tuple[float | None, float | None]:
     """(inference_timeout_sec, reply_budget_sec) for the harness request.
 
     The caller (curiosity's held turns) may stamp a monotonic deadline at which it
     stops waiting. Measured here, after stance/recall, so the harness learns how long
-    it really has; the motor's budget is never allowed past it."""
+    it really has; the motor's budget is never allowed past it. A held turn logs one
+    ``held_turn_budget`` line: with the harness governor's ``reply received elapsed_sec``
+    it shows how much of the finalize reserve a turn really used."""
     inference = payload.get("inference_timeout_sec")
     deadline = payload.get("harness_reply_deadline_monotonic")
     if deadline is None:
@@ -447,6 +451,13 @@ def _held_turn_budgets(payload: dict[str, Any]) -> tuple[float | None, float | N
         reserve = float(payload.get("harness_finalize_reserve_sec") or 0.0)
         if reserve > 0 and reply_budget - reserve > 0:
             inference = min(inference, reply_budget - reserve)
+    logger.info(
+        "held_turn_budget corr=%s motor_sec=%s reply_budget_sec=%.1f finalize_gap_sec=%s",
+        correlation_id or "-",
+        "-" if inference is None else f"{float(inference):.1f}",
+        reply_budget,
+        "-" if inference is None else f"{reply_budget - float(inference):.1f}",
+    )
     return inference, reply_budget
 
 
@@ -1758,7 +1769,7 @@ async def _execute_unified_turn_body(
         enabled=bool(getattr(cfg, "HUB_CURIOSITY_ROLE_TEACH_DISCLOSURE", True)),
         progress_lines=progress_lines,
     )
-    inference_timeout_sec, reply_budget_sec = _held_turn_budgets(payload)
+    inference_timeout_sec, reply_budget_sec = _held_turn_budgets(payload, correlation_id)
     # Intention ledger D1 (shadow): the 5b judge sees Orion's open promises and the previous reply's
     # offers, so it can mark one kept or accepted. Judge only, never the motor. Only a turn that gets
     # this view can open promise acts (``_publish_promise_acts``), so this one test is the act-opening

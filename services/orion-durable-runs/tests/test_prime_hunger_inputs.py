@@ -75,8 +75,8 @@ def test_hunger_inputs_are_a_registered_contract_and_read_only(routes):
     # An unregistered kind is never passed on; the organ comes from the registry. The cap (10) is filled two-pass:
     # the forecast kind's one row gets a place although 12 act rows are larger, and the acts fill the rest by s.
     assert len(body.surprises) == 10
-    # Deploy bridge for one release: the pre-B0 mind requires these; n = 0 never wakes it.
-    assert all(s.source_p90 == pytest.approx(math.log(10)) and s.source_n == 0 for s in body.surprises)
+    # Patch B removes B0's one-release bridge fields (deploy durable-runs first: a B mind rejects them).
+    assert all("source_p90" not in s and "source_n" not in s for s in r.json()["surprises"])
     assert "mystery:b" not in {s.event_id for s in body.surprises}
     assert [(s.event_id, s.organ) for s in body.surprises if s.source_kind == "prediction_surprise"] == [
         ("prediction_surprise:a", "prediction")]

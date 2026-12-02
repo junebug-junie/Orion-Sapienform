@@ -28,9 +28,19 @@ This module is the writer side, called by orion-sql-writer:
 
 Two notions of "how wrong" live on a closed act, on purpose: ``error`` is the
 outcome minus the ``predicted`` stamped at OPEN (what the act expected when it
-started), while ``surprise_nats`` and the posterior update use the belief current
-at CLOSE (the conjugate update must start from the latest belief). For long
-horizons (outreach, 10 h) the two beliefs can differ.
+started), while the posterior update uses the belief current at CLOSE (the
+conjugate update must start from the latest belief). For long horizons
+(outreach, 10 h) the two beliefs can differ.
+
+``surprise_nats`` is set by ACT_SURPRISE (shared bet primitives Patch B,
+docs/superpowers/specs/2026-11-25-shared-bet-primitives-design.md Primitive 3):
+"surprisal" is -ln q(y), q = the p the act stated at open (``predicted``),
+floored at 0.01; "kl" is the old Bayesian KL of the posterior update. Each
+graded close writes which one in ``surprise_kind`` on grammar_acts and
+substrate_action_outcomes. A graded close the clock wrote because no outcome was
+reported keeps "kl" (outcome_unreported), and so does a close whose producer said the act
+could not run (ActOutcomeV1.ran is False, #4125). A close that is not graded (void, unobservable,
+not_graded) has neither.
 
 All SQL is plain ``text()`` so the module runs on any SQLAlchemy session or
 connection; the caller owns the transaction.
@@ -53,6 +63,7 @@ from orion.autonomy.prediction import (
     score_act_outcome,
 )
 from orion.autonomy.contrast import baseline_bin
+from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
 from orion.regulation.juniper_turns import JUNIPER_INGRESS_PREDICATE, JUNIPER_TURN_PREDICATE
 from orion.schemas.grammar import ActCostV2, ActExpectV1, ActOutcomeV1, ActV1, GrammarEventV1
 from orion.grammar.act_cost_ids import (
@@ -92,6 +103,39 @@ from orion.grammar.reply_base_rate import applies as reply_base_rate_applies
 logger = logging.getLogger("orion.grammar.act_ledger")
 
 ACT_EVENT_KINDS = frozenset({"act_opened", "act_closed"})
+
+# What a graded act close writes as surprise_nats (shared bet primitives Patch B). A code constant, not an env
+# flag, so no two closers can disagree; rollback is a one-line revert to "kl".
+#   "surprisal": -ln q(y), q = the p stated at open, floored at OUTCOME_Q_FLOOR (one miss <= 4.6 nats).
+#   "kl":        the Bayesian KL of the effect-posterior update (orion.autonomy.prediction.bayesian_surprise_nats).
+ACT_SURPRISE = "surprisal"
+ACT_SURPRISE_Q_FLOOR = OUTCOME_Q_FLOOR
+
+
+def outcome_unreported(source: str, signal_id: str | None) -> bool:
+    """True for a graded close the clock wrote because nobody reported an outcome (Orion's review of #4103,
+    question 6): ``expired`` on any signal but ``output_used``. An expired output_used close is the resolver's
+    own observation ("made, and nobody used it" -- orion/grammar/output_used.py); every other graded expired close
+    is the horizon resolver's "no producer close within horizon" (live 10-20..12-01: all 147 graded expired closes).
+    Promise and camera-ask expiries are never graded (close_act's not_graded)."""
+    return source == "expired" and signal_id != OUTPUT_USED_SIGNAL
+
+
+def act_surprise_nats(predicted: float, value: float, kl_nats: float, source: str = "producer",
+                      signal_id: str | None = None, ran: bool | None = None) -> tuple[float, str]:
+    """(surprise_nats, surprise_kind) for one graded close under ACT_SURPRISE.
+
+    An unreported close (``outcome_unreported``) keeps the KL (kind 'kl') even under "surprisal": -ln q(y) of the
+    clock's 0 would be a loud surprise about an outcome nobody saw. The grade itself (outcome row, posterior update)
+    is unchanged. Every reader of outcome surprise (Prime hunger, GET /act/ledger) reads only kind 'surprisal', so
+    these closes never wake anything. KL, not NULL: substrate_action_outcomes.surprise_nats is NOT NULL.
+
+    A close whose producer said the act could not run (``ran is False``: no seat, deadline, cancel, failed harness
+    turn; #4125) is treated the same way: the 0 stays as the grade, but a bet that never got to run is not a surprise
+    about the world. ``ran`` None (not said) keeps today's behaviour."""
+    if ACT_SURPRISE == "surprisal" and ran is not False and not outcome_unreported(source, signal_id):
+        return outcome_surprisal(predicted, value >= 1.0, ACT_SURPRISE_Q_FLOOR), "surprisal"
+    return kl_nats, "kl"
 
 # How long past its horizon a producer-reported act may still be closed by its
 # producer before the resolver records it as not produced. Covers bus + writer
@@ -202,7 +246,7 @@ _LOOP_SALIENCE_SQL = text(
 
 def write_orion_loop_outcome(conn: Any, *, loop_id: str, act: ActV1, value: float, error: float | None,
                              nats: float | None, source: str, opened_at: datetime | None,
-                             closed_at: datetime) -> str:
+                             closed_at: datetime, surprise_kind: str | None = None) -> str:
     """Orion's non-final ``acted`` verdict on the loop its act answered. Idempotent per act."""
     from orion.core.ids import stable_hash_id
 
@@ -217,6 +261,7 @@ def write_orion_loop_outcome(conn: Any, *, loop_id: str, act: ActV1, value: floa
         "act_id": act.act_id, "actor": act.actor, "verb": act.verb,
         "signal_id": act.expect.signal_id if act.expect else None,
         "outcome_value": value, "outcome_source": source, "error": error, "surprise_nats": nats,
+        "surprise_kind": surprise_kind,
         "opened_at": _aware(opened_at).isoformat() if opened_at is not None else None,
     }
     conn.execute(
@@ -616,6 +661,7 @@ def close_act(
         note = f"late:{(observed_at - horizon_at).total_seconds():.0f}s {note}"
     error = None
     nats = None
+    surprise_kind = None
     outcome_row_id = None
     exp = act.expect
     # A camera ask Orion withdrew (attention patch 4a) is not a grade: no outcome row, no posterior update.
@@ -637,7 +683,9 @@ def close_act(
         kind = act_dispatch_kind(act.verb)
         prior = _load_posterior_for_update(conn, kind, act.actor, exp.signal_id)
         predicted = predicted_at_open if predicted_at_open is not None else prior.mean
-        posterior, nats, _ = score_act_outcome(prior, value)
+        posterior, kl_nats, _ = score_act_outcome(prior, value)
+        nats, surprise_kind = act_surprise_nats(predicted, value, kl_nats, outcome.source, exp.signal_id,
+                                                ran=outcome.ran)
         error = value - predicted
         if exp.direction == "increase":
             upheld = value == 1.0
@@ -654,7 +702,7 @@ def close_act(
                     dispatch_kind, target_id, signal_id, direction,
                     arm, baseline_bin, frame_dispatch_count,
                     observed_at, baseline, observed_after, observed_delta,
-                    predicted_delta, prediction_error, surprise_nats,
+                    predicted_delta, prediction_error, surprise_nats, surprise_kind,
                     posterior_mean, posterior_variance, posterior_n,
                     co_predictors, latency_ms, claim_upheld
                 ) VALUES (
@@ -662,7 +710,7 @@ def close_act(
                     :dispatch_kind, :target_id, :signal_id, :direction,
                     'dispatched', :baseline_bin, 1,
                     :observed_at, :baseline, :value, :delta,
-                    :predicted, :error, :nats,
+                    :predicted, :error, :nats, :surprise_kind,
                     :pm, :pv, :pn,
                     0, :latency_ms, :upheld
                 )
@@ -686,6 +734,7 @@ def close_act(
                 "predicted": predicted,
                 "error": error,
                 "nats": nats,
+                "surprise_kind": surprise_kind,
                 "pm": posterior.mean,
                 "pv": posterior.variance,
                 "pn": posterior.n,
@@ -733,7 +782,7 @@ def close_act(
             """
             UPDATE grammar_acts SET
                 outcome_value = :value, outcome_source = :source, outcome_note = :note,
-                error = :error, surprise_nats = :nats, outcome_row_id = :row_id,
+                error = :error, surprise_nats = :nats, surprise_kind = :surprise_kind, outcome_row_id = :row_id,
                 closed_at = :closed_at, close_event_id = :close_event_id,
                 cost_json = COALESCE(CAST(:cost_json AS jsonb), cost_json),
                 updated_at = :now
@@ -746,6 +795,7 @@ def close_act(
             "note": note[:500],
             "error": error,
             "nats": nats,
+            "surprise_kind": surprise_kind,
             "row_id": outcome_row_id,
             "closed_at": observed_at,
             "close_event_id": close_event_id,
@@ -759,7 +809,7 @@ def close_act(
         # loop land together, and a failed verdict never loses the close.
         _isolated(conn, "loop_outcome", act.act_id, lambda: write_orion_loop_outcome(
             conn, loop_id=str(workspace_ref), act=act, value=value, error=error, nats=nats,
-            source=outcome.source, opened_at=opened_at_row, closed_at=observed_at))
+            source=outcome.source, opened_at=opened_at_row, closed_at=observed_at, surprise_kind=surprise_kind))
     return CloseResult(act.act_id, True, "closed", error=error, surprise_nats=nats, outcome_row_id=outcome_row_id)
 
 
@@ -1505,7 +1555,8 @@ _SUMMARY_SQL = text(
            avg(outcome_value)                                    AS outcome_rate,
            avg(predicted) FILTER (WHERE closed_at IS NOT NULL)   AS mean_predicted,
            avg(abs(error))                                       AS mean_abs_error,
-           avg(surprise_nats)                                    AS mean_surprise_nats,
+           -- Surprisal rows only (Patch B): older KL rows are another unit and are not averaged in.
+           avg(surprise_nats) FILTER (WHERE surprise_kind = 'surprisal') AS mean_surprise_nats,
            count(*) FILTER (WHERE outcome_source = 'expired')    AS expired,
            max(coalesce(closed_at, opened_at))                   AS latest
       FROM grammar_acts

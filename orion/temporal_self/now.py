@@ -238,7 +238,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                               f"{p.get('replay_count')} replayed items"),
     "dream_hypothesis": lambda p: "dream hypothesis",
     "gpu_wait": lambda p: f"{p.get('holder') or 'a background lease'} waited {_num(p.get('waited_ms')) or 0:.0f} ms for a GPU",
-    "action_outcome": lambda p: f"act outcome {p.get('target_id')} ({p.get('dispatch_kind')})",
+    "action_outcome": lambda p: (f"act outcome {p.get('target_id')} ({p.get('dispatch_kind')})"
+                                 + (f", act_id {p['act_id']}" if p.get("act_id") else "")
+                                 + _act_surprise_unit(p)),
     "vision_percept": lambda p: "saw " + ", ".join(str(x) for x in (p.get("entities") or [])[:6]),
     "metacog_observation": lambda p: f"metacog trigger {p.get('trigger_kind')}",
     "presence_transition": lambda p: f"room presence {p.get('from_state')} -> {p.get('to_state')}",
@@ -256,6 +258,28 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                                      else f"Prime chose one of {p['alternatives']} options"
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
 }
+
+
+def _act_surprise_unit(p: Mapping[str, Any]) -> str:
+    """What an act outcome's surprise number is (Orion's review of #4103, questions 5 and 7), so a reader of the now
+    never sees KL rows and surprisal rows side by side unlabeled. 'surprisal': -ln of the chance the act ledger stamped
+    at open, not a chance Orion chose. Its basis: Juniper's usual reply rate for that hour when the row carries
+    ``base_rate`` (outreach, orion/grammar/reply_base_rate.py), else the pooled estimate for that kind of act
+    (``posterior_n``: its count after this close; 1 or less is a cold start). Anything else with a number (absent kind =
+    a row written before the switch, or the cooling act) is the KL of a belief update. No number: no clause. Kept
+    short: the label is cut at NOW_LABEL_MAX and the verdict is appended after it."""
+    if p.get("surprise_nats") is None:
+        return ""
+    if p.get("surprise_kind") != "surprisal":
+        return "; surprise = KL of a belief update"
+    n = p.get("posterior_n")
+    if p.get("base_rate") is not None:
+        basis = " (her usual reply rate this hour)"
+    elif isinstance(n, int) and not isinstance(n, bool):
+        basis = " (cold start)" if n <= 1 else f" (pooled, n={n})"
+    else:
+        basis = ""
+    return f"; surprise = -ln chance{basis}"
 
 
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:

@@ -1343,25 +1343,35 @@ HUNGER_JUNIPER_LOOKBACK_DAYS = 30  # her usual gap between conversations: 30 day
 @app.get("/temporal-self/hunger")
 async def temporal_self_hunger(organ: str):
     """Inputs of Prime's needs that live in Postgres (integration design Part B; drives in orion/prime/hunger.py):
-    other organs' uncited experiences of the last 24 h whose surprisal is above their own kind's 30-day 90th
-    percentile, and Juniper's messages to Orion of the last 30 days (``TemporalHungerInputsV1``). Read-only: no
+    other organs' uncited experiences of the last 24 h whose outcome surprisal is at least ln 10, at most
+    HUNGER_SURPRISES_CAP picked by orion.prime.hunger.pick_surprises (shared bet primitives B0), and Juniper's
+    messages to Orion of the last 30 days (``TemporalHungerInputsV1``). Read-only: no
     ``experience_shown`` row, so polling it never counts as a shown now."""
     from datetime import datetime, timedelta, timezone
 
     from orion.integration.organs import load_organs
+    from orion.prime.hunger import OUTCOME_SURPRISAL_KINDS, SURPRISE_BAR_NATS, pick_surprises
     from orion.schemas.temporal_self import (HUNGER_JUNIPER_TIMES_CAP, HUNGER_PROMPT_CAP, HUNGER_SURPRISES_CAP,
                                              TemporalHungerInputsV1)
     from orion.temporal_self.now import now_label
+
+    from app.temporal_self_store import HUNGER_SCAN_LIMIT
 
     store = _now_store()
     registry = load_organs()
     if organ not in registry.organs:
         raise HTTPException(422, f"unknown organ {organ!r}; registered: {', '.join(registry.organs)}")
     as_of = datetime.now(timezone.utc)
-    surprises, msgs, last_event = await _now_read(store.hunger_inputs(
-        lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), hist_lo=as_of - timedelta(days=30), as_of=as_of,
-        own_kinds=registry.kinds_of(organ), cap=HUNGER_SURPRISES_CAP,
+    rows, skipped, msgs, last_event = await _now_read(store.hunger_inputs(
+        lo=as_of - timedelta(hours=HUNGER_SURPRISE_LOOKBACK_HOURS), as_of=as_of,
+        own_kinds=registry.kinds_of(organ), bar=SURPRISE_BAR_NATS, outcome_kinds=OUTCOME_SURPRISAL_KINDS,
         juniper_lo=as_of - timedelta(days=HUNGER_JUNIPER_LOOKBACK_DAYS)))
+    scan_truncated = len(rows) >= HUNGER_SCAN_LIMIT  # the read stopped at the scan limit: smaller rows were not seen
+    rows = [r for r in rows if r["source_kind"] in registry.organ_of]
+    surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
+    logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
+                "skipped_not_surprisal=%d skipped_own_thought=%d", organ, len(rows), len(surprises),
+                len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"])
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(
@@ -1371,8 +1381,10 @@ async def temporal_self_hunger(organ: str):
             "source_kind": r["source_kind"],
             "label": now_label(r["source_kind"], r.get("label"), r.get("verdict"), r.get("payload_json") or {}),
             "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"]),
-            "source_p90": float(r["p90"]), "source_n": int(r["n"])}
-            for r in surprises if r["source_kind"] in registry.organ_of],
+            # One release only (removed in Patch B, #4103): the orion-mind before B0 requires both fields. n = 0
+            # reads there as "too little history", so an old mind never wakes on a B0 row and never rejects the read.
+            "source_p90": SURPRISE_BAR_NATS, "source_n": 0}
+            for r in surprises],
         juniper={"message_times": [m["at"] for m in msgs],
                  "last_chat_id": str(last["id"]) if last else None,
                  "last_prompt": " ".join(str((last or {}).get("prompt") or "").split())[:HUNGER_PROMPT_CAP],

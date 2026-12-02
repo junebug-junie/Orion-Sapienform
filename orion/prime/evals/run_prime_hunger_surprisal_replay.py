@@ -10,6 +10,8 @@ Inputs (live pull, read-only SQL through ``docker exec orion-athena-sql-db``):
   none). Simulated surprise: s = -ln max(q(y), 0.01), q(1) = predicted, q(0) = 1 - predicted (Patch B's rule).
   Each close is the experience kinds it becomes in the now: always ``action_outcome`` (substrate_action_outcomes,
   act:<verb>), plus ``reading_turn`` (hub.world_pulse_read look) or ``intention_close`` (prime make intention:*).
+  A close whose act could not run (ActOutcomeV1.ran False, #4125; old closes via the eval-only replay_ran) keeps its
+  KL and is skipped, counted in ``not_run_kept_kl``.
   Prime's own kinds (prime_thought) are skipped, as the endpoint does (config/integration/organs.yaml), and so is
   Prime's own thought act's action_outcome row (orion.prime.hunger.is_own_thought_act).
 * every ``prediction_surprise`` event with its stored surprise_nats (already an outcome surprisal).
@@ -41,6 +43,7 @@ from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
+from orion.grammar.evals.act_replay_ran import RAN_JSON_SQL, replay_ran
 from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
 from orion.prime.hunger import DAILY_BUDGET, SURPRISE_BAR_NATS, is_own_thought_act, pick_surprises
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
@@ -52,7 +55,8 @@ OWN_KINDS = frozenset({"prime_thought"})  # organs.yaml: prime's temporal_source
 
 ACTS_SQL = """
 SELECT coalesce(json_agg(json_build_object('act_id', act_id, 'actor', actor, 'verb', verb, 'object_ref', object_ref,
-  'at', closed_at, 'predicted', predicted, 'value', outcome_value) ORDER BY closed_at), '[]')
+  'at', closed_at, 'predicted', predicted, 'value', outcome_value, 'source', outcome_source, 'signal', signal_id,
+  'note', outcome_note, %(ran_json)s) ORDER BY closed_at), '[]')
 FROM grammar_acts
 WHERE closed_at > %(lo)s AND closed_at <= %(hi)s AND predicted IS NOT NULL AND outcome_row_id IS NOT NULL
   AND outcome_value IN (0, 1)
@@ -89,10 +93,19 @@ def _t(s: Any) -> datetime:
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
+def could_not_run(a: dict) -> bool:
+    """Patch B (#4125): a close whose act could not run keeps its KL, so hunger never reads it. Old closes get the
+    value their producer would send today (orion.grammar.evals.act_replay_ran.replay_ran, eval-only). Orion's review
+    of #4103, round 2, question 2: without this the replay counted the seat-burst rows hunger will skip."""
+    return replay_ran(a) is False
+
+
 def rows_from(acts: Iterable[dict], forecasts: Iterable[dict]) -> list[dict]:
-    """Every experience row hunger could read, with s; own kinds dropped."""
+    """Every experience row hunger could read, with s; own kinds and could-not-run closes dropped."""
     out = []
     for a in acts:
+        if could_not_run(a):
+            continue
         s = act_surprisal(a["predicted"], a["value"])
         for kind in act_kinds(a["actor"], a["verb"], a.get("object_ref") or ""):
             if kind in OWN_KINDS or is_own_thought_act(kind, {"dispatch_kind": f"act:{a['verb']}",
@@ -214,7 +227,8 @@ def _psql(sql: str) -> Any:
 
 
 def pull(lo: datetime, hi: datetime) -> tuple[list[dict], list[dict]]:
-    sub = lambda sql: sql.replace("%(lo)s", f"'{lo.isoformat()}'").replace("%(hi)s", f"'{hi.isoformat()}'")
+    sub = lambda sql: (sql.replace("%(lo)s", f"'{lo.isoformat()}'").replace("%(hi)s", f"'{hi.isoformat()}'")
+                       .replace("%(ran_json)s", RAN_JSON_SQL))
     return _psql(sub(ACTS_SQL)), _psql(sub(FORECASTS_SQL))
 
 
@@ -238,6 +252,7 @@ def main(argv: list[str]) -> int:
     per_1000 = {k: round(1000.0 * w["candidates"] / closes[k], 2) if closes.get(k) else None for k, w in weeks.items()}
     print(json.dumps({"window": [start.isoformat(), end.isoformat()], "bar_nats": round(SURPRISE_BAR_NATS, 4),
                       "cap": HUNGER_SURPRISES_CAP, "graded_act_closes": len(acts),
+                      "not_run_kept_kl": sum(1 for a in acts if start < _t(a["at"]) <= end and could_not_run(a)),
                       "forecast_rows": len(forecasts), "reads": result["reads"], "reads_cap_full": result["full_reads"],
                       "over_bar_rows": len(result["over"]), "reached_hunger_once": len(result["first_pick"]),
                       "died_unseen": len(result["died_unseen"]),

@@ -1,6 +1,6 @@
 # PR report: shared bet primitives Patch B (act surprise is -ln q(y))
 
-Stacked on #4086. Merge #4086 first.
+Stacked on #4086 (merged 12-02 05:28Z; origin/main merged in).
 
 ## Summary
 
@@ -49,7 +49,7 @@ Before: act surprise was the KL of a posterior update. It was about 0.001 nats f
 - The 3 over-bar hits are unchanged. Acceptance 3a: 184 closes (8.4%) reach ln 2, from 13 families.
 - The grade itself is unchanged (value 0, outcome row, posterior update). "Artifact produced" is the bet, and it was not produced, so the family's track record and price should still learn that these runs fail. Only the surprise unit changes, because a seat shortage is news about the body, not about the act's bet; heat, strain and the pool's price already carry that to Prime.
 
-**Live change: none until this is deployed and the B0 migration is applied.** Live 12-01: the `surprise_kind` column does not exist yet.
+**Live change: none until this is deployed.** Live 12-02 06:00Z: the B0 migration is applied (both tables have `surprise_kind`); nothing writes it yet, and Orion's view still lacks it.
 
 ## Current architecture
 
@@ -198,7 +198,10 @@ After the migration is applied, re-apply the read-only grant file so Orion's vie
 
 ```bash
 docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-11-30_grant_orion_readonly_sky_trail_hops.sql
+python3 scripts/check_orion_readonly_view_live.py   # must print ok; exit 1 names the missing column
 ```
+
+The deploying agent runs both lines, after the migration. Live 12-02 06:21Z the check exits 1: "lacks surprise_kind".
 
 Post-deploy check (Orion's review, question 6): closes by source and unit since the writer restarted. Expect graded `expired` rows with `kl` (except `output_used`), `producer`/`resolver` graded rows with `surprisal`, and no rows left open past a day:
 
@@ -222,7 +225,7 @@ select count(*) from grammar_acts where closed_at is null and opened_at < now() 
 - Mitigation: `ActOutcomeV1.ran`. Producers that do not set it (actions, topic-foundry, dream, thought, mind) keep today's behaviour. Bursts by family: #4110.
 
 - UNVERIFIED: live path. Acceptance checks 3b, 4b, 5 and 8 run after deploy.
-- Issues opened: #4102, #4125. Issues closed: #4125 (this PR). #4102 closes after the grant file is re-applied live.
+- Issues opened: #4102, #4125, #4174 (needs Juniper: should a could-not-run close still lower the family chance?), #4175 (store `ran` so the now can say "could not run"), #4176 (gh broken inside hub and harness-governor). Issues closed: #4125 (this PR). #4102 closes when `scripts/check_orion_readonly_view_live.py` prints ok.
 
 ### Review findings fixed (round 1 on Orion's review, 165ffd047..)
 
@@ -247,6 +250,26 @@ select count(*) from grammar_acts where closed_at is null and opened_at < now() 
 - Q7 (#4102): fixed here. The view gains `surprise_kind` (re-apply the grant file after the migration), and the now's label names the unit for every act outcome.
 - Q8 (`GET /act/ledger` consumers): none in the repo, and 0 requests in the writer's access log since it started 11-26 (1,509 other GETs). Nothing reads a missing mean as zero.
 - Q9 (window numbers): reconciled in the spec's round-1 build notes; the replay prints candidates per 1,000 graded closes.
+
+## Orion's review of #4103, round 2 (2026-12-01 21:52Z)
+
+- Q1 (a could-not-run close still lowers the family's chance and faculty record): yes, on purpose in this PR (option A on #4125 changed only the surprise unit). Live: hub.retro_watch.look is 505 hits of 599 graded closes (about 0.84); without its 92 seat refusals it is 505 of 507 (about 0.996). Voiding them is a cognition change: #4174, needs Juniper.
+- Q2 (B0 replay ignored the not-run rule): fixed. Both replays now share one eval-only `replay_ran` (`orion/grammar/evals/act_replay_ran.py`). Restated below; #4110 updated.
+- Q3 (drift; which number ships): 7-day replay at 12-02 06:15Z: 2,193 graded closes, 89 could-not-run keep KL, 3 misses + 3 hits over the bar. All 3 misses are `durable.pr_field_note.make` `field_note_no_receipt`; the old `workflow_deadline` close aged out of the window. Two of the three are gh broken inside the containers (#4176); one is a 39-step turn cut short. The report's "17 to 2 / 91" (18:35Z) is right; commit 951f70c12's "17 to 0 / 94" was written before review narrowed the rule. Changing a pushed commit message needs a force-push, which needs Juniper; the report is the record.
+- Q4 (`ran` is not stored): partly true. It is kept in the close event (`grammar_events.event_json`), not in either table or the now's payload. Filed #4175.
+- Q5 (grant re-apply has no live gate): new `scripts/check_orion_readonly_view_live.py`, run by the deploying agent after the grant file (Restart required). Live today it fails with "lacks surprise_kind".
+
+Round 2 replays (live, read-only, 12-02 06:15Z):
+
+```text
+run_prime_hunger_surprisal_replay --weeks 5 (10-26..11-30): PASS missed=0; 81 could-not-run skipped;
+  candidates a week 21, 4, 10, 1, 7 (was 21, 4, 11, 1, 26); 110 of 10,081 reads cap-full (was 384), none owned by one family
+run_prime_hunger_surprisal_replay --weeks 6 (10-19..11-30): PASS; 264 of 12,097 cap-full (was 538), one family owns it in 41
+  (hub.outreach.say; retro_watch 274 -> 0); wakes 57 (was 77), 1.36 a day, 5.7% of budget; 0 died unseen
+act_surprisal_replay --live --days 7: 2,193 graded, 9 unreported keep KL, 89 could-not-run keep KL, 3 misses + 3 hits over ln 10
+```
+
+Files (round 2): `orion/grammar/evals/act_replay_ran.py` (new, moved from the Patch B replay), `orion/prime/evals/run_prime_hunger_surprisal_replay.py` + test, `services/orion-sql-writer/evals/act_surprisal_replay.py`, `scripts/check_orion_readonly_view_live.py` (new) + `tests/test_orion_readonly_sky_trail_grants_sql.py`, `.github/workflows/orion-prime-tests.yml` and `orion-readonly-blind-guard.yml` (paths).
 
 ## PR link
 

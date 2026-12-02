@@ -13,6 +13,7 @@ on:
       - 'orion/schemas/dream_cycle.py'
       - 'tests/test_blind_experiment_arms_sql.py'
       - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
+      - 'scripts/check_orion_readonly_view_live.py'
       - '.github/workflows/orion-readonly-blind-guard.yml'
   workflow_dispatch:
 permissions:

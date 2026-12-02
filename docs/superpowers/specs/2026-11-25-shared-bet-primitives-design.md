@@ -499,3 +499,10 @@ Juniper chose option A. An act close can say the act could not run: `ActOutcomeV
 - The grade stays 0 on purpose: the bet is "the artifact gets produced", and the family's record and price should learn that runs fail. Only the surprise unit changes.
 - Replay, 7 days to 12-01 18:35Z: over-bar misses 17 -> 2. 91 could-not-run closes keep KL. One of the 2 ran (a 39-step field-note turn cut short by its time budget). The other is an old `workflow_deadline` close whose attempt count was not stored.
 - Deploy order: sql-writer and substrate-runtime before durable-runs and hub (consumer-first). A close without `ran` serializes as before.
+
+## Build notes: Patch B, Orion's review round 2 (2026-12-02)
+
+- Acceptance 4a's expected range, restated under the not-run rule (#4125): candidates a week 21, 4, 10, 1, 7 for the weeks 10-26..11-23 (was 21, 4, 11, 1, 26); per 1,000 graded closes 12.5, 2.7, 6.7, 0.8, 3.3. The B0 replay now skips could-not-run closes with the same eval-only `replay_ran` as the Patch B replay (`orion/grammar/evals/act_replay_ran.py`).
+- Grade of a could-not-run close: unchanged here (still 0 in the posterior and the faculty record). Whether to void it: #4174 (Juniper).
+- `ran` is kept only in the close event, not in the tables or the now: #4175.
+- The read-only view's `surprise_kind` has a live gate: `scripts/check_orion_readonly_view_live.py` (run after the grant file is re-applied).

@@ -63,3 +63,19 @@ def test_view_lists_every_table_column_but_arm():
     table = _migration_columns()
     assert len(table) >= 20, "parser found too few columns; the migration layout changed"
     assert set(_view_columns()) == table - {"arm"}
+
+
+def test_live_view_check_names_the_missing_column(capsys):
+    """scripts/check_orion_readonly_view_live.py (Orion's review of #4103, round 2, question 5): exit 1 when the live
+    view lacks a column the file lists (the grant file was not re-applied after its migration)."""
+    import importlib.util
+
+    path = Path(__file__).resolve().parents[1] / "scripts/check_orion_readonly_view_live.py"
+    spec = importlib.util.spec_from_file_location("check_orion_readonly_view_live", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    cols = mod.file_columns(SQL)
+    assert cols == _view_columns()
+    assert mod.main(lambda: set(cols) - {"surprise_kind"}) == 1
+    assert "lacks surprise_kind" in capsys.readouterr().out
+    assert mod.main(lambda: set(cols)) == 0

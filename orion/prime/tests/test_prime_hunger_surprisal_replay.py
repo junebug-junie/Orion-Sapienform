@@ -69,3 +69,15 @@ def test_lifetime_reach_names_the_starved_row_and_wakes_spend_the_budget():
     assert len(rp.simulate_wakes(rows, T - timedelta(hours=1), T + timedelta(hours=30), budget=2)) == 2
     rep = rp.wake_report(wakes, T, T + timedelta(days=2))
     assert rep["wakes"] == 3 and rep["per_day_mean"] == 1.5 and rep["busiest_days"][0]["families"] == {"f": 3}
+
+
+def test_could_not_run_closes_never_reach_hunger():
+    """Orion's review of #4103, round 2, question 2: the B0 replay mirrors #4125's not-run rule (same replay_ran as
+    the Patch B replay), so a seat refusal or a cancelled run is not counted as a hunger candidate."""
+    base = {"actor": "hub.retro_watch", "verb": "look", "object_ref": "x", "at": T.isoformat(), "predicted": 0.99,
+            "value": 0, "source": "producer", "signal": "artifact_produced"}
+    acts = [{**base, "act_id": "seat", "note": "look no_seat: pool:deadline"},
+            {**base, "act_id": "said", "note": "", "ran": False},
+            {**base, "act_id": "ran", "note": "look produced nothing"},
+            {**base, "act_id": "run", "actor": "durable.session_roundup", "verb": "ask", "note": "cancelled"}]
+    assert [r["event_id"] for r in rp.rows_from(acts, [])] == ["action_outcome:ran"]

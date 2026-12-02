@@ -39,6 +39,7 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from orion.grammar.act_ledger import ACT_SURPRISE_Q_FLOOR, outcome_unreported  # noqa: E402
+from orion.grammar.evals.act_replay_ran import RAN_JSON_SQL, replay_ran  # noqa: E402,F401  (re-exported for tests)
 from orion.prediction.surprisal import bernoulli_entropy, bet_terms, outcome_surprisal  # noqa: E402
 
 LN10 = math.log(10.0)
@@ -49,46 +50,10 @@ LIVE_SQL = """
 SELECT coalesce(json_agg(json_build_object('actor', actor, 'verb', verb, 'predicted', predicted,
   'value', outcome_value, 'kl', surprise_nats, 'kind', to_jsonb(grammar_acts) ->> 'surprise_kind',
   'source', outcome_source, 'signal', signal_id, 'note', outcome_note,
-  'ran', (SELECT ge.event_json -> 'act' -> 'outcome' -> 'ran' FROM grammar_events ge
-          WHERE ge.event_id = grammar_acts.close_event_id LIMIT 1))), '[]')
+  {ran_json})), '[]')
 FROM grammar_acts
 WHERE closed_at > now() - make_interval(days => {days}) AND outcome_row_id IS NOT NULL
   AND predicted IS NOT NULL AND outcome_value IN (0, 1)"""
-
-
-# What the producers send as ran=False today (#4125), restated for rows closed before they sent it. Each producer
-# writes its note from the same structured state it now reads (services/orion-hub/scripts/retro_watch.py _seated's
-# no-seat branch; services/orion-durable-runs/app/run_acts.py run_could_not_run on status, last_error and attempt).
-# Old rows say HarnessStepFailed where the producer now raises HarnessTurnNotRun; that subclass is picked when the
-# runner's turn error code (TURN_NOT_RUN_ERRORS in harness_step.py) ends the message. A "workflow_deadline" row is
-# left unsaid: the producer needs the run's attempt count, which the old close does not carry.
-_DURABLE_NOT_RUN_CLASSES = ("HarnessTurnNotRun", "RpcNoListener", "RpcPublishedToNobody", "LeaseUnavailable")
-_TURN_NOT_RUN_CODES = (":no_bus", ":rpc:RpcNoListener", ":rpc:RpcPublishedToNobody")
-_RETRY_SKIPPED = "retry_skipped_insufficient_time: "
-
-
-def replay_ran(row: dict[str, Any]) -> bool | None:
-    """The row's ran: what the close event said, else what its producer would say today; None = not said."""
-    if row.get("ran") is not None:
-        return bool(row["ran"])
-    if str(row.get("source") or "") != "producer":
-        return None
-    note = str(row.get("note") or "")
-    if row.get("actor") == "hub.retro_watch" and note.startswith("look no_seat:"):
-        return False
-    if str(row.get("actor") or "").startswith("durable."):
-        status, _, error = note.partition(": ")
-        if status == "cancelled" and not error:
-            return False
-        if status == "failed":
-            error = error[len(_RETRY_SKIPPED):] if error.startswith(_RETRY_SKIPPED) else error
-            cls, _, rest = error.partition(": ")
-            if cls in _DURABLE_NOT_RUN_CLASSES:
-                return False
-            if (cls == "HarnessStepFailed" and rest.startswith("harness_step_failed:")
-                    and rest.endswith(_TURN_NOT_RUN_CODES)):
-                return False
-    return None
 
 
 def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
@@ -160,7 +125,7 @@ def summarize(rows: Iterable[dict[str, Any]]) -> dict[str, Any]:
 
 
 def live_rows(days: int) -> list[dict[str, Any]]:
-    sql = LIVE_SQL.format(days=int(days))
+    sql = LIVE_SQL.format(days=int(days), ran_json=RAN_JSON_SQL)
     raw = subprocess.run(
         ["docker", "exec", "orion-athena-sql-db", "psql", "-U", "postgres", "-d", "conjourney", "-Atc",
          "SET default_transaction_read_only = on; " + sql],

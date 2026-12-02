@@ -155,6 +155,6 @@ orion-sql-writer needs nothing: the resolver is live since 1a. Prime, curiosity 
 
 ## PR link
 
-(filled in after `gh pr create`)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4263
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

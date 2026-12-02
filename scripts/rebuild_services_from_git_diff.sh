@@ -574,10 +574,8 @@ check_blind_gate() {
         line="skipped reason=disabled (ORION_POST_PULL_BLIND_GATE=0)"
     elif [ ! -f "$helper" ]; then
         line="failed reason=helper_missing"
-    elif ! docker ps --format '{{.Names}}' 2>/dev/null | grep -qx orion-athena-sql-db; then
-        line="skipped reason=no_sql_db_on_this_host"
     else
-        line=$(cd "$REPO_ROOT" && timeout 600 python3 "$helper" --line </dev/null 2>/dev/null | awk 'NF' | tail -n 1) || true
+        line=$(cd "$REPO_ROOT" && timeout 1000 python3 "$helper" --line </dev/null 2>/dev/null | awk 'NF' | tail -n 1) || true
         [ -n "$line" ] || line="failed reason=helper_printed_nothing"
     fi
     echo "rebuild_services_from_git_diff.sh: BLIND_GATE $line"

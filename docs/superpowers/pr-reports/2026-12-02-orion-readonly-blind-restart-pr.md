@@ -1,5 +1,13 @@
 ## Summary
 
+**Round 2 (2026-12-02 evening; applied live at 22:28Z).** Orion's review and the unattended follow-up run found two more readable experiment arms. Both are closed, and the live check now looks inside stored data:
+- The town-hold experiment's whole on/off plan was readable in `prediction_experiment.design.arms`. Orion found it and chose not to read the values. The table is revoked, and its old grant is removed from `manual_migration_prediction_v1.sql`. Fixes #4278.
+- The three-arm curiosity test's arm sat one level down in `personality_evidence.meta.choice_situation.curiosity_arm`. The view now drops that path. Fixes #4302.
+- The live check sweeps every JSON column Orion can read for a key named `arm`, `arms` or `*_arm(s)` at any depth, including JSON stored inside a string. It reads the last day of rows plus a sample of the whole table. A column it cannot finish fails the check; it is never counted as passed. Fixes #4279.
+- It also fails when Orion can read a table that no grant file names. `scripts/sql/2026-12-02_grant_orion_readonly_working_set.sql` names the 17 tables Orion already read with no file behind them. Fixes #4280.
+- The check writes one `BLIND_GATE ok|failed ...` line to the post-pull run log, and two identical failures in a row reach the session-start report (`scripts/check_rebuild_log.py`). Fixes #4303.
+
+
 - Orion's read-only database role can no longer read which group (dream or control, treated or held back) any experiment row is in. Fixes #4190, #4085.
 - The dream hypothesis experiment restarts at 2026-12-02 10:53:01 UTC. Hypotheses made before then are not offered again and not scored.
 - Orion can now read the rows behind the Inner Sky that only the Hub could open before. Fixes #4123.
@@ -70,6 +78,7 @@ One migration also granted a blind table outright: `manual_migration_world_actio
 ```text
 PYTHONPATH=. pytest -q tests/test_orion_readonly_blind_and_sky_sources_sql.py tests/test_dream_hypotheses.py \
   tests/test_orion_readonly_sky_trail_grants_sql.py orion/sky_trail/tests orion/dig/tests/test_sky_cmd.py -> 79 passed
+Round 2: the same files plus tests/scripts/test_check_rebuild_log.py and tests/test_orion_readonly_view_deploy_pg.py -> 119 passed
 cd services/orion-hub && pytest -q tests/test_inner_sky_routes.py tests/test_inner_sky_page.py -> 46 passed
 cd services/orion-hub && pytest -q tests -k dream -> 30 passed, 3 skipped
 ```
@@ -77,6 +86,8 @@ cd services/orion-hub && pytest -q tests -k dream -> 30 passed, 3 skipped
 ## Evals run
 
 ```text
+Round 2, live 22:59Z: check_orion_readonly_blind_live.py --line -> failed reason=unnamed_grant (only the two tables from the other session's unmerged branch; no arm column, no arm key).
+As orion_readonly: select count(*) from prediction_experiment -> permission denied; personality_evidence rows with choice_situation.curiosity_arm -> 0.
 PYTHONPATH=. python services/orion-hub/evals/run_sky_dossier_eval.py --recent 40 --old 10 -> 0 FAIL
   [hub-only]: dream_cycle 2/2, dream_hypothesis 1/1 (deliberately blind); orion_metacog grant: yes
 python3 scripts/check_orion_readonly_blind_live.py -> ok orion_readonly: no experiment arm readable, no default grant,
@@ -92,6 +103,14 @@ services that import orion/dream/hypotheses.py.
 ```
 
 ## Review findings fixed
+
+- Round 2 code review (subagent), six findings, all fixed:
+  - A failed sweep section could be credited to the next column, because the error went to stderr and the marker sat in the stdout buffer. Fix: each section now ends with `\if :ERROR` and an `@@end i ok|err` line on stdout. A section counts only on `ok`. Test: `test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones`.
+  - An unswept column passed silently, and names went into the script unquoted. Fix: unswept now fails (`reason=unswept`), and names are built with `format('%I.%I')` and `quote_ident`.
+  - On athena, a missing sql-db container read as an expected skip. Fix: the check uses `this_host_runs_sql_db()`, so only a host without sql-db in its deploy list skips.
+  - Only the last day of rows was swept. Fix: it also takes a whole-table sample (`TABLESAMPLE SYSTEM (1)`), and `--full` reads every row.
+  - Arm keys inside JSON stored as a string were missed, and so were column-level grants. Fix: the key pattern allows a backslash before each quote, and the sweep selects columns by `has_column_privilege`. JSON kept in plain text columns is still not swept (noted in the gate's docstring).
+  - The grant parser could read past a `;` into the next statement. Fix: it stops at `;` and skips block comments. Test: `test_the_grant_parser_stops_at_each_statement_and_skips_comments`.
 
 - Finding: `SCOPED_VIEWS` was missing the new views. The relations test would fail. dig sky would read the revoked public tables, and the Hub would print the arm.
   - Fix: added the three views to `relations.py` and five tables to `blind.py`.
@@ -120,7 +139,9 @@ scripts/safe_docker_build.sh orion-hub up -d --build
   - Nested "arm" keys below the top level of a jsonb column are not stripped.
   - Mitigation: noted in the SQL header.
 - Severity: low. Concern: tables created from now on are not readable by Orion until a grant file says so. Mitigation: that is the allowlist #3390 describes. The sky eval's hub-only list shows any new gap.
-- Issues closed: #4190, #4085, #4123. Opened: none.
+- Severity: low. Concern: the content sweep does not read JSON kept in plain text columns. Mitigation: arm columns are also checked by name. Noted in the gate.
+- Severity: low. Concern: another session's branch (`fix/orion-readonly-attention-grant`) granted `substrate_attention_self_model` and `substrate_goal_provenance_streak` live before it merged. The check reports them as unnamed until that branch lands on main. Its first live run caught this, which is what the check is for.
+- Issues closed: #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Opened: none. Still waiting on Juniper: #4281 (re-minted dream hypotheses), #4039 (the treated-only cooling-act rows).
 
 ## PR link
 

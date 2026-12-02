@@ -76,25 +76,39 @@ def test_gate_reads_every_grant_in_the_file():
 
 def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones():
     g = _gate()
-    script = g.sweep_script([("public.t", "doc", "created_at"), ("public.u", "j", "")])
-    assert "\\echo @@public.t.doc" in script and "now() - interval '1 day'" in script
-    assert "\\echo @@public.u.j" in script and "LIMIT 5000" in script
-    assert "'\"self_inquiry\"'" in script
-    # The SQL regex is POSIX; Python's re reads this pattern the same way.
+    cols = [("public.t", "doc", "created_at", "table"), ("orion_scope.u", "j", "", "view"),
+            ("public.prediction_reachable_forecast", "fit", "", "table")]
+    script = g.sweep_script(cols)
+    assert "\\echo @@0" in script and "now() - interval '1 day'" in script and "TABLESAMPLE SYSTEM (1)" in script
+    assert "FROM orion_scope.u LIMIT 2000" in script and "\\if :ERROR" in script
+    assert "interval" not in g.sweep_script(cols, full=True)
+    # The SQL regex is POSIX ARE; Python's re reads this pattern the same way.
     rx = re.compile(g.KEY_RE)
-    doc = '{"choice_situation": {"curiosity_arm": "value_order"}, "design": {"arms": ["on"]}, "alarm": 1, "warm": 2}'
-    assert sorted(m.group(1) for m in rx.finditer(doc)) == ["arms", "curiosity_arm"]
-    out = "@@public.t.doc\ncuriosity_arm|3\n@@public.prediction_reachable_forecast.fit\narm|17\n@@public.u.j\nERROR:  canceling statement due to statement timeout\n"
-    found, unswept = g.parse_sweep(out)
-    assert found == ["public.t.doc key curiosity_arm (3 rows)"] and unswept == ["public.u.j"]
+    doc = ('{"choice_situation": {"curiosity_arm": "value_order"}, "design": {"arms": ["on"]}, "alarm": 1, '
+           '"warm": 2, "payload": "{\\"arm\\": \\"control\\"}"}')
+    assert sorted(m.group(1) for m in rx.finditer(doc)) == ["arm", "arms", "curiosity_arm"]
+    # Section 1 failed (its error went to stderr, which is not read): it is unswept, never a pass.
+    out = "@@0\ncuriosity_arm|3\n@@end 0 ok\n@@1\n@@end 1 err\n@@2\narm|17\n@@end 2 ok\n"
+    found, unswept = g.parse_sweep(out, cols)
+    assert found == ["public.t.doc key curiosity_arm (3 rows)"] and unswept == ["orion_scope.u.j"]
+    # A section with no end marker (psql died) is unswept too.
+    assert g.parse_sweep("@@0\n", cols)[1] == ["public.t.doc", "orion_scope.u.j", "public.prediction_reachable_forecast.fit"]
 
 
-def _fake(arm_cols, default="0", readable=(), sweep=""):
+def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
+    g = _gate()
+    sql = ("GRANT SELECT ON a, b TO writer;\nGRANT SELECT ON c TO orion_readonly;\n"
+           "/* GRANT SELECT ON d TO orion_readonly; */\n-- GRANT SELECT ON e TO orion_readonly;\n"
+           "GRANT SELECT ON TABLE orion_scope.f, g TO orion_readonly, other;")
+    assert g.granted_relations(sql) == ["public.c", "orion_scope.f", "public.g"]
+
+
+def _fake(arm_cols, default="0", readable=(), sweep="@@0\n@@end 0 ok\n"):
     def read(q: str) -> list[str]:
-        if "has_column_privilege" in q:
+        if "has_column_privilege('orion_readonly', format" in q:
             return list(arm_cols)
-        if "data_type IN ('json', 'jsonb')" in q:
-            return ["public.t|doc|created_at"]
+        if "'json'::regtype" in q:
+            return ["public.t|doc|created_at|table"]
         if "pg_default_acl" in q:
             return [default]
         return list(readable)
@@ -109,10 +123,16 @@ def _all_granted():
 def test_gate_passes_when_all_clear(capsys):
     g = _gate()
     rel = _all_granted()
-    read, run = _fake([], readable=sorted(rel), sweep="@@public.t.doc\n")
-    assert g.main([], read, run, named=rel) == 0
-    assert g.main(["--line"], read, run, named=rel) == 0
-    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok unswept=0"
+    read, run = _fake([], readable=sorted(rel))
+    assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
+    assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok"
+
+
+def test_gate_skips_only_where_no_sql_db_should_run(capsys):
+    g = _gate()
+    assert g.main(["--line"], *_fake([]), named=set(), host_runs_sql_db=lambda: False) == 0
+    assert capsys.readouterr().out.strip() == "skipped reason=no_sql_db_on_this_host"
 
 
 def test_gate_fails_on_each_kind_of_problem(capsys):
@@ -120,11 +140,12 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
     rel = _all_granted()
     cases = {
         "arm_column": _fake(["public.dream_hypothesis.arm"], readable=sorted(rel)),
-        "arm_key": _fake([], readable=sorted(rel), sweep="@@public.t.doc\narms|1\n"),
+        "arm_key": _fake([], readable=sorted(rel), sweep="@@0\narms|1\n@@end 0 ok\n"),
         "default_grant": _fake([], default="1", readable=sorted(rel)),
         "grant_missing": _fake([], readable=sorted(rel - {"public.orion_metacog"})),
         "unnamed_grant": _fake([], readable=sorted(rel | {"public.secret_table"})),
+        "unswept": _fake([], readable=sorted(rel), sweep="@@0\n@@end 0 err\n"),
     }
     for kind, (read, run) in cases.items():
-        assert g.main(["--line"], read, run, named=rel) == 1, kind
+        assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind
         assert f"failed reason={kind}" in capsys.readouterr().out, kind

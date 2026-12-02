@@ -331,6 +331,7 @@ def forecast(messages: Sequence[datetime], origin: datetime,
     if not origin_known or y[known].sum() == 0:
         return {**out, **fallback}
     beta = fit_logit(X[known], y[known], w[known])
+    out["activity_ran"] = beta is not None  # every return above serves p_state as p (tick reads this)
     if beta is None:
         return {**out, **fallback}
     p = float(expit(beta[0] + x0 @ beta[1:]))
@@ -511,7 +512,9 @@ class Reachable:
             coverage = self.store.juniper_typing_coverage(origin - LOOKBACK - timedelta(hours=6), origin)
             hub = self.store.juniper_hub_minutes(origin - LOOKBACK - HUB_REACH, origin)
             f = forecast(msgs, origin, typed, coverage, hub, self.store.juniper_hub_since())
-            served = self._verdict(now)["served"]
+            # The row says which model's p it holds: when the activity model did not run (no messages, origin
+            # uncovered, no known message hour, or the fit failed), p is the state model's and served says so.
+            served = self._verdict(now)["served"] if f.get("activity_ran") else STATE_MODEL
             row = {**f, "forecast_id": f"reachable:{origin.strftime('%Y-%m-%dT%H')}", "issued_at": now,
                    "model": MODEL, "served": served, "settled_at": None, "happened": None, "n_in_window": None}
             issued = self.store.insert_reachable(row)

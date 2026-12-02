@@ -577,7 +577,7 @@ def _graph_states():
 def test_every_graph_that_can_wait_declares_its_counter(state_cls, waiting):
     # LangGraph silently drops an undeclared key: the count would read 1 forever and the cap never trip.
     assert "listener_waits" in state_cls.__annotations__
-    if state_cls.__name__ == "ReadingState":   # the one workflow that re-sends in-flight turns
+    if state_cls.__name__ in ("ReadingState", "HarnessSmokeState"):   # the workflows that re-send in-flight turns
         assert "listener_in_flight_resends" in state_cls.__annotations__
     assert "hold" in state_cls.__annotations__
     if waiting == "retrying":
@@ -622,6 +622,9 @@ def test_every_graph_that_opts_into_in_flight_resends_declares_its_counter():
     # LangGraph drops an undeclared key: the in-flight count would read 1 forever and the cap never trip.
     app_dir = Path(__file__).resolve().parents[1] / "app"
     opted = [f for f in sorted(app_dir.glob("*.py")) if "in_flight_resends=" in f.read_text()]
-    assert [f.name for f in opted] == ["reading_graph.py"], "a new opt-in needs its own safety review"
+    # harness_smoke_graph.py: session_roundup.orion_turn only (#4127); nothing leaves Hub until it applies a
+    # completed run, so a re-sent round-up turn duplicates nothing.
+    assert [f.name for f in opted] == ["harness_smoke_graph.py", "reading_graph.py"], \
+        "a new opt-in needs its own safety review"
     for f in opted:
         assert "    listener_in_flight_resends: int" in f.read_text(), f.name

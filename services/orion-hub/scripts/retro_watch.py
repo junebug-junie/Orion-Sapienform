@@ -492,9 +492,9 @@ class WatchService:
                 self._warn("retro_watch_bus_failed")
                 return
             await self._publish_act(bus, opened=True, want_id=want_id, sitting_id=st.sitting_id)
-            produced, note = await self._seated(bus, st, cur, want_id, change, timer=timer)
+            produced, note, ran = await self._seated(bus, st, cur, want_id, change, timer=timer)
             await self._publish_act(bus, opened=False, want_id=want_id, sitting_id=st.sitting_id,
-                                    produced=produced, note=note)
+                                    produced=produced, note=note, ran=ran)
         finally:
             await self._release(want_id)
             if bus is not None:
@@ -502,8 +502,9 @@ class WatchService:
                     await bus.close()
 
     async def _seated(self, bus: Any, st: SittingWatch, cur: Any, want_id: str, change: float, *,
-                      timer: bool = False) -> tuple[bool, str]:
-        """The hold, the frames, the call, the row. (act produced, act note)."""
+                      timer: bool = False) -> tuple[bool, str, Optional[bool]]:
+        """The hold, the frames, the call, the row. (act produced, act note, act ran). ``ran`` is False only when the
+        pool gave no seat (the look could not run, ActOutcomeV1.ran, #4125); otherwise None (not said)."""
         asked = self.clock()
         try:
             seat_cm = self._seat(bus, want_id)
@@ -515,12 +516,13 @@ class WatchService:
             st.last_refusal = (reason, self.clock())
             st.counters["failed_looks"] += 1      # funded but never seated: a failed look, not an invisible one
             logger.info("retro_watch_no_seat sitting=%s want_id=%s reason=%s", st.sitting_id, want_id, reason)
-            return False, f"look no_seat: {reason}"
+            return False, f"look no_seat: {reason}", False
         error: Optional[BaseException] = None
         try:
             granted = self.clock()
-            return await self._at_grant(bus, st, cur, want_id, change, lease,
-                                        lane_wait_ms=int((granted - asked) * 1000), timer=timer)
+            produced, note = await self._at_grant(bus, st, cur, want_id, change, lease,
+                                                  lane_wait_ms=int((granted - asked) * 1000), timer=timer)
+            return produced, note, None
         except BaseException as exc:
             error = exc
             raise
@@ -750,12 +752,13 @@ class WatchService:
 
     @staticmethod
     async def _default_publish_act(bus: Any, *, opened: bool, want_id: str, sitting_id: str, produced: bool = False,
-                                   note: str = "") -> bool:
+                                   note: str = "", ran: Optional[bool] = None) -> bool:
         from scripts.act_emit import publish_look_closed, publish_look_opened
 
         if opened:
             return await publish_look_opened(bus, want_id=want_id, sitting_id=sitting_id)
-        return await publish_look_closed(bus, want_id=want_id, sitting_id=sitting_id, produced=produced, note=note)
+        return await publish_look_closed(bus, want_id=want_id, sitting_id=sitting_id, produced=produced, note=note,
+                                         ran=ran)
 
     # --- the database -------------------------------------------------------------------------------
     async def _db(self, method: str, sql: str, *values: Any, quiet: Optional[str] = None) -> Any:

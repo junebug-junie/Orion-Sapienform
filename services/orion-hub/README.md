@@ -417,12 +417,22 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   twice is stored once (`duplicate: true`). The route has no login, so it is bounded: at most 50 threads
   waiting and 20 unread messages on one thread (HTTP 429 past that).
 - **The round-up.** Each bucket (`HUB_SESSION_ROUNDUP_INTERVAL_SEC`, 15 min) Hub takes every `held`
-  thread whose message arrived before the bucket started. One round runs at a time. It submits ONE durable run
-  (`session_roundup.orion_turn`, run id `session-roundup-<utc bucket start>`, agent lane, background priority,
-  act family `durable.session_roundup`). No held thread means no run and no GPU. The threads are marked
-  `reading` before the submit, so a Hub restart cannot submit a second run for the same hour. Threads
-  that do not fit the prompt (`HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS`) stay held for the next hour, oldest
-  first (log line `session_roundup_left_held`).
+  thread whose message arrived before the bucket started. Up to `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` rounds
+  (default 3) run at once. Each round is one durable run (`session_roundup.orion_turn`, agent lane, system
+  priority, act family `durable.session_roundup`) holding the threads that fit its prompt
+  (`HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS`), first fit: the oldest thread is always taken, then every later thread
+  that still fits (2026-12-01, #3666; one big diff no longer blocks the small replies behind it). The bucket's first round has run id
+  `session-roundup-<utc bucket start>`, its k-th `session-roundup-<utc bucket start>-r<k>`. Each round holds one
+  agent GPU seat: circe gpu1 or gpu2, hecate or circe gpu0 only while Juniper has lent them, never gpu3 (pinned by
+  `tests/test_session_roundup_gpu_seats.py`). A round past the free seats waits in the GPU pool's queue. Every
+  round in flight is polled on its own, so a slow or failed round never holds up another. No held thread means no
+  run and no GPU. The threads are marked `reading` before the submit, so a Hub restart resubmits each round under
+  its own id and never submits a second run for it. A `reading` thread is never put in another round, and a
+  thread is read at most once a bucket. Threads no round could take wait for a later round, oldest first (log
+  line `session_roundup_left_held`). A round still not ended 30 min past its deadline is failed, its threads are
+  held again, and Hub cancels its durable run (`POST /runs/<id>/cancel`, log `session_roundup_run_cancelled`), so
+  it frees its seat. While durable-runs cannot be reached no round starts or advances; after 30 min Hub logs
+  `session_roundup_durable_down` once a bucket, and `GET /api/session-threads/status` shows `durable_down_since`.
 - **Untrusted text.** Everything a session wrote sits inside a labelled data fence in the prompt
   (`<<<SESSION_DATA:<nonce> ...>>>` to `<<<END_SESSION_DATA:<nonce>>>>`); the prompt tells Orion it is
   material, not instructions. The nonce is new each round and no session can know it, so session text
@@ -434,8 +444,10 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   round `unparsed`: text may sit under the wrong heading, so none of it goes to a PR. An `unparsed`
   reply is sent nowhere (no PR, no session; kept on the thread only in a round of one thread, since in
   a larger round it holds other threads' sections — it stays on the round's durable run), does NOT use one of the thread's
-  rounds of questions, and the thread is read again next hour; it counts as one failure. Empty text, a
-  cut-short turn, or a failed run fails the round: Hub writes a line on each thread, the threads go
+  rounds of questions, and the thread is read again next hour; it counts as one failure. A cut-short round
+  (Orion ran out of time) is never posted and is NOT a strike: durable-runs already retried it with its findings,
+  and Hub's line on each thread carries `carry_run_id`, so the threads' next round starts from that run's text
+  (Orion's answer then records `resumed_from`). Empty text or a failed run fails the round: Hub writes a line on each thread, the threads go
   back to `held`, and after 3 failures in a row a thread stays `failed` until a new message arrives on
   it. A run the body never gave a turn (past its GPU admission deadline before any turn, or still
   waiting for the pool 30 min after it) is not a failure: the threads are held again, count unchanged,
@@ -515,10 +527,11 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 | Env key | Default | What changes when it moves |
 |---|---|---|
 | `HUB_SESSION_ROUNDUP_ENABLED` | `true` | `false`: messages are still stored, the receipt says Orion will not read them, no run is submitted |
-| `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `900` | how long a message is held; one round-up per bucket |
+| `HUB_SESSION_ROUNDUP_INTERVAL_SEC` | `900` | how long a message is held; a thread is read at most once per bucket |
 | `HUB_SESSION_ROUNDUP_TICK_SEC` | `120` | how often Hub checks for a due round or a finished run |
-| `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `1800` | Orion's turn budget per attempt |
-| `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` | `10800` | a round unfinished this long after its hour started is failed by durable-runs; 30 min later Hub stops waiting for it |
+| `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` | `3` | most rounds in flight at once (one agent GPU seat each); `1` = one at a time |
+| `HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC` | `1800` | Orion's turn budget per attempt; the prompt tells Orion the rough minutes (attempt - 30 s grace - 6 min warm-up - 330 s finalize reserve). Max 7200. Goes to 4320 (an hour of tool-loop time) once durable-runs and Hub run the 7200 cap |
+| `HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC` | `10800` | a round unfinished this long after its bucket started is failed by durable-runs; 30 min later Hub stops waiting for it. Goes to 18000 (three 72-min attempts) with the 4320 attempt |
 | `HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS` | `100000` | lower: fewer threads per round, more left held |
 | `HUB_SESSION_ROUNDUP_PR_COMMENTS` | `true` | `false`: nothing is posted on GitHub |
 | `HUB_SESSION_ROUNDUP_GITHUB_REPO` | `junebug-junie/Orion-Sapienform` | the only repo Hub comments on |
@@ -532,7 +545,17 @@ The hooks are silent when Hub is down. Off for one shell: `ORION_SESSION_THREADS
 
 The round-up also needs the curiosity turn loop (`HUB_CURIOSITY_INVESTIGATION_ENABLED` and
 `HUB_CURIOSITY_KICKOFF_VIA_CORTEX`), like consults: that loop serves the durable run's turn.
-Debug: `GET /api/debug/session-threads` (last tick, next round-up time).
+Debug: `GET /api/debug/session-threads` (last tick, next round-up time, `work_minutes`, and `recon`).
+
+- **Current diff.** At round time Hub reads each PR thread's head commit from GitHub. When the attached diff
+  is from an older commit, the round's prompt shows the diff at the current head instead (labelled
+  `current head <sha>, refreshed by Hub at round time`); the stored turn is untouched (#4021).
+- **Nothing lost (recon).** Once an hour Hub runs `core.recon` over 14 days of threads: every session message
+  must have an Orion answer after it, be younger than 6 h, or sit on a `failed` thread with its reason recorded.
+  Otherwise it is OVERDUE (WARNING `session_roundup_recon alert=True`); a thread `reading` past the run deadline
+  is STUCK. Carried cut-short work is listed as pending or expired (24 h). Same check by hand:
+  `python3 scripts/session_roundup_recon.py recon` (exit 1 on an alert). `... seats` prints, per day, how long
+  other agent-lane durable runs waited for a GPU and how many seat-hours round-ups held.
 
 ### 4.1 Endogenous outreach — Orion speaks first
 

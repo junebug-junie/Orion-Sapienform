@@ -77,7 +77,7 @@ def test_parse_session_reads_every_fact_and_skips_bad_lines(tmp_path):
     assert rec.specs == ["docs/superpowers/specs/x-design.md"]
     assert rec.issues_filed == [42]  # 999 came back from a call that did not create an issue
     assert rec.prs == [7]
-    assert rec.cost_usd == 1.2346
+    assert rec.cost_estimate_usd == 1.2346
     assert rec.peers_in == {"orion-sapienform-7": 1}
     assert rec.bad_lines == 1
     assert rec.model == "claude-opus-5-5"

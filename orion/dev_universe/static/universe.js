@@ -266,7 +266,7 @@ function select(id) {
     if (d.transcript_missing) h += '<p class="k">Just started: no transcript yet (Claude writes it at the first message).</p>';
     else h += '<p><span class="k">First prompt</span><br>' + esc(d.title) + '</p>';
     if (d.last_prompt && d.last_prompt !== d.title) h += '<p><span class="k">Last prompt</span><br>' + esc(d.last_prompt) + '</p>';
-    h += '<p><span class="k">Active</span> ' + esc(U.ago(d.first_at, now)) + ' → ' + esc(U.ago(d.last_at, now)) + ' · ' + d.human_turns + ' prompts · ' + esc(d.model || '?') + (d.cost_usd != null ? ' · $' + d.cost_usd : '') + '</p>';
+    h += '<p><span class="k">Active</span> ' + esc(U.ago(d.first_at, now)) + ' → ' + esc(U.ago(d.last_at, now)) + ' · ' + d.human_turns + ' prompts · ' + esc(d.model || '?') + (d.cost_estimate_usd != null ? ' · <span title="Claude Code\'s own list-price estimate for this session\'s tokens. Not a bill.">est. $' + esc(String(d.cost_estimate_usd)) + ' (not a bill)</span>' : '') + '</p>';
     if (d.files_total > (d.files || []).length) h += '<p class="k">Showing ' + d.files.length + ' of ' + d.files_total + ' edited files</p>';
     h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>claude --resume ' + esc(d.id) + '</code>' + (d.transcript_path ? '<br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code>' : '') + '</p>';
     if (Object.keys(d.peers_in || {}).length) h += '<p><span class="k">Messages from other sessions</span> ' + esc(Object.entries(d.peers_in).map(([k, v]) => k + ' ×' + v).join(', ')) + '</p>';

@@ -39,10 +39,12 @@ from typing import Any, Iterable
 
 from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn, _strip_wrapper_tags
 
-SCHEMA = "orion.dev_universe.snapshot.v1"  # v1: repo counts moved out of prime into repo
+SCHEMA = "orion.dev_universe.snapshot.v1"  # v1: repo counts moved out of prime into repo; cost_usd renamed cost_estimate_usd
 # Bump when parsing changes, including the shared human-turn filter in
-# orion/dev_economics/claude_code_ingest.py (5: it now rejects isMeta harness turns).
-PARSER_VERSION = 5
+# orion/dev_economics/claude_code_ingest.py (5: it now rejects isMeta harness turns),
+# and when a SessionRecord field is renamed, because the cache stores records by field
+# name (6: cost_usd became cost_estimate_usd).
+PARSER_VERSION = 6
 DEFAULT_PROJECTS_ROOT = Path.home() / ".claude" / "projects"
 DEFAULT_PROJECT_GLOB = "*Orion-Sapienform*"
 DEFAULT_STATE_DIR = Path.home() / ".orion" / "dev-universe"
@@ -82,7 +84,9 @@ class SessionRecord:
     cwd: str | None = None
     branch: str | None = None
     model: str | None = None
-    cost_usd: float | None = None
+    # Claude Code's own list-price estimate for the session's tokens (its cost-state
+    # record's totalCostUSD). Not an invoice, not reconciled with billing (#4192 Q5).
+    cost_estimate_usd: float | None = None
     workstream: str = "main"
     workstream_evidence: dict[str, int] = field(default_factory=dict)
     edit_evidence: dict[str, int] = field(default_factory=dict)
@@ -204,7 +208,7 @@ def parse_session_file(path: Path) -> SessionRecord:
                     pass
             elif kind == "cost-state":
                 try:
-                    rec.cost_usd = round(float(obj.get("totalCostUSD")), 4)
+                    rec.cost_estimate_usd = round(float(obj.get("totalCostUSD")), 4)
                 except (TypeError, ValueError):
                     pass
             elif kind == "derived-from":

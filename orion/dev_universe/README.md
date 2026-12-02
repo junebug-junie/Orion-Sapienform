@@ -51,7 +51,7 @@ Per session, the snapshot holds:
 
 - the first and last prompt Juniper typed, cut to 200 characters (text Claude Code injects, such as usage-limit notes, is filtered out);
 - the folder it ran in (`cwd`), its git branch, its model, and the path of its transcript on athena;
-- its cost in US dollars: Claude Code's own price estimate for the session's tokens (`totalCostUSD`), not an invoice;
+- `cost_estimate_usd`: Claude Code's own list-price estimate for the session's tokens (`totalCostUSD`). It is not a bill and has not been checked against real billing. The map shows it as "est. $N (not a bill)";
 - the files it edited, and the PR and issue numbers it touched.
 
 It holds no tool output and no assistant text. Repo-wide counts (open issues, issues waiting on Juniper, open PRs) sit in `repo`, with the time they were fetched from GitHub. They are not Claude Prime's work; `prime` holds only Prime's status.

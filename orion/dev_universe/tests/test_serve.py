@@ -282,3 +282,112 @@ def test_key_watcher_fails_closed_when_the_key_cannot_be_read(tmp_path, monkeypa
         await asyncio.wait_for(ws.receive(), timeout=5)
         assert ws.close_code == 4001
     _run(app, fn)
+
+
+def test_every_attach_and_detach_is_logged_with_the_browser(tmp_path):
+    """#4192 Orion Q7: typing from any attached browser lands in the transcript as
+    Juniper's, so each attach is recorded: which browser, when, and how many others."""
+    events = []
+
+    async def held_bridge(name, send, receive, rows, cols):
+        await send(b"attached")
+        async for _ in receive():
+            pass
+        return 0
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    app = serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1"},
+                         allowed_origins={ORIGIN}, tmux_exists=lambda n: True, bridge=held_bridge,
+                         attach_log=events.append)
+
+    async def fn(c):
+        await c.get(f"/pair?key={KEY}", allow_redirects=False)
+        url = f"/term/ws?s=cc-a&t={serve.term_token(KEY, 'cc-a')}"
+        first = await c.ws_connect(url, headers={"Origin": ORIGIN, "User-Agent": "browser-one"})
+        await first.receive_bytes()
+        second = await c.ws_connect(url, headers={"Origin": ORIGIN, "User-Agent": "browser-two"})
+        await second.receive_bytes()
+        await second.close()
+        await first.close()
+        for _ in range(100):  # the detach line is written after the socket closes
+            if sum(e["event"] == "detach" for e in events) == 2:
+                break
+            await asyncio.sleep(0.02)
+    _run(app, fn)
+    attaches = [e for e in events if e["event"] == "attach"]
+    detaches = [e for e in events if e["event"] == "detach"]
+    assert [(e["user_agent"], e["others_attached"], e["tmux"]) for e in attaches] == [
+        ("browser-one", 0, "cc-a"), ("browser-two", 1, "cc-a")]
+    assert all(e["remote"] == "127.0.0.1" and e["origin"] == ORIGIN for e in attaches)
+    assert {e["attach_id"] for e in detaches} == {e["attach_id"] for e in attaches}
+    assert all(e["seconds"] >= 0 for e in detaches)
+
+
+def test_attach_log_file_is_private_and_append_only(tmp_path):
+    log = serve.AttachLog(tmp_path)
+    log({"event": "attach", "tmux": "cc-a"})
+    log({"event": "detach", "tmux": "cc-a"})
+    lines = (tmp_path / "attach.jsonl").read_text().splitlines()
+    assert [json.loads(x)["event"] for x in lines] == ["attach", "detach"]
+    assert stat.S_IMODE(os.stat(tmp_path / "attach.jsonl").st_mode) == 0o600
+
+
+def test_a_failing_attach_log_does_not_cut_the_terminal(tmp_path):
+    def broken(_event):
+        raise OSError("disk full")
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+
+    async def echo_bridge(name, send, receive, rows, cols):
+        await send(b"attached")
+        return 0
+
+    app = serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1"},
+                         allowed_origins={ORIGIN}, tmux_exists=lambda n: True, bridge=echo_bridge,
+                         attach_log=broken)
+
+    async def fn(c):
+        await c.get(f"/pair?key={KEY}", allow_redirects=False)
+        ws = await c.ws_connect(f"/term/ws?s=cc-a&t={serve.term_token(KEY, 'cc-a')}", headers={"Origin": ORIGIN})
+        assert (await ws.receive_bytes()) == b"attached"
+        await ws.close()
+    _run(app, fn)
+
+
+def _ts(peers, me=1):
+    return {"Self": {"UserID": me}, "Peer": {str(i): p for i, p in enumerate(peers)}}
+
+
+def test_tailnet_check_names_peers_of_another_login_or_shared_in():
+    """#4192 Orion Q5: the map is unauthenticated on the tailnet, so 'only Juniper's
+    devices' must be checked, not assumed from one look at tailscale status."""
+    assert serve.tailnet_foreign_peers(lambda: _ts([{"UserID": 1, "HostName": "a"}])) == ("ok", [])
+    assert serve.tailnet_foreign_peers(lambda: _ts([])) == ("ok", [])
+    got = serve.tailnet_foreign_peers(lambda: _ts([{"UserID": 1, "HostName": "a"}, {"UserID": 2, "HostName": "friend"},
+                                                   {"UserID": 1, "HostName": "shared", "ShareeNode": True}]))
+    assert got == ("ok", ["friend", "shared"])
+
+
+def test_tailnet_check_reads_unreadable_as_unknown_not_clean():
+    def boom():
+        raise FileNotFoundError("tailscale")
+    assert serve.tailnet_foreign_peers(boom)[0] == "unknown"
+    assert serve.tailnet_foreign_peers(lambda: {"Peer": {}})[0] == "unknown"  # no Self
+
+
+def test_main_refuses_a_tailnet_bind_with_foreign_or_unknown_peers(tmp_path, monkeypatch):
+    started = []
+    monkeypatch.setattr(serve.web, "run_app", lambda *a, **k: started.append(k))
+    args = ["--host", "100.64.0.9", "--state-dir", str(tmp_path / "s")]
+    monkeypatch.setattr(serve, "_tailscale_status", lambda: _ts([{"UserID": 2, "HostName": "friend"}]))
+    assert serve.main(args) == 2 and not started
+    monkeypatch.setattr(serve, "_tailscale_status", lambda: (_ for _ in ()).throw(RuntimeError("down")))
+    assert serve.main(args) == 2 and not started
+    assert serve.main(args + ["--allow-foreign-peers"]) == 0 and len(started) == 1
+    monkeypatch.setattr(serve, "_tailscale_status", lambda: _ts([{"UserID": 1, "HostName": "mine"}]))
+    assert serve.main(args) == 0 and len(started) == 2
+    # Loopback never asks tailscale.
+    monkeypatch.setattr(serve, "_tailscale_status", lambda: (_ for _ in ()).throw(AssertionError("asked")))
+    assert serve.main(["--host", "127.0.0.1", "--state-dir", str(tmp_path / "s")]) == 0

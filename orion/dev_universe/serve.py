@@ -11,6 +11,15 @@ so it needs a key: pair a browser once with /pair?key=<key> (the key is in
 open terminal within seconds, without a restart. Every request must carry an allowed
 Host header, and the terminal websocket an allowed Origin, so a page on another site
 cannot reach it through DNS rebinding or a cross-site websocket.
+
+Every terminal attach and detach is appended to ~/.orion/dev-universe/attach.jsonl
+(time, tmux session, browser, address, how many other browsers were on it), because
+whatever a browser types lands in the transcript as Juniper's turn.
+
+Before it binds a non-loopback address, the server checks the tailnet: it refuses to
+start when any peer belongs to another login or is shared in, or when it cannot tell
+(--allow-foreign-peers overrides). The map is read-only but unauthenticated, and holds
+Juniper's prompts and Claude Code's cost estimates.
 """
 
 from __future__ import annotations
@@ -19,12 +28,15 @@ import argparse
 import asyncio
 import hashlib
 import hmac
+import ipaddress
+import json
 import os
 import secrets
+import subprocess
 import threading
 import time
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 from aiohttp import WSMsgType, web
@@ -149,15 +161,72 @@ def check_term_token(key: str, name: str, token: str, now: float | None = None) 
     return hmac.compare_digest(sig.encode(), want.encode())
 
 
+class AttachLog:
+    """Appends one JSON line per terminal attach and detach to state_dir/attach.jsonl
+    (mode 600) and prints it. Whatever a browser types lands in the Claude transcript
+    as Juniper's own turn, so this is the record of which browser was attached when."""
+
+    def __init__(self, state_dir: Path):
+        self.path = state_dir / "attach.jsonl"
+        self.lock = threading.Lock()
+
+    def __call__(self, event: dict[str, Any]) -> None:
+        line = json.dumps(event, sort_keys=True)
+        print(f"attach-log {line}", flush=True)
+        with self.lock:
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a") as fh:
+                fh.write(line + "\n")
+
+
+def _tailscale_status() -> dict:
+    proc = subprocess.run(["tailscale", "status", "--json"], capture_output=True, text=True, timeout=10)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "tailscale status failed").strip()[:200])
+    return json.loads(proc.stdout)
+
+
+def tailnet_foreign_peers(status_source: Callable[[], dict] | None = None) -> tuple[str, list[str]]:
+    """("ok", [host names of peers that belong to another login or are shared in]),
+    or ("unknown", [reason]) when tailscale cannot be read. Unknown is not "none"."""
+    try:
+        st = (status_source or _tailscale_status)()
+        me = st["Self"]["UserID"]
+        peers = st.get("Peer") or {}
+    except Exception as exc:  # no tailscale, bad JSON, missing Self: we cannot tell
+        return "unknown", [str(exc)[:200]]
+    foreign = sorted(str(p.get("HostName") or p.get("DNSName") or "?") for p in peers.values()
+                     if p.get("UserID") != me or p.get("ShareeNode"))
+    return "ok", foreign
+
+
+def is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
 def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[[], str], allowed_hosts: set[str],
              allowed_origins: set[str], tmux_exists=live_mod.tmux_exists,
-             bridge=terminal_mod.bridge) -> web.Application:
+             bridge=terminal_mod.bridge, attach_log: Callable[[dict], None] | None = None) -> web.Application:
     """allowed_origins: exact scheme://host:port values. A page on another port of the same
     host is same-site to the browser and gets the cookie, so the port must match too.
-    key: the pairing key, or a callable that returns the current one (KeyFile.current)."""
+    key: the pairing key, or a callable that returns the current one (KeyFile.current).
+    attach_log: called with one dict per terminal attach and detach (AttachLog)."""
     key_of: Callable[[], str] = key if callable(key) else (lambda: key)
     allowed = {h.lower() for h in allowed_hosts}
     origins = {o.lower().rstrip("/") for o in allowed_origins}
+    attached: dict[str, int] = {}  # tmux name -> browsers attached through this server
+
+    def log_attach(event: dict) -> None:
+        if attach_log is not None:
+            try:
+                attach_log(event)
+            except Exception as exc:  # a full disk must not cut a working terminal
+                print(f"attach-log write failed: {exc}", flush=True)
 
     def paired(request: web.Request, key: str | None = None) -> bool:
         got = request.cookies.get(COOKIE, "")
@@ -265,13 +334,26 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
                     await ws.close(code=4001, message=b"pairing key rotated")
                     return
 
+        attach_id = secrets.token_hex(4)
+        started = time.time()
+        log_attach({"event": "attach", "at": started, "attach_id": attach_id, "tmux": name,
+                    "remote": request.remote, "origin": request.headers.get("Origin"),
+                    "user_agent": (request.headers.get("User-Agent") or "")[:200],
+                    "others_attached": attached.get(name, 0)})
+        attached[name] = attached.get(name, 0) + 1
         watcher = asyncio.create_task(watch_key())
         try:
             await bridge(name, send, receive, rows=rows, cols=cols)
         finally:
             watcher.cancel()
+            attached[name] -= 1
+            if not attached[name]:
+                del attached[name]
             if not ws.closed:
                 await ws.close(message=b"session detached")
+            ended = time.time()
+            log_attach({"event": "detach", "at": ended, "attach_id": attach_id, "tmux": name,
+                        "seconds": round(ended - started, 1), "close_code": ws.close_code})
         return ws
 
     app = web.Application(middlewares=[host_guard])
@@ -294,12 +376,27 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--state-dir", type=Path, default=snapshot_mod.DEFAULT_STATE_DIR)
     ap.add_argument("--allow-host", action="append", default=[],
                     help="extra Host header name to accept, e.g. athena (repeatable)")
+    ap.add_argument("--allow-foreign-peers", action="store_true",
+                    help="start on a tailnet address even when a peer belongs to another login, or tailscale cannot be read")
     args = ap.parse_args(argv)
+    if not is_loopback(args.host):
+        status, peers = tailnet_foreign_peers()
+        if status != "ok" or peers:
+            why = (f"tailnet peers of another login or shared in: {', '.join(peers)}" if status == "ok"
+                   else f"cannot read the tailnet peer list ({peers[0]})")
+            if not args.allow_foreign_peers:
+                print(f"refusing to serve on {args.host}: {why}. The map holds Juniper's prompts and cost "
+                      "estimates. Use --host 127.0.0.1, or --allow-foreign-peers.", flush=True)
+                return 2
+            print(f"WARNING serving on {args.host} with --allow-foreign-peers: {why}", flush=True)
+        else:
+            print("tailnet check ok: every peer belongs to this node's login", flush=True)
     keys = KeyFile(args.state_dir)
     keys.current()  # make the key file now, so the pairing hint below points at a real file
     hosts = {args.host, "127.0.0.1", "localhost", *args.allow_host}
     app = make_app(snapshots=SnapshotCache(args.state_dir, args.ttl, args.days), lives=LiveCache(), key=keys.current,
-                   allowed_hosts=hosts, allowed_origins={f"http://{h}:{args.port}" for h in hosts})
+                   allowed_hosts=hosts, allowed_origins={f"http://{h}:{args.port}" for h in hosts},
+                   attach_log=AttachLog(args.state_dir))
     print(f"Claude universe on http://{args.host}:{args.port}/  (pair a browser once: "
           f"http://{args.host}:{args.port}/pair?key=<contents of {args.state_dir / 'key'}>)", flush=True)
     web.run_app(app, host=args.host, port=args.port, print=None)

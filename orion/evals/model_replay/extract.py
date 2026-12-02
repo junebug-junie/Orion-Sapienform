@@ -25,6 +25,9 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from orion.cognition.prompt_render import prompt_environment
+from orion.substrate.relational.adapters.self_definition_ctx import (
+    lived_answer_lines as _shared_lived_answer_lines,
+)
 
 
 from orion.evals.model_replay.fixture import (
@@ -100,28 +103,9 @@ def fallback_identity() -> tuple[list[str], list[str]]:
             _literal_list(src, "FALLBACK_JUNIPER_RELATIONSHIP_SUMMARY"))
 
 
-def lived_answer_lines(answers: Sequence[Mapping[str, Any]], cap: int = 800) -> list[str]:
-    """Same shape and cap as chat_stance._lived_answer_lines (LIVED_MARKER_PREFIX, 800 chars)."""
-    lines: list[str] = []
-    total = 0
-    for answer in sorted(answers, key=lambda row: str(row.get("question_id") or "")):
-        content = str(answer.get("content") or "").strip().replace("\n", " ")
-        if not content:
-            continue
-        qid = str(answer.get("question_id") or "")
-        slug = qid.split(".", 1)[1] if "." in qid else qid
-        prefix = f"In my own words (lived / {slug}): "
-        remaining = cap - total
-        if remaining <= len(prefix):
-            break
-        if len(prefix) + len(content) > remaining:
-            content = content[: max(0, remaining - len(prefix) - 1)].rstrip() + "…"
-        line = prefix + content
-        lines.append(line)
-        total += len(line)
-        if total >= cap:
-            break
-    return lines
+def lived_answer_lines(answers: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The production rule (chat_stance renders lived lines with the same function)."""
+    return _shared_lived_answer_lines([dict(a) for a in answers])
 
 
 def render_stance_prompt(user_message: str, *, lived_answers: Sequence[Mapping[str, Any]] = ()) -> str:

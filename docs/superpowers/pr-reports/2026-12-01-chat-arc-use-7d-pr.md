@@ -7,7 +7,7 @@
 - `orion/temporal_self/evals/run_arc_use_replay.py` implements the spec's fixed step-3 replay rule (live mode) and a pre-deploy simulation mode.
 - Design doc: Juniper's answers of 2026-12-01 recorded (defaults accepted). Not built here: the weight switch, the sql-writer kill, the freeze.
 
-Part of #3429.
+Part of #3429. Fixes #4191 (an empty now read counted only as empty in the coverage report; deferred from #4092 until this PR rewrote NOW_READS_SQL).
 
 ## Outcome moved
 

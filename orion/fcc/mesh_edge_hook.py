@@ -10,6 +10,10 @@ quotes a core-page or lived-memory sentence verbatim, or repeats a run of 8+ of 
 is blocked (exit 2; stderr goes back to the
 model). Reads (``gh pr view``, ``gh api`` GET) pass untouched.
 
+With ``--gh-read-only`` (session round-up turns, issue #4141) every GitHub write is blocked outright:
+durable-runs may re-send a round-up turn, so a write there could land twice, and Hub posts the
+round-up answer itself.
+
 Every ``gh`` call is treated as a write unless it is a known read (view, list, status, ...; ``gh
 api`` without a write method or field). Fail closed for writes: when the guard cannot load, when
 the hook itself errors, or when the body is built at run time where the hook cannot read it
@@ -29,6 +33,9 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 BLOCK_MARKER = "[orion-mesh-edge]"
+READ_ONLY_FLAG = "--gh-read-only"
+READ_ONLY_MESSAGE = (f"{BLOCK_MARKER} Blocked: round-up turns are read-only on GitHub: gh pr view, gh pr diff "
+                     "and gh api GET only; Hub posts your answer. Put what you want to say in your reply.")
 MAX_FILE_BYTES = 1_000_000
 
 # Any gh invocation (bare, absolute path, after a pipe/subshell). Every gh call counts as a write
@@ -118,11 +125,14 @@ def _read(path: str, cwd: Optional[str]) -> str:
         return ""
 
 
-def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]] = None) -> Optional[str]:
+def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]] = None,
+           gh_read_only: bool = False) -> Optional[str]:
     """Block message for this PreToolUse payload, or None to allow."""
     command = _command(payload)
     if command is None or not is_github_write(command):
         return None
+    if gh_read_only:
+        return READ_ONLY_MESSAGE
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
 
     if hidden_body(command):
@@ -158,13 +168,16 @@ def _command(payload: Dict[str, Any]) -> Optional[str]:
     return str(tool_input.get("command") or "") if isinstance(tool_input, dict) else ""
 
 
-def hook_entry(python_bin: str) -> Dict[str, Any]:
-    """The PreToolUse entry for ``--settings`` (Bash only)."""
-    cmd = " ".join(shlex.quote(p) for p in (python_bin, str(Path(__file__).resolve())))
+def hook_entry(python_bin: str, *, gh_read_only: bool = False) -> Dict[str, Any]:
+    """The PreToolUse entry for ``--settings`` (Bash only). ``gh_read_only`` adds the flag that
+    blocks every GitHub write."""
+    parts = [python_bin, str(Path(__file__).resolve())] + ([READ_ONLY_FLAG] if gh_read_only else [])
+    cmd = " ".join(shlex.quote(p) for p in parts)
     return {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}
 
 
-def main() -> int:
+def main(argv: Optional[List[str]] = None) -> int:
+    gh_read_only = READ_ONLY_FLAG in (sys.argv[1:] if argv is None else argv)
     repo = str(Path(__file__).resolve().parents[2])
     if repo not in sys.path:
         sys.path.insert(0, repo)
@@ -175,7 +188,7 @@ def main() -> int:
     if not isinstance(payload, dict):
         return 0
     try:
-        message = decide(payload)
+        message = decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
         # Fail open only for calls that are not GitHub writes; a write we could not check is held.
         try:

@@ -56,6 +56,7 @@ from orion.harness.reading_receipts import (
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
 from orion.harness.task_anchor import build_focus_anchor, build_task_anchor, compose_task_anchor
@@ -213,6 +214,16 @@ def is_chat_reply_request(request: Any) -> bool:
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
 
+def is_gh_read_only_request(request: Any) -> bool:
+    """True for a session round-up turn (workflow "session_roundup:<roundup_id>").
+
+    Those turns may not write to GitHub: durable-runs may re-send one (#4127), so a write could
+    land twice, and Hub posts the round-up answer itself (session_roundup_loop._apply).
+    """
+    workflow = str(getattr(request, "workflow", None) or "").strip()
+    return workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":")
+
+
 def _draft_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
 
@@ -298,6 +309,7 @@ async def default_fcc_runner(
     chat_reply: bool = False,
     resume_key: str | None = None,
     task_anchor: str | None = None,
+    gh_read_only: bool = False,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
     env_path = expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env"))
@@ -309,6 +321,7 @@ async def default_fcc_runner(
         pool_state=pool_state,
         resume_key=resume_key,
         task_anchor=task_anchor,
+        gh_read_only=gh_read_only,
         reading_binding=reading_binding,
         reading_only=reading_only,
         prompt=prompt,
@@ -633,6 +646,8 @@ class HarnessRunner:
                 # Only a Juniper-originated Hub chat reply. Passed only when true so
                 # custom fcc_runner callables that predate it keep working.
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
+                # Round-up turns are read-only on GitHub. Passed only when true, as above.
+                **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
                 prompt=prompt,
                 correlation_id=request.correlation_id,
                 fcc_model_label=request.fcc_model_label,

@@ -2104,3 +2104,25 @@ def test_a_round_applied_after_a_hub_restart_says_its_head_was_not_recorded(mode
         meta = [t for t in turns if t["speaker"] == "orion"][-1]["meta"]
         assert meta["head_recorded"] is False and meta["head_sha"] is None
     run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_recorded_head_is_the_one_orion_read_when_the_refresh_failed(mode, monkeypatch):
+    # With #4205's note on top of a diff Hub could not refresh, the head recorded is the attached diff's header head.
+    async def scenario(w):
+        reader = FakeDiffReader("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", NEW_RAW)
+
+        async def down(client, number):
+            raise RuntimeError("github down")
+        reader.head_sha = down
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert "Hub could not read pull request #3456" in w.durable.submits[-1]["prompt"]
+        _, turns = await state(w, tid)
+        assert [t for t in turns if t["speaker"] == "orion"][-1]["meta"]["head_sha"] == "aaaaaaaaaaaa"
+    run(mode, monkeypatch, scenario)

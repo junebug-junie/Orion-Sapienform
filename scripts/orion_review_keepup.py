@@ -55,7 +55,7 @@ CLAUDE_BIN = os.environ.get("ORION_REVIEW_KEEPUP_CLAUDE") or "claude"
 PERMISSION_MODE = os.environ.get("ORION_REVIEW_KEEPUP_PERMISSION_MODE") or "auto"
 # Hard denies on the run's command line, on top of the repo hooks a -p run still loads
 # (pr_draft_gate.py refuses gh pr merge; destructive_git_guard.py) and auto mode's own classifier.
-DENIED_TOOLS = ("Bash(gh pr merge:*)", "Bash(gh api:*merge*)", "Bash(scripts/safe_docker_build.sh:*)",
+DENIED_TOOLS = ("Bash(gh pr merge:*)", "Bash(gh api *merge*)", "Bash(scripts/safe_docker_build.sh:*)",
                 "Bash(./scripts/safe_docker_build.sh:*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
                 "Bash(git push --force-with-lease:*)", "Bash(git reset --hard:*)", "Bash(docker:*)",
                 "Bash(sudo:*)", "Bash(crontab:*)")
@@ -294,7 +294,10 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
 
 def command(owner: str, *, resume: bool) -> list[str]:
     """The claude command line; the prompt goes on stdin (an argument can be too long for exec)."""
+    # Code Mode on: sessions here run in it, and -p refuses to resume a Code Mode session without it
+    # (live 2026-12-02: "This session was started in Code Mode (experimental), which is off in this run").
     cmd = [CLAUDE_BIN, "-p", "--permission-mode", PERMISSION_MODE, "--output-format", "text",
+           "--settings", json.dumps({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}),
            "--disallowedTools", *DENIED_TOOLS]
     if resume and transcript_exists(owner):
         cmd += ["--resume", owner, "--fork-session"]

@@ -400,3 +400,10 @@ def test_a_run_that_ends_with_keepup_done_says_nothing(tmp_path, monkeypatch):
     job = tmp_path / "job.json"
     job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "abc", "attempt": ku.MAX_ATTEMPTS}))
     assert ku.run_job(job) == 0 and said == []
+
+
+def test_runs_turn_code_mode_on_so_a_code_mode_session_can_be_resumed():
+    cmd = ku.command(OWNER, resume=False)
+    settings = json.loads(cmd[cmd.index("--settings") + 1])
+    assert settings["env"]["CLAUDE_CODE_EXPERIMENTAL_CODE_MODE"] == "1"
+    assert all(":*" not in d[:-2] for d in ku.DENIED_TOOLS)   # :* only as a trailing prefix

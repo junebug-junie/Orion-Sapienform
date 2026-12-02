@@ -337,7 +337,10 @@ def decide(thread: dict[str, Any], turn: dict[str, Any] | None, *, now: datetime
 
 
 def running_runs() -> int:
-    return sum(1 for p in STATE_DIR.glob("*.lock") if _held(p)) if STATE_DIR.is_dir() else 0
+    """Keep-up runs alive now: thread locks held by a run. The sweep's own lock is not a run."""
+    if not STATE_DIR.is_dir():
+        return 0
+    return sum(1 for p in STATE_DIR.glob("*.lock") if p.name != "sweep.lock" and _held(p))
 
 
 def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:

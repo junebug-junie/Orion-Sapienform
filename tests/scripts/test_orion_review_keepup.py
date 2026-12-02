@@ -263,3 +263,14 @@ def test_session_side_skips_a_stored_no_questions_turn_hub_did_not_flag():
     assert ku.lib.has_questions(row) is False
     assert ku.waiting_turn(thread(), [turn(1, "session"), {**turn(2, "orion"), "body": NOTE_BODY}]) is None
     assert ku.lib.has_questions({"turn_id": "t2", "body": "1. Why?", "meta": {}}) is True
+
+
+def test_the_sweeps_own_lock_is_not_a_run():
+    guard = _hold(ku.STATE_DIR / "sweep.lock")
+    run = _hold(ku.STATE_DIR / "th1abcdef.lock")
+    try:
+        assert ku.running_runs() == 1
+    finally:
+        guard.close()
+        run.close()
+    assert ku.running_runs() == 0

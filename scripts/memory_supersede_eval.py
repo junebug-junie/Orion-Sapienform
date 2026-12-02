@@ -350,6 +350,7 @@ async def cmd_run(args: argparse.Namespace) -> int:
     print(json.dumps({"checker": args.checker, "check_version": check_version, "calls": calls[0],
                       "model": run["model"],
                       "file": str(out), **public}, indent=2, default=str))
+    print(real_line(result))
     if args.record_db:
         record_guard(args)
         # Only a run that matches production counts for the gate: the current checker, the votes
@@ -357,6 +358,15 @@ async def cmd_run(args: argparse.Namespace) -> int:
         await record(args.dsn, run)
         print(f"recorded eval run {run['run_id']} passed={result['passed']}")
     return 0 if result["passed"] else 1
+
+
+def real_line(result: dict[str, Any]) -> str:
+    """The real labelled positives on their own line (Orion, #4101; #4151): the pooled recall can be all
+    synthetic, so a run says plainly how many real corrections it caught."""
+    n = result.get("real_positive_items") or 0
+    rr = result.get("real_recall")
+    return (f"real positives acted: {result.get('real_tp', 0)}/{n} items"
+            f" (real recall {'n/a' if rr is None else f'{rr:.3f}'}; pooled recall {result.get('recall')})")
 
 
 def run_config(args: argparse.Namespace) -> dict[str, Any]:

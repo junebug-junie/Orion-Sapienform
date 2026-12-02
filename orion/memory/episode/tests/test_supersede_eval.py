@@ -67,6 +67,19 @@ def test_a_recall_drop_below_the_floor_fails_even_with_no_false_acts():
     assert r["passed"] and r["recall"] == 0.5
 
 
+def test_real_positives_are_scored_on_their_own():
+    """Orion, #4101 (#4151): pooled recall can be all synthetic; the real positives get their own count."""
+    items = [_item("r0", "act"), _item("r1", "act"), _item("s0", "act", kind="synthetic"),
+             _item("s1", "act", kind="synthetic")] + [_item(f"n{i}", "no_act") for i in range(5)]
+    acted = {"s0", "s1"}
+    r = e.score(items, [e.Decision(it.item_id, it.item_id in acted, "correction") for it in items])
+    assert r["recall"] == 0.5 and r["real_tp"] == 0 and r["real_positive_items"] == 2 and r["real_recall"] == 0.0
+    spec = importlib.util.spec_from_file_location("memory_supersede_eval_real", SCRIPT)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    assert mod.real_line(r).startswith("real positives acted: 0/2 items (real recall 0.000")
+
+
 def test_the_eval_row_records_the_config_the_gate_matches():
     import argparse
 

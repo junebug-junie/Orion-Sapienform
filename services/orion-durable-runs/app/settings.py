@@ -147,6 +147,9 @@ class Settings(BaseSettings):
     # while the latest precision eval passed. No index or a failed answer = propose only (never a
     # word-only fallback). MAX_CHECKS caps MODEL CALLS per episode (1-3 per pair).
     memory_supersede_enabled: bool = Field(True, alias="MEMORY_SUPERSEDE_ENABLED")
+    # Apply-only switch (#4101, #4147): off = the check still runs and proposes (audit rows, held links)
+    # but nothing is applied. Off until Juniper says yes to write-time apply with no per-pair review.
+    memory_supersede_apply: bool = Field(False, alias="MEMORY_SUPERSEDE_APPLY")
     memory_supersede_chroma_url: str = Field("http://orion-athena-vector-db:8000", alias="MEMORY_SUPERSEDE_CHROMA_URL")
     memory_supersede_embed_url: str = Field("http://orion-athena-vector-host:8320/embedding",
                                             alias="MEMORY_SUPERSEDE_EMBED_URL")

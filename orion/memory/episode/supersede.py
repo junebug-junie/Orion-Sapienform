@@ -847,12 +847,15 @@ REFUSED_DENSE_OFF = "dense_off"                  # no meaning index configured
 REFUSED_DENSE_UNAVAILABLE = "dense_unavailable"  # the index failed or could not answer for a row
 REFUSED_CHECK_ERRORS = "check_errors"            # a model call failed or an answer did not parse
 REFUSED_EVAL_GATE = "eval_gate"                  # no passing precision eval for this check version
+REFUSED_APPLY_SWITCH = "apply_switch_off"        # the operator's apply-only switch is off (orion-durable-runs:
+                                                 # MEMORY_SUPERSEDE_APPLY; Juniper's yes on #4147 turns it on)
 
 
 async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: AskFn, *,
                             dense: Optional[DenseFn] = None, max_checks: int = 12,
                             excluded: frozenset[tuple[str, str]] = frozenset(),
-                            apply_gate: tuple[bool, str] = (False, "eval_gate_not_checked")) -> dict[str, Any]:
+                            apply_gate: tuple[bool, str] = (False, "eval_gate_not_checked"),
+                            apply_switch: tuple[bool, str] = (True, "")) -> dict[str, Any]:
     """The distiller's step: candidates and classifications for this episode's new rows. Returns a
     checkpointable dict: ``links`` (to apply in the persist transaction), counts, why apply was
     refused (if it was), and ``decisions`` (every asked pair's ids, legs and votes, no text: the run
@@ -863,7 +866,9 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
     When any model answer fails or does not parse, nothing is applied. When ``apply_gate`` is
     closed (no passing precision eval for this check version), the plan still asks and proposes,
     but its links go to ``held_links``, not ``links``. ``apply`` is "on" only when none of these
-    hold; the persist step applies nothing unless it reads ``apply == "on"``."""
+    hold; the persist step applies nothing unless it reads ``apply == "on"``. ``apply_switch`` is the
+    caller's own on/off (switch name as the second item): off holds links the same way, proposals
+    still run."""
     plan_started_at = datetime.now(timezone.utc).isoformat()
     budget = [max(0, int(max_checks))]
     links: list[Link] = []
@@ -901,6 +906,9 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
     gate_open, gate_why = apply_gate
     if not gate_open:
         reasons.append(f"{REFUSED_EVAL_GATE}:{gate_why}")
+    switch_on, switch_name = apply_switch
+    if not switch_on:
+        reasons.append(f"{REFUSED_APPLY_SWITCH}:{switch_name}" if switch_name else REFUSED_APPLY_SWITCH)
     planned = [l.as_dict() for l in dedupe_links(links)]
     dense_state = "off" if dense is None else (
         "unavailable" if any(r.startswith(REFUSED_DENSE_UNAVAILABLE) for r in reasons) else "on")

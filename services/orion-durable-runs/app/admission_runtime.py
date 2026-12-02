@@ -510,7 +510,10 @@ class AdmissionRuntime:
         rows = rows_from_validation(result, now=datetime.now(timezone.utc), episode_id=episode_id)
         plan = await plan_for_new_rows(rows, corpus, ask, dense=index_dense(cfg) if cfg.enabled else None,
                                        max_checks=int(s.memory_supersede_max_checks), excluded=excluded,
-                                       apply_gate=gate)
+                                       apply_gate=gate,
+                                       # Apply-only switch (#4101/#4147): off = propose and hold, never apply.
+                                       apply_switch=(bool(getattr(s, "memory_supersede_apply", False)),
+                                                     "MEMORY_SUPERSEDE_APPLY"))
         logger.info("episode_supersede_planned episode_id=%s links=%s held=%s asked=%s check_errors=%s dense=%s "
                     "apply=%s refused_because=%s", episode_id, len(plan["links"]), len(plan["held_links"]),
                     plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],

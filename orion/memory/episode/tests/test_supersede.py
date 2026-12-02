@@ -328,6 +328,20 @@ class _GateConn:
         return Cur()
 
 
+def test_the_apply_switch_off_proposes_but_holds():
+    """#4101/#4147: an open eval gate still applies nothing while the apply-only switch is off."""
+    ask, _ = answers(*COR3)
+    plan = asyncio.run(s.plan_for_new_rows([NEW], corpus(OLD), ask, dense=_dense({"old": 0.75}), apply_gate=OPEN,
+                                           apply_switch=(False, "MEMORY_SUPERSEDE_APPLY")))
+    assert plan["apply"] == "refused" and plan["links"] == [] and plan["held_links"]
+    assert plan["refused_because"] == ["apply_switch_off:MEMORY_SUPERSEDE_APPLY"]
+    assert s.links_to_apply(plan) == []
+    ask, _ = answers(*COR3)
+    on = asyncio.run(s.plan_for_new_rows([NEW], corpus(OLD), ask, dense=_dense({"old": 0.75}), apply_gate=OPEN,
+                                         apply_switch=(True, "MEMORY_SUPERSEDE_APPLY")))
+    assert on["apply"] == "on" and on["links"]
+
+
 def test_eval_gate_open_only_on_a_passing_run_for_this_check_version():
     run = asyncio.run
     fresh = datetime.now(timezone.utc)

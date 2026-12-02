@@ -131,7 +131,7 @@ orion-dream image needs no new dependency. No deploy (task rule).
   - Evidence: `test_an_old_orion_dream_refusing_the_now_costs_no_carry` (checks the retried wire dump has no `now`), `test_an_invalid_request_not_about_the_now_still_stops`.
 - Finding (Orion r1 q7): a 24 h window lets consecutive carries see the same items.
   - Fix: since = the later of 24 h ago and the dream organ's newest closed read, a carry's or the day dream's (`dream_day_store.last_dream_read`; widened in round 2 so the first carry after deploy does not repeat the morning's day dream).
-  - Evidence (SIMULATED, `evals/dream_carry_now_live_read.py`, read-only): 21 real carries of the last 14 days, against the 7 real closed day-dream reads. No carry read exists yet, so each earlier carry's start stands in for its read (assumes every carry closed; 22 of 22 made all 6 hops). Under 24 h: overlap with the previous carry 0.078 mean (max 0.2), with the latest day-dream read 0.068 mean (max 0.263). With the shipped window: 0.0 for both. 0 empty nows; longest label 200.
+  - Evidence (SIMULATED, `evals/dream_carry_now_live_read.py`, read-only): 21 real carries of the last 14 days, against the 7 real closed day-dream reads. No carry read exists yet, so each earlier carry's start stands in for its read (assumes every carry closed; 22 of 22 made all 6 hops). Under 24 h: overlap with the previous carry 0.078 mean (max 0.2), with the latest day-dream read 0.068 mean (max 0.263). With the shipped window both are 0.0, but that is guaranteed by construction (candidates need ingested_at > since, and since is the earlier read's cut-off), so it only confirms the arithmetic. The evidence is the 24 h overlap the floor removes and the cost: 0 empty nows under the shipped window; longest label 200.
 - Finding (Orion r1 q6): a carried dream can quote now labels.
   - Fix: tests that an echoed label reaches the published dream without its tag, and that no outside-model module reads published dreams.
   - Evidence: `services/orion-dream/tests/test_dream_carry_now.py`.
@@ -140,7 +140,7 @@ orion-dream image needs no new dependency. No deploy (task rule).
   - Evidence: `test_a_tag_echoed_in_prose_alone_is_never_a_cite`; noted on #4120.
 - Finding (Orion r2 q4): `advances_cursor=false` had no live check.
   - Fix: added to #4091's check (the next day-dream read's since is the day dream's own cursor).
-- Review subagent round 2 (minor): log blamed `now` for any invalid_request (now requires `now` in the reason); eval assumed every carry closed (now uses real closed reads when they exist); ESCAPE clause asserted in the SQL test.
+- Review subagent round 2 (minor): log blamed `now` for any invalid_request (now requires `now` in the reason); eval assumed every carry closed (now uses real closed reads when they exist); the floor SQL is pinned to the two dream readers (day dream and carry) in its test.
 - Not fixed (documented): a crash between the GET and the checkpoint re-reads and leaves the first row open. Rare, harmless to any cursor, and dream.day has the same pattern.
 
 ## Restart required

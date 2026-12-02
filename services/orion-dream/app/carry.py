@@ -243,12 +243,12 @@ def _strip_tags(text: str, *, bare: bool = False) -> str:
     return re.sub(r"[ \t]{2,}", " ", clean).strip()
 
 
-def now_cites(raw: str, passage: str, image_prompt: str, shown: list[DreamDayNowItemV1]) -> list[str]:
+def now_cites(raw: str, shown: list[DreamDayNowItemV1]) -> list[str]:
     """The opening hop's cites, kept to ids it was shown, deduplicated in order, at most NOW_MAX_CITES:
     only from the reply's explicit `cites` list. A tag the model wrote into its passage or image prompt breaks the
     output contract: it is stripped, never counted, because a posted use is read as attention elsewhere (Prime's
     hunger drops a cited surprise; Orion's review of #4092, round 2). [] when nothing was shown. durable-runs and the
-    use endpoint check again. The arguments passage/image_prompt are kept for the call shape only."""
+    use endpoint check again."""
     shown_ids = {i.event_id for i in shown}
     if not shown_ids:
         return []
@@ -336,7 +336,7 @@ async def handle_text(
                            elapsed_sec=round(time.monotonic() - started, 3))
         return _result(request, "retry", reason=reason, retry_after_sec=RETRY_AFTER_SEC,
                        elapsed_sec=round(time.monotonic() - started, 3))
-    cites = now_cites(raw, passage, image_prompt, request.now) if index == 0 else []
+    cites = now_cites(raw, request.now) if index == 0 else []
     # Tags are taken out of every text hop, shown a now or not: no picture prompt or dream text carries one.
     clean_passage, clean_prompt = _strip_tags(passage), _strip_tags(image_prompt, bare=True)
     if clean_passage != passage or clean_prompt != image_prompt:

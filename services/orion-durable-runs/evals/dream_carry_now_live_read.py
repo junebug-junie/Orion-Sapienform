@@ -1,7 +1,7 @@
 """dream.carry's now, live read (#3972, Orion's review of PR #4092 q5 and q7). Read-only.
 
 For every real dream.carry run of the last ``--days``, rebuild the now that carry would have been shown, with the
-endpoint's own candidate SQL (app/temporal_self_store.py NOW_CANDIDATES_SQL) and ``build_now``, under two windows:
+endpoint's own candidate SQL (app/temporal_self_store.py NOW_CANDIDATES_SQL) and ``build_now``, under three windows:
 
 * **24h**: since = start - 24 h (the first version of this PR);
 * **since_last**: since = the later of start - 24 h and the previous carry's read (what ships: app/admission_runtime.py
@@ -14,8 +14,12 @@ characters, code-written), which organs appear, and how much each carry's now re
 (Jaccard of event ids). Nothing is written: no experience_shown row, no cursor moves (a live GET would write one).
 
 Usage (host): ``ORION_LIVE_DSN=postgresql://postgres:<pw>@localhost:55432/conjourney python services/orion-durable-runs/
-evals/dream_carry_now_live_read.py [--days 14] [--check]``. ``--check`` exits 1 when every since_last now is empty or a
+evals/dream_carry_now_live_read.py [--days 14] [--check]``. ``--check`` exits 1 when every since_last_dream_read now is empty or a
 label is longer than the contract allows.
+
+Read the numbers with this in mind: under the shipped window the overlap with the previous dream read is 0 by
+construction (candidates need ingested_at > since, and since is that read's cut-off). The evidence is the 24 h
+policy's overlap (what the floor removes) next to the empty-now count (what it costs).
 """
 
 from __future__ import annotations
@@ -91,7 +95,7 @@ async def run(dsn: str, days: int) -> dict:
                 for c in carries:
                     as_of = c["read_at"] or (c["created_at"] - MARGIN)
                     closed_day = [d for d in day_reads if d["closed_at"] <= c["created_at"]]
-                    last_day = closed_day[-1] if closed_day else None
+                    last_day = max(closed_day, key=lambda d: d["shown_at"]) if closed_day else None
                     floor = as_of - LOOKBACK
                     last_dream = max([t for t in (prev_carry, last_day and last_day["shown_at"]) if t], default=None)
                     windows = {"24h": floor,

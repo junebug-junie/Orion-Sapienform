@@ -192,7 +192,7 @@ def test_runtime_wiring_follows_the_flag_and_reads_as_an_inspection_read(monkeyp
 
 def test_a_carry_reads_from_the_previous_closed_dream_read(monkeypatch):
     """Orion's review q7: consecutive carries must not be shown the same top items. since = the later of 24 h ago
-    and the previous closed carry read; a store failure falls back to the 24 h window."""
+    and the dream organ's newest closed read (a carry's or the day dream's); a store failure falls back to the 24 h window."""
     from app import dream_day_store as store
     from app.admission_runtime import AdmissionRuntime
     from app.dream_carry_graph import NOW_LOOKBACK
@@ -300,3 +300,5 @@ def test_last_dream_read_reads_only_closed_dream_reads():
     assert at == datetime(2026, 12, 1, 7, 0, tzinfo=timezone.utc)
     sql, params = seen[0]
     assert "closed_at IS NOT NULL" in sql and "reader_organ = %(o)s" in sql and params == {"o": "dream"}
+    # both dream readers, and only them (a future dream-organ probe must not move the carry's floor)
+    assert "'dream!_day:%%' ESCAPE '!'" in sql and "'dream!_carry:%%' ESCAPE '!'" in sql

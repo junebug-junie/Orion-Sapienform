@@ -523,8 +523,21 @@ class AttentionRuntimeWorker:
             at = getattr(self, "_goal_discounts_at", None)
             if at is None or now - at >= self._GOAL_DISCOUNT_REFRESH:
                 rows = self._store.load_goal_failure_discounts()
-                self._goal_discounts = rows if isinstance(rows, dict) else {}
                 self._goal_discounts_at = now
+                if isinstance(rows, dict):
+                    self._goal_discounts = rows
+                    self._goal_discounts_read_at = now
+                else:
+                    # The read failed (Orion's review of #4106, Q8). Hold the last good values (they still halve by
+                    # their own clock) and say so, so "could not read" never looks like "no failures yet".
+                    held_at = getattr(self, "_goal_discounts_read_at", None)
+                    if held_at is None:
+                        logger.warning("goal_failure_discounts_unread target=%s: no read has succeeded since start; "
+                                       "no discount is stamped", target_id)
+                    else:
+                        logger.warning("goal_failure_discounts_stale held_from=%s age_s=%.0f targets=%d: holding "
+                                       "the last read", held_at.isoformat(), (now - held_at).total_seconds(),
+                                       len(getattr(self, "_goal_discounts", {}) or {}))
             row = getattr(self, "_goal_discounts", {}).get(target_id)
             if not row:
                 return None

@@ -675,16 +675,17 @@ class AttentionRuntimeStore:
         """
     )
 
-    def load_goal_failure_discounts(self) -> dict[str, tuple[float, datetime]]:
+    def load_goal_failure_discounts(self) -> dict[str, tuple[float, datetime]] | None:
         """target -> (stored failure_discount_after, last_ts) of its latest-ending non-void episode. The caller decays it
-        (orion/attention/field_attention/goal_verdict.py effective_discount). Degrades to {} on any DB error (before
-        manual_migration_field_goal_episode_verdict_v1.sql the columns are missing): no discount, never a crash."""
+        (orion/attention/field_attention/goal_verdict.py effective_discount). None on any DB error (before
+        manual_migration_field_goal_episode_verdict_v1.sql the columns are missing), never a crash: the caller tells
+        "could not read" (None) from "read, no verdict rows" ({}) and logs them differently (Orion's review of #4106)."""
         try:
             with self._engine.connect() as conn:
                 rows = conn.execute(self._GOAL_FAILURE_DISCOUNTS_SQL).mappings().all()
         except Exception as exc:  # noqa: BLE001
             logger.warning("goal_failure_discounts_load_failed error=%s", type(exc).__name__)
-            return {}
+            return None
         return {str(r["field_target_id"]): (float(r["failure_discount_after"] or 0.0), r["last_ts"])
                 for r in rows if r["last_ts"] is not None}
 

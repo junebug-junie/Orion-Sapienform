@@ -121,8 +121,12 @@ def _hit(a: ServingAct) -> bool:
     return a.closed and a.outcome_value is not None and a.outcome_value >= 1.0
 
 
-def grade_episode(acts: Sequence[ServingAct]) -> Optional[EpisodeVerdict]:
-    """The episode's verdict, or None (no act served it, or a serving act is still open and none has landed)."""
+def grade_episode(acts: Sequence[ServingAct], *,
+                  void_rate: float = VOID_REPLY_BASE_RATE) -> Optional[EpisodeVerdict]:
+    """The episode's verdict, or None (no act served it, or a serving act is still open and none has landed).
+
+    ``void_rate`` exists for the replay eval's sensitivity check (how many verdicts flip if the cut moves). The
+    grader always uses ``VOID_REPLY_BASE_RATE``, a code constant: moving the cut is a reviewed PR that quotes the flip count."""
     if not acts:
         return None
     used = sum(1 for a in acts if _hit(a))
@@ -133,7 +137,7 @@ def grade_episode(acts: Sequence[ServingAct]) -> Optional[EpisodeVerdict]:
     graded = [a for a in acts if a.outcome_value is not None]
     if not graded:
         return EpisodeVerdict(VOID, "no serving act could be graded", len(acts), 0)
-    if all(a.reply_base_rate is not None and a.reply_base_rate < VOID_REPLY_BASE_RATE for a in graded):
+    if all(a.reply_base_rate is not None and a.reply_base_rate < void_rate for a in graded):
         return EpisodeVerdict(VOID, "Juniper is rarely there at that hour", len(acts), 0)
     return EpisodeVerdict(FAILED, "no serving act landed", len(acts), 0)
 

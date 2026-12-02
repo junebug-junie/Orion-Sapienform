@@ -173,3 +173,12 @@ def test_the_map_agrees_with_rung_3_workspace_binding():
 def test_a_malformed_map_entry_raises(doc):
     with pytest.raises(ValueError):
         gv.parse_act_targets(doc)
+
+
+def test_the_void_cut_can_be_moved_for_the_replay_only():
+    # Orion's review of #4106, Q2: the eval asks what flips at another cut; the grader keeps VOID_REPLY_BASE_RATE.
+    from orion.attention.field_attention.goal_verdict import ServingAct, grade_episode
+
+    acts = [ServingAct("a1", True, 0.0, reply_base_rate=0.12)]
+    assert grade_episode(acts).verdict == "failed"
+    assert grade_episode(acts, void_rate=0.15).verdict == "void"

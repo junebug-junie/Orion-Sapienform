@@ -85,6 +85,34 @@ def test_a_store_that_is_not_ready_reads_as_no_discount(monkeypatch):
     assert _build(w).failure_discount is None
 
 
+def test_a_failed_read_holds_the_last_values_and_logs_stale_not_no_failures(monkeypatch, caplog):
+    # Orion's review of #4106, Q8: "could not read" must not look like "no failures yet".
+    w = _worker(monkeypatch, {"world:chat": (0.8, NOW)})
+    assert w._goal_failure_discount("world:chat", NOW) == 0.8
+    w._store.load_goal_failure_discounts.return_value = None  # the store's answer to a DB error
+    with caplog.at_level("WARNING", logger="orion.attention.runtime"):
+        held = w._goal_failure_discount("world:chat", NOW + timedelta(hours=73))
+    assert held == 0.4  # held, and still halving on its own clock
+    assert any("goal_failure_discounts_stale" in r.getMessage() for r in caplog.records)
+
+
+def test_a_read_that_never_succeeded_logs_unread_and_stamps_nothing(monkeypatch, caplog):
+    w = _worker(monkeypatch)
+    w._store.load_goal_failure_discounts.return_value = None
+    with caplog.at_level("WARNING", logger="orion.attention.runtime"):
+        assert w._goal_failure_discount("world:chat", NOW) is None
+    assert any("goal_failure_discounts_unread" in r.getMessage() for r in caplog.records)
+
+
+def test_the_store_answers_none_on_a_db_error_and_a_dict_when_it_reads():
+    from app.store import AttentionRuntimeStore
+
+    s = AttentionRuntimeStore.__new__(AttentionRuntimeStore)
+    s._engine = MagicMock()
+    s._engine.connect.side_effect = RuntimeError("column verdict does not exist")
+    assert s.load_goal_failure_discounts() is None
+
+
 def test_the_discount_table_is_read_at_most_once_a_minute(monkeypatch):
     w = _worker(monkeypatch, {"world:chat": (0.5, NOW)})
     for s in (0, 10, 59):

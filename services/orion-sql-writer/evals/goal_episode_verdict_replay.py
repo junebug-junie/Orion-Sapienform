@@ -9,14 +9,19 @@ the discount state. Writes nothing (a READ ONLY transaction). Prints:
 * the go-live check for the shadow: the discount does NOT ship if more than 90% of graded episodes read completed
   (the bind would still be too loose to tell a hard want from an easy one);
 * Juniper's reply base rate by Denver hour at the chat-reply (1,800 s) and outreach (36,000 s) horizons: the void mask.
+* (Orion's review of #4106) the days the episode table actually covers; each mapped actor's own live landing rate;
+  observed completed episodes against what those rates alone predict (does a verdict say more than her habit?);
+  how many verdicts flip if the void cut moves to --void-rate; verdicts of episodes an outreach act served, by
+  Denver hour; and the live shadow rows (announcements that carried failure_discount, with the would-be priority).
 
 Usage:
-  POSTGRES_URI=postgresql://... python services/orion-sql-writer/evals/goal_episode_verdict_replay.py [--days 30]
+  POSTGRES_URI=postgresql://... python services/orion-sql-writer/evals/goal_episode_verdict_replay.py [--days 30] [--void-rate 0.15]
 """
 
 from __future__ import annotations
 
 import argparse
+import math
 import os
 import sys
 from dataclasses import dataclass, field
@@ -33,6 +38,7 @@ from orion.attention.field_attention.goal_verdict import (  # noqa: E402
     COMPLETED,
     FAILED,
     VOID,
+    VOID_REPLY_BASE_RATE,
     EpisodeVerdict,
     ServingAct,
     grade_episode,
@@ -41,6 +47,10 @@ from orion.attention.field_attention.goal_verdict import (  # noqa: E402
 )
 
 GO_LIVE_MAX_COMPLETED_SHARE = 0.90
+# Orion's review of #4106 (Q6): the share check alone passes at Juniper's own reply habit. The flip also needs enough
+# graded episodes to mean something, and at least one full discount window (14 d) of episode rows.
+GO_LIVE_MIN_GRADED = 20
+GO_LIVE_MIN_DAYS = 14.0
 
 
 @dataclass
@@ -93,17 +103,58 @@ def go_live_ok(summary: TargetSummary) -> bool:
     return share is not None and share <= GO_LIVE_MAX_COMPLETED_SHARE
 
 
+def flip_ready(summary: TargetSummary, days_covered: float) -> tuple[bool, str]:
+    """The full go-live check: the share check, plus enough graded episodes over at least one discount window."""
+    graded = summary.counts[COMPLETED] + summary.counts[FAILED]
+    if not summary.counts[COMPLETED] or not summary.counts[FAILED]:
+        return False, "needs both completed and failed verdicts"
+    if not go_live_ok(summary):
+        return False, f"completed share above {GO_LIVE_MAX_COMPLETED_SHARE:.2f}: the bind is too loose"
+    if graded < GO_LIVE_MIN_GRADED:
+        return False, f"{graded} graded episodes, needs {GO_LIVE_MIN_GRADED}"
+    if days_covered < GO_LIVE_MIN_DAYS:
+        return False, f"{days_covered:.1f} days of episodes, needs {GO_LIVE_MIN_DAYS:.0f}"
+    return True, "ok"
+
+
+def expected_completion(actor_rates: Iterable[Optional[float]]) -> Optional[float]:
+    """P(at least one serving act lands) if each act landed at its actor's own live rate, independently. None when
+    an actor has no rate."""
+    p_miss = 1.0
+    for p in actor_rates:
+        if p is None:
+            return None
+        p_miss *= 1.0 - p
+    return 1.0 - p_miss
+
+
+def baseline_check(pairs: Iterable[tuple[bool, float]]) -> tuple[int, int, float, Optional[float]]:
+    """(graded, observed completed, expected completed, z) over (completed?, expected P) per graded episode. z near 0
+    means the verdicts carry no more than the actors' base rates (Juniper's habit)."""
+    pairs = list(pairs)
+    obs = sum(1 for c, _ in pairs if c)
+    exp = sum(p for _, p in pairs)
+    var = sum(p * (1.0 - p) for _, p in pairs)
+    return len(pairs), obs, exp, ((obs - exp) / math.sqrt(var) if var > 0 else None)
+
+
 _EPISODES_SQL = """
-SELECT episode_id, field_target_id, first_ts, last_ts FROM field_goal_episode
+SELECT episode_id, field_target_id, first_ts, last_ts, first_payload_json FROM field_goal_episode
  WHERE field_target_id = ANY(:targets) AND last_ts >= :since ORDER BY last_ts
 """
+_OLDEST_SQL = "SELECT min(first_ts) FROM field_goal_episode WHERE field_target_id = :target"
+_ACTOR_RATE_SQL = """
+SELECT actor, count(*) AS n, avg(outcome_value) AS rate FROM grammar_acts
+ WHERE verb = :verb AND actor = ANY(:actors) AND opened_at >= :since AND closed_at IS NOT NULL
+   AND outcome_value IS NOT NULL GROUP BY actor ORDER BY actor
+"""
 _ACTS_SQL = """
-SELECT act_id, signal_id, opened_at, horizon_sec, closed_at, outcome_value FROM grammar_acts
+SELECT act_id, actor, signal_id, opened_at, horizon_sec, closed_at, outcome_value FROM grammar_acts
  WHERE verb = :verb AND actor = ANY(:actors) AND opened_at >= :lo AND opened_at <= :hi ORDER BY opened_at, act_id
 """
 
 
-def run(dsn: str, days: int) -> int:
+def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
     from sqlalchemy import create_engine, text
 
     from orion.grammar.reply_base_rate import juniper_reply_base_rate
@@ -111,8 +162,12 @@ def run(dsn: str, days: int) -> int:
     targets = load_act_targets()
     engine = create_engine(dsn)
     since = datetime.now(timezone.utc) - timedelta(days=days)
+    tz = ZoneInfo("America/Denver")
     replayed: list[Replayed] = []
     acts_by_episode: dict[str, int] = {}
+    episode_acts: dict[str, list] = {}
+    alt: dict[str, Optional[EpisodeVerdict]] = {}
+    shadow: list[tuple[str, float, Optional[float]]] = []
     with engine.connect() as conn:
         conn.exec_driver_sql("SET TRANSACTION READ ONLY")
         eps = conn.execute(text(_EPISODES_SQL), {"targets": sorted(targets), "since": since}).fetchall()
@@ -121,6 +176,7 @@ def run(dsn: str, days: int) -> int:
             rows = conn.execute(text(_ACTS_SQL), {"verb": t.verb, "actors": sorted(t.actors), "lo": ep.first_ts,
                                                   "hi": ep.last_ts}).fetchall()
             acts_by_episode[ep.episode_id] = len(rows)
+            episode_acts[ep.episode_id] = rows
             acts = []
             for r in rows:
                 rate = None
@@ -129,19 +185,73 @@ def run(dsn: str, days: int) -> int:
                     rate = br.rate if br else None
                 acts.append(ServingAct(r.act_id, r.closed_at is not None, r.outcome_value, rate))
             replayed.append(Replayed(ep.episode_id, ep.field_target_id, ep.last_ts, grade_episode(acts)))
+            alt[ep.episode_id] = grade_episode(acts, void_rate=void_rate)
+            payload = ep.first_payload_json if isinstance(ep.first_payload_json, dict) else {}
+            if payload.get("failure_discount") is not None:
+                prio = payload.get("priority")
+                d = float(payload["failure_discount"])
+                shadow.append((ep.episode_id, d, None if prio is None else float(prio) * (1.0 - d)))
         replay_discounts(replayed)
         summary = summarize(replayed, acts_by_episode)
 
         print(f"goal episode verdict replay, last {days} days (read-only)")
         for s in summary.values():
+            t = targets[s.target]
+            oldest = conn.execute(text(_OLDEST_SQL), {"target": s.target}).scalar()
+            covered = 0.0 if oldest is None else min(
+                float(days), (datetime.now(timezone.utc) - oldest).total_seconds() / 86400.0)
             share = s.completed_share
-            print(f"  {s.target}: {s.episodes} episodes, {s.with_acts} with serving acts; "
-                  f"completed {s.counts[COMPLETED]}, failed {s.counts[FAILED]}, void {s.counts[VOID]}, "
-                  f"no verdict {s.counts['no_verdict']}; completed share "
+            print(f"  {s.target}: {s.episodes} episodes over {covered:.1f} days of rows (asked {days}), "
+                  f"{s.with_acts} with serving acts; completed {s.counts[COMPLETED]}, failed {s.counts[FAILED]}, "
+                  f"void {s.counts[VOID]}, no verdict {s.counts['no_verdict']}; completed share "
                   f"{'n/a' if share is None else f'{share:.2f}'}; would end discounted {s.discounted}")
-            print(f"    go-live check (completed share <= {GO_LIVE_MAX_COMPLETED_SHARE:.2f}): "
+            print(f"    go-live share check (completed share <= {GO_LIVE_MAX_COMPLETED_SHARE:.2f}): "
                   f"{'PASS' if go_live_ok(s) else 'FAIL (do not ship the discount)'}")
-        tz = ZoneInfo("America/Denver")
+            ok, why = flip_ready(s, covered)
+            print(f"    flip check (share + >= {GO_LIVE_MIN_GRADED} graded + >= {GO_LIVE_MIN_DAYS:.0f} days): "
+                  f"{'READY' if ok else 'NOT READY: ' + why}")
+
+            rates = {r.actor: (int(r.n), float(r.rate)) for r in conn.execute(
+                text(_ACTOR_RATE_SQL), {"verb": t.verb, "actors": sorted(t.actors), "since": since}).fetchall()}
+            print("    actor live landing rate (all acts, not only serving ones): " + ", ".join(
+                f"{a} {rates[a][1]:.3f} (n {rates[a][0]})" if a in rates else f"{a} n/a" for a in sorted(t.actors)))
+            pairs = []
+            for r in replayed:
+                if r.target != s.target or r.verdict is None or r.verdict.verdict not in (COMPLETED, FAILED):
+                    continue
+                graded = [a for a in episode_acts[r.episode_id] if a.closed_at is not None
+                          and a.outcome_value is not None]
+                p = expected_completion(rates.get(a.actor, (0, None))[1] for a in graded)
+                if p is not None:
+                    pairs.append((r.verdict.verdict == COMPLETED, p))
+            n, obs, exp, z = baseline_check(pairs)
+            print(f"    vs actor base rates: {n} graded episodes, completed {obs}, expected {exp:.1f} from the "
+                  f"actors' own rates; z {'n/a' if z is None else f'{z:+.2f}'} (near 0 = the verdict says no more "
+                  f"than her reply habit)")
+
+            flips = [(r.episode_id, r.verdict.verdict if r.verdict else None,
+                      alt[r.episode_id].verdict if alt[r.episode_id] else None)
+                     for r in replayed if r.target == s.target
+                     and (r.verdict.verdict if r.verdict else None) != (
+                         alt[r.episode_id].verdict if alt[r.episode_id] else None)]
+            print(f"    void cut {VOID_REPLY_BASE_RATE:.2f} -> {void_rate:.2f}: {len(flips)} verdict(s) flip"
+                  + ("" if not flips else ": " + ", ".join(f"{e} {a}->{b}" for e, a, b in flips)))
+
+            out_rows = []
+            for r in replayed:
+                if r.target != s.target or r.verdict is None:
+                    continue
+                outreach = [a for a in episode_acts[r.episode_id] if a.actor == "hub.outreach"]
+                if outreach:
+                    hour = min(a.opened_at for a in outreach).astimezone(tz).hour
+                    out_rows.append((hour, r.verdict.verdict))
+            night = [v for h, v in out_rows if h < 6]
+            print(f"    episodes an outreach act served: {len(out_rows)} with a verdict "
+                  f"({', '.join(f'{h:02d}h {v}' for h, v in sorted(out_rows)) or 'none'}); "
+                  f"first outreach 00-05 h Denver: {len(night)}")
+        print(f"  live shadow rows (episodes whose first announcement carried failure_discount): {len(shadow)}"
+              + ("" if not shadow else "; " + ", ".join(
+                  f"{e} d={d:.2f} would-be priority {'n/a' if p is None else f'{p:.3f}'}" for e, d, p in shadow)))
         ref = datetime.now(tz).replace(minute=30, second=0, microsecond=0) - timedelta(days=1)
         for horizon in (1800.0, 36000.0):
             cells = []
@@ -155,12 +265,14 @@ def run(dsn: str, days: int) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--days", type=int, default=30)
+    ap.add_argument("--void-rate", type=float, default=0.15,
+                    help="report how many verdicts flip if the void cut moved here (the grader keeps its constant)")
     ap.add_argument("--dsn", default=os.environ.get("POSTGRES_URI", ""))
     args = ap.parse_args()
     if not args.dsn:
         print("set POSTGRES_URI or --dsn", file=sys.stderr)
         return 2
-    return run(args.dsn, args.days)
+    return run(args.dsn, args.days, args.void_rate)
 
 
 if __name__ == "__main__":

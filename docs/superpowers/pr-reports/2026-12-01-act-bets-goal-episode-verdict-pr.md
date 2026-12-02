@@ -120,6 +120,15 @@ Not built. No deploy (agents do not deploy from a branch). Compose env wiring ad
 - Finding (nit): the shadow test did not check the live path at the cap. Fix: added the 0.8 case.
 - Finding (nit): producer and sql-writer can count a new episode differently after a restart or a failed publish. Not changed: the only cost is one extra or missing now read; documented in `_goal_episode_started`.
 
+## Orion's review, round 1 (2026-12-01)
+
+Changes made for it:
+- Q8: a failed discount read no longer looks like "no failures yet". The store answers None on a DB error; the producer holds the last good values (they still halve on their own clock) and logs `goal_failure_discounts_stale`, or `goal_failure_discounts_unread` when no read has succeeded since start. Tests: `test_a_failed_read_holds_the_last_values_and_logs_stale_not_no_failures`, `test_a_read_that_never_succeeded_logs_unread_and_stamps_nothing`, `test_the_store_answers_none_on_a_db_error_and_a_dict_when_it_reads`.
+- Q2, Q3, Q5, Q6, Q9: the replay eval prints days of rows actually covered, each actor's live landing rate, observed against expected completed episodes (z), the verdict flips at `--void-rate` (default 0.15), outreach-served verdicts by Denver hour, and the live shadow rows. New `flip_ready` check (20 graded, 14 days). `grade_episode` takes an optional `void_rate` for the replay only; the grader keeps the constant.
+- Q5: `config/goals/act_targets.yaml` says a PR that adds an actor must quote that actor's live landing rate and the replay's baseline line.
+
+Live replay after the changes (2026-12-02, read-only, 30 days asked, 6.9 days of rows): world:chat 36 episodes, 12 with serving acts, completed 9, failed 2, void 1; flip check NOT READY (11 graded, needs 20); hub.chat_reply 0.563 (n 206), hub.outreach 0.651 (n 241); 9 completed vs 7.3 expected, z +1.12; 0 flips at 0.15; 0 outreach-served graded episodes; 0 shadow rows.
+
 ## Restart required
 
 ```bash
@@ -144,9 +153,9 @@ scripts/rebuild_services_from_git_diff.sh
 - Dangerous failure mode: once live, the discount could starve chat attention when Juniper is simply busy. Guards: the void rule (low-reply hours), the 0.8 cap, one completed clears it, 72 h halving. In shadow none of this can act.
 - Disable / roll back: `FIELD_GOAL_VERDICT_INTERVAL_SEC=0` stops verdicts (and so the discount). Shadow stays on until a reviewed flip of `GOAL_FAILURE_DISCOUNT_SHADOW`. `ATTENTION_DURABLE_RUNS_URL=` stops the now read. The columns are additive and can stay.
 
-### Go-live check for the discount (after 7 days of verdicts, earliest 2026-12-08 after deploy)
+### Go-live check for the discount (after Orion's review; earliest 14 days after deploy)
 
-Run the replay eval. Ship the discount (flip `GOAL_FAILURE_DISCOUNT_SHADOW` to False in a reviewed PR) only if both `completed` and `failed` verdicts appear and the completed share is at most 0.90. If more than 90% of graded episodes read `completed`, the bind is still too loose and the discount does not ship.
+Run the replay eval and quote one live run in the flip PR. Its flip check needs all of these: both `completed` and `failed` verdicts, completed share at most 0.90, at least 20 graded episodes, and at least 14 days of episode rows. If more than 90% read `completed`, the bind is still too loose and the discount does not ship. The eval also prints each actor's live landing rate, observed against expected completed episodes, the flips at another void cut, and the live shadow rows (the would-be priority from `first_payload_json`). Two design questions block the flip: #4172 and #4173.
 
 ### Metric gate (failure_discount)
 
@@ -160,6 +169,7 @@ Run the replay eval. Ship the discount (flip `GOAL_FAILURE_DISCOUNT_SHADOW` to F
 ### Issues
 
 - Opened: #4107 (verify-live: verdicts land live, then the go / no-go call on the shadow discount).
+- Opened from Orion's review: #4172 (grade against the expected reply rate; needs-juniper), #4173 (the discount reaches unmeasured chat wants; needs-juniper). Commented on #4120 (the goal producer's code-picked cites are one more cite kind for that rule).
 - Closed: none.
 
 ## PR link

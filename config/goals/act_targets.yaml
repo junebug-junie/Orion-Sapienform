@@ -18,6 +18,11 @@
 # Live 2026-11-25 (spec Q11): act goal_refs are only curiosity_run / prime_concern and act object_refs share no
 # string with field target ids, so this map is the only bind. One pair has acts today. node:prediction.room_joint,
 # world:play, world:reading and the perception nodes have no act family yet: their episodes get no verdict.
+#
+# Adding an actor (Orion's review of #4106, Q5): one line here makes its acts count for or against the want. A
+# low-landing actor (hub.retro_commentary bets juniper_replied and lands about 0.10) would produce failed verdicts
+# by itself. So the PR that adds an actor quotes that actor's live landing rate and the replay's "vs actor base
+# rates" line (services/orion-sql-writer/evals/goal_episode_verdict_replay.py prints both for every mapped actor).
 targets:
   world:chat:
     verb: say

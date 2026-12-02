@@ -424,3 +424,40 @@ def test_detach_reason_when_the_tmux_side_ends_first(tmp_path):
             await asyncio.sleep(0.02)
     _run(app, fn)
     assert [e.get("reason") for e in events if e["event"] == "detach"] == ["session_ended"]
+
+
+def test_main_refuses_any_address_the_tailnet_check_cannot_cover(tmp_path, monkeypatch):
+    """#4192 review: 0.0.0.0 or a LAN address would serve the map to the LAN, which the
+    tailnet peer check never sees."""
+    started = []
+    monkeypatch.setattr(serve.web, "run_app", lambda *a, **k: started.append(k))
+    monkeypatch.setattr(serve, "_tailscale_status", lambda: _ts([{"UserID": 1, "HostName": "mine"}]))
+    for host in ("0.0.0.0", "::", "192.168.1.20", "athena"):
+        assert serve.main(["--host", host, "--state-dir", str(tmp_path / "s")]) == 2, host
+    assert not started
+    assert serve.main(["--host", "fd7a:115c:a1e0::9", "--state-dir", str(tmp_path / "s")]) == 0
+    assert serve.main(["--host", "0.0.0.0", "--allow-foreign-peers", "--state-dir", str(tmp_path / "s")]) == 0
+
+
+def test_detach_is_logged_with_a_reason_when_the_bridge_fails(tmp_path):
+    events = []
+
+    async def broken_bridge(name, send, receive, rows, cols):
+        raise OSError("out of ptys")
+
+    snaps = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None)
+    lives = serve.LiveCache(source=lambda: {"status": "ok", "error": None, "sessions": []})
+    app = serve.make_app(snapshots=snaps, lives=lives, key=KEY, allowed_hosts={"127.0.0.1"},
+                         allowed_origins={ORIGIN}, tmux_exists=lambda n: True, bridge=broken_bridge,
+                         attach_log=events.append)
+
+    async def fn(c):
+        await c.get(f"/pair?key={KEY}", allow_redirects=False)
+        ws = await c.ws_connect(f"/term/ws?s=cc-a&t={serve.term_token(KEY, 'cc-a')}", headers={"Origin": ORIGIN})
+        await ws.receive()
+        for _ in range(100):
+            if any(e["event"] == "detach" for e in events):
+                break
+            await asyncio.sleep(0.02)
+    _run(app, fn)
+    assert [e.get("reason") for e in events if e["event"] == "detach"] == ["bridge_error"]

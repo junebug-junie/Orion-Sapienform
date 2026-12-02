@@ -93,17 +93,31 @@ async def _check(base: str, state: Path, name: str) -> dict:
     return out
 
 
+def _tmux_socket(name: str) -> Path | None:
+    try:
+        out = subprocess.run(["tmux", "-L", name, "display-message", "-p", "#{socket_path}"],
+                             capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    return Path(out) if out else None
+
+
 def main() -> int:
     name = f"cc-smoke-{secrets.token_hex(3)}"
     port = _free_port()
     with tempfile.TemporaryDirectory() as tmp:
         state = Path(tmp) / "state"
-        subprocess.run(["tmux", "-L", name, "-f", "/dev/null", "new-session", "-d", "-s", "main",
-                        "bash -c 'echo LOOPBACK-SMOKE-SCREEN; exec cat'"], check=True)
-        server = subprocess.Popen([sys.executable, "-m", "orion.dev_universe.serve", "--host", "127.0.0.1",
-                                   "--port", str(port), "--state-dir", str(state)], cwd=REPO,
-                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        log_path = Path(tmp) / "server.log"
+        server = None
+        sock = None
         try:
+            subprocess.run(["tmux", "-L", name, "-f", "/dev/null", "new-session", "-d", "-s", "main",
+                            "bash -c 'echo LOOPBACK-SMOKE-SCREEN; exec cat'"], check=True)
+            sock = _tmux_socket(name)
+            with open(log_path, "wb") as log:
+                server = subprocess.Popen([sys.executable, "-m", "orion.dev_universe.serve", "--host", "127.0.0.1",
+                                           "--port", str(port), "--state-dir", str(state)], cwd=REPO,
+                                          stdout=log, stderr=subprocess.STDOUT)
             for _ in range(100):
                 try:
                     socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
@@ -111,10 +125,21 @@ def main() -> int:
                 except OSError:
                     time.sleep(0.1)
             out = asyncio.run(_check(f"http://127.0.0.1:{port}", state, name))
+        except BaseException:
+            if log_path.exists():
+                print("--- serve.py output ---\n" + log_path.read_text(errors="replace")[-4000:], file=sys.stderr)
+            raise
         finally:
-            server.terminate()
-            server.wait(timeout=10)
+            if server is not None:
+                server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
             subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+            if sock is not None:
+                sock.unlink(missing_ok=True)  # kill-server leaves the socket file behind
     print(json.dumps({"ok": True, **out}, indent=1))
     return 0
 

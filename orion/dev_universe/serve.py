@@ -209,6 +209,19 @@ def is_loopback(host: str) -> bool:
         return False
 
 
+TAILNET_NETS = (ipaddress.ip_network("100.64.0.0/10"), ipaddress.ip_network("fd7a:115c:a1e0::/48"))
+
+
+def is_tailnet_address(host: str) -> bool:
+    """A Tailscale address. 0.0.0.0, ::, a LAN address or a host name is not: binding one
+    would serve the unpaired map to networks the tailnet check never looks at."""
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return any(addr in net for net in TAILNET_NETS)
+
+
 def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[[], str], allowed_hosts: set[str],
              allowed_origins: set[str], tmux_exists=live_mod.tmux_exists,
              bridge=terminal_mod.bridge, attach_log: Callable[[dict], None] | None = None) -> web.Application:
@@ -346,17 +359,25 @@ def make_app(*, snapshots: SnapshotCache, lives: LiveCache, key: str | Callable[
         watcher = asyncio.create_task(watch_key())
         try:
             await bridge(name, send, receive, rows=rows, cols=cols)
+        except asyncio.CancelledError:
+            cut["reason"] = cut["reason"] or "server_stopped"
+            raise
+        except Exception:
+            cut["reason"] = cut["reason"] or "bridge_error"
+            raise
         finally:
             watcher.cancel()
             attached[name] -= 1
             if not attached[name]:
                 del attached[name]
-            if not ws.closed:  # the tmux side ended first: the session exited or was detached
-                cut["reason"] = cut["reason"] or "session_ended"
-                await ws.close(message=b"session detached")
+            if not ws.closed and not cut["reason"]:  # the tmux side ended first: the session exited or was detached
+                cut["reason"] = "session_ended"
             ended = time.time()
+            # Written before any await, so a second cancellation at shutdown cannot lose it.
             log_attach({"event": "detach", "at": ended, "attach_id": attach_id, "tmux": name,
                         "seconds": round(ended - started, 1), "reason": cut["reason"] or "browser_closed"})
+            if not ws.closed:
+                await ws.close(message=b"session detached")
         return ws
 
     app = web.Application(middlewares=[host_guard])
@@ -382,6 +403,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-foreign-peers", action="store_true",
                     help="start on a tailnet address even when a peer belongs to another login, or tailscale cannot be read")
     args = ap.parse_args(argv)
+    if not is_loopback(args.host) and not is_tailnet_address(args.host) and not args.allow_foreign_peers:
+        print(f"refusing to serve on {args.host}: not loopback and not a Tailscale address, so the tailnet "
+              "check cannot cover who reaches it. Use the Tailscale IP or 127.0.0.1, or --allow-foreign-peers.",
+              flush=True)
+        return 2
     if not is_loopback(args.host):
         status, peers = tailnet_foreign_peers()
         if status != "ok" or peers:

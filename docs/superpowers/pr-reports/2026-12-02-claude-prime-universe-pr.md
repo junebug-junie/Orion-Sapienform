@@ -70,7 +70,7 @@ pytest services/orion-cocreation-signals/tests orion/cocreation -q -> 124 passed
 node tests: not run here (no node on this host); CI runs them and publishes the counts
 Orion r3 round (keep-up run, athena):
 PYTHONPATH=. python -m pytest orion/dev_universe/tests orion/dev_economics/tests/test_claude_code_ingest.py -q -> 100 passed (twice)
-PYTHONPATH=. python -m pytest orion/dev_universe/tests -q -> 61 passed after the detach-reason commit
+PYTHONPATH=. python -m pytest orion/dev_universe/tests -q -> 63 passed after the review fixes
 node --test orion/dev_universe/static/universe-core.test.js (nvm node 20) -> 16 pass, 0 fail; node --check universe.js ok
 python scripts/check_cortex_routing.py --require-base -> ok (25 direct model callers, all registered)
 test_claude_tmux_hook.py failed 1 of 9 runs on a busy host (passed 6 of 6 alone); timing, not logic
@@ -234,6 +234,12 @@ Juniper reported lost sessions: `claude-reopen` said nothing was waiting. Eviden
 - Finding: the isMeta change's effect on Orion's affect reading was measured only as corpus word counts.
   - Evidence: the producer's own scoring, 15-minute windows, all history: 61 of 3,262 turns dropped, 0.8% of words; the swear count changed in no window; 7 harness-only windows go from 0.0 to no data. The two wrapped real-word cases are in this lane too, neither held a swear. Live: #4307.
 - Design: Patch 4 rules 4 (v1 only) and 5 (freshness: refuse over 600 s old, one plain GET) added; also on #4250.
+- Code review of the r3 commits (subagent): no correctness bugs; counter, rotation race, cache bump, escaping and CI step checked. Four small findings:
+  - `--host 0.0.0.0` or a LAN address passed the tailnet check and served the map to the LAN. Fix: refuse any host that is neither loopback nor a Tailscale address (100.64.0.0/10, fd7a:115c:a1e0::/48) unless `--allow-foreign-peers`. Evidence: `test_main_refuses_any_address_the_tailnet_check_cannot_cover`.
+  - A bridge error or shutdown logged `session_ended`, and a second cancel could lose the detach line. Fix: reasons `bridge_error` and `server_stopped`; the detach line is written before any await. Evidence: `test_detach_is_logged_with_a_reason_when_the_bridge_fails`.
+  - The smoke left dead tmux socket files and could leak processes on a timeout. Fix: cleanup in `finally`, kill on timeout, socket file removed, server output printed on failure. Evidence: rerun leaves nothing behind.
+  - For the human reviewer: the new `decided` entry for `live.py` in `cortex_routing.yaml` was written by this keep-up agent, not by Juniper. It is decided only if Juniper agrees when she merges.
+- Tailscale-tagged peers have a different UserID, so the check refuses them too (fails closed). None today.
 
 ## Restart required
 
@@ -267,7 +273,7 @@ New SSH shells pick up the claude-in-tmux wrapper. Sessions already running are 
 - Issues opened: #4193 (Patch 1: live map in Hub), #4199 (exit code, per-browser revoke, unpaired live.json), #4249 (session-start hook caps open tickets at 300; real count 432), #4250 (Patch 4 rules), #4306 (cost estimate double counts, not checked against billing; needs Juniper), #4307 (verify live: isMeta reaches Orion's affect reading). Issues closed: none.
 - The tailnet check runs once, at start. A device of another login that joins later is caught only at the next restart.
 - The browser terminal smoke has not run against the live tailnet server on the new code. The loopback smoke covers the same server code path. UNVERIFIED live until the restart.
-- CI: `Static repo gates` fails on main too (sentience instrument reviews older than 90 days), ticketed as #4155. Not caused by this PR.
+- CI: all 13 checks passed on c24bd0dac (the cortex routing failure is fixed).
 
 ## PR link
 

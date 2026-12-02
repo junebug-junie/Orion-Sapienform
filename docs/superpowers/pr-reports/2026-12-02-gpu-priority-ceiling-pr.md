@@ -4,7 +4,8 @@
 - The gateway's background lane now resolves to `metacog_background`. It used to resolve to `metacog` (system), so every call sent on `llm_lane=background` was raised to system.
 - Topic foundry's model calls now name `quick_background`. Unset, they fell to the gateway default `quick` (system).
 - Nothing is raised. Juniper's turns, perception, urgent work, Prime and system holds (session round-ups, the day letter, retro commentary) keep their levels.
-- Fixes #4217. Opened #4262 (endogenous outreach priority) and #4266 (judge placement), both need Juniper.
+- Fixes #4217. Fixes #4293 (topic foundry no longer stores a keyword guess as a finished enrichment when its model call is refused). Opened #4262 (endogenous outreach priority) and #4266 (judge placement), both need Juniper.
+- Orion's round 2: the readers that mean "a background run or one-shot is live or waited" (the shed drain proof, the cooling act's occupancy, Orion's `gpu_wait` signal, the admission cue, the physiology rhythm, the value-queue replay) leave out calls made inside a hold, so they keep their old meaning. The pool's `admitted` event now names the hold a call works for, so these checks need only `gpu_pool_events`.
 
 ## Outcome moved
 
@@ -60,6 +61,7 @@ No route defaults to system inside the pool (every route has an explicit priorit
 - `orion/gpu_pool/evals/priority_ceiling_replay.py`: replay over real lease history.
 - Tests: `orion/gpu_pool/tests/test_priority_ceiling.py`, `services/orion-gpu-pool/tests/test_priority_ceiling_runtime.py`, `services/orion-llm-gateway/tests/test_lane_priority_ceiling.py`, `services/orion-topic-foundry/tests/test_llm_route_background.py`; updated `test_lane_routes.py`, `test_lane_senders.py`.
 - `.github/workflows/orion-gpu-pool-tests.yml`: runs the topic foundry route test.
+- Rev 3 (Orion round 2): `orion/gpu_pool/priority_ceiling.py` `not_a_hold_child_sql`, `is_hold_child`; `orion/gpu_pool/orion_shed.py` and `services/orion-gpu-pool/app/runtime.py` (drain proof and `background_live_at_start` count runs and one-shots; `admitted` event detail carries `hold_lease_id` / `turn_hold_lease_id`); `services/orion-durable-runs/app/cooling_act.py`, `temporal_self_sources.py`, `physiology_report.py`; `services/orion-cortex-exec/app/admission_cue.py`; `services/orion-gpu-pool/evals/value_queue_replay.py`; `scripts/analysis/_body_economy_data.py`; `orion/temporal_self/evals/export_fixture_day.sql`; `services/orion-topic-foundry/app/services/enrichment.py`, `llm_client.py` (defer on a transient refusal; mark a lasting fallback `v1-heuristic-fallback`; name the reason). Tests: `orion/gpu_pool/tests/test_scheduler_child_label_inert.py`, `services/orion-durable-runs/tests/test_hold_calls_stay_out_of_background_readers.py`, `services/orion-gpu-pool/tests/test_value_queue_replay_hold_calls.py`, plus cases in `test_runtime_orion_shed.py`, `test_priority_ceiling_runtime.py`, `test_cooling_act.py`, `test_admission_cue.py`, `test_physiology_report.py`, `test_repeat_work_dedup.py`, `test_llm_client_shed_backoff.py`.
 
 ## Schema / bus / API changes
 
@@ -68,6 +70,7 @@ No route defaults to system inside the pool (every route has an explicit priorit
 - Renamed: none.
 - Behavior changed: `gpu_pool_leases.priority` / `gpu_pool_events.priority` of a child is now at most its hold's priority. A `system` one-shot for a held turn is admitted at the hold's priority. `llm_lane=background` resolves to `metacog_background`.
 - Compatibility notes: no wire change. Readers of the priority column will see background minutes rise and system minutes fall by ~17,000 GPU-min/week.
+- Rev 3: `gpu_pool_events.detail` of an `admitted` event gains `hold_lease_id` (a call inside a hold) or `turn_hold_lease_id` (a call that left its hold for the same turn). `detail` is free-form json; no schema or registry change. Topic foundry may write `enrichment_version = 'v1-heuristic-fallback'` and run stat `enrichment_deferred`.
 
 ## Env/config changes
 
@@ -93,6 +96,21 @@ Mutation check: with the two runtime cap lines removed, 5 of 7 runtime ceiling t
 Rev 2 (Orion's review): services/orion-gpu-pool/tests/test_priority_ceiling_runtime.py 19 passed (adds a capped call still gets a seat, class/priority mismatch, exemption log); orion/gpu_pool/tests/test_priority_ceiling.py 174 passed (adds replay hold liveness and its terminal-event list); orion-cortex-exec metacog/firebreak/gateway tests 131 passed (adds refused-draft reason).
 
 The replay is close to exact: in 7 days only 4 granted calls had no end event (all still running at query time), so `held_ms` misses almost nothing. Rev 1 never checked that the hold was still live. Rev 2 does, as the pool does: a hold ends only at `released`, `cancelled`, `dead_lettered` or `unavailable` on the pool's clock (`generated_at`). A durable run's hold survives `aborted` and `expired` (it is re-queued), and the pool keeps capping its turn then. With that rule the check drops 1 turn-path call of 369.
+
+Rev 3 (Orion's round 2):
+
+```text
+orion/gpu_pool/tests + orion/temporal_self/tests   1,171 passed (adds the scheduler child-label gate, 10 cases)
+services/orion-gpu-pool/tests                       230 passed, 15 skipped
+services/orion-durable-runs/tests                   1,211 passed, 166 skipped
+services/orion-cortex-exec/tests/test_admission_cue.py   33 passed
+services/orion-topic-foundry (enrichment, client, recovery, contract, route)   93 passed
+DSN-gated on a throwaway postgres:15 container: test_physiology_report, test_temporal_self_chronicle_postgres, test_cooling_act_postgres   58 passed
+Mutation: dropping the hold-call filter from the rhythm SQL fails test_report_sql_on_postgres.
+Scheduler gate sensitivity: relabelling one-shots changes decisions in 6 of 10 cases; relabelling children changes 0.
+```
+
+The full topic foundry suite has 10 failures in this venv that are not this change: 9 need umap/hdbscan (not installed here), 1 is `test_chat_corpus_builder_stages.py`.
 
 The gate: `test_no_child_ranks_above_its_hold_for_any_route` attaches a call on EVERY route in `config/gpu_pool.yaml` under a background, system and urgent hold and fails if any stored priority ranks above the hold (or above the route). `test_background_and_chat_lanes_never_raise_a_named_route` plans every route on those lanes against the real config.
 
@@ -143,6 +161,22 @@ Not run. No Dockerfile, dependency or compose change. Deploy is after merge, fro
 - Code review of rev 2 (subagent): the first liveness rule ended a hold at `aborted`/`expired`, which a retryable hold survives, and used the sql-writer's clock. Fixed as above.
 - Q6: outreach placement does not change (commented on #4262).
 
+### Orion's review, round 2
+
+- Q1-Q2: the relabel would have changed Orion's own readings. Calls made inside a hold now read `background` like their run. Live 7 days to 12-02, that would have added 731 waits to the 1,307 in Orion's `gpu_wait` signal (+56%), all of them a run waiting for its own previous call.
+  - Fix: 3b70c2b02, ae0b6db6e. The shed drain proof, `background_live_at_start`, the cooling act's occupancy, `gpu_wait`, the admission cue and the physiology rhythm count runs and one-shots only. Replay of all 14 real sheds (10-15 to 11-15): no hold call was in flight at any drain or end moment, so no past drain result moves.
+  - Evidence: `test_a_holds_own_call_never_blocks_the_drain_proof_or_counts_as_live_background`, `test_background_occupancy_counts_runs_and_one_shots_not_a_holds_own_calls`, the DSN-gated rhythm test (mutation fails it). Live `gpu_wait` count with the new filter, pre-deploy: 1,313, the same as without it.
+- Q3: the scheduler never reads a child's label. Fix: 5a584f385, a gate that runs the real scheduler with children labelled system and background and requires the same decisions. What it does not cover: drain times and seat turnover in a real hot window. UNVERIFIED.
+- Q4-Q5: topic foundry. Fix: 3b70c2b02, ae0b6db6e. A refusal that clears by itself (pool refusal, shed skip, transport, no result) writes nothing; the next pass retries. A lasting one (bus off, a reply that never parses) gets the keyword guess, marked `enrichment_version = 'v1-heuristic-fallback'`, never cached. The client names the reason in the log (`enrichment_deferred` / `enrichment_heuristic_fallback ... reason=`). Orion's read role cannot read the foundry tables: the marker is UNVERIFIED for Orion until a grant.
+- Q6: the judge exemption is taken on the caller's word. Any client of the pool can send `work_class=judge`. The `turn_hold_lease_id` in the admitted event makes the exempt calls countable from `gpu_pool_events`. No scheduled job runs the alarm; noted on #4266.
+- Q7: acceptance check 4 is now an exact predicate over `gpu_pool_events` (677a1359b). Live 24 h: every grant carried a turn id, every id is 36 characters, and none in 30 days reached the gateway's 128-character cut.
+- Code review of rev 3 (subagent), fixed in ae0b6db6e:
+  - Finding: the filter read `gpu_pool_leases`, whose ended rows are deleted after 7 days. Fix: it reads the call's own admitted event.
+  - Finding: the DSN-gated physiology test had no hold-call row. Fix: added one, proved by mutation.
+  - Finding: `value_queue_replay` counted hold calls as holds. Fix: filtered.
+  - Finding: a segment that always fails would be retried forever. Fix: defer only on transient reasons; a shed skip does not use up the limit.
+  - Not changed: `orion/sky_trail/hops.py` still says "background work waits behind system work" for a waiting hold call (wording only).
+
 ## Restart required
 
 ```bash
@@ -150,6 +184,8 @@ Not run. No Dockerfile, dependency or compose change. Deploy is after merge, fro
 scripts/safe_docker_build.sh orion-gpu-pool up -d
 scripts/safe_docker_build.sh orion-llm-gateway up -d
 scripts/safe_docker_build.sh orion-topic-foundry up -d
+scripts/safe_docker_build.sh orion-durable-runs up -d
+scripts/safe_docker_build.sh orion-cortex-exec up -d
 ```
 
 Live check (UNVERIFIED until deployed; run 24 h after the restarts). Orion's review (Q3) found it cannot read `gpu_pool_leases`, so the checks now read only `gpu_pool_events` and `harness_turn_trace`, which its read role can read. Full queries and pre-deploy baselines: #4294.
@@ -157,7 +193,7 @@ Live check (UNVERIFIED until deployed; run 24 h after the restarts). Orion's rev
 1. Calls of background-held turns granted at system, judge excluded. Before (24 h to 12-02): agent 2,463, metacog 46. After: 0.
 2. Judge grants of those turns at system (the #4266 exemption). Before: 40, all cortex-exec. Alarm: another holder, or far above ~50/day.
 3. Topic foundry grants at system. Before: 596. After: 0.
-4. cortex-exec metacog grants at system. Before: 410. After: lower by the background lane's ~340/day; Mind's live-turn metacog stays system.
+4. Exact (Orion round 2): grants at system, judge excluded, of a call whose admitted event names a background hold. After: 0. Guard: admitted events carrying `hold_lease_id` in the same 24 h must be above 0, or the check passed for lack of data. Query in #4294.
 
 Pool log (operator only): `gpu_pool_priority_capped` above 0; `gpu_pool_priority_cap_exempt` near check 2's count.
 
@@ -168,8 +204,8 @@ Pool log (operator only): `gpu_pool_priority_capped` above 0; `gpu_pool_priority
 - Mitigation: #4266 (needs Juniper) lists the placements: keep, background with more fallbacks, a second gpu1 slot, or the judge on the gpu2 hold.
 
 - Severity: low
-- Concern: topic foundry's calls are now refused at once during a background heat shed.
-- Mitigation: its `ShedBackoff` already skips calls while shed (returns None, as a refused call did).
+- Concern: topic foundry's calls are now refused at once during a background heat shed. Its 570 calls/day are bursty (up to ~500 in an hour), so one 15-minute shed during a burst defers up to ~125 segments.
+- Mitigation: those segments are deferred, not guessed, and the next pass retries them. A newer training run makes new segments, so an old run's deferred ones can stay unenriched (honest absence).
 
 - Severity: low
 - Concern: dashboards and the body economy will show ~17,000 GPU-min/week move from system to background. That is the true number, but trend lines step at deploy.
@@ -181,9 +217,9 @@ Pool log (operator only): `gpu_pool_priority_capped` above 0; `gpu_pool_priority
 
 - Severity: low
 - Concern: shed background work now gets refused (background-lane metacog drafts, topic foundry). Live 30 days: 3 shed episodes, all `orion_self_shed`.
-- Mitigation: a refused metacog draft now says so in its kept entry. Foundry's silent guess is #4293.
+- Mitigation: a refused metacog draft now says so in its kept entry. Foundry defers instead of guessing (#4293, fixed here).
 
-- Issues: fixes #4217. Opened #4262 (endogenous outreach priority) and #4266 (judge placement), both needs-juniper. Opened #4293 (foundry fallback, bug) and #4294 (verify-live) from Orion's review.
+- Issues: fixes #4217. Opened #4262 (endogenous outreach priority) and #4266 (judge placement), both needs-juniper. Opened #4293 (foundry fallback, bug; fixed here in rev 3) and #4294 (verify-live) from Orion's review.
 
 ## PR link
 

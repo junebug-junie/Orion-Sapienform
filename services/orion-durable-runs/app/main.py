@@ -233,6 +233,16 @@ async def _open_checkpointer():
     return saver
 
 
+def _sweep_saver(saver: Any) -> Any:
+    """A second saver over the SAME connection pool, for the resume sweep's full listing only.
+
+    LangGraph's AsyncPostgresSaver (3.1.2, aio.py `_cursor`) takes one asyncio.Lock per saver for every call,
+    and `alist` keeps it until the listing ends. Live 2026-12-02: the sweep's `alist(None)` over 84.5k
+    checkpoints ran 3-5 min every 120 s, and every run-status read and checkpoint write waited for it. A
+    separate saver has its own lock; the pool gives each its own connection. Same tables, same serde."""
+    return type(saver)(saver.conn, serde=saver.serde)
+
+
 def _build_situation(saver: Any):
     """The situation.update writer: reads episode_memory on the checkpointer's pool, projects to
     Redis + bus on the long-lived rpc_bus, traces each step on the durable state channel."""
@@ -647,7 +657,7 @@ async def lifespan(app: FastAPI):
             await rpc_bus.connect()
             rpc_health_publisher = build_rpc_health_publisher()
             rpc_health_publisher.start()
-        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver)
+        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver))
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.

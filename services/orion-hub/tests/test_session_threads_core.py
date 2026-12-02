@@ -557,6 +557,29 @@ def test_first_fit_keeps_age_order_inside_the_prompt():
     assert sel.thread_ids == ["a", "c"] and sel.left_held == ["b"]
 
 
+def test_first_fit_never_starves_a_big_thread_past_the_threads_older_than_it():
+    """Orion, PR #4134 r3 Q5: the PR 4134 thread was left held through six round starts while smaller rounds went
+    ahead. The bound first fit gives: every round starts with the oldest due thread, so a thread waits at most one
+    round per thread OLDER than it. Younger threads only ride in a round's leftover room -- however many arrive,
+    they never push it back. Simulated: 6 older threads, then a big one, then 3 new small threads every round."""
+    budget = 20000
+    big = (_thread("big"), [_turn("m", spec_text="s" * 15000)], [])
+    older = [(_thread(f"o{i}"), [_turn("m", spec_text="s" * 9000)], []) for i in range(6)]
+    queue = older + [big]
+    rounds_before_big = 0
+    for r in range(20):
+        queue += [(_thread(f"y{r}_{i}"), [_turn("reply")], []) for i in range(3)]   # newer, small: arrive behind
+        sel = core.select_for_prompt(queue, budget_chars=budget)
+        if "big" in sel.thread_ids:
+            break
+        rounds_before_big += 1
+        queue = [c for c in queue if c[0]["thread_id"] not in set(sel.thread_ids)]
+    else:
+        raise AssertionError("the big thread was never read")
+    assert rounds_before_big == len(older)   # the worst case IS the bound: one round per older thread
+    assert sel.thread_ids[0] == "big", "it went first once it was the oldest"
+
+
 def test_the_prompt_says_how_much_working_time_there_is():
     prompt = core.roundup_prompt([("t1", "## thread:t1")], work_minutes=60)
     assert "you have about 60 minutes of working time" in prompt and "never posted" in prompt

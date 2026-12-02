@@ -289,6 +289,21 @@ def test_near_verbatim_body_file_is_blocked_by_the_shingle_check(tmp_path: Path)
     "python3 -c \"import urllib.request as u; u.urlopen('https://api.github.com/repos/o/r/issues', b'x')\"",
 ])
 def test_read_only_flag_blocks_every_github_write(command):
+    _assert_read_only_refused(command)
+
+
+@pytest.mark.parametrize("command", [
+    "gh --repo o/r pr comment 1 --body x",   # an unknown leading flag is still checked, never trusted
+    "gh -h pr comment 1 --body x",           # a help flag does not hide the write after it
+    # Known limit, kept: a GET with -f fields reads as a write (gh sends -f as a body unless -X GET; the hook
+    # does not try to tell). Use the query string instead: gh api 'search/issues?q=...'.
+    "gh api -X GET search/issues -f q=repo:o/r",
+])
+def test_read_only_flag_still_refuses_writes_behind_flags(command):
+    _assert_read_only_refused(command)
+
+
+def _assert_read_only_refused(command):
     def no_guard():
         raise AssertionError("a read-only turn's write is refused before the guard loads")
 
@@ -305,6 +320,13 @@ def test_read_only_flag_blocks_every_github_write(command):
     "git log --oneline",
     "gh pr checks 12",
     "gh run view 5 --log",
+    # Orion, PR #4134 r3 Q7: gh's own flags were read as an unknown subcommand and refused.
+    "gh --version",
+    "gh --help",
+    "gh version",
+    # file contents and check runs, both plain GETs
+    "gh api repos/o/r/contents/services/x.py?ref=feat/y --jq .content",
+    "gh api repos/o/r/commits/abc123/check-runs",
     "rg -n api.github.com scripts",
     "git diff origin/main -- scripts/push_helper.sh",
 ])

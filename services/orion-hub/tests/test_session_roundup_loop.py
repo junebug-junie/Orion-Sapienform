@@ -649,6 +649,9 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
         assert w.durable.submits[0]["thread_ids"] == ids[:2] and tick["left_held"] == [ids[2]]
         assert len(w.durable.submits[0]["prompt"]) <= 9300
         assert any("session_roundup_left_held" in r.message and ids[2] in r.message for r in caplog.records)
+        # Arrivals vs taken, and how long the oldest left thread has waited (Orion, PR #4134 r3 Q5).
+        held_line = next(r.message for r in caplog.records if "session_roundup_left_held" in r.message)
+        assert " due=3 taken=2 oldest_wait_min=" in held_line
         assert [(await state(w, t))[0]["status"] for t in ids] == ["reading", "reading", "held"]
         # The round ends: its seat frees, and the waiting thread gets the next round at once.
         w.durable.finish(tick["started"], answer((ids[0], "1. q0?"), (ids[1], "1. q1?")))
@@ -2109,6 +2112,41 @@ def test_a_failed_diff_refresh_is_said_in_the_prompt_not_hidden(mode, monkeypatc
         assert "If a GitHub read (gh) fails" in prompt
         _, turns = await state(w, tid)   # the stored attachment is untouched
         assert not any("Hub could not read" in str(s.get("text")) for t in turns for s in (t.get("meta") or {}).get("spec") or [])
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_short_durable_runs_outages_add_up_to_a_flapping_warning(mode, monkeypatch, caplog):
+    """Orion, PR #4134 r3 Q2: 31 outages of 0-5 min in 3 h on 2026-12-02 never reached the 30-minute
+    session_roundup_durable_down line. Three ended in an hour log session_roundup_durable_flapping (once a
+    bucket), and status() counts them."""
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        caplog.set_level("WARNING", logger=srl.logger.name)
+        for _ in range(srl.DURABLE_FLAP_COUNT):
+            w.durable.down = True
+            await w.loop.tick()
+            w.clock.advance(minutes=3)
+            w.durable.down = False
+            await w.loop.tick()
+            w.clock.advance(minutes=2)
+        flaps = [r.getMessage() for r in caplog.records if "session_roundup_durable_flapping" in r.getMessage()]
+        assert len(flaps) == 1 and flaps[0].startswith(f"session_roundup_durable_flapping outages_1h={srl.DURABLE_FLAP_COUNT} down_min_1h=9")
+        assert not [r for r in caplog.records if "session_roundup_durable_down" in r.getMessage()]
+        status = w.loop.status()
+        assert status["durable_outages_1h"] == srl.DURABLE_FLAP_COUNT and status["durable_down_min_1h"] == 9.0
+        # One more in the same bucket: not logged again.
+        w.durable.down = True
+        await w.loop.tick()
+        w.clock.advance(minutes=1)
+        w.durable.down = False
+        await w.loop.tick()
+        assert len([r for r in caplog.records if "session_roundup_durable_flapping" in r.getMessage()]) == 1
+        # An hour later the old ones have left the window.
+        w.clock.advance(seconds=srl.DURABLE_FLAP_WINDOW_SEC + 60)
+        assert w.loop.status()["durable_outages_1h"] == 0
 
     run(mode, monkeypatch, scenario)
 

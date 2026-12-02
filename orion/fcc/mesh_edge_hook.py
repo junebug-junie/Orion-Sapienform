@@ -44,6 +44,22 @@ _GH_CALL = re.compile(r"(?:^|[\s;&|()`$/])gh\s+([a-z-]+)(?:\s+([a-z-]+))?", re.I
 _GH_READ_VERBS = frozenset({"view", "list", "status", "diff", "checks", "browse", "search", "ls"})
 _GH_READ_GROUPS = frozenset({"auth", "help", "version", "completion", "config", "alias", "search", "browse",
                              "status", "run", "workflow", "cache", "extension", "codespace", "gpg-key", "ssh-key"})
+# gh's own flags in the subcommand place. _GH_CALL reads `gh --version` as a subcommand named "--version", which
+# no list had, so a read-only round-up turn was refused `gh --version` (Orion, PR #4134 r3 Q7). Mapped to the plain
+# subcommand they mean (only when nothing follows them, _gh_group); any other leading flag stays unknown, so it is
+# still checked, never trusted.
+_GH_GLOBAL_FLAGS = {"--version": "version", "--help": "help", "-h": "help"}
+
+
+def _gh_group(m: "re.Match[str]") -> str:
+    """The subcommand of one gh call. A help/version flag counts as its subcommand only when no subcommand follows
+    it (`gh --version`); `gh -h pr comment ...` keeps the raw flag, which no list has, so it is checked."""
+    group, nxt = (m.group(1) or "").lower(), (m.group(2) or "")
+    if group in _GH_GLOBAL_FLAGS and (not nxt or nxt.startswith("-")):
+        return _GH_GLOBAL_FLAGS[group]
+    return group
+
+
 _GH_API_WRITE = re.compile(
     r"(?:-X\s*|--method[\s=]+)(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]", re.IGNORECASE)
 _CURL_GITHUB = re.compile(r"\bcurl\b[^\n]*(?:api\.github\.com|uploads\.github\.com)", re.IGNORECASE)
@@ -63,7 +79,7 @@ def _unfold(command: str) -> str:
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
-        group, verb = (m.group(1) or "").lower(), (m.group(2) or "").lower()
+        group, verb = _gh_group(m), (m.group(2) or "").lower()
         if group == "api":
             tail = cmd[m.end(1):].split("\n", 1)[0]
             if _GH_API_WRITE.search(" " + tail):
@@ -93,7 +109,7 @@ def read_only_violation(command: str) -> bool:
     GitHub's API."""
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
-        group, verb = (m.group(1) or "").lower(), (m.group(2) or "").lower()
+        group, verb = _gh_group(m), (m.group(2) or "").lower()
         if group == "api":
             if _GH_API_WRITE.search(" " + cmd[m.end(1):].split("\n", 1)[0]):
                 return True

@@ -92,6 +92,11 @@ DRAIN_MAX_SEC = 3600.0
 # before a PR's wait began counts nothing), bounded in count.
 DURABLE_OUTAGES_KEEP_SEC = 7 * 86400.0
 DURABLE_OUTAGES_KEEP = 200
+# Short outages add up: DURABLE_FLAP_COUNT or more ended in the last DURABLE_FLAP_WINDOW_SEC log
+# session_roundup_durable_flapping (once a bucket). session_roundup_durable_down needs 30 continuous minutes, so it
+# never fired for 2026-12-02's 31 outages of 0-5 min (Orion, PR #4134 r3 Q2).
+DURABLE_FLAP_WINDOW_SEC = 3600.0
+DURABLE_FLAP_COUNT = 3
 # Only these end the drain. A run that holds no seat right now (waiting_resource, paused, retrying) is still drained
 # until a cancel lands: a run whose cancel failed can be granted a seat later (Orion, PR #4205 r1 Q1). durable-runs
 # reports "cancelled" as soon as it accepts a cancel (it sets the run's control and releases its hold in the same
@@ -775,6 +780,7 @@ class SessionRoundupLoop:
         # (at most DURABLE_OUTAGES_KEEP): the draft gate extends its no-answer wait by every one (pr_draft_gate;
         # Orion, PR #4205 r1 Q4). Hub memory only: a Hub restart forgets them (issue filed for a durable record).
         self._durable_outages: List[Tuple[datetime, datetime]] = []
+        self._durable_flap_warned: Optional[datetime] = None
         self.tz_name = tz_name
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -1068,9 +1074,16 @@ class SessionRoundupLoop:
         due_ids = {c[0]["thread_id"]: c[0].get("pr_number") for c in fresh}
         left = [t for t in await threads_with_status(pool, core.STATUS_HELD) if t["thread_id"] in due_ids]
         if left:
-            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s",
+            # Arrivals vs taken (Orion, PR #4134 r3 Q5): due = threads due this tick, taken = put in a round, and how
+            # long the oldest left one has waited. Every round starts with the oldest due thread (core.select_for_prompt),
+            # so a thread is passed over only by threads that waited longer, plus younger ones that fit in a round's
+            # leftover room; oldest_wait_min shows when that bound is long because the queue is long.
+            left_ids = {t["thread_id"] for t in left}
+            waits = [(now - c[1][0]["created_at"]).total_seconds() / 60 for c in fresh if c[0]["thread_id"] in left_ids]
+            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s due=%s taken=%s oldest_wait_min=%.0f",
                         ",".join(t["thread_id"] for t in left),
-                        ",".join(str(t["pr_number"]) for t in left if t.get("pr_number")) or "-", len(in_flight))
+                        ",".join(str(t["pr_number"]) for t in left if t.get("pr_number")) or "-", len(in_flight),
+                        len(fresh), len(fresh) - len(left), max(waits) if waits else 0.0)
         out = self._tick_result(results, in_flight, {} if results else {"skipped": "nothing_started"})
         out["left_held"] = [t["thread_id"] for t in left]
         return out
@@ -1489,6 +1502,13 @@ class SessionRoundupLoop:
                             (now - self._durable_down_since).total_seconds() / 60)
                 self._durable_outages = [o for o in self._durable_outages + [(self._durable_down_since, now)]
                                          if (now - o[1]).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC][-DURABLE_OUTAGES_KEEP:]
+                count, down_sec = self._durable_flaps(now)
+                bucket = core.bucket_start(now, self.interval_sec)
+                if count >= DURABLE_FLAP_COUNT and self._durable_flap_warned != bucket:
+                    self._durable_flap_warned = bucket
+                    logger.warning("session_roundup_durable_flapping outages_1h=%d down_min_1h=%.0f: durable-runs keeps "
+                                   "dropping out; each outage delays applying finished rounds and starting new ones",
+                                   count, down_sec / 60)
             self._durable_down_since, self._durable_down_warned = None, None
             return
         if self._durable_down_since is None:
@@ -1499,6 +1519,11 @@ class SessionRoundupLoop:
             self._durable_down_warned = bucket
             logger.warning("session_roundup_durable_down since=%s minutes=%.0f: no PR review round starts or "
                            "advances until durable-runs answers", self._durable_down_since.isoformat(), down_sec / 60)
+
+    def _durable_flaps(self, now: datetime) -> Tuple[int, float]:
+        """Outages that ended in the last DURABLE_FLAP_WINDOW_SEC: how many, and their summed seconds down."""
+        recent = [(s, b) for s, b in self._durable_outages if (now - b).total_seconds() <= DURABLE_FLAP_WINDOW_SEC]
+        return len(recent), sum((b - s).total_seconds() for s, b in recent)
 
     def _overdue_sec(self, roundup_id: str) -> Optional[float]:
         """Seconds past the round's deadline plus grace (negative: not yet). None: id not a bucket."""
@@ -1711,6 +1736,8 @@ class SessionRoundupLoop:
                                         if self._durable_outages else None),
                 "durable_outages": [{"since": s.isoformat(), "back": b.isoformat()} for s, b in self._durable_outages
                                     if (now - b).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC],
+                "durable_outages_1h": self._durable_flaps(now)[0],
+                "durable_down_min_1h": round(self._durable_flaps(now)[1] / 60, 1),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

@@ -201,10 +201,17 @@ _VERB_TEXT_FIXED_OPTIONS = frozenset({"policy_dispatch_only", "chat_template_kwa
 
 class DurableRunner:
     _corr_for_admission = staticmethod(_corr_uuid)
-    def __init__(self, settings: Settings, *, bus: OrionBusAsync | None, checkpointer: Any) -> None:
+    def __init__(self, settings: Settings, *, bus: OrionBusAsync | None, checkpointer: Any,
+                 sweep_checkpointer: Any = None) -> None:
         self._settings = settings
         self._bus = bus
         self._checkpointer = checkpointer
+        # The resume sweep's full listing (`unfinished_threads`) runs on its own saver over the same connection
+        # pool. LangGraph's Postgres saver takes ONE asyncio.Lock for every call and `alist` holds it until the
+        # listing ends. Live 2026-12-02: the listing of 84.5k checkpoints ran 3-5 min, every 120 s, and every
+        # `GET /runs/<id>` and checkpoint write waited behind it (Hub's round-up reads timed out at 15 s; a
+        # granted pool hold was not heartbeated within its 90 s and was taken back). None: the shared saver.
+        self._sweep_checkpointer = sweep_checkpointer if sweep_checkpointer is not None else checkpointer
         self._reader: WorldviewReader | None = (
             WorldviewReader(host=settings.graph_host, port=settings.graph_port, graph_name=settings.graph_own)
             if settings.graph_host
@@ -943,7 +950,9 @@ class DurableRunner:
         # (live, 2026-09-07 01:16Z: "Waiting for application startup" forever,
         # zero Postgres activity). Newest checkpoint per thread wins.
         newest: dict[str, tuple[datetime | None, str]] = {}
-        async for cp in self._checkpointer.alist(None):
+        # The sweep's own saver (see __init__): this listing holds only that saver's lock, so status reads and
+        # graph steps on the shared saver go on while it runs.
+        async for cp in self._sweep_checkpointer.alist(None):
             thread_id = str(((cp.config or {}).get("configurable") or {}).get("thread_id") or "")
             if not thread_id or thread_id in newest:
                 continue

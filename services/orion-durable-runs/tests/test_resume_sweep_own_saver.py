@@ -1,0 +1,128 @@
+"""The resume sweep lists checkpoints on its own saver, so a long listing never blocks a status read.
+
+Live 2026-12-02: LangGraph's AsyncPostgresSaver takes one asyncio.Lock per saver for every call and `alist`
+keeps it until the listing ends. The sweep's `alist(None)` over 84.5k checkpoints ran 3-5 min every 120 s, and
+every `GET /runs/<id>` (`aget_state`) waited behind it: Hub's 15 s reads timed out (31 short outages in 3 h),
+and a granted GPU hold was not heartbeated within its 90 s TTL and was taken back three times.
+
+The fake saver below models that lock: `alist` holds it while it yields, `aget_tuple` needs it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import sys
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("langgraph")
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+SERVICE_ROOT = Path(__file__).resolve().parents[1]
+sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
+
+from langgraph.checkpoint.memory import InMemorySaver  # noqa: E402
+
+
+class _LockedSaver(InMemorySaver):
+    """InMemorySaver with the Postgres saver's one-lock-per-saver rule. `gate`: when set, `alist` stops
+    after its first item (still holding the lock) until the gate opens -- a listing that takes minutes."""
+
+    def __init__(self, *, storage_from: "_LockedSaver | None" = None, gate: asyncio.Event | None = None):
+        super().__init__()
+        if storage_from is not None:   # a second saver over the same tables (the same pool, live)
+            self.storage, self.writes, self.blobs = storage_from.storage, storage_from.writes, storage_from.blobs
+        self.lock = asyncio.Lock()
+        self.gate = gate
+        self.listed = 0
+
+    async def alist(self, config, **kwargs):
+        async with self.lock:
+            self.listed += 1
+            async for item in super().alist(config, **kwargs):
+                yield item
+                if self.gate is not None:
+                    await self.gate.wait()
+
+    async def aget_tuple(self, config):
+        async with self.lock:
+            return await super().aget_tuple(config)
+
+
+def _runner(monkeypatch, saver, sweep_saver=None):
+    monkeypatch.setenv("POSTGRES_URI", "postgresql://unused/unused")
+    monkeypatch.setenv("ORION_BUS_ENABLED", "false")
+    import app.settings as settings_mod
+    settings_mod._settings = None
+    from app.runner import DurableRunner
+
+    return DurableRunner(settings_mod.get_settings(), bus=None, checkpointer=saver, sweep_checkpointer=sweep_saver)
+
+
+async def _seed(saver, thread_ids):
+    from langgraph.checkpoint.base import empty_checkpoint
+
+    for tid in thread_ids:
+        cfg = {"configurable": {"thread_id": tid, "checkpoint_ns": ""}}
+        await saver.aput(cfg, empty_checkpoint(), {"source": "input", "step": -1}, {})
+
+
+def test_a_status_read_finishes_while_the_sweep_is_mid_listing(monkeypatch) -> None:
+    async def scenario():
+        main = _LockedSaver()
+        await _seed(main, ["run-a", "run-b"])
+        gate = asyncio.Event()
+        sweep = _LockedSaver(storage_from=main, gate=gate)
+        runner = _runner(monkeypatch, main, sweep)
+        listing = asyncio.create_task(runner.unfinished_threads())
+        for _ in range(50):          # let the sweep take its lock and stop mid-listing
+            await asyncio.sleep(0)
+        assert sweep.lock.locked() and not listing.done()
+        # The status read Hub makes (aget_state -> aget_tuple on the shared saver) does not wait for the sweep.
+        tup = await asyncio.wait_for(main.aget_tuple({"configurable": {"thread_id": "run-a"}}), timeout=1.0)
+        assert tup is not None
+        gate.set()
+        await asyncio.wait_for(listing, timeout=5.0)
+        return main, sweep
+
+    main, sweep = asyncio.run(scenario())
+    assert sweep.listed == 1 and main.listed == 0   # the listing ran on the sweep's saver only
+
+
+def test_on_one_shared_saver_the_same_read_waits_for_the_whole_listing(monkeypatch) -> None:
+    """The live failure, reproduced: with no sweep saver the listing holds the shared lock and the read
+    cannot finish until the listing does. Keeps the test above honest (the fake lock really blocks)."""
+    async def scenario():
+        gate = asyncio.Event()
+        main = _LockedSaver(gate=gate)
+        await _seed(main, ["run-a", "run-b"])
+        runner = _runner(monkeypatch, main)
+        listing = asyncio.create_task(runner.unfinished_threads())
+        for _ in range(50):
+            await asyncio.sleep(0)
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(main.aget_tuple({"configurable": {"thread_id": "run-a"}}), timeout=0.2)
+        gate.set()
+        await asyncio.wait_for(listing, timeout=5.0)
+
+    asyncio.run(scenario())
+
+
+def test_main_builds_a_separate_saver_on_the_same_pool() -> None:
+    pytest.importorskip("langgraph.checkpoint.postgres")
+    from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+    from psycopg_pool import AsyncConnectionPool
+
+    import app.main as main_mod
+
+    async def build():
+        pool = AsyncConnectionPool(conninfo="postgresql://unused/unused", open=False)
+        saver = AsyncPostgresSaver(pool)
+        return saver, main_mod._sweep_saver(saver)
+
+    saver, sweep = asyncio.run(build())
+    assert sweep is not saver and type(sweep) is type(saver)
+    assert sweep.conn is saver.conn            # same pool, same tables
+    assert sweep.lock is not saver.lock        # its own lock: the point of the change
+    assert sweep.serde is saver.serde

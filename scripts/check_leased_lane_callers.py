@@ -65,7 +65,9 @@ _EXCLUDED_DIRS = {"tests", "docs", "graphify-out", "venv", ".venv", "node_module
                   "site-packages"}
 
 # The helper itself and this gate name the paths and the import they look for.
-OWNERS = frozenset({"orion/evals/leased_llm.py", "scripts/check_leased_lane_callers.py"})
+# scripts/check_cortex_routing.py names the same inference paths in its own detector (2026-12-01).
+OWNERS = frozenset({"orion/evals/leased_llm.py", "scripts/check_leased_lane_callers.py",
+                    "scripts/check_cortex_routing.py"})
 
 # A model call: an OpenAI/llama.cpp/Anthropic inference path (with or without the /v1 prefix, in any
 # string or f-string shape), or the OpenAI client's chat call.

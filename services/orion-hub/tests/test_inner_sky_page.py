@@ -16,6 +16,12 @@ def test_drawer_embeds_the_inner_sky_not_the_retired_spark_page():
     assert 'id="stateVisualizerContainer"' in INDEX  # biometrics toggle still swaps this container
 
 
+def test_core_and_module_tags_move_together_past_citetext():
+    """#4090: inner-sky.js calls core.citeText (added in v=3); a cached older core would lack it."""
+    tags = re.findall(r'src="/static/js/(inner-sky(?:-core)?\.js)\?v=(\d+)"', PAGE)
+    assert dict(tags) == {"inner-sky-core.js": "3", "inner-sky.js": "3"}
+
+
 def test_page_links_assets_that_exist_and_the_core_before_the_module():
     srcs = re.findall(r'<script[^>]+src="/static/([^"?]+)', PAGE)
     assert srcs == ["js/inner-sky-core.js", "js/inner-sky.js"]

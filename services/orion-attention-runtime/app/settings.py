@@ -105,6 +105,12 @@ class Settings(BaseSettings):
     channel_goal_proposal: str = Field(
         "orion:memory:goals:proposed", alias="CHANNEL_GOAL_PROPOSAL"
     )
+    # Integration gate (act consequence bets Patch 2, #3953): once per new goal episode the producer reads Orion's
+    # now (GET /temporal-self/now?organ=field_goals) on orion-durable-runs and closes it with its cites
+    # (app/goal_now.py). Empty = no now read (the goal itself is unaffected).
+    attention_durable_runs_url: str = Field(
+        "http://orion-athena-durable-runs:8121", alias="ATTENTION_DURABLE_RUNS_URL"
+    )
     # Health monitor -> orion-notify attention alerts. Edge-triggered (fires only
     # on healthy->unhealthy transitions), not polled-and-spammed.
     attention_frame_stall_multiplier: float = Field(1.5, alias="ATTENTION_FRAME_STALL_MULTIPLIER")

@@ -2584,6 +2584,12 @@ channels:
     # (services/orion-sql-writer/app/field_goal_episode.py; services/orion-sql-db/
     # manual_migration_field_goal_episode_v1.sql). Before this the producer's
     # log line was the only record of a goal.
+    #
+    # 2026-12-01 (act consequence bets Patch 2, #3953): optional failure_discount (0..0.8), stamped only when a
+    # target's goal episodes keep failing (orion/attention/field_attention/goal_verdict.py); the key is omitted
+    # when there is none. Consumer-first: the readers below must run the new schema before the producer deploys
+    # (extra="forbid"). goal_context ignores it while GOAL_FAILURE_DISCOUNT_SHADOW is on. priority is unchanged.
+    # Optional failure_discount_held_s: set only when the discount is a held value (the store read is failing).
     producer_services: ["orion-attention-runtime"]
     # orion-spark-concept-induction and orion-world-pulse added 2026-07-30 (SSP §6
     # Objective 6): both now run orion.autonomy.goal_state_listener so

@@ -1435,6 +1435,8 @@ async def _execute_unified_turn_body(
         retrieval_query=stance_retrieval_query,
         # Integration patch 7d: the stance's arc cites are filed under this turn's organ.
         turn_workflow=turn_workflow_label(payload, reading_only=reading_only, utterance_origin=utterance_origin),
+        # Only an explicit False turns it off (a session round-up, set by Hub's _generate, issue #4131).
+        background_metacog=payload.get("background_metacog", True) is not False,
     )
     await _deliver_cockpit_frames(
         [

@@ -259,6 +259,10 @@ Prime's act gate (`services/orion-mind/app/prime_loop.py:70,283`) and the self-s
   faculty). The gated grade keeps using old-key bets until the new key has n >= 30 graded bets, then cuts
   over. This replaces #3953's hand-written `series_break` row: same guarantee (acceptance 3b), no new row
   type, no deploy-time timestamp to drift.
+- **Built in Patch C (2026-12-01), one guard added.** It is a switch only when no older key opened a bet
+  after the newest key's first bet. Live, `act.hub.retro_commentary.say` opens `juniper_replied` (lines to
+  Juniper) and `artifact_produced` (lines to a guest) side by side; a cut-over there would have dropped
+  every Juniper line after 30 guest lines. Concurrent keys blend as before (#4098).
 
 ## Files likely to touch
 

@@ -34,8 +34,9 @@ def answers(*texts):
     return ask, seen
 
 
-def vote(relation, conf=0.9, same="yes", reason="r", kind="lasting_state", changed="yes", referent="yes"):
+def vote(relation, conf=0.9, same="yes", reason="r", kind="lasting_state", changed="yes", referent="yes", agrees="no"):
     return json.dumps({"a_kind": kind, "b_says_a_wrong_or_changed": changed, "same_referent": referent,
+                       "b_agrees_with_a": agrees,
                        "same_attribute": same, "relation": relation, "confidence": conf, "reason": reason})
 
 
@@ -304,14 +305,20 @@ def test_a_checkpoint_from_before_the_rule_applies_nothing():
 
 
 class _GateConn:
-    def __init__(self, row=None, exc=None):
-        self.row, self.exc = row, exc
+    def __init__(self, row=None, exc=None, other_config=None):
+        self.row, self.exc, self.other_config = row, exc, other_config
 
     async def execute(self, sql, params):
         if self.exc:
             raise self.exc
-        assert "memory_supersede_eval_run" in sql and params == (s.CHECK_VERSION, s.VOTES, s.EVAL_ROUTE)
-        row = self.row
+        if sql == s.EVAL_GATE_ANY_CONFIG_SQL:
+            assert params == (s.CHECK_VERSION, s.VOTES, s.EVAL_ROUTE)
+            row = self.other_config
+        else:
+            assert "memory_supersede_eval_run" in sql and params == (s.CHECK_VERSION, s.VOTES, s.EVAL_ROUTE,
+                                                                      str(s.CHECK_MAX_TOKENS))
+            assert "summary->>'max_tokens'" in sql
+            row = self.row
 
         class Cur:
             description = None
@@ -319,6 +326,20 @@ class _GateConn:
             async def fetchone(self):
                 return row
         return Cur()
+
+
+def test_the_apply_switch_off_proposes_but_holds():
+    """#4101/#4147: an open eval gate still applies nothing while the apply-only switch is off."""
+    ask, _ = answers(*COR3)
+    plan = asyncio.run(s.plan_for_new_rows([NEW], corpus(OLD), ask, dense=_dense({"old": 0.75}), apply_gate=OPEN,
+                                           apply_switch=(False, "MEMORY_SUPERSEDE_APPLY")))
+    assert plan["apply"] == "refused" and plan["links"] == [] and plan["held_links"]
+    assert plan["refused_because"] == ["apply_switch_off:MEMORY_SUPERSEDE_APPLY"]
+    assert s.links_to_apply(plan) == []
+    ask, _ = answers(*COR3)
+    on = asyncio.run(s.plan_for_new_rows([NEW], corpus(OLD), ask, dense=_dense({"old": 0.75}), apply_gate=OPEN,
+                                         apply_switch=(True, "MEMORY_SUPERSEDE_APPLY")))
+    assert on["apply"] == "on" and on["links"]
 
 
 def test_eval_gate_open_only_on_a_passing_run_for_this_check_version():
@@ -329,6 +350,8 @@ def test_eval_gate_open_only_on_a_passing_run_for_this_check_version():
     assert run(s.eval_gate(_GateConn({"passed": True, "finished_at": stale}))) == (False, "eval_stale")
     assert run(s.eval_gate(_GateConn({"passed": False}))) == (False, "eval_failed")
     assert run(s.eval_gate(_GateConn(None))) == (False, "eval_missing")
+    # A run exists for this version, but at another answer limit (or from before the limit was stored).
+    assert run(s.eval_gate(_GateConn(None, other_config={"found": 1}))) == (False, "eval_config_mismatch")
     assert run(s.eval_gate(_GateConn(exc=RuntimeError("relation does not exist")))) == (
         False, "eval_unreadable:RuntimeError")
 
@@ -613,3 +636,44 @@ def test_record_run_counts_apply_outcomes_from_per_pair_decisions():
     asyncio.run(s.record_run(Conn(), run_id="pass_apply:y", source="pass_apply", plan=plan, applied=[{}, {}]))
     counts = Conn.params[9].obj
     assert counts["outcomes"] == {"applied": 2, "undone_never_reapplied": 1} and "abstained" not in counts
+
+
+# --- issue #3833: B must disagree with A's own claim ----------------------------------------
+
+def test_a_correction_that_agrees_with_a_never_acts():
+    # B corrects some other wrong claim and restates A's value: not a correction of A.
+    assert not s.parse_vote(vote("correction", agrees="yes")).acting
+    assert s.parse_vote(vote("correction", agrees="no")).acting
+
+
+def test_a_vote_without_the_agree_field_never_acts():
+    missing = json.loads(vote("correction"))
+    del missing["b_agrees_with_a"]
+    v = s.parse_vote(json.dumps(missing))
+    assert v.error is None and v.b_agrees is None and not v.acting
+    assert not s.parse_vote(vote("update", agrees="unsure")).acting
+
+
+def test_prompt_asks_whether_b_agrees_with_a_claim():
+    p = s.build_classify_prompt(OLD, NEW)
+    assert '"b_agrees_with_a"' in p and '"a_claim"' in p
+    assert s.CHECK_VERSION == "supersede_classify.v3.6"
+    assert s.parse_vote(vote("correction", agrees="yes")).audit()["b_agrees"] is True
+
+
+def test_acting_votes_keep_the_compared_claim_and_others_do_not():
+    raw = json.loads(vote("correction"))
+    raw.update({"a_claim": "  pet is a   cat ", "b_on_a_claim": "pet is a dog"})
+    a = s.parse_vote(json.dumps(raw)).audit()
+    assert a["a_claim"] == "pet is a cat" and a["b_on_a_claim"] == "pet is a dog"
+    raw.update({"relation": "compatible"})
+    assert "a_claim" not in s.parse_vote(json.dumps(raw)).audit()
+    raw.update({"relation": "update", "a_claim": "x" * 500})
+    assert len(s.parse_vote(json.dumps(raw)).audit()["a_claim"]) == 120
+
+
+def test_plan_carries_its_start_time_for_the_audit_row():
+    import asyncio
+    from datetime import datetime
+    plan = asyncio.run(s.plan_for_new_rows([NEW], corpus(OLD, NEW), ask=None))  # dense off: no model call
+    assert datetime.fromisoformat(plan["started_at"]).tzinfo is not None

@@ -1556,7 +1556,8 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
         notes=(
             "Self-monitor organ (rung 6) patch 2, docs/superpowers/specs/2026-10-20-self-monitor-organ-"
             "design.md. Inputs: grammar_acts, prediction_turn_self_bet, prediction_action_bet, "
-            "prediction_forecast (champion), vision_percept_expectation (orion/self_monitor/collect.py). "
+            "prediction_forecast (champion), vision_percept_expectation, orion_ask, prediction_bill_forecast, "
+            "prediction_reachable_forecast (orion/self_monitor/collect.py). "
             "NOT independent of those sources' own graders: forecast coverage is prediction_forecast."
             "in_80, act outcomes are grammar_acts' own; the organ re-reads them per faculty, it adds "
             "no sensor. Transport: Redis orion:self_monitor:latest + GET /self_monitor/state; history: "

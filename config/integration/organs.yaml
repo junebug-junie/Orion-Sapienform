@@ -61,9 +61,16 @@ organs:
     # dream_day (the day dream, 2026-11-18): one experience per night's dream_day row; experience only, no
     # magnitude yet (salience NULL). The dream.day run reads the now (app/dream_day_store.py: GET
     # /temporal-self/now?organ=dream at gather, its experience: cites to /temporal-self/now/use at persist).
-    # The sleep cycle (dream.cycle) and dream.carry still do not read it: the cycle's replay picks keyed
-    # candidates by code with no model step that could cite, and a carry run's first text hop would need the
-    # shown id carried across its steps (#3972).
+    # dream.carry reads it too (#3972, DREAM_CARRY_NOW_ENABLED): app/dream_carry_graph.py reads the now once
+    # before the opening text hop through this same module's read_now (reader_run_ref dream_carry:<run_id>, an
+    # explicit since= of the later of 24 h ago and the dream organ's newest closed read (a carry's or the day dream's), so it never moves the dream cursor
+    # dream.day reads from and carries do not repeat each other's items), carries now_shown_id in
+    # the run's checkpoint, shows the items to hop 0 (orion-dream app/carry.py first_text_prompt), and at finish
+    # posts hop 0's cites (possibly none) with record_cites, closing the read.
+    # The sleep cycle (dream.cycle) stays a non-reader by design: its replay (orion-dream app/replay.py, cycle.py)
+    # selects keyed candidates by code and no model step chooses what to dream about, so a cite would be fake.
+    # Reading the now there means making the now a replay source: a design change to replay selection, not a
+    # read-back.
     temporal_sources: [dream_cycle, dream_hypothesis, dream_day]
     salience_magnitude:
       dream_cycle: dream_hypothesis_count

@@ -39,7 +39,10 @@ Pipeline, once per chat turn (PCR continuity phase):
    (``evals/run_lived_memory_replay_eval.py``).
 6. **Rank** (Generative Agents, Park et al. 2023): ``score = logit + W_RECENCY * recency +
    W_IMPORTANCE * importance + W_CORRECTION * is_correction`` (logit units). Fit dominates;
-   recency and importance only order memories that already fit.
+   recency and importance only order memories that already fit. On a present-tense message (any
+   time it names reaches today, and the part that asks is not in the past tense) an ended row never
+   sits above a current row on the same referent (``ended_yield``, issue #3968; the trace keeps
+   ``present_tense`` and the ids it moved).
 7. **Re-check and render.** The chosen ids are re-read from Postgres with the serving gate
    (a correction written since the snapshot removes what it corrects), then rendered one line
    each with kind, record id and date.
@@ -91,9 +94,9 @@ from orion.memory.lived_memory import (
 
 from .lived_entities import EntityIndex, load_entities
 from .lived_links import SEED_DOCS, ReferentGraph, load_graph
-from .lived_rewrite import PAST_SELF, RECALL_VERB, SPEAKER, Rewriter, asks_about_past, fetch_context
+from .lived_rewrite import _QUESTION, PAST_SELF, RECALL_VERB, SPEAKER, Rewriter, asks_about_past, fetch_context
 from .lived_rewrite import QUERY_MAX_CHARS as REWRITE_QUERY_MAX_CHARS
-from .lived_time import DEFAULT_TZ, WINDOW_PAD, TimeWindow, local_zone, parse_time_window
+from .lived_time import DEFAULT_TZ, WINDOW_PAD, TimeWindow, ends_before_today, local_zone, parse_time_window
 
 logger = logging.getLogger("orion-recall.lived_memory")
 
@@ -329,12 +332,106 @@ def render_line(rec: LivedRecord, tz: str = DEFAULT_TZ) -> str:
     return f"- ({label} · {rec.doc_id} · {when}) {text}"
 
 
+def _ended(rec: LivedRecord, now: datetime) -> bool:
+    """The state the row describes had ended before ``now`` (a replay's ``now`` is its as-of time;
+    the same boundary as the post-recheck replay rule, which keeps a row with ended_at >= as_of current)."""
+    return rec.ended_at is not None and rec.ended_at < now
+
+
+# Issue #3968: a past-tense auxiliary in the part of the message that asks ("where did Biscuit
+# stay?", "how was the trip?") means the question is not about the present, whoever its subject.
+# Closed-class words only.
+_PAST_AUX = re.compile(r"\b(?:did|was|were|had)(?:n['’]?t)?\b", re.I)
+# A clause break inside a sentence: a comma, semicolon, colon or dash.
+_CLAUSE_BREAK = re.compile(r"\s*(?:[,;:]|\s[-–—]+\s|[–—])\s*")
+# A question clause starts with a question word, or (a yes/no question) with an auxiliary.
+_WH_START = re.compile(r"(?:who|whom|whose|what|when|where|why|how|which)\b", re.I)
+_AUX_START = re.compile(
+    r"(?:is|are|am|isn['’]?t|aren['’]?t|do|does|don['’]?t|did|didn['’]?t|can|could|will|would|should|"
+    r"has|have|had|was|were|wasn['’]?t|weren['’]?t)\b", re.I)
+# A later clause that starts with a relative word describes something the question named ("where is
+# Biscuit, who was at the sitter?"); it does not ask. "where"/"when" followed by an auxiliary asks again
+# ("where did she stay, where is she now?").
+_RELATIVE_START = re.compile(r"(?:(?:who|whom|whose|which|that)\b|(?:where|when)\b(?!\s*" + _AUX_START.pattern + "))",
+                             re.I)
+
+
+def asking_part(message: str) -> str:
+    """The words that ask: each question sentence (ending in "?") from its first clause that starts
+    with a question word, else from its last clause that starts with an auxiliary. "I was thinking -
+    where is Biscuit now?" asks "where is Biscuit now?"; "Was thinking, is she home?" asks "is she
+    home?"; "where did she stay, where is she now?" asks both, so it is not present tense. A later
+    clause that starts with a relative word ("where is Biscuit, who was at the sitter?") describes,
+    so it is left out. A message with no "?" is all asking part."""
+    t = str(message or "")
+    questions = _QUESTION.findall(t)
+    if not questions:
+        return t
+    parts = []
+    for q in questions:
+        clauses = [c for c in _CLAUSE_BREAK.split(q.strip()) if c]
+        wh = [i for i, c in enumerate(clauses) if _WH_START.match(c)]
+        aux = [i for i, c in enumerate(clauses) if _AUX_START.match(c)]
+        start = wh[0] if wh else (aux[-1] if aux else 0)
+        if wh and _RELATIVE_START.match(clauses[wh[0]]) and any(i < wh[0] for i in aux):
+            start = max(i for i in aux if i < wh[0])  # "is Biscuit home, which was ...": the yes/no clause asks
+        parts.append(" ".join([clauses[start]] + [c for c in clauses[start + 1:] if not _RELATIVE_START.match(c)]))
+    return " ".join(parts)
+
+
+def asks_present(message: str, window: TimeWindow | None, now: datetime, tz: str = DEFAULT_TZ) -> bool:
+    """A present-tense question: ended rows yield to current ones (#3968). True when the time window
+    recall serves (``window``, read from the whole message) reaches today ("today", "this week"; a
+    window that ended before today is the past) and neither the message's recall ask nor its asking
+    part is in the past tense. The window is the same one the window rules use, so a past window
+    ("she was ill yesterday, how is she now?") never meets the yield: the window rules order that
+    turn, and the yield stays off rather than run on a pool those rules already cut."""
+    if window is not None and ends_before_today(window, now, tz):
+        return False
+    return not asks_about_past(message) and not _PAST_AUX.search(asking_part(message))
+
+
+def ended_yield(kept: Sequence[Scored], *, now: datetime,
+                refs_of: Callable[[str], Iterable[str]], moved: List[str] | None = None) -> List[Scored]:
+    """Issue #3968: on a present-tense question, an ended row ("away till Friday", now past) never
+    sits above a current row that shares one of its referents (the same trip, place or person). For
+    "where is she now?" the current row is the answer and the ended one is history; both may still
+    be served, the ended one after. An ended row that shares no referent with a current row that
+    fit keeps its place: it may be the only memory of that thing. ``moved`` (when given) gets the
+    doc ids of the ended rows this put lower (the recall trace keeps them)."""
+    current = [(s, set(refs_of(s.rec.doc_id))) for s in kept
+               if not _ended(s.rec, now) and s.rec.invalid_at is None]
+    capped: Dict[int, float] = {}
+    for s in kept:
+        if not _ended(s.rec, now):
+            continue
+        refs = set(refs_of(s.rec.doc_id))
+        rivals = [c.score for c, crefs in current if refs & crefs]
+        if refs and rivals:
+            capped[id(s)] = min(s.score, min(rivals))
+    if not capped:
+        return list(kept)
+    # Ties go to the current row: the ended one sorts after every current rival it shares a referent with.
+    out = sorted(kept, key=lambda s: (-capped.get(id(s), s.score), id(s) in capped, s.rec.doc_id))
+    if moved is not None:
+        before = {id(s): i for i, s in enumerate(kept)}
+        moved.extend(s.rec.doc_id for i, s in enumerate(out)
+                     if id(s) in capped and i > before[id(s)] and s.rec.doc_id not in moved)
+    return out
+
+
 def rank(candidates: Sequence[tuple[LivedRecord, float]], *, min_fit: float, max_lines: int,
-         now: datetime, in_window: Callable[[LivedRecord], bool] | None = None) -> List[Scored]:
+         now: datetime, in_window: Callable[[LivedRecord], bool] | None = None,
+         present: bool = False, refs_of: Callable[[str], Iterable[str]] | None = None,
+         moved: List[str] | None = None) -> List[Scored]:
     """(record, rerank logit) -> the records that clear the bar, best first, at most max_lines.
 
     ``in_window`` (issue #3674): records from the time the message names get ``W_WINDOW``, and when
-    any of them clears the bar, at most ``OUT_OF_WINDOW_LINES`` records from outside it are kept."""
+    any of them clears the bar, at most ``OUT_OF_WINDOW_LINES`` records from outside it are kept.
+
+    ``present`` (issue #3968): the message names no time and does not ask about the past; with
+    ``refs_of`` (doc id -> referent keys), ended rows yield to current rows on the same referent
+    (``ended_yield``) before the cut to ``max_lines``."""
     kept: List[Scored] = []
     for rec, logit in candidates:
         if not math.isfinite(float(logit)):
@@ -357,6 +454,8 @@ def rank(candidates: Sequence[tuple[LivedRecord, float]], *, min_fit: float, max
                 outside += 1
             capped.append(s)
         kept = capped
+    if present and refs_of is not None:
+        kept = ended_yield(kept, now=now, refs_of=refs_of, moved=moved)
     return kept[: max(0, int(max_lines))]
 
 
@@ -453,10 +552,15 @@ def rrf(lists: Sequence[Sequence[tuple[str, float]]], k: float = RRF_K) -> Dict[
 
 
 def lexical_fallback(recs: Sequence[LivedRecord], lexical_scores: Dict[str, float], query_tokens: set[str],
-                     names: set[str], *, max_lines: int) -> List[Scored]:
+                     names: set[str], *, max_lines: int, now: datetime | None = None,
+                     refs_of: Callable[[str], Iterable[str]] | None = None,
+                     moved: List[str] | None = None) -> List[Scored]:
     """Exact-word ranking when the reranker cannot score (issue #3573). Only records the
     exact-word search found, and only when they share at least two content words with the
-    turn or a name: one shared common word is too weak to stand in for a fit score."""
+    turn or a name: one shared common word is too weak to stand in for a fit score.
+
+    ``refs_of`` with ``now`` (a present-tense turn, #3968): ended rows yield to current rows on
+    the same referent before the cut, as in ``rank``."""
     kept: List[Scored] = []
     for rec in recs:
         s = lexical_scores.get(rec.doc_id)
@@ -467,6 +571,8 @@ def lexical_fallback(recs: Sequence[LivedRecord], lexical_scores: Dict[str, floa
             continue
         kept.append(Scored(rec=rec, fit=0.0, score=float(s), lexical=float(s), degraded=True))
     kept.sort(key=lambda x: (-x.score, x.rec.doc_id))
+    if refs_of is not None and now is not None:
+        kept = ended_yield(kept, now=now, refs_of=refs_of, moved=moved)
     return kept[: max(0, min(int(max_lines), DEGRADED_MAX_LINES))]
 
 
@@ -539,6 +645,24 @@ class LivedMemoryRecall:
                   and (self._graph_task is None or self._graph_task.done())):
                 self._graph_task = asyncio.ensure_future(self._load_graph())
         return self._snapshot
+
+    def _present_yield(self, debug: Dict[str, Any], query: str, window: TimeWindow | None,
+                       now: datetime) -> tuple[Callable[[str], Iterable[str]] | None, List[str]]:
+        """Issue #3968: whether this turn is present-tense, and if so the referent lookup the ended-row
+        yield needs. Writes the trace: ``present_tense``, and on a present-tense turn ``ended_yield``
+        with the graph state ("missing": no referent graph, so the rule could not run; "empty";
+        "loaded") and the ids it moved down. The lookup is None when the yield does not run."""
+        present = asks_present(query, window, now, self.cfg.timezone)
+        debug["present_tense"] = present
+        moved: List[str] = []
+        if not present:
+            return None, moved
+        graph = self._graph
+        state = "missing" if graph is None else ("empty" if not len(graph) else "loaded")
+        debug["ended_yield"] = {"graph": state, "moved": moved}
+        if graph is None:
+            return None, moved
+        return (lambda d: graph.refs_of.get(d, ())), moved
 
     async def _load_graph(self) -> None:
         try:
@@ -985,12 +1109,15 @@ class LivedMemoryRecall:
             elif stopped:
                 out.debug["rerank_partial"] = {"scored": len(scored_idx), "of": len(docs), "reason": stopped}
 
+            # Issue #3968: on a present-tense turn, ended rows yield to current rows on one referent.
+            refs_of, moved = self._present_yield(out.debug, query, window, ref_now)
             if scored_idx:
                 # Unscored candidates (a partial rerank) are left out, like link neighbours below:
                 # nothing reaches the prompt without a fit score unless the whole rerank failed.
                 out.reranked = [(recs[i], float(logits[i])) for i in scored_idx]
                 chosen = rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=self.cfg.max_lines,
-                              now=ref_now, in_window=in_window)
+                              now=ref_now, in_window=in_window, present=refs_of is not None, refs_of=refs_of,
+                              moved=moved)
                 out.debug["reranked"] = [
                     {"id": r.doc_id, "fit": round(sigmoid(l), 4), "dense": round(dense_best.get(r.doc_id, 0.0), 4),
                      "lexical": round(lexical_best.get(r.doc_id, 0.0), 3), "link": r.doc_id in link_ids}
@@ -1003,11 +1130,13 @@ class LivedMemoryRecall:
                     degraded.append("rerank_partial")
                     chosen = lexical_fallback([recs[i] for i, x in enumerate(logits)
                                                if x is None and recs[i].doc_id not in link_ids],
-                                              lexical_best, all_tokens, names, max_lines=self.cfg.max_lines)
+                                              lexical_best, all_tokens, names, max_lines=self.cfg.max_lines,
+                                              now=ref_now, refs_of=refs_of, moved=moved)
             else:
                 # Never inject a link neighbour without a rerank: exact-word hits only.
                 chosen = lexical_fallback([r for r in recs if r.doc_id not in link_ids], lexical_best,
-                                          all_tokens, names, max_lines=self.cfg.max_lines)
+                                          all_tokens, names, max_lines=self.cfg.max_lines,
+                                          now=ref_now, refs_of=refs_of, moved=moved)
             finish_backend()
             if not chosen:
                 return out
@@ -1018,6 +1147,10 @@ class LivedMemoryRecall:
                     s.rec = replace(s.rec, ended_at=None)  # a replay: it had not ended yet then
                 s.dense, s.lexical = dense_best.get(s.rec.doc_id), lexical_best.get(s.rec.doc_id)
                 s.link = s.rec.doc_id in link_ids
+            if refs_of is not None:
+                # The recheck may have learned a row ended since the snapshot (#3968): yield again.
+                # Ordering only: a row whose end passed within SNAPSHOT_TTL_SEC keeps its slot.
+                chosen = ended_yield(chosen, now=ref_now, refs_of=refs_of, moved=moved)
             out.chosen = chosen
             out.lines = [render_line(s.rec, self.cfg.timezone) for s in chosen]
             return out
@@ -1141,15 +1274,20 @@ class LivedMemoryRecall:
         lexical_best = dict(self.lexical(query))
         out.lexical_hits = len(lexical_best)
         recs = [self._by_doc[d] for d in lexical_best if d in self._by_doc]
+        now = self._clock()
+        window = parse_time_window(query, now, self.cfg.timezone) if self.cfg.time_window else None
+        refs_of, moved = self._present_yield(out.debug, query, window, now)  # #3968, as in recall()
         chosen = lexical_fallback(recs, lexical_best, qtoks,
                                   name_tokens(query, self._names) | self.entity_name_tokens(query),
-                                  max_lines=self.cfg.max_lines)
+                                  max_lines=self.cfg.max_lines, now=now, refs_of=refs_of, moved=moved)
         if chosen:
             try:
                 chosen = await asyncio.wait_for(self._recheck(chosen, out, timings), timeout=timeout_sec)
             except Exception as exc:  # noqa: BLE001 -- unverified rows are never served
                 out.debug["recheck_error"] = type(exc).__name__
                 chosen = []
+            if refs_of is not None:  # a row found ended at the re-check yields too, as in recall()
+                chosen = ended_yield(chosen, now=now, refs_of=refs_of, moved=moved)
         out.chosen = chosen
         out.lines = [render_line(s.rec) for s in chosen]
         timings["total"] = int((time.perf_counter() - started) * 1000)
@@ -1170,7 +1308,14 @@ class LivedMemoryRecall:
         more_strong: List[Scored] = []  # above the bar, past the chat turn's line cap
         pool: List[Scored] = []
         if out.reranked:
-            above = rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=max_hits, now=self._clock())
+            # Same ended-row yield as the strong hits recall() chose (#3968), so both lists agree.
+            # Only when recall() itself ran the yield with a loaded graph.
+            ey = out.debug.get("ended_yield") or {}
+            g = self._graph if ey.get("graph") == "loaded" else None
+            # Its moves join the same trace list (lived_trace.ended_yield.moved) as recall()'s (r3 Q3).
+            above = rank(out.reranked, min_fit=self.cfg.min_fit, max_lines=max_hits, now=self._clock(),
+                         present=g is not None, refs_of=(lambda d: g.refs_of.get(d, ())) if g is not None else None,
+                         moved=ey.get("moved") if g is not None else None)
             more_strong = [s for s in above if s.rec.doc_id not in taken]
             taken |= {s.rec.doc_id for s in above}
             for rec, logit in sorted(out.reranked, key=lambda x: (-x[1], x[0].doc_id)):
@@ -1298,6 +1443,12 @@ def trace_of(debug: Dict[str, Any] | None) -> Dict[str, Any]:
         out["recheck_dropped"] = [str(x) for x in d["recheck_dropped"]][:TRACE_MAX_IDS]
     if d.get("rerank_partial"):  # #3662: the deadline stopped the rerank after some chunks
         out["rerank_partial"] = dict(d["rerank_partial"])
+    if "present_tense" in d:  # #3968: whether the ended-row yield applied to this turn
+        out["present_tense"] = bool(d["present_tense"])
+    if d.get("ended_yield"):  # graph state ("missing" = the rule could not run) and the ids moved down
+        ey = dict(d["ended_yield"])
+        out["ended_yield"] = {"graph": str(ey.get("graph")),
+                              "moved": list(dict.fromkeys(str(x) for x in ey.get("moved") or []))[:TRACE_MAX_IDS]}
     if d.get("window"):  # #3674: the time window recall read (local dates and shape, no message words)
         out["window"] = {k: v for k, v in dict(d["window"]).items()
                          if k in ("start", "end", "kind", "past_state", "in_window", "as_of_rows",

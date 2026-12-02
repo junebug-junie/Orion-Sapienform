@@ -22,10 +22,12 @@ from __future__ import annotations
 from typing import Literal
 from uuid import NAMESPACE_URL, uuid5
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_serializer, model_validator
 
+from orion.schemas.dream_day import DreamDayNowItemV1
 from orion.schemas.gpu_pool import GpuLeaseRefV1
 from orion.schemas.telemetry.dream import DreamSleepDigestV1
+from orion.schemas.temporal_self import NOW_MAX_CITES
 
 DREAM_CARRY_WORKFLOW = "dream.carry"
 DREAM_CARRY_STEP_CHANNEL = "orion:dream:carry:step:request"
@@ -37,6 +39,9 @@ DREAM_CARRY_LLM_ROUTE = "metacog_background"
 # (orion-thought visual_chain.select_context_slot). English runs ~1.3-1.5 CLIP tokens
 # per word once punctuation and word pieces count, so 45 words stays inside it.
 IMAGE_PROMPT_MAX_WORDS = 45
+
+# The most now items one opening hop is shown (GET /temporal-self/now returns at most 12).
+NOW_MAX_ITEMS = 12
 
 HopKind = Literal["text", "image"]
 DreamCarryStep = Literal["text", "finish"]
@@ -118,6 +123,11 @@ class DreamCarryStepRequestV1(BaseModel):
     gpu_lease: GpuLeaseRefV1 | None = None
     # finish only: why the carry stopped short (None when every hop was made).
     stopped_reason: str | None = None
+    # text hop 0 only (#3972): Orion's now, as durable-runs read it at the run's start
+    # (GET /temporal-self/now?organ=dream). The opening hop is shown these and may cite them.
+    # Left out of the dump when empty, so a request without a now is byte-identical to the
+    # pre-#3972 shape (an older orion-dream, extra="forbid", still accepts it).
+    now: list[DreamDayNowItemV1] = Field(default_factory=list, max_length=NOW_MAX_ITEMS)
 
     @model_validator(mode="after")
     def step_shape(self):
@@ -128,7 +138,16 @@ class DreamCarryStepRequestV1(BaseModel):
                 raise ValueError("a text step runs under the run's LLM hold")
         elif self.gpu_lease is not None:
             raise ValueError("only a text step carries the hold")
+        if self.now and not (self.step == "text" and self.hop_index == 0):
+            raise ValueError("only the opening text hop (hop 0) is shown the now")
         return self
+
+    @model_serializer(mode="wrap")
+    def _drop_empty_now(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("now"):
+            data.pop("now", None)
+        return data
 
 
 class DreamCarryStepResultV1(BaseModel):
@@ -146,6 +165,16 @@ class DreamCarryStepResultV1(BaseModel):
     dream_id: str | None = None
     elapsed_sec: float | None = Field(default=None, ge=0)
     retry_after_sec: float | None = Field(default=None, ge=0)
+    # text hop 0 done (#3972): the now event ids the opening hop cited, already kept to ids it was
+    # shown. Left out of the dump when empty (same compatibility rule as the request's `now`).
+    now_cites: list[str] = Field(default_factory=list, max_length=NOW_MAX_CITES)
+
+    @model_serializer(mode="wrap")
+    def _drop_empty_cites(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and not data.get("now_cites"):
+            data.pop("now_cites", None)
+        return data
 
     @model_validator(mode="after")
     def result_shape(self):

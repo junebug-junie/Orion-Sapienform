@@ -160,3 +160,31 @@ async def test_publish_metacog_trigger_builds_envelope(monkeypatch: pytest.Monke
     assert "metacog" in channel
     assert env.kind == "orion.metacog.trigger.v1"
     assert env.payload["trigger_kind"] == "llm_surface_instability"
+
+
+def test_background_metacog_off_never_publishes_a_metacog_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Issue #4131: the trigger runs on route metacog -> role fast (circe gpu3); round-ups never use gpu3.
+    # The producer says so with background_metacog=False; the session id no longer decides it.
+    from app.llm_context import MindLLMRequestContext
+    from app.phase_telemetry import MindPhaseTelemetry
+    from app.settings import settings
+    from app import uncertainty_metacog
+
+    monkeypatch.setattr(settings, "MIND_LLM_UNCERTAINTY_METACOG_ENABLED", True)
+    calls: list[str] = []
+    monkeypatch.setattr(uncertainty_metacog, "_run_blocking", lambda *_a, **_k: calls.append("published"))
+    telemetry = MindPhaseTelemetry(phase_name="semantic_synthesis", route="quick", status="ok",
+                                   llm_uncertainty=_unc(unstable_span_count=1))
+
+    def ctx(**kw):
+        return MindLLMRequestContext(correlation_id="c", mind_run_id="m", phase_name="semantic_synthesis", **kw)
+
+    uncertainty_metacog.maybe_publish_llm_surface_instability_trigger(
+        telemetry, context=ctx(session_id="orion_curiosity", background_metacog=False))
+    assert calls == []
+    # A round-up-looking session id with the default flag publishes: the flag alone decides.
+    uncertainty_metacog.maybe_publish_llm_surface_instability_trigger(
+        telemetry, context=ctx(session_id="orion_session-roundup-20261201T1615"))
+    uncertainty_metacog.maybe_publish_llm_surface_instability_trigger(
+        telemetry, context=ctx(session_id="orion_curiosity", background_metacog=True))
+    assert calls == ["published", "published"]

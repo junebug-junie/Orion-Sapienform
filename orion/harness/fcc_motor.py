@@ -744,9 +744,12 @@ def _maybe_render_mcp_config(
     reading_binding=None,
     reading_only=False,
     warm_binding_files: Optional[Tuple[Path, Path]] = None,
+    github_read_only: bool = False,
 ) -> Optional[Path]:
     """``warm_binding_files`` = (reading, introspect) files a warm slot rewrites per
-    turn; the reading/introspect servers then follow whichever turn is bound."""
+    turn; the reading/introspect servers then follow whichever turn is bound.
+    ``github_read_only`` (session round-up turns): the GitHub MCP server runs read-only whatever
+    ~/.fcc/.env says, so no GitHub write goes around the Bash hook."""
     from orion.fcc.mcp_config import render_mcp_config
     from orion.introspect.binding import introspect_binding_for_turn, introspect_enabled, outward_tools_attached
 
@@ -755,6 +758,8 @@ def _maybe_render_mcp_config(
     if not _env_truthy("HARNESS_FCC_MCP_ENABLED"):
         return None
     env = load_fcc_env(expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env")))
+    if github_read_only:
+        env = {**env, "GITHUB_READ_ONLY": "1"}
     include_aitown = _env_truthy("HARNESS_AITOWN_ENABLED")
     include_context_mode = _env_truthy("HARNESS_FCC_CONTEXT_MODE_ENABLED")
     if _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
@@ -1059,7 +1064,9 @@ def reading_tool_window_fraction() -> float:
     return float(_reading_env_number("HARNESS_FCC_READING_TOOL_WINDOW_FRACTION", DEFAULT_READING_TOOL_WINDOW_FRACTION))
 
 
-def repeat_failure_breaker_argv(*, correlation_id: str, reading_only: bool = False) -> List[str]:
+def repeat_failure_breaker_argv(
+    *, correlation_id: str, reading_only: bool = False, gh_read_only: bool = False
+) -> List[str]:
     """``--settings`` installing the repeat-failing-call PreToolUse hook (all tools).
 
     Passed as flag settings so it applies regardless of --setting-sources
@@ -1069,7 +1076,8 @@ def repeat_failure_breaker_argv(*, correlation_id: str, reading_only: bool = Fal
     c31227dc, 2026-10-14). Every turn also gets the mesh-edge hook
     (orion/fcc/mesh_edge_hook.py, issue #3409) on Bash, even when the breaker
     is off: it refuses a GitHub write that quotes a core-page or lived-memory
-    sentence verbatim.
+    sentence verbatim. ``gh_read_only`` (session round-up turns) makes that hook refuse
+    every GitHub write.
     """
     from orion.fcc.mesh_edge_hook import hook_entry as mesh_edge_hook_entry
     from orion.fcc.repeat_failure_breaker import hook_settings_json
@@ -1088,7 +1096,7 @@ def repeat_failure_breaker_argv(*, correlation_id: str, reading_only: bool = Fal
         pre_tool_use.extend(breaker["hooks"]["PreToolUse"])
     # Mesh-edge check (issue #3409): every Bash GitHub write is checked for verbatim core-page /
     # lived-memory sentences. Always on: GitHub is public and Orion's gh is authenticated.
-    pre_tool_use.append(mesh_edge_hook_entry(sys.executable))
+    pre_tool_use.append(mesh_edge_hook_entry(sys.executable, gh_read_only=gh_read_only))
     # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
     return ["--settings", json.dumps({"hooks": {"PreToolUse": pre_tool_use}, **ATTRIBUTION_BLANK})]
 
@@ -1155,8 +1163,12 @@ async def run_fcc_turn(
     chat_reply: bool = False,
     resume_key: str | None = None,
     task_anchor: str | None = None,
+    gh_read_only: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Orion capability: the actual FCC-Claude process.
+
+    ``gh_read_only``: the turn's Bash hook refuses every GitHub write (session round-up turns:
+    durable-runs may re-send them, and Hub posts their answer itself).
 
     Spawns `claude -p` against the FCC server and yields step/final/error
     frames from its stream-json output, annotated with context pressure, with
@@ -1258,6 +1270,9 @@ async def run_fcc_turn(
         warm_decision = "spawn:not_chat_reply"
     elif reading_only:
         warm_decision = "spawn:reading_only"
+    elif gh_read_only:
+        # A warm slot's hooks are fixed when it spawns, without the read-only flag.
+        warm_decision = "spawn:gh_read_only"
     elif get_warm_pool() is None:
         warm_decision = "spawn:no_pool_running"
     else:
@@ -1322,6 +1337,7 @@ async def run_fcc_turn(
                         correlation_id=correlation_id, reading_only=reading_only,
                         reading_binding=reading_binding, deadline=deadline, started=started,
                         stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin, model_id=model_id,
+                        gh_read_only=gh_read_only,
                         # The warm process never carried the anchor; the resume adds nothing new.
                         task_anchor=None, workspace=workspace, stream_read_limit=stream_read_limit,
                         drive_kwargs=drive_kwargs, spawn_env=resume_env,
@@ -1340,6 +1356,7 @@ async def run_fcc_turn(
             correlation_id=correlation_id,
             **({"reading_binding": reading_binding, "reading_only": reading_only}
                if reading_binding is not None or reading_only else {}),
+            **({"github_read_only": True} if gh_read_only else {}),
         )
     except McpPreflightError as exc:
         yield {"type": "error", "error": str(exc), "error_code": exc.error_code}
@@ -1379,6 +1396,7 @@ async def run_fcc_turn(
         mcp_config_path=mcp_config_path,
         session_plan=session_plan,
         task_anchor=task_anchor,
+        gh_read_only=gh_read_only,
     )
     if task_anchor:
         logger.info("fcc_task_anchor corr=%s chars=%s", correlation_id, len(task_anchor))
@@ -1418,7 +1436,7 @@ async def run_fcc_turn(
         correlation_id=correlation_id, reading_only=reading_only, reading_binding=reading_binding,
         deadline=deadline, started=started, stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin,
         model_id=model_id, task_anchor=task_anchor, workspace=workspace, stream_read_limit=stream_read_limit,
-        drive_kwargs=drive_kwargs, spawn_env=spawn_env,
+        drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only,
     ):
         if session_plan is not None and frame.get("type") in ("final", "error"):
             frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
@@ -1463,6 +1481,7 @@ async def _resume_held_final(
     stream_read_limit: int,
     drive_kwargs: Dict[str, Any],
     spawn_env: Dict[str, str],
+    gh_read_only: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Resume, once, the CLI session behind a held final; yield the frames that replace it.
 
@@ -1523,6 +1542,7 @@ async def _resume_held_final(
             resume_mcp = _maybe_render_mcp_config(
                 correlation_id=correlation_id,
                 **({"reading_binding": reading_binding} if reading_binding is not None else {}),
+                **({"github_read_only": True} if gh_read_only else {}),
             )
     except Exception:  # noqa: BLE001 -- McpPreflightError included: keep the original answer
         logger.warning("fcc_resume_mcp_failed corr=%s reason=%s", correlation_id, reason, exc_info=True)
@@ -1531,7 +1551,7 @@ async def _resume_held_final(
     resume_argv = build_claude_argv(
         claude_bin=claude_bin, model_id=model_id, prompt=note, correlation_id=correlation_id,
         reading_only=reading_only, mcp_config_path=resume_mcp, task_anchor=task_anchor,
-        resume_session_id=session_id,
+        resume_session_id=session_id, gh_read_only=gh_read_only,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
     resume_kwargs = {**drive_kwargs, "prompt": note, "context_seed_chars": seed_chars,
@@ -1717,6 +1737,7 @@ def build_claude_argv(
     session_plan: Any = None,
     task_anchor: Optional[str] = None,
     resume_session_id: Optional[str] = None,
+    gh_read_only: bool = False,
 ) -> List[str]:
     """The ``claude`` argv for one FCC turn.
 
@@ -1760,7 +1781,8 @@ def build_claude_argv(
         argv.extend(setting_sources_argv("HARNESS_FCC_SETTING_SOURCES"))
         # Orion's repo sub-agent (#3650): project scope stays off, so pass the agent itself.
         argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
-    argv.extend(repeat_failure_breaker_argv(correlation_id=correlation_id, reading_only=reading_only))
+    argv.extend(repeat_failure_breaker_argv(
+        correlation_id=correlation_id, reading_only=reading_only, gh_read_only=gh_read_only))
     if mcp_config_path is not None:
         extra_allowed_tools: Optional[List[str]] = None
         if not reading_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):

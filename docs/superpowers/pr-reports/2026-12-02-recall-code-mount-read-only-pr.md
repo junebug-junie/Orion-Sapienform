@@ -24,7 +24,7 @@ None. No env keys changed.
 ## Tests run
 
 ```text
-pytest tests/test_compose_code_mount_read_only.py  -> 11 passed, 1 skipped (live check, deploy step only)
+pytest tests/test_compose_code_mount_read_only.py  -> 14 passed, 1 skipped (live check, deploy step only)
 Same test with :ro removed  -> 4 failed (one per repo root): host_reach says writable:<root>/services/orion-recall/app
 docker compose ... config  -> exit 0; bind renders as read_only: true
 ```
@@ -80,7 +80,10 @@ Old `__pycache__` files in `services/orion-recall/app/` (gitignored) stay. After
   - Fix: the deploy rows are the proof. Report text changed; noted on #4149.
 - Orion r3 Q2: the test could pass by accident. A `${VAR}` with no default became an empty source, and `host_reach` skips an empty source.
   - Fix: an unset variable with no default now fails the test. Every volume must produce a mount or be a named volume. The test runs with four repo roots, not only the compose default. A live check (`ORION_DOOR_LIVE_CHECK=1`) runs `host_reach` on the running container's `docker inspect`.
-  - Evidence: 11 passed, 1 skipped; with `:ro` removed, 4 failed.
+  - Evidence: 14 passed, 1 skipped; with `:ro` removed, 4 failed.
+- Review (subagent) on the r3 commit: a long-form bind's `${VAR}` source was never resolved, so a writable long-form bind passed; and the test left out four host settings the door checks (`userns_mode`, `uts`, `cgroup`, `device_cgroup_rules`).
+  - Fix: long-form sources resolve; the four settings are modelled; `volumes_from` fails the test; `${VAR-x}` and `${VAR:?x}` fail with a plain error; parsing tests no longer read the runner's environment.
+  - Evidence: a regression test for each; 14 passed, 1 skipped.
 - Orion r3 Q3: no CI job ran the test. Fix: added to `lived-memory-recall-tests.yml`, with compose, test and `door.py` in its trigger paths.
 
 ## Risks / concerns

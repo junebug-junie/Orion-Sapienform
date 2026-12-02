@@ -46,7 +46,9 @@ def _resolve(text: str, env: dict[str, str] | None = None) -> str:
             raise ValueError(f"compose variable ${{{name}}} has no value and no default: {text!r}")
         return value
 
-    return re.sub(r"\$\{([^}:]+)(?::-([^}]*))?\}", sub, text)
+    if re.search(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?:[-?]|:\?)", text):
+        raise ValueError(f"unsupported compose interpolation (use ${{VAR:-default}}): {text!r}")
+    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}", sub, text)
 
 
 def _mount(volume, env: dict[str, str] | None = None) -> dict | None:
@@ -54,7 +56,8 @@ def _mount(volume, env: dict[str, str] | None = None) -> dict | None:
     if isinstance(volume, dict):  # long form
         if volume.get("type", "volume") != "bind":
             return None
-        source, target, rw = str(volume["source"]), str(volume["target"]), not volume.get("read_only")
+        source, target = _resolve(str(volume["source"]), env), str(volume["target"])
+        rw = not volume.get("read_only")
     else:
         parts = _resolve(str(volume), env).split(":")
         if len(parts) < 2 or not parts[0].startswith(("/", ".", "~")):
@@ -77,7 +80,13 @@ def _inspect(service: dict, env: dict[str, str] | None = None) -> dict:
         "CapAdd": service.get("cap_add") or None,
         "Devices": service.get("devices") or None,
         "SecurityOpt": service.get("security_opt") or None,
+        "UsernsMode": service.get("userns_mode") or "",
+        "UTSMode": service.get("uts") or "",
+        "CgroupnsMode": service.get("cgroup") or "",
+        "DeviceCgroupRules": service.get("device_cgroup_rules") or None,
     }
+    # volumes_from brings in another container's mounts, which this test cannot see.
+    assert not service.get("volumes_from"), "volumes_from is not modelled; the door would judge mounts this test skips"
     mounts = []
     for volume in service.get("volumes", []):
         mount = _mount(volume, env)
@@ -126,8 +135,27 @@ def test_a_variable_with_no_default_fails_instead_of_passing() -> None:
 
 def test_an_unparsed_bind_fails() -> None:
     with pytest.raises(AssertionError, match="volume not parsed"):
-        _inspect({"volumes": ["/only/one/part"]})
-    assert _inspect({"volumes": ["named_vol:/data"]})["Mounts"] == []
+        _inspect({"volumes": ["/only/one/part"]}, {})
+    assert _inspect({"volumes": ["named_vol:/data"]}, {})["Mounts"] == []
+
+
+def test_long_form_source_is_resolved() -> None:
+    mount = _mount({"type": "bind", "source": "${ROOT:-/mnt/scripts/x}/app", "target": "/app/app"}, {})
+    assert mount["Source"] == "/mnt/scripts/x/app"
+    assert _door().host_reach({"HostConfig": {}, "Mounts": [mount]}) == "writable:/mnt/scripts/x/app"
+
+
+def test_other_host_settings_reach_the_door() -> None:
+    for key, value, reason in (("userns_mode", "host", "userns_host"), ("uts", "host", "uts_host"),
+                               ("cgroup", "host", "cgroupns_host"),
+                               ("device_cgroup_rules", ["c 1:3 mr"], "device_cgroup_rules")):
+        assert _door().host_reach(_inspect({key: value, "volumes": []}, {})) == reason
+
+
+def test_unsupported_interpolation_fails_loudly() -> None:
+    for text in ("${ROOT-/mnt/x}/app:/app/app", "${ROOT:?missing}/app:/app/app"):
+        with pytest.raises(ValueError, match="unsupported compose interpolation"):
+            _mount(text, {})
 
 
 @pytest.mark.skipif(os.environ.get("ORION_DOOR_LIVE_CHECK") != "1",
@@ -142,11 +170,11 @@ def test_live_recall_passes_the_door() -> None:
 
 
 def test_mount_parsing() -> None:
-    assert _mount("${ROOT:-/mnt/x}/app:/app/app:ro")["RW"] is False
-    assert _mount("${ROOT:-/mnt/x}/app:/app/app:z,ro") == {
+    assert _mount("${ROOT:-/mnt/x}/app:/app/app:ro", {})["RW"] is False
+    assert _mount("${ROOT:-/mnt/x}/app:/app/app:z,ro", {}) == {
         "Type": "bind", "Source": "/mnt/x/app", "Destination": "/app/app", "RW": False}
-    assert _mount("/home/a:/b")["RW"] is True
-    assert _mount({"type": "bind", "source": "/x", "target": "/y"})["RW"] is True
-    assert _mount({"type": "bind", "source": "/x", "target": "/y", "read_only": True})["RW"] is False
-    assert _mount("named_vol:/data") is None
-    assert _mount("/data") is None
+    assert _mount("/home/a:/b", {})["RW"] is True
+    assert _mount({"type": "bind", "source": "/x", "target": "/y"}, {})["RW"] is True
+    assert _mount({"type": "bind", "source": "/x", "target": "/y", "read_only": True}, {})["RW"] is False
+    assert _mount("named_vol:/data", {}) is None
+    assert _mount("/data", {}) is None

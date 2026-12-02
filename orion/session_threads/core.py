@@ -603,11 +603,8 @@ class ThreadAnswer:
 
 
 def is_no_questions(text: str) -> bool:
-    """True when Orion's section says NO QUESTIONS: that line alone, or that line first with a note
-    after it that asks nothing (no line with a question mark). Orion often adds why (PR #4108,
-    2026-12-02: "NO QUESTIONS" then a paragraph confirming the answers); that note is not a question."""
     lines = [ln for ln in str(text or "").splitlines() if ln.strip()]
-    return bool(lines) and bool(_NO_QUESTIONS_RE.match(lines[0])) and question_lines("\n".join(lines[1:])) == 0
+    return len(lines) == 1 and bool(_NO_QUESTIONS_RE.match(lines[0]))
 
 
 # A data fence Orion copied into its reply: from its opening marker to its closing marker (any nonce).
@@ -721,10 +718,7 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
         if body is None:
             answer = ThreadAnswer(thread_id=tid, text=whole, unparsed=True, shared=len(thread_ids) > 1)
         elif is_no_questions(body):
-            # Orion's note after NO QUESTIONS is kept for the record; the flag is what Hub acts on.
-            note = "\n".join(ln for ln in body.splitlines() if ln.strip()).strip()
-            answer = ThreadAnswer(thread_id=tid, text=NO_QUESTIONS if note.count("\n") == 0 else note,
-                                  no_questions=True)
+            answer = ThreadAnswer(thread_id=tid, text=NO_QUESTIONS, no_questions=True)
         else:
             answer = ThreadAnswer(thread_id=tid, text=body)
         if tid in closing:

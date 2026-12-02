@@ -10,9 +10,10 @@ Cron runs this every 5 minutes (scripts/install_orion_review_keepup_cron.sh). Ea
    running, busy, and wrote its transcript in the last BUSY_STALE_S (a session busy and silent for
    longer is stuck on a permission prompt, so it does not count), a thread a keep-up run already works, and an Orion turn that already had
    MAX_ATTEMPTS runs.
-4. Starts `claude -p` in the PR's worktree, cut at RUN_TIMEOUT_S. It forks the owning
-   session's transcript when one exists (the run starts with that session's memory of the PR), else it
-   starts fresh. Permission mode auto. Juniper, 2026-12-02: "Claude can do whatever to the PR. i still
+4. Starts `claude -p` in the PR's worktree, cut at RUN_TIMEOUT_S, the prompt on stdin. It forks the
+   owning session's transcript when one exists (the run starts with that session's memory of the PR);
+   when that resume fails within RESUME_FAIL_S, it starts fresh. A worktree with uncommitted changes
+   is skipped: another agent may be mid-edit there. One run per PR at a time (lock keyed by PR). Permission mode auto. Juniper, 2026-12-02: "Claude can do whatever to the PR. i still
    have final approval of the merge." The prompt forbids merge and deploy.
 
 At most MAX_PARALLEL runs at once. Logs: ~/.orion/review_keepup/ (keepup.log, one file per run).
@@ -46,6 +47,7 @@ MAX_PARALLEL = int(os.environ.get("ORION_REVIEW_KEEPUP_MAX_PARALLEL") or 3)
 MAX_ATTEMPTS = int(os.environ.get("ORION_REVIEW_KEEPUP_MAX_ATTEMPTS") or 2)
 RETRY_AFTER_S = float(os.environ.get("ORION_REVIEW_KEEPUP_RETRY_AFTER_S") or 1800)
 BUSY_STALE_S = float(os.environ.get("ORION_REVIEW_KEEPUP_BUSY_STALE_S") or 900)
+RESUME_FAIL_S = float(os.environ.get("ORION_REVIEW_KEEPUP_RESUME_FAIL_S") or 120)
 RUN_TIMEOUT_S = int(os.environ.get("ORION_REVIEW_KEEPUP_RUN_TIMEOUT_S") or 3600)
 CLAUDE_BIN = os.environ.get("ORION_REVIEW_KEEPUP_CLAUDE") or "claude"
 PERMISSION_MODE = os.environ.get("ORION_REVIEW_KEEPUP_PERMISSION_MODE") or "auto"
@@ -198,7 +200,18 @@ def attempt_allowed(turn_id: str, attempts: dict[str, list[float]], *, now: floa
 
 
 def _git(args: list[str], *, cwd: Path | str, timeout: float = 60) -> subprocess.CompletedProcess:
-    return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=timeout, check=False)
+    """git, never raising: a hang or a missing git reads as a failed command (returncode 124)."""
+    try:
+        return subprocess.run(["git", *args], cwd=str(cwd), capture_output=True, text=True, timeout=timeout,
+                              check=False)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return subprocess.CompletedProcess(["git", *args], 124, stdout="", stderr=f"{type(exc).__name__}: {exc}")
+
+
+def worktree_dirty(path: str) -> bool:
+    """Tracked files changed (or git cannot tell): another agent may be mid-edit, so no run here."""
+    proc = _git(["status", "--porcelain", "--untracked-files=no"], cwd=path, timeout=30)
+    return proc.returncode != 0 or bool(proc.stdout.strip())
 
 
 def _branch_of(path: str) -> str:
@@ -209,14 +222,15 @@ def _branch_of(path: str) -> str:
 def ensure_worktree(thread: dict[str, Any], *, create: bool = True) -> str:
     """A checkout of the PR's branch: the thread's worktree, any worktree on the branch, or a new one."""
     branch = str(thread.get("branch") or "")
-    if not branch:
+    if not branch or branch.startswith("-") or _git(["check-ref-format", "--branch", branch],
+                                                      cwd=lib.REPO_ROOT, timeout=10).returncode != 0:
         return ""
     for candidate in (str(thread.get("worktree") or ""), lib.worktree_for_branch(branch)):
         if candidate and Path(candidate).is_dir() and _branch_of(candidate) == branch:
             return candidate
     if not create:
         return "(new worktree)"
-    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch.split("/", 1)[-1])[:60]
+    slug = re.sub(r"[^A-Za-z0-9._-]+", "-", branch)[:80]   # keep the type: feat/x and fix/x differ
     path = lib.REPO_ROOT.parent / f"{lib.REPO_ROOT.name}-keepup-{slug}"
     if _git(["fetch", "origin", branch], cwd=lib.REPO_ROOT).returncode != 0:
         log(f"worktree_fetch_failed branch={branch}")
@@ -228,8 +242,16 @@ def ensure_worktree(thread: dict[str, Any], *, create: bool = True) -> str:
     if proc.returncode != 0:
         log(f"worktree_add_failed branch={branch} err={proc.stderr.strip()[:200]!r}")
         return ""
-    subprocess.run([sys.executable, "scripts/graphify_storage.py", "init"], cwd=str(path),
-                   capture_output=True, text=True, timeout=120, check=False)
+    # A local branch behind origin would push non-fast-forward; one that split from origin is left alone.
+    ff = _git(["merge", "--ff-only", f"origin/{branch}"], cwd=path, timeout=60)
+    if ff.returncode != 0:
+        log(f"worktree_not_ff branch={branch} err={ff.stderr.strip()[:200]!r}")
+        return ""
+    try:
+        subprocess.run([sys.executable, "scripts/graphify_storage.py", "init"], cwd=str(path),
+                       capture_output=True, text=True, timeout=120, check=False)
+    except (OSError, subprocess.TimeoutExpired):
+        log(f"graphify_init_failed path={path}")
     return str(path)
 
 
@@ -255,31 +277,63 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
     ])
 
 
-def command(thread: dict[str, Any], prompt: str) -> list[str]:
-    owner = str(thread.get("session_id") or "")
+def command(owner: str, *, resume: bool) -> list[str]:
+    """The claude command line; the prompt goes on stdin (an argument can be too long for exec)."""
     cmd = [CLAUDE_BIN, "-p", "--permission-mode", PERMISSION_MODE, "--output-format", "text"]
-    if transcript_exists(owner):
+    if resume and transcript_exists(owner):
         cmd += ["--resume", owner, "--fork-session"]
-    return cmd + [prompt]
+    return cmd
+
+
+def run_lock(pr_number: object) -> Path:
+    return STATE_DIR / f"pr-{int(pr_number)}.lock"
+
+
+def run_job(job_path: Path) -> int:
+    """The run itself (under flock, detached from the sweep): resume the owner's transcript as a fork; a
+    resume that fails within RESUME_FAIL_S (no transcript found, say) falls back to a fresh session."""
+    job = json.loads(job_path.read_text(encoding="utf-8"))
+    prompt, owner = job["prompt"], job.get("owner") or ""
+    tries = [True, False] if transcript_exists(owner) else [False]
+    code = 1
+    for resume in tries:
+        cmd = command(owner, resume=resume)
+        print(f"# {_now().isoformat()} {shlex.join(cmd)} <prompt on stdin>", flush=True)
+        start = time.monotonic()
+        try:
+            code = subprocess.run(cmd, input=prompt, text=True, timeout=RUN_TIMEOUT_S, check=False).returncode
+        except subprocess.TimeoutExpired:
+            print(f"# cut at {RUN_TIMEOUT_S}s", flush=True)
+            return 124
+        if code == 0 or not resume or time.monotonic() - start > RESUME_FAIL_S:
+            break
+        print(f"# resume failed in {time.monotonic() - start:.0f}s (exit {code}); starting fresh", flush=True)
+    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code}")
+    return code
 
 
 def launch(thread: dict[str, Any], turn: dict[str, Any], worktree: str) -> int:
     """Start the run detached, holding the thread's keep-up lock for its whole life. Returns the pid."""
     thread_id = str(thread["thread_id"])
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    lock = STATE_DIR / f"{thread_id}.lock"
-    out = STATE_DIR / f"{_now().strftime('%Y%m%dT%H%M%S')}-pr{thread.get('pr_number')}-{thread_id}.log"
-    inner = ["timeout", "--kill-after=60", str(RUN_TIMEOUT_S), *command(thread, build_prompt(thread, turn))]
-    argv = ["flock", "-n", str(lock), *inner]
+    stem = f"{_now().strftime('%Y%m%dT%H%M%S')}-pr{thread.get('pr_number')}-{thread_id}"
+    out = STATE_DIR / f"{stem}.log"
+    job = STATE_DIR / f"{stem}.job.json"
+    job.write_text(json.dumps({"prompt": build_prompt(thread, turn), "owner": str(thread.get("session_id") or ""),
+                               "pr": thread.get("pr_number"), "thread": thread_id}), encoding="utf-8")
+    # flock -o: the lock is not handed to claude's own children, so a straggler never holds it.
+    argv = ["flock", "-n", "-o", str(run_lock(thread["pr_number"])),
+            "timeout", "--kill-after=60", str(RUN_TIMEOUT_S * 2 + 120),
+            sys.executable, str(Path(__file__).resolve()), "--run-job", str(job)]
     env = {**os.environ, "ORION_REVIEW_KEEPUP_RUN": "1", "ORION_SESSION_NAME": f"keepup-pr{thread.get('pr_number')}"}
     with out.open("w", encoding="utf-8") as fh:
-        fh.write(f"# {_now().isoformat()} cwd={worktree}\n# {shlex.join(argv[:-1])} <prompt>\n")
+        fh.write(f"# {_now().isoformat()} cwd={worktree}\n# {shlex.join(argv)}\n")
         fh.flush()
         proc = subprocess.Popen(argv, cwd=worktree, stdout=fh, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
                                 env=env, start_new_session=True)
     record_attempt(str(turn["turn_id"]))
     log(f"started pr={thread.get('pr_number')} thread={thread_id} turn={turn.get('turn_id')} pid={proc.pid} "
-        f"resume={'--resume' in inner} log={out}")
+        f"log={out}")
     return proc.pid
 
 
@@ -325,7 +379,7 @@ def decide(thread: dict[str, Any], turn: dict[str, Any] | None, *, now: datetime
     if age < GRACE_S:
         return "in_grace"
     thread_id = str(thread.get("thread_id"))
-    if _held(STATE_DIR / f"{thread_id}.lock"):
+    if _held(run_lock(thread.get("pr_number") or 0)):
         return "run_in_flight"
     if _held(WAITER_LOCK_DIR / f"{thread_id}.lock"):
         return "live_waiter"
@@ -350,6 +404,7 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
     attempts = load_attempts()
     slots = MAX_PARALLEL - running_runs()
     report: list[dict[str, Any]] = []
+    seen_prs: set[int] = set()
     for thread in threads:
         if thread.get("status") == "closed" or not thread.get("pr_number"):
             continue
@@ -365,20 +420,28 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
             continue
         if not why and not pr_is_open(int(thread["pr_number"])):
             why = "pr_not_open"
+        if not why and int(thread["pr_number"]) in seen_prs:
+            why = "pr_already_taken"
         if not why and slots <= 0:
             why = "no_free_slot"
         row = {"pr": thread.get("pr_number"), "thread": thread.get("thread_id"),
                "turn": (turn or {}).get("turn_id"), "skip": why}
         if not why:
-            worktree = ensure_worktree(thread, create=not dry_run)
-            if not worktree:
-                row["skip"] = "no_worktree"
-            else:
-                row["worktree"] = worktree
-                row["resume"] = transcript_exists(str(thread.get("session_id") or ""))
-                if not dry_run:
-                    row["pid"] = launch(thread, turn, worktree)
-                slots -= 1
+            seen_prs.add(int(thread["pr_number"]))
+            try:
+                worktree = ensure_worktree(thread, create=not dry_run)
+                if not worktree:
+                    row["skip"] = "no_worktree"
+                elif worktree != "(new worktree)" and worktree_dirty(worktree):
+                    row["skip"] = "worktree_dirty"
+                else:
+                    row["worktree"] = worktree
+                    row["resume"] = transcript_exists(str(thread.get("session_id") or ""))
+                    if not dry_run:
+                        row["pid"] = launch(thread, turn, worktree)
+                    slots -= 1
+            except Exception as exc:  # noqa: BLE001 -- one thread's failure never stops the sweep
+                row["skip"] = f"error:{type(exc).__name__}"
         if row["skip"] not in ("in_grace",):
             log("decision " + json.dumps(row, sort_keys=True))
         report.append(row)
@@ -388,7 +451,10 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--dry-run", action="store_true", help="print what would start; start nothing")
+    parser.add_argument("--run-job", help=argparse.SUPPRESS)   # internal: the detached run
     args = parser.parse_args(argv)
+    if args.run_job:
+        return run_job(Path(args.run_job))
     if not enabled():
         return 0
     STATE_DIR.mkdir(parents=True, exist_ok=True)

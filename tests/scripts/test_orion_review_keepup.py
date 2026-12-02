@@ -114,7 +114,7 @@ def test_live_waiter_lock_skips():
 
 
 def test_run_in_flight_skips_and_a_released_lock_does_not():
-    lock = ku.STATE_DIR / "abc123def456.lock"
+    lock = ku.run_lock(4200)
     fh = _hold(lock)
     assert ku.decide(thread(), turn(3, "orion"), now=NOW, attempts={}) == "run_in_flight"
     fh.close()
@@ -170,16 +170,16 @@ def test_record_attempt_round_trips():
 
 def test_command_forks_the_owner_transcript_when_it_exists():
     _transcript(age_s=10)
-    cmd = ku.command(thread(), "PROMPT")
+    cmd = ku.command(OWNER, resume=True)
     assert cmd[:2] == [ku.CLAUDE_BIN, "-p"]
     assert cmd[cmd.index("--resume") + 1] == OWNER and "--fork-session" in cmd
     assert cmd[cmd.index("--permission-mode") + 1] == "auto"
-    assert cmd[-1] == "PROMPT"
 
 
-def test_command_starts_fresh_without_a_transcript():
-    cmd = ku.command(thread(), "PROMPT")
-    assert "--resume" not in cmd and "--fork-session" not in cmd
+def test_command_starts_fresh_without_a_transcript_or_when_asked():
+    assert "--resume" not in ku.command(OWNER, resume=True)
+    _transcript(age_s=10)
+    assert "--resume" not in ku.command(OWNER, resume=False)
 
 
 def test_a_session_id_that_is_not_an_id_is_never_globbed():
@@ -222,7 +222,7 @@ def test_sweep_starts_one_run_per_waiting_thread_and_respects_slots(monkeypatch)
                         lambda tid: (threads[tid[:3]], [turn(1, "session"), turn(2, "orion")]))
     monkeypatch.setattr(ku, "_now", lambda: NOW)
     monkeypatch.setattr(ku, "pr_is_open", lambda n: True)
-    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: "/tmp/wt")
+    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: "(new worktree)")
     started = []
     monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["pr_number"]) or 1)
     monkeypatch.setattr(ku, "MAX_PARALLEL", 3)
@@ -243,28 +243,6 @@ def test_waiter_hook_never_arms_inside_a_keepup_run():
     assert time.monotonic() - start < 10
 
 
-# --- "NO QUESTIONS" with a note after it (PR #4108, 2026-12-02) ------------------------------------
-
-NOTE_BODY = "NO QUESTIONS\nYour round-2 answers all check out at branch head 4d0fdaf51; the grant covers the four tables."
-
-
-def test_core_reads_no_questions_with_a_note_as_no_questions():
-    from orion.session_threads import core
-
-    assert core.is_no_questions("NO QUESTIONS")
-    assert core.is_no_questions(NOTE_BODY)
-    assert not core.is_no_questions("NO QUESTIONS\n1. But why does the guard skip v1?")
-    assert not core.is_no_questions("1. Why?\nNO QUESTIONS")
-    assert not core.is_no_questions("")
-
-
-def test_session_side_skips_a_stored_no_questions_turn_hub_did_not_flag():
-    row = {"turn_id": "t1", "body": NOTE_BODY, "meta": {"model": "x"}}
-    assert ku.lib.has_questions(row) is False
-    assert ku.waiting_turn(thread(), [turn(1, "session"), {**turn(2, "orion"), "body": NOTE_BODY}]) is None
-    assert ku.lib.has_questions({"turn_id": "t2", "body": "1. Why?", "meta": {}}) is True
-
-
 def test_the_sweeps_own_lock_is_not_a_run():
     guard = _hold(ku.STATE_DIR / "sweep.lock")
     run = _hold(ku.STATE_DIR / "th1abcdef.lock")
@@ -274,3 +252,106 @@ def test_the_sweeps_own_lock_is_not_a_run():
         guard.close()
         run.close()
     assert ku.running_runs() == 0
+
+
+NOTE_BODY = "NO QUESTIONS\nYour round-2 answers all check out at branch head 4d0fdaf51."
+
+
+def test_no_questions_with_a_note_still_waits_for_a_reply():
+    # Hub did not flag it, the draft gate counts it as asked, and a note may hold a request.
+    turns = [turn(1, "session"), {**turn(2, "orion"), "body": NOTE_BODY}]
+    assert ku.waiting_turn(thread(), turns)["turn_id"] == "t2"
+
+
+def _fake_claude(tmp_path, script: str) -> str:
+    path = tmp_path / "claude"
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_run_job_falls_back_to_fresh_when_resume_fails(tmp_path, monkeypatch, capfd):
+    _transcript(age_s=10)
+    calls = tmp_path / "calls"
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, f'echo "$@" >> {calls}\ncat > /dev/null\ncase "$*" in *--resume*) exit 1;; esac\nexit 0\n'))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc123def456"}))
+    assert ku.run_job(job) == 0
+    lines = calls.read_text().splitlines()
+    assert len(lines) == 2 and "--resume" in lines[0] and "--resume" not in lines[1]
+
+
+def test_run_job_sends_the_prompt_on_stdin(tmp_path, monkeypatch):
+    got = tmp_path / "stdin"
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, f"cat > {got}\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "x" * 300000, "owner": "", "pr": 4200, "thread": "abc123def456"}))
+    assert ku.run_job(job) == 0
+    assert len(got.read_text()) == 300000
+
+
+def test_launch_holds_a_per_pr_lock_not_handed_to_children(monkeypatch, tmp_path):
+    seen = {}
+
+    class P:
+        pid = 42
+
+    def fake_popen(argv, **kw):
+        seen["argv"] = argv
+        return P()
+
+    monkeypatch.setattr(ku.subprocess, "Popen", fake_popen)
+    ku.launch(thread(), turn(3, "orion"), str(tmp_path))
+    argv = seen["argv"]
+    assert argv[:3] == ["flock", "-n", "-o"] and argv[3] == str(ku.run_lock(4200))
+    assert "--run-job" in argv
+    job = json.loads(Path(argv[-1]).read_text())
+    assert "1. Why?" in job["prompt"] and job["owner"] == OWNER
+
+
+def _sweep_env(monkeypatch, threads):
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
+    monkeypatch.setattr(ku, "_now", lambda: NOW)
+    monkeypatch.setattr(ku, "pr_is_open", lambda n: True)
+    started = []
+    monkeypatch.setattr(ku, "launch", lambda th, t, wt: started.append(th["thread_id"]) or 1)
+    return started
+
+
+def test_two_threads_on_one_pr_start_one_run(monkeypatch):
+    threads = {t: thread(thread_id=t) for t in ("aaaa1111", "bbbb2222")}
+    started = _sweep_env(monkeypatch, threads)
+    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: "(new worktree)")
+    report = ku.sweep()
+    assert started == ["aaaa1111"] and report[1]["skip"] == "pr_already_taken"
+
+
+def test_a_dirty_worktree_is_skipped(monkeypatch, tmp_path):
+    subprocess.run(["git", "init", "-q", str(tmp_path)], check=True)
+    (tmp_path / "f").write_text("a")
+    subprocess.run(["git", "-C", str(tmp_path), "add", "f"], check=True)
+    started = _sweep_env(monkeypatch, {"aaaa1111": thread(thread_id="aaaa1111")})
+    monkeypatch.setattr(ku, "ensure_worktree", lambda th, create=True: str(tmp_path))
+    report = ku.sweep()
+    assert started == [] and report[0]["skip"] == "worktree_dirty"
+
+
+def test_one_threads_error_does_not_stop_the_sweep(monkeypatch):
+    threads = {t: thread(thread_id=t, pr_number=n) for t, n in (("aaaa1111", 1), ("bbbb2222", 2))}
+    started = _sweep_env(monkeypatch, threads)
+
+    def wt(th, create=True):
+        if th["thread_id"] == "aaaa1111":
+            raise subprocess.TimeoutExpired("git", 60)
+        return "(new worktree)"
+
+    monkeypatch.setattr(ku, "ensure_worktree", wt)
+    report = ku.sweep()
+    assert report[0]["skip"] == "error:TimeoutExpired" and started == ["bbbb2222"]
+
+
+def test_a_bad_branch_name_gets_no_worktree():
+    assert ku.ensure_worktree(thread(branch="--upload-pack=x")) == ""
+    assert ku.ensure_worktree(thread(branch="bad..name")) == ""

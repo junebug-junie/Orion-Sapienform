@@ -100,6 +100,15 @@ No Docker build run. No deploy (task scope). Postgres SQL proven on an isolated 
 
 ## Review findings fixed
 
+Orion's second review (round 2), fixed in fdc63a230 and 4f2ae5475:
+
+- Finding (q1): after the act_downstream_use kill, painting/dream/retro `output_used` bets could only expire unused (path (b) frozen, path (a) refuses arc cites). Fix: the kill is blocked on #4120 in the spec (decision 5), #4093's kill step and the `output_used.py` comment.
+- Finding (q2a): the label map was a frozen code table and nothing re-checked live labels. Fix: the map moved into `config/integration/organs.yaml` (`stance_workflows` per organ, one owner per key); the coverage report now shows stance decisions per organ vs arc reads stored, MISSING? per organ, and the decisions the route would refuse (no label, unmapped label). Evidence: `test_stance_line_splits_by_organ_lists_refusals_and_flags_a_silent_organ`; live run lists 0 unmapped labels and 6 no-label decisions in 24 h.
+- Finding (q2b): `arc_shown_id` hashed organ + run ref, so a re-attributed workflow could double a decision. Fix: keyed on the run ref alone.
+- Finding (q2c): only chat's entry described the arc path. Fix: every organ with `stance_workflows` carries a comment saying its turns' arc cites are its uses.
+- Review subagent on fdc63a230: no material issues; fixed the unindexed stored check (bounded by shown_at), unmapped labels grouped by family, README wording.
+- Rebased on origin/main (hunger SQL conflict resolved keeping the arc rule; its Postgres test updated to the new surprisal bar).
+
 Orion's first review (thread b1a6864bc5a8, 9 questions), fixed in 49a14316f and the commit after it:
 
 - Finding (q6, material): the stance runs on every unified turn. Live week 2026-11-24..12-01: 1,677 stance decisions, 263 of them Hub chat; the rest readings (714), curiosity runs (326), PR field notes (149) and others. Filing every arc cite as `chat` would credit chat with other organs' reading.

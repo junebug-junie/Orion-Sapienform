@@ -1248,7 +1248,8 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     verdict = row.get("verdict")
     if row.get("verdict_at") is None or verdict not in GOAL_VERDICT_WORDS:
         return None
-    target = " ".join(str(row.get("field_target_id") or "").split()) or "a target"
+    # Cut a long target id so the label clip can never cut off the shadow note at its end.
+    target = clip(" ".join(str(row.get("field_target_id") or "").split()) or "a target", 80)
     mins = _minutes(row.get("first_ts"), row.get("last_ts"))
     acts_n, used_n = row.get("acts_n"), row.get("acts_used_n")
     span = f" for {mins} min" if mins is not None else ""

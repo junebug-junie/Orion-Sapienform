@@ -244,7 +244,7 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
         print(f"goal episode verdict replay, last {days} days (read-only); the episode table itself holds "
               f"{table_days:.1f} days (oldest first_ts {table_lo})")
         has_rule = conn.execute(text("SELECT 1 FROM information_schema.columns WHERE table_name = 'field_goal_episode'"
-                                     " AND column_name = 'verdict_rule'")).first() is not None
+                                     " AND column_name = 'verdict_rule' AND table_schema = current_schema()")).first() is not None
         if has_rule:
             by_rule = conn.execute(text("SELECT coalesce(verdict_rule, '(none)') AS r, count(*) AS n FROM "
                                         "field_goal_episode WHERE verdict IS NOT NULL GROUP BY 1 ORDER BY 1")).fetchall()

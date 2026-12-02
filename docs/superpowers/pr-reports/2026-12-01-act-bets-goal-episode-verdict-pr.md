@@ -136,6 +136,14 @@ Review of the round-1 commit (subagent, explicit target):
 - Finding (minor): "days covered" used the table's oldest row. Fix: the span of graded episode ends (`graded_span_days`), tested.
 - Finding (nit): the store test did not check the dict path; the unread warning named a random target. Fix: both.
 
+## Orion's review, round 3 (2026-12-02)
+
+1. The trail line for a want reads, while the discount is in shadow: "I wanted world:chat for 38 min; 2 act(s) served it, 0 landed: failed (none of my acts landed; shadow grade, my attention does not use it yet)". The grader records `discount_shadow` on each verdict; a row without it reads as shadow. The colour stays neutral (`orion/sky_trail/verdicts.py` VERDICT_NORMAL); the Hub verdict test now lists completed/failed/void.
+2. A failed discount read now holds the last values frozen (no halving) until a read works again, so a held value cannot drift to 0 and look like recovery.
+3. New column `verdict_rule` (GOAL_VERDICT_RULE = v1). The discount replay and the producer's read use only current-rule rows; a rule change restarts the stored evidence. The replay eval re-grades history with the code's rule.
+4. The replay prints how many failed verdicts hold a graded act below the void cut: live 0 of 3.
+5. The replay prints all four flip conditions. Live 2026-12-02: PASS both verdicts (10/3), PASS share 0.77, FAIL 13 graded (needs 20), FAIL graded span 7.0 days (needs 14). The days window is the graded span; the table itself holds 7.1 days.
+
 ## Restart required
 
 ```bash

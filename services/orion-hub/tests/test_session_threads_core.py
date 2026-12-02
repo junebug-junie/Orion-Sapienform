@@ -596,6 +596,14 @@ def test_carried_block_is_fenced_capped_and_empty_when_nothing():
     assert block.count("old") > 10 and "characters of the middle of these notes left out" in block
 
 
+def test_carried_block_stays_within_its_cap_when_the_notes_are_all_headings():
+    # Review of #4141: headings are rewritten (longer) BEFORE the cap, so the cap holds.
+    notes = "\n".join(f"## thread:t{i}" for i in range(400))
+    block = core.carried_block([("r1", notes)], nonce="n1", max_chars=3000)
+    fence = block.split(">>>\n", 1)[1].rsplit("\n" + core.fence_lines("n1")[1], 1)[0]
+    assert len(fence) <= 3000 + 400   # _quote adds at most a few zero-width spaces
+
+
 def test_keep_ends_keeps_start_and_end_and_never_exceeds_the_cap():
     text = "START " + "m" * 5000 + " END"
     out = core.keep_ends(text, 600)

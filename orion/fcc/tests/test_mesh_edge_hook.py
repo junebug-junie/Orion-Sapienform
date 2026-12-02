@@ -278,6 +278,15 @@ def test_near_verbatim_body_file_is_blocked_by_the_shingle_check(tmp_path: Path)
     "gh issue create --title t --body-file b.md",
     "gh api -X POST repos/o/r/issues/1/comments -F body=@b.md",
     "curl -s -X POST https://api.github.com/repos/o/r/issues -d @b.json",
+    # Review of #4141: is_github_write calls the run/workflow groups reads; read-only mode is an allowlist.
+    "gh workflow run deploy.yml",
+    "gh run rerun 123",
+    "gh run cancel 5",
+    "gh auth token",
+    "git push origin HEAD",
+    "git -C /tmp/repo push",
+    "wget --post-data=x https://api.github.com/repos/o/r/issues",
+    "python3 -c \"import urllib.request as u; u.urlopen('https://api.github.com/repos/o/r/issues', b'x')\"",
 ])
 def test_read_only_flag_blocks_every_github_write(command):
     def no_guard():
@@ -294,6 +303,10 @@ def test_read_only_flag_blocks_every_github_write(command):
     "gh api repos/o/r/pulls/1",
     "gh api -X GET repos/o/r/pulls/1/comments",
     "git log --oneline",
+    "gh pr checks 12",
+    "gh run view 5 --log",
+    "rg -n api.github.com scripts",
+    "git diff origin/main -- scripts/push_helper.sh",
 ])
 def test_read_only_flag_allows_reads(command):
     assert hook.decide(_bash(command), guard_loader=lambda: GUARD, gh_read_only=True) is None

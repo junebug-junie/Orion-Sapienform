@@ -1708,6 +1708,8 @@ def test_a_carry_whose_run_is_gone_is_logged_and_counted_on_recon(mode, monkeypa
         assert core.CARRY_NOTE not in w.durable.submits[-1]["prompt"]
         [u] = w.loop.carry_unreadable
         assert u["from"] == rid1 and u["threads"] == [tid] and u["err"] == "not_found"
+        await w.loop._carried(w.pool, "session-roundup-again", [tid])   # the same lost run again: counted once
+        assert len(w.loop.carry_unreadable) == 1
         w.loop._recon_at = None
         w.clock.to_next_hour()
         await w.loop.tick()

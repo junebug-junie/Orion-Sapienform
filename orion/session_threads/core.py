@@ -548,11 +548,12 @@ def carried_block(carried: Sequence[Tuple[str, str]], *, nonce: str = "", note: 
     if not parts or max_chars <= 0:
         return ""
     data_open, data_close = fence_lines(nonce)
-    body = keep_ends("\n\n".join(parts), max_chars)
     # A thread heading in the notes is shown visibly as NOT a heading (no #s). _quote alone would keep it looking
     # like one, with an invisible zero-width space that makes a copied line fail to parse (Orion review, #4141 Q2).
     # The parser still never accepts a quoted heading: a heading planted in session text must not file text.
-    body = _NOTES_HEADING_RE.sub(r"[heading in these notes, retype it] \2", body)
+    # Rewritten before the cap, so the cap holds (a cut that leaves a heading fragment is still quoted).
+    body = _NOTES_HEADING_RE.sub(r"[heading in these notes, retype it] \2", "\n\n".join(parts))
+    body = keep_ends(body, max_chars)
     return (f"{note}\n{data_open} carried -- your (Orion's) unfinished working notes from earlier, not verified findings.>>>\n"
             f"{_quote(body)}\n{data_close}\n\n")
 

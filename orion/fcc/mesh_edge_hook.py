@@ -75,6 +75,39 @@ def is_github_write(command: str) -> bool:
     return bool(_CURL_GITHUB.search(cmd) and _CURL_WRITE.search(cmd))
 
 
+# Read-only mode (session round-up turns): the only gh calls allowed. Anything else that starts gh is refused,
+# whatever is_github_write says (it treats the run/workflow groups as reads; `gh workflow run` is not).
+_RO_GROUPS = frozenset({"pr", "issue", "repo", "release", "run", "workflow", "label"})
+_RO_VERBS = frozenset({"view", "list", "diff", "checks", "status", "ls"})
+_RO_ALWAYS = frozenset({"search", "status", "help", "version"})
+_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/])git\s+(?:-\S+\s+(?:\S+\s+)?)*push\b", re.IGNORECASE)
+# Any other client than gh/curl talking to GitHub's API (wget, python, node, httpie): the hook cannot classify it.
+_OTHER_GITHUB_API = re.compile(r"\b(?:wget|python3?|node|deno|ruby|perl|https?|xh)\b[^\n]*(?:api|uploads)\.github\.com",
+                               re.IGNORECASE)
+
+
+def read_only_violation(command: str) -> bool:
+    """True when a read-only turn's command may write to GitHub: a gh call outside the read allowlist (pr|issue|
+    repo|release|run|workflow|label with view/list/diff/checks/status/ls; search, status, help, version; gh api
+    with no write method and no fields), a curl write to GitHub, `git push`, or any non-gh, non-curl call to
+    GitHub's API."""
+    cmd = _unfold(command)
+    for m in _GH_CALL.finditer(cmd):
+        group, verb = (m.group(1) or "").lower(), (m.group(2) or "").lower()
+        if group == "api":
+            if _GH_API_WRITE.search(" " + cmd[m.end(1):].split("\n", 1)[0]):
+                return True
+            continue
+        if group in _RO_ALWAYS or (group in _RO_GROUPS and verb in _RO_VERBS):
+            continue
+        return True
+    if _GIT_PUSH.search(cmd):
+        return True
+    if _CURL_GITHUB.search(cmd):
+        return bool(_CURL_WRITE.search(cmd))
+    return bool(_OTHER_GITHUB_API.search(cmd))
+
+
 def referenced_files(command: str) -> List[str]:
     """Paths a GitHub write reads its body from: ``--body-file X``, ``-F X``, ``--input X``,
     ``field=@X``, ``-d @X`` / ``-d@X``, ``--json @X`` and ``< X`` redirects."""
@@ -129,10 +162,12 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
            gh_read_only: bool = False) -> Optional[str]:
     """Block message for this PreToolUse payload, or None to allow."""
     command = _command(payload)
-    if command is None or not is_github_write(command):
+    if command is None:
         return None
-    if gh_read_only:
+    if gh_read_only and read_only_violation(command):
         return READ_ONLY_MESSAGE
+    if not is_github_write(command):
+        return None
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
 
     if hidden_body(command):

@@ -1,0 +1,208 @@
+"""SQL for the core-page flattening guard (``guard.py``, issue #3553).
+
+Read by orion-durable-runs' fold tick (``app/core_page_fold.py``) and by
+``scripts/core_page_guard_replay.py``. Parameters are psycopg named params.
+
+Tables (``services/orion-sql-db/manual_migration_memory_page_guard_v1.sql``):
+
+- ``memory_page_fold_guard``: one row per page version, the guard's flags and comparison detail.
+  Written by orion-durable-runs right after it publishes the version.
+- ``memory_page_review``: one row each time Juniper reviews a page version (Hub page view). The
+  newest review is the guard's fixed anchor.
+- ``memory_page_fold_attempt``: one row per real fold attempt that tried the LLM call (folded,
+  rejected, llm_failed, publish_failed, error), with error kinds and pin counts, never page text. A night
+  whose attempts were all pin-rejected leaves rows here and no guard row, so "no guard row" is never
+  ambiguous; the fold also reads today's count back after a restart (the attempt budget). A night the
+  read of her verified words failed carries the error kind ``her_words_unreadable`` (the pin fell back
+  to pinning every quote a source holds).
+- ``memory_page_fold_tick``: the nightly loop's heartbeat, one row per page, Denver day and decision
+  (outside_window, done_today, attempts_spent, no_new_sources, no_sources, db_unreadable, folded, ...),
+  with the first and last time it was decided and how often. Zero-attempt nights are readable here.
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime
+from typing import Any, Iterable, Mapping
+
+from dataclasses import replace
+
+from orion.memory.pages.fold import (
+    EPISODE_MEMORY_KIND, PERSON_FACT_KIND, PRODUCED_BY, STANCE_KIND, PageSource, juniper_words,
+)
+from orion.memory.pages.guard import EPOCH, GUARD_VERSION, GuardReport, PageVersion, RecordState
+
+HISTORY_SQL = (
+    "SELECT version, content, created_at FROM self_concept_history "
+    "WHERE concept_id = %(cid)s AND produced_by = %(by)s ORDER BY version"
+)
+# The review in effect when a given version was folded (the newest one written before it).
+REVIEWED_BEFORE_SQL = (
+    "SELECT version FROM memory_page_review WHERE concept_id = %(cid)s AND reviewed_at <= %(at)s "
+    "ORDER BY reviewed_at DESC LIMIT 1"
+)
+REVIEWED_SQL = (
+    "SELECT version, reviewed_at FROM memory_page_review WHERE concept_id = %(cid)s ORDER BY reviewed_at DESC LIMIT 1"
+)
+
+# One query per cited kind. gone_at: when the record stopped being servable; NULL while it is.
+RECORD_SQL: dict[str, str] = {
+    PERSON_FACT_KIND: (
+        "SELECT 'person_fact:' || f.fact_id AS ref, f.value_text AS text, f.created_at, f.removed_at AS gone_at, "
+        "false AS corrects "
+        "FROM person_fact f WHERE f.fact_id = ANY(%(ids)s)"
+    ),
+    EPISODE_MEMORY_KIND: (
+        "SELECT 'episode_memory:' || memory_id::text AS ref, statement AS text, created_at, "
+        "CASE WHEN status = 'active' AND confirmation_state <> 'rejected' THEN NULL "
+        "ELSE coalesce(invalid_at, updated_at, created_at) END AS gone_at, "
+        "(supersedes_memory_id IS NOT NULL) AS corrects "
+        "FROM episode_memory WHERE memory_id = ANY(%(ids)s::uuid[])"
+    ),
+    STANCE_KIND: (
+        "SELECT 'stance:' || crystallization_id::text AS ref, summary AS text, created_at, "
+        "CASE WHEN status = 'active' THEN NULL ELSE coalesce(updated_at, created_at) END AS gone_at, "
+        "false AS corrects "
+        "FROM memory_crystallizations WHERE crystallization_id = ANY(%(ids)s::uuid[])"
+    ),
+}
+
+GUARD_UPSERT_SQL = """
+INSERT INTO memory_page_fold_guard (concept_id, version, entry_id, flags, prev_version, fixed_anchor_version,
+    fixed_anchor_kind, rolling_anchor_version, detail, guard_version, computed_at)
+VALUES (%(concept_id)s, %(version)s, %(entry_id)s, %(flags)s, %(prev_version)s, %(fixed_anchor_version)s,
+    %(fixed_anchor_kind)s, %(rolling_anchor_version)s, %(detail)s::jsonb, %(guard_version)s, %(computed_at)s)
+ON CONFLICT (concept_id, version) DO UPDATE SET
+    entry_id = EXCLUDED.entry_id, flags = EXCLUDED.flags, prev_version = EXCLUDED.prev_version,
+    fixed_anchor_version = EXCLUDED.fixed_anchor_version, fixed_anchor_kind = EXCLUDED.fixed_anchor_kind,
+    rolling_anchor_version = EXCLUDED.rolling_anchor_version, detail = EXCLUDED.detail,
+    guard_version = EXCLUDED.guard_version, computed_at = EXCLUDED.computed_at
+"""
+
+
+# Juniper's own words inside an episode memory: the evidence quotes checked against her chat prompt
+# (the same evidence the supersede path calls juniper_quoted). Only a quote one of these holds is pinned.
+PROMPT_QUOTES_SQL = (
+    "SELECT memory_id::text AS memory_id, quote FROM episode_memory_evidence "
+    "WHERE memory_id = ANY(%(ids)s::uuid[]) AND source_kind = 'chat_prompt' AND verified"
+)
+
+
+def episode_ids(refs: Iterable[str]) -> list[str]:
+    """Queryable episode_memory ids among ``refs`` (uuids only, as RECORD_SQL)."""
+    return ids_by_kind(refs, queryable=True).get(EPISODE_MEMORY_KIND, [])
+
+
+def prompt_quotes_from_rows(rows: Iterable[Mapping[str, Any]]) -> dict[str, list[str]]:
+    """Rows of PROMPT_QUOTES_SQL -> ``{"episode_memory:<id>": [quote, ...]}``."""
+    out: dict[str, list[str]] = {}
+    for r in rows:
+        quote = str(r.get("quote") or "").strip()
+        if quote:
+            out.setdefault(f"{EPISODE_MEMORY_KIND}:{r['memory_id']}", []).append(quote)
+    return out
+
+
+def with_prompt_quotes(sources: Iterable[PageSource], quotes: Mapping[str, list[str]]) -> list[PageSource]:
+    """Episode sources with their verified prompt quotes as ``juniper_words``; other sources unchanged."""
+    return [replace(s, juniper_words=juniper_words(s.kind, s.text, quotes.get(s.ref, ())))
+            if s.kind == EPISODE_MEMORY_KIND else s for s in sources]
+
+
+ATTEMPT_INSERT_SQL = """
+INSERT INTO memory_page_fold_attempt (attempt_id, concept_id, attempted_at, local_date, decision, error_kinds,
+    pinned_quotes, pins_dropped, version)
+VALUES (%(attempt_id)s, %(concept_id)s, %(attempted_at)s, %(local_date)s, %(decision)s, %(error_kinds)s,
+    %(pinned_quotes)s, %(pins_dropped)s, %(version)s)
+ON CONFLICT (attempt_id) DO NOTHING
+"""
+TICK_UPSERT_SQL = """
+INSERT INTO memory_page_fold_tick (concept_id, local_date, decision, first_at, last_at, ticks, notes)
+VALUES (%(concept_id)s, %(local_date)s, %(decision)s, %(at)s, %(at)s, 1, %(notes)s)
+ON CONFLICT (concept_id, local_date, decision) DO UPDATE SET
+    last_at = GREATEST(memory_page_fold_tick.last_at, EXCLUDED.last_at),
+    ticks = memory_page_fold_tick.ticks + 1,
+    notes = EXCLUDED.notes
+"""
+# Is the veto table there? NULL until #4112's migration: the pin then runs with no per-quote valve.
+VETO_VALVE_SQL = "SELECT to_regclass('public.memory_page_veto') IS NOT NULL AS ok"
+# Error kind / tick note: the pin is on and no veto valve exists yet (only CORE_PAGE_PIN_QUOTES=false).
+PINNED_WITHOUT_VETO_VALVE = "pinned_without_veto_valve"
+ATTEMPTS_TODAY_SQL = (
+    "SELECT count(*) AS n FROM memory_page_fold_attempt WHERE concept_id = %(cid)s AND local_date = %(day)s"
+)
+
+
+# Attempt-row error kind: tonight's read of her verified words failed and the pin fell back.
+HER_WORDS_UNREADABLE = "her_words_unreadable"
+
+
+def error_kinds(errors: Iterable[str], *, her_words_unreadable: bool = False) -> list[str]:
+    """Check errors -> their kinds only ("uncited: <sentence>" -> "uncited"): errors can quote page
+    text, and the attempt row must hold none. ``her_words_unreadable`` adds HER_WORDS_UNREADABLE."""
+    kinds = {str(e).split(":", 1)[0].strip() for e in errors if str(e).strip()}
+    if her_words_unreadable:
+        kinds.add(HER_WORDS_UNREADABLE)
+    return sorted(kinds)
+
+
+def versions_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[PageVersion]:
+    out = []
+    for r in rows:
+        content = str(r.get("content") or "")
+        created = r.get("created_at")
+        if content.strip() and isinstance(created, datetime):
+            out.append(PageVersion(version=int(r["version"]), content=content, created_at=created))
+    return sorted(out, key=lambda v: v.version)
+
+
+# Kinds whose id column is a uuid: compared as uuid so the primary-key index serves the lookup.
+_UUID_KINDS = (EPISODE_MEMORY_KIND, STANCE_KIND)
+_UUID = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def ids_by_kind(refs: Iterable[str], *, queryable: bool = False) -> dict[str, list[str]]:
+    """``["episode_memory:<id>", ...]`` -> ``{kind: [ids]}`` for the kinds RECORD_SQL can look up.
+    ``queryable``: leave out ids that are not uuids for the uuid kinds (they cannot exist, and one bad
+    id would make the uuid cast fail the whole query)."""
+    out: dict[str, list[str]] = {}
+    for ref in dict.fromkeys(refs):
+        kind, _, rid = ref.partition(":")
+        if kind in RECORD_SQL and rid:
+            if queryable and kind in _UUID_KINDS and not _UUID.match(rid):
+                continue
+            out.setdefault(kind, []).append(rid)
+    return out
+
+
+def records_from_rows(refs: Iterable[str], rows: Iterable[Mapping[str, Any]]) -> dict[str, RecordState]:
+    """Rows of RECORD_SQL -> ``{ref: RecordState}``. A looked-up ref with no row is gone since EPOCH
+    (deleted). Kinds with no lookup (self_concept_history, chat_history_log) are left out: the guard
+    reads a missing entry as servable."""
+    found = {str(r["ref"]): RecordState(ref=str(r["ref"]), text=str(r.get("text") or ""),
+                                        created_at=r.get("created_at"), gone_at=r.get("gone_at"),
+                                        corrects=bool(r.get("corrects")))
+             for r in rows}
+    out: dict[str, RecordState] = {}
+    for kind, ids in ids_by_kind(refs).items():
+        for rid in ids:
+            ref = f"{kind}:{rid}"
+            out[ref] = found.get(ref) or RecordState(ref=ref, gone_at=EPOCH)
+    return out
+
+
+def guard_row(report: GuardReport, *, entry_id: str | None, computed_at: datetime) -> dict[str, Any]:
+    return {
+        "concept_id": report.concept_id, "version": report.version, "entry_id": entry_id,
+        "flags": list(report.flags),
+        "prev_version": report.previous.version if report.previous else None,
+        "fixed_anchor_version": report.fixed_anchor.version if report.fixed_anchor else None,
+        "fixed_anchor_kind": report.fixed_anchor_kind,
+        "rolling_anchor_version": report.rolling_anchor.version if report.rolling_anchor else None,
+        "detail": json.dumps(report.detail()), "guard_version": GUARD_VERSION, "computed_at": computed_at,
+    }
+
+
+def history_params(concept_id: str) -> dict[str, str]:
+    return {"cid": concept_id, "by": PRODUCED_BY}

@@ -39,8 +39,19 @@ def settings(**kw):
 
 
 class FakePool:
-    def __init__(self, *, current=None, newest=NOW - timedelta(hours=2), top=0):
+    def __init__(self, *, current=None, newest=NOW - timedelta(hours=2), top=0, history=None, reviewed=None,
+                 records=None, guard_fails=False, review_table=True, attempts_today=0, attempt_table=True,
+                 evidence=None):
         self.current, self.newest, self.top = current, newest, top
+        self.history = history if history is not None else ([current] if current else [])
+        self.reviewed, self.records, self.guard_fails, self.review_table = reviewed, records or [], guard_fails, review_table
+        self.guard_rows: list[dict] = []
+        self.attempt_rows: list[dict] = []
+        self.attempts_today, self.attempt_table = attempts_today, attempt_table
+        self.evidence = evidence      # None: the module's QUOTE_EVIDENCE
+        self.rollbacks = 0
+        self.tick_rows: list[dict] = []
+        self.veto_valve = True     # to_regclass('memory_page_veto'): False until #4112's migration
 
     @asynccontextmanager
     async def connection(self):
@@ -57,7 +68,43 @@ class FakePool:
                 return self._rows[0] if self._rows else None
 
         class Conn:
+            async def rollback(self):
+                pool.rollbacks += 1
+
             async def execute(self, sql, params=None):
+                if "INSERT INTO memory_page_fold_guard" in sql:
+                    pool.guard_rows.append(dict(params))
+                    return Cur([])
+                if "to_regclass" in sql:
+                    return Cur([{"ok": pool.veto_valve}])
+                if "INSERT INTO memory_page_fold_tick" in sql:
+                    pool.tick_rows.append(dict(params))
+                    return Cur([])
+                if "memory_page_fold_attempt" in sql:
+                    if not pool.attempt_table:
+                        from psycopg.errors import UndefinedTable
+
+                        raise UndefinedTable('relation "memory_page_fold_attempt" does not exist')
+                    if sql.lstrip().startswith("INSERT"):
+                        pool.attempt_rows.append(dict(params))
+                        return Cur([])
+                    return Cur([{"n": pool.attempts_today}])
+                if "FROM memory_page_review" in sql:
+                    if not pool.review_table:
+                        from psycopg.errors import UndefinedTable
+
+                        raise UndefinedTable('relation "memory_page_review" does not exist')
+                    return Cur([{"version": pool.reviewed}] if pool.reviewed else [])
+                if "FROM episode_memory_evidence" in sql:
+                    rows = QUOTE_EVIDENCE if pool.evidence is None else pool.evidence
+                    return Cur([r for r in rows if r["memory_id"] in params["ids"]])
+                if "ANY(%(ids)s" in sql:
+                    return Cur([r for r in pool.records if r["ref"].split(":", 1)[1] in params["ids"]
+                                and sql.count(r["ref"].split(":", 1)[0] + ":") ])
+                if "ORDER BY version" in sql and "FROM self_concept_history" in sql:
+                    if pool.guard_fails:
+                        raise RuntimeError("db away")
+                    return Cur(list(pool.history))
                 if "AS newest" in sql:
                     return Cur([{"newest": pool.newest}])
                 if "FROM person_fact f" in sql:
@@ -535,3 +582,348 @@ def test_the_retry_note_is_for_today_only_real_attempts_and_the_last_reject():
     assert "Your last page was" in calls[-1]
     assert asyncio.run(folder.tick_once()).decision == "rejected"
     assert "Your last page was" not in calls[-1]
+
+
+
+# --------------------------------------------------------------------------- flattening guard (#3553)
+
+QUOTE_ID = "5f1c2a99-0000-4000-8000-000000000004"
+QUOTE_EPISODE = {"memory_id": QUOTE_ID, "purpose": "about_juniper", "confirmation_state": "confirmed", "at": OLD,
+                 "statement": "Juniper said 'the garden is where I think best' while we talked."}
+# Her words, checked against her chat prompt (episode_memory_evidence, chat_prompt, verified).
+QUOTE_EVIDENCE = [{"memory_id": QUOTE_ID, "quote": "the garden is where I think best"}]
+WITH_QUOTE = GOOD + ' She says "the garden is where I think best" [S4].'
+PREV_WITH_QUOTE = {"version": 3, "created_at": OLD,
+                   "content": 'Juniper uses she/her [person_fact:f-pron]. She says "the garden is where I think best" '
+                              f'[episode_memory:{QUOTE_ID}].'}
+
+
+def _with_quote_source(monkeypatch):
+    import sys
+
+    monkeypatch.setattr(sys.modules[__name__], "EPISODES", EPISODES + [QUOTE_EPISODE])
+
+
+def test_a_fold_that_drops_a_pinned_quote_is_rejected_and_the_next_prompt_names_it(monkeypatch):
+    _with_quote_source(monkeypatch)
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3)
+    h = Harness(pool=pool, answer=GOOD)
+    result = h.tick()
+    assert result.decision == "rejected" and h.published == [] and pool.guard_rows == []
+    assert result.errors == ["dropped_pinned_quote: 1 of 1"]          # counts only: no quote text in /health
+    assert "garden" not in str(h.folder.health())
+    assert result.pinned_quotes == 1
+    assert '"the garden is where I think best"' in h.calls[0]          # the prompt already said so
+    h.folder._folded_on = None
+    h.tick()
+    assert "dropped 1 of Juniper's pinned quotes" in h.calls[1]        # and the retry says why
+    assert h.calls[1].count("are pinned") == 1                          # the pin list is not repeated
+
+
+def test_a_fold_that_keeps_the_pinned_quote_is_published_with_its_guard_row(monkeypatch):
+    _with_quote_source(monkeypatch)
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3)
+    h = Harness(pool=pool, answer=WITH_QUOTE)
+    result = h.tick()
+    assert result.decision == "folded" and result.version == 4
+    ((row,),) = [pool.guard_rows]
+    assert row["concept_id"] == PAGE_JUNIPER and row["version"] == 4 and row["prev_version"] == 3
+    assert row["entry_id"] == h.published[0][2].entry_id
+    assert row["fixed_anchor_version"] == 3 and row["fixed_anchor_kind"] == "first_version"
+    assert result.guard["version"] == 4 and result.guard_error is None
+
+
+def test_pin_check_off_lets_the_fold_drop_the_quote(monkeypatch):
+    _with_quote_source(monkeypatch)
+    h = Harness(pool=FakePool(current=PREV_WITH_QUOTE, top=3), answer=GOOD, core_page_pin_quotes=False)
+    assert h.tick().decision == "folded"
+    assert "are pinned" not in h.calls[0]
+
+
+def test_a_quote_whose_record_left_the_sources_is_released_not_rejected():
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3)      # m-quote is not among this fold's sources
+    h = Harness(pool=pool, answer=GOOD)
+    result = h.tick()
+    assert result.decision == "folded"
+    assert "pinned_quote_released" in pool.guard_rows[0]["flags"]
+
+
+def test_flags_never_block_and_a_guard_failure_never_blocks():
+    # v1 said other things under the same records: tonight's page rewrites most of it and drops its claims.
+    other = {"version": 1, "created_at": OLD, "content": (
+        "Juniper enjoys mountain hiking with old friends on long summer weekends [person_fact:f-pron]. "
+        "Juniper keeps bees on the roof and sells honey at the market [episode_memory:m-home]. "
+        "Juniper paints watercolor birds every winter evening by the fire [episode_memory:m-biscuit].")}
+    pool = FakePool(current=other, top=1, history=[other])
+    h = Harness(pool=pool)
+    result = h.tick()
+    assert result.decision == "folded" and len(h.published) == 1
+    flags = pool.guard_rows[0]["flags"]
+    assert flags == ["steady_shrink", "large_rewrite"]                 # 62% shorter than v1, mostly rewritten
+    assert result.guard["flags"] == flags
+    broken = FakePool(current=other, top=1, guard_fails=True)
+    h2 = Harness(pool=broken)
+    result = h2.tick()
+    assert result.decision == "folded" and broken.guard_rows == [] and "db away" in result.guard_error
+
+
+def test_review_table_missing_falls_back_to_v1_and_reviewed_version_is_the_anchor():
+    hist = [{"version": n, "created_at": OLD + timedelta(hours=n), "content": "Page [person_fact:f-pron]."} for n in (1, 2)]
+    pool = FakePool(current=hist[-1], top=2, history=hist, review_table=False)
+    Harness(pool=pool).tick()
+    assert pool.rollbacks == 1 and pool.guard_rows[0]["fixed_anchor_version"] == 1
+    pool2 = FakePool(current=hist[-1], top=2, history=hist, reviewed=2)
+    Harness(pool=pool2).tick()
+    assert pool2.guard_rows[0]["fixed_anchor_version"] == 2 and pool2.guard_rows[0]["fixed_anchor_kind"] == "reviewed"
+
+
+def test_a_dry_run_reports_flags_and_writes_no_guard_row():
+    pool = FakePool()
+    result = Harness(pool=pool).tick(dry_run=True)
+    assert result.decision == "would_write" and result.guard is not None and pool.guard_rows == []
+
+
+# --------------------------------------------------------------------------- Orion's review of #4105
+
+
+def test_a_pin_rejected_night_leaves_attempt_rows_and_no_guard_row(monkeypatch):
+    # Q2: "no guard row" must never be ambiguous. Each real attempt is stored, error kinds only.
+    _with_quote_source(monkeypatch)
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3)
+    h = Harness(pool=pool, answer=GOOD)
+    for _ in range(3):
+        h.folder._folded_on = None
+        assert h.tick().decision == "rejected"
+    assert h.tick().decision == "attempts_spent"
+    assert pool.guard_rows == [] and len(pool.attempt_rows) == 3
+    row = pool.attempt_rows[0]
+    assert row["decision"] == "rejected" and row["error_kinds"] == ["dropped_pinned_quote"]
+    assert row["pinned_quotes"] == 1 and row["pins_dropped"] == 1 and row["version"] is None
+    assert str(row["local_date"]) == "2026-11-15" and "garden" not in str(pool.attempt_rows)
+
+
+def test_a_fold_stores_its_attempt_and_a_dry_run_stores_none(monkeypatch):
+    _with_quote_source(monkeypatch)
+    pool = FakePool(current=PREV_WITH_QUOTE, top=3)
+    Harness(pool=pool, answer=WITH_QUOTE).tick(dry_run=True, force=True)
+    assert pool.attempt_rows == []
+    Harness(pool=pool, answer=WITH_QUOTE).tick()
+    assert [(r["decision"], r["version"], r["error_kinds"]) for r in pool.attempt_rows] == [("folded", 4, [])]
+
+
+def test_a_restart_keeps_the_days_attempt_budget():
+    # Q2: the in-process counter used to reset on restart; today's stored attempts are read back.
+    pool = FakePool(attempts_today=3)
+    h = Harness(pool=pool)
+    assert h.tick().decision == "attempts_spent" and h.calls == []
+    missing = FakePool(attempt_table=False)   # table not migrated yet: the fold still runs, counting in memory
+    result = Harness(pool=missing).tick()
+    assert result.decision == "folded" and result.attempt_error and "memory_page_fold_attempt" in result.attempt_error
+
+
+def test_a_quote_only_orions_memory_holds_is_not_pinned(monkeypatch):
+    # Q4: a quoted phrase in Orion's own wording is never pinned as Juniper's words.
+    import sys
+
+    monkeypatch.setattr(sys.modules[__name__], "EPISODES", EPISODES + [QUOTE_EPISODE])
+    # Orion's own wording in quotation marks: no verified prompt quote of hers holds it.
+    h = Harness(pool=FakePool(current=PREV_WITH_QUOTE, top=3, evidence=[]), answer=GOOD)
+    result = h.tick()
+    assert result.decision == "folded" and result.pinned_quotes == 0
+    assert "are pinned" not in h.calls[0]
+
+
+def test_an_unreadable_her_words_query_fails_closed(monkeypatch):
+    # Review finding: a failed evidence read must not let her quote slip out unpinned.
+    _with_quote_source(monkeypatch)
+
+    class Broken(FakePool):
+        @asynccontextmanager
+        async def connection(self):
+            async with FakePool.connection(self) as conn:
+                real = conn.execute
+
+                async def execute(sql, params=None):
+                    if "FROM episode_memory_evidence" in sql:
+                        raise RuntimeError("db away")
+                    return await real(sql, params)
+                conn.execute = execute
+                yield conn
+
+    result = Harness(pool=Broken(current=PREV_WITH_QUOTE, top=3), answer=GOOD).tick()
+    assert result.decision == "rejected" and result.errors == ["dropped_pinned_quote: 1 of 1"]
+    assert "db away" in result.her_words_error and result.guard_error is None
+
+
+def test_a_her_words_fallback_is_stored_on_the_attempt_and_the_prompt_claims_no_speaker(monkeypatch):
+    # Orion #4105 round 2, Q1: the fallback leaves a queryable trace, and the prompt does not call
+    # the pinned quotes Juniper's own words when it could not check that.
+    _with_quote_source(monkeypatch)
+
+    class Broken(FakePool):
+        @asynccontextmanager
+        async def connection(self):
+            async with FakePool.connection(self) as conn:
+                real = conn.execute
+
+                async def execute(sql, params=None):
+                    if "FROM episode_memory_evidence" in sql:
+                        raise RuntimeError("db away")
+                    return await real(sql, params)
+                conn.execute = execute
+                yield conn
+
+    pool = Broken(current=PREV_WITH_QUOTE, top=3)
+    h = Harness(pool=pool, answer=GOOD)
+    h.tick()
+    assert pool.attempt_rows[-1]["error_kinds"] == ["dropped_pinned_quote", "her_words_unreadable"]
+    assert "Juniper's own words on my current page are pinned" not in h.calls[0]
+    assert "could not be checked" in h.calls[0]
+    ok = FakePool(current=PREV_WITH_QUOTE, top=3)
+    h2 = Harness(pool=ok, answer=GOOD)
+    h2.tick()
+    assert "her_words_unreadable" not in ok.attempt_rows[-1]["error_kinds"]
+    assert "Juniper's own words on my current page are pinned" in h2.calls[0]
+
+
+def test_every_tick_leaves_a_heartbeat_row_even_with_no_attempt():
+    # Orion #4105 round 2, Q3: zero-attempt nights are readable (memory_page_fold_tick).
+    pool = FakePool()
+    h = Harness(pool=pool, now=NOW.replace(hour=20))   # outside the Denver window
+    assert h.tick().decision == "outside_window"
+    assert pool.attempt_rows == []
+    assert [(r["decision"], r["concept_id"]) for r in pool.tick_rows] == [("outside_window", PAGE_JUNIPER)]
+    assert pool.tick_rows[0]["local_date"] == NOW.replace(hour=20).astimezone(__import__("app.core_page_fold", fromlist=["ZONE"]).ZONE).date()
+
+
+def test_a_missing_tick_table_never_stops_a_fold():
+    class NoTick(FakePool):
+        @asynccontextmanager
+        async def connection(self):
+            async with FakePool.connection(self) as conn:
+                real = conn.execute
+
+                async def execute(sql, params=None):
+                    if "memory_page_fold_tick" in sql:
+                        raise RuntimeError('relation "memory_page_fold_tick" does not exist')
+                    return await real(sql, params)
+                conn.execute = execute
+                yield conn
+
+    h = Harness(pool=NoTick())
+    assert h.tick().decision == "folded"
+    assert h.folder._tick_store_error
+
+
+def test_an_attempt_that_raises_after_counting_is_still_stored():
+    pool = FakePool()
+    h = Harness(pool=pool)
+
+    def boom(*a, **k):
+        raise RuntimeError("check crashed")
+    h.folder.spec = __import__("dataclasses").replace(h.folder.spec, check=boom)
+    with pytest.raises(RuntimeError):
+        h.tick()
+    assert [(r["decision"]) for r in pool.attempt_rows] == ["error"]
+    assert h.folder.health()["decision"] == "error"
+
+
+def test_her_quote_written_without_quotation_marks_is_rejected(monkeypatch):
+    # Q3: the words survive, the quotation marks do not: that is the smoothing the pin is for.
+    _with_quote_source(monkeypatch)
+    prose = GOOD + " She says the garden is where I think best [S4]."
+    result = Harness(pool=FakePool(current=PREV_WITH_QUOTE, top=3), answer=prose).tick()
+    assert result.decision == "rejected" and result.errors == ["dropped_pinned_quote: 1 of 1"]
+
+
+def test_a_tick_that_raises_before_an_attempt_still_leaves_a_heartbeat():
+    pool = FakePool()
+    h = Harness(pool=pool)
+
+    def boom(*a, **k):
+        raise RuntimeError("sources crashed")
+    h.folder.spec = __import__("dataclasses").replace(h.folder.spec, sources=boom)
+    with pytest.raises(RuntimeError):
+        h.tick()
+    assert pool.attempt_rows == [] and [r["decision"] for r in pool.tick_rows] == ["error"]
+
+
+def test_an_attempt_that_raises_after_counting_leaves_one_error_tick():
+    pool = FakePool()
+    h = Harness(pool=pool)
+
+    def boom(*a, **k):
+        raise RuntimeError("check crashed")
+    h.folder.spec = __import__("dataclasses").replace(h.folder.spec, check=boom)
+    with pytest.raises(RuntimeError):
+        h.tick()
+    assert [r["decision"] for r in pool.attempt_rows] == ["error"] and [r["decision"] for r in pool.tick_rows] == ["error"]
+
+
+def test_a_dry_run_writes_no_heartbeat():
+    pool = FakePool()
+    assert Harness(pool=pool).tick(dry_run=True, force=True).decision == "would_write"
+    assert pool.tick_rows == [] and pool.attempt_rows == []
+
+
+def test_the_tick_upsert_conflicts_on_the_tables_primary_key():
+    import re
+    from pathlib import Path
+
+    from orion.memory.pages.guard_sql import TICK_UPSERT_SQL
+
+    mig = (Path(__file__).resolve().parents[3] / "services" / "orion-sql-db"
+           / "manual_migration_memory_page_guard_v1.sql").read_text()
+    table = mig[mig.index("CREATE TABLE IF NOT EXISTS memory_page_fold_tick"):]
+    pk = re.search(r"PRIMARY KEY \(([^)]*)\)", table).group(1)
+    target = re.search(r"ON CONFLICT \(([^)]*)\)", TICK_UPSERT_SQL).group(1)
+    assert [c.strip() for c in pk.split(",")] == [c.strip() for c in target.split(",")]
+
+
+def test_a_pin_with_no_veto_table_is_stamped_on_attempt_and_tick_rows_until_the_table_exists():
+    # Orion #4105 round 3, Q1: the pin running with no per-quote valve is visible in the rows.
+    pool = FakePool()
+    pool.veto_valve = False
+    Harness(pool=pool).tick()
+    assert "pinned_without_veto_valve" in pool.attempt_rows[-1]["error_kinds"]
+    assert pool.tick_rows[-1]["notes"] == ["pinned_without_veto_valve"]
+    pool.veto_valve = True                                  # #4112's migration applied
+    Harness(pool=pool, now=NOW.replace(hour=20)).tick()    # a later tick, outside the window
+    assert pool.tick_rows[-1]["notes"] == []
+    off = FakePool()
+    off.veto_valve = False
+    Harness(pool=off, core_page_pin_quotes=False).tick()   # no pin, nothing to stamp
+    assert off.tick_rows[-1]["notes"] == [] and "pinned_without_veto_valve" not in off.attempt_rows[-1]["error_kinds"]
+
+
+def test_not_started_writes_one_row_per_page_per_denver_day_with_the_reason():
+    # Orion #4105 round 3, Q2: folders that never started (no bus) still leave a readable row.
+    import asyncio as _asyncio
+
+    from app.core_page_fold import record_not_started, run_not_started_forever
+
+    pool = FakePool()
+    assert _asyncio.run(record_not_started(pool, ["page:juniper", "page:origin"], "no_bus", NOW)) == 2
+    assert [(r["concept_id"], r["decision"], r["notes"]) for r in pool.tick_rows] == [
+        ("page:juniper", "not_started", ["no_bus"]), ("page:origin", "not_started", ["no_bus"])]
+
+    class Down:
+        @asynccontextmanager
+        async def connection(self):
+            raise ConnectionError("db away")
+            yield
+    assert _asyncio.run(record_not_started(Down(), ["page:juniper"], "no_bus", NOW)) == 0   # nothing can be written
+
+    loop_pool = FakePool()
+    clock = iter([NOW, NOW, NOW + timedelta(minutes=5), NOW + timedelta(days=1), NOW + timedelta(days=1)])
+
+    async def go():
+        stop = _asyncio.Event()
+        task = _asyncio.create_task(run_not_started_forever(loop_pool, ["page:juniper"], "no_bus", stop,
+                                                           interval_sec=0.01, now=lambda: next(clock, NOW + timedelta(days=1))))
+        await _asyncio.sleep(0.1)
+        stop.set()
+        await task
+    _asyncio.run(go())
+    days = [r["local_date"] for r in loop_pool.tick_rows]
+    assert len(days) == 2 and days[0] != days[1]          # one row per Denver day, not one per loop

@@ -49,7 +49,8 @@ Answered in this build; Juniper may change any of them in review.
   column, no migration) and `orion_session_turn` (speaker
   `session | hub | orion`; `roundup_id`; `delivered_at`; `pr_comment_url`; `meta`).
 - **Durable workflow** `session_roundup.orion_turn` (`orion/schemas/session_roundup_run.py`,
-  `SessionRoundupBriefV1`, registered). Run id `session-roundup-<utc bucket start, YYYYmmddTHHMM>`. Act family
+  `SessionRoundupBriefV1`, registered). Run id `session-roundup-<utc bucket start, YYYYmmddTHHMM>`, and `-r<k>` for
+  the bucket's k-th round (2026-12-01: up to `HUB_SESSION_ROUNDUP_MAX_CONCURRENT` rounds run at once). Act family
   `durable.session_roundup` (`config/physiology/families.yaml`). Additive literal on forbid models:
   consumers deploy first, Hub last.
 - **Hub routes**: `POST /api/session-threads/message`, `GET /api/session-threads?hours=48`,

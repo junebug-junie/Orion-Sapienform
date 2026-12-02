@@ -126,7 +126,8 @@ class FakeStore:
         return sorted(rows, key=lambda t: (t["updated_at"], t["thread_id"]))
 
     async def roundup_exists(self, pool, roundup_id):
-        return any(t["last_roundup_id"] == roundup_id for t in self.threads.values())
+        return (any(t["last_roundup_id"] == roundup_id for t in self.threads.values())
+                or any(u["roundup_id"] == roundup_id for u in self.turns))
 
     async def mark_round(self, pool, roundup_id, thread_ids, turn_ids):
         for tid in thread_ids:
@@ -269,6 +270,7 @@ class FakeDurable:
         self.runs: Dict[str, Dict[str, Any]] = {}
         self.down = False
         self.refuse_with: int = 0
+        self.cancels: List[str] = []
 
     async def submit(self, request_json):
         from orion.schemas.durable_run import DurableRunRequestV1
@@ -295,6 +297,15 @@ class FakeDurable:
         else:
             self.runs[req.run_id] = {"status": "completed", "harness_steps": {"turn": {"text": reply}}}
         return 202, "{}"
+
+    async def cancel(self, run_id):
+        if self.down:
+            raise RuntimeError("durable runs unreachable")
+        self.cancels.append(run_id)
+        if run_id not in self.runs:
+            return False
+        self.runs[run_id] = {"status": "cancelled", "error": "cancelled"}
+        return True
 
     def finish(self, run_id, text):
         self.runs[run_id] = {"status": "completed", "harness_steps": {"turn": {"text": text}}}

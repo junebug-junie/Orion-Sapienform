@@ -1235,6 +1235,7 @@ async def startup_event():
                     pr_comments=settings.HUB_SESSION_ROUNDUP_PR_COMMENTS,
                     interval_sec=settings.HUB_SESSION_ROUNDUP_INTERVAL_SEC,
                     tick_sec=settings.HUB_SESSION_ROUNDUP_TICK_SEC,
+                    max_concurrent=settings.HUB_SESSION_ROUNDUP_MAX_CONCURRENT,
                     orion_timeout_sec=settings.HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC,
                     run_deadline_sec=settings.HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC,
                     prompt_max_chars=settings.HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS,

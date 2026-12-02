@@ -1,8 +1,8 @@
 """Session threads: the pure rules. No I/O.
 
 A coding session sends Orion a message: a PR's design spec, a PR's code diff, or a note. Hub holds it,
-and at each round-up (every 15 minutes by default) Orion reads every held thread in ONE turn and comes
-back with questions per thread. Every pull request a session opens is sent (2026-11-25, Juniper: "all
+and at each round-up (every 15 minutes by default) Orion reads the held threads, as many per turn as fit
+one prompt and a few turns at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT), and comes back with questions per thread. Every pull request a session opens is sent (2026-11-25, Juniper: "all
 submitted prs get orion's review"). Store and loop:
 services/orion-hub/scripts/session_roundup_loop.py. Design:
 docs/superpowers/specs/2026-11-15-session-threads-design.md.
@@ -202,8 +202,8 @@ def receipt_text(*, thread_id: str, next_at: datetime, roundup_enabled: bool, cu
                     "of questions, this message is read as answers.")
         else:
             tail = "Orion's questions will appear in this thread."
-        lines.append(f"Orion reads every held message together at the next round-up: "
-                     f"{clock_text(next_at, tz_name)}, or as soon after that as the earlier round-up ends. " + tail)
+        lines.append(f"Orion reads held messages at the next round-up: {clock_text(next_at, tz_name)}, or as soon "
+                     "after that as a round-up seat is free (a few round-ups run at once). " + tail)
     else:
         lines.append("The round-up is switched off (HUB_SESSION_ROUNDUP_ENABLED, or the curiosity turn "
                      "loop it runs on). Orion will not read this until it is switched on.")

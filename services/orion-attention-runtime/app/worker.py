@@ -532,8 +532,8 @@ class AttentionRuntimeWorker:
                     # their own clock) and say so, so "could not read" never looks like "no failures yet".
                     held_at = getattr(self, "_goal_discounts_read_at", None)
                     if held_at is None:
-                        logger.warning("goal_failure_discounts_unread target=%s: no read has succeeded since start; "
-                                       "no discount is stamped", target_id)
+                        logger.warning("goal_failure_discounts_unread: no read has succeeded since start; no discount "
+                                       "is stamped on any target")
                     else:
                         logger.warning("goal_failure_discounts_stale held_from=%s age_s=%.0f targets=%d: holding "
                                        "the last read", held_at.isoformat(), (now - held_at).total_seconds(),

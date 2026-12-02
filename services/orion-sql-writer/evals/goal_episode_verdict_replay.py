@@ -128,6 +128,30 @@ def expected_completion(actor_rates: Iterable[Optional[float]]) -> Optional[floa
     return 1.0 - p_miss
 
 
+def graded_span_days(rows: Iterable[Replayed]) -> float:
+    """Days between the first and last graded (completed/failed) episode end: the evidence span, not the table's age."""
+    ends = [r.last_ts for r in rows if r.verdict is not None and r.verdict.verdict in (COMPLETED, FAILED)]
+    return 0.0 if len(ends) < 2 else (max(ends) - min(ends)).total_seconds() / 86400.0
+
+
+def baseline_pairs(rows: Iterable[tuple[Optional[EpisodeVerdict], list]],
+                   actor_rates: dict[str, Optional[float]]) -> list[tuple[bool, float]]:
+    """(completed?, expected P) per settled episode with a graded act. Void counts as NOT completed: dropping it would
+    keep low-rate hits and drop low-rate misses, and push z up. Episodes with an act still open are skipped (a
+    completed one can close before its other acts settle; a failed one cannot)."""
+    out = []
+    for verdict, acts in rows:
+        if verdict is None or any(a.closed_at is None for a in acts):
+            continue
+        graded = [a for a in acts if a.outcome_value is not None]
+        if not graded:
+            continue
+        p = expected_completion(actor_rates.get(a.actor) for a in graded)
+        if p is not None:
+            out.append((verdict.verdict == COMPLETED, p))
+    return out
+
+
 def baseline_check(pairs: Iterable[tuple[bool, float]]) -> tuple[int, int, float, Optional[float]]:
     """(graded, observed completed, expected completed, z) over (completed?, expected P) per graded episode. z near 0
     means the verdicts carry no more than the actors' base rates (Juniper's habit)."""
@@ -142,9 +166,8 @@ _EPISODES_SQL = """
 SELECT episode_id, field_target_id, first_ts, last_ts, first_payload_json FROM field_goal_episode
  WHERE field_target_id = ANY(:targets) AND last_ts >= :since ORDER BY last_ts
 """
-_OLDEST_SQL = "SELECT min(first_ts) FROM field_goal_episode WHERE field_target_id = :target"
 _ACTOR_RATE_SQL = """
-SELECT actor, count(*) AS n, avg(outcome_value) AS rate FROM grammar_acts
+SELECT actor, count(*) AS n, sum(outcome_value) AS hits FROM grammar_acts
  WHERE verb = :verb AND actor = ANY(:actors) AND opened_at >= :since AND closed_at IS NOT NULL
    AND outcome_value IS NOT NULL GROUP BY actor ORDER BY actor
 """
@@ -197,36 +220,39 @@ def run(dsn: str, days: int, void_rate: float = 0.15) -> int:
         print(f"goal episode verdict replay, last {days} days (read-only)")
         for s in summary.values():
             t = targets[s.target]
-            oldest = conn.execute(text(_OLDEST_SQL), {"target": s.target}).scalar()
-            covered = 0.0 if oldest is None else min(
-                float(days), (datetime.now(timezone.utc) - oldest).total_seconds() / 86400.0)
+            covered = graded_span_days(r for r in replayed if r.target == s.target)
             share = s.completed_share
-            print(f"  {s.target}: {s.episodes} episodes over {covered:.1f} days of rows (asked {days}), "
+            print(f"  {s.target}: {s.episodes} episodes, graded ones span {covered:.1f} days (asked {days}), "
                   f"{s.with_acts} with serving acts; completed {s.counts[COMPLETED]}, failed {s.counts[FAILED]}, "
                   f"void {s.counts[VOID]}, no verdict {s.counts['no_verdict']}; completed share "
                   f"{'n/a' if share is None else f'{share:.2f}'}; would end discounted {s.discounted}")
             print(f"    go-live share check (completed share <= {GO_LIVE_MAX_COMPLETED_SHARE:.2f}): "
                   f"{'PASS' if go_live_ok(s) else 'FAIL (do not ship the discount)'}")
             ok, why = flip_ready(s, covered)
-            print(f"    flip check (share + >= {GO_LIVE_MIN_GRADED} graded + >= {GO_LIVE_MIN_DAYS:.0f} days): "
+            print(f"    flip check (share + >= {GO_LIVE_MIN_GRADED} graded + graded span >= {GO_LIVE_MIN_DAYS:.0f} days): "
                   f"{'READY' if ok else 'NOT READY: ' + why}")
 
-            rates = {r.actor: (int(r.n), float(r.rate)) for r in conn.execute(
+            totals = {r.actor: (int(r.n), float(r.hits or 0.0)) for r in conn.execute(
                 text(_ACTOR_RATE_SQL), {"verb": t.verb, "actors": sorted(t.actors), "since": since}).fetchall()}
-            print("    actor live landing rate (all acts, not only serving ones): " + ", ".join(
-                f"{a} {rates[a][1]:.3f} (n {rates[a][0]})" if a in rates else f"{a} n/a" for a in sorted(t.actors)))
-            pairs = []
-            for r in replayed:
-                if r.target != s.target or r.verdict is None or r.verdict.verdict not in (COMPLETED, FAILED):
-                    continue
-                graded = [a for a in episode_acts[r.episode_id] if a.closed_at is not None
-                          and a.outcome_value is not None]
-                p = expected_completion(rates.get(a.actor, (0, None))[1] for a in graded)
-                if p is not None:
-                    pairs.append((r.verdict.verdict == COMPLETED, p))
+            print("    actor live landing rate (all acts in the window): " + ", ".join(
+                f"{a} {totals[a][1] / totals[a][0]:.3f} (n {totals[a][0]})" if a in totals and totals[a][0]
+                else f"{a} n/a" for a in sorted(t.actors)))
+            # The baseline leaves out the serving acts it is tested against (so both sides share no data).
+            tested = [r for r in replayed if r.target == s.target]
+            served: dict[str, tuple[int, float]] = {}
+            for r in tested:
+                for a in episode_acts[r.episode_id]:
+                    if a.closed_at is not None and a.outcome_value is not None:
+                        n0, h0 = served.get(a.actor, (0, 0.0))
+                        served[a.actor] = (n0 + 1, h0 + float(a.outcome_value))
+            rates: dict[str, Optional[float]] = {}
+            for a, (n_all, h_all) in totals.items():
+                n_s, h_s = served.get(a, (0, 0.0))
+                rates[a] = (h_all - h_s) / (n_all - n_s) if n_all - n_s > 0 else None
+            pairs = baseline_pairs(((r.verdict, episode_acts[r.episode_id]) for r in tested), rates)
             n, obs, exp, z = baseline_check(pairs)
-            print(f"    vs actor base rates: {n} graded episodes, completed {obs}, expected {exp:.1f} from the "
-                  f"actors' own rates; z {'n/a' if z is None else f'{z:+.2f}'} (near 0 = the verdict says no more "
+            print(f"    vs actor base rates (serving acts left out of the rate; void counts as not completed): {n} "
+                  f"settled episodes, completed {obs}, expected {exp:.1f}; z {'n/a' if z is None else f'{z:+.2f}'} (near 0 = the verdict says no more "
                   f"than her reply habit)")
 
             flips = [(r.episode_id, r.verdict.verdict if r.verdict else None,

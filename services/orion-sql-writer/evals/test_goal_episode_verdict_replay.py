@@ -11,9 +11,11 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from goal_episode_verdict_replay import (  # noqa: E402
     Replayed,
     baseline_check,
+    baseline_pairs,
     expected_completion,
     flip_ready,
     go_live_ok,
+    graded_span_days,
     replay_discounts,
     summarize,
 )
@@ -65,3 +67,26 @@ def test_expected_completion_and_the_baseline_z():
     n, obs, exp, z = baseline_check([(True, 0.5), (False, 0.5), (True, 0.5), (False, 0.5)])
     assert (n, obs, exp, z) == (4, 2, 2.0, 0.0)  # exactly what the base rates predict: the verdict adds nothing
     assert baseline_check([])[3] is None
+
+
+class _Act:
+    def __init__(self, actor, outcome, closed=True):
+        self.actor, self.outcome_value, self.closed_at = actor, outcome, (T if closed else None)
+
+
+def test_the_baseline_keeps_void_as_a_miss_and_skips_episodes_with_open_acts():
+    # Review of the r1 commit: dropping void keeps low-rate hits and drops low-rate misses, biasing z upward.
+    done = EpisodeVerdict("completed", "", 1, 1)
+    void = EpisodeVerdict("void", "", 1, 0)
+    rows = [(done, [_Act("hub.chat_reply", 1.0)]),
+            (void, [_Act("hub.chat_reply", 0.0)]),
+            (done, [_Act("hub.chat_reply", 1.0), _Act("hub.chat_reply", None, closed=False)]),
+            (None, [_Act("hub.chat_reply", None, closed=False)])]
+    pairs = baseline_pairs(rows, {"hub.chat_reply": 0.5})
+    assert pairs == [(True, 0.5), (False, 0.5)]
+
+
+def test_the_flip_span_counts_graded_episodes_only():
+    eps = [ep(0, "failed"), ep(24, "completed"), ep(400, None), ep(500, "void")]
+    assert graded_span_days(eps) == 1.0
+    assert graded_span_days([ep(0, "failed")]) == 0.0

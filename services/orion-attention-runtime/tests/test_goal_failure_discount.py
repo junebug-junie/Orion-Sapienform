@@ -112,6 +112,14 @@ def test_the_store_answers_none_on_a_db_error_and_a_dict_when_it_reads():
     s._engine.connect.side_effect = RuntimeError("column verdict does not exist")
     assert s.load_goal_failure_discounts() is None
 
+    rows = [{"field_target_id": "world:chat", "failure_discount_after": 0.8, "last_ts": NOW},
+            {"field_target_id": "world:play", "failure_discount_after": None, "last_ts": NOW},
+            {"field_target_id": "world:gone", "failure_discount_after": 0.5, "last_ts": None}]
+    s._engine = MagicMock()
+    conn = s._engine.connect.return_value.__enter__.return_value
+    conn.execute.return_value.mappings.return_value.all.return_value = rows
+    assert s.load_goal_failure_discounts() == {"world:chat": (0.8, NOW), "world:play": (0.0, NOW)}
+
 
 def test_the_discount_table_is_read_at_most_once_a_minute(monkeypatch):
     w = _worker(monkeypatch, {"world:chat": (0.5, NOW)})

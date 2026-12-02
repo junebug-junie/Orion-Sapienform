@@ -127,7 +127,14 @@ Changes made for it:
 - Q2, Q3, Q5, Q6, Q9: the replay eval prints days of rows actually covered, each actor's live landing rate, observed against expected completed episodes (z), the verdict flips at `--void-rate` (default 0.15), outreach-served verdicts by Denver hour, and the live shadow rows. New `flip_ready` check (20 graded, 14 days). `grade_episode` takes an optional `void_rate` for the replay only; the grader keeps the constant.
 - Q5: `config/goals/act_targets.yaml` says a PR that adds an actor must quote that actor's live landing rate and the replay's baseline line.
 
-Live replay after the changes (2026-12-02, read-only, 30 days asked, 6.9 days of rows): world:chat 36 episodes, 12 with serving acts, completed 9, failed 2, void 1; flip check NOT READY (11 graded, needs 20); hub.chat_reply 0.563 (n 206), hub.outreach 0.651 (n 241); 9 completed vs 7.3 expected, z +1.12; 0 flips at 0.15; 0 outreach-served graded episodes; 0 shadow rows.
+Live replay after the changes (2026-12-02, read-only, 30 days asked; graded episodes span 6.9 days): world:chat 37 episodes, 12 with serving acts, completed 9, failed 2, void 1; flip check NOT READY (11 graded, needs 20); hub.chat_reply 0.565 (n 207), hub.outreach 0.651 (n 241); 12 settled episodes, 9 completed vs 8.1 expected, z +0.59 (the verdicts say little beyond her reply habit yet); 0 flips at 0.15; 0 outreach-served graded episodes; 0 shadow rows.
+
+Review of the round-1 commit (subagent, explicit target):
+- Finding (major): the baseline check dropped void episodes, which keeps low-rate hits and drops low-rate misses, so z read too high (+1.12). Fix: void counts as not completed. Evidence: `test_the_baseline_keeps_void_as_a_miss_and_skips_episodes_with_open_acts`; z is now +0.59.
+- Finding (minor): a completed episode with acts still open left those acts out of its expected value. Fix: such episodes are skipped.
+- Finding (minor): the actor rate included the acts it was tested against. Fix: serving acts are left out of the rate.
+- Finding (minor): "days covered" used the table's oldest row. Fix: the span of graded episode ends (`graded_span_days`), tested.
+- Finding (nit): the store test did not check the dict path; the unread warning named a random target. Fix: both.
 
 ## Restart required
 

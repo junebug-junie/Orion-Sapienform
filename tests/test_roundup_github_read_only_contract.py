@@ -57,6 +57,13 @@ def test_layer2_the_bash_hook_is_installed_read_only_and_refuses_writes():
     assert hook.decide({"tool_name": "Bash", "tool_input": {"command": "gh pr view 1"}}, gh_read_only=True) is None
 
 
+@pytest.mark.parametrize("command", ['bash -c "gh pr comment 1 --body hi"', "sh -c 'gh pr comment 1 --body hi'"])
+def test_layer2_a_write_inside_a_quoted_shell_string_is_held(command):
+    # A quote right before gh hid the call from the matcher; the shell still runs it.
+    assert hook.read_only_violation(command) and hook.is_github_write(command)
+    assert not hook.read_only_violation('bash -c "gh pr view 1"')
+
+
 @pytest.mark.parametrize("first", ["gh version", "gh help", "gh status", "gh auth", "gh pr view 1"])
 def test_layer2_a_read_on_one_line_does_not_hide_a_write_on_the_next(first):
     """Orion, #4254 r1 Q1: the matcher's second word crossed a newline, so `gh version\\ngh pr comment` read as

@@ -103,6 +103,9 @@ Not run. No image change (Python and a bind-mounted shell script).
 - Finding: `.env` parse ignored `export` and inline comments.
   - Fix: handled. Evidence: `test_env_file_value_handles_export_and_comments`.
 - Finding: shim comment overstated the guard. Fix: says it is one layer, not a seal; #4246 tracks the token.
+- Finding (keep-up review of r1 fixes, pre-existing): a gh call right after a quote (`bash -c "gh pr comment ..."`) passed both hook checks.
+  - Fix: `"` and `'` may open a gh call in `_GH_CALL`.
+  - Evidence: `test_layer2_a_write_inside_a_quoted_shell_string_is_held`.
 - Finding (pre-existing): a `-h` flag value makes a real write skip the bot token. Filed #4247.
 
 ## Restart required

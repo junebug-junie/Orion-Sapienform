@@ -59,9 +59,11 @@ def _session_rows(sid: str, *, prompt: str, worktree: str, edit_file: str, issue
 
 
 def test_worktree_of_names_sibling_nested_and_primary():
-    assert snap.worktree_of(f"{WT}-foo-bar/a/b.py") == ("foo-bar", "a/b.py")
-    assert snap.worktree_of(f"{WT}/.claude/worktrees/agent-12/x.py") == ("agent-12", "x.py")
-    assert snap.worktree_of(f"{WT}/services/hub.py") == ("main", "services/hub.py")
+    assert snap.worktree_of(f"{WT}-foo-bar/a/b.py") == ("foo-bar", "a/b.py", f"{WT}-foo-bar")
+    # Nested worktrees keep their real root, never a sibling path that does not exist.
+    assert snap.worktree_of(f"{WT}/.claude/worktrees/agent-12/x.py") == ("agent-12", "x.py", f"{WT}/.claude/worktrees/agent-12")
+    assert snap.worktree_of(f"{WT}/.worktrees/w1/y.py") == ("w1", "y.py", f"{WT}/.worktrees/w1")
+    assert snap.worktree_of(f"{WT}/services/hub.py") == ("main", "services/hub.py", WT)
     assert snap.worktree_of("/etc/passwd") is None
 
 
@@ -81,10 +83,40 @@ def test_parse_session_reads_every_fact_and_skips_bad_lines(tmp_path):
     assert rec.model == "claude-opus-5-5"
 
 
-def test_pick_workstream_prefers_real_worktree_and_breaks_ties_by_name():
-    assert snap.pick_workstream({"main": 50, "b": 3, "a": 3}, WT) == "a"
-    assert snap.pick_workstream({"main": 50}, f"{WT}-solo") == "solo"
+def test_pick_workstream_edits_decide_then_mentions_then_cwd():
+    # Edits beat any number of mentions.
+    assert snap.pick_workstream({"main": 174, "x": 2}, WT, edits={"x": 1}) == "x"
+    # Without edits, a glance at a worktree does not pull a main-checkout session off main.
+    assert snap.pick_workstream({"main": 174, "memory": 56}, WT) == "main"
+    assert snap.pick_workstream({"main": 8, "b": 3, "a": 3}, WT) == "a"  # tie breaks by name
+    assert snap.pick_workstream({"main": 9, "a": 3}, WT) == "main"  # exactly MAIN_DOMINANCE times: main
+    assert snap.pick_workstream({}, f"{WT}-solo") == "solo"
     assert snap.pick_workstream({}, None) == "main"
+
+
+def test_issue_filed_by_a_background_repl_script_is_found(tmp_path):
+    """A REPL script run in the background answers "(dispatched #N)"; the issue URL arrives
+    later inside a Poll result. Live miss before the fix: 12 creates read as 0 issues."""
+    base = {"sessionId": "r", "cwd": WT}
+    rows = [
+        {**base, "type": "user", "timestamp": "2026-12-01T10:00:00Z", "promptSource": "typed",
+         "message": {"role": "user", "content": "file it"}},
+        {**base, "type": "assistant", "timestamp": "2026-12-01T10:01:00Z", "message": {"content": [
+            {"type": "tool_use", "id": "r1", "name": "REPL", "input": {"code": "await $`gh issue create --title a`"}},
+            {"type": "tool_use", "id": "w1", "name": "Write", "input": {"file_path": f"{WT}-x/doc.md", "content": "run gh issue create"}},
+        ]}},
+        {**base, "type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "r1", "content": [{"type": "text", "text": "(dispatched #56)"}]},
+            {"type": "tool_result", "tool_use_id": "w1", "content": "https://github.com/junebug-junie/Orion-Sapienform/issues/1"},
+        ]}},
+        {**base, "type": "user", "message": {"content": [
+            {"type": "tool_result", "tool_use_id": "p1", "content":
+             '<event nonce="n" kind="repl-eval" at="x" eval="55">https://github.com/junebug-junie/Orion-Sapienform/issues/2</event>'
+             '<event nonce="n" kind="repl-eval" at="x" eval="56" ms="9">iss: https://github.com/junebug-junie/Orion-Sapienform/issues/4073</event>'},
+        ]}},
+    ]
+    rec = snap.parse_session_file(_write(tmp_path / "r.jsonl", rows))
+    assert rec.issues_filed == [4073]  # not 1 (a Write that mentions the command), not 2 (another script)
 
 
 def _records(tmp_path):
@@ -99,6 +131,15 @@ def test_lineage_joins_compacted_sessions_into_one_galaxy(tmp_path):
     by = {tuple(sorted(g["sessions"])): g for g in galaxies}
     assert set(by) == {("a", "c"), ("b",)}
     assert by[("a", "c")]["label"] == "sky"
+    assert by[("a", "c")]["id"] == "galaxy:a"
+
+
+def test_galaxy_id_survives_its_oldest_session_ageing_out(tmp_path):
+    """After a refresh drops session a from the window, c still names a as its ancestor,
+    so the galaxy keeps its id (and its place on the map, and any docked reference)."""
+    recs = [r for r in _records(tmp_path) if r.id != "a"]
+    by = {tuple(sorted(g["sessions"])): g for g in snap.lineage_galaxies(recs)}
+    assert by[("c",)]["id"] == "galaxy:a"
 
 
 def test_build_snapshot_bodies_overlaps_and_honest_github_gap(tmp_path):
@@ -113,9 +154,31 @@ def test_build_snapshot_bodies_overlaps_and_honest_github_gap(tmp_path):
     assert bodies["issue:1"]["url"].endswith("/issues/1")
     assert "worktree:sky" in bodies and "worktree:main" not in bodies
     assert out["prime"]["open_issues"] is None and out["sources"]["github"]["error"]
-    pairs = {(o["a"], o["b"]) for o in out["overlaps"]}
-    assert ("a", "b") in pairs  # same file, different galaxies
-    assert all(o["a"] != "c" or o["b"] != "a" for o in out["overlaps"])
+    pairs = {frozenset((o["a"], o["b"])) for o in out["overlaps"]}
+    assert frozenset(("a", "b")) in pairs  # same file, different galaxies
+    assert frozenset(("a", "c")) not in pairs  # one lineage is one worker, never an overlap
+    assert bodies["worktree:sky"]["path"] == f"{WT}-sky"
+
+
+def test_same_worktree_different_galaxies_is_an_overlap(tmp_path):
+    """The main collision the map exists to show: two unrelated sessions in one worktree
+    editing the same file."""
+    a = snap.parse_session_file(_write(tmp_path / "a.jsonl", _session_rows("a", prompt="one", worktree="sky", edit_file="s.py")))
+    b = snap.parse_session_file(_write(tmp_path / "b.jsonl", _session_rows("b", prompt="two", worktree="sky", edit_file="s.py")))
+    gh = {"status": "skipped", "error": None, "prs": {}, "issues": {}}
+    out = snap.build_snapshot([a, b], gh, stats={}, window_days=14, branch_of=lambda r: None)
+    assert [frozenset((o["a"], o["b"])) for o in out["overlaps"]] == [frozenset(("a", "b"))]
+
+
+def test_session_output_caps_files_but_overlap_sees_them_all(tmp_path):
+    recs = _records(tmp_path)
+    recs[0].files = [f"f{i}.py" for i in range(100)] + ["late.py"]
+    recs[1].files = ["late.py"]
+    gh = {"status": "skipped", "error": None, "prs": {}, "issues": {}}
+    out = snap.build_snapshot(recs, gh, stats={}, window_days=14, branch_of=lambda r: None)
+    s0 = next(s for s in out["sessions"] if s["id"] == recs[0].id)
+    assert len(s0["files"]) == snap.MAX_FILES_PER_SESSION and s0["files_total"] == 101
+    assert any("late.py" in o["shared_files"] for o in out["overlaps"])
 
 
 def test_run_uses_cache_and_writes_snapshot(tmp_path, monkeypatch):

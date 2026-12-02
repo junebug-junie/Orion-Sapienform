@@ -66,8 +66,16 @@ let objects = new Map();   // node id -> { node, sprite, core, label }
 let edgeLines = null, edgeList = [];
 const pickables = [];
 
+function disposeWorld() {
+  world.traverse((o) => {
+    if (o.geometry) o.geometry.dispose();
+    if (o.material) { if (o.material.map && o.material.map !== GLOW) o.material.map.dispose(); o.material.dispose(); }
+  });
+  world.clear();
+}
+
 function build() {
-  world.clear(); objects = new Map(); pickables.length = 0;
+  disposeWorld(); objects = new Map(); pickables.length = 0;
   const model = state.model;
   for (const n of model.nodes) {
     const color = new THREE.Color(COLORS[n.kind] || 0xffffff);
@@ -117,7 +125,7 @@ function frame(dt) {
     o.sprite.visible = o.core.visible = vis;
     let glow = 1, dim = 1;
     if (match) { if (match.has(o.node.id)) glow = 2.2; else dim = 0.18; }
-    if (state.selected === o.node.id) glow = Math.max(glow, 2.6);
+    if (state.selected === o.node.id) glow = Math.max(glow, o.node.kind === 'galaxy' ? 1.5 : 2.6);
     if (state.docked.includes(o.node.id)) glow = Math.max(glow, 1.8);
     o.sprite.scale.setScalar(o.size * 4 * glow);
     o.sprite.material.opacity = dim; o.core.material.opacity = dim; o.core.material.transparent = dim < 1;
@@ -172,6 +180,7 @@ function flyStep(dt) {
 const keys = new Set();
 window.addEventListener('keydown', (ev) => { if (ev.target.tagName !== 'INPUT') keys.add(ev.key.toLowerCase()); if (ev.key === 'Escape') select(null); });
 window.addEventListener('keyup', (ev) => keys.delete(ev.key.toLowerCase()));
+window.addEventListener('blur', () => keys.clear());
 function keyStep(dt) {
   if (!keys.size) return;
   const speed = (keys.has('shift') ? 260 : 90) * dt;
@@ -239,11 +248,13 @@ function select(id) {
     h += '<p><span class="k">First prompt</span><br>' + esc(d.title) + '</p>';
     if (d.last_prompt && d.last_prompt !== d.title) h += '<p><span class="k">Last prompt</span><br>' + esc(d.last_prompt) + '</p>';
     h += '<p><span class="k">Active</span> ' + esc(U.ago(d.first_at, now)) + ' → ' + esc(U.ago(d.last_at, now)) + ' · ' + d.human_turns + ' prompts · ' + esc(d.model || '?') + (d.cost_usd != null ? ' · $' + d.cost_usd : '') + '</p>';
+    if (d.files_total > (d.files || []).length) h += '<p class="k">Showing ' + d.files.length + ' of ' + d.files_total + ' edited files</p>';
     h += '<p><span class="k">Main workstream</span> ' + esc(d.workstream) + '<br><span class="k">Resume</span> <code>claude --resume ' + esc(d.id) + '</code><br><span class="k">Transcript</span> <code>' + esc(d.transcript_path) + '</code></p>';
     if (Object.keys(d.peers_in || {}).length) h += '<p><span class="k">Messages from other sessions</span> ' + esc(Object.entries(d.peers_in).map(([k, v]) => k + ' ×' + v).join(', ')) + '</p>';
     if (d.files && d.files.length) h += '<details><summary class="k">Files edited (' + d.files.length + ')</summary><ul>' + d.files.map((f) => '<li><code>' + esc(f) + '</code></li>').join('') + '</ul></details>';
   } else {
-    if (d.url) h += '<p><a href="' + esc(d.url) + '" target="_blank" rel="noopener">Open on GitHub</a></p>';
+    const url = U.safeUrl(d.url);
+    if (url) h += '<p><a href="' + esc(url) + '" target="_blank" rel="noopener">Open on GitHub</a></p>';
     if (d.path) h += '<p><code>' + esc(d.path) + '</code></p>';
     if (d.branch) h += '<p><span class="k">Branch</span> ' + esc(d.branch) + '</p>';
     if (d.labels && d.labels.length) h += '<p><span class="k">Labels</span> ' + esc(d.labels.join(', ')) + '</p>';
@@ -325,7 +336,9 @@ async function load(refresh) {
   } catch (err) { status.textContent = 'No snapshot: ' + err.message; return; }
   state.snap = snap; state.model = U.layout(snap, Date.now());
   window.__universe = { snap, model: state.model, state };
-  build(); if (q.value) runSearch(q.value); select(null); renderDock();
+  state.docked = U.pruneDocked(state.model, state.docked);
+  const keep = state.selected && state.model.byId.has(state.selected) ? state.selected : null;
+  build(); if (q.value) runSearch(q.value); select(keep); renderDock();
   const src = snap.sources || {}, tr = src.transcripts || {}, gh = src.github || {};
   status.innerHTML = esc(snap.sessions.length + ' sessions · ' + snap.galaxies.length + ' galaxies · built ' + U.ago(snap.built_at, Date.now()) + ' · last ' + snap.window_days + ' d') +
     '<br>' + esc('transcripts ' + (tr.files ?? '?') + ' (' + (tr.bad_lines ?? 0) + ' bad lines) · GitHub ' + gh.status + (gh.error ? ': ' + gh.error : ''));

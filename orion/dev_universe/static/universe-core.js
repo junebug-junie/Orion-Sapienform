@@ -62,10 +62,8 @@
     }
 
     for (const b of snap.bodies || []) {
-      const homes = [...new Set((b.sessions || []).map((s) => sessionGalaxy.get(s)).filter(Boolean))];
-      if (!homes.length) continue;
-      homes.sort();
-      const home = byId.get(homes[0]);
+      const home = homeGalaxy(b, sessionGalaxy, byId);
+      if (!home) continue;
       const h = unit(b.id);
       add({
         id: b.id, kind: b.kind, galaxy: home.id, label: b.title || b.id, data: b, center: home.center,
@@ -83,6 +81,34 @@
       }
     }
     return { nodes, edges, byId };
+  }
+
+  // A body shared by several galaxies orbits the one with the most of its sessions;
+  // ties go to the most recently active galaxy, then to the id, so the answer is stable.
+  function homeGalaxy(body, sessionGalaxy, byId) {
+    const counts = new Map();
+    for (const s of body.sessions || []) {
+      const g = sessionGalaxy.get(s);
+      if (g) counts.set(g, (counts.get(g) || 0) + 1);
+    }
+    if (!counts.size) return null;
+    const ranked = [...counts.entries()].sort((a, b) => {
+      if (b[1] !== a[1]) return b[1] - a[1];
+      const ta = (byId.get(a[0]).data.last_at || ''), tb = (byId.get(b[0]).data.last_at || '');
+      if (ta !== tb) return ta < tb ? 1 : -1;
+      return a[0] < b[0] ? -1 : 1;
+    });
+    return byId.get(ranked[0][0]);
+  }
+
+  // Docked ids that no longer exist after a refresh are dropped, not crashed on.
+  function pruneDocked(model, ids) {
+    return (ids || []).filter((id) => model.byId.has(id));
+  }
+
+  // Only GitHub links become clickable; anything else is shown as text.
+  function safeUrl(url) {
+    return typeof url === 'string' && url.startsWith('https://github.com/') ? url : null;
   }
 
   // Position at time t (seconds) for a blend m between sky (0) and board (1).
@@ -151,7 +177,7 @@
       } else if (n.kind === 'spec') {
         lines.push('- Spec ' + d.path);
       } else if (n.kind === 'worktree') {
-        lines.push('- Worktree ../Orion-Sapienform-' + d.name + (d.branch ? ' on ' + d.branch : ' (removed or unknown branch)'));
+        lines.push('- Worktree ' + (d.path || '../Orion-Sapienform-' + d.name) + (d.branch ? ' on ' + d.branch : ' (removed or unknown branch)'));
       } else if (n.kind === 'prime') {
         lines.push('- Prime: ' + (d.open_issues ?? '?') + ' open issues, ' + (d.needs_juniper ?? '?') + ' need Juniper, ' + (d.open_prs ?? '?') + ' open PRs');
       }
@@ -168,7 +194,7 @@
     return Math.round(m / 1440) + ' d ago';
   }
 
-  const api = { hash32, ageFraction, galaxyCenter, layout, positionAt, search, contextBundle, ago, KINDS, ORBIT };
+  const api = { hash32, ageFraction, galaxyCenter, layout, homeGalaxy, pruneDocked, safeUrl, positionAt, search, contextBundle, ago, KINDS, ORBIT };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.UniverseCore = api;
 })(typeof self !== 'undefined' ? self : this);

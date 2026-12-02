@@ -41,14 +41,14 @@ What exists, checked on 2026-12-02:
 | Distance from Prime | Time since the galaxy was last active. Stale work drifts outward. | `universe-core.galaxyCenter` |
 | Worktree body | A worktree with at least 5 evidence points (edited file = 3, path mentioned in a command = 1). | `parse_session_file`, `WORKTREE_BODY_MIN_EVIDENCE` |
 | PR body | `pr-link` records for this repo. Title and state come from `gh`. | same |
-| Issue body ("parked finding") | Issue URLs in the result of a tool call that ran `gh issue create`. | same |
+| Issue body ("parked finding") | Issue URLs in the result of a tool call that ran `gh issue create`. A REPL script run in the background answers `(dispatched #N)`, so its URL is matched in the later `repl-eval` event for N. | same |
 | Spec body | Edited files under `docs/superpowers/specs/`. | same |
 | Gold thread | One body shared by two galaxies. | `universe-core.layout` |
-| Red thread | Two sessions in different galaxies that edited the same files. Brightness = Jaccard overlap. | `snapshot.overlaps` |
+| Red thread | Two sessions in different galaxies that edited the same files, including two unrelated sessions in one worktree. Brightness = Jaccard overlap (shared files / all files the two edited). | `snapshot.overlaps` |
 | Prime | Not running. Holds the repo-wide counts it will own. | `build_snapshot` |
 | Dock tray | Pointers (transcript paths, PR and issue numbers, spec paths) you can paste into any session today, or into Prime later. | `universe-core.contextBundle` |
 
-Live numbers (`run_snapshot_eval.py`, 14 days): 61 sessions, 59 galaxies, 100% with a typed first prompt, 92% placed in a real worktree, 17 cross-galaxy file overlaps, GitHub ok.
+Live numbers (`run_snapshot_eval.py`, 14 days, after review fixes): 61 sessions, 59 galaxies, 100% with a typed first prompt, 90% placed in a real worktree (edits decide; a session that only mentions a worktree stays on main unless main has under 3 times its mentions), 181 filed issues, 17 cross-galaxy file overlaps, GitHub ok.
 
 ## The model
 

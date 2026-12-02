@@ -39,7 +39,7 @@ from typing import Any, Iterable
 from orion.dev_economics.claude_code_ingest import _is_real_typed_human_turn, _strip_wrapper_tags
 
 SCHEMA = "orion.dev_universe.snapshot.v0"
-PARSER_VERSION = 3
+PARSER_VERSION = 4
 DEFAULT_PROJECTS_ROOT = Path.home() / ".claude" / "projects"
 DEFAULT_PROJECT_GLOB = "*Orion-Sapienform*"
 DEFAULT_STATE_DIR = Path.home() / ".orion" / "dev-universe"
@@ -56,6 +56,10 @@ _WT_RE = re.compile(
 )
 _ISSUE_URL_RE = re.compile(r"github\.com/junebug-junie/Orion-Sapienform/issues/(\d+)")
 _FROM_NAME_RE = re.compile(r'from-name="([^"]+)"')
+_DISPATCHED_RE = re.compile(r"^\(dispatched #(\d+)\)")
+_REPL_EVENT_RE = re.compile(r'<event\b[^>]*\bkind="repl-eval"[^>]*\beval="(\d+)"[^>]*>(.*?)</event>', re.DOTALL)
+# Main wins a session with no edits unless another worktree has at least a third of its mentions.
+MAIN_DOMINANCE = 3
 _EDIT_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}
 TITLE_CHARS = 200
 MAX_FILES_PER_SESSION = 60
@@ -78,6 +82,8 @@ class SessionRecord:
     cost_usd: float | None = None
     workstream: str = "main"
     workstream_evidence: dict[str, int] = field(default_factory=dict)
+    edit_evidence: dict[str, int] = field(default_factory=dict)
+    worktree_roots: dict[str, str] = field(default_factory=dict)
     files: list[str] = field(default_factory=list)
     prs: list[int] = field(default_factory=list)
     issues_filed: list[int] = field(default_factory=list)
@@ -87,20 +93,24 @@ class SessionRecord:
     bad_lines: int = 0
 
 
-def worktree_of(path: str) -> tuple[str, str] | None:
-    """(workstream name, repo-relative path) for an absolute repo path, else None.
-    The primary checkout is "main"; a sibling ../Orion-Sapienform-foo is "foo"."""
+def worktree_of(path: str) -> tuple[str, str, str] | None:
+    """(workstream name, repo-relative path, worktree root) for an absolute repo path, else None.
+    The primary checkout is "main"; a sibling ../Orion-Sapienform-foo is "foo"; a nested
+    .claude/worktrees/foo keeps its real root so nobody is sent to a sibling that does not exist."""
     m = _WT_RE.search(path)
     if not m:
         return None
+    root = f"{REPO_PARENT}/{REPO_NAME}{m.group('sib') or ''}"
     if m.group("nested"):
         name = m.group("nested")
+        nested_dir = ".claude/worktrees" if "/.claude/worktrees/" in m.group(0) else ".worktrees"
+        root = f"{root}/{nested_dir}/{name}"
     elif m.group("sib"):
         name = m.group("sib")[1:]
     else:
         name = "main"
     rest = (m.group("rest") or "").lstrip("/")
-    return name, rest
+    return name, rest, root
 
 
 def _resolve(path: str, cwd: str | None) -> str:
@@ -134,8 +144,19 @@ def parse_session_file(path: Path) -> SessionRecord:
     """One pass over one transcript. Never raises on content; counts bad lines."""
     rec = SessionRecord(id=path.stem, transcript_path=str(path))
     evidence: Counter[str] = Counter()
+    edits: Counter[str] = Counter()
+    roots: dict[str, str] = {}
     files: dict[str, None] = {}
     pending_issue_calls: set[str] = set()
+    # A REPL script run in the background answers "(dispatched #N)"; its output, with the
+    # issue URL, arrives later inside a Poll result as <event kind="repl-eval" eval="N">.
+    pending_issue_evals: set[str] = set()
+
+    def note_edit(wt: tuple[str, str, str]) -> None:
+        evidence[wt[0]] += 3
+        edits[wt[0]] += 1
+        roots.setdefault(wt[0], wt[2])
+        files[wt[1]] = None
     prs: dict[int, None] = {}
     issues: dict[int, None] = {}
     with path.open("r", encoding="utf-8", errors="replace") as fh:
@@ -190,8 +211,7 @@ def parse_session_file(path: Path) -> SessionRecord:
                 if isinstance(tp, str):
                     wt = worktree_of(_resolve(tp, rec.cwd))
                     if wt:
-                        evidence[wt[0]] += 3
-                        files[wt[1]] = None
+                        note_edit(wt)
             elif kind == "user":
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
                 content = msg.get("content")
@@ -209,11 +229,22 @@ def parse_session_file(path: Path) -> SessionRecord:
                         rec.last_prompt = _clip(text)
                 elif isinstance(content, list):
                     for item in content:
-                        if isinstance(item, dict) and item.get("type") == "tool_result":
-                            if item.get("tool_use_id") in pending_issue_calls:
-                                for n in _ISSUE_URL_RE.findall(_result_text(item)):
-                                    issues[int(n)] = None
-                                pending_issue_calls.discard(item.get("tool_use_id"))
+                        if not (isinstance(item, dict) and item.get("type") == "tool_result"):
+                            continue
+                        text = _result_text(item)
+                        if item.get("tool_use_id") in pending_issue_calls:
+                            pending_issue_calls.discard(item.get("tool_use_id"))
+                            d = _DISPATCHED_RE.match(text.strip())
+                            if d:
+                                pending_issue_evals.add(d.group(1))
+                            for n in _ISSUE_URL_RE.findall(text):
+                                issues[int(n)] = None
+                        if pending_issue_evals and "repl-eval" in text:
+                            for ev, body_text in _REPL_EVENT_RE.findall(text):
+                                if ev in pending_issue_evals:
+                                    pending_issue_evals.discard(ev)
+                                    for n in _ISSUE_URL_RE.findall(body_text):
+                                        issues[int(n)] = None
             elif kind == "assistant":
                 msg = obj.get("message") if isinstance(obj.get("message"), dict) else {}
                 if isinstance(msg.get("model"), str) and not msg["model"].startswith("<"):
@@ -226,37 +257,54 @@ def parse_session_file(path: Path) -> SessionRecord:
                 for item in content:
                     if not isinstance(item, dict) or item.get("type") != "tool_use":
                         continue
-                    text = _tool_input_text(item)
-                    if "gh issue create" in text and item.get("id"):
-                        pending_issue_calls.add(item["id"])
                     if item.get("name") in _EDIT_TOOLS:
                         fp = (item.get("input") or {}).get("file_path") or (item.get("input") or {}).get("notebook_path")
                         if isinstance(fp, str):
                             wt = worktree_of(_resolve(fp, rec.cwd))
                             if wt:
-                                evidence[wt[0]] += 3
-                                files[wt[1]] = None
+                                note_edit(wt)
                         continue
+                    text = _tool_input_text(item)
+                    if "gh issue create" in text and item.get("id"):
+                        pending_issue_calls.add(item["id"])
                     for m in _WT_RE.finditer(text):
                         wt = worktree_of(m.group(0))
                         if wt:
                             evidence[wt[0]] += 1
+                            roots.setdefault(wt[0], wt[2])
     rec.prs = sorted(prs)
     rec.issues_filed = sorted(issues)
-    rec.files = [f for f in files if f][:MAX_FILES_PER_SESSION]
+    rec.files = [f for f in files if f]
     rec.specs = [f for f in files if f.startswith("docs/superpowers/specs/")]
     rec.workstream_evidence = dict(evidence.most_common(8))
-    rec.workstream = pick_workstream(evidence, rec.cwd)
+    rec.edit_evidence = dict(edits.most_common(8))
+    rec.workstream = pick_workstream(evidence, rec.cwd, edits=edits)
+    rec.worktree_roots = {k: roots[k] for k in rec.workstream_evidence if k in roots}
+    if rec.cwd and rec.workstream not in rec.worktree_roots:
+        wt = worktree_of(rec.cwd)
+        if wt and wt[0] == rec.workstream:
+            rec.worktree_roots[rec.workstream] = wt[2]
     return rec
 
 
-def pick_workstream(evidence: Counter[str] | dict[str, int], cwd: str | None) -> str:
-    """The non-main worktree with the most evidence wins; main only when nothing else
-    has any. Ties break by name so the answer is stable between runs."""
-    others = {k: v for k, v in evidence.items() if k != "main" and v > 0}
-    if others:
-        return sorted(others.items(), key=lambda kv: (-kv[1], kv[0]))[0][0]
-    if cwd:
+def _top(counts: dict[str, int]) -> str | None:
+    items = [(k, v) for k, v in counts.items() if v > 0]
+    return sorted(items, key=lambda kv: (-kv[1], kv[0]))[0][0] if items else None
+
+
+def pick_workstream(evidence: Counter[str] | dict[str, int], cwd: str | None, *,
+                    edits: Counter[str] | dict[str, int] | None = None) -> str:
+    """Where the session did its work. Edits decide when there are any. Without edits,
+    the most-mentioned other worktree wins unless main has MAIN_DOMINANCE times its
+    mentions (a session working on main that glanced at a worktree stays on main).
+    Ties break by name so the answer is stable between runs."""
+    edited = _top(dict(edits or {}))
+    if edited:
+        return edited
+    other = _top({k: v for k, v in evidence.items() if k != "main"})
+    if other and evidence.get("main", 0) < MAIN_DOMINANCE * evidence[other]:
+        return other
+    if not other and cwd:
         wt = worktree_of(cwd)
         if wt:
             return wt[0]
@@ -325,11 +373,13 @@ def _gh_json(args: list[str], timeout: int = 60) -> Any:
 
 def fetch_github() -> dict[str, Any]:
     """PR and issue titles/states. Failure is reported, never papered over."""
-    out: dict[str, Any] = {"status": "ok", "error": None, "prs": {}, "issues": {}}
+    out: dict[str, Any] = {"status": "ok", "error": None, "prs": {}, "issues": {}, "open_pr_count": None}
     try:
         for p in _gh_json(["pr", "list", "--state", "all", "--limit", "1500", "--json",
                            "number,title,state,isDraft,headRefName,url,updatedAt"]):
             out["prs"][int(p["number"])] = p
+        # The full list is capped; open PRs get their own query so none are missed in Prime's count.
+        out["open_pr_count"] = len(_gh_json(["pr", "list", "--state", "open", "--limit", "1000", "--json", "number"]))
         for i in _gh_json(["issue", "list", "--state", "all", "--limit", "2000", "--json",
                            "number,title,state,labels,url"]):
             i["labels"] = [lab.get("name") for lab in i.get("labels") or [] if isinstance(lab, dict)]
@@ -340,8 +390,9 @@ def fetch_github() -> dict[str, Any]:
     return out
 
 
-def worktree_branch(name: str) -> str | None:
-    path = Path(REPO_PARENT) / (REPO_NAME if name == "main" else f"{REPO_NAME}-{name}")
+def worktree_branch(root: str) -> str | None:
+    """Current branch of the worktree at root, or None when it is gone or unreadable."""
+    path = Path(root)
     if not path.is_dir():
         return None
     try:
@@ -349,18 +400,21 @@ def worktree_branch(name: str) -> str | None:
                               capture_output=True, text=True, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return proc.stdout.strip() or None if proc.returncode == 0 else None
+    if proc.returncode != 0:
+        return None
+    return proc.stdout.strip() or None
 
 
-def overlaps(sessions: list[SessionRecord], min_shared: int = 1) -> list[dict[str, Any]]:
-    """Pairs of sessions in different workstreams that edited the same files."""
+def overlaps(sessions: list[SessionRecord], galaxy_of: dict[str, str], min_shared: int = 1) -> list[dict[str, Any]]:
+    """Pairs of sessions in different galaxies that edited the same files. Two sessions in
+    one lineage are one worker over time, so they never count as overlapping."""
     out = []
     sets = [(s, set(s.files)) for s in sessions if s.files]
     for i in range(len(sets)):
         a, fa = sets[i]
         for j in range(i + 1, len(sets)):
             b, fb = sets[j]
-            if a.workstream == b.workstream:
+            if galaxy_of.get(a.id) == galaxy_of.get(b.id):
                 continue
             shared = fa & fb
             if len(shared) < min_shared:
@@ -378,12 +432,25 @@ def overlaps(sessions: list[SessionRecord], min_shared: int = 1) -> list[dict[st
 WORKTREE_BODY_MIN_EVIDENCE = 5
 
 
+def _session_out(s: SessionRecord) -> dict[str, Any]:
+    out = asdict(s)
+    out["files_total"] = len(s.files)
+    out["files"] = s.files[:MAX_FILES_PER_SESSION]
+    return out
+
+
 def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
     """One galaxy per lineage: a session and every session it was derived from
     (compaction, fork) or that derives from it. Sessions outside the window are
     simply absent; their successors still form a galaxy of their own."""
     ids = {s.id for s in sessions}
+    # Ancestors outside the window still anchor the lineage, so a galaxy keeps its id
+    # (and its place on the map) when its oldest session ages out.
+    has_parent = {s.id for s in sessions if s.derived_from}
     parent = {i: i for i in ids}
+    for s in sessions:
+        for d in s.derived_from:
+            parent.setdefault(d["id"], d["id"])
 
     def find(x: str) -> str:
         while parent[x] != x:
@@ -393,20 +460,25 @@ def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
 
     for s in sessions:
         for d in s.derived_from:
-            if d["id"] in ids:
-                a, b = find(s.id), find(d["id"])
-                if a != b:
-                    parent[max(a, b)] = min(a, b)
+            a, b = find(s.id), find(d["id"])
+            if a != b:
+                parent[max(a, b)] = min(a, b)
     groups: dict[str, list[SessionRecord]] = {}
+    roots_of: dict[str, set[str]] = {}
+    for node in parent:
+        r = find(node)
+        if node not in has_parent:
+            roots_of.setdefault(r, set()).add(node)
     for s in sessions:
         groups.setdefault(find(s.id), []).append(s)
     out = []
-    for members in groups.values():
+    for key, members in groups.items():
+        anchor = min(roots_of.get(key) or {m.id for m in members})
         members.sort(key=lambda s: s.first_at or "")
         newest = max(members, key=lambda s: s.last_at or "")
         label = newest.workstream if newest.workstream != "main" else (newest.title or newest.id[:8])
         out.append({
-            "id": f"galaxy:{members[0].id}",
+            "id": f"galaxy:{anchor}",
             "label": _clip(label, 60),
             "workstream": newest.workstream,
             "sessions": [m.id for m in members],
@@ -417,14 +489,15 @@ def lineage_galaxies(sessions: list[SessionRecord]) -> list[dict[str, Any]]:
 
 
 def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: dict[str, int],
-                   window_days: float, branch_of=worktree_branch, now: datetime | None = None) -> dict[str, Any]:
+                   window_days: float, branch_of=None, now: datetime | None = None) -> dict[str, Any]:
+    branch_of = branch_of or worktree_branch
     now = now or datetime.now(timezone.utc)
     _branches: dict[str, str | None] = {}
 
-    def branch_of_cached(name: str) -> str | None:
-        if name not in _branches:
-            _branches[name] = branch_of(name)
-        return _branches[name]
+    def branch_of_cached(root: str) -> str | None:
+        if root not in _branches:
+            _branches[root] = branch_of(root)
+        return _branches[root]
 
     galaxies = lineage_galaxies(sessions)
 
@@ -438,7 +511,9 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         for name, weight in s.workstream_evidence.items():
             if name == "main" or weight < WORKTREE_BODY_MIN_EVIDENCE:
                 continue
-            b = body(f"worktree:{name}", kind="worktree", name=name, title=name, branch=branch_of_cached(name))
+            root = s.worktree_roots.get(name) or f"{REPO_PARENT}/{REPO_NAME}-{name}"
+            b = body(f"worktree:{name}", kind="worktree", name=name, title=name, path=root,
+                     branch=branch_of_cached(root))
             b["sessions"].append(s.id)
         for n in s.prs:
             meta = gh["prs"].get(n) or {}
@@ -462,7 +537,7 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         "note": "Claude Prime does not exist yet. This node holds the repo-wide counts it will own.",
         "open_issues": len(open_issues) if gh["status"] == "ok" else None,
         "needs_juniper": sum(1 for i in open_issues if "needs-juniper" in (i.get("labels") or [])) if gh["status"] == "ok" else None,
-        "open_prs": sum(1 for p in gh["prs"].values() if p.get("state") == "OPEN") if gh["status"] == "ok" else None,
+        "open_prs": gh.get("open_pr_count") if gh["status"] == "ok" else None,
     }
     return {
         "schema": SCHEMA,
@@ -471,9 +546,9 @@ def build_snapshot(sessions: list[SessionRecord], gh: dict[str, Any], *, stats: 
         "sources": {"transcripts": stats, "github": {"status": gh["status"], "error": gh["error"]}},
         "prime": prime,
         "galaxies": galaxies,
-        "sessions": [asdict(s) for s in sorted(sessions, key=lambda s: s.last_at or "", reverse=True)],
+        "sessions": [_session_out(s) for s in sorted(sessions, key=lambda s: s.last_at or "", reverse=True)],
         "bodies": sorted(bodies.values(), key=lambda b: b["id"]),
-        "overlaps": overlaps(sessions),
+        "overlaps": overlaps(sessions, {sid: g["id"] for g in galaxies for sid in g["sessions"]}),
     }
 
 

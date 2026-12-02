@@ -73,3 +73,30 @@ test('ago reads unknown for a missing time instead of guessing', () => {
   assert.equal(U.ago(null, NOW), 'unknown');
   assert.equal(U.ago('2026-12-01T23:30:00Z', NOW), '30 min ago');
 });
+
+test('a shared body orbits the galaxy with most of its sessions, not the first id', () => {
+  const s2 = JSON.parse(JSON.stringify(snap));
+  s2.galaxies[1].sessions = ['b', 'd', 'e'];
+  s2.sessions.push({ id: 'd', title: 'x', files: [] }, { id: 'e', title: 'y', files: [] });
+  s2.bodies[0].sessions = ['a', 'b', 'd', 'e'];
+  const m = U.layout(s2, NOW);
+  assert.equal(m.byId.get('pr:7').galaxy, 'galaxy:b');
+});
+
+test('docked ids that vanished after a refresh are dropped', () => {
+  const m = U.layout(snap, NOW);
+  assert.deepEqual(U.pruneDocked(m, ['galaxy:a', 'galaxy:gone', 'pr:7']), ['galaxy:a', 'pr:7']);
+});
+
+test('only GitHub links become clickable', () => {
+  assert.equal(U.safeUrl('https://github.com/junebug-junie/Orion-Sapienform/pull/7'), 'https://github.com/junebug-junie/Orion-Sapienform/pull/7');
+  assert.equal(U.safeUrl('javascript:alert(1)'), null);
+  assert.equal(U.safeUrl(undefined), null);
+});
+
+test('context bundle uses the worktree real path when known', () => {
+  const s2 = JSON.parse(JSON.stringify(snap));
+  s2.bodies.push({ id: 'worktree:w1', kind: 'worktree', name: 'w1', path: '/mnt/scripts/Orion-Sapienform/.worktrees/w1', sessions: ['a'] });
+  const m = U.layout(s2, NOW);
+  assert.match(U.contextBundle(m, ['worktree:w1']), /Worktree \/mnt\/scripts\/Orion-Sapienform\/\.worktrees\/w1 \(removed/);
+});

@@ -17,7 +17,8 @@ def _start(cache):
     return server, f"http://127.0.0.1:{server.server_address[1]}"
 
 
-def test_routes_and_refresh(tmp_path):
+def test_routes_and_refresh(tmp_path, monkeypatch):
+    monkeypatch.setattr(serve, "MIN_REFRESH_SECONDS", 0.0)
     calls = []
 
     def builder(*, state_dir, window_days):
@@ -52,5 +53,33 @@ def test_failed_build_is_an_error(tmp_path):
         raise AssertionError("expected 500")
     except urllib.error.HTTPError as exc:
         assert exc.code == 500 and "transcripts unreadable" in exc.read().decode()
+    finally:
+        server.shutdown()
+
+
+def test_forced_refresh_is_rate_limited(tmp_path):
+    calls = []
+
+    def builder(*, state_dir, window_days):
+        calls.append(1)
+        (state_dir / "snapshot.json").write_text("{}")
+
+    cache = serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=builder)
+    cache.get()
+    cache.get(refresh=True)
+    assert len(calls) == 1  # a second forced rebuild within MIN_REFRESH_SECONDS is ignored
+
+
+def test_foreign_host_header_is_refused(tmp_path):
+    (tmp_path / "snapshot.json").write_text("{}")
+    server, base = _start(serve.SnapshotCache(tmp_path, ttl=3600, window_days=7, builder=lambda **_: None))
+    try:
+        req = urllib.request.Request(base + "/snapshot.json", headers={"Host": "evil.example:80"})
+        try:
+            urllib.request.urlopen(req)
+            raise AssertionError("expected 403")
+        except urllib.error.HTTPError as exc:
+            assert exc.code == 403
+        assert urllib.request.urlopen(base + "/snapshot.json").read() == b"{}"
     finally:
         server.shutdown()

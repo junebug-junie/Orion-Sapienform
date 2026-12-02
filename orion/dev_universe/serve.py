@@ -29,6 +29,10 @@ STATIC_FILES = {
 }
 
 
+# A forced rebuild runs gh and re-reads transcripts; one per this many seconds is plenty.
+MIN_REFRESH_SECONDS = 15.0
+
+
 class SnapshotCache:
     def __init__(self, state_dir: Path, ttl: float, window_days: float, builder=snapshot_mod.run):
         self.state_dir, self.ttl, self.window_days, self.builder = state_dir, ttl, window_days, builder
@@ -37,13 +41,19 @@ class SnapshotCache:
     def get(self, refresh: bool = False) -> bytes:
         path = self.state_dir / "snapshot.json"
         with self.lock:
-            fresh = path.exists() and (time.time() - path.stat().st_mtime) < self.ttl
-            if refresh or not fresh:
+            age = (time.time() - path.stat().st_mtime) if path.exists() else None
+            stale = age is None or age >= self.ttl
+            forced = refresh and (age is None or age >= MIN_REFRESH_SECONDS)
+            if stale or forced:
                 self.builder(state_dir=self.state_dir, window_days=self.window_days)
             return path.read_bytes()
 
 
-def make_handler(cache: SnapshotCache):
+def make_handler(cache: SnapshotCache, allowed_hosts: set[str] | None = None):
+    """allowed_hosts: hostnames the Host header may carry. A page on another site that
+    rebinds its DNS name to this address arrives with its own name and is refused."""
+    allowed = {h.lower() for h in (allowed_hosts or {"127.0.0.1", "localhost"})}
+
     class Handler(BaseHTTPRequestHandler):
         def _send(self, code: int, body: bytes, ctype: str) -> None:
             self.send_response(code)
@@ -54,6 +64,10 @@ def make_handler(cache: SnapshotCache):
             self.wfile.write(body)
 
         def do_GET(self) -> None:  # noqa: N802 (http.server API)
+            host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip("[]").lower()
+            if host not in allowed:
+                self._send(403, b"host not allowed", "text/plain")
+                return
             url = urlparse(self.path)
             if url.path == "/favicon.ico":
                 self._send(204, b"", "image/x-icon")
@@ -92,9 +106,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ttl", type=float, default=120.0)
     ap.add_argument("--days", type=float, default=14.0)
     ap.add_argument("--state-dir", type=Path, default=snapshot_mod.DEFAULT_STATE_DIR)
+    ap.add_argument("--allow-host", action="append", default=[],
+                    help="extra Host header name to accept, e.g. athena (repeatable)")
     args = ap.parse_args(argv)
     cache = SnapshotCache(args.state_dir, args.ttl, args.days)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(cache))
+    allowed = {args.host, "127.0.0.1", "localhost", *args.allow_host}
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(cache, allowed))
     print(f"Claude universe on http://{args.host}:{args.port}/", flush=True)
     server.serve_forever()
     return 0

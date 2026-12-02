@@ -41,7 +41,7 @@ TABLES = {
     "prediction_turn_self_bet": ("bet_id", "correlation_id", "faculty", "status", "stated_p", "stated_lo", "observed",
                                  "reference"),
     "prediction_reachable_forecast": ("forecast_id", "origin", "p", "p_state", "p_baseline", "served", "features",
-                                      "happened"),
+                                      "happened", "p_no_hub", "fit"),
     "prediction_act_chain_forecast": ("forecast_id", "origin", "probs", "served", "observed", "surprise", "excess"),
     "prediction_bill_forecast": ("bet_id", "origin", "period_start", "projected_kwh", "kwh_lo80", "usd_hi80",
                                  "settled_at", "kwh_in_80", "usd_in_80"),
@@ -69,9 +69,15 @@ TURN_SELF_BET_COLS = ("bet_id", "correlation_id", "faculty", "claim_kind", "call
 # Juniper's own messages to Orion: user turns outside Orion's own sessions (orion_journal, ...).
 # Checked 2026-11-10: chat_history_log's non-empty prompts agree with this to within 1 of 121 rows.
 JUNIPER_MESSAGE_SQL = "role = 'user' AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'"
+# Orion's unsolicited messages to Juniper (endogenous outreach, curiosity, retro commentary): the hub stamps
+# client_meta.unsolicited = true (jsonb boolean; orion-hub outreach_provenance._meta_unsolicited).
+ORION_OUTREACH_SQL = ("role = 'assistant' AND (metadata->'client_meta'->>'unsolicited') = 'true' "
+                      "AND coalesce(session_id, '') NOT LIKE 'orion\\_%%'")
 REACHABLE_COLS = ("forecast_id", "origin", "window_end", "issued_at", "model", "p", "p_state", "p_baseline", "served",
                   "hours_since", "state_bucket", "local_hour", "n_messages", "features", "settled_at", "happened",
-                  "n_in_window")
+                  "n_in_window", "p_no_hub", "fit")
+
+REACHABLE_JSONB = ("features", "fit")
 
 ACT_CHAIN_COLS = ("forecast_id", "origin", "window_end", "issued_at", "model", "served", "prev_state", "block",
                   "n_train", "k", "probs", "settled_at", "observed", "n_acts", "surprise", "excess")
@@ -869,6 +875,12 @@ class PostgresStore:
                          "ORDER BY minute", (start, end))
         return [r["t"] for r in rows]
 
+    def orion_outreach_times(self, start: datetime, end: datetime) -> list[datetime]:
+        """Times of Orion's unsolicited messages to Juniper in ``[start, end)``, read-only."""
+        rows = self._all(f"SELECT timestamp AS t FROM chat_message WHERE {ORION_OUTREACH_SQL} "
+                         "AND timestamp >= %s AND timestamp < %s ORDER BY timestamp", (start, end))
+        return [r["t"] for r in rows]
+
     def juniper_hub_since(self) -> datetime | None:
         """First minute the Hub attention sensor recorded (None = no rows yet)."""
         rows = self._all("SELECT min(minute) AS t FROM hub_attention_minute")
@@ -880,9 +892,9 @@ class PostgresStore:
     def insert_reachable(self, row: dict) -> str | None:
         cols = REACHABLE_COLS
         rows = self._all(f"INSERT INTO prediction_reachable_forecast ({', '.join(cols)}) VALUES "
-                         f"({', '.join('%s::jsonb' if c == 'features' else '%s' for c in cols)}) "
+                         f"({', '.join('%s::jsonb' if c in REACHABLE_JSONB else '%s' for c in cols)}) "
                          "ON CONFLICT (forecast_id) DO NOTHING RETURNING forecast_id",
-                         [_j(row[c]) if c == "features" else row[c] for c in cols])
+                         [_j(row.get(c)) if c in REACHABLE_JSONB else row[c] for c in cols])
         return rows[0]["forecast_id"] if rows else None
 
     def pending_reachable(self, window_ended_before: datetime) -> list[dict]:

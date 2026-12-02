@@ -182,7 +182,7 @@ def replay(data: dict[str, Any], *, policy: str, planted: Optional[str] = None,
             state = state.model_copy(update={"concerns": _concerns(held, last_keep)})
             inputs["surprises"] = [
                 {"event_id": s["event_id"], "organ": "x", "source_kind": s["source_kind"], "label": s["source_kind"],
-                 "surprise_nats": s["nats"], "source_p90": s["p90"], "source_n": s["n"]}
+                 "surprise_nats": s["nats"]}
                 for s in surprises if now - timedelta(hours=24) < _t(s["at"]) <= now]
             inputs["juniper"] = {"message_times": [t for t in juniper if now - timedelta(days=30) <= t <= now],
                                  "last_event_id": "chat_turn:last", "last_prompt": "..."}

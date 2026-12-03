@@ -140,6 +140,8 @@ def build_record(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
                       "served model from the highest-seq finalize sighting",
         "detector_fingerprint": HABITS_BY_NAME["contrast_not"].fingerprint,
         "shown_to_orion_before": False,
+        # Prompt channel only. Orion read this number in PR #4325's report and thread (2026-12-03).
+        "shown_to_orion_scope": "prompt channel only",
         **snapshot(rows),
     }
 

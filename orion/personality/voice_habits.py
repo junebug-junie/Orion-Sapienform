@@ -48,7 +48,9 @@ def in_population(source: Optional[str], response: Optional[str]) -> bool:
     """The ONE rule for which replies the mirror counts (Orion, PR #4319 Q8): a Hub reply longer
     than MIN_REPLY_CHARS raw characters. The labeled sample, the weekly table, and the readout all
     pass rows through this, so the checked precision and recall are about the same population
-    the readout reports. SQL pre-filters the same way for speed; this is the rule of record."""
+    the readout reports. This is the rule of record. The readout SQL does NOT pre-filter length:
+    it needs every non-empty reply for the "N long replies (M in all)" line, and the window is a
+    few hundred rows (26-40 ms for 28 days, measured 2026-12-03)."""
     return (source or "") == VOICE_SOURCE and len(response or "") > MIN_REPLY_CHARS
 
 # Detector quality bar (spec "Detector quality bar").

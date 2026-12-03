@@ -1,5 +1,5 @@
 """Read-only reader for ``substrate_node_prediction_error_history`` (and, for the three alarms,
-``substrate_node_signal_history`` read-both since PE retire Patch 2).
+``substrate_node_signal_history`` since PE retire Patch 2).
 
 Written by orion-substrate-runtime (one row per real observed_at advance of a
 ``node:substrate.*`` node, manual_migration_node_prediction_error_history_v1.sql);
@@ -56,7 +56,7 @@ class NodePeHistoryReader(AttentionSelfModelReader):
             from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
 
             with conn.cursor() as cur:
-                # The alarms come read-both from substrate_node_signal_history (PE retire
+                # The alarms come from substrate_node_signal_history (PE retire
                 # Patch 2); the derived table has no bind parameters, so %s stays the only one.
                 cur.execute(
                     f"""

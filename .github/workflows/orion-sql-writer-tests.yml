@@ -20,6 +20,11 @@ on:
       - "orion/substrate/**"
       - "orion/autonomy/prediction.py"
       - "tests/test_act_ledger_contract.py"
+      - "tests/test_output_used_families.py"   # reads these Dockerfiles: each listed actor's image COPYs the file
+      - "services/orion-hub/Dockerfile"
+      - "services/orion-thought/Dockerfile"
+      - "services/orion-dream/Dockerfile"
+      - "services/orion-durable-runs/Dockerfile"
       - "orion/vision/**"
       - "config/vision_zones.yaml"
       - "config/vision_topology.yaml"
@@ -50,6 +55,11 @@ on:
       - "orion/substrate/**"
       - "orion/autonomy/prediction.py"
       - "tests/test_act_ledger_contract.py"
+      - "tests/test_output_used_families.py"   # reads these Dockerfiles: each listed actor's image COPYs the file
+      - "services/orion-hub/Dockerfile"
+      - "services/orion-thought/Dockerfile"
+      - "services/orion-dream/Dockerfile"
+      - "services/orion-durable-runs/Dockerfile"
       - "orion/vision/**"
       - "config/vision_zones.yaml"
       - "config/vision_topology.yaml"
@@ -111,7 +121,9 @@ jobs:
             services/orion-sql-writer/evals/test_act_ledger_calibration_eval.py \
             services/orion-sql-writer/evals/test_goal_episode_verdict_replay.py \
             services/orion-sql-writer/evals/test_act_surprisal_replay_eval.py \
-            tests/test_act_ledger_contract.py
+            tests/test_act_ledger_contract.py \
+            orion/grammar/tests/test_output_used.py \
+            tests/test_output_used_families.py
 
   sql-writer-integration:
     name: SQL writer — Postgres grammar integration

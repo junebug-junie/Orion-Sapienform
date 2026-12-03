@@ -79,6 +79,9 @@ class Masked(NamedTuple):
 
     faculty: str
     why: str
+    # A split doer's receipt (RECEIPT_SPLITS), counted toward "more receipts than graded bets". A structured flag, so rewording
+    # the reason text never stops the count (Orion's review of #4218, Q3).
+    receipt: bool = False
 
 # A name is a plain word (hyphens allowed, no digits): ids, hashes and versions carry digits.
 _NAME = re.compile(r"^[a-z][a-z_-]*$")
@@ -107,7 +110,7 @@ def _float(value: Any) -> Optional[float]:
 # signal in it, so two families that open side by side blend into one reliability number (Patch C's series break
 # only separates a family that REPLACES another). A (actor, verb, signal) listed here gets its own faculty:
 # ``<faculty>.<name>``. Live 2026-12-01: a game line said to Juniper bets ``juniper_replied`` (~10% hit, her thumb
-# up or reply inside 5 minutes), a line said to a guest or to nobody named bets ``artifact_produced``
+# up or reply inside 5 minutes), a line said to a guest or in a sitting nobody announced bets ``artifact_produced``
 # (services/orion-hub/scripts/act_emit.py ``_line_act``). The Juniper lines keep ``act.hub.retro_commentary.say``.
 # Keyed on the structured signal column, never on note text. The act gate (gate.py) maps each ledger row with its
 # own signal too, so the gate counts the same attempts the grade does.
@@ -122,8 +125,17 @@ SIGNAL_FACULTY_NAMES: dict[tuple[str, str, str], str] = {
 # faculty, so the count shows on its reasons.
 RECEIPT_SPLITS: dict[tuple[str, str, str], str] = {
     ("hub.retro_commentary", "say", "artifact_produced"):
-        "lines to a guest or nobody named (closed as delivered when opened, so they cannot miss)",
+        "lines to a guest, or in a sitting nobody announced (it may be Juniper; closed as delivered when opened, "
+        "so they cannot miss)",
 }
+
+
+SPLIT_WITHOUT_SIGNAL_WHY = "acts of a per-signal doer with no signal (which record they belong to is unknown)"
+
+
+def is_split_doer(actor: str, verb: str) -> bool:
+    """A doer and verb graded per signal (``SIGNAL_FACULTY_NAMES``): its faculty depends on the act's signal."""
+    return any(a == actor and v == verb for a, v, _ in SIGNAL_FACULTY_NAMES)
 
 
 def act_faculty(actor: str, verb: str, object_ref: str, signal_id: Optional[str] = None) -> str:
@@ -182,7 +194,12 @@ def grammar_act(row: Row) -> Union[SettledBetV1, Masked, None]:
     verb = str(row.get("verb") or "unknown")
     receipt = RECEIPT_SPLITS.get((actor, verb, str(row.get("signal_id") or "")))
     if receipt is not None:
-        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), receipt)
+        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), receipt, receipt=True)
+    if not row.get("signal_id") and is_split_doer(actor, verb):
+        # A doer graded per signal with no signal on the act: nothing says which record it belongs to, so it never
+        # lands on the unsplit faculty (Juniper's record). The grade side of the gate's fail-open for the same act
+        # (gate.py SPLIT_WITHOUT_SIGNAL_REASON; Orion's review of #4218, round 3, Q2). Live 30 days: 0 such acts.
+        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), SPLIT_WITHOUT_SIGNAL_WHY)
     return SettledBetV1(
         bet_id=f"grammar_acts:{row['act_id']}",
         faculty=act_faculty(actor, verb, str(row.get("object_ref") or ""), row.get("signal_id")),

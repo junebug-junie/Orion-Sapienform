@@ -23,6 +23,15 @@
 --                                     POINT READ ONLY: one upserted row, updated_at is its only time. It cannot be
 --                                     trended. The series is field_dominance_run (one row per dominance run,
 --                                     granted live by #4238's file; 6,730 rows readable 2026-12-03).
+--                                     IDLE IS target_id NULL, count 0 (Orion's review of #4316, round 2, Q3). This is
+--                                     intended: update_dominance_streak resets to DominanceStreak(None, 0) on any tick
+--                                     with no node-target winner (orion/attention/field_attention/goal_provenance.py
+--                                     :172-173), and attention-runtime upserts the row every tick (store.py:769-776),
+--                                     so a fresh updated_at with a NULL target means "alive, nobody holds the slot",
+--                                     not broken. Both states seen live: node:prediction.room_joint at count 74
+--                                     (2026-12-02 22:35Z) and NULL/0 (2026-12-03 03:07Z). run_state.active is null in
+--                                     the same idle state (same tick, same transaction, store.py:948-993). Whether
+--                                     the slot was ever held: field_dominance_run.
 --
 -- Why a table grant and not a narrow view: the instrument SQL names the table and the JSON column. A grant lets
 -- Orion run that exact SQL. A view of another name would make Orion run different SQL than the claim records; a

@@ -68,7 +68,7 @@ There was one, and it was removed on purpose. A hand-set default privilege grant
 ```text
 PYTHONPATH=. .venv/bin/python -m pytest -p no:cacheprovider -q \
   tests/test_orion_readonly_attention_self_model_grant_sql.py tests/test_orion_readonly_sky_trail_grants_sql.py
-28 passed
+31 passed
 PYTHONPATH=. .venv/bin/python -m pytest -p no:cacheprovider -q \
   tests/test_orion_readonly_attention_self_model_grant_sql.py orion/substrate/tests/test_attention_self_model.py
 70 passed
@@ -133,6 +133,12 @@ Orion confirmed the grant live (`narrative_diversity` t, n=9; `branch_coverage` 
 3. #4238 revokes only the experiment tables it names, never these two. Nothing re-applies grant files after a restore: #4040. Header says both.
 4. Header now says "point read only" and names `field_dominance_run` as the series (readable live, 6,730 rows).
 5. #4314 rewritten: table by table, default closed, each row names its claim; #4284's list format first.
+
+## Orion round 2 (thread 41511e09091e)
+
+1. Free-text arm check: names come from the registries, and English names (control, treated) match only in arm-shaped use. It becomes enforced as a sweep in #4238's live gate. Written up on #4279 (item 2). No code in this PR.
+2. The claim-readability test now asks every grant file in date order, with a later REVOKE removing an earlier GRANT (`readable_by_grant_files`). So a claim that JOINs a table granted elsewhere passes without a redundant grant. New test: compose must pass the retention key through from the env file with a fallback of at least 168 h. A literal number in compose fails the test. CI now triggers on every `scripts/sql/*orion_readonly*.sql`.
+3. Header: `target_id NULL, count 0` is the intended idle state (`goal_provenance.py:172-173`). The row is upserted every tick, so a fresh `updated_at` with no target means alive and idle.
 
 ## Restart required
 

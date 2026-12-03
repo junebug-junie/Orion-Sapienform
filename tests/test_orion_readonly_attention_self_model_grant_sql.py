@@ -19,6 +19,35 @@ def _granted() -> set[str]:
     return set(re.findall(r"GRANT\s+SELECT\s+ON\s+public\.([a-z_]+)\s+TO\s+orion_readonly;", BODY))
 
 
+_PRIV_RE = re.compile(
+    r"\b(GRANT\s+SELECT|REVOKE\s+(?:ALL|SELECT))\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+(?:TO|FROM)\s+[^;]*?\borion_readonly\b",
+    re.I)
+
+
+def _strip_comments(sql: str) -> str:
+    sql = re.sub(r"/\*.*?\*/", " ", sql, flags=re.S)
+    return "\n".join(line.split("--", 1)[0] for line in sql.splitlines())
+
+
+def readable_by_grant_files(root: Path = REPO) -> set[str]:
+    """Relations some repo SQL file leaves readable to orion_readonly, schema-qualified.
+
+    Orion's review of #4316, round 2, Q2: a claim may read a table another file grants (field_dominance_run comes
+    from #4238's file), so the check asks every grant file, not just this one. Migrations first, then
+    scripts/sql in date order; a later REVOKE removes an earlier GRANT (the blind re-close files do this)."""
+    files = sorted(root.glob("services/*/*.sql")) + sorted(root.glob("scripts/sql/*.sql"))
+    readable: set[str] = set()
+    for f in files:
+        for verb, names in _PRIV_RE.findall(_strip_comments(f.read_text(errors="ignore"))):
+            for name in names.split(","):
+                name = name.strip().strip('"').lower()
+                if not re.fullmatch(r"[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)?", name):
+                    continue
+                name = name if "." in name else f"public.{name}"
+                (readable.add if verb.upper().startswith("GRANT") else readable.discard)(name)
+    return readable
+
+
 def _claim_sql(claim_id: str) -> str:
     for inst in INSTRUMENTS["instruments"]:
         for claim in inst.get("claims") or []:
@@ -42,7 +71,27 @@ def test_every_table_the_o3_attention_claims_read_is_granted():
     for claim_id in ("narrative_diversity", "branch_coverage"):
         tables = set(re.findall(r"\b(?:FROM|JOIN)\s+([a-z_]+)", _claim_sql(claim_id), re.I))
         assert tables, claim_id
-        assert tables <= _granted(), (claim_id, tables - _granted())
+        readable = readable_by_grant_files()
+        # orion_readonly's search_path is orion_scope, public: an unqualified name resolves to either.
+        missing = {t for t in tables if f"orion_scope.{t}" not in readable and f"public.{t}" not in readable}
+        assert not missing, (claim_id, missing)
+
+
+def test_readable_by_grant_files_follows_revokes_and_other_files(tmp_path):
+    (tmp_path / "scripts/sql").mkdir(parents=True)
+    (tmp_path / "scripts/sql/2026-01-01_a.sql").write_text(
+        "GRANT SELECT ON public.t1, t2 TO orion_readonly;\n-- GRANT SELECT ON public.t9 TO orion_readonly;\n")
+    (tmp_path / "scripts/sql/2026-01-02_b.sql").write_text(
+        "REVOKE ALL ON public.t2 FROM orion_readonly;\nGRANT SELECT ON orion_scope.t2 TO orion_readonly;\n")
+    assert readable_by_grant_files(tmp_path) == {"public.t1", "orion_scope.t2"}
+
+
+def test_live_repo_view_of_this_grant():
+    readable = readable_by_grant_files()
+    assert {"public.substrate_attention_self_model", "public.substrate_goal_provenance_streak"} <= readable
+    # Granted 11-16, revoked 11-18 in favour of the arm-free view: the order of files must decide.
+    assert "public.temporal_self_event" not in readable
+    assert "orion_scope.temporal_self_event" in readable
 
 
 def test_goal_provenance_storage_table_is_granted():
@@ -77,3 +126,17 @@ def test_claim_windows_fit_inside_the_self_model_retention():
                 assert int(days) * 24 <= hours, (claim.id, f"window {days} d > retention {hours} h from {source}")
                 checked += 1
     assert checked >= 2
+
+
+def test_compose_passes_the_retention_value_through_from_the_env_file():
+    """Orion's review of #4316, round 2, Q2: the pin above reads the service .env. That is the value in force only
+    while compose interpolates it (`KEY=${KEY:-default}`). If someone writes a literal number into compose, the pin
+    would check a file nothing uses. Fail then, and also fail when compose's own fallback is shorter than 7 days."""
+    key = "SUBSTRATE_ATTENTION_SELF_MODEL_LOG_RETENTION_HOURS"
+    compose = (REPO / "services/orion-substrate-runtime/docker-compose.yml").read_text()
+    lines = [line.strip() for line in compose.splitlines() if key in line and not line.strip().startswith("#")]
+    assert lines, f"{key} is no longer set in compose; re-point the retention pin at wherever it moved"
+    for line in lines:
+        m = re.fullmatch(rf"-\s*{key}=\$\{{{key}:-([0-9.]+)\}}", line)
+        assert m, f"compose no longer passes {key} through from the env file: {line!r}; re-point the pin"
+        assert float(m.group(1)) >= 7 * 24, line

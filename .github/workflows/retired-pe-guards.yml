@@ -17,7 +17,7 @@ on:
       - "orion/attention/**"
       - "orion/schemas/attention_candidate.py"
       - "orion/schemas/attention_self_model.py"  # grant exposes self_model_json; no arm field (#4221)
-      - "scripts/sql/2026-12-02_grant_orion_readonly_attention_self_model.sql"
+      - "scripts/sql/*orion_readonly*.sql"  # the O3 claim-readability test reads every grant file (#4316)
       - "tests/test_orion_readonly_attention_self_model_grant_sql.py"
       - "orion/mood_arc/**"
       - "config/field/**"

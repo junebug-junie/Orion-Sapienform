@@ -70,7 +70,7 @@ Not run. Log-only and hook-only change; durable-runs and Hub pick it up on their
   - Fix: only `read_only_reason` takes the fast path. Commit ab94213bd.
   - Evidence: `is_github_write` is byte-for-byte main's logic.
 - Finding (second review): `rg --hostname-bin gh --hyperlink-format default x .` passed the fast path and ripgrep ran the named program; `> /dev/tcp/host/port` opened a socket; `> .git/hooks/x` could write gh text a later shell runs; `rg -z` starts decompressors.
-  - Fix: the fast path rejects every redirect except `2>&1` and `2>/dev/null`, and rejects rg's `--pre`, `--hostname-bin`, `--search-zip` and any short-flag cluster holding `z`. Commit (see branch log, "second review").
+  - Fix: the fast path rejects every redirect except `2>&1` and `2>/dev/null`, and rejects rg's `--pre`, `--hostname-bin`, `--search-zip` and any short-flag cluster holding `z`. Commit b2a7912d5.
   - Evidence: `test_fast_path_refuses_readers_that_start_programs_or_write_files`; the reviewer ran the hostname-bin case against a stub gh with no real binary on PATH.
 - Not fixed, noted: a shell function or alias named `cat`/`grep` in the turn's environment would be trusted by name. Round-up turns run non-interactive bash with no aliases; main has the same trust for every command word.
 - Finding: a rebuilt pool restarts its counters, so a between-sweep gap could go negative.

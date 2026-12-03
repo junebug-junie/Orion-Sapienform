@@ -75,6 +75,7 @@ GRADED_SOURCES = frozenset({"producer", "resolver"})
 COST_QUANTILE = 0.9
 EVENT_HISTORY_MIN = 10
 SCALAR_COST_FIELDS = ("seconds", "gpu_seconds", "tokens", "watts", "juniper_msgs", "claude_limit_events")
+OUTPUT_USED_SIGNAL = "output_used"  # orion/grammar/output_used.py; not imported: this module stays light
 
 
 @dataclass(frozen=True)
@@ -96,6 +97,43 @@ class ActRecord:
     def graded(self) -> bool:
         return (self.closed_at is not None and self.outcome_value is not None
                 and self.outcome_source in GRADED_SOURCES and math.isfinite(self.outcome_value))
+
+    # An ``output_used`` act (act consequence bets, Patch 1b) bets that another organ uses its output. Its
+    # producer's "I made it" close does not close the row: the resolver closes it at the first use, or 24 h after
+    # the open. Appetite and the Tier 1 lane share price PRODUCTION, as they did before the switch (spec non-goal:
+    # no change to the body economy). So for such an act they read when the work ended and whether it made
+    # something from what the producer's close left on the row: the deferral writes the producer's wall time as
+    # ``cost.seconds`` (orion/grammar/act_ledger.py fill_close_cost, source producer). Every other act reads
+    # ``closed_at`` and its graded outcome, exactly as before.
+
+    def _producer_seconds(self) -> Optional[float]:
+        s = (self.cost or {}).get("seconds")
+        if isinstance(s, (int, float)) and not isinstance(s, bool) and math.isfinite(s) and s >= 0:
+            return float(s)
+        return None
+
+    @property
+    def done_at(self) -> Optional[datetime]:
+        """When the act's work ended: ``closed_at``; for an ``output_used`` act, its producer's close (open +
+        the producer's wall time), else its close."""
+        if self.signal_id == OUTPUT_USED_SIGNAL and self.opened_at is not None:
+            s = self._producer_seconds()
+            if s is not None:
+                return self.opened_at + timedelta(seconds=s)
+        return self.closed_at
+
+    @property
+    def production_grade(self) -> Optional[float]:
+        """The outcome appetite prices: the graded outcome; for an ``output_used`` act, whether it produced
+        (the producer's 0 is a 0; a producer close that deferred to the use grade is a 1; no producer close is
+        no grade, like an expired act)."""
+        if self.signal_id != OUTPUT_USED_SIGNAL:
+            return float(self.outcome_value) if self.graded else None
+        if self.closed_at is not None and self.outcome_source == "producer" and self.outcome_value is not None:
+            return float(self.outcome_value) if math.isfinite(self.outcome_value) else None
+        if self.opened_at is not None and self._producer_seconds() is not None:
+            return 1.0
+        return None
 
 
 def intensity(unfunded_sec: Optional[float], tau_sec: float) -> float:
@@ -152,7 +190,7 @@ def build_family_appetite(cfg: FamilyConfig, acts: Iterable[ActRecord], now: dat
     ``(intensity, graded)`` pair (``same_grading_events``)."""
     since = now - WINDOW
     mine = [a for a in acts if a.family == cfg.family]
-    closes = sorted(a.closed_at for a in mine if a.closed_at is not None and a.closed_at <= now)
+    closes = sorted(a.done_at for a in mine if a.done_at is not None and a.done_at <= now)
     last_close = closes[-1] if closes else None
     in_win = [a for a in mine if (a.opened_at or a.closed_at) is not None and (a.opened_at or a.closed_at) >= since
               and (a.opened_at or a.closed_at) <= now]
@@ -163,9 +201,9 @@ def build_family_appetite(cfg: FamilyConfig, acts: Iterable[ActRecord], now: dat
         tau, basis = max(_quantile(gaps, 0.5), TAU_FLOOR_SEC), f"rhythm:{len(gaps)}"
     else:
         tau, basis = max(cfg.deferrable_window_s, TAU_FLOOR_SEC), "deferrable_window"
-    graded_acts = [a for a in in_win if a.graded]
+    graded_acts = [a for a in in_win if a.production_grade is not None]
     graded = len(graded_acts) >= GRADED_MIN_CLOSES
-    mean_out = (sum(a.outcome_value for a in graded_acts) / len(graded_acts)) if graded_acts else None
+    mean_out = (sum(a.production_grade for a in graded_acts) / len(graded_acts)) if graded_acts else None
     # Reference values: each act's intensity at its own open (its gap since the previous close).
     values: list[float] = []
     for a in sorted(in_win, key=lambda x: x.opened_at or x.closed_at):
@@ -177,9 +215,9 @@ def build_family_appetite(cfg: FamilyConfig, acts: Iterable[ActRecord], now: dat
             continue      # the family's first act: its hunger is unknown, not 0 or 1
         i = intensity((t0 - closes[k - 1]).total_seconds(), tau)
         if graded:
-            if not a.graded:
+            if a.production_grade is None:
                 continue  # a graded family ranks graded acts only
-            values.append(i * float(a.outcome_value))
+            values.append(i * a.production_grade)
         else:
             values.append(i)
     # Cost history (ActCostV2 fields; None means not measured and is skipped, never 0).

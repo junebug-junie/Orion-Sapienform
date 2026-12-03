@@ -119,7 +119,10 @@ async def test_read_look_act_open_and_close_share_identity():
     await act_emit.publish_read_closed(bus, _seed(), produced=False, note="no_read_evidence")
     opened, closed = bus.events()
     assert opened.act.act_id == closed.act.act_id
+    # hub.world_pulse_read is NOT listed in config/grammar/output_used_families.yaml (Patch 1b): its only experience,
+    # reading_turn, exists only after the act closes, so an output_used read could never be credited.
     assert opened.act.verb == "look" and opened.act.expect.signal_id == "artifact_produced"
+    assert opened.act.expect.horizon_sec == act_emit.READ_HORIZON_SEC and opened.act.expect.basis == act_emit.READ_BASIS
     assert opened.act.object_ref == "https://example.org/a"
     assert closed.act.outcome.value == 0.0 and closed.act.outcome.note == "no_read_evidence"
 
@@ -192,3 +195,20 @@ def test_flag_ships_on():
     from app.settings import Settings
 
     assert Settings.model_fields["HUB_ACT_LEDGER_ENABLED"].default is True
+
+
+def test_unlisted_retro_acts_keep_their_own_bet():
+    # act consequence bets, Patch 1b: per actor, from config/grammar/output_used_families.yaml.
+    # hub.retro_watch was unlisted in Orion's review round 3 (waits on #4317): its look keeps artifact_produced.
+    look = act_emit._look_act("want-1", "S1")
+    assert look.actor == "hub.retro_watch" and look.expect.signal_id == "artifact_produced"
+    assert look.expect.horizon_sec == act_emit.LOOK_HORIZON_SEC and look.expect.basis == act_emit.LOOK_BASIS
+    # hub.retro_leisure is not listed on day one (0 credited uses in 14 d to 2026-12-02): unchanged.
+    play = act_emit._play_act("d-1", "sess-1")
+    assert play.expect.signal_id == "artifact_produced" and play.expect.horizon_sec == act_emit.PLAY_HORIZON_SEC
+    assert play.expect.basis == act_emit.PLAY_BASIS
+    coplay = act_emit._coplay_act("k-1", None)
+    assert coplay.expect.signal_id == "artifact_produced" and coplay.expect.horizon_sec == act_emit.COPLAY_HORIZON_SEC
+    # A line said to a guest keeps artifact_produced; said to Juniper keeps juniper_replied.
+    assert act_emit._line_act("l-1", "S1").expect.signal_id == "artifact_produced"
+    assert act_emit._line_act("l-1", "S1", juniper=True).expect.signal_id == "juniper_replied"

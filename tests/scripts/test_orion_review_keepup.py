@@ -493,11 +493,80 @@ def test_a_limited_run_refunds_its_attempt_pauses_and_says_nothing(tmp_path, mon
     assert ku.paused_until(now=ku._now()) is not None
 
 
-def test_a_paused_sweep_starts_nothing(monkeypatch):
+def _paused_hub(monkeypatch, prs=(4200, 4201)):
+    """Hub lists one waiting thread per PR; launch must never run while paused; gh comments are recorded and
+    every other subprocess (the fake claude) runs for real."""
+    threads = {f"th{pr}": thread(thread_id=f"th{pr}", pr_number=pr) for pr in prs}
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
+    monkeypatch.setattr(ku, "pr_gate", lambda n: "")
+    monkeypatch.setattr(ku, "owner_working", lambda sid, now: False)
+    monkeypatch.setattr(ku, "launch", lambda *a: (_ for _ in ()).throw(AssertionError("launched while paused")))
+    posted = []
+    real_run = subprocess.run
+
+    def run(args, **kw):
+        if args[:3] == ["gh", "pr", "comment"]:
+            posted.append((int(args[3]), kw.get("input")))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return real_run(args, **kw)
+
+    monkeypatch.setattr(ku.subprocess, "run", run)
+    return posted
+
+
+def test_a_paused_sweep_starts_nothing_and_tells_each_waiting_pr(monkeypatch):
+    posted = _paused_hub(monkeypatch)
     ku.pause(ku._now() + timedelta(minutes=30))
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no Hub call")))
     report = ku.sweep()
-    assert report[0]["skip"] == "usage_limit"
+    assert {r["skip"] for r in report} == {"usage_limit"}
+    assert sorted(pr for pr, _ in posted) == [4200, 4201]
+    assert "thread th4200" in dict(posted)[4200] and "UTC" in dict(posted)[4200]
+    ku.sweep()
+    assert len(posted) == 2
+
+
+def test_a_guessed_reset_says_the_pause_once_per_pr_per_episode_through_run_job(tmp_path, monkeypatch):
+    """The live order (Orion r1 on PR #4327, question 3): run_job hits a limit with no reset time (pause now +
+    1 h), sweeps run, an hour later the next run hits it again. One comment per PR for the whole episode; a
+    run that ends without the limit ends it; a limit lasting a day is said again."""
+    posted = _paused_hub(monkeypatch)
+    clock = [datetime.now(timezone.utc)]
+    monkeypatch.setattr(ku, "_now", lambda: clock[0])
+    limited = _fake_claude(tmp_path, "cat > /dev/null\necho \"You've hit your weekly limit\"\nexit 1\n")
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "th4200", "attempt": 1,
+                               "turn": "t2"}))
+
+    def limited_run():
+        ku.record_attempt("t2")
+        monkeypatch.setattr(ku, "CLAUDE_BIN", limited)
+        ku.run_job(job)
+
+    limited_run()
+    assert ku.paused_until(now=clock[0]) == clock[0] + timedelta(hours=1)
+    ku.sweep()
+    ku.sweep()
+    clock[0] += timedelta(minutes=61)        # the guessed pause ran out; the next run hits the limit again
+    limited_run()
+    ku.sweep()
+    assert sorted(pr for pr, _ in posted) == [4200, 4201]
+    assert any("refunded=yes" in ln for ln in _keepup_lines())
+
+    for marker in ku._notice_dir().glob("pr-*"):    # a day later, still limited: said once more
+        old = time.time() - ku.PAUSE_NOTICE_EVERY_S - 60
+        os.utime(marker, (old, old))
+    ku.sweep()
+    assert len(posted) == 4
+
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(clean, "cat > /dev/null\necho 'KEEPUP_DONE pr=4200'\n"))
+    clock[0] += timedelta(minutes=61)        # the pause ran out and the limit has lifted
+    ku.run_job(job)                            # a run without the limit ends the episode
+    limited_run()
+    ku.sweep()
+    assert len(posted) == 6
 
 
 def test_the_list_call_is_tried_twice(monkeypatch):
@@ -513,3 +582,210 @@ def test_the_list_call_is_tried_twice(monkeypatch):
     monkeypatch.setattr(ku.time, "sleep", lambda s: None)
     assert ku.sweep() == []
     assert calls == [ku.LIST_TIMEOUT_S, ku.LIST_TIMEOUT_S]
+
+
+# --- origin and pause, recorded by the runner (Orion, PR #4237 round 2) -----------------------------
+
+
+def _keepup_lines():
+    return (ku.STATE_DIR / "keepup.log").read_text().splitlines()
+
+
+def test_run_ended_records_origin_fork_when_the_fork_answers(tmp_path, monkeypatch):
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\necho 'KEEPUP_DONE pr=4200'\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    assert [ln for ln in _keepup_lines() if "run_ended" in ln][-1].endswith("origin=fork")
+
+
+def test_run_ended_records_origin_fresh_after_a_failed_fork(tmp_path, monkeypatch):
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, "cat > /dev/null\ncase \"$*\" in *--resume*) exit 1;; esac\necho 'KEEPUP_DONE pr=4200'\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    assert [ln for ln in _keepup_lines() if "run_ended" in ln][-1].endswith("origin=fresh")
+
+
+def test_gave_up_comment_names_the_origin(tmp_path, monkeypatch):
+    bodies = []
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append(kw.get("input")) or
+                        subprocess.CompletedProcess(args, 0, "", ""))
+    ku.say_gave_up({"pr": 4200, "thread": "abc", "origin": "fork"}, code=1, tail="x")
+    assert "forked from the author transcript" in bodies[0]
+
+
+def test_a_run_that_ends_cleanly_during_the_pause_does_not_reopen_the_notices(tmp_path, monkeypatch):
+    posted = _paused_hub(monkeypatch)
+    ku.pause(ku._now() + timedelta(minutes=30))
+    ku.sweep()
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\necho 'KEEPUP_DONE pr=4201'\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4201, "thread": "th4201", "attempt": 1}))
+    ku.run_job(job)                            # began before the limit, ends cleanly while paused
+    ku.sweep()
+    assert len(posted) == 2
+
+
+def test_an_unreadable_pause_marker_is_logged(monkeypatch):
+    real_stat = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **k: (_ for _ in ()).throw(PermissionError("x"))
+                        if self.name == "pr-4200" else real_stat(self, **k))
+    assert ku._notice_due(4200, now=time.time()) is False
+    assert any("paused_comment_failed pr=4200" in ln for ln in _keepup_lines())
+
+
+def test_a_failed_pause_comment_is_logged_and_tried_again(monkeypatch):
+    calls = []
+
+    def gh(args, **kw):
+        calls.append(args)
+        return subprocess.CompletedProcess(args, 1 if len(calls) == 1 else 0, "", "HTTP 401: Bad credentials")
+
+    monkeypatch.setattr(ku.subprocess, "run", gh)
+    until = datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
+    assert ku.say_paused(thread(), until=until) is False
+    assert any("paused_comment_failed" in ln and "Bad credentials" in ln for ln in _keepup_lines())
+    assert ku.say_paused(thread(), until=until) is True
+    assert ku.say_paused(thread(), until=until) is False
+    assert len(calls) == 2
+
+
+def test_a_pause_marker_that_cannot_be_written_is_logged(monkeypatch):
+    monkeypatch.setattr(ku.os, "open", lambda *a, **k: (_ for _ in ()).throw(PermissionError("ro")))
+    assert ku.say_paused(thread(), until=ku._now()) is False
+    assert any("paused_comment_failed" in ln and "marker:PermissionError" in ln for ln in _keepup_lines())
+
+
+def test_run_ended_records_fork_failed_when_the_fork_output_says_so(tmp_path, monkeypatch):
+    """A resume failure that exits 0 (or outlives RESUME_FAIL_S) is still recorded as cold (Orion r1, q1)."""
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, "cat > /dev/null\necho 'Failed to resume session: gone'\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
+    assert "tried=fork " in line and line.endswith("origin=fork_failed")
+
+
+def test_gave_up_comment_failure_is_logged(monkeypatch):
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, "", "boom"))
+    ku.say_gave_up({"pr": 4200, "thread": "abc"}, code=1, tail="x")
+    assert any("gave_up_comment_failed" in ln and "boom" in ln for ln in _keepup_lines())
+
+
+def test_psql_is_denied_and_the_read_door_is_named():
+    assert "Bash(psql:*)" in ku.DENIED_TOOLS and "Bash(rtk psql:*)" in ku.DENIED_TOOLS
+    assert "scripts/orion_sql_read.py" in ku.build_prompt(thread(), turn(3, "orion"))
+
+
+@pytest.mark.parametrize("reply", [
+    "I fixed the case where claude prints Failed to resume session: and exits.",
+    "Live evidence:\nFailed to resume session: This session was started in Code Mode\n",
+])
+def test_a_fork_whose_reply_quotes_the_resume_failure_is_still_a_fork(tmp_path, monkeypatch, reply):
+    """Orion r2 on PR #4327, q2: the reply is part of the output; a fork that worked and answered about the
+    resume failure must not be stamped fork_failed."""
+    _transcript(age_s=10)
+    (tmp_path / "reply.txt").write_text(reply + "\nKEEPUP_DONE pr=4200 replied=yes ready=no\n")
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, f"cat > /dev/null\ncat {tmp_path / 'reply.txt'}\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
+    assert "tried=fork " in line and line.endswith("origin=fork")
+
+
+def test_a_guessed_reset_is_said_as_a_guess_and_a_stated_one_as_stated(monkeypatch):
+    """Orion r2 on PR #4327, q5: a weekly limit names no reset time; the note must not state the guess as fact."""
+    bodies = []
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append(kw.get("input")) or
+                        subprocess.CompletedProcess(args, 0, "", ""))
+    until = datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
+    ku.pause(until, guessed=True)
+    assert ku.paused_until(now=until - timedelta(minutes=1)) == until and ku.pause_guessed()
+    assert ku.say_paused(thread(pr_number=4200), until=until, guessed=True)
+    assert "did not say when the limit resets" in bodies[0] and "every hour" in bodies[0]
+    assert "again every 24 h" in bodies[0]
+    ku.pause(until)
+    assert not ku.pause_guessed()
+    assert ku.say_paused(thread(pr_number=4201), until=until)
+    assert "Claude says the limit resets at 2026-12-02 15:20 UTC" in bodies[1]
+
+
+def test_a_paused_sweep_skips_the_hub_read_for_prs_already_told(monkeypatch):
+    posted = _paused_hub(monkeypatch)
+    views = []
+    real_view = ku.lib.thread_view
+    monkeypatch.setattr(ku.lib, "thread_view", lambda tid: views.append(tid) or real_view(tid))
+    ku.pause(ku._now() + timedelta(minutes=30))
+    ku.sweep()
+    ku.sweep()
+    assert len(posted) == 2 and len(views) == 2
+
+
+def test_a_bad_env_number_falls_back_and_is_recorded(monkeypatch):
+    monkeypatch.setattr(ku, "_BAD_ENV", [])
+    monkeypatch.setenv("ORION_REVIEW_KEEPUP_X", "ten")
+    assert ku._env_num("ORION_REVIEW_KEEPUP_X", 30) == 30.0
+    assert "ORION_REVIEW_KEEPUP_X" in ku._BAD_ENV
+    monkeypatch.setenv("ORION_REVIEW_KEEPUP_X", "3")
+    assert ku._env_num("ORION_REVIEW_KEEPUP_X", 30, int) == 3
+
+
+@pytest.mark.parametrize("script", [
+    "echo 'Failed to resume session: gone'\necho 'I looked at it; no marker'\n",                 # quote, no marker
+    "echo 'Working...'\necho 'Failed to resume session: quoted' \nexit 1\n",                     # quote, then fails
+])
+def test_a_fork_that_ran_and_quoted_the_failure_without_the_marker_is_still_a_fork(tmp_path, monkeypatch, script):
+    """Orion r3 on PR #4327, q1: the reply is on stdout; a resume failure leaves stdout with nothing else."""
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\n" + script))
+    monkeypatch.setattr(ku, "RESUME_FAIL_S", 0)   # no fresh rerun: the line below is the fork try's own
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
+    assert "tried=fork " in line and line.endswith("origin=fork")
+
+
+def test_resume_failed_reads_the_cli_line_on_stderr_with_empty_stdout():
+    assert ku.resume_failed("", "Warning: x\nFailed to resume session: Code Mode\n")
+    assert ku.resume_failed("No conversation found with session ID abc\n", "")
+    assert not ku.resume_failed("my reply\n", "Failed to resume session: x\n")
+    assert not ku.resume_failed("", "Warning: x\n")
+
+
+def test_a_new_stated_reset_time_is_said_again(monkeypatch):
+    """Orion r3 on PR #4327, q3: a stated reset that passed and was hit again must not leave the old time."""
+    bodies = []
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append(kw.get("input")) or
+                        subprocess.CompletedProcess(args, 0, "", ""))
+    first = datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
+    later = first + timedelta(hours=5)
+    assert ku.say_paused(thread(pr_number=4200), until=first)
+    assert not ku.say_paused(thread(pr_number=4200), until=first)
+    assert ku.say_paused(thread(pr_number=4200), until=later)
+    assert "20:20 UTC" in bodies[-1]
+    assert ku.say_paused(thread(pr_number=4200), until=later, guessed=True)        # now a guess: said once
+    assert not ku.say_paused(thread(pr_number=4200), until=later + timedelta(hours=1), guessed=True)
+    assert len(bodies) == 3
+
+
+def test_a_fork_cut_at_the_timeout_is_a_fork_and_its_output_is_text(tmp_path, monkeypatch, capsys):
+    """Review of Orion r3 fixes: a try that ran to the timeout got past the resume; its partial output is text."""
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, "cat > /dev/null\necho 'Failed to resume session: quoted'\nsleep 5\n"))
+    monkeypatch.setattr(ku, "RUN_TIMEOUT_S", 1)
+    monkeypatch.setattr(ku, "RESUME_FAIL_S", 0)
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
+    assert "exit=124" in line and line.endswith("origin=fork")
+    assert "b'" not in capsys.readouterr().out

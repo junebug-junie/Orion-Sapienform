@@ -408,3 +408,15 @@ def test_flag_off_emits_nothing():
         assert acts(off) == []
         await off.close()
     asyncio.run(with_database(scenario))
+
+
+def test_dream_day_runs_bet_output_used_and_session_roundup_never_does():
+    # act consequence bets, Patch 1b: dream.day runs open as actor dream.cycle, which is listed in
+    # config/grammar/output_used_families.yaml; durable.session_roundup is never listed (#4008).
+    state = _state()
+    day = run_acts.build_run_act(FAMILIES["dream_day"], state, opened_at=T0, grant_entry_id="g:1")
+    assert day.actor == "dream.cycle" and day.expect.signal_id == "output_used" and day.expect.horizon_sec == 86400.0
+    roundup = run_acts.build_run_act(FAMILIES["session_roundup"], state, opened_at=T0, grant_entry_id="g:1")
+    assert roundup.actor == "durable.session_roundup" and roundup.expect.signal_id == "artifact_produced"
+    inv = run_acts.build_run_act(FAMILIES["curiosity_investigate"], state, opened_at=T0, grant_entry_id="g:1")
+    assert inv.expect.signal_id == "artifact_produced" and inv.expect.horizon_sec == 86400.0

@@ -3,6 +3,8 @@ name: orion-reading tests
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/world_pulse_read/**"
       - "orion/schemas/**"
       - "orion/bus/channels.yaml"

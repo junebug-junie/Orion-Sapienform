@@ -45,7 +45,13 @@ from typing import Any, Iterable
 
 from orion.grammar.evals.act_replay_ran import RAN_JSON_SQL, replay_ran
 from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
-from orion.prime.hunger import DAILY_BUDGET, SURPRISE_BAR_NATS, is_own_thought_act, pick_surprises
+from orion.prime.hunger import (
+    DAILY_BUDGET,
+    SURPRISE_BAR_NATS,
+    is_held_output_used_act,
+    is_own_thought_act,
+    pick_surprises,
+)
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 
 Q_FLOOR = OUTCOME_Q_FLOOR  # Patch B: q floored at 0.01, so one miss is at most 4.6 nats
@@ -111,6 +117,8 @@ def rows_from(acts: Iterable[dict], forecasts: Iterable[dict]) -> list[dict]:
             if kind in OWN_KINDS or is_own_thought_act(kind, {"dispatch_kind": f"act:{a['verb']}",
                                                                "target_id": a["actor"]}):
                 continue
+            if is_held_output_used_act(kind, {"signal_id": a.get("signal")}):
+                continue  # held out until Patch 3's citing-organ gate (temporal_self_store _HUNGER_HELD_OUTPUT_USED)
             out.append({"event_id": f"{kind}:{a['act_id']}", "source_kind": kind, "occurred_at": _t(a["at"]),
                         "surprise_nats": s, "family": f"{a['actor']}.{a['verb']}"})
     for f in forecasts:

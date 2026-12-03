@@ -59,6 +59,10 @@ class MoodArcEncoderManifestV1(BaseModel):
     artifact, disk-only, no bus publish of its own (see roadmap item 2,
     docs/superpowers/specs/2026-07-13-felt-state-arc-roadmap-spec.md).
 
+    **RETIRED 2026-12-02 (#4310): the live scorer below was deleted; this
+    manifest now describes an offline-only artifact with no live reader.**
+    The rest of this note is history.
+
     **Not consumer-free, corrected 2026-09-02**: the trained artifact this
     manifest describes is loaded and scored by
     services/orion-field-digester/app/anomaly_scorer.py (imports
@@ -72,6 +76,10 @@ class MoodArcEncoderManifestV1(BaseModel):
     live per-tick enrichment for the channels its in-process row-building
     alone can't produce. See orion/mood_arc/README.md's
     "Status" note for the full chain and both caveats.
+
+    **Live consumer retired 2026-12-02** (#4310): the anomaly scorer, its bus
+    channel and every reader were deleted after v4 flagged 100% of windows
+    every day. Manifests and weights stay on disk; nothing live loads them.
 
     2026-07-13 methodology addition (orion/mood_arc/fit_encoder.py, same
     session as this manifest's initial fields): the spec's original single

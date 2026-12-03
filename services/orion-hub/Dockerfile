@@ -77,6 +77,9 @@ COPY config/field /app/config/field
 # enumerates organs from it (orion/integration/organs.py: parents[2]/config/integration, /app here).
 # Same COPY orion-durable-runs uses.
 COPY config/integration/organs.yaml /app/config/integration/organs.yaml
+# Act-open helper (orion/grammar/output_used_families.py): hub.world_pulse_read and hub.retro_watch bet output_used
+# only when this file is in the image; without it they silently open artifact_produced.
+COPY config/grammar/output_used_families.yaml /app/config/grammar/output_used_families.yaml
 # The GPU pool's route table: a game line (scripts/retro_commentary.py) reads the priority a held turn's calls ask
 # for and refuses to run if it were ever `interactive` (game company patch 3, spec section 4).
 COPY config/gpu_pool.yaml /app/config/gpu_pool.yaml

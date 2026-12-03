@@ -6,8 +6,9 @@ name: retired-pe-guards
 # PE retire Patch 3 (2026-11-24): the two cameras became camera scene change.
 # These guards fail if a producer, a reader
 # or a stored-value path comes back (CLAUDE.md 0A "kill means kill"). The
-# mood-arc metacog trigger must stay off until the encoder is retrained.
-# No DB, bus or LLM.
+# mood-arc anomaly scorer and its metacog trigger retired 2026-12-02 (#4310).
+# No bus or LLM. One throwaway Postgres runs the shipped alarm/camera history
+# SQL verbatim (tests/test_pe_alarms_off_pe_postgres.py, #4187 / #3831).
 
 on:
   pull_request:
@@ -16,6 +17,9 @@ on:
       - "orion/sentience_striving_program/instruments.yaml"  # binds narrative_diversity masks (test_attention_self_model.py)
       - "orion/attention/**"
       - "orion/schemas/attention_candidate.py"
+      - "orion/schemas/attention_self_model.py"  # grant exposes self_model_json; no arm field (#4221)
+      - "scripts/sql/*orion_readonly*.sql"  # the O3 claim-readability test reads every grant file (#4316)
+      - "tests/test_orion_readonly_attention_self_model_grant_sql.py"
       - "orion/mood_arc/**"
       - "config/field/**"
       - "services/orion-field-digester/app/tensor/channels.py"
@@ -29,10 +33,13 @@ on:
       - "services/orion-attention-runtime/**"
       - "tests/test_pe_alarm_refile.py"
       - "tests/test_pe_alarms_off_pe.py"
+      - "tests/test_pe_alarms_off_pe_postgres.py"
       - "tests/test_pe_cameras_scene_change.py"
       - "tests/test_check_pe_alarm_readers.py"
       - "scripts/check_pe_alarm_readers.py"
       - "services/orion-sql-db/manual_migration_node_signal_history_scale_v1.sql"
+      - "services/orion-sql-db/manual_migration_node_signal_history_v1.sql"
+      - "services/orion-sql-db/manual_migration_node_prediction_error_history_v1.sql"
       - "orion/prediction/**"
       - "orion/introspect/**"
       - "services/orion-thought/**"
@@ -43,15 +50,41 @@ on:
       - "orion/substrate/**"
       - "orion/sentience_striving_program/instruments.yaml"  # binds narrative_diversity masks (test_attention_self_model.py)
       - "orion/attention/**"
+      - "orion/schemas/attention_self_model.py"
       - "services/orion-substrate-runtime/**"
       - "services/orion-mind/**"
       - "services/orion-equilibrium-service/**"
+      - "orion/prediction/**"
+      - "tests/test_pe_alarms_off_pe_postgres.py"
       - ".github/workflows/retired-pe-guards.yml"
+
+permissions:
+  contents: read
 
 jobs:
   guards:
     name: Retired PE nodes stay retired
     runs-on: ubuntu-latest
+    # packages: read lets GITHUB_TOKEN pull the private GHCR postgres copy.
+    permissions:
+      contents: read
+      packages: read
+    services:
+      postgres:
+        image: ghcr.io/junebug-junie/postgres:15  # private GHCR copy of postgres:15; Docker Hub and ECR Public both rate-limit shared runner IPs
+        credentials:
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: pe_alarms_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      ORION_PE_ALARMS_TEST_DSN: postgresql://postgres:test-only@localhost:5432/pe_alarms_test
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -75,7 +108,18 @@ jobs:
             orion/substrate/tests/test_scene_change.py \
             orion/substrate/tests/test_curiosity_seed_bar.py \
             orion/substrate/tests/test_attention_self_model.py \
-            orion/mood_arc/tests/test_corpus_enrichment.py
+            orion/mood_arc/tests/test_corpus_enrichment.py \
+            tests/test_orion_readonly_attention_self_model_grant_sql.py
+      - name: Alarm/camera history SQL, verbatim on real Postgres
+        run: |
+          # A step with no shell: key runs bash -e without pipefail; without this line tee's exit 0
+          # would hide a failing test.
+          set -o pipefail
+          PYTHONPATH=services/orion-substrate-runtime:. python -m pytest -q -p no:cacheprovider -rs \
+            tests/test_pe_alarms_off_pe_postgres.py 2>&1 | tee /tmp/pe_pg.txt
+          # A skip means the DSN did not reach the test: fail instead of a silent green.
+          if grep -q skipped /tmp/pe_pg.txt; then echo "Postgres parity test skipped"; exit 1; fi
+          grep -Eq '^[0-9]+ passed' /tmp/pe_pg.txt || { echo "Postgres parity test did not pass"; exit 1; }
       - name: substrate-runtime producers gone
         run: |
           PYTHONPATH=services/orion-substrate-runtime:. python -m pytest -q -p no:cacheprovider \
@@ -89,12 +133,12 @@ jobs:
             services/orion-substrate-runtime/tests/test_prediction_error_receipt_not_gated.py \
             services/orion-substrate-runtime/tests/test_prediction_error_node_write_not_gated.py \
             services/orion-substrate-runtime/tests/test_worker_codebase_delta_consumer.py
-      - name: equilibrium body signals + quiet mood-arc trigger
+      - name: equilibrium body signals + retired mood-arc trigger
         working-directory: services/orion-equilibrium-service
         run: |
           PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider \
             tests/test_retired_pe_nodes_not_body_signals.py \
-            tests/test_telemetry_anomaly_trigger_quiet.py
+            tests/test_telemetry_anomaly_trigger_retired.py
       - name: mind digest line gone
         working-directory: services/orion-mind
         run: PYTHONPATH=.:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_evidence_bus_synaptic_retired.py

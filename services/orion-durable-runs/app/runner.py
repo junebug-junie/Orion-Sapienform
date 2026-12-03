@@ -36,6 +36,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable
@@ -199,12 +200,45 @@ def strict_final_text(payload: dict[str, Any], verb: str) -> str:
 _VERB_TEXT_FIXED_OPTIONS = frozenset({"policy_dispatch_only", "chat_template_kwargs", "llm_route", "gpu_lease"})
 
 
+# Pool counters that only grow (psycopg_pool get_stats): their growth over one sweep is what that sweep window saw.
+_SWEEP_WINDOW_COUNTERS = ("requests_num", "requests_queued", "requests_wait_ms", "requests_errors", "usage_ms")
+
+
+def sweep_window(before: dict | None, after: dict | None, took_s: float) -> dict[str, Any]:
+    """One sweep's log fields: how long it took, the pool counters' growth over it (``*_delta``), and the pool's
+    state at its end. ``requests_queued_delta`` > 0 or ``requests_wait_ms_delta`` climbing while it ran means a call
+    waited for a CONNECTION (pool starvation); a slow read with both at 0 waited on something else (a saver lock,
+    Postgres itself). No counters (no pool yet): only the time."""
+    out: dict[str, Any] = {"took_s": round(took_s, 1)}
+    if before and after:
+        # psycopg_pool keeps its counters in a Counter: a key appears only after its first event, so a counter missing
+        # BEFORE the sweep was 0 (the first queue wait ever seen must show, not vanish).
+        for key in _SWEEP_WINDOW_COUNTERS:
+            if key in after:
+                out[f"{key}_delta"] = int(after[key]) - int(before.get(key, 0))
+        for key in ("pool_size", "pool_available", "requests_waiting"):
+            if key in after:
+                out[key] = after[key]
+    return out
+
+
 class DurableRunner:
     _corr_for_admission = staticmethod(_corr_uuid)
-    def __init__(self, settings: Settings, *, bus: OrionBusAsync | None, checkpointer: Any) -> None:
+    def __init__(self, settings: Settings, *, bus: OrionBusAsync | None, checkpointer: Any,
+                 sweep_checkpointer: Any = None, pool_stats: Callable[[], dict | None] | None = None) -> None:
         self._settings = settings
+        # The checkpointer pool's counters (psycopg_pool get_stats: totals since start). Each sweep logs how much
+        # they grew during it (durable_run_sweep_window), so "a read waited for a connection while the sweep ran"
+        # is a per-window number, not an all-time total that can never read calm (Orion, PR #4268 r1 Q2).
+        self._pool_stats = pool_stats
         self._bus = bus
         self._checkpointer = checkpointer
+        # The resume sweep's full listing (`unfinished_threads`) runs on its own saver over the same connection
+        # pool. LangGraph's Postgres saver takes ONE asyncio.Lock for every call and `alist` holds it until the
+        # listing ends. Live 2026-12-02: the listing of 84.5k checkpoints ran 3-5 min, every 120 s, and every
+        # `GET /runs/<id>` and checkpoint write waited behind it (Hub's round-up reads timed out at 15 s; a
+        # granted pool hold was not heartbeated within its 90 s and was taken back). None: the shared saver.
+        self._sweep_checkpointer = sweep_checkpointer if sweep_checkpointer is not None else checkpointer
         self._reader: WorldviewReader | None = (
             WorldviewReader(host=settings.graph_host, port=settings.graph_port, graph_name=settings.graph_own)
             if settings.graph_host
@@ -943,7 +977,9 @@ class DurableRunner:
         # (live, 2026-09-07 01:16Z: "Waiting for application startup" forever,
         # zero Postgres activity). Newest checkpoint per thread wins.
         newest: dict[str, tuple[datetime | None, str]] = {}
-        async for cp in self._checkpointer.alist(None):
+        # The sweep's own saver (see __init__): this listing holds only that saver's lock, so status reads and
+        # graph steps on the shared saver go on while it runs.
+        async for cp in self._sweep_checkpointer.alist(None):
             thread_id = str(((cp.config or {}).get("configurable") or {}).get("thread_id") or "")
             if not thread_id or thread_id in newest:
                 continue
@@ -1033,12 +1069,32 @@ class DurableRunner:
                 break
             except asyncio.TimeoutError:
                 pass
+            before = self._pool_snapshot()
+            started = time.monotonic()
             try:
                 counts = await self.resume_unfinished()
                 if counts["resumed"] or counts["abandoned"]:
                     logger.info("durable_run_sweep %s", counts)
             except Exception:  # noqa: BLE001
                 logger.exception("durable_run_sweep_failed")
+            logger.info("durable_run_sweep_window %s", sweep_window(before, self._pool_snapshot(),
+                                                                    time.monotonic() - started))
+
+    @property
+    def sweep_listing(self) -> bool:
+        """True while a listing holds the sweep saver's lock (LangGraph's AsyncPostgresSaver ``lock``)."""
+        if self._sweep_checkpointer is self._checkpointer:
+            return False   # one shared saver (a test double): its lock is held by any call, not only a listing
+        lock = getattr(self._sweep_checkpointer, "lock", None)
+        return bool(lock is not None and getattr(lock, "locked", lambda: False)())
+
+    def _pool_snapshot(self) -> dict | None:
+        if self._pool_stats is None:
+            return None
+        try:
+            return self._pool_stats()
+        except Exception:  # noqa: BLE001 -- a counter never fails the sweep
+            return None
 
     @property
     def active_run_ids(self) -> list[str]:

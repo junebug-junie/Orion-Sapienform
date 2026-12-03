@@ -105,4 +105,4 @@ def test_collect_reads_the_table_and_the_faculty_reaches_the_state() -> None:
 
 
 def test_the_faculty_has_a_plain_name() -> None:
-    assert plain_name("juniper.reachable") == "guesses that Juniper writes to me within the hour"
+    assert plain_name("juniper.reachable") == "guesses that a non-Orion chat message arrives within the hour"

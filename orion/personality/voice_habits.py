@@ -70,6 +70,24 @@ def _contrast_not(reply: str, dials: ToneDials) -> bool:
     return dials.contrast_not_count > 0
 
 
+def _input_shaping() -> str:
+    """What decides which text a detector sees (Orion, #4319 Q3 on #4325): code stripping, URL
+    folding, list / heading markers, the cut-short marker. Part of every habit's fingerprint, so
+    changing any of them un-clears the habit until it is checked again."""
+    import inspect
+
+    from orion.personality import tone_dials as td
+
+    try:
+        strip_src = inspect.getsource(td._strip_code)
+    except (OSError, TypeError):  # no source shipped: fall back to the compiled body
+        strip_src = td._strip_code.__code__.co_code.hex()
+    return "\x1e".join([
+        strip_src, td._FENCE_LINE_RE.pattern, td._INLINE_FENCE_RE.pattern, td._URL_RE.pattern,
+        td._LIST_RE.pattern, td._HEADING_RE.pattern, td.CUT_SHORT_MARKER,
+    ])
+
+
 def _fingerprint(*parts: str) -> str:
     return hashlib.sha256("\x1f".join(parts).encode("utf-8")).hexdigest()[:16]
 
@@ -82,7 +100,8 @@ class HabitSpec:
     ``readout_label`` is how the readout names the habit to Orion, in plain words.
     ``detect`` gets the reply and its tone dials (never None) and returns True / False.
     ``fingerprint`` changes whenever the detector's behavior can change (for contrast_not: the
-    tone_dials pattern and flags). A committed quality record clears the habit only while its
+    tone_dials pattern and flags, and the input shaping in ``_input_shaping``: code stripping,
+    URL folding, list / heading markers). A committed quality record clears the habit only while its
     fingerprint and definition hash match the code, so editing the detector un-clears it until
     it is checked again.
     """
@@ -107,7 +126,7 @@ HABITS: tuple[HabitSpec, ...] = (
         readout_label="set one thing against another with \", not X\"",
         detect=_contrast_not,
         fingerprint=_fingerprint(
-            "contrast_not", "v1", _CONTRAST_NOT_RE.pattern, str(int(_CONTRAST_NOT_RE.flags))
+            "contrast_not", "v1", _CONTRAST_NOT_RE.pattern, str(int(_CONTRAST_NOT_RE.flags)), _input_shaping()
         ),
     ),
 )

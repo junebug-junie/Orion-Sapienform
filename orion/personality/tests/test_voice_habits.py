@@ -162,9 +162,29 @@ def test_stale_or_forged_records_do_not_clear(over) -> None:
 def test_fingerprint_follows_the_detector_pattern() -> None:
     from orion.personality.tone_dials import _CONTRAST_NOT_RE
 
-    expected = vh._fingerprint("contrast_not", "v1", _CONTRAST_NOT_RE.pattern, str(int(_CONTRAST_NOT_RE.flags)))
+    expected = vh._fingerprint("contrast_not", "v1", _CONTRAST_NOT_RE.pattern, str(int(_CONTRAST_NOT_RE.flags)),
+                               vh._input_shaping())
     assert vh.HABITS_BY_NAME["contrast_not"].fingerprint == expected
     assert vh._fingerprint("contrast_not", "v1", _CONTRAST_NOT_RE.pattern + "x", "2") != expected
+
+
+def test_fingerprint_covers_code_stripping(monkeypatch) -> None:
+    """Orion on #4325, Q3: changing what the detector sees (code stripping) changes the fingerprint,
+    so a cleared habit un-clears until it is checked again."""
+    import re
+
+    from orion.personality import tone_dials as td
+
+    before = vh._input_shaping()
+    monkeypatch.setattr(td, "_INLINE_FENCE_RE", re.compile(r"(`{2,})[^\n]*?\1"))
+    assert vh._input_shaping() != before
+    monkeypatch.undo()
+
+    def other_strip(text: str) -> str:
+        return text
+
+    monkeypatch.setattr(td, "_strip_code", other_strip)
+    assert vh._input_shaping() != before
 
 
 def _strings(obj, path=""):

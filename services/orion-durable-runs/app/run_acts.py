@@ -43,6 +43,7 @@ from datetime import datetime
 from typing import Any, Awaitable, Callable
 
 from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+from orion.grammar.output_used_families import act_signal_for
 from orion.grammar.publish import GRAMMAR_EVENT_CHANNEL
 from orion.schemas.grammar import ActCostV1, ActV1, ActVerb, GrammarEventV1
 from orion.schemas.consult_turn_run import CONSULT_ORION_TURN_WORKFLOW
@@ -240,9 +241,8 @@ def build_run_act(family: RunActFamily, state: dict[str, Any], *, opened_at: dat
         actor=family.actor,
         verb=family.verb,
         key=run_id,
-        signal_id="artifact_produced",
-        horizon_sec=_horizon_sec(family, state, opened_at),
-        basis=family.basis,
+        **act_signal_for(family.verb, family.actor, horizon_sec=_horizon_sec(family, state, opened_at),
+                         basis=family.basis),
         object_ref=f"durable_run:{run_id}",
         test_before=f"gpu_pool_grant:{grant_entry_id}",
     )

@@ -62,6 +62,7 @@ No route defaults to system inside the pool (every route has an explicit priorit
 - Tests: `orion/gpu_pool/tests/test_priority_ceiling.py`, `services/orion-gpu-pool/tests/test_priority_ceiling_runtime.py`, `services/orion-llm-gateway/tests/test_lane_priority_ceiling.py`, `services/orion-topic-foundry/tests/test_llm_route_background.py`; updated `test_lane_routes.py`, `test_lane_senders.py`.
 - `.github/workflows/orion-gpu-pool-tests.yml`: runs the topic foundry route test.
 - Rev 3 (Orion round 2): `orion/gpu_pool/priority_ceiling.py` `not_a_hold_child_sql`, `is_hold_child`; `orion/gpu_pool/orion_shed.py` and `services/orion-gpu-pool/app/runtime.py` (drain proof and `background_live_at_start` count runs and one-shots; `admitted` event detail carries `hold_lease_id` / `turn_hold_lease_id`); `services/orion-durable-runs/app/cooling_act.py`, `temporal_self_sources.py`, `physiology_report.py`; `services/orion-cortex-exec/app/admission_cue.py`; `services/orion-gpu-pool/evals/value_queue_replay.py`; `scripts/analysis/_body_economy_data.py`; `orion/temporal_self/evals/export_fixture_day.sql`; `services/orion-topic-foundry/app/services/enrichment.py`, `llm_client.py` (defer on a transient refusal; mark a lasting fallback `v1-heuristic-fallback`; name the reason). Tests: `orion/gpu_pool/tests/test_scheduler_child_label_inert.py`, `services/orion-durable-runs/tests/test_hold_calls_stay_out_of_background_readers.py`, `services/orion-gpu-pool/tests/test_value_queue_replay_hold_calls.py`, plus cases in `test_runtime_orion_shed.py`, `test_priority_ceiling_runtime.py`, `test_cooling_act.py`, `test_admission_cue.py`, `test_physiology_report.py`, `test_repeat_work_dedup.py`, `test_llm_client_shed_backoff.py`.
+- Rev 4 (Orion round 3): `orion/schemas/gpu_pool.py` (optional `route`); `orion/gpu_pool/client.py` (`route` off the wire when unset; one retry without it against an older pool); `orion/gpu_pool/priority_ceiling.py` `cap_exempt_route`; `services/orion-gpu-pool/app/runtime.py` (the judge exemption needs a pool route of class judge; `cap_exempt_route` / `cap_exempt_refused` in the admitted event); `services/orion-llm-gateway/app/pool_placement.py` (names the route on every lease); `services/orion-topic-foundry/app/services/enrichment.py`, `app/storage/repository.py` (per-segment deferral cap; counts in the pass line). Tests: `orion/gpu_pool/tests/test_client_route_field.py`, `services/orion-gpu-pool/tests/test_single_process.py`, `services/orion-llm-gateway/tests/test_pool_lease_names_route.py`, plus cases in `test_priority_ceiling_runtime.py` and `test_repeat_work_dedup.py`.
 
 ## Schema / bus / API changes
 
@@ -71,6 +72,7 @@ No route defaults to system inside the pool (every route has an explicit priorit
 - Behavior changed: `gpu_pool_leases.priority` / `gpu_pool_events.priority` of a child is now at most its hold's priority. A `system` one-shot for a held turn is admitted at the hold's priority. `llm_lane=background` resolves to `metacog_background`.
 - Compatibility notes: no wire change. Readers of the priority column will see background minutes rise and system minutes fall by ~17,000 GPU-min/week.
 - Rev 3: `gpu_pool_events.detail` of an `admitted` event gains `hold_lease_id` (a call inside a hold) or `turn_hold_lease_id` (a call that left its hold for the same turn). `detail` is free-form json; no schema or registry change. Topic foundry may write `enrichment_version = 'v1-heuristic-fallback'` and run stat `enrichment_deferred`.
+- Rev 4: `GpuLeaseRequestV1` gains optional `route` (additive; the model is `extra="forbid"`, so it is consumer-first). The client leaves it off the wire when unset, so every old caller sends the same bytes. A gateway that reaches a pool built before the field gets `invalid: ... route ... Extra inputs` and asks once more without it, so the deploy order cannot fail calls. `admitted` event `detail` may carry `cap_exempt_route` or `cap_exempt_refused`. Topic foundry writes `enrichment_version = 'deferred:<n>'` on a still-unenriched segment (`enriched_at` stays NULL) and run stats `enrichment_heuristic_fallback`, `enrichment_deferral_capped`; the `enrichment_pass` log line gains `heuristic_fallback=` and `deferral_capped=` (append-only field order).
 
 ## Env/config changes
 
@@ -177,6 +179,22 @@ Not run. No Dockerfile, dependency or compose change. Deploy is after merge, fro
   - Finding: a segment that always fails would be retried forever. Fix: defer only on transient reasons; a shed skip does not use up the limit.
   - Not changed: `orion/sky_trail/hops.py` still says "background work waits behind system work" for a waiting hold call (wording only).
 
+### Orion's review, round 3
+
+- Q1: the judge exemption trusted the caller's `work_class`.
+  - Fix: 987fb0dd1. The gateway sends the route it resolved. The pool keeps a held turn's judge call at system only when that route is in its own `routes` table and maps to class judge (`cap_exempt_route`). Class judge with no route, an unknown route, or a route of another class is capped like any other call. The route is still named by the caller; what closes is a caller that says "judge" without going through a judge route.
+  - Evidence: `test_the_turn_path_when_class_route_and_priority_disagree` (9 cases), `test_every_pool_lease_names_its_route`, `test_a_gateway_deployed_before_the_pool_still_gets_its_lease`.
+- Q2: the exemption is now counted by the pool's own mark: `detail.cap_exempt_route` on the admitted event, and `gpu_pool_priority_cap_exempt ... holder= route=` in the pool log. A refused claim leaves `detail.cap_exempt_refused` and `gpu_pool_priority_cap_exempt_refused`. #4294 checks 2, 2b, 2c and 2d compare the mark, the work_class count and the log by holder.
+- Q3: #4294 rewritten. No check uses the workflow regex. Every check has a literal predicate and a fixed 24 h window from T0. 40 vs 41: different predicates (regex-joined vs all judge grants) over different windows; 596 vs 518: same predicate, different windows. The table is in #4294.
+- Q4: the foundry read grant is Juniper's call. Neither #4286 nor #4171 covers it; opened #4349 (needs-juniper). Until then the counts are in the foundry's `enrichment_pass` log line.
+- Q5: per-segment cap. Fix: 06571ef07 and the review fix below. A segment's model failures are counted on its row (`enrichment_version = 'deferred:<n>'`, `enriched_at` still NULL), so the count survives a restart. The 5th failure stores the keyword guess marked `v1-heuristic-fallback`. A shed never counts. Evidence: `test_a_segment_that_defers_every_pass_ends_marked_not_null_forever`, `test_a_shed_never_uses_up_the_segment_cap`, `test_the_pass_line_carries_every_count_in_a_stable_form`.
+- Q6: `services/orion-gpu-pool/tests/test_single_process.py` fails the build on `--workers` above 1, `WEB_CONCURRENCY`/`UVICORN_WORKERS`, gunicorn, or a compose command/entrypoint override. Live container: `uvicorn app.main:app --host 0.0.0.0 --port 8127`, no workers flag.
+- Code review of rev 4 (subagent):
+  - Finding: the pool's shed refusal of the backoff's probe call still counted toward the cap, always on the same first segment, so a 5-pass shed would give it the guess. Fix: a shed refusal never counts; test parametrized over both shed reasons.
+  - Finding: the route retry matched any `invalid:` refusal, because pydantic prints the whole input. Fix: it needs the field line and "Extra inputs"; `test_only_an_unknown_route_field_triggers_the_retry`.
+  - Finding: the cap constant's comment was off by one. Fix: reworded (the row holds at most `deferred:4`).
+  - Not changed: the single-process gate does not read the live `.env` for `WEB_CONCURRENCY` (it checks the template and compose). Low risk.
+
 ## Restart required
 
 ```bash
@@ -195,7 +213,7 @@ Live check (UNVERIFIED until deployed; run 24 h after the restarts). Orion's rev
 3. Topic foundry grants at system. Before: 596. After: 0.
 4. Exact (Orion round 2): grants at system, judge excluded, of a call whose admitted event names a background hold. After: 0. Guard: admitted events carrying `hold_lease_id` in the same 24 h must be above 0, or the check passed for lack of data. Query in #4294.
 
-Pool log (operator only): `gpu_pool_priority_capped` above 0; `gpu_pool_priority_cap_exempt` near check 2's count.
+Pool log: `gpu_pool_priority_capped` above 0; `gpu_pool_priority_cap_exempt` by holder equal to the event count. Rev 4: #4294 now keys every check off the hold, with literal predicates and a fixed window; use those, not the four lines above. Restart order: pool before gateway is cleaner, but either order works (the client retries without `route` against an old pool).
 
 ## Risks / concerns
 
@@ -219,7 +237,11 @@ Pool log (operator only): `gpu_pool_priority_capped` above 0; `gpu_pool_priority
 - Concern: shed background work now gets refused (background-lane metacog drafts, topic foundry). Live 30 days: 3 shed episodes, all `orion_self_shed`.
 - Mitigation: a refused metacog draft now says so in its kept entry. Foundry defers instead of guessing (#4293, fixed here).
 
-- Issues: fixes #4217. Opened #4262 (endogenous outreach priority) and #4266 (judge placement), both needs-juniper. Opened #4293 (foundry fallback, bug; fixed here in rev 3) and #4294 (verify-live) from Orion's review.
+- Severity: low
+- Concern: topic foundry tests other than the route test are not in CI (`test_repeat_work_dedup.py` needs joblib/numpy/sklearn). They ran locally.
+- Mitigation: run them by hand on foundry changes; the route test is in the gpu-pool workflow.
+
+- Issues: fixes #4217. Opened #4349 (foundry read grant, needs-juniper) in round 3. Opened #4262 (endogenous outreach priority) and #4266 (judge placement), both needs-juniper. Opened #4293 (foundry fallback, bug; fixed here in rev 3) and #4294 (verify-live) from Orion's review.
 
 ## PR link
 

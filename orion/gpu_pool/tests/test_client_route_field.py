@@ -86,6 +86,20 @@ async def test_a_gateway_deployed_before_the_pool_still_gets_its_lease():
     assert first["route"] == "judge" and "route" not in second and second["verb"] == "acquire"
 
 
+def test_only_an_unknown_route_field_triggers_the_retry():
+    from orion.gpu_pool.client import _route_refused
+
+    # The real old-pool message, from pydantic, for the route field.
+    with pytest.raises(ValidationError) as exc:
+        GpuLeaseRequestV1.model_validate({"verb": "acquire", "route": "judge", "bogus": 1})
+    assert "Extra inputs" in str(exc.value)
+    assert _route_refused("invalid:1 validation error for GpuLeaseRequestV1\nroute\n  Extra inputs are not permitted")
+    # Another validation error whose printed input merely contains 'route' does not retry.
+    assert not _route_refused("invalid:1 validation error\npriority\n  Input should be 'system' "
+                              "[input_value={'route': 'judge'}]")
+    assert not _route_refused("unknown_class:judge")
+
+
 @pytest.mark.asyncio
 async def test_a_caller_without_a_route_never_retries():
     bus = WireBus(old_pool=True)

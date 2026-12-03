@@ -192,12 +192,15 @@ def _run_enrichment(
                     shed_skip = source.startswith("deferred:shed_skip")
                     if shed_skip:
                         fresh_attempts -= 1   # no model call was made; it does not use up the limit
-                    # Round 3, Q5: a per-segment cap, so no segment stays unenriched forever. A shed skip
-                    # made no model call, so it does not count (a long shed must not burn the cap).
-                    deferrals = segment_deferrals(segment) + (0 if shed_skip else 1)
+                    # Round 3, Q5: a per-segment cap, so no segment stays unenriched forever. A shed never
+                    # counts: neither the local skip nor the pool's shed refusal of the backoff's probe call
+                    # (which lands on the same first unenriched segment every pass, so counting it would
+                    # give that segment the guess after a long shed -- code review of r3).
+                    shed = shed_skip or source.startswith(SHED_REFUSAL_PREFIX)
+                    deferrals = segment_deferrals(segment) + (0 if shed else 1)
                     if deferrals < MAX_SEGMENT_DEFERRALS:
                         deferred_count += 1
-                        if not shed_skip:
+                        if not shed:
                             mark_segment_deferred(UUID(segment_id), deferrals=deferrals)
                         logger.warning("enrichment_deferred segment_id=%s deferrals=%s reason=%s",
                                        segment_id, deferrals, source)
@@ -391,11 +394,13 @@ def _enrich_segment(
 TRANSIENT_LLM_FAILURES = frozenset({"pool_refused", "shed_skip", "transport_error", "no_result"})
 # enrichment_version of a keyword guess stored because the model could not answer for good.
 HEURISTIC_FALLBACK_VERSION = "v1-heuristic-fallback"
-# Deferrals one segment may take before it gets the marked keyword guess (Orion's review of #4265, r3 Q5).
-# Counted only for passes that made a model call: a shed skip made none, so a shed alone never uses up the
-# cap (and the client's shed backoff turns all but the first refused call of a shed into skips). A segment
-# whose model call fails 5 times ends marked 'v1-heuristic-fallback', never NULL forever.
+# Model failures one segment may have before it gets the marked keyword guess (Orion's review of #4265, r3
+# Q5): the row holds at most 'deferred:4', and the 5th failure stores 'v1-heuristic-fallback', so no segment
+# stays NULL forever. A shed never counts (a local shed skip, or the pool's shed refusal): sheds end by
+# themselves and are capped at 1 h/day, so a shed alone only defers and retries.
 MAX_SEGMENT_DEFERRALS = 5
+# source of a deferral the pool refused because it was shedding (llm_client: pool_refused:shed:<name>).
+SHED_REFUSAL_PREFIX = "deferred:pool_refused:shed:"
 
 
 def segment_deferrals(segment: Dict[str, Any]) -> int:

@@ -233,7 +233,9 @@ async def gpu_lease(
 def _route_refused(reason: str | None) -> bool:
     """The pool refused the request's shape because of the route field (a pool built before it)."""
     text = str(reason or "")
-    return text.startswith("invalid:") and ROUTE_REFUSED_MARK in text
+    # pydantic prints the field name on its own line before "Extra inputs are not permitted"; the input
+    # dict (which also contains 'route') is printed for every error, so the mark alone is not enough.
+    return text.startswith("invalid:") and f"\n{ROUTE_REFUSED_MARK}\n" in text and "Extra inputs" in text
 
 
 async def _acquire(bus: Any, req: GpuLeaseRequestV1, *, source: str, deadline: datetime, rpc_timeout: float,

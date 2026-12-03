@@ -376,8 +376,11 @@ def test_a_segment_that_defers_every_pass_ends_marked_not_null_forever(store, mo
     assert len(store.llm_calls) == cap   # one model call per pass, then nothing more
 
 
-def test_a_shed_skip_never_uses_up_the_segment_cap(store, monkeypatch):
-    _failing_client(monkeypatch, store, "shed_skip:shed:orion_self_shed")
+@pytest.mark.parametrize("reason", ["shed_skip:shed:orion_self_shed", "pool_refused:shed:orion_self_shed"])
+def test_a_shed_never_uses_up_the_segment_cap(store, monkeypatch, reason):
+    # Code review of r3: the backoff's probe call gets the pool's shed refusal, on the same first segment
+    # every pass. Counting it would give that segment the guess after a long shed.
+    _failing_client(monkeypatch, store, reason)
     run = store.add_run(["shed text"])
     seg = store.segments[run][0]
     for _ in range(enrichment_module.MAX_SEGMENT_DEFERRALS * 2):

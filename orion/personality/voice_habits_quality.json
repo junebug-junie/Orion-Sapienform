@@ -14,9 +14,22 @@
         "contrast_not"
       ],
       "labels": {
-        "finished_at": "2026-12-02T22:57:03.158544+00:00",
+        "blind_attestation": {
+          "blind": true,
+          "other_calls": [],
+          "tool_calls": {
+            "read_own_output": 3,
+            "show": 4,
+            "write_labels": 1
+          },
+          "transcript_sha256": "3699b701f1bc21f43a6bdd166dd042922d14d057bdc876465be3742ec707e79b"
+        },
+        "frozen_at": "2026-12-02T22:57:03.158544+00:00",
         "juniper_spot_check": "pending",
-        "labeler": "blind agent session (definitions only)"
+        "labeler": "blind agent session (definitions only)",
+        "labeler_finished_at": "2026-12-02T22:56:32.905Z",
+        "labels_sha256": "91de482efca64120238939f0d04928475b151a25660093853df688aae98de4c1",
+        "spot_check_status": "pending"
       },
       "passes": true,
       "precision": 0.9355,

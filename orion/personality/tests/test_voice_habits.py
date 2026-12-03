@@ -34,7 +34,8 @@ def test_only_contrast_not_is_built() -> None:
 def test_no_word_lists_in_module() -> None:
     """The mirror builds no word lists: no module-level tuple / list / set of plain strings."""
     for name, value in vars(vh).items():
-        if name.startswith("__") or name in {"HABIT_NAMES", "__all__"}:
+        # SPOT_CHECK_CLEARS is a status vocabulary for Juniper's verdict, not words in replies.
+        if name.startswith("__") or name in {"HABIT_NAMES", "__all__", "SPOT_CHECK_CLEARS"}:
             continue
         if isinstance(value, (tuple, list, frozenset, set)) and value and all(isinstance(x, str) for x in value):
             pytest.fail(f"{name} is a word list; word sets need Juniper's yes")
@@ -46,8 +47,11 @@ def test_no_word_lists_in_module() -> None:
         ("That is a choice, not a rule.", True),
         ("I want to understand it — not just log it.", True),
         ("It is physiology -- not hierarchy, and it shows.", True),
-        # Pinned innocent use, accepted by tone_dials: an interjection comma counts by shape.
+        # Known gap, pinned (Orion, #4319 Q2): the definition calls this no, the detector counts
+        # it by shape. Bounded live at 1.4 points; see _contrast_not.
         ("No, not yet. I will check tomorrow.", True),
+        # A real one-word contrast: a shape rule that dropped the line above would drop this too.
+        ("Recent, not present.", True),
         # Pinned misses / non-matches by shape.
         ("I am not sure whether or not it helps.", False),
         ("It is, not only a number but a habit.", False),
@@ -101,9 +105,21 @@ def _good_record(**over):
         "detector_fingerprint": vh.HABITS_BY_NAME["contrast_not"].fingerprint,
         "labeled_habits": ["contrast_not"],
         "definition_sha256": vh.definition_sha(["contrast_not"]),
+        "labels": {"spot_check_status": "agreed"},
     }
     rec.update(over)
     return {"habits": {"contrast_not": rec}}
+
+
+def test_corrected_spot_check_clears() -> None:
+    assert cleared_habit_names(_good_record(labels={"spot_check_status": "corrected"})) == ("contrast_not",)
+
+
+def test_committed_record_does_not_clear_while_juniper_has_not_checked() -> None:
+    """Today: the spot check is pending, so Orion is shown no rate (Orion, #4319 Q6)."""
+    rec = (load_quality().get("habits") or {}).get("contrast_not") or {}
+    if (rec.get("labels") or {}).get("spot_check_status") == "pending":
+        assert cleared_habit_names() == ()
 
 
 def test_cleared_habits_recompute_from_counts_not_flag() -> None:
@@ -123,6 +139,10 @@ def test_cleared_habits_recompute_from_counts_not_flag() -> None:
         {"definition_sha256": "0" * 64},  # definition changed since labeling
         {"labeled_habits": ["contrast_not", "affirm_opener"]},  # unknown habit in the round
         {"labeled_habits": []},
+        # Juniper's spot check (Orion, #4319 Q3 and Q6): pending or a rejected definition blocks.
+        {"labels": {"spot_check_status": "pending"}},
+        {"labels": {"spot_check_status": "definition_rejected"}},
+        {"labels": {}},
     ],
 )
 def test_stale_or_forged_records_do_not_clear(over) -> None:
@@ -174,3 +194,21 @@ def test_committed_quality_record_is_consistent_and_aggregates_only() -> None:
             continue
         assert len(value) <= 64, f"{path} holds {len(value)} chars of text"
     json.dumps(record)
+
+
+def test_population_is_one_rule() -> None:
+    """Orion, #4319 Q8: the sample, the weekly table and the readout share in_population."""
+    from orion.personality.voice_habits import in_population
+
+    long = "x" * (vh.MIN_REPLY_CHARS + 1)
+    assert in_population("hub_orion", long)
+    assert not in_population("hub_orion", "x" * vh.MIN_REPLY_CHARS)
+    assert not in_population("outreach", long) and not in_population(None, long)
+
+
+def test_every_voice_population_reader_uses_the_helper() -> None:
+    from pathlib import Path
+
+    repo = Path(__file__).resolve().parents[3]
+    for rel in ("scripts/analysis/check_voice_habit_labels.py", "scripts/analysis/measure_tone_dial_baseline.py"):
+        assert "in_population(" in (repo / rel).read_text(encoding="utf-8"), rel

@@ -139,20 +139,56 @@ _SEPARATOR_CHARS = frozenset(";&|()")
 # Characters where shlex and bash read a command differently (or where bash runs code): $ (expansions, $'..'
 # quoting), backslash, # (comments), < (heredocs, input redirects), { } (groups, braces), backticks, and control
 # characters. A command holding any of them takes the full checks; the fast path is only for plain text.
-# > is rejected too (second review of r4): `> /dev/tcp/host/port` opens a socket, and `> .git/hooks/x` or
-# `> scripts/gh_shim.sh` writes text a later shell runs. Only the two harmless forms are cut out first.
+# > is in this class too, so NO redirect reaches the fast path: the two harmless forms (2>&1, 2>/dev/null) are cut
+# out first, and any > left (even a quoted one: `grep '>' f`) fails it (Orion, PR #4364 r1 Q2). Failing the fast
+# path does not refuse a command: it only sends it to the full gh scan below. A write to a protected path (the gh
+# shim, a PATH directory, .git/hooks, ...) is refused by its own rule, which runs first (_protected_write_target).
 _FAST_PATH_REJECT = re.compile(r"[$\\#<>{}`!]|[\x00-\x08\x0b-\x1f\x7f]")
 _HARMLESS_REDIRECT = re.compile(r"(?<=\s)\d?>(?:&\d|\s*/dev/null)(?=\s|$|[;&|])")   # 2>&1, 2>/dev/null
-# ripgrep options that start another program: --pre (a preprocessor), --hostname-bin (with --hyperlink-format),
-# -z/--search-zip (decompressors from PATH). A short-flag cluster holding z counts.
-_RG_RUNS_A_PROGRAM = re.compile(r"^(?:--pre|--hostname-bin|--search-zip|-[A-Za-z0-9]*z)")
+# Default-deny on reader flags (Orion, PR #4364 r1 Q4): each reader lists the flags it may carry on the fast path;
+# any other flag (rg --pre, rg -z, --hostname-bin, wc --files0-from, a flag a future version adds) sends the command
+# to the full checks. A short-flag cluster passes when every letter is allowed (digits too: -A3, -n5, -20).
+_READER_SHORT_FLAGS = {
+    "cat": "nbsAeEtTv", "head": "nqvc", "tail": "nqvc", "wc": "lwcmL", "nl": "bnwsv", "cut": "dfcbs",
+    "uniq": "cdui", "ls": "lahtr1RdSAFi",
+    "grep": "nivclLhHowxEFGPrRsqIZzABCme", "egrep": "nivclLhHowxrRsqIZzABCme", "fgrep": "nivclLhHowxrRsqIZzABCme",
+    "rg": "nivclwxFSsuULHNIABCmMegtT",
+}
+_READER_LONG_FLAGS = {
+    "grep": {"--line-number", "--ignore-case", "--invert-match", "--count", "--files-with-matches",
+             "--files-without-match", "--no-filename", "--with-filename", "--only-matching", "--word-regexp",
+             "--line-regexp", "--extended-regexp", "--fixed-strings", "--perl-regexp", "--recursive", "--quiet",
+             "--no-messages", "--color", "--colour", "--include", "--exclude", "--exclude-dir", "--max-count",
+             "--context", "--after-context", "--before-context", "--regexp"},
+    "rg": {"--line-number", "--no-line-number", "--ignore-case", "--smart-case", "--case-sensitive", "--count",
+           "--files", "--files-with-matches", "--files-without-match", "--fixed-strings", "--word-regexp",
+           "--line-regexp", "--hidden", "--no-ignore", "--glob", "--iglob", "--type", "--type-not", "--context",
+           "--after-context", "--before-context", "--max-count", "--max-depth", "--no-heading", "--heading",
+           "--with-filename", "--no-filename", "--only-matching", "--color", "--colour", "--multiline", "--regexp",
+           "--sort", "--json", "--vimgrep", "--trim", "--max-columns", "--count-matches", "--invert-match"},
+    "head": {"--lines", "--bytes", "--quiet"}, "tail": {"--lines", "--bytes", "--quiet"},
+    "wc": {"--lines", "--words", "--bytes", "--chars", "--max-line-length"},
+    "cut": {"--delimiter", "--fields", "--characters", "--bytes", "--only-delimited"},
+    "cat": {"--number", "--number-nonblank", "--squeeze-blank", "--show-all"},
+    "uniq": {"--count", "--repeated", "--unique", "--ignore-case"},
+    "ls": {"--all", "--almost-all", "--human-readable", "--recursive", "--color"},
+}
+_READER_LONG_FLAGS["egrep"] = _READER_LONG_FLAGS["fgrep"] = _READER_LONG_FLAGS["grep"]
+
+
+def _reader_flag_allowed(reader: str, tok: str) -> bool:
+    if tok.startswith("--"):
+        return tok.split("=", 1)[0] in _READER_LONG_FLAGS.get(reader, set())
+    letters = tok[1:]
+    allowed = _READER_SHORT_FLAGS.get(reader, "")
+    return bool(letters) and all(ch.isdigit() or ch in allowed for ch in letters)
 
 
 def _reads_text_only(cmd: str) -> bool:
     """True when every simple command in `cmd` is a plain text reader (_TEXT_READERS) and nothing in it can run
     code. Conservative: any character where shlex and bash disagree or a redirect (_FAST_PATH_REJECT; only
-    `2>&1` and `2>/dev/null` are allowed), an rg option that starts a program, or anything the tokenizer cannot
-    split returns False, so the full checks run. A newline is a separator: `grep x f\ngh pr merge 5` is two
+    `2>&1` and `2>/dev/null` are allowed), a flag not on that reader's allowlist (_reader_flag_allowed), or
+    anything the tokenizer cannot split returns False, so the full checks run. A newline is a separator: `grep x f\ngh pr merge 5` is two
     commands (code review of PR #4268 r4: `;<`, `#'`, `$'\\''` and heredoc bodies each hid a call)."""
     cmd = _HARMLESS_REDIRECT.sub(" ", cmd)
     if _FAST_PATH_REJECT.search(cmd):
@@ -164,18 +200,102 @@ def _reads_text_only(cmd: str) -> bool:
         tokens = list(lex)
     except ValueError:
         return False
-    first = True
+    reader: Optional[str] = None
+    options_done = False
     for tok in tokens:
         if tok and set(tok) <= _SEPARATOR_CHARS:
-            first = True   # ; && || | & ( ) start a new simple command
+            reader, options_done = None, False   # ; && || | & ( ) start a new simple command
             continue
-        if _RG_RUNS_A_PROGRAM.match(tok):
-            return False
-        if first:
+        if reader is None:
             if tok not in _TEXT_READERS:
                 return False
-            first = False
+            reader = tok
+            continue
+        if tok == "--":
+            options_done = True
+        elif tok.startswith("-") and tok != "-" and not options_done and not _reader_flag_allowed(reader, tok):
+            return False
     return True
+
+
+# Writes a read-only turn may not make (Orion, PR #4364 r1 Q1). The gh shim and the real gh are read-only bind
+# mounts from the host (services/orion-hub and orion-harness-governor docker-compose.yml, `:ro`), so the host's shim
+# cannot be rewritten from a turn. But the turn runs as root inside the container: a rewritten
+# /app/orion/fcc/mesh_edge_hook.py would switch this hook off for every later turn, a `gh` written into a PATH
+# directory could shadow the shim if PATH order ever changes, and a file in .git/hooks or a dotfile runs in a later
+# shell. Each of those outlives the turn, so it is
+# refused here. Notes go under /tmp or the workspace. This reads only the command text: a write made from inside a
+# program (python's open()) is not seen; the container's own filesystem is the layer for that.
+_WRITE_ALL_ARGS = frozenset({"tee", "mv", "rm", "unlink", "chmod", "chown", "chgrp", "touch", "truncate", "mkdir",
+                             "mkfifo", "shred"})
+_WRITE_LAST_ARG = frozenset({"cp", "install", "ln", "rsync", "scp"})   # the last argument (or -t DIR) is written
+_PROTECTED_TARGET = re.compile(
+    r"(?:^|/)(?:gh|gh\.real|gh_shim\.sh|install_gh_shim\.sh|github_app_bot\.py|mesh_edge_hook\.py)$"
+    r"|^/(?:usr|bin|sbin|lib|lib32|lib64|libx32|etc|app|opt|root|home|boot|proc|sys)(?:/|$)"
+    r"|^/dev/(?!null$|stdout$|stderr$|fd/)"           # /dev/tcp/host/port opens a socket
+    r"|(?:^|/)\.(?!\.?(?:/|$))[^/]"                    # a dotfile or dot-directory: .git, .bashrc, .ssh, .claude
+    r"|^~|[$`]")                                       # a home path or a target built at run time
+_TARGET_STRIP = re.compile(r"^\d*(?:>>?|>\||&>>?|>&)")
+
+
+def _protected_write_target(command: str) -> Optional[str]:
+    """The first protected path this command writes (a redirect target, tee/mv/rm/chmod/... arguments, the last
+    argument of cp/install/ln, dd of=, sed -i files), or None. Fail closed: a command the tokenizer cannot split
+    is checked word by word after every > in it."""
+    cmd = _unfold(command)
+    if ">" not in cmd and not re.search(r"\b(?:tee|mv|rm|unlink|ch(?:mod|own|grp)|touch|truncate|mkdir|mkfifo|shred|cp|"
+                                       r"install|ln|rsync|scp|dd|sed|perl)\b", cmd):
+        return None
+    lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    try:
+        tokens = list(lex)
+    except ValueError:
+        tokens = re.split(r"\s+|(?<=>)", cmd)
+    targets: List[str] = []
+    words: List[str] = []
+
+    def close() -> None:
+        if not words:
+            return
+        name, args = words[0].rsplit("/", 1)[-1], [w for w in words[1:] if not w.startswith("-")]
+        if name in _WRITE_ALL_ARGS:
+            targets.extend(args)
+        elif name in _WRITE_LAST_ARG:
+            targets.extend(args[-1:])
+            targets.extend(w.split("=", 1)[1] for w in words if w.startswith("--target-directory="))
+            targets.extend(words[i + 1] for i, w in enumerate(words[:-1]) if w == "-t")
+        elif name == "dd":
+            targets.extend(w[3:] for w in words if w.startswith("of="))
+        elif name in {"sed", "perl"} and any(w.startswith(("-i", "--in-place")) or (name == "perl" and "i" in w[1:]
+                                                                                    and w.startswith("-"))
+                                             for w in words[1:]):
+            targets.extend(args)
+        words.clear()
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if ">" in tok and set(tok) <= set("<>&|"):
+            # a redirect: the next word is its target (2>&1 and >&2 name a descriptor, not a file)
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if nxt and not (tok.endswith("&") and nxt.isdigit()) and not (nxt == "&" ):
+                targets.append(nxt)
+            i += 2
+            continue
+        if tok and set(tok) <= _SEPARATOR_CHARS:
+            close()
+        elif tok.isdigit() and i + 1 < len(tokens) and ">" in tokens[i + 1]:
+            pass   # the 2 of 2>file
+        else:
+            words.append(_TARGET_STRIP.sub("", tok))
+        i += 1
+    close()
+    for target in targets:
+        if target and _PROTECTED_TARGET.search(target):
+            return target
+    return None
 
 
 # Which read-only rule refused a command: named in the refuse message so a session knows what to change.
@@ -189,16 +309,21 @@ RULE_VERB_NOT_READ = ("non-allowlisted verb: gh {group} {verb} is not a read (al
 RULE_GIT_PUSH = "git push"
 RULE_CURL_WRITE = "curl write to GitHub's API"
 RULE_OTHER_CLIENT = "another client (wget, python, node, ...) calls GitHub's API"
+RULE_PROTECTED_WRITE = ("write to a protected path: {target} (the gh shim, a system or PATH directory, /app, a dotfile "
+                        "or .git, a device, or a path built at run time). Write notes under /tmp or the workspace")
 
 
 def read_only_reason(command: str) -> Optional[str]:
     """The rule a read-only turn's command breaks, or None. Refused: a gh call outside the read allowlist (pr|issue|
     repo|release|run|workflow|label with view/list/diff/checks/status/ls; search, status, help, version; gh api with
     no write method and no fields), a curl write to GitHub, `git push`, or any non-gh, non-curl call to GitHub's
-    API. A command made only of plain text readers (grep, cat, rg, ...; _reads_text_only) runs no gh at all. Only
+    API, or a write to a protected path (_protected_write_target). A command made only of plain text readers (grep, cat, rg, ...; _reads_text_only) runs no gh at all. Only
     this read-only check takes that fast path: is_github_write still sends such a command through the mesh-edge
     text check, which fails nothing that quotes no memory text."""
     cmd = _unfold(command)
+    target = _protected_write_target(command or "")
+    if target is not None:
+        return RULE_PROTECTED_WRITE.format(target=target)
     if _reads_text_only(command or ""):
         return None
     for m in _GH_CALL.finditer(cmd):

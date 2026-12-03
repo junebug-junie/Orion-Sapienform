@@ -16,6 +16,11 @@ What a run does:
   value with an empty or CHANGE_ME-style value. An overwrite runs only from a
   branch that contains origin/main (stale-template guard; per-command override
   ORION_ALLOW_STALE_ENV_OVERWRITE=1, logged to <backup-dir>/overrides.log).
+- A forced overwrite of a JSON list or object never drops an entry that
+  origin/main's .env_example still lists: the deploy gate compares the live .env
+  with main, so an unmerged branch removing an entry would block main's deploys
+  (issue #4361). The entry is held in the live value, `--check` accepts that, and
+  the run prints the command that removes it after the merge.
 - Bare `--force` is gone (it overwrote every diverged key at once and flattened
   live values more than once). It exits 2 and prints the --force-keys command.
 - Every write is backed up first to <backup-dir>/<service>.env.<UTC stamp>
@@ -35,6 +40,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import json
 import os
 import re
 import signal
@@ -773,6 +779,7 @@ class SyncResult:
     overwritten: key names whose existing live value is replaced.
     checked: key names this run compared for the service.
     original_bytes / new_text: the live file before, and the text to write.
+    held: forced key -> entries kept because origin/main's template still lists them.
     """
 
     updated: list[str] = field(default_factory=list)
@@ -783,6 +790,7 @@ class SyncResult:
     checked: list[str] = field(default_factory=list)
     original_bytes: bytes | None = None
     new_text: str | None = None
+    held: dict[str, list[str]] = field(default_factory=dict)
 
 
 # Matched against whole "_"-separated key segments so MAX_TOKENS stays visible.
@@ -818,6 +826,43 @@ def is_placeholder_value(value: str) -> bool:
     return not v or bool(_PLACEHOLDER_RE.search(v))
 
 
+def structured_value(raw: str) -> list | dict | None:
+    """The value as a JSON list/object (outer shell quotes allowed), else None."""
+    s = raw.strip()
+    if len(s) >= 2 and s[0] == s[-1] and s[0] in "'\"":
+        s = s[1:-1]
+    if not s or s[0] not in "[{":
+        return None
+    try:
+        val = json.loads(s)
+    except (ValueError, TypeError):
+        return None
+    return val if isinstance(val, (list, dict)) else None
+
+
+def hold_main_entries(new_raw: str, live_raw: str, main_raw: str) -> tuple[str, list[str]]:
+    """(value to write, entries held). An entry is held when the live value has it, the new value drops
+    it, and origin/main's template still lists it. Returns live_raw itself when the live value is already
+    exactly the new value plus the held entries, so nothing is rewritten just to reorder."""
+    new, live, main = structured_value(new_raw), structured_value(live_raw), structured_value(main_raw)
+    if new is None or live is None or main is None or not type(new) is type(live) is type(main):
+        return new_raw, []
+    held = [m for m in live if m not in new and m in main]
+    if not held:
+        return new_raw, []
+    if isinstance(new, list):
+        merged: list | dict = new + held
+        satisfied = all(m in live for m in new) and all(m in new or m in held for m in live)
+    else:
+        merged = {**new, **{k: live[k] for k in held}}
+        satisfied = merged == live
+    if satisfied:
+        return live_raw, [str(m) for m in held]
+    quote = new_raw.strip()[:1] if new_raw.strip()[:1] in ("'", '"') else ""
+    body = json.dumps(merged, separators=(",", ":"), ensure_ascii=False)
+    return f"{quote}{body}{quote}", [str(m) for m in held]
+
+
 def plan_file(
     env_path: Path,
     example_path: Path,
@@ -825,6 +870,7 @@ def plan_file(
     all_keys: bool,
     force: bool = False,
     force_keys: frozenset[str] | set[str] = frozenset(),
+    main_example: dict[str, str] | None = None,
 ) -> SyncResult:
     """Read-only: what a sync of one service would write. Nothing touches disk."""
     name = env_path.parent.name
@@ -864,6 +910,10 @@ def plan_file(
             )
         else:
             forced[key] = example[key]
+            if key in live and main_example and key in main_example:
+                forced[key], held = hold_main_entries(example[key], live[key], main_example[key])
+                if held:
+                    res.held[key] = held
 
     res.checked = sorted(set(desired) | set(forced))
     if not desired and not forced:
@@ -1185,12 +1235,22 @@ def branch_changed_keys(template_root: Path, *, timeout_s: float = 10.0) -> dict
     return out
 
 
+def main_template(template_root: Path, service: str) -> dict[str, str]:
+    """origin/main's .env_example for one service. Empty when main has none (a new service) or git cannot say."""
+    try:
+        r = _git(template_root, "show", f"{ORIGIN_MAIN}:services/{service}/.env_example", timeout=10)
+    except (subprocess.SubprocessError, OSError):
+        return {}
+    return parse_kv_text(r.stdout) if r.returncode == 0 else {}
+
+
 @dataclass
 class CheckReport:
     branch_keys: dict[str, list[str]] = field(default_factory=dict)
     branch_missing: list[str] = field(default_factory=list)
     branch_differs: list[str] = field(default_factory=list)
     branch_not_compared: list[str] = field(default_factory=list)
+    branch_held: list[str] = field(default_factory=list)
     scope_missing: list[str] = field(default_factory=list)
     untouched_diverged: int = 0
     cannot_check: list[str] = field(default_factory=list)
@@ -1218,6 +1278,7 @@ def check_branch_keys(
             continue
         live = parse_kv(env_path)
         example = parse_kv(template_root / "services" / svc / ".env_example")
+        on_main = main_template(template_root, svc)
         for key in keys:
             if key in NEVER_SYNC_KEYS or example_value_is_host_placeholder(key, example.get(key, "")):
                 report.branch_not_compared.append(f"{svc}: {key}")
@@ -1232,7 +1293,21 @@ def check_branch_keys(
             if key not in live:
                 report.branch_missing.append(f"{svc}: {key}")
             elif live[key] != example.get(key):
-                report.branch_differs.append(f"{svc}: {key}")
+                value, held = hold_main_entries(example.get(key, ""), live[key], on_main.get(key, ""))
+                if held and value == live[key]:
+                    report.branch_held.append(held_line(svc, key, held))
+                else:
+                    report.branch_differs.append(f"{svc}: {key}")
+
+
+def held_line(service: str, key: str, held: list[str]) -> str:
+    """Report line for entries kept until the branch that removes them merges."""
+    if is_secret_key(key):
+        shown = f"{len(held)} entr(ies)"
+    else:
+        shown = ", ".join(held[:8]) + (f" (+{len(held) - 8} more)" if len(held) > 8 else "")
+    return (f"{service}: {key} keeps {shown} (origin/main still lists them). After the merge, from main: "
+            f"{SCRIPT} --force-keys {key} --allow-untouched {service}")
 
 
 def check_scope(
@@ -1441,6 +1516,7 @@ def _run_check(names: list[str], template_root: Path, env_root: Path, *, all_key
     _print_lines("FAIL branch key missing from the live .env:", report.branch_missing)
     _print_lines("FAIL branch key differs in the live .env:", report.branch_differs)
     _print_lines("FAIL in-scope key missing from the live .env:", report.scope_missing)
+    _print_lines("Held until merge (not a failure):", report.branch_held)
     _print_lines("Not compared (never-sync or host placeholder):", report.branch_not_compared)
     _print_lines("Could not check:", report.cannot_check + report.errors)
     if report.untouched_diverged:
@@ -1560,6 +1636,7 @@ def main(argv: list[str] | None = None) -> int:
                     services_dir / name / ".env_example",
                     all_keys=args.all_keys,
                     force_keys=force_keys,
+                    main_example=main_template(template_root, name) if force_keys else None,
                 ),
             )
             for name in names
@@ -1576,6 +1653,10 @@ def main(argv: list[str] | None = None) -> int:
             all_diverged,
         )
         _print_lines("Skipped:", all_skipped)
+        _print_lines(
+            "Held until merge (NOT removed from the live .env):",
+            [held_line(n, k, m) for n, r in plans for k, m in sorted(r.held.items())],
+        )
         for name, path in backups:
             live = env_services_dir / name / ".env"
             print(f"backup: {path}\n  restore: cp {path} {live}")

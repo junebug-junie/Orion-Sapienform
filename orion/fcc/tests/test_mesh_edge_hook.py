@@ -324,6 +324,9 @@ def test_read_only_flag_blocks_every_github_write(command):
     "gh api /repos/o/r/issues\n  -f title=x",
     "gh api /repos/o/r/issues\n\n    --input body.json",
     "gh api repos/o/r/issues/1/comments\r\n  -F body=@b.md",
+    # The joined short-flag form (code review of PR #4268 r3).
+    "gh api repos/o/r/issues -ftitle=x",
+    "gh api repos/o/r/issues/1/comments -Fbody=@b.md",
     # The accepted false refusal: a later command's -f is read as the call's field.
     "gh api repos/o/r/pulls/1 | jq -f prog.jq",
 ])

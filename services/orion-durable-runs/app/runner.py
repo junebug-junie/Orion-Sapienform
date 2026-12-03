@@ -1083,6 +1083,8 @@ class DurableRunner:
     @property
     def sweep_listing(self) -> bool:
         """True while a listing holds the sweep saver's lock (LangGraph's AsyncPostgresSaver ``lock``)."""
+        if self._sweep_checkpointer is self._checkpointer:
+            return False   # one shared saver (a test double): its lock is held by any call, not only a listing
         lock = getattr(self._sweep_checkpointer, "lock", None)
         return bool(lock is not None and getattr(lock, "locked", lambda: False)())
 

@@ -2255,11 +2255,25 @@ def test_each_durable_back_logs_whether_durable_runs_restarted(mode, monkeypatch
             return [r.getMessage() for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()][-1]
 
         old = (w.clock.now - timedelta(days=1)).isoformat()
+        # Hub started during an outage: no earlier answer, no earlier boot id -- unknown, never "no".
+        assert (await outage({"boot_id": "aaa", "started_at": old})).endswith("restarted=unknown")
         assert (await outage({"boot_id": "aaa", "started_at": old})).endswith("restarted=no")
         assert "boot_id=aaa" in (await outage({"boot_id": "aaa", "started_at": old}))
         # Booted inside the outage: a restart.
         fresh = (w.clock.now + timedelta(minutes=1)).isoformat()
         assert (await outage({"boot_id": "bbb", "started_at": fresh})).endswith("restarted=yes")
+        # Crashed and started again AFTER the last good answer but BEFORE Hub's first failed call (its startup
+        # sweep took minutes): still a restart (code review of r3).
+        w.clock.advance(minutes=5)
+        w.durable.boot_info = {"boot_id": "bbb2", "started_at": (w.clock.now - timedelta(minutes=1)).isoformat()}
+        w.durable.down = True
+        await w.loop.tick()
+        w.clock.advance(minutes=3)
+        w.durable.down = False
+        await w.loop.tick()
+        w.clock.advance(minutes=2)
+        line = [r.getMessage() for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()][-1]
+        assert "boot_id=bbb2" in line and line.endswith("restarted=yes")
         # A changed boot id is a restart even if the start time is unreadable.
         assert (await outage({"boot_id": "ccc", "started_at": "not-a-time"})).endswith("restarted=yes")
         # An older durable-runs with no boot on /health: unknown, never a guess.

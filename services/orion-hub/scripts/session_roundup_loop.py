@@ -792,6 +792,9 @@ class SessionRoundupLoop:
         # durable-runs' boot id as last read from its /health: a changed id on a durable_back line means the outage
         # was a restart, and Hub's log keeps that after durable-runs' own container (and log) is gone (Orion, PR #4268 r3 Q2).
         self._durable_boot_id: Optional[str] = None
+        # When durable-runs last answered: a process that started after it is a restart, even one that crashed and
+        # started again before Hub's first failed call (its startup sweep can take minutes).
+        self._durable_last_ok: Optional[datetime] = None
         self.tz_name = tz_name
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -1510,7 +1513,9 @@ class SessionRoundupLoop:
         """durable-runs answered. When that ends an outage, log its boot (session_roundup_durable_boot): restarted=yes
         when it booted during the outage or its boot id changed, so each durable_back line can be matched to a restart
         or not after the fact (Orion, PR #4268 r3 Q2). Never fails the tick."""
+        last_ok = self._durable_last_ok
         down_since = self._durable_seen(True)
+        self._durable_last_ok = self._clock()
         if down_since is None or not hasattr(self._durable, "boot"):
             return
         try:
@@ -1523,16 +1528,22 @@ class SessionRoundupLoop:
             started = datetime.fromisoformat(started_raw.replace("Z", "+00:00")) if started_raw else None
         except ValueError:
             started = None
-        if started is not None and started.tzinfo is not None and started >= down_since:
+        if started is not None and started.tzinfo is None:
+            started = None
+        # Compared with the last answer BEFORE the outage, not its first failed call: a process that crashed and
+        # started again before Hub noticed is still a restart. No last answer (Hub started during the outage) and no
+        # earlier boot id to compare: unknown, never a guess.
+        if started is not None and last_ok is not None and started > last_ok:
             restarted = "yes"
         elif boot_id and self._durable_boot_id and boot_id != self._durable_boot_id:
             restarted = "yes"
-        elif started is not None:
+        elif started is not None and last_ok is not None:
             restarted = "no"
         else:
             restarted = "unknown"
-        logger.info("session_roundup_durable_boot boot_id=%s started_at=%s down_since=%s restarted=%s",
-                    boot_id or "-", started_raw or "-", down_since.isoformat(), restarted)
+        logger.info("session_roundup_durable_boot boot_id=%s started_at=%s last_ok=%s down_since=%s restarted=%s",
+                    boot_id or "-", started_raw or "-", last_ok.isoformat() if last_ok else "-",
+                    down_since.isoformat(), restarted)
         if boot_id:
             self._durable_boot_id = boot_id
 

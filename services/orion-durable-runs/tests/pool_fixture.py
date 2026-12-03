@@ -207,7 +207,10 @@ class InProcessPool:
                 req = GpuLeaseRequestV1(verb="attach", kind="request", hold_lease_id=hold.lease_id,
                                         hold_generation=hold.generation, **common)
             else:
-                req = GpuLeaseRequestV1(verb="acquire", kind=kw.get("kind", "request"), **common)
+                # `route` as the real client sends it (#4265 r3): the pool's turn-cap exemption for the
+                # finalize judge is only taken when the request names a judge route.
+                req = GpuLeaseRequestV1(verb="acquire", kind=kw.get("kind", "request"),
+                                        route=kw.get("route") or None, **common)
             reply = await pool.dispatch(req)
             grants.append({**kw, "pool_verb": req.verb, "pool_status": reply.status, "lease_id": reply.lease_id})
             if reply.status != "granted" or reply.grant is None:

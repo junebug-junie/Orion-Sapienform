@@ -802,6 +802,28 @@ def update_segment_enrichment(segment_id: UUID, *, enrichment: Dict[str, Any], e
             )
 
 
+def mark_segment_deferred(segment_id: UUID, *, deferrals: int) -> None:
+    """Record that a segment's enrichment was deferred `deferrals` times (Orion's review of #4265, r3 Q5).
+
+    Only on a segment that is still unenriched: enrichment_version = 'deferred:<n>', enriched_at stays
+    NULL, so every reader that keys on enriched_at still sees "not enriched". The count survives a
+    restart, which is what lets the per-segment cap end a segment that defers every pass."""
+    with pg_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                UPDATE topic_foundry_segments
+                SET enrichment_version = %s
+                WHERE segment_id = %s AND enriched_at IS NULL
+                """,
+                (f"{DEFERRED_VERSION_PREFIX}{int(deferrals)}", str(segment_id)),
+            )
+
+
+# enrichment_version of a segment whose enrichment was deferred n times and is still unenriched.
+DEFERRED_VERSION_PREFIX = "deferred:"
+
+
 def fetch_boundary_cache(cache_key: str) -> Optional[Dict[str, Any]]:
     with pg_conn() as conn:
         with conn.cursor(cursor_factory=RealDictCursor) as cur:

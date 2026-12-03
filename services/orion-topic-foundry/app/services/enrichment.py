@@ -4,6 +4,7 @@ import copy
 import hashlib
 import json
 import logging
+import threading
 import time
 from datetime import datetime
 from pathlib import Path
@@ -24,12 +25,14 @@ from app.services.enrichment_contract import (
     describe_enrichment_shape,
 )
 from app.storage.repository import (
+    DEFERRED_VERSION_PREFIX,
     create_event,
     fetch_enrichment_cache,
     fetch_model,
     fetch_run,
     fetch_segments,
     insert_enrichment_cache,
+    mark_segment_deferred,
     update_run,
     update_segment_enrichment,
     utc_now,
@@ -125,6 +128,9 @@ def _run_enrichment(
 
     enriched_count = 0
     failed_count = 0
+    deferred_count = 0
+    fallback_count = 0
+    deferral_capped = 0
     cache_hits = 0
     enriched_payloads: List[Dict[str, Any]] = []
     # try/finally starts HERE, immediately after the status="running" write,
@@ -178,6 +184,35 @@ def _run_enrichment(
                     continue
                 fresh_attempts += 1
                 enrichment, source = _enrich_segment(segment, taxonomy, chosen_enricher, text_map)
+                if enrichment is None:
+                    # The model was chosen and gave no answer for a reason that clears by itself (pool
+                    # refusal, shed, transport). Nothing is written, so enriched_at stays null and the
+                    # next pass retries it. Before Orion's review of #4265 a keyword guess was stored here
+                    # as if it were the answer, and never retried (#4293).
+                    shed_skip = source.startswith("deferred:shed_skip")
+                    if shed_skip:
+                        fresh_attempts -= 1   # no model call was made; it does not use up the limit
+                    # Round 3, Q5: a per-segment cap, so no segment stays unenriched forever. A shed never
+                    # counts: neither the local skip nor the pool's shed refusal of the backoff's probe call
+                    # (which lands on the same first unenriched segment every pass, so counting it would
+                    # give that segment the guess after a long shed -- code review of r3).
+                    shed = shed_skip or source.startswith(SHED_REFUSAL_PREFIX)
+                    deferrals = segment_deferrals(segment) + (0 if shed else 1)
+                    if deferrals < MAX_SEGMENT_DEFERRALS:
+                        deferred_count += 1
+                        if not shed:
+                            mark_segment_deferred(UUID(segment_id), deferrals=deferrals)
+                        logger.warning("enrichment_deferred segment_id=%s deferrals=%s reason=%s",
+                                       segment_id, deferrals, source)
+                        continue
+                    deferral_capped += 1
+                    enrichment = _finalize_enrichment(
+                        _heuristic_enrich(_segment_text(segment, text_map), taxonomy))
+                    source = f"heuristic_fallback:deferral_cap:{source.split(':', 1)[-1]}"
+                version = HEURISTIC_FALLBACK_VERSION if source.startswith("heuristic_fallback") else "v1"
+                if version != "v1":
+                    fallback_count += 1
+                    logger.warning("enrichment_heuristic_fallback segment_id=%s reason=%s", segment_id, source)
                 # Copy BEFORE update_segment_enrichment: it stamps enriched_at
                 # into the dict, which must not be reused by another segment.
                 cacheable = (
@@ -185,7 +220,7 @@ def _run_enrichment(
                     if key and source == "llm" and _is_substantive(enrichment)
                     else None
                 )
-                update_segment_enrichment(UUID(segment_id), enrichment=enrichment, enrichment_version="v1")
+                update_segment_enrichment(UUID(segment_id), enrichment=enrichment, enrichment_version=version)
                 enriched_count += 1
                 enriched_payloads.append({"segment_id": segment_id, "enrichment": enrichment})
                 if cacheable is not None:
@@ -200,12 +235,18 @@ def _run_enrichment(
                 failed_count += 1
                 logger.warning("Enrichment failed segment_id=%s error=%s", segment_id, exc)
         logger.info(
-            "enrichment_pass run_id=%s enriched=%s cache_hits=%s fresh=%s failed=%s",
+            # One stable line per pass (round 3, Q4/Q5): the counts Orion can read from the container log
+            # without a grant on the foundry tables. Field names are part of the contract; append only.
+            "enrichment_pass run_id=%s enriched=%s cache_hits=%s fresh=%s failed=%s deferred=%s "
+            "heuristic_fallback=%s deferral_capped=%s",
             run_id,
             enriched_count,
             cache_hits,
             fresh_attempts,
             failed_count,
+            deferred_count,
+            fallback_count,
+            deferral_capped,
         )
     except Exception:  # noqa: BLE001
         # Deliberately re-raised, not swallowed: before this patch there was
@@ -226,6 +267,9 @@ def _run_enrichment(
         try:
             stats["segments_enriched"] = stats.get("segments_enriched", 0) + enriched_count
             stats["enrichment_failed"] = stats.get("enrichment_failed", 0) + failed_count
+            stats["enrichment_deferred"] = stats.get("enrichment_deferred", 0) + deferred_count
+            stats["enrichment_heuristic_fallback"] = stats.get("enrichment_heuristic_fallback", 0) + fallback_count
+            stats["enrichment_deferral_capped"] = stats.get("enrichment_deferral_capped", 0) + deferral_capped
             stats["enrichment_cache_hits"] = stats.get("enrichment_cache_hits", 0) + cache_hits
             stats["enrichment_secs"] = stats.get("enrichment_secs", 0) + _elapsed_secs(started)
 
@@ -323,18 +367,64 @@ def _load_enrichment_spec(run_row: Dict[str, Any]) -> EnrichmentSpec:
 
 def _enrich_segment(
     segment: Dict[str, Any], taxonomy: List[str], enricher: str, text_map: Dict[str, str]
-) -> tuple[Dict[str, Any], str]:
+) -> tuple[Optional[Dict[str, Any]], str]:
     """Return ``(enrichment, source)``; source is ``"llm"`` or ``"heuristic"``.
 
-    The source matters to the cache: an LLM request that failed and fell back
-    to the heuristic must not be stored under the LLM request's key.
+    When the LLM enricher was chosen and the model gave no answer for a non-empty text, return
+    ``(None, "deferred:<why>")``: the caller writes nothing and the next pass retries (#4293). A
+    keyword guess stored in its place looked finished (title = first sentence, confident sentiment)
+    and was never retried. The heuristic runs only when it was chosen, or for an empty text.
     """
     text = _segment_text(segment, text_map)
     if enricher == "llm" and settings.topic_foundry_llm_enable:
         result = _llm_enrich(text, taxonomy)
         if result is not None:
             return _finalize_enrichment(result), "llm"
+        why = _last_llm_failure() or "unknown"
+        if text and why.split(":", 1)[0] in TRANSIENT_LLM_FAILURES:
+            return None, f"deferred:{why}"
+        if text:
+            # A failure that will not clear by waiting (bus off, a reply that never parses): the keyword
+            # guess, marked as such in enrichment_version, never cached (code review of #4265 r2).
+            return _finalize_enrichment(_heuristic_enrich(text, taxonomy)), f"heuristic_fallback:{why}"
     return _finalize_enrichment(_heuristic_enrich(text, taxonomy)), "heuristic"
+
+
+# Model failures that clear by themselves: the segment is deferred to the next pass, not guessed.
+TRANSIENT_LLM_FAILURES = frozenset({"pool_refused", "shed_skip", "transport_error", "no_result"})
+# enrichment_version of a keyword guess stored because the model could not answer for good.
+HEURISTIC_FALLBACK_VERSION = "v1-heuristic-fallback"
+# Model failures one segment may have before it gets the marked keyword guess (Orion's review of #4265, r3
+# Q5): the row holds at most 'deferred:4', and the 5th failure stores 'v1-heuristic-fallback', so no segment
+# stays NULL forever. A shed never counts (a local shed skip, or the pool's shed refusal): sheds end by
+# themselves and are capped at 1 h/day, so a shed alone only defers and retries.
+MAX_SEGMENT_DEFERRALS = 5
+# source of a deferral the pool refused because it was shedding (llm_client: pool_refused:shed:<name>).
+SHED_REFUSAL_PREFIX = "deferred:pool_refused:shed:"
+
+
+def segment_deferrals(segment: Dict[str, Any]) -> int:
+    """How many times this unenriched segment was deferred, from enrichment_version 'deferred:<n>'."""
+    version = str(segment.get("enrichment_version") or "")
+    if segment.get("enriched_at") is not None or not version.startswith(DEFERRED_VERSION_PREFIX):
+        return 0
+    try:
+        return max(0, int(version[len(DEFERRED_VERSION_PREFIX):]))
+    except ValueError:
+        return 0
+_enrich_why = threading.local()
+
+
+def _last_llm_failure() -> Optional[str]:
+    """Why the model gave no answer, from the client (pool refusal, shed skip, transport, parse)."""
+    local_reason = getattr(_enrich_why, "reason", None)
+    _enrich_why.reason = None
+    if local_reason:
+        return local_reason
+    try:
+        return get_llm_client().last_failure()
+    except Exception:  # noqa: BLE001 -- a reason is a label; never fail the segment over it
+        return "client_error"
 
 
 def _is_substantive(enrichment: Dict[str, Any]) -> bool:
@@ -386,6 +476,7 @@ def _heuristic_enrich(text: str, taxonomy: List[str]) -> Dict[str, Any]:
 
 
 def _llm_enrich(text: str, taxonomy: List[str]) -> Optional[Dict[str, Any]]:
+    _enrich_why.reason = None
     if not text:
         return None
     try:
@@ -396,7 +487,8 @@ def _llm_enrich(text: str, taxonomy: List[str]) -> Optional[Dict[str, Any]]:
             max_tokens=None,
         )
     except Exception as exc:  # noqa: BLE001
-        logger.warning("LLM enrichment failed; falling back to heuristic error=%s", exc)
+        logger.warning("LLM enrichment failed error=%s", exc)
+        _enrich_why.reason = "client_error"
         return None
 
 

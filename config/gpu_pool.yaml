@@ -203,6 +203,9 @@ routes:    # what llm-gateway callers say -> class (+ priority). Every gateway r
            # the gateway refuses a route that is not here rather than guess a GPU.
            # Always long form with an explicit priority (orion/gpu_pool/tests/test_route_priorities_explicit.py):
            # the shorthand `name: class` silently meant `system`, i.e. shed under heat (2026-10-06 C6).
+           # A route's priority is a CEILING for work done for a hold (#4217, orion/gpu_pool/priority_ceiling.py):
+           # a call attached to a hold, or a call for a turn that runs under a live hold, is admitted at the
+           # lower of this priority and the hold's. A background reading turn's `agent` calls are background.
   chat: {class: chat, priority: interactive}
   harness: {class: chat, priority: interactive}
   agent: {class: agent, priority: system}

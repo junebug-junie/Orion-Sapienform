@@ -123,8 +123,11 @@ async def test_an_attach_under_a_hold_drops_the_route_on_purpose():
         async with gpu_lease(bus, work_class="judge", holder="cortex-exec", route="judge", hold=hold,
                              deadline_sec=5):
             pass
-    assert bus.payloads[0]["verb"] == "attach" and "route" not in bus.payloads[0]
-    assert bus.payloads[0]["hold_lease_id"] == "h-1"
+    assert bus.payloads[0]["verb"] == "attach" and bus.payloads[0]["hold_lease_id"] == "h-1"
+    # PR #4355, Orion round 2, Q4: no payload at all carries the route, and the refused attach is the only
+    # request -- a later client that retried it as a plain acquire (with or without the route) fails here.
+    assert [p["verb"] for p in bus.payloads] == ["attach"]
+    assert all("route" not in p for p in bus.payloads)
 
 
 def test_the_premise_the_request_model_refuses_unknown_fields():

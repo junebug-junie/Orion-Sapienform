@@ -108,3 +108,10 @@ until lived.voice is seeded (Patch 2).
 ## PR link
 
 Filled in on the PR.
+
+## Orion review round 1 (keep-up run, 2026-12-03)
+
+- Q1: the `lived.voice` seed moves into Patch 3 (spec rev 5). `test_voice_not_seeded_before_its_renderer` fails CI if it is seeded first.
+- Q2, Q3: Spec rev 5 says Patch 3 renders nothing when there is no row or a stale row, records `voice_note=absent|stale` in the trace, and adds the note to the eval envelope through the core-page path, with tests.
+- Q4: `test_no_hand_written_pinned_lived_filter` fails when non-test code filters by pinned and lived by hand. I checked it against a planted offender. PR #4320 (the gist producer) already calls `rendered_lived_question_ids`.
+- Q5: `test_real_seed_readers_agree_with_helper` now writes out the expected set (seed minus voice, in seed order), so seeding does not change it.

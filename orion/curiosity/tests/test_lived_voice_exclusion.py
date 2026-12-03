@@ -92,14 +92,62 @@ def test_real_seed_readers_agree_with_helper() -> None:
     from orion.evals.self_sense import pinned_lived_concept_ids
     from orion.substrate.felt_state_reader import _pinned_lived_concept_ids
 
-    # The old formula, with no voice filter. While lived.voice is not in the seed, the helper
-    # must return exactly what the readers returned before it existed. The patch that seeds
-    # lived.voice changes this test on purpose.
+    # The expected set is written out here, not taken from the helper: every pinned lived seed
+    # question except the voice question, in seed order. This holds before and after lived.voice
+    # is seeded, so the patch that seeds it does not need to rewrite or delete this test.
     seed = load_seed_questions()
-    assert VOICE_QUESTION_ID not in {q.question_id for q in seed}
-    expected = tuple(f"self:lived:{q.question_id}" for q in seed if q.pinned and q.family == "lived")
+    expected = tuple(
+        f"self:lived:{q.question_id}"
+        for q in seed
+        if q.pinned and q.family == "lived" and q.question_id != VOICE_QUESTION_ID
+    )
     assert expected  # the real seed pins lived questions
     assert _pinned_lived_concept_ids() == pinned_lived_concept_ids() == expected
+    if VOICE_QUESTION_ID not in {q.question_id for q in seed}:
+        # Before the seed: the helper returns exactly what the readers returned before it existed.
+        old_formula = tuple(f"self:lived:{q.question_id}" for q in seed if q.pinned and q.family == "lived")
+        assert expected == old_formula
+
+
+def test_voice_not_seeded_before_its_renderer() -> None:
+    """Loud guard for the patch order (Orion, PR #4315 review, Q1).
+
+    This patch keeps lived.voice out of the shared lived lane. If the question were seeded before
+    the voice-note renderer exists, Orion would be asked it every 7 days and the answer would reach
+    no prompt. So the seed and the renderer land in the same patch (spec, "Recommended next patch").
+    That patch deletes this test in the same change that adds the renderer's real-path test, which
+    asserts the voice header appears exactly once."""
+    seed_ids = {q.question_id for q in load_seed_questions()}
+    assert VOICE_QUESTION_ID not in seed_ids, (
+        "lived.voice is seeded but this test still exists: seed it only in the patch that adds the "
+        "orion_voice_note lane and its prefix.py render, and delete this test there."
+    )
+
+
+def test_no_hand_written_pinned_lived_filter() -> None:
+    """The rendered lived set is built in one place (Orion, PR #4315 review, Q4).
+
+    New code that filters seed questions by ``pinned`` and family ``lived`` by hand would skip the
+    voice exclusion. It must call ``rendered_lived_question_ids`` / ``rendered_lived_concept_ids``.
+    ``self_question_pool.py`` is exempt: it owns the helper and the 7-day asking floor, which must
+    still see the voice question as pinned."""
+    import re
+
+    repo = Path(__file__).resolve().parents[3]
+    pattern = re.compile(r"""pinned\b.*family\s*==\s*["']lived["']|family\s*==\s*["']lived["'].*\bpinned""")
+    offenders = []
+    for path in list((repo / "orion").rglob("*.py")) + list((repo / "services").rglob("*.py")):
+        rel = path.relative_to(repo).as_posix()
+        if "/tests/" in rel or rel.endswith("orion/curiosity/self_question_pool.py"):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
+        for n, line in enumerate(text.splitlines(), 1):
+            if pattern.search(line):
+                offenders.append(f"{rel}:{n}")
+    assert not offenders, "hand-written pinned-lived filter; use rendered_lived_question_ids: " + ", ".join(offenders)
 
 
 def test_is_voice_question_accepts_bare_and_concept_ids() -> None:

@@ -45,6 +45,7 @@ def test_gists_go_to_their_own_key_not_the_identity_list() -> None:
     assert ctx["orion_lived_trace"] == {
         "hydrated": 1, "gists": ["lived.who_matters"], "gist_missing": [], "gist_stale": [],
         "gist_retired": [], "reason": "disabled",
+        "gist_written_by": {"lived.who_matters": ""},
     }
 
 
@@ -128,3 +129,35 @@ def test_voice_answer_never_becomes_a_gist() -> None:
     assert [g["question_id"] for g in ctx["orion_lived_gists"]] == ["lived.care"]
     trace = ctx["orion_lived_trace"]
     assert "lived.voice" not in trace["gists"] + trace["gist_missing"] + trace["gist_stale"] + trace["gist_retired"]
+
+
+def test_a_reader_failure_is_named_not_folded_into_no_answers() -> None:
+    """PR #4326 review, Q5: a grant wall or a missing seed reads as read_failed with its error type."""
+    ctx = {
+        "orion_lived_answers": [],
+        "orion_lived_answers_read_failed": True,
+        "orion_lived_answers_read_error": "InsufficientPrivilege",
+    }
+    apply_lived_self_to_ctx(ctx)
+    assert ctx["orion_lived_trace"]["reason"] == "read_failed"
+    assert ctx["orion_lived_trace"]["read_error"] == "InsufficientPrivilege"
+
+
+def test_a_seed_that_cannot_load_fails_the_read_loudly(monkeypatch) -> None:
+    """The reader no longer swallows a seed failure into an empty lane (it used to read as no_answers)."""
+    import orion.curiosity.self_question_pool as pool
+    import orion.substrate.felt_state_reader as fsr
+
+    def boom(*_a, **_k):
+        raise FileNotFoundError("seed")
+
+    monkeypatch.setattr(pool, "rendered_lived_concept_ids", boom)
+    reader = fsr.SubstrateFeltStateReader.__new__(fsr.SubstrateFeltStateReader)
+    reader._engine = object()
+    reader._cache = {}
+    reader._lived_read_failed_at = None
+    reader._lived_read_error = ""
+    ctx: dict = {}
+    reader._hydrate_lived_answers(ctx)
+    assert ctx[fsr.LIVED_ANSWERS_READ_FAILED_KEY] is True
+    assert ctx[fsr.LIVED_ANSWERS_READ_ERROR_KEY] == "FileNotFoundError"

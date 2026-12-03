@@ -371,7 +371,15 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
    page:origin (`lived_gist_lines`, `orion/substrate/relational/adapters/self_definition_ctx.py`).
 4. One log line per turn: `lived_answers_turn corr= hydrated= gists= gist_missing= ... full=
    score= threshold= reason=`. Hub writes the same trace into the motor_boot cockpit hop
-   (`summary["lived"]`). Post-deploy check: `scripts/check_lived_lines_in_motor_prompt.sql`.
+   (`summary["lived"]`), which is what cortex-exec SENT. What the model RECEIVED is the governor's
+   own record: `harness_turn_trace.run_artifact.lived_block` (`lived_block_report`: block and full
+   answer present in the compiled prompt, `skew` when gists were sent but the block is missing;
+   log `lived_block_turn ... skew=`, WARNING on skew). Post-deploy check:
+   `scripts/check_lived_lines_in_motor_prompt.sql`; counts with a pass/fail exit:
+   `scripts/check_lived_block_health.py` (fails below 5 of 7 current gists, on any skew, or when
+   the governor does not report). A reader failure says `reason=read_failed` with `read_error=<type>`;
+   `gist_written_by` names who wrote each current gist. A full answer cut to fit renders under
+   "Cut at a sentence to fit", never "In full".
 5. Deploy order: orion-thought (re-validates the capsule), orion-harness-governor (renders the motor
    prompt the model receives) and orion-hub first, then the cortex-exec lanes. An old image of any of
    the first three drops `lived_gists` without an error, and WHO YOU ARE would lose all lived text.

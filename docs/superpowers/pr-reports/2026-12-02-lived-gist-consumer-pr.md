@@ -199,6 +199,31 @@ Code review ran in a subagent on the branch diff against `feat/lived-gist-produc
   read (older code). Check 10 is half provable today: the #4096 voice-note renderer does not exist
   yet, so the test proves only that `lived.voice` gets no gist line and no full answer.
 
+## Orion's review (round 1, thread 5273d742ed31) -- what changed
+
+- Q1 proof read Hub's mirror: fixed. The governor now reports what the prompt it compiled holds
+  (`lived_block_report`, orion/substrate/relational/adapters/self_definition_ctx.py) on its own run
+  record, `harness_turn_trace.run_artifact.lived_block` (new optional `HarnessRunV1.lived_block`;
+  sql-writer stores the payload raw, so no consumer change). The check SQL now joins Hub's
+  `motor_boot` row (producer `orion-hub`, what was sent) to that record (what was received).
+- Q2 skew alarm: `skew` is true when cortex-exec sent gists (capsule provenance, a plain dict that
+  survives an old schema) but the compiled prompt has no block. The governor logs WARNING
+  `lived_block_turn ... skew=true`. An old governor image writes no `lived_block` at all, which the
+  new `scripts/check_lived_block_health.py` counts as `unreported` and fails on.
+- Q3 authorship: the check hop runs for own, catch-up and backfill gists alike (all go through
+  `_write_gist`). The writer is on the row (`written_by:`) and now on the trace
+  (`gist_written_by`). It is not on the rendered line, by design.
+- Q4 decay: `scripts/check_lived_block_health.py` counts current gists against the 5-of-7 floor
+  (0 of 7 today, exit 1, as expected before deploy). Scheduling it where Orion reads it: ticket #4351.
+- Q5 reader failures: a seed that cannot load now fails the read (it used to read as
+  `no_answers`); the trace says `read_failed` plus `read_error=<exception type>`.
+- Q6 quick lane: honest cost posted on ticket #4324 (about 1,050 characters a call, about a fifth of
+  today's spend). Self-sense baseline boundary: ticket #4352.
+- Q7 cut answer: a cut full answer renders under "Cut at a sentence to fit, because this turn
+  touches it", never "In full".
+- Q8 seed count: `test_the_pinned_lived_count_is_pinned_against_the_seed` fails when the seed's
+  pinned lived questions change, and names what to re-check.
+
 ## Restart required
 
 Not deployed by this PR. After merge, from the clean primary `main` checkout, readers first, then
@@ -219,6 +244,8 @@ gate is the order):
    ticket #4342). If the planted part fails, say so plainly and do not call the check hop a guard.
 3. The backfill has run and at least 5 of 7 pinned questions have a current gist.
 4. Then this PR's deploy, above.
+5. After the first turns: `python3 scripts/check_lived_block_health.py` must exit 0 (at least 5 of 7
+   current gists, no skew, the governor reporting).
 
 ## Risks / concerns
 
@@ -231,7 +258,7 @@ gate is the order):
 - Severity: low. Concern: old stored eval briefs (model replay) carry no gists, so a fresh
   extraction renders no lived block for them. Mitigation: that is what production would show;
   the committed fixture file is unchanged.
-- Issues opened: #4324. Issues closed: #4136 (already closed; referenced here). Related: #4244
+- Issues opened: #4324, #4351 (schedule the health check), #4352 (self-sense baseline boundary). Issues closed: #4136 (already closed; referenced here). Related: #4244
   (stance cost of #4138's lines) is answered by the gists-only stance block; commented there.
 - Live path: UNVERIFIED until deploy (acceptance check 16).
 

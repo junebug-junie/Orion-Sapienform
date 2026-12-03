@@ -828,6 +828,8 @@ _SELF_DEFINITION_CHAT_CAP = 1200
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
 # Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_FAILED_KEY.
 LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
+# Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_ERROR_KEY.
+LIVED_ANSWERS_READ_ERROR_KEY = "orion_lived_answers_read_error"
 # Lived gists: the answers -> gists rule and the renderer are shared with the harness prefix and the
 # model-replay eval (orion/evals/model_replay/extract.py), so the three cannot drift.
 from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402
@@ -955,8 +957,15 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
         "gist_missing": states["missing"],
         "gist_stale": states["stale"],
         "gist_retired": states["retired"],
+        # Who wrote each current gist (the `written_by:` ref on its row: the model, or `run_turn`).
+        "gist_written_by": {
+            str(a.get("question_id")): str(a.get("gist_written_by") or "")
+            for a in answers if a.get("gist_state") == "current" and a.get("gist")
+        },
         "reason": reason,
     }
+    if reason == "read_failed":
+        ctx[LIVED_TRACE_CTX_KEY]["read_error"] = str(ctx.get(LIVED_ANSWERS_READ_ERROR_KEY) or "unknown")
     return bool(gists)
 
 

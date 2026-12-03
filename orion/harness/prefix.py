@@ -25,6 +25,7 @@ from orion.schemas.thought import (
     ThoughtEventV1,
 )
 from orion.introspect.binding import introspect_binding_for_turn
+from orion.substrate.relational.adapters.self_definition_ctx import lived_gist_lines
 from orion.introspect.brief import append_introspect_harness_brief
 from orion.world_pulse_read.tools import append_reading_mcp_harness_brief
 
@@ -141,18 +142,23 @@ def _relationship_policy_lines(bullets: list[str]) -> list[str]:
 
 def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
     """Identity bullets, with Orion's page:origin right after the leading self-definition lines
-    ("In my own words ..."), or first when there are none."""
+    ("In my own words ..."), or first when there are none. Then the lived block (Orion's short
+    versions of the pinned lived answers, plus at most one full answer; `lived_gist_lines`),
+    then the authored bullets. Without a page or lived block the bullets render as before."""
     identity = [f"- {item}" for item in capsule.identity_summary]
     origin = _core_page(capsule, CORE_PAGE_ORIGIN)
-    if origin is None:
+    lived = lived_gist_lines(capsule.lived_gists, capsule.lived_full)
+    if origin is None and not lived:
         return identity
     at = 0
     while at < len(capsule.identity_summary) and str(capsule.identity_summary[at]).startswith(_OWN_WORDS_MARKER):
         at += 1
-    stamp = f", written {origin.written_at}" if origin.written_at else ""
-    page = [f"How I came to be, in my own words ({origin.concept_id} v{origin.version}{stamp}, "
-            f"from {origin.evidence_count} cited records):", origin.text.strip()]
-    return identity[:at] + page + identity[at:]
+    page: list[str] = []
+    if origin is not None:
+        stamp = f", written {origin.written_at}" if origin.written_at else ""
+        page = [f"How I came to be, in my own words ({origin.concept_id} v{origin.version}{stamp}, "
+                f"from {origin.evidence_count} cited records):", origin.text.strip()]
+    return identity[:at] + page + lived + identity[at:]
 
 
 def _format_grounding_self_block(capsule: GroundingCapsuleV1) -> list[str]:
@@ -377,7 +383,8 @@ def compile_harness_prefix(
     _ = answer_contract  # deprecated on unified motor path; kept for signature compat
     parts: list[str] = [HARNESS_UNIFIED_OPERATOR_BRIEF.strip()]
 
-    if thought.grounding_capsule is not None and thought.grounding_capsule.identity_summary:
+    capsule = thought.grounding_capsule
+    if capsule is not None and (capsule.identity_summary or capsule.lived_gists or capsule.lived_full):
         parts.extend(_format_grounding_self_block(thought.grounding_capsule))
 
     serving_line = serving_placement.self_line() if serving_placement is not None else None

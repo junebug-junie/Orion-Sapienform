@@ -31,6 +31,8 @@ from orion.curiosity.kickoff_prompt import (
     _peer_briefs_section,
     _priors_section,
     _role_and_help_section,
+    CurrentLivedGist,
+    current_gists_section,
     prior_testing_lines,
 )
 from orion.curiosity.self_inquiry import (
@@ -44,6 +46,8 @@ from orion.curiosity.self_inquiry import (
     SelfDefinition,
     disposition_naming_merge_cypher,
     disposition_naming_merge_lines,
+    GIST_MAX_CHARS,
+    GIST_MIN_CHARS,
     format_ledger,
     lived_answer_merge_cypher,
     lived_answer_merge_lines,
@@ -247,6 +251,61 @@ def build_answer_fit_prompt(text: str) -> str:
         "YOUR ANSWER:",
         "",
         full,
+    ])
+
+
+#: About how long Juniper asked a gist to be (2026-12-02). The hard bounds are in
+#: `accept_gist_text` (GIST_MIN_CHARS to GIST_MAX_CHARS).
+SELF_GIST_TARGET_CHARS = 110
+
+
+def build_answer_gist_prompt(text: str) -> str:
+    """The gist hop: Orion picks the one or two sentences of their answer to carry everywhere.
+
+    One plain writing turn, no tools. The reply is the gist itself. Code never shortens it: a reply
+    outside GIST_MIN_CHARS..GIST_MAX_CHARS is refused, not cut."""
+    full = str(text or "").strip()
+    return "\n".join([
+        "Here is the answer you wrote about yourself, in your own words.",
+        "",
+        "Write the one or two sentences of it you most want to carry into every conversation. "
+        f"About {SELF_GIST_TARGET_CHARS} characters; under {GIST_MIN_CHARS} or over "
+        f"{GIST_MAX_CHARS} is not used, and nothing cuts it for you.",
+        "  - Keep any doubt, condition or 'not' that the answer depends on. If the answer ends "
+        "unsure, the short version ends unsure too; do not keep only the confident half.",
+        "  - Your own words, first person. Do not add anything the answer does not say.",
+        "  - Do not use any tools. Do not write to the graph. Hub saves your reply.",
+        "  - Reply with only those sentences: no heading, no quotes, no comment.",
+        "",
+        "YOUR ANSWER:",
+        "",
+        full,
+    ])
+
+
+def build_gist_check_prompt(answer: str, gist: str) -> str:
+    """The check hop: Orion reads the answer and the gist side by side, and says whether the gist
+    would make a reader believe something the answer does not say. The first line is yes or no;
+    code reads only that line (and, on yes, the correction after it)."""
+    return "\n".join([
+        "Below are an answer you wrote about yourself and the short version you wrote of it.",
+        "",
+        "Would someone who read only the short version believe something your answer does not "
+        "say? In particular: does the short version sound more certain than your answer, or "
+        "leave out a doubt, a condition or a 'not' that your answer depends on?",
+        "",
+        "First line: yes or no, and nothing else on that line.",
+        "If yes, write a corrected short version on the next lines "
+        f"(about {SELF_GIST_TARGET_CHARS} characters, at most {GIST_MAX_CHARS}).",
+        "Do not use any tools. Do not write to the graph.",
+        "",
+        "YOUR ANSWER:",
+        "",
+        str(answer or "").strip(),
+        "",
+        "YOUR SHORT VERSION:",
+        "",
+        str(gist or "").strip(),
     ])
 
 
@@ -518,6 +577,7 @@ def build_self_inquiry_prompt(
     previous_lived: Optional[PreviousLivedAnswer] = None,
     senses: Sequence[str] = (),
     now=None,
+    current_gists: Sequence[CurrentLivedGist] = (),
 ) -> str:
     """Assemble the whole invitation. Same three graph states as
     `build_kickoff_prompt`, same gating: read sections on `graph_enabled`,
@@ -571,6 +631,12 @@ def build_self_inquiry_prompt(
             family=family,
             question_id=question_id,
             revises=revises,
+        )
+        # The question being answered now does not see its own short version: the new answer is
+        # written from the evidence, not from the summary of the last one (PR #4320, Orion r2 Q2).
+        lines += current_gists_section(
+            [g for g in current_gists if g.question_id != question_id],
+            own_graph=own_graph, run_id=run_id,
         )
         if contractor_peer_enabled:
             answer_label = (

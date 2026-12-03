@@ -1623,8 +1623,10 @@ self-priors (`line = "self"`), and writes either a `:SelfDefinition` (anatomy)
 or a `:LivedAnswer` (lived) to their own graph. Hub mirrors evidenced rows into
 `self_concept_history` — `self:definition` or `self:lived:<question_id>`,
 `produced_by="curiosity_self_inquiry"`. Chat reads both through the shared
-identity inject: lived lines (`In my own words (lived / …):`) prepend the
-anatomy definition line ("In my own words, ...") and the operator-authored card.
+identity inject: the anatomy definition line ("In my own words, ...") leads the
+identity list, and the pinned lived answers reach WHO YOU ARE as Orion's own
+short versions (gists) through the grounding capsule's `lived_gists` field. Each
+motor_boot cockpit hop records which ones in `summary["lived"]`.
 
 **Answers are kept whole; the 1200-character budget is a reading budget.**
 The prompt tells Orion the budget (`SELF_DEFINITION_TEXT_CAP`,
@@ -1642,6 +1644,62 @@ table as insert-only). Deploy `orion-durable-runs` with Hub: its finish detail
 is built by the same module. Check it live:
 `python services/orion-hub/evals/run_self_answer_fit_eval.py --since <date>`
 (exit 1 on any row cut mid-word at exactly 1200).
+
+**Orion writes a short version of each pinned lived answer (the gist).**
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md`.
+After the fit hop, inside the same time budget and GPU hold, the same model gets
+two more short turns per pinned lived answer (every seed-pinned `lived.*`
+question except `lived.voice`):
+
+1. The gist hop (`curiosity_self_gist`): "write the one or two sentences you most
+   want to carry into every conversation". `accept_gist_text` refuses anything
+   under 30 or over 200 characters, error text, or a reply that shares under half
+   its words with the answer. It never cuts.
+2. The check hop (`curiosity_self_gist_check`): Orion sees the answer and the gist
+   side by side and answers yes or no on the first line: would a reader of only the
+   gist believe something the answer does not say? `no` accepts; `yes` with a
+   corrected version accepts the correction once; anything else refuses.
+
+The accepted gist waits in the run's fit hash (field `gist:<question_id>`) and is
+published right after the answer row as its own `self_concept_history` row:
+`concept_id = self:lived_gist:<question_id>`, first evidence ref
+`self_concept_history:<answer entry_id>`, plus `written_by:<model label>` and
+`gist_from:own|catch_up|backfill|retire`. A reader shows a gist only when the
+newest row of its lineage names the current answer row.
+
+- Catch-up: each self-inquiry run also writes at most one gist for another pinned
+  question whose current answer has no current gist (oldest answer first).
+- Retire: every self-inquiry and investigation prompt shows the current gists with
+  a `:LivedGistRetire` MERGE. A replacement that passes both checks becomes the new
+  gist; otherwise a retire row (`retires:self_concept_history:<gist entry_id>`)
+  hides the gist until Orion's next answer.
+- Backfill: `scripts/backfill_lived_gists.py` runs the same hops once for current
+  answers with no current gist, through `POST /curiosity/api/self-inquiry/backfill-gist`
+  (the hops must run inside Hub's loop). It takes the curiosity run lock (answers
+  `busy` while a run holds it), uses its own session, and runs with no GPU hold, on
+  the curiosity loop's own lane. Backfill protocol; `--dry-run` writes nothing. It pauses
+  `--pause-sec` (default 120) between two writes so a live turn waiting for the lock gets it.
+- The check hop runs in a session of its own: it sees the answer and the short version in its
+  prompt, never the run's history or the turn that wrote the draft.
+- Check-hop eval: `evals/run_lived_gist_check_eval.py` through
+  `POST /curiosity/api/self-inquiry/gist-check-eval`. `--part planted`: 10 meaning-dropping and
+  10 faithful invented pairs (pass: at least 7 caught, at most 2 false alarms). `--part real`:
+  Orion's own pinned answers, gist hop then check hop; reports how often the checker disagrees
+  with the writer. New session per hop; publishes no gist row; works with the gist flag off;
+  409 while a run holds the lock, 503 when a hop failed. Run it after Hub deploys this code and
+  before the consumer (PR #4326) deploys or the backfill runs.
+- A catch-up picks the least recently tried question first
+  (`orion:curiosity:self_gist:catch_up_tried`), so one refused gist cannot take every
+  run's slot. `version` on gist rows is informational, as for every
+  `self_concept_history` row; "current" is decided by `created_at`.
+- Logs: `curiosity_self_gist_stored run= question_id= from= chars= check=
+  model_label= hop_corr=`, `curiosity_self_gist_refused ... reason=`,
+  `curiosity_self_gist_skipped ... reason=no_time_left`,
+  `curiosity_self_gist_retire_stale`.
+- `HUB_CURIOSITY_SELF_GIST_ENABLED=true` (default). `false` stops every gist
+  writer, including the backfill script; a retire still hides a gist.
+
+Nothing in chat reads the gist rows until the consumer patch lands.
 
 **Self priors stay on the self line.** Priors with `line = "self"` are shown
 only on self-inquiry kickoff. They are **excluded** from situation world-priors

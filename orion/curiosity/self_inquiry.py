@@ -912,6 +912,311 @@ def lived_answer_to_detail(answer: Optional[LivedAnswer]) -> Optional[dict[str, 
     }
 
 
+# --- the lived gist ----------------------------------------------------------
+#
+# Spec: docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md, sections 1-2c.
+# After Orion answers a pinned lived question, Orion also writes a short version (the gist, one or
+# two sentences), then checks in a second short reply that the gist claims nothing the answer does
+# not say. A gist is its own self_concept_history row in its own lineage, `self:lived_gist:<qid>`,
+# tied to the answer row it speaks for by an evidence ref. Code never writes or cuts a gist: a
+# reply that fails a check is refused and nothing is shown for that answer.
+
+SELF_GIST_TAG = "curiosity_self_gist"
+SELF_GIST_CHECK_TAG = "curiosity_self_gist_check"
+LIVED_GIST_CONCEPT_PREFIX = "self:lived_gist:"
+LABEL_LIVED_GIST_RETIRE = "LivedGistRetire"
+
+# Juniper, 2026-12-02 (#4301 question 3): accept 30 to 200 characters, refuse the rest. Never cut.
+GIST_MIN_CHARS = 30
+GIST_MAX_CHARS = 200
+
+# Fixed evidence-ref prefixes Hub writes on gist rows. Readers parse these, never free text.
+GIST_ANSWER_REF_PREFIX = "self_concept_history:"
+GIST_RETIRES_REF_PREFIX = "retires:self_concept_history:"
+GIST_WRITTEN_BY_REF_PREFIX = "written_by:"
+GIST_FROM_REF_PREFIX = "gist_from:"
+# The check hop's outcome on a stored gist: "check:no" (the writer's text passed as written) or
+# "check:corrected" (the check hop rewrote it; that text was not checked a second time).
+GIST_CHECK_REF_PREFIX = "check:"
+GIST_CHECK_OUTCOMES = ("no", "corrected")
+# Where a stored gist came from: the run's own answer, the one-per-run catch-up, the one-time
+# backfill script, or Orion's retire-and-replace.
+GIST_ORIGINS = ("own", "catch_up", "backfill", "retire")
+
+# The pairing states the reader reports per question (spec section 3).
+GIST_STATE_CURRENT = "current"
+GIST_STATE_MISSING = "missing"
+GIST_STATE_STALE = "stale"
+GIST_STATE_RETIRED = "retired"
+
+
+def lived_gist_concept_id(question_id: str) -> str:
+    """The self_concept_history lineage of one pinned question's gists (and retires)."""
+    return f"{LIVED_GIST_CONCEPT_PREFIX}{question_id}"
+
+
+def lived_answer_entry_id(run_id: str, question_id: str, *, per_question: bool = False) -> str:
+    """The entry id `build_lived_answer_history_write` gives a run's answer row."""
+    return f"self-lived:{run_id}" + (f":{question_id}" if per_question else "")
+
+
+def lived_gist_entry_id(run_id: str, question_id: str, *, per_question: bool = False) -> str:
+    """The gist row's entry id: same per-question rule as the answer row it belongs to. A catch-up
+    or retire gist always carries the question (it is never the run's own answer)."""
+    return f"self-lived-gist:{run_id}" + (f":{question_id}" if per_question else "")
+
+
+def backfill_gist_entry_id(day: str, question_id: str) -> str:
+    """`self-lived-gist:backfill-<date>:<question_id>` (spec section 1)."""
+    return f"self-lived-gist:backfill-{day}:{question_id}"
+
+
+def accept_gist_text(raw: str, original: str) -> str:
+    """The gist hop's reply as a usable gist, or "" to refuse it. Never cuts.
+
+    A leading meta line ("Here is the short version:") and wrapping quotes are dropped, and lines
+    are joined with a space. Refused: empty or error text, under GIST_MIN_CHARS or over
+    GIST_MAX_CHARS, and a reply where fewer than half its content words appear in ``original``.
+    This only catches shape. It cannot see a dropped "not" or a changed claim: the check hop
+    (`resolve_gist_check`) asks Orion that."""
+    from orion.cognition.cortex_payload_extract import looks_like_error_text
+
+    text = str(raw or "").strip()
+    lead = _FIT_LEAD_IN.match(text)
+    if lead is not None:
+        # A meta line ("Here is my short version:") is dropped. A first line that uses the
+        # answer's own words is Orion's text, not a lead-in: refuse rather than drop it.
+        lead_words = _content_words(lead.group(0))
+        if lead_words and len(lead_words & _content_words(original)) / len(lead_words) > 0.5:
+            return ""
+        text = text[lead.end():].strip()
+    text = " ".join(part.strip() for part in text.splitlines() if part.strip())
+    # Only a matching pair of wrapping quotes is removed; a lone quote is Orion's text.
+    for left, right in (('"', '"'), ("“", "”")):
+        if len(text) >= 2 and text.startswith(left) and text.endswith(right):
+            text = text[1:-1].strip()
+            break
+    if not text or looks_like_error_text(text):
+        return ""
+    if len(text) < GIST_MIN_CHARS or len(text) > GIST_MAX_CHARS:
+        return ""
+    words = _content_words(text)
+    if not words or len(words & _content_words(original)) / len(words) < FIT_MIN_WORD_OVERLAP:
+        return ""
+    return text
+
+
+_CHECK_FIRST_LINE = re.compile(r"^[\s*_`>#-]*(yes|no)\b[\s*_`.,:;!-]*", re.IGNORECASE)
+# A label before a correction ("Corrected:", "Short version: ..."). The correction must be the
+# short version alone, so a labelled reply is refused rather than stored with its label.
+_CHECK_LABEL = re.compile(r"^\s*[A-Za-z][A-Za-z ]{0,39}:")
+
+
+def parse_gist_check(raw: str) -> tuple[str, str]:
+    """The check hop's reply as ``(verdict, rest)``. ``verdict`` is "yes", "no" or "" (unparsed).
+
+    The first non-empty line must be yes or no (markdown and trailing punctuation allowed). That is
+    a fixed two-value reply format, not a word list over meaning. ``rest`` is the lines AFTER the
+    first: on "yes" they hold the corrected short version. Anything else on the first line is
+    commentary and never becomes part of a correction."""
+    text = str(raw or "").strip()
+    if not text:
+        return "", ""
+    first, _, tail = text.partition("\n")
+    m = _CHECK_FIRST_LINE.match(first)
+    if m is None:
+        return "", ""
+    return m.group(1).lower(), tail.strip()
+
+
+def resolve_gist_check(raw: str, *, answer: str, gist: str) -> tuple[str, str]:
+    """``(outcome, accepted_gist)`` from the check hop's reply.
+
+    ``no`` -> ("no", gist). ``yes`` with a correction that passes `accept_gist_text` ->
+    ("corrected", correction), accepted without a second check (one round, so the hop is bounded).
+    ``yes`` with no usable correction -> ("refused", ""). Anything else -> ("unparsed", "")."""
+    verdict, rest = parse_gist_check(raw)
+    if verdict == "no":
+        return "no", gist
+    if verdict == "yes":
+        labelled = bool(rest) and _CHECK_LABEL.match(rest.splitlines()[0]) is not None
+        corrected = accept_gist_text(rest, answer) if rest and not labelled else ""
+        return ("corrected", corrected) if corrected else ("refused", "")
+    return "unparsed", ""
+
+
+def build_lived_gist_history_write(
+    *,
+    question_id: str,
+    gist: str,
+    answer_entry_id: str,
+    entry_id: str,
+    version: int,
+    model_label: str = "",
+    origin: str = "own",
+    check: str = "",
+) -> Optional[SelfConceptHistoryV1]:
+    """The gist row, or None when the gist or its pairing is missing. ``content`` is the gist
+    exactly as accepted; the first ref names the answer row it speaks for."""
+    text = str(gist or "").strip()
+    if not text or not answer_entry_id or not valid_question_id(question_id):
+        return None
+    refs = [f"{GIST_ANSWER_REF_PREFIX}{answer_entry_id}"]
+    refs.append(f"{GIST_WRITTEN_BY_REF_PREFIX}{(model_label or 'unknown').strip()[:120]}")
+    refs.append(f"{GIST_FROM_REF_PREFIX}{origin if origin in GIST_ORIGINS else 'own'}")
+    if check in GIST_CHECK_OUTCOMES:
+        refs.append(f"{GIST_CHECK_REF_PREFIX}{check}")
+    return SelfConceptHistoryV1(
+        entry_id=entry_id,
+        concept_id=lived_gist_concept_id(question_id),
+        version=max(1, int(version)),
+        content=text,
+        evidence_refs=refs,
+        produced_by=SELF_DEFINITION_PRODUCER,
+    )
+
+
+def build_lived_gist_retire_write(
+    *,
+    question_id: str,
+    reason: str,
+    retired_gist_entry_id: str,
+    answer_entry_id: str,
+    entry_id: str,
+    version: int,
+) -> Optional[SelfConceptHistoryV1]:
+    """A retire row in the gist lineage: it hides the gist it names until Orion writes a new one.
+    ``content`` is Orion's reason; `retires:` is the fixed ref prefix readers look for."""
+    if not retired_gist_entry_id or not answer_entry_id or not valid_question_id(question_id):
+        return None
+    return SelfConceptHistoryV1(
+        entry_id=entry_id,
+        concept_id=lived_gist_concept_id(question_id),
+        version=max(1, int(version)),
+        content=(str(reason or "").strip() or "retired without a reason")[:SELF_DEFINITION_TEXT_CAP],
+        evidence_refs=[
+            f"{GIST_RETIRES_REF_PREFIX}{retired_gist_entry_id}",
+            f"{GIST_ANSWER_REF_PREFIX}{answer_entry_id}",
+            f"{GIST_FROM_REF_PREFIX}retire",
+        ],
+        produced_by=SELF_DEFINITION_PRODUCER,
+    )
+
+
+def _refs(row: Any) -> list[str]:
+    raw = row.get("evidence_refs") if isinstance(row, dict) else getattr(row, "evidence_refs", None)
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = [raw]
+    return [str(r) for r in (raw or []) if r]
+
+
+def gist_row_answer_entry_id(row: Any) -> str:
+    """The answer entry id a gist (or retire) row is paired to, or ""."""
+    for ref in _refs(row):
+        if ref.startswith(GIST_ANSWER_REF_PREFIX):
+            return ref.removeprefix(GIST_ANSWER_REF_PREFIX)
+    return ""
+
+
+def gist_row_retires(row: Any) -> str:
+    """The gist entry id a retire row hides, or "" when the row is a gist."""
+    for ref in _refs(row):
+        if ref.startswith(GIST_RETIRES_REF_PREFIX):
+            return ref.removeprefix(GIST_RETIRES_REF_PREFIX)
+    return ""
+
+
+def gist_row_written_by(row: Any) -> str:
+    for ref in _refs(row):
+        if ref.startswith(GIST_WRITTEN_BY_REF_PREFIX):
+            return ref.removeprefix(GIST_WRITTEN_BY_REF_PREFIX)
+    return ""
+
+
+def current_gist(answer_entry_id: str, gist_rows_newest_first: Iterable[Any]) -> tuple[str, Any]:
+    """The pairing rule (spec section 1): ``(state, row)`` for one question.
+
+    Only the NEWEST row of the gist lineage counts. It is ``current`` when it names
+    ``answer_entry_id`` and is a gist; ``retired`` when it names that answer and is a retire row;
+    ``stale`` when it names an older answer (a gist always speaks for the answer next to it);
+    ``missing`` when the lineage is empty. ``row`` is the newest row, or None."""
+    newest = next(iter(gist_rows_newest_first), None)
+    if newest is None or not answer_entry_id:
+        return GIST_STATE_MISSING, newest
+    if gist_row_answer_entry_id(newest) != answer_entry_id:
+        return GIST_STATE_STALE, newest
+    if gist_row_retires(newest):
+        return GIST_STATE_RETIRED, newest
+    return GIST_STATE_CURRENT, newest
+
+
+# `:LivedGistRetire` -- Orion retires or replaces a gist they think is wrong (spec section 2b).
+
+@dataclass(frozen=True)
+class LivedGistRetire:
+    run_id: str
+    question_id: str
+    gist_entry_id: str
+    reason: str = ""
+    replacement: str = ""
+    written_at: Optional[int] = None
+
+
+def lived_gist_retire_merge_lines(
+    *, run_id: str = "<RUN_ID>", question_id: str, gist_entry_id: str,
+) -> list[str]:
+    """The `:LivedGistRetire` MERGE offered next to each current gist, one clause per line."""
+    return [
+        f'MERGE (r:{LABEL_LIVED_GIST_RETIRE} {{run_id: "{run_id}", question_id: "{question_id}"}})',
+        "SET",
+        f'  r.gist_entry_id = "{gist_entry_id}",',
+        '  r.reason = "<why the short version is wrong>",',
+        '  r.replacement = "<a new short version, or empty>",',
+        "  r.written_at = timestamp()",
+    ]
+
+
+def lived_gist_retire_merge_cypher(**kwargs: Any) -> str:
+    return " ".join(line.strip() for line in lived_gist_retire_merge_lines(**kwargs))
+
+
+def lived_gist_retires_for_run_cypher(run_id: str) -> str:
+    rid = _check_run_id(run_id)
+    return (
+        f"MATCH (r:{LABEL_LIVED_GIST_RETIRE}) WHERE r.run_id = '{rid}' "
+        "RETURN r.run_id AS run_id, r.question_id AS question_id, "
+        "r.gist_entry_id AS gist_entry_id, r.reason AS reason, "
+        "r.replacement AS replacement, r.written_at AS written_at "
+        f"ORDER BY r.written_at DESC LIMIT {LIVED_OPEN_QUESTIONS_CAP * 4}"
+    )
+
+
+def read_lived_gist_retires(reader: WorldviewReader, run_id: str) -> list[LivedGistRetire]:
+    """One retire per question this run wrote, newest wins. Never raises."""
+    try:
+        rows = reader.query(lived_gist_retires_for_run_cypher(run_id))
+    except (WorldviewUnavailable, ValueError):
+        return []
+    out: dict[str, LivedGistRetire] = {}
+    for row in rows or []:
+        qid = valid_question_id(row.get("question_id"))
+        gist_id = str(row.get("gist_entry_id") or "").strip()
+        if not qid or not gist_id or qid in out:
+            continue
+        out[qid] = LivedGistRetire(
+            run_id=str(row.get("run_id") or run_id),
+            question_id=qid,
+            gist_entry_id=gist_id,
+            reason=str(row.get("reason") or "").strip(),
+            replacement=str(row.get("replacement") or "").strip(),
+            written_at=_as_int(row.get("written_at")),
+        )
+    return list(out.values())
+
+
 # --- the records ledger ------------------------------------------------------
 #
 # Orientation, not a subject. Code shows Orion where its records are and how

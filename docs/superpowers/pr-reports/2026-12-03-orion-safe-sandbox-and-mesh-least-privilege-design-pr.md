@@ -4,7 +4,7 @@
 
 - Design spec only, no code: `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`.
 - It replaces the "Recommended next patch" section of the safe-autonomy spec (PR #3790) with four swings, folding in about a dozen small tickets.
-- **A. The door becomes a wall.** The governor loses the real Docker socket. The canary switch is deleted. GitHub MCP runs as a binary. The Hub stops running git in Orion's writable sandbox folder. `~/.fcc` becomes read-only. Exec into sql-db is refused and dig reads Postgres over TCP as `orion_readonly`. The record gains turn steps and a turn id per row. Orion reads it with `dig record`. Shadow tripwires notify Juniper.
+- **A. The door becomes a wall.** The governor loses the real Docker socket. The canary switch is deleted. No GitHub MCP port (Juniper is removing the harness MCP servers). The Hub stops running git in Orion's writable sandbox folder. `~/.fcc` becomes read-only. Exec into sql-db is refused and dig reads Postgres over TCP as `orion_readonly`. The record gains turn steps and a turn id per row. Orion reads it with `dig record`. Shadow tripwires notify Juniper.
 - **B. Projects are the sandbox.** One folder and git repository per project, an `orion_project` row, steps as governor turns. `dig project open` refuses while the wall is not up.
 - **C. Hub agent turns move to the governor** through the unified turn. No Orion shell stays next to a real socket.
 - **D. Mesh least privilege.** D1 per-service Postgres roles (own spec). D2 a CI gate that runs the door's own rule over every compose file, with a decided-or-fail registry. D3 an hourly live census on the Hub.

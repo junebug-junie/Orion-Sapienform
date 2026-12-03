@@ -10,6 +10,10 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    producer orion-hub, `summary.lived.gists`) but the governor's own run record says the prompt
    the model received had no block (`harness_turn_trace.run_artifact.lived_block.skew`), or the
    governor did not report at all (an image that predates the report). Fails on any.
+3. The full-answer pick, over the same turns (Orion's review of PR #4348, Q3 and Q10): how many
+   turns the pick was switched off by its own guard (`center_out_of_band`, `center_stale`) or ran
+   with a failed background step (`warm_failed`), and every reason with its count. Fails on any
+   off turn: the pick fails closed, and this is where someone sees that it did.
 
 Exit 0 healthy, 1 unhealthy, 2 the database could not be read.
 Usage: python3 scripts/check_lived_block_health.py [--hours 24] [--database-url URL]
@@ -39,7 +43,8 @@ WHERE concept_id = ANY(:ids) AND produced_by = 'curiosity_self_inquiry'
 ORDER BY concept_id, created_at DESC NULLS LAST, version DESC
 """
 TURNS_SQL = """
-SELECT COALESCE(jsonb_array_length(s.summary->'lived'->'gists'), 0) AS sent_gists, g.lb
+SELECT COALESCE(jsonb_array_length(s.summary->'lived'->'gists'), 0) AS sent_gists, g.lb,
+       s.summary->'lived'->>'reason' AS reason, s.summary->'lived'->>'warm_failed' AS warm_failed
 FROM cockpit_turn_sighting s
 LEFT JOIN LATERAL (
   SELECT h.run_artifact->'lived_block' AS lb FROM harness_turn_trace h
@@ -82,6 +87,22 @@ def tally_turns(rows: Iterable[tuple[int, Any]]) -> dict[str, Any]:
     return out
 
 
+PICK_OFF_REASONS = ("center_out_of_band", "center_stale")
+
+
+def tally_pick(rows: Iterable[tuple[str | None, str | None]]) -> dict[str, Any]:
+    """``rows``: (reason, warm_failed) per turn, from Hub's motor_boot ``summary.lived``."""
+    reasons: dict[str, int] = {}
+    off = warm_failed = 0
+    for reason, failed in rows:
+        key = reason or "-"
+        reasons[key] = reasons.get(key, 0) + 1
+        off += int(reason in PICK_OFF_REASONS)
+        warm_failed += int(bool(failed))
+    return {"reasons": dict(sorted(reasons.items())), "pick_off": off, "warm_failed": warm_failed,
+            "pass": off == 0 and warm_failed == 0}
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--hours", type=int, default=24)
@@ -98,13 +119,16 @@ def main(argv: list[str] | None = None) -> int:
         engine = create_engine(args.database_url)
         with engine.connect() as conn:
             newest = {r["concept_id"]: dict(r) for r in conn.execute(text(NEWEST_SQL), {"ids": ids}).mappings()}
-            turns = [(int(r[0] or 0), r[1]) for r in conn.execute(text(TURNS_SQL), {"hours": args.hours}).all()]
+            rows = conn.execute(text(TURNS_SQL), {"hours": args.hours}).all()
+            turns = [(int(r[0] or 0), r[1]) for r in rows]
+            pick = [(r[2], r[3]) for r in rows]
         engine.dispose()
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": f"database read failed: {type(exc).__name__}"}))
         return 2
-    report = {"gists": count_current(qids, newest), "hours": args.hours, "turns": tally_turns(turns)}
-    report["pass"] = report["gists"]["pass"] and report["turns"]["pass"]
+    report = {"gists": count_current(qids, newest), "hours": args.hours, "turns": tally_turns(turns),
+              "pick": tally_pick(pick)}
+    report["pass"] = report["gists"]["pass"] and report["turns"]["pass"] and report["pick"]["pass"]
     print(json.dumps(report, indent=2))
     return 0 if report["pass"] else 1
 

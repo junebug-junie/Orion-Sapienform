@@ -332,7 +332,7 @@ def test_a_second_process_adopts_the_shared_center_without_rebuilding() -> None:
     a = LivedRelevance(embed=_Embedder(), load_messages=_messages(), redis=redis)
     cands = candidates_from_ctx(_ctx())
     asyncio.run(a._warm(cands))
-    assert a._center is not None and lr.CENTER_REDIS_KEY in redis.store
+    assert a._center is not None and lr.center_redis_key(a._center.signature) in redis.store
     assert lr.CENTER_LOCK_KEY not in redis.store  # the builder released its own lock
 
     loads = []
@@ -378,3 +378,129 @@ def test_a_failed_build_waits_before_trying_again() -> None:
     clock[0] += lr.BUILD_RETRY_AFTER_SEC + 1
     asyncio.run(rel._warm(cands))
     assert loads == [1, 1]
+
+
+@pytest.mark.parametrize("state", ["stale", "retired"])
+def test_an_answer_whose_gist_is_stale_or_retired_never_goes_in_full(state) -> None:
+    """Orion's review of PR #4348, Q7: a stale gist trails a rewritten answer; a retired one Orion
+    withdrew. Neither answer is a candidate, so neither can be inserted in full."""
+    answers = _answers()
+    answers[2]["gist_state"] = state
+    answers[2]["gist"] = ""
+    ctx = _ctx(answers=answers)
+    assert "lived.care" not in [c["question_id"] for c in candidates_from_ctx(ctx)]
+    rel = _ready(_Embedder(message_vec=_toward(2, 0.9)))
+    rel._center.signature = lr._signature(candidates_from_ctx(ctx))
+    out = asyncio.run(rel.pick(ctx))
+    assert out["best"] != "lived.care" and ctx.get("orion_lived_full", {}).get("question_id") != "lived.care"
+
+
+def test_a_missing_gist_keeps_the_answer_eligible_on_its_question_alone() -> None:
+    answers = _answers()
+    answers[2].update(gist="", gist_state="missing")
+    cands = {c["question_id"]: c for c in candidates_from_ctx(_ctx(answers=answers))}
+    assert cands["lived.care"]["_candidate"] == "Question lived.care?"
+
+
+def test_the_turn_trace_shows_band_center_age_runner_up_and_margin() -> None:
+    """Q3 and Q5: the band state and the gap to the runner-up are on every scored turn."""
+    v = [0.0] * DIM
+    v[2], v[3], v[15] = 0.6, 0.4, math.sqrt(1 - 0.36 - 0.16)
+    rel = _ready(_Embedder(message_vec=v), fire_rate=0.04)
+    out = asyncio.run(rel.pick(_ctx()))
+    assert out["reason"] == "chosen" and out["best"] == "lived.care"
+    assert out["runner_up"] == "lived.tend_to_think" and out["margin"] == pytest.approx(0.2, abs=1e-3)
+    assert out["band_ok"] is True and out["fire_rate"] == 0.04 and out["center_age_h"] == 0.0
+
+
+def test_a_center_past_its_ttl_still_scores_for_one_day_then_stops() -> None:
+    """Q10: an old center cannot keep deciding forever while rebuilds fail."""
+    embed = _Embedder(message_vec=_toward(2, 0.9))
+    rel = _ready(embed)
+    now = time.time()
+    rel.wall_clock = lambda: now
+
+    async def go(age):
+        rel._center.built_at = now - age
+        out = await rel.pick(_ctx())
+        if rel._task is not None:
+            rel._task.cancel()
+            rel._task = None
+        return out
+
+    assert asyncio.run(go(lr.CENTER_TTL_SEC + 3600))["reason"] == "chosen"
+    out = asyncio.run(go(lr.CENTER_MAX_AGE_SEC + 60))
+    assert out["reason"] == "center_stale" and out["center_age_h"] >= 24 * 8
+
+
+def test_a_failed_candidate_embed_backs_off_and_says_so_on_the_turn() -> None:
+    """Q10: with vector-host down, a turn does not retry candidate embeds every time."""
+    clock = [1000.0]
+    embed = _Embedder()
+
+    async def down(text, timeout):
+        embed.calls.append(text)
+        raise RuntimeError("down")
+
+    rel = LivedRelevance(embed=down, load_messages=_messages(), wall_clock=lambda: clock[0])
+    cands = candidates_from_ctx(_ctx())
+    asyncio.run(rel._warm(cands))
+    asyncio.run(rel._warm(cands))
+    assert len(embed.calls) == 1 and rel._failed_step == "candidate_embed"
+    out = asyncio.run(_pick_without_waiting(rel, _ctx()))
+    assert out["warm_failed"] == "candidate_embed" and len(embed.calls) == 1
+    clock[0] += lr.BUILD_RETRY_AFTER_SEC + 1
+    rel.embed = embed  # vector-host is back
+    asyncio.run(rel._warm(cands))
+    assert rel._failed_step == "" and rel._center is not None
+
+
+async def _pick_without_waiting(rel, ctx):
+    out = await rel.pick(ctx)
+    if rel._task is not None:
+        await rel._task
+    return out
+
+
+def test_two_candidate_snapshots_keep_two_shared_centers() -> None:
+    """Q11: lanes holding different candidate snapshots write different keys, so neither
+    overwrites the other and a third process with either snapshot adopts without a build."""
+    redis = _FakeRedis()
+    old = candidates_from_ctx(_ctx())
+    answers = _answers()
+    answers[3]["gist"] = "A new gist Orion just wrote."
+    new = candidates_from_ctx(_ctx(answers=answers))
+    a = LivedRelevance(embed=_Embedder(), load_messages=_messages(), redis=redis)
+    b = LivedRelevance(embed=_Embedder(), load_messages=_messages(), redis=redis)
+    asyncio.run(a._warm(old))
+    asyncio.run(b._warm(new))
+    assert a._center.signature != b._center.signature
+    assert lr.center_redis_key(a._center.signature) in redis.store
+    assert lr.center_redis_key(b._center.signature) in redis.store
+    loads = []
+
+    async def counting_loader():
+        loads.append(1)
+        return []
+
+    for cands in (old, new):
+        c = LivedRelevance(embed=_Embedder(), load_messages=counting_loader, redis=redis)
+        asyncio.run(c._warm(cands))
+        assert c._center is not None and c._center.signature == lr._signature(cands)
+    assert loads == []
+
+
+def test_a_cut_full_answer_renders_with_the_cut_header_an_ellipsis_and_its_day() -> None:
+    """Q8: the cut is visible in the prompt, and the line says how old the answer is."""
+    from orion.substrate.relational.adapters.self_definition_ctx import (
+        LIVED_FULL_CUT_HEADER,
+        lived_gist_lines,
+    )
+
+    rel = _ready(_Embedder(message_vec=_toward(2, 0.9)))
+    ctx = _ctx()
+    ctx["orion_lived_answers"][2]["content"] = "This sentence is about care. " * 60
+    asyncio.run(rel.pick(ctx))
+    lines = lived_gist_lines([], ctx["orion_lived_full"])
+    assert lines[0] == f"{LIVED_FULL_CUT_HEADER} (lived / care, answer of 2026-11-29):"
+    assert lines[1].endswith("…")

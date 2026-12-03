@@ -82,3 +82,28 @@ def test_model_windows_use_the_smallest_per_slot_window() -> None:
     assert per["m1"]["over_80pct"] == 0 and per["m1"]["rows"] == 2
     assert per["no trace row"]["window_chars"] == 262144
     assert budget.tally([("m1", 208_000)], {"m1": 262144}, 3000)["m1"]["over_80pct"] == 1
+
+
+def test_fire_rates_report_a_disjoint_forward_window_and_gate_on_it() -> None:
+    """Orion's review of PR #4348, Q2: the newer half is scored against a center built from the
+    older half only, and that number gates the eval with the in-sample one."""
+    cand = [[1.0, 0.0, 0.0, 0.0]]
+    hit, miss = [0.9, 0.1, 0.0, 0.4], [0.0, 0.0, 1.0, 0.0]
+    newer = [hit] * 3 + [miss] * 297
+    older = [miss] * 300
+    mean = ev.mean_vector(newer + older)
+    out = ev.fire_rates(newer + older, cand, mean, 0.3)
+    assert out["n_newer"] == 300 and out["n_older"] == 300
+    assert "oos_forward_older_center_newer_msgs" in out and "oos_backward_newer_center_older_msgs" in out
+    assert out["pass"] == (ev.in_band(out["in_sample_all"]) and ev.in_band(out["oos_forward_older_center_newer_msgs"]))
+    no_older = ev.fire_rates(newer, cand, ev.mean_vector(newer), 0.3)
+    assert no_older["pass"] is False  # no disjoint window: the eval cannot pass
+
+
+def test_margin_report_counts_turns_that_survive_each_margin() -> None:
+    fired = [{"best": "lived.care", "score": 0.41, "margin": 0.12},
+             {"best": "lived.alive", "score": 0.33, "margin": 0.03},
+             {"best": "lived.becoming", "score": 0.31, "margin": 0.01}]
+    out = replay.margin_report(fired)
+    assert out["survive_min_margin"] == {"0.02": 2, "0.05": 1, "0.1": 1}
+    assert out["turns"][0]["best"] == "lived.care" and out["margin_p50"] == 0.03

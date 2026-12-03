@@ -12,12 +12,24 @@ What happens, in order:
 4. Both vectors are centered on the mean of Juniper's newest 600 Hub messages and renormalized
    (`orion/world_pulse_read/resonance_similarity.py`, Mu and Viswanath 2018). Raw bge cosine has
    no low value for unrelated text; centered cosine rests near 0.09 (live probe, 2026-12-02).
-5. The best candidate at or above LIVED_RELEVANCE_MIN_SCORE goes in full. Otherwise none.
+5. The best candidate at or above LIVED_RELEVANCE_MIN_SCORE goes in full. Otherwise none. The
+   trace also names the runner-up and the margin between the two.
+
+Only an answer whose gist is current, or that has no gist yet, can be a candidate. An answer whose
+gist is ``stale`` (the answer was rewritten after its gist) or ``retired`` (Orion withdrew the gist)
+never goes in full: Orion has not yet said what the new version means to them in their own words.
 
 A band check guards the pick. At every center build, and whenever a candidate text changes, the
 share of the 600 build messages that would fire must sit between 1 and 15 percent. Outside that
 band the full-answer pick switches off (gists still render) and every turn's trace says
-`center_out_of_band`.
+`center_out_of_band`. Every human turn past the gate also carries ``band_ok``, ``fire_rate`` and
+``center_age_h``, so the off state shows on the turn itself; scripts/check_lived_block_health.py
+fails on it.
+
+A center older than CENTER_MAX_AGE_SEC is never used: the turn says ``center_stale`` until a
+rebuild lands. A failed background step (candidate embeds or the center build) waits
+BUILD_RETRY_AFTER_SEC before the next try, and the turn trace says which step failed
+(``warm_failed``).
 
 Privacy: message text is embedded and discarded. The 600 message vectors stay in this process.
 Only their mean, a count and the band result go to Redis. Logs and traces hold question ids,
@@ -58,9 +70,14 @@ BUILD_CONCURRENCY = 2
 BUILD_RETRY_AFTER_SEC = 600
 BAND_MIN = 0.01
 BAND_MAX = 0.15
-CENTER_REDIS_KEY = "orion:lived_relevance:center:v1"
-CENTER_LOCK_KEY = "orion:lived_relevance:center:v1:lock"
+# One Redis entry per candidate signature, so two processes holding different candidate snapshots
+# (a gist landed and one lane's reader has not refreshed yet) never overwrite each other's band.
+CENTER_REDIS_KEY_PREFIX = "orion:lived_relevance:center:v2:"
+CENTER_LOCK_KEY = "orion:lived_relevance:build_lock:v2"
 CENTER_TTL_SEC = 7 * 86400
+# A center past its TTL is rebuilt in the background but still used for one more day; after that
+# the pick is off (`center_stale`) until a rebuild lands.
+CENTER_MAX_AGE_SEC = CENTER_TTL_SEC + 86400
 CENTER_LOCK_TTL_SEC = 1800
 FULL_TEXT_CAP = 1200
 CENTER_SQL = (
@@ -86,8 +103,16 @@ def content_hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
 
 
+INELIGIBLE_GIST_STATES = ("stale", "retired")
+
+
+def center_redis_key(signature: str) -> str:
+    return f"{CENTER_REDIS_KEY_PREFIX}{signature}"
+
+
 def candidates_from_ctx(ctx: Dict[str, Any]) -> list[Dict[str, Any]]:
-    """The pinned answers the pick may choose from: never the voice question, never blank."""
+    """The pinned answers the pick may choose from: never the voice question (its note renders
+    whole every turn), never blank, never one whose gist is stale or retired."""
     raw = ctx.get("orion_lived_answers")
     out = []
     for answer in raw if isinstance(raw, list) else []:
@@ -95,6 +120,8 @@ def candidates_from_ctx(ctx: Dict[str, Any]) -> list[Dict[str, Any]]:
             continue
         qid = str(answer.get("question_id") or "").strip()
         if not qid or is_voice_question(qid) or not str(answer.get("content") or "").strip():
+            continue
+        if answer.get("gist_state") in INELIGIBLE_GIST_STATES:
             continue
         text = candidate_text(answer)
         if not text:
@@ -153,6 +180,7 @@ class LivedRelevance:
     _cand: dict[str, list[float]] = field(default_factory=dict)
     _task: Optional[asyncio.Task] = None
     _failed_at: Optional[float] = None
+    _failed_step: str = ""  # "candidate_embed" or "center_build" while a failure is unresolved
 
     # --- the turn ------------------------------------------------------------------------------
 
@@ -173,11 +201,18 @@ class LivedRelevance:
         human, _evidence = human_chat_turn_reason(ctx)
         if not human:
             return {**trace, "reason": "not_human_turn"}
+        if self._failed_step:
+            trace["warm_failed"] = self._failed_step
         state = self._center
+        if state is not None:
+            trace.update(center_age_h=round((self.wall_clock() - state.built_at) / 3600, 1),
+                         band_ok=state.band_ok, fire_rate=state.fire_rate)
         if state is None or self._stale(state):
             self.warm(candidates)
             if state is None:
                 return {**trace, "reason": "center_warming"}
+            if self.wall_clock() - state.built_at > CENTER_MAX_AGE_SEC:
+                return {**trace, "reason": "center_stale"}
         missing = [c for c in candidates if c["_hash"] not in self._cand]
         if missing:
             self.warm(candidates)
@@ -186,7 +221,7 @@ class LivedRelevance:
             self.warm(candidates)
             return {**trace, "reason": "center_warming"}
         if not state.band_ok:
-            return {**trace, "reason": "center_out_of_band", "fire_rate": state.fire_rate}
+            return {**trace, "reason": "center_out_of_band"}
         message = str(ctx.get("user_message") or "").strip()[:MESSAGE_MAX_CHARS]
         if not message:
             return {**trace, "reason": "embed_unavailable"}
@@ -204,8 +239,11 @@ class LivedRelevance:
             self._center, self._cand, self._build_vecs = None, {}, []
             self.warm(candidates)
             return {**trace, "reason": "center_warming"}
-        best, score = self.best(vec, candidates, state.mean)
+        ranked = self.ranked(vec, candidates, state.mean)
+        best, score = ranked[0]
         trace.update(score=round(score, 4), best=best["question_id"])
+        if len(ranked) > 1:
+            trace.update(runner_up=ranked[1][0]["question_id"], margin=round(score - ranked[1][1], 4))
         if score < self.threshold:
             return {**trace, "reason": "below_threshold"}
         content = str(best.get("content") or "").strip()
@@ -221,10 +259,14 @@ class LivedRelevance:
         }
         return {**trace, "reason": "chosen", "full": best["question_id"], "full_cut": full_cut}
 
-    def best(self, vec: Vector, candidates: Sequence[Dict[str, Any]], mean: Vector) -> tuple[Dict[str, Any], float]:
+    def ranked(self, vec: Vector, candidates: Sequence[Dict[str, Any]], mean: Vector) -> list[tuple[Dict[str, Any], float]]:
+        """Every candidate with its centered score, best first."""
         m = center(vec, mean)
         scored = [(c, dot(m, center(self._cand[c["_hash"]], mean))) for c in candidates]
-        return max(scored, key=lambda item: item[1])
+        return sorted(scored, key=lambda item: item[1], reverse=True)
+
+    def best(self, vec: Vector, candidates: Sequence[Dict[str, Any]], mean: Vector) -> tuple[Dict[str, Any], float]:
+        return self.ranked(vec, candidates, mean)[0]
 
     def _stale(self, state: CenterState) -> bool:
         return self.wall_clock() - state.built_at > CENTER_TTL_SEC
@@ -238,22 +280,34 @@ class LivedRelevance:
         self._task = asyncio.get_running_loop().create_task(self._warm(list(candidates)))
         self._task.add_done_callback(_log_task_failure)
 
+    def _backing_off(self) -> bool:
+        return self._failed_at is not None and self.wall_clock() - self._failed_at < BUILD_RETRY_AFTER_SEC
+
+    def _fail(self, step: str) -> None:
+        self._failed_at, self._failed_step = self.wall_clock(), step
+
     async def _warm(self, candidates: list[Dict[str, Any]]) -> None:
+        # One backoff for every step: when vector-host is down, a Juniper turn must not restart
+        # candidate embeds or the 600-message build each time.
+        if self._backing_off():
+            return
         for c in candidates:
             if c["_hash"] not in self._cand:
                 try:
                     self._cand[c["_hash"]] = await self.embed(c["_candidate"], BUILD_EMBED_TIMEOUT_SEC)
                 except Exception as exc:  # noqa: BLE001
-                    logger.info("lived_relevance_candidate_embed_failed question_id=%s err=%s",
-                                c.get("question_id"), type(exc).__name__)
+                    self._fail("candidate_embed")
+                    logger.warning("lived_relevance_candidate_embed_failed question_id=%s err=%s",
+                                   c.get("question_id"), type(exc).__name__)
                     return
         signature = _signature(candidates)
         dim = len(next(iter(self._cand.values()), []))
         # Another process may have built a fresh center for these exact candidates: adopt it.
-        shared = await self._load_shared()
+        shared = await self._load_shared(signature)
         if (shared is not None and not self._stale(shared) and shared.signature == signature
                 and shared.band_ok is not None and len(shared.mean) == dim):
             self._center = shared
+            self._failed_at, self._failed_step = None, ""
             return
         state = self._center
         usable = (state is not None and not self._stale(state) and self._build_vecs
@@ -261,8 +315,6 @@ class LivedRelevance:
         if not usable:
             # A fresh build: none in memory, the one here is stale, or it came from Redis without
             # the 600 vectors the band needs (they never leave the process that embedded them).
-            if self._failed_at is not None and self.wall_clock() - self._failed_at < BUILD_RETRY_AFTER_SEC:
-                return
             built = await self._build(previous=state or shared)
             if built is None:
                 return
@@ -273,6 +325,7 @@ class LivedRelevance:
         state.band_ok = BAND_MIN <= rate <= BAND_MAX
         state.signature = signature
         self._center = state
+        self._failed_at, self._failed_step = None, ""
         await self._store_shared(state)
         if state.band_ok:
             logger.info("lived_relevance_band ok fire_rate=%.4f n=%s", rate, state.n)
@@ -310,12 +363,11 @@ class LivedRelevance:
 
             vecs = [v for v in await asyncio.gather(*(one(m) for m in messages)) if v]
             if len(vecs) < max(1, len(messages) // 2):
-                self._failed_at = self.wall_clock()
+                self._fail("center_build")
                 logger.warning("lived_relevance_center_build_failed messages=%s embedded=%s", len(messages), len(vecs))
                 return None
             mean = await asyncio.to_thread(mean_vector, vecs)
             self._build_vecs = vecs
-            self._failed_at = None
             state = CenterState(mean=mean, model=self.model, n=len(vecs), built_at=self.wall_clock())
             if previous is not None and len(previous.mean) == len(mean):
                 logger.info("lived_relevance_center_rebuilt drift_cos=%.4f n=%s", _cos(previous.mean, mean), len(vecs))
@@ -323,16 +375,16 @@ class LivedRelevance:
                 logger.info("lived_relevance_center_rebuilt drift_cos=- n=%s", len(vecs))
             return state
         except Exception:
-            self._failed_at = self.wall_clock()
+            self._fail("center_build")
             raise
         finally:
             await self._drop_lock(token)
 
-    async def _load_shared(self) -> Optional[CenterState]:
+    async def _load_shared(self, signature: str) -> Optional[CenterState]:
         if self.redis is None:
             return None
         try:
-            return CenterState.from_redis(await self.redis.get(CENTER_REDIS_KEY))
+            return CenterState.from_redis(await self.redis.get(center_redis_key(signature)))
         except Exception:  # noqa: BLE001
             return None
 
@@ -340,7 +392,7 @@ class LivedRelevance:
         if self.redis is None:
             return
         try:
-            await self.redis.set(CENTER_REDIS_KEY, state.to_redis(), ex=CENTER_TTL_SEC)
+            await self.redis.set(center_redis_key(state.signature), state.to_redis(), ex=CENTER_TTL_SEC)
         except Exception:  # noqa: BLE001
             logger.info("lived_relevance_center_store_failed")
 

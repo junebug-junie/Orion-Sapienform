@@ -11,11 +11,17 @@ Two parts. Every output is a count or a score. No message text is printed or sav
      - themed related messages: right answer is top-1 and at or above the threshold on >= 17 of 21
      - related messages that avoid every content word of their question: same, on >= 9 of 14
      - unrelated messages: fire on <= 1 of 20, median best score <= 0.12
-2. Live fire rate (`--part fire`, same inputs). Share of Juniper's newest 300 Hub messages whose best
-   centered score is at or above the threshold, and the same over all 600 (the number the
-   cortex-exec band check computes). Pass: 1 to 15 percent. Both are in-sample: the scored
-   messages also built the center, exactly as in the live band check (the spec's probe held its
-   scored half out).
+2. Live fire rate (`--part fire`, same inputs). Share of Juniper's Hub messages whose best
+   centered score is at or above the threshold. Three numbers:
+     - in-sample, all 600 and the newest 300: the scored messages also built the center, exactly
+       as the live band check computes it.
+     - out-of-sample, forward: a center built from the OLDER 300 only, scoring the NEWER 300. This
+       is what a live turn sees: the center was built before the message arrived.
+     - out-of-sample, backward: a center from the newer 300 scoring the older 300.
+   Only about 620 of her Hub messages exist at all (since 2026-07-24), so there is no disjoint
+   second window of 600; the halves are the disjoint test (Orion's review of PR #4348, Q2).
+   Pass: the in-sample 600 AND the forward out-of-sample rate both in 1 to 15 percent. Either one
+   outside the band blocks the deploy.
 The third part of check 13, the check-hop hit rate, is Hub's eval:
 services/orion-hub/evals/run_lived_gist_check_eval.py (it moved there, next to the producer, after
 Orion's review of PR #4320).
@@ -53,7 +59,7 @@ from app.lived_relevance import (  # noqa: E402
     candidates_from_ctx,
     http_embedder,
 )
-from orion.world_pulse_read.resonance_similarity import center, dot  # noqa: E402
+from orion.world_pulse_read.resonance_similarity import center, dot, mean_vector  # noqa: E402
 
 FIXTURES = HERE / "fixtures" / "lived_relevance_probes.json"
 DEFAULT_DB = os.environ.get("LIVED_EVAL_DATABASE_URL", "postgresql://postgres:postgres@localhost:55432/conjourney")
@@ -189,16 +195,38 @@ async def part_pick_and_fire(args, fx, questions, parts) -> dict[str, Any]:
                             "pass": fired <= 1 and med <= 0.12}
         report["pick"] = res
     if "fire" in parts:
-        newest = rel._build_vecs[:FIRE_WINDOW]
-        cvecs = [center(rel._cand[c["_hash"]], state.mean) for c in cands]
-
-        def rate(vecs):
-            return sum(1 for v in vecs if max(dot(center(v, state.mean), c) for c in cvecs) >= t) / max(1, len(vecs))
-
-        r300, r600 = rate(newest), rate(rel._build_vecs)
-        report["fire"] = {"newest_300": round(r300, 4), "all_600": round(r600, 4),
-                          "pass": 0.01 <= r300 <= 0.15, "band_check_would_be_on": 0.01 <= r600 <= 0.15}
+        report["fire"] = fire_rates(rel._build_vecs, [rel._cand[c["_hash"]] for c in cands], state.mean, t)
     return report
+
+
+def rate(vecs, cand_vecs, mean, threshold: float) -> float:
+    """Share of ``vecs`` whose best centered score against ``cand_vecs`` is >= ``threshold``."""
+    cvecs = [center(c, mean) for c in cand_vecs]
+    fired = sum(1 for v in vecs if max(dot(center(v, mean), c) for c in cvecs) >= threshold)
+    return fired / max(1, len(vecs))
+
+
+def in_band(r: float) -> bool:
+    return 0.01 <= r <= 0.15
+
+
+def fire_rates(vecs_newest_first, cand_vecs, mean_all, threshold: float) -> dict[str, Any]:
+    """In-sample and out-of-sample fire rates (see the module docstring, part 2)."""
+    newer, older = vecs_newest_first[:FIRE_WINDOW], vecs_newest_first[FIRE_WINDOW:]
+    r600 = rate(vecs_newest_first, cand_vecs, mean_all, threshold)
+    out: dict[str, Any] = {
+        "in_sample_all": round(r600, 4), "in_sample_newest_300": round(rate(newer, cand_vecs, mean_all, threshold), 4),
+        "n_newer": len(newer), "n_older": len(older),
+    }
+    forward = backward = None
+    if newer and older:
+        forward = rate(newer, cand_vecs, mean_vector(older), threshold)
+        backward = rate(older, cand_vecs, mean_vector(newer), threshold)
+        out.update(oos_forward_older_center_newer_msgs=round(forward, 4),
+                   oos_backward_newer_center_older_msgs=round(backward, 4))
+    out["band_check_would_be_on"] = in_band(r600)
+    out["pass"] = in_band(r600) and forward is not None and in_band(forward)
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

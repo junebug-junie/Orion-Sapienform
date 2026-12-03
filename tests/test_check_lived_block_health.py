@@ -36,3 +36,15 @@ def test_skew_and_an_unreporting_governor_fail() -> None:
     old_image = health.tally_turns([(7, None)])
     assert old_image["unreported"] == 1 and not old_image["pass"]
     assert health.tally_turns([(0, None)])["pass"]  # nothing sent, nothing to report
+
+
+def test_a_pick_switched_off_by_its_own_guard_fails_the_check() -> None:
+    """PR #4348 review, Q3 and Q10: the fail-closed states are counted, not only logged."""
+    fine = health.tally_pick([("chosen", None), ("not_human_turn", None), ("below_threshold", None)])
+    assert fine["pass"] and fine["reasons"]["chosen"] == 1
+    for reason in ("center_out_of_band", "center_stale"):
+        off = health.tally_pick([("chosen", None), (reason, None)])
+        assert off["pick_off"] == 1 and not off["pass"]
+    failed = health.tally_pick([("center_warming", "candidate_embed")])
+    assert failed["warm_failed"] == 1 and not failed["pass"]
+    assert health.tally_pick([(None, None)])["reasons"] == {"-": 1}

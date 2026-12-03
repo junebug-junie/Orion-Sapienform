@@ -205,9 +205,12 @@ def lived_trace_for_ctx(ctx: Dict[str, Any], full: LivedFullAnswerV1 | None) -> 
 
 def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
     """One line per turn: ``lived_answers_turn corr= hydrated= gists= gist_missing= full= score=
-    best= embed_ms= threshold= reason=``. Question ids, counts and scores only, never text."""
+    best= margin= embed_ms= threshold= fire_rate= center_age_h= warm_failed= reason=``. Question
+    ids, counts and scores only, never text. WARNING when the lane or the pick is off for a reason
+    someone has to fix (no lane, a failed read, the band check, a stale center)."""
     reason = str(lived.get("reason") or "")
-    log = logger.warning if reason in ("lane_absent", "read_failed") else logger.info
+    off = ("lane_absent", "read_failed", "center_out_of_band", "center_stale")
+    log = logger.warning if reason in off or lived.get("warm_failed") else logger.info
 
     def _num(key: str) -> str:
         value = lived.get(key)
@@ -215,7 +218,8 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
 
     log(
         "lived_answers_turn corr=%s hydrated=%s gists=%d gist_missing=%s gist_stale=%s gist_retired=%s "
-        "full=%s full_cut=%s score=%s best=%s embed_ms=%s threshold=%s reason=%s",
+        "full=%s full_cut=%s score=%s best=%s margin=%s embed_ms=%s threshold=%s fire_rate=%s "
+        "center_age_h=%s warm_failed=%s reason=%s",
         correlation_id,
         lived.get("hydrated", 0),
         len(lived.get("gists") or []),
@@ -226,8 +230,12 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
         str(bool(lived.get("full_cut"))).lower(),
         _num("score"),
         lived.get("best") or "-",
+        _num("margin"),
         lived.get("message_embed_ms") if lived.get("message_embed_ms") is not None else "-",
         _num("threshold"),
+        _num("fire_rate"),
+        lived.get("center_age_h") if lived.get("center_age_h") is not None else "-",
+        lived.get("warm_failed") or "-",
         reason or "-",
     )
 

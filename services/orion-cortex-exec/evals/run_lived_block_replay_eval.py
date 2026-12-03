@@ -120,6 +120,23 @@ def build_request(arm_prompt: str, message: str, *, corr: str):
     )
 
 
+MARGIN_STEPS = (0.02, 0.05, 0.10)
+
+
+def margin_report(fired: Sequence[dict]) -> dict[str, Any]:
+    """For the turns at or above the threshold: each one's score, winner and runner-up gap, and how
+    many would survive a minimum-margin rule (Orion's review of PR #4348, Q5). Numbers and
+    question ids only."""
+    margins = [x["margin"] for x in fired if x.get("margin") is not None]
+    return {
+        "turns": [{"best": x["best"], "score": round(x["score"], 4),
+                   "margin": round(x["margin"], 4) if x.get("margin") is not None else None}
+                  for x in sorted(fired, key=lambda x: -x["score"])],
+        "margin_p50": round(statistics.median(margins), 4) if margins else None,
+        "survive_min_margin": {str(m): sum(1 for v in margins if v >= m) for m in MARGIN_STEPS},
+    }
+
+
 def _pct(values: list[int]) -> dict:
     return {"p50": int(statistics.median(values)), "max": max(values)} if values else {}
 
@@ -150,8 +167,9 @@ async def dry_run(args) -> dict[str, Any]:
     t = LIVED_RELEVANCE_MIN_SCORE
     for turn in turns:
         vec = await embed(turn["message"][:3000], 15.0)
-        best, score = rel.best(vec, cands, state.mean)
-        turn["best"], turn["score"] = best["question_id"], score
+        ranked = rel.ranked(vec, cands, state.mean)
+        turn["best"], turn["score"] = ranked[0][0]["question_id"], ranked[0][1]
+        turn["margin"] = ranked[0][1] - ranked[1][1] if len(ranked) > 1 else None
     above = sorted((x for x in turns if x["score"] >= t), key=lambda x: -x["score"])[:N_PER_SET]
     below = [x for x in turns if x["score"] < t][:N_PER_SET]
     gist_items = [{"question_id": q, "gist": g} for q, g in gists.items()]
@@ -178,6 +196,7 @@ async def dry_run(args) -> dict[str, Any]:
         "days": args.days, "juniper_turns_with_motor_prompt": len(turns),
         "at_or_above_threshold": sum(1 for x in turns if x["score"] >= t),
         "picked_set": len(above), "below_set": len(below), "full_answer_inserted": full_added,
+        "picked_margins": margin_report([x for x in turns if x["score"] >= t]),
         "min_possible_sign_test_p": round(sign_test_p([1.0] * len(above)), 4),
         "old_lived_lines_stripped_per_turn": _pct(stripped),
         "who_you_are_anchor_found": f"{anchors}/{len(above) + len(below)}",

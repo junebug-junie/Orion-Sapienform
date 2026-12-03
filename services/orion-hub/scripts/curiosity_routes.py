@@ -39,6 +39,14 @@ answer a run's reach-out from the story itself with an EXPLICIT reply link
 (`client_meta.in_reply_to`, not the time-adjacency heuristic chat replies
 use), gated on a confirmed `sent` outreach decision for that exact run.
 
+`POST /api/self-inquiry/backfill-gist` runs one question of the one-time lived-gist
+backfill (scripts/backfill_lived_gists.py): Orion writes and checks the gist with the
+live hops; Hub publishes the row. Nothing here writes text of its own.
+`POST /api/self-inquiry/gist-check-eval` runs the check-hop eval
+(evals/run_lived_gist_check_eval.py): one check hop on a fixed answer/gist pair, or the gist
+hop then the check hop on Orion's own answer to a pinned question. It publishes no gist row
+and returns outcomes only (409 busy, 503 failed).
+
 `POST /api/urgent` is the "Run urgent" button: it publishes an urgent request
 on the bus (the hardware watcher's path too) and writes nothing itself;
 `GET /api/urgent` lists the incidents `start_urgent` recorded.
@@ -57,6 +65,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import re
 from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 from uuid import UUID
@@ -700,6 +709,71 @@ async def curiosity_self_inquiry_run_now() -> JSONResponse:
         },
         headers=_NO_CACHE,
     )
+
+
+_BACKFILL_DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+@router.post("/api/self-inquiry/backfill-gist")
+async def curiosity_self_inquiry_backfill_gist(body: dict[str, Any]) -> JSONResponse:
+    """One question of the one-time lived-gist backfill (scripts/backfill_lived_gists.py drives
+    it, one call per question). Runs the live gist and check hops inside Hub's loop. Body:
+    ``{"question_id": "lived.care", "day": "2026-12-03", "dry_run": true}``. 409 when
+    HUB_CURIOSITY_SELF_GIST_ENABLED is off: nothing is generated or written."""
+    try:
+        from . import main as hub_main
+
+        loop = getattr(hub_main, "curiosity_investigation", None)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("curiosity_backfill_gist_import_failed err=%s", exc)
+        loop = None
+    if loop is None:
+        return JSONResponse(content={"ok": False, "reason": "loop_not_running"}, status_code=503, headers=_NO_CACHE)
+    question_id = str((body or {}).get("question_id") or "").strip()
+    day = str((body or {}).get("day") or "").strip()
+    if not question_id or not _BACKFILL_DAY_RE.match(day):
+        return JSONResponse(content={"ok": False, "reason": "bad_request"}, status_code=400, headers=_NO_CACHE)
+    dry_run = (body or {}).get("dry_run", True) is not False
+    result = await loop.backfill_lived_gist(question_id, day=day, dry_run=dry_run)
+    level = logging.WARNING if result.get("outcome") in ("publish_failed", "store_unavailable", "failed") else logging.INFO
+    logger.log(level, "curiosity_backfill_gist %s", " ".join(f"{k}={v}" for k, v in result.items()))
+    status = 409 if result.get("outcome") == "gist_disabled" else 200
+    return JSONResponse(content={"ok": status == 200, **result}, status_code=status, headers=_NO_CACHE)
+
+
+_GIST_EVAL_ANSWER_MAX = 4000
+_GIST_EVAL_GIST_MAX = 400
+
+
+@router.post("/api/self-inquiry/gist-check-eval")
+async def curiosity_self_inquiry_gist_check_eval(body: dict[str, Any]) -> JSONResponse:
+    """The check-hop eval. Body ``{"answer": ..., "gist": ...}`` (a fixed pair) or
+    ``{"question_id": "lived.care"}`` (Orion's own current answer: gist hop, then check hop).
+    Publishes no gist row; returns outcomes only. 409 while a curiosity run holds the lock, 503
+    when a hop failed or returned nothing, 400 on a bad body. Runs with the gist flag off too."""
+    try:
+        from . import main as hub_main
+
+        loop = getattr(hub_main, "curiosity_investigation", None)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("curiosity_gist_check_eval_import_failed err=%s", exc)
+        loop = None
+    if loop is None:
+        return JSONResponse(content={"ok": False, "reason": "loop_not_running"}, status_code=503, headers=_NO_CACHE)
+    answer = str((body or {}).get("answer") or "").strip()
+    gist = str((body or {}).get("gist") or "").strip()
+    question_id = str((body or {}).get("question_id") or "").strip()
+    pair_ok = bool(answer and gist and len(answer) <= _GIST_EVAL_ANSWER_MAX and len(gist) <= _GIST_EVAL_GIST_MAX)
+    if question_id and not (answer or gist):
+        result = await loop.gist_check_eval(question_id=question_id)
+    elif pair_ok and not question_id:
+        result = await loop.gist_check_eval(answer=answer, gist=gist)
+    else:
+        return JSONResponse(content={"ok": False, "reason": "bad_request"}, status_code=400, headers=_NO_CACHE)
+    logger.info("curiosity_gist_check_eval %s", " ".join(f"{k}={v}" for k, v in result.items()))
+    # Only a real verdict is a 200: busy and failed must never be counted as "Orion said no".
+    status = {"busy": 409, "failed": 503, "store_unavailable": 503}.get(str(result.get("outcome")), 200)
+    return JSONResponse(content={"ok": status == 200, **result}, status_code=status, headers=_NO_CACHE)
 
 
 _URGENT_QUESTION_LIMIT = 2000

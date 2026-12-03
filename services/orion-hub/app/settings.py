@@ -1459,6 +1459,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_NAMING_DAILY_CAP: int = Field(
         default=1, alias="HUB_CURIOSITY_SELF_NAMING_DAILY_CAP"
     )
+    # Lived gists (docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md):
+    # after a pinned lived answer, Orion writes a short version and checks it. Off stops every gist
+    # writer (own hop, catch-up, retire replacement, backfill script); a retire still hides a gist.
+    HUB_CURIOSITY_SELF_GIST_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_SELF_GIST_ENABLED"
+    )
     # Where Orion's own repository is mounted INSIDE the FCC sandbox (the
     # harness governor's compose mounts it read-only at /repo). Rendered into
     # the self-inquiry prompt only; Hub never reads it.

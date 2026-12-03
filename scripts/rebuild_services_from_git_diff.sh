@@ -582,6 +582,47 @@ check_blind_gate() {
     rebuild_log "BLIND_GATE $line"
 }
 
+# The gh shim (Orion's review of PR #4366, round 2, Q4). Hub and harness-governor run the host's
+# ~/.local/bin/gh through a read-only single-file bind mount. Before this step, a merge that changed
+# scripts/gh_shim.sh or scripts/github_app_bot.py waited for a person to run scripts/install_gh_shim.sh; the
+# next Claude Code session only printed one drift line. Now each deploy run runs install_gh_shim.sh --check,
+# and on drift a plain install (refused unless this is the primary checkout on main; it writes in place, so
+# the containers see the new bytes, and appends a line to ~/.orion/gh_shim_installs.log). It compares with
+# the commit this run deployed, so main wins: an emergency --force-from-here copy is replaced at the next
+# deploy run (logged as GH_SHIM installed). A host with no shim (no gh.real) is skipped, unless Hub or
+# harness-governor runs on it: they need the shim, so that is a failure. Never fails the run. Kill switch:
+# ORION_POST_PULL_GH_SHIM=0.
+sync_gh_shim() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line out rc inst="$REPO_ROOT/scripts/install_gh_shim.sh" bin="${ORION_GH_SHIM_BIN:-$HOME/.local/bin}"
+    if [ "${ORION_POST_PULL_GH_SHIM:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_GH_SHIM=0)"
+    elif [ ! -f "$inst" ]; then
+        line="failed reason=helper_missing"
+    elif [ ! -e "$bin/gh.real" ]; then
+        if docker ps --format '{{.Names}}' 2>/dev/null | grep -qE -- '-(hub|harness-governor)$'; then
+            line="failed reason=no_gh_real_but_hub_or_governor_runs_here"
+        else
+            line="skipped reason=no_shim_on_this_host"
+        fi
+    else
+        rc=0
+        ORION_GH_SHIM_EXPECT_REF="$ORION_DEPLOY_PINNED_HEAD" sh "$inst" --check </dev/null >/dev/null 2>&1 || rc=$?
+        if [ "$rc" = "0" ]; then
+            line="ok"
+        elif [ "$rc" != "1" ]; then
+            line="failed reason=check_exit_$rc"   # 2: could not read the deployed commit's shim
+        elif out=$(sh "$inst" </dev/null 2>&1); then
+            line="installed $(printf '%s\n' "$out" | grep -o 'orion-gh-shim: [0-9]*' | tail -n 1 | sed 's/.*: /marker=/')"
+        else
+            line="failed reason=install_failed err=$(printf '%s\n' "$out" | awk 'NF' | tail -n 1 | cut -c1-200)"
+        fi
+    fi
+    echo "rebuild_services_from_git_diff.sh: GH_SHIM $line"
+    rebuild_log "GH_SHIM $line"
+}
+
 sync_fcc_sandbox() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
     local line helper="$REPO_ROOT/scripts/sync_fcc_sandbox_after_deploy.sh"
@@ -628,6 +669,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
     fi
     sync_readonly_view
     check_blind_gate
+    sync_gh_shim
     record_deploy_state
     export_consult_source
     sync_fcc_sandbox ok
@@ -1059,6 +1101,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     echo "rebuild_services_from_git_diff.sh: failures:$FAILED" >&2
     sync_readonly_view
     check_blind_gate
+    sync_gh_shim
     record_deploy_state
     # Some stack did not deploy; the operator finishes it with --services, and
     # that run's success refreshes the sandbox.
@@ -1068,6 +1111,7 @@ fi
 
 sync_readonly_view
 check_blind_gate
+sync_gh_shim
 record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok

@@ -289,8 +289,8 @@ def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
     assert chk.returncode == 0 and "installed:   # orion-gh-shim:" in chk.stdout
 
 
-def _git(cwd, *args):
-    env = {"PATH": os.environ["PATH"], "HOME": str(cwd), "GIT_CONFIG_NOSYSTEM": "1",
+def _git(cwd, *args, home):
+    env = {"PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
     subprocess.run(["git", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
                    cwd=cwd, env=env, check=True, capture_output=True, text=True)
@@ -302,7 +302,7 @@ def test_plain_install_runs_only_from_the_primary_checkout_on_main(tmp_path):
     repo = tmp_path / "repo"; (repo / "scripts").mkdir(parents=True)
     for name in ("install_gh_shim.sh", "gh_shim.sh", "github_app_bot.py"):
         (repo / "scripts" / name).write_bytes((ROOT / "scripts" / name).read_bytes())
-    _git(repo, "init", "-q", "-b", "main"); _git(repo, "add", "-A"); _git(repo, "commit", "-q", "-m", "init")
+    _git(repo, "init", "-q", "-b", "main", home=tmp_path); _git(repo, "add", "-A", home=tmp_path); _git(repo, "commit", "-q", "-m", "init", home=tmp_path)
     binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"
     (binp / "gh.real").write_text("real"); (binp / "gh").write_text("#!/bin/sh\nold shim\n")
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app),
@@ -312,20 +312,21 @@ def test_plain_install_runs_only_from_the_primary_checkout_on_main(tmp_path):
         return subprocess.run(["sh", str(checkout / "scripts" / "install_gh_shim.sh")], env=env, capture_output=True, text=True)
 
     # The primary checkout on another branch: refused, and nothing is written.
-    _git(repo, "switch", "-q", "-c", "feature")
+    _git(repo, "switch", "-q", "-c", "feature", home=tmp_path)
     r = install(repo)
     assert r.returncode == 1 and "refused" in r.stderr and "on feature" in r.stderr, r.stderr
     assert (binp / "gh").read_text() == "#!/bin/sh\nold shim\n" and not app.exists()
     # A linked worktree on main: refused (an old worktree must never downgrade the live shim).
-    wt = tmp_path / "wt"; _git(repo, "worktree", "add", "-q", str(wt), "main")
+    wt = tmp_path / "wt"; _git(repo, "worktree", "add", "-q", str(wt), "main", home=tmp_path)
     r = install(wt)
-    assert r.returncode == 1 and "refused" in r.stderr, r.stderr
+    assert r.returncode == 1 and "refused" in r.stderr and "on main" in r.stderr, r.stderr   # the worktree check, not the branch check
     assert (binp / "gh").read_text() == "#!/bin/sh\nold shim\n" and not app.exists()
     # The primary checkout on main: installed.
-    _git(repo, "worktree", "remove", str(wt)); _git(repo, "switch", "-q", "main")
+    _git(repo, "worktree", "remove", str(wt), home=tmp_path); _git(repo, "switch", "-q", "main", home=tmp_path)
     r = install(repo)
     assert r.returncode == 0 and "installed" in r.stdout, r.stderr
     assert (binp / "gh").read_bytes() == (ROOT / "scripts" / "gh_shim.sh").read_bytes()
+    assert (app / "github_app_bot.py").read_bytes() == (ROOT / "scripts" / "github_app_bot.py").read_bytes()
 
 
 def test_token_cache_is_per_repo(tmp_path, monkeypatch):

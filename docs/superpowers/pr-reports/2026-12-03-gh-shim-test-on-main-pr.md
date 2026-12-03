@@ -23,6 +23,7 @@ Tests only.
 
 ## Files changed
 
+- `.github/workflows/session-threads-tests.yml`: fetch origin/main so the gh shim `--check` test runs on PRs instead of skipping.
 - `tests/test_gh_shim.py`: drop the location-dependent assertion; add the self-contained branch/worktree test.
 - `docs/superpowers/pr-reports/2026-12-03-gh-shim-test-on-main-pr.md`: this report.
 
@@ -72,7 +73,18 @@ Not applicable: no runtime code changed.
 
 ## Review findings fixed
 
-- (filled after the code-review subagent runs)
+Code review ran in a subagent on f410d3d0b. No material findings. It confirmed by its own mutation that the new test catches the worktree half of the guard on its own.
+
+- Finding (minor): the linked-worktree refusal checked only "refused", so it could not tell which half of the guard fired.
+  - Fix: also require "on main" in the error, which only the worktree check can produce there.
+  - Evidence: tests/test_gh_shim.py, 92 passed on the branch and on the simulated-main clone.
+- Finding (minor, existed before this PR): `test_check_compares_with_origin_main_not_this_checkout` skipped on every pull_request run, because that checkout has no origin/main ref.
+  - Fix: one shallow `git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main` step after checkout in the session-threads job.
+  - Evidence: this PR's session-threads run should show that test passed, not skipped (UNVERIFIED until CI reports).
+- Finding (nit): the "installs" case did not check the token script copy.
+  - Fix: assert app/github_app_bot.py matches scripts/github_app_bot.py.
+- Finding (nit): `_git` set HOME to the repo dir, unlike the installer.
+  - Fix: `_git` takes `home=`, and the test passes tmp_path to both.
 
 ## Restart required
 
@@ -89,4 +101,4 @@ No restart required.
 
 ## PR link
 
-(added after the PR opens)
+https://github.com/junebug-junie/Orion-Sapienform/pull/4366

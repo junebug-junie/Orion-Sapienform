@@ -102,6 +102,10 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
+      # A pull_request checkout has no origin/main ref, so tests/test_gh_shim.py's --check test (which reads
+      # origin/main:scripts/...) skipped on every PR. One shallow fetch gives it the ref.
+      - name: Fetch origin/main for the gh shim --check test
+        run: git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"

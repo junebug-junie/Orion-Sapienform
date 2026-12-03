@@ -18,6 +18,10 @@ on:
       - "orion/substrate/relational/adapters/self_definition_ctx.py"
       - "orion/evals/self_sense.py"
       - "orion/harness/prefix.py"
+      - "orion/hub/cockpit_emit.py"
+      - "orion/hub/turn_orchestrator.py"
+      - "orion/hub/tests/test_cockpit_motor_boot_voice_note.py"
+      - "orion/substrate/tests/test_felt_state_voice_note_lane.py"
       - "orion/schemas/context_provenance.py"
       - "services/orion-cortex-exec/app/grounding_capsule.py"
       - "services/orion-cortex-exec/app/settings.py"
@@ -78,6 +82,8 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r services/orion-cortex-exec/requirements.txt
           python -m pip install -r requirements-dev.txt
+      - name: Voice-note lane (stale marker) and the motor_boot trace field
+        run: PYTHONPATH=${{ github.workspace }} python -m pytest -q -p no:cacheprovider orion/substrate/tests/test_felt_state_voice_note_lane.py orion/hub/tests/test_cockpit_motor_boot_voice_note.py
       - name: Real-path render, flag, lane, cut; lived lines still render (#4138)
         working-directory: services/orion-cortex-exec
         run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-exec:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_voice_note_render.py tests/test_lived_answers_reach_motor_prompt.py tests/test_core_page_grounding.py

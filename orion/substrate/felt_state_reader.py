@@ -443,13 +443,16 @@ class SubstrateFeltStateReader:
                         else:
                             self._mark_stale(ctx, lane)
                         continue
-                self._stale.pop(lane.ctx_key, None)
+                # The remembered stale age is cleared only after a read SUCCEEDS: a failed read
+                # (the except below) keeps it, so "could not read" never shows as "no note".
                 result = self._fetch_lane(lane)
                 if result is None:
+                    self._stale.pop(lane.ctx_key, None)
                     self._remember_miss(lane)
                     continue
                 payload, ts = result
                 if ts is None:
+                    self._stale.pop(lane.ctx_key, None)
                     self._remember_miss(lane)
                     continue
                 if ts.tzinfo is None:
@@ -461,10 +464,12 @@ class SubstrateFeltStateReader:
                         self._mark_stale(ctx, lane)
                     self._remember_miss(lane)
                     continue
+                self._stale.pop(lane.ctx_key, None)
                 ctx[lane.ctx_key] = payload
                 self._cache[lane.ctx_key] = (payload, time.monotonic())
             except Exception:
                 logger.debug("felt-state lane hydrate failed: %s", lane.ctx_key, exc_info=True)
+                self._mark_stale(ctx, lane)
                 # A failing query is a miss too: without this an unreachable DB
                 # is re-tried on every turn for lanes that opted into the TTL.
                 self._remember_miss(lane)

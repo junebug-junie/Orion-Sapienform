@@ -8,7 +8,7 @@ Stacked on #4325 (Patch 2) -> #4319 (Patch 1) -> #4315 (Patch 0). Spec:
 - Juniper's pinned question `lived.voice` is seeded here, in the same change as its renderer (spec rev 5). So Orion is never asked it before the answer can reach a prompt. `test_voice_seeded_with_its_renderer` replaces Patch 0's guard `test_voice_not_seeded_before_its_renderer`.
 - A new felt-state lane, `orion_voice_note`, reads Orion's newest `self:lived:lived.voice` row (written by a self-inquiry run, at most 30 days old, 5-minute cache).
 - cortex-exec puts the note on the grounding capsule as a `CorePageV1`, under `VOICE_NOTE_RENDER_ENABLED` (default true).
-- `orion/harness/prefix.py` renders it in WHO YOU ARE right after page:origin: "How I choose to sound, in my own words (voice note v<N>, written <date>):", cut at 500 characters on a sentence boundary. It renders exactly once, and never as a "(lived / voice" line.
+- `orion/harness/prefix.py` renders it in WHO YOU ARE right after page:origin: "How I choose to sound, in my own words (voice note v<N>, written <date>):", cut at 500 characters by `fit_to_budget` (at a sentence end when one falls in the second half of the budget, else at a word boundary with "…"). It renders exactly once, and never as a "(lived / voice" line.
 - A missing or stale note is visible, never silent. The capsule records `voice_note` = `v<N>`, `absent`, `stale:<days>d`, or `off`. Hub's `motor_boot` sighting copies it, and the cortex-exec log line `unified_grounding_capsule_ready` prints it.
 - `VOICE_HEADER_RE` lives beside the header, so the measurement (Patch 4) matches the exact form.
 
@@ -101,13 +101,18 @@ Not run. No deploy. The live path is UNVERIFIED until cortex-exec and Hub are de
 
 ## Review findings fixed
 
-See the review section added after the code review below.
+See "Code review" at the end of this report.
 
 ## Restart required
 
 ```text
-After merge (agent does the deploy, after telling Juniper): orion-cortex-exec and orion-hub, from the
-clean primary main checkout, together with Patch 2. The seed upserts on Hub start.
+After merge (agent does the deploy, after telling Juniper), from the clean primary main checkout,
+together with Patch 2, ALL of:
+  orion-cortex-exec (+ orion-cortex-orch, coupled by the rebuild script)  the capsule
+  orion-harness-governor  builds the real motor prompt from orion/harness (baked into its image)
+  orion-hub               builds the motor_boot sighting with the same prompt function; seeds lived.voice
+Deploying Hub without the governor would put the header in the sighting but not in the real prompt,
+and Patch 4 would credit replies to a note the model never saw.
 ```
 
 ## Risks / concerns
@@ -120,3 +125,20 @@ clean primary main checkout, together with Patch 2. The seed upserts on Hub star
 ## PR link
 
 This PR.
+
+## Code review (subagent, `git diff origin/feat/voice-mirror-readout...origin/feat/voice-mirror-note`)
+
+- Finding (deploy blocker): the deploy list left out `orion-harness-governor`, which builds the real motor prompt from `orion/harness`. Hub alone would put the header in the sighting but not in the real prompt.
+  - Fix: "Restart required" and the spec's live-proof line name cortex-exec (+ cortex-orch), harness-governor, and Hub, deployed together.
+- Finding: with the flag off, other steps still hydrate the lane, and the prompt listed `orion_voice_note` under CONTEXT PROVENANCE without carrying it. The same was true for core pages under `ORION_CORE_PAGES_ENABLED=false`.
+  - Fix: `build_grounding_capsule` drops the keys of a page whose flag is off from the capsule's provenance; ctx is unchanged.
+  - Evidence: `test_flag_off_renders_no_note_and_claims_no_note_in_provenance`, `test_core_pages_flag_off_claims_no_page_in_provenance`. The hydrate test is renamed to say it covers `hydrate_core_pages` only.
+- Finding: CI never ran the lane test or the motor_boot trace test.
+  - Fix: both added to the cortex-exec job; `orion/hub/cockpit_emit.py` and `turn_orchestrator.py` added to the path filter.
+- Finding: a failed DB read after a stale note showed as `absent` for 5 minutes.
+  - Fix: the stale age is cleared only after a read succeeds; a failed read marks it.
+  - Evidence: `test_a_failed_read_after_a_stale_note_stays_stale_not_absent`, `test_a_fresh_row_after_a_stale_one_clears_the_marker`.
+- Nits fixed: the cut wording now says what `fit_to_budget` does (a sentence end, else a word plus "…"), with a no-sentence-end test; the stale marker is plumbing, not a "retrieved memory"; a comment says `v<N>` means "on the capsule"; two dangling references fixed; the real-path test checks the header is the line right after the origin text; a PEP 8 blank line.
+- Checked, no change: the note cannot render twice or as a lived line; all 306 live `self:lived:%` rows have `produced_by = curiosity_self_inquiry`, so the lane filter matches; there is no `lived.voice` row yet, so the live status is `absent` until the first run.
+
+Re-run after fixes: orion suites 1693 passed, 29 skipped; cortex-exec voice/core-page/lived files 44 passed.

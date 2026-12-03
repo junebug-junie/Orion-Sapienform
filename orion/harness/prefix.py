@@ -140,7 +140,7 @@ def _relationship_policy_lines(bullets: list[str]) -> list[str]:
 
 
 def _voice_note_lines(capsule: GroundingCapsuleV1) -> list[str]:
-    """Orion's voice note (voice mirror), cut at VOICE_NOTE_RENDER_CHARS on a sentence boundary."""
+    """Orion's voice note (voice mirror), cut at VOICE_NOTE_RENDER_CHARS by fit_to_budget (sentence end, else word + "…")."""
     from orion.personality.voice_mirror import VOICE_NOTE_CONCEPT_ID, VOICE_NOTE_RENDER_CHARS, voice_note_header
     from orion.text_fit import fit_to_budget
 

@@ -37,8 +37,9 @@ SYNTHETIC_MODEL = "<synthetic>"
 # The voice note in the chat prompt (spec section 3, "Rendering"). The felt-state lane
 # ``orion_voice_note`` reads the newest self:lived:lived.voice row (30 days); cortex-exec puts it on
 # the capsule as a CorePageV1; orion/harness/prefix.py renders it after page:origin, cut at
-# VOICE_NOTE_RENDER_CHARS on a sentence boundary. The header carries the version as an integer
-# between "v" and a comma so the measurement matches it exactly (voice_verdicts.VOICE_HEADER_RE).
+# VOICE_NOTE_RENDER_CHARS by orion.text_fit.fit_to_budget (a sentence end when one falls in the
+# second half of the budget, else a word boundary plus "…"). The header carries the version as an
+# integer between "v" and a comma so the measurement matches it exactly (VOICE_HEADER_RE below).
 VOICE_NOTE_CTX_KEY = "orion_voice_note"
 VOICE_NOTE_CONCEPT_ID = "self:lived:lived.voice"
 VOICE_NOTE_RENDER_CHARS = 500

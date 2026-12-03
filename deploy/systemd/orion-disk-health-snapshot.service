@@ -1,0 +1,12 @@
+# athena (and any node whose cortex-exec answers skills.storage.disk_health_snapshot.v1).
+# Runs smartctl/nvme as root on the host so cortex-exec needs no privileged mode (safe-sandbox spec D4).
+# Install: see services/orion-cortex-exec/README.md "Disk health snapshot".
+[Unit]
+Description=Orion: disk health snapshot (smartctl/nvme) for cortex-exec's storage skill
+RequiresMountsFor=/mnt/scripts /mnt/telemetry
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /mnt/scripts/Orion-Sapienform/scripts/ops/orion_disk_health_snapshot.py --outdir /mnt/telemetry/disk_health
+TimeoutStartSec=5min
+Nice=10

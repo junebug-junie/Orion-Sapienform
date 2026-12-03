@@ -60,9 +60,11 @@ services:
       # `_resolve_repo_root()` and any script-relative paths resolve identically inside and outside the
       # container. Override ORION_HOST_REPO_ROOT if this node's checkout lives elsewhere.
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:ro
-
-    # Block-device access for skills.storage.disk_health_snapshot.v1 (smartctl/nvme need host nodes).
-    privileged: true
+      # Host disk health snapshot, READ-ONLY, for skills.storage.disk_health_snapshot.v1. The host runs
+      # smartctl/nvme on a timer (deploy/systemd/orion-disk-health-snapshot.timer) and writes here, so this
+      # container needs no privileged mode (safe-sandbox spec D4, 2026-12-03; it was privileged only for
+      # that skill's block-device access).
+      - ${ORION_HOST_DISK_HEALTH_DIR:-/mnt/telemetry/disk_health}:/hostfs/disk_health:ro
     # Expose GPU devices + driver libs into the container for nvidia-smi / NVML (requires nvidia-container-toolkit).
     gpus: all
 
@@ -126,8 +128,7 @@ services:
       # Must match ORION_CONTAINER_TAILSCALE_BIN (volume mount target above).
       ORION_ACTIONS_TAILSCALE_PATH: ${ORION_ACTIONS_TAILSCALE_PATH:-/usr/bin/tailscale}
       ORION_ACTIONS_NVIDIA_SMI_PATH: ${ORION_ACTIONS_NVIDIA_SMI_PATH:-/usr/bin/nvidia-smi}
-      ORION_ACTIONS_SMARTCTL_PATH: ${ORION_ACTIONS_SMARTCTL_PATH:-/usr/sbin/smartctl}
-      ORION_ACTIONS_NVME_PATH: ${ORION_ACTIONS_NVME_PATH:-/usr/sbin/nvme}
+      DISK_HEALTH_SNAPSHOT_DIR: /hostfs/disk_health
       ORION_ACTIONS_GITHUB_API_URL: ${ORION_ACTIONS_GITHUB_API_URL:-https://api.github.com}
       GITHUB_TOKEN: ${GITHUB_TOKEN:-}
       ORION_ACTIONS_GITHUB_OWNER: ${ORION_ACTIONS_GITHUB_OWNER:-}

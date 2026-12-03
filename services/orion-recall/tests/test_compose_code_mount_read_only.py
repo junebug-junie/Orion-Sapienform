@@ -7,6 +7,7 @@ file and runs the door's own rule, `host_reach()`, on them, so it checks the rul
 """
 from __future__ import annotations
 
+import functools
 import importlib.util
 import json
 import os
@@ -21,6 +22,7 @@ import yaml
 SERVICE_DIR = Path(__file__).resolve().parents[1]
 COMPOSE_PATH = SERVICE_DIR / "docker-compose.yml"
 DOOR_PATH = SERVICE_DIR.parent / "orion-docker-door" / "app" / "door.py"
+REACH_PATH = SERVICE_DIR.parent / "orion-docker-door" / "app" / "compose_reach.py"
 
 
 def _door():
@@ -31,73 +33,25 @@ def _door():
     return module
 
 
-def _resolve(text: str, env: dict[str, str] | None = None) -> str:
-    """${VAR} -> env value, else the compose default. No value and no default fails the test.
+@functools.lru_cache(maxsize=1)
+def _reach():
+    """The compose-to-inspect converter, shared with scripts/check_host_reach.py (safe-sandbox spec D2)."""
+    spec = importlib.util.spec_from_file_location("orion_docker_door_compose_reach", REACH_PATH)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)
+    spec.loader.exec_module(module)
+    return module
 
-    An empty source would make host_reach() skip the mount (``if not src: continue``), so a
-    writable bind with no default would pass by accident.
-    """
-    env = os.environ if env is None else env
 
-    def sub(m: re.Match) -> str:
-        name, default = m.group(1), m.group(2)
-        value = env.get(name) or default
-        if not value:
-            raise ValueError(f"compose variable ${{{name}}} has no value and no default: {text!r}")
-        return value
-
-    if re.search(r"\$\{[A-Za-z_][A-Za-z0-9_]*(?:[-?]|:\?)", text):
-        raise ValueError(f"unsupported compose interpolation (use ${{VAR:-default}}): {text!r}")
-    return re.sub(r"\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-([^}]*))?\}", sub, text)
+ComposeReachError = _reach().ComposeReachError
 
 
 def _mount(volume, env: dict[str, str] | None = None) -> dict | None:
-    """One compose volume as a docker inspect Mounts entry; None for a named or anonymous volume."""
-    if isinstance(volume, dict):  # long form
-        if volume.get("type", "volume") != "bind":
-            return None
-        source, target = _resolve(str(volume["source"]), env), str(volume["target"])
-        rw = not volume.get("read_only")
-    else:
-        parts = _resolve(str(volume), env).split(":")
-        if len(parts) < 2 or not parts[0].startswith(("/", ".", "~")):
-            return None
-        source, target = parts[0], parts[1]
-        rw = "ro" not in (parts[2].split(",") if len(parts) > 2 else [])
-    if source.startswith("."):
-        source = str((SERVICE_DIR / source).resolve())
-    elif source.startswith("~"):
-        source = str(Path(source).expanduser())
-    return {"Type": "bind", "Source": source, "Destination": target, "RW": rw}
+    return _reach().mount(volume, os.environ if env is None else env, str(SERVICE_DIR))
 
 
 def _inspect(service: dict, env: dict[str, str] | None = None) -> dict:
-    host = {
-        "Privileged": bool(service.get("privileged")),
-        "NetworkMode": service.get("network_mode") or "",
-        "PidMode": service.get("pid") or "",
-        "IpcMode": service.get("ipc") or "",
-        "CapAdd": service.get("cap_add") or None,
-        "Devices": service.get("devices") or None,
-        "SecurityOpt": service.get("security_opt") or None,
-        "UsernsMode": service.get("userns_mode") or "",
-        "UTSMode": service.get("uts") or "",
-        "CgroupnsMode": service.get("cgroup") or "",
-        "DeviceCgroupRules": service.get("device_cgroup_rules") or None,
-    }
-    # volumes_from brings in another container's mounts, which this test cannot see.
-    assert not service.get("volumes_from"), "volumes_from is not modelled; the door would judge mounts this test skips"
-    mounts = []
-    for volume in service.get("volumes", []):
-        mount = _mount(volume, env)
-        if mount is None:
-            name = (volume.get("source") if isinstance(volume, dict) else str(volume).split(":")[0]) or ""
-            # Only a named volume (no path) or an anonymous one may produce no bind; anything
-            # else is a parse miss, and a missed bind is a bind the door never got to judge.
-            assert not name.startswith(("/", ".", "~", "$")), f"volume not parsed: {volume!r}"
-            continue
-        mounts.append(mount)
-    return {"HostConfig": host, "Mounts": mounts}
+    return _reach().inspect_service(service, os.environ if env is None else env, str(SERVICE_DIR))
 
 
 def _recall() -> dict:
@@ -128,14 +82,18 @@ def test_the_rule_catches_a_writable_code_bind(repo_root: str) -> None:
 
 
 def test_a_variable_with_no_default_fails_instead_of_passing() -> None:
-    with pytest.raises(ValueError, match="no value and no default"):
+    with pytest.raises(ComposeReachError, match="no value and no default"):
         _mount("${UNSET_ROOT}/services/orion-recall/app:/app/app", {})
+    with pytest.raises(ComposeReachError, match="no value and no default"):
+        _mount("${UNSET_ROOT:?required}/app:/app/app", {})
     assert _mount("${SET_ROOT}/app:/app/app", {"SET_ROOT": "/mnt/scripts/x"})["Source"] == "/mnt/scripts/x/app"
 
 
 def test_an_unparsed_bind_fails() -> None:
-    with pytest.raises(AssertionError, match="volume not parsed"):
-        _inspect({"volumes": ["/only/one/part"]}, {})
+    with pytest.raises(ComposeReachError, match="volume not parsed"):
+        _inspect({"volumes": ["${ONE_PART:-/only/one/part}"]}, {})
+    with pytest.raises(ComposeReachError, match="volume not parsed"):
+        _inspect({"volumes": ["data/x:/data"]}, {})
     assert _inspect({"volumes": ["named_vol:/data"]}, {})["Mounts"] == []
 
 
@@ -153,8 +111,8 @@ def test_other_host_settings_reach_the_door() -> None:
 
 
 def test_unsupported_interpolation_fails_loudly() -> None:
-    for text in ("${ROOT-/mnt/x}/app:/app/app", "${ROOT:?missing}/app:/app/app"):
-        with pytest.raises(ValueError, match="unsupported compose interpolation"):
+    for text in ("${ROOT-/mnt/x}/app:/app/app", "$ROOT/app:/app/app"):
+        with pytest.raises(ComposeReachError, match="unsupported compose interpolation"):
             _mount(text, {})
 
 

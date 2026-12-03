@@ -244,6 +244,16 @@ jobs:
           python scripts/check_cortex_routing.py --require-base
           python -m pytest tests/test_check_cortex_routing.py -q -p no:cacheprovider
 
+      # Host-reach gate (safe-sandbox spec, patch D2): runs Orion's Docker door rule, host_reach(), on every
+      # service in every services/*/docker-compose*.yml. A socket, privileged, host network, devices, a host
+      # path or a writable code bind fails unless config/integration/host_reach.yaml has an entry with a why.
+      # A NEW entry must be "decided" (merge base, fetch-depth 0 above); stale entries fail. Also fails a
+      # socket service that runs code starting claude, and a new Postgres superuser DSN in an .env_example.
+      - name: Host-reach gate (containers that reach the host are registered with a reason)
+        run: |
+          python scripts/check_host_reach.py --require-base
+          python -m pytest tests/test_check_host_reach.py tests/test_orion_disk_health_snapshot.py -q -p no:cacheprovider
+
       # Alarms (cabinet / strain / street) ride the node prediction_error field but mean "it fired", not a
       # surprise size (#3307). Every file that reads node prediction_error skips them (is_alarm_node) or is
       # registered with a class and a reason in config/substrate/prediction_error_readers.yaml.

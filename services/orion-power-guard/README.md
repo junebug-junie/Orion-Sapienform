@@ -88,8 +88,8 @@ This is the part worth reading closely if you're touching it.
 **power-guard runs in a container. A local `shutdown` command inside that
 container does not shut down the host** — it has no effect on the host at
 all. The container mounts a dedicated, purpose-built SSH key
-(`docker-compose.yml`: `/root/.ssh/powerguard_shutdown` ->
-`/etc/powerguard/ssh_key`, read-only) so it can reach out to the real host
+(`docker-compose.yml`: host `POWER_GUARD_SSH_KEY_HOST_PATH`, default
+`/etc/orion/power-guard/ssh_key` -> `/etc/powerguard/ssh_key`, read-only) so it can reach out to the real host
 and shut *that* down:
 
 ```text
@@ -109,8 +109,18 @@ ssh -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ConnectTimeou
 Requires on the host:
 - `sshd` listening and reachable from the docker bridge
 - `PermitRootLogin` allowing key auth for root
-- The public half of `/root/.ssh/powerguard_shutdown` in root's
-  `authorized_keys`
+- The key file at `POWER_GUARD_SSH_KEY_HOST_PATH` (default
+  `/etc/orion/power-guard/ssh_key`, root-owned, mode 0400). It moved out of
+  `/root/.ssh` on 2026-12-03 (safe-sandbox spec D4). On a host that still has the
+  old key, copy it once, before redeploying:
+  `sudo install -D -m 0400 -o root -g root /root/.ssh/powerguard_shutdown /etc/orion/power-guard/ssh_key`.
+  If the file is missing at deploy, Docker mounts an empty directory and the boot
+  log says `power_guard_shutdown_key_missing`.
+- The public half of that key in root's `authorized_keys`, ideally limited to
+  the shutdown command (`command="shutdown -h now ..." ,no-pty,no-port-forwarding`).
+  Note: a `command=` key also runs shutdown for the SSH test below, so with
+  `command=` set, test with `ssh -v ... true` and read the auth line only on a
+  host you can lose, or skip the test.
 - The container running as root (`user: "0:0"` in `docker-compose.yml`) —
   the key is root-owned, mode 600
 

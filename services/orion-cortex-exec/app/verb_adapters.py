@@ -40,6 +40,7 @@ from .router import PlanRouter
 from . import orch_paths
 from .self_study_analysis import run_self_study_analysis
 from .settings import settings
+from .disk_health import _normalize_nvme_smart_log, _normalize_smartctl_device, read_disk_health_snapshot  # noqa: F401
 from .workflow_journal_exec import maybe_publish_workflow_journal_write
 from .executor import _truncate_list
 
@@ -807,91 +808,6 @@ def _derive_active_nodes(mesh_snapshot: Dict[str, Any], node_scope: List[str] | 
     return out
 
 
-def _normalize_smartctl_device(*, node_name: str, device: str, payload: Dict[str, Any], exit_status: int) -> Dict[str, Any]:
-    smart_status = payload.get("smart_status") if isinstance(payload.get("smart_status"), dict) else {}
-    model_name = payload.get("model_name") or payload.get("model_family") or payload.get("product")
-    serial_number = payload.get("serial_number")
-    temp = payload.get("temperature") if isinstance(payload.get("temperature"), dict) else {}
-    ata = payload.get("ata_smart_attributes") if isinstance(payload.get("ata_smart_attributes"), dict) else {}
-    table = ata.get("table") if isinstance(ata.get("table"), list) else []
-    attrs = {str(item.get("name") or "").lower(): item for item in table if isinstance(item, dict)}
-    protocol = str(payload.get("device", {}).get("protocol") or payload.get("device", {}).get("type") or "unknown").lower()
-    nvme = payload.get("nvme_smart_health_information_log") if isinstance(payload.get("nvme_smart_health_information_log"), dict) else {}
-    return {
-        "node_name": node_name,
-        "device": device,
-        "protocol": protocol,
-        "model": model_name,
-        "serial": serial_number,
-        "health_passed": smart_status.get("passed"),
-        "overall_health": "passed" if smart_status.get("passed") else ("failed" if smart_status else "unknown"),
-        "temperature_c": _safe_float(temp.get("current") or nvme.get("temperature")),
-        "power_on_hours": _safe_int((payload.get("power_on_time") or {}).get("hours")),
-        "critical_warning": nvme.get("critical_warning"),
-        "percentage_used": _safe_int(nvme.get("percentage_used")),
-        "media_errors": _safe_int(nvme.get("media_errors")),
-        "available_spare": _safe_int(nvme.get("available_spare")),
-        "reallocated_sectors": _safe_int((attrs.get("reallocated_sector_ct") or {}).get("raw", {}).get("value")),
-        "pending_sectors": _safe_int((attrs.get("current_pending_sector") or {}).get("raw", {}).get("value")),
-        "raw_exit_status": exit_status,
-        "parse_warnings": [],
-        "observed_at_utc": _utc_now_iso(),
-    }
-
-
-def _discover_local_block_devices(*, max_devices: int = 12) -> List[str]:
-    """
-    Whole-disk device paths (e.g. /dev/nvme0n1, /dev/sda) from /sys/block.
-    Skips partitions and non-disk entries when possible.
-    """
-    root = Path("/sys/block")
-    if not root.is_dir():
-        return []
-    out: List[str] = []
-    for p in sorted(root.iterdir()):
-        name = p.name
-        if name.startswith(("loop", "dm-", "sr", "zd", "md", "ram", "fd")):
-            continue
-        if re.fullmatch(r"nvme\d+n\d+p\d+", name):
-            continue
-        if re.fullmatch(r"sd[a-z]+\d+", name):
-            continue
-        if not (
-            re.fullmatch(r"nvme\d+n\d+", name)
-            or re.fullmatch(r"sd[a-z]+", name)
-            or re.fullmatch(r"vd[a-z]+", name)
-        ):
-            continue
-        devp = Path("/dev") / name
-        if devp.exists():
-            out.append(str(devp))
-        if len(out) >= max_devices:
-            break
-    return out
-
-
-def _normalize_nvme_smart_log(*, node_name: str, device: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    return {
-        "node_name": node_name,
-        "device": device,
-        "protocol": "nvme",
-        "model": payload.get("model_number"),
-        "serial": payload.get("serial_number"),
-        "health_passed": None,
-        "overall_health": "unknown",
-        "temperature_c": _safe_float(payload.get("temperature")),
-        "power_on_hours": _safe_int(payload.get("power_on_hours")),
-        "critical_warning": payload.get("critical_warning"),
-        "percentage_used": _safe_int(payload.get("percentage_used")),
-        "media_errors": _safe_int(payload.get("media_errors")),
-        "available_spare": _safe_int(payload.get("available_spare")),
-        "reallocated_sectors": None,
-        "pending_sectors": None,
-        "raw_exit_status": 0,
-        "parse_warnings": [],
-        "observed_at_utc": _utc_now_iso(),
-    }
-
 
 def _parse_skill_utc(value: object) -> datetime | None:
     """ISO timestamp (skill arg or GitHub field) -> aware UTC datetime, else None."""
@@ -1536,57 +1452,32 @@ class TailscaleMeshStatusVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
 
 @verb("skills.storage.disk_health_snapshot.v1")
 class DiskHealthSnapshotVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
+    """Disk health from the host's snapshot file, normalized here.
+
+    The host runs smartctl/nvme on a timer (scripts/ops/orion_disk_health_snapshot.py,
+    deploy/systemd/orion-disk-health-snapshot.timer) and writes <dir>/<node>.json. This container reads
+    it through a read-only bind, so it needs no privileged mode (safe-sandbox spec D4, 2026-12-03).
+    A missing snapshot answers available=False; an old one marks every device "snapshot_stale".
+    """
+
     input_model = PlanExecutionRequest
     output_model = SkillVerbOutput
 
     async def execute(self, ctx: VerbContext, payload: PlanExecutionRequest) -> Tuple[SkillVerbOutput, List[VerbEffectV1]]:
         skill_args = _skill_args(payload)
-        if isinstance(skill_args.get("devices"), list) and skill_args.get("devices"):
-            devices = [str(d).strip() for d in skill_args["devices"] if str(d).strip()]
-        else:
-            discovered = _discover_local_block_devices()
-            devices = discovered if discovered else ["/dev/sda", "/dev/nvme0n1"]
-        if not devices:
-            devices = ["/dev/sda", "/dev/nvme0n1"]
         node_name = str(skill_args.get("node_name") or settings.node_name)
-        timeout_sec = float(settings.skills_mesh_ops_timeout_sec or settings.skills_command_timeout_sec)
-        smartctl_binary = str(settings.smartctl_path or "smartctl").strip() or "smartctl"
-        nvme_binary = str(settings.nvme_path or "nvme").strip() or "nvme"
-        runner = SafeCommandRunner(allowed_commands={smartctl_binary, nvme_binary}, timeout_sec=timeout_sec)
-        items: List[Dict[str, Any]] = []
-        for device in devices:
-            dev = str(device or "").strip()
-            if not dev:
-                continue
-            try:
-                proc = await asyncio.to_thread(runner.run, [smartctl_binary, "--json", "-a", dev])
-            except FileNotFoundError:
-                items.append({"node_name": node_name, "device": dev, "overall_health": "unsupported", "raw_exit_status": None, "parse_warnings": ["smartctl_not_installed"], "observed_at_utc": _utc_now_iso()})
-                continue
-            except Exception as exc:
-                items.append({"node_name": node_name, "device": dev, "overall_health": "failed", "raw_exit_status": None, "parse_warnings": [str(exc)], "observed_at_utc": _utc_now_iso()})
-                continue
-            try:
-                payload_json = json.loads(proc.stdout or "{}")
-            except Exception:
-                items.append({"node_name": node_name, "device": dev, "overall_health": "failed", "raw_exit_status": proc.returncode, "parse_warnings": ["smartctl_json_parse_failed"], "observed_at_utc": _utc_now_iso()})
-                continue
-            normalized = _normalize_smartctl_device(node_name=node_name, device=dev, payload=payload_json, exit_status=proc.returncode)
-            if "nvme" in str(normalized.get("protocol") or "").lower():
-                try:
-                    nvme_proc = await asyncio.to_thread(runner.run, [nvme_binary, "smart-log", dev, "--output-format=json"])
-                    if nvme_proc.returncode == 0:
-                        normalized.update(_normalize_nvme_smart_log(node_name=node_name, device=dev, payload=json.loads(nvme_proc.stdout or "{}")))
-                except Exception:
-                    normalized["parse_warnings"] = list(normalized.get("parse_warnings") or []) + ["nvme_smart_log_unavailable"]
-            items.append(normalized)
-        summary = {
-            "healthy": sum(1 for item in items if item.get("overall_health") in {"passed", "healthy"}),
-            "warning": sum(1 for item in items if item.get("overall_health") in {"warning", "unknown"}),
-            "failed": sum(1 for item in items if item.get("overall_health") in {"failed"}),
-            "unsupported": sum(1 for item in items if item.get("overall_health") in {"unsupported"}),
-        }
-        result = {"node_name": node_name, "observed_at_utc": _utc_now_iso(), "devices": items, "summary": summary}
+        wanted = None
+        if isinstance(skill_args.get("devices"), list) and skill_args.get("devices"):
+            wanted = {str(d).strip() for d in skill_args["devices"] if str(d).strip()}
+        result = read_disk_health_snapshot(
+            Path(settings.disk_health_snapshot_dir),
+            node_name=node_name,
+            max_age_sec=float(settings.disk_health_snapshot_max_age_sec),
+            wanted=wanted,
+        )
+        if result.get("available") is False:
+            return _skill_result_output(skill_name="skills.storage.disk_health_snapshot.v1", result=result, ok=False,
+                                        status="unavailable", error={"message": result["reason"]}), []
         return _skill_result_output(skill_name="skills.storage.disk_health_snapshot.v1", result=result), []
 
 

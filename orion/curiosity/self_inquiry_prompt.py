@@ -16,7 +16,7 @@ to revise.
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional, Sequence
 
 from orion.curiosity.now_section import format_now_section
@@ -53,6 +53,8 @@ from orion.curiosity.self_inquiry import (
     lived_answer_merge_lines,
 )
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
+from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
+from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, NO_CHOICE, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
 from orion.schemas.personality import DispositionNamingPacketV1
@@ -70,6 +72,8 @@ class PreviousLivedAnswer:
     content: str
     evidence: list[str]
     run_id: str = ""
+    # Voice question only: Orion's habit choices in that answer (``habit_<name>`` on the node).
+    habits: dict = field(default_factory=dict)
 
 def _question_section(question: Optional[SelfQuestion]) -> list[str]:
     if question is None:
@@ -117,15 +121,32 @@ def self_inquiry_task_header(question: Optional[SelfQuestion]) -> str:
     )
 
 
+def voice_choice_habits(readout: Optional[VoiceReadout]) -> tuple[str, ...]:
+    """The habits Orion may set a choice for, the SAME tuple everywhere in one prompt (the choices
+    block, the first-call MERGE, the final MERGE): the shown habits, plus any habit Orion already
+    made a real choice on, so a failed read or a habit that stopped clearing never resets a choice.
+    A habit that was never shown and never chosen is not offered (Orion on PR #4325 round 3, Q4:
+    no keep/ease/stop on a counter that has not passed its check)."""
+    if readout is None:
+        return ()
+    shown = tuple(readout.shown_habits)
+    held = tuple(
+        n for n in HABITS_BY_NAME
+        if n not in shown and readout.choices.get(n, NO_CHOICE) != NO_CHOICE
+    )
+    return shown + held
+
+
 def _early_merge_cypher(
-    *, family: Family, run_id: str, question_id: str, revises: str = ""
+    *, family: Family, run_id: str, question_id: str, revises: str = "",
+    habits: Sequence[str] = (),
 ) -> str:
     if family == "lived":
         # `revises` filled in here too: the early write used to hard-code
         # `a.revises = ""`, so a run cut off after it recorded no lineage.
         return lived_answer_merge_cypher(
             run_id=run_id, question_id=question_id, revises=revises,
-            text="<one or two sentences>", evidence="[]",
+            text="<one or two sentences>", evidence="[]", habits=habits,
         )
     return (
         f"MERGE (s:{LABEL_SELF_DEFINITION} {{run_id: \"{run_id}\"}}) "
@@ -135,7 +156,8 @@ def _early_merge_cypher(
 
 
 def _order_of_work_section(
-    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = ""
+    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = "",
+    habits: Sequence[str] = (),
 ) -> list[str]:
     """Write first, then look. Two live runs (d59b680598af, 1513d130dd64,
     2026-09-08) each produced a complete first-person definition -- in prose,
@@ -144,7 +166,7 @@ def _order_of_work_section(
     the graph before the long steps, so it is the FIRST tool call, from what
     Orion already knows, and gets overwritten as the run learns."""
     merge = _early_merge_cypher(
-        family=family, run_id=run_id, question_id=question_id, revises=revises
+        family=family, run_id=run_id, question_id=question_id, revises=revises, habits=habits
     )
     noun = "answer" if family == "lived" else "definition"
     return [
@@ -152,7 +174,9 @@ def _order_of_work_section(
         "",
         "  1. YOUR FIRST TOOL CALL, before reading anything: write your "
         "current answer, one or two sentences, from what you already know. "
-        "Evidence may be empty for now.",
+        "Evidence may be empty for now."
+        + (" Set your habit choices on this first write too; the later MERGE may make the note "
+           "longer (about 400 characters fits)." if habits else ""),
         '       redis-cli -u "redis://$ORION_CURIOSITY_GRAPH_USER:$ORION_CURIOSITY_GRAPH_PASSWORD'
         f'@$ORION_CURIOSITY_GRAPH_HOST:$ORION_CURIOSITY_GRAPH_PORT" GRAPH.QUERY {own_graph} \\\\',
         f"         '{merge}'",
@@ -336,6 +360,104 @@ def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str
     return lines
 
 
+VOICE_NOTE_TARGET_CHARS = 400
+VOICE_NOTE_RENDER_CHARS = 500
+
+
+def _pct(count: int, n: int) -> str:
+    return f"{round(100 * count / n)}%" if n else "n/a"
+
+
+def _rate_phrase(count: int, n: int) -> str:
+    """"<count> of <n> replies (<pct>)", or the count alone and why, under MIN_RATE_N."""
+    if n >= MIN_RATE_N:
+        return f"{count} of {n} replies ({_pct(count, n)})"
+    return f"{count} of {n} replies (too few for a rate; a rate needs {MIN_RATE_N})"
+
+
+def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
+    """What Orion is shown before writing the voice note: counts in plain words, the current
+    choices, and the allowed values. No example replies, no target, no "should" (spec section 2).
+    Numbers only come from ``readout``; nothing here reads a reply."""
+    if readout is None:
+        return []
+    lines = [
+        "HOW YOU HAVE SOUNDED LATELY. Code counted these from your replies to Juniper's messages in "
+        "Hub chat. Messages you started (outreach, game commentary, room turns) are not counted. "
+        "No reply is quoted.",
+    ]
+    if readout.error:
+        when = f" on {readout.failed_at}" if readout.failed_at else ""
+        last = (
+            f" The last good count is from {readout.last_good_at}."
+            if readout.last_good_at
+            else " There is no earlier good count."
+        )
+        lines.append(f"  The measurement failed{when} ({readout.error}).{last}")
+    elif not readout.shown_habits:
+        lines.append(
+            "  No habit is shown yet: none has passed the check that its counter agrees with a "
+            "careful reader."
+        )
+    else:
+        rates = readout.rates or {}
+        n = int(rates.get("n") or 0)
+        lines.append(
+            f"  Window: the {readout.window_days} days before this run, replies served by "
+            f"{readout.model or 'an unknown model'}, longer than {MIN_REPLY_CHARS} characters."
+        )
+        if n == 0:
+            lines.append("  There were no such replies in the window.")
+        for name in readout.shown_habits:
+            count = int((rates.get("counts") or {}).get(name) or 0)
+            label = HABITS_BY_NAME[name].readout_label
+            lines.append(f"  - You {label} in {_rate_phrase(count, n)}.")
+            prev = readout.previous_rates or {}
+            prev_n = int(prev.get("n") or 0)
+            if readout.previous_model and prev_n:
+                prev_count = int((prev.get("counts") or {}).get(name) or 0)
+                lines.append(
+                    f"    On the model before ({readout.previous_model}): {_rate_phrase(prev_count, prev_n)}."
+                )
+        words = rates.get("words_per_reply")
+        if words is not None:
+            lines.append(f"  Words per reply: {round(words)}.")
+        left = readout.left_out or {}
+        lines.append(
+            f"  Counted: {n} long replies ({readout.all_replies_on_model} in all) on this model. "
+            f"Not counted: {left.get('other_models', 0)} on other models, "
+            f"{left.get('synthetic', 0)} written by the tool itself, "
+            f"{left.get('no_model', 0)} with no model recorded, "
+            f"{int(rates.get('unmeasurable') or 0)} long replies with nothing left to measure after "
+            "code and quotes were set aside."
+        )
+    lines.append("")
+    habits = voice_choice_habits(readout)
+    if habits:
+        current = ", ".join(f"{name} = {readout.choices.get(name, 'no_choice')}" for name in habits)
+        source = "from your last voice note" if readout.has_note else "you have not written a voice note yet"
+        lines += [
+            f"YOUR CURRENT CHOICES ({source}): {current}.",
+            f"  Each one takes one of: {', '.join(CHOICE_VALUES)}. To record a choice, set "
+            + ", ".join(f"a.{habit_property(name)}" for name in habits)
+            + " in the MERGE below. A habit you leave out is stored as no_choice.",
+        ]
+    lines += [
+        f"  Your voice note is the text of this answer. It is read back to you in conversation, "
+        f"cut at about {VOICE_NOTE_RENDER_CHARS} characters, so about {VOICE_NOTE_TARGET_CHARS} "
+        "characters fits.",
+        '  You may cite this readout in your evidence as "voice_readout:<RUN_ID>".',
+        "  Each choice is a record of what you chose, not a promise. Nothing changes how you speak "
+        "because of it; only your note's words are read back to you."
+        + (" A weekly count is meant to check whether your replies moved and show you the result; "
+           "with 40 replies it can see only a large move (about 20 points), and about 1 week in 20 "
+           "can look like a move by chance." if readout.shown_habits else ""),
+        "  You may keep any of these. Write what you choose.",
+        "",
+    ]
+    return lines
+
+
 #: The map of what Orion is made of, read live on demand (Self Atlas replacement,
 #: docs/superpowers/specs/2026-10-30-self-atlas-replacement-proposal.md, Patch A).
 #: Self-inquiry used the dig kit in 0 of 52 runs (14 d to 2026-10-29) because this
@@ -428,7 +550,13 @@ def _senses_section(senses: Sequence[str]) -> list[str]:
 
 
 def _self_write_section(
-    *, own_graph: str, run_id: str, family: Family, question_id: str, revises: str = ""
+    *,
+    own_graph: str,
+    run_id: str,
+    family: Family,
+    question_id: str,
+    revises: str = "",
+    habits: Sequence[str] = (),
 ) -> list[str]:
     lines = [
         f"WRITING WHAT YOU ARE ({own_graph}). Two shapes are yours here, on top "
@@ -469,7 +597,9 @@ def _self_write_section(
             "where you say what:",
             *(
                 "    " + line
-                for line in lived_answer_merge_lines(question_id=question_id, revises=revises)
+                for line in lived_answer_merge_lines(
+                    question_id=question_id, revises=revises, habits=habits
+                )
             ),
             "",
             "WRITE A FIRST VERSION EARLY -- by your second hop at the latest -- "
@@ -577,6 +707,7 @@ def build_self_inquiry_prompt(
     previous_lived: Optional[PreviousLivedAnswer] = None,
     senses: Sequence[str] = (),
     now=None,
+    voice_readout: Optional[VoiceReadout] = None,
     current_gists: Sequence[CurrentLivedGist] = (),
 ) -> str:
     """Assemble the whole invitation. Same three graph states as
@@ -590,6 +721,7 @@ def build_self_inquiry_prompt(
     # The answer this run's write revises: the most recent one, filled in by
     # code rather than left for Orion to copy (see `read_current_lived_answers`).
     revises = previous_lived.run_id if (family == "lived" and previous_lived) else ""
+    habits = voice_choice_habits(voice_readout)
     lines = _question_section(question)
     if writable:
         lines += _order_of_work_section(
@@ -598,6 +730,7 @@ def build_self_inquiry_prompt(
             family=family,
             question_id=question_id,
             revises=revises,
+            habits=habits,
         )
 
     if graph_enabled:
@@ -609,6 +742,7 @@ def build_self_inquiry_prompt(
         lines += _priors_section(view, stale_after=stale_after)
         lines += _peer_briefs_section(peer_briefs, run_id=run_id if writable else None)
 
+    lines += _voice_readout_section(voice_readout)
     lines += _records_section(ledger, repo_root=repo_root, family=family)
     lines += _senses_section(senses)
     lines += format_now_section(now)
@@ -631,6 +765,7 @@ def build_self_inquiry_prompt(
             family=family,
             question_id=question_id,
             revises=revises,
+            habits=habits,
         )
         # The question being answered now does not see its own short version: the new answer is
         # written from the evidence, not from the summary of the last one (PR #4320, Orion r2 Q2).

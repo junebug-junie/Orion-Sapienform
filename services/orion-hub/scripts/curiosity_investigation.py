@@ -114,6 +114,9 @@ from .energy_stakes_gate import (
 )
 from .curiosity_replica_plan import plan_offer
 from .curiosity_now import CuriosityNow
+from .voice_readout import read_voice_readout
+from orion.personality.voice_habits import cleared_habit_names
+from orion.personality.voice_mirror import VoiceReadout, parse_choice_refs, readout_refs_for_run
 from orion.curiosity.register import (
     CORPUS_CYPHER as REGISTER_CORPUS_CYPHER,
     corpus_items as register_corpus_items,
@@ -259,6 +262,7 @@ from orion.curiosity.self_question_pool import (
     UPSERT_ASK_SQL,
     UPSERT_MINT_SQL,
     UPSERT_SEED_SQL,
+    is_voice_question,
     load_seed_questions,
     merge_seed_with_rows,
     rendered_lived_question_ids,
@@ -1061,6 +1065,9 @@ class CuriosityInvestigation:
         self_inquiry_min_cooldown_sec: float = 7200.0,
         self_lived_weight: float = 0.75,
         self_pinned_floor_days: float = 7.0,
+        # Voice mirror (lived.voice readout). Off for bare constructions (tests); settings ship it on
+        # (HUB_CURIOSITY_VOICE_MIRROR_ENABLED). Off parks lived.voice: it is never picked.
+        voice_mirror_enabled: bool = False,
         sandbox_repo_root: str = "/repo",
         # Naming branch: off here so bare constructions (tests) make no network call;
         # settings ship it on (HUB_CURIOSITY_SELF_NAMING_ENABLED).
@@ -1291,6 +1298,7 @@ class CuriosityInvestigation:
         self.self_inquiry_min_cooldown_sec = float(self_inquiry_min_cooldown_sec)
         self.self_lived_weight = float(self_lived_weight)
         self.self_pinned_floor_days = float(self_pinned_floor_days)
+        self.voice_mirror_enabled = bool(voice_mirror_enabled)
         self.sandbox_repo_root = str(sandbox_repo_root or "/repo")
         self.self_naming_enabled = bool(self_naming_enabled)
         self.self_naming_daily_cap = int(self_naming_daily_cap)
@@ -1610,7 +1618,9 @@ class CuriosityInvestigation:
             },
         )
 
-    async def _record_self_inquiry_decision(self, run_id: str) -> None:
+    async def _record_self_inquiry_decision(
+        self, run_id: str, *, voice_readout: Optional[VoiceReadout] = None
+    ) -> None:
         """The self-inquiry run's decision row: ``arm = 'self_inquiry'``, nothing offered, propensity 1.0,
         no three-way draw (``arm_propensities`` NULL keeps it out of the three-arm readout). It is what
         ``load_turn_snapshot`` looks for, so the turn's start snapshot and end diff run and the run gets a
@@ -1628,7 +1638,11 @@ class CuriosityInvestigation:
             offered=[],
             stale_offered=[],
             material_ids=[],
-            constants={"line": LINE_SELF_INQUIRY},
+            # voice_readout: the numbers Orion was shown (voice mirror). No reply text.
+            constants={
+                "line": LINE_SELF_INQUIRY,
+                **({"voice_readout": voice_readout.as_constants()} if voice_readout is not None else {}),
+            },
         )
 
     def _measured_turn(self, source_tag: str) -> bool:
@@ -3613,7 +3627,9 @@ class CuriosityInvestigation:
             return []
         # A question the door has not admitted is not offered either: offering it would let a sitting
         # answer it as self-inquiry, which the door exists to prevent.
+        # lived.voice is answered only in its own self-inquiry run, which shows the readout first.
         open_lived = [q for q in pool if q.family == "lived" and q.status == "open"
+                      and not is_voice_question(q.question_id)
                       and passes_door(q, door_enabled=self.self_question_door_enabled)]
         # Orion mints question ids; one that cannot be spliced into the shown
         # MERGE is dropped here, loudly, rather than shown with no answer.
@@ -3881,7 +3897,8 @@ class CuriosityInvestigation:
             answer = (current or {}).get(question_id)
             if answer is not None:
                 return PreviousLivedAnswer(
-                    content=answer.text, evidence=list(answer.evidence), run_id=answer.run_id
+                    content=answer.text, evidence=list(answer.evidence), run_id=answer.run_id,
+                    habits=dict(answer.habits),
                 )
         return await self._read_previous_lived_mirror(question_id)
 
@@ -3923,7 +3940,29 @@ class CuriosityInvestigation:
             if ref.startswith("worldview:LivedAnswer:"):
                 run_id = ref.removeprefix("worldview:LivedAnswer:")
                 break
-        return PreviousLivedAnswer(content=content, evidence=evidence, run_id=run_id)
+        habits = parse_choice_refs(evidence) if is_voice_question(question_id) else {}
+        return PreviousLivedAnswer(content=content, evidence=evidence, run_id=run_id, habits=habits)
+
+    def _voice_pool(self, pool: list) -> list:
+        """With the voice mirror off, lived.voice is parked: left out of the pool, never picked."""
+        if self.voice_mirror_enabled:
+            return pool
+        return [q for q in pool if not is_voice_question(q.question_id)]
+
+    async def _build_voice_readout(
+        self, *, now: datetime, previous: Optional[PreviousLivedAnswer]
+    ) -> VoiceReadout:
+        """The readout for a lived.voice run. Only habits that cleared the blind label check are
+        computed (orion/personality/voice_habits_quality.json). Never raises."""
+        choices = dict(previous.habits) if previous is not None else {}
+        readout = await read_voice_readout(
+            self._pool_provider(),
+            now=now,
+            shown_habits=cleared_habit_names(),
+            choices=choices,
+            arm=ARM_SELF_INQUIRY,
+        )
+        return replace(readout, has_note=previous is not None)
 
     async def _self_inquire(
         self, *, now: datetime, run_id: str, correlation_id: str, done_today: int
@@ -3945,7 +3984,9 @@ class CuriosityInvestigation:
         senses = await self._read_self_senses()
 
         await self._ensure_self_question_seed()
-        pool = merge_seed_with_rows(load_seed_questions(), await self._fetch_self_questions())
+        pool = self._voice_pool(
+            merge_seed_with_rows(load_seed_questions(), await self._fetch_self_questions())
+        )
         # Pre-pick branch: one naming sitting instead of a pool question, when durable-runs has a
         # disposition due and Juniper's pinned floor is not overdue (spec section 1).
         packet = await self._choose_naming_packet(pool, now=now)
@@ -3972,7 +4013,15 @@ class CuriosityInvestigation:
         self._self_done_today = done_today + 1
         previous_stamp = await self._read_cooldown_stamp(LINE_SELF_INQUIRY)
         await self._record_investigation(now, run_id, LINE_SELF_INQUIRY)
-        await self._record_self_inquiry_decision(run_id)
+        previous_lived = None
+        voice_readout: Optional[VoiceReadout] = None
+        voice = is_voice_question(picked.question_id)
+        if voice:
+            # Read before the decision row, which stores the numbers Orion is shown; the readout
+            # needs the previous note's choices.
+            previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
+            voice_readout = await self._build_voice_readout(now=now, previous=previous_lived)
+        await self._record_self_inquiry_decision(run_id, voice_readout=voice_readout)
         # After the decision row, which carries the shown_id (integration patch 3). Started now, awaited
         # just before the prompt, so it overlaps the reads below instead of adding its wait.
         now_task = asyncio.create_task(self._read_now(run_id))
@@ -3992,8 +4041,8 @@ class CuriosityInvestigation:
         peer_briefs = ()
         if self.contractor_peer_enabled:
             peer_briefs = await self._read_peer_briefs_for_nudge()
-        previous_lived = None
-        if picked.family == "lived":
+        if picked.family == "lived" and not voice:
+            # Other lived questions read here, overlapping now_task.
             previous_lived = await self._read_previous_lived(picked.question_id, run_id=run_id)
         now_read = await now_task
         prompt = build_self_inquiry_prompt(
@@ -4016,6 +4065,7 @@ class CuriosityInvestigation:
             previous_lived=previous_lived,
             senses=senses,
             now=now_read,
+            voice_readout=voice_readout,
             current_gists=await self._read_current_gists_for_prompt(run_id),
         )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
@@ -4545,6 +4595,21 @@ class CuriosityInvestigation:
         if answer is None:
             logger.info("curiosity_lived_answer_not_mirrored run=%s reason=absent", run_id)
             return False
+        if per_question and is_voice_question(answer.question_id):
+            # The voice note comes only from its own self-inquiry run, which showed the readout.
+            logger.info(
+                "curiosity_lived_answer_not_mirrored run=%s reason=voice_only_from_self_inquiry", run_id
+            )
+            return False
+        if is_voice_question(answer.question_id):
+            # A voice_readout ref must name the run that showed the readout; any other is dropped,
+            # and this run's own ref is added (Orion's review of #4325, Q10).
+            refs, dropped = readout_refs_for_run(answer.evidence, run_id)
+            if dropped:
+                logger.warning(
+                    "curiosity_voice_readout_ref_dropped run=%s dropped=%s", run_id, dropped
+                )
+            answer = replace(answer, evidence=refs)
         answer = await self._with_stored_fit(run_id, answer.question_id, answer)
         version = await self._next_self_concept_version(lived_concept_id(answer.question_id))
         row = build_lived_answer_history_write(answer, version=version, per_question=per_question)
@@ -6831,6 +6896,13 @@ class CuriosityInvestigation:
             if family == "lived":
                 if lived_answer is None:
                     lived_answer = await self._read_run_lived_answer(state.run_id)
+                elif is_voice_question(lived_answer.question_id):
+                    # The habit choices live on the node. A durable-runs build older than the voice
+                    # mirror carries no habit_* keys in detail, which would mirror as no_choice; Hub
+                    # reads the node itself (its own field list has them) and prefers that.
+                    from_graph = await self._read_run_lived_answer(state.run_id)
+                    if from_graph is not None:
+                        lived_answer = from_graph
                 await self._mirror_self_inquiry_write(
                     run_id=state.run_id,
                     correlation_id=state.correlation_id,

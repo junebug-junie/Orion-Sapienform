@@ -840,21 +840,25 @@ def structured_value(raw: str) -> list | dict | None:
     return val if isinstance(val, (list, dict)) else None
 
 
-def hold_main_entries(new_raw: str, live_raw: str, main_raw: str) -> tuple[str, list[str]]:
-    """(value to write, entries held). An entry is held when the live value has it, the new value drops
-    it, and origin/main's template still lists it. Returns live_raw itself when the live value is already
-    exactly the new value plus the held entries, so nothing is rewritten just to reorder."""
-    new, live, main = structured_value(new_raw), structured_value(live_raw), structured_value(main_raw)
-    if new is None or live is None or main is None or not type(new) is type(live) is type(main):
+def hold_main_entries(new_raw: str, live_raw: str | None, main_raw: str) -> tuple[str, list[str]]:
+    """(value to write, entries held). An entry is held when origin/main's template lists it and the new
+    value does not, whether or not the live value has it (a missing or unreadable live value must not be
+    written short either). Returns live_raw itself when the live value already holds exactly the new
+    entries plus the held ones, so nothing is rewritten just to reorder (list order is ignored here)."""
+    new, main = structured_value(new_raw), structured_value(main_raw)
+    if new is None or main is None or type(new) is not type(main):
         return new_raw, []
-    held = [m for m in live if m not in new and m in main]
+    held = [m for m in main if m not in new]
     if not held:
         return new_raw, []
+    live = structured_value(live_raw) if live_raw is not None else None
+    if type(live) is not type(new):
+        live = None
     if isinstance(new, list):
         merged: list | dict = new + held
-        satisfied = all(m in live for m in new) and all(m in new or m in held for m in live)
+        satisfied = live is not None and all(m in live for m in merged) and all(m in merged for m in live)
     else:
-        merged = {**new, **{k: live[k] for k in held}}
+        merged = {**new, **{k: (live if live is not None and k in live else main)[k] for k in held}}
         satisfied = merged == live
     if satisfied:
         return live_raw, [str(m) for m in held]
@@ -871,6 +875,7 @@ def plan_file(
     force: bool = False,
     force_keys: frozenset[str] | set[str] = frozenset(),
     main_example: dict[str, str] | None = None,
+    main_unknown: str | None = None,
 ) -> SyncResult:
     """Read-only: what a sync of one service would write. Nothing touches disk."""
     name = env_path.parent.name
@@ -890,6 +895,15 @@ def plan_file(
     text = env_path.read_text(encoding="utf-8")
     live = parse_kv_text(text)
 
+    def hold(key: str, value: str) -> str:
+        """The value to write for this key, with the entries origin/main still lists kept in it."""
+        if not main_example or key not in main_example:
+            return value
+        value, held = hold_main_entries(value, live.get(key), main_example[key])
+        if held:
+            res.held[key] = held
+        return value
+
     forced: dict[str, str] = {}
     for key in sorted(force_keys):
         if key in NEVER_SYNC_KEYS:
@@ -908,12 +922,15 @@ def plan_file(
                 f"{name}: {key} would replace a non-empty live value with an empty or "
                 f"placeholder value ({display_value(key, example[key])}); edit it by hand"
             )
+        elif main_unknown and key in live and (
+            structured_value(live[key]) is not None or structured_value(example[key]) is not None
+        ):
+            res.refused.append(
+                f"{name}: {key} is a list or object and origin/main's template could not be read "
+                f"({main_unknown}), so an entry main still needs could be dropped"
+            )
         else:
-            forced[key] = example[key]
-            if key in live and main_example and key in main_example:
-                forced[key], held = hold_main_entries(example[key], live[key], main_example[key])
-                if held:
-                    res.held[key] = held
+            forced[key] = hold(key, example[key])
 
     res.checked = sorted(set(desired) | set(forced))
     if not desired and not forced:
@@ -949,7 +966,7 @@ def plan_file(
     if missing:
         out_lines.append("\n# synced from .env_example\n")
         for key in missing:
-            want = forced.get(key, desired.get(key, ""))
+            want = forced[key] if key in forced else hold(key, desired.get(key, ""))
             res.updated.append(f"{name}: +{key}={display_value(key, want)}")
             out_lines.append(f"{key}={want}\n")
 
@@ -1236,12 +1253,21 @@ def branch_changed_keys(template_root: Path, *, timeout_s: float = 10.0) -> dict
 
 
 def main_template(template_root: Path, service: str) -> dict[str, str]:
-    """origin/main's .env_example for one service. Empty when main has none (a new service) or git cannot say."""
+    """origin/main's .env_example for one service. {} when main has none (a new service).
+    Raises EnvCheckError when git cannot say, which is not the same answer."""
+    rel = f"services/{service}/.env_example"
     try:
-        r = _git(template_root, "show", f"{ORIGIN_MAIN}:services/{service}/.env_example", timeout=10)
-    except (subprocess.SubprocessError, OSError):
-        return {}
-    return parse_kv_text(r.stdout) if r.returncode == 0 else {}
+        listed = _git(template_root, "ls-tree", ORIGIN_MAIN, "--", rel, timeout=10)
+        if listed.returncode != 0:
+            raise EnvCheckError("git ls-tree origin/main failed")
+        if not listed.stdout.strip():
+            return {}
+        shown = _git(template_root, "show", f"{ORIGIN_MAIN}:{rel}", timeout=10)
+    except (subprocess.SubprocessError, OSError) as exc:
+        raise EnvCheckError(f"git {type(exc).__name__}") from exc
+    if shown.returncode != 0:
+        raise EnvCheckError("git show origin/main failed")
+    return parse_kv_text(shown.stdout)
 
 
 @dataclass
@@ -1278,7 +1304,10 @@ def check_branch_keys(
             continue
         live = parse_kv(env_path)
         example = parse_kv(template_root / "services" / svc / ".env_example")
-        on_main = main_template(template_root, svc)
+        try:
+            on_main = main_template(template_root, svc)
+        except EnvCheckError:
+            on_main = {}   # nothing can be shown as held, so a difference stays a failure
         for key in keys:
             if key in NEVER_SYNC_KEYS or example_value_is_host_placeholder(key, example.get(key, "")):
                 report.branch_not_compared.append(f"{svc}: {key}")
@@ -1307,7 +1336,8 @@ def held_line(service: str, key: str, held: list[str]) -> str:
     else:
         shown = ", ".join(held[:8]) + (f" (+{len(held) - 8} more)" if len(held) > 8 else "")
     return (f"{service}: {key} keeps {shown} (origin/main still lists them). After the merge, from main: "
-            f"{SCRIPT} --force-keys {key} --allow-untouched {service}")
+            f"{SCRIPT} --force-keys {key} --allow-untouched {service} (replaces the whole value; "
+            "keep any host-only entries by hand)")
 
 
 def check_scope(
@@ -1627,20 +1657,30 @@ def main(argv: list[str] | None = None) -> int:
         return run_check(names, template_root, env_root, all_keys=args.all_keys,
                          default_scope=not args.services and not args.all_keys, backup_dir=backup_dir)
 
+    if force_keys:
+        # Fetch before planning: held entries come from origin/main, and the stale-branch guard's own
+        # fetch runs only after the plan is built. A failed fetch leaves the cached ref.
+        try:
+            _git(template_root, "fetch", "--quiet", "origin", "main", timeout=FETCH_TIMEOUT_S)
+        except (subprocess.SubprocessError, OSError):
+            pass
+
+    def plan_one(name: str) -> SyncResult:
+        try:
+            on_main, unknown = main_template(template_root, name), None
+        except EnvCheckError as exc:
+            on_main, unknown = None, str(exc)
+        return plan_file(
+            env_services_dir / name / ".env",
+            services_dir / name / ".env_example",
+            all_keys=args.all_keys,
+            force_keys=force_keys,
+            main_example=on_main,
+            main_unknown=unknown,
+        )
+
     def plan_all() -> list[tuple[str, SyncResult]]:
-        return [
-            (
-                name,
-                plan_file(
-                    env_services_dir / name / ".env",
-                    services_dir / name / ".env_example",
-                    all_keys=args.all_keys,
-                    force_keys=force_keys,
-                    main_example=main_template(template_root, name) if force_keys else None,
-                ),
-            )
-            for name in names
-        ]
+        return [(name, plan_one(name)) for name in names]
 
     def finish(plans: list[tuple[str, SyncResult]], backups: list[tuple[str, Path]]) -> int:
         all_updated = [u for _, r in plans for u in r.updated]

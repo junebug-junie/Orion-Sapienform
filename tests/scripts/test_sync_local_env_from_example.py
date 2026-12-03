@@ -927,3 +927,51 @@ def test_host_only_entry_is_not_held() -> None:
 def test_held_value_keeps_shell_quotes() -> None:
     value, held = sync_mod.hold_main_entries("'[\"new\"]'", "'[\"gone\"]'", "'[\"gone\"]'")
     assert (value, held) == ("'[\"new\",\"gone\"]'", ["gone"])
+
+
+@pytest.mark.parametrize("live_text", ["ZZ_OTHER=1\n", "ZZ_CHANNELS=\n", "ZZ_CHANNELS=[broken\n"])
+def test_missing_or_unreadable_live_value_is_not_written_short(tmp_path, monkeypatch, capsys, live_text):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": live_text})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path,
+                     "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "svc")
+    assert code == 0, out
+    values = sync_mod.parse_kv(_env(live, "svc"))
+    assert values["ZZ_CHANNELS"] == '["a","b","gone"]'
+    assert values["ZZ_ROUTES"] == '{"a":"A","gone":"G"}'
+
+
+def test_plain_sync_adding_a_missing_key_holds_main_entries(tmp_path, monkeypatch, capsys):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": "ZZ_OTHER=1\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0, out
+    assert sync_mod.parse_kv(_env(live, "svc"))["ZZ_CHANNELS"] == '["a","b","gone"]'
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "--all-keys", "svc")
+    assert code == 0, out
+
+
+def test_entry_main_added_after_the_clone_is_seen_before_planning(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": 'ZZ_CHANNELS=["a"]\n'})
+    (up / "services" / "svc" / ".env_example").write_text('ZZ_CHANNELS=["a","late"]\n', encoding="utf-8")
+    _g(up, "commit", "-qam", "main adds an entry")
+    live = _live(tmp_path, {"svc": 'ZZ_CHANNELS=["late"]\n'})
+    monkeypatch.setenv("ORION_ALLOW_STALE_ENV_OVERWRITE", "1")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path,
+                     "--force-keys", "ZZ_CHANNELS", "--allow-untouched", "svc")
+    assert code == 0, out
+    assert sync_mod.parse_kv(_env(live, "svc"))["ZZ_CHANNELS"] == '["a","late"]'
+
+
+def test_unreadable_main_template_refuses_a_structured_overwrite(tmp_path, monkeypatch, capsys):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+
+    def broken(*_a):
+        raise sync_mod.EnvCheckError("git show origin/main failed")
+
+    monkeypatch.setattr(sync_mod, "main_template", broken)
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS", "svc")
+    assert code == 1, out
+    assert "could not be read" in out
+    assert _env(live, "svc").read_text() == MAIN_LIST

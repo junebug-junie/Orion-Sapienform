@@ -1677,11 +1677,17 @@ newest row of its lineage names the current answer row.
   answers with no current gist, through `POST /curiosity/api/self-inquiry/backfill-gist`
   (the hops must run inside Hub's loop). It takes the curiosity run lock (answers
   `busy` while a run holds it), uses its own session, and runs with no GPU hold, on
-  the curiosity loop's own lane. Backfill protocol; `--dry-run` writes nothing.
-- Check-hop eval: `POST /curiosity/api/self-inquiry/gist-check-eval` with `{answer, gist}` runs
-  one check hop (live prompt and parser, own session, under the run lock, `busy` otherwise) and
-  returns the verdict only. It writes nothing. Used by
-  `services/orion-cortex-exec/evals/run_lived_relevance_eval.py --part check`.
+  the curiosity loop's own lane. Backfill protocol; `--dry-run` writes nothing. It pauses
+  `--pause-sec` (default 120) between two writes so a live turn waiting for the lock gets it.
+- The check hop runs in a session of its own: it sees the answer and the short version in its
+  prompt, never the run's history or the turn that wrote the draft.
+- Check-hop eval: `evals/run_lived_gist_check_eval.py` through
+  `POST /curiosity/api/self-inquiry/gist-check-eval`. `--part planted`: 10 meaning-dropping and
+  10 faithful invented pairs (pass: at least 7 caught, at most 2 false alarms). `--part real`:
+  Orion's own pinned answers, gist hop then check hop; reports how often the checker disagrees
+  with the writer. New session per hop; publishes no gist row; works with the gist flag off;
+  409 while a run holds the lock, 503 when a hop failed. Run it after Hub deploys this code and
+  before the consumer (PR #4326) deploys or the backfill runs.
 - A catch-up picks the least recently tried question first
   (`orion:curiosity:self_gist:catch_up_tried`), so one refused gist cannot take every
   run's slot. `version` on gist rows is informational, as for every

@@ -378,7 +378,8 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
 6. Relevance pick (`app/lived_relevance.py`, spec section 6). On a turn Juniper typed
    (`human_chat_turn_reason`), at most one full answer joins the gists. It runs beside PCR phase 3.
    - Candidate per answer: question text plus Orion's gist. Candidate vectors are embedded only in a
-     background task, cached by content hash. A turn makes one embed call: Juniper's message
+     background task, cached by content hash. A turn whose candidates are not all cached picks
+     nothing and makes no embed call (`candidates_warming`). A turn makes one embed call: Juniper's message
      (first 3,000 characters, 1.0 s timeout) on vector-host `/embedding` (`LIVED_RELEVANCE_EMBED_URL`).
    - Score: centered cosine. The center is the mean bge vector of Juniper's newest 600 Hub messages,
      rebuilt every 7 days. Only the mean, a count and the band result go to Redis
@@ -391,7 +392,7 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
      `not_human_turn`, `embed_unavailable`, `candidates_warming`, `center_warming`,
      `center_out_of_band`, `disabled`). `LIVED_RELEVANCE_ENABLED=false` keeps the gists only.
    - Evals, run by hand (nothing schedules them, ticket #4300): `evals/run_lived_relevance_eval.py`
-     (pick accuracy, live fire rate, check-hop hit rate through Hub's `gist-check-eval` route),
+     (pick accuracy, live fire rate; the check-hop hit rate is Hub's `evals/run_lived_gist_check_eval.py`),
      `evals/run_lived_block_replay_eval.py --dry-run` (replay setup; generation is ticketed) and
      `evals/run_lived_budget_check.py` (block size and per-model window headroom).
 

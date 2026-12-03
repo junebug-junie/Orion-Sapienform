@@ -205,7 +205,7 @@ def lived_trace_for_ctx(ctx: Dict[str, Any], full: LivedFullAnswerV1 | None) -> 
 
 def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
     """One line per turn: ``lived_answers_turn corr= hydrated= gists= gist_missing= full= score=
-    threshold= reason=``. Question ids, counts and scores only, never text."""
+    best= embed_ms= threshold= reason=``. Question ids, counts and scores only, never text."""
     reason = str(lived.get("reason") or "")
     log = logger.warning if reason in ("lane_absent", "read_failed") else logger.info
 
@@ -215,7 +215,7 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
 
     log(
         "lived_answers_turn corr=%s hydrated=%s gists=%d gist_missing=%s gist_stale=%s gist_retired=%s "
-        "full=%s full_cut=%s score=%s threshold=%s reason=%s",
+        "full=%s full_cut=%s score=%s best=%s embed_ms=%s threshold=%s reason=%s",
         correlation_id,
         lived.get("hydrated", 0),
         len(lived.get("gists") or []),
@@ -225,6 +225,8 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
         lived.get("full") or "-",
         str(bool(lived.get("full_cut"))).lower(),
         _num("score"),
+        lived.get("best") or "-",
+        lived.get("message_embed_ms") if lived.get("message_embed_ms") is not None else "-",
         _num("threshold"),
         reason or "-",
     )
@@ -289,10 +291,19 @@ async def assemble_stance_grounding(
         )
     )
     try:
-        ctx["chat_stance_brief"] = stance_slice_brief_from_step_text(stance_step_text)
-        if cfg.chat_pcr_enabled:
-            if not pcr_phase01_complete(ctx):
-                await run_pcr_phase0_and_1(
+        try:
+            ctx["chat_stance_brief"] = stance_slice_brief_from_step_text(stance_step_text)
+            if cfg.chat_pcr_enabled:
+                if not pcr_phase01_complete(ctx):
+                    await run_pcr_phase0_and_1(
+                        bus,
+                        source=source,
+                        ctx=ctx,
+                        correlation_id=correlation_id,
+                        recall_cfg=recall_cfg,
+                        exec_settings=cfg,
+                    )
+                _pcr, _step, _debug = await run_pcr_phase3(
                     bus,
                     source=source,
                     ctx=ctx,
@@ -300,27 +311,22 @@ async def assemble_stance_grounding(
                     recall_cfg=recall_cfg,
                     exec_settings=cfg,
                 )
-            _pcr, _step, _debug = await run_pcr_phase3(
-                bus,
-                source=source,
-                ctx=ctx,
-                correlation_id=correlation_id,
-                recall_cfg=recall_cfg,
-                exec_settings=cfg,
+                pcr_ran = True
+        except Exception:
+            logger.warning(
+                "unified_grounding_pcr_failed corr=%s (shipping identity-only capsule)",
+                correlation_id,
+                exc_info=True,
             )
-            pcr_ran = True
-    except Exception:
-        logger.warning(
-            "unified_grounding_pcr_failed corr=%s (shipping identity-only capsule)",
-            correlation_id,
-            exc_info=True,
-        )
-        pcr_ran = False
-
+            pcr_ran = False
+    except BaseException:
+        lived_task.cancel()  # the turn was cancelled during PCR: do not leave the pick running
+        raise
     try:
         await lived_task
-    except Exception:  # noqa: BLE001 -- run_lived_relevance never raises; belt for a cancelled task
+    except Exception:  # noqa: BLE001 -- run_lived_relevance never raises; belt only
         logger.warning("lived_relevance_task_failed corr=%s", correlation_id, exc_info=True)
+
     core_pages_on = bool(getattr(cfg, "orion_core_pages_enabled", False))
     if core_pages_on:
         try:

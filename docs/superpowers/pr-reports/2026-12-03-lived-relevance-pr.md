@@ -1,0 +1,200 @@
+# PR report: lived gists patch 3 -- the relevance pick
+
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md` (PR #4184),
+section 6 (relevance pick), section 7 (trace), acceptance checks 11, 13, 14 and 15.
+Stacked on PR #4326 (patch 2, consumer), which is stacked on PR #4320 (patch 1, producer).
+
+## Summary
+
+- On a turn Juniper typed, cortex-exec now adds at most one of Orion's full lived answers to WHO
+  YOU ARE, beside the seven short gists from patch 2. The pick runs in a new module,
+  `services/orion-cortex-exec/app/lived_relevance.py`.
+- How it picks: it embeds Juniper's message once (1.0 s timeout) and compares it with each pinned
+  question plus Orion's gist. The comparison is a centered cosine: both vectors first have the
+  mean of Juniper's newest 600 Hub messages subtracted. The best answer goes in when it scores
+  0.30 or more. Workflow turns (curiosity, reading, round-ups) never get one and make no embed call.
+- A band check guards the pick. If more than 15 percent or fewer than 1 percent of Juniper's 600
+  build messages would fire, the pick switches itself off and every turn says `center_out_of_band`.
+- The three evals the spec names are here: pick accuracy and live fire rate (run live, read-only,
+  all pass), the replay setup (dry run only; generation is ticket #4341), and the budget check
+  (passes). The check-hop hit rate needs a new Hub route and runs after deploy (ticket #4342).
+- Flags: `LIVED_RELEVANCE_ENABLED=true`, `LIVED_RELEVANCE_EMBED_URL` (vector-host, CPU).
+
+## Outcome moved
+
+Before: a turn saw only the gists (patch 2), or the old seven full answers on every turn (main).
+After: a turn about something Orion has thought through also carries that one full answer, in
+Orion's words, and nothing else. Live read-only numbers today (question text only, since no gists
+exist yet): 2.0 percent of Juniper's newest 300 messages would get a full answer; 0 of 20
+unrelated probe messages would.
+
+## Current architecture
+
+- Service: orion-cortex-exec (pick), orion-hub (check-hop eval route).
+- Entry point: `assemble_stance_grounding` (`app/grounding_capsule.py`), which runs PCR phase 3,
+  core pages, then `build_grounding_capsule`. Patch 2 already reads `ctx["orion_lived_full"]` into
+  `capsule.lived_full` and renders it with `lived_gist_lines`; nothing set it before this patch.
+- Config: `services/orion-cortex-exec/.env_example`, `app/settings.py`.
+- Bus channels: none added. Embedding goes over HTTP to vector-host, the same endpoint recall's
+  lived memory uses.
+- Tests: `services/orion-cortex-exec/tests/`. Evals: `services/orion-cortex-exec/evals/`.
+- Gap: `lived_full` was always empty.
+
+## Architecture touched
+
+- cortex-exec: new pick module, wired beside PCR phase 3. It reads Juniper's newest 600 Hub
+  messages through the felt-state database URL cortex-exec already has (read-only). It stores the
+  center mean, count and band result in Redis key `orion:lived_relevance:center:v1` (7-day TTL,
+  `SET NX` build lock). The 600 message vectors stay in the process.
+- Hub: one new eval route that runs one check hop and writes nothing.
+
+## Files changed
+
+- `services/orion-cortex-exec/app/lived_relevance.py`: the pick, the background warm-up (center,
+  candidate vectors, band), the embedder and the read-only message loader.
+- `services/orion-cortex-exec/app/grounding_capsule.py`: runs the pick as a task beside PCR phase 3
+  and awaits it before the capsule is built.
+- `services/orion-cortex-exec/app/settings.py`, `.env_example`: the two flags.
+- `services/orion-cortex-exec/tests/test_lived_relevance.py`: acceptance check 11 (19 tests).
+- `services/orion-cortex-exec/tests/test_lived_relevance_evals.py`: fast tests of the eval
+  helpers (9 tests).
+- `services/orion-cortex-exec/evals/run_lived_relevance_eval.py`, `evals/fixtures/lived_relevance_probes.json`: check 13.
+- `services/orion-cortex-exec/evals/run_lived_block_replay_eval.py`: check 14, dry run.
+- `services/orion-cortex-exec/evals/run_lived_budget_check.py`: check 15.
+- `services/orion-hub/scripts/curiosity_investigation.py`: `gist_check_eval`.
+- `services/orion-hub/scripts/curiosity_routes.py`: `POST /curiosity/api/self-inquiry/gist-check-eval`.
+- `services/orion-hub/tests/test_curiosity_lived_gist.py`: 2 route tests.
+- `services/orion-cortex-exec/README.md`, `services/orion-hub/README.md`.
+
+## Schema / bus / API changes
+
+- Added: Hub route `POST /curiosity/api/self-inquiry/gist-check-eval` (`{answer, gist}` in,
+  `{outcome, verdict, reply_chars, model_label}` out; 400 bad body, 409 flag off, 503 no loop).
+  Redis key `orion:lived_relevance:center:v1` and its lock.
+- Removed: none. Renamed: none.
+- Behavior changed: `ctx["orion_lived_full"]` is now set on some Juniper turns, so
+  `capsule.lived_full` and the `provenance["lived"]` fields `full`, `score`, `best`,
+  `message_embed_ms`, `candidates_cached` now carry values. Schemas are patch 2's (`LivedFullAnswerV1`).
+- Compatibility: no schema change in this patch.
+
+## Env/config changes
+
+- Added keys: `LIVED_RELEVANCE_ENABLED=true`, `LIVED_RELEVANCE_EMBED_URL=http://orion-athena-vector-host:8320/embedding` (orion-cortex-exec).
+- Removed / renamed keys: none.
+- `.env_example` updated: yes.
+- Local `.env` synced: `python3 scripts/sync_local_env_from_example.py --all-keys orion-cortex-exec`
+  (backup `~/.orion/env-backups/orion-cortex-exec.env.20261203T015447Z`); both keys present.
+- Skipped keys requiring operator action: none.
+- Reachability: from inside `orion-athena-cortex-exec-chat`, vector-host `/embedding` answered
+  200 with a 1024-dimension vector in 225 ms (both on `app-net`).
+
+## Tests run
+
+```text
+services/orion-cortex-exec: pytest tests/test_lived_relevance.py tests/test_lived_relevance_evals.py -> 28 passed
+services/orion-cortex-exec: pytest tests (14 files ignored that fail collection the same way on the base branch,
+  "Verb already registered") -> base 1060 passed / 145 failed; this branch 1079 passed / 145 failed,
+  the same 145 failures (local env), +19 passes
+services/orion-hub: pytest tests/test_curiosity_lived_gist.py -> 41 passed
+services/orion-hub: pytest tests -k curiosity -> 757 passed, 4 skipped
+CI gate scripts, all exit 0: check_cortex_routing --require-base, check_integration_seam --require-base,
+  check_async_routes_not_blocking, check_chat_route_poachers, check_definition_drift --gate,
+  check_env_key_single_source, check_journal_dispatch_registry, check_leased_lane_callers,
+  check_metric_lineage --gate, check_scripts_dir_no_stdlib_shadow, check_service_hostname_refs,
+  check_settings_defaults orion-hub --example-drift, check_sentience_instruments --static-only,
+  check_compose_no_relative_mounts, check_system_health_producers, check_inner_state_registry
+```
+
+## Evals run
+
+```text
+python3 services/orion-cortex-exec/evals/run_lived_relevance_eval.py --part pick --part fire
+  (live, read-only: vector-host + Postgres; center = newest 600 Hub messages; 0 gists live, so
+   candidates are question text alone)
+  related, themed:            19 of 21 right and above threshold (need 17)   PASS  right-answer p50 0.689
+  related, avoiding words:    12 of 14 (need 9)                              PASS  right-answer p50 0.522
+  unrelated:                  0 of 20 fired, median 0.075 (need <=1, <=0.12) PASS
+  live fire rate:             2.0% of newest 300; 3.5% of all 600 (band 1-15%) PASS, band check would be on
+  exit 0
+python3 .../run_lived_relevance_eval.py --part check -> NOT RUN: needs the Hub route deployed (ticket #4342)
+
+python3 services/orion-cortex-exec/evals/run_lived_block_replay_eval.py --dry-run [--days N]
+  --days 30:  196 Juniper turns with a motor prompt, 4 at or above 0.30, 20 below; full answer inserted 4/4;
+              WHO YOU ARE anchor 24/24; 72 cortex requests built and validated, 0 sent;
+              smallest possible sign-test p with 4 turns = 0.0625, so the spec's p < 0.05 cannot be met in 30 days
+  --days 180: 418 turns, 13 at or above, smallest possible p 0.0001; anchor 33/33
+  arm sizes (180 d): A p50 34,137 / B p50 34,137 / C p50 34,352 chars; B = A until gists exist
+  generation: not built, ticket #4341 (proxy: cortex chat_quick verb, not fcc_motor)
+
+python3 services/orion-cortex-exec/evals/run_lived_budget_check.py   (live, read-only, 30 days)
+  worst-case block (7 x 200-char gists + 1,200-char full answer): 2,958 chars (limit 3,000) PASS
+  6,643 motor_boot rows; rows that would cross 80% of their model's window: 0  PASS
+    qwen3.8-flash-next-iq3_s     4,715 rows, max 186,843, window 524,288 chars, max+block 36.2%
+    Ternary-Bonsai-2-27B-PQ2_0   1,501 rows, max 141,890, window 262,144, 55.3%
+    Ternary-Bonsai-2.5-27B-PQ2_0   150 rows, max 117,273, window 524,288, 22.9%
+    no trace row                   228 rows, max 188,326, checked vs 262,144, 73.0%
+    <synthetic>                     49 rows, max 120,687, checked vs 262,144, 47.2%
+```
+
+Metric quality gate for the relevance score (CLAUDE.md 0A), re-run on this build:
+
+1. Provenance: `LivedRelevance.best` in `app/lived_relevance.py`; inputs are vector-host vectors
+   of `ctx["user_message"]` and of each candidate text, and the center mean. Nothing else.
+2. Independence: one consumer (which full answer, if any). Not combined with another metric.
+   Shares the embedder with recall's lived memory but not the corpus or the consumer.
+3. Theory anchor: bi-encoder dense retrieval; bge vectors are anisotropic, so raw cosine has no
+   low value; mean-centering removes the shared direction (Mu and Viswanath 2018). Same helper
+   as `orion/world_pulse_read/resonance_similarity.py`.
+4. Live sanity, today: unrelated probes median 0.075 (rests near the spec's 0.09); related
+   probes p50 0.52 to 0.69; live fire rate 2.0 to 3.5 percent. Not flat, not saturated, returns
+   to calm. The band check re-tests this at every build.
+5. Existing mechanism: reuses `resonance_similarity`, the vector-host endpoint, `human_chat_turn_reason`,
+   `fit_to_budget` and `lived_gist_lines`. No lived relevance existed.
+6. Reversibility: a constant, two flags and one Redis key. No schema or training default.
+
+## Docker/build/smoke checks
+
+```text
+No image build in this worktree (no new dependency: httpx, redis, SQLAlchemy are already in
+services/orion-cortex-exec/requirements.txt). Reachability of vector-host from the live chat-lane
+container checked by hand (above). Live deploy is not part of this PR.
+```
+
+## Review findings fixed
+
+REVIEW_PENDING
+
+## Restart required
+
+Not deployed by this PR. After PR #4320 and PR #4326 are merged and deployed, and this one is
+merged, from the clean primary `main` checkout:
+
+```bash
+scripts/safe_docker_build.sh orion-hub up -d
+scripts/safe_docker_build.sh orion-cortex-exec up -d
+```
+
+The first Juniper turns after a cortex-exec start say `center_warming` while the center builds in
+the background (600 CPU embeds, about 1.5 minutes measured from the host).
+
+## Risks / concerns
+
+- Severity: medium. Concern: the replay eval cannot meet its spec pass rule on a 30-day window
+  (only 4 picked turns; smallest p 0.0625). Mitigation: `--days` added; 180 days gives 13. The
+  generation half is ticket #4341 and must run after gists exist.
+- Severity: medium. Concern: the check-hop hit rate (is Orion's meaning check a real guard?) is
+  unmeasured until Hub runs this patch. Mitigation: ticket #4342 (`verify-live`); until it reports,
+  the check hop is not described as a guard.
+- Severity: low. Concern: the threshold 0.30 was fit on question text alone; gists will move the
+  candidates. Mitigation: the band check re-runs whenever a candidate text changes and fails
+  closed; re-run eval 13 after the backfill (spec's named point).
+- Severity: low. Concern: each cortex-exec process builds its own 600 vectors once a week (the
+  band check needs them, and they never leave the process). Mitigation: CPU only, background,
+  four at a time; the Redis lock keeps two processes from building at once.
+- Issues opened: ticket #4341, ticket #4342. Issues closed: none. Related: ticket #4300 (scheduling).
+- Live path: UNVERIFIED until deploy (acceptance check 16: a Juniper turn's `motor_boot` hop with
+  `reason=chosen`, and a workflow turn's with `reason=not_human_turn`).
+
+## PR link
+
+PR_LINK_PENDING

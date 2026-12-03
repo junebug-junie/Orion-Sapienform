@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Lived relevance eval (spec 2026-12-02-lived-answers-gist-and-relevance-design.md, check 13).
 
-Three parts. Every output is a count or a score. No message text is printed or saved.
+Two parts. Every output is a count or a score. No message text is printed or saved.
 
 1. Pick accuracy (`--part pick`, needs vector-host and read-only Postgres). The center is built
    exactly as cortex-exec builds it: the newest 600 Hub messages, mean of their bge vectors. The
@@ -13,16 +13,15 @@ Three parts. Every output is a count or a score. No message text is printed or s
      - unrelated messages: fire on <= 1 of 20, median best score <= 0.12
 2. Live fire rate (`--part fire`, same inputs). Share of Juniper's newest 300 Hub messages whose best
    centered score is at or above the threshold, and the same over all 600 (the number the
-   cortex-exec band check computes). Pass: 1 to 15 percent.
-3. Check hop (`--part check`, needs Hub with the gist flag on). Ten answer/gist pairs where the gist
-   drops a negation, a hedge or a condition, and ten faithful pairs. Each goes through Hub's
-   `POST /curiosity/api/self-inquiry/gist-check-eval`: the live check prompt, lane and parser.
-   Reported: how often Orion said "yes" (the gist changed the meaning) on each set. Pass: >= 7 of
-   10 caught, <= 2 of 10 false alarms. Below that the meaning check is weak and is not a guard.
+   cortex-exec band check computes). Pass: 1 to 15 percent. Both are in-sample: the scored
+   messages also built the center, exactly as in the live band check (the spec's probe held its
+   scored half out).
+The third part of check 13, the check-hop hit rate, is Hub's eval:
+services/orion-hub/evals/run_lived_gist_check_eval.py (it moved there, next to the producer, after
+Orion's review of PR #4320).
 
 Usage (from the repo root):
   python3 services/orion-cortex-exec/evals/run_lived_relevance_eval.py --part pick --part fire
-  python3 services/orion-cortex-exec/evals/run_lived_relevance_eval.py --part check --hub-url http://localhost:8080
   python3 services/orion-cortex-exec/evals/run_lived_relevance_eval.py --fixtures-only   # no network
 
 Exit 0 when every part that ran passed, 1 when one failed, 2 when a part could not run.
@@ -37,8 +36,6 @@ import os
 import re
 import statistics
 import sys
-import urllib.error
-import urllib.request
 from pathlib import Path
 from typing import Any
 
@@ -90,9 +87,6 @@ def check_fixtures(fx: dict[str, Any], questions: dict[str, str]) -> list[str]:
             shared = q & content_words(probe)
             if shared:
                 errors.append(f"{qid}: an avoiding probe shares {sorted(shared)} with its question")
-    pairs = fx["check_pairs"]
-    if len(pairs["meaning_dropped"]) != 10 or len(pairs["faithful"]) != 10:
-        errors.append("check_pairs needs 10 meaning_dropped and 10 faithful")
     return errors
 
 
@@ -207,45 +201,12 @@ async def part_pick_and_fire(args, fx, questions, parts) -> dict[str, Any]:
     return report
 
 
-def post_json(url: str, body: dict, timeout: float = 600.0) -> tuple[int, dict]:
-    req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"content-type": "application/json"})
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            return resp.status, json.loads(resp.read() or b"{}")
-    except urllib.error.HTTPError as exc:
-        try:
-            return exc.code, json.loads(exc.read() or b"{}")
-        except ValueError:
-            return exc.code, {}
-
-
-def part_check(args, fx, post=post_json) -> dict[str, Any]:
-    url = args.hub_url.rstrip("/") + "/curiosity/api/self-inquiry/gist-check-eval"
-    out: dict[str, Any] = {}
-    for name in ("meaning_dropped", "faithful"):
-        yes = no = other = 0
-        outcomes: dict[str, int] = {}
-        for pair in fx["check_pairs"][name]:
-            status, body = post(url, {"answer": pair["answer"], "gist": pair["gist"]})
-            if status != 200:
-                return {"error": f"hub answered {status} {body.get('reason') or body.get('outcome') or ''}".strip()}
-            verdict = body.get("verdict")
-            yes += verdict == "yes"
-            no += verdict == "no"
-            other += verdict not in ("yes", "no")
-            outcomes[str(body.get("outcome"))] = outcomes.get(str(body.get("outcome")), 0) + 1
-        out[name] = {"said_yes": yes, "said_no": no, "unparsed_or_failed": other, "of": 10, "outcomes": outcomes}
-    out["pass"] = out["meaning_dropped"]["said_yes"] >= 7 and out["faithful"]["said_yes"] <= 2
-    return out
-
-
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--part", action="append", choices=("pick", "fire", "check"))
+    ap.add_argument("--part", action="append", choices=("pick", "fire"))
     ap.add_argument("--fixtures-only", action="store_true", help="check the fixture file and exit")
     ap.add_argument("--database-url", default=DEFAULT_DB)
     ap.add_argument("--embed-url", default=DEFAULT_EMBED)
-    ap.add_argument("--hub-url", default=os.environ.get("HUB_URL", "http://localhost:8080"))
     args = ap.parse_args(argv)
     fx = load_fixtures()
     questions = pinned_questions()
@@ -265,16 +226,11 @@ def main(argv: list[str] | None = None) -> int:
         except Exception as exc:  # noqa: BLE001
             report["pick_fire_error"] = f"{type(exc).__name__}: {exc}"
             code = 2
-    if "check" in parts:
-        report["check"] = part_check(args, fx)
-        if "error" in report["check"]:
-            code = 2
     print(json.dumps(report, indent=2))
     if code:
         return code
     passes = [v["pass"] for v in (report.get("pick") or {}).values()]
     passes += [report["fire"]["pass"]] if "fire" in report else []
-    passes += [report["check"]["pass"]] if "check" in report else []
     return 0 if all(passes) else 1
 
 

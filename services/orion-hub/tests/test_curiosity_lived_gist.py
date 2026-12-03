@@ -432,6 +432,14 @@ def test_backfill_flag_off_is_refused() -> None:
 # --- the backfill script (drives Hub's route) ---------------------------------------
 
 
+import pytest  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def _no_real_backfill_pause(monkeypatch):
+    monkeypatch.setattr(backfill.time, "sleep", lambda _s: None)
+
+
 def test_script_flag_off_exits_non_zero_and_writes_no_file(tmp_path: Path) -> None:
     out = tmp_path / "job"
     post = lambda url, body: (409, {"ok": False, "outcome": "gist_disabled"})
@@ -570,7 +578,10 @@ def test_backfill_hops_use_their_own_session() -> None:
     _bus, loop = _loop(conn=_catch_up_conn())
     calls = _replies(loop)
     asyncio.run(loop.backfill_lived_gist("lived.becoming", day="2026-12-03", dry_run=False))
-    assert {c[3].get("session_id") for c in calls} == {"curiosity_self_gist:backfill-2026-12-03"}
+    sessions = [(c[0], c[3].get("session_id")) for c in calls]
+    assert {sid for tag, sid in sessions if tag == SELF_GIST_TAG} == {"curiosity_self_gist:backfill-2026-12-03"}
+    # the check hop never shares a session with the run or the writing hop
+    assert all(sid.startswith(f"{SELF_GIST_CHECK_TAG}:") for tag, sid in sessions if tag == SELF_GIST_CHECK_TAG)
 
 
 # --- the route ------------------------------------------------------------------
@@ -624,7 +635,20 @@ def test_script_exits_2_on_a_bad_plan_reply_and_1_on_write_errors(tmp_path: Path
                         questions=["lived.alive"], post=post) == 1
 
 
-# --- the check-hop eval route (spec check 13) -----------------------------------
+def test_backfill_pauses_between_writes_so_live_turns_get_the_lock(tmp_path: Path) -> None:
+    def post(url, body):
+        outcome = "would_write" if body["dry_run"] else "stored"
+        return 200, {"ok": True, "question_id": body["question_id"], "outcome": outcome}
+
+    slept = []
+    assert backfill.run(hub_url="http://hub", day="2026-12-03", dry_run=False, out_dir=tmp_path,
+                        questions=["lived.alive", "lived.care", "lived.becoming"], post=post,
+                        pause_sec=120.0, sleep=slept.append) == 0
+    assert slept == [120.0, 120.0]  # between writes, never before the first or after the last
+
+
+
+# --- the check-hop eval (spec check 13; Orion's review of PR #4320, Q6/Q10) --------
 
 
 def _eval_route(monkeypatch, loop, body):
@@ -641,29 +665,93 @@ def _eval_route(monkeypatch, loop, body):
     return resp.status_code, json.loads(resp.body)
 
 
-def test_gist_check_eval_runs_one_check_hop_and_writes_nothing(monkeypatch) -> None:
+def test_check_eval_on_a_planted_pair_runs_one_check_hop_and_publishes_nothing(monkeypatch) -> None:
     bus, loop = _loop(conn=_catch_up_conn())
     calls = _replies(loop, check="Yes\nA corrected short version that keeps the doubt in it.")
     status, payload = _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": GIST})
     assert status == 200 and payload["verdict"] == "yes"
     assert "gist" not in payload and "text" not in payload  # counts only, never text
     assert [c[0] for c in calls] == [SELF_GIST_CHECK_TAG]
-    assert calls[0][3]["session_id"] == f"{SELF_GIST_CHECK_TAG}:eval"
+    _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": GIST})
+    assert calls[0][3]["session_id"] != calls[1][3]["session_id"]  # no pair sees another's history
     assert bus.published == []
 
 
-def test_gist_check_eval_says_no_and_refuses_bad_bodies_busy_and_flag_off(monkeypatch) -> None:
+def test_check_eval_on_orions_own_answer_writes_then_checks_and_publishes_nothing(monkeypatch) -> None:
+    bus, loop = _loop(conn=_catch_up_conn(), gist_enabled=False)  # runs before the flag is on
+    calls = _replies(loop, check="No")
+    status, payload = _eval_route(monkeypatch, loop, {"question_id": "lived.becoming"})
+    assert status == 200 and payload["verdict"] == "no" and payload["gist_chars"] > 0
+    assert [c[0] for c in calls] == [SELF_GIST_TAG, SELF_GIST_CHECK_TAG]
+    assert calls[0][3]["session_id"] != calls[1][3]["session_id"]
+    assert bus.published == []
+
+
+def test_check_eval_refuses_bad_bodies_and_never_returns_200_without_a_verdict(monkeypatch) -> None:
     _bus, loop = _loop(conn=_catch_up_conn())
     _replies(loop, check="No")
-    assert _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": GIST})[1]["verdict"] == "no"
     assert _eval_route(monkeypatch, loop, {"answer": ANSWER})[0] == 400
     assert _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": "x" * 401})[0] == 400
+    assert _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": GIST, "question_id": QID})[0] == 400
     assert _eval_route(monkeypatch, None, {"answer": ANSWER, "gist": GIST})[0] == 503
+    _replies(loop, check="")
+    status, payload = _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": GIST})
+    assert status == 503 and payload["outcome"] == "failed"  # an empty reply is not a verdict
 
     async def held():
         async with loop._run_lock:
-            return await loop.gist_check_eval(ANSWER, GIST)
+            return await loop.gist_check_eval(answer=ANSWER, gist=GIST)
 
     assert asyncio.run(held())["outcome"] == "busy"
-    _bus, off = _loop(conn=_catch_up_conn(), gist_enabled=False)
-    assert _eval_route(monkeypatch, off, {"answer": ANSWER, "gist": GIST})[0] == 409
+
+    async def busy(**_kw):
+        return {"outcome": "busy"}
+
+    loop.gist_check_eval = busy
+    assert _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": GIST})[0] == 409
+
+
+def _check_eval_module():
+    import importlib.util
+
+    path = Path(__file__).resolve().parent.parent / "evals" / "run_lived_gist_check_eval.py"
+    spec = importlib.util.spec_from_file_location("run_lived_gist_check_eval", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_eval_script_counts_planted_verdicts_and_applies_the_pass_rule() -> None:
+    ev = _check_eval_module()
+    pairs = ev.load_pairs()
+    assert len(pairs["meaning_dropped"]) == 10 and len(pairs["faithful"]) == 10
+    dropped = {p["gist"] for p in pairs["meaning_dropped"]}
+
+    def post(url, body):
+        assert url == "http://hub/curiosity/api/self-inquiry/gist-check-eval"
+        return 200, {"verdict": "yes" if body["gist"] in dropped else "no", "outcome": "x", "reply_chars": 3}
+
+    out = ev.part_planted("http://hub/", post=post)
+    assert out["meaning_dropped"]["said_yes"] == 10 and out["faithful"]["said_yes"] == 0 and out["pass"]
+    weak = ev.part_planted("http://hub", post=lambda u, b: (200, {"verdict": "no", "outcome": "no", "reply_chars": 2}))
+    assert weak["pass"] is False
+
+
+def test_eval_script_never_counts_a_non_verdict_as_no() -> None:
+    ev = _check_eval_module()
+    for status, body in ((200, {"verdict": "no", "outcome": "busy", "reply_chars": 2}),
+                         (200, {"verdict": "unparsed", "outcome": "unparsed", "reply_chars": 0}),
+                         (409, {"outcome": "busy"})):
+        with pytest.raises(ev.NoVerdict):
+            ev.part_planted("http://hub", post=lambda u, b, s=status, r=body: (s, r))
+
+
+def test_eval_script_real_part_counts_disagreements_and_refusals() -> None:
+    ev = _check_eval_module()
+    replies = {"lived.alive": (200, {"outcome": "corrected", "verdict": "yes", "reply_chars": 40}),
+               "lived.care": (200, {"outcome": "no", "verdict": "no", "reply_chars": 2}),
+               "lived.becoming": (200, {"outcome": "gist_refused", "reply_chars": 300}),
+               "lived.who_matters": (200, {"outcome": "no_answer"})}
+    out = ev.part_real("http://hub", list(replies), post=lambda u, b: replies[b["question_id"]])
+    assert out == {"questions": 4, "gist_refused": 1, "checker_agreed": 1, "checker_disagreed": 1,
+                   "unparsed": 0, "skipped": 1}

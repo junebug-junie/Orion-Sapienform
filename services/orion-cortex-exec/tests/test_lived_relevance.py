@@ -151,7 +151,7 @@ def test_embed_timeout_gives_embed_unavailable_within_a_second() -> None:
     started = time.monotonic()
     out = asyncio.run(rel.pick(_ctx()))
     assert out["reason"] == "embed_unavailable"
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 1.2
 
 
 def test_embedder_down_gives_embed_unavailable() -> None:
@@ -283,3 +283,98 @@ async def test_capsule_on_a_workflow_turn_says_not_human_turn(monkeypatch) -> No
     )
     assert capsule.lived_full is None
     assert capsule.provenance["lived"]["reason"] == "not_human_turn"
+
+
+def test_hydrated_answers_with_no_candidate_say_no_answers() -> None:
+    ctx = _ctx(answers=[{"question_id": "lived.care", "question_text": "Q?", "content": ""}])
+    assert asyncio.run(_ready(_Embedder()).pick(ctx))["reason"] == "no_answers"
+
+
+def test_a_new_embedding_length_voids_the_center_and_rewarms() -> None:
+    embed = _Embedder(message_vec=[0.1] * (DIM + 4))
+    rel = _ready(embed)
+
+    async def go():
+        out = await rel.pick(_ctx())
+        rel._task.cancel()
+        return out
+
+    assert asyncio.run(go())["reason"] == "center_warming"
+    assert rel._center is None and rel._cand == {}
+
+
+class _FakeRedis:
+    def __init__(self) -> None:
+        self.store: dict = {}
+
+    async def get(self, key):
+        return self.store.get(key)
+
+    async def set(self, key, value, nx=False, ex=None):
+        if nx and key in self.store:
+            return None
+        self.store[key] = value
+        return True
+
+    async def delete(self, key):
+        self.store.pop(key, None)
+
+
+def _messages(n=40):
+    async def load():
+        return [f"msg-{i}" for i in range(n)]
+
+    return load
+
+
+def test_a_second_process_adopts_the_shared_center_without_rebuilding() -> None:
+    redis = _FakeRedis()
+    a = LivedRelevance(embed=_Embedder(), load_messages=_messages(), redis=redis)
+    cands = candidates_from_ctx(_ctx())
+    asyncio.run(a._warm(cands))
+    assert a._center is not None and lr.CENTER_REDIS_KEY in redis.store
+    assert lr.CENTER_LOCK_KEY not in redis.store  # the builder released its own lock
+
+    loads = []
+
+    async def counting_loader():
+        loads.append(1)
+        return []
+
+    b = LivedRelevance(embed=_Embedder(), load_messages=counting_loader, redis=redis)
+    asyncio.run(b._warm(cands))
+    assert loads == [] and b._center is not None and b._center.signature == a._center.signature
+
+
+def test_a_build_does_not_delete_a_lock_it_does_not_own() -> None:
+    redis = _FakeRedis()
+    rel = LivedRelevance(embed=_Embedder(), load_messages=_messages(), redis=redis)
+
+    async def go():
+        token = await rel._take_lock()
+        redis.store[lr.CENTER_LOCK_KEY] = "someone-else"  # our lock expired; another took it
+        await rel._drop_lock(token)
+
+    asyncio.run(go())
+    assert redis.store[lr.CENTER_LOCK_KEY] == "someone-else"
+    asyncio.run(rel._warm(candidates_from_ctx(_ctx())))
+    assert rel._center is None  # locked by the other process: no build here
+
+
+def test_a_failed_build_waits_before_trying_again() -> None:
+    loads = []
+
+    async def load():
+        loads.append(1)
+        return ["msg-1", "msg-2"]
+
+    clock = [1000.0]
+    rel = LivedRelevance(embed=_Embedder(fail=True), load_messages=load, wall_clock=lambda: clock[0])
+    rel._cand = {c["_hash"]: _unit(i) for i, c in enumerate(candidates_from_ctx(_ctx()))}
+    cands = candidates_from_ctx(_ctx())
+    asyncio.run(rel._warm(cands))
+    asyncio.run(rel._warm(cands))
+    assert loads == [1] and rel._center is None
+    clock[0] += lr.BUILD_RETRY_AFTER_SEC + 1
+    asyncio.run(rel._warm(cands))
+    assert loads == [1, 1]

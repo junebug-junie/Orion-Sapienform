@@ -36,27 +36,6 @@ def test_fixture_check_catches_a_shared_word() -> None:
     assert any("lived.care" in e and "care" in e for e in errors)
 
 
-def test_check_part_counts_yes_on_each_set_and_applies_the_pass_rule() -> None:
-    fx = ev.load_fixtures()
-    dropped = {p["gist"] for p in fx["check_pairs"]["meaning_dropped"]}
-
-    def post(url, body):
-        assert url.endswith("/curiosity/api/self-inquiry/gist-check-eval")
-        return 200, {"ok": True, "verdict": "yes" if body["gist"] in dropped else "no", "outcome": "x"}
-
-    out = ev.part_check(type("A", (), {"hub_url": "http://hub/"})(), fx, post=post)
-    assert out["meaning_dropped"]["said_yes"] == 10 and out["faithful"]["said_yes"] == 0 and out["pass"]
-
-    weak = ev.part_check(type("A", (), {"hub_url": "http://hub"})(), fx, post=lambda u, b: (200, {"verdict": "no"}))
-    assert weak["meaning_dropped"]["said_yes"] == 0 and weak["pass"] is False
-
-
-def test_check_part_reports_a_hub_refusal() -> None:
-    out = ev.part_check(type("A", (), {"hub_url": "http://hub"})(), ev.load_fixtures(),
-                        post=lambda u, b: (409, {"outcome": "gist_disabled"}))
-    assert out == {"error": "hub answered 409 gist_disabled"}
-
-
 def test_sign_test_p() -> None:
     assert replay.sign_test_p([1.0] * 4) == pytest.approx(1 / 16)  # 4 picked turns can never reach p < 0.05
     assert replay.sign_test_p([1.0] * 5) == pytest.approx(1 / 32)

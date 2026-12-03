@@ -52,7 +52,10 @@ MESSAGE_MAX_CHARS = 3000
 EMBED_TIMEOUT_SEC = 1.0
 # Center build: each of the 600 embeds gets this long; fewer than half succeeding aborts the build.
 BUILD_EMBED_TIMEOUT_SEC = 15.0
-BUILD_CONCURRENCY = 4
+# Two at a time: the build shares vector-host's CPU with recall's per-turn embeds.
+BUILD_CONCURRENCY = 2
+# After a failed build, no new attempt for this long (a Juniper turn would otherwise restart it).
+BUILD_RETRY_AFTER_SEC = 600
 BAND_MIN = 0.01
 BAND_MAX = 0.15
 CENTER_REDIS_KEY = "orion:lived_relevance:center:v1"
@@ -149,6 +152,7 @@ class LivedRelevance:
     _build_vecs: list[list[float]] = field(default_factory=list)
     _cand: dict[str, list[float]] = field(default_factory=dict)
     _task: Optional[asyncio.Task] = None
+    _failed_at: Optional[float] = None
 
     # --- the turn ------------------------------------------------------------------------------
 
@@ -160,6 +164,9 @@ class LivedRelevance:
         candidates = candidates_from_ctx(ctx)
         trace["candidates_cached"] = sum(1 for c in candidates if c["_hash"] in self._cand)
         if not candidates:
+            hydrated = ctx.get("orion_lived_answers")
+            if isinstance(hydrated, list) and hydrated:
+                return {**trace, "reason": "no_answers"}  # answers, but none can be a candidate
             return {**trace, "reason": None}  # keep the lane's own reason (no_answers / read_failed)
         if not enabled:
             return {**trace, "reason": "disabled"}
@@ -191,6 +198,12 @@ class LivedRelevance:
             logger.info("lived_relevance_embed_unavailable err=%s", type(exc).__name__)
             return {**trace, "reason": "embed_unavailable"}
         trace["message_embed_ms"] = round((time.monotonic() - started) * 1000)
+        if len(vec) != len(state.mean) or any(len(self._cand[c["_hash"]]) != len(vec) for c in candidates):
+            # The embedder changed under us (new model, new length): every cached vector is void.
+            logger.warning("lived_relevance_dimension_changed message=%s center=%s", len(vec), len(state.mean))
+            self._center, self._cand, self._build_vecs = None, {}, []
+            self.warm(candidates)
+            return {**trace, "reason": "center_warming"}
         best, score = self.best(vec, candidates, state.mean)
         trace.update(score=round(score, 4), best=best["question_id"])
         if score < self.threshold:
@@ -234,21 +247,28 @@ class LivedRelevance:
                     logger.info("lived_relevance_candidate_embed_failed question_id=%s err=%s",
                                 c.get("question_id"), type(exc).__name__)
                     return
-        state = self._center or await self._load_shared()
-        need_build = state is None or self._stale(state)
         signature = _signature(candidates)
-        if not need_build and state is not None and state.signature == signature and state.band_ok is not None:
-            self._center = state
+        dim = len(next(iter(self._cand.values()), []))
+        # Another process may have built a fresh center for these exact candidates: adopt it.
+        shared = await self._load_shared()
+        if (shared is not None and not self._stale(shared) and shared.signature == signature
+                and shared.band_ok is not None and len(shared.mean) == dim):
+            self._center = shared
             return
-        if not need_build and not self._build_vecs:
-            need_build = True  # the band needs the 600 vectors, which never leave the process that built them
-        if need_build:
-            built = await self._build(previous=state)
+        state = self._center
+        usable = (state is not None and not self._stale(state) and self._build_vecs
+                  and len(state.mean) == dim)
+        if not usable:
+            # A fresh build: none in memory, the one here is stale, or it came from Redis without
+            # the 600 vectors the band needs (they never leave the process that embedded them).
+            if self._failed_at is not None and self.wall_clock() - self._failed_at < BUILD_RETRY_AFTER_SEC:
+                return
+            built = await self._build(previous=state or shared)
             if built is None:
                 return
             state = built
         assert state is not None
-        rate = self.fire_rate(candidates, state.mean)
+        rate = await asyncio.to_thread(self.fire_rate, candidates, state.mean)
         state.fire_rate = round(rate, 4)
         state.band_ok = BAND_MIN <= rate <= BAND_MAX
         state.signature = signature
@@ -273,7 +293,8 @@ class LivedRelevance:
         return fired / len(self._build_vecs)
 
     async def _build(self, *, previous: Optional[CenterState]) -> Optional[CenterState]:
-        if not await self._take_lock():
+        token = await self._take_lock()
+        if token is None:
             logger.info("lived_relevance_center_build_skipped reason=locked")
             return None
         try:
@@ -289,18 +310,23 @@ class LivedRelevance:
 
             vecs = [v for v in await asyncio.gather(*(one(m) for m in messages)) if v]
             if len(vecs) < max(1, len(messages) // 2):
+                self._failed_at = self.wall_clock()
                 logger.warning("lived_relevance_center_build_failed messages=%s embedded=%s", len(messages), len(vecs))
                 return None
-            mean = mean_vector(vecs)
+            mean = await asyncio.to_thread(mean_vector, vecs)
             self._build_vecs = vecs
+            self._failed_at = None
             state = CenterState(mean=mean, model=self.model, n=len(vecs), built_at=self.wall_clock())
             if previous is not None and len(previous.mean) == len(mean):
                 logger.info("lived_relevance_center_rebuilt drift_cos=%.4f n=%s", _cos(previous.mean, mean), len(vecs))
             else:
                 logger.info("lived_relevance_center_rebuilt drift_cos=- n=%s", len(vecs))
             return state
+        except Exception:
+            self._failed_at = self.wall_clock()
+            raise
         finally:
-            await self._drop_lock()
+            await self._drop_lock(token)
 
     async def _load_shared(self) -> Optional[CenterState]:
         if self.redis is None:
@@ -318,19 +344,25 @@ class LivedRelevance:
         except Exception:  # noqa: BLE001
             logger.info("lived_relevance_center_store_failed")
 
-    async def _take_lock(self) -> bool:
+    async def _take_lock(self) -> Optional[str]:
+        """A token when this process may build, else None. The token makes the release safe: a
+        build that outlives the lock never deletes another process's lock."""
+        token = uuid4().hex
         if self.redis is None:
-            return True
+            return token
         try:
-            return bool(await self.redis.set(CENTER_LOCK_KEY, "1", nx=True, ex=CENTER_LOCK_TTL_SEC))
+            ok = await self.redis.set(CENTER_LOCK_KEY, token, nx=True, ex=CENTER_LOCK_TTL_SEC)
+            return token if ok else None
         except Exception:  # noqa: BLE001
-            return True  # Redis down: build in-process rather than never
+            return token  # Redis down: build in-process rather than never
 
-    async def _drop_lock(self) -> None:
+    async def _drop_lock(self, token: str) -> None:
         if self.redis is None:
             return
         try:
-            await self.redis.delete(CENTER_LOCK_KEY)
+            held = await self.redis.get(CENTER_LOCK_KEY)
+            if (held.decode() if isinstance(held, bytes) else held) == token:
+                await self.redis.delete(CENTER_LOCK_KEY)
         except Exception:  # noqa: BLE001
             pass
 
@@ -389,8 +421,8 @@ def get_lived_relevance(*, embed_url: str, redis: Any = None) -> LivedRelevance:
             embed=http_embedder(embed_url), load_messages=sql_message_loader(), redis=redis,
             model="BAAI/bge-large-en-v1.5",
         )
-    elif _SINGLETON.redis is None and redis is not None:
-        _SINGLETON.redis = redis
+    elif redis is not None:
+        _SINGLETON.redis = redis  # the bus may have reconnected and made a new client
     return _SINGLETON
 
 

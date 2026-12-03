@@ -35,9 +35,12 @@ SHARE = 0.80
 BLOCK_MAX = 3000
 DEFAULT_DB = os.environ.get("LIVED_EVAL_DATABASE_URL", "postgresql://postgres:postgres@localhost:55432/conjourney")
 ROWS_SQL = """
-SELECT t.run_artifact->>'fcc_served_model' AS model, (s.summary->>'prompt_char_len')::int AS chars
+SELECT t.model, (s.summary->>'prompt_char_len')::int AS chars
 FROM cockpit_turn_sighting s
-LEFT JOIN harness_turn_trace t ON t.correlation_id = s.correlation_id
+LEFT JOIN LATERAL (
+  SELECT h.run_artifact->>'fcc_served_model' AS model FROM harness_turn_trace h
+  WHERE h.correlation_id = s.correlation_id AND h.run_artifact ? 'fcc_served_model' LIMIT 1
+) t ON true
 WHERE s.stage = 'motor_boot' AND s.created_at > now() - make_interval(days => :days)
   AND s.summary ? 'prompt_char_len'
 """
@@ -65,15 +68,17 @@ def _strings(node: Any) -> Iterable[str]:
         yield node
 
 
-def _first(node: Any, key: str) -> Any:
+def _engine_sections(node: Any) -> Iterable[dict]:
+    """Every dict in a profile that sets ``ctx_size`` (the llamacpp / strata / vllm section). Its
+    ``n_parallel`` is read from the same section, never from elsewhere in the profile."""
     if isinstance(node, dict):
-        if key in node:
-            return node[key]
+        if "ctx_size" in node:
+            yield node
         for v in node.values():
-            found = _first(v, key)
-            if found is not None:
-                return found
-    return None
+            yield from _engine_sections(v)
+    elif isinstance(node, list):
+        for v in node:
+            yield from _engine_sections(v)
 
 
 def model_windows_chars(models: Iterable[str], profiles: dict[str, Any]) -> dict[str, int]:
@@ -84,11 +89,10 @@ def model_windows_chars(models: Iterable[str], profiles: dict[str, Any]) -> dict
         for prof in profiles.values():
             if not any(s in (model, f"{model}.gguf") for s in _strings(prof)):
                 continue
-            ctx = _first(prof, "ctx_size")
-            if not ctx:
-                continue
-            slots = _first(prof, "n_parallel") or 1
-            windows.append(int(ctx) // int(slots) * CHARS_PER_TOKEN)
+            for section in _engine_sections(prof):
+                if section.get("ctx_size"):
+                    slots = section.get("n_parallel") or 1
+                    windows.append(int(section["ctx_size"]) // int(slots) * CHARS_PER_TOKEN)
         if windows:
             out[model] = min(windows)
     return out

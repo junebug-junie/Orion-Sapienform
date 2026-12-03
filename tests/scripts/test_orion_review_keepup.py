@@ -493,11 +493,80 @@ def test_a_limited_run_refunds_its_attempt_pauses_and_says_nothing(tmp_path, mon
     assert ku.paused_until(now=ku._now()) is not None
 
 
-def test_a_paused_sweep_starts_nothing(monkeypatch):
+def _paused_hub(monkeypatch, prs=(4200, 4201)):
+    """Hub lists one waiting thread per PR; launch must never run while paused; gh comments are recorded and
+    every other subprocess (the fake claude) runs for real."""
+    threads = {f"th{pr}": thread(thread_id=f"th{pr}", pr_number=pr) for pr in prs}
+    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: {"threads": list(threads.values())})
+    monkeypatch.setattr(ku.lib, "thread_view", lambda tid: (threads[tid], [turn(1, "session"), turn(2, "orion")]))
+    monkeypatch.setattr(ku, "pr_gate", lambda n: "")
+    monkeypatch.setattr(ku, "owner_working", lambda sid, now: False)
+    monkeypatch.setattr(ku, "launch", lambda *a: (_ for _ in ()).throw(AssertionError("launched while paused")))
+    posted = []
+    real_run = subprocess.run
+
+    def run(args, **kw):
+        if args[:3] == ["gh", "pr", "comment"]:
+            posted.append((int(args[3]), kw.get("input")))
+            return subprocess.CompletedProcess(args, 0, "", "")
+        return real_run(args, **kw)
+
+    monkeypatch.setattr(ku.subprocess, "run", run)
+    return posted
+
+
+def test_a_paused_sweep_starts_nothing_and_tells_each_waiting_pr(monkeypatch):
+    posted = _paused_hub(monkeypatch)
     ku.pause(ku._now() + timedelta(minutes=30))
-    monkeypatch.setattr(ku.lib, "request", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no Hub call")))
     report = ku.sweep()
-    assert report[0]["skip"] == "usage_limit"
+    assert {r["skip"] for r in report} == {"usage_limit"}
+    assert sorted(pr for pr, _ in posted) == [4200, 4201]
+    assert "thread th4200" in dict(posted)[4200] and "UTC" in dict(posted)[4200]
+    ku.sweep()
+    assert len(posted) == 2
+
+
+def test_a_guessed_reset_says_the_pause_once_per_pr_per_episode_through_run_job(tmp_path, monkeypatch):
+    """The live order (Orion r1 on PR #4327, question 3): run_job hits a limit with no reset time (pause now +
+    1 h), sweeps run, an hour later the next run hits it again. One comment per PR for the whole episode; a
+    run that ends without the limit ends it; a limit lasting a day is said again."""
+    posted = _paused_hub(monkeypatch)
+    clock = [datetime.now(timezone.utc)]
+    monkeypatch.setattr(ku, "_now", lambda: clock[0])
+    limited = _fake_claude(tmp_path, "cat > /dev/null\necho \"You've hit your weekly limit\"\nexit 1\n")
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4200, "thread": "th4200", "attempt": 1,
+                               "turn": "t2"}))
+
+    def limited_run():
+        ku.record_attempt("t2")
+        monkeypatch.setattr(ku, "CLAUDE_BIN", limited)
+        ku.run_job(job)
+
+    limited_run()
+    assert ku.paused_until(now=clock[0]) == clock[0] + timedelta(hours=1)
+    ku.sweep()
+    ku.sweep()
+    clock[0] += timedelta(minutes=61)        # the guessed pause ran out; the next run hits the limit again
+    limited_run()
+    ku.sweep()
+    assert sorted(pr for pr, _ in posted) == [4200, 4201]
+    assert any("refunded=yes" in ln for ln in _keepup_lines())
+
+    for marker in ku._notice_dir().glob("pr-*"):    # a day later, still limited: said once more
+        old = time.time() - ku.PAUSE_NOTICE_EVERY_S - 60
+        os.utime(marker, (old, old))
+    ku.sweep()
+    assert len(posted) == 4
+
+    clean = tmp_path / "clean"
+    clean.mkdir()
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(clean, "cat > /dev/null\necho 'KEEPUP_DONE pr=4200'\n"))
+    clock[0] += timedelta(minutes=61)        # the pause ran out and the limit has lifted
+    ku.run_job(job)                            # a run without the limit ends the episode
+    limited_run()
+    ku.sweep()
+    assert len(posted) == 6
 
 
 def test_the_list_call_is_tried_twice(monkeypatch):
@@ -549,15 +618,24 @@ def test_gave_up_comment_names_the_origin(tmp_path, monkeypatch):
     assert "forked from the author transcript" in bodies[0]
 
 
-def test_a_pause_is_said_once_on_the_pr(monkeypatch):
-    bodies = []
-    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append((args, kw.get("input"))) or
-                        subprocess.CompletedProcess(args, 0, "", ""))
-    until = datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
-    ku.say_paused({"pr": 4200, "thread": "abc"}, until=until)
-    ku.say_paused({"pr": 4201, "thread": "def"}, until=until)
-    assert len(bodies) == 1 and bodies[0][0][:4] == ["gh", "pr", "comment", "4200"]
-    assert "paused until 2026-12-02 15:20 UTC" in bodies[0][1]
+def test_a_run_that_ends_cleanly_during_the_pause_does_not_reopen_the_notices(tmp_path, monkeypatch):
+    posted = _paused_hub(monkeypatch)
+    ku.pause(ku._now() + timedelta(minutes=30))
+    ku.sweep()
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\necho 'KEEPUP_DONE pr=4201'\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": "", "pr": 4201, "thread": "th4201", "attempt": 1}))
+    ku.run_job(job)                            # began before the limit, ends cleanly while paused
+    ku.sweep()
+    assert len(posted) == 2
+
+
+def test_an_unreadable_pause_marker_is_logged(monkeypatch):
+    real_stat = Path.stat
+    monkeypatch.setattr(Path, "stat", lambda self, **k: (_ for _ in ()).throw(PermissionError("x"))
+                        if self.name == "pr-4200" else real_stat(self, **k))
+    assert ku._notice_due(4200, now=time.time()) is False
+    assert any("paused_comment_failed pr=4200" in ln for ln in _keepup_lines())
 
 
 def test_a_failed_pause_comment_is_logged_and_tried_again(monkeypatch):
@@ -569,21 +647,29 @@ def test_a_failed_pause_comment_is_logged_and_tried_again(monkeypatch):
 
     monkeypatch.setattr(ku.subprocess, "run", gh)
     until = datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
-    ku.say_paused({"pr": 4200, "thread": "abc"}, until=until)
+    assert ku.say_paused(thread(), until=until) is False
     assert any("paused_comment_failed" in ln and "Bad credentials" in ln for ln in _keepup_lines())
-    ku.say_paused({"pr": 4200, "thread": "abc"}, until=until)
+    assert ku.say_paused(thread(), until=until) is True
+    assert ku.say_paused(thread(), until=until) is False
     assert len(calls) == 2
 
 
-def test_a_guessed_reset_time_does_not_post_again(monkeypatch):
-    bodies = []
-    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append(1) or
-                        subprocess.CompletedProcess(args, 0, "", ""))
-    first = ku._now() + timedelta(hours=1)
-    ku.pause(first)
-    ku.say_paused({"pr": 4200, "thread": "abc"}, until=first)
-    ku.say_paused({"pr": 4201, "thread": "def"}, until=first + timedelta(minutes=7))
-    assert len(bodies) == 1
+def test_a_pause_marker_that_cannot_be_written_is_logged(monkeypatch):
+    monkeypatch.setattr(ku.os, "open", lambda *a, **k: (_ for _ in ()).throw(PermissionError("ro")))
+    assert ku.say_paused(thread(), until=ku._now()) is False
+    assert any("paused_comment_failed" in ln and "marker:PermissionError" in ln for ln in _keepup_lines())
+
+
+def test_run_ended_records_fork_failed_when_the_fork_output_says_so(tmp_path, monkeypatch):
+    """A resume failure that exits 0 (or outlives RESUME_FAIL_S) is still recorded as cold (Orion r1, q1)."""
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, "cat > /dev/null\necho 'Failed to resume session: gone'\necho 'KEEPUP_DONE pr=4200'\n"))
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
+    assert "tried=fork " in line and line.endswith("origin=fork_failed")
 
 
 def test_gave_up_comment_failure_is_logged(monkeypatch):

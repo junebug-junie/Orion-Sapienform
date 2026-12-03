@@ -20,7 +20,9 @@ Cron runs this every 5 minutes (scripts/install_orion_review_keepup_cron.sh). Ea
 At most MAX_PARALLEL runs at once. Logs: ~/.orion/review_keepup/ (keepup.log, one file per run).
 A PR labelled needs-juniper is never touched. The run's command line denies merge, deploy, force-push,
 docker, sudo and crontab (DENIED_TOOLS); the repo's hooks still load in -p mode. A last try that fails
-posts a PR comment. Kill switch: ORION_REVIEW_KEEPUP=0. --dry-run prints what it would start and starts nothing.
+posts a PR comment. While Claude's plan limit pauses keep-up, each PR whose Orion questions wait gets one
+comment per limit episode (again daily if it lasts). keepup.log records each run's tried= (command lines) and
+origin= (fork, fork_failed, fresh: what the output shows ran). Kill switch: ORION_REVIEW_KEEPUP=0. --dry-run prints what it would start and starts nothing.
 """
 from __future__ import annotations
 
@@ -74,6 +76,11 @@ HOLD_LABELS = ("needs-juniper",)   # a PR waiting on Juniper's call: keep-up nev
 # Every run in that window failed in seconds, spent its attempts, and posted a gave-up comment. A limit is
 # not a failed try: the run refunds its attempt and the sweep pauses until the reset.
 LIMIT_RE = re.compile(r"hit your [^\n]{0,40}limit", re.IGNORECASE)
+# What claude prints when --resume could not load the transcript (live 2026-12-02 22:10Z, PR #4020: "Failed to
+# resume session: This session was started in Code Mode ..."). A fork try whose output says this ran cold.
+RESUME_FAILED_RE = re.compile(r"Failed to resume session|No conversation found with session ID", re.IGNORECASE)
+# One plan-limit notice per PR per limit episode; a limit lasting longer (a weekly one) is said again daily.
+PAUSE_NOTICE_EVERY_S = float(os.environ.get("ORION_REVIEW_KEEPUP_PAUSE_NOTICE_EVERY_S") or 86400)
 RESET_RE = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(UTC\)", re.IGNORECASE)
 LIST_TIMEOUT_S = float(os.environ.get("ORION_REVIEW_KEEPUP_LIST_TIMEOUT_S") or 30)
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
@@ -338,10 +345,10 @@ def run_job(job_path: Path) -> int:
     # retry must not fork the same transcript into the same failure.
     first = int(job.get("attempt") or 1) <= 1
     tries = [True, False] if first and transcript_exists(owner) else [False]
-    code, origin = 1, "fresh"
+    code, origin, tried = 1, "fresh", []
     for resume in tries:
         cmd = command(owner, resume=resume)
-        origin = "fork" if "--resume" in cmd else "fresh"   # the runner's own record, from the real command
+        tried.append("fork" if "--resume" in cmd else "fresh")   # intent: the real command line
         print(f"# {_now().isoformat()} {shlex.join(cmd)} <prompt on stdin>", flush=True)
         start = time.monotonic()
         try:
@@ -351,6 +358,9 @@ def run_job(job_path: Path) -> int:
         except subprocess.TimeoutExpired as exc:
             code, output = 124, f"{exc.stdout or ''}\n# cut at {RUN_TIMEOUT_S}s"
         print(output, flush=True)
+        # Observation, apart from intent: a fork try whose output says the resume failed ran cold (or not
+        # at all), whatever its exit code or run time.
+        origin = ("fork_failed" if RESUME_FAILED_RE.search(output) else "fork") if tried[-1] == "fork" else "fresh"
         if code == 0 or not resume or time.monotonic() - start > RESUME_FAIL_S:
             break
         print(f"# resume failed in {time.monotonic() - start:.0f}s (exit {code}); starting fresh", flush=True)
@@ -358,13 +368,14 @@ def run_job(job_path: Path) -> int:
     reset = None if done else limit_reset_at(output, now=_now())
     if reset is not None:
         pause(reset)
-        if job.get("turn"):
-            refund_attempt(str(job["turn"]))
-        log(f"usage_limit pr={job.get('pr')} thread={job.get('thread')} origin={origin} "
-            f"paused_until={reset.isoformat()}")
-        say_paused(job, until=reset)
-        return code
-    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code} done={done} origin={origin}")
+        refunded = bool(job.get("turn")) and refund_attempt(str(job["turn"]))
+        log(f"usage_limit pr={job.get('pr')} thread={job.get('thread')} tried={','.join(tried)} origin={origin} "
+            f"refunded={'yes' if refunded else 'no'} paused_until={reset.isoformat()}")
+        return code   # the next sweeps say the pause on every waiting PR (say_paused)
+    if paused_until(now=_now()) is None:   # a run that began before the pause proves nothing about the limit
+        end_pause_episode()
+    log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code} done={done} "
+        f"tried={','.join(tried)} origin={origin}")
     if not done and int(job.get("attempt") or 1) >= MAX_ATTEMPTS:
         say_gave_up({**job, "origin": origin}, code=code, tail=output[-600:])
     return code
@@ -400,40 +411,70 @@ def pause(until: datetime) -> None:
     _pause_path().write_text(until.isoformat(), encoding="utf-8")
 
 
-def refund_attempt(turn_id: str) -> None:
-    """Take back the newest attempt of `turn_id`: the run never got to try."""
+def refund_attempt(turn_id: str) -> bool:
+    """Take back the newest attempt of `turn_id`: the run never got to try. False when there was none."""
     data = load_attempts()
     past = sorted(data.get(turn_id) or [])
     if not past:
-        return
+        return False
     data[turn_id] = past[:-1]
     if not data[turn_id]:
         data.pop(turn_id)
     tmp = _attempts_path().with_suffix(".tmp")
     tmp.write_text(json.dumps(data), encoding="utf-8")
     tmp.replace(_attempts_path())
+    return True
 
 
-def say_paused(job: dict[str, Any], *, until: datetime) -> None:
-    """Keep-up stopped for Claude's plan limit: say so once per pause, on the PR whose run hit it, so a
-    silent thread does not read as "nothing is coming" (Orion, PR #4237 round 2)."""
-    # One comment per pause: the marker is claimed atomically before posting (parallel runs on other PRs can
-    # hit the limit at once), keyed on the pause already in force, so a guessed reset time does not re-post.
-    held = paused_until(now=_now())
-    key = (held or until).strftime('%Y%m%dT%H%M')
-    marker = STATE_DIR / f"paused_said-{key}"
+def _notice_dir() -> Path:
+    return STATE_DIR / "paused_said"
+
+
+def _notice_due(pr: int, *, now: float) -> bool:
+    """True when PR `pr` has not been told about this limit episode, or was told PAUSE_NOTICE_EVERY_S ago."""
     try:
+        return now - (_notice_dir() / f"pr-{pr}").stat().st_mtime >= PAUSE_NOTICE_EVERY_S
+    except FileNotFoundError:
+        return True
+    except OSError as exc:
+        log(f"paused_comment_failed pr={pr} err=marker:{type(exc).__name__}")
+        return False
+
+
+def end_pause_episode() -> None:
+    """A run ended without hitting the limit: the limit episode is over, and the next one is said again."""
+    try:
+        for marker in _notice_dir().glob("pr-*"):
+            marker.unlink(missing_ok=True)
+    except OSError as exc:   # never cost the run its run_ended line or its gave-up comment
+        log(f"pause_episode_end_failed err={type(exc).__name__}")
+
+
+def say_paused(thread: dict[str, Any], *, until: datetime) -> bool:
+    """Keep-up is stopped by Claude's plan limit: say so on a PR whose Orion questions wait, once per PR per
+    limit episode (Orion, PR #4327 round 1), so a silent thread does not read as "nothing is coming". The
+    sweep calls this for every waiting PR while the pause holds; a run that ends without the limit ends the
+    episode (end_pause_episode). A guessed 1-hour reset re-pauses an hour later, inside the same episode."""
+    pr = int(thread["pr_number"])
+    marker = _notice_dir() / f"pr-{pr}"
+    try:
+        _notice_dir().mkdir(parents=True, exist_ok=True)
+        if _notice_due(pr, now=time.time()):
+            marker.unlink(missing_ok=True)   # told more than a day ago: say it again
         os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
     except FileExistsError:
-        return
-    except OSError:
-        return
-    body = (f"Keep-up is paused until {until.strftime('%Y-%m-%d %H:%M')} UTC: Claude's plan limit was reached "
-            f"while answering Orion's review (thread {job.get('thread')}). Nothing was lost: this try is given back, "
-            "and keep-up answers after that time. Until then Orion's questions on every PR wait for a person.")
-    if _pr_comment(job, body, what="paused_comment"):
-        return
-    marker.unlink(missing_ok=True)   # not said: the next limited run tries again
+        return False
+    except OSError as exc:
+        log(f"paused_comment_failed pr={pr} err=marker:{type(exc).__name__}")
+        return False
+    body = (f"Keep-up is paused until {until.strftime('%Y-%m-%d %H:%M')} UTC: Claude's plan limit was reached. "
+            f"Orion's questions on this PR (thread {thread.get('thread_id')}) wait until then; keep-up tries "
+            "them after that time unless a session answers first. Every PR with Orion's questions waiting "
+            "gets this note once per pause. Record: keepup.log in ~/.orion/review_keepup on athena.")
+    if _pr_comment({"pr": pr, "thread": thread.get("thread_id")}, body, what="paused_comment"):
+        return True
+    marker.unlink(missing_ok=True)   # not said: the next sweep tries again
+    return False
 
 
 def _pr_comment(job: dict[str, Any], body: str, *, what: str) -> bool:
@@ -451,11 +492,15 @@ def _pr_comment(job: dict[str, Any], body: str, *, what: str) -> bool:
     return True
 
 
+_ORIGIN_SAID = {"fork": "forked from the author transcript",
+                "fork_failed": "a fork whose resume failed, so it ran without the author's transcript"}
+
+
 def say_gave_up(job: dict[str, Any], *, code: int, tail: str) -> None:
     """The last keep-up try for this Orion turn failed: say so on the PR, where Juniper reads, instead of
     leaving an exit code in a log nobody reads (a lapsed sign-in, issue #4183, lands here)."""
     body = (f"Keep-up could not answer Orion's review (thread {job.get('thread')}) after {MAX_ATTEMPTS} tries "
-            f"(last try: {'forked from the author transcript' if job.get('origin') == 'fork' else 'fresh start'}); "
+            f"(last try: {_ORIGIN_SAID.get(str(job.get('origin')), 'fresh start')}); "
             f"last exit {code}. Orion's questions still wait for a session. Log: {job.get('log') or STATE_DIR}\n\n"
             "Last output:\n\n" + "```text\n" + tail.replace("```", "'''") + "\n```")
     _pr_comment(job, body, what="gave_up_comment")
@@ -560,8 +605,6 @@ def running_runs() -> int:
 def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
     now = _now()
     held = paused_until(now=now)
-    if held is not None:
-        return [{"skip": "usage_limit", "paused_until": held.isoformat()}]
     path = f"/api/session-threads?hours={LOOKBACK_H}&limit=300"
     try:
         resp = lib.request("GET", path, timeout=LIST_TIMEOUT_S)
@@ -585,6 +628,16 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
         turn = waiting_turn(thread, turns)
         why = decide(thread, turn, now=now, attempts=attempts)
         if why == "nothing_waiting":
+            continue
+        if held is not None:   # plan limit: start nothing; tell each waiting PR once per episode
+            row = {"pr": thread.get("pr_number"), "thread": thread.get("thread_id"),
+                   "turn": (turn or {}).get("turn_id"), "skip": "usage_limit", "paused_until": held.isoformat()}
+            pr = int(thread["pr_number"])
+            if (why in ("", "run_in_flight") and pr not in seen_prs and not dry_run
+                    and _notice_due(pr, now=time.time()) and not pr_gate(pr)):
+                seen_prs.add(pr)
+                row["notified"] = say_paused(thread, until=held)
+            report.append(row)
             continue
         if not why:
             why = pr_gate(int(thread["pr_number"]))

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """One read-only query against the live Orion Postgres, for sessions that must show live evidence.
 
-    python3 scripts/orion_sql_read.py "select count(*) from substrate_node_prediction_error_history"
+    python3 scripts/orion_sql_read.py "select count(*) from temporal_self_event"
 
 Why it exists: keep-up runs (scripts/orion_review_keepup.py) are denied `docker` and `psql`, because both
 reach the database as the postgres superuser, which can write. Their evidence for Orion still needs live

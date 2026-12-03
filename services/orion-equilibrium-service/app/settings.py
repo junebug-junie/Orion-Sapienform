@@ -147,47 +147,6 @@ class Settings(BaseSettings):
         1800.0, alias="EQUILIBRIUM_METACOG_REPAIR_PRESSURE_TREND_COOLDOWN_SEC"
     )
 
-    # Telemetry-anomaly metacog trigger (2026-07-21). Mirrors the relational
-    # trigger's shape: orion-field-digester publishes the raw measurement
-    # (recon_loss vs. its own train-time recon_error_p95), this service owns
-    # the trigger-sensitivity knob via its own threshold multiplier rather
-    # than trusting the producer's embedded "anomalous" flag.
-    # OFF 2026-11 until the mood-arc encoder is retrained (see .env_example).
-    metacog_telemetry_anomaly_trigger_enable: bool = Field(
-        False, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TRIGGER_ENABLE"
-    )
-    # Matches fit_encoder.py detect-anomalies's own --threshold-multiplier
-    # default (3.0x the encoder's held-out recon_error_p95).
-    metacog_telemetry_anomaly_threshold_multiplier: float = Field(
-        3.0, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_THRESHOLD_MULTIPLIER"
-    )
-    # Episode gate (2026-10-13, orion/metacog/anomaly_episode.py): fire once per
-    # anomaly episode, not once per flagged 60s window. Off = the old
-    # per-window behaviour on the shared cooldown lane.
-    metacog_telemetry_anomaly_episode_enable: bool = Field(
-        True, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_ENABLE"
-    )
-    # An episode ends after this long with no flagged window: >= 2 calm 60s
-    # scoring windows. Live 15-day gap histogram: 90-149s gaps are single-window
-    # flicker around the threshold; 150s is where episodes separate.
-    metacog_telemetry_anomaly_episode_calm_gap_sec: float = Field(
-        150.0, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_CALM_GAP_SEC"
-    )
-    # After this many flagged windows within the trailing horizon (counted
-    # across episode closes, so a flickering outage still accumulates) a window
-    # fires even while a turn explains it: past the p75 turn length, and a hung
-    # turn is itself the symptom of a real outage (10-08). 0 disables it.
-    metacog_telemetry_anomaly_episode_sustained_windows: int = Field(
-        15, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_SUSTAINED_WINDOWS"
-    )
-    metacog_telemetry_anomaly_episode_sustained_horizon_sec: float = Field(
-        1800.0, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_SUSTAINED_HORIZON_SEC"
-    )
-    # Persisted open-episode state, so a restart mid-anomaly does not re-fire it.
-    metacog_telemetry_anomaly_episode_state_key: str = Field(
-        "equilibrium:telemetry_anomaly_episode:v1",
-        alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_STATE_KEY",
-    )
     # self_signal_episode (spec 2026-10-07 section D, orion/metacog/
     # self_signal_episode.py): a calibrated internal prediction-error node that
     # stays high/unusual for itself (the attention seam's judge_candidate) for
@@ -238,24 +197,6 @@ class Settings(BaseSettings):
     self_signal_outcome_consecutive_holds: int = Field(
         6, ge=1, le=48, alias="EQUILIBRIUM_SELF_SIGNAL_OUTCOME_CONSECUTIVE_HOLDS"
     )
-    # Leave windows led by a task_execution channel (glossary category) to the
-    # chat_turn trigger while a harness turn is active. Needs the episode gate.
-    metacog_telemetry_anomaly_turn_suppress_enable: bool = Field(
-        True, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TURN_SUPPRESS_ENABLE"
-    )
-    # How long a turn-derived channel can keep a window elevated after the
-    # turn's last delta: digester holds 90s (FIELD_DECAY_STALENESS_THRESHOLD_SEC)
-    # then decays 0.92/2s tick (~55s to 10%).
-    metacog_telemetry_anomaly_turn_carry_sec: float = Field(
-        150.0, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TURN_CARRY_SEC"
-    )
-    # An unclosed turn stops counting as active after this long with no harness
-    # grammar event (lost HarnessRunV1 + lost timeout). Live: longest in-turn
-    # silence between harness events p99 840s, max 855s (3 days, 182 turns).
-    metacog_telemetry_anomaly_turn_open_max_sec: float = Field(
-        900.0, alias="EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TURN_OPEN_MAX_SEC"
-    )
-
     metacog_publish_verb_request: bool = Field(
         False,
         alias="EQUILIBRIUM_METACOG_PUBLISH_VERB_REQUEST",
@@ -484,9 +425,6 @@ class Settings(BaseSettings):
     channel_collapse_mirror_user_event: str = Field("orion:collapse:intake", alias="CHANNEL_COLLAPSE_MIRROR_USER_EVENT")
     channel_repair_pressure_appraisal: str = Field(
         "orion:repair_pressure:appraisal", alias="CHANNEL_REPAIR_PRESSURE_APPRAISAL"
-    )
-    channel_field_channel_anomaly_score: str = Field(
-        "orion:field_channel:anomaly_score", alias="CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE"
     )
     channel_thought_artifact: str = Field("orion:thought:artifact", alias="CHANNEL_THOUGHT_ARTIFACT")
     channel_harness_run_artifact: str = Field(

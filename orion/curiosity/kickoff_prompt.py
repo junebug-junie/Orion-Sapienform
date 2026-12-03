@@ -55,11 +55,16 @@ it into its own graph, which is a channel it already owns -- see
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Mapping, Optional, Sequence
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from orion.curiosity.self_inquiry import OpenLivedQuestion, lived_answer_merge_cypher
+from orion.curiosity.self_inquiry import (
+    OpenLivedQuestion,
+    lived_answer_merge_cypher,
+    lived_gist_retire_merge_cypher,
+)
 from orion.curiosity.study_material import StudyMaterial
 from orion.curiosity.worldview import (
     CLOSED_STATUSES,
@@ -991,6 +996,48 @@ def _lived_questions_section(
     return lines
 
 
+@dataclass(frozen=True)
+class CurrentLivedGist:
+    """One current gist as Orion is shown it, with the id a retire names."""
+
+    question_id: str
+    gist_entry_id: str
+    gist: str
+
+
+def current_gists_section(
+    gists: Sequence[CurrentLivedGist], *, own_graph: str, run_id: str
+) -> list[str]:
+    """The short versions every conversation carries, and the one MERGE that retires or replaces
+    one (spec section 2b). Writable runs only: the section offers a write."""
+    if not gists:
+        return []
+    lines = [
+        "YOUR SHORT VERSIONS -- the one or two sentences of each pinned lived answer that go into "
+        "every conversation you have, in your words. If one of them now says something you do not "
+        "mean, or leaves out a doubt your answer depends on, you can retire it or replace it. "
+        "Leave them alone otherwise.",
+        "",
+    ]
+    for g in gists:
+        lines.append(f"  - {g.question_id} ({g.gist_entry_id}): {g.gist}")
+    example = gists[0]
+    merge = lived_gist_retire_merge_cypher(
+        run_id=run_id, question_id=example.question_id, gist_entry_id=example.gist_entry_id
+    )
+    lines += [
+        "",
+        "  To retire or replace one (use its question_id and the id in brackets; an empty "
+        "replacement hides it until your next answer to that question):",
+        '    redis-cli -u "redis://$ORION_CURIOSITY_GRAPH_USER:$ORION_CURIOSITY_GRAPH_PASSWORD'
+        f'@$ORION_CURIOSITY_GRAPH_HOST:$ORION_CURIOSITY_GRAPH_PORT" GRAPH.QUERY {own_graph} \\\\',
+        f"      '{merge}'",
+        "  A replacement goes through the same check as any short version before it is used.",
+        "",
+    ]
+    return lines
+
+
 def prior_testing_lines() -> list[str]:
     """The one command that tests a prior Orion already holds, and the revision record that goes
     with it. Shared by the investigation kickoff and the self-inquiry prompt (#3375): the
@@ -1466,6 +1513,7 @@ def build_kickoff_prompt(
     peer_briefs: Sequence = (),
     dream_hypotheses: Sequence = (),
     open_lived_questions: Sequence[OpenLivedQuestion] = (),
+    current_gists: Sequence["CurrentLivedGist"] = (),
     corrections: Sequence = (),
     today_fact: Optional[str] = None,
     personality_cue: Optional[str] = None,
@@ -1573,6 +1621,7 @@ def build_kickoff_prompt(
         lines += _lived_questions_section(
             open_lived_questions, own_graph=own_graph, run_id=run_id
         )
+        lines += current_gists_section(current_gists, own_graph=own_graph, run_id=run_id)
         if contractor_peer_enabled:
             lines += _role_and_help_section(own_graph=own_graph, run_id=run_id)
             lines += _review_role_section(run_id=run_id)

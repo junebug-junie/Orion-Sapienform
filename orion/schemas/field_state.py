@@ -197,7 +197,7 @@ class FieldStateV1(BaseModel):
     # only counts a channel that is currently BOTH high level AND low
     # dispersion (`loaded_steady`) -- not `loaded_volatile`, which a
     # change-detector or the reconstruction-loss anomaly scorer
-    # (app/anomaly_scorer.py) can plausibly already catch; voting on that too
+    # (app/anomaly_scorer.py, retired 2026-12-02, #4310) could plausibly catch; voting on that too
     # would blur this metric back into redundancy with what already exists
     # (see significance.py's own module docstring for the full independence
     # argument). 0.0 is a real "nothing loaded_steady right now" reading,

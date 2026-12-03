@@ -203,8 +203,6 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
     "orion/schemas/actions/daily.py": (None, "LLM output parsed by orion-actions"),
     "orion/schemas/world_pulse_read.py": (None, "LLM output and the hub's own DB round trip"),
     "orion/schemas/consult.py": (None, "Claude's consult reply (LLM output) the hub parses, and the hub's own DB round trip"),
-    "orion/schemas/telemetry/mood_arc.py": (None, "manifest file written by the offline fit script"),
-    "orion/schemas/telemetry/phi_encoder.py": (None, "manifest file written by the offline fit script"),
     "orion/schemas/evidence_index.py": (
         None,
         "channels.yaml producer is '*' (external ingesters); no service in services/ publishes these kinds",

@@ -813,9 +813,6 @@ let chatTurnTimer = null;
   const fieldChannelGlossaryTabButton = document.getElementById("fieldChannelGlossaryTabButton");
   const fieldChannelGlossaryPanelEl = document.getElementById("field-channel-glossary");
   const fieldChannelGlossaryFrame = document.getElementById("fieldChannelGlossaryFrame");
-  const moodArcStatusTabButton = document.getElementById("moodArcStatusTabButton");
-  const moodArcStatusPanelEl = document.getElementById("mood-arc-status");
-  const moodArcStatusFrame = document.getElementById("moodArcStatusFrame");
   const orionEnergyTabButton = document.getElementById("orionEnergyTabButton");
   const orionEnergyPanelEl = document.getElementById("orion-energy");
   const orionEnergyFrame = document.getElementById("orionEnergyFrame");
@@ -1112,9 +1109,6 @@ let chatTurnTimer = null;
     if (tabKey === "field-channel-glossary" && !fieldChannelGlossaryPanelEl) {
       effectiveTab = "hub";
     }
-    if (tabKey === "mood-arc-status" && !moodArcStatusPanelEl) {
-      effectiveTab = "hub";
-    }
     if (tabKey === "orion-energy" && !orionEnergyPanelEl) {
       effectiveTab = "hub";
     }
@@ -1156,7 +1150,6 @@ let chatTurnTimer = null;
     const isPressure = effectiveTab === "pressure";
     const isSubstrateLattice = effectiveTab === "substrate-lattice";
     const isFieldChannelGlossary = effectiveTab === "field-channel-glossary";
-    const isMoodArcStatus = effectiveTab === "mood-arc-status";
     const isOrionEnergy = effectiveTab === "orion-energy";
     const isBodyEconomy = effectiveTab === "body-economy";
     const isMind = effectiveTab === "mind";
@@ -1318,13 +1311,6 @@ let chatTurnTimer = null;
       const currentSrc = fieldChannelGlossaryFrame.getAttribute("src");
       fieldChannelGlossaryFrame.setAttribute("src", currentSrc);
     }
-    if (moodArcStatusPanelEl) {
-      moodArcStatusPanelEl.classList.toggle("hidden", !isMoodArcStatus);
-    }
-    if (moodArcStatusFrame && isMoodArcStatus) {
-      const currentSrc = moodArcStatusFrame.getAttribute("src");
-      moodArcStatusFrame.setAttribute("src", currentSrc);
-    }
     if (orionEnergyPanelEl) {
       orionEnergyPanelEl.classList.toggle("hidden", !isOrionEnergy);
     }
@@ -1459,9 +1445,6 @@ let chatTurnTimer = null;
     }
     if (fieldChannelGlossaryTabButton) {
       styleTabButton(fieldChannelGlossaryTabButton, isFieldChannelGlossary);
-    }
-    if (moodArcStatusTabButton) {
-      styleTabButton(moodArcStatusTabButton, isMoodArcStatus);
     }
     if (orionEnergyTabButton) {
       styleTabButton(orionEnergyTabButton, isOrionEnergy);
@@ -2068,8 +2051,6 @@ let chatTurnTimer = null;
       setActiveTab("substrate-lattice");
     } else if (h === "#field-channel-glossary" && fieldChannelGlossaryPanelEl && fieldChannelGlossaryTabButton) {
       setActiveTab("field-channel-glossary");
-    } else if (h === "#mood-arc-status" && moodArcStatusPanelEl && moodArcStatusTabButton) {
-      setActiveTab("mood-arc-status");
     } else if (h === "#orion-energy" && orionEnergyPanelEl && orionEnergyTabButton) {
       setActiveTab("orion-energy");
     } else if (h === "#body-economy" && bodyEconomyPanelEl && bodyEconomyTabButton) {
@@ -2102,7 +2083,6 @@ let chatTurnTimer = null;
         || h === "#graph-workbench"
         || h === "#substrate-lattice"
         || h === "#field-channel-glossary"
-        || h === "#mood-arc-status"
         || h === "#orion-energy"
         || h === "#body-economy"
         || h === "#memory"
@@ -13869,13 +13849,6 @@ let chatTurnTimer = null;
         event.preventDefault();
         setActiveTab("field-channel-glossary");
         history.replaceState(null, "", "#field-channel-glossary");
-      });
-    }
-    if (moodArcStatusTabButton && moodArcStatusPanelEl) {
-      moodArcStatusTabButton.addEventListener("click", (event) => {
-        event.preventDefault();
-        setActiveTab("mood-arc-status");
-        history.replaceState(null, "", "#mood-arc-status");
       });
     }
     if (orionEnergyTabButton && orionEnergyPanelEl) {

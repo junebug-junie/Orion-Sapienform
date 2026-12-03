@@ -61,8 +61,6 @@ from orion.schemas.field_state import FieldStateV1
 from orion.schemas.repair_pressure_appraisal import RepairPressureAppraisalV1
 from orion.schemas.telemetry.biometrics import BiometricsClusterV1
 from orion.schemas.telemetry.system_health import EquilibriumSnapshotV1
-from orion.schemas.telemetry.field_channel_corpus import FieldChannelCorpusRowV1
-from orion.schemas.telemetry.field_channel_anomaly_score import FieldChannelAnomalyScoreV1
 from orion.schemas.telemetry.mood_arc import MoodArcCorpusRowV1, MoodArcEncoderManifestV1
 from orion.schemas.telemetry.transport_baseline_hourly import TransportBaselineHourlyV1
 from orion.schemas.self_signal_outcome import SelfSignalOutcomeAssociationV1
@@ -895,114 +893,6 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
         ),
     ),
     InnerStateSignal(
-        signal_id="field_channel_anomaly_score.v1",
-        schema=FieldChannelAnomalyScoreV1,
-        producer_service="orion-field-digester",
-        cadence=Cadence.PER_TICK,
-        composition_status=CompositionStatus.SHADOW,
-        shadow_reason=(
-            "Reaches cognition through the telemetry_anomaly metacog trigger "
-            "(one LLM metacog entry per anomaly episode), not through a "
-            "composed self-state."
-        ),
-        cognition_consumers=(
-            "services.orion-equilibrium-service.app.telemetry_anomaly_metacog_gate:evaluate_telemetry_anomaly_episode",
-            # Brain frame field_anomaly region (worker._field_channel_anomaly_listener_loop,
-            # a method -- named by service, the form the lineage resolver supports).
-            "orion-substrate-runtime",
-        ),
-        # Semantics (2026-10-13), read from services/orion-field-digester/app/
-        # anomaly_scorer.py:score_latest and the v4 manifest's training stats.
-        semantics=(
-            (
-                "recon_loss",
-                MetricSemantics(
-                    value_kind="level",
-                    rest=(
-                        "mean squared reconstruction error of the latest 30-row "
-                        "(~60s) window of 37 field channels under the active "
-                        "mood-arc encoder. Calm = near the encoder's held-out "
-                        "median (v4: p50 0.0016, p95 0.0048); never exactly 0. "
-                        "The telemetry_anomaly trigger flags > p95 x "
-                        "EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_THRESHOLD_MULTIPLIER "
-                        "(3.0, uncalibrated)."
-                    ),
-                    sparsity="per_tick",
-                    absent_means=(
-                        "no row for a minute = scorer not loaded, inside its "
-                        "startup grace, or the buffer has under 30 rows -- not calm."
-                    ),
-                    polarity="higher_is_worse",
-                ),
-            ),
-            (
-                "mean_signed_deviation",
-                MetricSemantics(
-                    value_kind="level",
-                    rest=(
-                        "0.0 = reconstruction errors cancel (the 'mixed' "
-                        "direction); positive = channels above what the encoder "
-                        "expects (elevated), negative = below (depressed). "
-                        "0.0 is also the fallback when attribution_ok is false."
-                    ),
-                    sparsity="per_tick",
-                ),
-            ),
-        ),
-        notes=(
-            "One score per 60s scoring window (FIELD_CHANNEL_ANOMALY_CHECK_"
-            "INTERVAL_SEC) on orion:field_channel:anomaly_score. Since "
-            "2026-10-13 EVERY score -- flagged or not -- is persisted by "
-            "orion-sql-writer to field_channel_anomaly_score; before that only "
-            "flagged windows survived (as metacog_trigger rows), so the "
-            "threshold multiplier could not be fit from the calm side of the "
-            "distribution. Consumers: orion-equilibrium-service's episode gate "
-            "(orion/metacog/anomaly_episode.py -- one trigger per anomaly "
-            "episode, task_execution-led windows during a harness turn left to "
-            "the chat_turn trigger) and orion-substrate-runtime's brain frame "
-            "(field_anomaly region). Replay: scripts/analysis/"
-            "replay_telemetry_anomaly_episodes.py."
-        ),
-    ),
-    InnerStateSignal(
-        signal_id="field_channel_corpus.v1",
-        schema=FieldChannelCorpusRowV1,
-        producer_service="orion-field-digester",
-        cadence=Cadence.PER_TICK,
-        composition_status=CompositionStatus.REHEARSAL,
-        cognition_consumers=(),
-        notes=(
-            "Item 1 v2 of docs/superpowers/specs/2026-07-13-felt-state-arc-"
-            "roadmap-spec.md -- the corrected raw-substrate corpus "
-            "collector, superseding mood_arc_corpus.v1 as roadmap item 2's "
-            "intended input. Same session finding: a full pass at item 2 "
-            "(a windowed autoencoder, feat/mood-arc-encoder-cli) found that "
-            "any 'trajectory structure' detected in mood_arc_corpus.v1 was "
-            "almost entirely explained by orion-field-digester's own "
-            "apply_decay(0.92) leaky-integrator mechanism, not anything "
-            "emergent -- because that corpus captured "
-            "_phi_from_self_state()'s OUTPUT (four already-smoothed, "
-            "already hand-weighted scalars: coherence/energy/novelty/"
-            "valence), not raw substrate. This corpus instead captures "
-            "collect_field_channel_pressures()'s flat channel-name-keyed "
-            "dict (orion/self_state/scoring.py) -- the merged node_vectors/"
-            "capability_vectors pressures BEFORE any dimension-level hand-"
-            "weighting is applied. It still carries apply_decay(0.92) "
-            "(baked in at the point FieldStateV1 itself is computed -- "
-            "unavoidable without touching the digester's own decay "
-            "mechanism, out of scope here), but it is NOT additionally "
-            "hand-composited into 4 scalars, which is the corrected layer "
-            "to test for genuine emergent structure. mood_arc_corpus.v1 "
-            "keeps running, untouched, real data for what it is -- this is "
-            "additive, not a replacement in the running-system sense. Off "
-            "by default (FIELD_CHANNEL_CORPUS_PATH empty). Row width is "
-            "NOT fixed -- channels is a variable-key dict, not four named "
-            "float fields; a future rework of scripts/fit_mood_arc_"
-            "encoder.py (not this patch) will need to handle that directly "
-            "rather than assume MoodArcCorpusRowV1's fixed shape."
-        ),
-    ),
-    InnerStateSignal(
         signal_id="mood_arc_encoder.v1",
         schema=MoodArcEncoderManifestV1,
         producer_service="orion/mood_arc/fit_encoder.py",
@@ -1116,7 +1006,12 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "and its v4 section. Since 2026-11-07 (ladder retirement PR 6) "
             "action_warrant is computed in-process by orion-field-digester "
             "(its source table, substrate_proposal_frames, retired); the live "
-            "lookup carries the other 5."
+            "lookup carries the other 5. "
+            "LIVE CONSUMER RETIRED 2026-12-02 (#4310): the anomaly scorer above, "
+            "its bus channel, the brain-frame field_anomaly region, the Hub "
+            "Mood Arc Status tab and the telemetry_anomaly metacog trigger were "
+            "all deleted after v4 flagged 100% of windows every day. This entry "
+            "now names only the offline CLI and the trained artifacts on disk."
         ),
     ),
     InnerStateSignal(

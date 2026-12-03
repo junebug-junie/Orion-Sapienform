@@ -101,24 +101,6 @@ class Settings(BaseSettings):
     notify_base_url: str = Field("http://orion-athena-notify:7140", alias="NOTIFY_BASE_URL")
     notify_api_token: str | None = Field(None, alias="NOTIFY_API_TOKEN")
 
-    # Field-channel raw-substrate corpus collector (Item 1 v2, roadmap item 1
-    # correction, 2026-07-13) -- docs/superpowers/specs/2026-07-13-felt-
-    # state-arc-roadmap-spec.md. Off by default: a real, live precedent of
-    # unbounded corpus growth from a sibling sink (INNER_FEATURES_CORPUS_PATH,
-    # ~104MB/36.8k rows over 5 days) means anything new stays inert until an
-    # operator opts in.
-    # Deployed ON via .env_example/docker-compose (2026-11, mood-arc retrain data).
-    # The code default stays empty so a bare test/process never writes to the
-    # host's /mnt/telemetry.
-    field_channel_corpus_path: str = Field("", alias="FIELD_CHANNEL_CORPUS_PATH")
-    # Same rotation/retention policy shape as orion-spark-introspector's
-    # corpus_sink_max_bytes/corpus_sink_rotated_keep (services/orion-spark-
-    # introspector/app/settings.py) -- each service reads its own env file
-    # independently, so there is no collision between the two services'
-    # settings despite the identical field names/aliases/defaults.
-    corpus_sink_max_bytes: int = Field(200_000_000, ge=1_000_000, alias="CORPUS_SINK_MAX_BYTES")
-    corpus_sink_rotated_keep: int = Field(40, ge=0, alias="CORPUS_SINK_ROTATED_KEEP")
-
     # Causal Geometry v1 follow-up: the scheduled Phase A -> Phase B producer
     # (orion/substrate/causal_geometry_producer.py, run from
     # app/worker.py's _causal_geometry_producer_loop). Independent of
@@ -137,59 +119,6 @@ class Settings(BaseSettings):
     # Matches causal_geometry_engine.DEFAULT_WINDOW_HOURS (168h / 7 days).
     field_plasticity_producer_window_hours: float = Field(
         168.0, alias="FIELD_PLASTICITY_PRODUCER_WINDOW_HOURS"
-    )
-
-    # field_channel_corpus.v1 telemetry-anomaly trigger (2026-07-21): periodic
-    # rescoring of the live rolling window against a trained
-    # orion/mood_arc/fit_encoder.py encoder, publishing
-    # orion:field_channel:anomaly_score for orion-equilibrium-service's
-    # telemetry_anomaly_metacog_gate. Off by default -- requires a real
-    # trained encoder artifact (manifest.json + weights.npz) resolved from
-    # FIELD_CHANNEL_ANOMALY_MODELS_ROOT/active.json; this service does not
-    # train one itself. See services/orion-field-digester/README.md.
-    field_channel_anomaly_enabled: bool = Field(False, alias="FIELD_CHANNEL_ANOMALY_ENABLED")
-    # 2026-09-03, renamed from FIELD_CHANNEL_ANOMALY_ENCODER_DIR (a real
-    # semantics change, not just a rename): this used to be a literal
-    # versioned artifact directory (e.g. .../field_channel_anomaly/v3),
-    # manually re-pointed by hand on every retrain. It is now a mood_arc
-    # promotion ROOT (must contain an active.json written by
-    # `orion/mood_arc/fit_encoder.py promote`), resolved via
-    # resolve_active_encoder_dir() -- converges this consumer onto
-    # orion/mood_arc's own promotion mechanism instead of a second,
-    # disconnected one (the old .../field_channel_anomaly/ tree, retired).
-    # A future `promote` needs a service restart to pick up here, not a new
-    # env value each time.
-    field_channel_anomaly_models_root: str = Field(
-        "/mnt/telemetry/models/mood_arc", alias="FIELD_CHANNEL_ANOMALY_MODELS_ROOT"
-    )
-    # Encoder's own window_size is 30 rows (~60s at the default 2s tick
-    # cadence); checking every 60s means each check scores a genuinely new
-    # window rather than re-scoring one still mostly overlapping the last.
-    field_channel_anomaly_check_interval_sec: float = Field(
-        60.0, alias="FIELD_CHANNEL_ANOMALY_CHECK_INTERVAL_SEC"
-    )
-    # Informational only on this side -- the producer's own default view of
-    # "anomalous", carried in the published payload alongside the raw
-    # recon_loss/recon_error_p95 so orion-equilibrium-service can apply its
-    # own multiplier instead of trusting this one. Matches
-    # fit_encoder.py detect-anomalies's own --threshold-multiplier default.
-    field_channel_anomaly_threshold_multiplier: float = Field(
-        3.0, alias="FIELD_CHANNEL_ANOMALY_THRESHOLD_MULTIPLIER"
-    )
-    # Live-data finding, 2026-07-21: the first organic (non-forced) firing
-    # traced to a container cold-start artifact -- several channels still
-    # sitting at reconcile-seeded defaults (1.0/0.0) in the minute after a
-    # restart, which reads as "anomalous" to a model trained on steady-state
-    # operation. Suppresses scoring (not just publishing -- append_row still
-    # buffers rows so a real window is ready the moment the grace period
-    # ends) until this many seconds after process start. Default matches the
-    # encoder's own ~60s window_size cadence plus margin for the buffer to
-    # fill with genuinely post-restart data, not zero.
-    field_channel_anomaly_startup_grace_sec: float = Field(
-        180.0, alias="FIELD_CHANNEL_ANOMALY_STARTUP_GRACE_SEC"
-    )
-    channel_field_channel_anomaly_score: str = Field(
-        "orion:field_channel:anomaly_score", alias="CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE"
     )
 
     # Level-aware significance (docs/superpowers/specs/2026-08-16-level-aware-

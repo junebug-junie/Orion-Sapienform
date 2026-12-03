@@ -46,14 +46,29 @@ STATE_DIR = Path(os.environ.get("ORION_REVIEW_KEEPUP_DIR", "~/.orion/review_keep
 WAITER_LOCK_DIR = Path(os.environ.get("ORION_ANSWER_WAIT_LOCK_DIR", "~/.orion/session_threads_waiting")).expanduser()
 SESSIONS_DIR = Path(os.environ.get("CLAUDE_SESSIONS_DIR", "~/.claude/sessions")).expanduser()
 PROJECTS_DIR = Path(os.environ.get("CLAUDE_PROJECTS_DIR", "~/.claude/projects")).expanduser()
-GRACE_S = float(os.environ.get("ORION_REVIEW_KEEPUP_GRACE_S") or 600)
-LOOKBACK_H = float(os.environ.get("ORION_REVIEW_KEEPUP_LOOKBACK_H") or 168)
-MAX_PARALLEL = int(os.environ.get("ORION_REVIEW_KEEPUP_MAX_PARALLEL") or 3)
-MAX_ATTEMPTS = int(os.environ.get("ORION_REVIEW_KEEPUP_MAX_ATTEMPTS") or 2)
+_BAD_ENV: list[str] = []   # env values that did not parse; main() logs them (the sweep must not die at import)
+
+
+def _env_num(name: str, default: float, cast: type = float) -> Any:
+    """An env number, or `default` when it is unset or does not parse (recorded in _BAD_ENV)."""
+    raw = os.environ.get(name)
+    if not raw:
+        return cast(default)
+    try:
+        return cast(raw)
+    except ValueError:
+        _BAD_ENV.append(name)
+        return cast(default)
+
+
+GRACE_S = _env_num("ORION_REVIEW_KEEPUP_GRACE_S", 600)
+LOOKBACK_H = _env_num("ORION_REVIEW_KEEPUP_LOOKBACK_H", 168)
+MAX_PARALLEL = _env_num("ORION_REVIEW_KEEPUP_MAX_PARALLEL", 3, int)
+MAX_ATTEMPTS = _env_num("ORION_REVIEW_KEEPUP_MAX_ATTEMPTS", 2, int)
 RETRY_AFTER_S = float(os.environ.get("ORION_REVIEW_KEEPUP_RETRY_AFTER_S") or 1800)
-BUSY_STALE_S = float(os.environ.get("ORION_REVIEW_KEEPUP_BUSY_STALE_S") or 900)
-RESUME_FAIL_S = float(os.environ.get("ORION_REVIEW_KEEPUP_RESUME_FAIL_S") or 120)
-RUN_TIMEOUT_S = int(os.environ.get("ORION_REVIEW_KEEPUP_RUN_TIMEOUT_S") or 3600)
+BUSY_STALE_S = _env_num("ORION_REVIEW_KEEPUP_BUSY_STALE_S", 900)
+RESUME_FAIL_S = _env_num("ORION_REVIEW_KEEPUP_RESUME_FAIL_S", 120)
+RUN_TIMEOUT_S = _env_num("ORION_REVIEW_KEEPUP_RUN_TIMEOUT_S", 3600, int)
 CLAUDE_BIN = os.environ.get("ORION_REVIEW_KEEPUP_CLAUDE") or "claude"
 PERMISSION_MODE = os.environ.get("ORION_REVIEW_KEEPUP_PERMISSION_MODE") or "auto"
 # Hard denies on the run's command line, on top of the repo hooks a -p run still loads
@@ -77,12 +92,15 @@ HOLD_LABELS = ("needs-juniper",)   # a PR waiting on Juniper's call: keep-up nev
 # not a failed try: the run refunds its attempt and the sweep pauses until the reset.
 LIMIT_RE = re.compile(r"hit your [^\n]{0,40}limit", re.IGNORECASE)
 # What claude prints when --resume could not load the transcript (live 2026-12-02 22:10Z, PR #4020: "Failed to
-# resume session: This session was started in Code Mode ..."). A fork try whose output says this ran cold.
-RESUME_FAILED_RE = re.compile(r"Failed to resume session|No conversation found with session ID", re.IGNORECASE)
+# resume session: This session was started in Code Mode ..."). The CLI prints it on a line of its own and exits
+# in about a second without running the model, so a reply that merely quotes it (PR #4327 is about it) must not
+# count: only a line that starts with it, in a try that never reached KEEPUP_DONE (Orion r2 on #4327, q2).
+RESUME_FAILED_RE = re.compile(r"^(?:Failed to resume session|No conversation found with session ID)",
+                              re.IGNORECASE | re.MULTILINE)
 # One plan-limit notice per PR per limit episode; a limit lasting longer (a weekly one) is said again daily.
-PAUSE_NOTICE_EVERY_S = float(os.environ.get("ORION_REVIEW_KEEPUP_PAUSE_NOTICE_EVERY_S") or 86400)
+PAUSE_NOTICE_EVERY_S = _env_num("ORION_REVIEW_KEEPUP_PAUSE_NOTICE_EVERY_S", 86400)
 RESET_RE = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(UTC\)", re.IGNORECASE)
-LIST_TIMEOUT_S = float(os.environ.get("ORION_REVIEW_KEEPUP_LIST_TIMEOUT_S") or 30)
+LIST_TIMEOUT_S = _env_num("ORION_REVIEW_KEEPUP_LIST_TIMEOUT_S", 30)
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 
@@ -361,14 +379,15 @@ def run_job(job_path: Path) -> int:
         print(output, flush=True)
         # Observation, apart from intent: a fork try whose output says the resume failed ran cold (or not
         # at all), whatever its exit code or run time.
-        origin = ("fork_failed" if RESUME_FAILED_RE.search(output) else "fork") if tried[-1] == "fork" else "fresh"
+        origin = "fresh" if tried[-1] == "fresh" else (
+            "fork_failed" if RESUME_FAILED_RE.search(output) and "KEEPUP_DONE" not in output else "fork")
         if code == 0 or not resume or time.monotonic() - start > RESUME_FAIL_S:
             break
         print(f"# resume failed in {time.monotonic() - start:.0f}s (exit {code}); starting fresh", flush=True)
     done = "KEEPUP_DONE" in output and code == 0
     reset = None if done else limit_reset_at(output, now=_now())
     if reset is not None:
-        pause(reset)
+        pause(reset, guessed=not RESET_RE.search(output))
         refunded = bool(job.get("turn")) and refund_attempt(str(job["turn"]))
         log(f"usage_limit pr={job.get('pr')} thread={job.get('thread')} tried={','.join(tried)} origin={origin} "
             f"refunded={'yes' if refunded else 'no'} paused_until={reset.isoformat()}")
@@ -401,15 +420,23 @@ def _pause_path() -> Path:
 
 def paused_until(*, now: datetime) -> datetime | None:
     try:
-        when = _when(_pause_path().read_text(encoding="utf-8").strip())
+        when = _when((_pause_path().read_text(encoding="utf-8").split() or [""])[0])
     except OSError:
         return None
     return when if when and when > now else None
 
 
-def pause(until: datetime) -> None:
+def pause(until: datetime, *, guessed: bool = False) -> None:
+    """`guessed`: Claude's limit message named no reset time, so `until` is keep-up's own next check."""
     STATE_DIR.mkdir(parents=True, exist_ok=True)
-    _pause_path().write_text(until.isoformat(), encoding="utf-8")
+    _pause_path().write_text(until.isoformat() + (" guessed" if guessed else ""), encoding="utf-8")
+
+
+def pause_guessed() -> bool:
+    try:
+        return "guessed" in _pause_path().read_text(encoding="utf-8").split()[1:]
+    except OSError:
+        return False
 
 
 def refund_attempt(turn_id: str) -> bool:
@@ -451,7 +478,7 @@ def end_pause_episode() -> None:
         log(f"pause_episode_end_failed err={type(exc).__name__}")
 
 
-def say_paused(thread: dict[str, Any], *, until: datetime) -> bool:
+def say_paused(thread: dict[str, Any], *, until: datetime, guessed: bool = False) -> bool:
     """Keep-up is stopped by Claude's plan limit: say so on a PR whose Orion questions wait, once per PR per
     limit episode (Orion, PR #4327 round 1), so a silent thread does not read as "nothing is coming". The
     sweep calls this for every waiting PR while the pause holds; a run that ends without the limit ends the
@@ -468,10 +495,14 @@ def say_paused(thread: dict[str, Any], *, until: datetime) -> bool:
     except OSError as exc:
         log(f"paused_comment_failed pr={pr} err=marker:{type(exc).__name__}")
         return False
-    body = (f"Keep-up is paused until {until.strftime('%Y-%m-%d %H:%M')} UTC: Claude's plan limit was reached. "
-            f"Orion's questions on this PR (thread {thread.get('thread_id')}) wait until then; keep-up tries "
-            "them after that time unless a session answers first. Every PR with Orion's questions waiting "
-            "gets this note once per pause. Record: keepup.log in ~/.orion/review_keepup on athena.")
+    at = until.strftime('%Y-%m-%d %H:%M')
+    when = (f"Claude did not say when the limit resets, so this is a guess: keep-up tries again at {at} UTC "
+            "and every hour after that while the limit holds." if guessed else
+            f"Claude says the limit resets at {at} UTC; keep-up tries again then.")
+    body = (f"Keep-up is paused: Claude's plan limit was reached. {when} Orion's questions on this PR "
+            f"(thread {thread.get('thread_id')}) wait until a try gets through, unless a session answers first. "
+            f"This note comes once per pause, and again every {PAUSE_NOTICE_EVERY_S / 3600:g} h while the pause "
+            "lasts. Record: keepup.log in ~/.orion/review_keepup on athena.")
     if _pr_comment({"pr": pr, "thread": thread.get("thread_id")}, body, what="paused_comment"):
         return True
     marker.unlink(missing_ok=True)   # not said: the next sweep tries again
@@ -617,9 +648,12 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
     slots = MAX_PARALLEL - running_runs()
     report: list[dict[str, Any]] = []
     seen_prs: set[int] = set()
+    guessed = held is not None and pause_guessed()
     for thread in threads:
         if thread.get("status") == "closed" or not thread.get("pr_number"):
             continue
+        if held is not None and not _notice_due(int(thread["pr_number"]), now=time.time()):
+            continue   # paused and this PR was already told: no Hub read needed (Orion r2 on #4327, q7)
         try:
             full, turns = lib.thread_view(str(thread["thread_id"]))
         except Exception as exc:  # noqa: BLE001 -- one thread's error never stops the sweep
@@ -637,7 +671,7 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
             if (why in ("", "run_in_flight") and pr not in seen_prs and not dry_run
                     and _notice_due(pr, now=time.time()) and not pr_gate(pr)):
                 seen_prs.add(pr)
-                row["notified"] = say_paused(thread, until=held)
+                row["notified"] = say_paused(thread, until=held, guessed=guessed)
             report.append(row)
             continue
         if not why:
@@ -679,6 +713,8 @@ def main(argv: list[str] | None = None) -> int:
         return run_job(Path(args.run_job))
     if not enabled():
         return 0
+    for name in _BAD_ENV:
+        log(f"bad_env key={name} value_ignored=default_used")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "sweep.lock").open("w") as guard:
         try:

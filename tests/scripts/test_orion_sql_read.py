@@ -12,7 +12,9 @@ import orion_sql_read as sr  # noqa: E402
 
 
 @pytest.mark.parametrize("q", ["select 1", "  SELECT count(*) from t;", "with x as (select 1) select * from x",
-                               "explain select 1", "show server_version", "table t", "values (1)"])
+                               "explain select 1", "show server_version", "table t", "values (1)",
+                               "select count(*) from temporal_self_event where source_table ilike '%copy%'",
+                               "select 'set_config' as word"])
 def test_reads_pass(q):
     assert sr.check(q)
 
@@ -44,3 +46,12 @@ def test_it_connects_as_orions_read_role_never_postgres():
     a = sr.argv("select 1")
     assert a[a.index("-U") + 1] == "orion_readonly"
     assert "postgres" not in a[a.index("-U") + 1:a.index("-U") + 2]
+
+
+def test_the_target_is_fixed_not_read_from_env(monkeypatch):
+    """Orion r2 on PR #4327, q7: env must not retarget the door at another of athena's database containers."""
+    monkeypatch.setenv("ORION_SQL_CONTAINER", "orion-athena-sql-writer")
+    monkeypatch.setenv("ORION_SQL_DATABASE", "postgres")
+    import importlib
+    a = importlib.reload(sr).argv("select 1")
+    assert a[a.index("exec") + 2] == "orion-athena-sql-db" and a[a.index("-d") + 1] == "conjourney"

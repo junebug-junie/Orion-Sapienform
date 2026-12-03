@@ -17,21 +17,26 @@ grant that would open it.
 """
 from __future__ import annotations
 
-import os
 import re
 import subprocess
 import sys
 
-CONTAINER = os.environ.get("ORION_SQL_CONTAINER", "orion-athena-sql-db")
+# Fixed, never from env: a run this door constrains must not be able to point it at another database
+# container (Orion r2 on PR #4327, q7: athena has six).
+CONTAINER = "orion-athena-sql-db"
 # Orion's own read role (issue #3567), never postgres: a session's evidence uses the same eyes Orion has, so
 # Orion can rerun any number it is given. A table Orion cannot read is "cannot check" here too; the fix for
 # that is a grant (scripts/sql/*grant_orion_readonly*.sql), not a wider role for agents.
 ROLE = "orion_readonly"
-DATABASE = os.environ.get("ORION_SQL_DATABASE", "conjourney")
+DATABASE = "conjourney"
 _START = re.compile(r"^\s*(select|with|table|show|values|explain)\b", re.IGNORECASE)
 _ANALYZE = re.compile(r"^\s*explain\b[^;]*\banalyze\b", re.IGNORECASE)
+# The role is the boundary (orion_readonly: pg_read_file and friends already answer "permission denied"). This
+# list only refuses calls whose effect would outlive the READ ONLY transaction if a grant ever let them run,
+# and only as calls (name followed by "("), so a word in a string literal is not refused (Orion r2 on #4327, q6:
+# ilike '%copy%' was refused). COPY cannot appear at all: a query must start with SELECT, WITH, ... .
 _SIDE_EFFECTS = re.compile(r"\b(pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|"
-                           r"lo_import|lo_export|pg_read_server_files|copy|dblink\w*|set_config)\b", re.IGNORECASE)
+                           r"lo_import|lo_export|dblink\w*|set_config)\s*\(", re.IGNORECASE)
 
 
 def check(query: str) -> str:

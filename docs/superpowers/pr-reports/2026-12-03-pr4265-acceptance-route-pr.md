@@ -147,3 +147,11 @@ No restart required.
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4355
+
+## Orion review round 3 (keep-up run, 2026-12-03)
+
+- Merged origin/main (53674b7db). main had its own smaller fix for the same fixture (c39816ef5); kept this branch's version, which builds the request with the real client's builder. The parity tests pass (5 passed). The Postgres acceptance cases skip locally in this run and run in CI.
+- Q1: re-dated the judge count. The earlier 9 was the window 03:20Z to 06:45Z. Live to 09:21Z: 19 judge admitted events, 18 marked `cap_exempt_route`, 0 refused. The unmarked one had no live hold for its turn, so the cap path never ran. Note added on issue #4294.
+- Q2: pool and gateway each bake their own copy of `config/gpu_pool.yaml`; the gateway never reloads or logs a digest. Opened issue #4410.
+- Q3: the `gpu2-wrong-route` case pins the pool's refusal only. The gateway derives route and class from one route spec (`services/orion-llm-gateway/tests/test_pool_lease_names_route.py`), so the live path to a wrong route is config skew (issue #4410).
+- Q4/Q5: commented on issue #4392 (ship `detail.route` alone; needs Juniper's approval for a new PR) and on what a failed judge leaves in `harness_turn_trace`.

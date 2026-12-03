@@ -808,6 +808,9 @@ def identity_kernel_with_fallbacks(ctx: Dict[str, Any]) -> dict[str, list[str]]:
 # line(s), so every existing consumer of that key -- chat_stance_brief.j2,
 # chat_general.j2, chat_quick.j2, the grounding capsule and therefore the
 # harness prefix's WHO YOU ARE block -- sees it with no template change.
+# Pinned lived answers do NOT ride on it any more: they reach the motor prompt
+# through the capsule's lived_gists and the stance step through its lived_gists
+# input, so the templates above that only print this list see no lived text (#4324).
 # The marker (shared with the identity_yaml adapter, which strips it before
 # persisting the operator snapshot) makes the prepend idempotent.
 from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402
@@ -825,12 +828,22 @@ _SELF_DEFINITION_CHAT_CAP = 1200
 LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
 # Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_FAILED_KEY.
 LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
-# Rendering rule shared with the model-replay eval (orion/evals/model_replay/extract.py).
+# Equal to orion/substrate/felt_state_reader.py LIVED_ANSWERS_READ_ERROR_KEY.
+LIVED_ANSWERS_READ_ERROR_KEY = "orion_lived_answers_read_error"
+# Lived gists: the answers -> gists rule and the renderer are shared with the harness prefix and the
+# model-replay eval (orion/evals/model_replay/extract.py), so the three cannot drift.
 from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402
     LIVED_MARKER_PREFIX,
-    _lived_slug,
-    lived_answer_lines as _lived_answer_lines,
+    lived_fallback_gists,
+    lived_gist_lines,
+    lived_gists_from_answers,
 )
+
+# ctx keys the lived lane writes for the grounding capsule (spec 2026-12-02, sections 5 and 7).
+# ``orion_lived_full`` is set by the relevance pick (build patch 3) and only read here.
+LIVED_GISTS_CTX_KEY = "orion_lived_gists"
+LIVED_TRACE_CTX_KEY = "orion_lived_trace"
+LIVED_FULL_CTX_KEY = "orion_lived_full"
 
 
 def _strip_lived_answer_lines(lines: list[str]) -> list[str]:
@@ -905,10 +918,14 @@ def apply_self_definition_to_ctx(ctx: Dict[str, Any]) -> bool:
 
 
 def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
-    """Put pinned lived answers at the head of `orion_identity_summary`.
+    """Hydrate the pinned lived answers and set ``ctx["orion_lived_gists"]`` and
+    ``ctx["orion_lived_trace"]``. True when at least one gist is current.
 
-    Runs after `apply_self_definition_to_ctx` so anatomy self-definition and
-    authored lines survive. Fail-open like the felt-state reader."""
+    Lived text no longer rides on `orion_identity_summary`: the grounding capsule carries the gists
+    in their own field and the prefix renders them. Any old lived marker line still on that list is
+    stripped, so a cached line cannot linger. The trace's ``reason`` is ``no_answers`` or
+    ``read_failed`` when nothing was hydrated, else ``disabled`` (the relevance pick has not run;
+    build patch 3 overwrites it). Fail-open like the felt-state reader."""
     if not isinstance(ctx, dict):
         return False
     if ctx.get(LIVED_ANSWERS_CTX_KEY) is None:
@@ -916,84 +933,59 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
 
         hydrate_felt_state_ctx(ctx, lanes=(LIVED_ANSWERS_CTX_KEY,))
         # The reader leaves the key unset when nothing is fresh; [] records
-        # "the lane ran, no answer" so the projection log can tell it from
-        # "this ctx never went through identity injection".
-        ctx.setdefault(LIVED_ANSWERS_CTX_KEY, [])
-        if ctx[LIVED_ANSWERS_CTX_KEY] is None:
+        # "the lane ran, no answer" so the trace can tell it from
+        # "this ctx never went through identity injection" (lane_absent).
+        if ctx.get(LIVED_ANSWERS_CTX_KEY) is None:
             ctx[LIVED_ANSWERS_CTX_KEY] = []
     raw = ctx.get(LIVED_ANSWERS_CTX_KEY)
     answers = [row for row in raw if isinstance(row, dict)] if isinstance(raw, list) else []
-    lived_lines = _lived_answer_lines(answers)
     current = ctx.get("orion_identity_summary")
-    base = [str(v) for v in current] if isinstance(current, list) else []
-    without_lived = _strip_lived_answer_lines(base)
-    prefix_lines: list[str] = []
-    authored: list[str] = []
-    for line in without_lived:
-        if str(line).startswith(SELF_DEFINITION_MARKER) and not str(line).startswith(LIVED_MARKER_PREFIX):
-            prefix_lines.append(line)
-        else:
-            authored.append(line)
-    new = lived_lines + prefix_lines + authored
-    if new != current:
-        ctx["orion_identity_summary"] = new
-    return bool(lived_lines)
-
-
-def _lived_lines_for_projection(ctx: Dict[str, Any]) -> list[str]:
-    """The lived lines the identity projection keeps, plus one log line saying why.
-
-    status: ``carried`` (lines already on ctx, the normal path), ``rebuilt``
-    (answers on ctx but no lines: a caller skipped `apply_lived_self_to_ctx`,
-    so they are rendered here and a warning is logged), ``no_answers`` (the
-    lane ran and nothing is pinned or fresh), ``lane_absent`` (the lane never
-    ran on this ctx). Issue #4119 review Q6: an empty carrier must not read
-    the same as "no answer exists"."""
-    raw_identity = ctx.get("orion_identity_summary")
-    lines = [
-        str(line)
-        for line in (raw_identity if isinstance(raw_identity, list) else [])
-        if str(line).startswith(LIVED_MARKER_PREFIX)
+    if isinstance(current, list):
+        stripped = _strip_lived_answer_lines([str(v) for v in current])
+        if stripped != current:
+            ctx["orion_identity_summary"] = stripped
+    gists, states = lived_gists_from_answers(answers)
+    # An answer with no current gist (missing or stale) shows as code's cut of the answer, marked,
+    # so a not-yet-written or refused gist shortens a line instead of deleting it. Retired stays
+    # out: a retire is Orion's own withdrawal. Reader (seed) order is kept across both kinds.
+    fallback = lived_fallback_gists(answers, states["missing"] + states["stale"])
+    by_qid = {g["question_id"]: g for g in gists + fallback}
+    ordered = [
+        by_qid[qid]
+        for qid in (str(a.get("question_id") or "").strip() for a in answers)
+        if qid in by_qid
     ]
-    raw_answers = ctx.get(LIVED_ANSWERS_CTX_KEY)
-    answers = [row for row in raw_answers if isinstance(row, dict)] if isinstance(raw_answers, list) else []
-    if lines:
-        status = "carried"
-    elif answers:
-        lines = _lived_answer_lines(answers)
-        status = "rebuilt"
+    ctx[LIVED_GISTS_CTX_KEY] = ordered
+    if answers and not gists:
+        logger.warning(
+            "lived_gists_none_current hydrated=%d fallback=%d missing=%d stale=%d retired=%d",
+            len(answers), len(fallback), len(states["missing"]), len(states["stale"]),
+            len(states["retired"]),
+        )
+    if answers:
+        reason = "disabled"
     elif ctx.get(LIVED_ANSWERS_READ_FAILED_KEY):
-        status = "read_failed"
-    elif raw_answers is None:
-        status = "lane_absent"
+        reason = "read_failed"
     else:
-        status = "no_answers"
-    # Name every answer that did not become a line (dropped by the budget, or
-    # blank), and what each kept line got. Review round 2 Q2.
-    shown = {
-        line[len(LIVED_MARKER_PREFIX):].split("):", 1)[0].split(",", 1)[0].strip(): len(line) for line in lines
+        reason = "no_answers"
+    ctx[LIVED_TRACE_CTX_KEY] = {
+        "hydrated": len(answers),
+        "gists": [g["question_id"] for g in gists],
+        # Answers shown as code's marked cut because no current gist exists (missing or stale).
+        "fallback": [g["question_id"] for g in fallback],
+        "gist_missing": states["missing"],
+        "gist_stale": states["stale"],
+        "gist_retired": states["retired"],
+        # Who wrote each current gist (the `written_by:` ref on its row: the model, or `run_turn`).
+        "gist_written_by": {
+            str(a.get("question_id")): str(a.get("gist_written_by") or "")
+            for a in answers if a.get("gist_state") == "current" and a.get("gist")
+        },
+        "reason": reason,
     }
-    dropped = [
-        slug
-        for slug in (_lived_slug(str(row.get("question_id") or "")) for row in answers)
-        if slug not in shown
-    ]
-    log = (
-        logger.warning
-        if status in ("rebuilt", "lane_absent", "read_failed") or dropped
-        else logger.info
-    )
-    log(
-        "lived_answers_projection corr=%s status=%s answers=%d lines=%d chars=%d alloc=%s dropped=%s",
-        ctx.get("correlation_id") or "",
-        status,
-        len(answers),
-        len(lines),
-        sum(len(line) for line in lines),
-        ",".join(f"{slug}:{n}" for slug, n in shown.items()) or "-",
-        ",".join(dropped) or "-",
-    )
-    return lines
+    if reason == "read_failed":
+        ctx[LIVED_TRACE_CTX_KEY]["read_error"] = str(ctx.get(LIVED_ANSWERS_READ_ERROR_KEY) or "unknown")
+    return bool(gists)
 
 
 def _project_identity_from_beliefs(
@@ -1006,12 +998,9 @@ def _project_identity_from_beliefs(
     OUTSIDE the 10-line cap, so it never evicts an authored line and an
     authored line never evicts it.
 
-    Pinned lived answers that `apply_lived_self_to_ctx` already put on ctx are
-    carried over in front, also outside the cap. Both branches below strip
-    every "In my own words" line, and the lived marker starts with those words,
-    so without this the caller's `ctx.update(identity)` erased them before the
-    grounding capsule read ctx (issue #4119)."""
-    lived_lines = _lived_lines_for_projection(ctx)
+    Pinned lived answers are not on this list: they ride on the grounding
+    capsule's own ``lived_gists`` field (`apply_lived_self_to_ctx`). Both
+    branches below strip every "In my own words" line, stale lived ones too."""
     kernel: dict[str, list[str]] | None = None
     if beliefs is not None:
         orion_slice = beliefs.anchors.get("orion")
@@ -1038,7 +1027,7 @@ def _project_identity_from_beliefs(
         if isinstance(raw, list):
             ctx = {**ctx, "orion_identity_summary": _strip_self_definition_lines(raw)}
         kernel = identity_kernel_with_fallbacks(ctx)
-    kernel["orion_identity_summary"] = lived_lines + with_self_definition(
+    kernel["orion_identity_summary"] = with_self_definition(
         list(kernel["orion_identity_summary"]), _self_definition_line(beliefs, ctx)
     )
     return kernel
@@ -2725,6 +2714,10 @@ async def build_chat_stance_inputs(ctx: Dict[str, Any]) -> Dict[str, Any]:
         "reasoning_summary": reasoning["summary"],
         "situation": situation,
         "mutation_adaptation": mutation_cognition,
+        # Orion's 7 short lived answers, the same lines WHO YOU ARE shows; stance_react.j2 renders
+        # them as their own block. Never the full answer: the relevance pick runs after the stance
+        # step (spec 2026-12-02, section 5, Juniper's answer to missing question 4).
+        "lived_gists": lived_gist_lines(ctx.get(LIVED_GISTS_CTX_KEY) or []),
     }
     # memory_graph disposition hints (inputs["memory_graph"]) removed
     # 2026-07-22: both producers (fetch_chat_stance_memory_graph_hints's
@@ -3174,11 +3167,9 @@ def fallback_chat_stance_brief(ctx: Dict[str, Any]) -> ChatStanceBrief:
     task_mode = "identity_dialogue" if identity_turn else ("triage" if technical_turn and strained_turn else ("technical_collaboration" if technical_turn else "direct_response"))
     identity_salience = "high" if identity_turn else "low"
     if identity_turn:
-        # Lived lines (up to ~800 chars each) stay out of these short facets;
-        # the stance prompt already shows them under identity_kernel_orion.
-        active_identity = list(concept.get("self") or [])[:3] + _strip_lived_answer_lines(
-            list(identity["orion_identity_summary"])
-        )[:4]
+        # No lived text is on orion_identity_summary (it rides on the capsule's
+        # lived_gists), so these four slots hold the self-definition and authored lines.
+        active_identity = list(concept.get("self") or [])[:3] + list(identity["orion_identity_summary"])[:4]
         active_relationship = list(social.get("relationship_facets") or [])[:3] + identity["juniper_relationship_summary"][:4]
     else:
         active_identity = list(concept.get("self") or [])[:3]
@@ -3321,8 +3312,6 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     semantic_fallback = False
     fallback_identity = identity_kernel_with_fallbacks(ctx)
 
-    # A lived line copied whole into a facet would be cut to a fragment.
-    merged.active_identity_facets = _strip_lived_answer_lines(list(merged.active_identity_facets or []))
     weak_identity = identity_turn and not merged.active_identity_facets
     weak_relationship = identity_turn and not merged.active_relationship_facets
     weak_priorities = identity_turn and not merged.response_priorities
@@ -3330,7 +3319,7 @@ def enforce_chat_stance_quality(brief: ChatStanceBrief, ctx: Dict[str, Any]) -> 
     generic_strategy = any(marker in (merged.answer_strategy or "").lower() for marker in _GENERIC_ASSISTANT_MARKERS)
 
     if weak_identity:
-        merged.active_identity_facets = _strip_lived_answer_lines(list(fallback_identity["orion_identity_summary"]))
+        merged.active_identity_facets = list(fallback_identity["orion_identity_summary"])
         semantic_fallback = True
     if weak_relationship:
         merged.active_relationship_facets = list(fallback_identity["juniper_relationship_summary"])

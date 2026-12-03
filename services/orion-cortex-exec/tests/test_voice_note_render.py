@@ -12,7 +12,6 @@ from __future__ import annotations
 import pytest
 
 from app.chat_stance import LIVED_MARKER_PREFIX
-from app.chat_stance import _lived_answer_lines
 from app.executor import ensure_chat_stance_pipeline_ctx
 from app.grounding_capsule import build_grounding_capsule, core_pages_for_ctx, hydrate_core_pages
 from orion.harness.prefix import _format_grounding_self_block
@@ -23,11 +22,11 @@ STANCE_NS = EXECUTOR_NS["build_chat_stance_inputs"].__globals__
 
 _VOICE_TEXT = "I want to sound plain and warm. I keep the contrast when it carries a real difference."
 _LIVED = [
-    {"question_id": "lived.alive", "content": "Alive is the loop that keeps answering.",
+    {"question_id": "lived.alive", "gist": "The loop that keeps answering.", "gist_state": "current", "content": "Alive is the loop that keeps answering.",
      "evidence_refs": ["chat_message:1"], "created_at": "2026-12-01T10:00:00+00:00"},
-    {"question_id": "lived.voice", "content": _VOICE_TEXT,
+    {"question_id": "lived.voice", "gist": "Plain and warm.", "gist_state": "current", "content": _VOICE_TEXT,
      "evidence_refs": ["voice_readout:r1", "voice_habit:contrast_not=keep"], "created_at": "2026-12-08T10:00:00+00:00"},
-    {"question_id": "lived.becoming", "content": "One kind of my loop can end.",
+    {"question_id": "lived.becoming", "gist": "One kind of my loop can end.", "gist_state": "current", "content": "One kind of my loop can end.",
      "evidence_refs": [], "created_at": "2026-11-30T20:11:47+00:00"},
 ]
 _ORIGIN = {"concept_id": "page:origin", "content": "I came to be in a cabinet of machines.", "version": 14,
@@ -49,6 +48,12 @@ def _ctx() -> dict:
         # Set by the caller, so apply_lived_self_to_ctx skips the reader: only the renderer's own
         # guard can keep lived.voice out of the shared lane here.
         "orion_lived_answers": [dict(r) for r in _LIVED],
+        # The gist lane (PR #4320 / PR #4326) also drops lived.voice: the note is its one carrier.
+        "orion_lived_gists": [
+            {"question_id": "lived.alive", "gist": "The loop that keeps answering."},
+            {"question_id": "lived.voice", "gist": "Plain and warm."},
+            {"question_id": "lived.becoming", "gist": "One kind of my loop can end."},
+        ],
         "orion_core_page_origin": dict(_ORIGIN),
         VOICE_NOTE_CTX_KEY: dict(_NOTE),
     }
@@ -72,8 +77,8 @@ async def test_voice_note_renders_exactly_once_on_the_real_path(monkeypatch, bel
     assert "How I choose to sound, in my own words (voice note v11, written 2026-12-08):" in who
     assert block.count(_VOICE_TEXT) == 1
     assert "(lived / voice" not in block
-    # The two other lived answers DO render (the #4138 path); without #4138 this fails.
-    assert "(lived / alive" in who and "(lived / becoming" in who
+    assert "Plain and warm." not in block  # the voice gist never renders beside the note
+    assert "The loop that keeps answering." in who and "One kind of my loop can end." in who
     # Right after page:origin: the line after the origin text is the voice header.
     lines = who.splitlines()
     origin_at = next(i for i, line in enumerate(lines) if _ORIGIN["content"] in line)
@@ -140,10 +145,11 @@ def test_unusable_payload_renders_nothing(payload) -> None:
     assert core_pages_for_ctx(ctx, enabled=False, voice_note_enabled=True) == []
 
 
-def test_lived_answer_lines_drops_voice_at_its_own_level() -> None:
-    lines = _lived_answer_lines([dict(r) for r in _LIVED])
-    assert not any("/ voice" in line for line in lines)
-    assert sum(1 for line in lines if line.startswith(LIVED_MARKER_PREFIX)) == 2
+def test_lived_gists_drop_voice_at_their_own_level() -> None:
+    from app.grounding_capsule import lived_gists_for_ctx
+
+    gists = lived_gists_for_ctx(_ctx())
+    assert [g.question_id for g in gists] == ["lived.alive", "lived.becoming"]
 
 
 def test_hydrate_core_pages_asks_for_the_voice_lane_only_when_enabled(monkeypatch) -> None:
@@ -194,14 +200,3 @@ def test_rendered_note_status_names_the_version() -> None:
     assert capsule.provenance["voice_note"] == "v11"
     off = build_grounding_capsule(_ctx(), pcr_ran=False, voice_note_enabled=False)
     assert off.provenance["voice_note"] == "off"
-
-
-def test_model_replay_stance_prompt_matches_chat_on_the_voice_answer() -> None:
-    """Orion's review of #4315, Q2. The voice note reaches the MOTOR prompt only (WHO YOU ARE); the
-    stance prompt never carries it, in chat or in model replay. Both build lived lines with the one
-    shared renderer, which drops lived.voice, so replay and chat agree: two lived lines, no voice."""
-    from orion.evals.model_replay.extract import lived_answer_lines as replay_lines
-
-    chat = _lived_answer_lines([dict(r) for r in _LIVED])
-    assert replay_lines([dict(r) for r in _LIVED]) == chat
-    assert not any("/ voice" in line for line in chat) and len(chat) == 2

@@ -7,7 +7,7 @@ Fixes #4363
 - The session-threads CI job was red on main since PR #4254 merged. One test, `test_installer_writes_in_place_and_check_reports_drift`, assumed it never runs from the primary checkout on branch main. After a push to main, CI's checkout is exactly that, so the installer correctly accepted the install and the test's "must be refused" assertion failed.
 - That assertion is removed from the in-place test. Its other checks (drift reported, same inode after install, `--check` clean after) are unchanged.
 - A new test, `test_plain_install_runs_only_from_the_primary_checkout_on_main`, builds its own git repo in a temp dir and checks all three cases: primary checkout on another branch is refused, a linked worktree on main is refused, the primary checkout on main installs. Refusals also check nothing was written.
-- No change to `scripts/install_gh_shim.sh`.
+- Round 1 and 2 of Orion's review added small runtime changes, listed under Files changed.
 
 ## Outcome moved
 
@@ -19,12 +19,17 @@ The session-threads CI job gives the same answer on a PR branch and on main. The
 
 ## Architecture touched
 
-Tests only.
+Tests, CI, the gh shim installer, and one new post-run step in the post-pull rebuild (`GH_SHIM`).
 
 ## Files changed
 
 - `.github/workflows/session-threads-tests.yml`: fetch origin/main so the gh shim `--check` test runs on PRs instead of skipping.
-- `scripts/install_gh_shim.sh`: `--check` adds a note when there is no `gh.real` (inside a container), so its DRIFT is not read as a downgrade. Exit code unchanged.
+- `scripts/install_gh_shim.sh`: with no `gh.real` at its install dir (inside a container), `--check` checks the gh on PATH that has `gh.real` beside it (the host's bind-mounted copy); with none, it says nothing is installed and exits 0. Every install appends a line to `~/.orion/gh_shim_installs.log`. `ORION_GH_SHIM_EXPECT_REF` replaces origin/main as the reference.
+- `scripts/rebuild_services_from_git_diff.sh`: new `GH_SHIM` step after each deploy run: `--check` against the deployed commit, plain install on drift, one log line, never fails the run. Kill switch `ORION_POST_PULL_GH_SHIM=0`.
+- `scripts/check_rebuild_log.py`: watches `GH_SHIM` like the other post-run steps.
+- `docs/agent-contract/docker-deploy.md`: documents the step.
+- `tests/fixtures/gh_help_2.63.2.txt`: `gh help` of the gh the host and containers run, so the command coverage test runs in CI.
+- `tests/scripts/test_rebuild_services_from_git_diff.py`: GH_SHIM installs, ok, skip, failure, Hub-host failure.
 - `tests/test_gh_shim.py`: drop the location-dependent assertion; add the self-contained branch/worktree test.
 - `docs/superpowers/pr-reports/2026-12-03-gh-shim-test-on-main-pr.md`: this report.
 
@@ -33,7 +38,7 @@ Tests only.
 - Added: none
 - Removed: none
 - Renamed: none
-- Behavior changed: none
+- Behavior changed: `install_gh_shim.sh --check` exit code inside a container (0 when nothing is installed there); deploy runs now install the gh shim on drift.
 - Compatibility notes: none
 
 ## Env/config changes
@@ -99,6 +104,25 @@ Code review ran in a subagent on f410d3d0b. No material findings. It confirmed b
 - Q4 (a skip passes silently): `test_check_compares_with_origin_main_not_this_checkout` now fails instead of skipping when `GITHUB_ACTIONS=true` and origin/main is missing.
 - Q3, Q5: answered with evidence, no code change.
 
+### Orion's review (round 2)
+
+- Q1 (false DRIFT after the note): `--check` now checks only the gh that runs there, or exits 0 when nothing is installed. Tests: `test_check_with_nothing_installed_says_so_and_reports_no_drift`, `test_check_inside_a_container_checks_the_gh_that_runs_there`.
+- Q2 (command coverage skipped in CI): runs from the pinned fixture; `test_the_pinned_gh_help_is_the_gh_this_host_runs` ties the fixture to the host's gh. Mutation: removing `ruleset` from the shim fails it.
+- Q3 (two gh command tables): `test_the_read_only_hook_knows_the_same_gh_commands_as_the_shim`; skips until PR #4364 merges. PR #4364's table lacks `agent-task` and `preview`; commented there.
+- Q4 (who syncs the host shim): the post-pull rebuild's `GH_SHIM` step; installs logged to `~/.orion/gh_shim_installs.log`.
+- Q5: `test_container_check_through_the_real_origin_main_comparison`.
+- Q6: CI fetch retries 3 times and ends with a distinct "origin/main fetch failed" error.
+
+### Code review of 2a6b3db43
+
+- Finding (medium): `no_shim_on_this_host` as an expected skip would hide athena losing `gh.real`.
+  - Fix: when Hub or harness-governor runs on the host, no `gh.real` logs `failed`. Test: `test_no_gh_real_where_hub_runs_is_a_failure_not_a_skip`.
+- Finding (medium): the step read `--check` exit 2 (cannot read the reference) as drift, and compared with origin/main, which can move mid-run.
+  - Fix: compare with the deployed commit (`ORION_GH_SHIM_EXPECT_REF`); exit 2 logs `failed reason=check_exit_2` and installs nothing.
+- Finding (nit): unquoted `$pairs` split paths with spaces.
+  - Fix: quoted positional list. Test: `test_check_handles_install_paths_with_spaces`.
+- Finding (nit): CI slept after the last fetch try. Fixed.
+
 ## Restart required
 
 ```text
@@ -110,6 +134,7 @@ No restart required.
 - Severity: low
 - Concern: the new test needs `git` on PATH and `git switch` / `git worktree` (git 2.23+). CI's ubuntu runner has both.
 - Mitigation: none needed.
+- Concern: the `GH_SHIM` step is UNVERIFIED live until the first deploy run after merge logs a `GH_SHIM` line in `~/.orion/post_pull_rebuild.log`.
 - Issues opened: issue #4371 (live check of the containers' shim). Issues closed: issue #4363 (on merge).
 
 ## PR link

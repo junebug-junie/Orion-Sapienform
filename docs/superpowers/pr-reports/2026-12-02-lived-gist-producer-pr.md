@@ -73,9 +73,12 @@ check_chat_route_poachers PASS; check_journal_dispatch_registry OK; check_script
 ## Evals run
 
 ```text
-None in this patch. The spec puts the check-hop hit-rate eval (acceptance check 13, "10 pairs that drop a negation,
-hedge or condition, 10 faithful pairs") in run_lived_relevance_eval.py, built in patch 3. Until it runs, the check hop
-is not described as a guard: its hit rate is unmeasured.
+services/orion-hub/evals/run_lived_gist_check_eval.py (added after Orion's review, Q6/Q10; moved here from patch 3)
+  --part planted: 10 meaning-dropping + 10 faithful invented pairs; pass >= 7 caught, <= 2 false alarms
+  --part real:    Orion's own pinned answers: gist hop, then check hop; how often the checker disagrees
+NOT RUN: it needs Hub running this code (ticket #4342). It works with the gist flag off, so it runs right after the
+Hub deploy and BEFORE the consumer (PR #4326) deploys or the backfill writes. Until it reports, the check hop is not
+described as a guard. Unit tests of the script and route: 6 (in tests/test_curiosity_lived_gist.py).
 ```
 
 ## Docker/build/smoke checks
@@ -109,12 +112,39 @@ Review: a code-review subagent read the diff (commits after #4315) against the s
 - Nits fixed: a reason placeholder copied unchanged is dropped; a retire replacement is credited `written_by:run_turn` (Orion's run turn wrote it); the mirror publishes no gist once the flag is off; normal backfill outcomes log at INFO.
 - Nit not changed: a retire and the same run's own gist can share a `version` number. `version` is informational; "current" is by `created_at`. Noted in the README.
 
+## Orion's review (round 1, thread 918855f8f812) -- what changed
+
+- Q2 voice: deliberate. The voice note is the voice question's own short form and renders whole (#4096), so a gist
+  would be a second short form of the same answer. No change.
+- Q3 retire: never permanent. A retire names the answer it was written against; once a newer answer lands, the
+  newest gist row names an older answer, so the state is `stale` and the own hop or catch-up writes a new gist.
+  A retire naming an already-stale gist is ignored and logged. New test: `test_a_retire_expires_when_a_newer_answer_lands`.
+- Q4 floor: none today; a retired question is silent in the prompt (the trace lists it). Ticket #4345 (design).
+- Q5 unfaithful verdict: blocks the write. "Yes" plus a valid correction stores the correction; "yes" with none, or an
+  unparsed reply, stores nothing. The flagged gist is never stored.
+- Q6 isolation: fixed. The check hop ran in the loop's shared session and could see the turn that wrote the draft. It
+  now has a session of its own. Real-answer eval added (see Evals run).
+- Q7 certainty: both prompts sharpened. The check asks directly whether the short version sounds more certain.
+- Q8 backfill: one question per call, at most two hops (900 s budget) under the run lock, released between questions;
+  the script now pauses 120 s between writes. With no GPU hold the hops go to the loop's own route, `agent`
+  (`HUB_CURIOSITY_INVESTIGATION_LLM_ROUTE`); the served model is logged on each stored gist as `written_by:`.
+- Q9 version: separate counter. `_next_self_concept_version` runs per `concept_id`, and gist rows use
+  `self:lived_gist:<qid>`, never the answer's `self:lived:<qid>`.
+- Q10 hold the consumer: yes. Patch 2 has no flag of its own, so the gate is deploy order: Hub with this patch, then
+  the check eval, then the consumer and the backfill. Written into PR #4326's report.
+
 ## Restart required
 
 Deploy is the agent's job after Juniper merges (never before). From the clean primary main checkout:
 
 ```bash
 scripts/safe_docker_build.sh orion-hub up -d --build
+```
+
+Then the check-hop eval (before the consumer deploys and before the backfill):
+
+```bash
+python3 services/orion-hub/evals/run_lived_gist_check_eval.py
 ```
 
 Then the backfill, under the backfill protocol (dry run first):
@@ -125,10 +155,10 @@ python3 services/orion-hub/scripts/backfill_lived_gists.py --dry-run && python3 
 
 ## Risks / concerns
 
-- Severity: medium. Concern: the check hop's hit rate is unmeasured until patch 3's eval runs. Mitigation: the PR does not call it a guard; the shape check, pairing rule and Orion's retire still apply.
+- Severity: medium. Concern: the check hop's hit rate is unmeasured until the check eval runs after the Hub deploy. Mitigation: the PR does not call it a guard; the consumer deploys only after the eval reports; the shape check, pairing rule and Orion's retire still apply.
 - Severity: low. Concern: two extra short turns per pinned lived answer under the run's hold (heat, GPU time). Mitigation: they share the fit hop's time budget and are skipped and logged when time runs out; `HUB_CURIOSITY_SELF_GIST_ENABLED=false` stops them.
 - Severity: low. Concern: live path UNVERIFIED. Proof after deploy (spec check 16, first half): a `curiosity_self_gist_stored ... check=` log line, then a `self:lived_gist:` row (`left(concept_id, 16) = 'self:lived_gist:'`).
-- Issues opened/closed: closed #4301 (Juniper's four answers recorded). Refs #4136 (fixed by patch 2).
+- Issues opened/closed: closed #4301 (Juniper's four answers recorded). Opened #4342 (run the check eval after deploy), #4345 (what a turn shows after a retire). Refs #4136 (fixed by patch 2).
 
 ## PR link
 

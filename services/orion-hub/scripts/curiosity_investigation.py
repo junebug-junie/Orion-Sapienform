@@ -73,6 +73,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 
 import httpx
 import json
@@ -217,6 +218,7 @@ from orion.curiosity.self_inquiry import (
     lived_gist_entry_id,
     mirrored_content,
     read_lived_gist_retires,
+    parse_gist_check,
     resolve_gist_check,
     OpenLivedQuestion,
     SelfDefinition,
@@ -4851,10 +4853,13 @@ class CuriosityInvestigation:
             return None, "no_time"
         check_corr = str(uuid5(NAMESPACE_URL, f"{correlation_id}:{SELF_GIST_CHECK_TAG}:{key}"))
         try:
+            # The check hop gets a session of its own: it sees only the answer and the short
+            # version in its prompt, never the run's history or the turn that wrote the draft.
             raw_check, check_debug = await self._hop_generate(
                 build_gist_check_prompt(text, draft), check_corr, tag=SELF_GIST_CHECK_TAG,
                 resume_key=f"{run_id}:{SELF_GIST_CHECK_TAG}:{origin}:{question_id}",
-                timeout=timeout, reserve=reserve, gpu_lease=gpu_lease, session_id=session_id,
+                timeout=timeout, reserve=reserve, gpu_lease=gpu_lease,
+                session_id=f"{SELF_GIST_CHECK_TAG}:{check_corr}",
             )
         except asyncio.CancelledError:
             raise
@@ -5278,6 +5283,75 @@ class CuriosityInvestigation:
         return {
             **out, "outcome": "stored", "check": record["check"], "chars": len(record["gist"]),
             "model_label": record.get("model_label") or "",
+        }
+
+    async def gist_check_eval(
+        self, *, answer: str = "", gist: str = "", question_id: str = "",
+    ) -> dict[str, Any]:
+        """The check-hop eval (spec check 13), on the live prompts, lane and parser. Two modes:
+
+        - ``answer`` + ``gist``: one check hop on a fixed pair (the planted pairs).
+        - ``question_id``: Orion's own current answer to that pinned question. The gist hop writes
+          a short version, then the check hop reads it. This is how often the checker disagrees
+          with the writer on Orion's real answers.
+
+        Every hop gets a new session, so no call sees another's history. Publishes no gist or
+        history row (the turns' normal traces are written as for any turn) and runs with the gist
+        flag off too, so it can run before any gist exists. Holds the curiosity run lock: a
+        scheduled tick during an eval is skipped. Returns outcomes and counts, never text."""
+        if self._run_lock.locked():
+            return {"outcome": "busy"}  # never overlap a live curiosity turn
+        out: dict[str, Any] = {}
+        if question_id:
+            if question_id not in rendered_lived_question_ids():
+                return {"outcome": "not_pinned", "question_id": question_id}
+            states = await self._read_lived_gist_states()
+            row = ((states or {}).get(question_id) or {}).get("answer") if states is not None else None
+            if states is None:
+                return {"outcome": "store_unavailable", "question_id": question_id}
+            answer = str((row or {}).get("content") or "").strip()
+            if not answer:
+                return {"outcome": "no_answer", "question_id": question_id}
+            out["question_id"] = question_id
+        async with self._run_lock:
+            stamp = hashlib.sha1(f"{question_id}\n{answer}\n{gist}".encode("utf-8")).hexdigest()[:12]
+            corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_CHECK_TAG}:eval:{stamp}:{time.time_ns()}"))
+            if question_id:
+                try:
+                    raw_gist, _dbg = await self._hop_generate(
+                        build_answer_gist_prompt(answer), f"{corr}:gist", tag=SELF_GIST_TAG,
+                        resume_key=f"eval:{SELF_GIST_TAG}:{corr}", timeout=SELF_FIT_TIMEOUT_SEC,
+                        reserve=0.0, gpu_lease=None, session_id=f"{SELF_GIST_TAG}:eval:{corr}",
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("curiosity_gist_check_eval_failed hop=gist err=%s", type(exc).__name__)
+                    return {**out, "outcome": "failed"}
+                if not raw_gist:
+                    return {**out, "outcome": "failed", "reply_chars": 0}
+                gist = accept_gist_text(raw_gist, answer)
+                out["gist_chars"] = len(gist)
+                if not gist:
+                    return {**out, "outcome": "gist_refused", "reply_chars": len(raw_gist)}
+            try:
+                raw, debug = await self._hop_generate(
+                    build_gist_check_prompt(answer, gist), corr, tag=SELF_GIST_CHECK_TAG,
+                    resume_key=f"eval:{SELF_GIST_CHECK_TAG}:{corr}", timeout=SELF_FIT_TIMEOUT_SEC,
+                    reserve=0.0, gpu_lease=None, session_id=f"{SELF_GIST_CHECK_TAG}:eval:{corr}",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_gist_check_eval_failed hop=check err=%s", type(exc).__name__)
+                return {**out, "outcome": "failed"}
+        if not raw:
+            return {**out, "outcome": "failed", "reply_chars": 0}  # no reply is not Orion's verdict
+        verdict, _rest = parse_gist_check(raw)
+        outcome, _gist = resolve_gist_check(raw, answer=answer, gist=gist)
+        return {
+            **out, "outcome": outcome, "verdict": verdict or "unparsed", "reply_chars": len(raw),
+            "model_label": str((debug or {}).get("fcc_model_label") or ""),
         }
 
     async def _self_concept_entry_exists(self, entry_id: str) -> bool:

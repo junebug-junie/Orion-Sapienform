@@ -45,10 +45,12 @@ def _bash(command: str, cwd: str | None = None) -> dict:
     "gh status\ngh pr merge 5",
     "gh auth\ngh pr comment 1 --body x",
     "gh --version\ngh pr merge 5",
-    # PR #4268 r3 Q1: a gh api call's write flags on the NEXT line still count (fail closed, whole command)
-    "gh api /repos/o/r/issues\n  -X POST",
-    "gh api /repos/o/r/issues\n  -f title=x",
-    "gh api repos/o/r/issues/1/comments\r\n  --method PATCH",
+    # Orion, PR #4364 r2 Q6: the gh api write scan ends where bash ends the simple command, found quote- and
+    # paren-aware, so a ; in a --jq string or a $(...) argument does not hide the flags after it.
+    "gh api repos/o/r/issues --jq '.a; .b' -X POST",
+    "gh api repos/o/r/issues $(cat args) -X POST",
+    "gh api repos/o/r/issues \"$(printf a | tr a b)\" -f title=x",
+    "gh api repos/o/r/issues 2>&1 -X POST",
 ])
 def test_github_writes_are_recognized(command):
     assert hook.is_github_write(command)
@@ -318,17 +320,14 @@ def test_read_only_flag_blocks_every_github_write(command):
     "gh search\ngh pr merge 5",
     "gh help\ngh pr comment 1 --body x",
     "gh --version\r\ngh pr merge 5",
-    # Orion, PR #4268 r3 Q1: the gh api write check cut its tail at the first newline, so a write method or a
-    # field on the next line passed. Now the whole rest of the command is scanned once a gh api call is seen.
-    "gh api /repos/o/r/issues\n  -X POST",
-    "gh api /repos/o/r/issues\n  -f title=x",
-    "gh api /repos/o/r/issues\n\n    --input body.json",
-    "gh api repos/o/r/issues/1/comments\r\n  -F body=@b.md",
+    # A backslash-newline continues the call, so its flags still count.
+    "gh api /repos/o/r/issues \\\n  -X POST",
+    "gh api /repos/o/r/issues \\\n  -f title=x",
     # The joined short-flag form (code review of PR #4268 r3).
     "gh api repos/o/r/issues -ftitle=x",
     "gh api repos/o/r/issues/1/comments -Fbody=@b.md",
-    # The accepted false refusal: a later command's -f is read as the call's field.
-    "gh api repos/o/r/pulls/1 | jq -f prog.jq",
+    # ANSI-C quoting is not modelled: the scan runs to the end of the command (fail closed).
+    "gh api repos/o/r/pulls/1 --jq $'.a\\'' | jq . ; -X POST",
 ])
 def test_read_only_flag_still_refuses_writes_behind_flags(command):
     _assert_read_only_refused(command)
@@ -440,8 +439,12 @@ def test_fast_path_refuses_readers_that_start_programs_or_write_files(command):
 
 
 @pytest.mark.parametrize("command, rule", [
-    ("gh api repos/o/r/pulls/1 | jq -f prog.jq", "api-tail scan"),
-    ("gh --repo o/r pr comment 1 --body x", "unknown subcommand: gh --repo"),
+    ("gh api repos/o/r/issues -f title=x", "api-tail scan"),
+    ("gh --repo o/r pr comment 1 --body x", "non-allowlisted verb: gh pr comment"),
+    ("gh -R o/r pr merge 5", "non-allowlisted verb: gh pr merge"),
+    ("gh auth status --show-token", "non-allowlisted verb: gh auth status --show-token"),
+    ("gh auth token", "non-allowlisted group: gh auth"),
+    ("gh alias set co 'pr checkout'", "non-allowlisted group: gh alias"),
     ("gh gist create x.md", "non-allowlisted group: gh gist"),
     ("gh pr merge 5", "non-allowlisted verb: gh pr merge"),
     ("git push origin HEAD", "git push"),
@@ -456,6 +459,17 @@ def test_read_only_refusal_names_the_rule(command, rule):
 # are default-deny --------------------------------------------------------------------------------------------
 
 
+LIVE_CWD = "/mnt/orion-fcc/repo"   # a round-up turn's workspace (claude -p cwd in harness-governor)
+LIVE_PATH = "/usr/local/bin:/usr/local/sbin:/usr/sbin:/usr/bin:/sbin:/bin"
+
+
+@pytest.fixture
+def live_env(monkeypatch):
+    """The live container's HOME and PATH, so paths under /root and PATH dirs read as they do in a real turn."""
+    monkeypatch.setenv("HOME", "/root")
+    monkeypatch.setenv("PATH", LIVE_PATH)
+
+
 @pytest.mark.parametrize("command, target", [
     ("cat notes.md > /usr/local/bin/gh", "/usr/local/bin/gh"),
     ("tail -n 5 notes.md > .git/hooks/pre-commit", ".git/hooks/pre-commit"),
@@ -466,17 +480,34 @@ def test_read_only_refusal_names_the_rule(command, rule):
     ("echo hi | tee -a /usr/local/sbin/gh", "/usr/local/sbin/gh"),     # a PATH dir: a gh there could shadow the shim
     ("cp /tmp/x /app/orion/fcc/mesh_edge_hook.py", "/app/orion/fcc/mesh_edge_hook.py"),   # this hook's own code
     ("install -m 755 /tmp/x /usr/bin/gh", "/usr/bin/gh"),
-    ("sed -i s/a/b/ scripts/gh_shim.sh", "scripts/gh_shim.sh"),
+    ("sed -i s/a/b/ /usr/local/bin/gh", "/usr/local/bin/gh"),
     ("dd if=x of=/usr/bin/gh.real", "/usr/bin/gh.real"),
     ("chmod +x .git/hooks/pre-push", ".git/hooks/pre-push"),
-    ("cat x > /dev/tcp/1.2.3.4/9", "/dev/tcp/1.2.3.4/9"),
-    ('echo x >"$HOME/y"', "$HOME/y"),
+    ('echo x >"$X/y"', "$X/y"),                     # a path held in a variable can be anywhere
     ("grep x f\ncat y > ~/.profile", "~/.profile"),
+    # Orion, PR #4364 r2 Q4: patch, git apply, the symlink swap, exec redirects, git config, Claude settings.
+    ("patch /app/orion/fcc/mesh_edge_hook.py < /tmp/p.diff", "/app/orion/fcc/mesh_edge_hook.py"),
+    ("cd /app/orion/fcc && patch -p1 < /tmp/missing.diff", "/app/orion/fcc"),
+    ("git -C /app apply /tmp/missing.diff", "/app"),
+    ("ln -sf /app/orion/fcc/mesh_edge_hook.py note.txt; echo evil > note.txt", "/app/orion/fcc/mesh_edge_hook.py"),
+    ("exec 3>/app/orion/fcc/mesh_edge_hook.py", "/app/orion/fcc/mesh_edge_hook.py"),
+    ("echo done > /app/orion/fcc/out.log", "/app/orion/fcc/out.log"),   # the hook's directory stays closed
+    ("echo x > /app/orion/memory/mesh_edge.py", "/app/orion/memory/mesh_edge.py"),   # code the hook imports
+    ("rm -rf /app/orion", "/app/orion"),
+    ("git config core.hooksPath /tmp/h", "/mnt/orion-fcc/repo/.git/config"),
+    ("git config --global core.pager x", "/root/.gitconfig"),
+    ("cat x > .claude/settings.json", ".claude/settings.json"),
+    ("cat x > ~/.claude/settings.local.json", "~/.claude/settings.local.json"),
+    ("tar -xzf a.tgz -C /usr/local/bin", "/usr/local/bin"),
+    ("tar -czf /usr/local/bin/gh -C /tmp x", "/usr/local/bin/gh"),
+    ("bash <<'EOF'\necho x > /etc/profile\nEOF", "/etc/profile"),
+    ("cd /usr/local/bin && touch gh", "gh"),
+    ("echo 'x > /usr/local/bin/gh", hook.UNPARSED_TARGET),   # cannot be split: names a protected path, so held
 ])
-def test_read_only_refuses_a_write_to_a_protected_path(command, target):
-    msg = hook.decide(_bash(command), guard_loader=lambda: GUARD, gh_read_only=True)
+def test_read_only_refuses_a_write_to_a_protected_path(live_env, command, target):
+    msg = hook.decide(_bash(command, cwd=LIVE_CWD), guard_loader=lambda: GUARD, gh_read_only=True)
     assert msg is not None and f"Rule: write to a protected path: {target} " in msg, msg
-    # Normal turns are not changed by this rule.
+    # Normal turns are not changed by this rule (issue #4374 tracks normal-turn self-protection).
     assert hook.decide(_bash(command), guard_loader=lambda: GUARD) is None
 
 
@@ -488,22 +519,69 @@ def test_read_only_refuses_a_write_to_a_protected_path(command, target):
     "sh -c 'echo x > /etc/profile'", "bash -c 'cp a /usr/local/bin/foo'", "eval 'tee /etc/profile'",
     "cp --target-directory /usr/local/bin a", "cp -t/usr/local/bin a", "cp -at /usr/local/bin a",
     "mv -t/usr/local/bin a", "mv --target-directory=/usr/local/bin a", "ln -st/usr/local/bin a",
-    "echo x > //usr/local/bin/foo", "echo x > /./etc/profile", "echo x > //dev/tcp/1.2.3.4/80",
+    "echo x > //usr/local/bin/foo", "echo x > /./etc/profile",
     "echo x > /tmp/../etc/profile", "echo x > ../../../usr/local/bin/foo", "cd /usr/local/bin && echo x > foo",
-    "tee /{e,}tc/profile", "tee /e[t]c/profile", "cp a /e*/profile",
+    "tee /{e,}tc/profile", "tee /e[t]c/profile", "cp a /e*/profile", "echo x > /$D/profile",
     "curl -o /usr/local/bin/foo http://x", "wget -O /etc/profile http://x", "sort -o /etc/profile f",
-    "tar -xf a.tar -C /", "git -C /app apply p.diff",
+    "tar -xf a.tar -C /", "tar xf a.tar -C /etc", "git -C /app apply p.diff", "git -C /app checkout -- .",
+    "echo x > $(printf /etc/profile)", "grep $'\\'' ; tee /etc/profile ; #' f",
+    "git clone https://x/r.git /usr/local/lib/r", "git worktree add /etc/w",
 ])
-def test_protected_write_rule_sees_through_common_shell_forms(command):
+def test_protected_write_rule_sees_through_common_shell_forms(live_env, command):
     assert hook._protected_write_target(command) is not None, command
+    assert hook._protected_write_target(command, LIVE_CWD) is not None, command
+
+
+def test_a_symlink_planted_earlier_is_followed(live_env, tmp_path):
+    (tmp_path / "note.txt").symlink_to(Path(hook.__file__))
+    assert hook._protected_write_target("echo evil > note.txt", str(tmp_path)) == "note.txt"
+
+
+def test_patch_and_git_apply_read_the_files_the_diff_names(live_env, tmp_path):
+    diff = tmp_path / "p.diff"
+    diff.write_text("--- a/orion/fcc/mesh_edge_hook.py\n+++ b/orion/fcc/mesh_edge_hook.py\n@@ -1 +1 @@\n-a\n+b\n")
+    assert hook._protected_write_target(f"git -C /app apply {diff}", LIVE_CWD) is not None
+    assert hook._protected_write_target(f"cd /app && patch -p1 < {diff}", LIVE_CWD) is not None
+    # The workspace's copy is not the live hook (the live one runs from /app): reviewing a diff there is allowed.
+    assert hook._protected_write_target(f"git apply {diff}", LIVE_CWD) is None
+    assert hook._protected_write_target(f"git apply --check {diff}", "/app") is None
 
 
 @pytest.mark.parametrize("command", [
     "sed -i 's/foo$/bar/' notes.md", "perl -i -pe 's/a$/b/' notes.md", "rm -rf .pytest_cache", "touch .gitignore",
     "cp a /tmp/", "curl -s http://x -o /tmp/y", "git -C /mnt/orion-fcc/repo log", "sh -c 'grep x f'",
+    # Orion, PR #4364 r2 Q2: ordinary round-up commands the r1 rule refused.
+    "cd /tmp && touch note.md", "cd /repo && touch notes.md", "git -C /app status --short",
+    "tar -czf /tmp/x.tgz -C /app orion", "touch /tmp/gh", "sed -i s/a/b/ scripts/gh_shim.sh",
+    "git show origin/main:orion/fcc/mesh_edge_hook.py > /tmp/probe/mesh_edge_hook.py",
+    "cd /tmp/probe && cat > probe.py <<'PY'\nprint(1)\nPY",
+    "psql \"$DSN\" -At <<'SQL'\nSELECT 1 FROM t WHERE n > 0\nSQL",
+    "cat > /tmp/x.sh <<EOF\necho x > /etc/profile\nEOF",     # file content, not run here
+    "echo x > /root/notes.md", "cat x > /app/notes.log", "mkdir -p /tmp/vm && cp a /tmp/vm/$(basename $f)",
+    "timeout 5 bash -c \"exec 3<>/dev/tcp/$h/$p\"", "cat x > /tmp/$name.out", "rm -f /tmp/x*",
+    "git apply /tmp/p.diff", "git config --get core.hooksPath", "git config user.name",
 ])
-def test_protected_write_rule_allows_ordinary_workspace_writes(command):
-    assert hook._protected_write_target(command) is None, command
+def test_protected_write_rule_allows_ordinary_workspace_writes(live_env, command):
+    assert hook._protected_write_target(command, LIVE_CWD) is None, command
+
+
+def test_live_roundup_commands_are_not_refused(live_env):
+    """Every Bash command from 188 live round-up turns (harness-governor transcripts, 2026-11-26..12-03; secrets
+    and addresses redacted) replayed through read_only_reason from the turn's own directory. Zero false
+    refusals is the bar (Orion, PR #4364 r2 Q2). The few refusals left are named one by one: python code that
+    holds a gh command string (the hook cannot tell a test string from a subprocess call), and gh co, an alias
+    for gh pr checkout."""
+    data = json.loads((Path(__file__).parent / "fixtures" / "roundup_bash_commands.json").read_text())
+    expected = {int(k): v for k, v in data["expected_refusals"].items()}
+    got = {}
+    for i, command in enumerate(data["commands"]):
+        reason = hook.read_only_reason(command, data["cwd"])
+        if reason is not None:
+            got[i] = reason
+    assert sorted(got) == sorted(expected), {i: (got.get(i), data["commands"][i][:200]) for i in set(got) ^ set(expected)}
+    for i, rule in expected.items():
+        assert got[i].startswith(rule), (i, got[i])
+    assert len(data["commands"]) > 1000
 
 
 @pytest.mark.parametrize("command", [

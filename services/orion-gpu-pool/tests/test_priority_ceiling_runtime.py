@@ -66,7 +66,8 @@ def test_a_call_that_leaves_the_hold_for_the_same_turn_is_capped():
         off = await rt.acquire(acq("metacog", "off-1", priority="system", turn_correlation_id="turn-c"))
         assert (await rt.store.lease(off.lease_id))["priority"] == "background"
         # the 5b judge is exempt: capped, it starves on gpu1's one slot behind any hold there
-        judge = await rt.acquire(acq("judge", "judge-1", priority="system", turn_correlation_id="turn-c"))
+        judge = await rt.acquire(acq("judge", "judge-1", priority="system", turn_correlation_id="turn-c",
+                                     route="judge"))
         assert (await rt.store.lease(judge.lease_id))["priority"] == "system"
         # another turn, Juniper's, is untouched
         mine = await rt.acquire(acq("chat", "juniper-1", priority="interactive", turn_correlation_id="turn-j"))
@@ -153,22 +154,29 @@ def test_a_capped_off_hold_call_still_gets_a_seat_while_its_hold_idles():
     run(go())
 
 
-@pytest.mark.parametrize("work_class,priority,expected", [
-    ("judge", "system", "system"),             # the exemption, keyed on the class the caller's route maps to
-    ("judge", "background", "background"),     # a judge already at background stays there (never raised)
-    ("judge", "interactive", "interactive"),   # a protected priority is never touched on the turn path
-    ("metacog", "system", "background"),       # any other class at system is capped
-    ("agent", "system", "background"),
+@pytest.mark.parametrize("work_class,priority,route,expected", [
+    ("judge", "system", "judge", "system"),            # the exemption: a pool route that maps to class judge
+    ("judge", "system", None, "background"),           # r3 Q1: class judge with no route is capped
+    ("judge", "system", "agent", "background"),        # r3 Q1: a route of another class is capped
+    ("judge", "system", "no-such-route", "background"),  # r3 Q1: a route the pool does not know is capped
+    ("metacog", "system", "judge", "background"),      # a judge route does not exempt another class
+    ("judge", "background", "judge", "background"),   # a judge already at background stays there (never raised)
+    ("judge", "interactive", None, "interactive"),     # a protected priority is never touched on the turn path
+    ("metacog", "system", "metacog", "background"),    # any other class at system is capped
+    ("agent", "system", "agent", "background"),
 ])
-def test_the_turn_path_when_class_and_priority_disagree(work_class, priority, expected):
-    # Q4: the pool trusts work_class (the gateway maps route -> class + priority from config/gpu_pool.yaml).
-    # Whatever pair arrives, the turn path only ever lowers `system`, and only a `judge` class escapes it.
+def test_the_turn_path_when_class_route_and_priority_disagree(work_class, priority, route, expected):
+    # Orion's review of #4265, round 3, Q1: the exemption is not taken on the caller's word. The pool looks the
+    # named route up in its own routes table (config/gpu_pool.yaml); only a route of class judge, for a call of
+    # class judge, escapes the cap. The turn path only ever lowers `system`.
+    assert "judge" in CFG.routes and CFG.routes["judge"].work_class == "judge"   # the real table, not a stub
+
     async def go():
         rt, _ = make()
         await boot(rt)
         await rt.acquire(_hold("read-q4", "background", turn="turn-q4"))
         r = await rt.acquire(acq(work_class, f"q4-{work_class}-{priority}", priority=priority,
-                                 turn_correlation_id="turn-q4"))
+                                 turn_correlation_id="turn-q4", route=route))
         assert (await rt.store.lease(r.lease_id))["priority"] == expected
     run(go())
 
@@ -184,10 +192,17 @@ def test_every_use_of_the_judge_exemption_is_logged(caplog):
         await boot(rt)
         await rt.acquire(_hold("read-q4l", "background", turn="turn-q4l"))
         with caplog.at_level(logging.INFO, logger=runtime_mod.logger.name):
-            await rt.acquire(acq("judge", "judge-q4l", priority="system", turn_correlation_id="turn-q4l"))
-            await rt.acquire(acq("judge", "judge-free", priority="system", turn_correlation_id="no-hold-turn"))
-        lines = [r.getMessage() for r in caplog.records if "gpu_pool_priority_cap_exempt" in r.getMessage()]
+            await rt.acquire(acq("judge", "judge-q4l", priority="system", turn_correlation_id="turn-q4l",
+                                 route="judge"))
+            await rt.acquire(acq("judge", "judge-free", priority="system", turn_correlation_id="no-hold-turn",
+                                 route="judge"))
+            await rt.acquire(acq("judge", "judge-forged", priority="system", turn_correlation_id="turn-q4l"))
+        msgs = [r.getMessage() for r in caplog.records]
+        lines = [m for m in msgs if m.startswith("gpu_pool_priority_cap_exempt ")]
         assert len(lines) == 1 and "turn=turn-q4l" in lines[0] and "kept=system" in lines[0]
+        assert "holder=test" in lines[0] and "route=judge" in lines[0]   # r3 Q2: countable by holder
+        refused = [m for m in msgs if m.startswith("gpu_pool_priority_cap_exempt_refused ")]
+        assert len(refused) == 1 and "route=-" in refused[0]
     run(go())
 
 
@@ -202,14 +217,19 @@ def test_admitted_events_tie_a_call_to_its_hold_without_the_leases_table():
         h = await rt.acquire(_hold("cur-9", "background"))
         c = await rt.attach(attach(h, "call-9", priority="system", turn_correlation_id="turn-9"))
         off = await rt.acquire(acq("metacog", "off-9", priority="system", turn_correlation_id="turn-9"))
-        judge = await rt.acquire(acq("judge", "judge-9", priority="system", turn_correlation_id="turn-9"))
+        judge = await rt.acquire(acq("judge", "judge-9", priority="system", turn_correlation_id="turn-9",
+                                     route="judge"))
+        forged = await rt.acquire(acq("judge", "forged-9", priority="system", turn_correlation_id="turn-9"))
         bare = await rt.acquire(acq("metacog", "bare-9", priority="system"))
         admitted = {e["lease_id"]: e for e in rt.bus.events("admitted")}
         assert admitted[c.lease_id]["detail"] == {"hold_lease_id": h.lease_id}
         assert admitted[off.lease_id]["detail"] == {"turn_hold_lease_id": h.lease_id}
         assert admitted[off.lease_id]["priority"] == "background"
-        assert admitted[judge.lease_id]["detail"] == {"turn_hold_lease_id": h.lease_id}
+        # r3 Q2: the exemption is countable without trusting work_class -- the event says it was used.
+        assert admitted[judge.lease_id]["detail"] == {"turn_hold_lease_id": h.lease_id, "cap_exempt_route": "judge"}
         assert admitted[judge.lease_id]["priority"] == "system"       # the exemption, visible as such
+        assert admitted[forged.lease_id]["detail"] == {"turn_hold_lease_id": h.lease_id, "cap_exempt_refused": "-"}
+        assert admitted[forged.lease_id]["priority"] == "background"  # r3 Q1: class judge alone earns nothing
         assert admitted[bare.lease_id]["detail"] == {} and admitted[h.lease_id]["detail"] == {}
         assert rt._admit_detail == {}                                  # popped by its one event
     run(go())

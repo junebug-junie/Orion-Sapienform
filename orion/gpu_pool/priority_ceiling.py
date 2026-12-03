@@ -27,7 +27,7 @@ commentary) keeps system; an urgent hold's calls keep their route's priority (sy
 from __future__ import annotations
 
 from collections import OrderedDict
-from typing import Optional, Sequence
+from typing import Any, Mapping, Optional, Sequence
 
 # The only priority a call that LEAVES its hold can lose (the turn path). Juniper's turn (interactive),
 # the senses (perception), urgent work and Prime (starved) are never lowered by a turn-id match, even
@@ -71,6 +71,25 @@ def not_a_hold_child_sql(events: str = "gpu_pool_events") -> str:
 def is_hold_child(row) -> bool:
     """A live-lease row (gpu_pool_leases / store.live_leases()) that is a call made inside a hold."""
     return bool(row.get("hold_lease_id"))
+
+
+def cap_exempt_route(routes: Mapping[str, Any], route: Optional[str], work_class: Optional[str]) -> Optional[str]:
+    """The route that earns the turn-cap exemption, or None (Orion's review of #4265, round 3, Q1).
+
+    The exemption is not taken on the caller's word that its class is `judge`. The gateway sends the
+    route it resolved, and the pool looks that route up in its own `routes` table (config/gpu_pool.yaml):
+    the route must exist, map to an exempt class, and map to the class the call asked for. Any miss
+    (no route sent, an unknown route, a route of another class) means no exemption, so the call is
+    capped like any other. The route is still named by the caller; what this closes is a caller that
+    names `judge` as a class without going through a judge route."""
+    name = str(route or "").strip()
+    spec = routes.get(name) if name else None
+    if spec is None:
+        return None
+    route_class = getattr(spec, "work_class", None)
+    if route_class not in TURN_CAP_EXEMPT_CLASSES or route_class != work_class:
+        return None
+    return name
 
 
 def capped_priority(priorities: Sequence[str], requested: str, ceiling: Optional[str]) -> str:

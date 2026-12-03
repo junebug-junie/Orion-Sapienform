@@ -30,8 +30,8 @@ from typing import Any, Awaitable, Callable
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.gpu_pool.client import WAIT_HOP_LABEL
-from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPABLE, TurnHoldIndex, capped_priority,
-                                             is_hold_child)
+from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPABLE, TurnHoldIndex, cap_exempt_route,
+                                             capped_priority, is_hold_child)
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
@@ -493,17 +493,30 @@ class PoolRuntime:
         hold = await self.store.lease(hold_id)
         if hold is None or hold.get("kind") != "hold" or hold.get("status") not in HOLD_CEILING_STATUSES:
             return requested
-        self._admit_detail[lease_id] = {"turn_hold_lease_id": str(hold.get("lease_id"))}
+        detail = self._admit_detail[lease_id] = {"turn_hold_lease_id": str(hold.get("lease_id"))}
+        would_cap = capped_priority(self.cfg.priorities, requested, hold.get("priority")) != requested
         if request.get("work_class") in TURN_CAP_EXEMPT_CLASSES:
-            # The 5b judge: capping it starves it on gpu1's one slot (priority_ceiling.py). work_class is
-            # what the caller's route maps to; the pool does not re-check it. So every use of the exemption
-            # is logged: the count is the alarm that it grew past the judge (Orion's review of #4265, Q4).
-            if capped_priority(self.cfg.priorities, requested, hold.get("priority")) != requested:
-                logger.info("gpu_pool_priority_cap_exempt lease=%s holder=%s class=%s kept=%s hold=%s "
-                            "hold_priority=%s turn=%s", lease_id, request.get("holder"), request.get("work_class"),
-                            requested, hold.get("lease_id"), hold.get("priority"),
-                            request.get("turn_correlation_id") or "-")
-            return requested
+            # The 5b judge: capping it starves it on gpu1's one slot (priority_ceiling.py). Orion's review
+            # of #4265, round 3, Q1: the caller's work_class alone is not enough. The gateway names the
+            # route it resolved (request.route), and the pool checks that route against its own routes
+            # table: the exemption holds only when that route maps to this exempt class. A caller that
+            # names class judge with no route, an unknown route, or a route of another class is capped.
+            route = cap_exempt_route(self.cfg.routes, request.get("route"), request.get("work_class"))
+            if route is not None:
+                if would_cap:
+                    # Countable without trusting work_class (round 3, Q2): the admitted event carries
+                    # cap_exempt_route, and the log line names the holder.
+                    detail["cap_exempt_route"] = route
+                    logger.info("gpu_pool_priority_cap_exempt lease=%s holder=%s class=%s route=%s kept=%s "
+                                "hold=%s hold_priority=%s turn=%s", lease_id, request.get("holder"),
+                                request.get("work_class"), route, requested, hold.get("lease_id"),
+                                hold.get("priority"), request.get("turn_correlation_id") or "-")
+                return requested
+            if would_cap:
+                detail["cap_exempt_refused"] = str(request.get("route") or "-")[:128]
+                logger.warning("gpu_pool_priority_cap_exempt_refused lease=%s holder=%s class=%s route=%s "
+                               "(no pool route of this class)", lease_id, request.get("holder"),
+                               request.get("work_class"), request.get("route") or "-")
         return self._log_cap(lease_id, request, requested, hold, why="turn")
 
     def _log_cap(self, lease_id: str, request: dict[str, Any], requested: str, hold: dict[str, Any],

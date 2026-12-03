@@ -43,7 +43,7 @@ No service, contract, bus, schema, or env change. Pure module, two read-only scr
 
 ## Env/config changes
 
-- Added keys: none
+- Added keys: `ORION_READONLY_PG_DSN` (root `.env_example`; host analysis scripts; placeholder `CHANGE_ME`. Live root `.env` set on athena from the existing orion_readonly DSN, backup in `~/.orion/env-backups/`)
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: no
@@ -63,7 +63,7 @@ No service, contract, bus, schema, or env change. Pure module, two read-only scr
 
 - Sample: 60 replies, rule and seed 4096 in the committed record, sample SHA-256 `f40ba1512ef4bbd02bee7147478a6b67f95a7e58905412aaac5d6e668696985f`.
 - A separate agent session labeled them from the plain-word definition only. It ran only the `show` command and never saw the detector or its output. Labels froze at 22:57:03Z; the first detector run was 22:57:03.29Z (after).
-- Juniper's spot check of the 10 least certain labels: private file on athena, `~/.orion/evals/voice_mirror/spot_check_f40ba1512ef4bbd0.md`. Status: pending. Her verdict is recorded with `check_voice_habit_labels.py spot-check <hash> --agree-all`, `--disagree 3,7`, or `--reject-definition contrast_not --reason ...`, then `check` re-scores. Since Orion's review, a pending spot check blocks clearing: Orion sees no rate until she checks (ticket #4338).
+- Juniper's spot check of the 10 least certain labels: private file on athena, `~/.orion/evals/voice_mirror/spot_check_f40ba1512ef4bbd0.md`. Status: pending. Her verdict is recorded per habit with `check_voice_habit_labels.py spot-check <hash> --habit contrast_not` plus one of `--agree-all`, `--disagree 3,7`, or `--reject-definition --reason "..."`, then `check` re-scores. Since Orion's review, a pending spot check blocks clearing: Orion sees no rate until she checks (ticket #4338).
 
 ## Tests run
 
@@ -138,3 +138,14 @@ This PR.
 8. `voice_habits.in_population` is the one population rule; the label script and the weekly table use it, and the Patch 2 readout uses it too.
 9. The feedback join now keeps the newest copy. Main's code and this branch on the same 1,016 live rows give identical weekly and feedback sections; no chat correlation_id repeats in 60 days.
 10. The spec marks the 8% / 4% / 8% and the agreeing/retelling figures as not reproducible. Both scripts take `ORION_READONLY_PG_DSN` (role `orion_readonly`) and refuse without it; no superuser fallback. The label script runs by hand once per round, never on a schedule.
+
+## Orion review round 2
+
+1. Clearing needs `labels.blind_attestation.blind is true` with a transcript sha256 (`habit_clears`). `check` refuses with no attestation and never falls back to `--labeler-finished-at` (now informational only).
+2. The attestation is a best-effort record of what the labeler ran, not proof. Cheap holes closed: every shell segment (`&&`, `||`, `;`, `|`, newline) must be `cd <dir>` or `show <this sample>`; a Read must name a `tool-results` file one of the session's own show calls produced; any relayed agent message into the session, any `Agent` call, or any call after its own final `SubagentHandback` makes it not blind. Tests: `test_attest_transcript_not_blind` (7 cases).
+3. Not covered: context injected at startup with no tool call (CLAUDE.md, memory, hooks). The record says `startup_context_covered: false`. Juniper's spot check is the independent gate.
+4. `attest-labeler` runs before `check`; `check` pins the transcript sha256 and the attestation file's sha256 in the record. Re-attested under the new rules: still blind (4 show, 3 own-output reads, 1 write, its own handback last).
+5. Each habit needs its own verdict (`spot-check --habit NAME`); a verdict on one never marks another. The spot list's sha256 is recorded with her verdict; `check` refuses if the list changed after it, and clearing needs the hash in the record.
+6. A rejection records a one-line reason and its sha256 in the committed record. Counts stay readable.
+7. The "5 of 350" figure is removed from the code comments: no frozen query reproduces it. The gap itself stays pinned by test; issue #4339 aligns the definition.
+8. `ORION_READONLY_PG_DSN` is registered in the root `.env_example`, the analysis README, and the live root `.env`; `readonly_dsn()` reads the root `.env` when the variable is not exported. Round history: `sample`, `show` and `freeze` ran on Dec 2 under the old path (the superuser DSN in a session forced read-only); every `check` that wrote the committed record ran as `orion_readonly`. The feedback fold now sorts newest first itself (`test_feedback_join_uses_the_newest_copy_whatever_the_input_order`).

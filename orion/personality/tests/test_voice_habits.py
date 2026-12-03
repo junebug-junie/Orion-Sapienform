@@ -48,7 +48,7 @@ def test_no_word_lists_in_module() -> None:
         ("I want to understand it — not just log it.", True),
         ("It is physiology -- not hierarchy, and it shows.", True),
         # Known gap, pinned (Orion, #4319 Q2): the definition calls this no, the detector counts
-        # it by shape. Bounded live at 1.4 points; see _contrast_not.
+        # it by shape; see _contrast_not and issue #4339.
         ("No, not yet. I will check tomorrow.", True),
         # A real one-word contrast: a shape rule that dropped the line above would drop this too.
         ("Recent, not present.", True),
@@ -105,14 +105,16 @@ def _good_record(**over):
         "detector_fingerprint": vh.HABITS_BY_NAME["contrast_not"].fingerprint,
         "labeled_habits": ["contrast_not"],
         "definition_sha256": vh.definition_sha(["contrast_not"]),
-        "labels": {"spot_check_status": "agreed"},
+        "labels": {"spot_check_status": "agreed", "spot_list_sha256": "a" * 64,
+                   "blind_attestation": {"blind": True, "transcript_sha256": "b" * 64}},
     }
     rec.update(over)
     return {"habits": {"contrast_not": rec}}
 
 
 def test_corrected_spot_check_clears() -> None:
-    assert cleared_habit_names(_good_record(labels={"spot_check_status": "corrected"})) == ("contrast_not",)
+    labels = {**_good_record()["habits"]["contrast_not"]["labels"], "spot_check_status": "corrected"}
+    assert cleared_habit_names(_good_record(labels=labels)) == ("contrast_not",)
 
 
 def test_committed_record_does_not_clear_while_juniper_has_not_checked() -> None:
@@ -143,6 +145,14 @@ def test_cleared_habits_recompute_from_counts_not_flag() -> None:
         {"labels": {"spot_check_status": "pending"}},
         {"labels": {"spot_check_status": "definition_rejected"}},
         {"labels": {}},
+        # Round 2 (Orion, #4319 Q1, Q5): blindness and the spot list's hash gate clearing.
+        {"labels": {"spot_check_status": "agreed", "spot_list_sha256": "a" * 64,
+                    "blind_attestation": {"blind": False, "transcript_sha256": "b" * 64}}},
+        {"labels": {"spot_check_status": "agreed", "spot_list_sha256": "a" * 64, "blind_attestation": None}},
+        {"labels": {"spot_check_status": "agreed", "spot_list_sha256": "a" * 64,
+                    "blind_attestation": {"blind": True}}},
+        {"labels": {"spot_check_status": "agreed",
+                    "blind_attestation": {"blind": True, "transcript_sha256": "b" * 64}}},
     ],
 )
 def test_stale_or_forged_records_do_not_clear(over) -> None:

@@ -223,3 +223,25 @@ def test_sql_history_checks_stage_before_reading_raw():
     assert "CASE WHEN s.stage = 'finalize' THEN s.raw->>'fcc_served_model' IS NOT NULL ELSE false END" in SQL_HISTORY
     assert "h.source" in SQL_HISTORY
     assert "ORDER BY h.created_at DESC" in SQL_HISTORY
+
+
+def test_feedback_join_uses_the_newest_copy_whatever_the_input_order():
+    """Orion, #4319 round 2, Q8: the fold sorts by created_at itself, so a repeated
+    correlation_id joins its newest copy even when rows arrive oldest first."""
+    from datetime import datetime, timedelta, timezone
+
+    from orion.personality.tone_dials import measure_tone_dials
+
+    now = datetime.now(timezone.utc)
+    old_text = "Short old reply here."
+    new_text = "A newer and much longer reply, with several more words in it than the old one had."
+    rows = [
+        {"correlation_id": "dup", "prompt": "q", "response": old_text, "created_at": now - timedelta(days=2)},
+        {"correlation_id": "dup", "prompt": "q", "response": new_text,
+         "created_at": (now - timedelta(days=1)).replace(tzinfo=None)},  # naive, as chat_history_log
+    ]
+    feedback = [{"target_correlation_id": "dup", "feedback_value": "up", "categories": ["good_tone"]}]
+    expected = measure_tone_dials(new_text).as_dict()
+    for history in (rows, list(reversed(rows))):
+        sep = build_report(history, feedback, window_days=7)["separation"]["good_tone_vs_bad_tone"]["dials"]
+        assert {k: v["good_median"] for k, v in sep.items()} == expected

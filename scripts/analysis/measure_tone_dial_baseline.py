@@ -61,7 +61,7 @@ import os
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -357,6 +357,15 @@ def render_voice_habits(weekly: Dict[str, List[Dict[str, Any]]], min_chars: int 
 # ------------------------------------------------------------ row assembly
 
 
+def _newest_first_key(row: Mapping[str, Any]) -> tuple:
+    """Sort key: newest created_at first; rows without a time last; ties by correlation_id."""
+    at = row.get("created_at")
+    if isinstance(at, datetime):
+        at = at if at.tzinfo else at.replace(tzinfo=timezone.utc)
+        return (0, -at.timestamp(), str(row.get("correlation_id") or ""))
+    return (1, 0.0, str(row.get("correlation_id") or ""))
+
+
 def build_report(
     history: Iterable[Dict[str, Any]],
     feedback: Iterable[Dict[str, Any]],
@@ -367,7 +376,9 @@ def build_report(
 ) -> Dict[str, Any]:
     """history rows: correlation_id, prompt, response. feedback rows:
     target_correlation_id, feedback_value, categories. Pure."""
-    history = list(history)
+    # Newest first, explicitly (Orion, #4319 round 2, Q8): the fold below keeps the first copy of a
+    # repeated correlation_id, so the result must not depend on the order SQL happened to return.
+    history = sorted(history, key=_newest_first_key)
     now = datetime.now(timezone.utc)
     chat: List[Dict[str, float]] = []
     outreach: List[Dict[str, float]] = []

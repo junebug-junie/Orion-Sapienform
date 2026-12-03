@@ -339,7 +339,7 @@ def _assert_read_only_refused(command):
         raise AssertionError("a read-only turn's write is refused before the guard loads")
 
     msg = hook.decide(_bash(command), guard_loader=no_guard, gh_read_only=True)
-    assert msg == hook.READ_ONLY_MESSAGE
+    assert msg is not None and msg.startswith(hook.READ_ONLY_MESSAGE + " Rule: ")
     assert "read-only on GitHub" in msg and "Hub posts your answer" in msg
 
 
@@ -366,6 +366,52 @@ def _assert_read_only_refused(command):
 ])
 def test_read_only_flag_allows_reads(command):
     assert hook.decide(_bash(command), guard_loader=lambda: GUARD, gh_read_only=True) is None
+
+
+# --- Orion, PR #4268 r4 Q5: name the rule; a command that only reads text is not refused for quoting gh -------
+
+
+@pytest.mark.parametrize("command", [
+    'grep -n "gh api /repos/o/r/issues -X POST" orion/fcc/tests/test_mesh_edge_hook.py',
+    "grep -n 'gh pr merge 5' orion/fcc/tests/test_mesh_edge_hook.py | head -3",
+    'cat orion/fcc/tests/test_mesh_edge_hook.py | grep -c "gh api x -f title=y"',
+    "rg -n 'gh api .* -ftitle=x' orion/fcc/tests 2>/dev/null",
+    'tail -n 40 notes.md; wc -l notes.md',
+])
+def test_read_only_flag_allows_text_readers_that_quote_gh(command):
+    assert hook.read_only_reason(command) is None
+    assert not hook.is_github_write(command)
+    assert hook.decide(_bash(command), guard_loader=lambda: GUARD, gh_read_only=True) is None
+
+
+@pytest.mark.parametrize("command", [
+    "grep x f; gh pr merge 5",
+    "grep x f\ngh pr merge 5",
+    "grep x f && gh api repos/o/r/issues -X POST",
+    "grep x f 2>&1 | gh pr merge 5",
+    'echo "gh pr merge 5" | sh',            # echo is not a text reader; sh runs it
+    'grep "$(gh pr merge 5)" f',             # command substitution runs gh
+    "grep `gh pr merge 5` f",
+    'cat <(gh pr merge 5)',                  # process substitution
+    'rg --pre bash "gh pr merge 5" f',       # rg --pre runs a program
+    'sed -n "1p;gh pr merge 5" f',           # sed is not a text reader (it can run a shell)
+])
+def test_text_reader_fast_path_never_hides_a_call(command):
+    assert hook.read_only_violation(command), repr(command)
+    assert hook.is_github_write(command), repr(command)
+
+
+@pytest.mark.parametrize("command, rule", [
+    ("gh api repos/o/r/pulls/1 | jq -f prog.jq", "api-tail scan"),
+    ("gh --repo o/r pr comment 1 --body x", "unknown subcommand: gh --repo"),
+    ("gh gist create x.md", "non-allowlisted group: gh gist"),
+    ("gh pr merge 5", "non-allowlisted verb: gh pr merge"),
+    ("git push origin HEAD", "git push"),
+    ("curl -s -X POST https://api.github.com/repos/o/r/issues -d @b.json", "curl write"),
+])
+def test_read_only_refusal_names_the_rule(command, rule):
+    msg = hook.decide(_bash(command), guard_loader=lambda: GUARD, gh_read_only=True)
+    assert msg.startswith(hook.READ_ONLY_MESSAGE) and f"Rule: {rule}" in msg
 
 
 def test_without_the_flag_a_clean_write_still_passes():

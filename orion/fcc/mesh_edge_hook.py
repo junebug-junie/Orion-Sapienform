@@ -98,6 +98,8 @@ def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
 
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
+    if _reads_text_only(cmd):
+        return False
     for m in _GH_CALL.finditer(cmd):
         group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
@@ -121,26 +123,92 @@ _OTHER_GITHUB_API = re.compile(r"\b(?:wget|python3?|node|deno|ruby|perl|https?|x
                                re.IGNORECASE)
 
 
-def read_only_violation(command: str) -> bool:
-    """True when a read-only turn's command may write to GitHub: a gh call outside the read allowlist (pr|issue|
-    repo|release|run|workflow|label with view/list/diff/checks/status/ls; search, status, help, version; gh api
-    with no write method and no fields), a curl write to GitHub, `git push`, or any non-gh, non-curl call to
-    GitHub's API."""
+# gh's real top-level commands: a group here that the allowlist lacks is a known command this turn may not run; any
+# other word in the subcommand place (a flag, a typo) is an unknown subcommand. Only the refuse message differs.
+_GH_KNOWN_GROUPS = frozenset({"alias", "api", "attestation", "auth", "browse", "cache", "codespace", "completion",
+                              "config", "copilot", "extension", "gist", "gpg-key", "help", "issue", "label", "org",
+                              "pr", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key",
+                              "status", "variable", "version", "workflow"})
+
+# A command whose every simple command starts with one of these only reads text: none of them can run another
+# program or reach the network, so a "gh ..." string in their arguments is a literal, never a call (Orion, PR #4268
+# r4 Q5: a read-only turn could not grep the hook's own test strings). Left out on purpose: sed and awk (they can
+# run a shell), sort (--compress-program), xargs, find, env, and every shell.
+_TEXT_READERS = frozenset({"cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "nl", "cut", "uniq", "ls"})
+_SEPARATOR_CHARS = frozenset(";&|()")
+
+
+def _reads_text_only(cmd: str) -> bool:
+    """True when every simple command in `cmd` is a plain text reader (_TEXT_READERS) and nothing in it can run
+    code: no `$(`, backticks, process substitution, or ripgrep's --pre. Anything the tokenizer cannot split is
+    False, so the full checks run. Newlines count as separators, so `grep x f\ngh pr merge 5` is two commands."""
+    if any(s in cmd for s in ("$(", "`", "<(", ">(")):
+        return False
+    lex = shlex.shlex(cmd.replace("\r\n", "\n").replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""   # shell comment rules differ from shlex's; a '#' stays a word, so the next word still counts
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return False
+    first = True
+    for tok in tokens:
+        if tok and set(tok) <= _SEPARATOR_CHARS:
+            first = True   # ; && || | & ( ) start a new simple command (a redirect like >& or 2> is not one)
+            continue
+        if tok.startswith("--pre"):
+            return False   # rg --pre runs a program on every file
+        if first:
+            if tok not in _TEXT_READERS:
+                return False
+            first = False
+    return True
+
+
+# Which read-only rule refused a command: named in the refuse message so a session knows what to change.
+RULE_API_TAIL = ("api-tail scan: a write method or a field (-X POST/PATCH/PUT/DELETE, -f, -F, --field, --input) "
+                 "appears after a gh api call, anywhere later in the command. If it belongs to another command "
+                 "(| jq -f prog), run that command separately")
+RULE_UNKNOWN_SUBCOMMAND = "unknown subcommand: gh {group} is not a gh command this hook knows"
+RULE_GROUP_NOT_ALLOWED = "non-allowlisted group: gh {group} is not allowed in a read-only turn"
+RULE_VERB_NOT_READ = ("non-allowlisted verb: gh {group} {verb} is not a read (allowed: view, list, diff, checks, "
+                      "status, ls)")
+RULE_GIT_PUSH = "git push"
+RULE_CURL_WRITE = "curl write to GitHub's API"
+RULE_OTHER_CLIENT = "another client (wget, python, node, ...) calls GitHub's API"
+
+
+def read_only_reason(command: str) -> Optional[str]:
+    """The rule a read-only turn's command breaks, or None. Refused: a gh call outside the read allowlist (pr|issue|
+    repo|release|run|workflow|label with view/list/diff/checks/status/ls; search, status, help, version; gh api with
+    no write method and no fields), a curl write to GitHub, `git push`, or any non-gh, non-curl call to GitHub's
+    API. A command made only of plain text readers (grep, cat, rg, ...; _reads_text_only) runs no gh at all."""
     cmd = _unfold(command)
+    if _reads_text_only(cmd):
+        return None
     for m in _GH_CALL.finditer(cmd):
         group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
             if _gh_api_writes(cmd, m):
-                return True
+                return RULE_API_TAIL
             continue
         if group in _RO_ALWAYS or (group in _RO_GROUPS and verb in _RO_VERBS):
             continue
-        return True
+        if group in _RO_GROUPS:
+            return RULE_VERB_NOT_READ.format(group=group, verb=verb or "(none)")
+        if group in _GH_KNOWN_GROUPS:
+            return RULE_GROUP_NOT_ALLOWED.format(group=group)
+        return RULE_UNKNOWN_SUBCOMMAND.format(group=group)
     if _GIT_PUSH.search(cmd):
-        return True
+        return RULE_GIT_PUSH
     if _CURL_GITHUB.search(cmd):
-        return bool(_CURL_WRITE.search(cmd))
-    return bool(_OTHER_GITHUB_API.search(cmd))
+        return RULE_CURL_WRITE if _CURL_WRITE.search(cmd) else None
+    return RULE_OTHER_CLIENT if _OTHER_GITHUB_API.search(cmd) else None
+
+
+def read_only_violation(command: str) -> bool:
+    """True when a read-only turn's command may write to GitHub (read_only_reason names the rule)."""
+    return read_only_reason(command) is not None
 
 
 def referenced_files(command: str) -> List[str]:
@@ -199,8 +267,10 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     command = _command(payload)
     if command is None:
         return None
-    if gh_read_only and read_only_violation(command):
-        return READ_ONLY_MESSAGE
+    if gh_read_only:
+        reason = read_only_reason(command)
+        if reason is not None:
+            return f"{READ_ONLY_MESSAGE} Rule: {reason}."
     if not is_github_write(command):
         return None
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard

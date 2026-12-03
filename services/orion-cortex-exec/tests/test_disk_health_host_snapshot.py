@@ -64,6 +64,20 @@ def test_probe_error_and_device_filter(tmp_path: Path) -> None:
     assert out["devices"][0]["overall_health"] == "unsupported"
 
 
+def test_wanted_device_missing_from_snapshot_is_reported(tmp_path: Path) -> None:
+    _write(tmp_path, "athena", NOW, [ATA])
+    out = disk_health.read_disk_health_snapshot(tmp_path, node_name="athena", max_age_sec=7200, now=NOW,
+                                                wanted={"/dev/sdz"})
+    assert out["devices"][0]["parse_warnings"] == ["device_not_in_snapshot"]
+    assert out["summary"]["warning"] == 1
+
+
+def test_snapshot_with_no_devices_is_unavailable(tmp_path: Path) -> None:
+    _write(tmp_path, "athena", NOW, [])
+    out = disk_health.read_disk_health_snapshot(tmp_path, node_name="athena", max_age_sec=7200, now=NOW)
+    assert out["available"] is False and out["reason"] == "disk_health_snapshot_empty"
+
+
 def test_compose_has_no_privileged_and_mounts_the_snapshot_read_only() -> None:
     compose = Path(__file__).resolve().parents[1] / "docker-compose.yml"
     data = yaml.load(compose.read_text(), Loader=_Loader)

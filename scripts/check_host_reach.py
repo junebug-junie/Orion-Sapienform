@@ -24,12 +24,14 @@ Rules (each one fails the gate):
   3. a service that mounts a runtime socket runs code that starts a claude process, and has no
      claude_with_socket entry. "Runs code": the service's own .py files, plus the orion/ modules they
      import, followed import by import. The claude detector is check_cortex_routing.scan_source's;
-  4. more tracked .env_example files hold a Postgres superuser DSN (postgresql://postgres:) than
-     superuser_dsn_ceiling.count; or fewer (lower the count: D1 moves it down). A raised count is
-     printed for review and needs ref, decided_by and decided_on;
+  4. more tracked .env_example files hold a Postgres superuser DSN (postgres[ql][+driver]://postgres:)
+     than superuser_dsn_ceiling.count (fewer prints a note: lower the count). A raised count needs a new
+     ref and a later decided_on than the merge base's, and is printed for review;
   5. an entry is NEW since the merge base with origin/main and is not "decided" (new code cannot be
      "unreviewed"), or an entry that was "decided" went back to "unreviewed".
-  Also: every entry needs a status (decided | unreviewed) and a why; a decided entry needs a ref ("#N",
+  Also: a tracked compose file outside services/*/docker-compose*.yml fails (the gate cannot see it).
+  Mount reasons on a writable bind end in ":rw", and "devices:" names the host paths, so dropping ":ro"
+  or adding a device is a new reason, not a match for an old entry. Every entry needs a status (decided | unreviewed) and a why; a decided entry needs a ref ("#N",
   or a repo file that names the compose file), decided_by and decided_on. Only Juniper marks an entry
   decided or raises the DSN count (spec answer 6); CI cannot see who typed it, so new decided entries
   are printed for a reviewer.
@@ -48,6 +50,7 @@ import ast
 import importlib.util
 import json
 import posixpath
+import re
 import subprocess
 import sys
 from dataclasses import dataclass, field
@@ -60,7 +63,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "config/integration/host_reach.yaml"
 DOOR_APP = "services/orion-docker-door/app"
 STATUSES = ("decided", "unreviewed")
-SUPERUSER_DSN = "postgresql://postgres:"
+# postgresql://postgres:..., postgres://postgres:..., postgresql+asyncpg://postgres:...
+SUPERUSER_DSN_RE = re.compile(r"postgres(?:ql)?(?:\+\w+)?://postgres:")
+# Tracked compose-named files that are not a service's deployable compose file (test fixtures).
+_COMPOSE_SKIP = ("tests/fixtures/",)
 SOCKET_PREFIX = "socket:"
 FIX = ("Fix: remove the setting (a :ro bind, no privileged, a narrower device), or add an entry with a why to "
        + REGISTRY + ". A new entry must be status 'decided' (Juniper decides).")
@@ -99,6 +105,19 @@ def compose_files(root: Path) -> list[Path]:
     return sorted(p for p in root.glob("services/*/docker-compose*.yml") if p.is_file())
 
 
+_COMPOSE_NAME_RE = re.compile(r"(^|/)(docker-)?compose[^/]*\.ya?ml$")
+
+
+def uncovered_compose_files(root: Path) -> list[str]:
+    """Tracked compose files the glob above does not read (a new place for a hole to hide)."""
+    listed = _git(root, "ls-files")
+    if listed is None:
+        return []
+    covered = {p.relative_to(root).as_posix() for p in compose_files(root)}
+    return sorted(p for p in listed.splitlines()
+                  if _COMPOSE_NAME_RE.search(p) and p not in covered and not p.startswith(_COMPOSE_SKIP))
+
+
 def census(root: Path) -> list[ServiceReach]:
     door, reach = load_door(root)
     out: list[ServiceReach] = []
@@ -109,7 +128,9 @@ def census(root: Path) -> list[ServiceReach]:
         env = reach.load_env(root_env, path.parent / ".env_example")
         base_dir = posixpath.join(reach.HOST_REPO_ROOT, svc_dir)
         try:
-            services = (reach.load_compose(path.read_text(encoding="utf-8")).get("services") or {})
+            data = reach.load_compose(path.read_text(encoding="utf-8"))
+            reach.check_top_level(data)
+            services = data.get("services") or {}
         except (yaml.YAMLError, reach.ComposeReachError) as exc:
             out.append(ServiceReach(f"{rel}:*", rel, svc_dir, error=f"cannot read compose file: {exc}"))
             continue
@@ -221,7 +242,7 @@ def superuser_dsn_files(root: Path) -> list[str]:
     out = []
     for rel in paths:
         try:
-            if SUPERUSER_DSN in (root / rel).read_text(encoding="utf-8", errors="replace"):
+            if SUPERUSER_DSN_RE.search((root / rel).read_text(encoding="utf-8", errors="replace")):
                 out.append(rel)
         except OSError:
             continue
@@ -229,8 +250,8 @@ def superuser_dsn_files(root: Path) -> list[str]:
 
 
 def base_superuser_dsn_files(root: Path, merge_base: str) -> Optional[set[str]]:
-    out = subprocess.run(["git", "-C", str(root), "grep", "-l", "-F", SUPERUSER_DSN, merge_base, "--",
-                          "*.env_example"], capture_output=True, text=True)
+    out = subprocess.run(["git", "-C", str(root), "grep", "-l", "-E", r"postgres(ql)?(\+[A-Za-z0-9_]+)?://postgres:",
+                          merge_base, "--", "*.env_example"], capture_output=True, text=True)
     if out.returncode not in (0, 1):
         return None
     return {line.split(":", 1)[1] for line in out.stdout.splitlines() if ":" in line}
@@ -312,6 +333,9 @@ def evaluate(registry: Mapping[str, Any], found: list[ServiceReach], spawns: Map
     by_key = {s.key: s for s in found}
 
     # Parse failures first: a service the gate cannot read is a service it cannot judge.
+    for path in uncovered_compose_files(root):
+        res.failures.append(f"{path}: a compose file outside services/*/docker-compose*.yml, so this gate cannot "
+                            f"judge it. Move it there, or teach compose_files() to read it.")
     for s in found:
         if s.error:
             res.failures.append(f"{s.key}: {s.error}")
@@ -370,8 +394,9 @@ def evaluate(registry: Mapping[str, Any], found: list[ServiceReach], spawns: Map
                 f"{', '.join(new) or '(none named: compare with the merge base)'}. A new Postgres superuser DSN; "
                 f"give this service its own role (D1), or raise superuser_dsn_ceiling with a decided entry.")
         elif n < count:
-            res.failures.append(f"superuser_dsn_ceiling.count is {count} but only {n} files hold a superuser DSN. "
-                                f"Lower the count to {n} (the ratchet moving the right way).")
+            # A note, not a failure: two PRs that each remove one DSN would otherwise turn main red together.
+            res.notes.append(f"superuser_dsn_ceiling.count is {count} but only {n} files hold a superuser DSN. "
+                             f"Lower the count to {n} (the ratchet moving the right way).")
     for problem in entry_problems({**ceiling, "status": "decided"}, root, "superuser_dsn_ceiling") if ceiling else []:
         if "does not name" in problem:
             continue  # a ref for the ceiling cannot name a compose file
@@ -395,10 +420,16 @@ def evaluate(registry: Mapping[str, Any], found: list[ServiceReach], spawns: Map
             f, d = _compare(f"claude_with_socket {key}", entry, base_cws.get(key))
             res.failures += f
             res.new_decided += d
-        base_count = (base_registry.get("superuser_dsn_ceiling") or {}).get("count")
+        base_ceiling = base_registry.get("superuser_dsn_ceiling") or {}
+        base_count = base_ceiling.get("count")
         if isinstance(count, int) and isinstance(base_count, int) and count > base_count:
-            res.new_decided.append(f"superuser_dsn_ceiling raised {base_count} -> {count} ({_who(ceiling)}): "
-                                   f"{ceiling.get('why')}")
+            if (str(ceiling.get("decided_on") or "") <= str(base_ceiling.get("decided_on") or "")
+                    or str(ceiling.get("ref") or "") == str(base_ceiling.get("ref") or "")):
+                res.failures.append(f"superuser_dsn_ceiling raised {base_count} -> {count} without a new decision: "
+                                    f"a raise needs a new ref and a later decided_on (Juniper decides).")
+            else:
+                res.new_decided.append(f"superuser_dsn_ceiling raised {base_count} -> {count} ({_who(ceiling)}): "
+                                       f"{ceiling.get('why')}")
     return res
 
 

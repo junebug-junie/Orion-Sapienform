@@ -135,22 +135,46 @@ def mount(volume: Any, env: Mapping[str, str], base_dir: str) -> Optional[dict[s
     return {"Type": "bind", "Source": _source(source, base_dir), "Destination": target, "RW": rw}
 
 
+def _truthy(value: Any) -> bool:
+    """A compose boolean: YAML true, or a string such as "true" after interpolation ("false" is false)."""
+    if isinstance(value, str):
+        return value.strip().lower() in ("true", "yes", "on", "1")
+    return bool(value)
+
+
+def check_top_level(data: Mapping[str, Any]) -> None:
+    """Compose features outside a service that can put a host path into a container. Raise; not modelled."""
+    for name, spec in (data.get("volumes") or {}).items():
+        opts = (spec or {}).get("driver_opts") if isinstance(spec, Mapping) else None
+        if isinstance(opts, Mapping) and (opts.get("device") or "bind" in str(opts.get("o") or "")):
+            raise ComposeReachError(f"named volume {name!r} binds a host path through driver_opts; not modelled")
+
+
 def inspect_service(service: Mapping[str, Any], env: Mapping[str, str], base_dir: str) -> dict[str, Any]:
     """A compose service as `{"HostConfig": ..., "Mounts": [...]}`, the part host_reach reads."""
     if service.get("volumes_from"):
         raise ComposeReachError("volumes_from is not modelled; the door would judge mounts this gate skips")
+    for key in ("secrets", "configs"):
+        if service.get(key):
+            # compose bind-mounts file-backed secrets/configs into the container; not modelled yet.
+            raise ComposeReachError(f"{key}: is not modelled; the door would judge mounts this gate skips")
+    for key in ("network_mode", "pid", "ipc"):
+        value = service.get(key)
+        if isinstance(value, str) and value.startswith(("service:", "container:")):
+            # The door judges the other container's reach for these (Door.target_reach); this gate does not.
+            raise ComposeReachError(f"{key}: {value} is not modelled; it shares another container's namespace")
 
     def opt(key: str) -> Any:
         value = service.get(key)
         return resolve(value, env) if isinstance(value, str) else value
 
     host = {
-        "Privileged": bool(service.get("privileged")),
+        "Privileged": _truthy(opt("privileged")),
         "NetworkMode": opt("network_mode") or "",
         "PidMode": opt("pid") or "",
         "IpcMode": opt("ipc") or "",
         "CapAdd": service.get("cap_add") or None,
-        "Devices": service.get("devices") or None,
+        "Devices": [resolve(d, env) if isinstance(d, str) else d for d in service.get("devices") or []] or None,
         "SecurityOpt": service.get("security_opt") or None,
         "UsernsMode": opt("userns_mode") or "",
         "UTSMode": opt("uts") or "",
@@ -182,7 +206,7 @@ def all_reasons(inspect: Mapping[str, Any], host_reach: Callable[[dict[str, Any]
         reason = host_reach({"HostConfig": dict(host), "Mounts": []})
         if reason is None:
             break
-        reasons.append(reason)
+        reasons.append(_qualify(reason, host))
         if reason in _CLEAR:
             host[_CLEAR[reason]] = None
         elif reason.startswith("cap_add:"):
@@ -196,9 +220,30 @@ def all_reasons(inspect: Mapping[str, Any], host_reach: Callable[[dict[str, Any]
         raise ComposeReachError("host_reach kept giving reasons; converter loop")
     for m in inspect.get("Mounts") or []:
         reason = host_reach({"HostConfig": {}, "Mounts": [m]})
-        if reason is not None and reason not in reasons:
+        if reason is None:
+            continue
+        # host_reach gives "mount:/sys" for a read-only and a writable bind alike. The registry must see
+        # the difference, or dropping ":ro" would still match the entry written for the read-only bind.
+        if m.get("RW") and not reason.startswith(("writable:", "socket:")):
+            reason += ":rw"
+        if reason not in reasons:
             reasons.append(reason)
     return reasons
+
+
+def _device_host_path(device: Any) -> str:
+    if isinstance(device, dict):  # docker inspect form, or compose long form
+        return str(device.get("PathOnHost") or device.get("source") or device)
+    return str(device).split(":", 1)[0]
+
+
+def _qualify(reason: str, host: Mapping[str, Any]) -> str:
+    """host_reach says "devices"; the registry needs which ones, so adding /dev/mem is a new reason."""
+    if reason == "devices":
+        return "devices:" + ",".join(sorted(_device_host_path(d) for d in host.get("Devices") or []))
+    if reason == "device_cgroup_rules":
+        return "device_cgroup_rules:" + ",".join(sorted(str(r) for r in host.get("DeviceCgroupRules") or []))
+    return reason
 
 
 class _Override(list):

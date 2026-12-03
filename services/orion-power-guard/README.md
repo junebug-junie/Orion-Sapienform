@@ -114,8 +114,8 @@ Requires on the host:
   `/root/.ssh` on 2026-12-03 (safe-sandbox spec D4). On a host that still has the
   old key, copy it once, before redeploying:
   `sudo install -D -m 0400 -o root -g root /root/.ssh/powerguard_shutdown /etc/orion/power-guard/ssh_key`.
-  If the file is missing at deploy, Docker mounts an empty directory and the boot
-  log says `power_guard_shutdown_key_missing`.
+  The bind sets `create_host_path: false`, so if the file is missing, `up` fails
+  instead of mounting an empty directory.
 - The public half of that key in root's `authorized_keys`, ideally limited to
   the shutdown command (`command="shutdown -h now ..." ,no-pty,no-port-forwarding`).
   Note: a `command=` key also runs shutdown for the SSH test below, so with

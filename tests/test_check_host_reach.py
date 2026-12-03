@@ -158,8 +158,8 @@ def test_rule4_superuser_dsn_ceiling(tmp_path: Path) -> None:
     over = _run(root, dsn_files=sorted(base | {"services/c/.env_example"}), base_dsn=base, ceiling=2)[0].failures
     assert any("services/c/.env_example" in f and "own role (D1)" in f for f in over), over
     assert _run(root, dsn_files=sorted(base), base_dsn=base, ceiling=2)[0].failures == []
-    under = _run(root, dsn_files=["services/a/.env_example"], base_dsn=base, ceiling=2)[0].failures
-    assert any("Lower the count to 1" in f for f in under), under
+    under = _run(root, dsn_files=["services/a/.env_example"], base_dsn=base, ceiling=2)[0]
+    assert under.failures == [] and any("Lower the count to 1" in n for n in under.notes), under
 
 
 def test_rule4_counts_real_files(tmp_path: Path) -> None:
@@ -198,3 +198,63 @@ def test_seed_shows_d4_fixed() -> None:
     assert "privileged" not in reasons
     assert not [r for r in reasons if r.startswith("mount:/root")]
     assert [s.error for s in found if s.error] == []
+
+
+def test_dropping_ro_on_a_host_path_is_a_new_reason(tmp_path: Path) -> None:
+    """Review finding: host_reach says mount:/sys for :ro and writable alike; the gate must not."""
+    reg = {"services": {KEY: {"mount:/sys": UNREVIEWED}}}
+    root = _repo(tmp_path, {"app": {"image": "x", "volumes": ["/sys:/host_sys:ro"]}}, registry=reg)
+    assert _run(root)[0].failures == []
+    root2 = _repo(tmp_path / "rw", {"app": {"image": "x", "volumes": ["/sys:/host_sys"]}}, registry=reg)
+    fails = _run(root2)[0].failures
+    assert any("(mount:/sys:rw)" in f for f in fails), fails
+
+
+def test_adding_a_device_is_a_new_reason(tmp_path: Path) -> None:
+    """Review finding: host_reach says only "devices"; the gate names each host path."""
+    reg = {"services": {KEY: {"devices:/dev/ttyUSB0": UNREVIEWED}}}
+    root = _repo(tmp_path, {"app": {"image": "x", "devices": ["/dev/ttyUSB0:/dev/ttyUSB0"]}}, registry=reg)
+    assert _run(root)[0].failures == []
+    root2 = _repo(tmp_path / "b", {"app": {"image": "x", "devices": ["/dev/ttyUSB0:/dev/ttyUSB0", "/dev/mem:/dev/mem"]}},
+                  registry=reg)
+    fails = _run(root2)[0].failures
+    assert any("devices:/dev/mem,/dev/ttyUSB0" in f for f in fails), fails
+
+
+def test_device_paths_resolve_from_env_example(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"app": {"image": "x", "devices": ["${SERIAL}:/dev/ttyACM0"]}},
+                 env_example="SERIAL=/dev/serial/by-id/usb-x\n")
+    assert _run(root)[1][0].reasons == ["devices:/dev/serial/by-id/usb-x"]
+
+
+def test_a_string_false_privileged_is_false(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"app": {"image": "x", "privileged": "${PRIV:-false}"}})
+    assert _run(root)[1][0].reasons == []
+
+
+def test_unmodelled_compose_features_fail_loudly(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"app": {"image": "x", "secrets": ["token"]}})
+    assert any("secrets: is not modelled" in f for f in _run(root)[0].failures)
+    root2 = _repo(tmp_path / "b", {"app": {"image": "x", "network_mode": "service:other"}})
+    assert any("not modelled" in f for f in _run(root2)[0].failures)
+
+
+def test_raising_the_dsn_ceiling_needs_a_new_decision(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"app": {"image": "x"}})
+    old = {"count": 1, "ref": "#1", "decided_by": "Juniper", "decided_on": "2026-12-01", "why": "seed"}
+    base = {"services": {}, "superuser_dsn_ceiling": old}
+    files = ["services/a/.env_example", "services/b/.env_example"]
+    same = {"services": {}, "superuser_dsn_ceiling": {**old, "count": 2}}
+    fails = _run(root, registry=same, base_registry=base, dsn_files=files, base_dsn=set(files[:1]))[0].failures
+    assert any("without a new decision" in f for f in fails), fails
+    new = {"services": {}, "superuser_dsn_ceiling": {**old, "count": 2, "ref": "#2", "decided_on": "2026-12-02"}}
+    res = _run(root, registry=new, base_registry=base, dsn_files=files, base_dsn=set(files[:1]))[0]
+    assert res.failures == [] and any("raised 1 -> 2" in d for d in res.new_decided)
+
+
+def test_dsn_regex_catches_driver_and_short_forms(tmp_path: Path) -> None:
+    for i, dsn in enumerate(("postgres://postgres:pw@db/x", "postgresql+asyncpg://postgres:pw@db/x")):
+        d = tmp_path / "services" / f"s{i}"
+        d.mkdir(parents=True)
+        (d / ".env_example").write_text(f"DSN={dsn}\n")
+    assert len(gate.superuser_dsn_files(tmp_path)) == 2

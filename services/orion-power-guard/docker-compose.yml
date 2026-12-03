@@ -49,9 +49,15 @@ services:
       # The host's shutdown key, read-only. It lives in its own host file, not under /root/.ssh
       # (safe-sandbox spec D4, 2026-12-03). It stays under /etc on purpose: Orion's Docker door
       # treats a /etc bind as host reach, so it keeps refusing exec here, and an exec cannot read
-      # the key. Create it before deploying (README "Shutdown wiring"); if the file is missing,
-      # Docker makes an empty directory instead and the boot log says power_guard_shutdown_key_missing.
-      - ${POWER_GUARD_SSH_KEY_HOST_PATH:-/etc/orion/power-guard/ssh_key}:/etc/powerguard/ssh_key:ro
+      # the key. Create it before deploying (README "Shutdown wiring"); create_host_path: false
+      # makes `up` fail if it is missing, and an armed boot with no key file logs power_guard_shutdown_key_missing.
+      - type: bind
+        source: ${POWER_GUARD_SSH_KEY_HOST_PATH:-/etc/orion/power-guard/ssh_key}
+        target: /etc/powerguard/ssh_key
+        read_only: true
+        bind:
+          # A missing key file fails `up` instead of becoming an empty directory.
+          create_host_path: false
 
     # if using connection via USB mode
     extra_hosts:

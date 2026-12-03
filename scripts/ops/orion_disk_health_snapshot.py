@@ -4,8 +4,8 @@
 Why (safe-sandbox spec D4, 2026-12-03): the skill used to run smartctl and nvme inside cortex-exec, which
 needed privileged: true (block devices). A privileged container leads back to the host, so Orion's Docker
 door refuses exec into it, and every cortex-exec lane carried it for this one skill. Now the host runs the
-probes on a timer (deploy/systemd/orion-disk-health-snapshot.timer, every 30 min, as root) and writes the
-raw JSON here; cortex-exec reads it through a read-only bind and normalizes it as before.
+probes on a timer (deploy/systemd/orion-disk-health-snapshot.timer, every 30 min, as root, from a
+root-owned copy in /usr/local/libexec/orion) and writes the raw JSON; cortex-exec reads it through a read-only bind and normalizes it as before.
 
 Output: <outdir>/<node>.json, written atomically (temp file + rename), mode 0644:
   {"schema": "orion.disk_health_raw.v1", "node_name", "observed_at_utc",
@@ -55,16 +55,19 @@ def discover_block_devices(sys_block: Path = Path("/sys/block"), dev: Path = Pat
 
 
 def _run_json(argv: list[str]) -> tuple[Optional[int], Optional[Any], Optional[str]]:
+    tool = Path(argv[0]).name
     try:
         proc = subprocess.run(argv, capture_output=True, text=True, timeout=TIMEOUT_SEC, check=False)
     except FileNotFoundError:
-        return None, None, f"{argv[0]}_not_installed"
+        return None, None, f"{tool}_not_installed"
     except subprocess.TimeoutExpired:
-        return None, None, f"{argv[0]}_timeout"
+        return None, None, f"{tool}_timeout"
+    if not (proc.stdout or "").strip():
+        return proc.returncode, None, f"{tool}_no_output"
     try:
-        return proc.returncode, json.loads(proc.stdout or "null"), None
+        return proc.returncode, json.loads(proc.stdout), None
     except ValueError:
-        return proc.returncode, None, f"{Path(argv[0]).name}_json_parse_failed"
+        return proc.returncode, None, f"{tool}_json_parse_failed"
 
 
 def probe(device: str, smartctl: str, nvme: str) -> dict[str, Any]:

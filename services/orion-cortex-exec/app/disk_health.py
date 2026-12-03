@@ -154,6 +154,16 @@ def read_disk_health_snapshot(
         if stale:
             item["parse_warnings"] = list(item.get("parse_warnings") or []) + ["snapshot_stale"]
         items.append(item)
+    if wanted is not None:
+        # A device the caller asked for that the host did not probe is an answer too, not silence.
+        seen = {item["device"] for item in items}
+        for dev in sorted(wanted - seen):
+            items.append({"node_name": node_name, "device": dev, "overall_health": "unknown",
+                          "raw_exit_status": None, "parse_warnings": ["device_not_in_snapshot"],
+                          "observed_at_utc": observed})
+    if not items:
+        return {"node_name": node_name, "available": False, "reason": "disk_health_snapshot_empty",
+                "snapshot_path": str(path), "devices": [], "summary": empty_summary, "observed_at_utc": observed}
     summary = {
         "healthy": sum(1 for item in items if item.get("overall_health") in {"passed", "healthy"}),
         "warning": sum(1 for item in items if item.get("overall_health") in {"warning", "unknown"}),

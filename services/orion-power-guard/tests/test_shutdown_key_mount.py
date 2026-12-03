@@ -27,6 +27,11 @@ def test_not_armed_is_quiet(tmp_path: Path) -> None:
 
 
 def test_compose_mounts_the_key_outside_root_read_only() -> None:
-    lines = (Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text().splitlines()
-    mounts = [ln.strip() for ln in lines if ln.strip().startswith("- ") and "ssh_key" in ln]
-    assert mounts and all("/root/" not in m and m.endswith(":/etc/powerguard/ssh_key:ro") for m in mounts), mounts
+    import yaml
+
+    svc = yaml.safe_load((Path(__file__).resolve().parents[1] / "docker-compose.yml").read_text())["services"]["power-guard"]
+    keys = [v for v in svc["volumes"] if isinstance(v, dict) and v.get("target") == "/etc/powerguard/ssh_key"]
+    assert len(keys) == 1, svc["volumes"]
+    key = keys[0]
+    assert "/root/" not in key["source"] and key["read_only"] is True
+    assert key["bind"]["create_host_path"] is False  # a missing key fails up, not an empty directory

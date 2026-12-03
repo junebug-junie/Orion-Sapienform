@@ -26,7 +26,15 @@ def test_discovery_keeps_whole_disks_only(tmp_path: Path) -> None:
 
 def test_probe_records_a_missing_tool_instead_of_crashing() -> None:
     item = snap.probe("/dev/nvme0n1", "/nonexistent/smartctl", "/nonexistent/nvme")
-    assert item["error"] == "/nonexistent/smartctl_not_installed" and item["smartctl"] is None
+    assert item["error"] == "smartctl_not_installed" and item["smartctl"] is None
+
+
+def test_empty_output_is_an_error_not_a_null_payload(tmp_path: Path) -> None:
+    tool = tmp_path / "smartctl"
+    tool.write_text("#!/bin/sh\nexit 2\n")
+    tool.chmod(0o755)
+    code, data, error = snap._run_json([str(tool), "--json", "-a", "/dev/sda"])
+    assert (code, data, error) == (2, None, "smartctl_no_output")
 
 
 def test_main_writes_atomically_and_readable(tmp_path: Path, monkeypatch) -> None:

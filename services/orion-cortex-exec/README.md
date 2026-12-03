@@ -539,3 +539,27 @@ which runs on the harness, not through this executor.
 ### Stance build: no full-graph hydrate (2026-10-06)
 
 The unification layer behind every chat stance build reads Falkor through `FalkorAnchorStanceStore` (`orion/substrate/falkor_anchor_store.py`, chosen by `build_unification_store_from_env()` when `SUBSTRATE_STORE_BACKEND=falkor`). It fetches only the non-`world` anchor nodes (216 of 5,051 live) and the concept region, in about 80 ms each. Before this, each Hub turn's build re-hydrated the whole graph (38k edges, ~14 s, 17-28 s live) because the store's 30 s refresh ceiling had always lapsed by the next human turn. Each build logs `stance_build_phase_timing corr=... queue_wait_ms=... felt_state_ms=... beliefs_ms=... snapshot_calls=... snapshot_ms=...`.
+
+## Disk health snapshot (host timer)
+
+`skills.storage.disk_health_snapshot.v1` no longer runs `smartctl`/`nvme` in this container. That needed
+`privileged: true`, and a privileged container leads back to the host (safe-sandbox spec D4, 2026-12-03).
+Now the host runs the probes every 30 minutes and writes `/mnt/telemetry/disk_health/<node>.json`. This
+container reads it through a read-only bind at `/hostfs/disk_health` (`ORION_HOST_DISK_HEALTH_DIR`).
+
+What the skill answers:
+
+- no file for the node: `available=false`, reason `disk_health_snapshot_missing`;
+- a file older than `DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC` (default 2 h): every device carries `snapshot_stale`;
+- a device asked for but not in the file: that device with `device_not_in_snapshot`.
+
+Install on every node that runs a cortex-exec lane (athena today), **before** redeploying cortex-exec.
+The timer runs a root-owned copy of the script, not the file in the checkout (a root timer must not run
+a file the operator user or an agent can edit). One line:
+
+```bash
+sudo install -d -m 0755 /mnt/telemetry/disk_health /usr/local/libexec/orion && sudo install -o root -g root -m 0755 /mnt/scripts/Orion-Sapienform/scripts/ops/orion_disk_health_snapshot.py /usr/local/libexec/orion/ && sudo install -m 0644 /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.service /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now orion-disk-health-snapshot.timer && sudo systemctl start orion-disk-health-snapshot.service
+```
+
+Check: `ls -l /mnt/telemetry/disk_health/` shows `<node>.json` with a fresh time. The file name is the
+host name (or `NODE_NAME` in the unit's environment); it must equal cortex-exec's `NODE_NAME`.

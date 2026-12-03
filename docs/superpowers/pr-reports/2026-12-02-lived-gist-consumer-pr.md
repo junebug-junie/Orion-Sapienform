@@ -211,7 +211,14 @@ scripts/safe_docker_build.sh orion-hub up -d
 scripts/safe_docker_build.sh orion-cortex-exec up -d
 ```
 
-Deploy when at least 5 of 7 pinned questions have a current gist (patch 1's backfill).
+Deploy gate, in this order (Orion's review of PR #4320, Q10; this PR has no flag of its own, so the
+gate is the order):
+
+1. Hub with PR #4320 is deployed.
+2. The check-hop eval has reported, both parts (`services/orion-hub/evals/run_lived_gist_check_eval.py`,
+   ticket #4342). If the planted part fails, say so plainly and do not call the check hop a guard.
+3. The backfill has run and at least 5 of 7 pinned questions have a current gist.
+4. Then this PR's deploy, above.
 
 ## Risks / concerns
 

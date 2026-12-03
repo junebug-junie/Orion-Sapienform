@@ -1,0 +1,29 @@
+name: Lived voice exclusion (one rendered lived set)
+
+on:
+  pull_request:
+    paths:
+      - "orion/**/*.py"
+      - "services/**/*.py"
+      - "orion/curiosity/self_question_seed.yaml"
+      - ".github/workflows/lived-voice-exclusion-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  lived-voice-exclusion:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install deps
+        run: python -m pip install pydantic pyyaml pytest
+      - name: One rendered lived set; no hand-written pinned-lived filter anywhere (AST)
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: python -m pytest -q -p no:cacheprovider orion/curiosity/tests/test_lived_voice_exclusion.py

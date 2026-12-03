@@ -51,6 +51,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -70,6 +71,7 @@ from orion.personality.voice_habits import (  # noqa: E402
     VOICE_SOURCE,
     confusion,
     definition_sha,
+    habit_clears,
     in_population,
     measure_voice_habits,
 )
@@ -238,14 +240,18 @@ def labels_frozen_before(finished_at: str, first_detector_run: Optional[str]) ->
     return datetime.fromisoformat(finished_at) < datetime.fromisoformat(first_detector_run)
 
 
+def _verdicts(spot: Optional[Mapping[str, Any]]) -> Mapping[str, Mapping[str, Any]]:
+    return (spot or {}).get("verdicts") or {}
+
+
 def apply_spot_check(
     labels: Sequence[Mapping[str, Any]], spot: Optional[Mapping[str, Any]]
 ) -> List[Dict[str, Any]]:
     """Flip the labels Juniper disagreed with. Pure."""
     out = [dict(r) for r in labels]
-    if not spot:
+    flips = {(d["correlation_id"], habit) for habit, v in _verdicts(spot).items() for d in v.get("disagreed") or []}
+    if not flips:
         return out
-    flips = {(d["correlation_id"], d["habit"]) for d in spot.get("disagreed") or []}
     for row in out:
         for cid, habit in flips:
             if row["correlation_id"] == cid and habit in row:
@@ -257,48 +263,93 @@ SPOT_CLEARS = SPOT_CHECK_CLEARS
 
 
 def spot_check_status(spot: Optional[Mapping[str, Any]], habit: str) -> str:
-    """Juniper's verdict for one habit: ``pending`` (no verdict yet: the habit does not clear),
-    ``definition_rejected`` (the definition misdescribes the habit: a new definition and a new
-    labeling round are needed), ``corrected`` (labels flipped), or ``agreed``. Pure."""
-    if not spot:
-        return "pending"
-    if habit in (spot.get("definition_rejected") or {}):
-        return "definition_rejected"
-    if any(d.get("habit") == habit for d in spot.get("disagreed") or []):
-        return "corrected"
-    return "agreed"
+    """Juniper's own verdict for THIS habit (Orion, #4319 round 2, Q5): ``pending`` when she has
+    given none for it, else ``agreed``, ``corrected`` (labels flipped), or ``definition_rejected``
+    (a new definition and a new labeling round are needed). A verdict on one habit never marks
+    another. Pure."""
+    v = _verdicts(spot).get(habit)
+    return str(v.get("verdict")) if isinstance(v, Mapping) and v.get("verdict") in (
+        "agreed", "corrected", "definition_rejected") else "pending"
+
+
+_SHELL_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||;|\||\n)\s*")
+_CD_RE = re.compile(r"cd\s+[\w./~-]+")
+_RESULT_PATH_RE = re.compile(r"(/[\w./-]*/tool-results/[\w.-]+)")
+
+
+def _block_text(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(_block_text(c.get("text") if isinstance(c, Mapping) else c) for c in content)
+    return ""
 
 
 def attest_transcript(rows: Sequence[Mapping[str, Any]], sample_hash: str) -> Dict[str, Any]:
-    """What the labeler session did, from its own transcript (Claude Code JSONL rows). Blind means:
-    every Bash call is ``check_voice_habit_labels.py show <this sample>``, every Read is of a
-    tool-result file (its own ``show`` output), every Write is outside the repo, and nothing else.
-    ``finished_at`` is the time of its last Write (the labels). Pure; no reply text kept."""
-    import re as _re
+    """What the labeler session ran, from its own transcript (Claude Code JSONL rows). Pure; no
+    reply text kept.
 
+    A best-effort record, not proof (Orion, #4319 round 2, Q2-Q4). It reads the tool calls the
+    session made and closes the cheap holes:
+    - every shell segment (split on ``&&``, ``||``, ``;``, ``|``, newline) must be either
+      ``cd <dir>`` or ``check_voice_habit_labels.py show <this sample>`` (with ``--part``/``--habits``);
+    - a Read must name a ``tool-results`` file that one of the session's OWN show calls produced;
+    - a Write must be outside the repo (the labels);
+    - the session's own ``SubagentHandback`` is allowed only as its last call, and any handback
+      or relayed agent message arriving INTO the session makes it not blind;
+    - anything else (Agent, Grep, Glob, WebFetch, ...) makes it not blind.
+    Not covered: context injected at startup with no tool call (CLAUDE.md, memory, hooks). That is
+    recorded as ``startup_context_covered: false``. Juniper's spot check is the independent gate.
+    ``finished_at`` is the transcript time of its last Write (the labels)."""
     counts = {"show": 0, "read_own_output": 0, "write_labels": 0}
     other: List[str] = []
     finished_at: Optional[str] = None
-    show_re = _re.compile(r"check_voice_habit_labels\.py show " + _re.escape(sample_hash) + r"(\s|$)")
+    show_re = re.compile(
+        r"^(?:\S*python3?\S*\s+)?\S*check_voice_habit_labels\.py show " + re.escape(sample_hash)
+        + r"(?:\s+--(?:part|habits)(?:\s+|=)[\w/,.-]+)*$"
+    )
+    show_ids: set = set()
+    own_outputs: set = set()
+    handed_back = False
     for row in rows:
         msg = row.get("message") or {}
-        if row.get("type") != "assistant" or not isinstance(msg.get("content"), list):
+        content = msg.get("content")
+        if row.get("type") == "user":
+            text = _block_text(content) if not isinstance(content, list) else ""
+            if isinstance(content, list):
+                for block in content:
+                    if isinstance(block, Mapping) and block.get("type") == "tool_result":
+                        if block.get("tool_use_id") in show_ids:
+                            own_outputs.update(_RESULT_PATH_RE.findall(_block_text(block.get("content"))))
+                    elif isinstance(block, Mapping) and block.get("type") == "text":
+                        text += " " + str(block.get("text") or "")
+            if "Subagent hand-back" in text or "<agent-message" in text:
+                other.append("incoming_agent_message")
             continue
-        for block in msg["content"]:
+        if row.get("type") != "assistant" or not isinstance(content, list):
+            continue
+        for block in content:
             if not isinstance(block, Mapping) or block.get("type") != "tool_use":
                 continue
             name, inp = block.get("name"), block.get("input") or {}
-            if name == "Bash" and show_re.search(str(inp.get("command") or "")) and "&&" not in str(
-                inp.get("command") or ""
-            ).split("check_voice_habit_labels.py", 1)[1]:
-                counts["show"] += 1
-            elif name == "Read" and "/tool-results/" in str(inp.get("file_path") or ""):
+            if handed_back:
+                other.append(f"after_handback:{name}")
+                continue
+            if name == "Bash":
+                segments = [seg for seg in _SHELL_SPLIT_RE.split(str(inp.get("command") or "").strip()) if seg]
+                shows = [seg for seg in segments if show_re.match(seg)]
+                if shows and all(show_re.match(seg) or _CD_RE.fullmatch(seg) for seg in segments):
+                    counts["show"] += 1
+                    show_ids.add(block.get("id"))
+                else:
+                    other.append("Bash")
+            elif name == "Read" and str(inp.get("file_path") or "") in own_outputs:
                 counts["read_own_output"] += 1
             elif name == "Write" and not _inside_git_tree(Path(str(inp.get("file_path") or "/"))):
                 counts["write_labels"] += 1
                 finished_at = str(row.get("timestamp") or "") or finished_at
             elif name == "SubagentHandback":
-                continue
+                handed_back = True
             else:
                 other.append(str(name))
     return {
@@ -306,14 +357,22 @@ def attest_transcript(rows: Sequence[Mapping[str, Any]], sample_hash: str) -> Di
         "other_calls": other,
         "blind": not other and counts["show"] > 0 and counts["write_labels"] >= 1,
         "finished_at": finished_at,
+        "startup_context_covered": False,
     }
 
 
-def spot_check_summary(spot: Optional[Mapping[str, Any]]) -> str:
-    if not spot:
+def spot_check_summary(spot: Optional[Mapping[str, Any]], habit: str) -> str:
+    v = _verdicts(spot).get(habit)
+    if not isinstance(v, Mapping):
         return "pending"
-    n = len(spot.get("disagreed") or [])
-    return f"agreed {spot['n'] - n} of {spot['n']}" + (f", {n} corrected" if n else "")
+    if v.get("verdict") == "definition_rejected":
+        return "definition rejected"
+    n, d = int(v.get("n") or 0), len(v.get("disagreed") or [])
+    return f"agreed {n - d} of {n}" + (f", {d} corrected" if d else "")
+
+
+def _one_line(text: Any, limit: int = 120) -> str:
+    return " ".join(str(text or "").split())[:limit]
 
 
 def habit_records(
@@ -327,6 +386,7 @@ def habit_records(
     spot: Optional[Mapping[str, Any]] = None,
     attestation: Optional[Mapping[str, Any]] = None,
     labels_sha256: Optional[str] = None,
+    attestation_sha256: Optional[str] = None,
 ) -> Dict[str, Dict[str, Any]]:
     """Per habit: the four counts plus what they were measured against. No text. Pure."""
     labels = apply_spot_check(labels, spot)
@@ -353,18 +413,27 @@ def habit_records(
                 "labeler": labels_meta.get("labeler"),
                 # When the freeze command ran (not when the labeler stopped).
                 "frozen_at": labels_meta.get("finished_at"),
-                # When the labeler stopped: its own last write, from its transcript or --labeler-finished-at.
-                "labeler_finished_at": (attestation or {}).get("finished_at")
-                or labels_meta.get("labeler_finished_at"),
+                # When the labeler stopped: its own last write, from its transcript attestation only.
+                "labeler_finished_at": (attestation or {}).get("finished_at"),
+                # Best-effort record of the labeler's tool calls, not proof (see attest_transcript).
                 "blind_attestation": (
-                    {k: attestation[k] for k in ("blind", "tool_calls", "other_calls", "transcript_sha256")
-                     if k in attestation}
+                    {k: attestation[k] for k in ("blind", "tool_calls", "other_calls", "transcript_sha256",
+                                                 "startup_context_covered") if k in attestation}
+                    | {"attestation_sha256": attestation_sha256}
                     if attestation else None
                 ),
                 # sha256 of the private labels file, so any copy of it can be checked against this record.
                 "labels_sha256": labels_sha256,
-                "juniper_spot_check": spot_check_summary(spot),
+                "juniper_spot_check": spot_check_summary(spot, name),
                 "spot_check_status": spot_check_status(spot, name),
+                # The spot-check list her verdict was given on (check verified it is unchanged).
+                "spot_list_sha256": (spot or {}).get("list_sha256") if name in _verdicts(spot) else None,
+                # Why a definition was rejected: one line and its hash, so a dark habit says why.
+                "spot_check_reason": _one_line((_verdicts(spot).get(name) or {}).get("reason")) or None,
+                "spot_check_reason_sha256": (
+                    hashlib.sha256(str((_verdicts(spot).get(name) or {}).get("reason")).encode()).hexdigest()
+                    if (_verdicts(spot).get(name) or {}).get("reason") else None
+                ),
             },
             "checked_on_host": host,
             "unmeasurable_or_missing": skipped,
@@ -628,37 +697,64 @@ def cmd_freeze(args) -> int:
     texts = _texts([it["correlation_id"] for it in items], *_sample_window(sample))
     spot = eval_root() / f"spot_check_{h[:16]}.md"
     _write_private(spot, _spot_check_markdown(h, items, texts))
+    meta["spot_list_sha256"] = _file_sha(spot)
+    body = "\n".join(json.dumps(r, sort_keys=True) for r in [meta, *labels]) + "\n"
+    _write_private(_labels_path(h), body)
     positives = {name: sum(1 for r in labels if r[name]) for name in habits}
     print(f"frozen {len(labels)} labels for {h[:12]} at {meta['finished_at']}; positives={positives}")
     print(f"spot-check list for Juniper: {spot}")
     return 0
 
 
+def _spot_list_path(h: str) -> Path:
+    return eval_root() / f"spot_check_{h[:16]}.md"
+
+
+def _file_sha(path: Path) -> Optional[str]:
+    return hashlib.sha256(path.read_bytes()).hexdigest() if path.exists() else None
+
+
 def cmd_spot_check(args) -> int:
-    """Juniper's verdict on the spot-check list (numbered 1..10 as in the markdown file)."""
+    """Juniper's verdict on ONE habit of the spot-check list (items numbered as in the markdown
+    file). Each habit needs its own verdict; the list's sha256 is recorded with it (Orion, #4319
+    round 2, Q5). Run once per habit."""
     h = args.sample_hash
     meta, labels = load_labels(h)
-    items = least_certain(labels, habits=meta["habits"])
+    habit = args.habit
+    if habit not in meta["habits"]:
+        raise SystemExit(f"--habit: {habit} was not labeled in this round ({meta['habits']})")
     if sum([bool(args.agree_all), bool(args.disagree), bool(args.reject_definition)]) != 1:
-        raise SystemExit("give exactly one of --agree-all, --disagree 3,7, or --reject-definition HABIT")
+        raise SystemExit("give exactly one of --agree-all, --disagree 3,7, or --reject-definition")
+    if args.reject_definition and not (args.reason or "").strip():
+        raise SystemExit("--reject-definition needs --reason (one line, no reply text)")
+    list_sha = _file_sha(_spot_list_path(h))
+    if list_sha is None:
+        raise SystemExit(f"no spot-check list at {_spot_list_path(h)}")
+    if meta.get("spot_list_sha256") and meta["spot_list_sha256"] != list_sha:
+        raise SystemExit("refused: the spot-check list changed since the freeze")
+    items = least_certain(labels, habits=meta["habits"])
+    mine = [i for i, it in enumerate(items, start=1) if it["habit"] == habit]
     picked = [int(x) for x in (args.disagree or "").split(",") if x.strip()]
-    if any(not 1 <= i <= len(items) for i in picked):
-        raise SystemExit(f"--disagree numbers must be 1..{len(items)}")
-    rejected = {}
+    if any(i not in mine for i in picked):
+        raise SystemExit(f"--disagree numbers for {habit} must be among {mine}")
     if args.reject_definition:
-        if args.reject_definition not in meta["habits"]:
-            raise SystemExit(f"--reject-definition: {args.reject_definition} was not labeled in this round")
-        rejected[args.reject_definition] = (args.reason or "").strip()[:200]
-    rec = {
-        "sample_hash": h,
-        "n": len(items),
-        "definition_rejected": rejected,
-        "disagreed": [{"correlation_id": items[i - 1]["correlation_id"], "habit": items[i - 1]["habit"]} for i in picked],
+        verdict = "definition_rejected"
+    else:
+        verdict = "corrected" if picked else "agreed"
+    spot = load_spot(h) or {"sample_hash": h, "verdicts": {}}
+    if spot.get("list_sha256") and spot["list_sha256"] != list_sha:
+        raise SystemExit("refused: an earlier verdict was given on a different spot-check list")
+    spot["list_sha256"] = list_sha
+    spot.setdefault("verdicts", {})[habit] = {
+        "verdict": verdict,
+        "n": len(mine),
+        "disagreed": [{"correlation_id": items[i - 1]["correlation_id"]} for i in picked],
+        "reason": _one_line(args.reason, 200) if args.reject_definition else "",
         "recorded_at": _now().isoformat(),
-        "by": "juniper",
+        "by": args.by,
     }
-    _write_private(_spot_path(h), json.dumps(rec, indent=1))
-    print(f"spot check recorded: {spot_check_summary(rec)}; re-run `check` to apply it")
+    _write_private(_spot_path(h), json.dumps(spot, indent=1))
+    print(f"spot check recorded for {habit}: {spot_check_summary(spot, habit)}; re-run `check` to apply it")
     return 0
 
 
@@ -672,12 +768,20 @@ def score(h: str, habits: Sequence[str], *, host: str, record_run: bool = True) 
         raise SystemExit(f"refused: sample {h[:12]} was not labeled for {missing}")
     if meta.get("definitions_sha256") != definition_sha(meta["habits"]):
         raise SystemExit("refused: the habit definitions changed since these labels were made")
+    # attest-labeler runs before check; no attestation, no check, and no fallback to a
+    # self-reported finish time (Orion, #4319 round 2, Q1 and Q4).
+    attestation = load_attestation(h)
+    if not attestation or attestation.get("sample_hash") != h or not attestation.get("finished_at"):
+        raise SystemExit(f"refused: run `attest-labeler {h[:12]} --transcript <labeler JSONL>` first")
+    spot = load_spot(h)
+    if spot and spot.get("list_sha256") != _file_sha(_spot_list_path(h)):
+        raise SystemExit("refused: the spot-check list changed after Juniper's verdict")
     if record_run:
         first = record_detector_run(h, _now().isoformat())
         if not labels_frozen_before(meta["finished_at"], first):
             raise SystemExit(f"refused: labels finished {meta['finished_at']} after the first detector run {first}")
-        done = (load_attestation(h) or {}).get("finished_at") or meta.get("labeler_finished_at")
-        if done and not labels_frozen_before(done.replace("Z", "+00:00"), first):
+        done = str(attestation["finished_at"])
+        if not labels_frozen_before(done.replace("Z", "+00:00"), first):
             raise SystemExit(f"refused: the labeler finished {done}, after the first detector run {first}")
     texts = _texts(sample["ids"], *_sample_window(sample))
     detected: Dict[str, Dict[str, bool]] = {}
@@ -687,7 +791,8 @@ def score(h: str, habits: Sequence[str], *, host: str, record_run: bool = True) 
             detected[cid] = {name: found[name] for name in habits}
     return habit_records(
         habits=habits, sample=sample, labels_meta=meta, labels=labels, detected=detected,
-        host=host, spot=load_spot(h), attestation=load_attestation(h), labels_sha256=labels_file_sha(h),
+        host=host, spot=spot, attestation=attestation, labels_sha256=labels_file_sha(h),
+        attestation_sha256=_file_sha(_attest_path(h)),
     )
 
 
@@ -702,7 +807,7 @@ def cmd_check(args) -> int:
             f"tp={c['tp']} fp={c['fp']} fn={c['fn']} tn={c['tn']} "
             f"precision={c['precision']} recall={c['recall']} spot_check={c['labels']['juniper_spot_check']} "
             f"{'PASS' if c['passes'] else 'FAIL'} (bar p>={MIN_PRECISION} r>={MIN_RECALL}); "
-            f"clears for Orion: {'yes' if c['labels']['spot_check_status'] in SPOT_CLEARS else 'no'}"
+            f"clears for Orion: {'yes' if habit_clears(name, c) else 'no'}"
         )
     if args.write_quality:
         out = Path(args.write_quality)
@@ -731,16 +836,19 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     f.add_argument("--labels", required=True)
     f.add_argument("--labeler", default="blind agent session (definitions only)")
     f.add_argument("--labeler-finished-at", required=True,
-                   help="ISO time the labeler wrote its labels (its own transcript), not the freeze time")
+                   help="ISO time the labeler wrote its labels, as the operator read it; informational only. "
+                   "`check` uses the time from `attest-labeler` (the transcript), never this one")
     f.add_argument("--habits", help="comma-separated; default every built habit")
     f.set_defaults(fn=cmd_freeze)
     sp = sub.add_parser("spot-check")
     sp.add_argument("sample_hash")
+    sp.add_argument("--habit", required=True, help="the habit this verdict is for (one verdict per habit)")
     sp.add_argument("--agree-all", action="store_true")
     sp.add_argument("--disagree", help="comma-separated item numbers from the spot-check file")
-    sp.add_argument("--reject-definition", help="HABIT whose definition misdescribes it: a new definition "
-                    "and a new labeling round are needed before it can clear")
+    sp.add_argument("--reject-definition", action="store_true", help="the definition misdescribes the habit: "
+                    "a new definition and a new labeling round are needed before it can clear")
     sp.add_argument("--reason", help="one line, why the definition is wrong (no reply text)")
+    sp.add_argument("--by", default="juniper", help="who gave the verdict")
     sp.set_defaults(fn=cmd_spot_check)
     at = sub.add_parser("attest-labeler")
     at.add_argument("sample_hash")

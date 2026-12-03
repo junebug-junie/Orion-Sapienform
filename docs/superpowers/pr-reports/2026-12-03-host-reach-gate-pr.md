@@ -148,6 +148,6 @@ sudo install -D -m 0400 -o root -g root /root/.ssh/powerguard_shutdown /etc/orio
 
 ## PR link
 
-PR_LINK
+https://github.com/junebug-junie/Orion-Sapienform/pull/4406 (PR #4406)
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)

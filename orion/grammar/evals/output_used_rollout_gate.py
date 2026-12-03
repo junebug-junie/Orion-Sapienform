@@ -31,11 +31,13 @@ has no output_used open at all and would pass on its old chat-path uses. So a LI
 skips the not-switched check, for the listing decision made before deploy; the dark check stays (an actor with no
 recent acts should not be listed on old data alone).
 
-Who runs it: the PR's author session, after the four producer images are redeployed, at deploy + 1 h (switch landed
-for every listed actor), + 24 h and + 48 h (verify-live #4259, which quotes each run). No CI job: it reads live rows.
+Who runs it: nothing schedules it. The session that deploys the merge runs it at deploy + 1 h, + 24 h and + 48 h, and
+quotes each run on verify-live #4259 (its checklist names the commands). No CI job: it reads live rows.
 
-Exit 1 when a LISTED actor fails the gate (or has no observed use at all, or has stale opens, or is not switched,
-or is dark), so the list cannot outrun the data.
+Exit 1 when a LISTED actor fails the gate (or has no observed use at all, or has stale opens, or is not switched),
+so the list cannot outrun the data. Exit 3 when none failed but a listed actor is dark after the switch: the
+switch is UNVERIFIED for that actor, not failed (an idle lane). Before the switch (``--before-switch``) a dark
+actor is exit 1.
 """
 
 from __future__ import annotations
@@ -117,6 +119,7 @@ class ActorGate:
     lag_max: Optional[float]
     passes: bool
     reason: str
+    dark: bool = False  # listed, no act opened in the last 24 h: nothing to verify (exit 3 after the switch, not 1)
 
 
 def _pct(sorted_vals: Sequence[float], q: float) -> float:
@@ -165,7 +168,8 @@ def gate_actor(actor: str, rows: Iterable[Mapping[str, Any]], *, listed: bool,
                                  "(the producer image was not redeployed, or it lacks the families file)")
     elif listed and recent is not None and not recent:
         passes, reason = False, ("dark: no act opened in the last 24 h, so nothing can verify the switch and the "
-                                 "faculty collects no graded answers")
+                                 "faculty collects no graded answers" + (" (UNVERIFIED, not a failed switch)"
+                                                                         if expect_switched else ""))
     elif not lags:
         passes, reason = False, "no observed use in the window"
     elif lags[-1] >= max_lag_sec:
@@ -176,7 +180,8 @@ def gate_actor(actor: str, rows: Iterable[Mapping[str, Any]], *, listed: bool,
                      observable=observable, used=len(lags), output_used_opens=len(switched_at), stale_opens=stale,
                      recent_acts=None if recent is None else len(recent), recent_output_used_opens=recent_ou,
                      lag_p50=_pct(lags, 0.5) if lags else None, lag_p95=_pct(lags, 0.95) if lags else None,
-                     lag_max=lags[-1] if lags else None, passes=passes, reason=reason)
+                     lag_max=lags[-1] if lags else None, passes=passes, reason=reason,
+                     dark=bool(listed and recent is not None and not recent))
 
 
 def gate_all(rows: Sequence[Mapping[str, Any]], listed: Iterable[str], stale_since: Optional[datetime] = None,
@@ -236,8 +241,19 @@ def main(argv: Optional[list[str]] = None) -> int:
                   f"{g.recent_acts} / {g.recent_output_used_opens} | "
                   f"{g.produced} | {g.producer_zero} | "
                   f"{g.observable} | {g.used} | {_fmt(g.lag_p50)} / {_fmt(g.lag_p95)} / {_fmt(g.lag_max)} | "
-                  f"{'PASS' if g.passes else 'FAIL'}: {g.reason}")
-    return 1 if any(g.listed and not g.passes for g in gates) else 0
+                  f"{'PASS' if g.passes else ('UNVERIFIED' if g.dark and not args.before_switch else 'FAIL')}: "
+                  f"{g.reason}")
+    return exit_code(gates, before_switch=args.before_switch)
+
+
+def exit_code(gates: Sequence[ActorGate], *, before_switch: bool = False) -> int:
+    """0: every listed actor passes. 1: a listed actor failed. 3: none failed, but a listed actor is dark, so its
+    switch is UNVERIFIED (an idle lane, e.g. Retro with nobody playing, is not a failed switch; Orion's review of
+    #4263, round 3, question 1). Before the switch a dark actor fails (exit 1): it must not be listed on old data."""
+    failed = [g for g in gates if g.listed and not g.passes and (before_switch or not g.dark)]
+    if failed:
+        return 1
+    return 3 if any(g.listed and g.dark for g in gates) else 0
 
 
 if __name__ == "__main__":

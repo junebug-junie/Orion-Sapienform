@@ -26,8 +26,11 @@
 # self-monitor series break (orion/self_monitor/record.py, SERIES_CUTOVER).
 actors:
   - thought.painting
-  - hub.retro_watch
   - dream.cycle
+# Not yet: hub.retro_watch (unlisted 2026-12-03, Orion's review of #4263, round 3, questions 1 and 3). Its look
+# experience (retro_look) carries no correlation_id, so the experience path cannot credit a look (#4317), and only
+# 55 of 599 looks in 14 d became an experience at all. Switching it now would fill its new key on a join that misses
+# most real use. Its lane was also idle (last open 2026-11-30), so the gate reads it dark. Re-list after #4317.
 # Not yet: hub.world_pulse_read. It passes the lag gate (max 33,336 s, 14 d to 2026-12-02), but its organ's only
 # experience, reading_turn, is built from a CLOSED act (orion/temporal_self/sources.py reading_turn), and its
 # downstream-use path is no_link_path. An output_used act stays open until it is used, so nothing could ever be

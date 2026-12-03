@@ -390,9 +390,12 @@ _HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
 _HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
                        " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
                        " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
-# orion.prime.hunger.is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate.
+# orion.prime.hunger.is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
+# and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
 _HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
-                            " AND coalesce(e.payload_json->>'signal_id', '') = 'output_used')")
+                            " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
+                            " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                            " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
 HUNGER_SURPRISES_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
 FROM temporal_self_event e

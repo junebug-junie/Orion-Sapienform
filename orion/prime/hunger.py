@@ -286,12 +286,21 @@ def is_own_thought_act(source_kind: Any, payload: Any) -> bool:
 # citations (#4295), so a use of an act whose family is priced near the 0.01 floor would score ~4.6 nats and wake
 # Prime on a single reader's habit (Orion's review of #4263, round 2, question 3). Counted in the log line
 # (skipped_output_used), never read. Patch 3 replaces this hold with the citing-organ gate.
+# Fails closed (Orion's review of #4263, round 3, question 4): an act row whose payload names no signal is held too.
+# Every act close since the act-surprise switch carries signal_id (the column is in substrate_action_outcomes' dedup
+# key, and the action_outcome reader copies it), so only a row from an unknown path lacks it; holding it means an
+# output_used use can never reach hunger through such a row. Lifting this hold also means rewording surprise_needs'
+# "nobody has used it yet": for a used output_used act, the surprise IS that it was used
+# (orion/prime/tests/test_prime_hunger.py pins both together).
 HELD_ACT_SIGNAL = "output_used"
 
 
 def is_held_output_used_act(source_kind: Any, payload: Any) -> bool:
-    return (str(source_kind or "") == "action_outcome" and isinstance(payload, dict)
-            and payload.get("signal_id") == HELD_ACT_SIGNAL)
+    if str(source_kind or "") != "action_outcome" or not isinstance(payload, dict):
+        return False
+    if payload.get("signal_id") == HELD_ACT_SIGNAL:
+        return True
+    return str(payload.get("dispatch_kind") or "").startswith("act:") and not payload.get("signal_id")
 
 
 def pick_surprises(rows: Iterable[dict[str, Any]], cap: int) -> list[dict[str, Any]]:

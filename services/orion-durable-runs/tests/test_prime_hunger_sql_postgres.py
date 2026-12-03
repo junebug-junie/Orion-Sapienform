@@ -83,7 +83,8 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
                             {"dispatch_kind": "act:make", "target_id": "actions.journal"})
             # ... an outcome surprisal over the bar (picked) ...
             await add_event(conn, "action_outcome:hit", "action_outcome", 4.0,
-                            {"dispatch_kind": "act:make", "target_id": "actions.journal", "surprise_kind": "surprisal"})
+                            {"dispatch_kind": "act:make", "target_id": "actions.journal", "signal_id": "artifact_produced",
+                             "surprise_kind": "surprisal"})
             # ... and Prime's own thought act as a surprisal (never picked, counted as own thought).
             await add_event(conn, "action_outcome:thought", "action_outcome", 4.6,
                             {"dispatch_kind": "act:infer", "target_id": "prime", "surprise_kind": "surprisal"})
@@ -91,6 +92,9 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
             await add_event(conn, "action_outcome:used", "action_outcome", 4.6,
                             {"dispatch_kind": "act:look", "target_id": "hub.retro_watch", "signal_id": "output_used",
                              "surprise_kind": "surprisal"})
+            # An act surprisal row that names no signal (Orion's review of #4263, round 3, question 4): held, fails closed.
+            await add_event(conn, "action_outcome:nosignal", "action_outcome", 4.6,
+                            {"dispatch_kind": "act:make", "target_id": "thought.painting", "surprise_kind": "surprisal"})
             # Edges: a forecast over the bar (a surprisal by its kind), one under it, a cited one, an explicit 'kl',
             # an own kind, and one outside the 24 h window.
             await add_event(conn, "prediction_surprise:1", "prediction_surprise", 3.0, {})
@@ -105,8 +109,8 @@ def test_hunger_sql_picks_outcome_surprisals_over_the_bar_and_counts_what_it_ski
         rows, skipped, msgs, last = await hunger(pool)
         assert [r["event_id"] for r in rows] == ["action_outcome:hit", "prediction_surprise:1"]
         # not_surprisal: the KL row with no key (the coalesce case) and the explicit 'kl' row; own_thought: one;
-        # output_used: the held act use.
-        assert skipped == {"not_surprisal": 2, "own_thought": 1, "output_used": 1}
+        # output_used: the held act use and the act row that names no signal.
+        assert skipped == {"not_surprisal": 2, "own_thought": 1, "output_used": 2}
         assert msgs == [] and last is None
 
     with_db(run)

@@ -134,8 +134,28 @@ def test_an_output_used_act_is_held_out_of_the_surprise_need_until_patch_3():
     used = {"dispatch_kind": "act:look", "target_id": "hub.retro_watch", "signal_id": "output_used"}
     assert hg.is_held_output_used_act("action_outcome", used)
     assert not hg.is_held_output_used_act("action_outcome", {**used, "signal_id": "artifact_produced"})
-    assert not hg.is_held_output_used_act("action_outcome", {k: v for k, v in used.items() if k != "signal_id"})
     assert not hg.is_held_output_used_act("retro_look", used)
+
+
+def test_an_act_row_that_names_no_signal_is_held_too():
+    """Fails closed (Orion's review of #4263, round 3, question 4): an act row without signal_id could be an
+    output_used use, so it is held. A non-act row (the cooling act) without one is not."""
+    used = {"dispatch_kind": "act:look", "target_id": "hub.retro_watch", "signal_id": "output_used"}
+    assert hg.is_held_output_used_act("action_outcome", {k: v for k, v in used.items() if k != "signal_id"})
+    assert hg.is_held_output_used_act("action_outcome", {**used, "signal_id": ""})
+    assert not hg.is_held_output_used_act("action_outcome", {"dispatch_kind": "self_regulate", "target_id": "cabinet"})
+
+
+def test_the_hold_and_the_nobody_has_used_it_wording_change_together():
+    """The surprise need says "nobody has used it yet". For a used output_used act that is false: the surprise is
+    that it WAS used. So the hold may lift (Patch 3) only together with new wording for those acts. If this test
+    fails because the hold was removed, reword surprise_needs for output_used acts in the same patch, then update
+    this pin (Orion's review of #4263, round 3, question 2)."""
+    assert hg.HELD_ACT_SIGNAL == "output_used"
+    assert hg.is_held_output_used_act("action_outcome", {"dispatch_kind": "act:make", "signal_id": "output_used"})
+    need = hg.surprise_needs({"surprises": [{"organ": "o", "label": "l", "source_kind": "action_outcome",
+                                             "surprise_nats": 4.0, "event_id": "e1"}]})
+    assert "nobody has used it yet" in need[0][2]
 
 
 def test_prime_own_thought_act_never_wakes_prime_but_its_other_acts_do():

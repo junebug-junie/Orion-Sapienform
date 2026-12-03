@@ -2,7 +2,7 @@
 
 ## Summary
 
-- Three kinds of act now bet that another part of Orion uses what they made: paintings (`thought.painting`), Retro watch looks (`hub.retro_watch`) and sleeps (`dream.cycle`). Before, they bet only that they finished.
+- Two kinds of act now bet that another part of Orion uses what they made: paintings (`thought.painting`) and sleeps (`dream.cycle`). Before, they bet only that they finished. Retro watch looks (`hub.retro_watch`) were in the first list and were unlisted in round 3 until #4317 lands.
 - One helper decides the bet for every act: `act_signal_for(verb, actor)` in `orion/grammar/output_used_families.py`. It reads a short list, `config/grammar/output_used_families.yaml`. A listed actor gets the `output_used` bet and a 24 h deadline. Every other actor is unchanged.
 - Every place that opened an act with the word `"artifact_produced"` now calls the helper (25 call sites, 14 files). A test fails if anyone writes that word at an act open again.
 - Two of the five planned actors are held back. `hub.retro_leisure` had no credited use in 14 days. `hub.world_pulse_read` passed the timing gate, but code review found it could never be credited (its only experience appears after the act closes). Ticket #4258.
@@ -176,3 +176,10 @@ https://github.com/junebug-junie/Orion-Sapienform/pull/4263
   field `skipped_output_used`, replay eval mirrors it. Real-Postgres test extended.
 - Rollout gate: a listed actor fails when it opened acts in the last 24 h but none output_used ("not switched"), or
   opened none ("dark"). `--before-switch` skips the not-switched check for the pre-deploy listing decision.
+
+## Orion's review round 3 (keep-up run, 2026-12-03)
+
+- **Q1** Nothing schedules the rollout gate; the deploying session runs it and quotes it on #4259. A dark listed actor after the switch now reads UNVERIFIED and exits 3, not 1 (before the switch it still fails). hub.retro_watch is unlisted (see Q3).
+- **Q2** The used note names the path that credited the use: "used: another organ cited this act's experience" (experience_use) or "used: a later record cited this act's output" (act_downstream_use, e.g. the day-letter citations). The verdict word stays "used". A test pins the hunger hold to the "nobody has used it yet" wording: lifting the hold fails it until the wording changes.
+- **Q3** hub.retro_watch unlisted until #4317 (its look experience carries no correlation_id). Merge order: the #4317 fix before or with this PR, so painting and dream.cycle's new keys do not fill on a half-broken join.
+- **Q4** The hunger hold fails closed: an act row that names no signal is held too (Python predicate and SQL; real-Postgres test row).

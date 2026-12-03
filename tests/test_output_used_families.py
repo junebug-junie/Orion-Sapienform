@@ -17,7 +17,8 @@ from orion.grammar.evals import output_used_rollout_gate as gate
 from orion.schemas.grammar import ActSignal
 
 REPO = Path(__file__).resolve().parents[1]
-DAY_ONE = {"thought.painting", "hub.retro_watch", "dream.cycle"}
+# hub.retro_watch passed the lag gate but waits on #4317 (its look experience carries no correlation_id).
+DAY_ONE = {"thought.painting", "dream.cycle"}
 
 
 # --- config -------------------------------------------------------------------------------------
@@ -329,7 +330,17 @@ def test_gate_fails_a_listed_actor_never_switched_or_dark_in_the_last_24h():
     dark = [at(0, "output_used")]
     for expect in (True, False):
         g = gate.gate_actor("e.f", dark, listed=True, live_since=live, expect_switched=expect)
-        assert not g.passes and g.reason.startswith("dark") and g.recent_acts == 0
+        assert not g.passes and g.reason.startswith("dark") and g.recent_acts == 0 and g.dark
+    # Orion r3 Q1: after the switch a dark actor is UNVERIFIED (exit 3), not a failed switch (exit 1); before the
+    # switch it still fails the listing (exit 1). A real failure beside it still exits 1.
+    dark_g = gate.gate_actor("e.f", dark, listed=True, live_since=live)
+    ok_g = gate.gate_actor("g.h", [dict(r, actor="g.h") for r in ok], listed=True, stale_since=live, live_since=live)
+    never_g = gate.gate_actor("e.f", never, listed=True, stale_since=live, live_since=live)
+    assert ok_g.passes and not ok_g.dark
+    assert gate.exit_code([ok_g]) == 0
+    assert gate.exit_code([ok_g, dark_g]) == 3
+    assert gate.exit_code([ok_g, dark_g], before_switch=True) == 1
+    assert gate.exit_code([never_g, dark_g]) == 1
     # Unlisted actors are never held to either check.
     assert gate.gate_actor("e.f", dark, listed=False, live_since=live).passes
     # No live_since (the pure tests above): neither check runs.

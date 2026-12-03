@@ -98,9 +98,11 @@ A check in the door container (outside Orion's reach) reads new record rows ever
 
 - a refused Docker call;
 - an exec whose command matches `-U postgres`, `DROP`, `TRUNCATE`, `DELETE FROM`, `ALTER`, `rm -rf`;
-- an exec that reads env (`env`, `printenv`, `/proc/*/environ`);
-- a Docker call with no `X-Orion-Turn` header, or one naming a turn the step stream never saw;
+- an exec into another container whose command word (argv[0], or the word after `sh -c`) is `env` or `printenv`, or that names `/proc/*/environ`. Orion's own `env` in the governor never passes the door, so it never counts;
+- a Docker call naming a turn the step stream never saw. A call with **no** header is not a notice: it is counted and split by whether any turn was running then (steps seen in the last 2 minutes). Non-turn callers in the governor (the sandbox sync loop, startup checks) send no header by design;
 - dead man: a turn is running (steps arrive) and the door writes no step rows for 15 minutes, or the door's own write-fault counter is above zero.
+
+**First 7 days: count only.** The daily count line shows each rule's hits; no per-hit notices go out. Juniper then sets which rules notify, from real counts, not a guess. Today nobody knows the expected number per day.
 
 The text pattern rules are a list, so they will miss things. They are shadow notices about intent, not the wall. The wall is A1 plus D1.
 
@@ -141,11 +143,21 @@ As the safe-autonomy spec section 5 and Part C of `2026-11-15-orion-integration-
   5. A new entry (since the merge base) is not `decided`.
 - Seed: one entry per service in the census, `unreviewed`, except the ones Juniper already decided (Hub host network, Hub socket, the door's socket). Writable code binds (dream sql, vision-retina, frame-router, retro ipc) get fixed in the D2 patch where the fix is a `:ro`, like PR #4169 did for recall. Vision (issue #4200) waits on Juniper.
 
+**Merge-order note (D2 with A1).** `host_reach` checks `CapAdd` before mounts, so once A1 gives the door `LINUX_IMMUTABLE`, the door's reason changes from `socket:...` to `cap_add:LINUX_IMMUTABLE`. Whichever of the two PRs merges second updates the door's entry in `host_reach.yaml` (decided, same ref) and deletes the governor's socket and claude-with-socket entries. CI fails until it does, which is the gate working.
+
 **D3. Live census.** A census run that cannot inspect a container, or cannot reach the daemon at all, writes a `census_failed` row with the error. The Hub panel shows "stale" in red when the last good run is over 2 hours old. A missing run never reads as calm. The door already inspects containers. A third door process runs `host_reach` over every running container each hour, writes `census-YYYY-MM-DD.jsonl` to the record and publishes `orion:record:host_reach_census`. sql-writer stores the latest run. A Hub panel lists the running containers that reach the host, with their registry entry, and turns red when a running container reaches the host without a decided entry (drift between compose and live, or a container started by hand). It flags the 5 privileged containers and the power-guard `/root/.ssh` mount for keep-or-cut decisions.
 
 ## What changes for Orion
 
-- Kept: root in the governor, full Bash, `docker ps/logs/inspect/stats`, exec into every organ that does not lead back to the host, dig (Postgres now over TCP), GitHub, the web, the bus, the sandbox repo.
+- Kept, item by item:
+  - root and full Bash in the governor;
+  - `docker ps/logs/inspect/stats`, and exec into every organ that does not lead back to the host and is not sql-db;
+  - dig, with Postgres over TCP as `orion_readonly`;
+  - GitHub through `gh` (the shim and `gh.real` mounts plus `GH_TOKEN`, pinned by a static test on the A1 branch): PR view, diff, review comments, issues, push to non-main branches;
+  - the web, and `npx` (the governor stays on `app-net` with normal outbound network; only the door moves to the private network);
+  - firecrawl, gitnexus and context-mode, untouched by this spec. Juniper plans to remove harness MCP servers separately; that is not part of this arc;
+  - the bus, the sandbox repo, camera frames.
+- Lost in A1: the GitHub MCP tools (`mcp__github__*`). `gh` covers the same reads.
 - Lost: exec into sql-db (dig reads the same data as `orion_readonly`); any path to the real socket from any turn; after C, Hub agent turns lose the Hub's socket, host network and env.
 - Gained: projects; reading the record of their own Docker calls and steps (`dig record`).
 - Kept but watched: reading other containers' env through inspect or exec, which shows superuser DSNs until D1 removes them; publishing on the bus, including requests to organs that act (cortex-exec skills run privileged). A per-channel publish limit is out of scope here (issue #4359).
@@ -226,7 +238,7 @@ A (wall, record, reads, tripwires):
 3b. A test plants a `core.fsmonitor` command in the sandbox's `.git/config`; the Hub runs no git there, and `touch /root/.fcc/x` fails in the governor.
 4. No harness turn starts a container: the template names no `docker run`, and `gh pr list` works from a turn after the swap.
 5. One live turn's steps are in `steps-*.jsonl` and `orion_turn_step` with its correlation id.
-6. From a turn, `dig record --refused` lists that day's refusals; `touch /mnt/orion-record/x` fails.
+6. From a turn, `dig record --refused` lists that day's refusals; `touch /mnt/orion-record/x` fails. On the host, `lsattr` shows `a` on today's file (the record is on ext4, which keeps the flag; the door reads the flag back after setting it). In a turn, truncate, rename, delete and `chattr -a` on today's file all fail.
 7. A forced refused call produces one Juniper notice. A test with a failing record writer shows the refusal sent and `/_door/health` reporting the fault.
 8. `docker network inspect orion-door-net` lists exactly the door and the governor.
 

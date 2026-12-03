@@ -113,7 +113,6 @@ HOST_SPECIFIC_EXAMPLE_KEYS: dict[str, frozenset[str]] = {
         "PROJECT",
         "TOPIC_FOUNDRY_BASE_URL",
         "WORLD_PULSE_BASE_URL",
-        "FIELD_DIGESTER_BASE_URL",
         "HUB_EXO_EXPLORATION_BASE_URL",
         "HUB_FCC_ENV_PATH",
         "HUB_AITOWN_UI_URL",

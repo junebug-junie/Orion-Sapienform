@@ -109,6 +109,44 @@ def test_on_one_shared_saver_the_same_read_waits_for_the_whole_listing(monkeypat
     asyncio.run(scenario())
 
 
+def test_runs_unfinished_fails_fast_while_the_sweep_is_listing(monkeypatch) -> None:
+    """Orion, PR #4268 r3 Q6: GET /runs/unfinished lists on the sweep's saver. While a sweep holds that saver's
+    lock it answers 503 at once instead of queueing for minutes (and then delaying the next sweep)."""
+    from fastapi import HTTPException
+
+    import app.main as main_mod
+
+    async def scenario():
+        main = _LockedSaver()
+        await _seed(main, ["run-a"])
+        gate = asyncio.Event()
+        sweep = _LockedSaver(storage_from=main, gate=gate)
+        runner = _runner(monkeypatch, main, sweep)
+        monkeypatch.setattr(main_mod, "runner", runner)
+        assert not runner.sweep_listing
+        listing = asyncio.create_task(runner.unfinished_threads())
+        for _ in range(50):
+            await asyncio.sleep(0)
+        assert runner.sweep_listing
+        with pytest.raises(HTTPException) as err:
+            await asyncio.wait_for(main_mod.unfinished(), timeout=1.0)
+        assert err.value.status_code == 503
+        gate.set()
+        await asyncio.wait_for(listing, timeout=5.0)
+        assert not runner.sweep_listing
+        assert "threads" in await asyncio.wait_for(main_mod.unfinished(), timeout=1.0)
+
+    asyncio.run(scenario())
+
+
+def test_health_carries_this_process_boot() -> None:
+    """Orion, PR #4268 r3 Q2: /health names the process boot, so Hub can log restart-or-not on each durable_back."""
+    import app.main as main_mod
+
+    boot = main_mod._BOOT
+    assert len(boot["boot_id"]) == 12 and boot["started_at"].endswith("+00:00")
+
+
 def test_health_shows_the_checkpoint_pool_counters(monkeypatch) -> None:
     import app.main as main_mod
 

@@ -1080,6 +1080,12 @@ class DurableRunner:
             logger.info("durable_run_sweep_window %s", sweep_window(before, self._pool_snapshot(),
                                                                     time.monotonic() - started))
 
+    @property
+    def sweep_listing(self) -> bool:
+        """True while a listing holds the sweep saver's lock (LangGraph's AsyncPostgresSaver ``lock``)."""
+        lock = getattr(self._sweep_checkpointer, "lock", None)
+        return bool(lock is not None and getattr(lock, "locked", lambda: False)())
+
     def _pool_snapshot(self) -> dict | None:
         if self._pool_stats is None:
             return None

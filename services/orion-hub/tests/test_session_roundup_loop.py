@@ -2236,6 +2236,43 @@ def test_short_durable_runs_outages_add_up_to_a_flapping_warning(mode, monkeypat
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_each_durable_back_logs_whether_durable_runs_restarted(mode, monkeypatch, caplog):
+    """Orion, PR #4268 r3 Q2: once durable-runs is recreated its old log is gone, so nobody can match an earlier
+    durable_back to a restart. Hub logs durable-runs' boot (from /health) on each back line, in Hub's own log."""
+    async def scenario(w):
+        await send_pr(w)
+        w.clock.to_next_hour()
+        caplog.set_level("INFO", logger=srl.logger.name)
+
+        async def outage(boot):
+            w.durable.down = True
+            await w.loop.tick()
+            w.clock.advance(minutes=3)
+            w.durable.down = False
+            w.durable.boot_info = boot
+            await w.loop.tick()
+            w.clock.advance(minutes=2)
+            return [r.getMessage() for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()][-1]
+
+        old = (w.clock.now - timedelta(days=1)).isoformat()
+        assert (await outage({"boot_id": "aaa", "started_at": old})).endswith("restarted=no")
+        assert "boot_id=aaa" in (await outage({"boot_id": "aaa", "started_at": old}))
+        # Booted inside the outage: a restart.
+        fresh = (w.clock.now + timedelta(minutes=1)).isoformat()
+        assert (await outage({"boot_id": "bbb", "started_at": fresh})).endswith("restarted=yes")
+        # A changed boot id is a restart even if the start time is unreadable.
+        assert (await outage({"boot_id": "ccc", "started_at": "not-a-time"})).endswith("restarted=yes")
+        # An older durable-runs with no boot on /health: unknown, never a guess.
+        assert (await outage(None)).endswith("restarted=unknown")
+        # No outage, no boot line.
+        n = len([r for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()])
+        await w.loop.tick()
+        assert len([r for r in caplog.records if "session_roundup_durable_boot" in r.getMessage()]) == n
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_the_first_failed_durable_runs_call_is_logged_with_its_error(mode, monkeypatch, caplog):
     """Orion, PR #4134 r2 Q5: two session_roundup_durable_back lines after the deploy had no cause on record."""
     async def scenario(w):

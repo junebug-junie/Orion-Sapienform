@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -858,6 +860,9 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "service": _settings.service_name,
+        # This process's boot: Hub logs it on each durable_back line, so an outage can be matched to a restart
+        # after this container and its log are gone (Orion, PR #4268 r3 Q2).
+        "boot": _BOOT,
         "enabled": _settings.enabled,
         "active_runs": runner.active_run_ids if runner is not None else [],
         "admission_enabled": admission is not None,
@@ -887,6 +892,9 @@ async def health() -> dict[str, Any]:
         # on its own saver, so a read waiting for a connection shows here (requests_waiting, requests_wait_ms).
         "checkpoint_pool": _checkpoint_pool_stats(),
     }
+
+
+_BOOT: dict[str, str] = {"boot_id": uuid.uuid4().hex[:12], "started_at": datetime.now(timezone.utc).isoformat()}
 
 
 _POOL_STAT_KEYS = ("pool_min", "pool_max", "pool_size", "pool_available", "requests_waiting", "requests_num",
@@ -1773,6 +1781,10 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
 async def unfinished() -> dict[str, Any]:
     if runner is None:
         return {"threads": []}
+    if runner.sweep_listing:
+        # The listing shares the sweep's saver lock: queueing here waits minutes and then delays the next sweep.
+        # Fail fast instead (Orion, PR #4268 r3 Q6).
+        raise HTTPException(status_code=503, detail="resume sweep is listing checkpoints; try again in a few minutes")
     threads = await runner.unfinished_threads()
     return {
         "threads": [

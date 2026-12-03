@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from orion.session_threads import core
 from scripts import session_roundup_loop as srl
@@ -276,6 +276,13 @@ class FakeDurable:
         self.down = False
         self.refuse_with: int = 0
         self.cancels: List[str] = []
+        # durable-runs' /health boot (PR #4268 r3 Q2): what the next boot() returns.
+        self.boot_info: Optional[Dict[str, Any]] = None
+
+    async def boot(self):
+        if self.down:
+            raise RuntimeError("durable runs unreachable")
+        return self.boot_info
 
     async def submit(self, request_json):
         from orion.schemas.durable_run import DurableRunRequestV1

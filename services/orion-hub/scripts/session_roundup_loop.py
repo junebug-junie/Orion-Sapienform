@@ -789,6 +789,9 @@ class SessionRoundupLoop:
         # Orion, PR #4205 r1 Q4). Hub memory only: a Hub restart forgets them (issue filed for a durable record).
         self._durable_outages: List[Tuple[datetime, datetime]] = []
         self._durable_flap_warned: Optional[datetime] = None
+        # durable-runs' boot id as last read from its /health: a changed id on a durable_back line means the outage
+        # was a restart, and Hub's log keeps that after durable-runs' own container (and log) is gone (Orion, PR #4268 r3 Q2).
+        self._durable_boot_id: Optional[str] = None
         self.tz_name = tz_name
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -986,7 +989,7 @@ class SessionRoundupLoop:
                 return self._give_up_drain(roundup_id, "unreadable")
             self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": f"draining:durable_runs:{type(exc).__name__}"}
-        self._durable_seen(True)
+        await self._durable_up()
         status = str((run or {}).get("status") or "")
         if run is not None and status in _FINAL_RUN_STATUSES:
             self._draining.pop(roundup_id, None)
@@ -1114,7 +1117,7 @@ class SessionRoundupLoop:
                     logger.warning("session_roundup_id_check_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
                     self._durable_seen(False, err=exc)
                     return None
-                self._durable_seen(True)
+                await self._durable_up()
                 if existing is None:
                     return roundup_id, slot
             slot += 1
@@ -1439,7 +1442,7 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001 -- unreachable: ask again next tick
             self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": f"durable_runs:{type(exc).__name__}"}
-        self._durable_seen(True)
+        await self._durable_up()
         if run is None:
             if resubmit:   # marked but never submitted (a restart in between): submit it now
                 return await self._submit(pool, roundup_id)
@@ -1503,7 +1506,37 @@ class SessionRoundupLoop:
             return False
         return run is not None and str(run.get("status") or "") in _FINAL_RUN_STATUSES
 
-    def _durable_seen(self, up: bool, err: Optional[BaseException] = None) -> None:
+    async def _durable_up(self) -> None:
+        """durable-runs answered. When that ends an outage, log its boot (session_roundup_durable_boot): restarted=yes
+        when it booted during the outage or its boot id changed, so each durable_back line can be matched to a restart
+        or not after the fact (Orion, PR #4268 r3 Q2). Never fails the tick."""
+        down_since = self._durable_seen(True)
+        if down_since is None or not hasattr(self._durable, "boot"):
+            return
+        try:
+            boot = await self._durable.boot() or {}
+        except Exception as exc:  # noqa: BLE001 -- a log line only
+            logger.info("session_roundup_durable_boot unknown err=%s", type(exc).__name__)
+            return
+        boot_id, started_raw = str(boot.get("boot_id") or ""), str(boot.get("started_at") or "")
+        try:
+            started = datetime.fromisoformat(started_raw.replace("Z", "+00:00")) if started_raw else None
+        except ValueError:
+            started = None
+        if started is not None and started.tzinfo is not None and started >= down_since:
+            restarted = "yes"
+        elif boot_id and self._durable_boot_id and boot_id != self._durable_boot_id:
+            restarted = "yes"
+        elif started is not None:
+            restarted = "no"
+        else:
+            restarted = "unknown"
+        logger.info("session_roundup_durable_boot boot_id=%s started_at=%s down_since=%s restarted=%s",
+                    boot_id or "-", started_raw or "-", down_since.isoformat(), restarted)
+        if boot_id:
+            self._durable_boot_id = boot_id
+
+    def _durable_seen(self, up: bool, err: Optional[BaseException] = None) -> Optional[datetime]:
         """Track a durable-runs outage. While it lasts no round starts and none advances, so it is logged once
         per bucket after DURABLE_DOWN_WARN_SEC and shown in status() (durable_down_since). The call that first
         failed is logged with its error (session_roundup_durable_unreachable), so a short outage has a cause on
@@ -1525,8 +1558,9 @@ class SessionRoundupLoop:
                     logger.warning("session_roundup_durable_flapping outages_1h=%d down_min_1h=%.0f: durable-runs keeps "
                                    "dropping out; each outage delays applying finished rounds and starting new ones",
                                    count, down_sec / 60)
+            ended = self._durable_down_since
             self._durable_down_since, self._durable_down_warned = None, None
-            return
+            return ended
         if self._durable_down_since is None:
             self._durable_down_since = now
         down_sec = (now - self._durable_down_since).total_seconds()

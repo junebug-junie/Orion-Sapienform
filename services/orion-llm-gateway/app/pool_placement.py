@@ -343,6 +343,9 @@ class PoolLease:
             bus, work_class=self.spec.work_class, holder=self.holder, priority=self.spec.priority,
             kind="request", deadline_sec=self.deadline_sec, min_ctx_tokens=self.min_ctx_tokens,
             turn_correlation_id=self.turn_correlation_id, **({"hold": self.hold} if self.hold is not None else {}),
+            # The route this call resolved to: the pool checks it against its own routes table before it
+            # keeps a judge call above its turn's hold (Orion's review of #4265, round 3, Q1).
+            route=self.route,
         )
         try:
             self.lease = await cm.__aenter__()

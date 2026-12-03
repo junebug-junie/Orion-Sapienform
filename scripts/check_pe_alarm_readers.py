@@ -41,7 +41,8 @@ SQL text in non-test code (evals included) that names ``substrate_node_signal_hi
 ``SIGNAL_HISTORY_TABLE``) together with a camera id (a literal or a constant bound to one) and has
 no ``scale`` predicate fails, and so does the shared builder's own output
 (``history_with_moved_source_sql()``): every branch over the signal table that names a camera id
-must carry ``scale IN ('v2','v2_partial')``.
+must carry ``scale IN ('v2','v2_partial')``. The alarms' branch carries no scale predicate (their rows
+are all 'v1'), so it must never name a camera id.
 
     python scripts/check_pe_alarm_readers.py            # repo root; exit 1 on any problem
 """

@@ -30,9 +30,9 @@ def _worker(reading_fn, *, enabled=True, history_rows=500, event_times=()):
                                   orion_bus_url="redis://unused")
     w.writes, w.recorded = [], []
     w._store = SimpleNamespace(
-        # PE retire Patch 2: the seed reads both tables, the event row lands in the signal table.
-        fetch_signal_event_times_read_both=lambda node_id, since: list(event_times),
-        count_signal_history_read_both=lambda node_id, since: history_rows,
+        # PE retire Patch 2 / #3831: the seed reads the signal table, the event row lands there.
+        fetch_alarm_event_times=lambda node_id, since: list(event_times),
+        count_alarm_signal_history=lambda node_id, since: history_rows,
         save_signal_history_samples=lambda rows: w.recorded.extend(r[:3] for r in rows),
         save_prediction_error_history_samples=lambda samples: w.pe_recorded.extend(samples),
     )
@@ -111,10 +111,72 @@ def test_a_failed_tick_backs_off():
     calls = []
     w = _worker(lambda now: _reading(now))
     w._store = SimpleNamespace(
-        fetch_signal_event_times_read_both=lambda **kw: calls.append(1) or (_ for _ in ()).throw(RuntimeError("db")))
+        fetch_alarm_event_times=lambda **kw: calls.append(1) or (_ for _ in ()).throw(RuntimeError("db")))
     w._strain_attention_tick()
     w._strain_attention_tick()
     assert calls == [1]
+
+
+def test_a_wrong_node_refusal_is_logged_as_a_bug_not_a_db_failure(caplog):
+    """#4187 Orion r1 Q4: the alarm-only SQL refusing a node is a code bug. It gets its own
+    ERROR key on every retry, never the transient tick_failed path, and fires no event."""
+    import logging
+
+    from app.store import AlarmReadMisuse
+
+    w = _worker(lambda now: _reading(now))
+    w._store = SimpleNamespace(
+        fetch_alarm_event_times=lambda **kw: (_ for _ in ()).throw(AlarmReadMisuse("not an alarm")))
+    with caplog.at_level(logging.INFO, logger="orion.substrate.runtime"):
+        w._strain_attention_tick()
+        w._strain_failed_at -= w._STRAIN_FAILURE_BACKOFF  # retry past the back-off
+        w._strain_attention_tick()
+    msgs = [r.getMessage() for r in caplog.records]
+    bugs = [m for m in msgs if m.startswith("substrate_strain_news_misconfigured")]
+    assert len(bugs) == 2 and all("not an alarm" in m for m in bugs)
+    assert not any("tick_failed" in m for m in msgs)
+    assert [r.levelno for r in caplog.records if r.getMessage() in bugs] == [logging.ERROR] * 2
+    assert w.writes == [] and w.recorded == [] and w._strain_news_state is None
+
+
+def test_the_store_refusal_is_the_bug_class():
+    """The store's wrong-node refusal raises the class the worker separates out."""
+    from app.store import AlarmReadMisuse, _require_alarm_signal_node
+
+    with pytest.raises(AlarmReadMisuse):
+        _require_alarm_signal_node("node:substrate.perception")
+    _require_alarm_signal_node(STRAIN_NODE_ID)
+
+
+def test_the_bug_class_is_not_a_value_error():
+    """worker.py has many `except ValueError` blocks for bad input. If the bug class were a
+    ValueError, one of them around a future alarm read would swallow it as routine."""
+    from app.store import AlarmReadMisuse
+
+    assert not issubclass(AlarmReadMisuse, ValueError)
+    assert AlarmReadMisuse.__mro__[1] is Exception
+    try:
+        raise AlarmReadMisuse("x")
+    except ValueError:  # pragma: no cover - the failure this test exists to catch
+        pytest.fail("AlarmReadMisuse was caught by except ValueError")
+    except AlarmReadMisuse:
+        pass
+
+
+def test_the_tick_catches_the_bug_class_before_the_broad_except():
+    """The strain tick's handler order: AlarmReadMisuse first, then the broad Exception."""
+    import ast
+    import inspect
+    import textwrap
+
+    from app.worker import BiometricsSubstrateWorker
+
+    src = textwrap.dedent(inspect.getsource(BiometricsSubstrateWorker._strain_attention_tick))
+    tries = [n for n in ast.walk(ast.parse(src)) if isinstance(n, ast.Try)]
+    names_per_try = [[ast.unparse(h.type) if h.type is not None else "bare" for h in t.handlers] for t in tries]
+    (names,) = [n for n in names_per_try if "AlarmReadMisuse" in n]
+    assert "Exception" in names
+    assert names.index("AlarmReadMisuse") < names.index("Exception")
 
 
 def test_warming_history_writes_rest_and_spends_no_event():
@@ -127,7 +189,7 @@ def test_warming_history_writes_rest_and_spends_no_event():
 def test_a_failure_never_raises_out_of_the_tick():
     w = _worker(lambda now: _reading(now))
     w._store = SimpleNamespace(
-        fetch_signal_event_times_read_both=lambda **kw: (_ for _ in ()).throw(RuntimeError("db")))
+        fetch_alarm_event_times=lambda **kw: (_ for _ in ()).throw(RuntimeError("db")))
     w._strain_attention_tick()
     assert w.writes == []
 

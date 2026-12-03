@@ -4,6 +4,8 @@ name: orion-embodiment tests (AI Town sessions + the session timer)
 on:
   pull_request:
     paths:
+      - 'orion/grammar/output_used_families.py'   # act-open helper (#3953 Patch 1b)
+      - 'config/grammar/**'
       - 'services/orion-embodiment/**'
       - 'orion/embodiment/town_sessions.py'
       - 'orion/embodiment/tests/test_town_sessions.py'

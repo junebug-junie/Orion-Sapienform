@@ -110,6 +110,11 @@ class GpuLeaseRequestV1(BaseModel):
     want_id: str | None = Field(None, min_length=1, max_length=200)
     want_net: float | None = Field(None, allow_inf_nan=False)
     want_family: str | None = Field(None, min_length=1, max_length=120)
+    # The gateway route this call was resolved to (#4217, Orion's review of #4265, round 3, Q1). The pool
+    # reads it for one decision only: the turn-cap exemption of the finalize judge holds only when this
+    # route is in the pool's own `routes` table and maps to the exempt class. Optional and left off the
+    # wire when unset (orion/gpu_pool/client.py OPTIONAL_WIRE_FIELDS), so old callers are unchanged.
+    route: str | None = Field(None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def _stage4_verb_shapes(self):

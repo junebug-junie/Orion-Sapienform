@@ -46,6 +46,7 @@ from zoneinfo import ZoneInfo
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
 from orion.grammar.acts import build_act
+from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
 from orion.prime.slots import known_ids, seat_or_wait
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, note_change
@@ -202,8 +203,9 @@ def next_attempt(op: PrimeDayLetterOpenV1, why: str) -> PrimeDayLetterOpenV1:
 
 
 def make_act(day: date, *, horizon_sec: float) -> ActV1:
-    return build_act(actor=ACTOR, verb="make", key=f"orion_day:{day.isoformat()}", signal_id="artifact_produced",
-                     horizon_sec=float(horizon_sec), basis=MAKE_BASIS, object_ref=f"{LETTER_EVENT_PREFIX}{day.isoformat()}")
+    return build_act(actor=ACTOR, verb="make", key=f"orion_day:{day.isoformat()}",
+    **act_signal_for("make", ACTOR, horizon_sec=float(horizon_sec), basis=MAKE_BASIS),
+                     object_ref=f"{LETTER_EVENT_PREFIX}{day.isoformat()}")
 
 
 # --- missed days ------------------------------------------------------------------------------------------------

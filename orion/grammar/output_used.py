@@ -39,7 +39,12 @@ from orion.schemas.temporal_self import sql_model_cite
 
 OUTPUT_USED_SIGNAL = "output_used"
 
-USED_NOTE = "used: another organ used this act's output"
+# The used note names the path that credited the use (Orion's review of #4263, round 3, question 2): three readers
+# (orion/refs.py consult lines, orion/memory/dream_day.py, the Prime report's verdict word) hand it to Orion verbatim,
+# so it must say what was recorded. Live 11-19..12-02 every credited use was the downstream path, mostly the day-letter
+# stance's citations (site thought_decision.day_citations), not another organ citing the act's experience.
+USED_NOTE = "used: another organ cited this act's experience"
+USED_DOWNSTREAM_NOTE = "used: a later record cited this act's output"
 UNUSED_NOTE = "unused: output was observable, no other organ used it before horizon"
 UNOBSERVABLE_NOTE = f"{VOID_NOTE_PREFIX}unobservable no link path to see a use (censored, not graded)"
 NO_OUTPUT_NOTE = "no_output: producer reported nothing made"
@@ -92,6 +97,7 @@ class UseEvidence:
     first_use_at: Optional[datetime]
     use_site: Optional[str]
     observable: bool
+    use_path: Optional[str] = None  # "experience" (another organ's experience_use) or "downstream" (act_downstream_use)
 
 
 def output_used_grade(evidence: UseEvidence, *, horizon_at: datetime, now: datetime,
@@ -99,8 +105,9 @@ def output_used_grade(evidence: UseEvidence, *, horizon_at: datetime, now: datet
     """The close for an open ``output_used`` act, or None while it should stay open."""
     if evidence.first_use_at is not None and evidence.first_use_at <= horizon_at:
         site = f" ({evidence.use_site})" if evidence.use_site else ""
+        stem = USED_DOWNSTREAM_NOTE if evidence.use_path == "downstream" else USED_NOTE
         return ActOutcomeV1(value=1.0, observed_at=evidence.first_use_at, source="resolver",
-                            note=f"{USED_NOTE}{site}")
+                            note=f"{stem}{site}")
     if (now - horizon_at).total_seconds() < grace_sec:
         return None
     if evidence.observable:
@@ -136,7 +143,7 @@ DUE_OUTPUT_USED_SQL = text(
     )
     SELECT a.act_id, a.level, a.actor, a.verb, a.signal_id, a.direction, a.horizon_sec, a.expect_basis,
            a.opened_at, a.due_at, a.correlation_id,
-           u.first_use_at, u.use_site,
+           u.first_use_at, u.use_site, u.use_path,
            (EXISTS (SELECT 1 FROM temporal_self_event e JOIN kinds k ON k.kind = e.source_kind
                      WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
                        AND k.actor = a.actor)
@@ -144,8 +151,8 @@ DUE_OUTPUT_USED_SQL = text(
                         WHERE d.act_id = a.act_id AND d.link_status = 'linked')) AS observable
       FROM due a
       LEFT JOIN LATERAL (
-            SELECT x.t AS first_use_at, x.site AS use_site FROM (
-                SELECT eu.cited_at AS t, eu.citing_organ AS site
+            SELECT x.t AS first_use_at, x.site AS use_site, x.path AS use_path FROM (
+                SELECT eu.cited_at AS t, eu.citing_organ AS site, 'experience' AS path
                   FROM temporal_self_event e
                   JOIN kinds k ON k.kind = e.source_kind AND k.actor = a.actor
                   JOIN experience_use eu ON eu.event_id = e.event_id
@@ -159,7 +166,7 @@ DUE_OUTPUT_USED_SQL = text(
                    AND __NOT_CODE_CITE__
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL
-                SELECT d.first_use_at AS t, d.site AS site
+                SELECT d.first_use_at AS t, d.site AS site, 'downstream' AS path
                   FROM act_downstream_use d
                  WHERE d.act_id = a.act_id AND d.used AND d.first_use_at IS NOT NULL
                    AND d.first_use_at >= a.start_at

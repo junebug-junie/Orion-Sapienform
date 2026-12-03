@@ -20,6 +20,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 COPY services/orion-dream/app ./app
 
 COPY orion /app/orion
+# Act-open helper (orion/grammar/output_used_families.py): dream.cycle bets output_used only when this file is
+# in the image; without it the cycle act silently opens artifact_produced.
+COPY config/grammar/output_used_families.yaml /app/config/grammar/output_used_families.yaml
 
 EXPOSE 8620
 

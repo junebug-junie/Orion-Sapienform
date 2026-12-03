@@ -24,7 +24,7 @@ from app.models.grammar_trace import (  # noqa: F401 -- registers the grammar ta
 from orion.grammar.act_ledger import EXPIRY_GRACE_SEC, resolve_due_acts
 from orion.grammar.acts import act_closed_event, act_opened_event, build_act
 from orion.grammar.ledger import apply_grammar_trace_batch
-from orion.grammar.output_used import UNOBSERVABLE_NOTE, UNUSED_NOTE
+from orion.grammar.output_used import UNOBSERVABLE_NOTE, UNUSED_NOTE, USED_DOWNSTREAM_NOTE
 
 pytestmark = pytest.mark.integration
 
@@ -173,6 +173,8 @@ def test_downstream_use_path_also_counts(session):
     _downstream(session, act.act_id, status="linked", used=True, first_use_at=t0 + timedelta(minutes=3))
     assert resolve_due_acts(session).closed_output_used == 1
     assert _row(session, act.act_id)["outcome_value"] == 1.0
+    # The note names the path that credited it (Orion's review of #4263, round 3, question 2).
+    assert _row(session, act.act_id)["outcome_note"].startswith(USED_DOWNSTREAM_NOTE)
 
 
 def test_horizon_observable_unused_is_zero_unobservable_is_void(session):

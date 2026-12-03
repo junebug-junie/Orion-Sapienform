@@ -1,0 +1,100 @@
+"""Which Claude sessions are running right now, and which ones the map can open.
+
+Live list: ``claude agents --json`` (documented "for scripts; works without a terminal").
+Openable: an interactive session whose process is the pane of a ``cc-*`` tmux server,
+the one-server-per-session layout scripts/claude_tmux.bash creates. A session started
+outside tmux is live but cannot be opened from a browser: its terminal is a window on
+another machine.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import subprocess
+import time
+from pathlib import Path
+from typing import Any, Callable
+
+TMUX_NAME_RE = re.compile(r"^cc-[A-Za-z0-9_-]{1,60}$")
+Runner = Callable[[list[str]], str]
+
+
+def _run(cmd: list[str]) -> str:
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout).strip()[:300] or f"{cmd[0]} exit {proc.returncode}")
+    return proc.stdout
+
+
+def tmux_socket_dir() -> Path:
+    return Path(os.environ.get("TMUX_TMPDIR", "/tmp")) / f"tmux-{os.getuid()}"
+
+
+def tmux_panes(run: Runner = _run, socket_dir: Path | None = None) -> dict[int, dict[str, Any]]:
+    """pane pid -> {tmux, attached} for every live cc-* server. A dead socket is skipped."""
+    out: dict[int, dict[str, Any]] = {}
+    d = socket_dir or tmux_socket_dir()
+    if not d.is_dir():
+        return out
+    for sock in sorted(d.glob("cc-*")):
+        name = sock.name
+        if not TMUX_NAME_RE.match(name):
+            continue
+        try:
+            text = run(["tmux", "-L", name, "list-panes", "-a", "-F", "#{pane_pid}\t#{session_attached}"])
+        except (OSError, RuntimeError, subprocess.TimeoutExpired):
+            continue
+        for line in text.splitlines():
+            parts = line.split("\t")
+            if len(parts) == 2 and parts[0].isdigit():
+                out[int(parts[0])] = {"tmux": name, "attached": int(parts[1] or 0)}
+    return out
+
+
+def tmux_exists(name: str, run: Runner = _run) -> bool:
+    if not TMUX_NAME_RE.match(name or ""):
+        return False
+    try:
+        run(["tmux", "-L", name, "has-session"])
+        return True
+    except (OSError, RuntimeError, subprocess.TimeoutExpired):
+        return False
+
+
+def live_sessions(run: Runner = _run, socket_dir: Path | None = None) -> dict[str, Any]:
+    checked_at = time.time()
+    try:
+        agents = json.loads(run(["claude", "agents", "--json"]) or "[]")
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as exc:
+        return {"status": "unavailable", "error": str(exc)[:300], "checked_at": checked_at, "sessions": []}
+    panes = tmux_panes(run, socket_dir)
+    sessions = []
+    for a in agents if isinstance(agents, list) else []:
+        if not isinstance(a, dict) or not a.get("sessionId"):
+            continue
+        kind = a.get("kind")
+        pid = a.get("pid")
+        pane = panes.get(pid) if isinstance(pid, int) else None
+        if kind == "interactive" and pane:
+            open_ = {"tmux": pane["tmux"], "attached": pane["attached"]}
+            why_not = None
+        elif kind == "interactive":
+            open_ = None
+            why_not = "Started outside tmux: its terminal is a window on another machine. Sessions started from now on can be opened."
+        else:
+            open_ = None
+            why_not = "A Claude Code background session (claude --bg). The map does not open these yet."
+        sessions.append({
+            "session_id": a["sessionId"],
+            "kind": kind,
+            "name": a.get("name"),
+            "status": a.get("status") or a.get("state"),
+            "pid": pid,
+            "cwd": a.get("cwd"),
+            "started_at": a.get("startedAt"),
+            "open": open_,
+            "why_not": why_not,
+        })
+    return {"status": "ok", "error": None, "checked_at": checked_at, "sessions": sessions}

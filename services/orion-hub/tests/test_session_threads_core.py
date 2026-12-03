@@ -235,6 +235,30 @@ def test_only_the_bodys_own_refusals_are_not_strikes(reason, body):
     assert core.is_body_refusal(reason) is body
 
 
+@pytest.mark.parametrize("reason,outage", [
+    ("orion_run_cancelled", True),
+    ("orion_run_cancelled:drain", True),
+    ("orion_run_abandoned:retired", True),
+    ("orion_run_failed:HoldLost: gpu_hold_lost:heartbeat_late", True),
+    ("orion_run_failed:gpu_hold_lost:x", True),
+    ("orion_run_failed:workflow_deadline", False),          # a body refusal, its own predicate
+    ("orion_run_failed:HarnessStepFailed: harness_step_failed:turn:rpc:RpcNoReply", False),
+    ("orion_run_overdue:running", False),
+    ("orion_run_cancelledx", False),
+    ("orion_reply_unparsed", False),
+    ("orion_turn_cut_short", False),
+    ("", False),
+])
+def test_durable_runs_outages_are_not_strikes(reason, outage):
+    # Orion, PR #4268 r3 Q5: a run durable-runs dropped is its outage, not the thread's failure.
+    assert core.is_outage_failure(reason) is outage
+    assert core.is_quiet_retry(reason) is (outage or core.is_body_refusal(reason))
+    assert not (core.is_outage_failure(reason) and core.is_body_refusal(reason))
+    if outage:
+        line = core.outage_text(reason=reason, next_at=None)
+        assert "not counted as a failure" in line and "Orion did NOT read this thread" in line
+
+
 def test_the_unparsed_and_body_refusal_lines_say_what_happened():
     again = core.unparsed_text(failures=1, next_at=core.next_roundup_at(NOW, 3600))
     assert "does not use one of this thread's rounds of questions" in again and "Failure 1 of 3" in again
@@ -557,6 +581,30 @@ def test_first_fit_keeps_age_order_inside_the_prompt():
     assert sel.thread_ids == ["a", "c"] and sel.left_held == ["b"]
 
 
+def test_first_fit_never_starves_a_big_thread_past_the_threads_older_than_it():
+    """Orion, PR #4134 r3 Q5: the PR 4134 thread was left held through six round starts while smaller rounds went
+    ahead. The bound first fit gives: every round starts with the oldest due thread, so a thread waits at most one
+    round per thread OLDER than it. Younger threads only ride in a round's leftover room -- however many arrive,
+    they never push it back. Simulated: 6 older threads, then a big one, then 3 new small threads every round."""
+    budget = 20000
+    big = (_thread("big"), [_turn("m", spec_text="s" * 15000)], [])
+    # 11000 each: two never share a round (22000 > budget), whatever the prompt's framing costs.
+    older = [(_thread(f"o{i}"), [_turn("m", spec_text="s" * 11000)], []) for i in range(6)]
+    queue = older + [big]
+    rounds_before_big = 0
+    for r in range(20):
+        queue += [(_thread(f"y{r}_{i}"), [_turn("reply")], []) for i in range(3)]   # newer, small: arrive behind
+        sel = core.select_for_prompt(queue, budget_chars=budget)
+        if "big" in sel.thread_ids:
+            break
+        rounds_before_big += 1
+        queue = [c for c in queue if c[0]["thread_id"] not in set(sel.thread_ids)]
+    else:
+        raise AssertionError("the big thread was never read")
+    assert rounds_before_big == len(older)   # the worst case IS the bound: one round per older thread
+    assert sel.thread_ids[0] == "big", "it went first once it was the oldest"
+
+
 def test_the_prompt_says_how_much_working_time_there_is():
     prompt = core.roundup_prompt([("t1", "## thread:t1")], work_minutes=60)
     assert "you have about 60 minutes of working time" in prompt and "never posted" in prompt
@@ -684,3 +732,49 @@ def test_recon_does_not_call_a_message_with_live_carried_work_overdue():
     assert mid["alert"] is False and not mid["overdue"] and mid["pending"] == 1
     late = core.recon(threads, turns, NOW + timedelta(hours=5, seconds=core.CARRY_MAX_AGE_SEC + 1))
     assert [r["thread_id"] for r in late["overdue"]] == ["t1"]
+
+
+def test_a_carry_chain_cannot_hide_a_message_past_the_carry_clock():
+    # Orion, #4254 r1 Q2: each new cut-short round writes a fresh carry line, so the carry pointer's own 24 h clock
+    # restarts every cut. The exemption now ends when the waiting message itself passes that clock.
+    threads = [_thr("t1", "held")]
+    turns = [_sess("t1", 1, NOW)] + [_hub_fail(2 + i, f"session-roundup-{i}", NOW + timedelta(hours=5 * (i + 1)))
+                                     for i in range(5)]
+    at = NOW + timedelta(seconds=core.CARRY_MAX_AGE_SEC + 3600)   # newest carry is 1 h old and live
+    out = core.recon(threads, turns, at)
+    assert out["carry_pending"] and [r["thread_id"] for r in out["overdue"]] == ["t1"] and out["alert"] is True
+
+
+# --- Orion's second review of #4141 -------------------------------------------------------------------------
+
+
+def test_recon_bounds_follow_the_run_deadline():
+    # Q2: Hub and the recon script both read their bounds here, so they cannot disagree.
+    assert core.recon_bounds(18000) == (3600 + 18000 + 1800, 18000 + 1800)
+    assert core.recon_bounds(10800) == (core.RECON_ANSWER_MAX_AGE_SEC, 10800 + 1800)   # the 6 h floor
+
+
+def test_the_carried_block_names_each_notes_threads_and_pr_heads_outside_the_fence():
+    covers = {"session-roundup-20261202T0900": {"t1": {"pr": 4141, "head": "abcdef1234567890"}, "t2": {"pr": 7},
+                                               "t3": {}}}
+    block = core.carried_block([("session-roundup-20261202T0900", "- found: x")], nonce="n", covers=covers)
+    line = next(x for x in block.splitlines() if x.startswith("[Hub] What these notes covered"))
+    assert "thread:t1 = PR #4141 at head abcdef123456" in line
+    assert "thread:t2 = PR #7, head not recorded" in line and "thread:t3 = no pull request" in line
+    data_open, _ = core.fence_lines("n")
+    assert block.index(line) < block.index(data_open)
+    # No covers: no line (and nothing carried: no block at all).
+    assert "What these notes covered" not in core.carried_block([("r", "x")], nonce="n")
+    assert core.carried_block([], covers=covers) == ""
+
+
+def test_carry_covers_reads_the_heads_off_the_newest_failure_line():
+    turns = [
+        {"thread_id": "t1", "seq": 1, "speaker": "session", "meta": {}},
+        {"thread_id": "t1", "seq": 2, "speaker": "hub", "meta": {"carry_run_id": "r1", "carry_heads": {
+            "t1": {"pr": 1, "head": "old"}}}},
+        {"thread_id": "t1", "seq": 3, "speaker": "hub", "meta": {"carry_run_id": "r1", "carry_heads": {
+            "t1": {"pr": 1, "head": "new"}}}},
+        {"thread_id": "t2", "seq": 1, "speaker": "hub", "meta": {"carry_run_id": "r1"}},   # an older line: no heads
+    ]
+    assert core.carry_covers(turns, "r1", ["t1", "t2"]) == {"t1": {"pr": 1, "head": "new"}, "t2": {}}

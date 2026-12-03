@@ -61,7 +61,6 @@ from orion.schemas.field_state import FieldStateV1
 from orion.schemas.repair_pressure_appraisal import RepairPressureAppraisalV1
 from orion.schemas.telemetry.biometrics import BiometricsClusterV1
 from orion.schemas.telemetry.system_health import EquilibriumSnapshotV1
-from orion.schemas.telemetry.field_channel_corpus import FieldChannelCorpusRowV1
 from orion.schemas.telemetry.mood_arc import MoodArcCorpusRowV1, MoodArcEncoderManifestV1
 from orion.schemas.telemetry.transport_baseline_hourly import TransportBaselineHourlyV1
 from orion.schemas.self_signal_outcome import SelfSignalOutcomeAssociationV1
@@ -891,50 +890,6 @@ REGISTRY: tuple[InnerStateSignal, ...] = (
             "none live today (CIRCULAR_PAIRS is empty: execution x turn_failed / "
             "response_repair left with node:substrate.execution 2026-11-24, #3576; "
             "chat and bus_synaptic pairs left with their retired nodes, 2026-11)."
-        ),
-    ),
-    InnerStateSignal(
-        signal_id="field_channel_corpus.v1",
-        schema=FieldChannelCorpusRowV1,
-        producer_service="orion-field-digester",
-        cadence=Cadence.PER_TICK,
-        composition_status=CompositionStatus.REHEARSAL,
-        cognition_consumers=(),
-        notes=(
-            "RETIRED 2026-12-02 (#4310): the orion-field-digester JSONL writer "
-            "(FIELD_CHANNEL_CORPUS_PATH) was removed with the mood-arc anomaly "
-            "scorer. Its only reader was the mood-arc training CLI "
-            "(orion/mood_arc/fit_encoder.py), which still reads the historical "
-            "files under /mnt/telemetry/field_channels/corpus/ offline. The "
-            "schema stays for that offline reader; no new rows are written.\n\n"
-            "Item 1 v2 of docs/superpowers/specs/2026-07-13-felt-state-arc-"
-            "roadmap-spec.md -- the corrected raw-substrate corpus "
-            "collector, superseding mood_arc_corpus.v1 as roadmap item 2's "
-            "intended input. Same session finding: a full pass at item 2 "
-            "(a windowed autoencoder, feat/mood-arc-encoder-cli) found that "
-            "any 'trajectory structure' detected in mood_arc_corpus.v1 was "
-            "almost entirely explained by orion-field-digester's own "
-            "apply_decay(0.92) leaky-integrator mechanism, not anything "
-            "emergent -- because that corpus captured "
-            "_phi_from_self_state()'s OUTPUT (four already-smoothed, "
-            "already hand-weighted scalars: coherence/energy/novelty/"
-            "valence), not raw substrate. This corpus instead captures "
-            "collect_field_channel_pressures()'s flat channel-name-keyed "
-            "dict (orion/self_state/scoring.py) -- the merged node_vectors/"
-            "capability_vectors pressures BEFORE any dimension-level hand-"
-            "weighting is applied. It still carries apply_decay(0.92) "
-            "(baked in at the point FieldStateV1 itself is computed -- "
-            "unavoidable without touching the digester's own decay "
-            "mechanism, out of scope here), but it is NOT additionally "
-            "hand-composited into 4 scalars, which is the corrected layer "
-            "to test for genuine emergent structure. mood_arc_corpus.v1 "
-            "keeps running, untouched, real data for what it is -- this is "
-            "additive, not a replacement in the running-system sense. Off "
-            "by default (FIELD_CHANNEL_CORPUS_PATH empty). Row width is "
-            "NOT fixed -- channels is a variable-key dict, not four named "
-            "float fields; a future rework of scripts/fit_mood_arc_"
-            "encoder.py (not this patch) will need to handle that directly "
-            "rather than assume MoodArcCorpusRowV1's fixed shape."
         ),
     ),
     InnerStateSignal(

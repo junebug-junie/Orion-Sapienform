@@ -25,7 +25,7 @@ field-digester, substrate-runtime, equilibrium, sql-writer, hub; `orion/bus/chan
 - hub: Mood Arc Status tab (route, page, field-digester client) removed; Self-brain shows 4 regions.
 - equilibrium: telemetry_anomaly trigger, episode state, subscription and keys removed; `orion/metacog/anomaly_episode.py`, replay script, eval and its CI workflow deleted.
 - sql-writer: subscription, route and model removed; `.env_example` subscribe list and route map updated.
-- Contracts: channel, schema `FieldChannelAnomalyScoreV1` and its registration, inner-state signal; metric lock regenerated (`check_definition_drift.py --update`, 8 removals).
+- Contracts: channel, schema `FieldChannelAnomalyScoreV1` and its registration, inner-state signals `field_channel_anomaly_score.v1` and `field_channel_corpus.v1` (no producer left); metric lock regenerated (`check_definition_drift.py --update`, 9 removals).
 - Docs: `orion/mood_arc/docs/DESIGN.md` "Retired 2026-12-02" with the evidence; five service READMEs; PE suite spec retire step 5 marked done.
 
 ## Schema / bus / API changes
@@ -74,18 +74,27 @@ Not built yet. Deploy after merge.
 - Finding: sql-writer `.env_example` still subscribed to the removed channel; live route map drifted from the template.
   - Fix: removed it from the subscribe list; forced both keys in the live `.env` with backup.
   - Evidence: `sync_local_env_from_example.py --check` ok for this HEAD.
+- Finding (Orion r1): `field_channel_corpus.v1` stayed registered as a per-tick signal with no writer; three docstrings still said the scorer runs.
+  - Fix: registry entry and lock entry removed; dated RETIRED notes in `orion/schemas/telemetry/mood_arc.py`, `orion/schemas/field_state.py`, `orion/mood_arc/fit_encoder.py`.
+  - Evidence: `check_definition_drift.py`: no definition changes after update.
 - Rest of the review (dangling readers, health consumers, compose mounts, CI paths, stored trigger rows): no findings.
 
 ## Restart required
 
 ```bash
-# after merge, from clean primary main, in this order (producer first):
+# after merge, from clean primary main. Hub first, so the dead Mood Arc tab goes before its endpoint
+# (either order is safe: old and new Self-brain code select regions by dimension and skip unknown ones):
+scripts/safe_docker_build.sh orion-hub up -d --build
 scripts/safe_docker_build.sh orion-field-digester up -d --build
 scripts/safe_docker_build.sh orion-substrate-runtime up -d --build
 scripts/safe_docker_build.sh orion-equilibrium-service up -d --build
 scripts/safe_docker_build.sh orion-sql-writer up -d --build
-scripts/safe_docker_build.sh orion-hub up -d --build
 ```
+
+Acceptance after deploy:
+- `field_channel_anomaly_score`: no rows newer than the digester restart.
+- Brain frames carry no `field_anomaly` region; Hub Self tab renders.
+- `gpu_pool_events` `max(created_at)` keeps advancing after the sql-writer restart, and `orion:stream:gpu_pool:event:dlq` stays empty (the live subscribe list lost `orion:gpu_pool:event`; sql-writer reads the durable stream, #3920).
 
 ## Risks / concerns
 

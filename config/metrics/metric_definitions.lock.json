@@ -1,9 +1,9 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 742,
+  "metric_count": 741,
   "_last_change": {
-    "change_count": 8,
-    "high_severity_count": 8,
+    "change_count": 9,
+    "high_severity_count": 9,
     "changes": [
       "high   removed metric://brain_region/orion-field-digester/field_anomaly",
       "high   removed metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score",
@@ -12,7 +12,8 @@
       "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#recon_error_p95",
       "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#recon_loss",
       "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold",
-      "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold_multiplier"
+      "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold_multiplier",
+      "high   removed metric://inner_state/orion-field-digester/field_channel_corpus.v1"
     ]
   },
   "definitions": {
@@ -5555,11 +5556,6 @@
         "metric://inner_state/orion-equilibrium-service/transport_baseline_hourly.v1"
       ],
       "notes": "scalar field on TransportBaselineHourlyV1",
-      "registry_source": "orion/inner_state_registry.py"
-    },
-    "metric://inner_state/orion-field-digester/field_channel_corpus.v1": {
-      "schema_id": "FieldChannelCorpusRowV1",
-      "notes": "cadence=per_tick composition=no_cognition_consumer",
       "registry_source": "orion/inner_state_registry.py"
     },
     "metric://inner_state/orion-field-digester/field_state.v1": {

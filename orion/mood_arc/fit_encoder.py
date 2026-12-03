@@ -1821,7 +1821,8 @@ def resolve_active_encoder_dir(models_root: Path) -> Path:
       resolve to an unrelated directory in the reader's cwd, not the
       writer's, and do so silently.
 
-    Added 2026-09-03 for services/orion-field-digester/app/anomaly_scorer.py,
+    Added 2026-09-03 for services/orion-field-digester/app/anomaly_scorer.py
+    (that live scorer was retired 2026-12-02, #4310; offline callers only now),
     the first real consumer that needs to resolve "whatever is currently
     active" rather than hardcoding one version's literal path -- no such
     resolver existed anywhere in the repo before this (confirmed by grep;

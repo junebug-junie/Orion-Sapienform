@@ -735,7 +735,9 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         w.durable.runs[rid2] = {"status": "abandoned", "error": "retired"}
         assert (await w.loop.tick())["why"] == "orion_run_abandoned:retired"
         thread, _ = await state(w, tid)
-        assert thread["roundup_failures"] == 2   # abandoned is the run's own end: a strike
+        # Abandoned is durable-runs' end for a run it lost track of (its sweep found it past max age, after a
+        # restart): its outage, not the thread's, so no strike (Orion, PR #4268 r3 Q5; it was a strike before).
+        assert thread["roundup_failures"] == 1
         # A run still waiting for the pool well past its deadline is the body's: not a strike.
         w.clock.to_next_hour()
         rid = (await w.loop.tick())["started"]
@@ -745,7 +747,7 @@ def test_a_run_that_never_ends_does_not_block_later_rounds(mode, monkeypatch):
         assert tick["why"] == "orion_run_overdue:waiting_resource" and tick["strike"] is False
         thread, _ = await state(w, tid)
         # Count unchanged; the thread was held and, its round being of an older bucket, read again at once.
-        assert thread["roundup_failures"] == 2
+        assert thread["roundup_failures"] == 1
         assert thread["status"] == "reading" and thread["last_roundup_id"] == tick["started_rounds"][0] != rid
 
     run(mode, monkeypatch, scenario)
@@ -796,6 +798,33 @@ def test_a_hot_week_never_ends_a_thread_and_retries_quietly(mode, monkeypatch):
         assert thread["roundup_failures"] == 3 and thread["status"] == "failed"
         await w.loop.intake(session_id="sess-A", title="again", body="please retry", thread_id=tid)
         w.durable.replies = [answer((tid, "1. finally?"))]
+        w.clock.to_next_hour()
+        assert (await w.loop.tick())["asked"] == 1
+
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_durable_runs_outages_never_end_a_thread(mode, monkeypatch):
+    # Orion, PR #4268 r3 Q5: in a flapping night three rounds can fail inside one outage run. A run durable-runs
+    # cancelled, abandoned or lost the GPU hold of is not the thread's strike: held, count 0, one Hub line for the
+    # streak; the next good round asks as usual.
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        frames(w)
+        rows = [{"status": "cancelled", "error": "drain"}, {"status": "abandoned"},
+                {"status": "failed", "error": "HoldLost: gpu_hold_lost:heartbeat_late"}, {"status": "cancelled"}]
+        w.durable.replies = list(rows)
+        for row in rows:
+            w.clock.to_next_hour()
+            tick = await w.loop.tick()
+            assert tick["strike"] is False and core.is_outage_failure(tick["why"]), tick
+            thread, _ = await state(w, tid)
+            assert thread["status"] == "held" and thread["roundup_failures"] == 0
+        _, turns = await state(w, tid)
+        hub_lines = [t for t in turns if t["speaker"] == "hub" and (t["meta"] or {}).get("roundup_failed")]
+        assert len(hub_lines) == 1 and "durable-runs dropped the run" in hub_lines[0]["body"]
+        w.durable.replies = [answer((tid, "1. after the outage?"))]
         w.clock.to_next_hour()
         assert (await w.loop.tick())["asked"] == 1
 

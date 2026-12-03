@@ -386,7 +386,8 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
     """A failed round: its session turns are unread again, and each thread gets a Hub line that says so.
 
     ``strike`` (the round's own failure): the thread counts one failure; under the cap it is ``held``
-    again, at the cap it stays ``failed``. Not a strike (the body never ran it, ``core.is_body_refusal``):
+    again, at the cap it stays ``failed``. Not a strike (the body never ran it, ``core.is_body_refusal``; or durable-runs
+    dropped it, ``core.is_outage_failure``):
     ``held`` again, count unchanged. A thread whose previous round was ALSO a body refusal (its
     ``status_reason`` is one; a message or an answer clears it) gets no second Hub line: a hot week
     retries quietly instead of filling every chat window. ``text_for`` writes a strike's line,
@@ -420,7 +421,7 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
                 thread = _thread(rec)
                 prior = thread.pop("prior_reason", None)
                 struck = bool(thread.pop("strike", 1))
-                if not struck and core.is_body_refusal(prior or "") and not meta_extra:
+                if not struck and core.is_quiet_retry(prior or "") and not meta_extra:
                     continue
                 turn = await conn.fetchrow(
                     "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, roundup_id, meta, created_at) "
@@ -1680,8 +1681,13 @@ class SessionRoundupLoop:
 
     async def _fail(self, pool, roundup_id: str, reason: str, *, carry_run_id: Optional[str] = None) -> Dict[str, Any]:
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
-        strike = not core.is_body_refusal(reason)
-        refusal_text_for = lambda n: core.body_refusal_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
+        strike = not core.is_quiet_retry(reason)
+        if core.is_outage_failure(reason):
+            # durable-runs dropped the run (cancelled, abandoned, hold lost): its outage, not the thread's
+            # (Orion, PR #4268 r3 Q5).
+            refusal_text_for = lambda n: core.outage_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
+        else:
+            refusal_text_for = lambda n: core.body_refusal_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
         if carry_run_id:
             # Out of time, not the thread's fault: no strike (a strike count would end the thread after 3 and leave
             # the message unanswered). The Hub line points the next round at this run; core.recon alerts if the

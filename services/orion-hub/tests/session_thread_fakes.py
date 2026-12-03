@@ -179,7 +179,7 @@ class FakeStore:
                 n = thread["roundup_failures"] + (1 if struck else 0)
                 thread.update(roundup_failures=n, status="failed" if n >= core.MAX_CONSECUTIVE_FAILURES else "held",
                               status_reason=reason[:300], updated_at=self.clock.now)
-                if not struck and core.is_body_refusal(prior or "") and not meta_extra:
+                if not struck and core.is_quiet_retry(prior or "") and not meta_extra:
                     continue
                 turn = self._add_turn(thread["thread_id"], "hub", (text_for if struck else (refusal_text_for or text_for))(n),
                                       roundup_id=roundup_id, meta={"roundup_failed": True, "reason": reason[:300],

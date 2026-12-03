@@ -235,6 +235,30 @@ def test_only_the_bodys_own_refusals_are_not_strikes(reason, body):
     assert core.is_body_refusal(reason) is body
 
 
+@pytest.mark.parametrize("reason,outage", [
+    ("orion_run_cancelled", True),
+    ("orion_run_cancelled:drain", True),
+    ("orion_run_abandoned:retired", True),
+    ("orion_run_failed:HoldLost: gpu_hold_lost:heartbeat_late", True),
+    ("orion_run_failed:gpu_hold_lost:x", True),
+    ("orion_run_failed:workflow_deadline", False),          # a body refusal, its own predicate
+    ("orion_run_failed:HarnessStepFailed: harness_step_failed:turn:rpc:RpcNoReply", False),
+    ("orion_run_overdue:running", False),
+    ("orion_run_cancelledx", False),
+    ("orion_reply_unparsed", False),
+    ("orion_turn_cut_short", False),
+    ("", False),
+])
+def test_durable_runs_outages_are_not_strikes(reason, outage):
+    # Orion, PR #4268 r3 Q5: a run durable-runs dropped is its outage, not the thread's failure.
+    assert core.is_outage_failure(reason) is outage
+    assert core.is_quiet_retry(reason) is (outage or core.is_body_refusal(reason))
+    assert not (core.is_outage_failure(reason) and core.is_body_refusal(reason))
+    if outage:
+        line = core.outage_text(reason=reason, next_at=None)
+        assert "not counted as a failure" in line and "Orion did NOT read this thread" in line
+
+
 def test_the_unparsed_and_body_refusal_lines_say_what_happened():
     again = core.unparsed_text(failures=1, next_at=core.next_roundup_at(NOW, 3600))
     assert "does not use one of this thread's rounds of questions" in again and "Failure 1 of 3" in again

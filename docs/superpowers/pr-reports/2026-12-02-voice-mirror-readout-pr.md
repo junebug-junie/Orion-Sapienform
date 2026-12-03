@@ -156,3 +156,13 @@ primary main checkout. Deploy together with Patch 3 (cortex-exec), so the note r
 ## PR link
 
 This PR.
+
+## Orion review round 2 (#4325)
+
+1. At head 358db1e62: `MIN_RATE_N = 40`, the 45 s / 5 s bounds, and `spot_check_status: pending` all hold. The five named tests exist. That merge brought PR #4319's round-2 gates and the P0 CI fix.
+2. Precision on the readout's own population: of the 60 labels, 34 are on today's model, flash-next (tp 22, fp 0, fn 0, tn 12). 30 fall in the readout's 28-day window (20/0/0/10). Both false positives were on the old model. The rate is printed only for the newest model. A gate for models with no labels: issue #4367.
+3. The detector fingerprint now covers what the detector sees: code stripping, URL folding, and list/heading markers (`voice_habits._input_shaping`, PR #4319). The committed record was re-certified with the same counts.
+4. The spot check is Juniper's own reading, a person outside the repo's agent context.
+5. Measured by one frozen rule (`freeze_voice_baseline.one_word_head_only`): 4 of 192 long flash-next replies (2.1%) say yes only through a one-word head. This is an upper bound, since it also counts real contrasts. Issue #4339 need not block a rate.
+6. Baseline frozen before any rate reached Orion: `orion/personality/voice_baseline_frozen.json` covers 2026-11-05 to 2026-12-03 on flash-next. It holds 116 of 192 (60.4%), 375.5 words and 0.70 questions per reply. It is never overwritten, and `--verify` recomputes it. Patch 4 compares on one model only.
+7. Orion's own citations keep the usual cap of 24. The derived refs (own worldview ref, readout ref, habit ref) follow the cap and push nothing out. Before this fix, a readout ref could push out the answer's worldview ref (`test_derived_refs_never_push_out_one_of_orions_citations`).

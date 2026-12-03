@@ -81,6 +81,7 @@ from orion.personality.voice_habits import HABIT_NAMES
 from orion.personality.voice_mirror import (
     CHOICE_VALUES,
     HABIT_REF_PREFIX,
+    READOUT_REF_PREFIX,
     choice_refs,
     habit_property,
     normalize_choices,
@@ -891,10 +892,14 @@ def build_lived_answer_history_write(
         entry_id += f":{answer.question_id}"
     refs = evidence[: SELF_DEFINITION_EVIDENCE_CAP + 1]
     if is_voice_question(answer.question_id):
-        # The node's habit properties are the one record of the choice; the row carries a derived
-        # copy (one ref per built habit, after the evidence cap so it is never cut off).
-        refs = [r for r in refs if not str(r).startswith(HABIT_REF_PREFIX)]
-        refs += choice_refs(answer.habits)
+        # Orion's own citations keep the usual cap (24, as every lived answer read from the graph);
+        # the derived refs go AFTER it and are never cut, and never push a citation out (Orion on
+        # #4325, round 2 Q7): the answer's own worldview ref, the run's voice_readout ref, and one
+        # ref per built habit (the node's habit properties are the one record of the choice).
+        derived_prefixes = (HABIT_REF_PREFIX, READOUT_REF_PREFIX)
+        cited = [r for r in evidence if r != own_ref and not str(r).startswith(derived_prefixes)]
+        readout = [r for r in evidence if str(r).startswith(READOUT_REF_PREFIX)]
+        refs = cited[:SELF_DEFINITION_EVIDENCE_CAP] + [own_ref] + readout + choice_refs(answer.habits)
     return SelfConceptHistoryV1(
         entry_id=entry_id,
         concept_id=lived_concept_id(answer.question_id),

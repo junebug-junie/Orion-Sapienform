@@ -52,6 +52,15 @@ from orion.personality.voice_verdicts import (  # noqa: E402
 )
 
 LIVED_ANSWER_REF = "worldview:LivedAnswer:"
+FROZEN_BASELINE = _REPO / "orion" / "personality" / "voice_baseline_frozen.json"
+
+
+def load_frozen() -> Optional[Dict[str, Any]]:
+    """The snapshot taken before any rate reached Orion (PR #4325), or None."""
+    try:
+        return json.loads(FROZEN_BASELINE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
 
 VERSIONS_SQL = """
 SELECT version, created_at, evidence_refs
@@ -182,6 +191,11 @@ def summary_lines(report: Mapping[str, Any]) -> List[str]:
             flat = " FLAT" if v.get("flat") else ""
             lines.append(f"    v{v['versions']} {v['choice']} on {v['model']}: {v['verdict']}{flat} block {v['block_index']} "
                          f"{b.get('hits')}/{b.get('n')} vs baseline {base.get('hits')}/{base.get('n')} p={v.get('p')}")
+    for habit, per_model in (res.get("drift_before_note") or {}).items():
+        for model, d in per_model.items():
+            lines.append(f"  drift before any note ({habit}, {model}): pre-note {d['pre_note']['hits']}/"
+                         f"{d['pre_note']['n']} vs frozen {d['frozen']['hits']}/{d['frozen']['n']} "
+                         f"p={d['p_two_sided']}{' DRIFTED' if d['drifted'] else ''}")
     lines.append(f"  left out: {res['left_out']}; version errors: {res['version_errors'] or 'none'}")
     return lines
 
@@ -263,7 +277,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         node = {}
         if args.graph:
             node = _node_habits([run_id_from_refs(_refs(r.get("evidence_refs"))) for r in version_rows], args)
-        result = measure(versions_from_rows(version_rows, node), replies, habits=HABIT_NAMES)
+        result = measure(versions_from_rows(version_rows, node), replies, habits=HABIT_NAMES, frozen=load_frozen())
         report = ok_report(result, now=now, start=start, cleared=cleared_habit_names())
     except Exception as exc:  # noqa: BLE001 -- a failed run is written, never silent
         report = {

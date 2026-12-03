@@ -20,6 +20,8 @@ The rules, in order:
 - Two ``model_override`` blocks in a row on the current model put the habit on ``rate_only``,
   until a line on another model.
 - Times are UTC; a naive time is taken as UTC (``as_utc``).
+- ``drift_before_note``: per model, the pre-note baseline against the snapshot frozen before any
+  rate reached Orion. A block verdict is the reaction; this is drift no note or number caused.
 - ``<synthetic>`` and no-model replies are left out of every count and reported.
 
 Only numbers leave this module. Reply text is read for the count and dropped.
@@ -79,6 +81,38 @@ def as_utc(value: datetime) -> datetime:
     """A naive time is UTC (``chat_history_log.created_at`` is ``timestamp without time zone`` in a
     UTC session; ``self_concept_history.created_at`` is ``timestamptz``). Mixing the two raised."""
     return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def fisher_two_sided_p(k_a: int, n_a: int, k_b: int, n_b: int) -> float:
+    """Two-sided: twice the smaller one-sided Fisher tail, capped at 1."""
+    lower = fisher_lower_p(k_a, n_a, k_b, n_b)
+    upper = fisher_lower_p(n_a - k_a, n_a, n_b - k_b, n_b)
+    return min(1.0, 2 * min(lower, upper))
+
+
+def drift_before_note(
+    pre_note: Mapping[str, Counts], frozen: Optional[Mapping[str, Any]], habit: str,
+) -> dict:
+    """Did Orion's rate move BEFORE any note or number, per model? (Orion on #4325, round 2 Q6.)
+
+    Compares the pre-note baseline (note-free replies before the first note, outside the frozen
+    window so the two never share a reply) with the snapshot frozen before any rate was shown
+    (``orion/personality/voice_baseline_frozen.json``), on the SAME model only. A block verdict
+    measures the reaction (block vs pre-note baseline); this measures drift that no note or number
+    caused. A model missing from either side gets no line. Pure."""
+    models = (frozen or {}).get("models") or {}
+    out: dict = {}
+    for model, counts in pre_note.items():
+        snap = models.get(model)
+        if not snap or not counts.n or habit != "contrast_not":
+            continue
+        k_f, n_f = int(snap.get("contrast_not") or 0), int(snap.get("n") or 0)
+        if not n_f:
+            continue
+        p = fisher_two_sided_p(counts.hits, counts.n, k_f, n_f)
+        out[model] = {"frozen": {"n": n_f, "hits": k_f}, "pre_note": {"n": counts.n, "hits": counts.hits},
+                      "p_two_sided": round(p, 4), "drifted": p < ALPHA}
+    return out
 
 
 @dataclass(frozen=True)
@@ -253,6 +287,7 @@ class MirrorResult:
     baselines: dict  # model -> {habit: Counts} (long replies)
     left_out: dict
     version_errors: list
+    drift: dict = field(default_factory=dict)  # habit -> model -> drift_before_note line
 
     def as_dict(self) -> dict:
         return {
@@ -262,6 +297,7 @@ class MirrorResult:
             "baselines": {m: {h: c.as_dict() for h, c in hs.items()} for m, hs in self.baselines.items()},
             "left_out": dict(self.left_out),
             "version_errors": list(self.version_errors),
+            "drift_before_note": self.drift,
         }
 
 
@@ -303,6 +339,7 @@ def measure(
     *,
     habits: Sequence[str],
     current_model: Optional[str] = None,
+    frozen: Optional[Mapping[str, Any]] = None,
 ) -> MirrorResult:
     """Verdicts per habit (see the module docstring). ``current_model`` defaults to the newest
     counted reply's model."""
@@ -398,12 +435,21 @@ def measure(
             if streak >= OVERRIDE_STREAK and not res.rate_only:
                 res.rate_only, res.rate_only_since = True, v.decided_at
         results[habit] = res
-    return MirrorResult(first, model_now, results, baselines, left_out, errors)
+    # Drift: the pre-note baseline outside the frozen window vs the frozen snapshot, same model.
+    frozen_until = None
+    if frozen and (frozen.get("window") or {}).get("until"):
+        frozen_until = as_utc(datetime.fromisoformat(str(frozen["window"]["until"])))
+    drift = {}
+    for habit in habits:
+        pre = {m: _counts([r for r in baseline(m, True) if frozen_until is None or r.at >= frozen_until], habit)
+               for m in models}
+        drift[habit] = drift_before_note(pre, frozen, habit)
+    return MirrorResult(first, model_now, results, baselines, left_out, errors, drift)
 
 
 __all__ = [
     "ALPHA", "BASELINE_DAYS", "BASELINE_MIN", "BLOCK_SIZE", "FLAT_DROP", "OVERRIDE_STREAK",
-    "VERDICTS", "VOICE_HEADER_RE", "as_utc", "BlockVerdict", "Counts", "HabitResult", "MirrorResult",
+    "VERDICTS", "VOICE_HEADER_RE", "as_utc", "drift_before_note", "fisher_two_sided_p", "BlockVerdict", "Counts", "HabitResult", "MirrorResult",
     "NoteVersion", "Reply", "choice_runs", "fisher_lower_p", "measure", "note_versions_in_prompt",
     "reconcile_version",
 ]

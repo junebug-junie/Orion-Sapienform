@@ -121,3 +121,8 @@ This PR.
 - Not covered by a DB fixture: "one model per turn" rests on the SQL reading only the highest-seq `finalize` sighting. A test checks the SQL text; the Python side dedupes by `correlation_id`.
 
 Re-run after fixes: 708 passed, 30 skipped. Live dry run as `orion_readonly`: ok, no note yet, `unknown_version` 0.
+
+## Carried from Orion's round 2 on PR #4325
+
+- `drift_before_note` compares the pre-note baseline, using only replies after the frozen window, with the snapshot frozen before any rate reached Orion. It uses the same model only (two-sided Fisher). The weekly file and the printout carry it. This tells drift apart from a reaction to the number.
+- The baseline still ends at the first note, not the first rate shown. The script cannot read `curiosity_offer_decisions` as `orion_readonly`: issue #4368 (needs-juniper).

@@ -274,3 +274,34 @@ def test_naive_times_are_utc() -> None:
     naive = T0.replace(tzinfo=None)
     assert Reply("c", naive, "x", "m", ()).created_at == T0
     assert NoteVersion(1, "r", naive, {}).created_at == T0
+
+
+FROZEN = {"window": {"since": "2026-11-05T00:00:00+00:00", "until": "2026-11-15T00:00:00+00:00"},
+          "models": {"flash": {"n": 100, "contrast_not": 60}}}
+
+
+def test_drift_before_note_compares_the_pre_note_baseline_with_the_frozen_snapshot_same_model() -> None:
+    """Orion on #4325, round 2 Q6: drift (no note, no number) is told apart from the reaction."""
+    steady = measure([_v(1, "stop", T0)], _baseline(hits=36), habits=["contrast_not"], frozen=FROZEN)
+    d = steady.drift["contrast_not"]["flash"]
+    assert d["pre_note"] == {"n": 60, "hits": 36} and d["frozen"] == {"n": 100, "hits": 60}
+    assert d["drifted"] is False
+    moved = measure([_v(1, "stop", T0)], _baseline(hits=6), habits=["contrast_not"], frozen=FROZEN)
+    assert moved.drift["contrast_not"]["flash"]["drifted"] is True
+    assert "drift_before_note" in moved.as_dict()
+
+
+def test_drift_never_compares_across_models_or_reuses_frozen_replies() -> None:
+    other = measure([_v(1, "stop", T0)], _baseline(model="qwen"), habits=["contrast_not"], frozen=FROZEN)
+    assert other.drift["contrast_not"] == {}  # qwen is not in the snapshot
+    late = {**FROZEN, "window": {"since": "2026-11-05T00:00:00+00:00", "until": "2026-12-09T00:00:00+00:00"}}
+    overlap = measure([_v(1, "stop", T0)], _baseline(), habits=["contrast_not"], frozen=late)
+    assert overlap.drift["contrast_not"] == {}  # every pre-note reply is inside the frozen window
+    assert measure([_v(1, "stop", T0)], _baseline(), habits=["contrast_not"]).drift == {"contrast_not": {}}
+
+
+def test_two_sided_fisher_is_symmetric() -> None:
+    from orion.personality.voice_verdicts import fisher_two_sided_p
+
+    assert fisher_two_sided_p(10, 40, 30, 60) == pytest.approx(fisher_two_sided_p(30, 40, 10, 60), abs=0.05)
+    assert fisher_two_sided_p(24, 40, 36, 60) == 1.0

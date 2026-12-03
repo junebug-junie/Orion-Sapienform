@@ -1209,13 +1209,18 @@ def test_readonly_view_helper_reads_the_run_log_and_a_missing_helper_fails(tmp_p
 # --- GH_SHIM: the deploy run syncs the host's gh shim (Orion's review of PR #4366, round 2, Q4) -----------------
 
 
-def _gh_shim_env(tmp_path: Path, *, real: bool = True, old: bytes = b"#!/bin/sh\nold shim\n") -> dict[str, str]:
+def _gh_shim_env(tmp_path: Path, *, real: bool = True, old: bytes = b"#!/bin/sh\nold shim\n",
+                 containers: str = "") -> dict[str, str]:
     binp = tmp_path / "ghbin"; binp.mkdir()
+    # A fake docker: `docker ps` names the containers this "host" runs.
+    fake = tmp_path / "fakebin"; fake.mkdir()
+    (fake / "docker").write_text("#!/bin/sh\ncat <<'EOF'\n" + containers + "EOF\n"); (fake / "docker").chmod(0o755)
     if real:
         (binp / "gh.real").write_text("real")
         (binp / "gh").write_bytes(old)
     return {"ORION_POST_PULL_GH_SHIM": "1", "ORION_GH_SHIM_BIN": str(binp),
-            "ORION_GITHUB_APP_DIR": str(tmp_path / "ghapp"), "ORION_GH_SHIM_INSTALL_LOG": str(tmp_path / "installs.log")}
+            "ORION_GITHUB_APP_DIR": str(tmp_path / "ghapp"), "ORION_GH_SHIM_INSTALL_LOG": str(tmp_path / "installs.log"),
+            "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
 
 
 def _gh_shim_lines(tmp_path: Path) -> list[str]:
@@ -1252,6 +1257,14 @@ def test_deploy_run_skips_a_host_with_no_gh_shim(tmp_path: Path) -> None:
     assert completed.returncode == 0, completed.stderr
     assert _gh_shim_lines(tmp_path) == ["GH_SHIM skipped reason=no_shim_on_this_host"]
     assert not (Path(env["ORION_GH_SHIM_BIN"]) / "gh").exists()
+
+
+def test_no_gh_real_where_hub_runs_is_a_failure_not_a_skip(tmp_path: Path) -> None:
+    # Code review: an expected skip on athena would hide a lost gh.real (Hub and harness-governor need it).
+    env = _gh_shim_env(tmp_path, real=False, containers="orion-athena-hub\norion-athena-sql-db\n")
+    completed, _ = _run(tmp_path, plan="", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    assert _gh_shim_lines(tmp_path) == ["GH_SHIM failed reason=no_gh_real_but_hub_or_governor_runs_here"]
 
 
 def test_a_failed_gh_shim_install_never_fails_the_run(tmp_path: Path) -> None:

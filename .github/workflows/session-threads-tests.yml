@@ -114,7 +114,7 @@ jobs:
         run: |
           for i in 1 2 3; do
             git fetch --no-tags --depth=1 origin +refs/heads/main:refs/remotes/origin/main && exit 0
-            echo "git fetch origin/main failed (try $i of 3)" >&2; sleep $((i * 10))
+            echo "git fetch origin/main failed (try $i of 3)" >&2; [ "$i" = 3 ] || sleep $((i * 10))
           done
           echo "::error title=origin/main fetch failed::git fetch of origin/main failed 3 times (network or auth). This is not a test failure; re-run the job."
           exit 1

@@ -29,12 +29,15 @@ DIR="$(cd "$(dirname "$0")" && pwd)"
 BIN="${ORION_GH_SHIM_BIN:-$HOME/.local/bin}"
 APPDIR="${ORION_GITHUB_APP_DIR:-$HOME/.orion/github-app}"
 
+# ORION_GH_SHIM_EXPECT_REF (the post-pull rebuild sets it to the commit it deployed) replaces origin/main.
+REF="${ORION_GH_SHIM_EXPECT_REF:-origin/main}"
 expected() {   # $1: file name under scripts/
-  if [ "$ORION_GH_SHIM_EXPECT_WORKTREE" = "1" ]; then cat "$DIR/$1"; else git -C "$DIR" show "origin/main:scripts/$1"; fi
+  if [ "$ORION_GH_SHIM_EXPECT_WORKTREE" = "1" ]; then cat "$DIR/$1"; else git -C "$DIR" show "$REF:scripts/$1"; fi
 }
 
 check() {
-  rc=0; shim="$BIN/gh"; pairs="gh_shim.sh:$BIN/gh github_app_bot.py:$APPDIR/github_app_bot.py"
+  rc=0; shim="$BIN/gh"
+  set -- "gh_shim.sh:$BIN/gh" "github_app_bot.py:$APPDIR/github_app_bot.py"   # quoted list: paths may hold spaces
   if [ ! -e "$BIN/gh.real" ]; then
     # Inside Hub or harness-governor, HOME is /root and nothing was installed at $BIN. The gh that runs there is
     # the host's file bind-mounted at /usr/local/bin/gh, with gh.real beside it. Check that file, not paths the
@@ -42,17 +45,17 @@ check() {
     run="$(command -v gh 2>/dev/null || true)"
     if [ -n "$run" ] && [ -f "$(dirname "$run")/gh.real" ]; then
       echo "note: no $BIN/gh.real, so nothing was installed at $BIN. Checking the gh that runs here: $run (in Hub and harness-governor, the host's copy through a bind mount)." >&2
-      shim="$run"; pairs="gh_shim.sh:$run"
-      [ -f "$APPDIR/github_app_bot.py" ] && pairs="$pairs github_app_bot.py:$APPDIR/github_app_bot.py"
+      shim="$run"; set -- "gh_shim.sh:$run"
+      [ -f "$APPDIR/github_app_bot.py" ] && set -- "$@" "github_app_bot.py:$APPDIR/github_app_bot.py"
     else
       echo "note: no $BIN/gh.real and no shim on PATH, so no shim is installed here. Nothing to check. Run --check on the host." >&2
       return 0
     fi
   fi
-  for pair in $pairs; do
+  for pair in "$@"; do
     name="${pair%%:*}"; dst="${pair#*:}"
-    want="$(expected "$name" 2>/dev/null)" || { echo "CANNOT READ origin/main:scripts/$name (git fetch?)" >&2; return 2; }
-    if [ -f "$dst" ] && [ "$want" = "$(cat "$dst")" ]; then echo "ok     $dst"; else echo "DRIFT  $dst differs from origin/main:scripts/$name" >&2; rc=1; fi
+    want="$(expected "$name" 2>/dev/null)" || { echo "CANNOT READ $REF:scripts/$name (git fetch?)" >&2; return 2; }
+    if [ -f "$dst" ] && [ "$want" = "$(cat "$dst")" ]; then echo "ok     $dst"; else echo "DRIFT  $dst differs from $REF:scripts/$name" >&2; rc=1; fi
   done
   echo "origin/main: $(expected gh_shim.sh 2>/dev/null | grep -m1 '^# orion-gh-shim:' || echo 'no marker')"
   echo "installed:   $(grep -m1 '^# orion-gh-shim:' "$shim" 2>/dev/null || echo 'no marker')"

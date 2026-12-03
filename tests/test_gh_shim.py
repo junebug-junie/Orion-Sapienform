@@ -332,6 +332,16 @@ def test_check_inside_a_container_checks_the_gh_that_runs_there(tmp_path):
     assert r.stderr.count("DRIFT") == 1
 
 
+def test_check_handles_install_paths_with_spaces(tmp_path):
+    binp = tmp_path / "my bin"; binp.mkdir(); app = tmp_path / "my app"; app.mkdir()
+    (binp / "gh.real").write_text("real"); (binp / "gh").write_bytes((ROOT / "scripts" / "gh_shim.sh").read_bytes())
+    (app / "github_app_bot.py").write_bytes((ROOT / "scripts" / "github_app_bot.py").read_bytes())
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app),
+           "ORION_GH_SHIM_EXPECT_WORKTREE": "1"}
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "install_gh_shim.sh"), "--check"], env=env, capture_output=True, text=True)
+    assert r.returncode == 0 and r.stdout.count("ok ") == 2, r.stdout + r.stderr
+
+
 def _origin_main_file(name):
     out = subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:scripts/{name}"], capture_output=True).stdout
     if not out:

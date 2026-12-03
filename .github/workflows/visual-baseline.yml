@@ -2,6 +2,8 @@ name: Visual baseline contracts
 on:
   pull_request:
     paths:
+      - 'orion/grammar/output_used_families.py'   # act-open helper (#3953 Patch 1b)
+      - 'config/grammar/**'
       - 'orion/reverie/**'
       - 'config/reverie/**'
       - 'orion/schemas/reverie_visual.py'

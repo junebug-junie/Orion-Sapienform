@@ -318,8 +318,7 @@ def seed_state(
     max_age_sec: float = DEFAULT_MAX_AGE_SEC,
 ) -> StrainNewsState:
     """Rebuild the state after a restart from the persisted event rows (value > 0 rows of
-    ``node:substrate.strain`` in ``substrate_node_signal_history``, read-both with the older
-    prediction-error table rows until they age out).
+    ``node:substrate.strain`` in ``substrate_node_signal_history``).
 
     - today's count and the last event time come from the rows;
     - if the reading is a known strained episode and an event was recorded at or after its

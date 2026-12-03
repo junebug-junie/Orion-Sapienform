@@ -39,6 +39,7 @@ from typing import Iterable, Mapping, Optional, Sequence
 
 from orion import schema_skew_discovery as ssd
 from orion import vision_detection_rate_watch as dr
+from orion.prediction.alarm_nodes import ALARM_NODE_IDS
 from orion.sql_migration_drift import DriftReport, alert_lines
 
 # ---------------------------------------------------------------------------
@@ -82,6 +83,15 @@ CAMERA_INPUT_MAX_AGE = timedelta(minutes=15)
 # expected_online: false). Add a stream only once it runs 24/7.
 CAMERA_INPUT_STREAMS_EXPECTED_ONLINE: tuple[str, ...] = ("cam0", "walkway")
 
+# The three alarms (cabinet, strain, street) write only substrate_node_signal_history since
+# #4187 (#3831), and every alarm reader reads only that table. These rungs catch them going quiet
+# there (#4234). Measured live 2026-12-02 over 7 d as orion_readonly (lag() over observed_at):
+# cabinet max gap 8.1 min (p95 6.1, p50 3.5); strain 16.4 min (p95 6.1; the long gaps follow an
+# alarm event, when the calm 0.0 is held back through attention's orienting window -- strain
+# writes 0.0 readings, it does not go quiet when calm); street 8.0 min (p95 6.1). Orion's own
+# read the same day: 8.1 / 10.2 / 8.0. 30 min is ~1.8x the worst gap seen and 2 cron ticks.
+ALARM_SIGNAL_MAX_AGE = timedelta(minutes=30)
+
 RUNGS: tuple[Rung, ...] = (
     # Raw input lanes (the three grammar lanes the substrate consumes with a
     # dedicated partial index; see idx_grammar_events_*_consume).
@@ -119,6 +129,12 @@ RUNGS: tuple[Rung, ...] = (
              CAMERA_INPUT_MAX_AGE, "stream_id", stream)
         for stream in CAMERA_INPUT_STREAMS_EXPECTED_ONLINE
     ),
+    # The three alarms, signal table only (ALARM_SIGNAL_MAX_AGE above). A rollback to a
+    # pre-Patch-2 image would stop these rows and write the PE table instead; that second half is
+    # the alarm PE-absence check below.
+    Rung("signal:substrate.cabinet", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.cabinet"),
+    Rung("signal:substrate.strain", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.strain"),
+    Rung("signal:substrate.street", "substrate_node_signal_history", "observed_at", ALARM_SIGNAL_MAX_AGE, "node_id", "node:substrate.street"),
     # The ladder proper, bottom to top.
     Rung("field_state", "substrate_field_state", "generated_at", _TICK),
     Rung("attention", "substrate_attention_frames", "generated_at", _TICK),
@@ -142,6 +158,63 @@ RETIRED_RUNGS: tuple[tuple[str, str, str], ...] = (
 #: range scan. An unbounded max(generated_at) on the attention/field tables has
 #: timed out at 60s+ on this host. No row inside the window reads as stale.
 DEFAULT_LOOKBACK = timedelta(days=3)
+
+
+# ---------------------------------------------------------------------------
+# 1b. Alarm PE absence (#4234)
+# ---------------------------------------------------------------------------
+
+#: How far back the PE table is searched for alarm rows. Live 2026-12-02: 0 alarm rows in the PE
+#: table at all (they aged out; #3831). Any row in the last hour means a writer that still files
+#: alarms as prediction errors is running again (a rollback to a pre-Patch-2 substrate image), and
+#: no reader looks there any more, so the alarms would silently vanish from attention.
+ALARM_PE_ABSENCE_WINDOW = timedelta(hours=1)
+ALARM_PE_ABSENCE_KEY = "alarm_pe_absence"
+ALARM_PE_ABSENCE_NODE_IDS: tuple[str, ...] = tuple(sorted(ALARM_NODE_IDS))
+
+#: Parameters: window seconds, then the alarm id list. Needs read on the PE table (the cron role;
+#: orion_readonly has no grant there).
+ALARM_PE_ABSENCE_SQL = (
+    "SELECT node_id, count(*), max(observed_at) FROM substrate_node_prediction_error_history "
+    "WHERE observed_at > now() - make_interval(secs => %s) AND node_id = ANY(%s) GROUP BY node_id"
+)
+
+
+@dataclass(frozen=True)
+class AlarmPeAbsenceResult:
+    """Alarm rows found in the PE table inside the window. Red when any exist."""
+
+    rows_by_node: tuple[tuple[str, int], ...] = ()
+    newest: Optional[datetime] = None
+    window_sec: float = ALARM_PE_ABSENCE_WINDOW.total_seconds()
+
+    @property
+    def rows(self) -> int:
+        return sum(n for _, n in self.rows_by_node)
+
+    @property
+    def red(self) -> bool:
+        return self.rows > 0
+
+    def summary(self) -> str:
+        window = _fmt_age(self.window_sec)
+        if not self.red:
+            return f"{ALARM_PE_ABSENCE_KEY}: 0 alarm rows in substrate_node_prediction_error_history in the last {window}"
+        nodes = ", ".join(f"{nid}={n}" for nid, n in self.rows_by_node)
+        newest = self.newest.isoformat() if self.newest else "?"
+        return (
+            f"{ALARM_PE_ABSENCE_KEY}: {self.rows} alarm rows in substrate_node_prediction_error_history in the "
+            f"last {window} ({nodes}; newest {newest}) -- an old substrate image is filing alarms as "
+            f"prediction errors again, and no reader looks there"
+        )
+
+
+def evaluate_alarm_pe_absence(rows: Iterable[Sequence]) -> AlarmPeAbsenceResult:
+    """Pure: ``rows`` are (node_id, count, newest) from ALARM_PE_ABSENCE_SQL."""
+    rows = list(rows)
+    counted = sorted((str(r[0]), int(r[1] or 0)) for r in rows if int(r[1] or 0) > 0)
+    newest = [_as_utc(r[2]) for r in rows if r[2] is not None]
+    return AlarmPeAbsenceResult(rows_by_node=tuple(counted), newest=max(newest) if newest else None)
 
 
 def freshness_sql(rung: Rung) -> str:
@@ -453,6 +526,12 @@ class LadderReport:
     # 24/7 camera. Red: collapsed / silent. Green: ok. "unknown" is reported
     # via cannot_check by the caller; quiet / low are neither red nor green.
     detection_rates: list[dr.DetectionRateResult] = field(default_factory=list)
+    # Alarm rows back in the PE table (#4234). None = the check did not run this tick.
+    alarm_pe_absence: Optional[AlarmPeAbsenceResult] = None
+
+    @property
+    def red_alarm_pe_absence(self) -> bool:
+        return self.alarm_pe_absence is not None and self.alarm_pe_absence.red
 
     @property
     def red_detection_rates(self) -> list[dr.DetectionRateResult]:
@@ -472,7 +551,10 @@ class LadderReport:
 
     @property
     def red(self) -> bool:
-        return bool(self.red_rungs or self.red_skew or self.red_migrations or self.red_detection_rates)
+        return bool(
+            self.red_rungs or self.red_skew or self.red_migrations or self.red_detection_rates
+            or self.red_alarm_pe_absence
+        )
 
     def red_keys(self) -> list[str]:
         """Stable identifiers for debounce: one per failing rung / skewed container."""
@@ -480,6 +562,8 @@ class LadderReport:
         keys += [s.key for s in self.red_skew]
         keys += [f.key for f in self.red_migrations]
         keys += [f"rung:{d.name}" for d in self.red_detection_rates]
+        if self.red_alarm_pe_absence:
+            keys.append(ALARM_PE_ABSENCE_KEY)
         return sorted(set(keys))
 
     def green_keys(self) -> list[str]:
@@ -510,6 +594,9 @@ class LadderReport:
         # could not run leaves migrations=None, so a DB blip cannot re-arm a delivered card.
         if self.migrations is not None:
             keys += self.migrations.green_keys()
+        # Only when the check ran this tick (a failed read leaves None and re-arms nothing).
+        if self.alarm_pe_absence is not None and not self.alarm_pe_absence.red:
+            keys.append(ALARM_PE_ABSENCE_KEY)
         return sorted(keys)
 
     def severity(self) -> str:
@@ -535,6 +622,10 @@ class LadderReport:
             lines.append("Rebuild/redeploy those readers; a forbid-model change is a consumer-first migration.")
         if self.red_migrations:
             lines += alert_lines(self.migrations)
+        if self.red_alarm_pe_absence:
+            lines.append("Alarms are being written to the prediction-error table again (no reader looks there):")
+            lines.append(f"- {self.alarm_pe_absence.summary()}")
+            lines.append("Check which orion-substrate-runtime image is running; alarms belong in substrate_node_signal_history.")
         if self.red_detection_rates:
             lines.append("A camera's detector has gone blind or silent (frames keep arriving, detections collapsed or stopped vs the same hours on recent days):")
             lines += [f"- {d.summary()}" for d in self.red_detection_rates]
@@ -567,6 +658,13 @@ class LadderReport:
                 }
                 for s in self.skew
             ],
+            "alarm_pe_absence": None if self.alarm_pe_absence is None else {
+                "red": self.alarm_pe_absence.red,
+                "rows": self.alarm_pe_absence.rows,
+                "rows_by_node": dict(self.alarm_pe_absence.rows_by_node),
+                "newest": self.alarm_pe_absence.newest.isoformat() if self.alarm_pe_absence.newest else None,
+                "window_sec": self.alarm_pe_absence.window_sec,
+            },
             "detection_rates": [
                 {
                     "rung": d.name,

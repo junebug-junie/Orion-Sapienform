@@ -59,6 +59,7 @@ from typing import Any, Awaitable, Callable, Iterable, Mapping, Optional, Sequen
 from zoneinfo import ZoneInfo
 
 from orion.energy.overhead import FIT_WINDOW as OVERHEAD_FIT_WINDOW
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
 from orion.energy.overhead import Overhead, fallback as overhead_fallback, fit_overhead
 from orion.schemas.physiology_report import (
     REPORT_SECTIONS,
@@ -247,7 +248,9 @@ WANTS_FIRST_SQL = "SELECT MIN(decided_at) AS first_at FROM want_ledger WHERE pro
 RHYTHM_SQL = """
 WITH leases AS (
   SELECT GREATEST(generated_at - held_ms * interval '1 millisecond', %(since)s) AS s,
-         generated_at AS e, priority = 'background' AS heavy
+         generated_at AS e,
+         -- A call made inside a hold reads background since #4217; its time is already inside the hold.
+         priority = 'background' AND """ + not_a_hold_child_sql() + """ AS heavy
   FROM gpu_pool_events
   WHERE generated_at >= %(since)s AND generated_at < %(until)s
     AND event = ANY(%(events)s) AND held_ms > 0 AND """ + DUP_CLOSE_SQL + """

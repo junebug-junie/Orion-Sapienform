@@ -75,6 +75,10 @@ jobs:
       - name: Organ names ledger read only by body atlas + dig
         run: python -m pytest tests/test_organ_names_partition.py -q -p no:cacheprovider
 
+      # Replies to Juniper say "PR #N" or "issue #N", never a bare "#N" (Stop hook).
+      - name: Stop hook labels GitHub numbers as PR or issue
+        run: python -m pytest tests/test_stop_label_github_refs.py -q -p no:cacheprovider
+
       - name: Env sync preserves overrides and reaches admission templates
         run: python -m pytest tests/scripts/test_sync_local_env_from_example.py scripts/tests/test_check_env_template_parity.py -q
 

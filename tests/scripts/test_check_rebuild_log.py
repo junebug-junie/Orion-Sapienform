@@ -182,3 +182,11 @@ def test_a_stuck_step_older_than_the_window_is_silent() -> None:
     later = datetime(2026, 12, 6, 9, 0, tzinfo=timezone.utc).timestamp()  # 96 h on
     assert crl.stuck_steps([old, old], now=later, max_age_hours=72.0) == []
     assert len(crl.stuck_steps([old, old], now=later, max_age_hours=120.0)) == 1
+
+
+def test_two_same_blind_gate_failures_are_reported() -> None:
+    """#4303: a BLIND_GATE failure reaches the session-start report, not only the pull's terminal."""
+    f = "BLIND_GATE failed reason=arm_key problems=1 first=orion_readonly can read an arm key: x unswept=0"
+    out = crl.stuck_steps([_step("2026-12-02T09:00:00Z", f), _step("2026-12-02T10:00:00Z", f)])
+    assert len(out) == 1 and "BLIND_GATE" in out[0] and "reason=arm_key" in out[0]
+    assert crl.stuck_steps([_step("2026-12-02T09:00:00Z", f), _step("2026-12-02T10:00:00Z", "BLIND_GATE ok unswept=0")]) == []

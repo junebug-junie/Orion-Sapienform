@@ -4,7 +4,7 @@ import asyncio
 import json
 import logging
 import re
-from threading import Thread
+from threading import Thread, local
 from typing import Any, Dict, Optional
 from uuid import uuid4
 
@@ -74,6 +74,16 @@ class TopicFoundryLLMClient:
         # instead of sending hundreds of refusals a minute; one log line per episode with the
         # skip count (orion/gpu_pool/shed_backoff.py).
         self._shed_backoff = ShedBackoff(name="topic-foundry", log=logger.warning)
+        # Why the last request_json on this thread returned None (Orion's review of #4265, Q5): a pool
+        # refusal, a shed skip, a transport error and a reply that would not parse used to look the same.
+        self._why = local()
+
+    def last_failure(self) -> Optional[str]:
+        """Why this thread's last request_json returned None; None after a parsed answer."""
+        return getattr(self._why, "reason", None)
+
+    def _fail(self, reason: str) -> None:
+        self._why.reason = reason
 
     def _shed_key(self) -> str:
         return str(settings.topic_foundry_llm_bus_route or "llm")
@@ -92,13 +102,16 @@ class TopicFoundryLLMClient:
         use_bus = self._use_bus()
         shed_key = self._shed_key()
         probe = None
+        self._why.reason = None
         try:
             if not use_bus:
                 logger.warning("LLM request skipped; bus transport disabled")
+                self._fail("bus_disabled")
                 return None
             wait, probe = self._shed_backoff.admit(shed_key)
             if wait is not None:
                 logger.debug("LLM request skipped; GPU pool shedding (%s)", self._shed_backoff.reason(shed_key))
+                self._fail(f"shed_skip:{self._shed_backoff.reason(shed_key)}")
                 return None
             result = self._bus_chat_result(
                 system_prompt=system_prompt,
@@ -109,6 +122,7 @@ class TopicFoundryLLMClient:
         except Exception as exc:  # noqa: BLE001
             self._shed_backoff.abandon(shed_key, token=probe)
             logger.warning("LLM request failed: %s", exc)
+            self._fail(f"transport_error:{type(exc).__name__}")
             return None
         except BaseException:
             self._shed_backoff.abandon(shed_key, token=probe)
@@ -116,17 +130,24 @@ class TopicFoundryLLMClient:
 
         if result is None:   # the worker thread died without a stored exception
             self._shed_backoff.abandon(shed_key, token=probe)
+            self._fail("no_result")
             return None
         shed = gateway_shed_refusal(result)
         if shed is not None:
             self._shed_backoff.resolve(shed_key, shed[0], token=probe, hint_sec=shed[1])
+            self._fail(f"pool_refused:{shed[0]}")
             return None
-        self._shed_backoff.resolve(shed_key, gateway_error_reason(result), token=probe)
+        error = gateway_error_reason(result)
+        self._shed_backoff.resolve(shed_key, error, token=probe)
         content = str(result.content or result.text or "")
 
         if not content:
+            self._fail(f"pool_refused:{error}" if error else "empty_reply")
             return None
-        return _extract_json(content)
+        parsed = _extract_json(content)
+        if parsed is None:
+            self._fail("unparseable_reply")
+        return parsed
 
     def probe(self) -> Dict[str, Any]:
         if not settings.topic_foundry_llm_enable:

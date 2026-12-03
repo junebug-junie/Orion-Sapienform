@@ -120,8 +120,8 @@ def _fetch(uri: str, since: datetime) -> list[tuple[str, datetime, float]]:
 
     engine = create_engine(uri)
     with engine.connect() as conn:
-        # The shared history source (PE retire Patch 2/3): the alarms read from both tables,
-        # the cameras from the signal table, current scale only.
+        # The shared history source (PE retire Patch 2/3): the alarms from the signal table
+        # (every row), the cameras from the signal table, current scale only.
         rows = conn.execute(
             text(
                 f"SELECT node_id, observed_at, value FROM {HISTORY_WITH_MOVED_SOURCE_SQL} "

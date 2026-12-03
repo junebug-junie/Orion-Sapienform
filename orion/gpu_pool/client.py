@@ -236,9 +236,9 @@ def build_lease_request(
     * ``kind`` -- a child is always a one-shot request lease;
     * ``retryable`` -- the pool forces a child non-retryable (a re-grant after the caller left would sit
       in the run's slot);
-    * ``route`` -- the pool places a child in its hold's slot and caps its priority at the hold's
-      (#4217). The route only matters for the judge's turn-cap exemption on a plain acquire
-      (#4265), and a child has no cap of its own to be exempt from. A judge that needs that exemption
+    * ``route`` -- the pool runs a child in its hold's slot and always records it at the hold's
+      priority (#4217); ``attach`` never checks the judge's turn-cap exemption, which only ``acquire``
+      reads (#4265). So a route on an attach would change nothing. A judge that needs the exemption
       leaves the hold and acquires on class judge (services/orion-durable-runs/tests/
       test_durable_acceptance.py, gpu2 cases)."""
     rid = request_id or uuid.uuid4().hex

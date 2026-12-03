@@ -117,7 +117,9 @@ async def test_an_attach_under_a_hold_drops_the_route_on_purpose():
 
     bus = WireBus(old_pool=False)
     hold = GpuLeaseRefV1(lease_id="h-1", generation=1, role="agent", holder="durable-runs:r")
-    with pytest.raises(Exception):   # WireBus grants acquire only; the payload is what this test reads
+    from orion.gpu_pool.client import LeaseUnavailable
+
+    with pytest.raises(LeaseUnavailable):   # WireBus grants acquire only; the payload is what this test reads
         async with gpu_lease(bus, work_class="judge", holder="cortex-exec", route="judge", hold=hold,
                              deadline_sec=5):
             pass

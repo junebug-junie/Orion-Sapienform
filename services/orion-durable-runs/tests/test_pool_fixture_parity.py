@@ -18,7 +18,7 @@ from orion.core.bus.codec import OrionCodec
 from orion.gpu_pool.client import gpu_lease, request_payload
 from orion.schemas.gpu_pool import GpuLeaseGrantV1, GpuLeaseRefV1, GpuLeaseReplyV1
 
-from tests.pool_fixture import fixture_lease_request
+from tests.pool_fixture import _BUILD_KWARGS, _GPU_LEASE_KWARGS, fixture_lease_request
 
 HOLD = GpuLeaseRefV1(lease_id="h-1", generation=3, role="agent", holder="durable-runs:r")
 
@@ -76,6 +76,17 @@ async def test_the_fixture_sends_what_the_real_client_sends(kw):
     # The deadline is the only field allowed to differ: the client uses the wall clock, the fixture its fake one.
     real.pop("deadline_at"); ours.pop("deadline_at")
     assert ours == real
+
+
+def test_the_fixture_drops_only_the_kwargs_it_handles_itself():
+    # deadline_sec becomes deadline_at on the fake clock; heartbeat_sec is after the request. A new gpu_lease
+    # kwarg that is not a builder argument fails here instead of being dropped by the fixture.
+    assert _GPU_LEASE_KWARGS - _BUILD_KWARGS == {"deadline_sec", "heartbeat_sec"}
+
+
+def test_every_builder_argument_is_exercised_by_a_parity_case():
+    covered = set().union(*CASES.values()) | {"request_id"}
+    assert _BUILD_KWARGS - covered == set()
 
 
 def test_a_kwarg_the_client_does_not_take_is_refused_not_dropped():

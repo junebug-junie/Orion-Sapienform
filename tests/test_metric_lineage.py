@@ -282,10 +282,11 @@ def test_organ_signal_urn_carries_dimension_field():
     assert nodes[urn].producer_service == "orion-biometrics"
 
 
-def test_brain_region_resolver_covers_all_five_dimensions():
+def test_brain_region_resolver_covers_all_four_dimensions():
     """BrainRegionV1.dimension's full Literal set, no more no less -- a
     closed enumeration, so this is an exact-equality check, not a floor.
-    (self_state retired 2026-10-07: source table had 0 rows since 2026-07-22.)"""
+    (self_state retired 2026-10-07: source table had 0 rows since 2026-07-22.
+    field_anomaly retired 2026-12-02 with the mood-arc anomaly scorer, #4310.)"""
     from typing import get_args
 
     from orion.schemas.brain_frame import BrainRegionV1
@@ -296,25 +297,10 @@ def test_brain_region_resolver_covers_all_five_dimensions():
         "lane",
         "lattice_layer",
         "honesty_metrics",
-        "field_anomaly",
     }
     assert set(nodes) == expected
     assert set(get_args(BrainRegionV1.model_fields["dimension"].annotation)) == expected
-    assert nodes["field_anomaly"].producer_service == "orion-field-digester"
-    assert nodes["lane"].producer_service == "orion-substrate-runtime"
-
-
-def test_brain_region_field_anomaly_links_to_the_real_bus_channel():
-    """field_anomaly's upstream must point at a URN that actually exists in
-    the graph (test_no_dangling_upstream_urns already enforces this
-    generically; this asserts the specific link is the right one, not just
-    that it's non-dangling)."""
-    nodes = {n.name: n for n in resolve_brain_regions()}
-    assert nodes["field_anomaly"].upstream == (
-        "metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score",
-    )
-    graph = build_graph()
-    assert nodes["field_anomaly"].upstream[0] in graph.nodes
+    assert all(n.producer_service == "orion-substrate-runtime" for n in nodes.values())
 
 
 def test_brain_regions_are_not_orphaned_by_the_gate():

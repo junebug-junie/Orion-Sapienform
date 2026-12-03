@@ -1544,7 +1544,9 @@ no outcome row.
 
 **Voice mirror** (`HUB_CURIOSITY_VOICE_MIRROR_ENABLED`, default true; spec
 `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`). Juniper pinned the lived question
-`lived.voice` ("How do I want to sound when I talk?"), so the 7-day floor asks it about weekly. Before
+`lived.voice` ("How do I want to sound when I talk?"), so the 7-day floor asks it about weekly. The seed
+lands with the cortex-exec renderer (spec rev 5), so the question is never asked before its answer can
+render. Before
 that run's prompt, Hub reads Orion's own Hub replies of the last 28 days (`scripts/voice_readout.py`,
 read-only) and shows counts for each habit that cleared the blind label check
 (`orion/personality/voice_habits_quality.json`; today only ", not X"). The counts are for the newest

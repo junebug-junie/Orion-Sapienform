@@ -43,7 +43,13 @@ def _readout(choices=None):
 
 
 def _voice_question():
-    return next(q for q in load_seed_questions() if q.question_id == "lived.voice")
+    # lived.voice is seeded in Patch 3, with its renderer (spec rev 5); a stand-in until then.
+    from orion.curiosity.self_question_pool import SelfQuestion
+
+    return SelfQuestion(
+        question_id="lived.voice", text="How do I want to sound when I talk? Here is how I have sounded lately.",
+        family="lived", pinned=True, minted_by="juniper", status="open", ask_count=0, last_asked_at=None,
+    )
 
 
 def _prompt(readout, previous=None):

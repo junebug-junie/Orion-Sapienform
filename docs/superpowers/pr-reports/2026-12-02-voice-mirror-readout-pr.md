@@ -5,7 +5,7 @@ Stacked on #4319 (Patch 1), which is stacked on #4315 (Patch 0). Spec:
 
 ## Summary
 
-- Juniper's pinned question `lived.voice` ("How do I want to sound when I talk? Here is how I have sounded lately.") is seeded. The 7-day floor asks it about weekly.
+- Everything Hub needs to ask Juniper's pinned question `lived.voice` ("How do I want to sound when I talk? Here is how I have sounded lately."). The seed entry itself lands in Patch 3, with the renderer (spec rev 5, Orion's review of #4315): the question is never asked before its answer can render, and `test_voice_not_seeded_before_its_renderer` fails CI if it is seeded early.
 - Before that run's prompt, Hub reads Orion's own Hub replies of the last 28 days and shows a readout: for each habit that cleared the blind label check (today only ", not X"), "in X of N replies (P%)", words per reply, and what was not counted. Newest served model only. No reply text, no example replies, no target, no "should".
 - Orion writes the voice note as the `:LivedAnswer` and records one choice per habit: `keep`, `ease`, `stop`, or `no_choice`. A missing or unknown value is `no_choice`, never `keep`.
 - The mirrored `self:lived:lived.voice` row carries the choices as `voice_habit:<name>=<value>` refs, added by code after the evidence cap. Refs Orion types into evidence cannot override the node.
@@ -34,7 +34,6 @@ Hub only (curiosity line), plus the shared curiosity prompt and lived-answer cod
 - `orion/personality/voice_mirror.py` (new): choice values, refs, readout build, failed readout.
 - `orion/curiosity/self_inquiry.py`: habit fields on `LivedAnswer`, node read, mirror refs, MERGE lines.
 - `orion/curiosity/self_inquiry_prompt.py`: readout section, one habit tuple for the choices block and both MERGEs.
-- `orion/curiosity/self_question_seed.yaml`: `lived.voice`.
 - `services/orion-hub/scripts/voice_readout.py` (new): the bounded read.
 - `services/orion-hub/scripts/curiosity_investigation.py`: readout before the decision row, voice exclusions, durable-finish graph re-read.
 - `services/orion-hub/app/settings.py`, `scripts/main.py`, `.env_example`, `README.md`: the flag.

@@ -107,9 +107,22 @@ def _ns(**kw):
 
     kw.setdefault("habits", None)
     kw.setdefault("labeler_finished_at", "2026-12-01T00:00:00+00:00")
-    kw.setdefault("reject_definition", None)
+    kw.setdefault("reject_definition", False)
     kw.setdefault("reason", None)
+    kw.setdefault("habit", "contrast_not")
+    kw.setdefault("by", "juniper")
+    kw.setdefault("agree_all", False)
+    kw.setdefault("disagree", None)
     return argparse.Namespace(**kw)
+
+
+def _attest(h, finished="2026-12-01T00:00:00+00:00", blind=True):
+    """What `attest-labeler` writes, for tests: check refuses without it (round 2, Q1)."""
+    cvl._write_private(cvl._attest_path(h), json.dumps({
+        "sample_hash": h, "blind": blind, "finished_at": finished, "transcript_sha256": "e" * 64,
+        "tool_calls": {"show": 1, "read_own_output": 1, "write_labels": 1}, "other_calls": [],
+        "startup_context_covered": False,
+    }))
 
 
 def test_freeze_then_check_writes_aggregates_only(private_root, capsys) -> None:
@@ -120,6 +133,7 @@ def test_freeze_then_check_writes_aggregates_only(private_root, capsys) -> None:
     assert oct(spot.stat().st_mode & 0o777) == "0o600"
     out = root / "quality.json"
     out.write_text(json.dumps({"habits": {"other_habit": {"tp": 1}}}))  # another habit's record
+    _attest(h)
     assert cvl.cmd_check(_ns(sample_hash=h, write_quality=str(out), host="testhost")) == 0
     rec = json.loads(out.read_text())
     c = rec["habits"]["contrast_not"]
@@ -154,6 +168,7 @@ def test_check_refuses_labels_finished_after_first_detector_run(private_root) ->
     _, h, labels_file = private_root
     cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
     # Pretend a detector ran before the labels were finished.
+    _attest(h)
     cvl.record_detector_run(h, "2000-01-01T00:00:00+00:00")
     with pytest.raises(SystemExit, match="after the first detector run"):
         cvl.cmd_check(_ns(sample_hash=h, write_quality=None, host="h"))
@@ -194,6 +209,7 @@ def test_spot_check_flips_disagreed_labels(private_root) -> None:
     _, h, labels_file = private_root
     cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
     # Least certain first: c (0.4), b (0.9), a (0.95). Juniper disagrees with item 1 (c).
+    _attest(h)
     assert cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=False, disagree="1")) == 0
     records = cvl.score(h, ["contrast_not"], host="h")
     c = records["contrast_not"]
@@ -261,32 +277,67 @@ def test_private_fixture_reproduces_committed_counts() -> None:
 
 
 def test_spot_check_status_per_habit_and_pending_blocks(private_root) -> None:
-    """Q3, Q6: pending until Juniper checks; she can reject the definition, not only flip labels."""
+    """Q3, Q6; round 2 Q5, Q6: pending until Juniper gives THIS habit a verdict; she can reject the
+    definition, with a one-line reason that reaches the committed record (and its hash)."""
     _, h, labels_file = private_root
     cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
+    _attest(h)
     rec = cvl.score(h, ["contrast_not"], host="h")["contrast_not"]
-    assert rec["labels"]["spot_check_status"] == "pending"
-    assert cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=False, disagree=None,
-                                  reject_definition="contrast_not", reason="misses the reversed order")) == 0
+    assert rec["labels"]["spot_check_status"] == "pending" and rec["labels"]["spot_list_sha256"] is None
+    with pytest.raises(SystemExit, match="--reason"):
+        cvl.cmd_spot_check(_ns(sample_hash=h, reject_definition=True))
+    assert cvl.cmd_spot_check(_ns(sample_hash=h, reject_definition=True, reason="misses the reversed order")) == 0
     rec = cvl.score(h, ["contrast_not"], host="h", record_run=False)["contrast_not"]
     assert rec["labels"]["spot_check_status"] == "definition_rejected"
-    with pytest.raises(SystemExit):
-        cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=False, disagree=None, reject_definition="nope"))
+    assert rec["labels"]["spot_check_reason"] == "misses the reversed order"
+    assert len(rec["labels"]["spot_check_reason_sha256"]) == 64
+    assert (rec["tp"], rec["fp"], rec["fn"], rec["tn"]) == (1, 1, 0, 1)  # counts stay readable
+    with pytest.raises(SystemExit, match="not labeled"):
+        cvl.cmd_spot_check(_ns(sample_hash=h, habit="nope", agree_all=True))
 
 
-def test_freeze_records_the_labelers_own_finish_time(private_root) -> None:
-    """Q4: the freeze time is not the labeler's finish time; both are kept, and a future time is refused."""
+def test_a_verdict_on_one_habit_never_marks_another() -> None:
+    spot = {"list_sha256": "a" * 64, "verdicts": {"contrast_not": {"verdict": "corrected", "n": 5,
+                                                                    "disagreed": [{"correlation_id": "x"}]}}}
+    assert cvl.spot_check_status(spot, "contrast_not") == "corrected"
+    assert cvl.spot_check_status(spot, "other_habit") == "pending"
+    assert cvl.spot_check_status(None, "contrast_not") == "pending"
+
+
+def test_spot_list_hash_is_recorded_and_a_changed_list_is_refused(private_root) -> None:
+    root, h, labels_file = private_root
+    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
+    _attest(h)
+    meta, _ = cvl.load_labels(h)
+    assert meta["spot_list_sha256"] == cvl._file_sha(cvl._spot_list_path(h))
+    assert cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=True)) == 0
+    rec = cvl.score(h, ["contrast_not"], host="h")["contrast_not"]
+    assert rec["labels"]["spot_list_sha256"] == meta["spot_list_sha256"]
+    assert rec["labels"]["blind_attestation"]["attestation_sha256"] == cvl._file_sha(cvl._attest_path(h))
+    cvl._spot_list_path(h).write_text("edited after her verdict")
+    with pytest.raises(SystemExit, match="changed after Juniper"):
+        cvl.score(h, ["contrast_not"], host="h", record_run=False)
+    with pytest.raises(SystemExit, match="changed since the freeze"):
+        cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=True))
+
+
+def test_check_refuses_without_an_attestation_and_ignores_the_self_reported_time(private_root) -> None:
+    """Round 2, Q1 and Q4: no attestation, no check; --labeler-finished-at is never a fallback."""
+    _, h, labels_file = private_root
+    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x",
+                       labeler_finished_at="2026-12-01T10:00:00Z"))
+    with pytest.raises(SystemExit, match="attest-labeler"):
+        cvl.score(h, ["contrast_not"], host="h")
+    _attest(h, finished="2026-12-01T09:00:00+00:00")
+    rec = cvl.score(h, ["contrast_not"], host="h")["contrast_not"]
+    assert rec["labels"]["labeler_finished_at"] == "2026-12-01T09:00:00+00:00"  # the transcript's, not the flag's
+
+
+def test_freeze_refuses_a_future_finish_time(private_root) -> None:
     _, h, labels_file = private_root
     with pytest.raises(SystemExit, match="past time"):
         cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x",
                            labeler_finished_at="2999-01-01T00:00:00+00:00"))
-    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x",
-                       labeler_finished_at="2026-12-01T10:00:00Z"))
-    meta, _ = cvl.load_labels(h)
-    assert meta["labeler_finished_at"] == "2026-12-01T10:00:00+00:00" and meta["finished_at"] != meta["labeler_finished_at"]
-    rec = cvl.score(h, ["contrast_not"], host="h")["contrast_not"]
-    assert rec["labels"]["labeler_finished_at"] == "2026-12-01T10:00:00+00:00"
-    assert len(rec["labels"]["labels_sha256"]) == 64
 
 
 def _tool(name, ts, **inp):
@@ -294,29 +345,69 @@ def _tool(name, ts, **inp):
             "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}
 
 
-def test_attest_transcript_blind_and_not_blind(tmp_path) -> None:
-    """Q5: blindness is read from the labeler's own transcript, not claimed."""
-    h = "f" * 64
-    show = f"cd /x && python scripts/analysis/check_voice_habit_labels.py show {h} --part 1/2"
-    rows = [
+def _result(tool_id, text):
+    return {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": tool_id, "content": text}]}}
+
+
+def _use(name, ts, tool_id="t", **inp):
+    return {"type": "assistant", "timestamp": ts,
+            "message": {"content": [{"type": "tool_use", "id": tool_id, "name": name, "input": inp}]}}
+
+
+H = "f" * 64
+SHOW = f"cd /x && /venv/bin/python scripts/analysis/check_voice_habit_labels.py show {H} --part 1/2"
+OUT = "/home/x/.claude/projects/p/s/tool-results/bw4ia4a8z.txt"
+
+
+def _blind_rows(tmp_path):
+    return [
         {"type": "user", "message": {"content": "label these"}},
-        _tool("Bash", "2026-12-02T22:53:19Z", command=show),
-        _tool("Read", "2026-12-02T22:53:34Z", file_path="/home/x/.claude/projects/p/s/tool-results/a.txt"),
-        _tool("Write", "2026-12-02T22:56:32Z", file_path=str(tmp_path / "labels.json")),
-        _tool("SubagentHandback", "2026-12-02T22:56:37Z", message="done"),
+        _use("Bash", "2026-12-02T22:53:19Z", "s1", command=SHOW),
+        _result("s1", f"Output too large. Full output saved to: {OUT}"),
+        _use("Read", "2026-12-02T22:53:34Z", "r1", file_path=OUT),
+        _use("Write", "2026-12-02T22:56:32Z", "w1", file_path=str(tmp_path / "labels.json")),
+        _use("SubagentHandback", "2026-12-02T22:56:37Z", "h1", message="done"),
     ]
-    rec = cvl.attest_transcript(rows, h)
+
+
+def test_attest_transcript_blind(tmp_path) -> None:
+    """Q5: read from the labeler's own transcript. A best-effort record, not proof."""
+    rec = cvl.attest_transcript(_blind_rows(tmp_path), H)
     assert rec["blind"] is True and rec["finished_at"] == "2026-12-02T22:56:32Z"
     assert rec["tool_calls"] == {"show": 1, "read_own_output": 1, "write_labels": 1}
-    peek = rows + [_tool("Read", "2026-12-02T22:54:00Z", file_path="/repo/orion/personality/tone_dials.py")]
-    assert cvl.attest_transcript(peek, h)["blind"] is False
-    chained = rows + [_tool("Bash", "2026-12-02T22:54:01Z", command=show + " && cat orion/personality/voice_habits.py")]
-    assert cvl.attest_transcript(chained, h)["blind"] is False
+    assert rec["startup_context_covered"] is False
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        # Round 2, Q2: a chain where the show is not the first segment.
+        [_use("Bash", "t", "s2", command=f"cat orion/personality/voice_habits.py && python check_voice_habit_labels.py show {H}")],
+        [_use("Bash", "t", "s2", command=f"python check_voice_habit_labels.py show {H}; grep -r not orion")],
+        [_use("Bash", "t", "s2", command=f"python check_voice_habit_labels.py show {H} | tee /tmp/x && cat /repo/x")],
+        # A Read of a tool-results file that no show of this session produced.
+        [_use("Read", "t", "r2", file_path="/home/x/.claude/projects/p/s/tool-results/other.txt")],
+        [_use("Read", "t", "r2", file_path="/repo/orion/personality/tone_dials.py")],
+        # A relayed agent report arriving INTO the session.
+        [{"type": "user", "message": {"content": "<agent-message from=\"x\">[Subagent hand-back] it counts ', not'"}}],
+        # Delegation, or any call after its own final handback.
+        [_use("Agent", "t", "a1", prompt="read the detector")],
+    ],
+)
+def test_attest_transcript_not_blind(tmp_path, extra) -> None:
+    rows = _blind_rows(tmp_path)
+    assert cvl.attest_transcript(rows[:-1] + extra + rows[-1:], H)["blind"] is False
+
+
+def test_a_call_after_its_own_handback_is_not_blind(tmp_path) -> None:
+    rows = _blind_rows(tmp_path) + [_use("Read", "t", "r9", file_path=OUT)]
+    rec = cvl.attest_transcript(rows, H)
+    assert rec["blind"] is False and rec["other_calls"] == ["after_handback:Read"]
 
 
 def test_check_refuses_a_labeler_that_finished_after_the_first_detector_run(private_root, monkeypatch) -> None:
     _, h, labels_file = private_root
     cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
-    monkeypatch.setattr(cvl, "load_attestation", lambda _h: {"finished_at": "2999-01-01T00:00:00+00:00"})
+    monkeypatch.setattr(cvl, "load_attestation", lambda _h: {"sample_hash": _h, "finished_at": "2999-01-01T00:00:00+00:00"})
     with pytest.raises(SystemExit, match="labeler finished"):
         cvl.score(h, ["contrast_not"], host="h")

@@ -63,11 +63,10 @@ QUALITY_PATH = Path(__file__).with_name("voice_habits_quality.json")
 
 
 def _contrast_not(reply: str, dials: ToneDials) -> bool:
-    # Known, bounded gap (Orion, PR #4319 Q2): tone_dials also counts a one-word head such as
-    # "No, not yet.", which the definition calls no. Shape alone cannot drop it without dropping
-    # real one-word contrasts ("Recent, not present." -- a labeled yes). Live 2026-12-03: 5 of 350
-    # long Hub replies (1.4%) say yes only through one-word heads, so the rate moves at most 1.4
-    # points. The next labeling round aligns the definition instead.
+    # Known gap (Orion, PR #4319 Q2): tone_dials also counts a one-word head such as "No, not
+    # yet.", which the definition calls no. Shape alone cannot drop it without dropping real
+    # one-word contrasts ("Recent, not present." -- a labeled yes). Its size is not measured by
+    # any frozen query; the next labeling round aligns the definition instead (issue #4339).
     return dials.contrast_not_count > 0
 
 
@@ -292,7 +291,12 @@ def habit_clears(name: str, record: Mapping[str, Any] | None) -> bool:
     - the record's ``definition_sha256`` (what the labeler was given, over ``labeled_habits``)
       matches the definitions in the code now;
     - Juniper has spot-checked the least certain labels and did not reject the definition
-      (``labels.spot_check_status`` is ``agreed`` or ``corrected``). Pending blocks (Orion, #4319 Q6)."""
+      (``labels.spot_check_status`` is ``agreed`` or ``corrected``) for THIS habit, and the record
+      carries the sha256 of the spot-check list that verdict was given on. Pending blocks
+      (Orion, #4319 Q6; round 2 Q5);
+    - the labeler's transcript attestation says ``blind`` is true (round 2 Q1). The attestation is a
+      best-effort record of the tool calls the labeler ran, not proof of blindness; Juniper's spot
+      check is the independent gate."""
     spec = HABITS_BY_NAME.get(name)
     if spec is None or not record:
         return False
@@ -307,7 +311,17 @@ def habit_clears(name: str, record: Mapping[str, Any] | None) -> bool:
     if record.get("definition_sha256") != definition_sha(labeled):
         return False
     labels = record.get("labels")
-    return isinstance(labels, Mapping) and labels.get("spot_check_status") in SPOT_CHECK_CLEARS
+    if not isinstance(labels, Mapping) or labels.get("spot_check_status") not in SPOT_CHECK_CLEARS:
+        return False
+    if not _is_sha256(labels.get("spot_list_sha256")):
+        return False
+    attestation = labels.get("blind_attestation")
+    return (isinstance(attestation, Mapping) and attestation.get("blind") is True
+            and _is_sha256(attestation.get("transcript_sha256")))
+
+
+def _is_sha256(value: Any) -> bool:
+    return isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
 
 
 def cleared_habit_names(quality: Mapping[str, Any] | None = None) -> tuple[str, ...]:

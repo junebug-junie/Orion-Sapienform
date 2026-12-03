@@ -153,7 +153,19 @@ def test_default_seal_uses_the_append_flag_ioctl(tmp_path: Path, monkeypatch: py
     with (tmp_path / "f").open("a") as fh:
         assert door_mod.set_append_only(fh.fileno()) is True
     assert state["flags"] == 0x1000 | door_mod.FS_APPEND_FL
-    assert seen == [door_mod.FS_IOC_GETFLAGS, door_mod.FS_IOC_SETFLAGS]
+    assert seen == [door_mod.FS_IOC_GETFLAGS, door_mod.FS_IOC_SETFLAGS, door_mod.FS_IOC_GETFLAGS]
+
+
+def test_seal_fails_when_the_filesystem_drops_the_flag(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A filesystem without the append-only flag can accept SETFLAGS and keep nothing.
+    import fcntl
+    import struct
+
+    from app import door as door_mod
+
+    monkeypatch.setattr(fcntl, "ioctl", lambda _fd, req, arg: struct.pack("i", 0) if req == door_mod.FS_IOC_GETFLAGS else arg)
+    with (tmp_path / "f").open("a") as fh:
+        assert door_mod.set_append_only(fh.fileno()) is False
 
 
 def test_default_seal_reports_failure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -194,3 +206,28 @@ def test_door_refuses_exec_into_sql_db_by_default() -> None:
     assert "orion-athena-sql-db" in env["DOCKER_DOOR_NO_EXEC"]
     example = (SERVICE / ".env_example").read_text()
     assert "DOCKER_DOOR_NO_EXEC=orion-athena-sql-db" in example
+
+
+# ---- the governor side of the wall (Orion's review of PR #4360, Q2 and Q5) ----------------
+
+def _governor() -> dict:
+    path = SERVICE.parents[0] / "orion-harness-governor" / "docker-compose.yml"
+    return next(iter(yaml.safe_load(path.read_text())["services"].values()))
+
+
+def test_governor_cannot_win_back_a_capability() -> None:
+    # The append-only flag and the read-only record mount hold only while the governor has no
+    # CAP_LINUX_IMMUTABLE and no CAP_SYS_ADMIN. Docker grants capabilities from compose, not from
+    # the image, so pinning compose pins the bounding set.
+    svc = _governor()
+    for key in ("cap_add", "privileged", "security_opt", "devices", "device_cgroup_rules", "pid", "ipc", "userns_mode"):
+        assert not svc.get(key), f"governor compose sets {key}"
+    assert svc.get("network_mode") in (None, "")
+
+
+def test_governor_keeps_orions_github() -> None:
+    svc = _governor()
+    vols = " ".join(str(v) for v in svc.get("volumes", []))
+    assert ":/usr/local/bin/gh:ro" in vols and ":/usr/local/bin/gh.real:ro" in vols
+    env = " ".join(str(e) for e in svc.get("environment", []))
+    assert "GH_TOKEN=" in env and "ORION_GITHUB_TOKEN=" in env

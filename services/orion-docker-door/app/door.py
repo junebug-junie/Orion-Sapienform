@@ -289,6 +289,11 @@ def set_append_only(fd: int) -> bool:
         if flags & FS_APPEND_FL:
             return True
         fcntl.ioctl(fd, FS_IOC_SETFLAGS, struct.pack("i", flags | FS_APPEND_FL))
+        # Read it back: a filesystem without the flag can accept the call and keep nothing.
+        after = struct.unpack("i", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+        if not after & FS_APPEND_FL:
+            logger.error("DOCKER_DOOR append_only_not_kept (record stays writable by root)")
+            return False
         return True
     except OSError as exc:
         logger.error("DOCKER_DOOR append_only_failed error=%r (record stays writable by root)", exc)

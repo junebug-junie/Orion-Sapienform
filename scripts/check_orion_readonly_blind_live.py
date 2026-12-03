@@ -82,8 +82,9 @@ ALLOWED_KEYS = {
     # Which model branch fit the reachable forecast (prior / state_fallback / rules), not a randomized arm:
     # services/orion-prediction/app/reachable.py:305-345.
     ("public.prediction_reachable_forecast.fit", "arm"),
-    # A finished experiment's per-block results (on/off blocks with their means), written after the run ends
-    # (services/orion-prediction/app/effects.py). Reading which past block was on does not tell the next run's draw.
+    # A finished experiment's per-block results (on/off blocks with their means). analyze_experiment refuses until
+    # every design block has ended (services/orion-prediction/app/effects.py), and each run draws a new seed, so a
+    # past block's arm does not tell a running experiment's draw.
     ("public.prediction_effect_estimate.details", "arm"),
 }
 # Orion's own turn records (prompts, tool output, reasoning steps). An escaped "arm" in them is text Orion already
@@ -104,6 +105,7 @@ KEY_RE = r'\\?"((?:[A-Za-z0-9]+_)*arms?)\\?":\s*(\\?"[^"\\]*\\?"|.)'
 KEY_RE_STRUCTURAL = r'(?<!\\)"((?:[A-Za-z0-9]+_)*arms?)":\s*("[^"]*"|.)'
 SECTION_TIMEOUT_S = 25
 HEAVY_TIMEOUT_S = 75
+FULL_SECTION_TIMEOUT_S = 7200
 
 
 def _body(sql: str) -> str:
@@ -132,13 +134,19 @@ def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
     """One column's sweep: a "#rows|N" line (how many rows were read), then "key|count" per arm-shaped key.
     Rows read: the last day plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
     rows), or every row with full=True. A table over 1 GB ("heavy": Orion's turn records, several GB of large JSON)
-    gets only 300 random rows from the page sample and a longer timeout: a time filter there is a full scan."""
+    gets its newest 300 rows by the time column plus 300 sampled rows, and a longer timeout: a time filter there is a
+    full scan. "#rows" counts row reads: a row in both the recent and the sampled set counts twice."""
     rel, name, tcol, kind = col[:4]
     heavy = len(col) > 4 and col[4] == "heavy"
     if full:
         src = f"SELECT {name}::text AS t FROM {rel}"
     elif heavy:
-        src = f"SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 300) x"
+        # The newest 300 rows by the time column (its index, no scan) plus 300 sampled ones.
+        recent = (f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} ORDER BY {tcol} DESC LIMIT 300) r)"
+                  if tcol else "(SELECT NULL::text AS t WHERE false)")
+        src = (f"{recent} UNION ALL "
+               f"(SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() "
+               "LIMIT 300) x)")
     else:
         recent = (f"(SELECT {name}::text AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
                   if tcol else "(SELECT NULL::text AS t WHERE false)")
@@ -157,15 +165,15 @@ def _run_section(sql: str, *, full: bool = False) -> tuple[bool, list[str]]:
     """(finished, output lines). A timeout or an error is "not finished"; it never raises."""
     try:
         out = subprocess.run(PSQL + ["-At", "-v", "ON_ERROR_STOP=1", "-f", "-"], input=sql, capture_output=True,
-                             text=True, timeout=None if full else HEAVY_TIMEOUT_S + 30)
+                             text=True, timeout=FULL_SECTION_TIMEOUT_S if full else HEAVY_TIMEOUT_S + 30)
     except (subprocess.SubprocessError, OSError):
         return False, []
     return out.returncode == 0, [line.strip() for line in out.stdout.splitlines() if line.strip() and "|" in line]
 
 
 def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
-          *, full: bool = False, workers: int = 4) -> tuple[list[str], list[str], int]:
-    """(findings "rel.col key K (n rows)", unswept "rel.col", rows read). One psql call per column, a few at a time,
+          *, full: bool = False, workers: int = 6) -> tuple[list[str], list[str], int]:
+    """(findings "rel.col key K (n matches)", unswept "rel.col", rows read). One psql call per column, a few at a time,
     so one slow column costs only itself: what the others found is kept."""
     def one(col):
         return col, run_section(section_sql(col, full=full), full=full)
@@ -184,7 +192,7 @@ def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, li
                 if key == "#rows":
                     rows_read += int(n or 0)
                 elif (name, key) not in ALLOWED_KEYS:
-                    found.append(f"{name} key {key} ({n} rows)")
+                    found.append(f"{name} key {key} ({n} matches)")
     return found, sorted(unswept), rows_read
 
 

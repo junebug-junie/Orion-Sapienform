@@ -94,7 +94,7 @@ def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones(
     assert g.KEY_RE_STRUCTURAL not in sql
     # A table over 1 GB gets 300 sampled rows and no time filter (a time filter there is a full scan).
     heavy = g.section_sql(("public.cockpit_turn_sighting", "raw", "ts", "table", "heavy"))
-    assert "ORDER BY random() LIMIT 300" in heavy and "interval" not in heavy and f"'{g.HEAVY_TIMEOUT_S - 5}s'" in heavy
+    assert "ORDER BY random() LIMIT 300" in heavy and "ORDER BY ts DESC LIMIT 300" in heavy and "interval" not in heavy and f"'{g.HEAVY_TIMEOUT_S - 5}s'" in heavy
     structural = re.compile(g.KEY_RE_STRUCTURAL)
     assert [m.group(1) for m in structural.finditer(doc)] == ["curiosity_arm", "arms"]
 
@@ -110,7 +110,7 @@ def test_one_slow_column_costs_only_itself():
         return answers[next(r for r in answers if f"FROM {r} " in sql)]
 
     found, unswept, rows = g.sweep(cols, run)
-    assert found == ["public.a.j key curiosity_arm (3 rows)"] and unswept == ["public.b.j"] and rows == 15
+    assert found == ["public.a.j key curiosity_arm (3 matches)"] and unswept == ["public.b.j"] and rows == 15
 
 
 def test_the_grant_parser_stops_at_each_statement_and_skips_comments():

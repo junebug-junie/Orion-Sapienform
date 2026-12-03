@@ -575,7 +575,7 @@ check_blind_gate() {
     elif [ ! -f "$helper" ]; then
         line="failed reason=helper_missing"
     else
-        line=$(cd "$REPO_ROOT" && timeout 1000 python3 "$helper" --line </dev/null 2>/dev/null | awk 'NF' | tail -n 1) || true
+        line=$(cd "$REPO_ROOT" && timeout 1500 python3 "$helper" --line </dev/null 2>/dev/null | awk 'NF' | tail -n 1) || true
         [ -n "$line" ] || line="failed reason=helper_printed_nothing"
     fi
     echo "rebuild_services_from_git_diff.sh: BLIND_GATE $line"

@@ -65,9 +65,10 @@ REVOKE ALL ON public.prediction_experiment FROM orion_readonly;
 DROP VIEW IF EXISTS orion_scope.prediction_intervention;
 DROP VIEW IF EXISTS orion_scope.substrate_world_action_episodes;
 
--- Drops every arm-shaped key (arm, arms, <anything>_arm(s)) at any depth of a jsonb value, with the same name rule as
--- the live gate's sweep (scripts/check_orion_readonly_blind_live.py KEY_RE), so a key one level deeper next time is
--- already hidden (Orion's review of #4238, round 3, question 5). Used by the views below.
+-- Drops every arm-shaped key (arm, arms, <anything>_arm(s)) at any depth of a jsonb value, with the same key-name rule
+-- as the live gate's sweep (scripts/check_orion_readonly_blind_live.py KEY_RE), so a key one level deeper next time is
+-- already hidden (Orion's review of #4238, round 3, question 5). Used by the views below. It does not parse JSON kept
+-- as a string inside a value ({"c": "{\"arm\": 1}"} stays as it is); the gate's sweep still flags that on the views.
 CREATE OR REPLACE FUNCTION orion_scope.strip_arm_keys(j jsonb) RETURNS jsonb
 LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $fn$
 BEGIN

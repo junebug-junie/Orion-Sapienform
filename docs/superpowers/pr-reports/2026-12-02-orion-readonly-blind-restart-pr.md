@@ -102,7 +102,27 @@ After the merge, redeploy orion-hub so the scorecard and dossiers use the new co
 services that import orion/dream/hypotheses.py.
 ```
 
+## Orion review of #4238, round 3 (thread 15d0679a1252)
+
+- Q1 (the running Hub is behind the database): true. The Hub image was built 2026-12-02 22:21Z and the views were applied at 22:28Z. Until #4238 merges and `orion-hub` is rebuilt, the running Hub reads `public.personality_evidence`, `public.attention_loop_outcome` and `public.dream_day` as postgres with no blind entry. `dig sky` from the main checkout gets a permission error instead of the "hidden" marker. Only merge and rebuild close this. No pre-restart hypothesis can be offered in the meantime: 0 hypotheses are unoffered and unexpired (the newest expired 2026-11-23).
+- Q2 (live grant before its file is on main): accepted on the record. The reverse check is the rule: it fails on every pull (`BLIND_GATE` line) until the file is on main. The two tables are granted in PR #4316.
+- Q3 (sweep coverage): fixed. The whole-table sample is now `ORDER BY random()`, so it no longer reads only the oldest rows. The line now reports `columns=117 rows_read=…`. A scheduled `--full` pass and key paths are in ticket #4334.
+- Q4 (one slow column loses everything): fixed. Each column runs in its own psql call, 6 at a time, with its own timeout. A slow column is reported as `unswept` and other findings are kept. Measured on the live DB: 27-38 s per run. The wrapper timeout is now 1500 s.
+- Q5 (one ticket per nested key): fixed. `orion_scope.strip_arm_keys(jsonb)` drops every arm-shaped key at any depth, with the gate's name rule. Both jsonb views use it. Applied live 2026-12-03 01:28Z; 0 arm keys through the view. Findings still give only the key name (ticket #4334).
+- Q6 (unreadable birth time): fixed, fail closed. Test `test_a_row_with_no_readable_birth_time_is_not_scored`. Live: 0 nulls in 425 offered rows.
+- Q7 (when the dream lane answers): not soon. Before the restart, offers ran at about 7.6 a day, which would reach 20 dream offers in about 3.5 days. But no dream cycle has made a hypothesis since 2026-11-20: 20 cycles since 11-21, 0 hypotheses, 77 pairs judged "no link". Ticket #4331. Pre-restart priors stay live in Orion's graph; retiring them is Juniper's call in #4281.
+- Full-sweep finds from round 2: `prediction_effect_estimate.details` keeps per-block arms of a finished experiment. It is allowed with a reason, and `analyze_experiment` now refuses until every design block has ended (test `test_a_running_design_is_never_analyzed`). In Orion's own turn records (`cockpit_turn_sighting`, `cognition_traces`, `grammar_events`, `harness_turn_trace`), every hit checked was escaped text: quoted source code or tool commands. In those columns only a structural key counts now.
+
 ## Review findings fixed
+
+- Finding (code review subagent, round 3): tables over 1 GB lost their recent window.
+  - Fix: the newest 300 rows by the time column plus 300 sampled rows. Evidence: test `ORDER BY ts DESC LIMIT 300`.
+- Finding (round 3): the effect-estimate allowance did not need a finished experiment.
+  - Fix: `analyze_experiment` refuses while any design block is unfinished. Evidence: `test_a_running_design_is_never_analyzed`.
+- Finding (round 3, minor): `--full` had no client timeout. Fix: 7200 s per column.
+- Finding (round 3, minor): the run time was close to the wrapper's 1000 s limit. Fix: 6 workers and 1500 s; measured 27-38 s.
+- Finding (round 3, minor): the strip function does not parse JSON kept as a string. Fix: the comment says so; the sweep still flags it.
+- Finding (round 3, minor): "(n rows)" was really a count of matches. Fix: the label now says "matches".
 
 - Round 2 code review (subagent), six findings, all fixed:
   - A failed sweep section could be credited to the next column, because the error went to stderr and the marker sat in the stdout buffer. Fix: each section now ends with `\if :ERROR` and an `@@end i ok|err` line on stdout. A section counts only on `ok`. Test: `test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones`.

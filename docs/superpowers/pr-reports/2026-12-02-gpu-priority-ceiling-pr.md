@@ -194,6 +194,7 @@ Not run. No Dockerfile, dependency or compose change. Deploy is after merge, fro
   - Finding: the route retry matched any `invalid:` refusal, because pydantic prints the whole input. Fix: it needs the field line and "Extra inputs"; `test_only_an_unknown_route_field_triggers_the_retry`.
   - Finding: the cap constant's comment was off by one. Fix: reworded (the row holds at most `deferred:4`).
   - Not changed: the single-process gate does not read the live `.env` for `WEB_CONCURRENCY` (it checks the template and compose). Low risk.
+- CI on rev 4: `test_durable_acceptance.py` gpu2 cases failed. The test's stand-in for the pool client (`services/orion-durable-runs/tests/pool_fixture.py`) rebuilt each acquire without `route`, so the judge was capped and starved, as in round 1. Fix: the stand-in passes `route` like the real client. This is now the end-to-end proof that the real gateway's route reaches the pool and keeps the judge: the 4 acceptance cases pass with an isolated Postgres, and failed without the fixture fix. Whole durable-runs suite: 1,374 passed, 3 skipped.
 
 ## Restart required
 

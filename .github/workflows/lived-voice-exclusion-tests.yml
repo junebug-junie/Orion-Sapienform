@@ -22,7 +22,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Install deps
-        run: python -m pip install pydantic pyyaml pytest
+        run: python -m pip install -r services/orion-hub/tests/requirements-reading.txt
       - name: One rendered lived set; no hand-written pinned-lived filter anywhere (AST)
         env:
           PYTHONPATH: ${{ github.workspace }}

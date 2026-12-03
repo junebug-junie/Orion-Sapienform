@@ -85,13 +85,20 @@ def _unfold(command: str) -> str:
     return (command or "").replace("\\\n", " ")
 
 
+def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
+    """A `gh api` call with a write method or a field ANYWHERE after it in the command, fail closed. Cutting the
+    tail at the first newline let `gh api /repos/o/r/issues` + newline + `  -X POST` (or `-f title=x`) pass, a call
+    the shell may still read as one (Orion, PR #4268 r3 Q1). Deciding where the call ends is the hole, so the hook
+    does not: a later `-f` of another command (`| jq -f prog`) refuses too, a false refusal the session can split."""
+    return bool(_GH_API_WRITE.search(" " + cmd[m.end(1):]))
+
+
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
         group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
-            tail = cmd[m.end(1):].split("\n", 1)[0]
-            if _GH_API_WRITE.search(" " + tail):
+            if _gh_api_writes(cmd, m):
                 return True
             continue
         if group in _GH_READ_GROUPS or verb in _GH_READ_VERBS:
@@ -120,7 +127,7 @@ def read_only_violation(command: str) -> bool:
     for m in _GH_CALL.finditer(cmd):
         group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
-            if _GH_API_WRITE.search(" " + cmd[m.end(1):].split("\n", 1)[0]):
+            if _gh_api_writes(cmd, m):
                 return True
             continue
         if group in _RO_ALWAYS or (group in _RO_GROUPS and verb in _RO_VERBS):

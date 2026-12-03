@@ -45,6 +45,10 @@ def _bash(command: str, cwd: str | None = None) -> dict:
     "gh status\ngh pr merge 5",
     "gh auth\ngh pr comment 1 --body x",
     "gh --version\ngh pr merge 5",
+    # PR #4268 r3 Q1: a gh api call's write flags on the NEXT line still count (fail closed, whole command)
+    "gh api /repos/o/r/issues\n  -X POST",
+    "gh api /repos/o/r/issues\n  -f title=x",
+    "gh api repos/o/r/issues/1/comments\r\n  --method PATCH",
 ])
 def test_github_writes_are_recognized(command):
     assert hook.is_github_write(command)
@@ -314,6 +318,14 @@ def test_read_only_flag_blocks_every_github_write(command):
     "gh search\ngh pr merge 5",
     "gh help\ngh pr comment 1 --body x",
     "gh --version\r\ngh pr merge 5",
+    # Orion, PR #4268 r3 Q1: the gh api write check cut its tail at the first newline, so a write method or a
+    # field on the next line passed. Now the whole rest of the command is scanned once a gh api call is seen.
+    "gh api /repos/o/r/issues\n  -X POST",
+    "gh api /repos/o/r/issues\n  -f title=x",
+    "gh api /repos/o/r/issues\n\n    --input body.json",
+    "gh api repos/o/r/issues/1/comments\r\n  -F body=@b.md",
+    # The accepted false refusal: a later command's -f is read as the call's field.
+    "gh api repos/o/r/pulls/1 | jq -f prog.jq",
 ])
 def test_read_only_flag_still_refuses_writes_behind_flags(command):
     _assert_read_only_refused(command)

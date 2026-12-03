@@ -80,7 +80,7 @@ Code review ran in a subagent on f410d3d0b. No material findings. It confirmed b
   - Evidence: tests/test_gh_shim.py, 92 passed on the branch and on the simulated-main clone.
 - Finding (minor, existed before this PR): `test_check_compares_with_origin_main_not_this_checkout` skipped on every pull_request run, because that checkout has no origin/main ref.
   - Fix: one shallow `git fetch --depth=1 origin +refs/heads/main:refs/remotes/origin/main` step after checkout in the session-threads job.
-  - Evidence: this PR's session-threads run should show that test passed, not skipped (UNVERIFIED until CI reports).
+  - Evidence: session-threads run 47034622909 (before the step) shows 229 passed, 2 skipped in that step; run 47034953208 (after) shows 230 passed, 1 skipped. The --check test now runs on PRs.
 - Finding (nit): the "installs" case did not check the token script copy.
   - Fix: assert app/github_app_bot.py matches scripts/github_app_bot.py.
 - Finding (nit): `_git` set HOME to the repo dir, unlike the installer.

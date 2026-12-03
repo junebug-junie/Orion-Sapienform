@@ -50,7 +50,7 @@ from orion.curiosity.self_inquiry import (
 )
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
 from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
-from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, VoiceReadout, habit_property
+from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, NO_CHOICE, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
 from orion.schemas.personality import DispositionNamingPacketV1
@@ -119,13 +119,18 @@ def self_inquiry_task_header(question: Optional[SelfQuestion]) -> str:
 
 def voice_choice_habits(readout: Optional[VoiceReadout]) -> tuple[str, ...]:
     """The habits Orion may set a choice for, the SAME tuple everywhere in one prompt (the choices
-    block, the first-call MERGE, the final MERGE). The shown habits; when none are shown because the
-    read failed, the habits Orion already has a choice for, so a failed read never resets a choice."""
+    block, the first-call MERGE, the final MERGE): the shown habits, plus any habit Orion already
+    made a real choice on, so a failed read or a habit that stopped clearing never resets a choice.
+    A habit that was never shown and never chosen is not offered (Orion on PR #4325 round 3, Q4:
+    no keep/ease/stop on a counter that has not passed its check)."""
     if readout is None:
         return ()
-    if readout.shown_habits:
-        return tuple(readout.shown_habits)
-    return tuple(n for n in readout.choices if n in HABITS_BY_NAME)
+    shown = tuple(readout.shown_habits)
+    held = tuple(
+        n for n in HABITS_BY_NAME
+        if n not in shown and readout.choices.get(n, NO_CHOICE) != NO_CHOICE
+    )
+    return shown + held
 
 
 def _early_merge_cypher(
@@ -363,7 +368,9 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
             f"  Counted: {n} long replies ({readout.all_replies_on_model} in all) on this model. "
             f"Not counted: {left.get('other_models', 0)} on other models, "
             f"{left.get('synthetic', 0)} written by the tool itself, "
-            f"{left.get('no_model', 0)} with no model recorded."
+            f"{left.get('no_model', 0)} with no model recorded, "
+            f"{int(rates.get('unmeasurable') or 0)} long replies with nothing left to measure after "
+            "code and quotes were set aside."
         )
     lines.append("")
     habits = voice_choice_habits(readout)
@@ -382,8 +389,10 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
         "characters fits.",
         '  You may cite this readout in your evidence as "voice_readout:<RUN_ID>".',
         "  Each choice is a record of what you chose, not a promise. Nothing changes how you speak "
-        "because of it; only your note's words are read back to you. A weekly count checks whether "
-        "your replies moved, and shows you the result.",
+        "because of it; only your note's words are read back to you."
+        + (" A weekly count is meant to check whether your replies moved and show you the result; "
+           "with 40 replies it can see only a large move (about 20 points), and about 1 week in 20 "
+           "can look like a move by chance." if readout.shown_habits else ""),
         "  You may keep any of these. Write what you choose.",
         "",
     ]

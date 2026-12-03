@@ -1,11 +1,9 @@
-"""Regression for a live gap (2026-07-21): FIELD_CHANNEL_ANOMALY_* was added
-to .env_example and app/settings.py (PR #1224) but never to
-docker-compose.yml's explicit `environment:` list. This service's compose
-file does not use a blanket `env_file:` include -- each var must be listed
-individually as `- KEY=${KEY:-default}` or it silently never reaches the
-container, even when present in the live .env. Confirmed live: the
-container ran fine (no crash, no error) with the feature just silently
-never turning on.
+"""This service's compose file lists env vars one by one (no blanket
+`env_file:`), so a key in .env_example that is missing from compose silently
+never reaches the container (2026-07-21 live gap with FIELD_CHANNEL_ANOMALY_*).
+
+The mood-arc anomaly scorer and the field-channel corpus writer were retired
+2026-12-02 (#4310). Their keys must stay gone from every config surface.
 """
 from __future__ import annotations
 
@@ -15,12 +13,16 @@ import yaml
 
 SERVICE_ROOT = Path(__file__).resolve().parents[1]
 
-_ANOMALY_ENV_KEYS = (
+_RETIRED_ENV_KEYS = (
     "FIELD_CHANNEL_ANOMALY_ENABLED",
     "FIELD_CHANNEL_ANOMALY_MODELS_ROOT",
     "FIELD_CHANNEL_ANOMALY_CHECK_INTERVAL_SEC",
     "FIELD_CHANNEL_ANOMALY_THRESHOLD_MULTIPLIER",
+    "FIELD_CHANNEL_ANOMALY_STARTUP_GRACE_SEC",
     "CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE",
+    "FIELD_CHANNEL_CORPUS_PATH",
+    "CORPUS_SINK_MAX_BYTES",
+    "CORPUS_SINK_ROTATED_KEEP",
 )
 
 
@@ -29,14 +31,20 @@ def _compose_environment_list() -> list[str]:
     return compose["services"]["field-digester"]["environment"]
 
 
-def test_anomaly_env_keys_are_all_passed_through_docker_compose() -> None:
-    env_list = _compose_environment_list()
-    for key in _ANOMALY_ENV_KEYS:
-        assert any(entry.startswith(f"{key}=") for entry in env_list), (
-            f"{key} is in .env_example/settings.py but missing from "
-            f"docker-compose.yml's environment: list -- it will never reach "
-            f"the container even if present in the live .env"
-        )
+def test_retired_mood_arc_keys_are_gone_everywhere() -> None:
+    surfaces = {
+        "docker-compose.yml": (SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8"),
+        ".env_example": (SERVICE_ROOT / ".env_example").read_text(encoding="utf-8"),
+        "app/settings.py": (SERVICE_ROOT / "app" / "settings.py").read_text(encoding="utf-8"),
+    }
+    for name, text in surfaces.items():
+        for key in _RETIRED_ENV_KEYS:
+            assert key not in text, f"retired key {key} is back in {name}"
+
+
+def test_retired_scorer_modules_are_gone() -> None:
+    assert not (SERVICE_ROOT / "app" / "anomaly_scorer.py").exists()
+    assert not (SERVICE_ROOT / "app" / "anomaly_bus_publish.py").exists()
 
 
 _COMPOSE_ONLY_KEYS = frozenset(
@@ -49,7 +57,7 @@ _COMPOSE_ONLY_KEYS = frozenset(
 
 
 def test_env_example_and_compose_do_not_drift_for_any_key() -> None:
-    """Broader check, not just the anomaly keys: every KEY= line in
+    """Every KEY= line in
     .env_example should have a same-named entry in docker-compose.yml's
     environment: list, since this service's compose file lists vars
     individually rather than using env_file:."""

@@ -3894,6 +3894,10 @@ class CuriosityInvestigation:
                 run_id = ref.removeprefix("worldview:LivedAnswer:")
                 break
         habits = parse_choice_refs(evidence) if is_voice_question(question_id) else {}
+        if is_voice_question(question_id):
+            from orion.personality.voice_mirror import voice_note_as_rendered
+
+            content = voice_note_as_rendered(content)
         return PreviousLivedAnswer(content=content, evidence=evidence, run_id=run_id, habits=habits)
 
     def _voice_pool(self, pool: list) -> list:

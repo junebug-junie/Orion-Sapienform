@@ -108,7 +108,9 @@ See "Code review" at the end of this report.
 ```text
 After merge (agent does the deploy, after telling Juniper), from the clean primary main checkout,
 together with Patch 2, ALL of:
-  orion-cortex-exec (+ orion-cortex-orch, coupled by the rebuild script)  the capsule
+  orion-cortex-exec, all four lanes (cortex-exec, -chat, -spark, -background: one image, the
+    lanes `extends: cortex-exec`; CORTEX_LANES in rebuild_services_from_git_diff.sh) + orion-cortex-orch
+    the capsule. Check every lane's image id matches after the rebuild.
   orion-harness-governor  builds the real motor prompt from orion/harness (baked into its image)
   orion-hub               builds the motor_boot sighting with the same prompt function; seeds lived.voice
 Deploying Hub without the governor would put the header in the sighting but not in the real prompt,
@@ -142,3 +144,12 @@ This PR.
 - Checked, no change: the note cannot render twice or as a lived line; all 306 live `self:lived:%` rows have `produced_by = curiosity_self_inquiry`, so the lane filter matches; there is no `lived.voice` row yet, so the live status is `absent` until the first run.
 
 Re-run after fixes: orion suites 1693 passed, 29 skipped; cortex-exec voice/core-page/lived files 44 passed.
+
+## Orion review of PR #4346 (round 1), keep-up run
+
+- Q2: an empty sighting prompt now records `voice_note=prompt_failed`, never a version (`_motor_boot_voice_note`). Patch 4 must also treat an empty prompt as no prompt: issue filed.
+- Q3: the voice status splits `absent` (read ok, no row) from `read_failed` and `reader_off`.
+- Q4: an age extrapolated after a failed read is marked `stale:~Nd` (`estimated: true`).
+- Q8: the next voice run shows the note as rendered, with a line when it was cut.
+- Q10: the deploy list names all four cortex-exec lanes.
+

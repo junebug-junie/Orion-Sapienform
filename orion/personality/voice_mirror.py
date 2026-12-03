@@ -52,17 +52,47 @@ VOICE_NOTE_STALE_CTX_KEY = "orion_voice_note_stale"
 
 
 def voice_note_status(ctx: Mapping[str, Any], *, enabled: bool) -> str:
-    """What this turn did with the voice note, for the trace: ``v<N>`` (rendered), ``absent`` (no
-    row), ``stale:<days>d`` (a row older than 30 days, not rendered), or ``off`` (flag off)."""
+    """What this turn did with the voice note, for the trace:
+
+    - ``v<N>``: rendered.
+    - ``absent``: the read succeeded and there is no row.
+    - ``stale:<days>d``: the newest row is older than 30 days, not rendered.
+    - ``stale:~<days>d``: as above, but the last read failed, so the age is an estimate.
+    - ``read_failed``: the last read failed and no row was ever seen.
+    - ``reader_off``: the felt-state reader is disabled, so nothing was read.
+    - ``off``: the render flag is off.
+    """
     if not enabled:
         return "off"
     page = voice_note_page_from_payload(ctx.get(VOICE_NOTE_CTX_KEY))
     if page is not None:
         return f"v{page.version}"
-    stale = ctx.get(VOICE_NOTE_STALE_CTX_KEY)
-    if isinstance(stale, Mapping) and stale.get("age_days") is not None:
-        return f"stale:{stale.get('age_days')}d"
+    marker = ctx.get(VOICE_NOTE_STALE_CTX_KEY)
+    if isinstance(marker, Mapping):
+        if marker.get("reader_off"):
+            return "reader_off"
+        if marker.get("age_days") is not None:
+            tilde = "~" if marker.get("estimated") else ""
+            return f"stale:{tilde}{marker.get('age_days')}d"
+        if marker.get("read_failed"):
+            return "read_failed"
     return "absent"
+
+
+def voice_note_as_rendered(content: str) -> str:
+    """Orion's voice note as the chat prompt carries it, for the next self-inquiry run, so Orion
+    revises the text they have been living with (Orion's review of PR #4346, Q8). When the render
+    cut it, a line says so and gives the full length; nothing is cut silently."""
+    from orion.text_fit import fit_to_budget
+
+    whole = " ".join(str(content or "").split())
+    shown = fit_to_budget(whole, VOICE_NOTE_RENDER_CHARS)
+    if shown == whole:
+        return whole
+    return (
+        f"{shown}\n(This is what your chat prompt carries. Your note was {len(whole)} characters; "
+        f"the prompt cuts it at {VOICE_NOTE_RENDER_CHARS}.)"
+    )
 
 
 def voice_note_header(version: int, written_at: Optional[str]) -> str:
@@ -317,6 +347,7 @@ __all__ = [
     "VOICE_NOTE_RENDER_CHARS",
     "VOICE_NOTE_STALE_CTX_KEY",
     "voice_note_status",
+    "voice_note_as_rendered",
     "voice_note_header",
     "voice_note_page_from_payload",
     "ReplyRow",

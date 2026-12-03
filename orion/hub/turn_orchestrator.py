@@ -68,12 +68,21 @@ DEFAULT_UNIFIED_TURN_FCC_MODEL_LABEL = "MODEL_SONNET"
 
 
 def _voice_note_status(thought: Any) -> str | None:
-    """The capsule's voice-note status (v<N> | absent | stale:<days>d | off), or None."""
+    """The capsule's voice-note status (orion.personality.voice_mirror.voice_note_status), or None."""
     capsule = getattr(thought, "grounding_capsule", None)
     provenance = getattr(capsule, "provenance", None)
     if isinstance(provenance, dict) and provenance.get("voice_note"):
         return str(provenance["voice_note"])
     return None
+
+
+def _motor_boot_voice_note(thought: Any, prompt: str) -> str | None:
+    """The voice_note recorded on the motor_boot sighting. ``prompt_failed`` when the sighting has no
+    prompt, so a turn is never credited with a note version over an empty prompt."""
+    status = _voice_note_status(thought)
+    if status is not None and not (prompt or "").strip():
+        return "prompt_failed"
+    return status
 
 
 def _resolve_fcc_model_label(payload: dict[str, Any], mode_tag: str) -> str:
@@ -1860,6 +1869,9 @@ async def _execute_unified_turn_body(
             exc_info=True,
         )
         motor_boot_prompt = ""
+    # A sighting with no prompt says so in voice_note too, so a turn is never recorded as carrying a
+    # note version over an empty prompt (Orion's review of PR #4346, Q2).
+    motor_boot_voice_note = _motor_boot_voice_note(thought, motor_boot_prompt)
     await _deliver_cockpit_frames(
         [
             emit_progress_hop(
@@ -1875,7 +1887,7 @@ async def _execute_unified_turn_body(
                 prompt=motor_boot_prompt,
                 producer="orion-hub",
                 assembled_by="hub_pre_dispatch",
-                voice_note=_voice_note_status(thought),
+                voice_note=motor_boot_voice_note,
             ),
         ],
         bus=bus,

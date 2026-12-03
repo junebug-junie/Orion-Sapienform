@@ -4,7 +4,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from orion.hub.cockpit_emit import emit_motor_boot_hop
-from orion.hub.turn_orchestrator import _voice_note_status
+from orion.hub.turn_orchestrator import _motor_boot_voice_note, _voice_note_status
 
 
 def test_motor_boot_records_the_voice_note_status() -> None:
@@ -25,3 +25,11 @@ def test_status_comes_from_the_thought_capsule() -> None:
     assert _voice_note_status(thought) == "stale:31.0d"
     assert _voice_note_status(SimpleNamespace(grounding_capsule=None)) is None
     assert _voice_note_status(SimpleNamespace(grounding_capsule=SimpleNamespace(provenance={}))) is None
+
+
+def test_an_empty_sighting_prompt_is_never_credited_with_a_note_version() -> None:
+    """Orion's review of PR #4346, Q2: the sighting build failed, so the prompt is empty."""
+    thought = SimpleNamespace(grounding_capsule=SimpleNamespace(provenance={"voice_note": "v11"}))
+    assert _motor_boot_voice_note(thought, "") == "prompt_failed"
+    assert _motor_boot_voice_note(thought, "WHO YOU ARE ...") == "v11"
+    assert _motor_boot_voice_note(SimpleNamespace(grounding_capsule=None), "") is None

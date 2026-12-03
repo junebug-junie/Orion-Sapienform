@@ -286,6 +286,9 @@ class SubstrateFeltStateReader:
         self._cache: dict[str, tuple[Any, float]] = {}
         # ctx_key -> (row age in seconds when seen, monotonic time seen), for lanes with stale_ctx_key.
         self._stale: dict[str, tuple[float, float]] = {}
+        # ctx_keys (lanes with stale_ctx_key) whose last read raised. Cleared by the next read that
+        # succeeds. While set, the marker says read_failed, and any stale age is an estimate.
+        self._read_failed: set[str] = set()
         self._lived_read_failed_at: float | None = None
 
     def _fetch_lived_answers(self) -> list[dict[str, Any]] | None:
@@ -392,11 +395,25 @@ class SubstrateFeltStateReader:
         return (row.get("payload"), row.get("ts"))
 
     def _mark_stale(self, ctx: dict, lane: LaneSpec) -> None:
+        """Write the lane's marker. Three shapes (Orion's review of PR #4346, Q3 and Q4):
+        ``{"age_days": N}`` the newest row is older than max_age (age as seen at the last good read
+        plus time since); ``{"age_days": N, "estimated": True, "read_failed": True}`` the last read
+        failed after a stale row was seen, so N is extrapolated, not read; ``{"read_failed": True}``
+        the last read failed and no row was ever seen. Nothing is written after a clean miss."""
+        if not lane.stale_ctx_key:
+            return
+        failed = lane.ctx_key in self._read_failed
         seen = self._stale.get(lane.ctx_key)
-        if not lane.stale_ctx_key or seen is None:
+        if seen is None:
+            if failed:
+                ctx[lane.stale_ctx_key] = {"read_failed": True}
             return
         age, at = seen
-        ctx[lane.stale_ctx_key] = {"age_days": round((age + time.monotonic() - at) / 86400, 1)}
+        marker: dict[str, Any] = {"age_days": round((age + time.monotonic() - at) / 86400, 1)}
+        if failed:
+            marker["estimated"] = True
+            marker["read_failed"] = True
+        ctx[lane.stale_ctx_key] = marker
 
     def _remember_miss(self, lane: LaneSpec) -> None:
         """Negative cache, ONLY for lanes that declare their own `cache_ttl_sec`.
@@ -418,6 +435,11 @@ class SubstrateFeltStateReader:
         The subset form exists for callers on the quick lane, which must not
         pay eight blocking SELECTs for one key (review finding on PR #2169)."""
         if not self._enabled:
+            # A lane that reports its own staleness also reports that the reader is off, so a
+            # disabled reader never reads as "no note" (Orion's review of PR #4346, Q3).
+            for lane in _LANES:
+                if lane.stale_ctx_key and (lanes is None or lane.ctx_key in lanes):
+                    ctx.setdefault(lane.stale_ctx_key, {"reader_off": True})
             return
         if lanes is None or LIVED_ANSWERS_CTX_KEY in lanes:
             try:
@@ -446,6 +468,7 @@ class SubstrateFeltStateReader:
                 # The remembered stale age is cleared only after a read SUCCEEDS: a failed read
                 # (the except below) keeps it, so "could not read" never shows as "no note".
                 result = self._fetch_lane(lane)
+                self._read_failed.discard(lane.ctx_key)
                 if result is None:
                     self._stale.pop(lane.ctx_key, None)
                     self._remember_miss(lane)
@@ -469,6 +492,8 @@ class SubstrateFeltStateReader:
                 self._cache[lane.ctx_key] = (payload, time.monotonic())
             except Exception:
                 logger.debug("felt-state lane hydrate failed: %s", lane.ctx_key, exc_info=True)
+                if lane.stale_ctx_key:
+                    self._read_failed.add(lane.ctx_key)
                 self._mark_stale(ctx, lane)
                 # A failing query is a miss too: without this an unreachable DB
                 # is re-tried on every turn for lanes that opted into the TTL.

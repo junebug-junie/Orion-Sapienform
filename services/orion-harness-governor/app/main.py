@@ -17,6 +17,7 @@ from orion.harness.fcc_warm_pool import WarmPoolConfig, get_warm_pool, start_war
 from .bus_listener import run_bus_worker
 from .cancel_listener import run_cancel_worker
 from .claude_tools_listener import run_claude_tools_worker
+from .sandbox_sync_loop import run_sandbox_sync_loop
 from .settings import settings
 
 logging.basicConfig(
@@ -155,6 +156,9 @@ async def lifespan(app: FastAPI):
     app.state.fcc_warm_pool_task = None
     if settings.harness_fcc_chat_warm_pool_enabled and settings.orion_harness_governor_enabled:
         app.state.fcc_warm_pool_task = asyncio.create_task(start_fcc_warm_pool())
+    # Sandbox git sync (issue #4358): here, not in the Hub. Skips itself while a turn holds the lock.
+    app.state.sandbox_sync_stop_event = asyncio.Event()
+    app.state.sandbox_sync_task = asyncio.create_task(run_sandbox_sync_loop(app.state.sandbox_sync_stop_event))
     app.state.heartbeat_chassis = build_heartbeat_chassis()
     try:
         await app.state.heartbeat_chassis.start_background()
@@ -167,6 +171,12 @@ async def lifespan(app: FastAPI):
         logger.warning("system_health_heartbeat_start_failed error=%s", exc)
         app.state.heartbeat_chassis = None
     yield
+    app.state.sandbox_sync_stop_event.set()
+    sync_task = getattr(app.state, "sandbox_sync_task", None)
+    if sync_task is not None and not sync_task.done():
+        sync_task.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await sync_task
     app.state.bus_stop_event.set()
     # Let the lanes drain (each worker cancels its own leftovers after its budget). The slack
     # covers the loop noticing the stop flag and the final cancel.
@@ -239,6 +249,14 @@ def _warm_pool_status() -> dict | None:
     if fcc_warm_pool.LAST_START_ERROR:
         return {"running": False, "start_error": fcc_warm_pool.LAST_START_ERROR}
     return None
+
+
+@app.get("/sandbox-sync")
+async def sandbox_sync_status() -> JSONResponse:
+    """Last sandbox sync attempt and last success (orion/fcc/sandbox_sync.py), run by this service."""
+    from orion.fcc.sandbox_sync import last_sync_state
+
+    return JSONResponse(last_sync_state())
 
 
 @app.get("/health")

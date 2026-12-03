@@ -11,21 +11,31 @@ services:
     restart: unless-stopped
     env_file:
       - .env
-    # No published port: reachable only on app-net, and only from the callers named below.
+    # No published port: reachable only on orion-door-net, and only from the callers named below.
     volumes:
       # The real socket. This container is the one place Orion's turns cannot exec into
       # (the door refuses exec into any container that mounts the socket, itself included).
       - ${DOCKER_SOCK_PATH:-/var/run/docker.sock}:/var/run/docker.sock
       # The record Orion cannot erase: append-only JSONL on the host, one file per day.
       - ${DOCKER_DOOR_RECORD_HOST_DIR:-/mnt/storage-warm/orion-record}:/record
+    # The one capability the door needs: setting the kernel append-only flag (chattr +a) on
+    # each day's record file, so not even root elsewhere can truncate or delete it. Nothing else.
+    cap_add:
+      - LINUX_IMMUTABLE
     environment:
       DOCKER_DOOR_ALLOWED_CALLERS: ${DOCKER_DOOR_ALLOWED_CALLERS:-${PROJECT}-harness-governor}
       DOCKER_DOOR_PORT: ${DOCKER_DOOR_PORT:-2375}
       DOCKER_DOOR_SOCKET: /var/run/docker.sock
       DOCKER_DOOR_RECORD_DIR: /record
+      # No exec (and no copy-out) into these containers, whatever else they look like.
+      # sql-db trusts local logins: an exec there is the Postgres superuser with no password.
+      DOCKER_DOOR_NO_EXEC: ${DOCKER_DOOR_NO_EXEC:-orion-athena-sql-db}
+    # Own network (issue #3980): only the door and the governor. The caller check stays as a
+    # second fence. Deploy order: the door first (it creates the network), then the governor.
     networks:
-      - app-net
+      - orion-door-net
 
 networks:
-  app-net:
-    external: true
+  orion-door-net:
+    name: orion-door-net
+    external: false

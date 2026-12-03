@@ -10,9 +10,11 @@
 #
 # How: runs the existing sync (orion/fcc/sandbox_sync.py: rescue dirty work,
 # then reset to origin/main, under the cross-container turn lock) inside the
-# running Hub container -- the same code and the same root user the
-# connect-time sync uses. The host user cannot do it: most sandbox files are
-# root-owned (written by turns in the containers).
+# running harness governor -- the same code and the same root user its periodic
+# sync uses (services/orion-harness-governor/app/sandbox_sync_loop.py). Never in
+# the Hub (issue #4358): Orion can write the sandbox's .git/config, and git in
+# the Hub would run it next to the Hub's socket. The host user cannot do it
+# either: most sandbox files are root-owned (written by turns in the containers).
 #
 # Called by scripts/rebuild_services_from_git_diff.sh at the end of a
 # successful run. Prints ONE line on stdout and always exits 0:
@@ -94,16 +96,16 @@ fi
 if ! command -v docker >/dev/null 2>&1; then
     verdict "skipped reason=no_docker"
 fi
-# The hub stack by compose labels, not by container name: the name carries
-# ${PROJECT}, which differs per host. No running hub = no sandbox here (circe).
-hub=$(docker ps --filter label=com.docker.compose.project=orion-hub \
-    --filter label=com.docker.compose.service=hub-app --format '{{.Names}}' 2>/dev/null | head -n 1)
-if [ -z "$hub" ]; then
-    verdict "skipped reason=hub_not_running"
+# The governor stack by compose labels, not by container name: the name carries
+# ${PROJECT}, which differs per host. No running governor = no sandbox here (circe).
+gov=$(docker ps --filter label=com.docker.compose.project=orion-harness-governor \
+    --filter label=com.docker.compose.service=harness-governor --format '{{.Names}}' 2>/dev/null | head -n 1)
+if [ -z "$gov" ]; then
+    verdict "skipped reason=governor_not_running"
 fi
 
 if [ "$DRY_RUN" = "1" ]; then
-    verdict "skipped reason=dry_run would_run=docker_exec_${hub}_python3_-m_orion.fcc.sandbox_sync"
+    verdict "skipped reason=dry_run would_run=docker_exec_${gov}_python3_-m_orion.fcc.sandbox_sync"
 fi
 
 # Bounds how long this caller waits. A killed docker client does not stop the
@@ -114,11 +116,11 @@ if command -v timeout >/dev/null 2>&1; then
     TIMEOUT="timeout $((WAIT_S + 300))"
 fi
 # shellcheck disable=SC2086
-out=$($TIMEOUT docker exec "$hub" python3 -m orion.fcc.sandbox_sync --wait-s "$WAIT_S" </dev/null)
+out=$($TIMEOUT docker exec "$gov" python3 -m orion.fcc.sandbox_sync --wait-s "$WAIT_S" </dev/null)
 rc=$?
 result=$(printf '%s\n' "$out" | awk 'NF' | tail -n 1)
 if [ "$rc" -eq 124 ]; then
-    verdict "failed reason=timeout rc=124 container=$hub"
+    verdict "failed reason=timeout rc=124 container=$gov"
 fi
 case "$result" in
     *result=skipped_turn_in_flight_external*)
@@ -131,4 +133,4 @@ elif [ -n "$result" ]; then
     verdict "failed reason=sync_declined rc=$rc $result"
 fi
 # An image built before the CLI existed runs the module and prints nothing.
-verdict "failed reason=no_verdict rc=$rc container=$hub"
+verdict "failed reason=no_verdict rc=$rc container=$gov"

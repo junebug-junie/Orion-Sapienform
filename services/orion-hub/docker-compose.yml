@@ -75,14 +75,12 @@ services:
       # leaks host-global MCP servers into Orion's subprocess. The agent-claude
       # subprocess reads HUB_AGENT_CLAUDE_CONFIG_DIR's own .claude.json anyway.
       # Orion's disposable FCC sandbox checkout (see orion/fcc/sandbox_sync.py). A
-      # standalone git clone, not a worktree -- no shared .git object store with the
-      # primary checkout at /mnt/scripts/Orion-Sapienform. Mounted rw so Orion can
-      # commit/push from inside it; the only path back to the real repo is git push
-      # to a non-main branch, gated by GitHub branch protection (PR + review required,
-      # force-push disabled). Mounted at the same absolute host path for the same
-      # reason as the /mnt/scripts/Orion-Sapienform :ro mount above (network_mode:
-      # host means no path translation needed).
-      - ${HUB_ORION_FCC_SANDBOX_HOST:-/mnt/orion-fcc}:/mnt/orion-fcc
+      # standalone git clone, not a worktree. READ-ONLY here (issue #4358, spec 2026-12-03
+      # A1): Orion writes this folder from the harness governor, including .git/config, so
+      # the Hub (real socket, host network) must never run git in it or write to it. The
+      # governor runs the sync now. Mounted at the same absolute host path as before
+      # (network_mode: host means no path translation needed).
+      - ${HUB_ORION_FCC_SANDBOX_HOST:-/mnt/orion-fcc}:/mnt/orion-fcc:ro
       # Content-addressed store for images Juniper attaches to a chat turn.
       # Bind-mounted at the same absolute path inside and out (network_mode: host,
       # so no path translation) and rw because the Hub writes uploads here. Without

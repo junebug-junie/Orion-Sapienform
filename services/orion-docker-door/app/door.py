@@ -63,6 +63,12 @@ REFUSE_HOST = "Orion's Docker door: exec into a container that leads back to the
 REFUSE_COPY = "Orion's Docker door: copying files out of a container that leads back to the host is off."
 REFUSE_CALLER = "Orion's Docker door: this caller is not allowed."
 REFUSE_RECORD = "Orion's Docker door: could not write the record, so nothing passes."
+REFUSE_NO_EXEC = ("Orion's Docker door: exec into this container is off (DOCKER_DOOR_NO_EXEC). "
+                  "Read Postgres over TCP as orion_readonly instead (dig does).")
+# Linux inode flag ioctls (linux/fs.h). The kernel reads and writes an int through the pointer.
+FS_IOC_GETFLAGS = 0x80086601
+FS_IOC_SETFLAGS = 0x40086602
+FS_APPEND_FL = 0x00000020
 
 _METHOD = re.compile(r"^[A-Z]{1,16}$")
 _TOKEN = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
@@ -267,20 +273,61 @@ def refusal(message: str, status: str = "403 Forbidden") -> bytes:
             + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
 
 
-class Record:
-    """Append-only JSONL, one file per UTC day. A line is written and flushed per request."""
+def set_append_only(fd: int) -> bool:
+    """Set the kernel append-only flag (``chattr +a``) on an open file. True when it is set.
 
-    def __init__(self, folder: Path, prefix: str = "docker") -> None:
-        self.folder, self.prefix = folder, prefix
+    Needs CAP_LINUX_IMMUTABLE (the door's compose adds only that capability). With the flag set
+    the file can be appended to, but not truncated, rewritten, renamed or deleted, even by root,
+    until a process with that capability clears it. The governor mounts the folder read-only and
+    has no such capability.
+    """
+    import fcntl
+    import struct
+
+    try:
+        flags = struct.unpack("i", fcntl.ioctl(fd, FS_IOC_GETFLAGS, struct.pack("i", 0)))[0]
+        if flags & FS_APPEND_FL:
+            return True
+        fcntl.ioctl(fd, FS_IOC_SETFLAGS, struct.pack("i", flags | FS_APPEND_FL))
+        return True
+    except OSError as exc:
+        logger.error("DOCKER_DOOR append_only_failed error=%r (record stays writable by root)", exc)
+        return False
+
+
+class Record:
+    """Append-only JSONL, one file per UTC day. A line is written and flushed per request.
+
+    Each day's file gets the kernel append-only flag the first time this process writes it
+    (``set_append_only``); ``seal_existing`` does the same for older days at start.
+    """
+
+    def __init__(self, folder: Path, prefix: str = "docker",
+                 seal: Callable[[int], bool] = set_append_only) -> None:
+        self.folder, self.prefix, self.seal = folder, prefix, seal
         self.folder.mkdir(parents=True, exist_ok=True)
+        self._sealed: set[str] = set()
 
     def path_for(self, when: datetime) -> Path:
         return self.folder / f"{self.prefix}-{when:%Y-%m-%d}.jsonl"
 
+    def seal_existing(self) -> int:
+        """Set the append-only flag on every day file already in the folder. Returns how many."""
+        done = 0
+        for path in sorted(self.folder.glob(f"{self.prefix}-*.jsonl")):
+            with path.open("a", encoding="utf-8") as fh:
+                if self.seal(fh.fileno()):
+                    self._sealed.add(path.name)
+                    done += 1
+        return done
+
     def write(self, entry: dict[str, Any]) -> None:
         now = datetime.now(timezone.utc)
         line = json.dumps({"ts": now.isoformat(), **entry}, sort_keys=True) + "\n"
-        with self.path_for(now).open("a", encoding="utf-8") as fh:
+        path = self.path_for(now)
+        with path.open("a", encoding="utf-8") as fh:
+            if path.name not in self._sealed and self.seal(fh.fileno()):
+                self._sealed.add(path.name)
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())
@@ -341,6 +388,10 @@ class Door:
     socket_path: str
     record: Record
     allowed_callers: tuple[str, ...]  # DNS names; empty = any caller (tests only)
+    # Container names no exec (and no copy-out) may enter, whatever host_reach says.
+    # DOCKER_DOOR_NO_EXEC; orion-athena-sql-db trusts local logins, so an exec there is the
+    # Postgres superuser with no password (spec 2026-12-03, A1).
+    no_exec: tuple[str, ...] = ()
     _caller_ips: set[str] = field(default_factory=set)
     _caller_ips_at: float = 0.0
     get_json: Callable[[str, str], Awaitable[Optional[dict[str, Any]]]] = docker_get_json
@@ -415,6 +466,8 @@ class Door:
             return True, "look", {}
         if route.kind == "copy_out":
             name, why = await self.target_reach(route.ref)
+            if why is None and self._no_exec(name):
+                why = "no_exec"
             return (why is None), (why or "copy_out"), {"container": name}
         if route.kind == "exec_create":
             spec = _exec_spec(body) if has_length else None
@@ -425,6 +478,8 @@ class Door:
                 return False, "exec_privileged", extra
             name, why = await self.target_reach(route.ref)
             extra["container"] = name
+            if why is None and self._no_exec(name):
+                why = "no_exec"
             return (why is None), (why or "exec"), extra
         if route.kind == "exec_run":
             if not _REF.match(route.ref):
@@ -438,8 +493,13 @@ class Door:
             if not container:
                 return False, "exec_inspect_failed", {}
             name, why = await self.target_reach(container)
+            if why is None and self._no_exec(name):
+                why = "no_exec"
             return (why is None), (why or "exec"), {"container": name}
         return False, "change", {}
+
+    def _no_exec(self, name: str) -> bool:
+        return name.lstrip("/") in self.no_exec
 
     async def _write_record(self, entry: dict[str, Any]) -> bool:
         try:
@@ -515,6 +575,8 @@ class Door:
                 message = f"Orion's Docker door: could not check the target ({reason})."
             elif reason == "exec_privileged":
                 message = "Orion's Docker door: a privileged exec is off."
+            elif reason == "no_exec":
+                message = REFUSE_NO_EXEC
             await self._refuse(client_w, entry, message)
             return
         if not await self._write_record({**entry, "decision": "allow"}):
@@ -578,15 +640,22 @@ async def serve(door: Door, host: str, port: int) -> None:
         await server.serve_forever()
 
 
+def parse_names(raw: str) -> tuple[str, ...]:
+    return tuple(c.strip().lstrip("/") for c in raw.split(",") if c.strip())
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     callers = tuple(c.strip() for c in os.environ.get("DOCKER_DOOR_ALLOWED_CALLERS", "").split(",") if c.strip())
     if not callers:
         raise SystemExit("DOCKER_DOOR_ALLOWED_CALLERS is empty: refusing to serve every container on the network")
+    record = Record(Path(os.environ.get("DOCKER_DOOR_RECORD_DIR", "/record")))
+    logger.info("DOCKER_DOOR sealed_existing files=%d", record.seal_existing())
     door = Door(
         socket_path=os.environ.get("DOCKER_DOOR_SOCKET", "/var/run/docker.sock"),
-        record=Record(Path(os.environ.get("DOCKER_DOOR_RECORD_DIR", "/record"))),
+        record=record,
         allowed_callers=callers,
+        no_exec=parse_names(os.environ.get("DOCKER_DOOR_NO_EXEC", "")),
     )
     asyncio.run(serve(door, "0.0.0.0", int(os.environ.get("DOCKER_DOOR_PORT", "2375"))))
 

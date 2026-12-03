@@ -45,7 +45,6 @@ from orion.fcc.context_budget import (
 
 from orion.harness.cut_short import FCC_CONTEXT_CEILING_ERROR_CODE, LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE
 from orion.harness.structured_output import is_structured_output
-from orion.harness.docker_door_canary import door_docker_host
 
 logger = logging.getLogger("orion.harness.fcc_motor")
 
@@ -744,12 +743,11 @@ def _maybe_render_mcp_config(
     reading_binding=None,
     reading_only=False,
     warm_binding_files: Optional[Tuple[Path, Path]] = None,
-    github_read_only: bool = False,
 ) -> Optional[Path]:
     """``warm_binding_files`` = (reading, introspect) files a warm slot rewrites per
     turn; the reading/introspect servers then follow whichever turn is bound.
-    ``github_read_only`` (session round-up turns): the GitHub MCP server runs read-only whatever
-    ~/.fcc/.env says, so no GitHub write goes around the Bash hook."""
+    No GitHub MCP server any more (spec 2026-12-03, A1); read-only gh is ``gh_read_only`` in the
+    subprocess env."""
     from orion.fcc.mcp_config import render_mcp_config
     from orion.introspect.binding import introspect_binding_for_turn, introspect_enabled, outward_tools_attached
 
@@ -758,8 +756,6 @@ def _maybe_render_mcp_config(
     if not _env_truthy("HARNESS_FCC_MCP_ENABLED"):
         return None
     env = load_fcc_env(expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env")))
-    if github_read_only:
-        env = {**env, "GITHUB_READ_ONLY": "1"}
     include_aitown = _env_truthy("HARNESS_AITOWN_ENABLED")
     include_context_mode = _env_truthy("HARNESS_FCC_CONTEXT_MODE_ENABLED")
     if _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
@@ -855,7 +851,6 @@ def _build_subprocess_env(
     gpu_lease: dict | None = None,
     chat_reply: bool = False,
     correlation_id: Optional[str] = None,
-    docker_host: Optional[str] = None,
     gh_read_only: bool = False,
 ) -> Dict[str, str]:
     env = os.environ.copy()
@@ -998,11 +993,8 @@ def _build_subprocess_env(
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     else:
         env.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None)
-    # Docker-door canary (orion/harness/docker_door_canary.py): inside a scheduled window the
-    # caller passes the door URL (probed off the event loop), and this turn's docker CLI talks to
-    # the door instead of the socket. Warm slots get it per turn through their env file instead.
-    if docker_host:
-        env["DOCKER_HOST"] = docker_host
+    # DOCKER_HOST is not set per turn: the governor container's own env points every docker
+    # call at Orion's Docker door, and the container has no socket (spec 2026-12-03, A1).
     return env
 
 
@@ -1338,7 +1330,6 @@ async def run_fcc_turn(
                             n_ctx=lane_n_ctx, fcc_server_url=fcc_server_url, auth_token=auth_token,
                             fcc_env=None if reading_only else env, turn_budget_sec=float(timeout_sec),
                             turn_deadline_epoch=deadline_epoch, turn_step_stall_sec=stall_timeout_sec,
-                            docker_host=await door_docker_host(correlation_id=correlation_id),
                             gh_read_only=gh_read_only,
                         )
                     except Exception:  # noqa: BLE001 -- never lose the held final
@@ -1369,7 +1360,6 @@ async def run_fcc_turn(
             correlation_id=correlation_id,
             **({"reading_binding": reading_binding, "reading_only": reading_only}
                if reading_binding is not None or reading_only else {}),
-            **({"github_read_only": True} if gh_read_only else {}),
         )
     except McpPreflightError as exc:
         yield {"type": "error", "error": str(exc), "error_code": exc.error_code}
@@ -1427,7 +1417,6 @@ async def run_fcc_turn(
         turn_budget_sec=float(timeout_sec),
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
-        docker_host=await door_docker_host(correlation_id=correlation_id),
         gh_read_only=gh_read_only,
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
@@ -1556,7 +1545,6 @@ async def _resume_held_final(
             resume_mcp = _maybe_render_mcp_config(
                 correlation_id=correlation_id,
                 **({"reading_binding": reading_binding} if reading_binding is not None else {}),
-                **({"github_read_only": True} if gh_read_only else {}),
             )
     except Exception:  # noqa: BLE001 -- McpPreflightError included: keep the original answer
         logger.warning("fcc_resume_mcp_failed corr=%s reason=%s", correlation_id, reason, exc_info=True)

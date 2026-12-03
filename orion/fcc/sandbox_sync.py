@@ -93,7 +93,9 @@ def _configure_push_auth(workspace: Path) -> None:
     and no HTTPS credential available).
     """
     _scrub_stale_push_credentials(workspace)
-    token = _load_fcc_env_value("GITHUB_PAT")
+    # Env first: the governor gets Orion's token as ORION_GITHUB_TOKEN and no longer copies it into
+    # ~/.fcc/.env (that folder is read-only there since 2026-12-03, spec A1).
+    token = (os.environ.get("ORION_GITHUB_TOKEN") or "").strip() or _load_fcc_env_value("GITHUB_PAT")
     if not token:
         logger.warning("fcc_sandbox_push_auth_skipped_no_token (fetch works anonymously; push will fail)")
         return

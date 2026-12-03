@@ -12,7 +12,7 @@ import re
 
 import pytest
 
-from orion.fcc import github_repo_context, mcp_names
+from orion.fcc import mcp_names
 from orion.fcc.mcp_config import _TEMPLATE_PATH
 from orion.fcc.self_index_brief import context_mode_brief_lines, gitnexus_brief_lines
 from orion.introspect.brief import introspect_brief_lines
@@ -23,7 +23,6 @@ from orion.world_pulse_read.tools import reading_brief_lines
 _FULL_NAME = re.compile(r"mcp__([A-Za-z0-9_\-]+?)__([A-Za-z0-9_]+)")
 
 # Third-party servers: names confirmed in live harness transcripts 2026-10-10.
-_GITHUB_TOOLS = {"list_pull_requests", "get_pull_request", "search_pull_requests"}
 _GITNEXUS_TOOLS = {"query", "context", "impact", "trace"}
 _CTX_TOOLS = {"ctx_execute", "ctx_batch_execute", "ctx_search"}
 _READING_TOOLS = {"recommend_reading", "reading_status"}
@@ -38,7 +37,6 @@ def _binding() -> IntrospectToolBindingV1:
 def _known_tools() -> dict[str, set[str]]:
     introspect = {spec.name for spec in IntrospectTools(None, _binding()).tool_specs()}
     return {
-        mcp_names.GITHUB: _GITHUB_TOOLS,
         mcp_names.GITNEXUS: _GITNEXUS_TOOLS,
         mcp_names.CONTEXT_MODE: _CTX_TOOLS,
         mcp_names.CONTEXT_MODE_PLUGIN: _CTX_TOOLS,
@@ -48,13 +46,9 @@ def _known_tools() -> dict[str, set[str]]:
 
 
 def _all_brief_text(monkeypatch, *, hooks: bool) -> str:
-    monkeypatch.setattr(
-        github_repo_context, "resolve_github_repo_coordinate", lambda workspace=None: ("o", "r"),
-    )
     monkeypatch.setenv("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED", "true" if hooks else "")
     lines = (
-        github_repo_context.github_mcp_brief_lines()
-        + gitnexus_brief_lines()
+        gitnexus_brief_lines()
         + context_mode_brief_lines()
         + reading_brief_lines()
         + introspect_brief_lines(_binding())
@@ -76,7 +70,7 @@ def test_every_full_name_in_briefs_resolves_to_a_real_tool(monkeypatch, hooks):
 @pytest.mark.parametrize("hooks", [False, True])
 def test_no_tool_is_named_bare(monkeypatch, hooks):
     text = _all_brief_text(monkeypatch, hooks=hooks)
-    bare_candidates = set().union(_GITHUB_TOOLS, _CTX_TOOLS, _READING_TOOLS, {"reading_results"})
+    bare_candidates = set().union(_CTX_TOOLS, _READING_TOOLS, {"reading_results"})
     for tool in bare_candidates:
         bare = re.findall(rf"(?<!__)\b{tool}\b", text)
         assert not bare, f"{tool} named without its mcp__<server>__ prefix"
@@ -98,4 +92,5 @@ def test_context_mode_brief_follows_the_active_server(monkeypatch):
 
 def test_template_server_keys_match_names_module():
     template = json.loads(_TEMPLATE_PATH.read_text(encoding="utf-8"))
-    assert set(template["mcpServers"]) == {mcp_names.GITHUB, mcp_names.FIRECRAWL}
+    # No GitHub server since 2026-12-03 (safe-sandbox spec A1): it ran `docker run` per turn.
+    assert set(template["mcpServers"]) == {mcp_names.FIRECRAWL}

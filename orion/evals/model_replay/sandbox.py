@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import html
+import os
 import re
 import shlex
 import subprocess
@@ -127,13 +128,50 @@ class DockerReadLane(Protocol):
     def run(self, argv: list[str]) -> tuple[str, int]: ...
 
 
+READ_ONLY_PGOPTIONS = "-c default_transaction_read_only=on"
+# The governor's read-only Postgres DSN (role orion_readonly, over TCP). Set in Orion's container;
+# unset on the host, where evals keep `docker exec` (they do not pass the Docker door).
+READ_ONLY_DSN_ENV = "ORION_MESH_EDGE_PG_DSN"
+
+
+def dsn_env(dsn: str) -> dict[str, str]:
+    """libpq env vars for a postgresql:// DSN, so the password never sits on argv."""
+    from urllib.parse import unquote, urlparse
+
+    u = urlparse(dsn)
+    if u.scheme not in ("postgresql", "postgres") or not u.hostname:
+        raise ValueError(f"{READ_ONLY_DSN_ENV} is not a postgresql:// URL with a host")
+    out = {"PGHOST": u.hostname, "PGPORT": str(u.port or 5432),
+           "PGDATABASE": unquote(u.path.lstrip("/")) or "conjourney"}
+    if u.username:
+        out["PGUSER"] = unquote(u.username)
+    if u.password:
+        out["PGPASSWORD"] = unquote(u.password)
+    return out
+
+
 class ReadOnlyPsql:
-    """psql as orion_readonly in the DB container, READ ONLY transaction, no secrets on argv
-    (local socket; same trust the extraction script relies on)."""
+    """psql as orion_readonly, READ ONLY transaction, no secrets on argv.
+
+    In Orion's container (``ORION_MESH_EDGE_PG_DSN`` set): over TCP with that DSN. The Docker
+    door refuses every exec into sql-db (spec 2026-12-03, A1), because sql-db trusts local logins:
+    an exec there could be the superuser. On the host (no DSN): ``docker exec`` into the DB
+    container, as before. ``psql_meta_refusal`` guards both paths.
+    """
 
     def __init__(self, container: str = "orion-athena-sql-db", role: str = "orion_readonly",
-                 db: str = "conjourney", timeout_sec: float = 120.0) -> None:
+                 db: str = "conjourney", timeout_sec: float = 120.0, dsn: Optional[str] = None) -> None:
         self.container, self.role, self.db, self.timeout_sec = container, role, db, timeout_sec
+        self.dsn = os.environ.get(READ_ONLY_DSN_ENV, "").strip() if dsn is None else dsn.strip()
+
+    def argv_env(self, allowed: list[str]) -> tuple[list[str], Optional[dict[str, str]]]:
+        """(argv, env or None to inherit). TCP when a DSN is set, else docker exec."""
+        if self.dsn:
+            env = {**os.environ, **dsn_env(self.dsn), "PGOPTIONS": READ_ONLY_PGOPTIONS}
+            return ["psql", "-X", "-v", "ON_ERROR_STOP=1", *allowed, "-f", "-"], env
+        return (["docker", "exec", "-i", "-e", f"PGOPTIONS={READ_ONLY_PGOPTIONS}", self.container,
+                 "psql", "-U", self.role, "-d", self.db, "-X", "-v", "ON_ERROR_STOP=1", *allowed, "-f", "-"],
+                None)
 
     def run(self, sql: str, flags: list[str]) -> tuple[str, int]:
         if (why := psql_meta_refusal(sql)) is not None:  # defense in depth: Toolbox refuses first
@@ -141,10 +179,12 @@ class ReadOnlyPsql:
         allowed = [f for f in flags if re.fullmatch(r"-(?:[AtqxH]+|-csv|-html)", f)]
         script = f"BEGIN READ ONLY;\n{sql.rstrip().rstrip(';')};\nROLLBACK;\n"
         try:
-            p = subprocess.run(
-                ["docker", "exec", "-i", "-e", "PGOPTIONS=-c default_transaction_read_only=on", self.container,
-                 "psql", "-U", self.role, "-d", self.db, "-X", "-v", "ON_ERROR_STOP=1", *allowed, "-f", "-"],
-                input=script, capture_output=True, text=True, timeout=self.timeout_sec)
+            argv, env = self.argv_env(allowed)
+        except ValueError as exc:
+            return f"psql: {exc}\n", 2
+        try:
+            p = subprocess.run(argv, input=script, capture_output=True, text=True, timeout=self.timeout_sec,
+                               env=env)
         except subprocess.TimeoutExpired:
             return "psql: canceling statement due to statement timeout\n", 1
         out = "\n".join(line for line in (p.stdout + p.stderr).splitlines() if line not in ("BEGIN", "ROLLBACK"))

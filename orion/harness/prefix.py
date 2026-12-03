@@ -4,7 +4,6 @@ import logging
 import os
 from datetime import datetime, timezone, tzinfo
 
-from orion.fcc.github_repo_context import append_github_mcp_harness_brief
 from orion.fcc.self_index_brief import append_self_index_harness_brief
 from orion.gpu_pool.placement import ServingPlacement
 from orion.harness.operator_brief import (
@@ -460,10 +459,6 @@ def compile_harness_prefix(
     if repair_overlay.rule_lines:
         trailing.append("Rules: " + "; ".join(repair_overlay.rule_lines))
 
-    append_github_mcp_harness_brief(
-        trailing,
-        workspace=workspace or os.environ.get("HARNESS_FCC_WORKSPACE"),
-    )
     append_self_index_harness_brief(trailing)
     append_reading_mcp_harness_brief(
         trailing, reading_binding=reading_binding, reading_only=reading_only

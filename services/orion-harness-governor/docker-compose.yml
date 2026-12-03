@@ -24,12 +24,19 @@ services:
     stop_grace_period: ${HARNESS_STOP_GRACE_SEC:-1000}s
     env_file:
       - .env
+    # Kept on purpose (audit 2026-12-03, spec A1): turns reach the FCC model proxy at
+    # host.docker.internal:8082 (HARNESS_FCC_SERVER_URL) and the Hub's read-only API at :8080.
+    # The Hub's container-changing route refuses callers from Docker networks
+    # (services/orion-hub/scripts/docker_caller_guard.py), so this name is not a way around the door.
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
       - ${HARNESS_REPO_MOUNT:-/mnt/scripts/Orion-Sapienform}:/repo:ro
       - ${HARNESS_REPO_MOUNT:-/mnt/scripts/Orion-Sapienform}:/mnt/scripts/Orion-Sapienform:ro
-      - ${HOME}/.fcc:/root/.fcc
+      # Read-only (spec A1): orion-fcc, the model proxy, reads this folder at start, so a
+      # writable mount let a turn rewrite the proxy's .env. Nothing in this container writes here;
+      # entrypoint.sh used to and no longer does (Orion's GitHub token comes from env).
+      - ${HOME}/.fcc:/root/.fcc:ro
       # Deliberately NOT ${HOME}/.claude.json. Claude Code rewrites that file by
       # atomic replace (write temp, rename), so a single-file bind mount pins the
       # inode from container start and silently goes stale -- confirmed live
@@ -60,11 +67,13 @@ services:
       # This is NEVER the operator's own ~/.claude, and the operator's
       # ~/.claude.json is not mounted either (see the note above).
       - harness-claude-config:/root/.claude
-      # Orion's disposable FCC sandbox checkout (see orion/fcc/sandbox_sync.py and
-      # services/orion-hub/docker-compose.yml's identical mount). Same host directory
-      # as orion-hub's sandbox mount -- one clone, refreshed once per browser session
-      # by orion-hub's WS connect handler, read/written here by this container's
-      # per-turn `claude -p` spawns (fcc_motor.py). Not a worktree: standalone git
+      # Orion's disposable FCC sandbox checkout (see orion/fcc/sandbox_sync.py). Same host
+      # directory as orion-hub's read-only sandbox mount -- one clone, refreshed to origin/main
+      # by THIS container (app/sandbox_sync_loop.py, and scripts/sync_fcc_sandbox_after_deploy.sh
+      # after a deploy; issue #4358), read/written here by this container's per-turn
+      # `claude -p` spawns (fcc_motor.py). Git runs only here, never in the Hub: Orion can write
+      # this .git/config, so git there would run Orion's config next to the Hub's socket.
+      # Not a worktree: standalone git
       # clone, no shared .git object store with the primary checkout at
       # /mnt/scripts/Orion-Sapienform. The only path back to the real repo is git
       # push to a non-main branch, gated by GitHub branch protection.
@@ -73,13 +82,22 @@ services:
       # (orion/dig/look.py; design docs/superpowers/specs/2026-11-13-camera-look-design.md).
       # Remove this line to take camera sight away from turns.
       - /mnt/telemetry/vision/frames:/mnt/telemetry/vision/frames:ro
+      # The Docker door's record, read-only, for `dig record` (spec A3; issue #4188). The door
+      # sets the kernel append-only flag on each file; this container has no capability to clear it.
+      - ${HARNESS_ORION_RECORD_HOST_DIR:-/mnt/storage-warm/orion-record}:/mnt/orion-record:ro
       # No ${HOME}/.ssh and no ${HOME}/.config/gh: Orion pushes over HTTPS as its
       # own GitHub user (ORION_GITHUB_TOKEN -> GITHUB_PAT, see entrypoint.sh and
       # orion/fcc/sandbox_sync.py), never as the operator.
       # tests/test_orion_own_github_identity.py fails if either mount comes back.
-      - /var/run/docker.sock:/var/run/docker.sock
+      # No /var/run/docker.sock (spec A1, the wall): every docker call goes through the door
+      # below. tests/test_governor_docker_wall.py fails if a runtime socket comes back.
     environment:
       - SERVICE_NAME=${SERVICE_NAME:-orion-harness-governor}
+      # The only Docker endpoint this container has: Orion's Docker door (services/orion-docker-door).
+      # Looks and exec into organs pass; changing containers and exec into sql-db are refused and recorded.
+      - DOCKER_HOST=tcp://orion-athena-docker-door:2375
+      # Sandbox git sync now runs here (app/sandbox_sync_loop.py). 0 = off.
+      - HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC=${HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC:-1800}
       # Orion's own GitHub identity (entrypoint.sh turns it into GITHUB_PAT;
       # gh prefers GH_TOKEN over any login file).
       - ORION_GITHUB_TOKEN=${ORION_GITHUB_TOKEN:-}
@@ -170,6 +188,9 @@ services:
       - HARNESS_FCC_CHAT_WARM_POOL_CLEAR_TIMEOUT_SEC=${HARNESS_FCC_CHAT_WARM_POOL_CLEAR_TIMEOUT_SEC:-5}
     networks:
       - app-net
+      # The door's own network (issue #3980). Created by services/orion-docker-door, so the
+      # door deploys first.
+      - orion-door-net
     ports:
       - "${HARNESS_GOVERNOR_PORT:-7156}:7156"
     healthcheck:
@@ -181,6 +202,9 @@ services:
 
 networks:
   app-net:
+    external: true
+  orion-door-net:
+    name: orion-door-net
     external: true
 
 volumes:

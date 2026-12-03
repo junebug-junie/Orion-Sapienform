@@ -782,6 +782,33 @@ def _path_matches_prefix(path: str, prefix: str) -> bool:
     return path == normalized or path.startswith(f"{normalized}/")
 
 
+def apply_start_before(services: list[str], start_before: dict[str, list[str]]) -> list[str]:
+    """Reorder so each ``start_before`` key comes before the services it lists (when both rebuild).
+
+    Stable: services not named keep their sorted place. A cycle raises, so a bad mapping fails
+    loudly instead of planning a deploy that cannot come up.
+    """
+    present = set(services)
+    after: dict[str, set[str]] = {s: set() for s in services}  # s -> services that must come first
+    for first, thens in (start_before or {}).items():
+        for then in thens or []:
+            if first in present and then in present:
+                after[then].add(first)
+    out: list[str] = []
+    placed: set[str] = set()
+    pending = list(services)
+    while pending:
+        for svc in pending:
+            if after[svc] <= placed:
+                out.append(svc)
+                placed.add(svc)
+                pending.remove(svc)
+                break
+        else:
+            raise RuntimeError(f"start_before has a cycle among: {', '.join(pending)}")
+    return out
+
+
 def resolve_affected_services(
     paths: list[str],
     repo_root: Path | None = None,
@@ -812,6 +839,7 @@ def resolve_affected_services(
     rebuild_only: dict[str, list[str]] = mapping.get("service_rebuild_only") or {}
     script_services: dict[str, list[str]] = mapping.get("script_services") or {}
     orion_extra: dict[str, list[str]] = mapping.get("orion_package_extra_services") or {}
+    start_before: dict[str, list[str]] = mapping.get("start_before") or {}
     dep_sources = build_dependency_sources(str(root))
     own_dep_sources = build_dependency_sources(str(root), include_own=True)
 
@@ -1016,7 +1044,7 @@ def resolve_affected_services(
 
     if allowlist is not None:
         host_filtered_out = sorted(svc for svc in known_affected if svc not in allowlist)
-        filtered = sorted(svc for svc in known_affected if svc in allowlist)
+        filtered = apply_start_before(sorted(svc for svc in known_affected if svc in allowlist), start_before)
         return ResolveResult(
             services=filtered,
             skipped=sorted(set(skipped)),
@@ -1032,7 +1060,7 @@ def resolve_affected_services(
         )
 
     excludes = _load_excludes(root)
-    filtered = sorted(svc for svc in known_affected if svc not in excludes)
+    filtered = apply_start_before(sorted(svc for svc in known_affected if svc not in excludes), start_before)
     return ResolveResult(
         services=filtered,
         skipped=sorted(set(skipped)),

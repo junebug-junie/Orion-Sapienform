@@ -1219,7 +1219,7 @@ class ContainerBringupRequest(BaseModel):
 
 
 @router.post("/api/debug/container-bringup")
-async def api_debug_container_bringup(req: ContainerBringupRequest) -> Dict[str, Any]:
+async def api_debug_container_bringup(req: ContainerBringupRequest, request: Request) -> Dict[str, Any]:
     """Operator-triggered `docker compose build` + `up -d` for one services/<name> dir.
 
     Dispatches directly to cortex-exec's ``skills.docker.compose_service_bringup.v1`` verb via the
@@ -1230,8 +1230,12 @@ async def api_debug_container_bringup(req: ContainerBringupRequest) -> Dict[str,
     ``GET /api/service-logs/services`` endpoint (``collect_service_inventory`` -- same live discovery
     the skill itself uses server-side), not a hand-maintained list.
     """
+    from .docker_caller_guard import refuse_docker_network_caller
     from .main import cortex_client
 
+    # Changes containers: never for a caller inside a Docker network (Orion's governor reaches this
+    # host as host.docker.internal; spec 2026-12-03 A1).
+    refuse_docker_network_caller(request)
     if cortex_client is None:
         raise HTTPException(status_code=503, detail="Cortex client unavailable")
 
@@ -1817,26 +1821,15 @@ async def api_fcc_model_labels():
 
 @router.get("/api/fcc-sandbox-sync")
 def api_fcc_sandbox_sync():
-    """Orion capability: report whether Orion's FCC sandbox is current with main.
+    """Orion capability: say where the FCC sandbox sync lives now.
 
-    The sandbox (``HUB_AGENT_CLAUDE_WORKSPACE``, /mnt/orion-fcc/repo) is refreshed
-    to origin/main on every Hub WebSocket connect. When that refresh declines --
-    an FCC turn in flight, or dirty work the rescue stash could not capture --
-    Orion keeps reasoning from a stale checkout with no outward sign. This exposes
-    the last attempt's verdict so "the sync isn't happening" is answerable without
-    tailing container logs, which is how it went unnoticed for two days.
-
-    Runtime evidence: ``result`` is written by orion/fcc/sandbox_sync.py on every
-    attempt; ``behind_main`` is read from the sandbox's own git refs.
+    The Hub no longer runs git in the sandbox (issue #4358, spec 2026-12-03 A1): Orion can write
+    its ``.git/config``, so git here would run Orion's config next to the Hub's socket. The
+    harness governor syncs it and reports the last attempt on its own ``GET /sandbox-sync``.
     """
-    from orion.fcc.sandbox_sync import last_sync_state
-
-    # `configured_workspace`, and spread last, deliberately: spreading the state over
-    # a leading "workspace" key let its own None override the configured value, so a
-    # freshly booted hub reported workspace=null -- precisely when an operator checks
-    # this route, and precisely when the sandbox is most likely stale.
     return {
-        **last_sync_state(),
+        "moved_to": "orion-harness-governor",
+        "status_url": "http://localhost:7156/sandbox-sync",
         "configured_workspace": settings.HUB_AGENT_CLAUDE_WORKSPACE,
     }
 

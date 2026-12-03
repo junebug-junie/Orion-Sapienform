@@ -87,6 +87,11 @@ Code review ran in a subagent on f410d3d0b. No material findings. It confirmed b
 - Finding (nit): `_git` set HOME to the repo dir, unlike the installer.
   - Fix: `_git` takes `home=`, and the test passes tmp_path to both.
 
+- Finding (minor, second review on f5e58622e): nothing checked that the container note stays away on a healthy host.
+  - Fix: assert "note:" is absent from `--check` in the in-place install test, which has a gh.real.
+- Finding (nit): the CI fail message named one job.
+  - Fix: it now says "the job running this test".
+
 ### Orion's review (round 1)
 
 - Q1 (false DRIFT inside containers): `--check` now prints a note pointing at the host check when `gh.real` is missing. Test: `test_check_inside_a_container_says_the_host_copy_is_what_runs`.

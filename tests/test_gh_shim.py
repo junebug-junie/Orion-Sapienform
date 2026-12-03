@@ -287,6 +287,7 @@ def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
     assert (binp / "gh").read_bytes() == (ROOT / "scripts" / "gh_shim.sh").read_bytes()
     chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
     assert chk.returncode == 0 and "installed:   # orion-gh-shim:" in chk.stdout
+    assert "note:" not in chk.stderr   # the container note never shows on a host that has gh.real
 
 
 def test_check_inside_a_container_says_the_host_copy_is_what_runs(tmp_path):
@@ -414,7 +415,7 @@ def test_check_compares_with_origin_main_not_this_checkout(tmp_path):
         # Issue #4363 / PR #4366: a skip here went unnoticed on every PR run. CI fetches origin/main for this
         # test (session-threads-tests.yml), so a missing ref in CI is a broken job, not a reason to skip.
         if os.environ.get("GITHUB_ACTIONS") == "true":
-            pytest.fail("origin/main missing in CI: the session-threads job must fetch it")
+            pytest.fail("origin/main missing in CI: the job running this test must fetch origin/main")
         pytest.skip("no origin/main here")
     (binp / "gh.real").write_text("real"); (binp / "gh").write_bytes(main_shim)
     (app / "github_app_bot.py").write_bytes(show("github_app_bot.py"))

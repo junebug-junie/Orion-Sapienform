@@ -1556,10 +1556,14 @@ note as the `:LivedAnswer` and records a choice per habit (`a.habit_contrast_not
 the mirrored `self:lived:lived.voice` row carries them as `voice_habit:<name>=<value>` refs. A missing
 or unknown value is `no_choice`, never `keep`. An investigation run never offers or mirrors
 `lived.voice`. Off: `lived.voice` stays listed in Orion's question pool but is never picked, and no
-readout is built. Right after a model switch the newest model may have only a few replies; n is shown
-beside every rate, so a small n there is expected. The readout read is bounded (45 s, with a server-side
-`statement_timeout`); a cold read of 196 replies took about 16 s on 2026-12-02 and grows with reply
-count. A failed or slow read shows Orion "The measurement failed on <date>" and keeps their current
+readout is built. The readout counts only Orion's replies to Juniper's Hub messages
+(`source = 'hub_orion'`, the population the labels were drawn from); messages Orion started (outreach,
+game commentary, room turns: 411 of 606 long messages in the 28 days to 2026-12-02) are not counted, and
+the readout says so. A rate prints as a percent only over at least 40 long replies; below that Orion
+sees the count and "too few for a rate". After a model switch the previous model's rate is shown beside
+the current one. The readout read takes 26-40 ms for 28 days (196 rows) and 1.1 s for a cold 90-day
+window, measured 2026-12-03 as `orion_readonly`; it is still bounded (45 s plus a server-side
+`statement_timeout`), as a guard against a slow or unreachable database, not against its size. A failed or slow read shows Orion "The measurement failed on <date>" and keeps their current
 choices in the MERGE. On the durable finish path Hub re-reads the voice node from the graph, so a
 durable-runs build without the habit fields cannot reset a choice to `no_choice`.
 

@@ -50,7 +50,7 @@ from orion.curiosity.self_inquiry import (
 )
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
 from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
-from orion.personality.voice_mirror import CHOICE_VALUES, VoiceReadout, habit_property
+from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
 from orion.schemas.personality import DispositionNamingPacketV1
@@ -304,6 +304,13 @@ def _pct(count: int, n: int) -> str:
     return f"{round(100 * count / n)}%" if n else "n/a"
 
 
+def _rate_phrase(count: int, n: int) -> str:
+    """"<count> of <n> replies (<pct>)", or the count alone and why, under MIN_RATE_N."""
+    if n >= MIN_RATE_N:
+        return f"{count} of {n} replies ({_pct(count, n)})"
+    return f"{count} of {n} replies (too few for a rate; a rate needs {MIN_RATE_N})"
+
+
 def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
     """What Orion is shown before writing the voice note: counts in plain words, the current
     choices, and the allowed values. No example replies, no target, no "should" (spec section 2).
@@ -311,7 +318,9 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
     if readout is None:
         return []
     lines = [
-        "HOW YOU HAVE SOUNDED LATELY. Code counted these from your own Hub replies. No reply is quoted.",
+        "HOW YOU HAVE SOUNDED LATELY. Code counted these from your replies to Juniper's messages in "
+        "Hub chat. Messages you started (outreach, game commentary, room turns) are not counted. "
+        "No reply is quoted.",
     ]
     if readout.error:
         when = f" on {readout.failed_at}" if readout.failed_at else ""
@@ -338,7 +347,14 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
         for name in readout.shown_habits:
             count = int((rates.get("counts") or {}).get(name) or 0)
             label = HABITS_BY_NAME[name].readout_label
-            lines.append(f"  - You {label} in {count} of {n} replies ({_pct(count, n)}).")
+            lines.append(f"  - You {label} in {_rate_phrase(count, n)}.")
+            prev = readout.previous_rates or {}
+            prev_n = int(prev.get("n") or 0)
+            if readout.previous_model and prev_n:
+                prev_count = int((prev.get("counts") or {}).get(name) or 0)
+                lines.append(
+                    f"    On the model before ({readout.previous_model}): {_rate_phrase(prev_count, prev_n)}."
+                )
         words = rates.get("words_per_reply")
         if words is not None:
             lines.append(f"  Words per reply: {round(words)}.")
@@ -365,6 +381,9 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
         f"cut at about {VOICE_NOTE_RENDER_CHARS} characters, so about {VOICE_NOTE_TARGET_CHARS} "
         "characters fits.",
         '  You may cite this readout in your evidence as "voice_readout:<RUN_ID>".',
+        "  Each choice is a record of what you chose, not a promise. Nothing changes how you speak "
+        "because of it; only your note's words are read back to you. A weekly count checks whether "
+        "your replies moved, and shows you the result.",
         "  You may keep any of these. Write what you choose.",
         "",
     ]

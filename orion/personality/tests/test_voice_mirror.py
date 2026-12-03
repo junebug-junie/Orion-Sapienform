@@ -162,3 +162,26 @@ def test_readout_population_equals_the_labeled_samples() -> None:
     readout = build_readout(rows, shown_habits=["contrast_not"], choices={})
     sample_rule = [r for r in rows if in_population(r.source, r.response)]
     assert readout.rates["n"] == len(sample_rule) == 2
+
+
+def test_readout_refs_for_run_drops_other_runs_and_adds_its_own_once() -> None:
+    from orion.personality.voice_mirror import readout_refs_for_run
+
+    refs, dropped = readout_refs_for_run(["voice_readout:old", "x", "voice_readout:r1", "x"], "r1")
+    assert (refs, dropped) == (["x", "voice_readout:r1"], 1)
+    assert readout_refs_for_run([], "r1") == (["voice_readout:r1"], 0)
+
+
+def test_readout_shows_the_previous_models_rate_beside_the_current_one() -> None:
+    from orion.personality.voice_mirror import ReplyRow, build_readout
+
+    hit, miss = "That is a choice, not a rule. " * 10, "The cache was cold after the restart today. " * 6
+    rows = [ReplyRow(f"n{i}", miss, "new") for i in range(5)]  # newest first
+    rows += [ReplyRow(f"o{i}", hit if i < 30 else miss, "old") for i in range(50)]
+    rows += [ReplyRow(f"z{i}", hit, "older") for i in range(7)]
+    r = build_readout(rows, shown_habits=["contrast_not"], choices={})
+    assert r.model == "new" and r.rates["n"] == 5
+    assert r.previous_model == "old" and r.previous_rates["n"] == 50
+    assert r.previous_rates["counts"]["contrast_not"] == 30
+    assert r.left_out["other_models"] == 57
+    assert build_readout(rows[:5], shown_habits=["contrast_not"], choices={}).previous_model is None

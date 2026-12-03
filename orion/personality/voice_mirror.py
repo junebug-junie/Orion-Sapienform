@@ -136,6 +136,31 @@ def parse_choice_refs(refs: Iterable[str]) -> dict[str, str]:
     return {name: found.get(name, NO_CHOICE) for name in HABIT_NAMES}
 
 
+# A rate prints as a percent only over at least this many long replies (the measurement's block
+# size). Below it the readout gives the count and says it is too few (Orion's review of #4325, Q9).
+MIN_RATE_N = 40
+
+
+def readout_refs_for_run(evidence: Iterable[str], run_id: str) -> tuple[list[str], int]:
+    """The voice note's evidence with every ``voice_readout:`` ref checked against the run that
+    showed the readout: a ref naming another run is dropped (it points at numbers this note was not
+    shown), and this run's own ref is added once. Returns (refs, dropped). Pure.
+    Orion's review of #4325, Q10."""
+    own = f"{READOUT_REF_PREFIX}{run_id}"
+    out: list[str] = []
+    dropped = 0
+    for ref in evidence or ():
+        ref = str(ref)
+        if ref.startswith(READOUT_REF_PREFIX) and ref != own:
+            dropped += 1
+            continue
+        if ref not in out:
+            out.append(ref)
+    if run_id and own not in out:
+        out.append(own)
+    return out, dropped
+
+
 @dataclass(frozen=True)
 class ReplyRow:
     """One of Orion's Hub replies, as the readout and the measurement see it. No text is kept
@@ -184,6 +209,8 @@ class VoiceReadout:
     failed_at: Optional[str] = None  # date of this failed read (YYYY-MM-DD)
     last_good_at: Optional[str] = None  # date of the last readout that did not fail
     has_note: bool = False  # whether Orion has written a voice note before
+    previous_model: Optional[str] = None  # the newest other model in the window, if any
+    previous_rates: Optional[dict[str, Any]] = None  # same rates over that model's long replies
 
     def as_constants(self) -> dict[str, Any]:
         return {
@@ -198,6 +225,8 @@ class VoiceReadout:
             "failed_at": self.failed_at,
             "last_good_at": self.last_good_at,
             "has_note": self.has_note,
+            "previous_model": self.previous_model,
+            "previous_rates": self.previous_rates,
         }
 
 
@@ -213,6 +242,8 @@ def build_readout(
     rows = dedupe_replies(rows)
     model = current_model(rows)
     left_out = {"other_models": 0, "synthetic": 0, "no_model": 0}
+    previous_model: Optional[str] = None
+    on_previous: list[str] = []
     on_model: list[str] = []
     all_on_model = 0
     for row in rows:
@@ -227,6 +258,9 @@ def build_readout(
             continue
         if served != model:
             left_out["other_models"] += 1
+            previous_model = previous_model or served  # rows are newest first
+            if served == previous_model and in_population(row.source, row.response):
+                on_previous.append(row.response)
             continue
         if not (row.response or "").strip():
             continue
@@ -235,6 +269,7 @@ def build_readout(
             on_model.append(row.response)
     shown = tuple(h for h in HABIT_NAMES if h in set(shown_habits))
     rates = voice_rates(on_model, habit_names=shown).as_dict() if shown else None
+    previous_rates = voice_rates(on_previous, habit_names=shown).as_dict() if shown and previous_model else None
     return VoiceReadout(
         window_days=window_days,
         model=model,
@@ -243,6 +278,8 @@ def build_readout(
         all_replies_on_model=all_on_model,
         left_out=left_out,
         choices=normalize_choices(choices),
+        previous_model=previous_model,
+        previous_rates=previous_rates,
     )
 
 
@@ -267,6 +304,8 @@ def failed_readout(
 
 
 __all__ = [
+    "MIN_RATE_N",
+    "readout_refs_for_run",
     "CHOICE_VALUES",
     "HABIT_REF_PREFIX",
     "NO_CHOICE",

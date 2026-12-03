@@ -140,15 +140,30 @@ def _relationship_policy_lines(bullets: list[str]) -> list[str]:
     return out + rest
 
 
+def _voice_note_lines(capsule: GroundingCapsuleV1) -> list[str]:
+    """Orion's voice note (voice mirror), cut at VOICE_NOTE_RENDER_CHARS by fit_to_budget (sentence end, else word + "…")."""
+    from orion.personality.voice_mirror import VOICE_NOTE_CONCEPT_ID, VOICE_NOTE_RENDER_CHARS, voice_note_header
+    from orion.text_fit import fit_to_budget
+
+    note = _core_page(capsule, VOICE_NOTE_CONCEPT_ID)
+    if note is None:
+        return []
+    text = fit_to_budget(note.text.strip(), VOICE_NOTE_RENDER_CHARS)
+    if not text:
+        return []
+    return [voice_note_header(note.version, note.written_at), text]
+
+
 def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
     """Identity bullets, with Orion's page:origin right after the leading self-definition lines
-    ("In my own words ..."), or first when there are none. Then the lived block (Orion's short
-    versions of the pinned lived answers, plus at most one full answer; `lived_gist_lines`),
-    then the authored bullets. Without a page or lived block the bullets render as before."""
+    ("In my own words ..."), or first when there are none. Then Orion's voice note, then the lived
+    block (Orion's short versions of the pinned lived answers, plus at most one full answer;
+    `lived_gist_lines`), then the authored bullets. Without any of them the bullets render as before."""
     identity = [f"- {item}" for item in capsule.identity_summary]
     origin = _core_page(capsule, CORE_PAGE_ORIGIN)
+    voice = _voice_note_lines(capsule)
     lived = lived_gist_lines(capsule.lived_gists, capsule.lived_full)
-    if origin is None and not lived:
+    if origin is None and not voice and not lived:
         return identity
     at = 0
     while at < len(capsule.identity_summary) and str(capsule.identity_summary[at]).startswith(_OWN_WORDS_MARKER):
@@ -158,7 +173,7 @@ def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
         stamp = f", written {origin.written_at}" if origin.written_at else ""
         page = [f"How I came to be, in my own words ({origin.concept_id} v{origin.version}{stamp}, "
                 f"from {origin.evidence_count} cited records):", origin.text.strip()]
-    return identity[:at] + page + lived + identity[at:]
+    return identity[:at] + page + voice + lived + identity[at:]
 
 
 def _format_grounding_self_block(capsule: GroundingCapsuleV1) -> list[str]:

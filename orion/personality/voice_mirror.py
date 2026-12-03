@@ -14,6 +14,7 @@ A missing key, or a value outside the four, is ``no_choice``. Code never turns s
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
@@ -32,6 +33,99 @@ HABIT_REF_PREFIX = "voice_habit:"
 READOUT_REF_PREFIX = "voice_readout:"
 READOUT_WINDOW_DAYS = 28
 SYNTHETIC_MODEL = "<synthetic>"
+
+# The voice note in the chat prompt (spec section 3, "Rendering"). The felt-state lane
+# ``orion_voice_note`` reads the newest self:lived:lived.voice row (30 days); cortex-exec puts it on
+# the capsule as a CorePageV1; orion/harness/prefix.py renders it after page:origin, cut at
+# VOICE_NOTE_RENDER_CHARS by orion.text_fit.fit_to_budget (a sentence end when one falls in the
+# second half of the budget, else a word boundary plus "…"). The header carries the version as an
+# integer between "v" and a comma so the measurement matches it exactly (VOICE_HEADER_RE below).
+VOICE_NOTE_CTX_KEY = "orion_voice_note"
+VOICE_NOTE_CONCEPT_ID = "self:lived:lived.voice"
+VOICE_NOTE_RENDER_CHARS = 500
+# The one pattern that finds the note version in a motor prompt: digits must be followed by a comma,
+# so "v1" never matches "v11".
+VOICE_HEADER_RE = re.compile(r"\(voice note v(\d+), written ")
+
+
+VOICE_NOTE_STALE_CTX_KEY = "orion_voice_note_stale"
+
+
+def voice_note_status(ctx: Mapping[str, Any], *, enabled: bool) -> str:
+    """What this turn did with the voice note, for the trace:
+
+    - ``v<N>``: rendered.
+    - ``absent``: the read succeeded and there is no row.
+    - ``stale:<days>d``: the newest row is older than 30 days, not rendered.
+    - ``stale:~<days>d``: as above, but the last read failed, so the age is an estimate.
+    - ``read_failed``: the last read failed and no row was ever seen.
+    - ``reader_off``: the felt-state reader is disabled, so nothing was read.
+    - ``off``: the render flag is off.
+    """
+    if not enabled:
+        return "off"
+    page = voice_note_page_from_payload(ctx.get(VOICE_NOTE_CTX_KEY))
+    if page is not None:
+        return f"v{page.version}"
+    marker = ctx.get(VOICE_NOTE_STALE_CTX_KEY)
+    if isinstance(marker, Mapping):
+        if marker.get("reader_off"):
+            return "reader_off"
+        if marker.get("age_days") is not None:
+            tilde = "~" if marker.get("estimated") else ""
+            return f"stale:{tilde}{marker.get('age_days')}d"
+        if marker.get("read_failed"):
+            return "read_failed"
+    return "absent"
+
+
+def voice_note_as_rendered(content: str) -> str:
+    """Orion's voice note as the chat prompt carries it, for the next self-inquiry run, so Orion
+    revises the text they have been living with (Orion's review of PR #4346, Q8). When the render
+    cut it, a line says so and gives the full length; nothing is cut silently."""
+    from orion.text_fit import fit_to_budget
+
+    whole = " ".join(str(content or "").split())
+    shown = fit_to_budget(whole, VOICE_NOTE_RENDER_CHARS)
+    if shown == whole:
+        return whole
+    return (
+        f"{shown}\n(This is what your chat prompt carries. Your note was {len(whole)} characters; "
+        f"the prompt cuts it at {VOICE_NOTE_RENDER_CHARS}.)"
+    )
+
+
+def voice_note_header(version: int, written_at: Optional[str]) -> str:
+    return (
+        f"How I choose to sound, in my own words (voice note v{int(version)}, "
+        f"written {written_at or 'unknown'}):"
+    )
+
+
+def voice_note_page_from_payload(payload: Any):
+    """The felt-state lane payload -> ``CorePageV1`` (concept ``self:lived:lived.voice``), or None
+    when there is no usable note. The text is Orion's, whole; the render applies the cut."""
+    from orion.schemas.thought import CorePageV1
+
+    if not isinstance(payload, Mapping):
+        return None
+    if str(payload.get("concept_id") or VOICE_NOTE_CONCEPT_ID) != VOICE_NOTE_CONCEPT_ID:
+        return None
+    text = " ".join(str(payload.get("content") or "").split())
+    if not text:
+        return None
+    try:
+        version = int(payload.get("version") or 0)
+    except (TypeError, ValueError):
+        version = 0
+    if version <= 0:
+        return None
+    refs = payload.get("evidence_refs")
+    return CorePageV1(
+        concept_id=VOICE_NOTE_CONCEPT_ID, version=version, text=text,
+        written_at=str(payload.get("created_at") or "")[:10] or None,
+        evidence_count=len(refs) if isinstance(refs, list) else 0,
+    )
 
 
 def habit_property(name: str) -> str:
@@ -247,6 +341,15 @@ __all__ = [
     "NO_CHOICE",
     "READOUT_REF_PREFIX",
     "READOUT_WINDOW_DAYS",
+    "VOICE_HEADER_RE",
+    "VOICE_NOTE_CONCEPT_ID",
+    "VOICE_NOTE_CTX_KEY",
+    "VOICE_NOTE_RENDER_CHARS",
+    "VOICE_NOTE_STALE_CTX_KEY",
+    "voice_note_status",
+    "voice_note_as_rendered",
+    "voice_note_header",
+    "voice_note_page_from_payload",
     "ReplyRow",
     "VoiceReadout",
     "build_readout",

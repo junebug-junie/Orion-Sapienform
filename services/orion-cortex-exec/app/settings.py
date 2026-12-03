@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     # self-definition; issue #3462) and page:lately (top of DURABLE MEMORY; issue #3463) on the grounding
     # capsule. false => today's identity-yaml slots.
     orion_core_pages_enabled: bool = Field(True, alias="ORION_CORE_PAGES_ENABLED")
+    # Voice mirror: Orion's voice note (self:lived:lived.voice, written in a self-inquiry run) in WHO
+    # YOU ARE after page:origin, cut at 500 chars. false => the note is not rendered.
+    voice_note_render_enabled: bool = Field(True, alias="VOICE_NOTE_RENDER_ENABLED")
     channel_council_intake: str = Field("orion:agent-council:intake", alias="CHANNEL_COUNCIL_INTAKE")
     channel_council_reply_prefix: str = Field("orion:council:reply", alias="CHANNEL_COUNCIL_REPLY_PREFIX")
     channel_cognition_trace_pub: str = Field("orion:cognition:trace", alias="CHANNEL_COGNITION_TRACE_PUB")

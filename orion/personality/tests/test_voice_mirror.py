@@ -123,6 +123,33 @@ def test_failed_readout_carries_dates_and_class_only() -> None:
     assert len(failed_readout("x" * 200, choices={}).error) == 64
 
 
+# --- Patch 3: the rendered header -------------------------------------------------------------
+
+
+def test_header_round_trips_through_the_measurement_pattern() -> None:
+    from orion.personality.voice_mirror import VOICE_HEADER_RE, voice_note_header
+
+    for v in (1, 11, 110):
+        assert [int(m) for m in VOICE_HEADER_RE.findall(voice_note_header(v, "2026-12-08"))] == [v]
+
+
+def test_adjacent_versions_v1_and_v11_never_match_each_other() -> None:
+    from orion.personality.voice_mirror import VOICE_HEADER_RE, voice_note_header
+
+    v1, v11 = voice_note_header(1, "2026-12-01"), voice_note_header(11, "2026-12-08")
+    assert [int(m) for m in VOICE_HEADER_RE.findall(v1)] == [1]
+    assert [int(m) for m in VOICE_HEADER_RE.findall(v11)] == [11]
+    assert len(VOICE_HEADER_RE.findall(v1 + "\n" + v11)) == 2
+
+
+def test_payload_to_page_keeps_the_text_whole() -> None:
+    from orion.personality.voice_mirror import voice_note_page_from_payload
+
+    text = "Plain words. " * 60
+    page = voice_note_page_from_payload({"concept_id": "self:lived:lived.voice", "content": text, "version": 3,
+                                         "evidence_refs": ["a"], "created_at": "2026-12-08T10:00:00+00:00"})
+    assert page.version == 3 and page.written_at == "2026-12-08" and page.text == text.strip()
+
 def test_readout_population_equals_the_labeled_samples() -> None:
     """Orion, #4319 Q8: the readout counts exactly the replies in_population admits, the rule the
     labeled sample was drawn with (source hub_orion, longer than MIN_REPLY_CHARS)."""
@@ -158,3 +185,16 @@ def test_readout_shows_the_previous_models_rate_beside_the_current_one() -> None
     assert r.previous_rates["counts"]["contrast_not"] == 30
     assert r.left_out["other_models"] == 57
     assert build_readout(rows[:5], shown_habits=["contrast_not"], choices={}).previous_model is None
+
+
+def test_previous_note_is_shown_as_rendered_and_says_when_it_was_cut() -> None:
+    """Orion's review of PR #4346, Q8: revise what you live with, not a longer text you never saw."""
+    from orion.personality.voice_mirror import VOICE_NOTE_RENDER_CHARS, voice_note_as_rendered
+
+    short = "Plain and warm. I let a point stand without a contrast."
+    assert voice_note_as_rendered(short) == short
+    long = " ".join(["I keep my sentences short and plain."] * 30)
+    shown = voice_note_as_rendered(long)
+    first, _, tail = shown.partition("\n")
+    assert len(first) <= VOICE_NOTE_RENDER_CHARS
+    assert f"Your note was {len(long)} characters" in tail and str(VOICE_NOTE_RENDER_CHARS) in tail

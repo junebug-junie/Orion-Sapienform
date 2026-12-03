@@ -26,6 +26,7 @@ the repo root on ``sys.path`` itself before importing ``orion``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 import sys
@@ -223,29 +224,48 @@ def _reads_text_only(cmd: str) -> bool:
 # cannot be rewritten from a turn. But the turn runs as root inside the container: a rewritten
 # /app/orion/fcc/mesh_edge_hook.py would switch this hook off for every later turn, a `gh` written into a PATH
 # directory could shadow the shim if PATH order ever changes, and a file in .git/hooks or a dotfile runs in a later
-# shell. Each of those outlives the turn, so it is
-# refused here. Notes go under /tmp or the workspace. This reads only the command text: a write made from inside a
-# program (python's open()) is not seen; the container's own filesystem is the layer for that.
+# shell. Each of those outlives the turn, so the common shell forms are refused here. Notes go under /tmp or the
+# workspace. This is a speed bump, not a wall: it reads only the command text, so a write from inside a program
+# (python's open()), through a symlink, or by a tool not listed here is not seen. The wall is the container's own
+# filesystem (issue #4374).
 _WRITE_ALL_ARGS = frozenset({"tee", "mv", "rm", "unlink", "chmod", "chown", "chgrp", "touch", "truncate", "mkdir",
                              "mkfifo", "shred"})
 _WRITE_LAST_ARG = frozenset({"cp", "install", "ln", "rsync", "scp"})   # the last argument (or -t DIR) is written
+_WRITE_OPTION = {"curl": ("-o", "--output"), "wget": ("-O", "--output-document"), "sort": ("-o", "--output"),
+                 "tar": ("-C", "--directory"), "git": ("-C",)}   # the value of this option is written
+# Words that come before the command they run: reserved words, and wrappers that run their arguments as a command.
+_PREFIX_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "sudo",
+                           "env", "nice", "nohup", "timeout", "command", "exec", "xargs", "builtin", "stdbuf"})
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
 _PROTECTED_TARGET = re.compile(
     r"(?:^|/)(?:gh|gh\.real|gh_shim\.sh|install_gh_shim\.sh|github_app_bot\.py|mesh_edge_hook\.py)$"
-    r"|^/(?:usr|bin|sbin|lib|lib32|lib64|libx32|etc|app|opt|root|home|boot|proc|sys)(?:/|$)"
+    r"|^/$|^/(?:usr|bin|sbin|lib|lib32|lib64|libx32|etc|app|opt|root|home|boot|proc|sys)(?:/|$)"
     r"|^/dev/(?!null$|stdout$|stderr$|fd/)"           # /dev/tcp/host/port opens a socket
-    r"|(?:^|/)\.(?!\.?(?:/|$))[^/]"                    # a dotfile or dot-directory: .git, .bashrc, .ssh, .claude
-    r"|^~|[$`]")                                       # a home path or a target built at run time
-_TARGET_STRIP = re.compile(r"^\d*(?:>>?|>\||&>>?|>&)")
+    r"|(?:^|/)\.(?:git|claude|ssh|config|local|github|bashrc|profile|bash_profile|bash_login|bash_logout|zshrc"
+    r"|zprofile|inputrc|gitconfig|netrc)(?:/|$)"      # git hooks and files a later shell or tool runs
+    r"|^\.\.(?:/|$)"                                  # a relative path that climbs out of the workspace
+    r"|^~|[$`{}*?\[]")                                # a home path, or a target built or globbed at run time
 
 
-def _protected_write_target(command: str) -> Optional[str]:
-    """The first protected path this command writes (a redirect target, tee/mv/rm/chmod/... arguments, the last
-    argument of cp/install/ln, dd of=, sed -i files), or None. Fail closed: a command the tokenizer cannot split
-    is checked word by word after every > in it."""
+def _protected(target: str, cwd_moved: bool) -> bool:
+    if not target:
+        return False
+    if cwd_moved and not target.startswith("/"):
+        return True   # after cd/pushd a relative target can be anywhere
+    norm = os.path.normpath(target) if target.startswith("/") or ".." in target else target
+    if norm.startswith("//"):
+        norm = "/" + norm.lstrip("/")
+    return bool(_PROTECTED_TARGET.search(target) or _PROTECTED_TARGET.search(norm))
+
+
+def _protected_write_target(command: str, _depth: int = 0) -> Optional[str]:
+    """The first protected path this command writes, or None: a redirect target, tee/mv/rm/chmod/... arguments, the
+    last argument (or -t DIR) of cp/install/ln, dd of=, sed -i / perl -i files, curl -o, wget -O, sort -o, tar -C,
+    git -C. Wrapper words (sudo, env, timeout, xargs, if/then, VAR=x) are skipped, and the string of `sh -c` or
+    `eval` is checked the same way. A speed bump, not a wall: it reads only the command text, so a write from
+    inside a program, through a symlink, or by a tool not listed here is not seen (issue #4374 is the wall)."""
     cmd = _unfold(command)
-    if ">" not in cmd and not re.search(r"\b(?:tee|mv|rm|unlink|ch(?:mod|own|grp)|touch|truncate|mkdir|mkfifo|shred|cp|"
-                                       r"install|ln|rsync|scp|dd|sed|perl)\b", cmd):
-        return None
     lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
     lex.commenters = ""
@@ -254,24 +274,65 @@ def _protected_write_target(command: str) -> Optional[str]:
     except ValueError:
         tokens = re.split(r"\s+|(?<=>)", cmd)
     targets: List[str] = []
+    nested: List[str] = []
     words: List[str] = []
+    cwd_moved = False
 
     def close() -> None:
+        nonlocal cwd_moved
+        via_xargs = False
+        while words and (words[0] in _PREFIX_WORDS or _ASSIGNMENT.match(words[0])
+                         or (words[0].startswith("-") and len(words) > 1)
+                         or (words[0].isdigit() and len(words) > 1)):
+            via_xargs = via_xargs or words[0] == "xargs"
+            words.pop(0)   # timeout 5 cp ..., nice -n 5 tee ..., env -i X=1 cp ...
         if not words:
             return
-        name, args = words[0].rsplit("/", 1)[-1], [w for w in words[1:] if not w.startswith("-")]
-        if name in _WRITE_ALL_ARGS:
+        name, rest = words[0].rsplit("/", 1)[-1], words[1:]
+        args = [w for w in rest if not w.startswith("-")]
+        if name in {"cd", "pushd"}:
+            cwd_moved = True
+        elif name in _SHELLS:
+            for i, w in enumerate(rest[:-1]):
+                if w.startswith("-") and "c" in w[1:] and not w.startswith("--"):
+                    nested.append(rest[i + 1])
+        elif name == "eval":
+            nested.append(" ".join(rest))
+        elif name in _WRITE_ALL_ARGS:
             targets.extend(args)
-        elif name in _WRITE_LAST_ARG:
-            targets.extend(args[-1:])
-            targets.extend(w.split("=", 1)[1] for w in words if w.startswith("--target-directory="))
-            targets.extend(words[i + 1] for i, w in enumerate(words[:-1]) if w == "-t")
+        if via_xargs and (name in _WRITE_ALL_ARGS or name in _WRITE_LAST_ARG or name == "dd"):
+            targets.append("$(xargs input)")   # the paths come from stdin: unknown, so held
+        if name in _WRITE_ALL_ARGS or name in _WRITE_LAST_ARG:
+            if name in _WRITE_LAST_ARG:
+                targets.extend(args[-1:])
+            for i, w in enumerate(rest):
+                if w == "--target-directory" or (w.startswith("-") and not w.startswith("--") and w.endswith("t")):
+                    targets.extend(rest[i + 1:i + 2])
+                elif w.startswith("--target-directory="):
+                    targets.append(w.split("=", 1)[1])
+                elif w.startswith("-") and not w.startswith("--") and "t" in w[1:-1]:
+                    targets.append(w[w.index("t", 1) + 1:])   # -t/usr/local/bin, -at/usr/local/bin
         elif name == "dd":
-            targets.extend(w[3:] for w in words if w.startswith("of="))
-        elif name in {"sed", "perl"} and any(w.startswith(("-i", "--in-place")) or (name == "perl" and "i" in w[1:]
-                                                                                    and w.startswith("-"))
-                                             for w in words[1:]):
-            targets.extend(args)
+            targets.extend(w[3:] for w in rest if w.startswith("of="))
+        elif name in {"sed", "perl"} and any(w.startswith("--in-place") or (w.startswith("-") and not
+                                             w.startswith("--") and "i" in w[1:]) for w in rest):
+            def script_flag(w: str) -> bool:
+                return w in {"-e", "-f", "--expression", "--file"} or (
+                    name == "perl" and w.startswith("-") and not w.startswith("--") and w.endswith("e"))
+            if any(script_flag(w) for w in rest):   # the word after -e / -pe is the script
+                files = [w for j, w in enumerate(rest) if not w.startswith("-") and not (j and script_flag(rest[j - 1]))]
+            else:
+                files = args[1:]   # the first plain word is the script
+            targets.extend(files)
+        elif name in _WRITE_OPTION:
+            opts = _WRITE_OPTION[name]
+            for i, w in enumerate(rest):
+                if w in opts:
+                    targets.extend(rest[i + 1:i + 2])
+                elif any(w.startswith(o + "=") for o in opts if o.startswith("--")):
+                    targets.append(w.split("=", 1)[1])
+                elif any(w.startswith(o) and len(w) > len(o) for o in opts if not o.startswith("--")):
+                    targets.append(w[2:])
         words.clear()
 
     i = 0
@@ -280,7 +341,7 @@ def _protected_write_target(command: str) -> Optional[str]:
         if ">" in tok and set(tok) <= set("<>&|"):
             # a redirect: the next word is its target (2>&1 and >&2 name a descriptor, not a file)
             nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
-            if nxt and not (tok.endswith("&") and nxt.isdigit()) and not (nxt == "&" ):
+            if nxt and not (tok.endswith("&") and nxt.isdigit()) and nxt != "&":
                 targets.append(nxt)
             i += 2
             continue
@@ -289,12 +350,17 @@ def _protected_write_target(command: str) -> Optional[str]:
         elif tok.isdigit() and i + 1 < len(tokens) and ">" in tokens[i + 1]:
             pass   # the 2 of 2>file
         else:
-            words.append(_TARGET_STRIP.sub("", tok))
+            words.append(tok)
         i += 1
     close()
     for target in targets:
-        if target and _PROTECTED_TARGET.search(target):
+        if _protected(target, cwd_moved):
             return target
+    if _depth < 3:
+        for inner in nested:
+            found = _protected_write_target(inner, _depth + 1)
+            if found is not None:
+                return found
     return None
 
 

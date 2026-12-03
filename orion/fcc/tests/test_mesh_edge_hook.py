@@ -481,6 +481,32 @@ def test_read_only_refuses_a_write_to_a_protected_path(command, target):
 
 
 @pytest.mark.parametrize("command", [
+    # Code review of PR #4364 r1: quoting, prefixes, nested shells, -t forms, path tricks, more writers.
+    "t''ee /etc/x", "{ tee /etc/profile; }", "if true; then tee /etc/profile; fi", "X=1 tee /etc/profile",
+    "sudo tee /etc/x", "env cp a /usr/local/bin/foo", "timeout 5 cp a /usr/local/bin/foo", "nice -n 5 tee /etc/x",
+    "echo /etc/x | xargs touch",
+    "sh -c 'echo x > /etc/profile'", "bash -c 'cp a /usr/local/bin/foo'", "eval 'tee /etc/profile'",
+    "cp --target-directory /usr/local/bin a", "cp -t/usr/local/bin a", "cp -at /usr/local/bin a",
+    "mv -t/usr/local/bin a", "mv --target-directory=/usr/local/bin a", "ln -st/usr/local/bin a",
+    "echo x > //usr/local/bin/foo", "echo x > /./etc/profile", "echo x > //dev/tcp/1.2.3.4/80",
+    "echo x > /tmp/../etc/profile", "echo x > ../../../usr/local/bin/foo", "cd /usr/local/bin && echo x > foo",
+    "tee /{e,}tc/profile", "tee /e[t]c/profile", "cp a /e*/profile",
+    "curl -o /usr/local/bin/foo http://x", "wget -O /etc/profile http://x", "sort -o /etc/profile f",
+    "tar -xf a.tar -C /", "git -C /app apply p.diff",
+])
+def test_protected_write_rule_sees_through_common_shell_forms(command):
+    assert hook._protected_write_target(command) is not None, command
+
+
+@pytest.mark.parametrize("command", [
+    "sed -i 's/foo$/bar/' notes.md", "perl -i -pe 's/a$/b/' notes.md", "rm -rf .pytest_cache", "touch .gitignore",
+    "cp a /tmp/", "curl -s http://x -o /tmp/y", "git -C /mnt/orion-fcc/repo log", "sh -c 'grep x f'",
+])
+def test_protected_write_rule_allows_ordinary_workspace_writes(command):
+    assert hook._protected_write_target(command) is None, command
+
+
+@pytest.mark.parametrize("command", [
     "grep x f > /tmp/notes.md",
     "echo x >> notes.md",
     "cp orion/fcc/mesh_edge_hook.py /tmp/hook.py",    # reading the hook is fine; only the last cp arg is written

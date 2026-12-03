@@ -459,3 +459,54 @@ def test_a_wait_with_no_time_is_a_gap_not_a_1970_window():
     assert "the wait has no time, so its window is unknown and no holder was read" in d.gaps
     assert "cannot say who held it" not in d.plain
     assert not any("event = 'released'" in q for q in db.sql)
+
+
+def _wait_db(released, granted=0):
+    return FakeDb([
+        ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows(GPU_EVENT)),
+        pk("event_id"),
+        ("FROM public.gpu_pool_events WHERE \"event_id\"", rows(GPU_ROW)),
+        ("count(*) FROM orion_scope.temporal_self_event WHERE correlation_id", rows({"n": 0})),
+        ("FROM public.cockpit_turn_sighting", rows({"m": 0})),
+        ("FROM public.durable_run_workflow", rows({"workflow": "reading.turn", "terminal": "completed"})),
+        ("FROM public.reading_durable_turn", rows({"request_json": {}})),
+        ("event = 'granted' AND", rows({"n": granted})),
+        ("count(*) AS n FROM public.gpu_pool_events WHERE event = 'released'", rows({"n": 0})),
+        ("event = 'released'", rows(*released)),
+    ])
+
+
+def test_a_lease_released_after_the_wait_still_names_the_holder():
+    """Orion r3 on #4240: a lease granted before the wait and released after it held the card the whole time."""
+    from orion.sky_trail import hops
+    assert "generated_at > to_timestamp(:start)" in hops._OVERLAPS_WAIT
+    assert "generated_at - coalesce(held_ms, 0) * interval '1 millisecond' < to_timestamp(:end)" in hops._OVERLAPS_WAIT
+    end = GPU_EVENT["at"]
+    d = _go("experience:gpu_wait:006ff733", _wait_db([
+        {"holder": "cortex-exec", "priority": "system", "t": end + 600, "held_ms": 1_400_000.0}]))
+    assert any(h.label.startswith("cortex-exec (system) held it 11 min 10 s") for h in d.trail if h.relation == "held the card")
+
+
+def test_a_hold_longer_than_any_seat_allows_is_a_gap_not_a_holder():
+    end = GPU_EVENT["at"]
+    d = _go("experience:gpu_wait:006ff733", _wait_db([
+        {"holder": "stuck", "priority": "background", "t": end, "held_ms": 20_000_000.0}]))
+    assert not [h for h in d.trail if h.relation == "held the card"]
+    assert any("longer than any seat allows" in g for g in d.gaps)
+
+
+def test_an_empty_read_says_whether_a_grant_shows_the_card_was_taken():
+    d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=2))
+    assert ("2 other leases were granted gpu1 during the wait with no release row yet, so the card was taken; "
+            "that lease may still be held.") in d.plain
+    d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0))
+    assert "No other lease was granted gpu1 during the wait either." in d.plain
+
+
+def test_the_hold_ceiling_is_the_longest_hold_the_pool_config_allows():
+    from orion.gpu_pool.config import load_pool_config
+    from orion.sky_trail import hops
+    cfg = load_pool_config()
+    caps = [r.max_hold_sec for r in cfg.roles.values() if r.max_hold_sec]
+    caps.append(cfg.defaults.background_max_hold_sec or 0)
+    assert hops.HOLD_CEILING_S == max(caps)

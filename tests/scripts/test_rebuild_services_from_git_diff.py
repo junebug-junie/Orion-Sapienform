@@ -84,6 +84,7 @@ def _run(
     chat_drain_helper: str | None = None,
     readonly_view_helper: str | None = None,
     env_extra: dict[str, str] | None = None,
+    gh_shim: bool = False,
 ):
     fake_root = tmp_path / "repo"
     fake_scripts = fake_root / "scripts"
@@ -108,6 +109,9 @@ def _run(
         (fake_scripts / "wait_for_chat_turns_idle.py").write_text(chat_drain_helper)
     if readonly_view_helper is not None:
         (fake_scripts / "check_orion_readonly_view_live.py").write_text(readonly_view_helper)
+    if gh_shim:
+        for name in ("install_gh_shim.sh", "gh_shim.sh", "github_app_bot.py"):
+            shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
 
     capture = tmp_path / "safe-build-args.txt"
     safe_build = fake_scripts / "safe_docker_build.sh"
@@ -164,6 +168,8 @@ def _run(
     env.pop("ORION_POST_MERGE_REBUILD", None)
     env.pop("ORION_POST_PULL_SANDBOX_SYNC", None)
     env.pop("ORION_POST_PULL_READONLY_VIEW", None)
+    # The GH_SHIM step installs into ~/.local/bin by default: off unless a test points it at tmp paths.
+    env["ORION_POST_PULL_GH_SHIM"] = "0"
     # Many tests use orion-hub / orion-harness-governor as stand-in stacks: the chat
     # drain (build, wait, up --no-build) is on only where a test asks for it.
     env["ORION_REBUILD_CHAT_DRAIN"] = "1" if chat_drain_helper is not None else "0"
@@ -1198,3 +1204,61 @@ def test_readonly_view_helper_reads_the_run_log_and_a_missing_helper_fails(tmp_p
     completed, _ = _run(other, plan="orion-a,build", init_git=True)
     assert completed.returncode == 0, completed.stderr
     assert _view_lines(other) == ["READONLY_VIEW failed reason=helper_missing"]
+
+
+# --- GH_SHIM: the deploy run syncs the host's gh shim (Orion's review of PR #4366, round 2, Q4) -----------------
+
+
+def _gh_shim_env(tmp_path: Path, *, real: bool = True, old: bytes = b"#!/bin/sh\nold shim\n") -> dict[str, str]:
+    binp = tmp_path / "ghbin"; binp.mkdir()
+    if real:
+        (binp / "gh.real").write_text("real")
+        (binp / "gh").write_bytes(old)
+    return {"ORION_POST_PULL_GH_SHIM": "1", "ORION_GH_SHIM_BIN": str(binp),
+            "ORION_GITHUB_APP_DIR": str(tmp_path / "ghapp"), "ORION_GH_SHIM_INSTALL_LOG": str(tmp_path / "installs.log")}
+
+
+def _gh_shim_lines(tmp_path: Path) -> list[str]:
+    log = tmp_path / "post_pull_rebuild.log"
+    lines = log.read_text().splitlines() if log.exists() else []
+    return [ln.split(" ", 3)[3] for ln in lines if " GH_SHIM " in ln]
+
+
+def test_deploy_run_installs_a_drifted_gh_shim_and_logs_it(tmp_path: Path) -> None:
+    env = _gh_shim_env(tmp_path)
+    completed, _ = _run(tmp_path, plan="", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    shim = (ROOT / "scripts" / "gh_shim.sh").read_bytes()
+    marker = shim.decode().splitlines()[1].split(": ")[1]
+    assert _gh_shim_lines(tmp_path) == [f"GH_SHIM installed marker={marker}"]
+    assert (Path(env["ORION_GH_SHIM_BIN"]) / "gh").read_bytes() == shim
+    install = (tmp_path / "installs.log").read_text()
+    assert " mode=main " in install and f"orion-gh-shim: {marker}" in install
+
+
+def test_deploy_run_leaves_an_in_sync_gh_shim_alone(tmp_path: Path) -> None:
+    env = _gh_shim_env(tmp_path, old=(ROOT / "scripts" / "gh_shim.sh").read_bytes())
+    app = Path(env["ORION_GITHUB_APP_DIR"]); app.mkdir()
+    (app / "github_app_bot.py").write_bytes((ROOT / "scripts" / "github_app_bot.py").read_bytes())
+    completed, _ = _run(tmp_path, plan="", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    assert _gh_shim_lines(tmp_path) == ["GH_SHIM ok"]
+    assert not (tmp_path / "installs.log").exists()
+
+
+def test_deploy_run_skips_a_host_with_no_gh_shim(tmp_path: Path) -> None:
+    env = _gh_shim_env(tmp_path, real=False)
+    completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    assert _gh_shim_lines(tmp_path) == ["GH_SHIM skipped reason=no_shim_on_this_host"]
+    assert not (Path(env["ORION_GH_SHIM_BIN"]) / "gh").exists()
+
+
+def test_a_failed_gh_shim_install_never_fails_the_run(tmp_path: Path) -> None:
+    env = _gh_shim_env(tmp_path)
+    # gh.real is a directory (docker made it): the installer refuses, the run still succeeds.
+    gh_real = Path(env["ORION_GH_SHIM_BIN"]) / "gh.real"; gh_real.unlink(); gh_real.mkdir()
+    completed, _ = _run(tmp_path, plan="", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    (line,) = _gh_shim_lines(tmp_path)
+    assert line.startswith("GH_SHIM failed reason=install_failed err=refused:"), line

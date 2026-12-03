@@ -288,13 +288,70 @@ def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
     chk = subprocess.run(["sh", inst, "--check"], env=env, capture_output=True, text=True)
     assert chk.returncode == 0 and "installed:   # orion-gh-shim:" in chk.stdout
     assert "note:" not in chk.stderr   # the container note never shows on a host that has gh.real
+    # Every install leaves a line a later reader can find (Orion's review of PR #4366, round 2, Q4).
+    log = (tmp_path / ".orion" / "gh_shim_installs.log").read_text().splitlines()
+    assert len(log) == 1 and " mode=force-from-here " in log[0] and f" bin={binp} " in log[0] and "orion-gh-shim: " in log[0]
 
 
-def test_check_inside_a_container_says_the_host_copy_is_what_runs(tmp_path):
-    # Orion's review of PR #4366: in Hub/harness-governor (HOME=/root, no gh.real) --check reported a bare DRIFT.
-    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_EXPECT_WORKTREE": "1"}
-    r = subprocess.run(["sh", str(ROOT / "scripts" / "install_gh_shim.sh"), "--check"], env=env, capture_output=True, text=True)
-    assert r.returncode == 1 and "DRIFT" in r.stderr and "run --check on the host" in r.stderr
+def _path_without_a_gh_shim():
+    # This host's own ~/.local/bin holds a real shim (gh + gh.real): keep it out, so --check sees a bare container.
+    return os.pathsep.join(p for p in os.environ["PATH"].split(os.pathsep) if p and not os.path.exists(os.path.join(p, "gh.real")))
+
+
+def _container_check(tmp_path, shim_bytes=None, **extra):
+    """--check as inside Hub/harness-governor: HOME has nothing installed; when shim_bytes is given, a gh with
+    gh.real beside it sits on PATH (the host's copy, bind-mounted at /usr/local/bin/gh)."""
+    path = _path_without_a_gh_shim()
+    if shim_bytes is not None:
+        ulb = tmp_path / "usr_local_bin"; ulb.mkdir()
+        (ulb / "gh").write_bytes(shim_bytes); (ulb / "gh").chmod(0o755)
+        (ulb / "gh.real").write_text("#!/bin/sh\n"); (ulb / "gh.real").chmod(0o755)
+        path = f"{ulb}{os.pathsep}{path}"
+    home = tmp_path / "root"; home.mkdir()
+    env = {"PATH": path, "HOME": str(home), **extra}
+    return subprocess.run(["sh", str(ROOT / "scripts" / "install_gh_shim.sh"), "--check"], env=env, capture_output=True,
+                          text=True)
+
+
+def test_check_with_nothing_installed_says_so_and_reports_no_drift(tmp_path):
+    # Orion's review of PR #4366, round 2, Q1: the note fired, then two false DRIFT lines and exit 1 followed.
+    r = _container_check(tmp_path, ORION_GH_SHIM_EXPECT_WORKTREE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "DRIFT" not in r.stderr and "Nothing to check" in r.stderr and "run --check on the host" in r.stderr.lower()
+
+
+def test_check_inside_a_container_checks_the_gh_that_runs_there(tmp_path):
+    # Only the gh on PATH (with gh.real beside it) is checked; the token script is not mounted there, so not checked.
+    shim = (ROOT / "scripts" / "gh_shim.sh").read_bytes()
+    r = _container_check(tmp_path, shim, ORION_GH_SHIM_EXPECT_WORKTREE="1")
+    assert r.returncode == 0, r.stdout + r.stderr
+    assert "usr_local_bin/gh" in r.stdout and "github_app_bot" not in r.stdout + r.stderr and "DRIFT" not in r.stderr
+    (tmp_path / "x").mkdir()
+    r = _container_check(tmp_path / "x", b"#!/bin/sh\nold shim\n", ORION_GH_SHIM_EXPECT_WORKTREE="1")
+    assert r.returncode == 1 and "DRIFT" in r.stderr and "usr_local_bin/gh differs" in r.stderr
+    assert r.stderr.count("DRIFT") == 1
+
+
+def _origin_main_file(name):
+    out = subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:scripts/{name}"], capture_output=True).stdout
+    if not out:
+        # Issue #4363 / PR #4366: a skip here went unnoticed on every PR run. CI fetches origin/main for these
+        # tests (session-threads-tests.yml), so a missing ref in CI is a broken job, not a reason to skip.
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("origin/main missing in CI: the job running this test must fetch origin/main")
+        pytest.skip("no origin/main here")
+    return out
+
+
+def test_container_check_through_the_real_origin_main_comparison(tmp_path):
+    # Orion's review of PR #4366, round 2, Q5: the container case through expected()'s production path
+    # (git show origin/main:...), no ORION_GH_SHIM_EXPECT_WORKTREE.
+    main_shim = _origin_main_file("gh_shim.sh")
+    r = _container_check(tmp_path, main_shim)
+    assert r.returncode == 0 and "ok " in r.stdout, r.stdout + r.stderr
+    (tmp_path / "drift").mkdir()
+    r = _container_check(tmp_path / "drift", main_shim + b"# local edit\n")
+    assert r.returncode == 1 and "differs from origin/main:scripts/gh_shim.sh" in r.stderr, r.stdout + r.stderr
 
 
 def _git(cwd, *args, home):
@@ -410,13 +467,7 @@ def test_check_compares_with_origin_main_not_this_checkout(tmp_path):
     # Orion's round 3: an old worktree must neither downgrade the shim nor cry drift wrongly.
     binp = tmp_path / "bin"; binp.mkdir(); app = tmp_path / "app"; app.mkdir()
     show = lambda f: subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:scripts/{f}"], capture_output=True).stdout
-    main_shim = show("gh_shim.sh")
-    if not main_shim:
-        # Issue #4363 / PR #4366: a skip here went unnoticed on every PR run. CI fetches origin/main for this
-        # test (session-threads-tests.yml), so a missing ref in CI is a broken job, not a reason to skip.
-        if os.environ.get("GITHUB_ACTIONS") == "true":
-            pytest.fail("origin/main missing in CI: the job running this test must fetch origin/main")
-        pytest.skip("no origin/main here")
+    main_shim = _origin_main_file("gh_shim.sh")
     (binp / "gh.real").write_text("real"); (binp / "gh").write_bytes(main_shim)
     (app / "github_app_bot.py").write_bytes(show("github_app_bot.py"))
     env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_BIN": str(binp), "ORION_GITHUB_APP_DIR": str(app)}
@@ -435,14 +486,8 @@ def _shim_top_level_commands():
     return set(re.findall(r"[a-z][a-z-]*", block.split("\n", 1)[1])) | {"co"}
 
 
-def test_every_top_level_gh_command_is_classified():
-    # A gh upgrade that adds a command must fail here, not drift silently (Orion's round 3 on #4065).
-    import re, shutil
-    real = os.path.expanduser("~/.local/bin/gh.real")
-    gh = real if os.path.exists(real) else None
-    if gh is None:
-        pytest.skip("gh.real is absent on this host")
-    out = subprocess.run([gh, "help"], capture_output=True, text=True).stdout
+def _gh_help_commands(out):
+    import re
     commands, section = set(), ""
     for line in out.splitlines():
         if line and not line.startswith(" "):
@@ -451,9 +496,45 @@ def test_every_top_level_gh_command_is_classified():
             m = re.match(r"\s+([a-z][a-z-]*):", line)
             if m:
                 commands.add(m.group(1))
+    return commands
+
+
+# `gh help` of the gh that Hub, harness-governor and athena's sessions run (~/.local/bin/gh.real), saved so the
+# check below runs in CI too, where that gh is absent (Orion's review of PR #4366, round 2, Q2).
+GH_HELP_FIXTURE = ROOT / "tests" / "fixtures" / "gh_help_2.63.2.txt"
+
+
+def test_every_top_level_gh_command_is_classified():
+    # A gh upgrade that adds a command must fail here, not drift silently (Orion's round 3 on #4065).
+    commands = _gh_help_commands(GH_HELP_FIXTURE.read_text())
     assert len(commands) > 20
     missing = commands - _shim_top_level_commands()
     assert not missing, f"add these gh commands to the shim's command list: {sorted(missing)}"
+
+
+def test_the_pinned_gh_help_is_the_gh_this_host_runs():
+    # On a host with the shim, a gh upgrade changes `gh help`: refresh the fixture, and the test above re-checks it.
+    real = os.path.expanduser("~/.local/bin/gh.real")
+    if not os.path.isfile(real):
+        pytest.skip("gh.real is absent on this host (CI): the fixture test above still runs")
+    version = subprocess.run([real, "--version"], capture_output=True, text=True).stdout.split()[2]
+    live = subprocess.run([real, "help"], capture_output=True, text=True).stdout
+    assert GH_HELP_FIXTURE.name == f"gh_help_{version}.txt" and _gh_help_commands(live) == _gh_help_commands(
+        GH_HELP_FIXTURE.read_text()), f"gh is now {version}: save `gh.real help` as tests/fixtures/gh_help_{version}.txt"
+
+
+def test_the_read_only_hook_knows_the_same_gh_commands_as_the_shim():
+    # Orion's review of PR #4366, round 2, Q3: PR #4364 gives orion/fcc/mesh_edge_hook.py its own table of gh's
+    # top-level commands (_GH_KNOWN_GROUPS). Both tables must name the same commands (the shim also maps the alias
+    # co). Until PR #4364 merges, the hook has no table and this skips; whichever PR lands second runs it.
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from orion.fcc import mesh_edge_hook
+    known = getattr(mesh_edge_hook, "_GH_KNOWN_GROUPS", None)
+    if known is None:
+        pytest.skip("orion/fcc/mesh_edge_hook.py has no gh command table yet (PR #4364 adds one)")
+    shim = _shim_top_level_commands() - {"co"}
+    assert set(known) == shim, f"only the hook: {sorted(set(known) - shim)}; only the shim: {sorted(shim - set(known))}"
 
 
 # --- #4113: in Orion's containers the real gh sits beside the shim, not in ~/.local/bin -----------------

@@ -43,6 +43,85 @@ SELF_DEFINITION_MARKER = "In my own words"
 def strip_self_definition_lines(lines) -> list[str]:
     """Drop the marker line(s) so an authored list stays authored."""
     return [str(line) for line in (lines or []) if not str(line).startswith(SELF_DEFINITION_MARKER)]
+
+
+# Pinned lived answers ride on the same key, one line each. The marker starts
+# with SELF_DEFINITION_MARKER on purpose: the identity_yaml adapter's strip
+# keeps them out of the authored snapshot too.
+LIVED_MARKER_PREFIX = "In my own words (lived /"
+# Total characters all lived lines may take in the prompt. 7 pinned answers
+# live (seed YAML, 2026-12-02), each fitted by Orion to ~1150-1200 chars, so
+# whole answers would need ~8.7k. 5600 gives each ~800 (about 2/3 of an
+# answer, cut at a sentence end) for ~1.4k tokens on a motor prompt whose
+# median is ~31k chars. The old 800 total fit one answer (issue #4119).
+LIVED_ANSWERS_CHAR_BUDGET = 5600
+# Below this many characters of answer per line, drop the last pinned
+# answers instead of showing every one as a stub.
+LIVED_ANSWER_MIN_CHARS = 240
+
+
+def _lived_slug(question_id: str) -> str:
+    return question_id.split(".", 1)[1] if "." in question_id else question_id
+
+
+def _lived_stamp(answer: dict) -> str:
+    """", v13, 2026-11-29" from the row's version and date, like the self-definition's
+    stamp, so a changed answer reads as changed. Empty when the row carries neither."""
+    parts: list[str] = []
+    version = answer.get("version")
+    if isinstance(version, int) and not isinstance(version, bool):
+        parts.append(f"v{version}")
+    created = str(answer.get("created_at") or "")[:10]
+    if len(created) == 10 and created[4] == "-" and created[7] == "-":
+        parts.append(created)
+    return "".join(f", {p}" for p in parts)
+
+
+def lived_answer_lines(
+    answers,
+    budget: int = LIVED_ANSWERS_CHAR_BUDGET,
+    min_chars: int = LIVED_ANSWER_MIN_CHARS,
+) -> list[str]:
+    """One prompt line per lived answer, in the order given, sharing ``budget``.
+
+    The felt-state reader returns answers in seed-YAML pinned order, so that
+    order is kept. Each answer gets a fair share: short answers take only what
+    they need and the rest is split among the longer ones. An answer over its
+    share is cut at a sentence end (``fit_to_budget``) and marked with "…".
+    If the share would leave fewer than ``min_chars`` of answer per line, the
+    last answers in order are left out."""
+    from orion.text_fit import fit_to_budget
+
+    min_chars = max(1, int(min_chars))
+
+    items: list[tuple[str, str]] = []
+    for answer in answers or []:
+        if not isinstance(answer, dict):
+            continue
+        content = str(answer.get("content") or "").strip().replace("\n", " ")
+        if not content:
+            continue
+        slug = _lived_slug(str(answer.get("question_id") or ""))
+        items.append((f"{LIVED_MARKER_PREFIX} {slug}{_lived_stamp(answer)}): ", content))
+    while items and budget // len(items) - max(len(p) for p, _ in items) < min_chars:
+        items.pop()
+    if not items:
+        return []
+    # Water-fill: the smallest needs are met in full first.
+    needs = [len(p) + len(c) for p, c in items]
+    alloc = [0] * len(items)
+    remaining = budget
+    for k, idx in enumerate(sorted(range(len(items)), key=needs.__getitem__)):
+        alloc[idx] = min(needs[idx], remaining // (len(items) - k))
+        remaining -= alloc[idx]
+    lines: list[str] = []
+    for (prefix, content), room in zip(items, alloc):
+        text = fit_to_budget(content, room - len(prefix))
+        if text:
+            lines.append(prefix + text)
+    return lines
+
+
 SNAPSHOT_SOURCE = "self_definition"
 NODE_ID = "sub-self-definition-orion"
 _TIER_RANK = 2  # graphdb_durable

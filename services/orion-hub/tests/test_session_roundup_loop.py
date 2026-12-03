@@ -1756,6 +1756,27 @@ def test_a_carry_whose_run_is_gone_is_logged_and_counted_on_recon(mode, monkeypa
 
 
 @pytest.mark.parametrize("mode", BOTH)
+def test_a_carried_round_logs_what_the_carry_took_from_the_prompt_budget(mode, monkeypatch, caplog):
+    # Orion's review of #4194 (Q2): carried text comes out of the round's budget before threads are selected, so
+    # every round that carries says how much it took and how many threads still fit.
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": CUT, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        with caplog.at_level("INFO", logger="orion-hub.session_threads"):
+            w.durable.replies = [answer((tid, "1. Is it tested?"))]
+            w.clock.to_next_hour()
+            await w.loop.tick()
+        [line] = [r.getMessage() for r in caplog.records if "session_roundup_carry_budget" in r.getMessage()]
+        assert "taken=1 left_held=0" in line
+        carry = int(line.split("carry_chars=")[1].split()[0])
+        assert carry > 0 and f"threads_budget={w.loop.budget_chars - carry} " in line
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
 def test_the_prompt_tells_orion_roughly_how_much_working_time_it_has(mode, monkeypatch):
     async def scenario(w):
         await send_pr(w)

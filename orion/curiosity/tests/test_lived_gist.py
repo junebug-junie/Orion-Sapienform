@@ -188,6 +188,15 @@ def _row(entry, answer, *, retires=""):
     return {"entry_id": entry, "content": "gist text here for the answer", "evidence_refs": refs}
 
 
+def test_a_retire_expires_when_a_newer_answer_lands() -> None:
+    """Orion's review of PR #4320, Q3: a retire is never permanent. It names the answer it was
+    written against; once a newer answer is current, the retire row is just stale history and the
+    question can get a new gist (own hop or catch-up both skip only `retired`, not `stale`)."""
+    rows = [_row("r", "self-lived:a1", retires="g1"), _row("g1", "self-lived:a1")]
+    assert current_gist("self-lived:a1", rows)[0] == GIST_STATE_RETIRED
+    assert current_gist("self-lived:a2", rows)[0] == GIST_STATE_STALE
+
+
 def test_pairing_rule_states() -> None:
     assert current_gist("self-lived:a2", [])[0] == GIST_STATE_MISSING
     assert current_gist("self-lived:a2", [_row("g2", "self-lived:a2")])[0] == GIST_STATE_CURRENT

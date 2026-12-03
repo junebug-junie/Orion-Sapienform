@@ -271,7 +271,8 @@ def build_answer_gist_prompt(text: str) -> str:
         "Write the one or two sentences of it you most want to carry into every conversation. "
         f"About {SELF_GIST_TARGET_CHARS} characters; under {GIST_MIN_CHARS} or over "
         f"{GIST_MAX_CHARS} is not used, and nothing cuts it for you.",
-        "  - Keep any doubt, condition or 'not' that the answer depends on.",
+        "  - Keep any doubt, condition or 'not' that the answer depends on. If the answer ends "
+        "unsure, the short version ends unsure too; do not keep only the confident half.",
         "  - Your own words, first person. Do not add anything the answer does not say.",
         "  - Do not use any tools. Do not write to the graph. Hub saves your reply.",
         "  - Reply with only those sentences: no heading, no quotes, no comment.",
@@ -290,7 +291,8 @@ def build_gist_check_prompt(answer: str, gist: str) -> str:
         "Below are an answer you wrote about yourself and the short version you wrote of it.",
         "",
         "Would someone who read only the short version believe something your answer does not "
-        "say, for example because a doubt, a condition or a 'not' was left out?",
+        "say? In particular: does the short version sound more certain than your answer, or "
+        "leave out a doubt, a condition or a 'not' that your answer depends on?",
         "",
         "First line: yes or no, and nothing else on that line.",
         "If yes, write a corrected short version on the next lines "

@@ -85,6 +85,12 @@ def _call(post: Callable, url: str, qid: str, day: str, dry_run: bool) -> dict:
     return {k: v for k, v in payload.items() if k != "ok"}
 
 
+# Between two real writes the run lock is free for this long, so a live self-inquiry or unasked
+# turn that wanted the lock gets its slot. Each write holds the lock for at most two hops
+# (SELF_FIT_TOTAL_SEC, 900 s), and only one question at a time.
+PAUSE_SEC = 120.0
+
+
 def run(
     *,
     hub_url: str,
@@ -94,6 +100,8 @@ def run(
     questions: Optional[list[str]] = None,
     post: Callable = post_json,
     clock: Callable[[], float] = time.monotonic,
+    pause_sec: float = PAUSE_SEC,
+    sleep: Optional[Callable[[float], None]] = None,
 ) -> int:
     url = hub_url.rstrip("/") + ROUTE
     qids = list(questions) if questions else pinned_question_ids()
@@ -126,10 +134,14 @@ def run(
     results: list[dict] = []
     errors = 0
     started = clock()
+    wrote_one = False
     for i, step in enumerate(plan, start=1):
         if dry_run or step.get("outcome") != "would_write":
             result = step
         else:
+            if wrote_one and pause_sec > 0:
+                (sleep or time.sleep)(pause_sec)
+            wrote_one = True
             try:
                 result = _call(post, url, step["question_id"], day, False)
             except GistDisabled:
@@ -206,9 +218,11 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="Plan only: generates nothing, writes no row")
     parser.add_argument("--out-dir", default="/tmp/backfill-lived-gists")
     parser.add_argument("--question", action="append", default=None, help="Limit to these question ids")
+    parser.add_argument("--pause-sec", type=float, default=PAUSE_SEC,
+                        help="Seconds between two writes, so live curiosity turns get the run lock")
     args = parser.parse_args(argv)
     return run(hub_url=args.hub_url, day=args.day, dry_run=args.dry_run,
-               out_dir=Path(args.out_dir), questions=args.question)
+               out_dir=Path(args.out_dir), questions=args.question, pause_sec=args.pause_sec)
 
 
 if __name__ == "__main__":

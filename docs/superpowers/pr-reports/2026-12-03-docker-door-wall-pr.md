@@ -3,13 +3,14 @@
 - The harness governor (where Orion's turns run) loses the real Docker socket. Every docker call now goes through Orion's Docker door (`DOCKER_HOST=tcp://orion-athena-docker-door:2375`). The door and the governor share a private network, `orion-door-net`; the door leaves app-net.
 - The door refuses every exec and copy into `orion-athena-sql-db`, and into any container that shares its network or PID namespace (`DOCKER_DOOR_NO_EXEC`). Database reads move to TCP as `orion_readonly` (`ORION_MESH_EDGE_PG_DSN`).
 - The door sets the kernel append-only flag on each day's record file. The governor mounts the record read-only, and Orion reads it with `dig record [--day] [--turn] [--refused] [--steps]`; line 1 says `wall=on` or `wall=off`.
-- The sandbox git sync moves from the Hub into the governor (issue #4358). The Hub mounts the sandbox read-only and runs no git there. Hub agent-claude mode is off until swing C (issue #4407).
+- The sandbox git sync moves from the Hub into the governor (issue #4358). The Hub mounts the sandbox read-only and runs no git there.
+- Hub agent-claude chat mode is removed, not disabled (Juniper, 2026-12-03: "remove it"; issue #4407). The Hub spawns no `claude` at all now. "@claude" is untouched: the chat box posts it to `/api/room/claude/invite`, `room_claude_relay.py` puts it on the bus, and `orion-room-companion` answers.
 - The canary module and the GitHub MCP server (`docker run` per turn) are deleted. `~/.fcc` is read-only in the governor.
 - The Hub refuses container-changing HTTP paths (container bring-up, Skill Runner or single-verb chat) from callers inside a Docker network.
 
 ## Outcome moved
 
-Before: a turn could run any docker command on the host through the socket, and the Hub ran git on a `.git/config` Orion can write. After: docker calls pass the door's rules and land in a record Orion cannot rewrite, and the Hub never runs Orion-controlled git config. Spec: `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`, patch A1 + A3.
+Before: a turn could run any docker command on the host through the socket, and the Hub ran git on a `.git/config` Orion can write. After: docker calls pass the door's rules and land in a record Orion cannot rewrite, and the Hub never runs Orion-controlled git config or spawns `claude`. Spec: `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`, patch A1 + A3.
 
 ## Current architecture
 
@@ -19,7 +20,7 @@ The governor mounted `/var/run/docker.sock`. `DOCKER_HOST` pointed at the door o
 
 - `services/orion-docker-door`: no-exec list, append-only seal, own network, `CAP_LINUX_IMMUTABLE`.
 - `services/orion-harness-governor`: no socket, door network, read-only `.fcc`, record mount, sandbox sync loop, `GET /sandbox-sync`.
-- `services/orion-hub`: read-only sandbox, no sync, Docker-network caller guard, agent-claude off.
+- `services/orion-hub`: read-only sandbox, no sync, Docker-network caller guard, agent-claude mode deleted (bridge, input builder, FCC env catalog, model mapping, WS/HTTP branches, `/api/fcc-model-labels`, settings keys, claude binary mount, `IS_SANDBOX`, the `~/.fcc` secrets mount).
 - `orion/fcc`, `orion/harness`: canary and GitHub MCP removed; push auth reads `ORION_GITHUB_TOKEN` from env; sync verdict written to `/mnt/orion-fcc/.fcc-sandbox-sync.json`.
 - `orion/dig`: `record` command. `orion/evals/model_replay/sandbox.py`: `ReadOnlyPsql` over TCP.
 - `scripts/rebuild_affected_services.py` + `service_rebuild_paths.yaml`: `start_before` puts the door before the governor.
@@ -33,13 +34,16 @@ The governor mounted `/var/run/docker.sock`. `DOCKER_HOST` pointed at the door o
 - `orion/harness/fcc_motor.py`, `fcc_warm_pool.py`, `prefix.py`; `orion/fcc/fcc_claude_mcp.template.json`, `mcp_config.py`, `mcp_names.py`, `github_repo_context.py`, `sandbox_sync.py`, `claude_spawn.py`, `self_index_brief.py`: canary and GitHub MCP removed, push auth, sync state file.
 - `orion/evals/model_replay/sandbox.py` + `tests/test_read_only_psql_tcp.py`: TCP reads, role check.
 - `orion/dig/record.py`, `__main__.py`, `README.md`, tests: `dig record`.
-- `services/orion-hub/scripts/api_routes.py`, `websocket_handler.py`, `docker_caller_guard.py`, `agent_claude_input.py`, `app/settings.py`, `.env_example`, `docker-compose.yml`, `README.md`, tests: Hub side.
+- `services/orion-hub/scripts/api_routes.py`, `websocket_handler.py`, `turn_cancel.py`, `main.py`, `docker_caller_guard.py`, `app/settings.py`, `static/js/app.js`, `.env_example`, `docker-compose.yml`, `Dockerfile`, `README.md`, tests: Hub side.
+- Deleted: `services/orion-hub/scripts/fcc_claude_bridge.py`, `agent_claude_input.py`, `fcc_env_catalog.py`, `fcc_model_mapping.py`, `verify_agent_claude_stream_live.py`, and their tests. New: `services/orion-hub/tests/test_hub_has_no_claude_spawn.py`.
+- `config/integration/cortex_routing.yaml`: the bridge's bypass entry deleted. `orion/hub/chat_route.py`: `agent_claude` route gone. `orion/fcc/context_budget.py`, `sandbox_sync.py`, `github_repo_context.py`, `scripts/check_fcc_context_parity.py`, `scripts/check_settings_defaults.py`, `scripts/sync_local_env_from_example.py`: `HUB_AGENT_CLAUDE_*` / `HUB_FCC_*` fallbacks dropped.
+- `services/orion-hub/static/catalog/orion-abilities.json`: `dig record` entry; `pr-read` uses `gh` (the GitHub MCP is gone).
 - `scripts/rebuild_affected_services.py`, `scripts/service_rebuild_paths.yaml`, `scripts/sync_fcc_sandbox_after_deploy.sh`, tests.
 
 ## Schema / bus / API changes
 
 - Added: governor `GET /sandbox-sync`; door env `DOCKER_DOOR_NO_EXEC`; Docker network `orion-door-net`.
-- Removed: GitHub MCP server from the turn's MCP config; canary.
+- Removed: GitHub MCP server from the turn's MCP config; canary; Hub `GET /api/fcc-model-labels`; the WebSocket and HTTP `/api/chat` mode `agent-claude` (nothing special-cases it any more; it never reaches Claude); `chat_route` value `agent_claude`; `HUB_CFG.agentClaudeEnabled`.
 - Behavior changed: Hub `/api/fcc-sandbox-sync` no longer syncs, it reads the governor's state file. `/api/debug/container-bringup` and skill-dispatch `/api/chat` return 403 to Docker-network callers. No bus or schema change.
 - Compatibility notes: deploy the door before the governor (it creates the network).
 
@@ -47,10 +51,10 @@ The governor mounted `/var/run/docker.sock`. `DOCKER_HOST` pointed at the door o
 
 - Added keys: `DOCKER_DOOR_NO_EXEC` (door), `HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC`, `HARNESS_ORION_RECORD_HOST_DIR` (governor).
 - Removed keys: `ORION_DOCKER_DOOR_CANARY_WINDOWS`, `ORION_DOCKER_DOOR_URL` (governor).
-- Changed value: `HUB_AGENT_CLAUDE_ENABLED` true -> false (orion-hub).
+- Removed keys (orion-hub): every `HUB_AGENT_CLAUDE_*` key (ENABLED, BIN, BIN_HOST, WORKSPACE, CONFIG_DIR, SETTING_SOURCES, TIMEOUT_SEC, MAX_CONCURRENT, MCP_ENABLED, STREAM_READ_LIMIT, MAX_CONTEXT_TOKENS, FILE_READ_MAX_TOKENS, MAX_OUTPUT_TOKENS, AUTOCOMPACT_PCT_OVERRIDE, CONTEXT_PRESSURE_PCT), `HUB_FCC_ENV_PATH`, `HUB_FCC_SERVER_URL`, `HUB_FCC_AUTH_TOKEN`, and `ORION_FCC_MCP_TOOL_RESULT_MAX_CHARS` from the Hub's compose and `.env_example` (the governor keeps its own).
 - `.env_example` updated: yes.
-- local `.env` synced: new keys added with `--all-keys`. `HUB_AGENT_CLAUDE_ENABLED` NOT yet replaced in the live `.env`: the force-key run was refused by the permission system, so `--check` fails on that one key.
-- skipped keys requiring operator action: `python3 scripts/sync_local_env_from_example.py --force-keys HUB_AGENT_CLAUDE_ENABLED orion-hub`. The old canary keys stay in the live governor `.env`; nothing reads them.
+- local `.env` synced: new keys added with `--all-keys`; `sync_local_env_from_example.py --check` exits 0. The removed Hub keys stay in the live `orion-hub/.env` (the sync script never deletes keys); compose no longer passes them and settings no longer reads them, so they do nothing. The old canary keys stay in the live governor `.env` the same way.
+- skipped keys requiring operator action: none.
 
 ## Tests run
 
@@ -62,6 +66,21 @@ fcc + harness: 1210 passed; failures only those also failing on main
 governor tests: 122 passed, 1 failed (test_fcc_warm_pool_wiring, also fails on main)
 sandbox_sync + read_only_psql_tcp + door: 185 passed
 hub related subset: 137 passed, 2 failed (attention_loops_ui_smoke, fcc_model_labels_api; both fail on main)
+after agent-claude removal (commit 5b807d9a4):
+  hub full suite: 5467 passed, 269 skipped; failures: attention_loops_ui_smoke x2 and
+    check_async_routes_not_blocking (cwd-relative paths: pass from repo root),
+    consult_belief_store_sql x4 errors (live Postgres CREATE INDEX CONCURRENTLY; untouched code).
+    The abilities-catalog failures this branch had (dig record, GitHub MCP) are fixed.
+  hub touched subset run from repo root: 94 passed
+  orion/fcc + now privacy boundary: 264 passed, 1 failed (test_fcc_agents_json reads the operator's
+    ~/.claude file; fails on main too). Spawn inventory now passes.
+  orion-room-companion: 101 passed
+  hub JS (node --test, 502 tests): 472 passed, 30 skipped, 0 failed
+  static gates: check_cortex_routing --require-base, check_integration_seam --require-base,
+    check_settings_defaults orion-hub --example-drift, check_env_key_single_source,
+    check_async_routes_not_blocking, check_chat_route_poachers, compose gates, check_fcc_context_parity: all exit 0;
+    gate pytest set (cortex routing, settings defaults, env sync, env parity, personal terms, stop label,
+    integration seam, CI image sources): 190 passed
 CI static gates (orion-static-gates.yml): 45/45 ok (before review fixes)
 ```
 
@@ -81,8 +100,14 @@ Not run. No live deploy from a worktree. Live wall=on check is UNVERIFIED until 
 ## Review findings fixed
 
 - Finding: Hub agent-claude turns still ran claude (and so git) in the sandbox inside the Hub.
-  - Fix: `HUB_AGENT_CLAUDE_ENABLED` default false; issue #4407 for swing C.
-  - Evidence: `test_agent_claude_mode_is_off_by_default`, planted-fsmonitor test now drives `prepare_agent_claude_input`.
+  - Fix: first turned off; then, on Juniper's call ("remove it"), deleted outright (issue #4407). No flag, no fallback.
+  - Evidence: `tests/test_hub_has_no_claude_spawn.py` (no spawn pattern or spawn helper in any Hub module; no keys; no claude binary mount; @claude still reaches `room_claude_relay.invite`), the spawn-site inventory no longer lists the Hub.
+- Finding (review of the removal): the Hub still mounted `~/.fcc` (operator secrets) though nothing in it reads that folder any more.
+  - Fix: mount removed from `services/orion-hub/docker-compose.yml`.
+  - Evidence: `test_agent_claude_modules_and_keys_are_gone` asserts no `:/root/.fcc` mount.
+- Finding (review of the removal): the no-spawn test missed the call form (`create_subprocess_exec("claude", ...)`, `which("claude")`) and skipped `orion/hub/`; an orphan `scripts/fcc_mcp_config.py` shim remained; a design doc and governor `.env_example` comments still described the bridge as live.
+  - Fix: test scans `orion/hub/` too and matches the call form (checked against six spawn shapes); shim deleted; docs and comments say removed.
+  - Evidence: `tests/test_hub_has_no_claude_spawn.py` passes.
 - Finding: the governor could change containers through Hub `/api/chat` skill dispatch.
   - Fix: Docker-network caller guard on skill-dispatch chat; comments name the bus path (issue #4359).
   - Evidence: `test_api_chat_refuses_direct_skill_dispatch_from_a_docker_network`.
@@ -105,7 +130,6 @@ Not run. No live deploy from a worktree. Live wall=on check is UNVERIFIED until 
 ## Restart required
 
 ```bash
-python3 scripts/sync_local_env_from_example.py --force-keys HUB_AGENT_CLAUDE_ENABLED orion-hub
 scripts/safe_docker_build.sh orion-docker-door up -d --build
 scripts/safe_docker_build.sh orion-harness-governor up -d --build
 scripts/safe_docker_build.sh orion-hub up -d --build
@@ -117,12 +141,13 @@ Order matters: the door creates `orion-door-net`. After deploy: `docker exec ori
 
 - Severity: high. Concern: the Postgres superuser may be reachable over TCP with a default password (UNVERIFIED). Mitigation: issue #4201 comment; check before or right after deploy.
 - Severity: medium. Concern: the governor can still publish cortex-exec skill requests on the bus. Mitigation: accepted by the spec as watched; issue #4359.
-- Severity: medium. Concern: Hub agent-claude mode is off. Mitigation: unused 14 days; issue #4407.
+- Severity: low. Concern: Hub agent-claude mode is deleted, so an old browser tab that still sends mode `agent-claude` is no longer special-cased and never reaches Claude. Mitigation: the UI has not offered that mode since 2026-07-29; unused 14 days before this change (0 log lines).
 - Severity: low. Concern: sync runs every 30 minutes, not before each turn as the spec said. Mitigation: deploy sync still runs; interval is a key.
 - Severity: low. Concern: Firecrawl key falls back to the container env if absent from `~/.fcc`.
-- Issues opened: issue #4407. Commented: issue #4201. Closed: none (issue #4358 closes on merge).
+- Issues opened: issue #4407. Commented: issue #4201. Closed on merge: issue #4358, issue #4407.
 
 Fixes #4358
+Fixes #4407
 
 ## PR link
 

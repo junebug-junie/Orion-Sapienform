@@ -68,7 +68,9 @@ services:
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-hub/static:/app/static
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:/repo:ro
       - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}:/mnt/scripts/Orion-Sapienform:ro
-      - ${HOME}/.fcc:/root/.fcc:ro
+      # No ${HOME}/.fcc here: it holds operator secrets (ANTHROPIC_AUTH_TOKEN, GITHUB_PAT,
+      # FIRECRAWL_API_KEY) and nothing in the Hub reads it since agent-claude mode was
+      # removed (2026-12-03, issue #4407). The harness governor and embodiment mount it.
       # Deliberately NOT ${HOME}/.claude.json -- same reasoning as
       # orion-harness-governor's docker-compose.yml: a single-file bind mount of
       # a file Claude Code rewrites by atomic replace pins a stale inode and

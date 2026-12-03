@@ -22,9 +22,14 @@ os.environ.setdefault("CHANNEL_COLLAPSE_INTAKE", "orion:collapse:intake")
 os.environ.setdefault("CHANNEL_COLLAPSE_TRIAGE", "orion:collapse:triage")
 
 HUB_ROOT = Path(__file__).resolve().parents[1]
-HUB_PY = [p for d in ("scripts", "app") for p in (HUB_ROOT / d).rglob("*.py")]
-# Same shape as orion/fcc/tests/test_claude_spawn_sites_inventory.py's SPAWN pattern.
+REPO_ROOT = Path(__file__).resolve().parents[3]
+# The Hub process runs its own scripts/ and app/, and orion/hub/ (turn orchestration).
+HUB_PY = [p for d in (HUB_ROOT / "scripts", HUB_ROOT / "app", REPO_ROOT / "orion" / "hub") for p in d.rglob("*.py")
+          if "/tests/" not in p.as_posix()]
+# The list form, same shape as orion/fcc/tests/test_claude_spawn_sites_inventory.py's SPAWN pattern ...
 SPAWN = re.compile(r'\[\s*(?:claude_bin|claude_path|self\.claude_bin|"claude"|\'claude\')\s*,\s*"(?:-p|--print)"')
+# ... and the call form: create_subprocess_exec("claude", ...), subprocess.run(["claude" ...]), which("claude").
+SPAWN_CALL = re.compile(r'(?:create_subprocess_exec|create_subprocess_shell|Popen|subprocess\.\w+|which)\(\s*\[?\s*[\'"]claude[\'" ]')
 SPAWN_HELPERS = ("orion.fcc.claude_spawn", "claude_permission_argv", "fcc_claude_bridge", "run_turn_from_settings")
 
 
@@ -32,13 +37,14 @@ def test_no_hub_module_spawns_claude() -> None:
     offenders = []
     for p in HUB_PY:
         text = p.read_text(encoding="utf-8")
-        if SPAWN.search(text) or any(h in text for h in SPAWN_HELPERS):
-            offenders.append(str(p.relative_to(HUB_ROOT)))
+        if SPAWN.search(text) or SPAWN_CALL.search(text) or any(h in text for h in SPAWN_HELPERS):
+            offenders.append(str(p.relative_to(REPO_ROOT)))
     assert offenders == [], f"Hub code spawns claude again: {offenders}"
 
 
 def test_agent_claude_modules_and_keys_are_gone() -> None:
-    for rel in ("scripts/fcc_claude_bridge.py", "scripts/agent_claude_input.py", "scripts/fcc_env_catalog.py"):
+    for rel in ("scripts/fcc_claude_bridge.py", "scripts/agent_claude_input.py", "scripts/fcc_env_catalog.py",
+                "scripts/fcc_mcp_config.py"):
         assert not (HUB_ROOT / rel).exists(), rel
     from app.settings import Settings
 
@@ -49,6 +55,7 @@ def test_agent_claude_modules_and_keys_are_gone() -> None:
         assert "HUB_FCC_" not in text, rel
     compose = (HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     assert "/usr/local/bin/claude" not in compose, "the claude binary is mounted into the Hub again"
+    assert ":/root/.fcc" not in compose, "the operator's ~/.fcc secrets are mounted into the Hub again"
     assert "IS_SANDBOX" not in (HUB_ROOT / "Dockerfile").read_text(encoding="utf-8")
 
 

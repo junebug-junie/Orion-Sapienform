@@ -87,6 +87,13 @@ class Settings(BaseSettings):
     # self-definition; issue #3462) and page:lately (top of DURABLE MEMORY; issue #3463) on the grounding
     # capsule. false => today's identity-yaml slots.
     orion_core_pages_enabled: bool = Field(True, alias="ORION_CORE_PAGES_ENABLED")
+    # Lived relevance pick (app/lived_relevance.py): on a turn Juniper typed, at most one of Orion's
+    # full lived answers, chosen by centered embedding similarity. false => gists only, reason=disabled.
+    lived_relevance_enabled: bool = Field(True, alias="LIVED_RELEVANCE_ENABLED")
+    # vector-host /embedding (bge-large on CPU), the same endpoint recall's lived memory uses.
+    lived_relevance_embed_url: str = Field(
+        "http://orion-athena-vector-host:8320/embedding", alias="LIVED_RELEVANCE_EMBED_URL"
+    )
     channel_council_intake: str = Field("orion:agent-council:intake", alias="CHANNEL_COUNCIL_INTAKE")
     channel_council_reply_prefix: str = Field("orion:council:reply", alias="CHANNEL_COUNCIL_REPLY_PREFIX")
     channel_cognition_trace_pub: str = Field("orion:cognition:trace", alias="CHANNEL_COGNITION_TRACE_PUB")

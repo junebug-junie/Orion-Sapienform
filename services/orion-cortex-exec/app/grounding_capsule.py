@@ -17,6 +17,7 @@ from orion.curiosity.self_question_pool import is_voice_question
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
 
+from .lived_relevance import run_lived_relevance
 from .pcr_chat_memory import pcr_phase01_complete, run_pcr_phase0_and_1, run_pcr_phase3
 from .settings import Settings, settings
 
@@ -273,6 +274,20 @@ async def assemble_stance_grounding(
         return None
 
     pcr_ran = False
+    # The lived relevance pick runs beside PCR phase 3 (spec section 6): one CPU embed on a Juniper
+    # turn, none on a workflow turn. It only adds latency when it is slower than PCR.
+    try:
+        redis = bus.redis
+    except Exception:  # noqa: BLE001 -- no Redis: the center lives in this process only
+        redis = None
+    lived_task = asyncio.create_task(
+        run_lived_relevance(
+            ctx,
+            enabled=bool(getattr(cfg, "lived_relevance_enabled", False)),
+            embed_url=str(getattr(cfg, "lived_relevance_embed_url", "") or ""),
+            redis=redis,
+        )
+    )
     try:
         ctx["chat_stance_brief"] = stance_slice_brief_from_step_text(stance_step_text)
         if cfg.chat_pcr_enabled:
@@ -302,6 +317,10 @@ async def assemble_stance_grounding(
         )
         pcr_ran = False
 
+    try:
+        await lived_task
+    except Exception:  # noqa: BLE001 -- run_lived_relevance never raises; belt for a cancelled task
+        logger.warning("lived_relevance_task_failed corr=%s", correlation_id, exc_info=True)
     core_pages_on = bool(getattr(cfg, "orion_core_pages_enabled", False))
     if core_pages_on:
         try:

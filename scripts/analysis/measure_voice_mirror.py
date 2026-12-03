@@ -8,7 +8,8 @@ Reads, as role ``orion_readonly`` (``ORION_READONLY_PG_DSN``; no superuser fallb
 
 - every mirrored voice note (``self_concept_history``, ``self:lived:lived.voice``), with its
   ``voice_habit:`` refs;
-- Orion's Hub replies from 28 days before the first note to now, each with its served model (the
+- Orion's Hub replies from 28 days before the first note to now (no cap: the baseline must stay
+  readable; 180 days of replies read in about 3 s), each with its served model (the
   highest-seq ``finalize`` sighting) and its ``motor_boot`` prompt. ``cockpit_turn_sighting`` is read
   only by ``correlation_id`` through its primary key, starting from the few hundred replies; no
   scan by time or text, no ``LIKE``. The voice header is matched in Python and the prompt is dropped.
@@ -44,12 +45,12 @@ from orion.personality.voice_verdicts import (  # noqa: E402
     MirrorResult,
     NoteVersion,
     Reply,
+    as_utc,
     measure,
     note_versions_in_prompt,
     reconcile_version,
 )
 
-MAX_DAYS = 180
 LIVED_ANSWER_REF = "worldview:LivedAnswer:"
 
 VERSIONS_SQL = """
@@ -73,7 +74,7 @@ LEFT JOIN LATERAL (
   LIMIT 1
 ) m ON true
 LEFT JOIN LATERAL (
-  SELECT CASE WHEN s.stage = 'motor_boot' THEN s.raw->>'prompt' END AS prompt
+  SELECT s.raw->>'prompt' AS prompt
   FROM cockpit_turn_sighting s
   WHERE s.correlation_id = h.correlation_id AND s.stage = 'motor_boot'
   ORDER BY s.seq DESC
@@ -120,15 +121,16 @@ def versions_from_rows(rows: Sequence[Mapping[str, Any]], node_habits: Mapping[s
 def replies_from_rows(rows: Sequence[Mapping[str, Any]]) -> List[Reply]:
     """SQL rows -> Reply; the prompt is reduced to its voice-note versions here and dropped. Pure."""
     return [
-        Reply(str(r["correlation_id"] or ""), r["created_at"], str(r["response"] or ""), r.get("served_model"),
+        Reply(str(r["correlation_id"] or ""), as_utc(r["created_at"]), str(r["response"] or ""), r.get("served_model"),
               note_versions_in_prompt(r.get("prompt")))
         for r in rows
     ]
 
 
-def window_start(versions: Sequence[Mapping[str, Any]], now: datetime, max_days: int = MAX_DAYS) -> datetime:
-    first = min((v["created_at"] for v in versions), default=now)
-    return max(first - timedelta(days=BASELINE_DAYS), now - timedelta(days=max_days))
+def window_start(versions: Sequence[Mapping[str, Any]], now: datetime) -> datetime:
+    """28 days before the first note, always: cutting it would drop the baseline (review S1)."""
+    first = min((as_utc(v["created_at"]) for v in versions), default=as_utc(now))
+    return first - timedelta(days=BASELINE_DAYS)
 
 
 def last_good(directory: Path) -> Optional[str]:
@@ -184,7 +186,23 @@ def summary_lines(report: Mapping[str, Any]) -> List[str]:
     return lines
 
 
-def _read(dsn: str, now: datetime, max_days: int) -> tuple[list, list, datetime]:
+def file_bug_issue(report: Mapping[str, Any], path: Path) -> None:
+    """File one bug issue and put it on the board. Skips when an open one already exists."""
+    title = "voice mirror measurement failed 2 runs in a row"
+    found = subprocess.run(["gh", "issue", "list", "--state", "open", "--search", f'"{title}" in:title',
+                            "--json", "number", "-q", ".[].number"], capture_output=True, text=True, check=False)
+    if found.stdout.strip():
+        return
+    made = subprocess.run(["gh", "issue", "create", "--label", "bug", "--label", "area:self-model", "--title", title,
+                           "--body", f"Latest: {report['error']} on {report['failed_at']}; last good "
+                           f"{report['last_good_at'] or 'never'}. File: {path}. Fixed when a run writes "
+                           "status ok."], capture_output=True, text=True, check=False)
+    url = made.stdout.strip().splitlines()[-1] if made.stdout.strip() else ""
+    if url.startswith("https://"):
+        subprocess.run(["gh", "project", "item-add", "1", "--owner", "junebug-junie", "--url", url], check=False)
+
+
+def _read(dsn: str, now: datetime) -> tuple[list, list, datetime]:
     from orion.db_readonly import open_readonly_connection
 
     conn = open_readonly_connection(dsn, connect_timeout=10, statement_timeout_ms=600_000)
@@ -195,7 +213,7 @@ def _read(dsn: str, now: datetime, max_days: int) -> tuple[list, list, datetime]
             cur.execute(VERSIONS_SQL, (VOICE_NOTE_CONCEPT_ID,))
             cols = [d[0] for d in cur.description]
             versions = [dict(zip(cols, r)) for r in cur.fetchall()]
-            start = window_start(versions, now, max_days)
+            start = window_start(versions, now)
             cur.execute(REPLIES_SQL, (start, now))
             cols = [d[0] for d in cur.description]
             replies = replies_from_rows([dict(zip(cols, r)) for r in cur.fetchall()])
@@ -220,7 +238,6 @@ def _node_habits(run_ids: Sequence[str], args) -> Dict[str, Dict[str, str]]:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("--max-days", type=int, default=MAX_DAYS)
     ap.add_argument("--graph", action="store_true", help="check mirrored choices against the :LivedAnswer nodes")
     ap.add_argument("--graph-host", default=os.environ.get("HUB_CURIOSITY_GRAPH_HOST", "127.0.0.1"))
     ap.add_argument("--graph-port", type=int, default=int(os.environ.get("HUB_CURIOSITY_GRAPH_PORT", "6380")))
@@ -232,13 +249,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     now = datetime.now(timezone.utc)
     directory = out_dir()
-    directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{now.date().isoformat()}.json"
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:  # nowhere to write the error file: say so on stdout, exit 1
+        print(f"voice mirror: ERROR cannot create {directory}: {type(exc).__name__}")
+        return 1
     try:
         dsn = readonly_dsn()
         if not dsn:
             raise RuntimeError(f"{READONLY_DSN_ENV}_unset")
-        version_rows, replies, start = _read(dsn, now, args.max_days)
+        version_rows, replies, start = _read(dsn, now)
         node = {}
         if args.graph:
             node = _node_habits([run_id_from_refs(_refs(r.get("evidence_refs"))) for r in version_rows], args)
@@ -256,11 +277,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         print("\n".join(summary_lines(report)))
         if failures >= 2:
             print(f"BUG: {failures} failed voice-mirror runs in a row")
-            if args.file_issue:
-                subprocess.run(["gh", "issue", "create", "--label", "bug", "--label", "area:self-model",
-                                "--title", f"voice mirror measurement failed {failures} runs in a row",
-                                "--body", f"Latest: {report['error']} on {report['failed_at']}; last good "
-                                f"{report['last_good_at'] or 'never'}. File: {path}"], check=False)
+            if args.file_issue and failures == 2:  # once per failure streak, not every week after
+                file_bug_issue(report, path)
         return 1
     path.write_text(json.dumps(report, indent=1, default=str), encoding="utf-8")
     print("\n".join(summary_lines(report)))

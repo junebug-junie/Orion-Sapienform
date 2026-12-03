@@ -17,7 +17,9 @@ The rules, in order:
   ``model_override``. The verdict is computed again over all non-empty replies; if the two
   disagree it is ``length_sensitive``. An open partial block is ``pending``; a partial block of a
   run that ended is ``unjudged``. ``keep`` gives ``kept``, ``no_choice`` gives ``no_choice``.
-- Two ``model_override`` blocks in a row on the current model put the habit on ``rate_only``.
+- Two ``model_override`` blocks in a row on the current model put the habit on ``rate_only``,
+  until a line on another model.
+- Times are UTC; a naive time is taken as UTC (``as_utc``).
 - ``<synthetic>`` and no-model replies are left out of every count and reported.
 
 Only numbers leave this module. Reply text is read for the count and dropped.
@@ -27,11 +29,17 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
 from orion.personality.voice_habits import HABIT_NAMES, VOICE_SOURCE, in_population, measure_voice_habits
-from orion.personality.voice_mirror import VOICE_HEADER_RE, NO_CHOICE, SYNTHETIC_MODEL, normalize_choices
+from orion.personality.voice_mirror import (
+    NO_CHOICE,
+    SYNTHETIC_MODEL,
+    VOICE_HEADER_RE,
+    normalize_choice,
+    normalize_choices,
+)
 
 BLOCK_SIZE = 40
 BASELINE_MIN = 40
@@ -67,6 +75,12 @@ def fisher_lower_p(k_block: int, n_block: int, k_base: int, n_base: int) -> floa
     return min(1.0, p / denom)
 
 
+def as_utc(value: datetime) -> datetime:
+    """A naive time is UTC (``chat_history_log.created_at`` is ``timestamp without time zone`` in a
+    UTC session; ``self_concept_history.created_at`` is ``timestamptz``). Mixing the two raised."""
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
 @dataclass(frozen=True)
 class NoteVersion:
     """One mirrored voice note. ``choices`` is the node's map when the node was read (it wins), else
@@ -77,6 +91,9 @@ class NoteVersion:
     created_at: datetime
     choices: Mapping[str, str]
     error: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "created_at", as_utc(self.created_at))
 
 
 def reconcile_version(
@@ -98,6 +115,9 @@ class Reply:
     served_model: Optional[str]
     note_versions: Optional[tuple[int, ...]]  # None: no motor_boot row found
 
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "created_at", as_utc(self.created_at))
+
 
 @dataclass
 class _Measured:
@@ -107,6 +127,7 @@ class _Measured:
     hits: dict
     words: int
     questions: int
+    first_person: float
     note: Any  # int version, "none", or None (counts for nothing)
 
 
@@ -142,7 +163,7 @@ def _measure_replies(replies: Iterable[Reply]) -> tuple[list[_Measured], dict]:
         out.append(_Measured(
             at=r.created_at, model=model, long=in_population(VOICE_SOURCE, r.response),
             hits={h: habits[h] for h in HABIT_NAMES}, words=habits.word_count,
-            questions=habits.question_count, note=note,
+            questions=habits.question_count, first_person=habits.first_person_per_100_words, note=note,
         ))
     out.sort(key=lambda m: m.at)
     return out, left_out
@@ -154,6 +175,7 @@ class Counts:
     hits: int
     words_per_reply: Optional[float]
     questions_per_reply: Optional[float]
+    first_person_per_100_words: Optional[float] = None  # reported beside the flatness check
 
     @property
     def share(self) -> Optional[float]:
@@ -161,7 +183,8 @@ class Counts:
 
     def as_dict(self) -> dict:
         return {"n": self.n, "hits": self.hits, "share": self.share,
-                "words_per_reply": self.words_per_reply, "questions_per_reply": self.questions_per_reply}
+                "words_per_reply": self.words_per_reply, "questions_per_reply": self.questions_per_reply,
+                "first_person_per_100_words": self.first_person_per_100_words}
 
 
 def _counts(rows: Sequence[_Measured], habit: str) -> Counts:
@@ -170,6 +193,7 @@ def _counts(rows: Sequence[_Measured], habit: str) -> Counts:
         n=n, hits=sum(1 for r in rows if r.hits[habit]),
         words_per_reply=round(sum(r.words for r in rows) / n, 2) if n else None,
         questions_per_reply=round(sum(r.questions for r in rows) / n, 3) if n else None,
+        first_person_per_100_words=round(sum(r.first_person for r in rows) / n, 2) if n else None,
     )
 
 
@@ -246,7 +270,7 @@ def choice_runs(versions: Sequence[NoteVersion], habit: str) -> list[tuple[str, 
     ordered = sorted(versions, key=lambda v: (v.created_at, v.version))
     runs: list[tuple[str, list[int]]] = []
     for v in ordered:
-        choice = v.choices.get(habit, NO_CHOICE)
+        choice = normalize_choice(v.choices.get(habit, NO_CHOICE))
         if runs and runs[-1][0] == choice:
             runs[-1][1].append(v.version)
         else:
@@ -287,6 +311,9 @@ def measure(
     first = ordered[0].created_at if ordered else None
     model_now = current_model or (rows[-1].model if rows else None)
     errors = [{"version": v.version, "error": v.error} for v in ordered if v.error]
+    known = {v.version for v in ordered}
+    left_out = {**left_out, "unknown_version": sum(
+        1 for r in rows if isinstance(r.note, int) and r.note not in known)}
 
     def baseline(model: str, long_only: bool) -> list[_Measured]:
         if first is None:
@@ -315,7 +342,14 @@ def measure(
                 long_rows = [r for r in run_rows if r.long]
                 res.verdicts.append(BlockVerdict(
                     habit, choice, vs, model_now, "kept" if choice == "keep" else "no_choice",
-                    block=_counts(long_rows, habit)))
+                    block=_counts(long_rows, habit), decided_at=run_end(vs) if ended else None))
+                continue
+            if not any(r.long for r in run_rows):
+                # A stop/ease run with no long reply yet still gets a line: pending, or unjudged if
+                # it ended (review of Patch 4, S2).
+                res.verdicts.append(BlockVerdict(
+                    habit, choice, vs, model_now, "unjudged" if ended else "pending", 1,
+                    block=_counts([], habit), decided_at=run_end(vs) if ended else None))
                 continue
             for model in sorted({r.model for r in run_rows}, key=lambda m: min(r.at for r in run_rows if r.model == m)):
                 long_rows = [r for r in run_rows if r.model == model and r.long]
@@ -326,6 +360,7 @@ def measure(
                     res.verdicts.append(BlockVerdict(habit, choice, vs, model, "model_changed",
                                                      block=_counts(long_rows, habit), decided_at=first_on_model))
                     continue
+                prev_hi: Optional[datetime] = None
                 for i in range(0, len(long_rows), BLOCK_SIZE):
                     block = long_rows[i:i + BLOCK_SIZE]
                     idx = i // BLOCK_SIZE + 1
@@ -335,17 +370,29 @@ def measure(
                             block=_counts(block, habit), baseline=_counts(base_long, habit),
                             decided_at=run_end(vs) if ended else None))
                         break
-                    lo, hi = block[0].at, block[-1].at
-                    all_block = [r for r in all_rows if lo <= r.at <= hi]
+                    # The all-replies rerun covers every reply between blocks too: from just after the
+                    # previous block's last long reply (or the run's start) to this block's last.
+                    hi = block[-1].at
+                    all_block = [r for r in all_rows if (prev_hi is None or r.at > prev_hi) and r.at <= hi]
+                    prev_hi = hi
                     verdict = _block_verdict(habit, choice, vs, model, idx, block, base_long,
                                              all_block, base_all)
                     verdict.decided_at = hi
                     res.verdicts.append(verdict)
+        # Time order; open (pending) lines last. latest() and the streak read this order.
+        far = datetime.max.replace(tzinfo=timezone.utc)
+        res.verdicts.sort(key=lambda v: v.decided_at or far)
         # Two model_override blocks in a row on the current model: from then on rate only, until the
-        # served model changes (spec section 4, "After repeated overrides"). Latches once reached.
+        # served model changes (spec section 4, "After repeated overrides"). A line on another model
+        # ends the streak and the latch (A, B, A does not latch on A's old overrides); kept,
+        # no_choice, model_changed, followed, and length_sensitive end the streak; pending and
+        # unjudged are skipped.
         streak = 0
         for v in res.verdicts:
-            if v.model != model_now or v.verdict not in ("followed", "model_override", "length_sensitive"):
+            if v.verdict in ("pending", "unjudged"):
+                continue
+            if v.model != model_now:
+                streak, res.rate_only, res.rate_only_since = 0, False, None
                 continue
             streak = streak + 1 if v.verdict == "model_override" else 0
             if streak >= OVERRIDE_STREAK and not res.rate_only:
@@ -356,7 +403,7 @@ def measure(
 
 __all__ = [
     "ALPHA", "BASELINE_DAYS", "BASELINE_MIN", "BLOCK_SIZE", "FLAT_DROP", "OVERRIDE_STREAK",
-    "VERDICTS", "VOICE_HEADER_RE", "BlockVerdict", "Counts", "HabitResult", "MirrorResult",
+    "VERDICTS", "VOICE_HEADER_RE", "as_utc", "BlockVerdict", "Counts", "HabitResult", "MirrorResult",
     "NoteVersion", "Reply", "choice_runs", "fisher_lower_p", "measure", "note_versions_in_prompt",
     "reconcile_version",
 ]

@@ -138,14 +138,15 @@ def test_a_prompt_with_two_voice_headers_counts_for_neither() -> None:
     assert note_versions_in_prompt(_prompt(1, 2)) == (1, 2)
     replies = _baseline() + _replies(40, start=T0 + timedelta(hours=1), hits=0, versions=(1, 2))
     result = measure([_v(1, "stop", T0)], replies, habits=["contrast_not"])
-    assert [v.verdict for v in _latest(result)] == []
+    assert [(v.verdict, v.block.n) for v in _latest(result)] == [("pending", 0)]  # counted for nothing
     assert result.left_out["two_headers"] == 40
 
 
 def test_no_motor_prompt_counts_for_nothing() -> None:
     replies = _baseline() + [Reply(f"x{i}", T0 + timedelta(hours=i), HIT, "flash", None) for i in range(40)]
     result = measure([_v(1, "stop", T0)], replies, habits=["contrast_not"])
-    assert _latest(result) == [] and result.left_out["no_motor_prompt"] == 40
+    assert [(v.verdict, v.block.n) for v in _latest(result)] == [("pending", 0)]
+    assert result.left_out["no_motor_prompt"] == 40
 
 
 def test_two_overrides_in_a_row_put_the_habit_on_rate_only_once() -> None:
@@ -183,9 +184,12 @@ def test_flatness_is_flagged_beside_a_followed_verdict() -> None:
     assert v.verdict == "followed" and v.flat is True
 
 
-def test_fisher_lower_tail() -> None:
+def test_fisher_lower_tail_matches_scipy_values() -> None:
+    # scipy.stats.fisher_exact([[k, n-k], [K, N-K]], alternative="less"); the review checked 3,000
+    # random tables against scipy (max difference 3.3e-16).
+    assert fisher_lower_p(10, 40, 30, 60) == pytest.approx(0.010291, abs=1e-6)
+    assert fisher_lower_p(24, 40, 36, 60) == pytest.approx(0.581365, abs=1e-6)
     assert fisher_lower_p(0, 40, 24, 40) < 1e-6
-    assert 0.4 < fisher_lower_p(24, 40, 24, 40) <= 1.0
     assert fisher_lower_p(5, 0, 5, 10) == 1.0
 
 
@@ -195,3 +199,78 @@ def test_output_is_numbers_only() -> None:
     replies = _baseline() + _replies(40, start=T0 + timedelta(hours=1), hits=4, versions=(1,))
     blob = json.dumps(measure([_v(1, "stop", T0)], replies, habits=["contrast_not"]).as_dict())
     assert "choice, not a rule" not in blob and "cache was cold" not in blob
+
+
+def test_a_stop_run_with_no_long_reply_still_gets_a_line() -> None:
+    """Review of Patch 4, S2: open -> pending, ended -> unjudged, with n=0."""
+    assert [(v.verdict, v.block.n) for v in _latest(measure([_v(1, "stop", T0)], _baseline(), habits=["contrast_not"]))] \
+        == [("pending", 0)]
+    t1 = T0 + timedelta(days=3)
+    out = _latest(measure([_v(1, "stop", T0), _v(2, "keep", t1)], _baseline(), habits=["contrast_not"]))
+    assert [v.verdict for v in out] == ["unjudged", "kept"] and out[0].decided_at == t1
+
+
+def test_verdicts_are_in_time_order_across_models() -> None:
+    """Review of Patch 4, S3: flash, flash, then qwen in the middle; latest() is the newest."""
+    replies = (_baseline(model="flash") + _baseline(model="qwen")
+               + _replies(40, start=T0 + timedelta(days=1), hits=24, versions=(1,), prefix="f1")
+               + _replies(40, start=T0 + timedelta(days=2), hits=24, model="qwen", versions=(1,), prefix="q1")
+               + _replies(40, start=T0 + timedelta(days=4), hits=24, versions=(1,), prefix="f2"))
+    res = measure([_v(1, "stop", T0)], replies, habits=["contrast_not"], current_model="flash").habits["contrast_not"]
+    assert [v.model for v in res.verdicts] == ["flash", "qwen", "flash"]
+    assert res.latest().model == "flash" and res.latest().decided_at > T0 + timedelta(days=4)
+    # The qwen line between the two flash overrides breaks the streak.
+    assert not res.rate_only
+
+
+def test_a_keep_run_between_two_overrides_breaks_the_streak() -> None:
+    """Review of Patch 4, S4a."""
+    t1, t2 = T0 + timedelta(days=3), T0 + timedelta(days=6)
+    replies = (_baseline() + _replies(40, start=T0 + timedelta(hours=1), hits=24, versions=(1,), prefix="a")
+               + _replies(10, start=t1 + timedelta(hours=1), hits=5, versions=(2,), prefix="k")
+               + _replies(40, start=t2 + timedelta(hours=1), hits=24, versions=(3,), prefix="c"))
+    res = measure([_v(1, "stop", T0), _v(2, "keep", t1), _v(3, "stop", t2)], replies,
+                  habits=["contrast_not"]).habits["contrast_not"]
+    assert [v.verdict for v in res.verdicts] == ["model_override", "kept", "model_override"]
+    assert not res.rate_only
+
+
+def test_back_on_an_old_model_does_not_latch_on_its_old_overrides() -> None:
+    """Review of Patch 4, S4b: A, A, B, A -- the latch reached on A ends when B serves."""
+    replies = (_baseline(model="A") + _baseline(model="B")
+               + _replies(40, start=T0 + timedelta(days=1), hits=24, model="A", versions=(1,), prefix="a1")
+               + _replies(40, start=T0 + timedelta(days=2), hits=24, model="A", versions=(1,), prefix="a2")
+               + _replies(40, start=T0 + timedelta(days=3), hits=24, model="B", versions=(1,), prefix="b1")
+               + _replies(40, start=T0 + timedelta(days=4), hits=24, model="A", versions=(1,), prefix="a3"))
+    res = measure([_v(1, "stop", T0)], replies, habits=["contrast_not"], current_model="A").habits["contrast_not"]
+    assert [v.model for v in res.verdicts] == ["A", "A", "B", "A"]
+    assert not res.rate_only and res.rate_only_since is None
+
+
+def test_short_replies_between_blocks_count_in_the_all_replies_rerun() -> None:
+    """Review of Patch 4, S5: every short reply in the run lands in exactly one block's rerun."""
+    longs = _replies(80, start=T0 + timedelta(hours=1), hits=0, versions=(1,), step=timedelta(minutes=60))
+    shorts = _replies(60, start=T0 + timedelta(minutes=30), hits=0, versions=(1,), prefix="sh",
+                      step=timedelta(minutes=80), text=SHORT_MISS)
+    out = _latest(measure([_v(1, "stop", T0)], _baseline() + longs + shorts, habits=["contrast_not"]))
+    assert [v.block.n for v in out] == [40, 40]
+    last_long = longs[-1].created_at
+    in_run = sum(1 for r in shorts if r.created_at <= last_long)
+    assert sum(v.all_block.n for v in out) == 80 + in_run
+
+
+def test_a_reply_under_a_note_no_version_knows_is_reported() -> None:
+    replies = _baseline() + _replies(5, start=T0 + timedelta(hours=1), hits=0, versions=(7,), prefix="u")
+    assert measure([_v(1, "stop", T0)], replies, habits=["contrast_not"]).left_out["unknown_version"] == 5
+
+
+def test_an_unknown_choice_is_normalized_inside_the_runs() -> None:
+    assert choice_runs([NoteVersion(1, "r", T0, {"contrast_not": "whatever"})], "contrast_not") == [
+        ("no_choice", (1,), False)
+    ]
+
+
+def test_naive_times_are_utc() -> None:
+    naive = T0.replace(tzinfo=None)
+    assert Reply("c", naive, "x", "m", ()).created_at == T0
+    assert NoteVersion(1, "r", naive, {}).created_at == T0

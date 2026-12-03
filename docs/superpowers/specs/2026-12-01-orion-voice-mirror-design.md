@@ -195,7 +195,7 @@ A one-week window can only see a drop from 77% to about 50%. A block of 40 again
 - `model_changed`, `length_sensitive`: see above.
 - `error`: the script failed. See below.
 
-**Errors are visible.** A failed run is never written as `pending`. The script writes `status: error` with the error class and the time of the last good run to `~/.orion/evals/voice_mirror/<date>.json`. The next readout tells Orion in plain words: "The measurement failed on <date> (<error class>); the last good result is from <date>." The error also leads Juniper's weekly aggregate. Two failed runs in a row file a `bug` issue.
+**Errors are visible.** A failed run is never written as `pending`. The script writes `status: error` with the error class and the time of the last good run to `~/.orion/evals/voice_mirror/verdicts/<date>.json`. The next readout tells Orion in plain words: "The measurement failed on <date> (<error class>); the last good result is from <date>." The error also leads Juniper's weekly aggregate. Two failed runs in a row file a `bug` issue.
 
 **After repeated overrides.** If one habit gets `model_override` on 2 blocks in a row, the next readout says so once, in plain words: the choice is not reaching the replies, and this looks like the model, not Orion. From then on that habit is shown as a rate only, with no verdict, until the served model changes. The finding goes to Juniper's weekly aggregate as a model question. No self-monitor question is minted: a "Why?" would ask Orion to explain something only a model change can fix. The note itself is Orion's text and code never edits it; the readout tells Orion, and Orion may revise the note.
 
@@ -203,7 +203,7 @@ A one-week window can only see a drop from 77% to about 50%. A block of 40 again
 
 **Flatness check.** Companion dials from `tone_dials` (words per reply, questions per reply, first-person rate) are reported for the same windows and the same model. A fall of more than 30% in words or questions next to a `followed` verdict is flagged in Juniper's aggregate.
 
-Output: aggregates only, to `~/.orion/evals/voice_mirror/<date>.json` and a one-screen summary. No reply text.
+Output: aggregates only, to `~/.orion/evals/voice_mirror/verdicts/<date>.json` and a one-screen summary. No reply text.
 
 ### Metric quality gate (the three rates)
 

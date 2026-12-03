@@ -40,17 +40,34 @@ from orion.personality.tone_dials import _CONTRAST_NOT_RE, ToneDials, measure_to
 # code included, matching ``length(response) > 200`` in SQL). Juniper kept 200 on 2026-12-02,
 # with a second verdict over all non-empty replies (``length_sensitive``).
 MIN_REPLY_CHARS = 200
+# The population every voice number is about: Orion's Hub replies (chat_history_log.source).
+VOICE_SOURCE = "hub_orion"
+
+
+def in_population(source: Optional[str], response: Optional[str]) -> bool:
+    """The ONE rule for which replies the mirror counts (Orion, PR #4319 Q8): a Hub reply longer
+    than MIN_REPLY_CHARS raw characters. The labeled sample, the weekly table, and the readout all
+    pass rows through this, so the checked precision and recall are about the same population
+    the readout reports. SQL pre-filters the same way for speed; this is the rule of record."""
+    return (source or "") == VOICE_SOURCE and len(response or "") > MIN_REPLY_CHARS
 
 # Detector quality bar (spec "Detector quality bar").
 MIN_PRECISION = 0.8
 MIN_RECALL = 0.6
 # A habit clears only on at least this many labeled replies (the spec's 60-reply sample).
 MIN_LABELED = 60
+# Juniper's spot-check verdicts that let a habit clear. "pending" and "definition_rejected" do not.
+SPOT_CHECK_CLEARS = ("agreed", "corrected")
 
 QUALITY_PATH = Path(__file__).with_name("voice_habits_quality.json")
 
 
 def _contrast_not(reply: str, dials: ToneDials) -> bool:
+    # Known, bounded gap (Orion, PR #4319 Q2): tone_dials also counts a one-word head such as
+    # "No, not yet.", which the definition calls no. Shape alone cannot drop it without dropping
+    # real one-word contrasts ("Recent, not present." -- a labeled yes). Live 2026-12-03: 5 of 350
+    # long Hub replies (1.4%) say yes only through one-word heads, so the rate moves at most 1.4
+    # points. The next labeling round aligns the definition instead.
     return dials.contrast_not_count > 0
 
 
@@ -271,7 +288,9 @@ def habit_clears(name: str, record: Mapping[str, Any] | None) -> bool:
     - precision and recall, recomputed from the counts (never a stored flag), clear the bar;
     - the record's ``detector_fingerprint`` matches the code's detector now;
     - the record's ``definition_sha256`` (what the labeler was given, over ``labeled_habits``)
-      matches the definitions in the code now."""
+      matches the definitions in the code now;
+    - Juniper has spot-checked the least certain labels and did not reject the definition
+      (``labels.spot_check_status`` is ``agreed`` or ``corrected``). Pending blocks (Orion, #4319 Q6)."""
     spec = HABITS_BY_NAME.get(name)
     if spec is None or not record:
         return False
@@ -283,7 +302,10 @@ def habit_clears(name: str, record: Mapping[str, Any] | None) -> bool:
     labeled = record.get("labeled_habits")
     if not isinstance(labeled, list) or name not in labeled or any(n not in HABITS_BY_NAME for n in labeled):
         return False
-    return record.get("definition_sha256") == definition_sha(labeled)
+    if record.get("definition_sha256") != definition_sha(labeled):
+        return False
+    labels = record.get("labels")
+    return isinstance(labels, Mapping) and labels.get("spot_check_status") in SPOT_CHECK_CLEARS
 
 
 def cleared_habit_names(quality: Mapping[str, Any] | None = None) -> tuple[str, ...]:
@@ -301,6 +323,8 @@ __all__ = [
     "MIN_PRECISION",
     "MIN_RECALL",
     "MIN_REPLY_CHARS",
+    "VOICE_SOURCE",
+    "in_population",
     "Confusion",
     "HabitSpec",
     "VoiceHabits",

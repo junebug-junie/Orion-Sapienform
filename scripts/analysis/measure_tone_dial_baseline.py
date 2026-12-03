@@ -68,7 +68,13 @@ if str(_REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(_REPO_ROOT))
 
 from orion.personality.tone_dials import DIAL_NAMES, measure_tone_dials  # noqa: E402
-from orion.personality.voice_habits import HABIT_NAMES, MIN_REPLY_CHARS, voice_rates  # noqa: E402
+from orion.personality.voice_habits import (  # noqa: E402
+    HABIT_NAMES,
+    MIN_REPLY_CHARS,
+    VOICE_SOURCE,
+    in_population,
+    voice_rates,
+)
 
 MIN_SEPARATION_N = 5
 WEEKLY_MIN_CHARS = 40
@@ -106,11 +112,14 @@ WHERE target_correlation_id IS NOT NULL
 
 
 def _dsn() -> str:
-    for key in ("POSTGRES_URI", "DATABASE_URL", "ORION_SQL_DSN"):
-        val = (os.environ.get(key) or "").strip()
-        if val:
-            return val
-    return "postgresql://postgres:postgres@localhost:55432/conjourney"
+    """The orion_readonly role only (ORION_READONLY_PG_DSN). No superuser fallback: a missing
+    DSN is a refusal, not a quiet postgres:postgres session (Orion, PR #4319 Q10)."""
+    from orion.db_readonly import READONLY_DSN_ENV, readonly_dsn
+
+    dsn = readonly_dsn()
+    if not dsn:
+        raise SystemExit(f"refused: set {READONLY_DSN_ENV} to an orion_readonly DSN (no superuser fallback)")
+    return dsn
 
 
 # ---------------------------------------------------------------- pure stats
@@ -265,7 +274,6 @@ def _pooled_per_100(count: int, words: int) -> float:
     return round(100.0 * count / words, 4) if words else 0.0
 
 
-VOICE_SOURCE = "hub_orion"
 SYNTHETIC_MODEL = "<synthetic>"
 
 
@@ -285,10 +293,11 @@ def voice_habits_by_week(
     seen: set = set()
     texts: Dict[str, Dict[date, List[str]]] = {"all": {}}
     for row in history:
-        if (row.get("source") or "") != VOICE_SOURCE:
-            continue
         response = row.get("response") or ""
-        if len(response) <= min_chars:
+        if min_chars == MIN_REPLY_CHARS:
+            if not in_population(row.get("source"), response):
+                continue
+        elif (row.get("source") or "") != VOICE_SOURCE or len(response) <= min_chars:
             continue
         corr = row.get("correlation_id")
         if corr:
@@ -373,7 +382,9 @@ def build_report(
         if (row.get("prompt") or "").strip():
             chat.append(d)
             if row.get("correlation_id"):
-                by_corr[row["correlation_id"]] = d
+                # SQL_HISTORY is newest first: keep the first copy seen, so the newest copy of a
+                # repeated correlation_id wins here too, as in voice_habits_by_week (Orion, #4319 Q9).
+                by_corr.setdefault(row["correlation_id"], d)
         else:
             outreach.append(d)
 

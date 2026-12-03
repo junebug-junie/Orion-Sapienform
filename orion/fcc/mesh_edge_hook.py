@@ -139,19 +139,25 @@ _SEPARATOR_CHARS = frozenset(";&|()")
 # Characters where shlex and bash read a command differently (or where bash runs code): $ (expansions, $'..'
 # quoting), backslash, # (comments), < (heredocs, input redirects), { } (groups, braces), backticks, and control
 # characters. A command holding any of them takes the full checks; the fast path is only for plain text.
-_FAST_PATH_REJECT = re.compile(r"[$\\#<{}`!]|[\x00-\x08\x0b-\x1f\x7f]")
-_FD_DUP = re.compile(r"(?<=\s)\d>&\d(?=\s|$|[;&|])")   # 2>&1: a pure fd copy, no file, no command
+# > is rejected too (second review of r4): `> /dev/tcp/host/port` opens a socket, and `> .git/hooks/x` or
+# `> scripts/gh_shim.sh` writes text a later shell runs. Only the two harmless forms are cut out first.
+_FAST_PATH_REJECT = re.compile(r"[$\\#<>{}`!]|[\x00-\x08\x0b-\x1f\x7f]")
+_HARMLESS_REDIRECT = re.compile(r"(?<=\s)\d?>(?:&\d|\s*/dev/null)(?=\s|$|[;&|])")   # 2>&1, 2>/dev/null
+# ripgrep options that start another program: --pre (a preprocessor), --hostname-bin (with --hyperlink-format),
+# -z/--search-zip (decompressors from PATH). A short-flag cluster holding z counts.
+_RG_RUNS_A_PROGRAM = re.compile(r"^(?:--pre|--hostname-bin|--search-zip|-[A-Za-z0-9]*z)")
 
 
 def _reads_text_only(cmd: str) -> bool:
     """True when every simple command in `cmd` is a plain text reader (_TEXT_READERS) and nothing in it can run
-    code. Conservative: any character where shlex and bash disagree (_FAST_PATH_REJECT), a separator glued to a
-    redirect (`;>grep`, `&>`), a command that starts with a redirect, ripgrep's --pre, or anything the tokenizer
-    cannot split returns False, so the full checks run. A newline is a separator: `grep x f\ngh pr merge 5` is two
+    code. Conservative: any character where shlex and bash disagree or a redirect (_FAST_PATH_REJECT; only
+    `2>&1` and `2>/dev/null` are allowed), an rg option that starts a program, or anything the tokenizer cannot
+    split returns False, so the full checks run. A newline is a separator: `grep x f\ngh pr merge 5` is two
     commands (code review of PR #4268 r4: `;<`, `#'`, `$'\\''` and heredoc bodies each hid a call)."""
+    cmd = _HARMLESS_REDIRECT.sub(" ", cmd)
     if _FAST_PATH_REJECT.search(cmd):
         return False
-    lex = shlex.shlex(_FD_DUP.sub(" ", cmd).replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
     lex.whitespace_split = True
     lex.commenters = ""   # '#' is rejected above
     try:
@@ -163,12 +169,8 @@ def _reads_text_only(cmd: str) -> bool:
         if tok and set(tok) <= _SEPARATOR_CHARS:
             first = True   # ; && || | & ( ) start a new simple command
             continue
-        if tok and set(tok) <= _SEPARATOR_CHARS | {">", "<"}:
-            if first or set(tok) & _SEPARATOR_CHARS:
-                return False   # `;>grep gh ...` or a leading `>x`: bash runs the next word as the command
-            continue           # a plain > or >> inside a reader: output goes to a file, nothing runs
-        if tok.startswith("--pre"):
-            return False   # rg --pre runs a program on every file
+        if _RG_RUNS_A_PROGRAM.match(tok):
+            return False
         if first:
             if tok not in _TEXT_READERS:
                 return False

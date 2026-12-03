@@ -378,7 +378,7 @@ def test_read_only_flag_allows_reads(command):
     "rg -n 'gh api .* -ftitle=x' orion/fcc/tests 2>/dev/null",
     'tail -n 40 notes.md; wc -l notes.md',
     'grep -n "gh pr comment" f 2>&1 | head -5',
-    'grep -c "gh pr merge" f > /tmp/count.txt',
+    'grep -n "gh pr merge" f 2>/dev/null | head',
 ])
 def test_read_only_flag_allows_text_readers_that_quote_gh(command):
     assert hook.read_only_reason(command) is None
@@ -408,6 +408,9 @@ def test_read_only_flag_allows_text_readers_that_quote_gh(command):
     "cat /dev/null;>grep gh pr merge 5",                   # the redirect target looks like a reader
     "cat /dev/null & >grep gh pr merge 5",
     "{ gh pr merge 5; }",
+    # Second review of r4: rg can start a program by name, and > writes files a later shell runs.
+    "rg --hostname-bin gh --hyperlink-format default 'gh pr merge 5' .",
+    'grep "gh pr merge 5" f > .git/hooks/pre-push',
     "grep x f\r\ngh pr merge 5",
 ])
 def test_text_reader_fast_path_never_hides_a_call(command):
@@ -422,6 +425,18 @@ def test_text_reader_fast_path_never_hides_a_call(command):
 ])
 def test_text_reader_fast_path_never_hides_a_push_or_curl(command):
     assert hook.read_only_violation(command), repr(command)
+
+
+@pytest.mark.parametrize("command", [
+    "rg --hostname-bin gh --hyperlink-format default x .",
+    "rg --hostname-bin=gh --hyperlink-format default x .",
+    "rg -z x .", "rg -nz x .", "rg --search-zip x .", "rg --pre cat x .",
+    "cat x.txt > /dev/tcp/127.0.0.1/9",
+    "grep -r x . > ~/.bashrc",
+    "grep x f >> notes.md",
+])
+def test_fast_path_refuses_readers_that_start_programs_or_write_files(command):
+    assert not hook._reads_text_only(command), repr(command)
 
 
 @pytest.mark.parametrize("command, rule", [

@@ -80,9 +80,13 @@ def fetch_admission_snapshot(*, window_s: float, engine: Any = None) -> Dict[str
       unchecked -- always 0: the pool measures every wait, unlike /slots polling that could fail open
     First-person only: holders starting "http:" are other callers of the gateway's HTTP API (e.g.
     AI Town NPC dialogue over the OpenAI passthrough), not Orion. Raises on any failure so the
-    caller degrades to "unknown".
+    caller degrades to "unknown". Calls made inside a hold are left out: since #4217 they read
+    'background' like their run, but they wait only for the run's own previous call (Orion's review
+    of #4265, round 2).
     """
     from sqlalchemy import text
+
+    from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
 
     sql = text(
         """
@@ -95,6 +99,7 @@ def fetch_admission_snapshot(*, window_s: float, engine: Any = None) -> Dict[str
         WHERE priority = 'background'
           AND holder NOT LIKE 'http:%'
           AND generated_at >= now() - (:window_s * interval '1 second')
+          AND """ + not_a_hold_child_sql() + """
         """
     )
     with (engine or _engine()).connect() as conn:

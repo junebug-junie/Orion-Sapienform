@@ -322,7 +322,7 @@ class MarketContext:
 def tier1_reserved_share(acts: Sequence[ActRecord], families: FamiliesConfig, lane: str, capacity_slot_s: float,
                          now: datetime, *, window_sec: float = 3600.0) -> float:
     """p75 of Tier 1's own hourly slot-seconds on ``lane`` over 14 days, as a share of the lane's
-    capacity, capped at 50%. An act's slot-seconds land in the hour it closed. 0 when the capacity
+    capacity, capped at 50%. An act's slot-seconds land in the hour its work ended (``ActRecord.done_at``). 0 when the capacity
     is unknown or 0 (nothing to reserve a share of)."""
     if not (capacity_slot_s and capacity_slot_s > 0):
         return 0.0
@@ -331,14 +331,15 @@ def tier1_reserved_share(acts: Sequence[ActRecord], families: FamiliesConfig, la
     hourly = [0.0] * n_hours
     for a in acts:
         cfg = families.get(a.family)
-        if cfg is None or cfg.tier != 1 or a.closed_at is None or not (since <= a.closed_at < now):
+        done = a.done_at  # closed_at; an output_used act's producer close (appetite.ActRecord.done_at)
+        if cfg is None or cfg.tier != 1 or done is None or not (since <= done < now):
             continue
         by_lane = (a.cost or {}).get("gpu_slot_s_by_lane")
         if not isinstance(by_lane, dict):
             continue
         v = by_lane.get(lane)
         if isinstance(v, (int, float)) and math.isfinite(v) and v > 0:
-            i = min(n_hours - 1, int((a.closed_at - since).total_seconds() // window_sec))
+            i = min(n_hours - 1, int((done - since).total_seconds() // window_sec))
             hourly[i] += float(v)
     hourly.sort()
     pos = TIER1_SHARE_Q * (len(hourly) - 1)
@@ -374,8 +375,9 @@ def build_context(families: FamiliesConfig, acts: Sequence[ActRecord], uses: Seq
     t1_use: dict[str, float] = {}
     for a in acts:
         cfg = families.get(a.family)
-        if (cfg is None or cfg.tier != 1 or a.closed_at is None
-                or not (now - timedelta(seconds=lane_window_sec) <= a.closed_at <= now)):
+        done = a.done_at
+        if (cfg is None or cfg.tier != 1 or done is None
+                or not (now - timedelta(seconds=lane_window_sec) <= done <= now)):
             continue
         by_lane = (a.cost or {}).get("gpu_slot_s_by_lane")
         if isinstance(by_lane, dict):

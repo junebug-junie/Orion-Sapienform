@@ -414,6 +414,14 @@ def test_report_sql_on_postgres():
                         await conn.execute("INSERT INTO gpu_pool_events (event_id, generated_at, event, holder, priority, role, "
                                            "waited_ms, held_ms, reason) VALUES (%s, %s, %s, %s, 'background', 'agent', %s, %s, %s)",
                                            (f"e{i}", now - timedelta(minutes=30 - i), ev, holder, waited, held, reason))
+                    # a call made inside a hold reads background since #4217; its time is already inside the
+                    # hold's, so it is not heavy (Orion's review of #4265, round 2)
+                    await conn.execute("INSERT INTO gpu_pool_events (event_id, generated_at, event, lease_id, holder, priority, "
+                                       "role, detail) VALUES ('c9a', %s, 'admitted', 'c9', 'cortex-exec', 'background', NULL, "
+                                       "'{\"hold_lease_id\": \"h-run1\"}')", (now - timedelta(minutes=20),))
+                    await conn.execute("INSERT INTO gpu_pool_events (event_id, generated_at, event, lease_id, holder, priority, "
+                                       "role, held_ms, reason) VALUES ('c9r', %s, 'released', 'c9', 'cortex-exec', 'background', "
+                                       "'agent', 2000.0, 'ok')", (now - timedelta(minutes=19),))
                     await conn.execute("INSERT INTO orion_energy_hourly VALUES (%s, 'athena', 1.5)", (now - timedelta(hours=3),))
                     for h in (2, 3):
                         await conn.execute("INSERT INTO orion_energy_attribution_hourly VALUES (%s, 'circe', 541, 541, "

@@ -1,0 +1,146 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const U = require('./universe-core.js');
+
+const NOW = Date.parse('2026-12-02T00:00:00Z');
+const snap = {
+  window_days: 14,
+  prime: { status: 'not_running' },
+  repo: { open_issues: 3, fetched_at: '2026-12-02T00:00:00Z' },
+  galaxies: [
+    { id: 'galaxy:a', label: 'sky', sessions: ['a', 'c'], last_at: '2026-12-01T23:00:00Z' },
+    { id: 'galaxy:b', label: 'ground', sessions: ['b'], last_at: '2026-11-20T00:00:00Z' },
+  ],
+  sessions: [
+    { id: 'a', title: 'build the inner sky', workstream: 'sky', files: ['hub/sky.js'], prs: [7], transcript_path: '/t/a.jsonl', issues_filed: [1], specs: [] },
+    { id: 'b', title: 'ground work', workstream: 'ground', files: ['hub/sky.js'], prs: [7], transcript_path: '/t/b.jsonl', issues_filed: [], specs: [] },
+    { id: 'c', title: 'sky again', workstream: 'sky', files: [], prs: [], transcript_path: '/t/c.jsonl', issues_filed: [], specs: [] },
+  ],
+  bodies: [
+    { id: 'pr:7', kind: 'pr', number: 7, title: 'Sky panel', state: 'OPEN', sessions: ['a', 'b'] },
+    { id: 'issue:1', kind: 'issue', number: 1, title: 'parked: sky colours', state: 'OPEN', sessions: ['a'] },
+    { id: 'pr:99', kind: 'pr', number: 99, sessions: ['gone'] },
+  ],
+  overlaps: [{ a: 'a', b: 'b', shared_files: ['hub/sky.js'], score: 0.5 }],
+};
+
+test('layout is stable: same snapshot, same positions', () => {
+  const m1 = U.layout(snap, NOW), m2 = U.layout(snap, NOW);
+  assert.deepEqual(m1.nodes.map((n) => U.positionAt(n, 3, 0)), m2.nodes.map((n) => U.positionAt(n, 3, 0)));
+});
+
+test('stale galaxies sit farther from Prime than fresh ones', () => {
+  const m = U.layout(snap, NOW);
+  assert.ok(m.byId.get('galaxy:b').center.r > m.byId.get('galaxy:a').center.r);
+});
+
+test('a body whose sessions are all outside the window is not drawn', () => {
+  const m = U.layout(snap, NOW);
+  assert.equal(m.byId.has('pr:99'), false);
+});
+
+test('a body shared by two galaxies gets a shared edge; overlaps become edges', () => {
+  const m = U.layout(snap, NOW);
+  const kinds = m.edges.filter((e) => e.b === 'pr:7').map((e) => e.kind).sort();
+  assert.deepEqual(kinds, ['orbit', 'shared']);
+  assert.ok(m.edges.some((e) => e.kind === 'overlap' && e.a === 'session:a' && e.b === 'session:b'));
+  assert.ok(m.edges.some((e) => e.kind === 'lineage' && e.a === 'session:a' && e.b === 'session:c'));
+});
+
+test('board view flattens every node onto the plane', () => {
+  const m = U.layout(snap, NOW);
+  for (const n of m.nodes) assert.equal(Math.abs(U.positionAt(n, 5, 1)[1]) < 1e-9, true, n.id);
+});
+
+test('search needs every word, and reports bodies shared between galaxies', () => {
+  const m = U.layout(snap, NOW);
+  const r = U.search(m, 'sky panel');
+  assert.deepEqual([...r.matched], ['pr:7']);
+  assert.deepEqual(r.overlaps, [{ id: 'pr:7', galaxies: ['galaxy:a', 'galaxy:b'] }]);
+  assert.equal(U.search(m, '').matched.size, 0);
+  assert.ok(U.search(m, 'SKY').matched.has('session:a'));
+});
+
+test('search finds a running session by its tmux name or Claude name', () => {
+  const m = U.layout(snap, NOW);
+  assert.equal(U.search(m, 'cc-main-9f40').matched.size, 0);
+  const live = { status: 'ok', sessions: [{ session_id: 'a', kind: 'interactive', name: 'orion-sapienform-66', open: { tmux: 'cc-main-9f40', attached: 0 } }] };
+  assert.deepEqual([...U.search(m, 'cc-main-9f40', live).matched], ['session:a']);
+  assert.deepEqual([...U.search(m, 'CC-MAIN-9F40', live).matched], ['session:a']);
+  assert.ok(U.search(m, 'orion-sapienform-66', live).matched.has('session:a'));
+});
+
+test('context bundle carries pointers, not invented content', () => {
+  const m = U.layout(snap, NOW);
+  const text = U.contextBundle(m, ['session:a', 'pr:7', 'prime', 'missing']);
+  assert.match(text, /Session a \(sky\): build the inner sky/);
+  assert.match(text, /transcript: \/t\/a\.jsonl/);
+  assert.match(text, /PR #7 \[OPEN\] Sky panel/);
+  assert.match(text, /Repo \(GitHub, fetched 2026-12-02T00:00:00Z; not Prime's work\): 3 open issues, \? need Juniper/);
+});
+
+test('ago reads unknown for a missing time instead of guessing', () => {
+  assert.equal(U.ago(null, NOW), 'unknown');
+  assert.equal(U.ago('2026-12-01T23:30:00Z', NOW), '30 min ago');
+});
+
+test('a shared body orbits the galaxy with most of its sessions, not the first id', () => {
+  const s2 = JSON.parse(JSON.stringify(snap));
+  s2.galaxies[1].sessions = ['b', 'd', 'e'];
+  s2.sessions.push({ id: 'd', title: 'x', files: [] }, { id: 'e', title: 'y', files: [] });
+  s2.bodies[0].sessions = ['a', 'b', 'd', 'e'];
+  const m = U.layout(s2, NOW);
+  assert.equal(m.byId.get('pr:7').galaxy, 'galaxy:b');
+});
+
+test('docked ids that vanished after a refresh are dropped', () => {
+  const m = U.layout(snap, NOW);
+  assert.deepEqual(U.pruneDocked(m, ['galaxy:a', 'galaxy:gone', 'pr:7']), ['galaxy:a', 'pr:7']);
+});
+
+test('only GitHub links become clickable', () => {
+  assert.equal(U.safeUrl('https://github.com/junebug-junie/Orion-Sapienform/pull/7'), 'https://github.com/junebug-junie/Orion-Sapienform/pull/7');
+  assert.equal(U.safeUrl('javascript:alert(1)'), null);
+  assert.equal(U.safeUrl(undefined), null);
+});
+
+test('context bundle uses the worktree real path when known', () => {
+  const s2 = JSON.parse(JSON.stringify(snap));
+  s2.bodies.push({ id: 'worktree:w1', kind: 'worktree', name: 'w1', path: '/mnt/scripts/Orion-Sapienform/.worktrees/w1', sessions: ['a'] });
+  const m = U.layout(s2, NOW);
+  assert.match(U.contextBundle(m, ['worktree:w1']), /Worktree \/mnt\/scripts\/Orion-Sapienform\/\.worktrees\/w1 \(removed/);
+});
+
+test('mergeLive indexes live sessions and reports ones the map has not drawn yet', () => {
+  const m = U.layout(snap, NOW);
+  const r = U.mergeLive(m, { sessions: [
+    { session_id: 'a', kind: 'interactive' }, { session_id: 'new', kind: 'interactive' }, { session_id: 'bg', kind: 'background' },
+  ] });
+  assert.equal(r.bySession.size, 3);
+  assert.deepEqual(r.unknown, ['new']);
+  assert.deepEqual(U.mergeLive(m, null).unknown, []);
+});
+
+test('an overlap thread names its shared-file count and Jaccard value', () => {
+  const m = U.layout(snap);
+  const e = m.edges.find((x) => x.kind === 'overlap');
+  assert.equal(e.shared, undefined); // an older snapshot without shared_count falls back to the file list
+  assert.equal(U.overlapLabel(e), '1 shared file, Jaccard 0.50');
+  assert.equal(U.overlapLabel({ shared: 3, score: 0.2, files: ['x'] }), '3 shared files, Jaccard 0.20');
+  const withCount = U.layout({ ...snap, overlaps: [{ ...snap.overlaps[0], shared_count: 2 }] });
+  assert.equal(withCount.edges.find((x) => x.kind === 'overlap').shared, 2);
+});
+
+test('baselineText reports this snapshot, not a remembered one', () => {
+  const b = { status: 'ok', trials: 200, seed: 0,
+    shared_ge_1: { seen: 17, shuffled_mean: 26.7, p_shuffled_ge_seen: 0.99 },
+    shared_ge_2: { seen: 5, shuffled_mean: 1.3, p_shuffled_ge_seen: 0.01 } };
+  assert.equal(U.baselineText(b),
+    'In this snapshot, pairs sharing 1+ file: 17 seen, 26.7 by chance, no more than chance (p 0.99); ' +
+    'pairs sharing 2+ files: 5 seen, 1.3 by chance, more than chance (p 0.01). Shuffled 200 times.');
+  const none = { ...b, shared_ge_2: { ...b.shared_ge_2, p_shuffled_ge_seen: 0 } };
+  assert.match(U.baselineText(none), /more than chance \(p < 0\.005\)/); // no deal reached it: a bound, not certainty
+  assert.equal(U.baselineText({ status: 'skipped', reason: 'could not deal files without repeats' }),
+    'Chance baseline skipped: could not deal files without repeats.');
+  assert.match(U.baselineText(undefined), /not in this snapshot/);
+});

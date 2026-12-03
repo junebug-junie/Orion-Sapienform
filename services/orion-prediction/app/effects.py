@@ -198,6 +198,12 @@ class Effects:
         exp = self.store.experiment(experiment_id)
         if exp is None:
             raise CausalError("unknown experiment")
+        # The result lists every block with its arm (details.blocks[].arm), and Orion's read role can read it. Written
+        # mid-run, past arms would tell the rest of a balanced design, so nothing is analyzed until every DESIGN block
+        # has ended, logged or not (PR #4238 review).
+        planned = [pd.Timestamp(b["end"]) for b in (exp.get("design") or {}).get("blocks") or []]
+        if planned and max(planned).to_pydatetime() > self.engine.clock():
+            raise CausalError("the experiment's design has blocks that have not finished")
         spec = self._spec(exp["series_id"], "target")
         logged = [r for r in self.store.interventions(experiment_id=experiment_id, limit=1000) if r["arm"]]
         if not logged:

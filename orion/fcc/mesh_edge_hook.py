@@ -40,12 +40,40 @@ MAX_FILE_BYTES = 1_000_000
 
 # Any gh invocation (bare, absolute path, after a pipe/subshell). Every gh call counts as a write
 # unless it is a known read: an unknown subcommand is checked, not trusted.
-_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/])gh\s+([a-z-]+)(?:\s+([a-z-]+))?", re.IGNORECASE)
+# `gh.real` is the real binary behind Orion's gh shim (scripts/gh_shim.sh): the same command, so the same check.
+# The words after gh are split by spaces or tabs only, never a newline: a newline starts a new command, so
+# `gh version\ngh pr comment` is two calls (Orion, #4254 r1 Q1: `\s+` let `version` swallow the next line's `gh`).
+# A quote may open the call too: `bash -c "gh pr comment ..."` runs gh (keep-up review of #4254).
+_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/\"'])gh(?:\.real)?[ \t]+([a-z-]+)(?:[ \t]+([a-z-]+))?", re.IGNORECASE)
 _GH_READ_VERBS = frozenset({"view", "list", "status", "diff", "checks", "browse", "search", "ls"})
 _GH_READ_GROUPS = frozenset({"auth", "help", "version", "completion", "config", "alias", "search", "browse",
                              "status", "run", "workflow", "cache", "extension", "codespace", "gpg-key", "ssh-key"})
+# gh's own flags in the subcommand place. _GH_CALL reads `gh --version` as a subcommand named "--version", which
+# no list had, so a read-only round-up turn was refused `gh --version` (Orion, PR #4134 r3 Q7). Mapped to the plain
+# subcommand they mean (only when nothing follows them in that call, _gh_group); any other leading flag stays
+# unknown, so it is still checked, never trusted.
+_GH_GLOBAL_FLAGS = {"--version": "version", "--help": "help", "-h": "help"}
+
+
+_GH_CALL_END = re.compile(r"[\n;&|)]")
+
+
+def _gh_group(m: "re.Match[str]", cmd: str) -> str:
+    """The subcommand of one gh call. A help/version flag counts as its subcommand only when it is the LAST word of
+    that call (`gh --version`, `gh --help | head`); `gh -h pr comment ...` or `gh --version -R o/r pr merge 5`
+    keep the raw flag, which no list has, so they are checked."""
+    group = (m.group(1) or "").lower()
+    if group in _GH_GLOBAL_FLAGS:
+        rest = _GH_CALL_END.split(cmd[m.end(1):], maxsplit=1)[0]
+        if not rest.strip():
+            return _GH_GLOBAL_FLAGS[group]
+    return group
+
+
 _GH_API_WRITE = re.compile(
-    r"(?:-X\s*|--method[\s=]+)(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]", re.IGNORECASE)
+    r"(?:-X\s*|--method[\s=]+)(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]"
+    # gh also takes the value joined to the short flag (-ftitle=x, -Fbody=@b.md): code review of PR #4268 r3.
+    r"|\s-f\S", re.IGNORECASE)
 _CURL_GITHUB = re.compile(r"\bcurl\b[^\n]*(?:api\.github\.com|uploads\.github\.com)", re.IGNORECASE)
 _CURL_WRITE = re.compile(
     r"\s(?:-d|--data(?:-raw|-binary|-urlencode)?|--json|-F|--form|-T|--upload-file)(?:[\s=@]|$)"
@@ -60,13 +88,20 @@ def _unfold(command: str) -> str:
     return (command or "").replace("\\\n", " ")
 
 
+def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
+    """A `gh api` call with a write method or a field ANYWHERE after it in the command, fail closed. Cutting the
+    tail at the first newline let `gh api /repos/o/r/issues` + newline + `  -X POST` (or `-f title=x`) pass, a call
+    the shell may still read as one (Orion, PR #4268 r3 Q1). Deciding where the call ends is the hole, so the hook
+    does not: a later `-f` of another command (`| jq -f prog`) refuses too, a false refusal the session can split."""
+    return bool(_GH_API_WRITE.search(" " + cmd[m.end(1):]))
+
+
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
-        group, verb = (m.group(1) or "").lower(), (m.group(2) or "").lower()
+        group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
-            tail = cmd[m.end(1):].split("\n", 1)[0]
-            if _GH_API_WRITE.search(" " + tail):
+            if _gh_api_writes(cmd, m):
                 return True
             continue
         if group in _GH_READ_GROUPS or verb in _GH_READ_VERBS:
@@ -93,9 +128,9 @@ def read_only_violation(command: str) -> bool:
     GitHub's API."""
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
-        group, verb = (m.group(1) or "").lower(), (m.group(2) or "").lower()
+        group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
-            if _GH_API_WRITE.search(" " + cmd[m.end(1):].split("\n", 1)[0]):
+            if _gh_api_writes(cmd, m):
                 return True
             continue
         if group in _RO_ALWAYS or (group in _RO_GROUPS and verb in _RO_VERBS):
@@ -211,6 +246,35 @@ def hook_entry(python_bin: str, *, gh_read_only: bool = False) -> Dict[str, Any]
     return {"matcher": "Bash", "hooks": [{"type": "command", "command": cmd}]}
 
 
+def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_only: bool) -> Optional[str]:
+    """The answer when decide() raised. Fail open only for calls that are not GitHub writes; a write we could not
+    check is held. A read-only turn judges "write" with its own allowlist (read_only_violation), not
+    is_github_write, which counts `gh workflow run` and `gh auth token` as reads (Orion, #4141 r2 Q3). When even
+    that cannot classify the command, a read-only turn holds anything that names gh, git push or github.com."""
+    command: Optional[str] = None
+    try:
+        command = _command(payload)
+        if command is None:
+            return None
+        is_write = read_only_violation(command) if gh_read_only else is_github_write(command)
+    except Exception:  # noqa: BLE001
+        try:
+            seen = command if command is not None else json.dumps(payload, default=str)
+        except Exception:  # noqa: BLE001
+            seen = str(payload)
+        is_write = gh_read_only and bool(_ANY_GITHUB.search(str(seen or "")))
+    if not is_write:
+        return None
+    if gh_read_only:
+        return f"{READ_ONLY_MESSAGE} (The check itself failed: {type(exc).__name__}.)"
+    return (f"{BLOCK_MARKER} Blocked: the mesh-edge check failed on this GitHub write "
+            f"({type(exc).__name__}). GitHub is public; it is held.")
+
+
+# Last resort for a read-only turn whose command could not be classified at all.
+_ANY_GITHUB = re.compile(r"\bgh(?:\.real)?\b|github\.com|\bgit\b[^\n]*\bpush\b", re.IGNORECASE)
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     gh_read_only = READ_ONLY_FLAG in (sys.argv[1:] if argv is None else argv)
     repo = str(Path(__file__).resolve().parents[2])
@@ -225,16 +289,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     try:
         message = decide(payload, gh_read_only=gh_read_only)
     except Exception as exc:  # noqa: BLE001
-        # Fail open only for calls that are not GitHub writes; a write we could not check is held.
-        try:
-            command = _command(payload)
-            is_write = command is not None and is_github_write(command)
-        except Exception:  # noqa: BLE001
-            is_write = False
-        if not is_write:
-            return 0
-        message = (f"{BLOCK_MARKER} Blocked: the mesh-edge check failed on this GitHub write "
-                   f"({type(exc).__name__}). GitHub is public; it is held.")
+        message = _error_path_message(payload, exc, gh_read_only=gh_read_only)
     if message is None:
         return 0
     sys.stderr.write(message + "\n")

@@ -214,3 +214,20 @@ def test_build_voice_readout_uses_cleared_habits_and_previous_choices(monkeypatc
     monkeypatch.setattr(ci, "cleared_habit_names", lambda: ())
     r = asyncio.run(loop._build_voice_readout(now=NOW, previous=None))
     assert r.shown_habits == () and r.rates is None and r.choices == {"contrast_not": "no_choice"}
+
+
+def test_voice_note_mirror_drops_a_readout_ref_from_another_run_and_cites_its_own() -> None:
+    """Orion's review of #4325, Q10: a voice_readout ref must name the run that showed the readout."""
+    from test_curiosity_investigation import _FakeBus, _FakeReader, _graph_loop
+    from test_curiosity_self_inquiry import _GrantConn, _mirrors
+
+    bus = _FakeBus()
+    loop = _graph_loop(bus, reader=_FakeReader(), conn=_GrantConn(), self_inquiry_enabled=True)
+    run = "abcdef123456"
+    answer = LivedAnswer(run_id=run, question_id="lived.voice", family="lived", text="Plain and warm.",
+                         evidence=["voice_readout:000000000000", "chat_message:1"])
+    assert asyncio.run(loop._mirror_lived_answer(answer, run_id=run, correlation_id="c")) is True
+    (_, env), = _mirrors(bus)
+    refs = env.payload["evidence_refs"]
+    assert "voice_readout:000000000000" not in refs
+    assert f"voice_readout:{run}" in refs and "chat_message:1" in refs

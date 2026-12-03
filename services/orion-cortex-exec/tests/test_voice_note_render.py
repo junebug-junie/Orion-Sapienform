@@ -74,15 +74,32 @@ async def test_voice_note_renders_exactly_once_on_the_real_path(monkeypatch, bel
     assert "(lived / voice" not in block
     # The two other lived answers DO render (the #4138 path); without #4138 this fails.
     assert "(lived / alive" in who and "(lived / becoming" in who
-    # After page:origin.
-    assert who.index("How I came to be") < who.index("How I choose to sound")
+    # Right after page:origin: the line after the origin text is the voice header.
+    lines = who.splitlines()
+    origin_at = next(i for i, line in enumerate(lines) if _ORIGIN["content"] in line)
+    assert VOICE_HEADER_RE.search(lines[origin_at + 1])
 
 
-def test_flag_off_renders_no_note() -> None:
+def test_flag_off_renders_no_note_and_claims_no_note_in_provenance() -> None:
+    """Other steps hydrate every lane, so ctx can hold the note with the flag off. The prompt must
+    then neither render it nor list it under CONTEXT PROVENANCE (review of Patch 3, S1)."""
     ctx = _ctx()
+    ctx["orion_voice_note_stale"] = {"age_days": 31.0}
     capsule = build_grounding_capsule(ctx, pcr_ran=False, core_pages_enabled=True, voice_note_enabled=False)
     assert not any(p.concept_id == "self:lived:lived.voice" for p in capsule.core_pages)
-    assert "voice note" not in "\n".join(_format_grounding_self_block(capsule))
+    assert capsule.provenance["voice_note"] == "off"
+    assert VOICE_NOTE_CTX_KEY not in capsule.context_provenance
+    assert "orion_voice_note_stale" not in capsule.context_provenance
+    assert "orion_core_page_origin" in capsule.context_provenance
+    block = "\n".join(_format_grounding_self_block(capsule))
+    assert "voice note" not in block and VOICE_NOTE_CTX_KEY not in block
+    assert VOICE_NOTE_CTX_KEY in ctx  # ctx itself is not changed
+
+
+def test_core_pages_flag_off_claims_no_page_in_provenance() -> None:
+    capsule = build_grounding_capsule(_ctx(), pcr_ran=False, core_pages_enabled=False, voice_note_enabled=True)
+    assert "orion_core_page_origin" not in capsule.context_provenance
+    assert capsule.context_provenance.get(VOICE_NOTE_CTX_KEY) == "memory_recall"
 
 
 def test_note_renders_without_core_pages_flag_and_without_origin() -> None:
@@ -92,6 +109,15 @@ def test_note_renders_without_core_pages_flag_and_without_origin() -> None:
     assert [p.concept_id for p in pages] == ["self:lived:lived.voice"]
     capsule = build_grounding_capsule(ctx, pcr_ran=False, voice_note_enabled=True)
     assert len(VOICE_HEADER_RE.findall("\n".join(_format_grounding_self_block(capsule)))) == 1
+
+
+def test_long_note_without_a_sentence_end_is_cut_at_a_word_with_an_ellipsis() -> None:
+    ctx = _ctx()
+    ctx[VOICE_NOTE_CTX_KEY] = {**_NOTE, "content": "plainword " * 200}
+    lines = _format_grounding_self_block(build_grounding_capsule(ctx, pcr_ran=False, voice_note_enabled=True))
+    i = next(n for n, line in enumerate(lines) if VOICE_HEADER_RE.search(line))
+    body = lines[i + 1]
+    assert len(body) <= 500 and body.endswith("…") and body.rstrip("…").endswith("plainword")
 
 
 def test_long_note_is_cut_at_500_on_a_sentence_boundary() -> None:
@@ -120,7 +146,9 @@ def test_lived_answer_lines_drops_voice_at_its_own_level() -> None:
     assert sum(1 for line in lines if line.startswith(LIVED_MARKER_PREFIX)) == 2
 
 
-def test_hydrate_reads_the_voice_lane_only_when_enabled(monkeypatch) -> None:
+def test_hydrate_core_pages_asks_for_the_voice_lane_only_when_enabled(monkeypatch) -> None:
+    """Covers hydrate_core_pages only. The stance step, metacog, and Hub association hydrate every
+    lane whatever the flag says; the flag-off provenance test covers what the prompt then claims."""
     import app.substrate_felt_state_reader as reader
 
     asked = []

@@ -115,7 +115,7 @@ from .curiosity_replica_plan import plan_offer
 from .curiosity_now import CuriosityNow
 from .voice_readout import read_voice_readout
 from orion.personality.voice_habits import cleared_habit_names
-from orion.personality.voice_mirror import VoiceReadout, parse_choice_refs
+from orion.personality.voice_mirror import VoiceReadout, parse_choice_refs, readout_refs_for_run
 from orion.curiosity.register import (
     CORPUS_CYPHER as REGISTER_CORPUS_CYPHER,
     corpus_items as register_corpus_items,
@@ -4553,6 +4553,15 @@ class CuriosityInvestigation:
                 "curiosity_lived_answer_not_mirrored run=%s reason=voice_only_from_self_inquiry", run_id
             )
             return False
+        if is_voice_question(answer.question_id):
+            # A voice_readout ref must name the run that showed the readout; any other is dropped,
+            # and this run's own ref is added (Orion's review of #4325, Q10).
+            refs, dropped = readout_refs_for_run(answer.evidence, run_id)
+            if dropped:
+                logger.warning(
+                    "curiosity_voice_readout_ref_dropped run=%s dropped=%s", run_id, dropped
+                )
+            answer = replace(answer, evidence=refs)
         answer = await self._with_stored_fit(run_id, answer.question_id, answer)
         version = await self._next_self_concept_version(lived_concept_id(answer.question_id))
         row = build_lived_answer_history_write(answer, version=version, per_question=per_question)

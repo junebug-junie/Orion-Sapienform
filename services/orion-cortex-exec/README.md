@@ -457,10 +457,11 @@ the load returns.
 `self:lived:lived.voice` row (written by a Hub self-inquiry run, at most 30 days old).
 `core_pages_for_ctx` puts it on the grounding capsule as a `CorePageV1`, and `orion/harness/prefix.py`
 renders it in WHO YOU ARE right after page:origin:
-"How I choose to sound, in my own words (voice note v<N>, written <date>):", cut at 500 characters on a
-sentence boundary. The shared lived lane never carries `lived.voice`
+"How I choose to sound, in my own words (voice note v<N>, written <date>):", cut at 500 characters by
+`fit_to_budget` (a sentence end when one falls in the second half, else a word boundary plus "…").
+The shared lived lane never carries `lived.voice`
 (`orion.curiosity.self_question_pool.rendered_lived_question_ids`), so the note renders once.
-`scripts/analysis/measure_voice_mirror.py` reads that header from `motor_boot` prompts to tell which
+`scripts/analysis/measure_voice_mirror.py` (Patch 4) reads that header from `motor_boot` prompts to tell which
 replies carried which note version. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`.
 
 ## Running & Testing

@@ -58,3 +58,35 @@ def test_no_row_is_absent_not_stale() -> None:
 
 def test_other_lanes_never_get_a_stale_marker() -> None:
     assert [l.ctx_key for l in _LANES if l.stale_ctx_key] == [VOICE_NOTE_CTX_KEY]
+
+
+def test_a_failed_read_after_a_stale_note_stays_stale_not_absent() -> None:
+    """Review of Patch 3, S3: "could not read" must never show as "no note"."""
+    import time
+
+    reader = _reader({"payload": PAYLOAD, "ts": datetime.now(timezone.utc) - timedelta(days=31)})
+    reader.hydrate({}, lanes=(VOICE_NOTE_CTX_KEY,))
+
+    class _Down:
+        def connect(self):
+            raise OSError("db down")
+
+    reader._engine = _Down()
+    reader._cache.clear()  # the TTL lapsed
+    ctx: dict = {}
+    reader.hydrate(ctx, lanes=(VOICE_NOTE_CTX_KEY,))
+    assert voice_note_status(ctx, enabled=True).startswith("stale:31")
+    later: dict = {}
+    reader.hydrate(later, lanes=(VOICE_NOTE_CTX_KEY,))  # the remembered miss, inside the TTL
+    assert voice_note_status(later, enabled=True).startswith("stale:31")
+    assert time.monotonic() > 0
+
+
+def test_a_fresh_row_after_a_stale_one_clears_the_marker() -> None:
+    reader = _reader({"payload": PAYLOAD, "ts": datetime.now(timezone.utc) - timedelta(days=31)})
+    reader.hydrate({}, lanes=(VOICE_NOTE_CTX_KEY,))
+    reader._engine = _Engine({"payload": {**PAYLOAD, "version": 5}, "ts": datetime.now(timezone.utc)})
+    reader._cache.clear()
+    ctx: dict = {}
+    reader.hydrate(ctx, lanes=(VOICE_NOTE_CTX_KEY,))
+    assert voice_note_status(ctx, enabled=True) == "v5" and VOICE_NOTE_STALE_CTX_KEY not in ctx

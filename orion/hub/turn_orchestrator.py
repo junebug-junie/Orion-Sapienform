@@ -75,6 +75,7 @@ def _voice_note_status(thought: Any) -> str | None:
         return str(provenance["voice_note"])
     return None
 
+
 def _resolve_fcc_model_label(payload: dict[str, Any], mode_tag: str) -> str:
     """Which model this unified turn runs on, in strict precedence order.
 

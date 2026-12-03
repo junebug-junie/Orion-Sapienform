@@ -13,6 +13,23 @@ Stacked on #4319 (Patch 1), which is stacked on #4315 (Patch 0). Spec:
 - Investigation runs never offer or mirror `lived.voice`. The note does not render anywhere yet; Patch 3 renders it.
 - Flag `HUB_CURIOSITY_VOICE_MIRROR_ENABLED`, default true.
 
+## Live status: UNVERIFIED
+
+Nothing in this PR runs live on its own. `lived.voice` is seeded in Patch 3, with its renderer (spec rev 5), so until Patch 3 deploys no run picks the question and `read_voice_readout` is never called. The "116 of 192 (60%)" figure in earlier drafts was a dry run of the readout SQL, not a live readout. Live proof: ticket #4335.
+
+Tests that fail if the readout wiring is removed: `test_readout_is_built_before_the_decision_row_and_handed_to_the_prompt` (the readout is built, then passed to `build_self_inquiry_prompt`), `test_voice_prompt_carries_readout_and_habit_merge_line`, `test_decision_row_stores_the_readout_numbers`.
+
+## Orion review round 1 (#4325)
+
+1-3. Seed moved to Patch 3; live is UNVERIFIED (above).
+4-5. A pending spot check blocks: no rate reaches Orion until Juniper checks (#4338). A changed definition changes `definition_sha256`, so the old record stops clearing until a new blind round (`test_stale_or_forged_records_do_not_clear`).
+6. Code is already removed before counting (`tone_dials._strip_code`). Quotes: stripping quoted lines and quoted spans from 350 long replies (60 days) changes the count by 1 (161 to 160, 46.0% to 45.7%). So the number is how Orion sounds, not how much they quote. The counter stays as labeled.
+7. The 411 empty-source long messages: 400 are messages Orion started to Juniper (game commentary 153, reading and curiosity outreach 144, others), 11 are Claude-room turns. The readout now names its population and says started messages are not counted. Widening needs its own labeling round: #4344 (needs Juniper).
+8. Measured: 26-40 ms for 28 days, 1.1 s cold for 90 days. The 550-reply forecast is withdrawn; the bound stays as a guard against a slow database.
+9. A rate prints as a percent only over at least 40 long replies; below that the count and "too few for a rate". The previous model's rate prints beside the current one.
+10. A `voice_readout:` ref naming another run is dropped (logged `curiosity_voice_readout_ref_dropped`), and the run's own ref is always added.
+11. The prompt now says each choice is a record, not a promise; only the note's words are read back. Line ~3997 skips no lived path: it moves the voice question's previous-answer read earlier, because the readout needs it. The `voice_only_from_self_inquiry` skip at ~4550 is the investigation line only; the self-inquiry run mirrors the note.
+
 ## Orion sees no rate yet (Orion's review of #4319, Q6)
 
 A habit clears only after Juniper spot-checks the blind labels. Today the check is pending (ticket #4338), so `cleared_habit_names()` is empty and the readout says "No habit is shown yet". The readout counts exactly the replies `voice_habits.in_population` admits, the rule the labeled sample used (`test_readout_population_equals_the_labeled_samples`).
@@ -127,13 +144,14 @@ primary main checkout. Deploy together with Patch 3 (cortex-exec), so the note r
 
 ## Risks / concerns
 
-- Severity: medium
-- Concern: the readout read grows with reply count. About 550 long replies in 28 days would time out on a cold cache.
-- Mitigation: the timeout shows Orion a plain "The measurement failed" line and keeps their choices; README states the headroom. Today it is about 200 replies.
+- Severity: low
+- Concern: the readout read grows with reply count.
+- Measured 2026-12-03 as `orion_readonly`: 26-40 ms for 28 days (196 rows), 1.1 s for a cold 90-day window (459 rows), 0.4 s for 180 days (659 rows). The 15.9 s read on 2026-12-02 was one cold read; nothing saved its plan, so I can't tell whether it was the cache or an earlier query form. The "about 550 replies would time out" forecast was drawn from that one read and is withdrawn.
+- Kept: the 45 s bound and the `statement_timeout`, as a guard against a slow or unreachable database. A timeout shows Orion "The measurement failed" and keeps their choices.
 - Severity: low
 - Concern: the readout shows the newest model only; right after a model switch n may be tiny.
 - Mitigation: n is always shown beside the rate.
-- Issues opened: none. Issues closed: none.
+- Issues opened: #4344 (population, needs Juniper); none. Issues closed: none.
 
 ## PR link
 

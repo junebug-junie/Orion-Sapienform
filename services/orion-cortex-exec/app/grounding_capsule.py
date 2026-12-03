@@ -13,7 +13,12 @@ from orion.memory.pages.origin import CTX_KEY_ORIGIN as CORE_PAGE_ORIGIN_CTX_KEY
 from orion.memory.pages.origin import core_page_from_payload as origin_page_from_payload
 from orion.memory.pages.lately import CTX_KEY_LATELY as CORE_PAGE_LATELY_CTX_KEY
 from orion.memory.pages.lately import core_page_from_payload as lately_page_from_payload
-from orion.personality.voice_mirror import VOICE_NOTE_CTX_KEY, voice_note_page_from_payload, voice_note_status
+from orion.personality.voice_mirror import (
+    VOICE_NOTE_CTX_KEY,
+    VOICE_NOTE_STALE_CTX_KEY,
+    voice_note_page_from_payload,
+    voice_note_status,
+)
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
 from orion.thought.json_extract import extract_first_json_object_text
 
@@ -165,11 +170,26 @@ def build_grounding_capsule(
         provenance={
             "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
             "pcr_ran": bool(pcr_ran),
-            # v<N> | absent | stale:<days>d | off -- copied to the motor_boot trace by Hub.
+            # v<N> | absent | stale:<days>d | off -- copied to the motor_boot trace by Hub. v<N> means
+            # "on the capsule"; the prefix skips the whole self block when identity_summary is empty,
+            # so the measurement (Patch 4) reads the header from the prompt itself, not this value.
             "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
         },
-        context_provenance=context_provenance_for_ctx(ctx),
+        context_provenance=_rendered_provenance(
+            ctx, core_pages_enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
     )
+
+
+def _rendered_provenance(ctx: Dict[str, Any], *, core_pages_enabled: bool, voice_note_enabled: bool) -> Dict[str, str]:
+    """CONTEXT PROVENANCE without the page keys whose flag is off. Other steps (stance, metacog,
+    Hub association) hydrate every lane, so ctx can hold a page the prompt does not carry; listing
+    it would claim a memory the prompt does not contain. ctx itself is not changed."""
+    hidden = set()
+    if not core_pages_enabled:
+        hidden.update(_CORE_PAGE_CTX_KEYS)
+    if not voice_note_enabled:
+        hidden.update((VOICE_NOTE_CTX_KEY, VOICE_NOTE_STALE_CTX_KEY))
+    return {k: v for k, v in context_provenance_for_ctx(ctx).items() if k not in hidden}
 
 
 async def assemble_stance_grounding(

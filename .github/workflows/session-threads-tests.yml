@@ -28,6 +28,15 @@ on:
       - "scripts/agent_board_lib.py"
       - ".claude/settings.json"
       - "tests/scripts/test_orion_session_thread_hooks.py"
+      - "scripts/session_roundup_recon.py"
+      - "tests/scripts/test_session_roundup_recon.py"
+      - "tests/test_roundup_github_read_only_contract.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_mesh_edge_hook.py"
+      - "scripts/gh_shim.sh"
+      - "tests/test_gh_shim.py"
+      - "orion/harness/fcc_motor.py"
+      - "orion/harness/runner.py"
       - ".github/workflows/session-threads-tests.yml"
   push:
     branches: [main]
@@ -51,6 +60,15 @@ on:
       - "scripts/agent_board_lib.py"
       - ".claude/settings.json"
       - "tests/scripts/test_orion_session_thread_hooks.py"
+      - "scripts/session_roundup_recon.py"
+      - "tests/scripts/test_session_roundup_recon.py"
+      - "tests/test_roundup_github_read_only_contract.py"
+      - "orion/fcc/mesh_edge_hook.py"
+      - "orion/fcc/tests/test_mesh_edge_hook.py"
+      - "scripts/gh_shim.sh"
+      - "tests/test_gh_shim.py"
+      - "orion/harness/fcc_motor.py"
+      - "orion/harness/runner.py"
       - ".github/workflows/session-threads-tests.yml"
 
 concurrency:
@@ -110,3 +128,9 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python -m pytest -q -p no:cacheprovider --timeout=180 tests/scripts/test_orion_session_thread_hooks.py
+      - name: Round-up holds no GitHub write (the rule, tests/test_roundup_github_read_only_contract.py), recon script
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider --timeout=180 tests/test_roundup_github_read_only_contract.py \
+            tests/scripts/test_session_roundup_recon.py orion/fcc/tests/test_mesh_edge_hook.py tests/test_gh_shim.py

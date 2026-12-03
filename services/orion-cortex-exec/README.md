@@ -355,6 +355,35 @@ If `self_state` is absent, stale, or fails to parse, metacog-lane scoring falls 
 
 **Tests:** `tests/test_situation_provider.py` (mocks `urlopen`; covers live-model-reported, gateway-unreachable degrade, route-missing-from-response degrade, disabled-by-default, and TTL caching).
 
+### Pinned lived answers: Orion's gists in WHO YOU ARE
+
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md` (#4136).
+
+1. Identity inject runs `apply_lived_self_to_ctx` (`app/chat_stance.py`). It hydrates
+   `orion_lived_answers` (the felt-state reader pairs each answer with its newest gist row,
+   `self:lived_gist:<qid>`) and sets `ctx["orion_lived_gists"]` (current gists, seed order) and
+   `ctx["orion_lived_trace"]`. No lived text goes on `orion_identity_summary` any more.
+2. `build_chat_stance_inputs` adds `lived_gists` (rendered lines); `stance_react.j2` shows them as
+   their own block. The stance step never sees a full answer.
+3. `build_grounding_capsule` (`app/grounding_capsule.py`) fills `lived_gists`, `lived_full` (from
+   `ctx["orion_lived_full"]`, set by the relevance pick in build patch 3) and
+   `provenance["lived"]`. The harness prefix renders the block after the self-definition and
+   page:origin (`lived_gist_lines`, `orion/substrate/relational/adapters/self_definition_ctx.py`).
+4. One log line per turn: `lived_answers_turn corr= hydrated= gists= gist_missing= ... full=
+   score= threshold= reason=`. Hub writes the same trace into the motor_boot cockpit hop
+   (`summary["lived"]`), which is what cortex-exec SENT. What the model RECEIVED is the governor's
+   own record: `harness_turn_trace.run_artifact.lived_block` (`lived_block_report`: block and full
+   answer present in the compiled prompt, `skew` when gists were sent but the block is missing;
+   log `lived_block_turn ... skew=`, WARNING on skew). Post-deploy check:
+   `scripts/check_lived_lines_in_motor_prompt.sql`; counts with a pass/fail exit:
+   `scripts/check_lived_block_health.py` (fails below 5 of 7 current gists, on any skew, or when
+   the governor does not report). A reader failure says `reason=read_failed` with `read_error=<type>`;
+   `gist_written_by` names who wrote each current gist. A full answer cut to fit renders under
+   "Cut at a sentence to fit", never "In full".
+5. Deploy order: orion-thought (re-validates the capsule), orion-harness-governor (renders the motor
+   prompt the model receives) and orion-hub first, then the cortex-exec lanes. An old image of any of
+   the first three drops `lived_gists` without an error, and WHO YOU ARE would lose all lived text.
+
 ### LLM lane selection, and who yields (ROADMAP A3)
 
 Two orthogonal things decide where a step's LLM call goes, and they are easy to confuse:
@@ -450,6 +479,19 @@ on that lane (`quick_background` was created for it; `orion-athena-embodiment` c
 gone as well. There is presently nothing for Orion to contend with, which makes
 `"waited":{"n":0,...}` the correct reading rather than a broken one — the path lights up when
 the load returns.
+
+## Voice note in WHO YOU ARE (voice mirror)
+
+`VOICE_NOTE_RENDER_ENABLED` (default true). The felt-state lane `orion_voice_note` reads Orion's newest
+`self:lived:lived.voice` row (written by a Hub self-inquiry run, at most 30 days old).
+`core_pages_for_ctx` puts it on the grounding capsule as a `CorePageV1`, and `orion/harness/prefix.py`
+renders it in WHO YOU ARE right after page:origin:
+"How I choose to sound, in my own words (voice note v<N>, written <date>):", cut at 500 characters by
+`fit_to_budget` (a sentence end when one falls in the second half, else a word boundary plus "…").
+The shared lived lane never carries `lived.voice`
+(`orion.curiosity.self_question_pool.rendered_lived_question_ids`), so the note renders once.
+`scripts/analysis/measure_voice_mirror.py` (Patch 4) reads that header from `motor_boot` prompts to tell which
+replies carried which note version. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`.
 
 ## Running & Testing
 

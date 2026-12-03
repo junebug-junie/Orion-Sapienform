@@ -53,7 +53,7 @@ def test_layer2_the_bash_hook_is_installed_read_only_and_refuses_writes():
     hooks = json.loads(argv[1])["hooks"]["PreToolUse"]
     assert any(h["matcher"] == "Bash" and h["hooks"][0]["command"].endswith(hook.READ_ONLY_FLAG) for h in hooks)
     payload = {"tool_name": "Bash", "tool_input": {"command": "gh pr comment 1 --body hi"}}
-    assert hook.decide(payload, gh_read_only=True) == hook.READ_ONLY_MESSAGE
+    assert hook.decide(payload, gh_read_only=True).startswith(hook.READ_ONLY_MESSAGE)
     assert hook.decide({"tool_name": "Bash", "tool_input": {"command": "gh pr view 1"}}, gh_read_only=True) is None
 
 
@@ -74,7 +74,7 @@ def test_layer2_a_read_on_one_line_does_not_hide_a_write_on_the_next(first):
         assert hook.read_only_violation(command), repr(command)
         assert hook.is_github_write(command), repr(command)
         assert hook.decide({"tool_name": "Bash", "tool_input": {"command": command}}, gh_read_only=True) \
-            == hook.READ_ONLY_MESSAGE, repr(command)
+            .startswith(hook.READ_ONLY_MESSAGE), repr(command)
         if first != "gh auth":  # gh auth is refused in a read-only turn on its own
             assert not hook.read_only_violation(f"{first}{sep}gh pr diff 1"), repr(command)
 

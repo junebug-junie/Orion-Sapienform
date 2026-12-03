@@ -349,123 +349,33 @@ def test_honesty_regions_included_in_frame():
     assert honesty["honesty:confidence"].intensity == 0.8
 
 
-def _field_anomaly(recon_loss, anomalous=True, threshold=None):
-    from types import SimpleNamespace
+def test_field_anomaly_region_is_retired():
+    """The mood-arc anomaly scorer retired 2026-12-02 (#4310): no frame carries a
+    field_anomaly region and the schema no longer admits one."""
+    import pytest
+    from pydantic import ValidationError
 
-    return SimpleNamespace(recon_loss=recon_loss, anomalous=anomalous, threshold=threshold)
+    import app.brain_frame_producer as producer
+    from orion.schemas.brain_frame import BrainRegionV1
 
-
-def test_field_anomaly_regions_with_none_input():
-    from datetime import datetime, timezone
-
-    from app.brain_frame_producer import _field_anomaly_regions
-
-    now = datetime(2026, 7, 7, 12, 0, 0, tzinfo=timezone.utc)
-    assert _field_anomaly_regions(None, now) == []
-
-
-def test_field_anomaly_regions_below_floor_reads_near_zero():
-    """Live-observed 2026-07-28: recon_loss=0.00012 (below the encoder's own
-    0.000895 threshold, i.e. genuinely calm) must read near 0, not pinned by
-    an off calibration."""
-    from datetime import datetime, timezone
-
-    from app.brain_frame_producer import _field_anomaly_regions
-
-    now = datetime(2026, 7, 7, 12, 0, 0, tzinfo=timezone.utc)
-    regions = _field_anomaly_regions(_field_anomaly(0.00012, anomalous=False), now)
-    assert len(regions) == 1
-    assert regions[0].intensity == 0.0
-    assert regions[0].state == "starving"
-
-
-def test_field_anomaly_regions_mid_range_has_real_spread():
-    """Live-observed 2026-07-28: recon_loss in [0.0037, 0.0139] over a real
-    2-minute window must map to genuinely different intensities, not a
-    ceiling/floor pin (the exact failure mode found and rejected for
-    node_kind max() and lane min()/max())."""
-    from datetime import datetime, timezone
-
-    from app.brain_frame_producer import _field_anomaly_regions
-
-    now = datetime(2026, 7, 7, 12, 0, 0, tzinfo=timezone.utc)
-    low = _field_anomaly_regions(_field_anomaly(0.0037), now)[0].intensity
-    high = _field_anomaly_regions(_field_anomaly(0.0139), now)[0].intensity
-    assert 0.0 < low < high < 1.0
-
-
-def test_field_anomaly_regions_anomalous_flag_drives_state():
-    from datetime import datetime, timezone
-
-    from app.brain_frame_producer import _field_anomaly_regions
-
-    now = datetime(2026, 7, 7, 12, 0, 0, tzinfo=timezone.utc)
-    regions = _field_anomaly_regions(_field_anomaly(0.015, anomalous=True), now)
-    assert regions[0].state == "firing"
-
-
-def test_field_anomaly_regions_included_in_frame():
-    from datetime import datetime, timezone
-
-    from app.brain_frame_producer import assemble_brain_frame
-
-    now = datetime(2026, 7, 7, 12, 0, 0, tzinfo=timezone.utc)
-    frame = assemble_brain_frame(
+    assert not hasattr(producer, "_field_anomaly_regions")
+    now = datetime(2026, 12, 2, 12, 0, 0, tzinfo=timezone.utc)
+    frame = producer.assemble_brain_frame(
         nodes=[_node("t1", "tension", 0.9, 0.9)],
         edges=[],
         lane_health={"cursor_lag_by_reducer": {}, "pending_backlog_by_reducer": {}, "quarantine_by_reducer": {}},
         attention=None,
         attention_payload=None,
-        field_anomaly=_field_anomaly(0.01),
         settings=_settings(),
         now=now,
         tick_seq=11,
     )
-    fa = {r.region_id: r for r in frame.regions if r.dimension == "field_anomaly"}
-    assert len(fa) == 1
-    assert fa["field_anomaly:reconstruction"].detail["recon_loss"] == 0.01
-
-
-def test_field_anomaly_regions_detail_carries_threshold_and_anomalous_flag():
-    """Added 2026-09-04 for the Hub's Mood Arc Status inference-trace chart --
-    recon_loss alone can't be plotted against the actual firing boundary
-    without the encoder's own live threshold persisted alongside it."""
-    from datetime import datetime, timezone
-
-    from app.brain_frame_producer import _field_anomaly_regions
-
-    now = datetime(2026, 7, 7, 12, 0, 0, tzinfo=timezone.utc)
-    regions = _field_anomaly_regions(
-        _field_anomaly(0.02, anomalous=True, threshold=0.014), now
-    )
-    detail = regions[0].detail
-    assert detail["recon_loss"] == 0.02
-    assert detail["threshold"] == 0.014
-    assert detail["anomalous"] == 1.0
-
-
-def test_field_anomaly_regions_anomalous_flag_encodes_as_zero_when_false():
-    from datetime import datetime, timezone
-
-    from app.brain_frame_producer import _field_anomaly_regions
-
-    now = datetime(2026, 7, 7, 12, 0, 0, tzinfo=timezone.utc)
-    regions = _field_anomaly_regions(_field_anomaly(0.001, anomalous=False), now)
-    assert regions[0].detail["anomalous"] == 0.0
-
-
-def test_field_anomaly_regions_omits_threshold_key_when_absent():
-    """A producer that hasn't set `threshold` (older fixture shape, or a
-    genuine absence) must not fabricate one -- the key stays out of `detail`
-    entirely rather than defaulting to 0.0, which would be indistinguishable
-    from a real zero threshold."""
-    from datetime import datetime, timezone
-
-    from app.brain_frame_producer import _field_anomaly_regions
-
-    now = datetime(2026, 7, 7, 12, 0, 0, tzinfo=timezone.utc)
-    regions = _field_anomaly_regions(_field_anomaly(0.01, threshold=None), now)
-    assert "threshold" not in regions[0].detail
+    assert all(r.dimension != "field_anomaly" for r in frame.regions)
+    with pytest.raises(ValidationError):
+        BrainRegionV1(
+            dimension="field_anomaly", region_id="field_anomaly:reconstruction", label="x",
+            intensity=0.0, state="steady", as_of=now,
+        )
 
 
 def test_lane_quarantine_reads_count_from_store_shaped_entry():

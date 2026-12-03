@@ -16,7 +16,7 @@ command that finishes them. An ABORT that left services unfinished is reported
 too: its own stderr may have gone to a terminal that no longer exists (SIGHUP).
 
 It also reports a post-run step that failed, or skipped, the same way on its last STUCK_RUNS lines (Orion's review of
-#4236, question 4; round 2, questions 1-2). Such steps (READONLY_VIEW, SANDBOX_SYNC, CONSULT_EXPORT, BLIND_GATE) never fail the
+#4236, question 4; round 2, questions 1-2). Such steps (READONLY_VIEW, SANDBOX_SYNC, CONSULT_EXPORT, BLIND_GATE, GH_SHIM) never fail the
 run by design, so one log line each run would become wallpaper. A skip counts too, so a step that silently stops
 running is reported; only the deliberate skips in EXPECTED_SKIPS do not count. The report stops by itself once the
 step logs anything else.
@@ -42,14 +42,15 @@ RUN = re.compile(r"^RUN base=\S* services=(?P<services>.*?)recreate=(?P<recreate
 CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 # Post-run steps that log one "<STEP> ok|applied|failed|skipped ..." line per deploy run and never fail it.
 # SANDBOX_SYNC's detached retry appends "SANDBOX_SYNC retry <verdict> ..." later; it counts as that step's next line.
-STEP = re.compile(r"^(?P<step>READONLY_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE) (?:retry )?(?P<verdict>\S+)"
+STEP = re.compile(r"^(?P<step>READONLY_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE|GH_SHIM) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
 STUCK_VERDICTS = ("failed", "skipped")
 # Skips that are the intended state, not a step gone quiet: an operator's kill switch (reason=disabled), a host with
 # no sql-db (circe), a sandbox retry that is already queued. no_sql_db_container is the pre-round-2 wording of the circe
 # skip, still in circe's log for up to 72 h after this change deploys; an athena container gone missing now logs failed.
-EXPECTED_SKIPS = ("disabled", "no_sql_db_on_this_host", "no_sql_db_container", "retry_already_pending")
+EXPECTED_SKIPS = ("disabled", "no_sql_db_on_this_host", "no_sql_db_container", "retry_already_pending",
+                  "no_shim_on_this_host")   # GH_SHIM on a host with no gh shim (circe)
 ABORT = re.compile(r"^ABORT reason=(?P<reason>\S+(?: rc=\d+)?) in_flight=(?P<in_flight>.*?) unfinished=(?P<unfinished>.*?) failed=")
 
 

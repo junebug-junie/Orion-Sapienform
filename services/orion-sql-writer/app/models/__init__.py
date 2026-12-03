@@ -69,7 +69,6 @@ from .orion_energy_hourly import OrionEnergyHourlySQL
 from .orion_energy_attribution_hourly import OrionEnergyAttributionHourlySQL
 from .act_downstream_use import ActDownstreamUseSQL
 from .self_signal_outcome import SelfSignalHourSQL, SelfSignalOutcomeAssociationSQL
-from .field_channel_anomaly_score import FieldChannelAnomalyScoreSQL
 from .chat_stance_belief import ChatStanceBeliefLogSQL
 from .self_concept_history import SelfConceptHistorySQL
 from .disposition_naming import DispositionNamingSQL
@@ -186,7 +185,6 @@ __all__ = [
     "ActDownstreamUseSQL",
     "SelfSignalHourSQL",
     "SelfSignalOutcomeAssociationSQL",
-    "FieldChannelAnomalyScoreSQL",
     "JournalEntryIndexSQL",
     "ChatStanceBeliefLogSQL",
     "SelfConceptHistorySQL",

@@ -110,6 +110,9 @@ Not run. No image change (Python and a bind-mounted shell script).
 - Finding (Orion on merged #4141, thread ccd0398781bc): a script written with the Write tool and run as `bash notes.sh` never shows `gh` to the Bash hook, so on main a write inside it is not stopped.
   - Fix: none needed beyond this PR. The shim on PATH sees the turn's `ORION_GH_READ_ONLY=1` in the script's own children and refuses the write.
   - Evidence: `test_read_only_catches_a_gh_call_inside_a_written_script` (48579d9af). It fails against origin/main's shim (the write runs, `after=0`) and passes here. Review subagent on the merge (21a919edc) and this test: no material findings.
+- Finding (CI, "Session threads" job): after main brought #4194 (round-up deadline default 18000 s), `test_hub_settings_default_is_pinned` failed because the recon script still pinned 10800 s as Hub's settings default.
+  - Fix: `HUB_SETTINGS_DEFAULT_SEC = 18000.0` in `scripts/session_roundup_recon.py`.
+  - Evidence: the CI step's four test files, 196 passed locally.
 
 ## Restart required
 

@@ -45,7 +45,7 @@ DEFAULT_PSQL = "docker exec -i orion-athena-sql-db psql -U postgres -d conjourne
 # this env key, the live Hub container's env, services/orion-hub/.env, its .env_example, Hub's settings default.
 RUN_DEADLINE_KEY = "HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC"
 HUB_CONTAINER = "orion-athena-hub"
-HUB_SETTINGS_DEFAULT_SEC = 10800.0   # services/orion-hub/app/settings.py; tests/scripts/test_session_roundup_recon.py pins it
+HUB_SETTINGS_DEFAULT_SEC = 18000.0   # services/orion-hub/app/settings.py; tests/scripts/test_session_roundup_recon.py pins it
 
 
 def _env_file_value(path: Path, key: str):

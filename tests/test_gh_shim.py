@@ -289,6 +289,13 @@ def test_installer_writes_in_place_and_check_reports_drift(tmp_path):
     assert chk.returncode == 0 and "installed:   # orion-gh-shim:" in chk.stdout
 
 
+def test_check_inside_a_container_says_the_host_copy_is_what_runs(tmp_path):
+    # Orion's review of PR #4366: in Hub/harness-governor (HOME=/root, no gh.real) --check reported a bare DRIFT.
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "ORION_GH_SHIM_EXPECT_WORKTREE": "1"}
+    r = subprocess.run(["sh", str(ROOT / "scripts" / "install_gh_shim.sh"), "--check"], env=env, capture_output=True, text=True)
+    assert r.returncode == 1 and "DRIFT" in r.stderr and "run --check on the host" in r.stderr
+
+
 def _git(cwd, *args, home):
     env = {"PATH": os.environ["PATH"], "HOME": str(home), "GIT_CONFIG_NOSYSTEM": "1",
            "GIT_AUTHOR_NAME": "t", "GIT_AUTHOR_EMAIL": "t@t", "GIT_COMMITTER_NAME": "t", "GIT_COMMITTER_EMAIL": "t@t"}
@@ -404,6 +411,10 @@ def test_check_compares_with_origin_main_not_this_checkout(tmp_path):
     show = lambda f: subprocess.run(["git", "-C", str(ROOT), "show", f"origin/main:scripts/{f}"], capture_output=True).stdout
     main_shim = show("gh_shim.sh")
     if not main_shim:
+        # Issue #4363 / PR #4366: a skip here went unnoticed on every PR run. CI fetches origin/main for this
+        # test (session-threads-tests.yml), so a missing ref in CI is a broken job, not a reason to skip.
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            pytest.fail("origin/main missing in CI: the session-threads job must fetch it")
         pytest.skip("no origin/main here")
     (binp / "gh.real").write_text("real"); (binp / "gh").write_bytes(main_shim)
     (app / "github_app_bot.py").write_bytes(show("github_app_bot.py"))

@@ -28,6 +28,9 @@ expected() {   # $1: file name under scripts/
 
 check() {
   rc=0
+  # Inside Hub or harness-governor, HOME is /root and the shim they run is the host's file bind-mounted at
+  # /usr/local/bin/gh, so a DRIFT here says nothing about it. Say so instead of leaving a bare false alarm.
+  [ -e "$BIN/gh.real" ] || echo "note: no $BIN/gh.real, so no shim was ever installed at $BIN. A container runs the host's copy through a bind mount: run --check on the host." >&2
   for pair in "gh_shim.sh:$BIN/gh" "github_app_bot.py:$APPDIR/github_app_bot.py"; do
     name="${pair%%:*}"; dst="${pair#*:}"
     want="$(expected "$name" 2>/dev/null)" || { echo "CANNOT READ origin/main:scripts/$name (git fetch?)" >&2; return 2; }

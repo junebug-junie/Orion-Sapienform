@@ -24,6 +24,7 @@ Tests only.
 ## Files changed
 
 - `.github/workflows/session-threads-tests.yml`: fetch origin/main so the gh shim `--check` test runs on PRs instead of skipping.
+- `scripts/install_gh_shim.sh`: `--check` adds a note when there is no `gh.real` (inside a container), so its DRIFT is not read as a downgrade. Exit code unchanged.
 - `tests/test_gh_shim.py`: drop the location-dependent assertion; add the self-contained branch/worktree test.
 - `docs/superpowers/pr-reports/2026-12-03-gh-shim-test-on-main-pr.md`: this report.
 
@@ -86,6 +87,13 @@ Code review ran in a subagent on f410d3d0b. No material findings. It confirmed b
 - Finding (nit): `_git` set HOME to the repo dir, unlike the installer.
   - Fix: `_git` takes `home=`, and the test passes tmp_path to both.
 
+### Orion's review (round 1)
+
+- Q1 (false DRIFT inside containers): `--check` now prints a note pointing at the host check when `gh.real` is missing. Test: `test_check_inside_a_container_says_the_host_copy_is_what_runs`.
+- Q2 (no live check of the containers' copy): filed issue #4371. Hand check: hashes match host in hub and harness-governor.
+- Q4 (a skip passes silently): `test_check_compares_with_origin_main_not_this_checkout` now fails instead of skipping when `GITHUB_ACTIONS=true` and origin/main is missing.
+- Q3, Q5: answered with evidence, no code change.
+
 ## Restart required
 
 ```text
@@ -97,7 +105,7 @@ No restart required.
 - Severity: low
 - Concern: the new test needs `git` on PATH and `git switch` / `git worktree` (git 2.23+). CI's ubuntu runner has both.
 - Mitigation: none needed.
-- Issues opened: none. Issues closed: issue #4363 (on merge).
+- Issues opened: issue #4371 (live check of the containers' shim). Issues closed: issue #4363 (on merge).
 
 ## PR link
 

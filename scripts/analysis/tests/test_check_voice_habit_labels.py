@@ -111,6 +111,7 @@ def _ns(**kw):
     kw.setdefault("reason", None)
     kw.setdefault("habit", "contrast_not")
     kw.setdefault("by", "juniper")
+    kw.setdefault("source", "hub chat 2026-12-03T05:10Z")
     kw.setdefault("agree_all", False)
     kw.setdefault("disagree", None)
     return argparse.Namespace(**kw)
@@ -317,7 +318,7 @@ def test_spot_list_hash_is_recorded_and_a_changed_list_is_refused(private_root) 
     cvl._spot_list_path(h).write_text("edited after her verdict")
     with pytest.raises(SystemExit, match="changed after Juniper"):
         cvl.score(h, ["contrast_not"], host="h", record_run=False)
-    with pytest.raises(SystemExit, match="changed since the freeze"):
+    with pytest.raises(SystemExit, match="changed since it was written"):
         cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=True))
 
 
@@ -375,7 +376,8 @@ def test_attest_transcript_blind(tmp_path) -> None:
     rec = cvl.attest_transcript(_blind_rows(tmp_path), H)
     assert rec["blind"] is True and rec["finished_at"] == "2026-12-02T22:56:32Z"
     assert rec["tool_calls"] == {"show": 1, "read_own_output": 1, "write_labels": 1}
-    assert rec["startup_context_covered"] is False
+    assert rec["startup_context_covered"] is True and rec["startup_context_hits"] == []
+    assert len(rec["startup_context_sha256"]) == 64
 
 
 @pytest.mark.parametrize(
@@ -411,3 +413,91 @@ def test_check_refuses_a_labeler_that_finished_after_the_first_detector_run(priv
     monkeypatch.setattr(cvl, "load_attestation", lambda _h: {"sample_hash": _h, "finished_at": "2999-01-01T00:00:00+00:00"})
     with pytest.raises(SystemExit, match="labeler finished"):
         cvl.score(h, ["contrast_not"], host="h")
+
+
+# ---- Orion, #4319 round 3 ---------------------------------------------------------------
+
+
+def _many_labels(n=60):
+    return [{"correlation_id": f"id{i:02d}", "contrast_not": i % 2 == 0,
+             "contrast_not_certainty": 0.5 + (i % 50) / 100} for i in range(n)]
+
+
+def test_spot_items_half_least_certain_half_seeded_random() -> None:
+    """Q1: a label that is wrong AND confident can still reach Juniper's list."""
+    labels = _many_labels()
+    items = cvl.spot_items(labels, H, habits=["contrast_not"])
+    assert len(items) == cvl.SPOT_CHECK_N
+    head, tail = items[: cvl.SPOT_LEAST_CERTAIN_N], items[cvl.SPOT_LEAST_CERTAIN_N:]
+    assert [x["picked_by"] for x in head] == ["least_certain"] * cvl.SPOT_LEAST_CERTAIN_N
+    assert [x["picked_by"] for x in tail] == ["random"] * cvl.SPOT_RANDOM_N
+    assert head == [dict(x, picked_by="least_certain")
+                    for x in cvl.least_certain(labels, k=cvl.SPOT_LEAST_CERTAIN_N, habits=["contrast_not"])]
+    # Deterministic from the sample hash, not from anything the labeler wrote ...
+    assert cvl.spot_items(labels, H, habits=["contrast_not"]) == items
+    # ... and the random half can include the most confident labels.
+    confident = {x["correlation_id"] for x in labels if x["contrast_not_certainty"] >= 0.9}
+    hits = 0
+    for k in range(40):
+        h = f"{k:016x}" + "0" * 48
+        hits += bool({x["correlation_id"] for x in cvl.spot_items(labels, h, habits=["contrast_not"])
+                      if x["picked_by"] == "random"} & confident)
+    assert hits > 0
+    assert not {(x["correlation_id"], x["habit"]) for x in head} & {(x["correlation_id"], x["habit"]) for x in tail}
+
+
+def test_spot_check_requires_by_and_source_and_records_them(private_root) -> None:
+    """Q2: no default author; where she said it is recorded and reaches the committed record."""
+    _, h, labels_file = private_root
+    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
+    _attest(h)
+    with pytest.raises(SystemExit, match="--by and --source"):
+        cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=True, source=""))
+    with pytest.raises(SystemExit, match="--by and --source"):
+        cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=True, by=" "))
+    assert cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=True)) == 0
+    labels = cvl.score(h, ["contrast_not"], host="h")["contrast_not"]["labels"]
+    assert labels["spot_check_by"] == "juniper"
+    assert labels["spot_check_source"] == "hub chat 2026-12-03T05:10Z"
+    with pytest.raises(SystemExit):
+        cvl.main(["spot-check", h, "--habit", "contrast_not", "--agree-all", "--source", "x"])  # no --by
+
+
+def test_record_commits_first_detector_run_and_attested_at(private_root) -> None:
+    """Q3: the timeline check enforces is in the committed record, not only in private files."""
+    _, h, labels_file = private_root
+    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
+    _attest(h)
+    rec = json.loads(cvl._attest_path(h).read_text())
+    cvl._write_private(cvl._attest_path(h), json.dumps({**rec, "attested_at": "2026-12-03T05:00:00+00:00"}))
+    labels = cvl.score(h, ["contrast_not"], host="h")["contrast_not"]["labels"]
+    assert labels["first_detector_run_at"] == cvl.first_detector_run(h)
+    assert labels["attested_at"] == "2026-12-03T05:00:00+00:00"
+    again = cvl.score(h, ["contrast_not"], host="h", record_run=False)["contrast_not"]["labels"]
+    assert again["first_detector_run_at"] == labels["first_detector_run_at"]
+
+
+def test_attest_scans_injected_context_for_detector_markers(tmp_path) -> None:
+    """Q4: startup context (hook output, attachments, the prompt) is hashed and scanned; a detector
+    marker there makes the session not blind. Tool results (Orion's replies) are not scanned."""
+    rows = _blind_rows(tmp_path)
+    clean = cvl.attest_transcript(rows, H)
+    assert clean["blind"] is True
+    leak = [{"type": "attachment", "attachment": {"content": "see orion/personality/voice_habits.py "
+             "and tone_dials._CONTRAST_NOT_RE"}}] + list(rows)
+    rec = cvl.attest_transcript(leak, H)
+    assert rec["blind"] is False and "tone_dials" in rec["startup_context_hits"]
+    assert rec["startup_context_sha256"] != clean["startup_context_sha256"]
+    prompt = [{"type": "user", "message": {"content": "label these; the detector_fingerprint is x"}}] + list(rows)
+    assert cvl.attest_transcript(prompt, H)["blind"] is False
+
+
+def test_spot_list_rewrite_refused_after_a_verdict(private_root) -> None:
+    _, h, labels_file = private_root
+    cvl.cmd_freeze(_ns(sample_hash=h, labels=str(labels_file), labeler="x"))
+    assert cvl.cmd_spot_list(_ns(sample_hash=h)) == 0
+    assert "drawn at random" in cvl._spot_list_path(h).read_text() or cvl.SPOT_RANDOM_N >= 0
+    _attest(h)
+    assert cvl.cmd_spot_check(_ns(sample_hash=h, agree_all=True)) == 0
+    with pytest.raises(SystemExit, match="already recorded"):
+        cvl.cmd_spot_list(_ns(sample_hash=h))

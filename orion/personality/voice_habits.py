@@ -303,7 +303,7 @@ def habit_clears(name: str, record: Mapping[str, Any] | None) -> bool:
     - the record's ``detector_fingerprint`` matches the code's detector now;
     - the record's ``definition_sha256`` (what the labeler was given, over ``labeled_habits``)
       matches the definitions in the code now;
-    - Juniper has spot-checked the least certain labels and did not reject the definition
+    - Juniper has spot-checked the spot-check list (least certain plus random) and did not reject the definition
       (``labels.spot_check_status`` is ``agreed`` or ``corrected``) for THIS habit, and the record
       carries the sha256 of the spot-check list that verdict was given on. Pending blocks
       (Orion, #4319 Q6; round 2 Q5);

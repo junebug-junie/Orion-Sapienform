@@ -14,11 +14,14 @@
         "contrast_not"
       ],
       "labels": {
+        "attested_at": "2026-12-03T06:48:29.648433+00:00",
         "blind_attestation": {
-          "attestation_sha256": "c5a05263cb42a9c91a8785a016d0d4d2dd09b1be6ee45e7ed3cb616c064de670",
+          "attestation_sha256": "b7a397090209e49e37335af82aab399bff34fa0b296aba32ced4875607d11cb5",
           "blind": true,
           "other_calls": [],
-          "startup_context_covered": false,
+          "startup_context_covered": true,
+          "startup_context_hits": [],
+          "startup_context_sha256": "bb3bc12f59f242ff3c15ea1ea2a32c8cd67966e51ae5866bb512cbec8dc89087",
           "tool_calls": {
             "read_own_output": 3,
             "show": 4,
@@ -26,13 +29,16 @@
           },
           "transcript_sha256": "3699b701f1bc21f43a6bdd166dd042922d14d057bdc876465be3742ec707e79b"
         },
+        "first_detector_run_at": "2026-12-02T22:57:03.288624+00:00",
         "frozen_at": "2026-12-02T22:57:03.158544+00:00",
         "juniper_spot_check": "pending",
         "labeler": "blind agent session (definitions only)",
         "labeler_finished_at": "2026-12-02T22:56:32.905Z",
         "labels_sha256": "91de482efca64120238939f0d04928475b151a25660093853df688aae98de4c1",
+        "spot_check_by": null,
         "spot_check_reason": null,
         "spot_check_reason_sha256": null,
+        "spot_check_source": null,
         "spot_check_status": "pending",
         "spot_list_sha256": null
       },

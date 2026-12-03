@@ -1757,6 +1757,67 @@ def test_a_cut_short_round_is_no_strike_and_the_next_round_continues_from_it(mod
     run(mode, monkeypatch, scenario)
 
 
+def _cut_then_next_round_with_covers(w, monkeypatch, covers_len, cut=CUT):
+    """A cut-short round, then the next round with a covers line of ``covers_len`` chars. Returns the thread id and
+    the thread budget select_for_prompt was given in the second round."""
+    budgets = []
+    real_select = core.select_for_prompt
+    real_line = core.carry_covers_line
+
+    def spy(cands, *, budget_chars, nonce):
+        budgets.append(budget_chars)
+        return real_select(cands, budget_chars=budget_chars, nonce=nonce)
+
+    monkeypatch.setattr(core, "select_for_prompt", spy)
+    monkeypatch.setattr(core, "carry_covers_line",
+                        lambda covers: ("[Hub] " + "c" * covers_len + "\n") if real_line(covers) else "")
+
+    async def go():
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": cut, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        budgets.clear()
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        return tid, budgets[-1]
+    return go()
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_long_covers_line_shrinks_neither_the_notes_nor_the_thread_floor(mode, monkeypatch):
+    # Orion, #4254 r1 Q6: the covers line's room comes out of the carry's room, so a long line cannot push the
+    # carried notes out of a normal-sized prompt, nor take the threads below MIN_PROMPT_CHARS.
+    async def scenario(w):
+        w.loop.budget_chars = 20000
+        # Notes far longer than the carry cap, so they fill whatever room the carry has.
+        long_cut = CUT + "\n" + "\n".join(f"- note {i}: " + "n" * 60 for i in range(400))
+        tid, thread_budget = await _cut_then_next_round_with_covers(w, monkeypatch, 3000, cut=long_cut)
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "c" * 3000 in prompt and "off by one" in prompt   # the line and the notes are both there
+        assert thread_budget >= srl.MIN_PROMPT_CHARS
+        assert f"## thread:{tid}" in prompt
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_carried_notes_with_no_room_are_dropped_with_a_warning_not_silently(mode, monkeypatch, caplog):
+    # Orion, #4254 r1 Q6: with no room left the whole carry block is empty. The threads keep their floor, and the
+    # loss is a WARNING with the count of notes dropped.
+    caplog.set_level("WARNING", logger=srl.logger.name)
+
+    async def scenario(w):
+        w.loop.budget_chars = srl.MIN_PROMPT_CHARS + 2000
+        _, thread_budget = await _cut_then_next_round_with_covers(w, monkeypatch, 5000)
+        prompt = w.durable.submits[-1]["prompt"]
+        assert core.CARRY_NOTE not in prompt and "off by one" not in prompt
+        assert thread_budget == w.loop.budget_chars
+        assert "session_roundup_carry_dropped" in caplog.text and "notes=1" in caplog.text
+    run(mode, monkeypatch, scenario)
+
+
 @pytest.mark.parametrize("mode", BOTH)
 def test_a_carry_whose_run_is_gone_is_logged_and_counted_on_recon(mode, monkeypatch):
     # Orion review of #4141 (Q3): a live pointer to a run that can no longer be read starts from zero, but never
@@ -1894,6 +1955,10 @@ def test_the_recon_runs_on_a_tick_and_is_on_the_status(mode, monkeypatch):
         await w.loop.tick()
         recon = w.loop.status()["recon"]
         assert recon["alert"] is False and recon["counts"]["pending"] == 1
+        # Orion, #4254 r1 Q3: the bounds the pass used are on the status, from the loop's own deadline.
+        assert recon["bounds"] == {"run_deadline_sec": w.loop.run_deadline_sec,
+                                   "answer_max_age_sec": core.recon_bounds(w.loop.run_deadline_sec)[0],
+                                   "reading_max_age_sec": core.recon_bounds(w.loop.run_deadline_sec)[1]}
     run(mode, monkeypatch, scenario)
 
 
@@ -2299,4 +2364,99 @@ def test_the_first_failed_durable_runs_call_is_logged_with_its_error(mode, monke
         lines = [r.getMessage() for r in caplog.records if "session_roundup_durable_unreachable" in r.getMessage()]
         assert lines == ["session_roundup_durable_unreachable err=RuntimeError: durable runs unreachable"]
 
+
+# --- Orion's second review of #4141: carried notes name their PR head; a per-round record on each answer ---------
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_carried_note_names_the_pr_head_it_read(mode, monkeypatch):
+    # Orion, #4141 r2 Q1: a carried note can talk about code that moved since. Hub says which PR head it read.
+    async def scenario(w):
+        reader = FakeDiffReader("aaaaaaaaaaaa0000000000000000000000000000", NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [{"status": "completed", "harness_steps": {
+            "turn": {"text": CUT, "cut_short": "fcc_timeout", "debug": {"harness_grounding_status": "fcc_timeout"}}}}]
+        w.clock.to_next_hour()
+        rid1 = (await w.loop.tick())["failed"]
+        _, turns = await state(w, tid)
+        assert turns[-1]["meta"]["carry_heads"] == {tid: {"pr": 3456, "head": "aaaaaaaaaaaa"}}
+        # The branch moves before the next round: the note still says what it read, the diff header says the new head.
+        reader.head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        line = next(x for x in prompt.splitlines() if x.startswith("[Hub] What these notes covered"))
+        assert f"{rid1} covered thread:{tid} = PR #3456 at head aaaaaaaaaaaa" in line
+        # Said by Hub, above the fence, never inside the quoted notes.
+        assert prompt.index(line) < prompt.index("carried -- your (Orion's) unfinished working notes")
+        assert "at head bbbbbbbbbbbb" in prompt
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_each_answer_records_its_round_head_and_run(mode, monkeypatch):
+    # Orion, #4141 r2 Q7: a per-round record in the turn meta (no migration), so a review says what it read.
+    async def scenario(w):
+        reader = FakeDiffReader("aaaaaaaaaaaa0000000000000000000000000000", NEW_RAW)
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        sub = w.durable.submits[-1]
+        _, turns = await state(w, tid)
+        orion = [t for t in turns if t["speaker"] == "orion"][-1]
+        assert orion["roundup_id"] == sub["run_id"]
+        meta = orion["meta"]
+        assert meta["head_sha"] == "aaaaaaaaaaaa" and meta["head_recorded"] is True
+        assert meta["round_threads"] == [tid]
+        assert meta["run_correlation_id"] == sub["json"]["correlation_id"] == srl._run_correlation_id(sub["run_id"])
+        # Orion, #4254 r1 Q4: the turn's own id (joins harness_turn_trace and the turn's model calls in the pool).
+        assert meta["turn_correlation_id"] == f"turn-{sub['run_id']}"
+        assert w.loop._round_heads == {}   # nothing kept after the round is applied
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_a_round_applied_after_a_hub_restart_says_its_head_was_not_recorded(mode, monkeypatch):
+    async def scenario(w):
+        tid = (await send_pr(w))["thread"]["thread_id"]
+        w.durable.replies = [w.durable.PENDING]
+        w.clock.to_next_hour()
+        assert (await w.loop.tick())["for"] == "orion_run:running"
+        assert w.loop._round_heads
+        w.loop._round_heads.clear()   # what a Hub restart between submit and apply forgets
+        w.durable.finish(w.durable.submits[-1]["run_id"], answer((tid, "1. Is it tested?")))
+        await w.loop.tick()
+        _, turns = await state(w, tid)
+        meta = [t for t in turns if t["speaker"] == "orion"][-1]["meta"]
+        assert meta["head_recorded"] is False and meta["head_sha"] is None
+    run(mode, monkeypatch, scenario)
+
+
+@pytest.mark.parametrize("mode", BOTH)
+def test_the_recorded_head_is_the_one_orion_read_when_the_refresh_failed(mode, monkeypatch):
+    # With #4205's note on top of a diff Hub could not refresh, the head recorded is the attached diff's header head.
+    async def scenario(w):
+        reader = FakeDiffReader("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", NEW_RAW)
+
+        async def down(client, number):
+            raise RuntimeError("github down")
+        reader.head_sha = down
+        w.loop = w.make_loop(diff_reader=reader)
+        tid = (await send_pr(w, spec=None))["thread"]["thread_id"]
+        await w.loop.intake(session_id="sess-A", title="feat: thing 3456", body="diff attached", thread_id=tid,
+                            pr_number=3456, branch="feat/a", spec=[{"path": "1 file(s)", "text": OLD_DIFF, "kind": "diff"}])
+        w.durable.replies = [answer((tid, "1. Is it tested?"))]
+        w.clock.to_next_hour()
+        await w.loop.tick()
+        assert "Hub could not read pull request #3456" in w.durable.submits[-1]["prompt"]
+        _, turns = await state(w, tid)
+        assert [t for t in turns if t["speaker"] == "orion"][-1]["meta"]["head_sha"] == "aaaaaaaaaaaa"
     run(mode, monkeypatch, scenario)

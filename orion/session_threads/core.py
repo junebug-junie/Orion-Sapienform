@@ -28,7 +28,7 @@ import bisect
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
 SPEAKER_SESSION = "session"
@@ -546,12 +546,51 @@ def keep_ends(text: str, max_chars: int) -> str:
 FENCE_NONCE_RE = re.compile(re.escape(DATA_OPEN) + r":([0-9a-f]+)")
 
 
+def carry_covers_line(covers: Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]]) -> str:
+    """One Hub line naming what each carried note covered when it was written: round-up id -> {thread_id: {"pr":
+    number or None, "head": the PR head commit that round's diff was cut at, or None}}. A note can talk about
+    code that has moved since; the line says which head it read, so Orion can tell (Orion, #4141 r2 Q1). Written
+    by Hub, outside the data fence. "" when there is nothing to say."""
+    parts = []
+    for rid, threads in (covers or {}).items():
+        items = []
+        for tid in sorted(threads or {}):
+            info = (threads or {}).get(tid) or {}
+            pr, head = info.get("pr"), str(info.get("head") or "")[:12]
+            what = (f"PR #{int(pr)} at head {head}" if pr and head else f"PR #{int(pr)}, head not recorded" if pr
+                    else "no pull request")
+            items.append(f"thread:{one_line(tid, 80)} = {what}")
+        if items:
+            parts.append(f"{one_line(rid, 80)} covered " + "; ".join(items))
+    if not parts:
+        return ""
+    return ("[Hub] What these notes covered when they were written: " + ". ".join(parts) + ". A pull request may "
+            "have moved since: the head its diff below was cut at is named in that diff's header (a Hub line on the "
+            "diff says so when Hub could not refresh it). Re-read any code a note talks about before you trust it.\n")
+
+
+def carry_covers(turns: Sequence[Dict[str, Any]], roundup_id: str, thread_ids: Sequence[str]) -> Dict[str, Dict[str, Any]]:
+    """{thread_id: {"pr", "head"}} for roundup_id's cut-short work, from the carry_heads map Hub stored on the
+    threads' failure lines (the line that holds carry_run_id). A thread whose line has none (Hub restarted
+    mid-round, or a line older than this field) maps to {} and reads as "head not recorded"."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for tid in thread_ids:
+        lines = [t for t in turns if t.get("thread_id") == tid and t.get("speaker") == SPEAKER_HUB
+                 and (t.get("meta") or {}).get("carry_run_id") == roundup_id]
+        heads = ((max(lines, key=lambda t: int(t["seq"])).get("meta") or {}).get("carry_heads") or {}) if lines else {}
+        info = heads.get(tid) if isinstance(heads, dict) else None
+        out[tid] = dict(info) if isinstance(info, dict) else {}
+    return out
+
+
 def carried_block(carried: Sequence[Tuple[str, str]], *, nonce: str = "", note: str = CARRY_NOTE,
-                  max_chars: int = CARRY_MAX_CHARS) -> str:
+                  max_chars: int = CARRY_MAX_CHARS,
+                  covers: Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]] = None) -> str:
     """The prompt block for earlier cut-short work: ``carried`` is (label, cut-short text), oldest first, capped
     to ``max_chars`` in total keeping the start and the newest end (keep_ends), inside the round's data fence and
     quoted (it may quote session
-    text). "" when there is nothing to carry or no room."""
+    text). ``covers`` (carry_covers_line): which threads and PR heads each note covered, said by Hub above the
+    fence, outside the cap. "" when there is nothing to carry or no room."""
     parts = [f"--- {one_line(rid, 80)} (cut short) ---\n{str(text or '').strip()}"
              for rid, text in carried if str(text or "").strip()]
     if not parts or max_chars <= 0:
@@ -563,7 +602,7 @@ def carried_block(carried: Sequence[Tuple[str, str]], *, nonce: str = "", note: 
     # Rewritten before the cap, so the cap holds (a cut that leaves a heading fragment is still quoted).
     body = _NOTES_HEADING_RE.sub(r"[heading in these notes, retype it] \2", "\n\n".join(parts))
     body = keep_ends(body, max_chars)
-    return (f"{note}\n{data_open} carried -- your (Orion's) unfinished working notes from earlier, not verified findings.>>>\n"
+    return (f"{note}\n{carry_covers_line(covers)}{data_open} carried -- your (Orion's) unfinished working notes from earlier, not verified findings.>>>\n"
             f"{_quote(body)}\n{data_close}\n\n")
 
 
@@ -595,7 +634,8 @@ def carry_pointers(turns: Sequence[Dict[str, Any]], thread_ids: Sequence[str], n
 
 
 def roundup_prompt(sections: Sequence[Tuple[str, str]], *, nonce: str = "", work_minutes: Optional[int] = None,
-                   carried: Sequence[Tuple[str, str]] = (), carry_max_chars: int = CARRY_MAX_CHARS) -> str:
+                   carried: Sequence[Tuple[str, str]] = (), carry_max_chars: int = CARRY_MAX_CHARS,
+                   carry_covers: Optional[Mapping[str, Mapping[str, Mapping[str, Any]]]] = None) -> str:
     """The whole round-up prompt. ``sections``: (thread_id, thread_section text), oldest first.
     ``work_minutes``: the round's rough working time, said in one line. ``carried``: (round-up id, cut-short
     text) of earlier rounds these threads' next round continues from (``carried_block``)."""
@@ -629,7 +669,7 @@ def roundup_prompt(sections: Sequence[Tuple[str, str]], *, nonce: str = "", work
         "request is closed or merged says so in a `[Hub]` line under its heading.\n\n"
         "Threads to answer: " + ", ".join(f"thread:{tid}" for tid in ids) + "\n"
     )
-    return head + "\n" + carried_block(carried, nonce=nonce, max_chars=carry_max_chars) + "\n\n".join(text for _, text in sections) + "\n"
+    return head + "\n" + carried_block(carried, nonce=nonce, max_chars=carry_max_chars, covers=carry_covers) + "\n\n".join(text for _, text in sections) + "\n"
 
 
 @dataclass
@@ -1036,6 +1076,20 @@ def overdue_text(*, age_sec: float) -> str:
 # A session message with no Orion answer after it, older than this, is overdue: the recon alerts on it
 # unless the thread is `failed` (an explicit, recorded failure with its reason).
 RECON_ANSWER_MAX_AGE_SEC = 6 * 3600
+# How long past a round's run deadline Hub still waits before it calls the round overdue (Hub's loop) or stuck.
+RECON_OVERDUE_GRACE_SEC = 1800.0
+# The longest a session message waits for its round-up bucket (rounds start at most this far apart).
+RECON_BUCKET_WAIT_SEC = 3600.0
+
+
+def recon_bounds(run_deadline_sec: float) -> Tuple[float, float]:
+    """(answer_max_age_sec, reading_max_age_sec) for recon, from the run deadline Hub uses
+    (HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC). A message can wait up to an hour for its bucket, then one whole round
+    (deadline + grace): never call that overdue. A thread reading past deadline + grace is stuck. Hub's hourly
+    recon and scripts/session_roundup_recon.py both use this, so they cannot disagree (Orion, #4141 r2 Q2)."""
+    deadline = float(run_deadline_sec)
+    return (max(float(RECON_ANSWER_MAX_AGE_SEC), RECON_BUCKET_WAIT_SEC + deadline + RECON_OVERDUE_GRACE_SEC),
+            deadline + RECON_OVERDUE_GRACE_SEC)
 
 
 def recon(threads: Sequence[Dict[str, Any]], turns: Sequence[Dict[str, Any]], now: datetime, *,
@@ -1049,7 +1103,8 @@ def recon(threads: Sequence[Dict[str, Any]], turns: Sequence[Dict[str, Any]], no
     ``reading_max_age_sec`` (the run deadline plus Hub's grace) is ``stuck`` -- an alert. A carried
     cut-short round (``carry_pointers``) is ``carry_pending`` until an answer comes after it, and
     ``carry_expired`` once older than ``carry_max_age_sec`` with no answer (recorded here; the next round
-    starts from zero). Pure: the Hub loop and scripts/session_roundup_recon.py both call it."""
+    starts from zero). Live carried work keeps a waiting message out of ``overdue`` only while the message is
+    younger than ``carry_max_age_sec``: a carry chain cannot hide a message for longer than that. Pure: the Hub loop and scripts/session_roundup_recon.py both call it."""
     out: Dict[str, Any] = {"overdue": [], "recorded_failures": [], "stuck": [], "pending": 0,
                            "carry_pending": [], "carry_expired": []}
     by_thread: Dict[str, List[Dict[str, Any]]] = {}
@@ -1071,8 +1126,10 @@ def recon(threads: Sequence[Dict[str, Any]], turns: Sequence[Dict[str, Any]], no
                    "alerted": any(t.get("speaker") == SPEAKER_HUB and (t.get("meta") or {}).get("recon_overdue")
                                   and int(t["seq"]) > int(oldest["seq"]) for t in mine)}
             # Past the bound but with live carried work: a cut-short round made progress and the next one
-            # continues it. Slow, not lost (Orion review of #4141, Q6). The carry's own 24 h clock still ends it.
-            if age <= answer_max_age_sec or live:
+            # continues it. Slow, not lost (Orion review of #4141, Q6). The exemption ends when the message itself
+            # is older than the carry clock: each new cut restarts the carry pointer's own clock, so a chain re-cut
+            # every round would otherwise never be overdue (Orion, #4254 r1 Q2).
+            if age <= answer_max_age_sec or (live and age <= carry_max_age_sec):
                 out["pending"] += 1
             elif thread.get("status") == STATUS_FAILED:
                 out["recorded_failures"].append(row)

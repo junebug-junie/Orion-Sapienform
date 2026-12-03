@@ -6,6 +6,9 @@ on:
       - "orion/personality/voice_habits.py"
       - "orion/personality/voice_habits_quality.json"
       - "orion/personality/voice_mirror.py"
+      - "orion/personality/voice_verdicts.py"
+      - "scripts/analysis/measure_voice_mirror.py"
+      - "scripts/analysis/tests/test_measure_voice_mirror.py"
       - "orion/personality/tone_dials.py"
       - "orion/personality/tests/test_voice_*.py"
       - "orion/curiosity/self_inquiry.py"
@@ -51,6 +54,8 @@ jobs:
         run: |
           python -m pytest -q -p no:cacheprovider orion/personality/tests/test_voice_habits.py \
             orion/personality/tests/test_voice_mirror.py \
+            orion/personality/tests/test_voice_verdicts.py \
+            scripts/analysis/tests/test_measure_voice_mirror.py \
             orion/curiosity/tests/test_lived_voice_exclusion.py \
             orion/curiosity/tests/test_voice_readout_prompt.py
       - name: Hub readout

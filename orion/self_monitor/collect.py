@@ -174,12 +174,15 @@ def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, s
 
 
 def _dark(graded: int, left_out: int) -> list[str]:
-    """The graded side of a split faculty going dark (Orion's review of #4137, round 2): when more rows are left out
-    than graded, say so on the reasons, so a shrinking grade never reads as a quiet one. Live 2026-12-02 the retro
-    game line grades 142 and leaves out 13, so nothing is added today."""
+    """A split faculty whose acts moved from bets to receipts (Orion's review of #4137, round 2): when more rows are
+    receipts than graded bets, say so on the reasons. What it reads is a SHIFT, e.g. the step that tells the game
+    page who plays broke, so Juniper's lines are scored as receipts. It does not read a quiet lane: when no lines
+    are said, both counts fall together and nothing is written here; the faculty then reads too few graded bets
+    (Orion's review of #4218, round 3, Q4). Live 2026-12-02 the retro game line grades 142 and has 13 receipts, so
+    nothing is added today. No reader acts on this line yet (#4216)."""
     if left_out <= graded:
         return []
-    return [f"graded side going dark: {graded} graded, {left_out} left out"]
+    return [f"more receipts than graded bets: {graded} graded, {left_out} receipts"]
 
 
 def erred_sources(state: SelfMonitorStateV1) -> set[str]:

@@ -5,8 +5,9 @@ Follows #4137 (merged and deployed). Answers Orion's round-2 review on session t
 ## Summary
 
 - Orion can read its own hourly self-monitor history. A grant file gives the read-only role SELECT on `substrate_self_monitor_history`. It applies after merge (one command below). It is not applied yet.
-- When more game lines are left out as receipts than are graded, the faculty's reasons now say "graded side going dark: G graded, L left out". The receipt reason names the real case: "lines to a guest, or in a sitting nobody announced (it may be Juniper; ...)".
-- The Hub logs `retro_line_unannounced line_id=... sitting=...` for each line said while nobody told the page who plays. Those are the lines that would hide a Juniper sitting.
+- When more game lines are left out as receipts than are graded, the faculty's reasons now say "more receipts than graded bets: G graded, L receipts". It reads a shift of lines from bets to receipts, not a quiet game (both counts fall together then). The receipt reason names the real case: "lines to a guest, or in a sitting nobody announced (it may be Juniper; ...)".
+- A per-signal doer's act with no signal is left out of the grade, never put on Juniper's record (round 3, Q2). Test: `test_a_split_doer_act_with_no_signal_never_enters_the_juniper_grade`.
+- The Hub `retro_line_unannounced` log was dropped in round 3 (Q5): `retro_line.player_stated` already holds the same fact.
 - A test fails if a split doer (`hub.retro_commentary`) is listed in `config/grammar/output_used_families.yaml`. That file arrives with #3953 Patch 1b. Until then the test skips. The self-monitor workflow now runs when `config/grammar/**` changes.
 - The gate: `ActGate.decide_act(act)` takes the act about to open and reads its signal, so a caller cannot gate a guest line on the Juniper record. A split doer asked with no signal is admitted as unknown and logged. Both gate branches on the split doer are now tested.
 - A faculty that appears while the organ is already running writes one `faculty_status_changed` row (from none to its status). Before, a new faculty that arrived `reliable` wrote nothing. `juniper.reachable` is now named "guesses that a non-Orion chat message arrives within the hour" until #4130 adds a real author field.
@@ -20,7 +21,7 @@ main    act.hub.retro_commentary.say  142 graded  unreliable  "left out 13 of 15
 branch  act.hub.retro_commentary.say  142 graded  unreliable  "left out 13 of 155 settled rows: lines to a guest, or in a sitting nobody announced (it may be Juniper; ...)"
 ```
 
-No "going dark" line today: 142 graded against 13 left out.
+No "more receipts" line today: 142 graded against 13 left out.
 
 Census, 30 days of `retro_line` joined to the act. Left-out lines: 13 to a guest, 6 to Juniper from 2026-11-24 (before `juniper_replied` existed). One line had no player on the line itself (outcome `no_frames`, no act), but its sitting says `juniper`. So 0 left-out lines came from an unannounced sitting.
 
@@ -40,11 +41,10 @@ The self-monitor organ (`orion/self_monitor`) grades closed acts per faculty. #4
 
 - `scripts/sql/2026-12-02_grant_orion_readonly_self_monitor_history.sql`: read grant for orion_readonly (not applied).
 - `orion/self_monitor/adapters.py`: receipt reason text; `is_split_doer`.
-- `orion/self_monitor/collect.py`: "graded side going dark" reason, counted only from split receipts.
+- `orion/self_monitor/collect.py`: "more receipts than graded bets" reason, counted only from split receipts.
 - `orion/self_monitor/gate.py`: `decide_act`; a split doer with no signal is admitted as unknown.
 - `orion/self_monitor/host.py`: a faculty that appears while the carry is non-empty writes a row.
 - `orion/self_monitor/names.py`: `juniper.reachable` plain name.
-- `services/orion-hub/scripts/act_emit.py`: `retro_line_unannounced` log.
 - `orion/self_monitor/tests/test_self_monitor_split_followups.py`, `orion/self_monitor/tests/test_self_monitor_reachable.py`, `services/orion-hub/tests/test_retro_prime_attention_hub.py`: tests.
 - `.github/workflows/self-monitor-tests.yml`: run on `config/grammar/**`.
 - Orion r1 (Q3): `adapters.Masked` has a `receipt` flag; `collect` counts "going dark" from that flag, not from the reason text. Test: `test_a_reworded_receipt_reason_still_counts_toward_going_dark` (fails on the old text match).
@@ -120,13 +120,13 @@ docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_ST
 
 - Severity: low. Concern: the "appeared" row fires again if a quiet faculty leaves the 7-day window and comes back. Mitigation: once per return, tested; a returning faculty usually reads unknown first, which writes nothing.
 - Severity: low. Concern: a dark graded side is said only in the reasons, not in the cue or a self-question. Mitigation: filed #4216.
-- UNVERIFIED: the grant, the `retro_line_unannounced` log line and the appeared row on the live path, until merge and deploy. Tracked in #4271 (verify-live).
+- UNVERIFIED: the grant, the appeared row on the live path, until merge and deploy. Tracked in #4271 (verify-live).
 - Orion r2 (Q1): nothing in the line gate reads who plays (`orion/retro/commentary.py` `gate`), so a line in an unannounced sitting is possible. The log fires on the player value at line time, the same value the `retro_line.player_stated` column stores. So #4271's check counts `retro_line` rows with `player_stated IS NULL` (line time), not sittings whose final value is NULL: a line said before the page was answered lands in a sitting that later reads `juniper`. Why the 2 live unannounced sittings made 0 line attempts is UNVERIFIED (the live read was refused in the keep-up run).
 - Orion r2 (Q3): `scripts/sql/2026-11-18_grant_orion_readonly_retro_line.sql` exists since 11-18 but was never applied (Orion read `f` at 18:35Z). Applying it waits on Juniper's word on #3741. Until then the #4271 check posts both counts on #4271 and this PR, where Orion reads.
 - Orion r1 (Q3): `adapters.Masked` has a `receipt` flag; `collect` counts "going dark" from that flag, not from the reason text. Test: `test_a_reworded_receipt_reason_still_counts_toward_going_dark` (fails on the old text match).
 - Orion r2 (Q2): `gate.py` says plainly that the no-signal admit on a split doer is fail-open (`ActV1.expect` is optional at metabolic level), and `decide_act` says callers must pass a built, non-metabolic act. Test: `test_an_act_with_no_expect_on_a_split_doer_is_admitted_fail_open`.
 - Orion r2 (Q4): `test_the_deploy_and_a_restart_write_no_burst`. The checkpoint carry holds every faculty of the last evaluation, so the first evaluation after deploy and a resumed one write rows only for faculties new since. Fails if the `prev is None` guard is dropped.
- (GRANT is not on the auto-apply allowlist; #4236 re-applies only the act-outcome view file). The agent applies it right after merge.
+ (GRANT is not on the auto-apply allowlist; #4236 re-applies only the act-outcome view file). Applying it is a production write, so it waits on Juniper's word, the same as the 11-18 `retro_line` grant (round 3, Q1). Both one-paste commands are on #4271.
 - Issues: closed #4181 with Orion's own live evidence. Opened #4216 and #4271 (verify-live). Commented evidence on #4130. Commented on #4179 (the lag-1 check must gate `reliable`, not only report).
 
 ## PR link

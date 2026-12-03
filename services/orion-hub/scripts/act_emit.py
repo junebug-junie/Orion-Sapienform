@@ -441,10 +441,6 @@ async def publish_line_said(bus: Any, *, line_id: str, sitting_id: str, text: st
     if bus is None or not _enabled():
         return False
     juniper = str(player_stated or "") == "juniper"
-    if player_stated is None:
-        # Nobody told the page who plays: the line is a receipt, not a bet on Juniper (self-monitor RECEIPT_SPLITS).
-        # Logged so a Juniper sitting nobody announced is countable (Orion's review of #4137, round 2).
-        logger.info("retro_line_unannounced line_id=%s sitting=%s", line_id, sitting_id)
     try:
         from orion.grammar.acts import act_closed_event, act_opened_event
         from orion.grammar.publish import publish_grammar_event

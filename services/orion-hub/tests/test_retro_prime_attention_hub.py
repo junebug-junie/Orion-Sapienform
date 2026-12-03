@@ -49,17 +49,6 @@ def test_a_line_said_to_a_guest_or_nobody_keeps_the_produced_act_and_is_no_engag
     assert kinds == [("act_opened", "artifact_produced"), ("act_closed", "artifact_produced")]
 
 
-def test_a_line_in_a_sitting_nobody_announced_is_logged(caplog):
-    # Orion's review of #4137, round 2: a Juniper sitting nobody announced masks her lines as receipts, so each one is
-    # logged and countable. A stated guest is not "unannounced".
-    caplog.set_level("INFO", logger="orion-hub.act_emit")
-    for stated in (None, "guest", "juniper"):
-        asyncio.run(act_emit.publish_line_said(Bus(), line_id="11111111-2222-3333-4444-555555555555",
-                                               sitting_id="S1", text="Nice jump.", player_stated=stated))
-    lines = [r.getMessage() for r in caplog.records if "retro_line_unannounced" in r.getMessage()]
-    assert lines == ["retro_line_unannounced line_id=11111111-2222-3333-4444-555555555555 sitting=S1"]
-
-
 class DB:
     def __init__(self, minutes):
         self.minutes, self.calls = list(minutes), []

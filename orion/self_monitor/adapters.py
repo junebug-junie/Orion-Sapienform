@@ -79,7 +79,7 @@ class Masked(NamedTuple):
 
     faculty: str
     why: str
-    # A split doer's receipt (RECEIPT_SPLITS), counted toward "graded side going dark". A structured flag, so rewording
+    # A split doer's receipt (RECEIPT_SPLITS), counted toward "more receipts than graded bets". A structured flag, so rewording
     # the reason text never stops the count (Orion's review of #4218, Q3).
     receipt: bool = False
 
@@ -128,6 +128,9 @@ RECEIPT_SPLITS: dict[tuple[str, str, str], str] = {
         "lines to a guest, or in a sitting nobody announced (it may be Juniper; closed as delivered when opened, "
         "so they cannot miss)",
 }
+
+
+SPLIT_WITHOUT_SIGNAL_WHY = "acts of a per-signal doer with no signal (which record they belong to is unknown)"
 
 
 def is_split_doer(actor: str, verb: str) -> bool:
@@ -192,6 +195,11 @@ def grammar_act(row: Row) -> Union[SettledBetV1, Masked, None]:
     receipt = RECEIPT_SPLITS.get((actor, verb, str(row.get("signal_id") or "")))
     if receipt is not None:
         return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), receipt, receipt=True)
+    if not row.get("signal_id") and is_split_doer(actor, verb):
+        # A doer graded per signal with no signal on the act: nothing says which record it belongs to, so it never
+        # lands on the unsplit faculty (Juniper's record). The grade side of the gate's fail-open for the same act
+        # (gate.py SPLIT_WITHOUT_SIGNAL_REASON; Orion's review of #4218, round 3, Q2). Live 30 days: 0 such acts.
+        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), SPLIT_WITHOUT_SIGNAL_WHY)
     return SettledBetV1(
         bet_id=f"grammar_acts:{row['act_id']}",
         faculty=act_faculty(actor, verb, str(row.get("object_ref") or ""), row.get("signal_id")),

@@ -62,14 +62,14 @@ def test_todays_shape_adds_no_dark_line() -> None:
     rows = [_row(i, "juniper_replied", 1.0 if i % 10 == 0 else 0.0, 1 + i) for i in range(142)]
     rows += [_row(i, "artifact_produced", 1.0, 2 + i * 11) for i in range(13)]
     jl = _records(rows)[JUNIPER_LINES]
-    assert jl.n_graded == 142 and not any("going dark" in r for r in jl.reasons), jl.reasons
+    assert jl.n_graded == 142 and not any("more receipts than graded bets" in r for r in jl.reasons), jl.reasons
 
 
 def test_more_left_out_than_graded_says_the_graded_side_is_going_dark() -> None:
     rows = [_row(i, "juniper_replied", 0.0, 1 + i) for i in range(12)]
     rows += [_row(i, "artifact_produced", 1.0, 2 + i) for i in range(30)]
     jl = _records(rows)[JUNIPER_LINES]
-    assert "graded side going dark: 12 graded, 30 left out" in jl.reasons, jl.reasons
+    assert "more receipts than graded bets: 12 graded, 30 receipts" in jl.reasons, jl.reasons
 
 
 def test_a_non_split_mask_never_reads_as_going_dark() -> None:
@@ -81,7 +81,7 @@ def test_a_non_split_mask_never_reads_as_going_dark() -> None:
         n_expired=0, weight_graded=8.0, candidate_status="reliable", status="reliable", candidate_held=1, reasons=[])
     out = _count_masked([reachable], masked, now=NOW, window_days=7.0)[0]
     assert "left out 30 of 42 settled rows: hours the activity model did not run" in out.reasons
-    assert not any("going dark" in r for r in out.reasons), out.reasons
+    assert not any("more receipts than graded bets" in r for r in out.reasons), out.reasons
 
 
 def test_a_reworded_receipt_reason_still_counts_toward_going_dark(monkeypatch) -> None:
@@ -93,13 +93,13 @@ def test_a_reworded_receipt_reason_still_counts_toward_going_dark(monkeypatch) -
     rows += [_row(i, "artifact_produced", 1.0, 2 + i) for i in range(30)]
     jl = _records(rows)[JUNIPER_LINES]
     assert "left out 30 of 42 settled rows: reworded receipt reason" in jl.reasons, jl.reasons
-    assert "graded side going dark: 12 graded, 30 left out" in jl.reasons, jl.reasons
+    assert "more receipts than graded bets: 12 graded, 30 receipts" in jl.reasons, jl.reasons
 
 
 def test_every_row_left_out_reads_unknown_and_says_why() -> None:
     jl = _records([_row(i, "artifact_produced", 1.0, 2 + i) for i in range(5)])[JUNIPER_LINES]
     assert jl.status == "unknown" and jl.n_graded == 0
-    assert "graded side going dark: 0 graded, 5 left out" in jl.reasons, jl.reasons
+    assert "more receipts than graded bets: 0 graded, 5 receipts" in jl.reasons, jl.reasons
 
 
 # --- Q3: Patch 1b cannot silently re-blend the split ----------------------------------------------------------------
@@ -280,3 +280,17 @@ def test_the_deploy_and_a_restart_write_no_burst() -> None:
     old = {k: {kk: vv for kk, vv in v.items() if kk not in ("recorded", "row_at")} for k, v in live_carry.items()}
     assert [c.faculty for c in evaluate(_state(*faculties), old, now=NOW + timedelta(hours=1)).changes] == [
         "act.thought.painting.make"]  # only the notable one, as before this PR
+
+
+# --- Round 3, Q2: a split doer's act with no signal never reaches the Juniper record --------------------------------
+
+
+def test_a_split_doer_act_with_no_signal_never_enters_the_juniper_grade() -> None:
+    rows = [_row(i, "juniper_replied", 1.0 if i % 10 == 0 else 0.0, 1 + i) for i in range(20)]
+    nosig = [{**_row(i, "juniper_replied", 1.0, 30 + i), "act_id": f"line-nosig-{i}", "signal_id": None}
+             for i in range(7)]
+    jl = _records(rows + nosig)[JUNIPER_LINES]
+    assert jl.n_graded == 20 and jl.n_bets == 20, (jl.n_graded, jl.n_bets)
+    assert f"left out 7 of 27 settled rows: {adapters.SPLIT_WITHOUT_SIGNAL_WHY}" in jl.reasons, jl.reasons
+    # Not a receipt: a missing signal is not a shift of lines off her record.
+    assert not any("more receipts than graded bets" in r for r in jl.reasons), jl.reasons

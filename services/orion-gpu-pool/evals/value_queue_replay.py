@@ -41,6 +41,7 @@ from typing import Optional, Sequence
 ROOT = Path(__file__).resolve().parents[3]
 sys.path[:0] = [str(ROOT), str(ROOT / "services" / "orion-durable-runs" / "evals"), str(ROOT / "scripts" / "analysis")]
 
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql  # noqa: E402
 from orion.gpu_pool.value_order import DEFAULT_AGING_PER_H as DEFAULT_AGING  # noqa: E402
 from orion.gpu_pool.value_order import DEFAULT_MARGIN as MARGIN  # noqa: E402
 from orion.gpu_pool.value_order import family_key  # noqa: E402
@@ -127,6 +128,7 @@ _HOLDS_SQL = """
       FROM gpu_pool_events
      WHERE holder LIKE 'durable-runs:%' AND priority = 'background' AND work_class = 'agent'
        AND generated_at >= :since AND generated_at < :until
+       AND """ + not_a_hold_child_sql() + """
      GROUP BY lease_id
 """
 _READ_RUNS_SQL = """

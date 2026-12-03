@@ -53,6 +53,15 @@ bypass:
     decided_by: juniper
     decided_on: "2026-07-05"
 
+  # --- decided: runs the claude CLI but asks no model for text
+  orion/dev_universe/live.py:
+    rails: [claude]
+    status: decided
+    reason: "Runs 'claude agents --json', which lists the running Claude Code sessions (id, pid, cwd) for the Claude universe map. It sends no prompt and makes no model call, so there is nothing to route through cortex. The gate matches any argv whose command word is claude."
+    ref: "#4192"
+    decided_by: "keepup stand-in for session 0ec53823 (Juniper's merge of #4192 is the decision)"
+    decided_on: "2026-12-02"
+
   # --- unreviewed: Claude outside FCC chat
   services/orion-room-companion/app/claude_session.py:
     rails: [claude]

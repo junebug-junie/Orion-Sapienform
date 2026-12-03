@@ -1387,11 +1387,18 @@ def _resolve_metacog_draft_fallback_reason(
     patch_error: str | None,
     finish_reason: str | None,
     raw_content: str,
+    gateway_error: str | None = None,
 ) -> str | None:
     if draft_error == "prompt_budget_exceeded":
         return "prompt_budget_exceeded"
     if draft_error == "prompt_context_overflow":
         return "prompt_context_overflow"
+    # The gateway answered with no text and a named error (refused, shed, deadline, upstream
+    # failure; gateway_error_step_failure). That is why the draft fell back -- not a parse
+    # failure of an empty reply. Named so the kept entry says the model was never heard
+    # (Orion's review of #4265, Q2: a background draft can now be shed).
+    if gateway_error:
+        return f"gateway:{gateway_error}"
     # Checked before finish_reason=="length": a short, complete JSON echo of the
     # prompt's own example can still get reported with finish_reason="length" by
     # some gateways whenever generation hits max_tokens, even if the content itself
@@ -1856,6 +1863,18 @@ def gateway_error_step_failure(result_payload: Any) -> Optional[str]:
     if isinstance(message, str) and message.strip():
         named = f"{named}: {' '.join(message.split())[:GATEWAY_FAILURE_MESSAGE_MAX_CHARS]}"
     return named
+
+
+def _gateway_error_name(result_payload: Any) -> Optional[str]:
+    """``gateway_error_step_failure`` for a dict or a pydantic reply (LLMGatewayClient.chat
+    returns the latter). None for no reply. Never raises."""
+    if result_payload is None:
+        return None
+    try:
+        payload = result_payload.model_dump(mode="json") if hasattr(result_payload, "model_dump") else result_payload
+        return gateway_error_step_failure(payload)
+    except Exception:
+        return None
 
 
 def gateway_refusal(result_payload: Any) -> Optional[str]:
@@ -3543,6 +3562,7 @@ async def call_step_services(
                         patch_error=patch_error,
                         finish_reason=finish_reason,
                         raw_content=raw_content if metacog_budget_ok else "",
+                        gateway_error=_gateway_error_name(llm_res),
                     )
                     if draft_mode == "fallback":
                         # The canned template carries this entry. When the model was

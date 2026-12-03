@@ -63,10 +63,11 @@ def run_correlation_id(run_id: Any) -> str:
 
 def run_act(run_id: Any, *, model_ref: Optional[str] = None) -> ActV1:
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
-        actor=ACTOR, verb=VERB, key=str(run_id), signal_id="artifact_produced",
-        horizon_sec=RUN_HORIZON_SEC, basis=RUN_BASIS,
+        actor=ACTOR, verb=VERB, key=str(run_id),
+        **act_signal_for(VERB, ACTOR, horizon_sec=RUN_HORIZON_SEC, basis=RUN_BASIS),
         object_ref=model_ref or f"topic_foundry_run:{run_id}", test_before=f"topic_foundry_run:{run_id}",
     )
 

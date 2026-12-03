@@ -9,6 +9,8 @@ name: orion-prime-tests
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/prediction/**"
       - "orion/prime/**"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.
@@ -55,6 +57,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/prediction/**"
       - "orion/prime/**"
       # The concern contest's rules (design 2026-11-17 patch 2): Prime's slots are decided by them.

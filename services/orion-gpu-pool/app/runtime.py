@@ -30,6 +30,8 @@ from typing import Any, Awaitable, Callable
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.gpu_pool.client import WAIT_HOP_LABEL
+from orion.gpu_pool.priority_ceiling import (TURN_CAP_EXEMPT_CLASSES, TURN_CAPPABLE, TurnHoldIndex, cap_exempt_route,
+                                             capped_priority, is_hold_child)
 from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
@@ -56,6 +58,9 @@ from orion.schemas.gpu_pool import (
 )
 
 logger = logging.getLogger("orion-gpu-pool.runtime")
+# A hold in any of these still owns its turn's calls (#4217): granted, being recalled, or re-queued
+# in place after a pause/recall (U2) and about to run again.
+HOLD_CEILING_STATUSES = ("granted", "recalling", "queued", "backlogged", "retry_wait")
 
 Prober = Callable[[str, str, str, str], Awaitable[Probe]]
 
@@ -199,6 +204,13 @@ class PoolRuntime:
         self._serialized_reported: set[tuple] = set()   # (lease_id, reason) already reported
         self._hold_cap_reported: dict[str, str | None] = {}   # role -> last logged clamp reason
         self._ctx_seen: dict[str, int] = {}
+        # Priority ceiling (#4217, orion/gpu_pool/priority_ceiling.py): which hold each turn runs under,
+        # so a call that leaves the hold for the same turn never outranks it.
+        self._turn_holds = TurnHoldIndex()
+        # lease_id -> the hold a call that LEFT its hold works for (the turn path), written into its
+        # "admitted" event's detail (Orion's review of #4265, round 2, Q7): gpu_pool_events alone can then
+        # tie a call to its hold, with no gpu_pool_leases grant. Popped by that event, or after a failed start.
+        self._admit_detail: dict[str, dict[str, str]] = {}
         # Stage 5.7: config, not a list. A seat is actuated iff it has a launch block.
         self.actuated = cfg.actuated_seats()
         # The emergency stop (control verb pause_actuation), persisted on every gpu_pool_cards row:
@@ -278,6 +290,7 @@ class PoolRuntime:
                 if role in self.cfg.roles and size:
                     self._ctx_seen.setdefault(role, int(size))
         self._ctx_saved = dict(self._ctx_seen)
+        await self._rebuild_turn_holds()
         # Residents' quiet clocks start at boot (in memory only): nothing says what ran on a card
         # while the pool was down, so a warm-standby seat waits a full standby_after_idle_sec first.
         boot = self.now()
@@ -428,6 +441,9 @@ class PoolRuntime:
             request_id = req.request_id or uuid.uuid4().hex
             existing = await self.store.lease_by_request(request_id)
             if existing is not None:
+                if existing.get("kind") == "hold":
+                    # A run re-asking for its hold (e.g. after a pool restart) re-teaches the turn index.
+                    self._turn_holds.put(existing.get("turn_correlation_id"), existing.get("lease_id"))
                 return await self._reply_for(existing)
             if req.replay_payload is not None and \
                     len(json.dumps(req.replay_payload)) > self.replay_payload_max_bytes:
@@ -436,11 +452,81 @@ class PoolRuntime:
             now = self.now()
             request = {**req.model_dump(mode="json", exclude={"verb", "lease_id", "outcome", "detail"}),
                        "request_id": request_id, "holder": req.holder or "unknown", "operator": operator}
+            if req.kind == "request" and not operator:
+                request["priority"] = await self._turn_ceiling(lease_id, request)
             t = time.monotonic()
-            await self._start_thread(lease_id, request, now)
+            try:
+                await self._start_thread(lease_id, request, now)
+            finally:
+                self._admit_detail.pop(lease_id, None)   # never left behind by a start that raised
             self._phase("start_thread", t)
+            if req.kind == "hold":
+                self._turn_holds.put(req.turn_correlation_id, lease_id)
             await self._schedule_and_apply()
             return await self._reply_for(await self.store.lease(lease_id))
+
+    async def _rebuild_turn_holds(self) -> None:
+        """Boot: re-learn which turns run under which holds from the live leases (#4217), so a pool
+        restart does not let a held turn's next one-shot call run above its hold. Best effort."""
+        try:
+            rows = await self.store.live_leases()
+        except Exception:  # noqa: BLE001 -- the index is an optimisation of a cap, never a boot blocker
+            logger.warning("gpu_pool_turn_index_rebuild_failed", exc_info=True)
+            return
+        for row in rows:
+            if row.get("kind") == "hold":
+                self._turn_holds.put(row.get("turn_correlation_id"), row.get("lease_id"))
+            elif row.get("hold_lease_id"):
+                self._turn_holds.put(row.get("turn_correlation_id"), row.get("hold_lease_id"))
+
+    async def _turn_ceiling(self, lease_id: str, request: dict[str, Any]) -> str:
+        """A one-shot call for a turn that runs under a live hold: never above that hold's priority
+        (orion/gpu_pool/priority_ceiling.py). The finalize 5b judge leaving a gpu2-seat
+        hold on route `judge` is EXEMPT (TURN_CAP_EXEMPT_CLASSES); any other system call that leaves
+        a hold for its turn is capped."""
+        requested = str(request.get("priority") or "system")
+        if requested not in TURN_CAPPABLE:
+            return requested   # never Juniper's turn, the senses, urgent work or Prime
+        hold_id = self._turn_holds.get(request.get("turn_correlation_id"))
+        if hold_id is None:
+            return requested
+        hold = await self.store.lease(hold_id)
+        if hold is None or hold.get("kind") != "hold" or hold.get("status") not in HOLD_CEILING_STATUSES:
+            return requested
+        detail = self._admit_detail[lease_id] = {"turn_hold_lease_id": str(hold.get("lease_id"))}
+        would_cap = capped_priority(self.cfg.priorities, requested, hold.get("priority")) != requested
+        if request.get("work_class") in TURN_CAP_EXEMPT_CLASSES:
+            # The 5b judge: capping it starves it on gpu1's one slot (priority_ceiling.py). Orion's review
+            # of #4265, round 3, Q1: the caller's work_class alone is not enough. The gateway names the
+            # route it resolved (request.route), and the pool checks that route against its own routes
+            # table: the exemption holds only when that route maps to this exempt class. A caller that
+            # names class judge with no route, an unknown route, or a route of another class is capped.
+            route = cap_exempt_route(self.cfg.routes, request.get("route"), request.get("work_class"))
+            if route is not None:
+                if would_cap:
+                    # Countable without trusting work_class (round 3, Q2): the admitted event carries
+                    # cap_exempt_route, and the log line names the holder.
+                    detail["cap_exempt_route"] = route
+                    logger.info("gpu_pool_priority_cap_exempt lease=%s holder=%s class=%s route=%s kept=%s "
+                                "hold=%s hold_priority=%s turn=%s", lease_id, request.get("holder"),
+                                request.get("work_class"), route, requested, hold.get("lease_id"),
+                                hold.get("priority"), request.get("turn_correlation_id") or "-")
+                return requested
+            if would_cap:
+                detail["cap_exempt_refused"] = str(request.get("route") or "-")[:128]
+                logger.warning("gpu_pool_priority_cap_exempt_refused lease=%s holder=%s class=%s route=%s "
+                               "(no pool route of this class)", lease_id, request.get("holder"),
+                               request.get("work_class"), request.get("route") or "-")
+        return self._log_cap(lease_id, request, requested, hold, why="turn")
+
+    def _log_cap(self, lease_id: str, request: dict[str, Any], requested: str, hold: dict[str, Any],
+                 *, why: str) -> str:
+        capped = capped_priority(self.cfg.priorities, requested, hold.get("priority"))
+        if capped != requested:
+            logger.info("gpu_pool_priority_capped lease=%s holder=%s class=%s from=%s to=%s hold=%s why=%s turn=%s",
+                        lease_id, request.get("holder"), request.get("work_class"), requested, capped,
+                        hold.get("lease_id"), why, request.get("turn_correlation_id") or "-")
+        return capped
 
     def _operator_refusal(self, work_class: str) -> str | None:
         """Why an operator lease must not be admitted now, most permanent reason first (read under the
@@ -490,6 +576,12 @@ class PoolRuntime:
                        # never retryable: a re-grant after the caller left would sit in the run's slot
                        "kind": "request", "retryable": False, "holder": req.holder or hold["holder"],
                        "operator": False}
+            # A child never outranks its hold (#4217): the route says `agent` (system), the run said
+            # `background`. Placement is unchanged (H2 runs it in the hold's slot whatever its
+            # priority); the row, the events and every reader of them now say what the run asked for.
+            request["priority"] = self._log_cap(lease_id, request, str(request.get("priority") or "system"),
+                                                hold, why="child")
+            self._turn_holds.put(req.turn_correlation_id, hold["lease_id"])
             t = time.monotonic()
             await self._start_thread(lease_id, request, self.now())
             self._phase("start_thread", t)
@@ -770,7 +862,8 @@ class PoolRuntime:
         """The shed RPC. Under the runtime lock: it reads live leases and changes the board."""
         async with self._locked("orion_shed"):
             live = await self.store.live_leases()
-            background_live = sum(1 for r in live if r.get("priority") == "background")
+            # Runs and one-shots, not a hold's calls (they read 'background' since #4217; review of #4265).
+            background_live = sum(1 for r in live if r.get("priority") == "background" and not is_hold_child(r))
             return await self.orion_shed.handle(req, background_live=background_live,
                                                 reflex_active=self.reflex_active() is not None)
 
@@ -1795,6 +1888,12 @@ class PoolRuntime:
             detail["grant"] = self.grant_for(row["role"], row["lease_id"], row["generation"]).model_dump(mode="json")
         if event == "recalled":
             detail["recall_by"] = row["recall_by"].isoformat() if row.get("recall_by") else None
+        if event == "admitted":
+            # Which hold this call works for, readable from gpu_pool_events alone (Orion's review of #4265,
+            # round 2): a call inside a hold, or one that left it for the same turn (_turn_ceiling).
+            if row.get("hold_lease_id"):
+                detail["hold_lease_id"] = row["hold_lease_id"]
+            detail.update(self._admit_detail.pop(row["lease_id"], {}))
         await self._emit(GpuPoolEventV1(
             event=event, lease_id=row["lease_id"], holder=row["holder"], work_class=row["work_class"],
             priority=row["priority"], role=row.get("role") or (prior or {}).get("role"),

@@ -562,6 +562,26 @@ sync_readonly_view() {
     rebuild_log "READONLY_VIEW $line"
 }
 
+# Orion's read-only role must not read an experiment arm, and every table it reads must be named by a grant file
+# (#4190, #4085, #4279, #4280). scripts/check_orion_readonly_blind_live.py --line prints one ok|failed line; it goes
+# to the run log as BLIND_GATE, where scripts/check_rebuild_log.py reports two same failures in a row at session
+# start (#4303). Read-only; never fails the run. Kill switch: ORION_POST_PULL_BLIND_GATE=0.
+check_blind_gate() {
+    [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
+    [ -n "$ORION_DEPLOY_PINNED_HEAD" ] || return 0
+    local line helper="$REPO_ROOT/scripts/check_orion_readonly_blind_live.py"
+    if [ "${ORION_POST_PULL_BLIND_GATE:-1}" = "0" ]; then
+        line="skipped reason=disabled (ORION_POST_PULL_BLIND_GATE=0)"
+    elif [ ! -f "$helper" ]; then
+        line="failed reason=helper_missing"
+    else
+        line=$(cd "$REPO_ROOT" && timeout 1500 python3 "$helper" --line </dev/null 2>/dev/null | awk 'NF' | tail -n 1) || true
+        [ -n "$line" ] || line="failed reason=helper_printed_nothing"
+    fi
+    echo "rebuild_services_from_git_diff.sh: BLIND_GATE $line"
+    rebuild_log "BLIND_GATE $line"
+}
+
 sync_fcc_sandbox() {
     [ "$DRY_RUN" != "1" ] && [ "$LIST_ONLY" != "1" ] || return 0
     local line helper="$REPO_ROOT/scripts/sync_fcc_sandbox_after_deploy.sh"
@@ -607,6 +627,7 @@ if [ -z "${SERVICES//[$'\n\r\t ']}" ]; then
         rebuild_log "NOTHING base=$LOG_BASE (no affected services on this host)"
     fi
     sync_readonly_view
+    check_blind_gate
     record_deploy_state
     export_consult_source
     sync_fcc_sandbox ok
@@ -1037,6 +1058,7 @@ fi
 if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
     echo "rebuild_services_from_git_diff.sh: failures:$FAILED" >&2
     sync_readonly_view
+    check_blind_gate
     record_deploy_state
     # Some stack did not deploy; the operator finishes it with --services, and
     # that run's success refreshes the sandbox.
@@ -1045,6 +1067,7 @@ if [ -n "${FAILED//[$'\n\r\t ']}" ]; then
 fi
 
 sync_readonly_view
+check_blind_gate
 record_deploy_state
 export_consult_source
 sync_fcc_sandbox ok

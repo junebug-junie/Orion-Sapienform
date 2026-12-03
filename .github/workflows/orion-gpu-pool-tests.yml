@@ -30,6 +30,10 @@ on:
       - "services/orion-equilibrium-service/.env_example"
       - "services/orion-equilibrium-service/docker-compose.yml"
       - "scripts/check_gpu_pool_config.py"
+      # priority ceiling (#4217): topic foundry's route must stay background
+      - "services/orion-topic-foundry/app/settings.py"
+      - "services/orion-topic-foundry/.env_example"
+      - "services/orion-topic-foundry/tests/test_llm_route_background.py"
       # tests/test_stage5_3_cutover_e2e.py drives the real circe controller (stage 5.3)
       - "services/orion-gpu-lane-controller/app/**"
       - "scripts/gpu_pool_actuator_probe.py"
@@ -121,6 +125,10 @@ on:
       - "services/orion-hub/scripts/gpu_pool_routes.py"
       - "services/orion-hub/static/js/gpu_pool*.js"
       - "scripts/check_gpu_pool_config.py"
+      # priority ceiling (#4217): topic foundry's route must stay background
+      - "services/orion-topic-foundry/app/settings.py"
+      - "services/orion-topic-foundry/.env_example"
+      - "services/orion-topic-foundry/tests/test_llm_route_background.py"
       - "services/orion-sql-db/manual_migration_gpu_pool_*.sql"
       - "services/orion-world-model/**"
       - "services/orion-diffusion-host/docker-compose.yml"
@@ -217,6 +225,10 @@ jobs:
         env:
           GPU_POOL_TEST_POSTGRES_URI: postgresql://postgres:gpu-pool-test@127.0.0.1:5432/gpu_pool_test
         run: cd services/orion-gpu-pool && python -m pytest tests -q -p no:cacheprovider
+      - name: Priority ceiling, topic foundry's background route (#4217)
+        run: |
+          python -m pip install pydantic-settings
+          cd services/orion-topic-foundry && PYTHONPATH="$GITHUB_WORKSPACE:." python -m pytest tests/test_llm_route_background.py -q -p no:cacheprovider
       - name: vLLM launch, discovery middleware and announcement (CPU only)
         run: |
           python -m pip install -r services/orion-vllm-host/requirements.txt

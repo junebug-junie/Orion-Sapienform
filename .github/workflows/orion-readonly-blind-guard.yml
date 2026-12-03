@@ -13,6 +13,8 @@ on:
       - 'orion/schemas/dream_cycle.py'
       - 'tests/test_blind_experiment_arms_sql.py'
       - 'tests/test_orion_readonly_sky_trail_grants_sql.py'
+      - 'tests/test_orion_readonly_blind_and_sky_sources_sql.py'
+      - 'scripts/check_orion_readonly_blind_live.py'
       - 'scripts/check_orion_readonly_view_live.py'
       - 'tests/test_orion_readonly_view_deploy_pg.py'
       - '.github/workflows/orion-readonly-blind-guard.yml'
@@ -56,6 +58,9 @@ jobs:
       # substrate_action_outcomes fails until orion_scope.substrate_action_outcomes decides about it (#4102).
       - name: Sky-trail grant shape
         run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_sky_trail_grants_sql.py
+      # 2026-12-02 blind re-pin and sky-source grants (#4190, #4085, #4123) and its live gate's logic.
+      - name: Blind arms and sky-source grant shape
+        run: python -m pytest -q -p no:cacheprovider tests/test_orion_readonly_blind_and_sky_sources_sql.py
       # The post-pull view step's real psql path (apply on stdin, column read, SELECT as orion_readonly), #4236.
       - name: Read-only view deploy step against real Postgres
         run: python -m pytest -q -rs -p no:cacheprovider tests/test_orion_readonly_view_deploy_pg.py

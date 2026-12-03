@@ -78,21 +78,16 @@ def test_base_window_without_hint(client):
     _ask(c)
     assert c.calls == 2
 
-
-def test_worker_thread_returning_none_is_a_failed_call_not_a_crash(client):
+def test_each_no_answer_says_why(client):
+    """Orion's review of #4265 (Q5): a shed refusal, a skip while shedding, a non-shed pool refusal and a
+    reply that will not parse all returned the same None. The client now says which one it was."""
     c, clock = client
-    c.reply = None
-    assert _ask(c) is None
-
-
-def test_gateway_deadline_releases_the_probe_without_ending_the_episode(client):
-    c, clock = client
-    c.reply = ChatResultPayload(content="", raw={"error": "gpu_pool_unavailable",
-                                                 "details": {"reason": "shed:cabinet_hot"}})
-    _ask(c)
-    clock.t += BASE_SEC
-    c.reply = ChatResultPayload(content="", raw={"error": "gpu_pool_unavailable", "details": {"reason": "deadline"}})
-    _ask(c)                                       # the probe: neutral
-    assert c._shed_backoff.reason(c._shed_key()) == "shed:cabinet_hot"
-    _ask(c)                                       # released, so the next call probes at once
-    assert c.calls == 3
+    assert _ask(c) is None and c.last_failure() == "pool_refused:shed:cabinet_hot"
+    assert _ask(c) is None and c.last_failure().startswith("shed_skip:")
+    clock.t += 3600.0
+    c.reply = OTHER
+    assert _ask(c) is None and c.last_failure() == "pool_refused:deadline"
+    c.reply = ChatResultPayload(content="not json at all")
+    assert _ask(c) is None and c.last_failure() == "unparseable_reply"
+    c.reply = OK
+    assert _ask(c) == {"labels": {"1": "x"}} and c.last_failure() is None

@@ -17,8 +17,23 @@ H = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 GRACE = 120.0
 
 
-def _ev(first=None, observable=True, site="reverie"):
-    return UseEvidence(first_use_at=first, use_site=site, observable=observable)
+def _ev(first=None, observable=True, site="reverie", path=None):
+    return UseEvidence(first_use_at=first, use_site=site, observable=observable, use_path=path)
+
+
+def test_the_used_note_names_the_path_that_credited_the_use():
+    """Orion's review of #4263, round 3, question 2: the note reaches Orion verbatim, so a day-letter citation
+    (the downstream path) must not read as another organ citing the act's experience. The verdict word stays "used"."""
+    import orion.grammar.output_used as ou
+
+    at = H - timedelta(hours=1)
+    by_organ = output_used_grade(_ev(first=at, site="reverie", path="experience"), horizon_at=H, now=H, grace_sec=GRACE)
+    later = output_used_grade(_ev(first=at, site="thought_decision.day_citations", path="downstream"),
+                              horizon_at=H, now=H, grace_sec=GRACE)
+    assert by_organ.note == f"{ou.USED_NOTE} (reverie)"
+    assert later.note == f"{ou.USED_DOWNSTREAM_NOTE} (thought_decision.day_citations)"
+    assert "another organ" not in later.note
+    assert by_organ.note.split(":")[0] == later.note.split(":")[0] == "used"
 
 
 def test_use_before_horizon_closes_used_at_first_use_even_before_horizon():

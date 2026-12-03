@@ -164,6 +164,7 @@ New read-only script `scripts/analysis/measure_voice_mirror.py`, run weekly.
 - **Exact version match.** The script pulls the version with one regex, `\(voice note v(\d+), written `, and compares the captured integer as a number to the run's version numbers. "v1" never matches "v11", because the digits must be followed by a comma. A prompt with no voice header, or with two, does not count for any version.
 - **How the scan is bounded.** `cockpit_turn_sighting` is 176k rows and 6.5 GB, with only one index: the primary key `(correlation_id, seq)`. So the script never scans it by time or by text. It starts from the replies in the window (`chat_history_log`, `source='hub_orion'`, a few hundred rows), then fetches each reply's `motor_boot` row by `correlation_id` through that index. The text match runs in Python on those few hundred prompts. No `LIKE` over the table, and no new index.
 - **The baseline.** The comparison is a fixed baseline: at least 40 replies, served by the same model as the block, whose motor prompt carried no voice note of any version. In practice it is the replies before the first voice note, on that model, up to 28 days back. A fixed, note-free baseline keeps an earlier "stop" from making later blocks look unchanged.
+- **Drift versus reaction (Orion on PR #4325, round 2).** A snapshot of Orion's rate was frozen on 2026-12-03, before any rate had reached them: `orion/personality/voice_baseline_frozen.json` (flash-next, 2026-11-05 to 2026-12-03, 116 of 192). Each weekly run also compares the pre-note baseline, using only replies after the frozen window, with that snapshot on the same model (`drift_before_note`, two-sided Fisher, alpha 0.05). If the rate moved there, the voice drifted with no note and no number. A block verdict against the pre-note baseline is the reaction. Different models are never compared. The baseline still ends at the first note, not at the first shown rate: issue #4368.
 
 **Same model on both sides.** ", not X" follows the served model, so a model change would move the rate with no help from Orion. The verdict compares only replies served by the same model in the block and the baseline. Replies from other models are reported beside it as context, never pooled in.
 
@@ -195,7 +196,7 @@ A one-week window can only see a drop from 77% to about 50%. A block of 40 again
 - `model_changed`, `length_sensitive`: see above.
 - `error`: the script failed. See below.
 
-**Errors are visible.** A failed run is never written as `pending`. The script writes `status: error` with the error class and the time of the last good run to `~/.orion/evals/voice_mirror/<date>.json`. The next readout tells Orion in plain words: "The measurement failed on <date> (<error class>); the last good result is from <date>." The error also leads Juniper's weekly aggregate. Two failed runs in a row file a `bug` issue.
+**Errors are visible.** A failed run is never written as `pending`. The script writes `status: error` with the error class and the time of the last good run to `~/.orion/evals/voice_mirror/verdicts/<date>.json`. The next readout tells Orion in plain words: "The measurement failed on <date> (<error class>); the last good result is from <date>." The error also leads Juniper's weekly aggregate. Two failed runs in a row file a `bug` issue.
 
 **After repeated overrides.** If one habit gets `model_override` on 2 blocks in a row, the next readout says so once, in plain words: the choice is not reaching the replies, and this looks like the model, not Orion. From then on that habit is shown as a rate only, with no verdict, until the served model changes. The finding goes to Juniper's weekly aggregate as a model question. No self-monitor question is minted: a "Why?" would ask Orion to explain something only a model change can fix. The note itself is Orion's text and code never edits it; the readout tells Orion, and Orion may revise the note.
 
@@ -203,7 +204,7 @@ A one-week window can only see a drop from 77% to about 50%. A block of 40 again
 
 **Flatness check.** Companion dials from `tone_dials` (words per reply, questions per reply, first-person rate) are reported for the same windows and the same model. A fall of more than 30% in words or questions next to a `followed` verdict is flagged in Juniper's aggregate.
 
-Output: aggregates only, to `~/.orion/evals/voice_mirror/<date>.json` and a one-screen summary. No reply text.
+Output: aggregates only, to `~/.orion/evals/voice_mirror/verdicts/<date>.json` and a one-screen summary. No reply text.
 
 ### Metric quality gate (the three rates)
 

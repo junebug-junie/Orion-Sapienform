@@ -144,6 +144,7 @@ class VoiceHabits:
     hits: Mapping[str, bool]
     word_count: int
     question_count: int
+    first_person_per_100_words: float = 0.0  # tone_dials companion dial (reported, never flagged)
 
     def __getitem__(self, name: str) -> bool:
         return self.hits[name]
@@ -168,6 +169,7 @@ def measure_voice_habits(reply: str) -> VoiceHabits | None:
         hits=MappingProxyType(hits),
         word_count=dials.word_count,
         question_count=dials.question_count,
+        first_person_per_100_words=dials.first_person_singular_per_100_words,
     )
 
 

@@ -28,9 +28,11 @@ from sqlalchemy import create_engine, text  # noqa: E402
 
 from orion.attention.pe_history_cache import NodePeHistoryCache  # noqa: E402
 from orion.attention.self_readings import prompt_reaching_nodes, project_self_readings  # noqa: E402
+from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL  # noqa: E402
 from self_readings_truth import check_block  # noqa: E402
 
-_SQL = ("SELECT node_id, observed_at, value FROM substrate_node_prediction_error_history "
+# The shared history source: alarms and cameras from the signal table (#3831).
+_SQL = (f"SELECT node_id, observed_at, value FROM {HISTORY_WITH_MOVED_SOURCE_SQL} "
         "WHERE observed_at >= :since AND observed_at <= :until ORDER BY observed_at")
 
 
@@ -52,7 +54,8 @@ def main() -> int:
     with eng.connect() as c:
         highs = [r[0] for r in c.execute(text(
             "SELECT DISTINCT ON (date_trunc('hour', observed_at)) observed_at "
-            "FROM substrate_node_prediction_error_history "
+            # The cabinet alarm lives in the signal table (PE retire Patch 2, #3831).
+            f"FROM {HISTORY_WITH_MOVED_SOURCE_SQL} "
             "WHERE observed_at > now() - interval '24 hours' AND node_id = ANY(:nodes) "
             "AND ((node_id = 'node:prediction.body_joint' AND value >= 0.55) "
             "OR (node_id = 'node:substrate.cabinet' AND value > 0) "

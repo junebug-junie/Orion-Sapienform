@@ -839,6 +839,10 @@ def _fcc_context_env(env: dict[str, str], *, n_ctx: Optional[int] = None) -> Non
     )
 
 
+# The gh shim's read-only switch (scripts/gh_shim.sh).
+GH_READ_ONLY_ENV = "ORION_GH_READ_ONLY"
+
+
 def _build_subprocess_env(
     *,
     fcc_server_url: str,
@@ -852,6 +856,7 @@ def _build_subprocess_env(
     chat_reply: bool = False,
     correlation_id: Optional[str] = None,
     docker_host: Optional[str] = None,
+    gh_read_only: bool = False,
 ) -> Dict[str, str]:
     env = os.environ.copy()
     from orion.harness.fcc_warm_relay import CORRELATION_HEADER
@@ -901,6 +906,13 @@ def _build_subprocess_env(
     # shared checkout. See scripts/hooks/session_start_agent_board.py and
     # session_stop_agent_board.py, which no-op when this is set.
     env["ORION_FCC_SUBPROCESS"] = "1"
+    if gh_read_only:
+        # Session round-up turns: Orion's gh shim (scripts/gh_shim.sh, mounted as the container's gh) refuses
+        # every gh call that is not a known read. Second layer under the Bash hook, which reads only the command
+        # text and so misses a gh call made from a script or through a variable (Orion, #4141 r2 Q4).
+        env[GH_READ_ONLY_ENV] = "1"
+    else:
+        env.pop(GH_READ_ONLY_ENV, None)
     if _skills_disabled():
         # Warm pool (chat replies) cannot take --disable-slash-commands (it breaks /clear), so it
         # drops the CLI's built-in coding skills here instead: 26 -> 11 listed, /clear still
@@ -1327,6 +1339,7 @@ async def run_fcc_turn(
                             fcc_env=None if reading_only else env, turn_budget_sec=float(timeout_sec),
                             turn_deadline_epoch=deadline_epoch, turn_step_stall_sec=stall_timeout_sec,
                             docker_host=await door_docker_host(correlation_id=correlation_id),
+                            gh_read_only=gh_read_only,
                         )
                     except Exception:  # noqa: BLE001 -- never lose the held final
                         logger.warning("fcc_warm_resume_env_failed corr=%s", correlation_id, exc_info=True)
@@ -1415,6 +1428,7 @@ async def run_fcc_turn(
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
         docker_host=await door_docker_host(correlation_id=correlation_id),
+        gh_read_only=gh_read_only,
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None

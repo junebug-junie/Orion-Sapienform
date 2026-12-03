@@ -105,8 +105,11 @@ class Settings(BaseSettings):
         "orion:llm:reply",
         validation_alias=AliasChoices("TOPIC_FOUNDRY_LLM_REPLY_PREFIX"),
     )
+    # Topic labels and enrichment are batch background work: nobody waits on them. Unset, the gateway
+    # used its default route `quick` (system): 3,994 calls / 465 GPU-min in the 7 days to 12-02 ahead of
+    # Orion's own system work (#4217). `quick_background` is the same fast class at background.
     topic_foundry_llm_bus_route: Optional[str] = Field(
-        None,
+        "quick_background",
         validation_alias=AliasChoices("TOPIC_FOUNDRY_LLM_BUS_ROUTE"),
     )
     # A complete run with the same spec_hash that finished within this many

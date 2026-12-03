@@ -90,9 +90,11 @@ def choice_act_events(*, mode: str, object_ref: str, why: Optional[str], now: da
     """The two events of one choice act (opened and closed at once)."""
     from orion.dig.look import ACT_SOURCE_SERVICE
     from orion.grammar.acts import act_closed_event, act_opened_event, build_act
+    from orion.grammar.output_used_families import act_signal_for
 
-    act = build_act(actor=W.CHOICE_ACTOR, verb="regulate", key=key or uuid.uuid4().hex, signal_id="artifact_produced",
-                    horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS, object_ref=object_ref, test_before=f"watch:{mode}")
+    act = build_act(actor=W.CHOICE_ACTOR, verb="regulate", key=key or uuid.uuid4().hex,
+    **act_signal_for("regulate", W.CHOICE_ACTOR, horizon_sec=ACT_HORIZON_SEC, basis=ACT_BASIS),
+                    object_ref=object_ref, test_before=f"watch:{mode}")
     common = dict(source_service=ACT_SOURCE_SERVICE, source_component=ACT_SOURCE_COMPONENT, session_id=session_id)
     # The note is Orion's own words; it never starts "failed:" (self-monitor reads that as a run that never happened).
     note = f"watch {mode}: {why}" if why else f"watch {mode}"

@@ -18,6 +18,7 @@ on:
       - "services/orion-mind/tests/test_mind_turn_route.py"
       - "services/orion-cortex-orch/app/mind_runtime.py"
       - "services/orion-cortex-orch/tests/test_mind_utterance_origin_tier.py"
+      - "services/orion-cortex-orch/tests/test_mind_background_metacog.py"
       - "services/orion-thought/app/mind_enrichment.py"
       - "services/orion-thought/tests/test_mind_utterance_origin.py"
       - ".github/workflows/mind-tier-by-caller-tests.yml"
@@ -33,6 +34,7 @@ on:
       - "services/orion-mind/tests/test_mind_turn_route.py"
       - "services/orion-cortex-orch/app/mind_runtime.py"
       - "services/orion-cortex-orch/tests/test_mind_utterance_origin_tier.py"
+      - "services/orion-cortex-orch/tests/test_mind_background_metacog.py"
       - "services/orion-thought/app/mind_enrichment.py"
       - "services/orion-thought/tests/test_mind_utterance_origin.py"
       - ".github/workflows/mind-tier-by-caller-tests.yml"
@@ -74,7 +76,7 @@ jobs:
           python -m pip install -r requirements-dev.txt
       - name: cortex-orch copies the mark onto the Mind request
         working-directory: services/orion-cortex-orch
-        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-orch:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_mind_utterance_origin_tier.py
+        run: PYTHONPATH=${{ github.workspace }}/services/orion-cortex-orch:${{ github.workspace }} python -m pytest -q -p no:cacheprovider tests/test_mind_utterance_origin_tier.py tests/test_mind_background_metacog.py
 
   thought:
     runs-on: ubuntu-latest

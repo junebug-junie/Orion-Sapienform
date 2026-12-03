@@ -1196,7 +1196,8 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
             continue
         first = row["first_use_at"]
         evidence = UseEvidence(first_use_at=_aware(first) if first is not None else None,
-                               use_site=row["use_site"], observable=bool(row["observable"]))
+                               use_site=row["use_site"], observable=bool(row["observable"]),
+                               use_path=row.get("use_path"))
         outcome = output_used_grade(evidence, horizon_at=_aware(row["due_at"]), now=now,
                                     grace_sec=EXPIRY_GRACE_SEC)
         if outcome is None:

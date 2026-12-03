@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -563,6 +564,69 @@ def test_patch_and_git_apply_read_the_files_the_diff_names(live_env, tmp_path):
 ])
 def test_protected_write_rule_allows_ordinary_workspace_writes(live_env, command):
     assert hook._protected_write_target(command, LIVE_CWD) is None, command
+
+
+@pytest.mark.parametrize("command", [
+    # Code review of PR #4364 r2: comments, heredoc end words, excused text that still runs, ${...} separators.
+    "true # \\\ngh pr merge 5",
+    "echo x\\ #; gh pr merge 5",
+    "cat >/tmp/x <<EOF@\nEOF@\ngh pr merge 5\nEOF",
+    "cat >/tmp/x <<\"EOF\"X\nEOF\ngh pr merge 5\nEOFX",
+    "cat >/tmp/x <<'EOF'\nx\\\nEOF\ngh pr merge 5",
+    "cat $[1<<EOF]\ngh pr merge 5\nEOF",
+    "printf -v c 'gh pr merge 5'; $c",
+    "echo gh pr merge 5 > /tmp/a; sh /tmp/a",
+    "echo gh pr merge 5 | cat | sh",
+    "gh api repos/o/r/issues/1/comments ${x//;/} -X POST -f body=hi",
+    # Quoting and spelling (code review of PR #4364 r2, item 8; the rest is issue #4296).
+    "gh 'pr' merge 5", "gh \"pr\" merge 5", "\\gh pr merge 5", "gh 2>/dev/null pr merge 5",
+    "gh api repos/o/r/issues/1 -X 'DELETE'", "gh api repos/o/r/issues/1 -X=DELETE",
+    "gh api repos/o/r/issues/1 --method \"PATCH\"",
+    "curl -X DELETE https://api.github.com/repos/o/r/issues/1",
+    "curl --request POST https://api.github.com/repos/o/r/issues",
+    "curl --data-ascii x https://api.github.com/repos/o/r/issues", "curl -d\"{}\" https://api.github.com/repos/o/r/issues",
+    "git \"push\" origin HEAD", "\\git push",
+])
+def test_read_only_refuses_reviewed_bypasses(command):
+    assert hook.read_only_reason(command, LIVE_CWD) is not None, repr(command)
+
+
+@pytest.mark.parametrize("command", [
+    "tar -xf /tmp/a.tar -C/usr/local/bin", "tar -xPf a.tar", "cd $(echo /usr/local/bin); cp /tmp/x gh",
+    "cd -; touch gh", "uniq /tmp/x /app/orion/fcc/mesh_edge_hook.py",
+    "git log -1 --output=/app/orion/fcc/mesh_edge_hook.py", "sed -i -es/a/b/ /etc/profile",
+    "sed -i --expression=s/a/b/ /etc/profile", "curl --output-dir /usr/local/bin -O https://x/gh",
+    "git config --file=/root/.gitconfig core.pager x",
+])
+def test_protected_write_rule_reviewed_forms(live_env, command):
+    assert hook._protected_write_target(command, LIVE_CWD) is not None, command
+
+
+def test_a_named_pipe_does_not_block_the_hook(live_env, tmp_path):
+    fifo = tmp_path / "f"
+    os.mkfifo(fifo)
+    # The diff cannot be read without blocking: the repo directory is checked instead.
+    assert hook._protected_write_target(f"git -C /app apply {fifo}", LIVE_CWD) == "/app"
+    assert hook._protected_write_target(f"git apply {fifo}", LIVE_CWD) is None
+
+
+@pytest.mark.parametrize("command", [
+    "git -C /app stash list", "git -C /app worktree list", 'echo "token set? ${GH_TOKEN:+yes}"; gh pr view 5',
+    "gh auth status", "gh -R o/r pr view 5", "gh --repo=o/r issue list", "gh --version 2>&1 | head -3",
+    "gh api repos/o/r/pulls/1 | jq -f prog.jq", "gh api repos/o/r/pulls/1\n-X POST",
+    "diff -q /usr/local/bin/gh scripts/gh_shim.sh", 'grep -n "gh pr merge\\|git push" .claude/settings.json | head',
+])
+def test_read_only_allows_reviewed_reads(live_env, command):
+    assert hook.read_only_reason(command, LIVE_CWD) is None, command
+
+
+def test_a_crash_holds_a_command_naming_a_protected_place(monkeypatch):
+    def boom(*a, **k):
+        raise RuntimeError("x")
+    monkeypatch.setattr(hook, "read_only_reason", boom)
+    payload = _bash("cat x > /usr/local/bin/gh")
+    assert hook._error_path_message(payload, RuntimeError("x"), gh_read_only=True) is not None
+    assert hook._error_path_message(_bash("ls /tmp"), RuntimeError("x"), gh_read_only=True) is None
 
 
 def test_live_roundup_commands_are_not_refused(live_env):

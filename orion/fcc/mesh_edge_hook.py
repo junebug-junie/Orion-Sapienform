@@ -29,6 +29,7 @@ import json
 import os
 import re
 import shlex
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -45,7 +46,9 @@ MAX_FILE_BYTES = 1_000_000
 # The words after gh are split by spaces or tabs only, never a newline: a newline starts a new command, so
 # `gh version\ngh pr comment` is two calls (Orion, #4254 r1 Q1: `\s+` let `version` swallow the next line's `gh`).
 # A quote may open the call too: `bash -c "gh pr comment ..."` runs gh (keep-up review of #4254).
-_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/\"'])gh(?:\.real)?[ \t]+([a-z-]+)(?:[ \t]+([a-z-]+))?", re.IGNORECASE)
+# The first word after gh is any word, not only [a-z-]: gh 'pr' merge, gh 2>/dev/null pr merge and \gh pr merge all run
+# gh (code review of PR #4364 r2); _gh_words strips quotes and harmless redirects before it reads the subcommand.
+_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/\"'\\])gh(?:\.real)?[ \t]+([^\s;&|()]+)", re.IGNORECASE)
 _GH_READ_VERBS = frozenset({"view", "list", "status", "diff", "checks", "browse", "search", "ls"})
 _GH_READ_GROUPS = frozenset({"auth", "help", "version", "completion", "config", "alias", "search", "browse",
                              "status", "run", "workflow", "cache", "extension", "codespace", "gpg-key", "ssh-key"})
@@ -67,8 +70,28 @@ def _call_end(cmd: str, start: int) -> int:
     closes nothing opened after start. Quote- and paren-aware, so a ; inside --jq '.a; .b' or a $(...) inside
     the call does not end it; 2>&1 and &> are redirects, not separators. Unbalanced quotes, or ANSI-C quoting
     ($'...', which the scanner does not model), run to the end: fail closed."""
-    if "$'" in cmd:
-        return len(cmd)
+    end = _naive_call_end(cmd, start)
+    if _risky_expansion(cmd[start:end]):
+        return len(cmd)   # ${x//;/} holds separators bash does not split on: run to the end (fail closed)
+    return end
+
+
+def _risky_expansion(text: str) -> bool:
+    """True when text holds ANSI-C quoting ($'...') or a ${...} whose inside has a separator, paren, quote or nested
+    expansion (${x//;/}): the quote/separator scanners would split it where bash does not. Plain ${VAR},
+    ${VAR:-x}, ${GH_TOKEN:+yes} are safe."""
+    if "$'" in text:
+        return True
+    i = text.find("${")
+    while i >= 0:
+        j = text.find("}", i + 2)
+        if j < 0 or re.search(r"[;&|()\n'\"$`\\{]", text[i + 2:j]):
+            return True
+        i = text.find("${", j)
+    return False
+
+
+def _naive_call_end(cmd: str, start: int) -> int:
     i, n = start, len(cmd)
     sq = dq = False
     depth = 0
@@ -174,6 +197,29 @@ def _segments(cmd: str) -> List[Dict[str, Any]]:
 _SUBSTITUTION = re.compile(r"[$<>]\(|`")
 
 
+def _no_output_redirect(text: str) -> bool:
+    """True when this simple command writes its output nowhere but the pipe, stderr or /dev/null: echo gh pr merge
+    5 > /tmp/a; sh /tmp/a runs the text (code review of PR #4364 r2)."""
+    toks: Optional[List[str]] = None
+    for closing in ("", '"', "'"):   # the text may be cut inside a quote (_literal_args): close it
+        lex = shlex.shlex(text + closing, posix=True, punctuation_chars="<>&|;()")
+        lex.whitespace_split = True
+        lex.commenters = ""
+        try:
+            toks = list(lex)
+            break
+        except ValueError:
+            continue
+    if toks is None:
+        return False
+    for k, tok in enumerate(toks):
+        if tok and set(tok) <= set("<>&") and ">" in tok:
+            nxt = toks[k + 1] if k + 1 < len(toks) else ""
+            if not ((tok.endswith("&") and nxt.isdigit()) or nxt in ("/dev/null", "/dev/stderr")):
+                return False
+    return True
+
+
 def _literal_args(text: str) -> bool:
     """True when this simple command's arguments are only data: its first word is in _LITERAL_ARG_WORDS (flags on
     the reader allowlist), or a git read (_GIT_READ_SUBCOMMANDS) with no pager or diff-program flag. Text from the
@@ -191,11 +237,11 @@ def _literal_args(text: str) -> bool:
             break
         except ValueError:
             continue
-    if words is None:
-        return False
-    if not words:
+    if not words or not _no_output_redirect(text):
         return False
     first = words[0]
+    if first == "printf" and any(w.startswith("-v") for w in words[1:]):
+        return False   # printf -v c 'gh pr merge 5'; $c  -- the text goes into a variable that is then run
     if first == "git":
         return (len(words) > 1 and words[1] in _GIT_READ_SUBCOMMANDS
                 and not any(w.startswith(_GIT_PROGRAM_FLAGS) for w in words[2:]))
@@ -218,8 +264,8 @@ def _literal_regions(cmd: str) -> List[tuple]:
     program from them (_literal_args). Never inside $(...) or a subshell (its output may be run), never when the
     output is piped into a command that is not itself data-only (echo gh pr merge 5 | sh runs it), and never
     before a process substitution (echo x > >(sh))."""
-    if "$'" in cmd:
-        return []   # ANSI-C quoting: the scanner cannot tell where its quotes end, so nothing is excused
+    if _risky_expansion(cmd):
+        return []   # ANSI-C quoting or ${..}: the scanner cannot tell where words end, so nothing is excused
     segs = _segments(cmd)
     regions: List[tuple] = []
     for k, seg in enumerate(segs):
@@ -228,10 +274,15 @@ def _literal_regions(cmd: str) -> List[tuple]:
             continue
         if seg["sep"] == "(" and text.rstrip().endswith((">", "<")):
             continue
-        if seg["sep"] in ("|", "|&"):
-            nxt = next((s for s in segs[k + 1:] if cmd[s["start"]:s["end"]].strip()), None)
-            if nxt is None or nxt["depth"] or not _literal_args(cmd[nxt["start"]:nxt["end"]]):
-                continue
+        piped_ok, cur = True, k
+        while segs[cur]["sep"] in ("|", "|&"):   # every command to the end of the pipe must be data-only
+            nxt = next((j for j in range(cur + 1, len(segs)) if cmd[segs[j]["start"]:segs[j]["end"]].strip()), None)
+            if nxt is None or segs[nxt]["depth"] or not _literal_args(cmd[segs[nxt]["start"]:segs[nxt]["end"]]):
+                piped_ok = False
+                break
+            cur = nxt
+        if not piped_ok:
+            continue
         first = text.split()[0]
         sub = _SUBSTITUTION.search(text)   # a $(...) or backtick runs even inside double quotes: excuse only before it
         regions.append((seg["start"] + text.index(first) + len(first), seg["start"] + (sub.start() if sub else len(text))))
@@ -242,17 +293,17 @@ def _gh_scan_text(cmd: str) -> str:
     """The text the read-only gh scan reads: heredoc bodies that are file content (cat > f <<EOF, tee f <<EOF) are
     left out; every other body (a shell's, python's) is scanned."""
     stripped, bodies, _ = _strip_heredocs(cmd)
-    return "\n".join([stripped] + [body for body, kind in bodies if kind != "data"])
+    return "\n".join([_unfold(stripped)] + [body for body, kind in bodies if kind != "data"])
 
 
 _GH_API_WRITE = re.compile(
-    r"(?:-X\s*|--method[\s=]+)(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]"
+    r"(?:-X[\s=]*|--method[\s=]+)['\"]?(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]"
     # gh also takes the value joined to the short flag (-ftitle=x, -Fbody=@b.md): code review of PR #4268 r3.
     r"|\s-f\S", re.IGNORECASE)
 _CURL_GITHUB = re.compile(r"\bcurl\b[^\n]*(?:api\.github\.com|uploads\.github\.com)", re.IGNORECASE)
 _CURL_WRITE = re.compile(
-    r"\s(?:-d|--data(?:-raw|-binary|-urlencode)?|--json|-F|--form|-T|--upload-file)(?:[\s=@]|$)"
-    r"|-X\s*(?:POST|PATCH|PUT)|\s-d@", re.IGNORECASE)
+    r"\s(?:-d|--data(?:-raw|-binary|-urlencode|-ascii)?|--json|-F|--form|-T|--upload-file)(?:[\s=@\"']|$)"
+    r"|(?:-X|--request)[\s=]*['\"]?(?:POST|PATCH|PUT|DELETE)|\s-d@", re.IGNORECASE)
 _FILE_FLAGS = {"--body-file", "-F", "--input", "--json", "--notes-file", "-T", "--upload-file"}
 _REDIRECT = re.compile(r"<\s*([^\s<>|;&]+)")
 # A body Orion's shell builds at run time: the hook cannot read it, so it cannot clear it.
@@ -276,6 +327,8 @@ def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
         group, verb = _gh_words(m, cmd)
+        if not group:
+            continue   # bare gh (only a harmless redirect after it) prints help
         if group == "api":
             if _gh_api_writes(cmd, m):
                 return True
@@ -293,7 +346,7 @@ _RO_VERBS = frozenset({"view", "list", "diff", "checks", "status", "ls"})
 _RO_ALWAYS = frozenset({"search", "status", "help", "version"})
 # Reads in groups that also write: gh auth status (without --show-token) and gh alias list (Orion, PR #4364 r2 Q3).
 _RO_PAIRS = frozenset({("auth", "status"), ("alias", "list")})
-_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/])git\s+(?:-\S+\s+(?:\S+\s+)?)*push\b", re.IGNORECASE)
+_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/\\])git['\"]?\s+(?:-\S+\s+(?:\S+\s+)?)*['\"]?push\b", re.IGNORECASE)
 # Any other client than gh/curl talking to GitHub's API (wget, python, node, httpie): the hook cannot classify it.
 _OTHER_GITHUB_API = re.compile(r"\b(?:wget|python3?|node|deno|ruby|perl|https?|xh)\b[^\n]*(?:api|uploads)\.github\.com",
                                re.IGNORECASE)
@@ -301,9 +354,9 @@ _OTHER_GITHUB_API = re.compile(r"\b(?:wget|python3?|node|deno|ruby|perl|https?|x
 
 # gh's real top-level commands: a group here that the allowlist lacks is a known command this turn may not run; any
 # other word in the subcommand place (a flag, a typo) is an unknown subcommand. Only the refuse message differs.
-_GH_KNOWN_GROUPS = frozenset({"alias", "api", "attestation", "auth", "browse", "cache", "codespace", "completion",
+_GH_KNOWN_GROUPS = frozenset({"agent-task", "alias", "api", "attestation", "auth", "browse", "cache", "codespace", "completion",
                               "config", "copilot", "extension", "gist", "gpg-key", "help", "issue", "label", "org",
-                              "pr", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key",
+                              "pr", "preview", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key",
                               "status", "variable", "version", "workflow"})
 
 # A command whose every simple command starts with one of these only reads text: none of them can run another
@@ -409,7 +462,7 @@ def _reads_text_only(cmd: str) -> bool:
 _WRITE_ALL_ARGS = frozenset({"tee", "mv", "rm", "unlink", "chmod", "chown", "chgrp", "touch", "truncate", "mkdir",
                              "mkfifo", "shred"})
 _WRITE_LAST_ARG = frozenset({"cp", "install", "rsync", "scp"})   # the last argument (or -t DIR) is written
-_WRITE_OPTION = {"curl": ("-o", "--output"), "wget": ("-O", "--output-document"), "sort": ("-o", "--output")}
+_WRITE_OPTION = {"curl": ("-o", "--output", "--output-dir"), "wget": ("-O", "--output-document"), "sort": ("-o", "--output")}
 # git subcommands that rewrite files under the repo they run in (git -C DIR, or the current directory).
 _GIT_TREE_WRITERS = frozenset({"apply", "am", "checkout", "restore", "reset", "stash", "merge", "pull", "switch",
                                "cherry-pick", "revert", "rebase", "clean", "mv", "rm", "worktree", "clone", "init"})
@@ -434,6 +487,7 @@ _HOME_FILES = (".ssh", ".config/gh", ".config/git", ".fcc", ".local/bin", ".bash
 _PROTECTED_ANYWHERE = re.compile(r"(?:^|/)\.git/(?:hooks(?:/|$)|config$)|(?:^|/)\.claude/settings(?:\.local)?\.json$")
 _DYNAMIC_CHARS = re.compile(r"[$`*?\[{]")
 UNPARSED_TARGET = "(a write the hook could not parse)"
+UNKNOWN_CWD = "(a directory set at run time)"   # after cd $(...), cd -, popd
 XARGS_TARGET = "(paths read by xargs)"
 
 
@@ -476,6 +530,10 @@ def _target_protected(target: str, cwd: Optional[str]) -> bool:
     if target in (XARGS_TARGET, UNPARSED_TARGET):
         return True
     t = _expand_home(target)
+    if cwd is not None and not cwd.startswith("/"):   # UNKNOWN_CWD, or a path built on it
+        if not t.startswith("/"):
+            return True
+        cwd = None
     if t.startswith("~"):
         return True   # ~user: another home, unknown
     dyn = _DYNAMIC_CHARS.search(t)
@@ -524,13 +582,18 @@ def _strip_heredocs(cmd: str):
     """(command text without heredoc bodies and comments, [(body, kind)], quotes_balanced). A heredoc
     body is data for the command reading it, not shell text, so a SQL "WHERE n > 0" in it is not a redirect (a
     false refusal seen in live round-up turns). A body fed to sh/bash is shell text: it is returned to be checked
-    like sh -c. Quote-aware, so a << or # inside quotes is left alone."""
+    like sh -c. Quote-aware, so a << or # inside quotes is left alone. Run it on the raw command (before _unfold):
+    a backslash at the end of a comment or of a quoted heredoc body line does not join lines in bash (code review
+    of PR #4364 r2). A # starts a comment only at the start of a word (not after an escaped space). A << whose
+    end word runs on into more characters (<<EOF@, <<"EOF"X) or that sits in $((...)) / $[...] is not stripped:
+    its text stays in the scan, which fails closed."""
     out: List[str] = []
     bodies: List[tuple] = []
     pending: List[tuple] = []
     line: List[str] = []
     i, n = 0, len(cmd)
     sq = dq = False
+    word_start = True
     while i < n:
         c = cmd[i]
         if sq:
@@ -538,38 +601,45 @@ def _strip_heredocs(cmd: str):
             line.append(c)
             sq = c != "'"
             i += 1
+            word_start = False
             continue
         if c == "\\" and i + 1 < n:
             out.append(cmd[i:i + 2])
             line.append(cmd[i:i + 2])
             i += 2
+            word_start = False
             continue
         if dq:
             out.append(c)
             line.append(c)
             dq = c != '"'
             i += 1
+            word_start = False
             continue
         if c == "'":
             sq = True
         elif c == '"':
             dq = True
-        elif c == "#" and (i == 0 or cmd[i - 1] in " \t\n;&|()"):
+        elif c == "#" and word_start:
             j = cmd.find("\n", i)
             i = n if j < 0 else j
             continue
         elif c == "<" and cmd.startswith("<<", i) and not cmd.startswith("<<<", i) and (i == 0 or cmd[i - 1] != "<"):
             m = _HEREDOC_OP.match(cmd, i)
-            if m:
-                pending.append((m.group(3), m.group(1) == "-", _heredoc_kind("".join(line))))
+            before = "".join(line)
+            if (m and (m.end() == n or cmd[m.end()] in " \t\n;&|<>")
+                    and "$((" not in before and "$[" not in before):
+                pending.append((m.group(3), m.group(1) == "-", _heredoc_kind(before)))
                 out.append(m.group(0))
                 line.append(m.group(0))
                 i = m.end()
+                word_start = False
                 continue
         elif c == "\n":
             out.append(c)
             line = []
             i += 1
+            word_start = True
             for delim, dash, kind in pending:
                 body: List[str] = []
                 while i < n:
@@ -585,6 +655,7 @@ def _strip_heredocs(cmd: str):
         out.append(c)
         line.append(c)
         i += 1
+        word_start = c in " \t;&|()<>"
     return "".join(out), bodies, not (sq or dq)
 
 
@@ -596,9 +667,11 @@ def _patch_targets(diff_path: str, cwd: Optional[str]) -> Optional[List[str]]:
     if p is None:
         return None
     try:
+        if not stat.S_ISREG(os.stat(p).st_mode):
+            return None   # a named pipe or device would block the hook on open() (code review of PR #4364 r2)
         with open(p, "rb") as fh:
             text = fh.read(MAX_FILE_BYTES).decode("utf-8", errors="replace")
-    except OSError:
+    except (OSError, ValueError):
         return None
     found: List[str] = []
     for line in text.splitlines():
@@ -621,7 +694,8 @@ def _protected_write_target(command: str, cwd: Optional[str] = None, _depth: int
     against; they never make a target protected by themselves. Wrapper words (sudo, env, timeout, xargs, if/then,
     VAR=x) are skipped, and sh -c, eval and a heredoc fed to a shell are checked the same way. Fails closed: a
     command the tokenizer cannot split, or with unbalanced quotes, is refused if its text names a protected place."""
-    stripped, bodies, balanced = _strip_heredocs(_unfold(command))
+    stripped, bodies, balanced = _strip_heredocs(command or "")
+    stripped = _unfold(stripped)
     balanced = balanced and "$'" not in stripped   # ANSI-C quoting ($'\''): shlex and the scanners read it wrong
     lex = shlex.shlex(stripped.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
     lex.whitespace_split = True
@@ -657,13 +731,16 @@ def _protected_write_target(command: str, cwd: Optional[str] = None, _depth: int
         name, rest = words[0].rsplit("/", 1)[-1], words[1:]
         args = [w for w in rest if not w.startswith("-")]
         if name in {"cd", "pushd"}:
-            dest = _expand_home(args[0]) if args else _home()
-            if dest == "-" or _DYNAMIC_CHARS.search(dest) or (not dest.startswith("/") and state["cwd"] is None):
-                state["cwd"] = None   # unknown: later relative paths are checked by name only
+            cargs = [w for w in rest if w == "-" or not w.startswith("-")]   # cd - is the previous directory
+            dest = _expand_home(cargs[0]) if cargs else _home()
+            if dest == "-" or _DYNAMIC_CHARS.search(dest) or state["cwd"] == UNKNOWN_CWD:
+                state["cwd"] = UNKNOWN_CWD   # a relative write after this can land anywhere: refused
+            elif not dest.startswith("/") and state["cwd"] is None:
+                state["cwd"] = None          # no starting directory known (no payload cwd): checked by name only
             else:
                 state["cwd"] = os.path.normpath(os.path.join(state["cwd"] or "/", dest))
         elif name == "popd":
-            state["cwd"] = None
+            state["cwd"] = UNKNOWN_CWD
         elif name in _SHELLS:
             for i, w in enumerate(rest[:-1]):
                 if w.startswith("-") and "c" in w[1:] and not w.startswith("--"):
@@ -686,12 +763,18 @@ def _protected_write_target(command: str, cwd: Optional[str] = None, _depth: int
                     add([w[w.index("t", 1) + 1:]])   # -t/usr/local/bin, -at/usr/local/bin
         elif name == "dd":
             add([w[3:] for w in rest if w.startswith("of=")])
+        elif name == "uniq" and len(args) > 1:
+            add(args[1:2])   # uniq IN OUT writes OUT
         elif name in {"sed", "perl"} and any(w.startswith("--in-place") or (w.startswith("-") and not
                                              w.startswith("--") and "i" in w[1:]) for w in rest):
             def script_flag(w: str) -> bool:
                 return w in {"-e", "-f", "--expression", "--file"} or (
                     name == "perl" and w.startswith("-") and not w.startswith("--") and w.endswith("e"))
-            if any(script_flag(w) for w in rest):   # the word after -e / -pe is the script
+
+            def joined_script(w: str) -> bool:   # sed -es/a/b/, --expression=s/a/b/: the script is in the flag
+                return w.startswith(("--expression=", "--file=")) or (
+                    name == "sed" and w.startswith(("-e", "-f")) and len(w) > 2)
+            if any(script_flag(w) or joined_script(w) for w in rest):   # the word after -e / -pe is the script
                 add([w for j, w in enumerate(rest) if not w.startswith("-") and not (j and script_flag(rest[j - 1]))])
             else:
                 add(args[1:])   # the first plain word is the script
@@ -765,14 +848,18 @@ def _tar_targets(rest: List[str], add: Callable[..., None], cwd: Optional[str]) 
     for i, w in enumerate(rest):
         if w in ("-C", "--directory"):
             directory = rest[i + 1] if i + 1 < len(rest) else None
+        elif w.startswith("-C") and len(w) > 2:
+            directory = w[2:]          # tar -C/usr/local/bin
         elif w.startswith("--directory="):
             directory = w.split("=", 1)[1]
         elif w.startswith("--file="):
             archive = w.split("=", 1)[1]
         elif w == "--file" or (w.startswith("-") and not w.startswith("--") and w.endswith("f")):
             archive = rest[i + 1] if i + 1 < len(rest) else None
+    absolute = "--absolute-names" in rest or any(
+        w.startswith("-") and not w.startswith("--") and "P" in w[1:] for w in rest)
     if "x" in mode:
-        add([directory or "."])
+        add(["/" if absolute else (directory or ".")])   # -P keeps absolute member names: anywhere
     if any(ch in mode for ch in "cru") and archive and archive != "-":
         add([archive])
 
@@ -846,6 +933,13 @@ def _git_targets(rest: List[str], inputs: List[str], add: Callable[..., None], c
         return
     sub, args = rest[i], rest[i + 1:]
     plain = [w for w in args if not w.startswith("-")]
+    for k, w in enumerate(args):   # git log/diff/format-patch --output=FILE (-o DIR for format-patch)
+        if w.startswith("--output="):
+            add([w.split("=", 1)[1]], repo)
+        elif w == "--output" or (sub == "format-patch" and w in ("-o", "--output-directory")):
+            add(args[k + 1:k + 2], repo)
+    if sub in ("stash", "worktree") and plain[:1] in (["list"], ["show"]):
+        return
     if sub == "config":
         reads = {"--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--get-urlmatch"}
         changes = ("--unset", "--add", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit")
@@ -858,6 +952,8 @@ def _git_targets(rest: List[str], inputs: List[str], add: Callable[..., None], c
         elif "--file" in args or "-f" in args:
             j = next(k for k, w in enumerate(args) if w in ("--file", "-f"))
             add(args[j + 1:j + 2])
+        elif any(w.startswith("--file=") for w in args):
+            add([next(w for w in args if w.startswith("--file=")).split("=", 1)[1]])
         else:
             add([os.path.join(repo, ".git/config") if repo else ".git/config"], repo)
     elif sub == "apply":
@@ -920,11 +1016,13 @@ def read_only_reason(command: str, cwd: Optional[str] = None) -> Optional[str]:
         return RULE_PROTECTED_WRITE.format(target=target)
     if _reads_text_only(command or ""):
         return None
-    scan = _gh_scan_text(cmd)
+    scan = _gh_scan_text(command or "")
     for s, e in reversed(_literal_regions(scan)):   # data, not calls: blanked, so positions stay the same
         scan = scan[:s] + " " * (e - s) + scan[e:]
     for m in _GH_CALL.finditer(scan):
         group, verb = _gh_words(m, scan)
+        if not group:
+            continue   # bare gh (only a harmless redirect after it) prints help
         if group == "api":
             if _gh_api_writes(scan, m):
                 return RULE_API_TAIL
@@ -1073,6 +1171,11 @@ def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_
         except Exception:  # noqa: BLE001
             seen = str(payload)
         is_write = gh_read_only and bool(_ANY_GITHUB.search(str(seen or "")))
+        if gh_read_only and not is_write:
+            try:   # the check crashed: hold a command that names a protected place too
+                is_write = _names_protected_place(str(seen or ""))
+            except Exception:  # noqa: BLE001
+                is_write = True
     if not is_write:
         return None
     if gh_read_only:

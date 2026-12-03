@@ -3,6 +3,8 @@ name: orion-durable-runs tests
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
       - "orion/durable_runs/**"   # turn_identity.py: the turn id rule app/graph.py stamps
@@ -136,6 +138,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
       - "orion/durable_runs/**"   # turn_identity.py: the turn id rule app/graph.py stamps
@@ -305,6 +309,7 @@ jobs:
           python -m pytest -q -p no:cacheprovider \
             services/orion-dream/tests/test_dream_carry.py \
             services/orion-dream/tests/test_dream_carry_now.py \
+            services/orion-dream/tests/test_dream_cycle_act.py \
             services/orion-dream/evals/test_dream_carry_eval.py \
             services/orion-dream/evals/test_dream_carry_now_eval.py
       - name: Curiosity compaction — sleep scheduling, real Postgres recovery, chronology replay

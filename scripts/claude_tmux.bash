@@ -1,0 +1,132 @@
+# Orion: Claude Code sessions live inside tmux, so they outlive the SSH window and the
+# Claude universe map (orion/dev_universe) can open them in a browser tab.
+# Installed into ~/.bashrc by scripts/install_claude_tmux.sh (managed block, --uninstall removes it).
+# Escape hatch: CLAUDE_NO_TMUX=1 claude ...  or  command claude ...
+
+__orion_cc_conf="${XDG_CONFIG_HOME:-$HOME/.config}/orion/claude-tmux.conf"
+__orion_cc_map="${ORION_CLAUDE_MAP_URL:-http://100.92.216.81:8790/}"
+__orion_cc_ended_dir="${ORION_CC_ENDED_DIR:-$HOME/.orion/dev-universe/ended}"
+
+# One tmux server per Claude session (socket cc-<name>): the session keeps this shell's
+# exact environment, and no session can see another's.
+__orion_cc_should_wrap() {
+  [ -n "$CLAUDE_NO_TMUX" ] && return 1
+  [ -n "$TMUX" ] && return 1
+  [ -t 0 ] && [ -t 1 ] || return 1
+  command -v tmux >/dev/null 2>&1 || return 1
+  local a
+  for a in "$@"; do
+    case "$a" in -p|--print|-v|--version|-h|--help|--bg|--background) return 1 ;; esac
+  done
+  # Wrap only an interactive start: no arguments, flags first, or a prompt (it has a space).
+  # A bare first word is a subcommand (mcp, update, agents, ...): those run directly, so a
+  # new subcommand can never have its output swallowed by tmux.
+  if [ $# -gt 0 ] && [[ "$1" != -* ]] && [[ "$1" != *" "* ]]; then
+    return 1
+  fi
+  return 0
+}
+
+__orion_cc_name() {
+  local base slug
+  base=$(basename "$PWD")
+  slug=${base#Orion-Sapienform-}
+  [ "$base" = "Orion-Sapienform" ] && slug=main
+  slug=$(printf '%s' "$slug" | tr -c 'A-Za-z0-9_-' '-' | cut -c1-40)
+  printf 'cc-%s-%04x' "$slug" $(( ((RANDOM << 15) | RANDOM) & 0xffff ))
+}
+
+claude() {
+  if ! __orion_cc_should_wrap "$@"; then
+    command claude "$@"
+    return
+  fi
+  local name conf_args=() tries=0
+  name=$(__orion_cc_name)
+  while tmux -L "$name" has-session 2>/dev/null && [ $tries -lt 5 ]; do
+    name=$(__orion_cc_name)
+    tries=$((tries + 1))
+  done
+  [ -f "$__orion_cc_conf" ] && conf_args=(-f "$__orion_cc_conf")
+  tmux -L "$name" "${conf_args[@]}" new-session -s "$name" -c "$PWD" -- claude "$@"
+  local rc=$? st
+  # Return Claude's own exit status (saved by the pane-died hook), not tmux's.
+  st=$(sed -n 's/^status=//p' "$__orion_cc_ended_dir/$name.txt" 2>/dev/null)
+  [[ "$st" =~ ^[0-9]+$ ]] && return "$st"
+  return $rc
+}
+
+# Every Claude session in a cc-* tmux server, one line each:
+#   <name> TAB <state> TAB <folder> TAB <session id>
+# state: waiting (running, no window), open (running, a window is attached), ended (Claude
+# exited, the pane is kept), closed (ended in the last 3 days; only its saved id is left).
+__orion_cc_list() {
+  local dir sock name dead att path sid f seen=" "
+  dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
+  for sock in "$dir"/cc-*; do
+    [ -S "$sock" ] || continue
+    name=$(basename "$sock")
+    # A wedged tmux server must not stall every SSH login: one second each, at most.
+    IFS=$'\t' read -r dead att path < <(timeout 1 tmux -L "$name" display-message -p '#{pane_dead}	#{session_attached}	#{pane_current_path}' 2>/dev/null) || continue
+    sid=$(sed -n 's/^session=//p' "$__orion_cc_ended_dir/$name.txt" "$__orion_cc_ended_dir/$name.live" 2>/dev/null | head -1)
+    if [ "$dead" = 1 ]; then
+      path=$(sed -n 's/^cwd=//p' "$__orion_cc_ended_dir/$name.txt" 2>/dev/null | head -1)
+      printf '%s\tended\t%s\t%s\n' "$name" "$path" "$sid"
+    elif [ "$att" = 0 ]; then printf '%s\twaiting\t%s\t%s\n' "$name" "$path" "$sid"
+    else printf '%s\topen\t%s\t%s\n' "$name" "$path" "$sid"
+    fi
+    seen="$seen$name "
+  done
+  for f in $(find "$__orion_cc_ended_dir" -maxdepth 1 -name 'cc-*.txt' -mtime -3 2>/dev/null | sort); do
+    name=$(basename "$f" .txt)
+    [[ "$seen" == *" $name "* ]] && continue
+    sid=$(sed -n 's/^session=//p' "$f" | head -1)
+    [ -n "$sid" ] || continue
+    printf '%s\tclosed\t%s\t%s\n' "$name" "$(sed -n 's/^cwd=//p' "$f" | head -1)" "$sid"
+  done
+}
+
+# Sessions still running whose window is gone (kept for the login notice and the map's docs).
+__orion_cc_detached() {
+  __orion_cc_list | awk -F'\t' '$2 == "waiting" {print $1}'
+}
+
+claude-reopen() {
+  local rows=() row i pick name state path sid
+  while IFS= read -r row; do [ -n "$row" ] && rows+=("$row"); done < <(__orion_cc_list)
+  if [ ${#rows[@]} -eq 0 ]; then echo "No Claude sessions to reopen. Map: $__orion_cc_map"; return 0; fi
+  for i in "${!rows[@]}"; do
+    IFS=$'\t' read -r name state path sid <<< "${rows[$i]}"
+    case "$state" in
+      waiting) state="running, no window" ;;
+      open) state="running, open in another window (joining shares it)" ;;
+      ended|closed) state="ended, resume: claude --resume ${sid:-<unknown id>}" ;;
+    esac
+    printf '  %d) %s  %s  (%s)\n' $((i + 1)) "$name" "$state" "$path"
+  done
+  read -r -p "Open which one? " pick
+  [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le ${#rows[@]} ] || return 0
+  IFS=$'\t' read -r name state path sid <<< "${rows[$((pick - 1))]}"
+  case "$state" in
+    waiting|open) tmux -L "$name" attach ;;
+    *)
+      if [ -z "$sid" ]; then echo "Its session id was not saved. Find it on the map: $__orion_cc_map"; return 1; fi
+      tmux -L "$name" kill-server 2>/dev/null
+      rm -f "$__orion_cc_ended_dir/$name.txt"
+      (cd "${path:-$PWD}" 2>/dev/null || true; claude --resume "$sid")
+      ;;
+  esac
+}
+
+# The word people reach for; same thing.
+claude-resume() { claude-reopen "$@"; }
+
+# On SSH login, say once if sessions are waiting, and where to open them.
+if [ -n "$SSH_CONNECTION" ] && [ -z "$TMUX" ] && [ -t 1 ]; then
+  __orion_cc_waiting=$(__orion_cc_list | awk -F'\t' '$2 == "waiting"' | wc -l)
+  __orion_cc_ended=$(__orion_cc_list | awk -F'\t' '$2 == "ended" || $2 == "closed"' | wc -l)
+  if [ "$__orion_cc_waiting" -gt 0 ] || [ "$__orion_cc_ended" -gt 0 ]; then
+    echo "Claude: $__orion_cc_waiting running with no window, $__orion_cc_ended ended in the last 3 days. Type claude-reopen (map: $__orion_cc_map)"
+  fi
+  unset __orion_cc_waiting __orion_cc_ended
+fi

@@ -891,16 +891,16 @@ PAINTING_BASIS = (
 
 def _painting_act(req: ReverieVisualStepRequestV1):
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     hop = req.dream_hop
     key = req.run_id if hop is None else f"{req.run_id}:hop:{hop.hop_index}"
+    actor = "thought.painting" if hop is None else "thought.dream_hop"
     return build_act(
-        actor="thought.painting" if hop is None else "thought.dream_hop",
+        actor=actor,
         verb="make",
         key=key,
-        signal_id="artifact_produced",
-        horizon_sec=PAINTING_HORIZON_SEC,
-        basis=PAINTING_BASIS,
+        **act_signal_for("make", actor, horizon_sec=PAINTING_HORIZON_SEC, basis=PAINTING_BASIS),
         object_ref=f"durable_run:{req.run_id}",
         test_before=f"visual_dispatch:{req.visual_request.dispatch_id}",
     )

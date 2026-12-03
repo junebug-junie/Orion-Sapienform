@@ -20,6 +20,7 @@ from __future__ import annotations
 import logging
 import re
 from dataclasses import dataclass, field
+from datetime import datetime, timezone
 from typing import Any, Iterable, Optional, Sequence
 
 from orion.schemas.dream_cycle import FORMED_FROM_PREFIX
@@ -39,12 +40,23 @@ _REFUTED = "refuted"
 _RETIRED = "retired_unresolvable"
 _OPEN = "open"
 
-TAKE_FOR_OFFER_SQL = """
+# The experiment restarted here (issue #4085, Juniper 2026-12-02). Until then Orion's read-only role could read every
+# hypothesis's arm (a default privilege reopened the 2026-11-18 blind), so no hypothesis made before this moment is
+# offered or scored: Orion may have seen its arm. The time is when
+# scripts/sql/2026-12-02_orion_readonly_blind_arms_and_sky_sources.sql committed live, read after the commit.
+RESTARTED_AT = datetime(2026, 12, 2, 10, 53, 1, tzinfo=timezone.utc)
+_SINCE_RESTART = f"created_at >= TIMESTAMPTZ '{RESTARTED_AT.isoformat()}'"
+
+# The scorecard's rows: every offered hypothesis with its birth time. score_hypotheses scores only those made after
+# the restart and counts priors formed from older ones apart, so they do not read as broken links.
+OFFERED_SQL = "SELECT hypothesis_id, arm, created_at FROM dream_hypothesis WHERE offered_at IS NOT NULL"
+
+TAKE_FOR_OFFER_SQL = f"""
 UPDATE dream_hypothesis
    SET offered_at = now(), offered_run_id = $1
  WHERE hypothesis_id IN (
         SELECT hypothesis_id FROM dream_hypothesis
-         WHERE offered_at IS NULL AND expires_at > now()
+         WHERE offered_at IS NULL AND expires_at > now() AND {_SINCE_RESTART}
          ORDER BY random()
          LIMIT $2
          FOR UPDATE SKIP LOCKED)
@@ -173,6 +185,7 @@ class ArmScore:
 class Scorecard:
     arms: dict[str, ArmScore] = field(default_factory=lambda: {"dream": ArmScore(), "control": ArmScore()})
     unmatched_priors: int = 0
+    pre_restart_priors: int = 0
 
     def verdict(self, *, min_offered: int = 20) -> str:
         """Plain-language read. Refuses to call it before there is enough data."""
@@ -191,6 +204,8 @@ class Scorecard:
         return {
             "arms": {k: v.as_dict() for k, v in self.arms.items()},
             "unmatched_priors": self.unmatched_priors,
+            "pre_restart_priors": self.pre_restart_priors,
+            "restarted_at": RESTARTED_AT.isoformat(),
             "verdict": self.verdict(),
         }
 
@@ -206,10 +221,13 @@ def hypothesis_id_from_formed_from(formed_from: Any) -> Optional[str]:
 def score_hypotheses(
     offered_rows: Iterable[dict[str, Any]],
     prior_rows: Iterable[dict[str, Any]],
+    *,
+    since: Optional[datetime] = RESTARTED_AT,
 ) -> Scorecard:
     """Join offered hypotheses to the priors formed from them.
 
-    offered_rows: {hypothesis_id, arm} for hypotheses with offered_at set.
+    offered_rows: {hypothesis_id, arm, created_at} for hypotheses with offered_at set. A row made before `since`
+                  (the experiment restart) is not scored; a prior formed from it counts in pre_restart_priors.
     prior_rows:   {prior_id, formed_from, status, times_tested} from Orion's graph.
 
     A hypothesis is adopted if at least one prior names it. Several priors
@@ -217,19 +235,29 @@ def score_hypotheses(
     """
     card = Scorecard()
     arm_of: dict[str, str] = {}
+    before: set[str] = set()
     for row in offered_rows:
         hid = str(row.get("hypothesis_id") or "").strip()
         arm = str(row.get("arm") or "").strip()
         if not hid or arm not in card.arms:
+            continue
+        born = _as_time(row.get("created_at"))
+        # Fail closed: a row whose birth time cannot be read may be from before the restart.
+        if since is not None and (born is None or born < since):
+            before.add(hid)
             continue
         arm_of[hid] = arm
         card.arms[arm].offered += 1
 
     best: dict[str, dict[str, Any]] = {}
     unmatched: set[str] = set()
+    old: set[str] = set()
     for row in prior_rows:
         hid = hypothesis_id_from_formed_from(row.get("formed_from"))
         if hid is None:
+            continue
+        if hid in before:
+            old.add(hid)
             continue
         if hid not in arm_of:
             unmatched.add(hid)
@@ -240,6 +268,7 @@ def score_hypotheses(
             best[hid] = row
 
     card.unmatched_priors = len(unmatched)
+    card.pre_restart_priors = len(old)
     for hid, row in best.items():
         score = card.arms[arm_of[hid]]
         score.adopted += 1
@@ -255,6 +284,19 @@ def score_hypotheses(
         elif status == _RETIRED:
             score.retired += 1
     return card
+
+
+def _as_time(value: Any) -> Optional[datetime]:
+    """A created_at as an aware datetime (a driver's datetime or an ISO string), else None."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+    if isinstance(value, str) and value.strip():
+        try:
+            t = datetime.fromisoformat(value.strip().replace("Z", "+00:00"))
+        except ValueError:
+            return None
+        return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
+    return None
 
 
 def _as_int(value: Any) -> int:

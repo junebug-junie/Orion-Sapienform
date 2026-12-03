@@ -529,8 +529,7 @@ When `SUBSTRATE_SIGNAL_HISTORY_ENABLED=true` (Patch 1; the flag was removed in P
    new table (same node_id, observed_at, value). Strain's direct event row is copied too.
 2. The new table is pruned with the PE table, at `SUBSTRATE_PE_HISTORY_RETENTION_HOURS`.
 3. The PE-table writes do not change. Nothing reads the new table yet, so Orion's behavior does
-   not change. Read-both helpers (`orion/substrate/signal_history.py`,
-   `store.fetch_signal_history_read_both` and friends) are ready for the reader switch.
+   not change. (Patch 1 also added read-both helpers; #3831 removed them.)
 
 The write fails open: without the migration it logs `substrate_signal_history_write_failed`.
 `scripts/backfill_signal_history_from_pe.py` copies the last 7 days of the five nodes from the
@@ -550,9 +549,10 @@ The cabinet, strain and street alarms are no longer prediction errors anywhere:
 2. **Readers.** Every history reader (this service's seed, attention-runtime, equilibrium,
    thought's self-readings, the Hub node-history dig tool) reads
    `orion.prediction.signal_history_sql.HISTORY_WITH_MOVED_SOURCE_SQL`: PE rows for every other
-   node, and a per-node read rule for the moved ones (`HISTORY_READ_MODE_BY_NODE_ID`; the alarms
-   are `read_both` until their old PE rows age out, around 2026-12-01; no DELETE). The strain
-   restart seed reads `fetch_signal_event_times_read_both` / `count_signal_history_read_both`.
+   node, and a per-node read rule for the moved ones (`HISTORY_READ_MODE_BY_NODE_ID`). The alarms
+   first read the signal table plus their old PE rows; once those aged out (0 rows, 2026-12-02),
+   #3831 made them `signal_only`: every alarm row, no scale filter (alarm rows are scale `v1`).
+   The strain restart seed reads `fetch_alarm_event_times` / `count_alarm_signal_history`.
 3. **Meaning.** The glossary files the three under `channel: alarm`; world-first attention and
    self-readings look each node up under its own channel, so all three still compete as triggers.
 4. **Fence.** `scripts/check_pe_alarm_readers.py` fails CI on any producer that writes

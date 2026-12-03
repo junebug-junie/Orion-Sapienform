@@ -109,11 +109,16 @@ class Lease:
 # Attention patch 3b's optional request fields: omitted from the wire when unset, so a pool built
 # before them (GpuLeaseRequestV1 is extra="forbid") keeps accepting every request that carries none.
 VALUE_FIELDS = ("want_id", "want_net", "want_family")
+# Every optional request field left off the wire when unset. `route` (#4265 round 3): a pool built before
+# it refuses a request that carries it ("invalid: ... route ... Extra inputs"), so gpu_lease retries once
+# without it (ROUTE_REFUSED_MARK) -- a gateway deployed before the pool keeps working.
+OPTIONAL_WIRE_FIELDS = VALUE_FIELDS + ("route",)
+ROUTE_REFUSED_MARK = "route"
 
 
 def request_payload(req: GpuLeaseRequestV1) -> dict[str, Any]:
     payload = req.model_dump(mode="json")
-    for k in VALUE_FIELDS:
+    for k in OPTIONAL_WIRE_FIELDS:
         if payload.get(k) is None:
             payload.pop(k, None)
     return payload
@@ -136,7 +141,7 @@ async def gpu_lease(
     bus: Any, *, work_class: str, holder: str, priority: str = "system", kind: str = "request",
     deadline_sec: float = 60.0, min_ctx_tokens: int = 0, turn_correlation_id: str | None = None,
     request_id: str | None = None, heartbeat_sec: float | None = None, retryable: bool = False,
-    hold: GpuLeaseRefV1 | None = None,
+    hold: GpuLeaseRefV1 | None = None, route: str | None = None,
 ) -> AsyncIterator[Lease]:
     """``hold`` set -> ``attach`` under that hold instead of ``acquire`` (stage 4): the pool makes a
     child request lease on the hold's role, which jumps that role's queue, so a call made under a
@@ -156,7 +161,8 @@ async def gpu_lease(
     else:
         req = GpuLeaseRequestV1(verb="acquire", request_id=request_id or uuid.uuid4().hex, holder=holder,
                                 work_class=work_class, priority=priority, kind=kind, min_ctx_tokens=min_ctx_tokens,
-                                deadline_at=deadline, turn_correlation_id=turn_correlation_id, retryable=retryable)
+                                deadline_at=deadline, turn_correlation_id=turn_correlation_id, retryable=retryable,
+                                route=route or None)
     # Shed backoff (orion/gpu_pool/shed_backoff.py): only a one-shot request can be refused with
     # "shed:<name>" (scheduler D3); holds, attach children and retryable leases wait in the pool
     # instead, so they are never gated here.
@@ -178,8 +184,19 @@ async def gpu_lease(
                     QUEUED_PROBE_CLEARS_SEC, lambda: SHED_BACKOFF.resolve(key, None, token=tok)))
     timers: list[asyncio.TimerHandle] = []
     try:
-        lease, req = await _acquire(bus, req, source=source, deadline=deadline, rpc_timeout=rpc_timeout,
-                                    retryable=retryable, on_queued=on_queued)
+        try:
+            lease, req = await _acquire(bus, req, source=source, deadline=deadline, rpc_timeout=rpc_timeout,
+                                        retryable=retryable, on_queued=on_queued)
+        except LeaseUnavailable as exc:
+            if not (req.route and _route_refused(exc.reason)):
+                raise
+            # A pool that predates the route field (consumer-first, #4265 round 3): ask again without it.
+            # The only thing lost is the judge's cap exemption on that old pool, which never had it.
+            logger.warning("gpu_pool_route_field_refused holder=%s route=%s (pool predates it; retrying without)",
+                           holder, req.route)
+            req = req.model_copy(update={"route": None})
+            lease, req = await _acquire(bus, req, source=source, deadline=deadline, rpc_timeout=rpc_timeout,
+                                        retryable=retryable, on_queued=on_queued)
     except LeaseUnavailable as exc:
         if shed_key is not None:
             SHED_BACKOFF.resolve(shed_key, exc.reason, token=token)
@@ -211,6 +228,14 @@ async def gpu_lease(
             outcome, detail = lease.release_outcome, lease.release_detail or detail
         await _quiet(lease_rpc(bus, GpuLeaseRequestV1(verb="release", lease_id=lease.lease_id,
                                                       outcome=outcome, detail=detail), source=source))
+
+
+def _route_refused(reason: str | None) -> bool:
+    """The pool refused the request's shape because of the route field (a pool built before it)."""
+    text = str(reason or "")
+    # pydantic prints the field name on its own line before "Extra inputs are not permitted"; the input
+    # dict (which also contains 'route') is printed for every error, so the mark alone is not enough.
+    return text.startswith("invalid:") and f"\n{ROUTE_REFUSED_MARK}\n" in text and "Extra inputs" in text
 
 
 async def _acquire(bus: Any, req: GpuLeaseRequestV1, *, source: str, deadline: datetime, rpc_timeout: float,

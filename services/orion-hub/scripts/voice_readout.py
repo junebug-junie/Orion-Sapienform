@@ -16,6 +16,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 from typing import Any, Mapping, Optional, Sequence
 
+from orion.personality.voice_habits import VOICE_SOURCE
 from orion.personality.voice_mirror import (
     READOUT_WINDOW_DAYS,
     ReplyRow,
@@ -32,7 +33,7 @@ logger = logging.getLogger("orion-hub.voice_readout")
 # measure_tone_dial_baseline.py, 2026-12-02). cockpit_turn_sighting is read only through its
 # primary key (correlation_id, seq).
 READOUT_SQL = """
-SELECT h.correlation_id, h.response, m.served_model
+SELECT h.correlation_id, h.response, m.served_model, h.source
 FROM chat_history_log h
 LEFT JOIN LATERAL (
   SELECT s.raw->>'fcc_served_model' AS served_model
@@ -113,6 +114,7 @@ async def read_voice_readout(
             correlation_id=str(r["correlation_id"] or ""),
             response=str(r["response"] or ""),
             served_model=r["served_model"],
+            source=r.get("source", VOICE_SOURCE),
         )
         for r in rows
     ]

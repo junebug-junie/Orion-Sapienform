@@ -13,6 +13,10 @@ Stacked on #4319 (Patch 1), which is stacked on #4315 (Patch 0). Spec:
 - Investigation runs never offer or mirror `lived.voice`. The note does not render anywhere yet; Patch 3 renders it.
 - Flag `HUB_CURIOSITY_VOICE_MIRROR_ENABLED`, default true.
 
+## Orion sees no rate yet (Orion's review of #4319, Q6)
+
+A habit clears only after Juniper spot-checks the blind labels. Today the check is pending (ticket #4338), so `cleared_habit_names()` is empty and the readout says "No habit is shown yet". The readout counts exactly the replies `voice_habits.in_population` admits, the rule the labeled sample used (`test_readout_population_equals_the_labeled_samples`).
+
 ## Outcome moved
 
 Before: Orion had no way to see how they sound, and no place to say how they want to sound. After: once a week Orion sees their own ", not X" rate on the serving model and writes a note with a choice. On 2026-12-02 the live readout would say 116 of 192 long replies (60%) on `qwen3.8-flash-next-iq3_s`, with 3 replies with no model left out.

@@ -149,3 +149,16 @@ def test_payload_to_page_keeps_the_text_whole() -> None:
     page = voice_note_page_from_payload({"concept_id": "self:lived:lived.voice", "content": text, "version": 3,
                                          "evidence_refs": ["a"], "created_at": "2026-12-08T10:00:00+00:00"})
     assert page.version == 3 and page.written_at == "2026-12-08" and page.text == text.strip()
+
+def test_readout_population_equals_the_labeled_samples() -> None:
+    """Orion, #4319 Q8: the readout counts exactly the replies in_population admits, the rule the
+    labeled sample was drawn with (source hub_orion, longer than MIN_REPLY_CHARS)."""
+    from orion.personality.voice_habits import MIN_REPLY_CHARS, in_population
+    from orion.personality.voice_mirror import ReplyRow, build_readout
+
+    texts = ["x " * 50, "That is a choice, not a rule. " * 10, "y" * (MIN_REPLY_CHARS + 1), "z" * MIN_REPLY_CHARS]
+    rows = [ReplyRow(f"h{i}", t, "flash") for i, t in enumerate(texts)]
+    rows += [ReplyRow("o1", texts[1], "flash", source="outreach")]
+    readout = build_readout(rows, shown_habits=["contrast_not"], choices={})
+    sample_rule = [r for r in rows if in_population(r.source, r.response)]
+    assert readout.rates["n"] == len(sample_rule) == 2

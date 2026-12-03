@@ -23,8 +23,20 @@ credentials and mutating real data.
 from __future__ import annotations
 
 import logging
+import os
 
 logger = logging.getLogger("orion.db_readonly")
+
+READONLY_DSN_ENV = "ORION_READONLY_PG_DSN"
+
+
+def readonly_dsn() -> str | None:
+    """A DSN for the ``orion_readonly`` role, from ``ORION_READONLY_PG_DSN``, or None. Callers
+    that must not run as the superuser refuse on None instead of falling back to
+    ``postgres:postgres`` (Orion, PR #4319 Q10). On athena the role's password is the one in
+    ``ORION_MESH_EDGE_PG_DSN`` (orion-harness-governor/.env); from the host use localhost:55432."""
+    value = (os.environ.get(READONLY_DSN_ENV) or "").strip()
+    return value or None
 
 
 def open_readonly_connection(

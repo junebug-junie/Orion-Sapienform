@@ -18,7 +18,13 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Mapping, Optional, Sequence
 
-from orion.personality.voice_habits import HABIT_NAMES, HABITS_BY_NAME, MIN_REPLY_CHARS, voice_rates
+from orion.personality.voice_habits import (
+    HABIT_NAMES,
+    HABITS_BY_NAME,
+    VOICE_SOURCE,
+    in_population,
+    voice_rates,
+)
 
 CHOICE_VALUES: tuple[str, ...] = ("keep", "ease", "stop", "no_choice")
 NO_CHOICE = "no_choice"
@@ -137,6 +143,7 @@ class ReplyRow:
     correlation_id: str
     response: str
     served_model: Optional[str]
+    source: Optional[str] = VOICE_SOURCE
 
 
 def dedupe_replies(rows: Iterable[ReplyRow]) -> list[ReplyRow]:
@@ -199,7 +206,6 @@ def build_readout(
     shown_habits: Sequence[str],
     choices: Mapping[str, str],
     window_days: int = READOUT_WINDOW_DAYS,
-    min_chars: int = MIN_REPLY_CHARS,
 ) -> VoiceReadout:
     """Rates over the window's long replies served by the current model. Rows newest first.
     Replies from other models, ``<synthetic>``, and with no model are counted, never pooled in."""
@@ -209,6 +215,8 @@ def build_readout(
     on_model: list[str] = []
     all_on_model = 0
     for row in rows:
+        if (row.source or "") != VOICE_SOURCE:
+            continue  # not a Hub reply: outside the population entirely
         served = (row.served_model or "").strip()
         if not served:
             left_out["no_model"] += 1
@@ -222,7 +230,7 @@ def build_readout(
         if not (row.response or "").strip():
             continue
         all_on_model += 1
-        if len(row.response) > min_chars:
+        if in_population(row.source, row.response):  # the one rule the labeled sample used
             on_model.append(row.response)
     shown = tuple(h for h in HABIT_NAMES if h in set(shown_habits))
     rates = voice_rates(on_model, habit_names=shown).as_dict() if shown else None

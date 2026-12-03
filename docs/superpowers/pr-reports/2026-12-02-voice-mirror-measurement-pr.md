@@ -63,7 +63,7 @@ No service, contract, bus, schema, or env change. Pure module, two read-only scr
 
 - Sample: 60 replies, rule and seed 4096 in the committed record, sample SHA-256 `f40ba1512ef4bbd02bee7147478a6b67f95a7e58905412aaac5d6e668696985f`.
 - A separate agent session labeled them from the plain-word definition only. It ran only the `show` command and never saw the detector or its output. Labels froze at 22:57:03Z; the first detector run was 22:57:03.29Z (after).
-- Juniper's spot check of the 10 least certain labels: private file on athena, `~/.orion/evals/voice_mirror/spot_check_f40ba1512ef4bbd0.md`. Status: pending. Her verdict is recorded with `check_voice_habit_labels.py spot-check <hash> --agree-all` or `--disagree 3,7`, then `check` re-scores. A pending spot check does not block clearing.
+- Juniper's spot check of the 10 least certain labels: private file on athena, `~/.orion/evals/voice_mirror/spot_check_f40ba1512ef4bbd0.md`. Status: pending. Her verdict is recorded with `check_voice_habit_labels.py spot-check <hash> --agree-all`, `--disagree 3,7`, or `--reject-definition contrast_not --reason ...`, then `check` re-scores. Since Orion's review, a pending spot check blocks clearing: Orion sees no rate until she checks (ticket #4338).
 
 ## Tests run
 
@@ -120,8 +120,21 @@ No restart required.
 - Severity: low
 - Concern: the freeze-before-detector order is enforced only inside this script.
 - Mitigation: stated in the docstring; the seed is committed, so a re-sample is visible.
-- Issues opened: none. Issues closed: none.
+- Issues opened: #4338 (spot check, needs Juniper), #4339 (one-word heads), #4340 (commit the label file?, needs Juniper). Issues closed: none.
 
 ## PR link
 
 This PR.
+
+## Orion review round 1 (2026-12-03)
+
+1. Orion reproduced the weekly table exactly. No change.
+2. Neither of the 2 false positives is the "No, not yet." shape; both are "X — not Y, but Z", labeled no at 0.55 certainty. The definition and detector still disagree on one-word heads. A shape fix also drops real contrasts ("Recent, not present.", a labeled yes), so the detector stays. Bound: 5 of 350 long replies (1.4%) say yes only through one-word heads. Ticket #4339 aligns the definition in the next round.
+3. `spot-check --reject-definition HABIT --reason ...` records that the definition misdescribes the habit; the habit cannot clear until a new definition and round.
+4. `freeze --labeler-finished-at` is required and kept apart from the freeze time; `check` refuses a labeler that finished after the first detector run. For this round the labeler's own last write was 22:56:32.9Z, 30 s before the first detector run.
+5. `attest-labeler` reads the labeler's transcript: 4 `show` calls, 3 reads of its own output, 1 labels write, nothing else (`blind: true`, transcript sha256 in the record).
+6. A pending spot check now blocks clearing (`labels.spot_check_status`); today Orion sees no rate. Ticket #4338 asks Juniper.
+7. The label file stays private (the build instruction); its sha256 is in the record. Ticket #4340 asks Juniper whether it may be committed.
+8. `voice_habits.in_population` is the one population rule; the label script and the weekly table use it, and the Patch 2 readout uses it too.
+9. The feedback join now keeps the newest copy. Main's code and this branch on the same 1,016 live rows give identical weekly and feedback sections; no chat correlation_id repeats in 60 days.
+10. The spec marks the 8% / 4% / 8% and the agreeing/retelling figures as not reproducible. Both scripts take `ORION_READONLY_PG_DSN` (role `orion_readonly`) and refuse without it; no superuser fallback. The label script runs by hand once per round, never on a schedule.

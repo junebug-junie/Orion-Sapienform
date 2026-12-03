@@ -16,7 +16,7 @@ command that finishes them. An ABORT that left services unfinished is reported
 too: its own stderr may have gone to a terminal that no longer exists (SIGHUP).
 
 It also reports a post-run step that failed, or skipped, the same way on its last STUCK_RUNS lines (Orion's review of
-#4236, question 4; round 2, questions 1-2). Such steps (READONLY_VIEW, SANDBOX_SYNC, CONSULT_EXPORT) never fail the
+#4236, question 4; round 2, questions 1-2). Such steps (READONLY_VIEW, SANDBOX_SYNC, CONSULT_EXPORT, BLIND_GATE) never fail the
 run by design, so one log line each run would become wallpaper. A skip counts too, so a step that silently stops
 running is reported; only the deliberate skips in EXPECTED_SKIPS do not count. The report stops by itself once the
 step logs anything else.
@@ -42,7 +42,7 @@ RUN = re.compile(r"^RUN base=\S* services=(?P<services>.*?)recreate=(?P<recreate
 CLOSED = re.compile(r"^DIED run=(?P<run>\S+)")
 # Post-run steps that log one "<STEP> ok|applied|failed|skipped ..." line per deploy run and never fail it.
 # SANDBOX_SYNC's detached retry appends "SANDBOX_SYNC retry <verdict> ..." later; it counts as that step's next line.
-STEP = re.compile(r"^(?P<step>READONLY_VIEW|SANDBOX_SYNC|CONSULT_EXPORT) (?:retry )?(?P<verdict>\S+)"
+STEP = re.compile(r"^(?P<step>READONLY_VIEW|SANDBOX_SYNC|CONSULT_EXPORT|BLIND_GATE) (?:retry )?(?P<verdict>\S+)"
                   r"(?: reason=(?P<reason>\S+))?")
 STUCK_RUNS = 2
 STUCK_VERDICTS = ("failed", "skipped")

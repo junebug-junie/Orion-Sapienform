@@ -218,16 +218,16 @@ def test_the_shared_builder_carries_the_scale_predicate_for_cameras():
 
 
 def test_mutation_builder_without_the_scale_predicate_is_caught(monkeypatch):
-    """Mutation: drop the predicate from the signal_only branch (or put a camera in a read-both
-    union) and the fence must fail."""
+    """Mutation: drop the predicate from the cameras' branch (or put a camera in the alarms'
+    unscaled branch) and the fence must fail."""
     from orion.prediction import signal_history_sql as m
 
     cameras = gate.camera_node_ids()
     stripped = m.history_with_moved_source_sql().replace(f" AND {m.SCALE_PREDICATE_SQL}", "")
     assert gate.builder_scale_problems(stripped, cameras)
-    read_both_cams = m.history_with_moved_source_sql({**m.HISTORY_READ_MODE_BY_NODE_ID,
-                                                      **{c: m.READ_BOTH for c in cameras}})
-    assert gate.builder_scale_problems(read_both_cams, cameras)
+    camera_in_alarm_branch = m.history_with_moved_source_sql().replace(
+        "'node:substrate.cabinet'", "'node:substrate.perception'")
+    assert gate.builder_scale_problems(camera_in_alarm_branch, cameras)
     monkeypatch.setattr(m, "history_with_moved_source_sql", lambda read_modes=None: stripped)
     assert gate.unscaled_camera_sql_problems(REPO)
 

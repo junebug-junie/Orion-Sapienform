@@ -228,21 +228,27 @@ def test_metacog_episode_ref_for_an_alarm_names_the_signal_table() -> None:
 # --- the shared history SQL ---------------------------------------------------------------------
 
 
-def test_history_source_sql_keeps_other_nodes_and_unions_moved_ids() -> None:
+def _branches(sql: str) -> list[str]:
+    return sql.split("UNION ALL")
+
+
+def test_history_source_sql_keeps_other_nodes_and_reads_moved_ids_signal_only() -> None:
     sql = sh.HISTORY_WITH_MOVED_SOURCE_SQL
     assert "node_id <> ALL(ARRAY[" in sql          # PE side: every node except the moved ids
-    assert "DISTINCT ON (node_id, observed_at)" in sql
-    assert sql.index("0 AS pref") < sql.index("1 AS pref")  # the signal table wins a tie
     assert ":" not in sql.replace("::text[]", "").replace("node:substrate", "")  # no bind params
+    # #3831: no read-both union left: the PE table appears once, in the other-nodes branch only.
+    assert sql.count("substrate_node_prediction_error_history") == 1
+    assert "DISTINCT ON" not in sql and "pref" not in sql
+    pe_branch, alarm_branch, camera_branch = _branches(sql)
+    assert "substrate_node_prediction_error_history" in pe_branch
     for nid in ALARMS:
-        assert f"'{nid}'" in sql
-    # Patch 3: the cameras are read signal_only, current scale only (never in the read-both union).
-    both_part = sql.split("read_both_rows")[0].split("FROM (")[1]
+        assert f"'{nid}'" in alarm_branch and nid not in camera_branch
+    # The alarms' rows are all scale 'v1': their branch carries no scale predicate (#3831 trap).
+    assert "substrate_node_signal_history" in alarm_branch and "scale" not in alarm_branch
+    # Patch 3: the cameras are read current scale only.
     for nid in CAMERAS:
-        assert nid not in both_part
-    signal_only_part = sql.split("read_both_rows")[1]
-    assert all(nid in signal_only_part for nid in CAMERAS)
-    assert "scale IN ('v2', 'v2_partial')" in signal_only_part
+        assert f"'{nid}'" in camera_branch and nid not in alarm_branch
+    assert "scale IN ('v2', 'v2_partial')" in camera_branch
 
 
 def test_history_source_sql_compiles_with_only_the_callers_bind_parameter() -> None:
@@ -256,23 +262,82 @@ def test_history_source_sql_compiles_with_only_the_callers_bind_parameter() -> N
 
 def test_history_source_sql_refuses_unsafe_literals_and_unknown_modes() -> None:
     with pytest.raises(ValueError):
-        sh.history_with_moved_source_sql({"node:x'; drop table t; --": sh.READ_BOTH})
+        sh.history_with_moved_source_sql({"node:x'; drop table t; --": sh.SIGNAL_ONLY})
     with pytest.raises(ValueError):
         sh.history_with_moved_source_sql({"node:substrate.cabinet": "both_please"})
+    # A moved node that is neither an alarm nor a camera never gets the unscaled alarm branch.
+    with pytest.raises(ValueError, match="neither an alarm nor a camera"):
+        sh.history_with_moved_source_sql({"node:substrate.new_signal": sh.SIGNAL_ONLY})
 
 
-def test_read_rule_is_per_node_and_cameras_are_never_read_both() -> None:
-    """Design rev 3 (PR #3827): Patch 3 flips the cameras to signal_only (new-scale rows only);
-    their old- and new-scale rows must never share a window, so no camera is in a read-both union."""
-    assert sh.HISTORY_READ_MODE_BY_NODE_ID == {
-        **{nid: sh.READ_BOTH for nid in ALARMS}, **{nid: sh.SIGNAL_ONLY for nid in CAMERAS}
-    }
-    for nid in CAMERAS:
+def test_a_moved_node_of_unknown_kind_fails_loud_and_names_itself() -> None:
+    """Intended failure mode (#4187): the shared history SQL is built at import, so a constants
+    mistake (a new moved node that is neither an alarm nor a camera) raises when attention-runtime,
+    equilibrium, thought or hub import it and the container restart-loops. Loud at boot, never a
+    silent wrong-scale read. The error must name the node so the crash log says what to fix."""
+    from orion.prediction import signal_history_sql
+
+    bad = "node:substrate.new_signal"
+    modes = {**signal_history_sql.HISTORY_READ_MODE_BY_NODE_ID, bad: sh.SIGNAL_ONLY}
+    with pytest.raises(ValueError) as exc:
+        signal_history_sql.history_with_moved_source_sql(modes)
+    assert bad in str(exc.value)
+    for good in [*ALARMS, *CAMERAS]:
+        assert good not in str(exc.value)
+    # The constant every reader imports is the import-time build of the live map.
+    assert signal_history_sql.HISTORY_WITH_MOVED_SOURCE_SQL == signal_history_sql.history_with_moved_source_sql()
+
+def test_every_moved_node_is_signal_only_and_the_two_table_rule_is_gone() -> None:
+    """#3831: the alarms' old PE rows aged out (0 rows live 2026-12-02), so all five moved nodes
+    are signal_only and the read-both rule no longer exists."""
+    assert sh.HISTORY_READ_MODE_BY_NODE_ID == {nid: sh.SIGNAL_ONLY for nid in [*ALARMS, *CAMERAS]}
+    from orion.prediction import signal_history_sql
+
+    assert signal_history_sql.READ_MODES == {sh.SIGNAL_ONLY}
+    for nid in [*ALARMS, *CAMERAS]:
         assert sh.history_read_mode(nid) == sh.SIGNAL_ONLY
-    sql = sh.history_with_moved_source_sql(
-        {"node:substrate.cabinet": sh.READ_BOTH, "node:substrate.perception": sh.SIGNAL_ONLY}
-    )
-    both_part, signal_only_part = sql.split("read_both_rows")
-    assert "node:substrate.perception" not in both_part.split("WHERE node_id <> ALL")[1].split("\n", 1)[1]
-    assert "pref" not in signal_only_part and "substrate_node_prediction_error_history" not in signal_only_part
-    assert "node:substrate.perception" in signal_only_part
+    # No two-table rule, SQL constant or merge helper is left (kill means kill).
+    assert [n for n in dir(sh) if "both" in n.lower() or n == "merge_signal_rows"] == []
+
+
+def _sqlite_history(rows_signal, rows_pe, sql: str):
+    """Run the shared history source on sqlite: the Postgres-only array literals are rewritten to
+    IN lists, everything else (branches, scale predicate) runs as written."""
+    import re
+    import sqlite3
+
+    def _in(m):
+        return ("NOT IN (" if m.group(1) == "<> ALL" else "IN (") + m.group(2) + ")"
+
+    lite = re.sub(r"(= ANY|<> ALL)\(ARRAY\[([^\]]*)\]::text\[\]\)", _in, sql)
+    assert "ARRAY[" not in lite
+    db = sqlite3.connect(":memory:")
+    db.execute("CREATE TABLE substrate_node_signal_history (node_id text, observed_at text, value real, "
+               "kind text, scale text)")
+    db.execute("CREATE TABLE substrate_node_prediction_error_history (node_id text, observed_at text, value real)")
+    db.executemany("INSERT INTO substrate_node_signal_history VALUES (?, ?, ?, ?, ?)", rows_signal)
+    db.executemany("INSERT INTO substrate_node_prediction_error_history VALUES (?, ?, ?)", rows_pe)
+    return sorted(db.execute(f"SELECT node_id, observed_at, value FROM {lite}").fetchall())
+
+
+def test_alarm_v1_rows_are_read_and_camera_v1_rows_are_not() -> None:
+    """The #3831 trap: alarm rows are scale 'v1' (a 4-tuple is written as v1). A flip that reused
+    the cameras' scale predicate would read zero alarm rows. Executed, not string-matched."""
+    t = "2026-12-02T05:00:00"
+    signal = [
+        *[(nid, t, 1.0, "alarm", "v1") for nid in ALARMS],
+        ("node:substrate.perception", t, 0.4, "scene_change", "v1"),          # old clipped z: hidden
+        ("node:substrate.perception_walkway", t, 2.5, "scene_change", "v2"),  # current scale: read
+        ("node:substrate.perception", "2026-12-02T05:01:00", 1.5, "scene_change", "v2_partial"),
+    ]
+    pe = [
+        ("node:prediction.body", t, 0.3),
+        ("node:substrate.cabinet", "2026-11-20T00:00:00", 0.9),  # a stale alarm PE row: never read
+    ]
+    got = _sqlite_history(signal, pe, sh.HISTORY_WITH_MOVED_SOURCE_SQL)
+    assert got == sorted([
+        *[(nid, t, 1.0) for nid in ALARMS],
+        ("node:prediction.body", t, 0.3),
+        ("node:substrate.perception", "2026-12-02T05:01:00", 1.5),
+        ("node:substrate.perception_walkway", t, 2.5),
+    ])

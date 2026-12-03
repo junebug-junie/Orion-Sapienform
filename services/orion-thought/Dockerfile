@@ -17,6 +17,9 @@ COPY config/reverie ./config/reverie
 # Self-readings (app/self_readings_cue.py) read which body signals may reach a prompt, and their
 # value_kind, from the semantic layer's glossary.
 COPY config/field ./config/field
+# Act-open helper (orion/grammar/output_used_families.py): thought.painting bets output_used only when this file
+# is in the image; without it the painting act silently opens artifact_produced.
+COPY config/grammar/output_used_families.yaml ./config/grammar/output_used_families.yaml
 
 EXPOSE 7155
 

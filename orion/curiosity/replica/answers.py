@@ -48,6 +48,7 @@ from typing import Iterable, Literal, Optional, Sequence
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.grammar.acts import build_act, stable_act_id
+from orion.grammar.output_used_families import act_signal_for
 from orion.schemas.curiosity_replica import (
     ANSWER_ACTOR,
     REPLICA_ACTOR,
@@ -179,8 +180,8 @@ def draw_answer_arm(prime_act_id: str, stance: str, *, refusal_fraction: float, 
 def answer_act(target: TargetV1, *, arm: Arm) -> ActV1:
     """Keyed on Prime's act: one answer per Prime act, whatever the stance."""
     return build_act(
-        actor=ANSWER_ACTOR, verb="ask", key=f"answer:{target.prime_act_id}", signal_id="artifact_produced",
-        horizon_sec=ANSWER_HORIZON_SEC, basis=ANSWER_BASIS,
+        actor=ANSWER_ACTOR, verb="ask", key=f"answer:{target.prime_act_id}",
+        **act_signal_for("ask", ANSWER_ACTOR, horizon_sec=ANSWER_HORIZON_SEC, basis=ANSWER_BASIS),
         object_ref=(f"curiosity_focus:{target.target_id}" if target.kind == "focus"
                     else f"prime_signal:{target.target_id}"),
         test_before=f"holdback:{arm}", parent_act_id=target.prime_act_id,
@@ -190,8 +191,8 @@ def answer_act(target: TargetV1, *, arm: Arm) -> ActV1:
 def reply_act(thought_id: str, *, horizon_sec: float) -> ActV1:
     """The thought behind a reply (verb infer), like a plan's thought act."""
     return build_act(
-        actor=REPLICA_ACTOR, verb="infer", key=thought_id, signal_id="artifact_produced",
-        horizon_sec=float(horizon_sec) + REPLY_MARGIN_SEC, basis=REPLY_BASIS,
+        actor=REPLICA_ACTOR, verb="infer", key=thought_id,
+        **act_signal_for("infer", REPLICA_ACTOR, horizon_sec=float(horizon_sec) + REPLY_MARGIN_SEC, basis=REPLY_BASIS),
         object_ref=f"{REPLY_REF_PREFIX}{thought_id}",
     )
 

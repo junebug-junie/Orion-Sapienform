@@ -99,6 +99,11 @@ DRAIN_MAX_SEC = 3600.0
 # before a PR's wait began counts nothing), bounded in count.
 DURABLE_OUTAGES_KEEP_SEC = 7 * 86400.0
 DURABLE_OUTAGES_KEEP = 200
+# Short outages add up: DURABLE_FLAP_COUNT or more ended in the last DURABLE_FLAP_WINDOW_SEC log
+# session_roundup_durable_flapping (once a bucket). session_roundup_durable_down needs 30 continuous minutes, so it
+# never fired for 2026-12-02's 31 outages of 0-5 min (Orion, PR #4134 r3 Q2).
+DURABLE_FLAP_WINDOW_SEC = 3600.0
+DURABLE_FLAP_COUNT = 3
 # Only these end the drain. A run that holds no seat right now (waiting_resource, paused, retrying) is still drained
 # until a cancel lands: a run whose cancel failed can be granted a seat later (Orion, PR #4205 r1 Q1). durable-runs
 # reports "cancelled" as soon as it accepts a cancel (it sets the run's control and releases its hold in the same
@@ -407,7 +412,8 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
     """A failed round: its session turns are unread again, and each thread gets a Hub line that says so.
 
     ``strike`` (the round's own failure): the thread counts one failure; under the cap it is ``held``
-    again, at the cap it stays ``failed``. Not a strike (the body never ran it, ``core.is_body_refusal``):
+    again, at the cap it stays ``failed``. Not a strike (the body never ran it, ``core.is_body_refusal``; or durable-runs
+    dropped it, ``core.is_outage_failure``):
     ``held`` again, count unchanged. A thread whose previous round was ALSO a body refusal (its
     ``status_reason`` is one; a message or an answer clears it) gets no second Hub line: a hot week
     retries quietly instead of filling every chat window. ``text_for`` writes a strike's line,
@@ -441,7 +447,7 @@ async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[
                 thread = _thread(rec)
                 prior = thread.pop("prior_reason", None)
                 struck = bool(thread.pop("strike", 1))
-                if not struck and core.is_body_refusal(prior or "") and not meta_extra:
+                if not struck and core.is_quiet_retry(prior or "") and not meta_extra:
                     continue
                 turn = await conn.fetchrow(
                     "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, roundup_id, meta, created_at) "
@@ -811,6 +817,13 @@ class SessionRoundupLoop:
         # (at most DURABLE_OUTAGES_KEEP): the draft gate extends its no-answer wait by every one (pr_draft_gate;
         # Orion, PR #4205 r1 Q4). Hub memory only: a Hub restart forgets them (issue filed for a durable record).
         self._durable_outages: List[Tuple[datetime, datetime]] = []
+        self._durable_flap_warned: Optional[datetime] = None
+        # durable-runs' boot id as last read from its /health: a changed id on a durable_back line means the outage
+        # was a restart, and Hub's log keeps that after durable-runs' own container (and log) is gone (Orion, PR #4268 r3 Q2).
+        self._durable_boot_id: Optional[str] = None
+        # When durable-runs last answered: a process that started after it is a restart, even one that crashed and
+        # started again before Hub's first failed call (its startup sweep can take minutes).
+        self._durable_last_ok: Optional[datetime] = None
         self.tz_name = tz_name
         self._clock = clock
         self._lock = asyncio.Lock()
@@ -1008,7 +1021,7 @@ class SessionRoundupLoop:
                 return self._give_up_drain(roundup_id, "unreadable")
             self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": f"draining:durable_runs:{type(exc).__name__}"}
-        self._durable_seen(True)
+        await self._durable_up()
         status = str((run or {}).get("status") or "")
         if run is not None and status in _FINAL_RUN_STATUSES:
             self._draining.pop(roundup_id, None)
@@ -1074,6 +1087,7 @@ class SessionRoundupLoop:
             return self._tick_result(results, in_flight, skip)
         due = sorted(fresh, key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
         slot = 1
+        taken = 0
         # Up to max_concurrent rounds at once, each with the oldest threads that fit its prompt. A thread in a
         # round is ``reading``, so it is never selected for a second round while the first is in flight.
         while due and len(in_flight) < self.max_concurrent:
@@ -1089,6 +1103,7 @@ class SessionRoundupLoop:
                 results.append({"skipped": "nothing_fits", "due": len(due)})
                 break
             chosen = set(selection.thread_ids)
+            taken += len(chosen)
             await mark_round(pool, roundup_id, selection.thread_ids,
                              [t["turn_id"] for c in due if c[0]["thread_id"] in chosen for t in c[1]])
             due = [c for c in due if c[0]["thread_id"] not in chosen]
@@ -1104,9 +1119,16 @@ class SessionRoundupLoop:
         due_ids = {c[0]["thread_id"]: c[0].get("pr_number") for c in fresh}
         left = [t for t in await threads_with_status(pool, core.STATUS_HELD) if t["thread_id"] in due_ids]
         if left:
-            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s",
+            # Arrivals vs taken (Orion, PR #4134 r3 Q5): due = threads due this tick, taken = put in a round, and how
+            # long the oldest left one has waited. Every round starts with the oldest due thread (core.select_for_prompt),
+            # so a thread is passed over only by threads that waited longer, plus younger ones that fit in a round's
+            # leftover room; oldest_wait_min shows when that bound is long because the queue is long.
+            left_ids = {t["thread_id"] for t in left}
+            waits = [(now - c[1][0]["created_at"]).total_seconds() / 60 for c in fresh if c[0]["thread_id"] in left_ids]
+            logger.info("session_roundup_left_held threads=%s prs=%s in_flight=%s due=%s taken=%s oldest_wait_min=%.0f",
                         ",".join(t["thread_id"] for t in left),
-                        ",".join(str(t["pr_number"]) for t in left if t.get("pr_number")) or "-", len(in_flight))
+                        ",".join(str(t["pr_number"]) for t in left if t.get("pr_number")) or "-", len(in_flight),
+                        len(fresh), taken, max(waits) if waits else 0.0)
         out = self._tick_result(results, in_flight, {} if results else {"skipped": "nothing_started"})
         out["left_held"] = [t["thread_id"] for t in left]
         return out
@@ -1127,7 +1149,7 @@ class SessionRoundupLoop:
                     logger.warning("session_roundup_id_check_failed roundup=%s err=%s", roundup_id, type(exc).__name__)
                     self._durable_seen(False, err=exc)
                     return None
-                self._durable_seen(True)
+                await self._durable_up()
                 if existing is None:
                     return roundup_id, slot
             slot += 1
@@ -1472,7 +1494,7 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001 -- unreachable: ask again next tick
             self._durable_seen(False, err=exc)
             return {"waiting": roundup_id, "for": f"durable_runs:{type(exc).__name__}"}
-        self._durable_seen(True)
+        await self._durable_up()
         if run is None:
             if resubmit:   # marked but never submitted (a restart in between): submit it now
                 return await self._submit(pool, roundup_id)
@@ -1537,7 +1559,45 @@ class SessionRoundupLoop:
             return False
         return run is not None and str(run.get("status") or "") in _FINAL_RUN_STATUSES
 
-    def _durable_seen(self, up: bool, err: Optional[BaseException] = None) -> None:
+    async def _durable_up(self) -> None:
+        """durable-runs answered. When that ends an outage, log its boot (session_roundup_durable_boot): restarted=yes
+        when it booted during the outage or its boot id changed, so each durable_back line can be matched to a restart
+        or not after the fact (Orion, PR #4268 r3 Q2). Never fails the tick."""
+        last_ok = self._durable_last_ok
+        down_since = self._durable_seen(True)
+        self._durable_last_ok = self._clock()
+        if down_since is None or not hasattr(self._durable, "boot"):
+            return
+        try:
+            boot = await self._durable.boot() or {}
+        except Exception as exc:  # noqa: BLE001 -- a log line only
+            logger.info("session_roundup_durable_boot unknown err=%s", type(exc).__name__)
+            return
+        boot_id, started_raw = str(boot.get("boot_id") or ""), str(boot.get("started_at") or "")
+        try:
+            started = datetime.fromisoformat(started_raw.replace("Z", "+00:00")) if started_raw else None
+        except ValueError:
+            started = None
+        if started is not None and started.tzinfo is None:
+            started = None
+        # Compared with the last answer BEFORE the outage, not its first failed call: a process that crashed and
+        # started again before Hub noticed is still a restart. No last answer (Hub started during the outage) and no
+        # earlier boot id to compare: unknown, never a guess.
+        if started is not None and last_ok is not None and started > last_ok:
+            restarted = "yes"
+        elif boot_id and self._durable_boot_id and boot_id != self._durable_boot_id:
+            restarted = "yes"
+        elif started is not None and last_ok is not None:
+            restarted = "no"
+        else:
+            restarted = "unknown"
+        logger.info("session_roundup_durable_boot boot_id=%s started_at=%s last_ok=%s down_since=%s restarted=%s",
+                    boot_id or "-", started_raw or "-", last_ok.isoformat() if last_ok else "-",
+                    down_since.isoformat(), restarted)
+        if boot_id:
+            self._durable_boot_id = boot_id
+
+    def _durable_seen(self, up: bool, err: Optional[BaseException] = None) -> Optional[datetime]:
         """Track a durable-runs outage. While it lasts no round starts and none advances, so it is logged once
         per bucket after DURABLE_DOWN_WARN_SEC and shown in status() (durable_down_since). The call that first
         failed is logged with its error (session_roundup_durable_unreachable), so a short outage has a cause on
@@ -1552,8 +1612,16 @@ class SessionRoundupLoop:
                             (now - self._durable_down_since).total_seconds() / 60)
                 self._durable_outages = [o for o in self._durable_outages + [(self._durable_down_since, now)]
                                          if (now - o[1]).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC][-DURABLE_OUTAGES_KEEP:]
+                count, down_sec = self._durable_flaps(now)
+                bucket = core.bucket_start(now, self.interval_sec)
+                if count >= DURABLE_FLAP_COUNT and self._durable_flap_warned != bucket:
+                    self._durable_flap_warned = bucket
+                    logger.warning("session_roundup_durable_flapping outages_1h=%d down_min_1h=%.0f: durable-runs keeps "
+                                   "dropping out; each outage delays applying finished rounds and starting new ones",
+                                   count, down_sec / 60)
+            ended = self._durable_down_since
             self._durable_down_since, self._durable_down_warned = None, None
-            return
+            return ended
         if self._durable_down_since is None:
             self._durable_down_since = now
         down_sec = (now - self._durable_down_since).total_seconds()
@@ -1562,6 +1630,11 @@ class SessionRoundupLoop:
             self._durable_down_warned = bucket
             logger.warning("session_roundup_durable_down since=%s minutes=%.0f: no PR review round starts or "
                            "advances until durable-runs answers", self._durable_down_since.isoformat(), down_sec / 60)
+
+    def _durable_flaps(self, now: datetime) -> Tuple[int, float]:
+        """Outages that ended in the last DURABLE_FLAP_WINDOW_SEC: how many, and their summed seconds down."""
+        recent = [(s, b) for s, b in self._durable_outages if (now - b).total_seconds() <= DURABLE_FLAP_WINDOW_SEC]
+        return len(recent), sum((b - s).total_seconds() for s, b in recent)
 
     def _overdue_sec(self, roundup_id: str) -> Optional[float]:
         """Seconds past the round's deadline plus grace (negative: not yet). None: id not a bucket."""
@@ -1718,8 +1791,13 @@ class SessionRoundupLoop:
 
     async def _fail(self, pool, roundup_id: str, reason: str, *, carry_run_id: Optional[str] = None) -> Dict[str, Any]:
         next_at = core.next_roundup_at(self._clock(), self.interval_sec)
-        strike = not core.is_body_refusal(reason)
-        refusal_text_for = lambda n: core.body_refusal_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
+        strike = not core.is_quiet_retry(reason)
+        if core.is_outage_failure(reason):
+            # durable-runs dropped the run (cancelled, abandoned, hold lost): its outage, not the thread's
+            # (Orion, PR #4268 r3 Q5).
+            refusal_text_for = lambda n: core.outage_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
+        else:
+            refusal_text_for = lambda n: core.body_refusal_text(reason=reason, next_at=next_at, tz_name=self.tz_name)  # noqa: E731
         if carry_run_id:
             # Out of time, not the thread's fault: no strike (a strike count would end the thread after 3 and leave
             # the message unanswered). The Hub line points the next round at this run; core.recon alerts if the
@@ -1783,6 +1861,7 @@ class SessionRoundupLoop:
 
     def status(self) -> Dict[str, Any]:
         now = self._clock()
+        flaps = self._durable_flaps(now)
         return {"enabled": self.enabled, "interval_sec": self.interval_sec, "pr_comments": self.pr_comments,
                 "prompt_max_chars": self.prompt_max_chars, "budget_chars": self.budget_chars,
                 "max_concurrent": self.max_concurrent,
@@ -1792,6 +1871,8 @@ class SessionRoundupLoop:
                                         if self._durable_outages else None),
                 "durable_outages": [{"since": s.isoformat(), "back": b.isoformat()} for s, b in self._durable_outages
                                     if (now - b).total_seconds() <= DURABLE_OUTAGES_KEEP_SEC],
+                "durable_outages_1h": flaps[0],
+                "durable_down_min_1h": round(flaps[1] / 60, 1),
                 "next_roundup_at": core.next_roundup_at(now, self.interval_sec).isoformat(), "last_tick": self.last_tick,
                 "backfill": self._backfill.status() if self._backfill is not None else {"enabled": False},
                 "work_minutes": self.work_minutes(), "recon": self.last_recon}

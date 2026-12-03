@@ -41,6 +41,14 @@ def _bash(command: str, cwd: str | None = None) -> dict:
     "gh repo edit --description x",
     "gh project item-create 1 --title x",
     "gh release upload v1 notes.md",
+    # PR #4268 r1 Q1: a read on the line before must not hide the write (the verb never crosses a newline)
+    "gh status\ngh pr merge 5",
+    "gh auth\ngh pr comment 1 --body x",
+    "gh --version\ngh pr merge 5",
+    # PR #4268 r3 Q1: a gh api call's write flags on the NEXT line still count (fail closed, whole command)
+    "gh api /repos/o/r/issues\n  -X POST",
+    "gh api /repos/o/r/issues\n  -f title=x",
+    "gh api repos/o/r/issues/1/comments\r\n  --method PATCH",
 ])
 def test_github_writes_are_recognized(command):
     assert hook.is_github_write(command)
@@ -289,6 +297,44 @@ def test_near_verbatim_body_file_is_blocked_by_the_shingle_check(tmp_path: Path)
     "python3 -c \"import urllib.request as u; u.urlopen('https://api.github.com/repos/o/r/issues', b'x')\"",
 ])
 def test_read_only_flag_blocks_every_github_write(command):
+    _assert_read_only_refused(command)
+
+
+@pytest.mark.parametrize("command", [
+    "gh --repo o/r pr comment 1 --body x",   # an unknown leading flag is still checked, never trusted
+    "gh -h pr comment 1 --body x",           # a help flag does not hide the write after it
+    "gh --version -R o/r pr comment 1 --body x",
+    "gh --help --repo o/r pr merge 5",
+    "gh -h -R o/r pr comment 1 --body x",
+    # Known limit, kept: a GET with -f fields reads as a write (gh sends -f as a body unless -X GET; the hook
+    # does not try to tell). Use the query string instead: gh api 'search/issues?q=...'.
+    "gh api -X GET search/issues -f q=repo:o/r",
+    # Orion, PR #4268 r1 Q1: a newline ends a call. The read's optional second word must not cross the line break
+    # and swallow the next line's gh, hiding the write (the status/search cases were open on main too).
+    "gh --version\ngh pr merge 5",
+    "gh --help\ngh pr merge 5",
+    "gh -h\ngh pr merge 5",
+    "gh status\ngh pr merge 5",
+    "gh search\ngh pr merge 5",
+    "gh help\ngh pr comment 1 --body x",
+    "gh --version\r\ngh pr merge 5",
+    # Orion, PR #4268 r3 Q1: the gh api write check cut its tail at the first newline, so a write method or a
+    # field on the next line passed. Now the whole rest of the command is scanned once a gh api call is seen.
+    "gh api /repos/o/r/issues\n  -X POST",
+    "gh api /repos/o/r/issues\n  -f title=x",
+    "gh api /repos/o/r/issues\n\n    --input body.json",
+    "gh api repos/o/r/issues/1/comments\r\n  -F body=@b.md",
+    # The joined short-flag form (code review of PR #4268 r3).
+    "gh api repos/o/r/issues -ftitle=x",
+    "gh api repos/o/r/issues/1/comments -Fbody=@b.md",
+    # The accepted false refusal: a later command's -f is read as the call's field.
+    "gh api repos/o/r/pulls/1 | jq -f prog.jq",
+])
+def test_read_only_flag_still_refuses_writes_behind_flags(command):
+    _assert_read_only_refused(command)
+
+
+def _assert_read_only_refused(command):
     def no_guard():
         raise AssertionError("a read-only turn's write is refused before the guard loads")
 
@@ -305,6 +351,16 @@ def test_read_only_flag_blocks_every_github_write(command):
     "git log --oneline",
     "gh pr checks 12",
     "gh run view 5 --log",
+    # Orion, PR #4134 r3 Q7: gh's own flags were read as an unknown subcommand and refused.
+    "gh --version",
+    "gh --help",
+    "gh --help | head -5",
+    "gh version",
+    "gh --version\ngh pr view 5",
+    "gh pr view 3 \\\n  --comments",
+    # file contents and check runs, both plain GETs
+    "gh api repos/o/r/contents/services/x.py?ref=feat/y --jq .content",
+    "gh api repos/o/r/commits/abc123/check-runs",
     "rg -n api.github.com scripts",
     "git diff origin/main -- scripts/push_helper.sh",
 ])

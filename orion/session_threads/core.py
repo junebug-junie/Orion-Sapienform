@@ -958,6 +958,39 @@ def is_sizing_refusal(reason: str) -> bool:
     return any(error == e or error.startswith(e + ":") for e in _SIZING_REFUSAL_ERRORS)
 
 
+# durable-runs' outage, not the round's: the run was cancelled (a drain on a rebuild, an operator), abandoned (a
+# restart left it past its age limit), or its GPU hold was taken back because durable-runs did not heartbeat it
+# in time (2026-12-02: the resume sweep held every checkpoint call for minutes). Like a body refusal, no strike:
+# three outages in a row must not end a thread with its message unanswered (Orion, PR #4268 r3 Q5). The
+# BODY_REFUSAL_MAX_AGE_SEC backstop still applies, so a thread cannot be retried for ever.
+_OUTAGE_RUN_STATUSES = ("orion_run_cancelled", "orion_run_abandoned")
+_OUTAGE_ERRORS = ("gpu_hold_lost",)
+
+
+def is_outage_failure(reason: str) -> bool:
+    """True when a failed round's ``reason`` is durable-runs' outage: ``orion_run_cancelled[:...]``,
+    ``orion_run_abandoned[:...]``, or a ``failed`` run whose error names a lost GPU hold (``_OUTAGE_ERRORS``)."""
+    text = str(reason or "")
+    if any(text == s or text.startswith(s + ":") for s in _OUTAGE_RUN_STATUSES):
+        return True
+    if not text.startswith("orion_run_failed:"):
+        return False
+    return any(e in text[len("orion_run_failed:"):] for e in _OUTAGE_ERRORS)
+
+
+def outage_text(*, reason: str, next_at: Optional[datetime], tz_name: str = "America/Denver") -> str:
+    """Hub's line on a thread whose round-up durable-runs dropped (cancelled, abandoned, hold lost). Not a strike."""
+    when = f" ({clock_text(next_at, tz_name)})" if next_at else ""
+    return (f"The round-up did not finish ({reason}): durable-runs dropped the run. Orion did NOT read this thread. "
+            f"This is not counted as a failure. It is held again for the next round-up{when}; Hub writes this line "
+            "again only after something else happens on the thread.")
+
+
+def is_quiet_retry(reason: str) -> bool:
+    """A no-strike failure whose repeat gets no second Hub line: a body refusal or a durable-runs outage."""
+    return is_body_refusal(reason) or is_outage_failure(reason)
+
+
 _CTX_RE = re.compile(r"min_ctx_exceeds_class:(\d+)")
 # Prompt characters per token of lane context Hub allows itself: about 4 chars a token, and half the
 # lane's window for the prompt (the rest: Orion's system prompt, tool calls, tool results, the answer).

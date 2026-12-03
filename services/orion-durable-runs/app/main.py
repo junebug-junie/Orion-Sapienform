@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -231,6 +233,20 @@ async def _open_checkpointer():
     saver = AsyncPostgresSaver(_checkpointer_cm)
     await saver.setup()
     return saver
+
+
+def _sweep_saver(saver: Any) -> Any:
+    """A second saver over the SAME connection pool, for the resume sweep's full listing only.
+
+    LangGraph's AsyncPostgresSaver (3.1.2, aio.py `_cursor`) takes one asyncio.Lock per saver for every call,
+    and `alist` keeps it until the listing ends. Live 2026-12-02: the sweep's `alist(None)` over 84.5k
+    checkpoints ran 3-5 min every 120 s, and every run-status read and checkpoint write waited for it. A
+    separate saver has its own lock; the pool gives each its own connection. Same tables, same serde.
+    None for a saver with no connection (a test double): the runner then lists on the shared saver."""
+    conn = getattr(saver, "conn", None)
+    if conn is None:
+        return None
+    return type(saver)(conn, serde=saver.serde)
 
 
 def _build_situation(saver: Any):
@@ -647,7 +663,8 @@ async def lifespan(app: FastAPI):
             await rpc_bus.connect()
             rpc_health_publisher = build_rpc_health_publisher()
             rpc_health_publisher.start()
-        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver)
+        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
+                               pool_stats=_checkpoint_pool_stats)
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.
@@ -843,6 +860,9 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "service": _settings.service_name,
+        # This process's boot: Hub logs it on each durable_back line, so an outage can be matched to a restart
+        # after this container and its log are gone (Orion, PR #4268 r3 Q2).
+        "boot": _BOOT,
         "enabled": _settings.enabled,
         "active_runs": runner.active_run_ids if runner is not None else [],
         "admission_enabled": admission is not None,
@@ -868,7 +888,30 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
+        # The checkpointer's connection pool (max 8): the resume sweep's listing keeps one connection for minutes
+        # on its own saver, so a read waiting for a connection shows here (requests_waiting, requests_wait_ms).
+        "checkpoint_pool": _checkpoint_pool_stats(),
     }
+
+
+_BOOT: dict[str, str] = {"boot_id": uuid.uuid4().hex[:12], "started_at": datetime.now(timezone.utc).isoformat()}
+
+
+_POOL_STAT_KEYS = ("pool_min", "pool_max", "pool_size", "pool_available", "requests_waiting", "requests_num",
+                   "requests_queued", "requests_wait_ms", "requests_errors", "usage_ms")
+
+
+def _checkpoint_pool_stats() -> dict[str, Any] | None:
+    """psycopg_pool's counters for the checkpointer pool (None before it opens). get_stats() counts since start."""
+    pool = _checkpointer_cm
+    get_stats = getattr(pool, "get_stats", None)
+    if get_stats is None:
+        return None
+    try:
+        stats = get_stats()
+    except Exception:  # noqa: BLE001 -- health never fails on a counter
+        return None
+    return {k: stats[k] for k in _POOL_STAT_KEYS if k in stats}
 
 
 @app.post("/core-pages/{slug}/fold")
@@ -1738,6 +1781,10 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
 async def unfinished() -> dict[str, Any]:
     if runner is None:
         return {"threads": []}
+    if runner.sweep_listing:
+        # The listing shares the sweep's saver lock: queueing here waits minutes and then delays the next sweep.
+        # Fail fast instead (Orion, PR #4268 r3 Q6).
+        raise HTTPException(status_code=503, detail="resume sweep is listing checkpoints; try again in a few minutes")
     threads = await runner.unfinished_threads()
     return {
         "threads": [

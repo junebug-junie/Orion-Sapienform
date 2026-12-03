@@ -242,7 +242,8 @@ def score_hypotheses(
         if not hid or arm not in card.arms:
             continue
         born = _as_time(row.get("created_at"))
-        if since is not None and born is not None and born < since:
+        # Fail closed: a row whose birth time cannot be read may be from before the restart.
+        if since is not None and (born is None or born < since):
             before.add(hid)
             continue
         arm_of[hid] = arm

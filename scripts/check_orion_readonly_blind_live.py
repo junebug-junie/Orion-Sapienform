@@ -9,8 +9,10 @@ Issues #4190, #4085, #4123, #4278, #4279, #4280, #4302, #4303. Read-only. Checks
    `arm`, `arms` or `<anything>_arm(s)` at any depth (also inside JSON stored as a string), over the last day of
    rows plus a 2000-row sample of the whole table (--full: every row, no time limit). The one allowed arm is a
    self-inquiry curiosity run's ("arm": "self_inquiry"), the line's name, not a blind; ALLOWED_KEYS lists the rest
-   with reasons. Values are never printed. A column the sweep could not finish fails as "unswept", never passes.
-   Not covered: JSON kept in text columns.
+   with reasons. In Orion's own turn records (TRANSCRIPT_COLUMNS) only a structural key counts: an escaped one is
+   text Orion already read. Each column runs in its own psql call, so one slow column costs only itself, and the
+   line reports how many rows were read. Values are never printed. A column the sweep could not finish fails as
+   "unswept", never passes. Not covered: JSON kept in text columns; the key's path (only its name is reported).
 3. No default privilege grants new tables to orion_readonly.
 4. Every relation the two 2026-12-02 grant files name is readable (forward).
 5. Every relation orion_readonly can read is named by some grant (reverse, #4280): a grant nobody wrote down is
@@ -28,6 +30,7 @@ import re
 import subprocess
 import sys
 from pathlib import Path
+from concurrent.futures import ThreadPoolExecutor
 from typing import Callable
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -64,7 +67,8 @@ SELECT format('%I.%I', n.nspname, k.relname), quote_ident(a.attname),
                     AND t.attname IN ({", ".join(f"'{t}'" for t in TIME_COLS)})
                   ORDER BY array_position(ARRAY[{", ".join(f"'{t}'" for t in TIME_COLS)}], t.attname::text)
                   LIMIT 1), ''),
-       CASE WHEN k.relkind IN ('r', 'm', 'p') THEN 'table' ELSE 'view' END
+       CASE WHEN k.relkind IN ('r', 'm', 'p') THEN 'table' ELSE 'view' END,
+       CASE WHEN pg_total_relation_size(k.oid) > 1073741824 THEN 'heavy' ELSE '' END
   FROM pg_attribute a
   JOIN pg_class k ON k.oid = a.attrelid
   JOIN pg_namespace n ON n.oid = k.relnamespace
@@ -78,7 +82,16 @@ ALLOWED_KEYS = {
     # Which model branch fit the reachable forecast (prior / state_fallback / rules), not a randomized arm:
     # services/orion-prediction/app/reachable.py:305-345.
     ("public.prediction_reachable_forecast.fit", "arm"),
+    # A finished experiment's per-block results (on/off blocks with their means), written after the run ends
+    # (services/orion-prediction/app/effects.py). Reading which past block was on does not tell the next run's draw.
+    ("public.prediction_effect_estimate.details", "arm"),
 }
+# Orion's own turn records (prompts, tool output, reasoning steps). An escaped "arm" in them is text Orion already
+# read, such as quoted source code; only a structural key (no backslash before its quote) counts here.
+TRANSCRIPT_COLUMNS = frozenset({
+    "public.cockpit_turn_sighting.raw", "public.cognition_traces.steps", "public.grammar_events.event_json",
+    "public.harness_turn_trace.outcome_molecule", "public.harness_turn_trace.run_artifact",
+})
 # Extension views PUBLIC can read; no grant file is expected to name them.
 PUBLIC_BY_EXTENSION = frozenset({"public.pg_stat_statements", "public.pg_stat_statements_info"})
 _GRANT_RE = re.compile(r"GRANT\s+SELECT\s+ON\s+(?:TABLE\s+)?([^;]+?)\s+TO\s+[^;]*?\borion_readonly\b", re.I)
@@ -87,6 +100,10 @@ _IDENT = re.compile(r"^[a-z_][a-z0-9_]*(?:\.[a-z_][a-z0-9_]*)?$")
 # A JSON key named arm/arms or ending in _arm/_arms, and the start of its value.
 # An optional backslash before each quote also catches JSON stored as a string inside JSON.
 KEY_RE = r'\\?"((?:[A-Za-z0-9]+_)*arms?)\\?":\s*(\\?"[^"\\]*\\?"|.)'
+# Structural keys only (Postgres ARE lookbehind: no backslash before the opening quote).
+KEY_RE_STRUCTURAL = r'(?<!\\)"((?:[A-Za-z0-9]+_)*arms?)":\s*("[^"]*"|.)'
+SECTION_TIMEOUT_S = 25
+HEAVY_TIMEOUT_S = 75
 
 
 def _body(sql: str) -> str:
@@ -111,54 +128,64 @@ def named_anywhere(root: Path = ROOT) -> set[str]:
     return {r for f in files for r in granted_relations(f.read_text(errors="ignore"))}
 
 
-def sweep_script(cols: list[tuple[str, str, str, str]], *, full: bool = False) -> str:
-    """One section per column. Section i prints "@@i" before and "@@end i ok|err" after (on stdout, in order), so a
-    statement that fails or times out is never credited as swept. Rows read: the last day plus a sample of the whole
-    table (2000 rows; a view gets 2000 arbitrary rows), or every row with full=True."""
-    parts = ["SET statement_timeout = '20s';" if not full else "SET statement_timeout = 0;"]
-    for i, (rel, col, tcol, kind) in enumerate(cols):
-        if full:
-            src = f"SELECT {col}::text AS t FROM {rel}"
-        else:
-            recent = (f"(SELECT {col}::text AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
-                      if tcol else "(SELECT NULL::text AS t WHERE false)")
-            whole = (f"(SELECT {col}::text AS t FROM {rel} TABLESAMPLE SYSTEM (1) LIMIT 2000)" if kind == "table"
-                     else f"(SELECT {col}::text AS t FROM {rel} LIMIT 2000)")
-            src = f"{recent} UNION ALL {whole}"
-        parts += [
-            f"\\echo @@{i}",
-            f"SELECT m[1], count(*) FROM ({src}) s, LATERAL regexp_matches(s.t, '{KEY_RE}', 'g') m "
-            f"WHERE NOT (m[1] = 'arm' AND m[2] = '\"self_inquiry\"') GROUP BY 1;",
-            "\\if :ERROR", f"\\echo @@end {i} err", "\\else", f"\\echo @@end {i} ok", "\\endif",
-        ]
-    return "\n".join(parts) + "\n"
+def section_sql(col: tuple[str, ...], *, full: bool = False) -> str:
+    """One column's sweep: a "#rows|N" line (how many rows were read), then "key|count" per arm-shaped key.
+    Rows read: the last day plus 2000 random rows from a 1% page sample of the whole table (a view: 2000 arbitrary
+    rows), or every row with full=True. A table over 1 GB ("heavy": Orion's turn records, several GB of large JSON)
+    gets only 300 random rows from the page sample and a longer timeout: a time filter there is a full scan."""
+    rel, name, tcol, kind = col[:4]
+    heavy = len(col) > 4 and col[4] == "heavy"
+    if full:
+        src = f"SELECT {name}::text AS t FROM {rel}"
+    elif heavy:
+        src = f"SELECT {name}::text AS t FROM (SELECT {name} FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 300) x"
+    else:
+        recent = (f"(SELECT {name}::text AS t FROM {rel} WHERE {tcol} >= now() - interval '1 day' LIMIT 5000)"
+                  if tcol else "(SELECT NULL::text AS t WHERE false)")
+        whole = (f"(SELECT {name}::text AS t FROM {rel} TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000)"
+                 if kind == "table" else f"(SELECT {name}::text AS t FROM {rel} LIMIT 2000)")
+        src = f"{recent} UNION ALL {whole}"
+    rx = KEY_RE_STRUCTURAL if f"{rel}.{name}" in TRANSCRIPT_COLUMNS else KEY_RE
+    timeout = "0" if full else f"'{(HEAVY_TIMEOUT_S if heavy else SECTION_TIMEOUT_S) - 5}s'"
+    return (f"SET statement_timeout = {timeout};\n"
+            f"WITH s AS ({src}) SELECT '#rows', count(*) FROM s UNION ALL "
+            f"SELECT m[1], count(*) FROM s, LATERAL regexp_matches(s.t, '{rx}', 'g') m "
+            f"WHERE NOT (m[1] = 'arm' AND m[2] = '\"self_inquiry\"') GROUP BY 1;\n")
 
 
-def parse_sweep(out: str, cols: list[tuple[str, str, str, str]]) -> tuple[list[str], list[str]]:
-    """(findings "rel.col key n", unswept "rel.col"). A section counts as swept only on its "ok" end marker."""
+def _run_section(sql: str, *, full: bool = False) -> tuple[bool, list[str]]:
+    """(finished, output lines). A timeout or an error is "not finished"; it never raises."""
+    try:
+        out = subprocess.run(PSQL + ["-At", "-v", "ON_ERROR_STOP=1", "-f", "-"], input=sql, capture_output=True,
+                             text=True, timeout=None if full else HEAVY_TIMEOUT_S + 30)
+    except (subprocess.SubprocessError, OSError):
+        return False, []
+    return out.returncode == 0, [line.strip() for line in out.stdout.splitlines() if line.strip() and "|" in line]
+
+
+def sweep(cols: list[tuple[str, ...]], run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
+          *, full: bool = False, workers: int = 4) -> tuple[list[str], list[str], int]:
+    """(findings "rel.col key K (n rows)", unswept "rel.col", rows read). One psql call per column, a few at a time,
+    so one slow column costs only itself: what the others found is kept."""
+    def one(col):
+        return col, run_section(section_sql(col, full=full), full=full)
+
     found: list[str] = []
-    swept: set[int] = set()
-    cur: int | None = None
-    rows: dict[int, list[str]] = {}
-    for line in out.splitlines():
-        line = line.strip()
-        if line.startswith("@@end "):
-            _, i, verdict = line.split()
-            if verdict == "ok":
-                swept.add(int(i))
-            cur = None
-        elif line.startswith("@@") and line[2:].isdigit():
-            cur = int(line[2:])
-        elif cur is not None and "|" in line:
-            rows.setdefault(cur, []).append(line)
-    for i in sorted(swept):
-        name = f"{cols[i][0]}.{cols[i][1]}"
-        for line in rows.get(i, []):
-            key, n = line.rsplit("|", 1)
-            if (name, key) not in ALLOWED_KEYS:
-                found.append(f"{name} key {key} ({n} rows)")
-    unswept = [f"{c[0]}.{c[1]}" for i, c in enumerate(cols) if i not in swept]
-    return found, unswept
+    unswept: list[str] = []
+    rows_read = 0
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        for col, (ok, lines) in pool.map(one, cols):
+            name = f"{col[0]}.{col[1]}"
+            if not ok:
+                unswept.append(name)
+                continue
+            for line in lines:
+                key, n = line.rsplit("|", 1)
+                if key == "#rows":
+                    rows_read += int(n or 0)
+                elif (name, key) not in ALLOWED_KEYS:
+                    found.append(f"{name} key {key} ({n} rows)")
+    return found, sorted(unswept), rows_read
 
 
 def _psql(query: str) -> list[str]:
@@ -166,19 +193,14 @@ def _psql(query: str) -> list[str]:
     return [line.strip() for line in out.stdout.splitlines() if line.strip()]
 
 
-def _psql_script(script: str, timeout: int = 900) -> str:
-    out = subprocess.run(PSQL + ["-At", "-f", "-"], input=script, capture_output=True, text=True, timeout=timeout)
-    return out.stdout
-
-
-def problems(read: Callable[[str], list[str]] = _psql, run_script: Callable[[str], str] = _psql_script,
-             named: set[str] | None = None, *, full: bool = False) -> list[tuple[str, str]]:
+def problems(read: Callable[[str], list[str]] = _psql, run_section: Callable[..., tuple[bool, list[str]]] = _run_section,
+             named: set[str] | None = None, *, full: bool = False, stats: dict | None = None) -> list[tuple[str, str]]:
     """[(kind, text)], most serious kind first."""
     out: list[tuple[str, str]] = [("arm_column", f"orion_readonly can read {c}") for c in read(ARM_COLUMNS_SQL)]
-    cols = [tuple((r.split("|") + ["", "", "", ""])[:4]) for r in read(JSON_COLS_SQL)]
-    script = sweep_script(cols, full=full)
-    out_text = run_script(script, timeout=7200) if full and run_script is _psql_script else run_script(script)
-    found, unswept = parse_sweep(out_text, cols) if cols else ([], [])
+    cols = [tuple((r.split("|") + ["", "", "", "", ""])[:5]) for r in read(JSON_COLS_SQL)]
+    found, unswept, rows_read = sweep(cols, run_section, full=full) if cols else ([], [], 0)
+    if stats is not None:
+        stats.update(columns=len(cols), rows=rows_read)
     out += [("arm_key", f"orion_readonly can read an arm key: {f}") for f in found]
     if read(DEFAULT_ACL_SQL) != ["0"]:
         out.append(("default_grant", "a default privilege grants every new public table to orion_readonly"))
@@ -204,7 +226,7 @@ def _host_runs_sql_db() -> bool:
 
 
 def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql,
-         run_script: Callable[[str], str] = _psql_script, named: set[str] | None = None,
+         run_section: Callable[..., tuple[bool, list[str]]] = _run_section, named: set[str] | None = None,
          host_runs_sql_db: Callable[[], bool] = _host_runs_sql_db) -> int:
     args = argv if argv is not None else sys.argv[1:]
     line_mode, full = "--line" in args, "--full" in args
@@ -212,16 +234,20 @@ def main(argv: list[str] | None = None, read: Callable[[str], list[str]] = _psql
         print("skipped reason=no_sql_db_on_this_host")
         return 0
     try:
-        found = problems(read, run_script, named, full=full)
+        stats: dict = {}
+        found = problems(read, run_section, named, full=full, stats=stats)
     except (subprocess.SubprocessError, OSError) as exc:
         why = str(exc).splitlines()[0][:150] if str(exc) else type(exc).__name__
         print(f"failed reason=db_unreadable {why}" if line_mode else f"UNKNOWN could not read the live database: {why}")
         return 2
     if line_mode:
-        print("ok" if not found else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}")
+        cover = f" columns={stats.get('columns', 0)} rows_read={stats.get('rows', 0)}"
+        print(f"ok{cover}" if not found
+              else f"failed reason={found[0][0]} problems={len(found)} first={found[0][1][:160]}{cover}")
         return 1 if found else 0
     if not found:
-        print("ok orion_readonly: no arm column or arm key readable, no default grant, every grant written down")
+        print("ok orion_readonly: no arm column or arm key readable, no default grant, every grant written down "
+              f"({stats.get('columns', 0)} JSON columns, {stats.get('rows', 0)} rows read)")
         return 0
     for _, text in found:
         print(f"FAIL {text}")

@@ -118,7 +118,7 @@ def test_scorecard_joins_priors_per_arm():
         {"prior_id": "p9", "formed_from": "dream_hypothesis:dh-unknown", "status": "open"},
         {"prior_id": "px", "formed_from": "crystallization:abc", "status": "supported"},
     ]
-    card = score_hypotheses(offered, priors)
+    card = score_hypotheses(offered, priors, since=None)  # scoring logic only; the restart cut has its own tests
     d, c = card.arms["dream"], card.arms["control"]
     assert (d.offered, d.adopted, d.tested, d.supported) == (2, 1, 1, 1)
     assert (c.offered, c.adopted, c.tested, c.refuted) == (2, 1, 1, 1)
@@ -136,7 +136,7 @@ def test_scorecard_verdict(d_adopt, c_adopt, expect):
     offered += [{"hypothesis_id": f"c{i}", "arm": "control"} for i in range(5)]
     priors = [{"formed_from": f"{FORMED_FROM_PREFIX}d{i}", "status": "open"} for i in range(d_adopt)]
     priors += [{"formed_from": f"{FORMED_FROM_PREFIX}c{i}", "status": "open"} for i in range(c_adopt)]
-    assert score_hypotheses(offered, priors).verdict().startswith(expect)
+    assert score_hypotheses(offered, priors, since=None).verdict().startswith(expect)
 
 
 @pytest.mark.parametrize(
@@ -205,3 +205,11 @@ def test_scorecard_callers_use_the_shared_sql():
     for rel in ("services/orion-hub/scripts/dream_routes.py", "scripts/dream_hypothesis_scorecard.py"):
         src = (root / rel).read_text()
         assert "OFFERED_SQL" in src and "WHERE offered_at IS NOT NULL" not in src, rel
+
+
+def test_a_row_with_no_readable_birth_time_is_not_scored():
+    """Fail closed (Orion's review of #4238, round 3, Q6): it may be from before the restart."""
+    rows = [{"hypothesis_id": "h-null", "arm": "dream", "created_at": None},
+            {"hypothesis_id": "h-bad", "arm": "dream", "created_at": "not a time"}]
+    card = score_hypotheses(rows, []).as_dict()
+    assert card["arms"]["dream"]["offered"] == 0

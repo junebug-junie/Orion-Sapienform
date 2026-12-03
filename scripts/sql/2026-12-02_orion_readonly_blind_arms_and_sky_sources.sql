@@ -28,6 +28,7 @@
 --   personality_evidence.meta          187 of 11051 rows carry the dream arm ("dream"/"control") -> view drops the key.
 --                                       307 curiosity-lane rows carry the three-arm curiosity arm one level down, at
 --                                       meta.choice_situation.curiosity_arm (#4302) -> the view drops that path too.
+--   Since round 3 both jsonb views use orion_scope.strip_arm_keys(), which drops every arm-shaped key at any depth.
 --   attention_loop_outcome.features_at_close   8 of 715 rows carry the cooling-act arm ("treated") -> view drops the key.
 --   dream_day.material                  14 of 14 rows list each replay pair with its arm, ref_a, ref_b -> view without
 --                                       material.
@@ -36,7 +37,8 @@
 --
 -- WHAT THIS DOES NOT COVER. A column can still give the arm away by proxy (#4039 found one in substrate_action_outcomes).
 -- attention_loop_outcome: only treated cooling acts produce a loop outcome, so the 8 rows tell Orion an act ran (the
--- same nominal mask as #4039). Nested "arm" keys deeper than the top level of a jsonb column are not stripped.
+-- same nominal mask as #4039). orion_scope.strip_arm_keys() drops arm-shaped keys at any depth, but only in the two
+-- jsonb views; an arm in a text column, or under a key with another name, is not stripped.
 --
 -- Not a migration: GRANT / REVOKE / CREATE VIEW are not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
 --
@@ -63,17 +65,37 @@ REVOKE ALL ON public.prediction_experiment FROM orion_readonly;
 DROP VIEW IF EXISTS orion_scope.prediction_intervention;
 DROP VIEW IF EXISTS orion_scope.substrate_world_action_episodes;
 
+-- Drops every arm-shaped key (arm, arms, <anything>_arm(s)) at any depth of a jsonb value, with the same name rule as
+-- the live gate's sweep (scripts/check_orion_readonly_blind_live.py KEY_RE), so a key one level deeper next time is
+-- already hidden (Orion's review of #4238, round 3, question 5). Used by the views below.
+CREATE OR REPLACE FUNCTION orion_scope.strip_arm_keys(j jsonb) RETURNS jsonb
+LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE AS $fn$
+BEGIN
+  IF j IS NULL THEN
+    RETURN NULL;
+  ELSIF jsonb_typeof(j) = 'object' THEN
+    RETURN coalesce((SELECT jsonb_object_agg(k, orion_scope.strip_arm_keys(v)) FROM jsonb_each(j) AS e(k, v)
+                      WHERE k !~ '^([A-Za-z0-9]+_)*arms?$'), '{}'::jsonb);
+  ELSIF jsonb_typeof(j) = 'array' THEN
+    RETURN coalesce((SELECT jsonb_agg(orion_scope.strip_arm_keys(v) ORDER BY o)
+                       FROM jsonb_array_elements(j) WITH ORDINALITY AS a(v, o)), '[]'::jsonb);
+  END IF;
+  RETURN j;
+END
+$fn$;
+GRANT EXECUTE ON FUNCTION orion_scope.strip_arm_keys(jsonb) TO orion_readonly;
+
 -- Sky source tables with an arm inside: readable only through a view.
 REVOKE ALL ON public.personality_evidence FROM orion_readonly;
 REVOKE ALL ON public.attention_loop_outcome FROM orion_readonly;
 REVOKE ALL ON public.dream_day FROM orion_readonly;
 
 CREATE OR REPLACE VIEW orion_scope.personality_evidence AS
-SELECT evidence_id, lane, source_ref, occurred_at, excerpt, disposition_id, similarity, weight_delta, (meta - 'arm') #- '{choice_situation,curiosity_arm}' AS meta, created_at
+SELECT evidence_id, lane, source_ref, occurred_at, excerpt, disposition_id, similarity, weight_delta, orion_scope.strip_arm_keys(meta) AS meta, created_at
 FROM public.personality_evidence;
 
 CREATE OR REPLACE VIEW orion_scope.attention_loop_outcome AS
-SELECT outcome_id, loop_id, theme_key, verdict, actor, note, salience_at_close, weights_version, features_at_close - 'arm' AS features_at_close, created_at, enqueued_at
+SELECT outcome_id, loop_id, theme_key, verdict, actor, note, salience_at_close, weights_version, orion_scope.strip_arm_keys(features_at_close) AS features_at_close, created_at, enqueued_at
 FROM public.attention_loop_outcome;
 
 CREATE OR REPLACE VIEW orion_scope.dream_day AS

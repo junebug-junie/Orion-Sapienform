@@ -45,7 +45,6 @@ def test_views_leave_the_arm_out():
         assert f"GRANT SELECT ON orion_scope.{name} TO orion_readonly;" in BODY
         assert f"REVOKE ALL ON public.{name} FROM orion_readonly;" in BODY
     assert "material" not in _view("dream_day")
-    assert "features_at_close - 'arm' AS features_at_close" in _view("attention_loop_outcome")
     # A view without arm still leaked it (settlement_state); these two get no view at all.
     for name in ("prediction_intervention", "substrate_world_action_episodes"):
         assert f"DROP VIEW IF EXISTS orion_scope.{name};" in BODY
@@ -55,7 +54,9 @@ def test_views_leave_the_arm_out():
 def test_the_town_hold_plan_and_the_nested_curiosity_arm_are_closed():
     """#4278, #4302."""
     assert "REVOKE ALL ON public.prediction_experiment FROM orion_readonly;" in BODY
-    assert "(meta - 'arm') #- '{choice_situation,curiosity_arm}' AS meta" in _view("personality_evidence")
+    assert "orion_scope.strip_arm_keys(meta) AS meta" in _view("personality_evidence")
+    assert "orion_scope.strip_arm_keys(features_at_close) AS features_at_close" in _view("attention_loop_outcome")
+    assert "WHERE k !~ '^([A-Za-z0-9]+_)*arms?$'" in BODY  # the same name rule as the gate's KEY_RE
     mig = (ROOT / "services/orion-sql-db/manual_migration_prediction_v1.sql").read_text()
     grants = " ".join(_gate().granted_relations(mig))
     assert "prediction_experiment" not in grants and "prediction_intervention" not in grants
@@ -76,23 +77,40 @@ def test_gate_reads_every_grant_in_the_file():
 
 def test_the_sweep_finds_a_nested_or_renamed_arm_key_and_keeps_the_allowed_ones():
     g = _gate()
-    cols = [("public.t", "doc", "created_at", "table"), ("orion_scope.u", "j", "", "view"),
-            ("public.prediction_reachable_forecast", "fit", "", "table")]
-    script = g.sweep_script(cols)
-    assert "\\echo @@0" in script and "now() - interval '1 day'" in script and "TABLESAMPLE SYSTEM (1)" in script
-    assert "FROM orion_scope.u LIMIT 2000" in script and "\\if :ERROR" in script
-    assert "interval" not in g.sweep_script(cols, full=True)
-    # The SQL regex is POSIX ARE; Python's re reads this pattern the same way.
+    t = ("public.t", "doc", "created_at", "table")
+    sql = g.section_sql(t)
+    assert "'#rows'" in sql and "now() - interval '1 day'" in sql
+    assert "TABLESAMPLE SYSTEM (1) ORDER BY random() LIMIT 2000" in sql and "'\"self_inquiry\"'" in sql
+    assert "FROM orion_scope.u LIMIT 2000" in g.section_sql(("orion_scope.u", "j", "", "view"))
+    assert "interval" not in g.section_sql(t, full=True)
+    # The SQL regex is POSIX ARE; Python's re reads these patterns the same way.
     rx = re.compile(g.KEY_RE)
     doc = ('{"choice_situation": {"curiosity_arm": "value_order"}, "design": {"arms": ["on"]}, "alarm": 1, '
            '"warm": 2, "payload": "{\\"arm\\": \\"control\\"}"}')
     assert sorted(m.group(1) for m in rx.finditer(doc)) == ["arm", "arms", "curiosity_arm"]
-    # Section 1 failed (its error went to stderr, which is not read): it is unswept, never a pass.
-    out = "@@0\ncuriosity_arm|3\n@@end 0 ok\n@@1\n@@end 1 err\n@@2\narm|17\n@@end 2 ok\n"
-    found, unswept = g.parse_sweep(out, cols)
-    assert found == ["public.t.doc key curiosity_arm (3 rows)"] and unswept == ["orion_scope.u.j"]
-    # A section with no end marker (psql died) is unswept too.
-    assert g.parse_sweep("@@0\n", cols)[1] == ["public.t.doc", "orion_scope.u.j", "public.prediction_reachable_forecast.fit"]
+    # In Orion's own turn records only a structural key counts; quoted source code is text Orion already read.
+    assert "public.cockpit_turn_sighting.raw" in g.TRANSCRIPT_COLUMNS
+    assert g.KEY_RE_STRUCTURAL in g.section_sql(("public.cockpit_turn_sighting", "raw", "ts", "table"))
+    assert g.KEY_RE_STRUCTURAL not in sql
+    # A table over 1 GB gets 300 sampled rows and no time filter (a time filter there is a full scan).
+    heavy = g.section_sql(("public.cockpit_turn_sighting", "raw", "ts", "table", "heavy"))
+    assert "ORDER BY random() LIMIT 300" in heavy and "interval" not in heavy and f"'{g.HEAVY_TIMEOUT_S - 5}s'" in heavy
+    structural = re.compile(g.KEY_RE_STRUCTURAL)
+    assert [m.group(1) for m in structural.finditer(doc)] == ["curiosity_arm", "arms"]
+
+
+def test_one_slow_column_costs_only_itself():
+    g = _gate()
+    cols = [("public.a", "j", "", "table"), ("public.b", "j", "", "table"),
+            ("public.prediction_reachable_forecast", "fit", "", "table")]
+    answers = {"public.a": (True, ["#rows|10", "curiosity_arm|3"]), "public.b": (False, []),
+               "public.prediction_reachable_forecast": (True, ["#rows|5", "arm|17"])}
+
+    def run(sql, full=False):
+        return answers[next(r for r in answers if f"FROM {r} " in sql)]
+
+    found, unswept, rows = g.sweep(cols, run)
+    assert found == ["public.a.j key curiosity_arm (3 rows)"] and unswept == ["public.b.j"] and rows == 15
 
 
 def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
@@ -103,7 +121,7 @@ def test_the_grant_parser_stops_at_each_statement_and_skips_comments():
     assert g.granted_relations(sql) == ["public.c", "orion_scope.f", "public.g"]
 
 
-def _fake(arm_cols, default="0", readable=(), sweep="@@0\n@@end 0 ok\n"):
+def _fake(arm_cols, default="0", readable=(), sweep=(True, ["#rows|1"])):
     def read(q: str) -> list[str]:
         if "has_column_privilege('orion_readonly', format" in q:
             return list(arm_cols)
@@ -112,7 +130,7 @@ def _fake(arm_cols, default="0", readable=(), sweep="@@0\n@@end 0 ok\n"):
         if "pg_default_acl" in q:
             return [default]
         return list(readable)
-    return read, (lambda _s: sweep)
+    return read, (lambda _s, full=False: sweep)
 
 
 def _all_granted():
@@ -126,7 +144,7 @@ def test_gate_passes_when_all_clear(capsys):
     read, run = _fake([], readable=sorted(rel))
     assert g.main([], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
     assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 0
-    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok"
+    assert capsys.readouterr().out.strip().splitlines()[-1] == "ok columns=1 rows_read=1"
 
 
 def test_gate_skips_only_where_no_sql_db_should_run(capsys):
@@ -140,11 +158,11 @@ def test_gate_fails_on_each_kind_of_problem(capsys):
     rel = _all_granted()
     cases = {
         "arm_column": _fake(["public.dream_hypothesis.arm"], readable=sorted(rel)),
-        "arm_key": _fake([], readable=sorted(rel), sweep="@@0\narms|1\n@@end 0 ok\n"),
+        "arm_key": _fake([], readable=sorted(rel), sweep=(True, ["#rows|1", "arms|1"])),
         "default_grant": _fake([], default="1", readable=sorted(rel)),
         "grant_missing": _fake([], readable=sorted(rel - {"public.orion_metacog"})),
         "unnamed_grant": _fake([], readable=sorted(rel | {"public.secret_table"})),
-        "unswept": _fake([], readable=sorted(rel), sweep="@@0\n@@end 0 err\n"),
+        "unswept": _fake([], readable=sorted(rel), sweep=(False, [])),
     }
     for kind, (read, run) in cases.items():
         assert g.main(["--line"], read, run, named=rel, host_runs_sql_db=lambda: True) == 1, kind

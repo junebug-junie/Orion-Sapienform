@@ -121,3 +121,17 @@ def test_failed_readout_carries_dates_and_class_only() -> None:
     assert c["error"] == "TimeoutError" and c["rates"] is None and c["shown_habits"] == []
     assert c["failed_at"] == "2026-12-09" and c["last_good_at"] == "2026-12-02"
     assert len(failed_readout("x" * 200, choices={}).error) == 64
+
+
+def test_readout_population_equals_the_labeled_samples() -> None:
+    """Orion, #4319 Q8: the readout counts exactly the replies in_population admits, the rule the
+    labeled sample was drawn with (source hub_orion, longer than MIN_REPLY_CHARS)."""
+    from orion.personality.voice_habits import MIN_REPLY_CHARS, in_population
+    from orion.personality.voice_mirror import ReplyRow, build_readout
+
+    texts = ["x " * 50, "That is a choice, not a rule. " * 10, "y" * (MIN_REPLY_CHARS + 1), "z" * MIN_REPLY_CHARS]
+    rows = [ReplyRow(f"h{i}", t, "flash") for i, t in enumerate(texts)]
+    rows += [ReplyRow("o1", texts[1], "flash", source="outreach")]
+    readout = build_readout(rows, shown_habits=["contrast_not"], choices={})
+    sample_rule = [r for r in rows if in_population(r.source, r.response)]
+    assert readout.rates["n"] == len(sample_rule) == 2

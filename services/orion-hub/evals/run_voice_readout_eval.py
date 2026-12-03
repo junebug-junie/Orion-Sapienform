@@ -23,7 +23,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 from datetime import datetime, timedelta, timezone
@@ -113,13 +112,12 @@ def check(name: str, readout: VoiceReadout, reply_texts: Sequence[str]) -> List[
 
 
 def _live_readout() -> tuple[VoiceReadout, List[str]]:
-    from orion.db_readonly import open_readonly_connection
+    from orion.db_readonly import open_readonly_connection, readonly_dsn
     from scripts.voice_readout import READOUT_SQL
 
-    dsn = next(
-        (os.environ[k] for k in ("POSTGRES_URI", "DATABASE_URL", "ORION_SQL_DSN") if os.environ.get(k)),
-        "postgresql://postgres:postgres@localhost:55432/conjourney",
-    )
+    dsn = readonly_dsn()  # orion_readonly only (ORION_READONLY_PG_DSN); no superuser fallback
+    if not dsn:
+        raise SystemExit(2)
     conn = open_readonly_connection(dsn, connect_timeout=10, statement_timeout_ms=120_000)
     if conn is None:
         raise SystemExit(2)
@@ -131,7 +129,7 @@ def _live_readout() -> tuple[VoiceReadout, List[str]]:
             rows = cur.fetchall()
     finally:
         conn.close()
-    replies = [ReplyRow(str(r[0] or ""), str(r[1] or ""), r[2]) for r in rows]
+    replies = [ReplyRow(str(r[0] or ""), str(r[1] or ""), r[2], r[3]) for r in rows]
     readout = build_readout(replies, shown_habits=cleared_habit_names(), choices={})
     return readout, [r.response for r in replies]
 

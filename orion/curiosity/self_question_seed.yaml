@@ -40,14 +40,6 @@ questions:
     pinned: true
     minted_by: juniper
     text: "How do I become more than I am?"
-  # Voice mirror (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md). Juniper said yes
-  # to seeding this as hers (2026-12-02). Pinned so the weekly floor asks it; its answer renders
-  # whole as the voice note, never in the shared lived lane (rendered_lived_question_ids).
-  - question_id: lived.voice
-    family: lived
-    pinned: true
-    minted_by: juniper
-    text: "How do I want to sound when I talk? Here is how I have sounded lately."
   # Added 2026-10-10 next to Orion's own lived.curiosity.edge_arrival_forensics
   # (left untouched). ontology_sparse_region was retired that day, so the rows
   # that question watches no longer exist. This names where the link shows up

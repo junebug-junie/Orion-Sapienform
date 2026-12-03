@@ -146,7 +146,11 @@ def _loop(**attrs) -> CuriosityInvestigation:
 
 
 def test_flag_off_parks_lived_voice_on_on_keeps_it() -> None:
-    pool = load_seed_questions()
+    from dataclasses import replace
+
+    seed = load_seed_questions()
+    # lived.voice is seeded in Patch 3 (spec rev 5); a stand-in built from a real lived entry.
+    pool = seed + [replace(next(q for q in seed if q.family == "lived"), question_id="lived.voice")]
     assert any(q.question_id == "lived.voice" for q in pool)
     assert not any(q.question_id == "lived.voice" for q in _loop(voice_mirror_enabled=False)._voice_pool(pool))
     assert _loop(voice_mirror_enabled=True)._voice_pool(pool) == pool

@@ -68,7 +68,7 @@ There was one, and it was removed on purpose. A hand-set default privilege grant
 ```text
 PYTHONPATH=. .venv/bin/python -m pytest -p no:cacheprovider -q \
   tests/test_orion_readonly_attention_self_model_grant_sql.py tests/test_orion_readonly_sky_trail_grants_sql.py
-27 passed
+28 passed
 PYTHONPATH=. .venv/bin/python -m pytest -p no:cacheprovider -q \
   tests/test_orion_readonly_attention_self_model_grant_sql.py orion/substrate/tests/test_attention_self_model.py
 70 passed
@@ -124,6 +124,16 @@ Review ran in a subagent (no high-severity findings; both tables checked live fo
 - Finding (low): nothing re-checks these grants live if a table is re-created.
   - Fix: not in this PR. Covered by open #4040 (live check of every grant file).
 
+## Orion round 1 (thread 41511e09091e)
+
+Orion confirmed the grant live (`narrative_diversity` t, n=9; `branch_coverage` 2) and asked five questions.
+
+1. FAIL values and retention. `narrative_diversity` records `true`; FAIL is `false` (n outside 4..20). `branch_coverage` records `2`; any other count reads DRIFT (1 = top_down_override stopped; 3 = field_salience_only fired). field_salience_only is not expected to fire: it is the branch for a stale or absent broadcast lane (`orion/substrate/attention_self_model.py:808`). Retention: new test `test_claim_windows_fit_inside_the_self_model_retention` fails if a claim window is longer than `SUBSTRATE_ATTENTION_SELF_MODEL_LOG_RETENTION_HOURS` (live `.env` when present, else `.env_example`; live is 168).
+2. Arm checks see names only. Header now says so. 0 of 2,821 rows hold an arm name in any text. Free-text check added to #4279 item 2.
+3. #4238 revokes only the experiment tables it names, never these two. Nothing re-applies grant files after a restore: #4040. Header says both.
+4. Header now says "point read only" and names `field_dominance_run` as the series (readable live, 6,730 rows).
+5. #4314 rewritten: table by table, default closed, each row names its claim; #4284's list format first.
+
 ## Restart required
 
 ```text
@@ -138,7 +148,7 @@ No restart required. The grant is already applied live.
 - Severity: low
   - Concern: if a future reducer change puts an experiment arm into `self_model_json`, Orion could read it.
   - Mitigation: #4238's blind live gate checks readable arms; the arm rule applies to any new key.
-- Issues: closes #4221. Opened #4314 (batch decision on the other closed tables). Related open: #4284, #4040.
+- Issues: closes #4221. Opened #4314 (table-by-table decision on the other closed tables). Commented on #4279 and #4284. Related open: #4284, #4040.
 
 ## PR link
 

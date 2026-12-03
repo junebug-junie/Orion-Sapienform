@@ -58,3 +58,22 @@ def test_the_granted_self_model_json_carries_no_experiment_arm():
     blind = re.compile(r"(^|_)(arm|arms|holdback|treated|treatment|control_arm|propensit)", re.I)
     leaks = [name for name in AttentionSelfModelV1.model_fields if blind.search(name)]
     assert not leaks, leaks
+
+
+def test_claim_windows_fit_inside_the_self_model_retention():
+    """Orion's review of #4316, Q1: the claim window and the table's retention are both 7 days. If retention
+    shrinks, the counts fall with it and still read as behaviour. Fail when any sql claim on this table asks for
+    more days than retention keeps. Reads the service .env when present (live value), else .env_example (CI)."""
+    from orion.sentience_striving_program.instruments import load_manifest, resolve_retention_hours
+
+    checked = 0
+    for inst in load_manifest()["instruments"]:
+        if inst.storage.table != "substrate_attention_self_model":
+            continue
+        hours, source = resolve_retention_hours(inst)
+        assert hours is not None, f"no retention value for {inst.id} ({source})"
+        for claim in inst.claims:
+            for days in re.findall(r"interval\s+'(\d+)\s+days?'", claim.sql or "", re.I):
+                assert int(days) * 24 <= hours, (claim.id, f"window {days} d > retention {hours} h from {source}")
+                checked += 1
+    assert checked >= 2

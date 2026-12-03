@@ -42,6 +42,9 @@ use), gated on a confirmed `sent` outreach decision for that exact run.
 `POST /api/self-inquiry/backfill-gist` runs one question of the one-time lived-gist
 backfill (scripts/backfill_lived_gists.py): Orion writes and checks the gist with the
 live hops; Hub publishes the row. Nothing here writes text of its own.
+`POST /api/self-inquiry/gist-check-eval` runs one check hop on a given answer and gist for
+the lived relevance eval (services/orion-cortex-exec/evals/run_lived_relevance_eval.py). It
+generates one reply, writes nothing, and returns the verdict only.
 
 `POST /api/urgent` is the "Run urgent" button: it publishes an urgent request
 on the bus (the hardware watcher's path too) and writes nothing itself;
@@ -733,6 +736,34 @@ async def curiosity_self_inquiry_backfill_gist(body: dict[str, Any]) -> JSONResp
     result = await loop.backfill_lived_gist(question_id, day=day, dry_run=dry_run)
     level = logging.WARNING if result.get("outcome") in ("publish_failed", "store_unavailable", "failed") else logging.INFO
     logger.log(level, "curiosity_backfill_gist %s", " ".join(f"{k}={v}" for k, v in result.items()))
+    status = 409 if result.get("outcome") == "gist_disabled" else 200
+    return JSONResponse(content={"ok": status == 200, **result}, status_code=status, headers=_NO_CACHE)
+
+
+_GIST_EVAL_ANSWER_MAX = 4000
+_GIST_EVAL_GIST_MAX = 400
+
+
+@router.post("/api/self-inquiry/gist-check-eval")
+async def curiosity_self_inquiry_gist_check_eval(body: dict[str, Any]) -> JSONResponse:
+    """One check hop for the lived relevance eval: the live check prompt and parser on a given
+    ``{"answer": ..., "gist": ...}``. Writes nothing; returns ``outcome`` and ``verdict`` only.
+    409 when HUB_CURIOSITY_SELF_GIST_ENABLED is off."""
+    try:
+        from . import main as hub_main
+
+        loop = getattr(hub_main, "curiosity_investigation", None)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("curiosity_gist_check_eval_import_failed err=%s", exc)
+        loop = None
+    if loop is None:
+        return JSONResponse(content={"ok": False, "reason": "loop_not_running"}, status_code=503, headers=_NO_CACHE)
+    answer = str((body or {}).get("answer") or "").strip()
+    gist = str((body or {}).get("gist") or "").strip()
+    if not answer or not gist or len(answer) > _GIST_EVAL_ANSWER_MAX or len(gist) > _GIST_EVAL_GIST_MAX:
+        return JSONResponse(content={"ok": False, "reason": "bad_request"}, status_code=400, headers=_NO_CACHE)
+    result = await loop.gist_check_eval(answer, gist)
+    logger.info("curiosity_gist_check_eval %s", " ".join(f"{k}={v}" for k, v in result.items()))
     status = 409 if result.get("outcome") == "gist_disabled" else 200
     return JSONResponse(content={"ok": status == 200, **result}, status_code=status, headers=_NO_CACHE)
 

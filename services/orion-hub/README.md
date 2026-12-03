@@ -1678,6 +1678,10 @@ newest row of its lineage names the current answer row.
   (the hops must run inside Hub's loop). It takes the curiosity run lock (answers
   `busy` while a run holds it), uses its own session, and runs with no GPU hold, on
   the curiosity loop's own lane. Backfill protocol; `--dry-run` writes nothing.
+- Check-hop eval: `POST /curiosity/api/self-inquiry/gist-check-eval` with `{answer, gist}` runs
+  one check hop (live prompt and parser, own session, under the run lock, `busy` otherwise) and
+  returns the verdict only. It writes nothing. Used by
+  `services/orion-cortex-exec/evals/run_lived_relevance_eval.py --part check`.
 - A catch-up picks the least recently tried question first
   (`orion:curiosity:self_gist:catch_up_tried`), so one refused gist cannot take every
   run's slot. `version` on gist rows is informational, as for every

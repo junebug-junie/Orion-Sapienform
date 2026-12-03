@@ -73,6 +73,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import hashlib
 
 import httpx
 import json
@@ -217,6 +218,7 @@ from orion.curiosity.self_inquiry import (
     lived_gist_entry_id,
     mirrored_content,
     read_lived_gist_retires,
+    parse_gist_check,
     resolve_gist_check,
     OpenLivedQuestion,
     SelfDefinition,
@@ -5278,6 +5280,35 @@ class CuriosityInvestigation:
         return {
             **out, "outcome": "stored", "check": record["check"], "chars": len(record["gist"]),
             "model_label": record.get("model_label") or "",
+        }
+
+    async def gist_check_eval(self, answer: str, gist: str) -> dict[str, Any]:
+        """One check hop on a given answer and gist, for the lived relevance eval (spec check 13).
+        The same prompt, lane and parser as the live check hop, in its own session. Generates one
+        reply and writes nothing. Returns the verdict and outcome only, never text. Never raises."""
+        if not self.self_gist_enabled:
+            return {"outcome": "gist_disabled"}
+        if self._run_lock.locked():
+            return {"outcome": "busy"}  # never overlap a live curiosity turn
+        async with self._run_lock:
+            key = hashlib.sha1(f"{answer}\n{gist}".encode("utf-8")).hexdigest()[:16]
+            corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_CHECK_TAG}:eval:{key}:{time.time_ns()}"))
+            try:
+                raw, debug = await self._hop_generate(
+                    build_gist_check_prompt(answer, gist), corr, tag=SELF_GIST_CHECK_TAG,
+                    resume_key=f"eval:{SELF_GIST_CHECK_TAG}:{corr}", timeout=SELF_FIT_TIMEOUT_SEC,
+                    reserve=0.0, gpu_lease=None, session_id=f"{SELF_GIST_CHECK_TAG}:eval",
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001
+                logger.warning("curiosity_gist_check_eval_failed err=%s", type(exc).__name__)
+                return {"outcome": "failed"}
+        verdict, _rest = parse_gist_check(raw or "")
+        outcome, _gist = resolve_gist_check(raw or "", answer=answer, gist=gist)
+        return {
+            "outcome": outcome, "verdict": verdict or "unparsed", "reply_chars": len(raw or ""),
+            "model_label": str((debug or {}).get("fcc_model_label") or ""),
         }
 
     async def _self_concept_entry_exists(self, entry_id: str) -> bool:

@@ -622,3 +622,48 @@ def test_script_exits_2_on_a_bad_plan_reply_and_1_on_write_errors(tmp_path: Path
 
     assert backfill.run(hub_url="http://hub", day="2026-12-03", dry_run=False, out_dir=tmp_path / "b",
                         questions=["lived.alive"], post=post) == 1
+
+
+# --- the check-hop eval route (spec check 13) -----------------------------------
+
+
+def _eval_route(monkeypatch, loop, body):
+    import sys
+    import types
+
+    import scripts
+    from scripts import curiosity_routes
+
+    fake_main = types.SimpleNamespace(curiosity_investigation=loop)
+    monkeypatch.setitem(sys.modules, "scripts.main", fake_main)
+    monkeypatch.setattr(scripts, "main", fake_main, raising=False)
+    resp = asyncio.run(curiosity_routes.curiosity_self_inquiry_gist_check_eval(body))
+    return resp.status_code, json.loads(resp.body)
+
+
+def test_gist_check_eval_runs_one_check_hop_and_writes_nothing(monkeypatch) -> None:
+    bus, loop = _loop(conn=_catch_up_conn())
+    calls = _replies(loop, check="Yes\nA corrected short version that keeps the doubt in it.")
+    status, payload = _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": GIST})
+    assert status == 200 and payload["verdict"] == "yes"
+    assert "gist" not in payload and "text" not in payload  # counts only, never text
+    assert [c[0] for c in calls] == [SELF_GIST_CHECK_TAG]
+    assert calls[0][3]["session_id"] == f"{SELF_GIST_CHECK_TAG}:eval"
+    assert bus.published == []
+
+
+def test_gist_check_eval_says_no_and_refuses_bad_bodies_busy_and_flag_off(monkeypatch) -> None:
+    _bus, loop = _loop(conn=_catch_up_conn())
+    _replies(loop, check="No")
+    assert _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": GIST})[1]["verdict"] == "no"
+    assert _eval_route(monkeypatch, loop, {"answer": ANSWER})[0] == 400
+    assert _eval_route(monkeypatch, loop, {"answer": ANSWER, "gist": "x" * 401})[0] == 400
+    assert _eval_route(monkeypatch, None, {"answer": ANSWER, "gist": GIST})[0] == 503
+
+    async def held():
+        async with loop._run_lock:
+            return await loop.gist_check_eval(ANSWER, GIST)
+
+    assert asyncio.run(held())["outcome"] == "busy"
+    _bus, off = _loop(conn=_catch_up_conn(), gist_enabled=False)
+    assert _eval_route(monkeypatch, off, {"answer": ANSWER, "gist": GIST})[0] == 409

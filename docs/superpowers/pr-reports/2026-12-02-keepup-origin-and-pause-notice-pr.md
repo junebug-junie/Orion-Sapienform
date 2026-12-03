@@ -69,6 +69,8 @@ Read door, live 01:27-01:29Z:
 - `orion_sql_read.py "with x as (delete from substrate_node_prediction_error_history where false returning 1) select count(*) from x"` -> Postgres refused it inside the read-only transaction (exit 1).
 - A headless run with this command line: plain `psql ...` was refused with "Permission to use Bash with command rtk psql ... has been denied". The `PGPASSWORD=... psql` form was refused by the auto-mode classifier. `python3 scripts/orion_sql_read.py ...` ran.
 
+Read role, 2026-12-03 02:55Z: the script now connects as orion_readonly (Orion's own read role, issue #3567), not postgres. `orion_sql_read.py "select count(*) from substrate_node_prediction_error_history"` gives "permission denied", the same answer Orion gets.
+
 ## Review findings fixed
 
 - Finding: a failed `gh pr comment` was logged as success, and the pause marker was still written.

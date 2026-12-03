@@ -38,3 +38,9 @@ def test_the_query_runs_inside_a_read_only_transaction():
     cs = [a[i + 1] for i, x in enumerate(a) if x == "-c"]
     assert cs == ["SET statement_timeout = '60s'", "BEGIN READ ONLY", "select 1", "ROLLBACK"]
     assert "ON_ERROR_STOP=1" in a
+
+
+def test_it_connects_as_orions_read_role_never_postgres():
+    a = sr.argv("select 1")
+    assert a[a.index("-U") + 1] == "orion_readonly"
+    assert "postgres" not in a[a.index("-U") + 1:a.index("-U") + 2]

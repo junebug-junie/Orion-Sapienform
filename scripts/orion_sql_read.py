@@ -5,16 +5,15 @@
 
 Why it exists: keep-up runs (scripts/orion_review_keepup.py) are denied `docker` and `psql`, because both
 reach the database as the postgres superuser, which can write. Their evidence for Orion still needs live
-reads, for example PE-table counts that Orion's own read role cannot see (PR #4237, Orion round 3). This
-script is the one door, and it only reads:
+reads (PR #4237, Orion round 3). This script is the one door. It connects as orion_readonly, Orion's own
+read role, so it sees exactly what Orion sees and nothing more. On top of that role:
 
 - exactly one statement, starting with SELECT, WITH, TABLE, SHOW, VALUES or EXPLAIN (not EXPLAIN ANALYZE);
 - no semicolon inside it, so a second statement cannot follow;
-- run inside BEGIN READ ONLY ... ROLLBACK, so Postgres itself refuses any write the statement tries;
-- statement_timeout 60 s.
+- run inside BEGIN READ ONLY ... ROLLBACK, statement_timeout 60 s.
 
-Limit: it still connects as postgres, so a function that has side effects outside a transaction (for
-example pg_terminate_backend) is not blocked. Ticket #4333 asks for a real read-only role.
+A table orion_readonly cannot read fails with "permission denied". Report that as cannot-check and name the
+grant that would open it.
 """
 from __future__ import annotations
 
@@ -24,6 +23,10 @@ import subprocess
 import sys
 
 CONTAINER = os.environ.get("ORION_SQL_CONTAINER", "orion-athena-sql-db")
+# Orion's own read role (issue #3567), never postgres: a session's evidence uses the same eyes Orion has, so
+# Orion can rerun any number it is given. A table Orion cannot read is "cannot check" here too; the fix for
+# that is a grant (scripts/sql/*grant_orion_readonly*.sql), not a wider role for agents.
+ROLE = "orion_readonly"
 DATABASE = os.environ.get("ORION_SQL_DATABASE", "conjourney")
 _START = re.compile(r"^\s*(select|with|table|show|values|explain)\b", re.IGNORECASE)
 _ANALYZE = re.compile(r"^\s*explain\b[^;]*\banalyze\b", re.IGNORECASE)
@@ -51,7 +54,7 @@ def check(query: str) -> str:
 
 
 def argv(query: str) -> list[str]:
-    return ["docker", "exec", "-i", CONTAINER, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", "postgres",
+    return ["docker", "exec", "-i", CONTAINER, "psql", "-X", "-q", "-v", "ON_ERROR_STOP=1", "-U", ROLE,
             "-d", DATABASE, "-At", "-c", "SET statement_timeout = '60s'", "-c", "BEGIN READ ONLY",
             "-c", query, "-c", "ROLLBACK"]
 

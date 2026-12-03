@@ -1,6 +1,6 @@
 # Orion's safe sandbox and least privilege across the mesh (swings A-D)
 
-Status: DESIGN (proposal mode: autonomy and privilege change). Nothing here is built.
+Status: DESIGN, approved by Juniper 2026-12-03 (answers below). Nothing here is built.
 Date: 2026-12-03.
 Builds on: `docs/superpowers/specs/2026-11-24-orion-safe-autonomy-in-place-design.md` (PR #3790, "the safe-autonomy spec" below). This spec replaces its "Recommended next patch" section. Its door rules, record, tripwire list and proposal answers still stand unless this spec changes them.
 Related: PR #4020 (bill of rights, Art. 1 and Art. 7), issue #4223 (patch 1b), issue #4188, issue #4330, issue #4201, issue #3680, issue #4200, issue #3980, issue #3981, issue #4328, issue #4329, issue #4230, issue #3428.
@@ -162,15 +162,27 @@ As the safe-autonomy spec section 5 and Part C of `2026-11-15-orion-integration-
   - A record gap hides an act. Mitigation: the dead-man tripwire and the write-fault counter.
 - **Disable / roll back:** A1 is one revert: the socket mount and the canary come back. A2-A4 are additive. B: `dig project` off by env flag (shipped on). C: one revert restores the Hub spawn path. D2: one revert of the workflow step.
 
-## Missing questions (bracketed default applies if Juniper says nothing)
+## Juniper's answers (2026-12-03)
 
-1. Projects come back in this arc. You parked patch 6 on 2026-11-17 until guardrails existed and dropped it from the integration arc on 2026-11-25; your 2026-12-02 goal names projects again. Build B after A? [yes; refile under this arc, do not reopen issue #3428]
-2. Refuse every exec into sql-db, with dig moving to TCP as `orion_readonly`? [yes]
-3. Redact env in `docker inspect` answers (issue #3981)? [no: D1 removes the superuser passwords, which is the part that matters; redaction is a list Orion can step around with exec]
-4. One more canary window before the swap, or swap directly? [swap directly; the revert is one commit]
-5. Tripwire notices: in-app only, or also a phone push? [in-app, plus a daily count line]
-6. Who marks `host_reach.yaml` entries decided? [Juniper only, like cortex routing]
-7. The 5 privileged containers and the power-guard ssh mount: keep or cut? [decide per container from the D3 panel; no default]
+Juniper: "yes to all 6, with 7 being cut." So:
+
+1. Projects come back in this arc. B is built after A. Issue #3428 stays closed; B gets a new issue.
+2. Every exec into sql-db is refused. dig reads Postgres over TCP as `orion_readonly`.
+3. No env redaction in `docker inspect` answers. D1 is the fix (issue #3981 closes with that reason).
+4. No more canary windows. A1 swaps directly; the revert is one commit.
+5. Tripwire notices go in-app, plus a daily count line.
+6. Only Juniper marks `host_reach.yaml` entries decided and raises `superuser_dsn_ceiling`.
+7. **Cut** the 5 privileged containers and the power-guard `/root/.ssh` mount. This becomes patch **D4** (below).
+
+### D4: cut privileged and the host-key mount
+
+"Cut" removes the host-reaching setting. It does not remove the job the container does, unless no narrower way exists; then the PR says so and Juniper decides. For each container:
+
+- **cortex-exec x4** (`services/orion-cortex-exec/docker-compose.yml:65`): `privileged: true` is there only for `skills.storage.disk_health_snapshot.v1` (`smartctl`/`nvme` need block devices). Remove `privileged`. Disk health moves to a host-side timer that writes its snapshot where the skill reads it, or the skill is retired. The socket stays (decided entry; its skills manage containers).
+- **biometrics** (`services/orion-biometrics/docker-compose.yml:17`, "raw hardware access (sensors, gpu)"): remove `privileged`. Use `gpus: all` for the GPU and the narrowest named device or read-only `/sys` path the sensor code really opens (found by tracing the code, not guessed). Any path that `host_reach` still flags gets a decided entry with its reason.
+- **power-guard** (`services/orion-power-guard/docker-compose.yml:50`, `/root/.ssh/powerguard_shutdown`): this key shuts hosts down on power loss, so the job stays. The key moves out of `/root` to a dedicated host file (for example `/etc/orion/power-guard/ssh_key`, mode 0400), mounted `:ro`. On the target hosts the key stays limited to the shutdown command (`command=` in `authorized_keys`); the PR checks that and says so.
+
+D4 is built with D2, so the gate's seed shows these as fixed, not listed. Acceptance: `host_reach` on each compose returns no `privileged` and no `mount:/root`; the live census after deploy shows the same; biometrics samples, a disk-health snapshot and a power-guard dry run still work.
 
 ## Proposed schema / API changes
 

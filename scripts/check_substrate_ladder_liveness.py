@@ -22,6 +22,12 @@ Read-only everywhere:
   origin/main, else HEAD) -- used to report producer-vs-main drift and as the
   timestamp fallback when a container's schema bytes cannot be read.
 
+Alarm PE absence (#4234): alarm rows (cabinet, strain, street) in
+``substrate_node_prediction_error_history`` in the last hour must be 0. A row
+means an old substrate image is filing alarms as prediction errors again, where
+no reader looks. Needs the cron role's read on that table; a failed read is
+CANNOT CHECK, never green.
+
 Alerting (``--notify``): one Hub Pending Attention card per new failing
 rung/container via orion-notify ``/attention/request`` -- the same path
 disk-threshold-watchdog and postgres-headroom-watch already use from host cron,
@@ -119,6 +125,21 @@ def read_freshness(conn, lookback_sec: float) -> tuple[dict[str, Optional[dateti
             except Exception as exc:  # noqa: BLE001 - one bad rung must not hide the rest
                 errors.append(f"{rung.name}: {exc.__class__.__name__}: {str(exc).strip()}")
     return newest, errors
+
+
+def read_alarm_pe_absence(conn) -> tuple[Optional[ll.AlarmPeAbsenceResult], list[str]]:
+    """Alarm rows in the PE table in the last hour (#4234). Must be 0. A failed read is
+    CANNOT CHECK, never green: absence of evidence is not evidence of absence."""
+    with conn.cursor() as cur:
+        cur.execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+        try:
+            cur.execute(
+                ll.ALARM_PE_ABSENCE_SQL,
+                (ll.ALARM_PE_ABSENCE_WINDOW.total_seconds(), list(ll.ALARM_PE_ABSENCE_NODE_IDS)),
+            )
+            return ll.evaluate_alarm_pe_absence(cur.fetchall()), []
+        except Exception as exc:  # noqa: BLE001 - must not hide the rungs
+            return None, [f"{ll.ALARM_PE_ABSENCE_KEY}: {exc.__class__.__name__}: {str(exc).strip()}"]
 
 
 def read_detection_rates(
@@ -542,6 +563,8 @@ def build_report(args) -> ll.LadderReport:
                 newest, errors = read_freshness(conn, args.lookback_hours * 3600)
                 report.rungs = ll.evaluate_ladder(newest, now)
                 report.cannot_check += errors
+                report.alarm_pe_absence, absence_errors = read_alarm_pe_absence(conn)
+                report.cannot_check += absence_errors
                 camera_fresh = {
                     r.rung.split(":", 1)[1]: not r.red
                     for r in report.rungs if r.rung.startswith("camera_input:")
@@ -667,6 +690,8 @@ def check_skew(args) -> tuple[list[ll.SkewResult], list[str]]:
 def print_human(report: ll.LadderReport, verbose: bool = False) -> None:
     for r in report.rungs:
         print(f"{'RED ' if r.red else 'ok  '}{r.summary()}")
+    if report.alarm_pe_absence is not None:
+        print(f"{'RED ' if report.alarm_pe_absence.red else 'ok  '}{report.alarm_pe_absence.summary()}")
     for name, retired_on, replaced_by in ll.RETIRED_RUNGS:
         print(f"retired {name} ({retired_on}): {replaced_by}")
     for d in report.detection_rates:

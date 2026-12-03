@@ -65,7 +65,7 @@ GRACE_S = _env_num("ORION_REVIEW_KEEPUP_GRACE_S", 600)
 LOOKBACK_H = _env_num("ORION_REVIEW_KEEPUP_LOOKBACK_H", 168)
 MAX_PARALLEL = _env_num("ORION_REVIEW_KEEPUP_MAX_PARALLEL", 3, int)
 MAX_ATTEMPTS = _env_num("ORION_REVIEW_KEEPUP_MAX_ATTEMPTS", 2, int)
-RETRY_AFTER_S = float(os.environ.get("ORION_REVIEW_KEEPUP_RETRY_AFTER_S") or 1800)
+RETRY_AFTER_S = _env_num("ORION_REVIEW_KEEPUP_RETRY_AFTER_S", 1800)
 BUSY_STALE_S = _env_num("ORION_REVIEW_KEEPUP_BUSY_STALE_S", 900)
 RESUME_FAIL_S = _env_num("ORION_REVIEW_KEEPUP_RESUME_FAIL_S", 120)
 RUN_TIMEOUT_S = _env_num("ORION_REVIEW_KEEPUP_RUN_TIMEOUT_S", 3600, int)
@@ -373,7 +373,8 @@ def run_job(job_path: Path) -> int:
         try:
             proc = subprocess.run(cmd, input=prompt.replace(ORIGIN_SLOT, ORIGIN_TEXT[resume]), text=True,
                                   timeout=RUN_TIMEOUT_S, check=False, capture_output=True)
-            code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
+            # "\n" between: the CLI's resume-failure line on stderr must start a line for RESUME_FAILED_RE.
+            code, output = proc.returncode, (proc.stdout or "") + "\n" + (proc.stderr or "")
         except subprocess.TimeoutExpired as exc:
             code, output = 124, f"{exc.stdout or ''}\n# cut at {RUN_TIMEOUT_S}s"
         print(output, flush=True)
@@ -709,12 +710,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", action="store_true", help="print what would start; start nothing")
     parser.add_argument("--run-job", help=argparse.SUPPRESS)   # internal: the detached run
     args = parser.parse_args(argv)
+    for name in _BAD_ENV:
+        log(f"bad_env key={name} value_ignored=default_used")
     if args.run_job:
         return run_job(Path(args.run_job))
     if not enabled():
         return 0
-    for name in _BAD_ENV:
-        log(f"bad_env key={name} value_ignored=default_used")
     STATE_DIR.mkdir(parents=True, exist_ok=True)
     with (STATE_DIR / "sweep.lock").open("w") as guard:
         try:

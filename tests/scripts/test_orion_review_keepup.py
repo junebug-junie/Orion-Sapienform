@@ -729,6 +729,7 @@ def test_a_paused_sweep_skips_the_hub_read_for_prs_already_told(monkeypatch):
 
 
 def test_a_bad_env_number_falls_back_and_is_recorded(monkeypatch):
+    monkeypatch.setattr(ku, "_BAD_ENV", [])
     monkeypatch.setenv("ORION_REVIEW_KEEPUP_X", "ten")
     assert ku._env_num("ORION_REVIEW_KEEPUP_X", 30) == 30.0
     assert "ORION_REVIEW_KEEPUP_X" in ku._BAD_ENV

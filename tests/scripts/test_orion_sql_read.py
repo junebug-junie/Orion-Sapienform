@@ -29,6 +29,8 @@ def test_reads_pass(q):
     ("select pg_terminate_backend(123)", "pg_terminate_backend"),
     ("select set_config('default_transaction_read_only', 'off', false)", "set_config"),
     ("select * from dblink('x', 'delete from t') as r(a int)", "dblink"),
+    ("select \"set_config\"('a', 'b', false)", "set_config"),
+    ("select set_config/**/('a', 'b', false)", "set_config"),
 ])
 def test_writes_and_escapes_are_refused(q, why):
     with pytest.raises(ValueError, match=why):

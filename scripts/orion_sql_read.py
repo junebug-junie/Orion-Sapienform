@@ -52,7 +52,8 @@ def check(query: str) -> str:
         raise ValueError("read only: start with SELECT, WITH, TABLE, SHOW, VALUES or EXPLAIN")
     if _ANALYZE.match(q):
         raise ValueError("EXPLAIN ANALYZE runs the statement: use plain EXPLAIN")
-    found = _SIDE_EFFECTS.search(q)
+    # Comments and identifier quotes removed first: set_config/**/( and "set_config"( are calls too.
+    found = _SIDE_EFFECTS.search(re.sub(r"/\*.*?\*/|--[^\n]*", " ", q, flags=re.DOTALL).replace('"', ""))
     if found:
         raise ValueError(f"{found.group(1)} has effects outside the transaction")
     return q

@@ -44,7 +44,7 @@ Orion and Juniper can tell a fork from a cold start, and a pause from a stall, f
 ## Tests run
 
 ```text
-pytest tests/scripts/test_orion_review_keepup.py tests/scripts/test_orion_sql_read.py -q   -> 97 passed (after Orion round 2, merged with origin/main)
+pytest tests/scripts/test_orion_review_keepup.py tests/scripts/test_orion_sql_read.py -q   -> 99 passed (after Orion round 2, merged with origin/main)
 python scripts/check_pe_alarm_readers.py -> OK
 ```
 
@@ -105,6 +105,9 @@ Read role, 2026-12-03 02:55Z: the script now connects as orion_readonly (Orion's
 - Finding (Orion r2 q7): `ORION_SQL_CONTAINER`/`ORION_SQL_DATABASE` let env retarget the door; a bad numeric env value crashed the sweep at import.
   - Fix: container and database are constants; numeric keys go through `_env_num`, which falls back to the default and logs `bad_env key=` from `main()`.
   - Evidence: `test_the_target_is_fixed_not_read_from_env`, `test_a_bad_env_number_falls_back_and_is_recorded`.
+- Finding (review subagent, round 2): `RETRY_AFTER_S` still crashed on a bad value; `set_config/**/(` and `"set_config"(` passed the guard; stdout+stderr joined without a newline could hide the resume line; `--run-job` did not log bad env keys.
+  - Fix: `_env_num` for it; comments and identifier quotes stripped before the guard; joined with "\n"; `main()` logs `bad_env` on both paths.
+  - Evidence: two new refused cases in `test_writes_and_escapes_are_refused`; 99 passed.
 - Known, not changed: a second limit within 24 h of the last notice, with no clean run between, gets no new comment, so the PR still shows the first note.
 
 ## Restart required

@@ -12,7 +12,8 @@ Cron runs this every 5 minutes (scripts/install_orion_review_keepup_cron.sh). Ea
    MAX_ATTEMPTS runs.
 4. Starts `claude -p` in the PR's worktree, cut at RUN_TIMEOUT_S, the prompt on stdin. It forks the
    owning session's transcript when one exists (the run starts with that session's memory of the PR);
-   when that resume fails within RESUME_FAIL_S, it starts fresh. A worktree with uncommitted changes
+   when that resume fails within RESUME_FAIL_S, it starts fresh. A second attempt always starts fresh, so
+   a retry does not repeat a fork that already failed. The reply's first line says which start it had. A worktree with uncommitted changes
    is skipped: another agent may be mid-edit there. One run per PR at a time (lock keyed by PR). Permission mode auto. Juniper, 2026-12-02: "Claude can do whatever to the PR. i still
    have final approval of the merge." The prompt forbids merge and deploy.
 
@@ -32,7 +33,7 @@ import shlex
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -55,11 +56,26 @@ CLAUDE_BIN = os.environ.get("ORION_REVIEW_KEEPUP_CLAUDE") or "claude"
 PERMISSION_MODE = os.environ.get("ORION_REVIEW_KEEPUP_PERMISSION_MODE") or "auto"
 # Hard denies on the run's command line, on top of the repo hooks a -p run still loads
 # (pr_draft_gate.py refuses gh pr merge; destructive_git_guard.py) and auto mode's own classifier.
-DENIED_TOOLS = ("Bash(gh pr merge:*)", "Bash(gh api:*merge*)", "Bash(scripts/safe_docker_build.sh:*)",
-                "Bash(./scripts/safe_docker_build.sh:*)", "Bash(git push --force:*)", "Bash(git push -f:*)",
-                "Bash(git push --force-with-lease:*)", "Bash(git reset --hard:*)", "Bash(docker:*)",
-                "Bash(sudo:*)", "Bash(crontab:*)")
+_DENIED_COMMANDS = ("gh pr merge:*", "gh api *merge*", "scripts/safe_docker_build.sh:*",
+                    "./scripts/safe_docker_build.sh:*", "git push --force:*", "git push -f:*",
+                    "git push --force-with-lease:*", "git reset --hard:*", "docker:*", "sudo:*", "crontab:*")
+# Claude Code checks deny rules against the command AFTER PreToolUse hooks rewrite it. On athena the
+# user-level RTK hook (~/.claude/hooks/rtk-fcc-gate.sh) turns `gh pr merge 1` into `rtk gh pr merge 1`, so
+# a bare `Bash(gh pr merge:*)` never fires (live 2026-12-02: the merge help ran under that deny rule; the
+# same rule refused it once user settings were left out). Each rule therefore also gets its `rtk ` form,
+# and `rtk proxy` (RTK's unfiltered pass-through) is denied outright.
+DENIED_TOOLS = tuple(f"Bash({c})" for c in _DENIED_COMMANDS) + tuple(
+    f"Bash(rtk {c})" for c in _DENIED_COMMANDS) + ("Bash(rtk proxy:*)",)
+# run_job fills this into the prompt per try: Orion reads whether the answer had the author's memory.
+ORIGIN_SLOT = "<<KEEPUP_ORIGIN>>"
+ORIGIN_TEXT = {True: "forked from the author's transcript", False: "fresh start, without the author's transcript"}
 HOLD_LABELS = ("needs-juniper",)   # a PR waiting on Juniper's call: keep-up never touches it
+# Claude's plan limit (live 2026-12-02 13:20-15:20Z: "You've hit your 5-hour limit · resets 3:20pm (UTC)").
+# Every run in that window failed in seconds, spent its attempts, and posted a gave-up comment. A limit is
+# not a failed try: the run refunds its attempt and the sweep pauses until the reset.
+LIMIT_RE = re.compile(r"hit your [^\n]{0,40}limit", re.IGNORECASE)
+RESET_RE = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(UTC\)", re.IGNORECASE)
+LIST_TIMEOUT_S = float(os.environ.get("ORION_REVIEW_KEEPUP_LIST_TIMEOUT_S") or 30)
 SAFE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{4,64}$")
 
 
@@ -284,7 +300,8 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
         "Never touch the primary checkout at " + str(lib.REPO_ROOT) + ".\n"
         "- Work only in this worktree. Follow CLAUDE.md.\n"
         "- Start your reply to Orion with this line: 'Keep-up run (unattended, standing in for the PR's "
-        "author session).' Orion and Juniper must be able to tell a stand-in's words from the author's.\n"
+        f"author session; {ORIGIN_SLOT}).' Orion and Juniper must be able to tell a stand-in's words from the "
+        "author's, and a run that holds the author's memory from one that started cold.\n"
         "- Answer every numbered question by number. Mark the PR ready only when every question has a real "
         "answer. If any answer waits on Juniper, or the design itself is undecided, change no code, say which "
         "questions wait on her, file a needs-juniper ticket, and leave the PR in draft.\n"
@@ -294,7 +311,10 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
 
 def command(owner: str, *, resume: bool) -> list[str]:
     """The claude command line; the prompt goes on stdin (an argument can be too long for exec)."""
+    # Code Mode on: sessions here run in it, and -p refuses to resume a Code Mode session without it
+    # (live 2026-12-02: "This session was started in Code Mode (experimental), which is off in this run").
     cmd = [CLAUDE_BIN, "-p", "--permission-mode", PERMISSION_MODE, "--output-format", "text",
+           "--settings", json.dumps({"env": {"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE": "1"}}),
            "--disallowedTools", *DENIED_TOOLS]
     if resume and transcript_exists(owner):
         cmd += ["--resume", owner, "--fork-session"]
@@ -310,15 +330,19 @@ def run_job(job_path: Path) -> int:
     resume that fails within RESUME_FAIL_S (no transcript found, say) falls back to a fresh session."""
     job = json.loads(job_path.read_text(encoding="utf-8"))
     prompt, owner = job["prompt"], job.get("owner") or ""
-    tries = [True, False] if transcript_exists(owner) else [False]
+    # Attempt 1 forks the author; a later attempt starts fresh. A fork that ran past RESUME_FAIL_S and still
+    # failed did start (it may have pushed or replied), so it gets no fresh rerun in this job, and the
+    # retry must not fork the same transcript into the same failure.
+    first = int(job.get("attempt") or 1) <= 1
+    tries = [True, False] if first and transcript_exists(owner) else [False]
     code = 1
     for resume in tries:
         cmd = command(owner, resume=resume)
         print(f"# {_now().isoformat()} {shlex.join(cmd)} <prompt on stdin>", flush=True)
         start = time.monotonic()
         try:
-            proc = subprocess.run(cmd, input=prompt, text=True, timeout=RUN_TIMEOUT_S, check=False,
-                                  capture_output=True)
+            proc = subprocess.run(cmd, input=prompt.replace(ORIGIN_SLOT, ORIGIN_TEXT[resume]), text=True,
+                                  timeout=RUN_TIMEOUT_S, check=False, capture_output=True)
             code, output = proc.returncode, (proc.stdout or "") + (proc.stderr or "")
         except subprocess.TimeoutExpired as exc:
             code, output = 124, f"{exc.stdout or ''}\n# cut at {RUN_TIMEOUT_S}s"
@@ -327,10 +351,61 @@ def run_job(job_path: Path) -> int:
             break
         print(f"# resume failed in {time.monotonic() - start:.0f}s (exit {code}); starting fresh", flush=True)
     done = "KEEPUP_DONE" in output and code == 0
+    reset = None if done else limit_reset_at(output, now=_now())
+    if reset is not None:
+        pause(reset)
+        if job.get("turn"):
+            refund_attempt(str(job["turn"]))
+        log(f"usage_limit pr={job.get('pr')} thread={job.get('thread')} paused_until={reset.isoformat()}")
+        return code
     log(f"run_ended pr={job.get('pr')} thread={job.get('thread')} exit={code} done={done}")
     if not done and int(job.get("attempt") or 1) >= MAX_ATTEMPTS:
         say_gave_up(job, code=code, tail=output[-600:])
     return code
+
+
+def limit_reset_at(output: str, *, now: datetime) -> datetime | None:
+    """When Claude's plan limit resets, from the run's output; None when the output names no limit. A limit
+    whose reset time cannot be read pauses for an hour."""
+    if not LIMIT_RE.search(output):
+        return None
+    found = RESET_RE.search(output)
+    if not found:
+        return now + timedelta(hours=1)
+    hour = int(found.group(1)) % 12 + (12 if found.group(3).lower() == "pm" else 0)
+    when = now.replace(hour=hour, minute=int(found.group(2) or 0), second=0, microsecond=0)
+    return when if when > now else when + timedelta(days=1)
+
+
+def _pause_path() -> Path:
+    return STATE_DIR / "paused_until"
+
+
+def paused_until(*, now: datetime) -> datetime | None:
+    try:
+        when = _when(_pause_path().read_text(encoding="utf-8").strip())
+    except OSError:
+        return None
+    return when if when and when > now else None
+
+
+def pause(until: datetime) -> None:
+    STATE_DIR.mkdir(parents=True, exist_ok=True)
+    _pause_path().write_text(until.isoformat(), encoding="utf-8")
+
+
+def refund_attempt(turn_id: str) -> None:
+    """Take back the newest attempt of `turn_id`: the run never got to try."""
+    data = load_attempts()
+    past = sorted(data.get(turn_id) or [])
+    if not past:
+        return
+    data[turn_id] = past[:-1]
+    if not data[turn_id]:
+        data.pop(turn_id)
+    tmp = _attempts_path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(data), encoding="utf-8")
+    tmp.replace(_attempts_path())
 
 
 def say_gave_up(job: dict[str, Any], *, code: int, tail: str) -> None:
@@ -357,6 +432,7 @@ def launch(thread: dict[str, Any], turn: dict[str, Any], worktree: str) -> int:
     attempt = len(load_attempts().get(str(turn["turn_id"])) or []) + 1
     job.write_text(json.dumps({"prompt": build_prompt(thread, turn), "owner": str(thread.get("session_id") or ""),
                                "pr": thread.get("pr_number"), "thread": thread_id, "attempt": attempt,
+                               "turn": str(turn["turn_id"]),
                                "log": str(out)}), encoding="utf-8")
     # flock -o: the lock is not handed to claude's own children, so a straggler never holds it.
     argv = ["flock", "-n", "-o", str(run_lock(thread["pr_number"])),
@@ -444,7 +520,15 @@ def running_runs() -> int:
 
 def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
     now = _now()
-    resp = lib.request("GET", f"/api/session-threads?hours={LOOKBACK_H}&limit=300", timeout=10.0)
+    held = paused_until(now=now)
+    if held is not None:
+        return [{"skip": "usage_limit", "paused_until": held.isoformat()}]
+    path = f"/api/session-threads?hours={LOOKBACK_H}&limit=300"
+    try:
+        resp = lib.request("GET", path, timeout=LIST_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 -- Hub slow for a moment (5 sweeps timed out at 10 s on 12-02): once more
+        time.sleep(5)
+        resp = lib.request("GET", path, timeout=LIST_TIMEOUT_S)
     threads = list(resp.get("threads") or [])
     attempts = load_attempts()
     slots = MAX_PARALLEL - running_runs()

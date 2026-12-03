@@ -1,6 +1,6 @@
 """gh shim: bot token only inside Claude Code sessions with no token already set, never for user-only subcommands
 (even after global flags); hooks still match. Also the token script's repo lookup, expiry math and errors."""
-import os, stat, subprocess, sys
+import os, re, stat, subprocess, sys
 
 import pytest
 from pathlib import Path
@@ -431,6 +431,10 @@ def test_orions_containers_mount_the_real_gh_beside_the_shim():
     for compose in ("services/orion-hub/docker-compose.yml", "services/orion-harness-governor/docker-compose.yml"):
         text = (ROOT / compose).read_text()
         assert "/.local/bin/gh.real:/usr/local/bin/gh.real:ro" in text, compose
+        # The shim too, read-only (Orion, PR #4364 r1 Q1): a turn runs as root in these containers, and a writable
+        # single-file bind mount would let `cat x > /usr/local/bin/gh` rewrite the HOST's shim. The installer writes
+        # on the host side, so :ro does not stop it.
+        assert re.search(r"_GH_BIN_HOST:-\$\{HOME\}/\.local/bin/gh\}:/usr/local/bin/gh:ro\n", text), compose
 
 
 def test_a_directory_named_gh_real_is_not_a_gh(tmp_path):

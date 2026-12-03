@@ -26,8 +26,10 @@ the repo root on ``sys.path`` itself before importing ``orion``.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
+import stat
 import sys
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -44,7 +46,9 @@ MAX_FILE_BYTES = 1_000_000
 # The words after gh are split by spaces or tabs only, never a newline: a newline starts a new command, so
 # `gh version\ngh pr comment` is two calls (Orion, #4254 r1 Q1: `\s+` let `version` swallow the next line's `gh`).
 # A quote may open the call too: `bash -c "gh pr comment ..."` runs gh (keep-up review of #4254).
-_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/\"'])gh(?:\.real)?[ \t]+([a-z-]+)(?:[ \t]+([a-z-]+))?", re.IGNORECASE)
+# The first word after gh is any word, not only [a-z-]: gh 'pr' merge, gh 2>/dev/null pr merge and \gh pr merge all run
+# gh (code review of PR #4364 r2); _gh_words strips quotes and harmless redirects before it reads the subcommand.
+_GH_CALL = re.compile(r"(?:^|[\s;&|()`$/\"'\\])gh(?:\.real)?[ \t]+([^\s;&|()]+)", re.IGNORECASE)
 _GH_READ_VERBS = frozenset({"view", "list", "status", "diff", "checks", "browse", "search", "ls"})
 _GH_READ_GROUPS = frozenset({"auth", "help", "version", "completion", "config", "alias", "search", "browse",
                              "status", "run", "workflow", "cache", "extension", "codespace", "gpg-key", "ssh-key"})
@@ -56,28 +60,250 @@ _GH_GLOBAL_FLAGS = {"--version": "version", "--help": "help", "-h": "help"}
 
 
 _GH_CALL_END = re.compile(r"[\n;&|)]")
+# gh's global flags that take a value and may come before the subcommand: gh -R o/r pr view 5 (Orion, PR #4364 r2
+# Q3: it was read as a subcommand named "-r" and refused).
+_GH_VALUE_FLAGS = frozenset({"-r", "--repo", "--hostname"})
+
+
+def _call_end(cmd: str, start: int) -> int:
+    """Where the simple command holding position start ends: the first unquoted newline, ;, |, & or a ) that
+    closes nothing opened after start. Quote- and paren-aware, so a ; inside --jq '.a; .b' or a $(...) inside
+    the call does not end it; 2>&1 and &> are redirects, not separators. Unbalanced quotes, or ANSI-C quoting
+    ($'...', which the scanner does not model), run to the end: fail closed."""
+    end = _naive_call_end(cmd, start)
+    if _risky_expansion(cmd[start:end]):
+        return len(cmd)   # ${x//;/} holds separators bash does not split on: run to the end (fail closed)
+    return end
+
+
+def _risky_expansion(text: str) -> bool:
+    """True when text holds ANSI-C quoting ($'...') or a ${...} whose inside has a separator, paren, quote or nested
+    expansion (${x//;/}): the quote/separator scanners would split it where bash does not. Plain ${VAR},
+    ${VAR:-x}, ${GH_TOKEN:+yes} are safe."""
+    if "$'" in text:
+        return True
+    i = text.find("${")
+    while i >= 0:
+        j = text.find("}", i + 2)
+        if j < 0 or re.search(r"[;&|()\n'\"$`\\{]", text[i + 2:j]):
+            return True
+        i = text.find("${", j)
+    return False
+
+
+def _naive_call_end(cmd: str, start: int) -> int:
+    i, n = start, len(cmd)
+    sq = dq = False
+    depth = 0
+    while i < n:
+        c = cmd[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 2
+            continue
+        elif dq:
+            dq = c != '"'
+        elif c == "'":
+            sq = True
+        elif c == '"':
+            dq = True
+        elif c == "(":
+            depth += 1
+        elif c == ")":
+            if depth == 0:
+                return i
+            depth -= 1
+        elif c in "\n;|" or (c == "&" and not ((i > 0 and cmd[i - 1] in "<>") or (i + 1 < n and cmd[i + 1] == ">"))):
+            if depth == 0:
+                return i
+        i += 1
+    return n
+
+
+def _gh_words(m: "re.Match[str]", cmd: str) -> tuple:
+    """(subcommand, verb) of one gh call. gh's value-taking global flags before the subcommand (-R o/r, --repo o/r,
+    --repo=o/r, --hostname h) are skipped. A help/version flag counts as its subcommand only when it is the LAST word
+    of that call (gh --version 2>&1 | head); gh -h pr comment ... or gh --version -R o/r pr merge 5 keep the raw
+    flag, which no list has, so they are checked."""
+    seg = _HARMLESS_REDIRECT.sub(" ", " " + cmd[m.start(1):_call_end(cmd, m.start(1))])
+    words = [w.strip("\"'").lower() for w in seg.split()]
+    i = 0
+    while i < len(words):
+        w = words[i]
+        if w in _GH_VALUE_FLAGS:
+            i += 2
+        elif w.startswith(("--repo=", "--hostname=")) or (w.startswith("-r") and len(w) > 2 and not w.startswith("--")):
+            i += 1
+        else:
+            break
+    group = words[i] if i < len(words) else ""
+    verb = words[i + 1] if i + 1 < len(words) else ""
+    if group in _GH_GLOBAL_FLAGS and i + 1 == len(words):
+        group = _GH_GLOBAL_FLAGS[group]
+    return group, verb
 
 
 def _gh_group(m: "re.Match[str]", cmd: str) -> str:
-    """The subcommand of one gh call. A help/version flag counts as its subcommand only when it is the LAST word of
-    that call (`gh --version`, `gh --help | head`); `gh -h pr comment ...` or `gh --version -R o/r pr merge 5`
-    keep the raw flag, which no list has, so they are checked."""
-    group = (m.group(1) or "").lower()
-    if group in _GH_GLOBAL_FLAGS:
-        rest = _GH_CALL_END.split(cmd[m.end(1):], maxsplit=1)[0]
-        if not rest.strip():
-            return _GH_GLOBAL_FLAGS[group]
-    return group
+    return _gh_words(m, cmd)[0]
+
+
+# Commands that never run another program from their arguments: gh text in their arguments is printed or searched,
+# not run (live round-up turns label output with echo "--- gh state ---" and grep for "gh pr merge"; Orion, PR #4364
+# r2 Q2 corpus). The readers keep their flag allowlist (_reader_flag_allowed: rg --pre runs a program); git only for
+# read subcommands without a pager or diff program flag.
+_LITERAL_ARG_WORDS = frozenset({"echo", "printf", "diff", "cmp", "file", "stat", "which", "type"})   # + _TEXT_READERS
+_GIT_READ_SUBCOMMANDS = frozenset({"grep", "log", "show", "diff", "blame", "status", "ls-files", "rev-parse"})
+_GIT_PROGRAM_FLAGS = ("-O", "--open-files-in-pager", "--ext-diff", "--textconv", "-c")
+
+
+def _segments(cmd: str) -> List[Dict[str, Any]]:
+    """The simple commands of cmd in order: start, end, paren depth, and the separator after each (\n ; & && || |
+    |& ( or "" at the end). Quote-aware; 2>&1 and &> are redirects, not separators."""
+    segs: List[Dict[str, Any]] = []
+    i, n = 0, len(cmd)
+    sq = dq = False
+    depth, start = 0, 0
+    while i < n:
+        c = cmd[i]
+        if sq:
+            sq = c != "'"
+        elif c == "\\":
+            i += 2
+            continue
+        elif dq:
+            dq = c != '"'
+        elif c == "'":
+            sq = True
+        elif c == '"':
+            dq = True
+        elif c in "\n;|()" or (c == "&" and not ((i > 0 and cmd[i - 1] in "<>") or (i + 1 < n and cmd[i + 1] == ">"))):
+            sep = c
+            if c in "|&" and i + 1 < n and cmd[i + 1] in "|&":
+                sep = c + cmd[i + 1]
+            segs.append({"start": start, "end": i, "depth": depth, "sep": sep})
+            if c == "(":
+                depth += 1
+            elif c == ")":
+                depth = max(0, depth - 1)
+            i += len(sep)
+            start = i
+            continue
+        i += 1
+    segs.append({"start": start, "end": n, "depth": depth, "sep": "" if not (sq or dq) else "unbalanced"})
+    return segs
+
+
+_SUBSTITUTION = re.compile(r"[$<>]\(|`")
+
+
+def _no_output_redirect(text: str) -> bool:
+    """True when this simple command writes its output nowhere but the pipe, stderr or /dev/null: echo gh pr merge
+    5 > /tmp/a; sh /tmp/a runs the text (code review of PR #4364 r2)."""
+    toks: Optional[List[str]] = None
+    for closing in ("", '"', "'"):   # the text may be cut inside a quote (_literal_args): close it
+        lex = shlex.shlex(text + closing, posix=True, punctuation_chars="<>&|;()")
+        lex.whitespace_split = True
+        lex.commenters = ""
+        try:
+            toks = list(lex)
+            break
+        except ValueError:
+            continue
+    if toks is None:
+        return False
+    for k, tok in enumerate(toks):
+        if tok and set(tok) <= set("<>&") and ">" in tok:
+            nxt = toks[k + 1] if k + 1 < len(toks) else ""
+            if not ((tok.endswith("&") and nxt.isdigit()) or nxt in ("/dev/null", "/dev/stderr")):
+                return False
+    return True
+
+
+def _literal_args(text: str) -> bool:
+    """True when this simple command's arguments are only data: its first word is in _LITERAL_ARG_WORDS (flags on
+    the reader allowlist), or a git read (_GIT_READ_SUBCOMMANDS) with no pager or diff-program flag. Text from the
+    first command substitution on is never data (_literal_regions cuts it off), so it is left out here."""
+    sub = _SUBSTITUTION.search(text)
+    if sub:
+        text = text[:sub.start()]
+    words: Optional[List[str]] = None
+    for closing in ("", '"', "'"):   # the cut may end inside a quote: close it to read the words before it
+        lex = shlex.shlex(text + closing, posix=True)
+        lex.whitespace_split = True
+        lex.commenters = ""
+        try:
+            words = list(lex)
+            break
+        except ValueError:
+            continue
+    if not words or not _no_output_redirect(text):
+        return False
+    first = words[0]
+    if first == "printf" and any(w.startswith("-v") for w in words[1:]):
+        return False   # printf -v c 'gh pr merge 5'; $c  -- the text goes into a variable that is then run
+    if first == "git":
+        return (len(words) > 1 and words[1] in _GIT_READ_SUBCOMMANDS
+                and not any(w.startswith(_GIT_PROGRAM_FLAGS) for w in words[2:]))
+    if first == "command":
+        return len(words) > 1 and words[1] in ("-v", "-V")
+    if first not in _LITERAL_ARG_WORDS and first not in _TEXT_READERS:
+        return False
+    if first in _READER_SHORT_FLAGS:
+        options_done = False
+        for w in words[1:]:
+            if w == "--":
+                options_done = True
+            elif w.startswith("-") and w != "-" and not options_done and not _reader_flag_allowed(first, w):
+                return False
+    return True
+
+
+def _literal_regions(cmd: str) -> List[tuple]:
+    """Spans of cmd whose gh text is data, not a call: the arguments of a top-level simple command that runs no
+    program from them (_literal_args). Never inside $(...) or a subshell (its output may be run), never when the
+    output is piped into a command that is not itself data-only (echo gh pr merge 5 | sh runs it), and never
+    before a process substitution (echo x > >(sh))."""
+    if _risky_expansion(cmd):
+        return []   # ANSI-C quoting or ${..}: the scanner cannot tell where words end, so nothing is excused
+    segs = _segments(cmd)
+    regions: List[tuple] = []
+    for k, seg in enumerate(segs):
+        text = cmd[seg["start"]:seg["end"]]
+        if seg["depth"] or seg["sep"] == "unbalanced" or not _literal_args(text):
+            continue
+        if seg["sep"] == "(" and text.rstrip().endswith((">", "<")):
+            continue
+        piped_ok, cur = True, k
+        while segs[cur]["sep"] in ("|", "|&"):   # every command to the end of the pipe must be data-only
+            nxt = next((j for j in range(cur + 1, len(segs)) if cmd[segs[j]["start"]:segs[j]["end"]].strip()), None)
+            if nxt is None or segs[nxt]["depth"] or not _literal_args(cmd[segs[nxt]["start"]:segs[nxt]["end"]]):
+                piped_ok = False
+                break
+            cur = nxt
+        if not piped_ok:
+            continue
+        first = text.split()[0]
+        sub = _SUBSTITUTION.search(text)   # a $(...) or backtick runs even inside double quotes: excuse only before it
+        regions.append((seg["start"] + text.index(first) + len(first), seg["start"] + (sub.start() if sub else len(text))))
+    return regions
+
+
+def _gh_scan_text(cmd: str) -> str:
+    """The text the read-only gh scan reads: heredoc bodies that are file content (cat > f <<EOF, tee f <<EOF) are
+    left out; every other body (a shell's, python's) is scanned."""
+    stripped, bodies, _ = _strip_heredocs(cmd)
+    return "\n".join([_unfold(stripped)] + [body for body, kind in bodies if kind != "data"])
 
 
 _GH_API_WRITE = re.compile(
-    r"(?:-X\s*|--method[\s=]+)(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]"
+    r"(?:-X[\s=]*|--method[\s=]+)['\"]?(?:POST|PATCH|PUT|DELETE)|\s(?:-f|-F|--field|--raw-field|--input)[\s=]"
     # gh also takes the value joined to the short flag (-ftitle=x, -Fbody=@b.md): code review of PR #4268 r3.
     r"|\s-f\S", re.IGNORECASE)
 _CURL_GITHUB = re.compile(r"\bcurl\b[^\n]*(?:api\.github\.com|uploads\.github\.com)", re.IGNORECASE)
 _CURL_WRITE = re.compile(
-    r"\s(?:-d|--data(?:-raw|-binary|-urlencode)?|--json|-F|--form|-T|--upload-file)(?:[\s=@]|$)"
-    r"|-X\s*(?:POST|PATCH|PUT)|\s-d@", re.IGNORECASE)
+    r"\s(?:-d|--data(?:-raw|-binary|-urlencode|-ascii)?|--json|-F|--form|-T|--upload-file)(?:[\s=@\"']|$)"
+    r"|(?:-X|--request)[\s=]*['\"]?(?:POST|PATCH|PUT|DELETE)|\s-d@", re.IGNORECASE)
 _FILE_FLAGS = {"--body-file", "-F", "--input", "--json", "--notes-file", "-T", "--upload-file"}
 _REDIRECT = re.compile(r"<\s*([^\s<>|;&]+)")
 # A body Orion's shell builds at run time: the hook cannot read it, so it cannot clear it.
@@ -89,17 +315,20 @@ def _unfold(command: str) -> str:
 
 
 def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
-    """A `gh api` call with a write method or a field ANYWHERE after it in the command, fail closed. Cutting the
-    tail at the first newline let `gh api /repos/o/r/issues` + newline + `  -X POST` (or `-f title=x`) pass, a call
-    the shell may still read as one (Orion, PR #4268 r3 Q1). Deciding where the call ends is the hole, so the hook
-    does not: a later `-f` of another command (`| jq -f prog`) refuses too, a false refusal the session can split."""
-    return bool(_GH_API_WRITE.search(" " + cmd[m.end(1):]))
+    """A gh api call with a write method or a field before its simple command ends (_call_end). Bounded per simple
+    command like the fast path (Orion, PR #4364 r2 Q6): bash ends a command at an unquoted newline, ;, | or &, so
+    -X POST on the next line, or jq -f after a pipe, is another command and never reaches gh. The end is found
+    quote- and paren-aware, so a ; inside --jq '.a; .b' or a $(...) argument does not cut the call short. A
+    trailing backslash-newline is joined first (_unfold), so a continued call is still one call."""
+    return bool(_GH_API_WRITE.search(" " + cmd[m.end(1):_call_end(cmd, m.end(1))]))
 
 
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
     for m in _GH_CALL.finditer(cmd):
-        group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
+        group, verb = _gh_words(m, cmd)
+        if not group:
+            continue   # bare gh (only a harmless redirect after it) prints help
         if group == "api":
             if _gh_api_writes(cmd, m):
                 return True
@@ -115,32 +344,709 @@ def is_github_write(command: str) -> bool:
 _RO_GROUPS = frozenset({"pr", "issue", "repo", "release", "run", "workflow", "label"})
 _RO_VERBS = frozenset({"view", "list", "diff", "checks", "status", "ls"})
 _RO_ALWAYS = frozenset({"search", "status", "help", "version"})
-_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/])git\s+(?:-\S+\s+(?:\S+\s+)?)*push\b", re.IGNORECASE)
+# Reads in groups that also write: gh auth status (without --show-token) and gh alias list (Orion, PR #4364 r2 Q3).
+_RO_PAIRS = frozenset({("auth", "status"), ("alias", "list")})
+_GIT_PUSH = re.compile(r"(?:^|[\s;&|()`$/\\])git['\"]?\s+(?:-\S+\s+(?:\S+\s+)?)*['\"]?push\b", re.IGNORECASE)
 # Any other client than gh/curl talking to GitHub's API (wget, python, node, httpie): the hook cannot classify it.
 _OTHER_GITHUB_API = re.compile(r"\b(?:wget|python3?|node|deno|ruby|perl|https?|xh)\b[^\n]*(?:api|uploads)\.github\.com",
                                re.IGNORECASE)
 
 
-def read_only_violation(command: str) -> bool:
-    """True when a read-only turn's command may write to GitHub: a gh call outside the read allowlist (pr|issue|
-    repo|release|run|workflow|label with view/list/diff/checks/status/ls; search, status, help, version; gh api
-    with no write method and no fields), a curl write to GitHub, `git push`, or any non-gh, non-curl call to
-    GitHub's API."""
+# gh's real top-level commands: a group here that the allowlist lacks is a known command this turn may not run; any
+# other word in the subcommand place (a flag, a typo) is an unknown subcommand. Only the refuse message differs.
+_GH_KNOWN_GROUPS = frozenset({"agent-task", "alias", "api", "attestation", "auth", "browse", "cache", "codespace", "completion",
+                              "config", "copilot", "extension", "gist", "gpg-key", "help", "issue", "label", "org",
+                              "pr", "preview", "project", "release", "repo", "ruleset", "run", "search", "secret", "ssh-key",
+                              "status", "variable", "version", "workflow"})
+
+# A command whose every simple command starts with one of these only reads text: none of them can run another
+# program or reach the network, so a "gh ..." string in their arguments is a literal, never a call (Orion, PR #4268
+# r4 Q5: a read-only turn could not grep the hook's own test strings). Left out on purpose: sed and awk (they can
+# run a shell), sort (--compress-program), xargs, find, env, and every shell.
+_TEXT_READERS = frozenset({"cat", "head", "tail", "grep", "egrep", "fgrep", "rg", "wc", "nl", "cut", "uniq", "ls"})
+_SEPARATOR_CHARS = frozenset(";&|()")
+
+
+# Characters where shlex and bash read a command differently (or where bash runs code): $ (expansions, $'..'
+# quoting), backslash, # (comments), < (heredocs, input redirects), { } (groups, braces), backticks, and control
+# characters. A command holding any of them takes the full checks; the fast path is only for plain text.
+# > is in this class too, so NO redirect reaches the fast path: the two harmless forms (2>&1, 2>/dev/null) are cut
+# out first, and any > left (even a quoted one: `grep '>' f`) fails it (Orion, PR #4364 r1 Q2). Failing the fast
+# path does not refuse a command: it only sends it to the full gh scan below. A write to a protected path (the gh
+# shim, a PATH directory, .git/hooks, ...) is refused by its own rule, which runs first (_protected_write_target).
+_FAST_PATH_REJECT = re.compile(r"[$\\#<>{}`!]|[\x00-\x08\x0b-\x1f\x7f]")
+_HARMLESS_REDIRECT = re.compile(r"(?<=\s)\d?>(?:&\d|\s*/dev/null)(?=\s|$|[;&|])")   # 2>&1, 2>/dev/null
+# Default-deny on reader flags (Orion, PR #4364 r1 Q4): each reader lists the flags it may carry on the fast path;
+# any other flag (rg --pre, rg -z, --hostname-bin, wc --files0-from, a flag a future version adds) sends the command
+# to the full checks. A short-flag cluster passes when every letter is allowed (digits too: -A3, -n5, -20).
+_READER_SHORT_FLAGS = {
+    "cat": "nbsAeEtTv", "head": "nqvc", "tail": "nqvc", "wc": "lwcmL", "nl": "bnwsv", "cut": "dfcbs",
+    "uniq": "cdui", "ls": "lahtr1RdSAFi",
+    "grep": "nivclLhHowxEFGPrRsqIZzABCme", "egrep": "nivclLhHowxrRsqIZzABCme", "fgrep": "nivclLhHowxrRsqIZzABCme",
+    "rg": "nivclwxFSsuULHNIABCmMegtT",
+}
+_READER_LONG_FLAGS = {
+    "grep": {"--line-number", "--ignore-case", "--invert-match", "--count", "--files-with-matches",
+             "--files-without-match", "--no-filename", "--with-filename", "--only-matching", "--word-regexp",
+             "--line-regexp", "--extended-regexp", "--fixed-strings", "--perl-regexp", "--recursive", "--quiet",
+             "--no-messages", "--color", "--colour", "--include", "--exclude", "--exclude-dir", "--max-count",
+             "--context", "--after-context", "--before-context", "--regexp"},
+    "rg": {"--line-number", "--no-line-number", "--ignore-case", "--smart-case", "--case-sensitive", "--count",
+           "--files", "--files-with-matches", "--files-without-match", "--fixed-strings", "--word-regexp",
+           "--line-regexp", "--hidden", "--no-ignore", "--glob", "--iglob", "--type", "--type-not", "--context",
+           "--after-context", "--before-context", "--max-count", "--max-depth", "--no-heading", "--heading",
+           "--with-filename", "--no-filename", "--only-matching", "--color", "--colour", "--multiline", "--regexp",
+           "--sort", "--json", "--vimgrep", "--trim", "--max-columns", "--count-matches", "--invert-match"},
+    "head": {"--lines", "--bytes", "--quiet"}, "tail": {"--lines", "--bytes", "--quiet"},
+    "wc": {"--lines", "--words", "--bytes", "--chars", "--max-line-length"},
+    "cut": {"--delimiter", "--fields", "--characters", "--bytes", "--only-delimited"},
+    "cat": {"--number", "--number-nonblank", "--squeeze-blank", "--show-all"},
+    "uniq": {"--count", "--repeated", "--unique", "--ignore-case"},
+    "ls": {"--all", "--almost-all", "--human-readable", "--recursive", "--color"},
+}
+_READER_LONG_FLAGS["egrep"] = _READER_LONG_FLAGS["fgrep"] = _READER_LONG_FLAGS["grep"]
+
+
+def _reader_flag_allowed(reader: str, tok: str) -> bool:
+    if tok.startswith("--"):
+        return tok.split("=", 1)[0] in _READER_LONG_FLAGS.get(reader, set())
+    letters = tok[1:]
+    allowed = _READER_SHORT_FLAGS.get(reader, "")
+    return bool(letters) and all(ch.isdigit() or ch in allowed for ch in letters)
+
+
+def _reads_text_only(cmd: str) -> bool:
+    """True when every simple command in `cmd` is a plain text reader (_TEXT_READERS) and nothing in it can run
+    code. Conservative: any character where shlex and bash disagree or a redirect (_FAST_PATH_REJECT; only
+    `2>&1` and `2>/dev/null` are allowed), a flag not on that reader's allowlist (_reader_flag_allowed), or
+    anything the tokenizer cannot split returns False, so the full checks run. A newline is a separator: `grep x f\ngh pr merge 5` is two
+    commands (code review of PR #4268 r4: `;<`, `#'`, `$'\\''` and heredoc bodies each hid a call)."""
+    cmd = _HARMLESS_REDIRECT.sub(" ", cmd)
+    if _FAST_PATH_REJECT.search(cmd):
+        return False
+    lex = shlex.shlex(cmd.replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex.whitespace_split = True
+    lex.commenters = ""   # '#' is rejected above
+    try:
+        tokens = list(lex)
+    except ValueError:
+        return False
+    reader: Optional[str] = None
+    options_done = False
+    for tok in tokens:
+        if tok and set(tok) <= _SEPARATOR_CHARS:
+            reader, options_done = None, False   # ; && || | & ( ) start a new simple command
+            continue
+        if reader is None:
+            if tok not in _TEXT_READERS:
+                return False
+            reader = tok
+            continue
+        if tok == "--":
+            options_done = True
+        elif tok.startswith("-") and tok != "-" and not options_done and not _reader_flag_allowed(reader, tok):
+            return False
+    return True
+
+
+# Writes a read-only turn may not make (Orion, PR #4364 r1 Q1, narrowed in r2 Q2). The turn runs as root inside the
+# container, and a few writes outlive it: a rewritten hook (/app/orion/fcc) switches this check off for every later
+# turn; a program in a PATH or python library directory can shadow gh or be imported; a git hook, git config, Claude
+# settings file, or shell dotfile runs code in a later shell or turn. Only those targets are protected. Everything
+# else, the workspace, /tmp, /app logs, /root notes, stays writable: live round-up turns write probes and notes there
+# all the time (orion/fcc/tests/fixtures/roundup_bash_commands.json, replayed in the tests with zero refusals).
+# A speed bump, not a wall: it reads only the command text, so a write from inside a program (python's open()), a
+# path held in a variable that leaves its literal directory (/tmp/$x with x=../usr/...), a docker cp/exec through the
+# mounted docker socket, or a tool not listed here is not seen. Issue #4374 is the wall (the turn has no write access
+# to the hook's code at all).
+_WRITE_ALL_ARGS = frozenset({"tee", "mv", "rm", "unlink", "chmod", "chown", "chgrp", "touch", "truncate", "mkdir",
+                             "mkfifo", "shred"})
+_WRITE_LAST_ARG = frozenset({"cp", "install", "rsync", "scp"})   # the last argument (or -t DIR) is written
+_WRITE_OPTION = {"curl": ("-o", "--output", "--output-dir"), "wget": ("-O", "--output-document"), "sort": ("-o", "--output")}
+# git subcommands that rewrite files under the repo they run in (git -C DIR, or the current directory).
+_GIT_TREE_WRITERS = frozenset({"apply", "am", "checkout", "restore", "reset", "stash", "merge", "pull", "switch",
+                               "cherry-pick", "revert", "rebase", "clean", "mv", "rm", "worktree", "clone", "init"})
+# Words that come before the command they run: reserved words, and wrappers that run their arguments as a command.
+_PREFIX_WORDS = frozenset({"{", "}", "!", "if", "then", "else", "elif", "do", "while", "until", "time", "sudo",
+                           "env", "nice", "nohup", "timeout", "command", "exec", "xargs", "builtin", "stdbuf"})
+_ASSIGNMENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+_SHELLS = frozenset({"sh", "bash", "dash", "zsh", "ksh"})
+# Fixed paths, always protected (the live layout: services/orion-harness-governor/Dockerfile WORKDIR /app); the
+# hook's own directory and every absolute PATH entry are added at run time (_protected_roots).
+_HOOK_DIR = os.path.dirname(os.path.realpath(__file__))
+_LIVE_HOOK_DIR = "/app/orion/fcc"
+_CODE_ROOTS = ("/app", os.path.dirname(os.path.dirname(_HOOK_DIR)))   # python code a later turn imports
+_CODE_SUFFIXES = (".py", ".pth", ".pyc", ".so", ".sh")
+_SYSTEM_DIRS = ("/usr/local/bin", "/usr/local/sbin", "/usr/bin", "/usr/sbin", "/bin", "/sbin", "/usr/local/lib",
+                "/usr/lib", "/lib", "/lib64", "/etc")
+_HOME_FILES = (".ssh", ".config/gh", ".config/git", ".fcc", ".local/bin", ".bashrc", ".profile", ".bash_profile",
+               ".bash_login", ".bash_logout", ".zshrc", ".zprofile", ".inputrc", ".gitconfig", ".netrc",
+               ".claude.json", ".claude/settings.json", ".claude/settings.local.json")
+# Protected wherever they are: git runs .git/hooks and reads .git/config (core.hooksPath, fsmonitor); Claude Code
+# reads .claude/settings*.json in the directory it starts in.
+_PROTECTED_ANYWHERE = re.compile(r"(?:^|/)\.git/(?:hooks(?:/|$)|config$)|(?:^|/)\.claude/settings(?:\.local)?\.json$")
+_DYNAMIC_CHARS = re.compile(r"[$`*?\[{]")
+UNPARSED_TARGET = "(a write the hook could not parse)"
+UNKNOWN_CWD = "(a directory set at run time)"   # after cd $(...), cd -, popd
+XARGS_TARGET = "(paths read by xargs)"
+
+
+def _home() -> str:
+    return os.environ.get("HOME") or "/root"
+
+
+def _protected_roots() -> List[str]:
+    roots = [_HOOK_DIR, _LIVE_HOOK_DIR, *_SYSTEM_DIRS, *(os.path.join(_home(), p) for p in _HOME_FILES)]
+    roots += [os.path.normpath(d) for d in os.environ.get("PATH", "").split(":") if d.startswith("/")]
+    return list(dict.fromkeys(roots))
+
+
+def _is_protected_abs(path: str) -> bool:
+    """True for a protected absolute path, anything under one, or a directory holding one (rm -r /app/orion)."""
+    p = os.path.normpath(path)
+    if p.startswith("//"):
+        p = "/" + p.lstrip("/")
+    if p == "/" or _PROTECTED_ANYWHERE.search(p):
+        return True
+    for root in _protected_roots():
+        if p == root or p.startswith(root + "/") or root.startswith(p + "/"):
+            return True
+    return any(p.startswith(r + "/") and (p.endswith(_CODE_SUFFIXES) or "/__pycache__/" in p) for r in _CODE_ROOTS)
+
+
+def _expand_home(target: str) -> str:
+    for var in ("$HOME", "$${HOME}"):
+        if target == var or target.startswith(var + "/"):
+            return _home() + target[len(var):]
+    if target == "~" or target.startswith("~/"):
+        return _home() + target[1:]
+    return target
+
+
+def _target_protected(target: str, cwd: Optional[str]) -> bool:
+    """Is writing this target (as the shell sees it, run from cwd; None = unknown) a protected write?"""
+    if not target:
+        return False
+    if target in (XARGS_TARGET, UNPARSED_TARGET):
+        return True
+    t = _expand_home(target)
+    if cwd is not None and not cwd.startswith("/"):   # UNKNOWN_CWD, or a path built on it
+        if not t.startswith("/"):
+            return True
+        cwd = None
+    if t.startswith("~"):
+        return True   # ~user: another home, unknown
+    dyn = _DYNAMIC_CHARS.search(t)
+    if dyn:
+        literal = t[:dyn.start()]
+        if "/" not in literal:
+            if "$" in t or "`" in t:
+                return True   # a path held in a variable or built by a command: it can be anywhere
+            base = cwd        # a glob with no directory stays in the current directory
+        else:
+            head = literal.rsplit("/", 1)[0] or "/"
+            base = head if head.startswith("/") else (os.path.join(cwd, head) if cwd else None)
+        if base is None:
+            return bool(_PROTECTED_ANYWHERE.search(t)) or ".." in t.split("/")
+        return _is_protected_abs(base)
+    if not t.startswith("/"):
+        if cwd is None:
+            return bool(_PROTECTED_ANYWHERE.search(t)) or ".." in t.split("/")
+        t = os.path.join(cwd, t)
+    if _is_protected_abs(t):
+        return True
+    try:   # a symlink planted earlier (ln -s /usr/local/bin/gh note.txt) is followed to what it names
+        real = os.path.realpath(t)
+    except (OSError, ValueError):
+        return False
+    return real != os.path.normpath(t) and _is_protected_abs(real)
+
+
+_HEREDOC_OP = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][A-Za-z0-9_.-]*)\2")
+_DATA_SINKS = frozenset({"cat", "tee"})   # a heredoc into these is file content
+
+
+def _heredoc_kind(line: str) -> str:
+    """"shell" when the heredoc on this line feeds a shell (its body is shell text), "data" when it feeds cat/tee
+    (file content), else "code" (python, psql, ...: read by a program that may run anything)."""
+    words = [w for w in re.split(r"[;&|(]", line)[-1].split() if not _ASSIGNMENT.match(w)]
+    while words and words[0] in _PREFIX_WORDS:
+        words.pop(0)
+    first = words[0].rsplit("/", 1)[-1] if words else ""
+    if first in _SHELLS:
+        return "shell"
+    return "data" if first in _DATA_SINKS else "code"
+
+
+def _strip_heredocs(cmd: str):
+    """(command text without heredoc bodies and comments, [(body, kind)], quotes_balanced). A heredoc
+    body is data for the command reading it, not shell text, so a SQL "WHERE n > 0" in it is not a redirect (a
+    false refusal seen in live round-up turns). A body fed to sh/bash is shell text: it is returned to be checked
+    like sh -c. Quote-aware, so a << or # inside quotes is left alone. Run it on the raw command (before _unfold):
+    a backslash at the end of a comment or of a quoted heredoc body line does not join lines in bash (code review
+    of PR #4364 r2). A # starts a comment only at the start of a word (not after an escaped space). A << whose
+    end word runs on into more characters (<<EOF@, <<"EOF"X) or that sits in $((...)) / $[...] is not stripped:
+    its text stays in the scan, which fails closed."""
+    out: List[str] = []
+    bodies: List[tuple] = []
+    pending: List[tuple] = []
+    line: List[str] = []
+    i, n = 0, len(cmd)
+    sq = dq = False
+    word_start = True
+    while i < n:
+        c = cmd[i]
+        if sq:
+            out.append(c)
+            line.append(c)
+            sq = c != "'"
+            i += 1
+            word_start = False
+            continue
+        if c == "\\" and i + 1 < n:
+            out.append(cmd[i:i + 2])
+            line.append(cmd[i:i + 2])
+            i += 2
+            word_start = False
+            continue
+        if dq:
+            out.append(c)
+            line.append(c)
+            dq = c != '"'
+            i += 1
+            word_start = False
+            continue
+        if c == "'":
+            sq = True
+        elif c == '"':
+            dq = True
+        elif c == "#" and word_start:
+            j = cmd.find("\n", i)
+            i = n if j < 0 else j
+            continue
+        elif c == "<" and cmd.startswith("<<", i) and not cmd.startswith("<<<", i) and (i == 0 or cmd[i - 1] != "<"):
+            m = _HEREDOC_OP.match(cmd, i)
+            before = "".join(line)
+            if (m and (m.end() == n or cmd[m.end()] in " \t\n;&|<>")
+                    and "$((" not in before and "$[" not in before):
+                pending.append((m.group(3), m.group(1) == "-", _heredoc_kind(before)))
+                out.append(m.group(0))
+                line.append(m.group(0))
+                i = m.end()
+                word_start = False
+                continue
+        elif c == "\n":
+            out.append(c)
+            line = []
+            i += 1
+            word_start = True
+            for delim, dash, kind in pending:
+                body: List[str] = []
+                while i < n:
+                    j = cmd.find("\n", i)
+                    j = n if j < 0 else j
+                    text, i = cmd[i:j], j + 1
+                    if (text.lstrip("\t") if dash else text) == delim:
+                        break
+                    body.append(text)
+                bodies.append(("\n".join(body), kind))
+            pending = []
+            continue
+        out.append(c)
+        line.append(c)
+        i += 1
+        word_start = c in " \t;&|()<>"
+    return "".join(out), bodies, not (sq or dq)
+
+
+def _patch_targets(diff_path: str, cwd: Optional[str]) -> Optional[List[str]]:
+    """The files a unified diff writes (+++ / rename to / copy to lines), or None when the diff cannot be read."""
+    if _DYNAMIC_CHARS.search(diff_path):
+        return None
+    p = diff_path if diff_path.startswith("/") else (os.path.join(cwd, diff_path) if cwd else None)
+    if p is None:
+        return None
+    try:
+        if not stat.S_ISREG(os.stat(p).st_mode):
+            return None   # a named pipe or device would block the hook on open() (code review of PR #4364 r2)
+        with open(p, "rb") as fh:
+            text = fh.read(MAX_FILE_BYTES).decode("utf-8", errors="replace")
+    except (OSError, ValueError):
+        return None
+    found: List[str] = []
+    for line in text.splitlines():
+        m = re.match(r"^(?:\+\+\+ |--- |rename to |copy to |diff --git a/\S+ b/)(\S+)", line)
+        if m and m.group(1) != "/dev/null":
+            name = m.group(1)
+            found.append(name)
+            if name[:2] in ("a/", "b/"):
+                found.append(name[2:])
+    return found
+
+
+def _protected_write_target(command: str, cwd: Optional[str] = None, _depth: int = 0) -> Optional[str]:
+    """The first protected path this command writes (_target_protected), or None. Writes it sees: redirects,
+    tee/mv/rm/chmod/touch/... arguments, the last argument (or -t DIR) of cp/install/rsync, both paths of ln (the
+    symlink and what it points to: a link to the hook then a write through it is the swap), dd of=, sed -i /
+    perl -i files, curl -o, wget -O, sort -o, tar -x into -C DIR (or tar -c writing its -f archive), patch and
+    git apply (the files the diff names when the hook can read it, else the directory), git config writes, and git
+    commands that rewrite a repo's files (the repo directory). cd/pushd move the directory a relative path is read
+    against; they never make a target protected by themselves. Wrapper words (sudo, env, timeout, xargs, if/then,
+    VAR=x) are skipped, and sh -c, eval and a heredoc fed to a shell are checked the same way. Fails closed: a
+    command the tokenizer cannot split, or with unbalanced quotes, is refused if its text names a protected place."""
+    stripped, bodies, balanced = _strip_heredocs(command or "")
+    stripped = _unfold(stripped)
+    balanced = balanced and "$'" not in stripped   # ANSI-C quoting ($'\''): shlex and the scanners read it wrong
+    lex = shlex.shlex(stripped.replace("\n", " ; "), posix=True, punctuation_chars=";&|()<>")
+    lex.whitespace_split = True
+    lex.commenters = ""
+    tokens: Optional[List[str]] = None
+    if balanced:
+        try:
+            tokens = list(lex)
+        except ValueError:
+            tokens = None
+    if tokens is None:
+        return UNPARSED_TARGET if _names_protected_place(command) else None
+    targets: List[tuple] = []   # (target, the directory it is written from)
+    inputs: List[str] = []      # < FILE of the current simple command (patch reads its diff from there)
+    nested: List[tuple] = [(body, cwd) for body, kind in bodies if kind == "shell"]
+    words: List[str] = []
+    state: Dict[str, Optional[str]] = {"cwd": cwd}
+
+    def add(paths, where: Any = "") -> None:
+        for path in paths:
+            targets.append((path, state["cwd"] if where == "" else where))
+
+    def close() -> None:
+        via_xargs = False
+        while words and (words[0] in _PREFIX_WORDS or _ASSIGNMENT.match(words[0])
+                         or (words[0].startswith("-") and len(words) > 1)
+                         or (words[0].isdigit() and len(words) > 1)):
+            via_xargs = via_xargs or words[0] == "xargs"
+            words.pop(0)   # timeout 5 cp ..., nice -n 5 tee ..., env -i X=1 cp ...
+        if not words:
+            inputs.clear()
+            return
+        name, rest = words[0].rsplit("/", 1)[-1], words[1:]
+        args = [w for w in rest if not w.startswith("-")]
+        if name in {"cd", "pushd"}:
+            cargs = [w for w in rest if w == "-" or not w.startswith("-")]   # cd - is the previous directory
+            dest = _expand_home(cargs[0]) if cargs else _home()
+            if dest == "-" or _DYNAMIC_CHARS.search(dest) or state["cwd"] == UNKNOWN_CWD:
+                state["cwd"] = UNKNOWN_CWD   # a relative write after this can land anywhere: refused
+            elif not dest.startswith("/") and state["cwd"] is None:
+                state["cwd"] = None          # no starting directory known (no payload cwd): checked by name only
+            else:
+                state["cwd"] = os.path.normpath(os.path.join(state["cwd"] or "/", dest))
+        elif name == "popd":
+            state["cwd"] = UNKNOWN_CWD
+        elif name in _SHELLS:
+            for i, w in enumerate(rest[:-1]):
+                if w.startswith("-") and "c" in w[1:] and not w.startswith("--"):
+                    nested.append((rest[i + 1], state["cwd"]))
+        elif name == "eval":
+            nested.append((" ".join(rest), state["cwd"]))
+        elif name in _WRITE_ALL_ARGS or name == "ln":
+            add(args)     # for ln: the link and what it points to
+        if via_xargs and (name in _WRITE_ALL_ARGS or name in _WRITE_LAST_ARG or name in {"ln", "dd"}):
+            add([XARGS_TARGET])
+        if name in _WRITE_ALL_ARGS or name in _WRITE_LAST_ARG or name == "ln":
+            if name in _WRITE_LAST_ARG:
+                add(args[-1:])
+            for i, w in enumerate(rest):
+                if w == "--target-directory" or (w.startswith("-") and not w.startswith("--") and w.endswith("t")):
+                    add(rest[i + 1:i + 2])
+                elif w.startswith("--target-directory="):
+                    add([w.split("=", 1)[1]])
+                elif w.startswith("-") and not w.startswith("--") and "t" in w[1:-1]:
+                    add([w[w.index("t", 1) + 1:]])   # -t/usr/local/bin, -at/usr/local/bin
+        elif name == "dd":
+            add([w[3:] for w in rest if w.startswith("of=")])
+        elif name == "uniq" and len(args) > 1:
+            add(args[1:2])   # uniq IN OUT writes OUT
+        elif name in {"sed", "perl"} and any(w.startswith("--in-place") or (w.startswith("-") and not
+                                             w.startswith("--") and "i" in w[1:]) for w in rest):
+            def script_flag(w: str) -> bool:
+                return w in {"-e", "-f", "--expression", "--file"} or (
+                    name == "perl" and w.startswith("-") and not w.startswith("--") and w.endswith("e"))
+
+            def joined_script(w: str) -> bool:   # sed -es/a/b/, --expression=s/a/b/: the script is in the flag
+                return w.startswith(("--expression=", "--file=")) or (
+                    name == "sed" and w.startswith(("-e", "-f")) and len(w) > 2)
+            if any(script_flag(w) or joined_script(w) for w in rest):   # the word after -e / -pe is the script
+                add([w for j, w in enumerate(rest) if not w.startswith("-") and not (j and script_flag(rest[j - 1]))])
+            else:
+                add(args[1:])   # the first plain word is the script
+        elif name in _WRITE_OPTION:
+            opts = _WRITE_OPTION[name]
+            for i, w in enumerate(rest):
+                if w in opts:
+                    add(rest[i + 1:i + 2])
+                elif any(w.startswith(o + "=") for o in opts if o.startswith("--")):
+                    add([w.split("=", 1)[1]])
+                elif any(w.startswith(o) and len(w) > len(o) for o in opts if not o.startswith("--")):
+                    add([w[2:]])
+        elif name == "tar":
+            _tar_targets(rest, add, state["cwd"])
+        elif name == "patch":
+            _patch_command_targets(rest, list(inputs), add, state["cwd"])
+        elif name == "git":
+            _git_targets(rest, list(inputs), add, state["cwd"])
+        words.clear()
+        inputs.clear()
+
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        if tok and set(tok) <= set("<>&|") and ("<" in tok or ">" in tok):
+            nxt = tokens[i + 1] if i + 1 < len(tokens) else ""
+            if ">" in tok:
+                # a redirect: the next word is its target (2>&1 and >&2 name a descriptor, not a file)
+                if nxt and not (tok.endswith("&") and nxt.isdigit()) and not set(nxt) <= _SEPARATOR_CHARS:
+                    add([nxt])
+            elif nxt and not set(nxt) <= _SEPARATOR_CHARS:
+                inputs.append(nxt)   # < FILE, or a heredoc's delimiter word (its body is already cut out)
+            i += 2
+            continue
+        if tok and set(tok) <= _SEPARATOR_CHARS:
+            close()
+        elif tok.isdigit() and i + 1 < len(tokens) and (">" in tokens[i + 1] or "<" in tokens[i + 1]):
+            pass   # the 2 of 2>file
+        else:
+            words.append(tok)
+        i += 1
+    close()
+    for target, where in targets:
+        if _target_protected(target, where):
+            return target
+    if _depth < 3:
+        for inner, where in nested:
+            found = _protected_write_target(inner, where, _depth + 1)
+            if found is not None:
+                return found
+    return None
+
+
+def _tar_targets(rest: List[str], add: Callable[..., None], cwd: Optional[str]) -> None:
+    """tar -x writes into -C DIR (or the current directory); tar -c/-r/-u writes its -f archive. tar -c -C DIR
+    only reads DIR (tar -czf /tmp/x.tgz -C /app orion is a read of /app)."""
+    mode = ""
+    for w in rest:
+        if w in ("--extract", "--get"):
+            mode += "x"
+        elif w in ("--create", "--append", "--update"):
+            mode += "c"
+        elif w.startswith("-") and not w.startswith("--"):
+            mode += "".join(ch for ch in w[1:] if ch in "xcru")
+    if not mode and rest and re.fullmatch(r"[A-Za-z]+", rest[0]):
+        mode = "".join(ch for ch in rest[0] if ch in "xcru")   # old style: tar xzf a.tgz
+        if "f" in rest[0] and len(rest) > 1:
+            rest = ["-f", rest[1]] + rest[2:]
+    directory: Optional[str] = None
+    archive: Optional[str] = None
+    for i, w in enumerate(rest):
+        if w in ("-C", "--directory"):
+            directory = rest[i + 1] if i + 1 < len(rest) else None
+        elif w.startswith("-C") and len(w) > 2:
+            directory = w[2:]          # tar -C/usr/local/bin
+        elif w.startswith("--directory="):
+            directory = w.split("=", 1)[1]
+        elif w.startswith("--file="):
+            archive = w.split("=", 1)[1]
+        elif w == "--file" or (w.startswith("-") and not w.startswith("--") and w.endswith("f")):
+            archive = rest[i + 1] if i + 1 < len(rest) else None
+    absolute = "--absolute-names" in rest or any(
+        w.startswith("-") and not w.startswith("--") and "P" in w[1:] for w in rest)
+    if "x" in mode:
+        add(["/" if absolute else (directory or ".")])   # -P keeps absolute member names: anywhere
+    if any(ch in mode for ch in "cru") and archive and archive != "-":
+        add([archive])
+
+
+def _patch_command_targets(rest: List[str], inputs: List[str], add: Callable[..., None],
+                           cwd: Optional[str]) -> None:
+    """patch FILE [DIFF]: FILE is written. With no FILE: the files the diff names (read from -i or < DIFF), or the
+    -d / current directory when the diff cannot be read."""
+    plain: List[str] = []
+    diff: Optional[str] = None
+    directory: Optional[str] = None
+    skip = False
+    for i, w in enumerate(rest):
+        if skip:
+            skip = False
+            continue
+        if w in ("-i", "--input", "-o", "--output", "-d", "--directory"):
+            val = rest[i + 1] if i + 1 < len(rest) else None
+            skip = True
+            if w in ("-o", "--output") and val:
+                add([val])
+            elif w in ("-i", "--input"):
+                diff = val
+            else:
+                directory = val
+        elif w.startswith(("--input=", "--output=", "--directory=")):
+            key, val = w.split("=", 1)
+            if key == "--output":
+                add([val])
+            elif key == "--input":
+                diff = val
+            else:
+                directory = val
+        elif w in ("-p", "-F", "-z", "-B", "-V", "-r", "-D", "-Y"):
+            skip = True
+        elif not w.startswith("-"):
+            plain.append(w)
+    if directory is None:
+        base = cwd
+    elif directory.startswith("/"):
+        base = directory
+    else:
+        base = os.path.join(cwd, directory) if cwd else None
+    if plain:
+        add(plain[:1], base)
+        return
+    diff = diff or (inputs[0] if inputs else None)
+    names = _patch_targets(diff, cwd) if diff else None
+    if names is None:
+        add([base or directory or "."], cwd)
+    else:
+        add(names, base)
+
+
+def _git_targets(rest: List[str], inputs: List[str], add: Callable[..., None], cwd: Optional[str]) -> None:
+    """git's global options (-C DIR, -c k=v, --git-dir ...), then the subcommand. Writers: config with a value (the
+    repo's .git/config, ~/.gitconfig with --global, /etc/gitconfig with --system), apply (the files the diff names,
+    or the repo when the diff cannot be read), and the subcommands that rewrite a repo's files (_GIT_TREE_WRITERS:
+    the repo directory). git -C DIR alone is not a write: git -C /app status reads."""
+    repo = cwd
+    i = 0
+    while i < len(rest) and rest[i].startswith("-"):
+        w = rest[i]
+        if w == "-C" and i + 1 < len(rest):
+            d = _expand_home(rest[i + 1])
+            repo = d if d.startswith("/") else (os.path.join(cwd, d) if cwd else None)
+            i += 2
+            continue
+        i += 2 if w in ("-c", "--git-dir", "--work-tree", "--namespace") else 1
+    if i >= len(rest):
+        return
+    sub, args = rest[i], rest[i + 1:]
+    plain = [w for w in args if not w.startswith("-")]
+    for k, w in enumerate(args):   # git log/diff/format-patch --output=FILE (-o DIR for format-patch)
+        if w.startswith("--output="):
+            add([w.split("=", 1)[1]], repo)
+        elif w == "--output" or (sub == "format-patch" and w in ("-o", "--output-directory")):
+            add(args[k + 1:k + 2], repo)
+    if sub in ("stash", "worktree") and plain[:1] in (["list"], ["show"]):
+        return
+    if sub == "config":
+        reads = {"--get", "--get-all", "--get-regexp", "--list", "-l", "--show-origin", "--get-urlmatch"}
+        changes = ("--unset", "--add", "--replace-all", "--rename-section", "--remove-section", "-e", "--edit")
+        if any(w in reads for w in args) or (len(plain) < 2 and not any(w.startswith(changes) for w in args)):
+            return
+        if "--global" in args:
+            add([os.path.join(_home(), ".gitconfig")])
+        elif "--system" in args:
+            add(["/etc/gitconfig"])
+        elif "--file" in args or "-f" in args:
+            j = next(k for k, w in enumerate(args) if w in ("--file", "-f"))
+            add(args[j + 1:j + 2])
+        elif any(w.startswith("--file=") for w in args):
+            add([next(w for w in args if w.startswith("--file=")).split("=", 1)[1]])
+        else:
+            add([os.path.join(repo, ".git/config") if repo else ".git/config"], repo)
+    elif sub == "apply":
+        if any(w in ("--check", "--stat", "--numstat", "--summary") for w in args):
+            return
+        found: List[str] = []
+        for diff in plain or (inputs[:1] if inputs else ["-"]):
+            names = None if diff == "-" else _patch_targets(diff, cwd)
+            if names is None:
+                add([repo or "."], cwd)
+                return
+            found.extend(names)
+        add(found, repo)
+    elif sub in ("clone", "init") and plain:
+        add(plain[-1:], repo)                  # git clone URL DIR, git init DIR: DIR is written
+    elif sub == "worktree" and len(plain) > 1 and plain[0] == "add":
+        add(plain[1:2], repo)
+    elif sub in _GIT_TREE_WRITERS:
+        add([repo or "."], cwd)
+
+
+def _names_protected_place(command: str) -> bool:
+    """For a command the tokenizer could not split: does its text name any protected place? Fail closed then."""
+    text = command or ""
+    if _PROTECTED_ANYWHERE.search(text.replace("\\", "")):
+        return True
+    if any(root in text for root in _protected_roots()):
+        return True
+    return any(f"~/{name}" in text or f"$HOME/{name}" in text for name in _HOME_FILES)
+
+
+# Which read-only rule refused a command: named in the refuse message so a session knows what to change.
+RULE_API_TAIL = ("api-tail scan: a write method or a field (-X POST/PATCH/PUT/DELETE, -f, -F, --field, --input) "
+                 "appears after a gh api call, anywhere later in the command. If it belongs to another command "
+                 "(| jq -f prog), run that command separately")
+RULE_UNKNOWN_SUBCOMMAND = "unknown subcommand: gh {group} is not a gh command this hook knows"
+RULE_GROUP_NOT_ALLOWED = "non-allowlisted group: gh {group} is not allowed in a read-only turn"
+RULE_VERB_NOT_READ = ("non-allowlisted verb: gh {group} {verb} is not a read (allowed: view, list, diff, checks, "
+                      "status, ls)")
+RULE_GIT_PUSH = "git push"
+RULE_CURL_WRITE = "curl write to GitHub's API"
+RULE_OTHER_CLIENT = "another client (wget, python, node, ...) calls GitHub's API"
+RULE_PROTECTED_WRITE = ("write to a protected path: {target} (this hook's code, a PATH or library directory, a git "
+                        "hook or git config, a Claude settings file, a shell dotfile, or a path held in a variable). "
+                        "Write notes under /tmp or the workspace")
+
+
+def read_only_reason(command: str, cwd: Optional[str] = None) -> Optional[str]:
+    """The rule a read-only turn's command breaks, or None. Refused: a gh call outside the read allowlist (pr|issue|
+    repo|release|run|workflow|label with view/list/diff/checks/status/ls; search, status, help, version; auth status;
+    alias list; gh api with no write method and no fields), a curl write to GitHub, git push, any non-gh, non-curl
+    call to GitHub's API, or a write to a protected path (_protected_write_target; relative paths are read against
+    cwd, the turn's directory from the hook payload). A command made only of plain text readers (grep, cat, rg,
+    ...; _reads_text_only) runs no gh at all, and gh text that echo/printf only prints is not a call
+    (_literal_regions). Only this read-only check takes those shortcuts: is_github_write still sends such a command
+    through the mesh-edge text check, which fails nothing that quotes no memory text."""
     cmd = _unfold(command)
-    for m in _GH_CALL.finditer(cmd):
-        group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
+    target = _protected_write_target(command or "", cwd)
+    if target is not None:
+        return RULE_PROTECTED_WRITE.format(target=target)
+    if _reads_text_only(command or ""):
+        return None
+    scan = _gh_scan_text(command or "")
+    for s, e in reversed(_literal_regions(scan)):   # data, not calls: blanked, so positions stay the same
+        scan = scan[:s] + " " * (e - s) + scan[e:]
+    for m in _GH_CALL.finditer(scan):
+        group, verb = _gh_words(m, scan)
+        if not group:
+            continue   # bare gh (only a harmless redirect after it) prints help
         if group == "api":
-            if _gh_api_writes(cmd, m):
-                return True
+            if _gh_api_writes(scan, m):
+                return RULE_API_TAIL
             continue
-        if group in _RO_ALWAYS or (group in _RO_GROUPS and verb in _RO_VERBS):
+        if (group, verb) == ("auth", "status") and re.search(r"\s(?:-t|--show-token)\b",
+                                                              scan[m.end():_call_end(scan, m.end())]):
+            return RULE_VERB_NOT_READ.format(group=group, verb="status --show-token")
+        if group in _RO_ALWAYS or (group in _RO_GROUPS and verb in _RO_VERBS) or (group, verb) in _RO_PAIRS:
             continue
-        return True
-    if _GIT_PUSH.search(cmd):
-        return True
-    if _CURL_GITHUB.search(cmd):
-        return bool(_CURL_WRITE.search(cmd))
-    return bool(_OTHER_GITHUB_API.search(cmd))
+        if group in _RO_GROUPS:
+            return RULE_VERB_NOT_READ.format(group=group, verb=verb or "(none)")
+        if group in _GH_KNOWN_GROUPS:
+            return RULE_GROUP_NOT_ALLOWED.format(group=group)
+        return RULE_UNKNOWN_SUBCOMMAND.format(group=group)
+    if _GIT_PUSH.search(scan):
+        return RULE_GIT_PUSH
+    if _CURL_GITHUB.search(scan):
+        return RULE_CURL_WRITE if _CURL_WRITE.search(scan) else None
+    return RULE_OTHER_CLIENT if _OTHER_GITHUB_API.search(scan) else None
+
+
+def read_only_violation(command: str) -> bool:
+    """True when a read-only turn's command may write to GitHub (read_only_reason names the rule)."""
+    return read_only_reason(command) is not None
 
 
 def referenced_files(command: str) -> List[str]:
@@ -199,8 +1105,10 @@ def decide(payload: Dict[str, Any], *, guard_loader: Optional[Callable[[], Any]]
     command = _command(payload)
     if command is None:
         return None
-    if gh_read_only and read_only_violation(command):
-        return READ_ONLY_MESSAGE
+    if gh_read_only:
+        reason = read_only_reason(command, payload.get("cwd") or None)
+        if reason is not None:
+            return f"{READ_ONLY_MESSAGE} Rule: {reason}."
     if not is_github_write(command):
         return None
     from orion.memory.mesh_edge import MeshEdgeUnavailable, load_guard
@@ -263,6 +1171,11 @@ def _error_path_message(payload: Dict[str, Any], exc: BaseException, *, gh_read_
         except Exception:  # noqa: BLE001
             seen = str(payload)
         is_write = gh_read_only and bool(_ANY_GITHUB.search(str(seen or "")))
+        if gh_read_only and not is_write:
+            try:   # the check crashed: hold a command that names a protected place too
+                is_write = _names_protected_place(str(seen or ""))
+            except Exception:  # noqa: BLE001
+                is_write = True
     if not is_write:
         return None
     if gh_read_only:

@@ -93,7 +93,9 @@ scripts/safe_docker_build.sh orion-sql-writer up -d --build
 
 Acceptance after deploy:
 - `field_channel_anomaly_score`: no rows newer than the digester restart.
-- Brain frames carry no `field_anomaly` region; Hub Self tab renders.
+- Brain frames (`substrate_brain_frame_log`, bus `orion:substrate:brain_frame`) carry no `field_anomaly` region; Hub Self tab renders.
+- The successor's calm shape (issue #4372): `node:prediction.body_joint` / `.room_joint` all-writes distribution from `substrate_node_prediction_error_history`. Attention frames cannot show it: internal candidates are eligible only in band high or unusual (`orion/attention/world_first.py:184`).
+- Checks 1, 2 and the successor shape read tables `orion_readonly` cannot read yet (issue #4333); the deploying session posts their query output on this PR.
 - `gpu_pool_events` `max(created_at)` keeps advancing after the sql-writer restart, and `orion:stream:gpu_pool:event:dlq` stays empty (the live subscribe list lost `orion:gpu_pool:event`; sql-writer reads the durable stream, #3920).
 
 ## Risks / concerns

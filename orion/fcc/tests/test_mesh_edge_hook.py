@@ -386,3 +386,61 @@ def test_main_reads_the_flag(monkeypatch, capsys):
     assert "read-only on GitHub" in capsys.readouterr().err
     monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(_bash("gh pr view 12"))))
     assert hook.main([hook.READ_ONLY_FLAG]) == 0
+
+
+# --- Orion's second review of #4141 (Q3): the error path of a read-only turn uses the read-only allowlist ------
+
+
+def _main_with_raising_decide(monkeypatch, capsys, command, *, read_only=True):
+    import io
+    import json as _json
+
+    def boom(*a, **k):
+        raise RuntimeError("guard_loader exploded")
+    monkeypatch.setattr(hook, "decide", boom)
+    monkeypatch.setattr("sys.stdin", io.StringIO(_json.dumps(_bash(command))))
+    code = hook.main([hook.READ_ONLY_FLAG] if read_only else [])
+    return code, capsys.readouterr().err
+
+
+@pytest.mark.parametrize("command", ["gh workflow run deploy.yml", "gh run rerun 123", "gh auth token",
+                                     "gh extension install x/y", "gh pr comment 1 --body hi",
+                                     "/usr/local/bin/gh.real pr comment 1 --body hi"])
+def test_read_only_error_path_holds_what_is_github_write_calls_a_read(monkeypatch, capsys, command):
+    code, err = _main_with_raising_decide(monkeypatch, capsys, command)
+    assert code == 2 and "read-only on GitHub" in err and "RuntimeError" in err
+
+
+@pytest.mark.parametrize("command", ["gh pr view 1", "gh pr diff 1", "ls -la", "gh api repos/o/r/pulls/1"])
+def test_read_only_error_path_lets_reads_and_non_github_calls_through(monkeypatch, capsys, command):
+    assert _main_with_raising_decide(monkeypatch, capsys, command)[0] == 0
+
+
+def test_read_only_error_path_fails_closed_when_even_the_classifier_raises(monkeypatch, capsys):
+    def also_boom(_c):
+        raise RuntimeError("classifier exploded")
+    monkeypatch.setattr(hook, "read_only_violation", also_boom)
+    assert _main_with_raising_decide(monkeypatch, capsys, "gh workflow run x")[0] == 2
+    assert _main_with_raising_decide(monkeypatch, capsys, "ls -la")[0] == 0
+
+
+def test_normal_turn_error_path_is_unchanged(monkeypatch, capsys):
+    # Without the flag a write is still held and gh workflow run (not a mesh-edge write) still passes.
+    assert _main_with_raising_decide(monkeypatch, capsys, "gh pr comment 1 --body hi", read_only=False)[0] == 2
+    assert _main_with_raising_decide(monkeypatch, capsys, "gh workflow run x", read_only=False)[0] == 0
+
+
+def test_gh_real_is_checked_like_gh():
+    assert hook.read_only_violation("/usr/local/bin/gh.real pr comment 1 --body x")
+    assert hook.is_github_write("gh.real issue create --title t --body b")
+    assert not hook.read_only_violation("gh.real pr view 1")
+
+
+def test_read_only_error_path_fails_closed_when_the_payload_cannot_be_read(monkeypatch):
+    def broken(_p):
+        raise RuntimeError("payload exploded")
+    monkeypatch.setattr(hook, "_command", broken)
+    payload = {"tool_name": "Bash", "tool_input": {"command": "gh workflow run x"}}
+    assert hook._error_path_message(payload, RuntimeError("x"), gh_read_only=True) is not None
+    assert hook._error_path_message({"tool_name": "Bash", "tool_input": {"command": "ls"}}, RuntimeError("x"),
+                                    gh_read_only=True) is None

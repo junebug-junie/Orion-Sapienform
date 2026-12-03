@@ -26,8 +26,10 @@ services:
       - .env
     # Kept on purpose (audit 2026-12-03, spec A1): turns reach the FCC model proxy at
     # host.docker.internal:8082 (HARNESS_FCC_SERVER_URL) and the Hub's read-only API at :8080.
-    # The Hub's container-changing route refuses callers from Docker networks
-    # (services/orion-hub/scripts/docker_caller_guard.py), so this name is not a way around the door.
+    # The Hub's container-changing HTTP paths (container-bringup, Skill Runner / single-verb chat)
+    # refuse callers from Docker networks (services/orion-hub/scripts/docker_caller_guard.py).
+    # Still open, accepted by the spec as "kept but watched": publishing a cortex-exec skill request
+    # on the bus (issue #4359).
     extra_hosts:
       - "host.docker.internal:host-gateway"
     volumes:
@@ -86,8 +88,8 @@ services:
       # sets the kernel append-only flag on each file; this container has no capability to clear it.
       - ${HARNESS_ORION_RECORD_HOST_DIR:-/mnt/storage-warm/orion-record}:/mnt/orion-record:ro
       # No ${HOME}/.ssh and no ${HOME}/.config/gh: Orion pushes over HTTPS as its
-      # own GitHub user (ORION_GITHUB_TOKEN -> GITHUB_PAT, see entrypoint.sh and
-      # orion/fcc/sandbox_sync.py), never as the operator.
+      # own GitHub user (ORION_GITHUB_TOKEN, read from env by orion/fcc/sandbox_sync.py's push
+      # auth and by gh as GH_TOKEN), never as the operator.
       # tests/test_orion_own_github_identity.py fails if either mount comes back.
       # No /var/run/docker.sock (spec A1, the wall): every docker call goes through the door
       # below. tests/test_governor_docker_wall.py fails if a runtime socket comes back.
@@ -98,7 +100,7 @@ services:
       - DOCKER_HOST=tcp://orion-athena-docker-door:2375
       # Sandbox git sync now runs here (app/sandbox_sync_loop.py). 0 = off.
       - HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC=${HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC:-1800}
-      # Orion's own GitHub identity (entrypoint.sh turns it into GITHUB_PAT;
+      # Orion's own GitHub identity (sandbox push auth reads it from env;
       # gh prefers GH_TOKEN over any login file).
       - ORION_GITHUB_TOKEN=${ORION_GITHUB_TOKEN:-}
       - GH_TOKEN=${ORION_GITHUB_TOKEN:-}

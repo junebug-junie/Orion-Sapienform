@@ -313,8 +313,11 @@ class Settings(BaseSettings):
     # The Claude usage meter (orion-cocreation-signals). The budget gate reads it.
     CHANNEL_CLAUDE_LIMIT: str = Field(default="orion:substrate:claude_limit")
 
+    # Off (spec 2026-12-03 A1): it spawns `claude` in Orion's sandbox inside the Hub, where Claude
+    # Code runs git on Orion-writable .git/config next to the Hub's socket, and the sandbox is now
+    # mounted read-only here. Swing C moves Hub agent turns into the governor.
     HUB_AGENT_CLAUDE_ENABLED: bool = Field(
-        default=True,
+        default=False,
         alias="HUB_AGENT_CLAUDE_ENABLED",
     )
     HUB_FCC_ENV_PATH: str = Field(

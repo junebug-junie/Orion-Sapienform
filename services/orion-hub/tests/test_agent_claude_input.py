@@ -16,12 +16,13 @@ def test_v1_empty_becomes_empty_string() -> None:
     assert result.prompt == ""
 
 
-def test_prepare_agent_claude_input_includes_github_brief_when_env_set(
+def test_prepare_agent_claude_input_has_no_github_mcp_brief(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # The GitHub MCP server is gone (spec 2026-12-03 A1); the brief points at gh instead.
     monkeypatch.setenv("ORION_GITHUB_OWNER", "junebug-junie")
     monkeypatch.setenv("ORION_GITHUB_REPO", "Orion-Sapienform")
     result = prepare_agent_claude_input("latest pr title")
-    assert "list_pull_requests" in result.prompt
-    assert "perPage=1" in result.prompt
-    assert "owner='junebug-junie'" in result.prompt
+    assert "list_pull_requests" not in result.prompt
+    assert "mcp__github" not in result.prompt
+

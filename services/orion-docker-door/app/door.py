@@ -307,6 +307,7 @@ class Record:
         self.folder, self.prefix, self.seal = folder, prefix, seal
         self.folder.mkdir(parents=True, exist_ok=True)
         self._sealed: set[str] = set()
+        self._seal_failed: set[str] = set()  # tried once and failed: not retried per request
 
     def path_for(self, when: datetime) -> Path:
         return self.folder / f"{self.prefix}-{when:%Y-%m-%d}.jsonl"
@@ -326,8 +327,8 @@ class Record:
         line = json.dumps({"ts": now.isoformat(), **entry}, sort_keys=True) + "\n"
         path = self.path_for(now)
         with path.open("a", encoding="utf-8") as fh:
-            if path.name not in self._sealed and self.seal(fh.fileno()):
-                self._sealed.add(path.name)
+            if path.name not in self._sealed and path.name not in self._seal_failed:
+                (self._sealed if self.seal(fh.fileno()) else self._seal_failed).add(path.name)
             fh.write(line)
             fh.flush()
             os.fsync(fh.fileno())
@@ -455,7 +456,9 @@ class Door:
             if mode.startswith("container:"):
                 if depth <= 0:
                     return name, f"shares_{key}:too_deep"
-                _other, other_why = await self.target_reach(mode.split(":", 1)[1], depth - 1)
+                other, other_why = await self.target_reach(mode.split(":", 1)[1], depth - 1)
+                if other_why is None and self._no_exec(other):
+                    other_why = "no_exec"
                 if other_why is not None:
                     return name, f"shares_{key}:{other_why}"
         return name, None

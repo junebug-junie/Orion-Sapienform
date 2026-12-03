@@ -167,7 +167,11 @@ class ReadOnlyPsql:
     def argv_env(self, allowed: list[str]) -> tuple[list[str], Optional[dict[str, str]]]:
         """(argv, env or None to inherit). TCP when a DSN is set, else docker exec."""
         if self.dsn:
-            env = {**os.environ, **dsn_env(self.dsn), "PGOPTIONS": READ_ONLY_PGOPTIONS}
+            pg = dsn_env(self.dsn)
+            if self.role != "orion_readonly" and pg.get("PGUSER") != self.role:
+                raise ValueError(f"role {self.role!r} asked, but {READ_ONLY_DSN_ENV} logs in as "
+                                 f"{pg.get('PGUSER')!r}")
+            env = {**os.environ, **pg, "PGOPTIONS": READ_ONLY_PGOPTIONS}
             return ["psql", "-X", "-v", "ON_ERROR_STOP=1", *allowed, "-f", "-"], env
         return (["docker", "exec", "-i", "-e", f"PGOPTIONS={READ_ONLY_PGOPTIONS}", self.container,
                  "psql", "-U", self.role, "-d", self.db, "-X", "-v", "ON_ERROR_STOP=1", *allowed, "-f", "-"],

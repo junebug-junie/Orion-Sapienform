@@ -60,6 +60,13 @@ def test_bad_dsn_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
     assert code == 2 and seen == [] and "postgresql://" in out
 
 
+def test_a_different_role_than_the_dsn_user_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("ORION_MESH_EDGE_PG_DSN", DSN)
+    seen = _capture(monkeypatch)
+    out, code = ReadOnlyPsql(role="postgres").run("select 1", [])
+    assert code == 2 and seen == [] and "postgres" in out
+
+
 def test_dsn_env_defaults() -> None:
     env = dsn_env("postgresql://u@h/db")
     assert env == {"PGHOST": "h", "PGPORT": "5432", "PGDATABASE": "db", "PGUSER": "u"}

@@ -81,6 +81,19 @@ def test_looking_at_sql_db_still_passes(tmp_path: Path) -> None:
     assert out.startswith(b"HTTP/1.1 200")
 
 
+def test_exec_into_a_container_sharing_sql_db_namespace_is_refused(tmp_path: Path) -> None:
+    INSPECT["orion-athena-sidecar"] = {"Name": "/orion-athena-sidecar",
+                                       "HostConfig": {"NetworkMode": f"container:{SQL_DB}"}, "Mounts": []}
+    try:
+        async def script(port, fake, _door, _sock):
+            return await call(port, _exec_create("orion-athena-sidecar", ["psql", "-h", "127.0.0.1"])), fake
+        out, fake = run_door(tmp_path, script, no_exec=(SQL_DB,))
+    finally:
+        INSPECT.pop("orion-athena-sidecar", None)
+    assert out.startswith(b"HTTP/1.1 403") and fake.seen == []
+    assert records(tmp_path)[-1]["reason"] == "shares_NetworkMode:no_exec"
+
+
 def test_parse_names() -> None:
     assert parse_names(" orion-athena-sql-db, /x ,,") == ("orion-athena-sql-db", "x")
     assert parse_names("") == ()
@@ -102,12 +115,12 @@ def test_each_day_file_is_sealed_once(tmp_path: Path) -> None:
     assert len(next(tmp_path.glob("docker-*.jsonl")).read_text().splitlines()) == 2
 
 
-def test_a_failed_seal_is_retried_and_never_blocks_the_write(tmp_path: Path) -> None:
+def test_a_failed_seal_is_tried_once_per_file_and_never_blocks_the_write(tmp_path: Path) -> None:
     calls: list[int] = []
     rec = Record(tmp_path, seal=lambda fd: calls.append(fd) or False)
     rec.write({"a": 1})
     rec.write({"a": 2})
-    assert len(calls) == 2  # not marked sealed, so tried again
+    assert len(calls) == 1  # one error line per file, not one per request
     assert len(next(tmp_path.glob("docker-*.jsonl")).read_text().splitlines()) == 2
 
 

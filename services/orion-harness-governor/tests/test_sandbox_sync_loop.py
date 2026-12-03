@@ -68,6 +68,19 @@ def test_off_when_interval_is_zero() -> None:
     assert called == []
 
 
+def test_real_sync_never_runs_in_a_test_process(monkeypatch) -> None:
+    import orion.fcc.sandbox_sync as real
+
+    called: list[str] = []
+    monkeypatch.setattr(real, "sync_fcc_sandbox", lambda ws: called.append(ws) or "synced")
+
+    async def main() -> None:
+        await asyncio.wait_for(loop.run_sandbox_sync_loop(asyncio.Event(), every_sec=0.01, first_delay_sec=0), 1)
+
+    asyncio.run(main())
+    assert called == []
+
+
 def test_stop_before_first_sync_runs_nothing() -> None:
     called: list[str] = []
 

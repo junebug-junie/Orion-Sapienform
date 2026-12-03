@@ -41,3 +41,20 @@ def test_container_bringup_route_calls_the_guard_first() -> None:
     assert "request: Request" in body.split("\n", 1)[0]
     guard = body.index("refuse_docker_network_caller(request)")
     assert guard < body.index("cortex_client.chat(")
+
+
+def test_api_chat_refuses_direct_skill_dispatch_from_a_docker_network() -> None:
+    import asyncio
+    from types import SimpleNamespace
+
+    import pytest
+    from fastapi import HTTPException
+
+    from scripts.api_routes import api_chat
+
+    req = SimpleNamespace(client=SimpleNamespace(host="172.18.0.42"))
+    for payload in ({"skill_runner_origin": True, "messages": [{"role": "user", "content": "Prune stopped containers."}]},
+                    {"verbs": ["skills.runtime.docker_prune_stopped_containers.v1"], "messages": []}):
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(api_chat(req, payload, None, None))
+        assert exc.value.status_code == 403

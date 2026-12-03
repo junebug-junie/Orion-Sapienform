@@ -254,9 +254,12 @@ def _warm_pool_status() -> dict | None:
 @app.get("/sandbox-sync")
 async def sandbox_sync_status() -> JSONResponse:
     """Last sandbox sync attempt and last success (orion/fcc/sandbox_sync.py), run by this service."""
-    from orion.fcc.sandbox_sync import last_sync_state
+    from orion.fcc.sandbox_sync import last_sync_state, read_sync_state_file
 
-    return JSONResponse(last_sync_state())
+    from .sandbox_sync_loop import workspace
+
+    # The file holds the newest verdict from any process (this loop or a deploy's docker exec).
+    return JSONResponse({"this_process": last_sync_state(), "last_written": read_sync_state_file(workspace())})
 
 
 @app.get("/health")

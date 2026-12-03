@@ -40,6 +40,7 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -86,11 +87,10 @@ def _configure_push_auth(workspace: Path) -> None:
     (see the safe.directory/identity fix: a global .gitconfig bind mount already
     caused one outage here, nothing should write secrets into that file) and
     scopes it to this one disposable clone. ``git push``/``gh`` in the sandbox
-    otherwise have no credentials at all: GITHUB_PAT is injected into the GitHub
-    MCP server's own subprocess env (orion/fcc/mcp_config.py) but never reaches
-    the outer claude subprocess's shell or git's credential store -- confirmed
-    live (env | grep -i GITHUB found nothing, git push failed with no SSH agent
-    and no HTTPS credential available).
+    otherwise have no credentials at all -- confirmed live (git push failed with no
+    SSH agent and no HTTPS credential available). The token is ORION_GITHUB_TOKEN from
+    the governor's env (since 2026-12-03 nothing copies it into the read-only ~/.fcc),
+    else GITHUB_PAT from ~/.fcc/.env.
     """
     _scrub_stale_push_credentials(workspace)
     # Env first: the governor gets Orion's token as ORION_GITHUB_TOKEN and no longer copies it into
@@ -297,7 +297,50 @@ def _record(workspace: str | None, result: str, **extra: object) -> str:
     _LAST_ATTEMPT = record
     if result in _SUCCESS_RESULTS:
         _LAST_SUCCESS = record
+    _persist(workspace)
     return result
+
+
+STATE_FILE_NAME = ".fcc-sandbox-sync.json"
+
+
+def state_file(workspace: str | None) -> Path | None:
+    """Beside the checkout (``/mnt/orion-fcc/.fcc-sandbox-sync.json``), next to the turn lock."""
+    return Path(workspace).parent / STATE_FILE_NAME if workspace else None
+
+
+def _persist(workspace: str | None) -> None:
+    """Write the verdict to a file, so every process that runs a sync (the governor's loop, the
+    deploy's ``docker exec``) reports through one place, and the Hub can read it without git.
+    Best-effort: a write failure never fails the sync. Orion can write this folder, so the file is
+    a status display, not evidence."""
+    import json
+
+    path = state_file(workspace)
+    if path is None:
+        return
+    if "pytest" in sys.modules and str(path).startswith("/mnt/"):
+        return  # a test process never writes the live sandbox's state (2026-08-14 incident)
+    try:
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(last_sync_state(), default=str), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as exc:
+        logger.info("fcc_sandbox_sync_state_write_failed path=%s err=%s", path, exc)
+
+
+def read_sync_state_file(workspace: str | None) -> dict[str, object] | None:
+    """The last verdict any process wrote (see ``_persist``), or None. A plain file read, no git."""
+    import json
+
+    path = state_file(workspace)
+    if path is None or not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def record_sync_skip(workspace: str | None, result: str) -> str:
@@ -504,7 +547,7 @@ def main(argv: list[str] | None = None) -> int:
     """Run one sync from the command line and print a one-line verdict.
 
     Used by ``scripts/sync_fcc_sandbox_after_deploy.sh`` after a post-pull rebuild
-    (``docker exec <hub> python3 -m orion.fcc.sandbox_sync``). Before that, only a
+    (``docker exec <governor> python3 -m orion.fcc.sandbox_sync``; never the Hub, issue #4358). Before that, only a
     Hub browser connect refreshed the sandbox, so an open tab kept Orion's turns
     on stale code after a deploy (2026-11-04: sandbox at #3107 while #3109 and
     #3112 were deployed). Orion's turns import the sandbox's ``orion/`` first.

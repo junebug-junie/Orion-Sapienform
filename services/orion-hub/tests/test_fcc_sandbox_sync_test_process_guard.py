@@ -54,13 +54,39 @@ def test_websocket_connect_starts_no_sandbox_sync() -> None:
     assert not hasattr(websocket_handler, "sync_fcc_sandbox")
 
 
-def test_status_route_points_at_the_governor() -> None:
-    from scripts.api_routes import api_fcc_sandbox_sync
+def test_status_route_reads_the_governors_state_file(tmp_path: Path, monkeypatch) -> None:
+    import json
 
-    payload = api_fcc_sandbox_sync()
-    assert payload["moved_to"] == "orion-harness-governor"
-    assert payload["status_url"].endswith("/sandbox-sync")
-    assert payload["configured_workspace"]
+    from scripts import api_routes
+
+    ws = tmp_path / "repo"
+    ws.mkdir()
+    (tmp_path / ".fcc-sandbox-sync.json").write_text(json.dumps({"last_attempt": {"result": "synced"}}))
+    monkeypatch.setattr(api_routes.settings, "HUB_AGENT_CLAUDE_WORKSPACE", str(ws))
+    payload = api_routes.api_fcc_sandbox_sync()
+    assert payload["synced_by"] == "orion-harness-governor"
+    assert payload["state"]["last_attempt"]["result"] == "synced"
+
+
+def test_agent_claude_mode_is_off_by_default() -> None:
+    # It spawned claude in the sandbox inside the Hub (git on Orion's .git/config next to the socket).
+    from app.settings import Settings
+
+    assert Settings.model_fields["HUB_AGENT_CLAUDE_ENABLED"].default is False
+    example = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
+    assert "\nHUB_AGENT_CLAUDE_ENABLED=false\n" in example
+    assert "HUB_AGENT_CLAUDE_ENABLED:-false" in (HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+
+
+def test_hub_code_never_runs_git_in_the_sandbox() -> None:
+    # Stronger than the sync check: no Hub module may shell out to git with the sandbox as cwd
+    # or -C target. (agent_claude_input used `git remote get-url` there for a GitHub brief.)
+    offenders = []
+    for p in HUB_CODE:
+        text = p.read_text(encoding="utf-8")
+        if "resolve_github_repo_coordinate" in text or "github_mcp_brief_lines" in text:
+            offenders.append(str(p.relative_to(HUB_ROOT)))
+    assert offenders == [], offenders
 
 
 def test_planted_fsmonitor_is_never_run_by_hub_code(tmp_path: Path) -> None:
@@ -79,11 +105,15 @@ def test_planted_fsmonitor_is_never_run_by_hub_code(tmp_path: Path) -> None:
     assert marker.exists(), "the planted fsmonitor must fire for git status, or this test proves nothing"
     marker.unlink()
 
-    from scripts import api_routes, websocket_handler  # noqa: F401
+    from scripts import agent_claude_input, api_routes
 
+    saved = api_routes.settings.HUB_AGENT_CLAUDE_WORKSPACE
+    api_routes.settings.HUB_AGENT_CLAUDE_WORKSPACE = str(repo)
     os.environ["HUB_AGENT_CLAUDE_WORKSPACE"] = str(repo)
     try:
         api_routes.api_fcc_sandbox_sync()
+        agent_claude_input.prepare_agent_claude_input("list PRs")
     finally:
+        api_routes.settings.HUB_AGENT_CLAUDE_WORKSPACE = saved
         os.environ.pop("HUB_AGENT_CLAUDE_WORKSPACE", None)
     assert not marker.exists(), "Hub code ran git in the sandbox"

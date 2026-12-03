@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import sys
 from contextlib import suppress
 from typing import Callable, Optional
 
@@ -51,6 +52,11 @@ async def run_sandbox_sync_loop(
     ws: Optional[str] = None,
 ) -> None:
     """Sync once after ``first_delay_sec``, then every ``every_sec``, until ``stop`` is set."""
+    if sync is None and "pytest" in sys.modules:
+        # A test process must never reset the live sandbox (2026-08-14: a Hub test run stashed and
+        # moved Orion's checkout). Tests that drive the loop pass their own ``sync``.
+        logger.info("sandbox_sync_loop_skipped_test_process")
+        return
     every = interval_sec() if every_sec is None else every_sec
     if every <= 0:
         logger.info("sandbox_sync_loop_off %s=0", INTERVAL_ENV)

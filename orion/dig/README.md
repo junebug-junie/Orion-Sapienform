@@ -78,7 +78,13 @@ in `~/.orion/post_pull_rebuild.log`). Check it: `git -C /mnt/orion-fcc/repo log 
 - `ORION_DIG_NOW_ROOT=/mnt/scripts/Orion-Sapienform` (deployed main, mounted read-only)
 
 `body` with no date needs `FALKORDB_URI` (in `services/orion-harness-governor/.env_example`), and
-reads Postgres as `orion_readonly` through `docker exec orion-athena-sql-db psql` (no env needed).
+reads Postgres as `orion_readonly` over TCP with `ORION_MESH_EDGE_PG_DSN` (set in the governor; the Docker
+door refuses every exec into sql-db since 2026-12-03). On the host, with no DSN, it uses
+`docker exec orion-athena-sql-db psql`.
+
+`record [--day D] [--turn CORR] [--refused] [--steps]` reads the Docker door's record from
+`/mnt/orion-record` (read-only; `ORION_RECORD_DIR` overrides). Line 1 says `wall=on` or `wall=off`
+(a Docker socket in the container means docker calls can skip the door, so the record is partial).
 
 Live check, 2026-10-27, in orion-athena-harness-governor:
 

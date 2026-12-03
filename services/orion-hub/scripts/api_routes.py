@@ -1825,11 +1825,15 @@ def api_fcc_sandbox_sync():
 
     The Hub no longer runs git in the sandbox (issue #4358, spec 2026-12-03 A1): Orion can write
     its ``.git/config``, so git here would run Orion's config next to the Hub's socket. The
-    harness governor syncs it and reports the last attempt on its own ``GET /sandbox-sync``.
+    harness governor syncs it and writes each verdict to ``/mnt/orion-fcc/.fcc-sandbox-sync.json``;
+    this route reads that file (a plain read, no git). The governor's ``GET /sandbox-sync`` (port
+    7156) shows the same.
     """
+    from orion.fcc.sandbox_sync import read_sync_state_file
+
     return {
-        "moved_to": "orion-harness-governor",
-        "status_url": "http://localhost:7156/sandbox-sync",
+        "synced_by": "orion-harness-governor",
+        "state": read_sync_state_file(settings.HUB_AGENT_CLAUDE_WORKSPACE),
         "configured_workspace": settings.HUB_AGENT_CLAUDE_WORKSPACE,
     }
 
@@ -3772,7 +3776,13 @@ async def api_chat(
     Main LLM chat endpoint.
     Delegates to Cortex Gateway via Bus RPC.
     """
+    from .docker_caller_guard import refuse_docker_network_caller
     from .main import bus, cortex_client
+
+    # Direct skill dispatch (Skill Runner or a single verb) can change containers (prune, bring-up).
+    # Never for a caller inside a Docker network (spec 2026-12-03 A1). Ordinary chat stays open.
+    if _normalize_bool(payload.get("skill_runner_origin"), default=False) or payload.get("verbs"):
+        refuse_docker_network_caller(request)
     if not bus or not cortex_client:
         raise RuntimeError("OrionBus/Client not initialized.")
 

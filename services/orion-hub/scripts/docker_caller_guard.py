@@ -4,6 +4,9 @@ The Hub runs with host networking. A container that can reach the host (the harn
 ``host.docker.internal``) reaches every Hub route, including the ones that change containers
 through cortex-exec's socket. Orion is root in the governor, so a route like
 ``POST /api/debug/container-bringup`` would be a way around the Docker door (spec 2026-12-03, A1).
+Guarded: that route, and ``/api/chat`` requests that dispatch a skill directly (Skill Runner or a
+single verb: prune, bring-up). Not guarded here: a skill request published straight on the bus; the
+spec accepts that as "kept but watched" until a per-channel publish limit exists (issue #4359).
 
 A Docker bridge caller arrives with its container address (no NAT on the way to the host), which
 sits in one of Docker's address pools. Juniper's browser arrives from the LAN, Tailscale or

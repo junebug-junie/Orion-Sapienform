@@ -233,6 +233,7 @@ def emit_motor_boot_hop(
     prompt: str,
     producer: str = "orion-hub",
     assembled_by: str = "hub_pre_dispatch",
+    voice_note: str | None = None,
 ) -> dict[str, Any]:
     """Record the motor prompt Soft HUD should show before/with harness dispatch.
 
@@ -249,10 +250,15 @@ def emit_motor_boot_hop(
         prompt=text,
         producer=producer,
     )
+    extra: dict[str, Any] = {"assembled_by": assembled_by}
+    if voice_note:
+        # Voice mirror: v<N> | absent | stale:<days>d | off, from the grounding capsule, so a
+        # missing or stale note is visible on the turn, never silent.
+        extra["voice_note"] = voice_note
     hop = hop.model_copy(
         update={
-            "summary": {**hop.summary, "assembled_by": assembled_by},
-            "raw": {**hop.raw, "assembled_by": assembled_by},
+            "summary": {**hop.summary, **extra},
+            "raw": {**hop.raw, **extra},
         }
     )
     return _hop_frame(correlation_id, hop)

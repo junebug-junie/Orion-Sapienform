@@ -67,6 +67,14 @@ STANCE_RECENT_TURN_MAX_CHARS = 400
 DEFAULT_UNIFIED_TURN_FCC_MODEL_LABEL = "MODEL_SONNET"
 
 
+def _voice_note_status(thought: Any) -> str | None:
+    """The capsule's voice-note status (v<N> | absent | stale:<days>d | off), or None."""
+    capsule = getattr(thought, "grounding_capsule", None)
+    provenance = getattr(capsule, "provenance", None)
+    if isinstance(provenance, dict) and provenance.get("voice_note"):
+        return str(provenance["voice_note"])
+    return None
+
 def _resolve_fcc_model_label(payload: dict[str, Any], mode_tag: str) -> str:
     """Which model this unified turn runs on, in strict precedence order.
 
@@ -1866,6 +1874,7 @@ async def _execute_unified_turn_body(
                 prompt=motor_boot_prompt,
                 producer="orion-hub",
                 assembled_by="hub_pre_dispatch",
+                voice_note=_voice_note_status(thought),
             ),
         ],
         bus=bus,

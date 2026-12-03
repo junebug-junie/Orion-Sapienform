@@ -109,19 +109,27 @@ def test_real_seed_readers_agree_with_helper() -> None:
         assert expected == old_formula
 
 
-def test_voice_not_seeded_before_its_renderer() -> None:
-    """Loud guard for the patch order (Orion, PR #4315 review, Q1).
+def test_voice_seeded_with_its_renderer() -> None:
+    """Patch 3 seeds lived.voice in the same change as the orion_voice_note lane and its prefix.py
+    render (spec rev 5; it replaces test_voice_not_seeded_before_its_renderer). Juniper's pinned
+    question; the renderer's real-path test is services/orion-cortex-exec/tests/test_voice_note_render.py."""
+    voice = [q for q in load_seed_questions() if q.question_id == VOICE_QUESTION_ID]
+    assert len(voice) == 1 and voice[0].pinned and voice[0].family == "lived" and voice[0].minted_by == "juniper"
+    render_test = Path(__file__).resolve().parents[3] / "services/orion-cortex-exec/tests/test_voice_note_render.py"
+    assert render_test.exists()
 
-    This patch keeps lived.voice out of the shared lived lane. If the question were seeded before
-    the voice-note renderer exists, Orion would be asked it every 7 days and the answer would reach
-    no prompt. So the seed and the renderer land in the same patch (spec, "Recommended next patch").
-    That patch deletes this test in the same change that adds the renderer's real-path test, which
-    asserts the voice header appears exactly once."""
-    seed_ids = {q.question_id for q in load_seed_questions()}
-    assert VOICE_QUESTION_ID not in seed_ids, (
-        "lived.voice is seeded but this test still exists: seed it only in the patch that adds the "
-        "orion_voice_note lane and its prefix.py render, and delete this test there."
-    )
+
+def test_voice_question_pinned_asked_not_rendered_real_seed() -> None:
+    """The spec's three facts on the real seed file."""
+    from orion.substrate.felt_state_reader import _pinned_lived_concept_ids
+
+    seed = {q.question_id: q for q in load_seed_questions()}
+    now = datetime(2026, 12, 9, tzinfo=timezone.utc)
+    pool = [with_ask_recorded(q, now=now - timedelta(days=1)) for qid, q in seed.items() if qid != VOICE_QUESTION_ID]
+    pool.append(with_ask_recorded(seed[VOICE_QUESTION_ID], now=now - timedelta(days=7)))
+    assert pick_question(pool=pool, recent_families=["lived"] * 12, now=now, rng=Random(0)).question_id == VOICE_QUESTION_ID
+    assert VOICE_QUESTION_ID not in rendered_lived_question_ids()
+    assert f"self:lived:{VOICE_QUESTION_ID}" not in _pinned_lived_concept_ids()
 
 
 def test_no_hand_written_pinned_lived_filter() -> None:

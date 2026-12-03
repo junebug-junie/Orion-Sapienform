@@ -90,6 +90,12 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "habits; hydrated by the felt-state reader (voice mirror).",
         ),
         _entry(
+            "orion_voice_note_stale",
+            "memory_recall",
+            "Set only when Orion's newest voice note is older than 30 days: {age_days}. The note is "
+            "not rendered; the turn records voice_note=stale (voice mirror).",
+        ),
+        _entry(
             "orion_core_page_lately",
             "memory_recall",
             "Latest page:lately row from self_concept_history: Orion's own page 'what has mattered "

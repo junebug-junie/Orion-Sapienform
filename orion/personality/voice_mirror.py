@@ -41,6 +41,23 @@ VOICE_NOTE_RENDER_CHARS = 500
 VOICE_HEADER_RE = re.compile(r"\(voice note v(\d+), written ")
 
 
+VOICE_NOTE_STALE_CTX_KEY = "orion_voice_note_stale"
+
+
+def voice_note_status(ctx: Mapping[str, Any], *, enabled: bool) -> str:
+    """What this turn did with the voice note, for the trace: ``v<N>`` (rendered), ``absent`` (no
+    row), ``stale:<days>d`` (a row older than 30 days, not rendered), or ``off`` (flag off)."""
+    if not enabled:
+        return "off"
+    page = voice_note_page_from_payload(ctx.get(VOICE_NOTE_CTX_KEY))
+    if page is not None:
+        return f"v{page.version}"
+    stale = ctx.get(VOICE_NOTE_STALE_CTX_KEY)
+    if isinstance(stale, Mapping) and stale.get("age_days") is not None:
+        return f"stale:{stale.get('age_days')}d"
+    return "absent"
+
+
 def voice_note_header(version: int, written_at: Optional[str]) -> str:
     return (
         f"How I choose to sound, in my own words (voice note v{int(version)}, "
@@ -250,6 +267,8 @@ __all__ = [
     "VOICE_NOTE_CONCEPT_ID",
     "VOICE_NOTE_CTX_KEY",
     "VOICE_NOTE_RENDER_CHARS",
+    "VOICE_NOTE_STALE_CTX_KEY",
+    "voice_note_status",
     "voice_note_header",
     "voice_note_page_from_payload",
     "ReplyRow",

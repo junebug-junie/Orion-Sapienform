@@ -145,7 +145,7 @@ MERGE (a:LivedAnswer {run_id: "<run>", question_id: "lived.voice"}) SET
 - **Size.** The run prompt tells Orion to write about 400 characters. The render cuts at 500 characters on a sentence boundary with `fit_to_budget`, as the self-definition is cut (`_SELF_DEFINITION_CHAT_CAP`, chat_stance.py:824).
 - If Orion writes no new note for 30 days, it drops out of the prompt. A stale note does not keep steering.
 - **No row, or a row older than 30 days, renders nothing.** No header prints without a note behind it. `orion_voice_note` is empty, `core_pages_for_ctx` adds no page, and the `motor_boot` trace records `voice_note=absent` or `voice_note=stale` (with the row's age), so a missing note is visible, never silent. Patch 3 tests both cases: no row, and a 31-day-old row. Each asserts no "How I choose to sound" header and the trace value.
-- **Evals see the note the way chat does.** The self-sense eval (`services/orion-hub/evals/run_self_sense_eval.py`) and model replay build their envelope from the same lived set as chat, so they also leave `lived.voice` out of the lived lane. Patch 3 adds the voice note to the eval envelope through the same `core_pages_for_ctx` path, and a test asserts the eval envelope and the chat capsule carry the same voice page for the same rows.
+- **Evals see the note the way chat does.** The self-sense eval (`services/orion-hub/evals/run_self_sense_eval.py`) asks the live Hub real chat turns, so its answers carry the voice note through the real cortex-exec render; its lived set (`pinned_lived_concept_ids`) only scores whether an answer drew on lived answers, and the voice note is not one. Model replay (`orion/evals/model_replay/extract.py`) renders the stance prompt, which in chat never carries the note either. Both use the one shared lived renderer, which drops `lived.voice`. So no carve-out is needed. `test_model_replay_stance_prompt_matches_chat_on_the_voice_answer` pins that replay and chat build the same lived lines. (Rev 5 first said Patch 3 adds the note to the eval envelope; Patch 3 found that both already match production.)
 - **Live proof of the render.** After Patch 3 deploys `orion-cortex-exec`: the newest `cockpit_turn_sighting` row with `stage = 'motor_boot'` has, inside WHO YOU ARE in `raw->>'prompt'`, exactly one line starting "How I choose to sound, in my own words (voice note v", right after the page:origin line, and no "(lived / voice" line. Before that, `ctx["orion_voice_note"]` is set in the chat container's stance step, and its log line names the version.
 
 ### 4. Measurement: did the choice move the replies?
@@ -294,7 +294,7 @@ Patch 1, measurement only, no prompt change: `orion/personality/voice_habits.py`
 
 - The `lived.voice` seed moves from Patch 2 into Patch 3, so the question is never asked before its answer can render. A CI test fails if it is seeded early.
 - No row or a stale row renders no header, and the trace says `absent` or `stale`. Patch 3 tests both.
-- Patch 3 adds the voice note to the eval envelope through the core-page path, with a test that eval and chat carry the same page.
+- The self-sense eval and model replay already see the note the way chat does (real chat turns; stance prompt without the note in both). A test pins replay and chat to the same lived lines.
 - The live proof of the render is named: which table, which stage, which line.
 - A CI test fails when new code filters seed questions by pinned and lived by hand instead of calling the helper.
 

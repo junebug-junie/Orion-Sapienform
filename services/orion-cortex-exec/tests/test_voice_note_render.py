@@ -145,3 +145,35 @@ def test_settings_default_on() -> None:
     from app.settings import Settings
 
     assert Settings.model_fields["voice_note_render_enabled"].default is True
+
+
+@pytest.mark.parametrize("case", ["no_row", "stale_31_days"])
+def test_missing_or_stale_note_renders_no_header_and_says_why(case) -> None:
+    """Orion's review of #4315, Q3 (spec rev 5): no header prints without a note behind it."""
+    ctx = _ctx()
+    ctx.pop(VOICE_NOTE_CTX_KEY)
+    if case == "stale_31_days":
+        ctx["orion_voice_note_stale"] = {"age_days": 31.0}
+    capsule = build_grounding_capsule(ctx, pcr_ran=False, core_pages_enabled=True, voice_note_enabled=True)
+    block = "\n".join(_format_grounding_self_block(capsule))
+    assert "How I choose to sound" not in block and not VOICE_HEADER_RE.search(block)
+    assert "How I came to be" in block  # the rest of WHO YOU ARE is untouched
+    assert capsule.provenance["voice_note"] == ("absent" if case == "no_row" else "stale:31.0d")
+
+
+def test_rendered_note_status_names_the_version() -> None:
+    capsule = build_grounding_capsule(_ctx(), pcr_ran=False, voice_note_enabled=True)
+    assert capsule.provenance["voice_note"] == "v11"
+    off = build_grounding_capsule(_ctx(), pcr_ran=False, voice_note_enabled=False)
+    assert off.provenance["voice_note"] == "off"
+
+
+def test_model_replay_stance_prompt_matches_chat_on_the_voice_answer() -> None:
+    """Orion's review of #4315, Q2. The voice note reaches the MOTOR prompt only (WHO YOU ARE); the
+    stance prompt never carries it, in chat or in model replay. Both build lived lines with the one
+    shared renderer, which drops lived.voice, so replay and chat agree: two lived lines, no voice."""
+    from orion.evals.model_replay.extract import lived_answer_lines as replay_lines
+
+    chat = _lived_answer_lines([dict(r) for r in _LIVED])
+    assert replay_lines([dict(r) for r in _LIVED]) == chat
+    assert not any("/ voice" in line for line in chat) and len(chat) == 2

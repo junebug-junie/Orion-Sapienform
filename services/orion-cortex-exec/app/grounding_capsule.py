@@ -13,7 +13,7 @@ from orion.memory.pages.origin import CTX_KEY_ORIGIN as CORE_PAGE_ORIGIN_CTX_KEY
 from orion.memory.pages.origin import core_page_from_payload as origin_page_from_payload
 from orion.memory.pages.lately import CTX_KEY_LATELY as CORE_PAGE_LATELY_CTX_KEY
 from orion.memory.pages.lately import core_page_from_payload as lately_page_from_payload
-from orion.personality.voice_mirror import VOICE_NOTE_CTX_KEY, voice_note_page_from_payload
+from orion.personality.voice_mirror import VOICE_NOTE_CTX_KEY, voice_note_page_from_payload, voice_note_status
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
 from orion.thought.json_extract import extract_first_json_object_text
 
@@ -165,6 +165,8 @@ def build_grounding_capsule(
         provenance={
             "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
             "pcr_ran": bool(pcr_ran),
+            # v<N> | absent | stale:<days>d | off -- copied to the motor_boot trace by Hub.
+            "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
         },
         context_provenance=context_provenance_for_ctx(ctx),
     )
@@ -231,7 +233,7 @@ async def assemble_stance_grounding(
     )
     logger.info(
         "unified_grounding_capsule_ready corr=%s identity=%s relationship=%s policy=%s pcr_ran=%s memory_chars=%s "
-        "core_pages=%s",
+        "core_pages=%s voice_note=%s",
         correlation_id,
         len(capsule.identity_summary),
         len(capsule.relationship_summary),
@@ -239,5 +241,6 @@ async def assemble_stance_grounding(
         pcr_ran,
         len(capsule.memory_digest or ""),
         ",".join(f"{p.concept_id}@v{p.version}" for p in capsule.core_pages) or "-",
+        capsule.provenance.get("voice_note"),
     )
     return capsule

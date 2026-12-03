@@ -44,6 +44,9 @@ class LaneSpec:
     # `max_age_sec`; separate for lanes whose ROW may be days old and still
     # valid but whose cache should still refresh within minutes.
     cache_ttl_sec: int | None = None
+    # When set, a row older than max_age is not silently dropped: ctx[stale_ctx_key] gets
+    # {"age_days": <float>} so the turn can say the row was stale, not absent (voice note).
+    stale_ctx_key: str | None = None
 
 
 LATEST_REVERIE_QUESTION_CTX_KEY = "latest_reverie_question"
@@ -189,6 +192,7 @@ _LANES: tuple[LaneSpec, ...] = (
         max_age_sec=30 * 86400,
         where_sql="concept_id = 'self:lived:lived.voice' AND produced_by = 'curiosity_self_inquiry'",
         cache_ttl_sec=300,
+        stale_ctx_key="orion_voice_note_stale",
     ),
     # Juniper's fixed anchor lines (orion/memory/pages/anchor.py, issue #3460): one hand-written
     # row, concept_id 'page:anchor', produced_by 'juniper_anchor' (a value no bus producer may
@@ -280,6 +284,8 @@ class SubstrateFeltStateReader:
         self._max_age_sec = max_age_sec
         self._engine = _shared_engine(database_url) if enabled else None
         self._cache: dict[str, tuple[Any, float]] = {}
+        # ctx_key -> (row age in seconds when seen, monotonic time seen), for lanes with stale_ctx_key.
+        self._stale: dict[str, tuple[float, float]] = {}
         self._lived_read_failed_at: float | None = None
 
     def _fetch_lived_answers(self) -> list[dict[str, Any]] | None:
@@ -385,6 +391,13 @@ class SubstrateFeltStateReader:
             return None
         return (row.get("payload"), row.get("ts"))
 
+    def _mark_stale(self, ctx: dict, lane: LaneSpec) -> None:
+        seen = self._stale.get(lane.ctx_key)
+        if not lane.stale_ctx_key or seen is None:
+            return
+        age, at = seen
+        ctx[lane.stale_ctx_key] = {"age_days": round((age + time.monotonic() - at) / 86400, 1)}
+
     def _remember_miss(self, lane: LaneSpec) -> None:
         """Negative cache, ONLY for lanes that declare their own `cache_ttl_sec`.
 
@@ -427,7 +440,10 @@ class SubstrateFeltStateReader:
                         # the query, leave ctx untouched, until the TTL lapses.
                         if payload is not None:
                             ctx[lane.ctx_key] = payload
+                        else:
+                            self._mark_stale(ctx, lane)
                         continue
+                self._stale.pop(lane.ctx_key, None)
                 result = self._fetch_lane(lane)
                 if result is None:
                     self._remember_miss(lane)
@@ -440,6 +456,9 @@ class SubstrateFeltStateReader:
                     ts = ts.replace(tzinfo=timezone.utc)
                 age = (datetime.now(timezone.utc) - ts).total_seconds()
                 if age > max_age:
+                    if lane.stale_ctx_key:
+                        self._stale[lane.ctx_key] = (age, time.monotonic())
+                        self._mark_stale(ctx, lane)
                     self._remember_miss(lane)
                     continue
                 ctx[lane.ctx_key] = payload

@@ -1003,3 +1003,10 @@ def test_host_only_entry_survives_while_an_entry_is_held() -> None:
         '["a","gone","host"]', ["gone"])
     live = '{"a":"A","gone":"mine","host":"H"}'
     assert sync_mod.hold_main_entries('{"a":"A"}', live, '{"a":"A","gone":"G"}') == (live, ["gone"])
+
+
+def test_shape_hold_never_reverts_an_applied_value_or_leaves_it_short() -> None:
+    h = sync_mod.hold_main_entries
+    assert h('{"a":"A"}', '{"a":"A"}', '["a"]') == ('{"a":"A"}', [])
+    assert h("a,b", "a,b", '["a","b"]') == ("a,b", [])
+    assert h('{"a":"A"}', '["a"]', '["a","b"]') == ('["a","b"]', [sync_mod.SHAPE_HELD])

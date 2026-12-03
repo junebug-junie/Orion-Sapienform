@@ -843,6 +843,12 @@ def structured_value(raw: str) -> list | dict | None:
 SHAPE_HELD = "the whole value (its shape changes)"
 
 
+def _dump_like(value: list | dict, like_raw: str) -> str:
+    """Compact JSON with the same outer shell quotes as like_raw."""
+    quote = like_raw.strip()[:1] if like_raw.strip()[:1] in ("'", '"') else ""
+    return f"{quote}{json.dumps(value, separators=(',', ':'), ensure_ascii=False)}{quote}"
+
+
 def hold_main_entries(new_raw: str, live_raw: str | None, main_raw: str) -> tuple[str, list[str]]:
     """(value to write, entries held). An entry is held when origin/main's template lists it and the new
     value does not, whether or not the live value has it (a missing or unreadable live value must not be
@@ -853,8 +859,17 @@ def hold_main_entries(new_raw: str, live_raw: str | None, main_raw: str) -> tupl
     if main is None:
         return new_raw, []
     if type(new) is not type(main):
-        keep = live_raw if live_raw is not None and type(structured_value(live_raw)) is type(main) else main_raw
-        return keep, [SHAPE_HELD]
+        live = structured_value(live_raw) if live_raw is not None else None
+        # Already moved to the new value or new shape (applied earlier): never put main's old value back.
+        if live_raw == new_raw or (new is not None and type(live) is type(new)):
+            return new_raw, []
+        if type(live) is not type(main):
+            return main_raw, [SHAPE_HELD]
+        if isinstance(main, list):
+            full: list | dict = live + [m for m in main if m not in live]
+        else:
+            full = {**main, **live}
+        return (live_raw if full == live else _dump_like(full, live_raw)), [SHAPE_HELD]
     held = [m for m in main if m not in new]
     if not held:
         return new_raw, []
@@ -869,9 +884,7 @@ def hold_main_entries(new_raw: str, live_raw: str | None, main_raw: str) -> tupl
         satisfied = live is not None and all(k in live and live[k] == v for k, v in merged.items())
     if satisfied:
         return live_raw, [str(m) for m in held]
-    quote = new_raw.strip()[:1] if new_raw.strip()[:1] in ("'", '"') else ""
-    body = json.dumps(merged, separators=(",", ":"), ensure_ascii=False)
-    return f"{quote}{body}{quote}", [str(m) for m in held]
+    return _dump_like(merged, new_raw), [str(m) for m in held]
 
 
 def plan_file(
@@ -1342,7 +1355,7 @@ def held_line(service: str, key: str, held: list[str]) -> str:
         shown = f"{len(held)} entr(ies)"
     else:
         shown = ", ".join(held[:8]) + (f" (+{len(held) - 8} more)" if len(held) > 8 else "")
-    return (f"{service}: {key} keeps {shown}, at the live value where one exists (origin/main still lists them). "
+    return (f"{service}: {key} keeps {shown}, (origin/main still needs them; live values are kept where they fit). "
             "After the merge, from main: "
             f"{SCRIPT} --force-keys {key} --allow-untouched {service} (replaces the whole value; "
             "keep any host-only entries by hand)")

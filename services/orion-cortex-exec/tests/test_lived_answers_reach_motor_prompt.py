@@ -178,6 +178,7 @@ async def test_seven_gists_reach_who_you_are_through_the_capsule(monkeypatch, be
     assert capsule.provenance["lived"] == {
         "carrier": "capsule", "hydrated": 7, "gists": _PINNED_ORDER, "gist_missing": [], "gist_stale": [],
         "gist_retired": [], "reason": "disabled", "full": None, "full_cut": False,
+        "gist_written_by": {qid: "" for qid in _PINNED_ORDER},
     }
 
 
@@ -221,7 +222,8 @@ async def test_full_answer_renders_under_the_gists_even_without_its_own_gist(_of
     capsule = build_grounding_capsule(ctx, pcr_ran=False)
     assert capsule.lived_full is not None and capsule.lived_full.full_cut is True
     lines = _who(capsule).splitlines()
-    at = lines.index("In full, because this turn touches it (lived / care, answer of 2026-11-29):")
+    # full_cut: the header says it was cut, never "in full" (PR #4326 review, Q7)
+    at = lines.index("Cut at a sentence to fit, because this turn touches it (lived / care, answer of 2026-11-29):")
     assert lines[at + 1] == care["content"]
     assert at > lines.index(LIVED_GISTS_HEADER)
     assert capsule.provenance["lived"]["full"] == "lived.care"
@@ -334,3 +336,46 @@ async def test_voice_answer_gets_no_gist_line_and_no_full_answer(_offline) -> No
     block = "\n".join(_format_grounding_self_block(capsule))
     assert "- voice" not in block and voice["gist"] not in block and voice["content"] not in block
     assert voice["gist"] not in _render_stance(ctx)
+
+
+def test_the_pinned_lived_count_is_pinned_against_the_seed() -> None:
+    """PR #4326 review, Q8. Every budget number, the deploy gate (5 of 7 current gists) and the
+    backfill assume seven pinned lived questions. Adding one to the seed must fail here first."""
+    from orion.curiosity.self_question_pool import rendered_lived_question_ids
+
+    assert len(rendered_lived_question_ids()) == 7, (
+        "The seed's pinned lived questions changed. Before updating this number: re-run "
+        "services/orion-cortex-exec/evals/run_lived_budget_check.py (block size), update the deploy "
+        "gate in scripts/check_lived_block_health.py, and run the gist backfill for the new question."
+    )
+
+
+def test_a_cut_full_answer_says_it_was_cut() -> None:
+    """PR #4326 review, Q7: never a header promising the whole answer over text code trimmed."""
+    from orion.substrate.relational.adapters.self_definition_ctx import (
+        LIVED_FULL_CUT_HEADER,
+        LIVED_FULL_HEADER,
+        lived_gist_lines,
+    )
+
+    full = {"question_id": "lived.care", "text": "Part of it.", "written_at": "2026-12-01", "full_cut": True}
+    lines = lived_gist_lines([], full)
+    assert lines[0].startswith(LIVED_FULL_CUT_HEADER) and not any(LIVED_FULL_HEADER in ln for ln in lines)
+    whole = lived_gist_lines([], {**full, "full_cut": False})
+    assert whole[0].startswith(LIVED_FULL_HEADER)
+
+
+def test_governor_report_flags_a_dropped_block() -> None:
+    """PR #4326 review, Q1/Q2: the governor reports what its compiled prompt holds; skew when
+    cortex-exec sent gists but the prompt has no block (an old image dropped them)."""
+    from types import SimpleNamespace
+
+    from orion.substrate.relational.adapters.self_definition_ctx import LIVED_GISTS_HEADER, lived_block_report
+
+    capsule = SimpleNamespace(provenance={"lived": {"gists": ["lived.care", "lived.alive"], "full": None}},
+                              lived_gists=[])
+    dropped = lived_block_report(capsule, "WHO YOU ARE\n- I am Orion.")
+    assert dropped["sent_gists"] == 2 and dropped["block_in_prompt"] is False and dropped["skew"] is True
+    ok = lived_block_report(capsule, f"WHO YOU ARE\n{LIVED_GISTS_HEADER}\n- care: x")
+    assert ok["block_in_prompt"] is True and ok["skew"] is False
+    assert lived_block_report(None, "")["skew"] is False

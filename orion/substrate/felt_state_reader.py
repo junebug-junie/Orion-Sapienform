@@ -17,6 +17,9 @@ LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
 # Set True on ctx when the lived-answers read FAILED (error, not "no rows"), so
 # the turn's projection log says "read_failed" instead of "no answers" (#4119).
 LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
+# The exception type of the last failed read (e.g. "ProgrammingError", "FileNotFoundError"), so a
+# grant wall or a missing seed file never reads as "Orion has nothing to say" (PR #4326 review, Q5).
+LIVED_ANSWERS_READ_ERROR_KEY = "orion_lived_answers_read_error"
 _LIVED_ANSWERS_CACHE_TTL_SEC = 300
 # A failed read is retried after this long, not after the full cache TTL.
 _LIVED_ANSWERS_FAIL_RETRY_SEC = 30
@@ -235,25 +238,18 @@ def _pinned_lived_concept_ids() -> tuple[str, ...]:
     """Seed YAML pinned lived questions -> self_concept_history concept_ids.
 
     The voice question is left out: its answer renders whole as the voice note, never in the shared
-    lived lane (``rendered_lived_concept_ids``)."""
-    try:
-        from orion.curiosity.self_question_pool import rendered_lived_concept_ids
+    lived lane (``rendered_lived_concept_ids``). A seed that cannot load raises: the read fails
+    loudly (``read_failed`` with the error type), never as an empty lane."""
+    from orion.curiosity.self_question_pool import rendered_lived_concept_ids
 
-        return rendered_lived_concept_ids()
-    except Exception:
-        logger.debug("pinned lived concept_ids unavailable", exc_info=True)
-        return ()
+    return rendered_lived_concept_ids()
 
 
 def _lived_question_texts() -> dict[str, str]:
-    """question_id -> the seed YAML question text, or {} when the seed cannot load."""
-    try:
-        from orion.curiosity.self_question_pool import load_seed_questions
+    """question_id -> the seed YAML question text. Raises when the seed cannot load."""
+    from orion.curiosity.self_question_pool import load_seed_questions
 
-        return {q.question_id: q.text for q in load_seed_questions()}
-    except Exception:
-        logger.debug("lived question texts unavailable", exc_info=True)
-        return {}
+    return {q.question_id: q.text for q in load_seed_questions()}
 
 
 def _row_recency(row: Any) -> tuple[float, int]:
@@ -286,6 +282,7 @@ class SubstrateFeltStateReader:
         self._engine = _shared_engine(database_url) if enabled else None
         self._cache: dict[str, tuple[Any, float]] = {}
         self._lived_read_failed_at: float | None = None
+        self._lived_read_error: str = ""
 
     def _fetch_lived_answers(self) -> list[dict[str, Any]] | None:
         """Latest row per pinned lived concept_id, each paired with its gist, or None when nothing
@@ -301,7 +298,12 @@ class SubstrateFeltStateReader:
         concept_ids = _pinned_lived_concept_ids()
         if not concept_ids:
             return None
-        from orion.curiosity.self_inquiry import GIST_STATE_CURRENT, current_gist, lived_gist_concept_id
+        from orion.curiosity.self_inquiry import (
+            GIST_STATE_CURRENT,
+            current_gist,
+            gist_row_written_by,
+            lived_gist_concept_id,
+        )
 
         qid_by_concept = {cid: cid.removeprefix("self:lived:") for cid in concept_ids}
         gist_concept_by_qid = {qid: lived_gist_concept_id(qid) for qid in qid_by_concept.values()}
@@ -365,6 +367,7 @@ class SubstrateFeltStateReader:
             answer["gist"] = str(newest.get("content") or "").strip() if current else ""
             answer["gist_state"] = state
             answer["gist_entry_id"] = str(newest.get("entry_id") or "") if current else ""
+            answer["gist_written_by"] = gist_row_written_by(newest) if current else ""
         return [latest_by_concept[cid] for cid in concept_ids if cid in latest_by_concept]
 
     def _hydrate_lived_answers(self, ctx: dict) -> None:
@@ -373,6 +376,7 @@ class SubstrateFeltStateReader:
         failed_at = self._lived_read_failed_at
         if failed_at is not None and (time.monotonic() - failed_at) <= _LIVED_ANSWERS_FAIL_RETRY_SEC:
             ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
+            ctx[LIVED_ANSWERS_READ_ERROR_KEY] = self._lived_read_error
             return
         cached = self._cache.get(LIVED_ANSWERS_CTX_KEY)
         if failed_at is None and cached is not None:
@@ -383,11 +387,14 @@ class SubstrateFeltStateReader:
                 return
         try:
             payload = self._fetch_lived_answers()
-        except Exception:
-            logger.warning("felt-state lived answers read failed; retry in %ss", _LIVED_ANSWERS_FAIL_RETRY_SEC, exc_info=True)
+        except Exception as exc:
+            logger.warning("felt-state lived answers read failed err=%s; retry in %ss", type(exc).__name__,
+                           _LIVED_ANSWERS_FAIL_RETRY_SEC, exc_info=True)
             self._lived_read_failed_at = time.monotonic()
+            self._lived_read_error = type(exc).__name__
             self._cache.pop(LIVED_ANSWERS_CTX_KEY, None)
             ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
+            ctx[LIVED_ANSWERS_READ_ERROR_KEY] = self._lived_read_error
             return
         self._lived_read_failed_at = None
         if payload is None:

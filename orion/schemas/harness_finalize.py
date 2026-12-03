@@ -545,6 +545,10 @@ class HarnessRunV1(BaseModel):
     # ~/.fcc/.env route alias requested (e.g. "MODEL_SONNET"), which cannot
     # distinguish backends sharing one route. None when discovery never fired.
     fcc_served_model: str | None = None
+    # What the governor's compiled motor prompt held of the lived block, beside what cortex-exec
+    # sent (orion/substrate/relational/adapters/self_definition_ctx.py `lived_block_report`).
+    # Counts and flags only. Absent from an old governor image, which the post-deploy check flags.
+    lived_block: dict[str, Any] | None = None
     # Wall time for the FCC motor leg alone, seconds. The quantity
     # HARNESS_FCC_TIMEOUT_SEC (7200s) compares against, and therefore the one
     # that decides `grounding_status == "fcc_timeout"`. Optional because the

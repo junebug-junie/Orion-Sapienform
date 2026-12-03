@@ -54,6 +54,8 @@ LIVED_MARKER_PREFIX = "In my own words (lived /"
 # docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md, section 5).
 LIVED_GISTS_HEADER = "What I found when I asked myself (pinned lived questions; my own short versions):"
 LIVED_FULL_HEADER = "In full, because this turn touches it"
+# A full answer that code cut at a sentence to fit never sits under a header that promises "in full".
+LIVED_FULL_CUT_HEADER = "Cut at a sentence to fit, because this turn touches it"
 
 
 def _lived_slug(question_id: str) -> str:
@@ -129,7 +131,8 @@ def lived_gist_lines(gists, full: Any = None) -> list[str]:
         text = str(_field(full, "text") or "").strip()
         if qid and text and not is_voice_question(qid):
             day = _day(_field(full, "written_at"))
-            lines.append(f"{LIVED_FULL_HEADER} (lived / {_lived_slug(qid)}{f', answer of {day}' if day else ''}):")
+            header = LIVED_FULL_CUT_HEADER if _field(full, "full_cut") else LIVED_FULL_HEADER
+            lines.append(f"{header} (lived / {_lived_slug(qid)}{f', answer of {day}' if day else ''}):")
             lines.append(text)
     return lines
 
@@ -201,3 +204,31 @@ def map_self_definition_ctx_to_substrate(ctx: dict[str, Any]) -> SubstrateGraphR
         promotion_state="canonical",
     )
     return SubstrateGraphRecordV1(anchor_scope="orion", nodes=[snapshot])
+
+
+def lived_block_report(capsule: Any, prompt: str) -> dict[str, Any]:
+    """What the governor's compiled motor prompt actually holds of the lived block, next to what
+    cortex-exec sent (``capsule.provenance["lived"]``, a plain dict that survives an old schema).
+
+    ``skew`` is True when cortex-exec sent gists (or a full answer) and the compiled prompt has no
+    block (or no full answer): an image in the chain dropped them. Counts and flags only, no text.
+    Stored on the governor's own run record (``harness_turn_trace.run_artifact.lived_block``)."""
+    lived = {}
+    if capsule is not None:
+        prov = getattr(capsule, "provenance", None)
+        if isinstance(prov, dict) and isinstance(prov.get("lived"), dict):
+            lived = prov["lived"]
+    sent_gists = len(lived.get("gists") or [])
+    sent_full = bool(lived.get("full"))
+    text = prompt or ""
+    block = LIVED_GISTS_HEADER in text
+    full = LIVED_FULL_HEADER in text or LIVED_FULL_CUT_HEADER in text
+    return {
+        "sent_gists": sent_gists,
+        "capsule_gists": len(getattr(capsule, "lived_gists", None) or []) if capsule is not None else 0,
+        "block_in_prompt": block,
+        "sent_full": sent_full,
+        "full_in_prompt": full,
+        "full_cut_in_prompt": LIVED_FULL_CUT_HEADER in text,
+        "skew": (sent_gists > 0 and not block) or (sent_full and not full),
+    }

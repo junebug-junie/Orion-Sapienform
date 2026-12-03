@@ -461,7 +461,7 @@ def test_a_wait_with_no_time_is_a_gap_not_a_1970_window():
     assert not any("event = 'released'" in q for q in db.sql)
 
 
-def _wait_db(released, granted=0):
+def _wait_db(released, granted=0, swaps=0):
     return FakeDb([
         ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows(GPU_EVENT)),
         pk("event_id"),
@@ -471,6 +471,7 @@ def _wait_db(released, granted=0):
         ("FROM public.durable_run_workflow", rows({"workflow": "reading.turn", "terminal": "completed"})),
         ("FROM public.reading_durable_turn", rows({"request_json": {}})),
         ("event = 'granted' AND", rows({"n": granted})),
+        ("'swap_started', 'swapped'", rows({"n": swaps})),
         ("count(*) AS n FROM public.gpu_pool_events WHERE event = 'released'", rows({"n": 0})),
         ("event = 'released'", rows(*released)),
     ])
@@ -487,26 +488,52 @@ def test_a_lease_released_after_the_wait_still_names_the_holder():
     assert any(h.label.startswith("cortex-exec (system) held it 11 min 10 s") for h in d.trail if h.relation == "held the card")
 
 
-def test_a_hold_longer_than_any_seat_allows_is_a_gap_not_a_holder():
+def test_a_very_long_hold_is_kept_but_flagged():
     end = GPU_EVENT["at"]
     d = _go("experience:gpu_wait:006ff733", _wait_db([
         {"holder": "stuck", "priority": "background", "t": end, "held_ms": 20_000_000.0}]))
-    assert not [h for h in d.trail if h.relation == "held the card"]
-    assert any("longer than any seat allows" in g for g in d.gaps)
+    assert [h for h in d.trail if h.relation == "held the card"]
+    assert any("claim a hold over 9600 s" in g and "#4239" in g for g in d.gaps)
+
+
+def test_a_lease_of_the_same_service_is_a_holder_and_the_waiting_lease_is_not():
+    end = GPU_EVENT["at"]
+    ev_row = {**GPU_ROW, "lease_id": "L-wait"}
+    db = _wait_db([{"lease_id": "L-wait", "holder": GPU_ROW["holder"], "priority": "background", "t": end,
+                    "held_ms": 1000.0},
+                   {"lease_id": "L-other", "holder": GPU_ROW["holder"], "priority": "background", "t": end,
+                    "held_ms": 60000.0}])
+    db.rules.insert(0, ("FROM public.gpu_pool_events WHERE \"event_id\"", rows(ev_row)))
+    d = _go("experience:gpu_wait:006ff733", db)
+    held = [h for h in d.trail if h.relation == "held the card"]
+    assert len(held) == 1 and "held it 1 min of the wait" in held[0].label
+
+
+def test_a_failed_grant_read_claims_no_absence():
+    db = _wait_db([], granted=0)
+    db.rules.insert(0, ("event = 'granted' AND", denied("gpu_pool_events")))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert not any("No other lease was granted" in p for p in d.plain)
 
 
 def test_an_empty_read_says_whether_a_grant_shows_the_card_was_taken():
     d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=2))
-    assert ("2 other leases were granted gpu1 during the wait with no release row yet, so the card was taken; "
-            "that lease may still be held.") in d.plain
+    assert ("2 other leases were granted gpu1 during the wait, so the card was taken; no release row this card "
+            "could count covers the wait (the lease may still be held).") in d.plain
     d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0))
     assert "No other lease was granted gpu1 during the wait either." in d.plain
 
 
-def test_the_hold_ceiling_is_the_longest_hold_the_pool_config_allows():
+def test_the_long_hold_line_is_the_background_cap_plus_the_recall_grace():
     from orion.gpu_pool.config import load_pool_config
     from orion.sky_trail import hops
-    cfg = load_pool_config()
-    caps = [r.max_hold_sec for r in cfg.roles.values() if r.max_hold_sec]
-    caps.append(cfg.defaults.background_max_hold_sec or 0)
-    assert hops.HOLD_CEILING_S == max(caps)
+    d = load_pool_config().defaults
+    assert hops.LONG_HOLD_S == d.background_max_hold_sec + d.hold_clawback_grace_sec
+
+
+def test_an_empty_wait_during_a_model_swap_says_the_model_was_loading():
+    d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0, swaps=2))
+    assert ("gpu1 was swapping models during the wait, so the wait was the model loading, not another lease "
+            "holding the card.") in d.plain
+    d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0, swaps=0))
+    assert not any("swapping models" in p for p in d.plain)

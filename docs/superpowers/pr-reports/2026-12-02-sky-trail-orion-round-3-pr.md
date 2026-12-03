@@ -110,7 +110,20 @@ No Docker build. Python only, inside the existing Hub image.
   - Result: no. `released` is the lease graph's only final state (`orion/gpu_pool/lease_graph.py:21`) and no transition leaves it; swaps and lending emit other event names. A repeated `lease_id` would be a duplicate write, so the guard stays, and a skip is now a gap on the card, not silent. The no-pair sum test now uses real lease ids. Tests: `test_a_lease_released_twice_counts_once`, `test_a_sum_past_the_wait_says_why_even_with_no_shown_pair`.
 - Also found: a lease released from `retry_wait` writes a `held_ms` counted from its old grant. Commented on #4239.
 
+## Orion review of #4240, round 3 (thread 7d6cb32c2afc)
+
+- Q1 (holders chosen by release time): fixed. A release counts when its lease was held during the wait: released after the wait began, and granted (release time minus `held_ms`) before it ended. `_unnamed_releases` uses the same rule. Live, gpu1, 8 days, waits of 500 ms or more: 3,946 waits. The old read names another holder for 1,850; the new read names one for 3,574. Test: `test_a_lease_released_after_the_wait_still_names_the_holder`.
+- Q2 (what is still invisible): the empty case now says which read came back empty. A grant of the card to another lease inside the wait says "the card was taken". No grant says "No other lease was granted … either". A model swap on the card inside the wait says the wait was the model loading. A failed read says nothing about absence. Live proof: `experience:gpu_wait:17b52e7eabe64c70b31a90102196d353` (gpu2, 3 min 13 s, read as orion_readonly) now ends "gpu2 was swapping models during the wait, so the wait was the model loading". The pool log shows `swap_started` at 00:14:26 and the grant at 00:14:53.
+- Q3 (hold cap): there is no hard cap to filter on. Most roles have no `max_hold_sec`, and a real trial hold ran 25,126 s. So a release claiming more than 9,600 s (the background cap plus the recall grace, pinned to the config) is kept, and the card adds a gap: its time may be counted from an old grant (#4239).
+
 ## Review findings fixed
+
+- Finding (code review subagent, round 3): a hard 14,400 s ceiling would drop real long holds.
+  - Fix: long holds are kept and flagged. Evidence: `test_a_very_long_hold_is_kept_but_flagged`.
+- Finding (round 3): leaving out the waiting holder by service name hid other leases of the same service.
+  - Fix: the waiting lease is left out by `lease_id`. Evidence: `test_a_lease_of_the_same_service_is_a_holder_and_the_waiting_lease_is_not`.
+- Finding (round 3): a failed grant read was reported as "no other lease". Fix: a failed read says nothing. Evidence: `test_a_failed_grant_read_claims_no_absence`.
+- Finding (round 3, minor): "no release row yet" could be false, and the grant window included its end. Fix: the wording says "no release row this card could count", and the window is `[start, end)`.
 
 - Finding (code review subagent, round 2, minor): "names no card" was wrong for a bare-string `cards`.
   - Fix: the card says "no usable card". Evidence: the wording tests.

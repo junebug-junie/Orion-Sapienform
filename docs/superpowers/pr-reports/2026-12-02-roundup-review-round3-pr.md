@@ -40,7 +40,7 @@ Stacked on #4205 (`fix/roundup-review-round2`, head f19494f17). The Hub change e
 
 ## Schema / bus / API changes
 
-- Added: durable-runs `/health` key `checkpoint_pool`; Hub round-up `status()` keys `durable_outages_1h`, `durable_down_min_1h`; log lines `session_roundup_durable_flapping`, new fields on `session_roundup_left_held`.
+- Added: durable-runs `/health` keys `checkpoint_pool` and `boot`; log line `session_roundup_durable_boot`; `GET /runs/unfinished` answers 503 while a sweep lists; Hub round-up `status()` keys `durable_outages_1h`, `durable_down_min_1h`; log lines `session_roundup_durable_flapping`, new fields on `session_roundup_left_held`.
 - Removed: none.
 - Renamed: none.
 - Behavior changed: the resume sweep and `GET /runs/unfinished` list on a separate saver. Read-only turns may run `gh --version` / `gh --help`.
@@ -110,6 +110,23 @@ running orion-athena-durable-runs container: AsyncPostgresSaver(conn, pipe=None,
   - Fix: a counter missing before the sweep counts as 0.
   - Evidence: new assertion in `test_each_sweep_logs_its_own_window_of_pool_counters`; psycopg_pool 3.3.1 `get_stats` source read.
 - Finding (code review, kept, ticketed): the read-only guard misses quoted, escaped or `eval`/`bash -c` gh writes. Present on main too. #4296.
+- Finding (Orion r3 Q1): the `gh api` write check cut its tail at the first newline, so `gh api /repos/o/r/issues` + newline + `  -X POST` (or `-f title=x`) passed, in both `is_github_write` and `read_only_violation`.
+  - Fix (15900f1ec): fail closed. Once a `gh api` call is seen, the whole rest of the command is scanned for a write method or a field. Accepted cost: a later command's `-f`/`-F` (`| jq -f`, `| grep -F`, `| cut -f`) is a false refusal; the session can split the command.
+  - Evidence: next-line and blank-line cases in both write and read-only tests; mesh-edge suite 105 passed.
+- Finding (Orion r3 Q5): three rounds failing inside one durable-runs outage set a thread `failed`, with no way back but a new session message. Live check: 0 threads `failed` now, and no Hub line ever said "Hub stopped trying", so no thread was retired by an outage yet.
+  - Fix (6aeb83d95): `core.is_outage_failure` (run `cancelled`, `abandoned`, or failed with `gpu_hold_lost`) is no strike, like a body refusal: the thread is held again, one quiet Hub line per streak. The 14-day age backstop still strikes. `abandoned` was a strike before.
+  - Evidence: `test_durable_runs_outages_never_end_a_thread`, `test_durable_runs_outages_are_not_strikes`; Hub round-up suites 202 passed (Postgres mode runs in CI).
+- Finding (Orion r3 Q2): once durable-runs is recreated its log is gone, so an earlier `durable_back` cannot be matched to a restart.
+  - Fix (2e5884f7f, a4105ad85): durable-runs `/health` carries `boot` (`boot_id`, `started_at`). When an outage ends, Hub reads it and logs `session_roundup_durable_boot ... restarted=yes|no|unknown` in its own log. A start after Hub's last good answer, or a changed boot id, is a restart.
+  - Evidence: `test_each_durable_back_logs_whether_durable_runs_restarted`, `test_health_carries_this_process_boot`.
+- Finding (Orion r3 Q6): `GET /runs/unfinished` shares the sweep saver's lock, so a caller could wait minutes and delay the next sweep.
+  - Fix (2e5884f7f): it answers 503 at once while a sweep is listing.
+  - Evidence: `test_runs_unfinished_fails_fast_while_the_sweep_is_listing`.
+- Finding (Orion r3 Q3, Q4): the 24 h pass bar on #4269 counted outages and could pass on absent pool keys.
+  - Fix (comment on #4269): gate on shape (0 flapping lines, no `heartbeat_lost` after a grant, pool delta keys present in at least 95% of sweeps); report the counts, each outage's restart verdict, and the `took_s` distribution.
+- Finding (code review of the r3 fixes): a crash and restart before Hub's first failed call read `restarted=no` (the start was compared with the first failed call). Fix (a4105ad85): compare with the last good answer before the outage; no earlier answer and no earlier boot id reads `unknown`.
+- Finding (code review of the r3 fixes): `gh api ... -ftitle=x` and `-Fbody=@b.md` (value joined to the flag) passed. Present on main too. Fix (a4105ad85): `_GH_API_WRITE` matches `-f`/`-F` followed by any character.
+- Finding (code review, kept): if Hub's own `_fail` raises after it cancels an overdue run, the next poll sees `cancelled` and fails the round with no strike. Rare (a database error in between); the age backstop still bounds it.
 
 ## Restart required
 
@@ -126,7 +143,8 @@ scripts/safe_docker_build.sh orion-harness-governor up -d --build
 - Severity: medium. Concern: the sweep still runs a 3-5 min full scan every ~7 min; it now holds its own pool connection while the main saver takes others (pool max 8, admission claims hold several). Mitigation: `checkpoint_pool` on `/health`; #3374 (apply the prune, needs Juniper) cuts the rows about 9x; #4270 for a newest-per-thread query.
 - Severity: low. Concern: gpu-pool's own lock wait (seat probes inside the lock; hecate's agent-deep times out at 3 s every tick) still delays heartbeats by 1.6 s median, 15.5 s worst. Mitigation: #4267.
 - Severity: low. Concern: Orion's "23.7 min to apply T1000" was a mix-up (T1000 applied 48 s after it finished; 11:12:59 was T1030). No Hub fix was needed for that number.
-- Issues opened: #4267 (gpu-pool probe lock), #4269 (verify-live for this PR), #4270 (sweep reads every checkpoint; newest-per-thread query). Commented: #3374, #4133, #4142, #4269 (numeric pass criteria). Opened in Orion r1 round: #4296 (guard misses quoted/eval'd gh). Closed: none.
+- Severity: low. Concern: tonight's outages on main line up with the sweep's listing (01:31:55Z listing start = Hub read sent; answered 01:34:40Z when the listing ended), but one sampled listing (01:29:01Z) did not block a Hub read 40 s later. The lock hold varies; UNVERIFIED that every outage tonight is the sweep. `took_s` after deploy settles it (#4269).
+- Issues opened: #4267 (gpu-pool probe lock), #4269 (verify-live for this PR), #4270 (sweep reads every checkpoint; newest-per-thread query). Commented: #3374, #4133, #4142, #4269 (numeric pass criteria; r3: shape gates, report counts, `took_s` distribution), #4264 (durable-runs side of attribution now in Hub's log). Opened in Orion r1 round: #4296 (guard misses quoted/eval'd gh). Closed: none.
 
 ## PR link
 

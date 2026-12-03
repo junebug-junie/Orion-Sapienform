@@ -150,7 +150,7 @@ FAMILIES: dict[str, RunActFamily] = {
         "ESTIMATE, not measured (no completed runs yet, 2026-11-13)"),
     # Session threads (2026-11-15, orion/schemas/session_roundup_run.py): Orion's hourly read of the messages
     # coding sessions sent. Its OWN family, so a round-up never spends the consult family's hunger or history.
-    # Tier 2 is the design's default (config/physiology/families.yaml; Juniper may change it in review).
+    # Tier 1 upkeep (Juniper 2026-11-30, config/physiology/families.yaml; it was tier 2, the design default).
     # Measured (durable_admission_runs + durable_resource_events, 2026-11-16..12-02, 155 completed runs, all on the
     # old 1800 s attempt): first GPU grant -> completed p50 686 s, p90 2667 s, p99 8586 s, max 8989 s. The attempt
     # is now 4320 s (2026-12-02: an hour of tool-loop time), so the tail can grow up to 2.4x; 21600 s stays above
@@ -183,7 +183,7 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
     design default 2026-11-07), pr.field_note (make; tier-1 upkeep, Juniper
     2026-11-04 -- named here so each note is an act with a measured cost), consult.orion_turn
     (ask; tier 2, Juniper 2026-11-12), intention.carry (make; tier 1, Juniper 2026-11-13),
-    session_roundup.orion_turn (ask; tier 2, design default 2026-11-15), dream.day (make; actor dream.cycle,
+    session_roundup.orion_turn (ask; tier 1, Juniper 2026-11-30), dream.day (make; actor dream.cycle,
     the existing tier-1 family, graded by the run's own ``produced``). Excluded on purpose:
 
     * urgent curiosity runs (``brief.urgent`` set): an incident report a sensor alarm forced

@@ -90,6 +90,13 @@ MIN_BODY_CHARS_IN_PROMPT = 200
 # --- sizes -------------------------------------------------------------------------------------
 
 
+def diff_rest_note(number: int) -> str:
+    """The sentence a cut pull request diff ends with: where the rest is, and not to ask about code not read (Orion,
+    PR #4205 r1 Q5: Hub's own cut must read like a failed refresh, "rest at gh pr diff N")."""
+    return (f"Full diff: `gh pr diff {int(number)}`. Read the part not shown here with it before asking about that "
+            "code, and say so if that read fails.")
+
+
 def cap_text(text: str, limit: int, *, what: str) -> Tuple[str, bool]:
     """``text`` cut to ``limit`` chars. A cut text ends with a line that says so, so the stored text
     never reads as whole when it is not."""
@@ -342,6 +349,8 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
                 if dropped:
                     names = ", ".join(dropped[:40]) + (f" and {len(dropped) - 40} more" if len(dropped) > 40 else "")
                     text = text[:-1] + f" Not shown here, or shown only in part: {names}. Read them with your tools.]"
+                if thread.get("pr_number"):
+                    text = text[:-1] + " " + diff_rest_note(int(thread["pr_number"])) + "]"
             remaining = max(0, remaining - len(text))
         out.append("")
         if spec.get("kind") == ATTACHMENT_DIFF:
@@ -599,7 +608,8 @@ def roundup_prompt(sections: Sequence[Tuple[str, str]], *, nonce: str = "", work
         "design spec, a code diff, or both. They are NOT in your checkout: their text is in this prompt.\n\n"
         "Read each thread. Then come back with YOUR questions about it: what is unclear, what you doubt, what "
         "it would change for you, what you would want checked before it is built or merged. You may look "
-        "things up with your tools first. You are not asked to approve anything or to do the work. The "
+        "things up with your tools first. If a GitHub read (gh) fails, say in that thread's section which read "
+        "failed, and do not ask about code you could not read. You are not asked to approve anything or to do the work. The "
         "session must answer your first round of questions before its pull request leaves draft.\n\n"
         + (time_left_note(work_minutes) if work_minutes else "")
         + CODE_REVIEW_TEMPLATE + "\n"

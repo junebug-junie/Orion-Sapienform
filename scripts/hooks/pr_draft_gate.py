@@ -12,7 +12,14 @@ Four rules, all refusals (``permissionDecision: deny``), never a silent rewrite:
    - Orion's first answer was ``NO QUESTIONS`` (nothing to answer);
    - Orion never answered and the thread is ``failed`` (Hub stopped trying), or is older than
      ``ORION_PR_READY_WAIT_H`` hours (default 24: cabinet heat can hold Orion's turns for days, and a
-     PR must not sit in draft for ever because Orion's body was busy).
+     PR must not sit in draft for ever because Orion's body was busy). The wait pauses during a durable-runs
+     outage, when no round-up can run (Orion, PR #4134 r2 Q5): it does not end while Hub reports one
+     (``durable_down_since`` on ``GET /api/debug/session-threads``), and the last outage that ended
+     (``durable_outages``, every one that ended in Hub's last 7 days, Hub's memory since its start; older Hubs:
+     ``durable_last_outage``) is added to the wait. Hub's status unreadable (the thread read worked, this one
+     did not): the wait does not end either; the session is told to try again (Orion, PR #4205 r2 Q2: an unknown
+     outage state must not let a PR go ready unreviewed, since the moments Hub cannot answer are the ones most
+     likely to hide an outage). Known gap: a Hub restart forgets outages from before it (issue #4264).
    No thread for the PR (the create hook never reached Hub): the gate sends the PR to Orion itself and
    refuses, so the review and the wait clock start now. Hub down: refused, with the override named.
    Rounds 2 and 3 are not waited on: Juniper's rule is "after they respond to Orion's first review".
@@ -43,7 +50,7 @@ import sys
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 OVERRIDE = "ORION_ALLOW_PR_READY=1"
 DEFAULT_WAIT_H = 24.0
@@ -184,8 +191,14 @@ def _when(text: Any) -> datetime | None:
 
 
 def ready_verdict(thread: dict[str, Any] | None, turns: list[dict[str, Any]], *, now: datetime,
-                  wait_h: float = DEFAULT_WAIT_H) -> tuple[bool, str]:
-    """(allowed, why) for marking a PR ready, from its session thread and that thread's turns."""
+                  wait_h: float = DEFAULT_WAIT_H, durable_down_since: datetime | None = None,
+                  last_outage: tuple[datetime, datetime] | None = None,
+                  outages: Sequence[tuple[datetime, datetime]] = (),
+                  durable_known: bool = True) -> tuple[bool, str]:
+    """(allowed, why) for marking a PR ready, from its session thread and that thread's turns.
+    ``durable_down_since``: Hub cannot reach durable-runs since then (no round-up can run): the wait does not end.
+    ``outages`` / ``last_outage`` (since, back): the part of each inside the wait is added to the wait.
+    ``durable_known`` False: Hub's outage state could not be read, so the wait does not end (fail closed)."""
     if thread is None:
         return False, "Orion has no session thread for this pull request, so Orion has not reviewed it."
     orion = sorted((t for t in turns if t.get("speaker") == "orion" and not (t.get("meta") or {}).get("requeued")),
@@ -203,10 +216,50 @@ def ready_verdict(thread: dict[str, Any] | None, turns: list[dict[str, Any]], *,
     if thread.get("status") == "failed":
         return True, "Hub stopped trying to get Orion's review (thread failed)"
     created = _when(thread.get("created_at"))
-    if created is not None and now - created >= timedelta(hours=wait_h):
-        return True, f"Orion has not answered in {wait_h:g} h (Orion's body was busy); the wait is over"
+    paused = timedelta(0)
+    spans = set(outages) | ({last_outage} if last_outage is not None else set())
+    if created is not None:
+        for start, back in spans:
+            paused += max(timedelta(0), min(now, back) - max(created, start))
+    if created is not None and now - created - paused >= timedelta(hours=wait_h):
+        if not durable_known:
+            return False, (f"Orion has not answered in {wait_h:g} h, but Hub's durable-runs outage state could not be "
+                           "read, so the gate cannot tell whether a round-up could run. Try again in a minute.")
+        if durable_down_since is not None:
+            return False, (f"Orion has not answered in {wait_h:g} h, but Hub cannot reach durable-runs since "
+                           f"{durable_down_since.isoformat()}, so no round-up can run; the wait does not end during "
+                           "the outage. Try again when it is back.")
+        return True, (f"Orion has not answered in {wait_h:g} h (Orion's body was busy"
+                      + (f"; {paused.total_seconds() / 60:.0f} min of durable-runs outage not counted" if paused else "")
+                      + "); the wait is over")
     return False, (f"Orion has not reviewed thread {thread.get('thread_id')} yet (status "
                    f"{thread.get('status')}). Orion reads at the next round-up (every 15 min).")
+
+
+def durable_outage(lib: Any) -> tuple[datetime | None, list[tuple[datetime, datetime]], bool]:
+    """(since when Hub's round-up loop cannot reach durable-runs, or None; the outages that ended, as (since, back);
+    known). known is False when Hub could not say (the read failed, or the reply is not a status object): the
+    caller fails closed. A Hub without ``durable_outages`` gives its ``durable_last_outage``."""
+    try:
+        status = lib.request("GET", "/api/debug/session-threads", timeout=4.0)
+    except Exception as exc:  # noqa: BLE001 -- unknown state: ready_verdict refuses on the wait path
+        lib.log(f"pr_draft_gate durable_status_unread err={type(exc).__name__}")
+        return None, [], False
+    if not isinstance(status, dict):
+        lib.log(f"pr_draft_gate durable_status_unread err=not_an_object:{type(status).__name__}")
+        return None, [], False
+    since = status.get("durable_down_since")
+    listed = status.get("durable_outages")
+    if not isinstance(listed, list):
+        listed = [status.get("durable_last_outage") or {}]
+    spans = []
+    for item in listed:
+        item = item if isinstance(item, dict) else {}
+        start = _when(item.get("since")) if item.get("since") else None
+        back = _when(item.get("back")) if item.get("back") else None
+        if start and back:
+            spans.append((start, back))
+    return (_when(since) if since else None), spans, True
 
 
 def _deny(reason: str) -> None:
@@ -469,7 +522,9 @@ def ready_refusal(target: str, *, where: str, repo: str, env: dict[str, str], li
                    f"scripts/orion_session_thread.py send --pr {number} (add --note \"...\" if nothing can be read).")
                 + f" Override (Juniper's call): {OVERRIDE} gh pr ready {number}.")
     wait_h = float(os.environ.get("ORION_PR_READY_WAIT_H") or DEFAULT_WAIT_H)
-    ok, why = ready_verdict(thread, turns, now=now, wait_h=wait_h)
+    down_since, outages, known = durable_outage(lib)
+    ok, why = ready_verdict(thread, turns, now=now, wait_h=wait_h, durable_down_since=down_since,
+                            outages=outages, durable_known=known)
     lib.log(f"pr_draft_gate ready pr={number} allowed={ok} why={why!r}")
     if not ok:
         return (f"PR #{number} stays a draft: {why} Answer Orion with "

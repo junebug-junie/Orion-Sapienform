@@ -13,6 +13,7 @@ on:
   pull_request:
     paths:
       - "orion/substrate/**"
+      - "orion/sentience_striving_program/instruments.yaml"  # binds narrative_diversity masks (test_attention_self_model.py)
       - "orion/attention/**"
       - "orion/schemas/attention_candidate.py"
       - "orion/mood_arc/**"
@@ -40,6 +41,7 @@ on:
     branches: [main]
     paths:
       - "orion/substrate/**"
+      - "orion/sentience_striving_program/instruments.yaml"  # binds narrative_diversity masks (test_attention_self_model.py)
       - "orion/attention/**"
       - "services/orion-substrate-runtime/**"
       - "services/orion-mind/**"

@@ -204,11 +204,21 @@ def test_curiosity_receipt_wait_restart_grant_dispatch_and_completion(monkeypatc
             agent_calls = [g for g in adapter.pool_grants if g["work_class"] == "agent"]
             assert agent_calls and all(g["pool_verb"] == "attach" and g["pool_status"] == "granted"
                                        for g in agent_calls)
+            # An attach child carries no route: it sits in its hold's slot at the hold's priority (#4217),
+            # so there is no cap for a route to exempt it from (orion/gpu_pool/client.py build_lease_request).
+            assert all(g["pool_request"]["route"] is None for g in agent_calls)
             judge_calls = [g for g in adapter.pool_grants if g["work_class"] == "judge"]
             if placement == "gpu2":
                 assert judge_calls and all(g["pool_verb"] == "acquire" and g["pool_status"] == "granted"
                                            for g in judge_calls)
                 assert {r["role"] for r in gpu.leases(work_class="judge")} == {"agent"}
+                # PR #4355 (Orion Q1): the route reached the pool -- read from what the pool received,
+                # not from the gateway's kwargs -- and the pool kept the judge at system priority
+                # (its turn-cap exemption) instead of capping it to the held turn's background.
+                judge_wire = [r for r in gpu.requests if r.verb == "acquire" and r.work_class == "judge"]
+                assert judge_wire and {r.route for r in judge_wire} == {"judge"}
+                assert all(g["pool_request"]["route"] == "judge" for g in judge_calls)
+                assert {r["priority"] for r in gpu.leases(work_class="judge")} == {"system"}
             else:
                 assert not judge_calls
             children = gpu.leases(hold_lease_id=hold["lease_id"])

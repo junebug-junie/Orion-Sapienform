@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import contextlib
 import importlib
+import inspect
 import sys
-import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import ModuleType
@@ -27,7 +27,7 @@ from langgraph.checkpoint.memory import MemorySaver
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.codec import OrionCodec
-from orion.gpu_pool.client import Lease, LeaseUnavailable
+from orion.gpu_pool.client import Lease, LeaseUnavailable, build_lease_request, gpu_lease
 from orion.gpu_pool.config import load_pool_config
 from orion.gpu_pool.tests.test_scheduler import cold
 from orion.gpu_pool.discovery import Probe, load_profiles
@@ -198,20 +198,14 @@ class InProcessPool:
 
         @contextlib.asynccontextmanager
         async def fixture_gpu_lease(_bus, **kw):
-            hold = kw.get("hold")
-            common = dict(request_id=kw.get("request_id") or uuid.uuid4().hex, holder=kw["holder"],
-                          work_class=kw["work_class"], priority=kw.get("priority", "system"),
-                          turn_correlation_id=kw.get("turn_correlation_id"),
-                          deadline_at=pool.clock() + timedelta(seconds=float(kw.get("deadline_sec", 60))))
-            if hold is not None:
-                req = GpuLeaseRequestV1(verb="attach", kind="request", hold_lease_id=hold.lease_id,
-                                        hold_generation=hold.generation, **common)
-            else:
-                # The route the gateway resolved, as the real client sends it on acquire (#4265 round 3): the
-                # pool keeps a held turn's judge above its hold only for a pool route of class judge.
-                req = GpuLeaseRequestV1(verb="acquire", kind=kw.get("kind", "request"), route=kw.get("route"), **common)
+            # The request is built by the real client's own builder from the gateway's kwargs (PR #4355,
+            # Orion Q1/Q2): every field gpu_lease sends -- route, min_ctx_tokens, retryable, and the next
+            # one it adds -- reaches this pool the same way. Only the deadline runs on the fake clock.
+            req = fixture_lease_request(pool.clock(), **kw)
             reply = await pool.dispatch(req)
-            grants.append({**kw, "pool_verb": req.verb, "pool_status": reply.status, "lease_id": reply.lease_id})
+            # pool_request is what the pool received, so a test can assert on the wire, not the kwargs.
+            grants.append({**kw, "pool_verb": req.verb, "pool_status": reply.status, "lease_id": reply.lease_id,
+                           "pool_request": req.model_dump(mode="json")})
             if reply.status != "granted" or reply.grant is None:
                 if reply.lease_id:
                     await pool.dispatch(GpuLeaseRequestV1(verb="cancel", lease_id=reply.lease_id))
@@ -225,6 +219,20 @@ class InProcessPool:
                 await pool.dispatch(GpuLeaseRequestV1(verb="release", lease_id=reply.lease_id, outcome="ok"))
 
         return fixture_gpu_lease
+
+
+def fixture_lease_request(now: datetime, **kw) -> GpuLeaseRequestV1:
+    """What ``gpu_lease(_bus, **kw)`` would send, with the deadline taken from ``now`` (the fake clock).
+    Rejects a kwarg gpu_lease does not take, as the real call would."""
+    unknown = set(kw) - _GPU_LEASE_KWARGS
+    if unknown:
+        raise TypeError(f"gpu_lease() got unexpected keyword arguments: {sorted(unknown)}")
+    args = {k: v for k, v in kw.items() if k in _BUILD_KWARGS}
+    return build_lease_request(deadline_at=now + timedelta(seconds=float(kw.get("deadline_sec", 60.0))), **args)
+
+
+_GPU_LEASE_KWARGS = set(inspect.signature(gpu_lease).parameters) - {"bus"}
+_BUILD_KWARGS = set(inspect.signature(build_lease_request).parameters) - {"deadline_at"}
 
 
 class PoolBus:

@@ -108,6 +108,23 @@ async def test_a_caller_without_a_route_never_retries():
     assert [p["verb"] for p in bus.payloads] == ["acquire", "release"]
 
 
+@pytest.mark.asyncio
+async def test_an_attach_under_a_hold_drops_the_route_on_purpose():
+    # PR #4355 Q3: the gateway passes route even under a hold. An attach child sits in its hold's slot at the
+    # hold's priority (#4217), so it has no turn cap for the route to exempt it from; the client leaves the
+    # route off. Pinned so the drop is a decision, not an accident.
+    from orion.schemas.gpu_pool import GpuLeaseRefV1
+
+    bus = WireBus(old_pool=False)
+    hold = GpuLeaseRefV1(lease_id="h-1", generation=1, role="agent", holder="durable-runs:r")
+    with pytest.raises(Exception):   # WireBus grants acquire only; the payload is what this test reads
+        async with gpu_lease(bus, work_class="judge", holder="cortex-exec", route="judge", hold=hold,
+                             deadline_sec=5):
+            pass
+    assert bus.payloads[0]["verb"] == "attach" and "route" not in bus.payloads[0]
+    assert bus.payloads[0]["hold_lease_id"] == "h-1"
+
+
 def test_the_premise_the_request_model_refuses_unknown_fields():
     # Why the retry exists: a pool's request model forbids extra fields, so an old pool refuses `route`.
     assert GpuLeaseRequestV1.model_config.get("extra") == "forbid"

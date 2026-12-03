@@ -152,17 +152,10 @@ async def gpu_lease(
     source = holder
     deadline = datetime.now(timezone.utc) + timedelta(seconds=deadline_sec)
     rpc_timeout = max(LEASE_RPC_MIN_TIMEOUT_SEC, min(LEASE_RPC_TIMEOUT_SEC, float(deadline_sec)))
-    if hold is not None:
-        req = GpuLeaseRequestV1(verb="attach", request_id=request_id or uuid.uuid4().hex, holder=holder,
-                                work_class=work_class, priority=priority, kind="request",
-                                min_ctx_tokens=min_ctx_tokens, deadline_at=deadline,
-                                turn_correlation_id=turn_correlation_id,
-                                hold_lease_id=hold.lease_id, hold_generation=hold.generation)
-    else:
-        req = GpuLeaseRequestV1(verb="acquire", request_id=request_id or uuid.uuid4().hex, holder=holder,
-                                work_class=work_class, priority=priority, kind=kind, min_ctx_tokens=min_ctx_tokens,
-                                deadline_at=deadline, turn_correlation_id=turn_correlation_id, retryable=retryable,
-                                route=route or None)
+    req = build_lease_request(work_class=work_class, holder=holder, priority=priority, kind=kind,
+                              deadline_at=deadline, min_ctx_tokens=min_ctx_tokens,
+                              turn_correlation_id=turn_correlation_id, request_id=request_id,
+                              retryable=retryable, hold=hold, route=route)
     # Shed backoff (orion/gpu_pool/shed_backoff.py): only a one-shot request can be refused with
     # "shed:<name>" (scheduler D3); holds, attach children and retryable leases wait in the pool
     # instead, so they are never gated here.
@@ -228,6 +221,35 @@ async def gpu_lease(
             outcome, detail = lease.release_outcome, lease.release_detail or detail
         await _quiet(lease_rpc(bus, GpuLeaseRequestV1(verb="release", lease_id=lease.lease_id,
                                                       outcome=outcome, detail=detail), source=source))
+
+
+def build_lease_request(
+    *, work_class: str, holder: str, deadline_at: datetime, priority: str = "system", kind: str = "request",
+    min_ctx_tokens: int = 0, turn_correlation_id: str | None = None, request_id: str | None = None,
+    retryable: bool = False, hold: GpuLeaseRefV1 | None = None, route: str | None = None,
+) -> GpuLeaseRequestV1:
+    """The one place a call's acquire/attach request is built, from ``gpu_lease``'s own arguments.
+    Test stand-ins for ``gpu_lease`` (services/orion-durable-runs/tests/pool_fixture.py) build through
+    this too, so a field the client adds reaches their pool the same way (Orion, PR #4355 Q1/Q2).
+
+    Under a hold (``attach``) three arguments are dropped on purpose:
+    * ``kind`` -- a child is always a one-shot request lease;
+    * ``retryable`` -- the pool forces a child non-retryable (a re-grant after the caller left would sit
+      in the run's slot);
+    * ``route`` -- the pool places a child in its hold's slot and caps its priority at the hold's
+      (#4217). The route only matters for the judge's turn-cap exemption on a plain acquire
+      (#4265), and a child has no cap of its own to be exempt from. A judge that needs that exemption
+      leaves the hold and acquires on class judge (services/orion-durable-runs/tests/
+      test_durable_acceptance.py, gpu2 cases)."""
+    rid = request_id or uuid.uuid4().hex
+    if hold is not None:
+        return GpuLeaseRequestV1(verb="attach", request_id=rid, holder=holder, work_class=work_class,
+                                 priority=priority, kind="request", min_ctx_tokens=min_ctx_tokens,
+                                 deadline_at=deadline_at, turn_correlation_id=turn_correlation_id,
+                                 hold_lease_id=hold.lease_id, hold_generation=hold.generation)
+    return GpuLeaseRequestV1(verb="acquire", request_id=rid, holder=holder, work_class=work_class,
+                             priority=priority, kind=kind, min_ctx_tokens=min_ctx_tokens, deadline_at=deadline_at,
+                             turn_correlation_id=turn_correlation_id, retryable=retryable, route=route or None)
 
 
 def _route_refused(reason: str | None) -> bool:

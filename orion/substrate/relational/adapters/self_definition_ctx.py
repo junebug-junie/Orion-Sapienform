@@ -56,6 +56,8 @@ LIVED_GISTS_HEADER = "What I found when I asked myself (pinned lived questions; 
 LIVED_FULL_HEADER = "In full, because this turn touches it"
 # A full answer that code cut at a sentence to fit never sits under a header that promises "in full".
 LIVED_FULL_CUT_HEADER = "Cut at a sentence to fit, because this turn touches it"
+# Line note for a code-cut stand-in (no current short version of Orion's own for that answer).
+LIVED_CODE_CUT_NOTE = "no short version of mine yet; my answer, cut by code to fit"
 
 
 def _lived_slug(question_id: str) -> str:
@@ -104,6 +106,60 @@ def lived_gists_from_answers(answers) -> tuple[list[dict[str, Any]], dict[str, l
     return gists, states
 
 
+# Fallback for an answer with no current gist of Orion's own (missing or stale; never retired --
+# a retire is Orion's own withdrawal). PR #4138's code cut, which is what reached the prompt before
+# gists existed: without it, the day this ships with 0 gist rows every lived line would vanish
+# instead of shrinking (Orion's review of PR #4320, round 3, Q2). Same total budget as PR #4138.
+LIVED_FALLBACK_CHAR_BUDGET = 5600
+LIVED_FALLBACK_MIN_CHARS = 240
+
+
+def lived_fallback_gists(
+    answers,
+    question_ids,
+    budget: int = LIVED_FALLBACK_CHAR_BUDGET,
+    min_chars: int = LIVED_FALLBACK_MIN_CHARS,
+) -> list[dict[str, Any]]:
+    """Code-cut stand-ins for the answers named in ``question_ids``, in the answers' order.
+
+    Each item is ``{"question_id", "gist", "written_at", "code_cut": True}``. The answers share
+    ``budget`` by water-fill (short answers take only what they need); an answer over its share is
+    cut at a sentence end and marked "…" (``fit_to_budget``). If a share would fall under
+    ``min_chars``, the last answers are left out rather than shown as stubs. The voice question is
+    never a stand-in."""
+    from orion.curiosity.self_question_pool import is_voice_question
+    from orion.text_fit import fit_to_budget
+
+    wanted = {str(q) for q in question_ids or []}
+    items: list[tuple[str, str, Any]] = []
+    for answer in answers or []:
+        if not isinstance(answer, dict):
+            continue
+        qid = str(answer.get("question_id") or "").strip()
+        if qid not in wanted or is_voice_question(qid):
+            continue
+        content = " ".join(str(answer.get("content") or "").split())
+        if content:
+            items.append((qid, content, answer.get("created_at")))
+    min_chars = max(1, int(min_chars))
+    while items and budget // len(items) < min_chars:
+        items.pop()
+    if not items:
+        return []
+    needs = [len(c) for _, c, _ in items]
+    alloc = [0] * len(items)
+    remaining = budget
+    for k, idx in enumerate(sorted(range(len(items)), key=needs.__getitem__)):
+        alloc[idx] = min(needs[idx], remaining // (len(items) - k))
+        remaining -= alloc[idx]
+    out: list[dict[str, Any]] = []
+    for (qid, content, written), room in zip(items, alloc):
+        text = fit_to_budget(content, room)
+        if text:
+            out.append({"question_id": qid, "gist": text, "written_at": written, "code_cut": True})
+    return out
+
+
 def lived_gist_lines(gists, full: Any = None) -> list[str]:
     """THE lived-block renderer: the WHO YOU ARE prefix, the stance prompt and the model-replay
     eval all call this, so the three cannot drift.
@@ -124,7 +180,12 @@ def lived_gist_lines(gists, full: Any = None) -> list[str]:
         if not text:
             continue
         day = _day(_field(item, "written_at"))
-        body.append(f"- {_lived_slug(qid)}{f' ({day})' if day else ''}: {text}")
+        if _field(item, "code_cut"):
+            # Not Orion's own short version: code's sentence cut of the answer, said so on the line.
+            note = f"{day}, " if day else ""
+            body.append(f"- {_lived_slug(qid)} ({note}{LIVED_CODE_CUT_NOTE}): {text}")
+        else:
+            body.append(f"- {_lived_slug(qid)}{f' ({day})' if day else ''}: {text}")
     lines = [LIVED_GISTS_HEADER, *body] if body else []
     if full is not None:
         qid = str(_field(full, "question_id") or "").strip()

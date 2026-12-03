@@ -176,8 +176,8 @@ async def test_seven_gists_reach_who_you_are_through_the_capsule(monkeypatch, be
     assert lines.index(f"- {own[0]}") < head < lines.index("- authored line 0")
     assert capsule.lived_full is None and "In full, because" not in who
     assert capsule.provenance["lived"] == {
-        "carrier": "capsule", "hydrated": 7, "gists": _PINNED_ORDER, "gist_missing": [], "gist_stale": [],
-        "gist_retired": [], "reason": "disabled", "full": None, "full_cut": False,
+        "carrier": "capsule", "hydrated": 7, "gists": _PINNED_ORDER, "fallback": [], "gist_missing": [],
+        "gist_stale": [], "gist_retired": [], "reason": "disabled", "full": None, "full_cut": False,
         "gist_written_by": {qid: "" for qid in _PINNED_ORDER},
     }
     # The governor-side report on the real rendered prefix: all 7 sent, all 7 rendered, no skew.
@@ -188,7 +188,10 @@ async def test_seven_gists_reach_who_you_are_through_the_capsule(monkeypatch, be
 
 
 @pytest.mark.asyncio
-async def test_six_gists_render_six_lines_and_the_trace_names_the_missing_one(_offline) -> None:
+async def test_six_gists_and_one_marked_code_cut_and_the_trace_names_the_missing_one(_offline) -> None:
+    """PR #4320 round 3, Q2: a missing gist shortens its line (code cut, said so), never deletes it."""
+    from orion.substrate.relational.adapters.self_definition_ctx import LIVED_CODE_CUT_NOTE
+
     ctx = _ctx(_answers(missing=("lived.care",)))
     await ensure_chat_stance_pipeline_ctx(ctx)
     capsule = build_grounding_capsule(ctx, pcr_ran=False)
@@ -196,6 +199,10 @@ async def test_six_gists_render_six_lines_and_the_trace_names_the_missing_one(_o
     gist_lines = [line for line in who.splitlines() if line.startswith("- ") and " (2026-11-29): " in line]
     assert len(gist_lines) == 6
     assert not any(line.startswith("- care ") for line in gist_lines)
+    cut = [line for line in who.splitlines() if line.startswith("- care (")]
+    assert len(cut) == 1 and LIVED_CODE_CUT_NOTE in cut[0]
+    assert [g.question_id for g in capsule.lived_gists] == _PINNED_ORDER
+    assert capsule.provenance["lived"]["fallback"] == ["lived.care"]
     assert capsule.provenance["lived"]["gist_missing"] == ["lived.care"]
     assert capsule.provenance["lived"]["gists"] == [q for q in _PINNED_ORDER if q != "lived.care"]
 

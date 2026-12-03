@@ -386,6 +386,19 @@ def test_current_gists_for_prompt_lists_only_current_ones() -> None:
     assert [(g.question_id, g.gist_entry_id) for g in gists] == [("lived.who_matters", "self-lived-gist:w1")]
 
 
+def test_the_run_logs_which_gists_its_prompt_carried(caplog) -> None:
+    """PR #4320 round 3, Q3: a later answer can be traced to the gists in front of Orion."""
+    import logging
+
+    _bus, loop = _loop(conn=_catch_up_conn())
+    with caplog.at_level(logging.INFO):
+        asyncio.run(loop._read_current_gists_for_prompt(RUN))
+    assert any(
+        f"curiosity_self_gists_shown run={RUN} n=1 ids=self-lived-gist:w1" in r.getMessage()
+        for r in caplog.records
+    )
+
+
 # --- check 7: the backfill ----------------------------------------------------------
 
 

@@ -834,6 +834,7 @@ LIVED_ANSWERS_READ_ERROR_KEY = "orion_lived_answers_read_error"
 # model-replay eval (orion/evals/model_replay/extract.py), so the three cannot drift.
 from orion.substrate.relational.adapters.self_definition_ctx import (  # noqa: E402
     LIVED_MARKER_PREFIX,
+    lived_fallback_gists,
     lived_gist_lines,
     lived_gists_from_answers,
 )
@@ -944,7 +945,23 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
         if stripped != current:
             ctx["orion_identity_summary"] = stripped
     gists, states = lived_gists_from_answers(answers)
-    ctx[LIVED_GISTS_CTX_KEY] = gists
+    # An answer with no current gist (missing or stale) shows as code's cut of the answer, marked,
+    # so a not-yet-written or refused gist shortens a line instead of deleting it. Retired stays
+    # out: a retire is Orion's own withdrawal. Reader (seed) order is kept across both kinds.
+    fallback = lived_fallback_gists(answers, states["missing"] + states["stale"])
+    by_qid = {g["question_id"]: g for g in gists + fallback}
+    ordered = [
+        by_qid[qid]
+        for qid in (str(a.get("question_id") or "").strip() for a in answers)
+        if qid in by_qid
+    ]
+    ctx[LIVED_GISTS_CTX_KEY] = ordered
+    if answers and not gists:
+        logger.warning(
+            "lived_gists_none_current hydrated=%d fallback=%d missing=%d stale=%d retired=%d",
+            len(answers), len(fallback), len(states["missing"]), len(states["stale"]),
+            len(states["retired"]),
+        )
     if answers:
         reason = "disabled"
     elif ctx.get(LIVED_ANSWERS_READ_FAILED_KEY):
@@ -954,6 +971,8 @@ def apply_lived_self_to_ctx(ctx: Dict[str, Any]) -> bool:
     ctx[LIVED_TRACE_CTX_KEY] = {
         "hydrated": len(answers),
         "gists": [g["question_id"] for g in gists],
+        # Answers shown as code's marked cut because no current gist exists (missing or stale).
+        "fallback": [g["question_id"] for g in fallback],
         "gist_missing": states["missing"],
         "gist_stale": states["stale"],
         "gist_retired": states["retired"],

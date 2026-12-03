@@ -2956,7 +2956,7 @@ class CuriosityInvestigation:
             peer_briefs=peer_briefs,
             dream_hypotheses=dream_hypotheses,
             open_lived_questions=open_lived_questions,
-            current_gists=await self._read_current_gists_for_prompt(),
+            current_gists=await self._read_current_gists_for_prompt(run_id),
             corrections=corrections,
             today_fact=today_fact,
             personality_cue=personality_cue.text or None,
@@ -4016,7 +4016,7 @@ class CuriosityInvestigation:
             previous_lived=previous_lived,
             senses=senses,
             now=now_read,
-            current_gists=await self._read_current_gists_for_prompt(),
+            current_gists=await self._read_current_gists_for_prompt(run_id),
         )
         # Claim is unset at kickoff (Orion has not chosen). Continuation note
         # rides on Mind; the SelfDefinition / HelpRequest teach stays on the
@@ -4910,8 +4910,20 @@ class CuriosityInvestigation:
             out[qid] = {"answer": answer, "state": state, "gist_row": row}
         return out
 
-    async def _read_current_gists_for_prompt(self) -> list[CurrentLivedGist]:
-        """The current gists Orion is shown with the retire MERGE. Empty on any read failure."""
+    async def _read_current_gists_for_prompt(self, run_id: str = "") -> list[CurrentLivedGist]:
+        """The current gists Orion is shown with the retire MERGE. Empty on any read failure.
+
+        Logs which gist rows this run's prompt carried (``curiosity_self_gists_shown``), so a later
+        answer can be traced to the short versions that were in front of Orion when it was written
+        (PR #4320 round 3, Q3). A log line, not a stored ref: see the ticket in the PR report."""
+        out = await self._current_gists_for_prompt()
+        logger.info(
+            "curiosity_self_gists_shown run=%s n=%d ids=%s",
+            run_id or "-", len(out), ",".join(g.gist_entry_id for g in out) or "-",
+        )
+        return out
+
+    async def _current_gists_for_prompt(self) -> list[CurrentLivedGist]:
         states = await self._read_lived_gist_states()
         out: list[CurrentLivedGist] = []
         for qid, st in (states or {}).items():

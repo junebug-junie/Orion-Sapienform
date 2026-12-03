@@ -162,7 +162,14 @@ def lived_gists_for_ctx(ctx: Dict[str, Any]) -> list[LivedGistV1]:
         if not qid or not gist or is_voice_question(qid):
             continue
         written = item.get("written_at")
-        out.append(LivedGistV1(question_id=qid, gist=gist, written_at=str(written) if written else None))
+        out.append(
+            LivedGistV1(
+                question_id=qid,
+                gist=gist,
+                written_at=str(written) if written else None,
+                code_cut=bool(item.get("code_cut")),
+            )
+        )
     return out
 
 

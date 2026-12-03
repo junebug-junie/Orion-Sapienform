@@ -119,6 +119,9 @@ class LivedGistV1(BaseModel):
     question_id: str
     gist: str
     written_at: str | None = None   # date of the answer the gist belongs to
+    # True: not Orion's gist but code's sentence cut of the answer, because no current gist exists
+    # (missing or stale). Rendered with a note saying so. An older reader ignores the field.
+    code_cut: bool = False
 
 
 class LivedFullAnswerV1(BaseModel):

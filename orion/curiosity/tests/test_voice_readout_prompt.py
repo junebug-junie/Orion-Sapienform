@@ -214,6 +214,43 @@ def test_previous_models_rate_is_shown_beside_the_current_one() -> None:
     assert "On the model before (old): 40 of 40 replies (100%)." in text
 
 
+def test_nothing_cleared_offers_no_choice_and_promises_no_weekly_count() -> None:
+    """Orion on PR #4325 round 3, Q4: with no habit cleared and no choice held, no keep/ease/stop
+    is asked for and no weekly check is promised."""
+    readout = build_readout([ReplyRow("c", LONG_CONTRAST, "flash")], shown_habits=[], choices={})
+    text = "\n".join(_voice_readout_section(readout))
+    assert "YOUR CURRENT CHOICES" not in text and "weekly count" not in text
+    assert "habit_contrast_not" not in _prompt(readout)
+
+
+def test_a_held_choice_is_kept_when_the_habit_is_not_shown() -> None:
+    readout = build_readout([], shown_habits=[], choices={"contrast_not": "ease"})
+    assert "contrast_not = ease" in "\n".join(_voice_readout_section(readout))
+    assert _prompt(readout).count('a.habit_contrast_not = "<keep|ease|stop|no_choice>",') == 2
+
+
+def test_shown_habit_states_what_the_weekly_count_can_see() -> None:
+    text = " ".join(_voice_readout_section(_readout()))
+    assert "about 20 points" in text and "1 week in 20" in text
+
+
+def test_counted_line_names_unmeasurable_replies() -> None:
+    """Orion on PR #4325 round 3, Q6."""
+    rows = [ReplyRow(f"c{i}", LONG_CONTRAST, "flash") for i in range(41)]
+    rows.append(ReplyRow("code", "```\n" + "x = 1\n" * 60 + "```", "flash"))
+    text = " ".join(_voice_readout_section(build_readout(rows, shown_habits=["contrast_not"], choices={})))
+    assert "long replies with nothing left to measure" in text
+
+
+def test_last_good_sql_requires_a_shown_number() -> None:
+    """Orion on PR #4325 round 3, Q5: a readout that showed nothing is not the last good count."""
+    from pathlib import Path
+
+    path = Path(__file__).resolve().parents[3] / "services/orion-hub/scripts/voice_readout.py"
+    sql = path.read_text(encoding="utf-8").split("LAST_GOOD_SQL = ", 1)[1].split('"""', 2)[1]
+    assert "jsonb_array_length" in sql and "shown_habits" in sql
+
+
 def test_readout_names_its_population_and_says_choices_are_a_record_not_a_promise() -> None:
     """Orion's review of #4325, Q7 and Q11."""
     text = " ".join(_voice_readout_section(_readout()))

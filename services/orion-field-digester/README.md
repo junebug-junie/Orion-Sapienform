@@ -147,15 +147,19 @@ explicitly deferred pending live data on whether tension volume drops enough aft
 | `NOTIFY_API_TOKEN` | (empty) | `orion-notify` auth token, if configured |
 | `LOG_LEVEL` | `INFO` | Python log level |
 | `FIELD_DIGESTER_PORT` | `8116` | Host port for `docker compose` (compose-only) |
-| `FIELD_CHANNEL_CORPUS_PATH` | `/mnt/telemetry/field_channels/corpus/field_channels.jsonl` in compose/.env_example (code default empty) | Field-channel raw-substrate corpus sink path — see section below. Back on since 2026-11 to collect mood-arc retraining data. Empty/unset = disabled |
-| `CORPUS_SINK_MAX_BYTES` | `200000000` | Corpus sink rotation threshold (bytes) |
-| `CORPUS_SINK_ROTATED_KEEP` | `5` | Corpus sink rotated-file retention count |
 | `FIELD_SIGNIFICANCE_WINDOW_SECONDS` | `900.0` | Replay window for `sustained_load_pressure` — see section below |
 | `FIELD_SIGNIFICANCE_CHECK_INTERVAL_SEC` | `30.0` | Recompute throttle for `sustained_load_pressure` |
 
 v1 persists projections to Postgres only; bus emit is deferred (`orion/bus/channels.yaml` unchanged).
 
-## Field-channel raw-substrate corpus collector (2026-07-13, roadmap item 1 v2)
+## Field-channel raw-substrate corpus collector (2026-07-13, roadmap item 1 v2) -- RETIRED 2026-12-02
+
+> **Retired 2026-12-02 (#4310).** The JSONL writer (`FIELD_CHANNEL_CORPUS_PATH`,
+> `CORPUS_SINK_MAX_BYTES`, `CORPUS_SINK_ROTATED_KEEP`) was removed with the
+> mood-arc anomaly scorer below. Its only reader was the mood-arc training CLI.
+> Historical files stay under `/mnt/telemetry/field_channels/corpus/` and the
+> offline `orion/mood_arc/fit_encoder.py` can still read them. The text below
+> is history.
 
 `_tick()` optionally appends one `FieldChannelCorpusRowV1` row per tick to a
 JSONL sink (`FIELD_CHANNEL_CORPUS_PATH`) — the flat, channel-name-keyed
@@ -329,25 +333,18 @@ backlogged (`DURABLE_WAITING_SQL` in `app/store.py`); its oldest wait is the old
 legacy half, so the table is no longer read. `gpu_pool_waiting` counts `kind='request'` and
 non-durable (operator) holds only, so a hold is never counted twice.
 
-## Telemetry-anomaly metacog trigger (2026-07-21)
+## Mood-arc anomaly scorer -- RETIRED 2026-12-02
 
-`FIELD_CHANNEL_ANOMALY_ENABLED` (default `true` as of 2026-09-21; a real model is promoted and this ran live for ~1-2 weeks after the 2026-09-03 convergence below before something reset the flag to `false` with no record of when/why -- `.env` is gitignored and untracked, so that flip left no trace) turns on a periodic in-process rescoring loop (`app/anomaly_scorer.py`, `_anomaly_loop()` in `app/worker.py`) against a trained `orion/mood_arc/fit_encoder.py` encoder. Independent of `FIELD_CHANNEL_CORPUS_PATH` above: the scorer maintains its own small in-memory rolling buffer of the same per-tick `FieldChannelCorpusRowV1` rows (not the JSONL sink), so live rescoring works even with the JSONL corpus collector off.
-
-Requires a real trained artifact (`manifest.json` + `weights.npz`, written by `orion/mood_arc/fit_encoder.py train`), resolved from `FIELD_CHANNEL_ANOMALY_MODELS_ROOT/active.json` -- this service never trains or promotes one itself, and a missing/malformed `models_root` (no `active.json`, or a stale pointer) fails open (scoring silently disabled, logged once) rather than crashing the tick loop.
-
-**Converged onto `orion/mood_arc`'s own promotion mechanism, 2026-09-03.** Before this, `FIELD_CHANNEL_ANOMALY_ENCODER_DIR` was a literal versioned directory under a separate tree (`/mnt/telemetry/models/field_channel_anomaly/`), manually re-pointed by hand on every retrain -- disconnected from `orion/mood_arc/fit_encoder.py`'s own `promote`/`active.json` mechanism (`/mnt/telemetry/models/mood_arc/`). Two parallel "which model is active" mechanisms for the same encoder code was a real architectural gap (see `orion/mood_arc/README.md`'s "Status" note and `orion/inner_state_registry.py`'s `mood_arc_encoder.v1` entry for the full history of that disconnect and its correction). `FIELD_CHANNEL_ANOMALY_MODELS_ROOT` now points at that same shared tree -- train and promote a new version with `orion/mood_arc/fit_encoder.py train` + `promote` (see that module's own README), restart this service to pick it up, done. The old `field_channel_anomaly/` tree is retired; the table below is now a historical record of it, not a live path.
-
-**Since 2026-11-07 (ladder retirement PR 6), `action_warrant` is computed in-process:** `app/worker.py` calls `orion.field.action_warrant.action_warrant(state)` on the tick's final state and writes it into the corpus row (absent, never `0.0`, when nothing can be scored), so the JSONL corpus and the anomaly scorer both carry it. Until then it was read back from `substrate_proposal_frames`, which the retired proposal runtime wrote from the same persisted state (300 of 300 live ticks recompute to the exact stored value). Since `v4`'s manifest also needs 5 more channels (`heartbeat_mean_ratio`, `prediction_error_{execution,chat,biometrics,bus_synaptic}`) that this service's own in-process row-building (`collect_field_channel_pressures()`) never produces, `app/anomaly_scorer.py` also does its own small live Postgres lookup for those 5 fields every tick (`orion.mood_arc.corpus_enrichment.resolve_live_enrichment()`, a live "latest value in a narrow trailing window" counterpart to the offline `enrich-corpus` batch join) -- reuses `POSTGRES_URI`, no new env key. A field with nothing in the trailing window is left absent from that tick's row (never fabricated as `0.0`), same convention as the offline join; a transient DB error skips live enrichment for one tick and self-heals the next, without disabling scoring itself.
-
-Every `FIELD_CHANNEL_ANOMALY_CHECK_INTERVAL_SEC` (default 60s -- the encoder's own `window_size` is ~30 rows / ~60s at the default 2s tick cadence, so this scores a genuinely new window each check), the most recent complete window's reconstruction loss is published on `CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE` (`orion:field_channel:anomaly_score`) alongside the encoder's own train-time `recon_error_p95` reference. `orion-equilibrium-service`'s `telemetry_anomaly_metacog_gate.py` is one consumer -- it applies its own threshold multiplier rather than trusting this service's `FIELD_CHANNEL_ANOMALY_THRESHOLD_MULTIPLIER` (informational only here), so trigger sensitivity is tunable on the equilibrium side without redeploying this service. See `services/orion-equilibrium-service/README.md`'s matching section. A second, independent consumer: this same published score feeds the Hub's main-page Cognitive EKG / Substrate Brain State viz's "Field Anomaly" region, via `orion-substrate-runtime`'s `brain_frame_producer.py` -- see `orion/mood_arc/README.md`'s "Status" note for the full chain.
-
-| Env | Default | Purpose |
-|-----|---------|---------|
-| `FIELD_CHANNEL_ANOMALY_ENABLED` | `true` | Master gate |
-| `FIELD_CHANNEL_ANOMALY_MODELS_ROOT` | `/mnt/telemetry/models/mood_arc` | mood_arc promotion root, resolved via its `active.json` |
-| `FIELD_CHANNEL_ANOMALY_CHECK_INTERVAL_SEC` | `60` | Rescoring cadence |
-| `FIELD_CHANNEL_ANOMALY_THRESHOLD_MULTIPLIER` | `3.0` | Informational only -- see above |
-| `CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE` | `orion:field_channel:anomaly_score` | Publish channel |
+The periodic anomaly scorer (`app/anomaly_scorer.py`, `app/anomaly_bus_publish.py`,
+`_anomaly_loop()`) and every `FIELD_CHANNEL_ANOMALY_*` / `CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE`
+key were deleted 2026-12-02 (#4310). The v4 encoder marked 100% of 60s windows anomalous
+every day from at least 2026-11-18. Six of its inputs were dead (four read exactly 0.0, two
+had decayed to ~3e-323), and nobody could say what the score measured. The bus channel
+`orion:field_channel:anomaly_score` and all its readers (equilibrium's telemetry_anomaly
+trigger, substrate-runtime's brain-frame `field_anomaly` region, sql-writer, the Hub Mood Arc
+Status tab) went in the same change. The `field_channel_anomaly_score` table keeps its rows as
+a historical baseline. Model artifacts stay on disk under `/mnt/telemetry/models/mood_arc`.
+Full reasoning: `orion/mood_arc/docs/DESIGN.md`, "Retired 2026-12-02".
 
 **Deployed model history, `field_channel_anomaly/` tree (retired 2026-09-03, historical record
 only -- disk artifacts kept, not deleted for `v1`-`v3`; nothing here is read live any more, see

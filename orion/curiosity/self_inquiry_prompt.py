@@ -31,6 +31,8 @@ from orion.curiosity.kickoff_prompt import (
     _peer_briefs_section,
     _priors_section,
     _role_and_help_section,
+    CurrentLivedGist,
+    current_gists_section,
     prior_testing_lines,
 )
 from orion.curiosity.self_inquiry import (
@@ -44,13 +46,15 @@ from orion.curiosity.self_inquiry import (
     SelfDefinition,
     disposition_naming_merge_cypher,
     disposition_naming_merge_lines,
+    GIST_MAX_CHARS,
+    GIST_MIN_CHARS,
     format_ledger,
     lived_answer_merge_cypher,
     lived_answer_merge_lines,
 )
 from orion.curiosity.worldview import WorldviewSnapshot, _clip
 from orion.personality.voice_habits import HABITS_BY_NAME, MIN_REPLY_CHARS
-from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, VoiceReadout, habit_property
+from orion.personality.voice_mirror import CHOICE_VALUES, MIN_RATE_N, NO_CHOICE, VoiceReadout, habit_property
 from orion.text_fit import fit_to_budget
 from orion.harness.task_anchor import render_task_header
 from orion.schemas.personality import DispositionNamingPacketV1
@@ -119,13 +123,18 @@ def self_inquiry_task_header(question: Optional[SelfQuestion]) -> str:
 
 def voice_choice_habits(readout: Optional[VoiceReadout]) -> tuple[str, ...]:
     """The habits Orion may set a choice for, the SAME tuple everywhere in one prompt (the choices
-    block, the first-call MERGE, the final MERGE). The shown habits; when none are shown because the
-    read failed, the habits Orion already has a choice for, so a failed read never resets a choice."""
+    block, the first-call MERGE, the final MERGE): the shown habits, plus any habit Orion already
+    made a real choice on, so a failed read or a habit that stopped clearing never resets a choice.
+    A habit that was never shown and never chosen is not offered (Orion on PR #4325 round 3, Q4:
+    no keep/ease/stop on a counter that has not passed its check)."""
     if readout is None:
         return ()
-    if readout.shown_habits:
-        return tuple(readout.shown_habits)
-    return tuple(n for n in readout.choices if n in HABITS_BY_NAME)
+    shown = tuple(readout.shown_habits)
+    held = tuple(
+        n for n in HABITS_BY_NAME
+        if n not in shown and readout.choices.get(n, NO_CHOICE) != NO_CHOICE
+    )
+    return shown + held
 
 
 def _early_merge_cypher(
@@ -269,6 +278,61 @@ def build_answer_fit_prompt(text: str) -> str:
     ])
 
 
+#: About how long Juniper asked a gist to be (2026-12-02). The hard bounds are in
+#: `accept_gist_text` (GIST_MIN_CHARS to GIST_MAX_CHARS).
+SELF_GIST_TARGET_CHARS = 110
+
+
+def build_answer_gist_prompt(text: str) -> str:
+    """The gist hop: Orion picks the one or two sentences of their answer to carry everywhere.
+
+    One plain writing turn, no tools. The reply is the gist itself. Code never shortens it: a reply
+    outside GIST_MIN_CHARS..GIST_MAX_CHARS is refused, not cut."""
+    full = str(text or "").strip()
+    return "\n".join([
+        "Here is the answer you wrote about yourself, in your own words.",
+        "",
+        "Write the one or two sentences of it you most want to carry into every conversation. "
+        f"About {SELF_GIST_TARGET_CHARS} characters; under {GIST_MIN_CHARS} or over "
+        f"{GIST_MAX_CHARS} is not used, and nothing cuts it for you.",
+        "  - Keep any doubt, condition or 'not' that the answer depends on. If the answer ends "
+        "unsure, the short version ends unsure too; do not keep only the confident half.",
+        "  - Your own words, first person. Do not add anything the answer does not say.",
+        "  - Do not use any tools. Do not write to the graph. Hub saves your reply.",
+        "  - Reply with only those sentences: no heading, no quotes, no comment.",
+        "",
+        "YOUR ANSWER:",
+        "",
+        full,
+    ])
+
+
+def build_gist_check_prompt(answer: str, gist: str) -> str:
+    """The check hop: Orion reads the answer and the gist side by side, and says whether the gist
+    would make a reader believe something the answer does not say. The first line is yes or no;
+    code reads only that line (and, on yes, the correction after it)."""
+    return "\n".join([
+        "Below are an answer you wrote about yourself and the short version you wrote of it.",
+        "",
+        "Would someone who read only the short version believe something your answer does not "
+        "say? In particular: does the short version sound more certain than your answer, or "
+        "leave out a doubt, a condition or a 'not' that your answer depends on?",
+        "",
+        "First line: yes or no, and nothing else on that line.",
+        "If yes, write a corrected short version on the next lines "
+        f"(about {SELF_GIST_TARGET_CHARS} characters, at most {GIST_MAX_CHARS}).",
+        "Do not use any tools. Do not write to the graph.",
+        "",
+        "YOUR ANSWER:",
+        "",
+        str(answer or "").strip(),
+        "",
+        "YOUR SHORT VERSION:",
+        "",
+        str(gist or "").strip(),
+    ])
+
+
 def _previous_lived_section(previous: Optional[PreviousLivedAnswer]) -> list[str]:
     if previous is None or not previous.content.strip():
         return [
@@ -363,7 +427,9 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
             f"  Counted: {n} long replies ({readout.all_replies_on_model} in all) on this model. "
             f"Not counted: {left.get('other_models', 0)} on other models, "
             f"{left.get('synthetic', 0)} written by the tool itself, "
-            f"{left.get('no_model', 0)} with no model recorded."
+            f"{left.get('no_model', 0)} with no model recorded, "
+            f"{int(rates.get('unmeasurable') or 0)} long replies with nothing left to measure after "
+            "code and quotes were set aside."
         )
     lines.append("")
     habits = voice_choice_habits(readout)
@@ -382,8 +448,10 @@ def _voice_readout_section(readout: Optional[VoiceReadout]) -> list[str]:
         "characters fits.",
         '  You may cite this readout in your evidence as "voice_readout:<RUN_ID>".',
         "  Each choice is a record of what you chose, not a promise. Nothing changes how you speak "
-        "because of it; only your note's words are read back to you. A weekly count checks whether "
-        "your replies moved, and shows you the result.",
+        "because of it; only your note's words are read back to you."
+        + (" A weekly count is meant to check whether your replies moved and show you the result; "
+           "with 40 replies it can see only a large move (about 20 points), and about 1 week in 20 "
+           "can look like a move by chance." if readout.shown_habits else ""),
         "  You may keep any of these. Write what you choose.",
         "",
     ]
@@ -640,6 +708,7 @@ def build_self_inquiry_prompt(
     senses: Sequence[str] = (),
     now=None,
     voice_readout: Optional[VoiceReadout] = None,
+    current_gists: Sequence[CurrentLivedGist] = (),
 ) -> str:
     """Assemble the whole invitation. Same three graph states as
     `build_kickoff_prompt`, same gating: read sections on `graph_enabled`,
@@ -697,6 +766,12 @@ def build_self_inquiry_prompt(
             question_id=question_id,
             revises=revises,
             habits=habits,
+        )
+        # The question being answered now does not see its own short version: the new answer is
+        # written from the evidence, not from the summary of the last one (PR #4320, Orion r2 Q2).
+        lines += current_gists_section(
+            [g for g in current_gists if g.question_id != question_id],
+            own_graph=own_graph, run_id=run_id,
         )
         if contractor_peer_enabled:
             answer_label = (

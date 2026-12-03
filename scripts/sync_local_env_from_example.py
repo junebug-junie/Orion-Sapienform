@@ -430,22 +430,18 @@ SYNC_PREFIXES = (
     "ORION_PHI_ENCODER_",
     "SUBSTRATE_READ_",
     "EXEC_TRAJECTORY_",
-    # Mood-arc corpus collector (roadmap item 1, 2026-07-13)
-    "MOOD_ARC_",
-    # Field-channel raw-substrate corpus collector (roadmap item 1 v2, 2026-07-13)
-    "FIELD_CHANNEL_",
-    # Corpus sink rotation/retention (shared by inner-state + mood-arc sinks)
-    "CORPUS_SINK_",
+    # MOOD_ARC_ / FIELD_CHANNEL_ / CORPUS_SINK_ (mood-arc corpus collectors and the
+    # field-digester anomaly scorer) left with those features: no .env_example key
+    # uses them since the scorer retired 2026-12-02 (#4310).
     # Reasoning telemetry adapter (cortex-exec -> orion-thought -> phi, default-off)
     "REASONING_ACTIVITY_",
     # Corpus hygiene: execution_trajectory projection cap (orion-substrate-runtime)
     "EXECUTION_TRAJECTORY_",
-    # Hub client for orion-field-digester's /health (mood-arc-status operator
-    # page, 2026-09-04) -- found via a code-review pass that these two new
-    # keys were silently unsynced, same known blind spot HUB_CURIOSITY_'s own
-    # comment above documents (a new prefix outside this tuple is
-    # invisible to `should_sync_key()`, missing-key or not, despite this
-    # module's own docstring claiming missing keys are "always" auto-added).
+    # orion-field-digester's own keys (FIELD_DIGESTER_IDLE_TICK_ENABLED,
+    # _HEALTH_CHECK_INTERVAL_SEC, _DB_SIZE_ALERT_GB). Added 2026-09-04 for the Hub's
+    # mood-arc-status client keys (retired 2026-12-02, #4310); same known blind
+    # spot HUB_CURIOSITY_'s own comment above documents (a new prefix outside this
+    # tuple is invisible to `should_sync_key()`, missing-key or not).
     "FIELD_DIGESTER_",
     # Lived-memory recall (orion-recall, issues #3533/#3613/#3674). Same blind spot: the time-window
     # keys (RECALL_LIVED_MEMORY_TIME_WINDOW_ENABLED, _TIMEZONE) were invisible to default sync.

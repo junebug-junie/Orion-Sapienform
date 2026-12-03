@@ -83,7 +83,6 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "transport_baseline.hourly.v1": "TransportBaselineHourlySQL",
     "self_signal.hour.v1": "SelfSignalHourSQL",
     "self_signal.outcome_association.v1": "SelfSignalOutcomeAssociationSQL",
-    "field_channel_anomaly.score.v1": "FieldChannelAnomalyScoreSQL",
     "chat_stance.belief.write.v1": "ChatStanceBeliefLogSQL",
     "self_concept.history.write.v1": "SelfConceptHistorySQL",
     "personality.naming.v1": "DispositionNamingSQL",
@@ -238,7 +237,6 @@ class Settings(BaseSettings):
             "orion:equilibrium:transport_baseline:hourly",
             "orion:equilibrium:self_signal:hour",
             "orion:equilibrium:self_signal:outcome_association",
-            "orion:field_channel:anomaly_score",
             "orion:chat_stance:belief:write",
             "orion:self_concept:history:write",
             "orion:personality:naming",
@@ -1155,11 +1153,6 @@ class Settings(BaseSettings):
         ):
             if self_signal_channel not in channels:
                 channels.append(self_signal_channel)
-        # Same guarantee, same reason (field_channel_anomaly.score.v1 is a
-        # code-default route; the full score distribution is the calibration
-        # data for the telemetry_anomaly trigger threshold).
-        if "orion:field_channel:anomaly_score" not in channels:
-            channels.append("orion:field_channel:anomaly_score")
         # Same guarantee, same reason: walkway camera routes are code
         # defaults with no feature toggle.
         for walkway_channel in ("orion:vision:crops:sql-write", "orion:vision:unresolved:sql-write"):

@@ -62,7 +62,7 @@ today, and each one names where to check it.
 ### One Oríon that lasts between chats
 
 A part called **Prime** holds Oríon's open concerns and promises when nobody is talking to them.
-Every conversation turn starts from a short Prime summary and hands its result back to Prime.
+Every conversation turn starts from a short Prime summary and hands their result back to Prime.
 At the end of each day, Prime writes a letter about the day and emails it to Juniper.
 If Oríon says "I'll look into that," the exact words go into a promise ledger, and Prime
 can take the promise on and work on it. (`orion/prime/`, `orion/orion_day/`, `services/orion-mind/`)
@@ -90,7 +90,7 @@ get graded when the real bill arrives. One bill has settled so far. (`services/o
 
 GPU time is limited and costs Juniper hundreds of dollars a month to keep Oríon's lights on, so Oríon's parts compete for it. When Oríon's own background jobs wait
 for the same GPU, the pool serves the one worth more first. Juniper's chats always keep their
-place. Prime does not run on a timer. It wakes when a need grows strong enough or something
+place. Prime does not run on a timer. Prime wakes when a need grows strong enough or something
 unusual happens, within a daily budget. (`services/orion-gpu-pool/`, `orion/physiology/`, `orion/prime/hunger.py`)
 
 ### Memory that can be corrected

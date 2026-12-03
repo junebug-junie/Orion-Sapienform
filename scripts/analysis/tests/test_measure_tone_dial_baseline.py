@@ -245,3 +245,58 @@ def test_feedback_join_uses_the_newest_copy_whatever_the_input_order():
     for history in (rows, list(reversed(rows))):
         sep = build_report(history, feedback, window_days=7)["separation"]["good_tone_vs_bad_tone"]["dials"]
         assert {k: v["good_median"] for k, v in sep.items()} == expected
+
+
+class _DeniedError(Exception):
+    pgcode = "42501"
+
+
+class _FakeCursor:
+    def __init__(self, conn):
+        self.conn = conn
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params):
+        raise self.conn.error
+
+
+class _FakeConn:
+    def __init__(self, error):
+        self.error = error
+        self.rolled_back = False
+
+    def cursor(self):
+        return _FakeCursor(self)
+
+    def rollback(self):
+        self.rolled_back = True
+
+
+def test_unreadable_feedback_table_degrades_and_says_so():
+    # Orion, PR #4346 Q6: orion_readonly cannot SELECT chat_response_feedback; the run must
+    # finish and name the gap instead of dying or reporting "no one rated".
+    from measure_tone_dial_baseline import _fetch_optional
+
+    conn = _FakeConn(_DeniedError("permission denied for table chat_response_feedback"))
+    rows, readable = _fetch_optional(conn, "SELECT 1")
+    assert rows == [] and readable is False and conn.rolled_back
+
+    report = build_report([], [], window_days=7, feedback_readable=False)
+    assert report["counts"]["feedback_readable"] is False
+    assert "UNREADABLE as orion_readonly" in render_summary(report)
+
+
+def test_other_db_errors_still_raise():
+    import pytest
+    from measure_tone_dial_baseline import _fetch_optional
+
+    class Other(Exception):
+        pgcode = "57014"
+
+    with pytest.raises(Other):
+        _fetch_optional(_FakeConn(Other("timeout")), "SELECT 1")

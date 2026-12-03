@@ -48,7 +48,9 @@ def in_population(source: Optional[str], response: Optional[str]) -> bool:
     """The ONE rule for which replies the mirror counts (Orion, PR #4319 Q8): a Hub reply longer
     than MIN_REPLY_CHARS raw characters. The labeled sample, the weekly table, and the readout all
     pass rows through this, so the checked precision and recall are about the same population
-    the readout reports. SQL pre-filters the same way for speed; this is the rule of record."""
+    the readout reports. This is the rule of record. The readout SQL does NOT pre-filter length:
+    it needs every non-empty reply for the "N long replies (M in all)" line, and the window is a
+    few hundred rows (26-40 ms for 28 days, measured 2026-12-03)."""
     return (source or "") == VOICE_SOURCE and len(response or "") > MIN_REPLY_CHARS
 
 # Detector quality bar (spec "Detector quality bar").
@@ -309,7 +311,7 @@ def habit_clears(name: str, record: Mapping[str, Any] | None) -> bool:
     - the record's ``detector_fingerprint`` matches the code's detector now;
     - the record's ``definition_sha256`` (what the labeler was given, over ``labeled_habits``)
       matches the definitions in the code now;
-    - Juniper has spot-checked the least certain labels and did not reject the definition
+    - Juniper has spot-checked the spot-check list (least certain plus random) and did not reject the definition
       (``labels.spot_check_status`` is ``agreed`` or ``corrected``) for THIS habit, and the record
       carries the sha256 of the spot-check list that verdict was given on. Pending blocks
       (Orion, #4319 Q6; round 2 Q5);

@@ -49,11 +49,14 @@ WHERE h.source = 'hub_orion'
 ORDER BY h.created_at DESC
 """
 
-# The newest self-inquiry decision row whose readout did not fail.
+# The newest self-inquiry decision row whose readout did not fail AND showed Orion a number (Orion
+# on PR #4325 round 3, Q5): a run that read fine but cleared no habit showed nothing, so it is not
+# "the last good count".
 LAST_GOOD_SQL = """
 SELECT decided_at FROM curiosity_offer_decisions
 WHERE arm = $1 AND constants ? 'voice_readout'
   AND (constants->'voice_readout'->>'error') IS NULL
+  AND jsonb_array_length(coalesce(constants->'voice_readout'->'shown_habits', '[]'::jsonb)) > 0
 ORDER BY decided_at DESC LIMIT 1
 """
 

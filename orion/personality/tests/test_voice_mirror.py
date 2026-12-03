@@ -185,3 +185,16 @@ def test_readout_shows_the_previous_models_rate_beside_the_current_one() -> None
     assert r.previous_rates["counts"]["contrast_not"] == 30
     assert r.left_out["other_models"] == 57
     assert build_readout(rows[:5], shown_habits=["contrast_not"], choices={}).previous_model is None
+
+
+def test_previous_note_is_shown_as_rendered_and_says_when_it_was_cut() -> None:
+    """Orion's review of PR #4346, Q8: revise what you live with, not a longer text you never saw."""
+    from orion.personality.voice_mirror import VOICE_NOTE_RENDER_CHARS, voice_note_as_rendered
+
+    short = "Plain and warm. I let a point stand without a contrast."
+    assert voice_note_as_rendered(short) == short
+    long = " ".join(["I keep my sentences short and plain."] * 30)
+    shown = voice_note_as_rendered(long)
+    first, _, tail = shown.partition("\n")
+    assert len(first) <= VOICE_NOTE_RENDER_CHARS
+    assert f"Your note was {len(long)} characters" in tail and str(VOICE_NOTE_RENDER_CHARS) in tail

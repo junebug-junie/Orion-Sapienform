@@ -17,6 +17,7 @@
   },
   "population": "source=hub_orion, length(response) > 200, newest copy per correlation_id, served model from the highest-seq finalize sighting",
   "shown_to_orion_before": false,
+  "shown_to_orion_scope": "prompt channel only: no readout prompt carried this number before the freeze. Orion did read 116 of 192 (60%) in PR #4325's report and review thread on 2026-12-03, before any voice note (Orion, PR #4325 round 3, Q1).",
   "window": {
     "since": "2026-11-05T00:00:00+00:00",
     "until": "2026-12-03T00:00:00+00:00"

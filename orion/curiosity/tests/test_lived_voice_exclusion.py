@@ -226,9 +226,14 @@ def test_is_voice_question_accepts_bare_and_concept_ids() -> None:
 
 
 def test_shared_lived_renderer_drops_voice_answer() -> None:
-    """Second guard: a caller-set ctx list or stored brief answers carry no pinned filter."""
+    """Second guard: a caller-set ctx list or stored brief answers carry no pinned filter.
+    The shared renderer is the gist renderer now (lived gists spec, 2026-12-02); it keeps the guard
+    for gist lines and for the one full answer."""
     from orion.evals.self_sense import lived_answers_from_history_rows
-    from orion.substrate.relational.adapters.self_definition_ctx import lived_answer_lines
+    from orion.substrate.relational.adapters.self_definition_ctx import (
+        lived_gist_lines,
+        lived_gists_from_answers,
+    )
 
     rows = [
         {"concept_id": "self:lived:lived.alive", "content": "I think I am alive in a narrow sense.",
@@ -240,7 +245,13 @@ def test_shared_lived_renderer_drops_voice_answer() -> None:
     ]
     answers = lived_answers_from_history_rows(rows)
     assert any(a["question_id"] == VOICE_QUESTION_ID for a in answers)
-    lines = lived_answer_lines(answers)
-    assert len(lines) == 2
-    assert not any("/ voice" in line for line in lines)
-    assert any("/ alive" in line for line in lines) and any("/ care" in line for line in lines)
+    for a in answers:
+        a.update(gist=f"Short version of {a['question_id']}.", gist_state="current")
+    gists, states = lived_gists_from_answers(answers)
+    assert [g["question_id"] for g in gists] == ["lived.alive", "lived.care"]
+    assert VOICE_QUESTION_ID not in states["missing"]
+    raw_gists = [{"question_id": a["question_id"], "gist": a["gist"]} for a in answers]
+    lines = lived_gist_lines(raw_gists, {"question_id": VOICE_QUESTION_ID, "text": "I want to sound plain."})
+    assert len(lines) == 3  # header + alive + care; no voice gist, no voice full answer
+    assert not any("voice" in line for line in lines)
+    assert any(line.startswith("- alive") for line in lines) and any(line.startswith("- care") for line in lines)

@@ -17,6 +17,9 @@ LIVED_ANSWERS_CTX_KEY = "orion_lived_answers"
 # Set True on ctx when the lived-answers read FAILED (error, not "no rows"), so
 # the turn's projection log says "read_failed" instead of "no answers" (#4119).
 LIVED_ANSWERS_READ_FAILED_KEY = "orion_lived_answers_read_failed"
+# The exception type of the last failed read (e.g. "ProgrammingError", "FileNotFoundError"), so a
+# grant wall or a missing seed file never reads as "Orion has nothing to say" (PR #4326 review, Q5).
+LIVED_ANSWERS_READ_ERROR_KEY = "orion_lived_answers_read_error"
 _LIVED_ANSWERS_CACHE_TTL_SEC = 300
 # A failed read is retried after this long, not after the full cache TTL.
 _LIVED_ANSWERS_FAIL_RETRY_SEC = 30
@@ -256,14 +259,29 @@ def _pinned_lived_concept_ids() -> tuple[str, ...]:
     """Seed YAML pinned lived questions -> self_concept_history concept_ids.
 
     The voice question is left out: its answer renders whole as the voice note, never in the shared
-    lived lane (``rendered_lived_concept_ids``)."""
-    try:
-        from orion.curiosity.self_question_pool import rendered_lived_concept_ids
+    lived lane (``rendered_lived_concept_ids``). A seed that cannot load raises: the read fails
+    loudly (``read_failed`` with the error type), never as an empty lane."""
+    from orion.curiosity.self_question_pool import rendered_lived_concept_ids
 
-        return rendered_lived_concept_ids()
-    except Exception:
-        logger.debug("pinned lived concept_ids unavailable", exc_info=True)
-        return ()
+    return rendered_lived_concept_ids()
+
+
+def _lived_question_texts() -> dict[str, str]:
+    """question_id -> the seed YAML question text. Raises when the seed cannot load."""
+    from orion.curiosity.self_question_pool import load_seed_questions
+
+    return {q.question_id: q.text for q in load_seed_questions()}
+
+
+def _row_recency(row: Any) -> tuple[float, int]:
+    """Sort key, newest last: created_at then version. A row without a time sorts oldest."""
+    ts = row.get("created_at")
+    if isinstance(ts, datetime):
+        stamp = (ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).timestamp()
+    else:
+        stamp = float("-inf")
+    version = row.get("version")
+    return stamp, version if isinstance(version, int) and not isinstance(version, bool) else 0
 
 
 @functools.lru_cache(maxsize=None)
@@ -286,33 +304,62 @@ class SubstrateFeltStateReader:
         self._cache: dict[str, tuple[Any, float]] = {}
         # ctx_key -> (row age in seconds when seen, monotonic time seen), for lanes with stale_ctx_key.
         self._stale: dict[str, tuple[float, float]] = {}
+        # ctx_keys (lanes with stale_ctx_key) whose last read raised. Cleared by the next read that
+        # succeeds. While set, the marker says read_failed, and any stale age is an estimate.
+        self._read_failed: set[str] = set()
         self._lived_read_failed_at: float | None = None
+        self._lived_read_error: str = ""
 
     def _fetch_lived_answers(self) -> list[dict[str, Any]] | None:
-        """Latest row per pinned lived concept_id, or None when nothing to serve."""
+        """Latest row per pinned lived concept_id, each paired with its gist, or None when nothing
+        to serve.
+
+        One query reads the answer lineages and the gist lineages (``self:lived_gist:<qid>``) by an
+        exact ``IN`` list, never ``LIKE``. Each answer dict carries ``entry_id``, ``question_text``
+        (seed YAML), ``gist`` ("" unless current), ``gist_state`` and ``gist_entry_id``; the gist
+        pairing is ``current_gist`` (orion/curiosity/self_inquiry.py): only the newest gist row
+        counts, and only when it names this answer's entry id. Seed-YAML order."""
         if self._engine is None:
             return None
         concept_ids = _pinned_lived_concept_ids()
         if not concept_ids:
             return None
-        placeholders = ", ".join(f":cid{i}" for i in range(len(concept_ids)))
-        params = {f"cid{i}": cid for i, cid in enumerate(concept_ids)}
+        from orion.curiosity.self_inquiry import (
+            GIST_STATE_CURRENT,
+            current_gist,
+            gist_row_written_by,
+            lived_gist_concept_id,
+        )
+
+        qid_by_concept = {cid: cid.removeprefix("self:lived:") for cid in concept_ids}
+        gist_concept_by_qid = {qid: lived_gist_concept_id(qid) for qid in qid_by_concept.values()}
+        all_ids = list(concept_ids) + list(gist_concept_by_qid.values())
+        placeholders = ", ".join(f":cid{i}" for i in range(len(all_ids)))
+        params = {f"cid{i}": cid for i, cid in enumerate(all_ids)}
         query = text(
-            "SELECT concept_id, content, evidence_refs, created_at, version "
+            # Newest row per concept only: an answer uses its newest row, and the gist pairing
+            # (`current_gist`) reads only the newest gist-lineage row.
+            "SELECT DISTINCT ON (concept_id) concept_id, entry_id, content, evidence_refs, created_at, version "
             "FROM self_concept_history "
             f"WHERE concept_id IN ({placeholders}) "
             "AND produced_by = 'curiosity_self_inquiry' "
-            "ORDER BY concept_id, created_at DESC"
+            "ORDER BY concept_id, created_at DESC NULLS LAST, version DESC"
         )
         with self._engine.connect() as conn:
             rows = conn.execute(query, params).mappings().all()
         if not rows:
             return None
+        gist_rows: dict[str, list[Any]] = {cid: [] for cid in gist_concept_by_qid.values()}
         latest_by_concept: dict[str, dict[str, Any]] = {}
         now = datetime.now(timezone.utc)
         for row in rows:
             concept_id = str(row.get("concept_id") or "")
-            if not concept_id or concept_id in latest_by_concept:
+            if concept_id in gist_rows:
+                # A plain dict: the pairing helpers read refs off a dict (a SQLAlchemy RowMapping is
+                # not one, and attribute access on it finds nothing).
+                gist_rows[concept_id].append(dict(row))
+                continue
+            if concept_id not in qid_by_concept or concept_id in latest_by_concept:
                 continue
             ts = row.get("created_at")
             if ts is None:
@@ -322,12 +369,13 @@ class SubstrateFeltStateReader:
             age = (now - ts).total_seconds()
             if age > _LIVED_ANSWERS_MAX_AGE_SEC:
                 continue
-            question_id = concept_id.removeprefix("self:lived:")
+            question_id = qid_by_concept[concept_id]
             evidence = row.get("evidence_refs")
             if not isinstance(evidence, list):
                 evidence = []
             latest_by_concept[concept_id] = {
                 "question_id": question_id,
+                "entry_id": str(row.get("entry_id") or ""),
                 "content": str(row.get("content") or ""),
                 "evidence_refs": [str(v) for v in evidence],
                 "created_at": ts.isoformat(),
@@ -335,6 +383,17 @@ class SubstrateFeltStateReader:
             }
         if not latest_by_concept:
             return None
+        texts = _lived_question_texts()
+        for answer in latest_by_concept.values():
+            qid = answer["question_id"]
+            lineage = sorted(gist_rows[gist_concept_by_qid[qid]], key=_row_recency, reverse=True)
+            state, newest = current_gist(answer["entry_id"], lineage)
+            current = state == GIST_STATE_CURRENT
+            answer["question_text"] = texts.get(qid, "")
+            answer["gist"] = str(newest.get("content") or "").strip() if current else ""
+            answer["gist_state"] = state
+            answer["gist_entry_id"] = str(newest.get("entry_id") or "") if current else ""
+            answer["gist_written_by"] = gist_row_written_by(newest) if current else ""
         return [latest_by_concept[cid] for cid in concept_ids if cid in latest_by_concept]
 
     def _hydrate_lived_answers(self, ctx: dict) -> None:
@@ -343,6 +402,7 @@ class SubstrateFeltStateReader:
         failed_at = self._lived_read_failed_at
         if failed_at is not None and (time.monotonic() - failed_at) <= _LIVED_ANSWERS_FAIL_RETRY_SEC:
             ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
+            ctx[LIVED_ANSWERS_READ_ERROR_KEY] = self._lived_read_error
             return
         cached = self._cache.get(LIVED_ANSWERS_CTX_KEY)
         if failed_at is None and cached is not None:
@@ -353,11 +413,14 @@ class SubstrateFeltStateReader:
                 return
         try:
             payload = self._fetch_lived_answers()
-        except Exception:
-            logger.warning("felt-state lived answers read failed; retry in %ss", _LIVED_ANSWERS_FAIL_RETRY_SEC, exc_info=True)
+        except Exception as exc:
+            logger.warning("felt-state lived answers read failed err=%s; retry in %ss", type(exc).__name__,
+                           _LIVED_ANSWERS_FAIL_RETRY_SEC, exc_info=True)
             self._lived_read_failed_at = time.monotonic()
+            self._lived_read_error = type(exc).__name__
             self._cache.pop(LIVED_ANSWERS_CTX_KEY, None)
             ctx[LIVED_ANSWERS_READ_FAILED_KEY] = True
+            ctx[LIVED_ANSWERS_READ_ERROR_KEY] = self._lived_read_error
             return
         self._lived_read_failed_at = None
         if payload is None:
@@ -392,11 +455,25 @@ class SubstrateFeltStateReader:
         return (row.get("payload"), row.get("ts"))
 
     def _mark_stale(self, ctx: dict, lane: LaneSpec) -> None:
+        """Write the lane's marker. Three shapes (Orion's review of PR #4346, Q3 and Q4):
+        ``{"age_days": N}`` the newest row is older than max_age (age as seen at the last good read
+        plus time since); ``{"age_days": N, "estimated": True, "read_failed": True}`` the last read
+        failed after a stale row was seen, so N is extrapolated, not read; ``{"read_failed": True}``
+        the last read failed and no row was ever seen. Nothing is written after a clean miss."""
+        if not lane.stale_ctx_key:
+            return
+        failed = lane.ctx_key in self._read_failed
         seen = self._stale.get(lane.ctx_key)
-        if not lane.stale_ctx_key or seen is None:
+        if seen is None:
+            if failed:
+                ctx[lane.stale_ctx_key] = {"read_failed": True}
             return
         age, at = seen
-        ctx[lane.stale_ctx_key] = {"age_days": round((age + time.monotonic() - at) / 86400, 1)}
+        marker: dict[str, Any] = {"age_days": round((age + time.monotonic() - at) / 86400, 1)}
+        if failed:
+            marker["estimated"] = True
+            marker["read_failed"] = True
+        ctx[lane.stale_ctx_key] = marker
 
     def _remember_miss(self, lane: LaneSpec) -> None:
         """Negative cache, ONLY for lanes that declare their own `cache_ttl_sec`.
@@ -418,6 +495,11 @@ class SubstrateFeltStateReader:
         The subset form exists for callers on the quick lane, which must not
         pay eight blocking SELECTs for one key (review finding on PR #2169)."""
         if not self._enabled:
+            # A lane that reports its own staleness also reports that the reader is off, so a
+            # disabled reader never reads as "no note" (Orion's review of PR #4346, Q3).
+            for lane in _LANES:
+                if lane.stale_ctx_key and (lanes is None or lane.ctx_key in lanes):
+                    ctx.setdefault(lane.stale_ctx_key, {"reader_off": True})
             return
         if lanes is None or LIVED_ANSWERS_CTX_KEY in lanes:
             try:
@@ -446,6 +528,7 @@ class SubstrateFeltStateReader:
                 # The remembered stale age is cleared only after a read SUCCEEDS: a failed read
                 # (the except below) keeps it, so "could not read" never shows as "no note".
                 result = self._fetch_lane(lane)
+                self._read_failed.discard(lane.ctx_key)
                 if result is None:
                     self._stale.pop(lane.ctx_key, None)
                     self._remember_miss(lane)
@@ -469,6 +552,8 @@ class SubstrateFeltStateReader:
                 self._cache[lane.ctx_key] = (payload, time.monotonic())
             except Exception:
                 logger.debug("felt-state lane hydrate failed: %s", lane.ctx_key, exc_info=True)
+                if lane.stale_ctx_key:
+                    self._read_failed.add(lane.ctx_key)
                 self._mark_stale(ctx, lane)
                 # A failing query is a miss too: without this an unreachable DB
                 # is re-tried on every turn for lanes that opted into the TTL.

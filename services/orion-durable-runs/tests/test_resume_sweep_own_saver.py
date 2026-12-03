@@ -223,3 +223,26 @@ def test_each_sweep_logs_its_own_window_of_pool_counters(monkeypatch, caplog) ->
     # psycopg_pool's counters are a Counter: the first wait of the process has no "before" key. It still shows.
     first = sweep_window({"requests_num": 5}, {"requests_num": 9, "requests_queued": 2, "requests_wait_ms": 340}, 1.0)
     assert first["requests_queued_delta"] == 2 and first["requests_wait_ms_delta"] == 340
+
+
+def test_sweep_window_reports_start_state_and_queueing_between_sweeps() -> None:
+    """Orion, PR #4268 r4 Q4: live, all 25 queue events fell OUTSIDE the sweep windows, and the line only showed end
+    state. It now carries the pool's free connections at the window's start, and the queue growth since the last
+    sweep ended."""
+    from app.runner import sweep_window
+
+    prev_end = {"requests_queued": 10, "requests_wait_ms": 500, "pool_available": 7}
+    before = {"requests_num": 200, "requests_queued": 25, "requests_wait_ms": 1662, "pool_size": 8,
+              "pool_available": 2, "requests_waiting": 1}
+    after = {"requests_num": 260, "requests_queued": 25, "requests_wait_ms": 1662, "pool_size": 8,
+             "pool_available": 7, "requests_waiting": 0}
+    out = sweep_window(before, after, 60.0, prev_end)
+    assert out["pool_available_start"] == 2 and out["requests_waiting_start"] == 1 and out["pool_available"] == 7
+    assert out["requests_queued_between"] == 15 and out["requests_wait_ms_between"] == 1162
+    assert out["requests_queued_delta"] == 0
+    # The first sweep after start has no previous end: no between numbers, never a made-up zero.
+    first = sweep_window(before, after, 60.0)
+    assert "requests_queued_between" not in first and first["pool_available_start"] == 2
+    # A rebuilt pool restarts its counters: no negative "between" number.
+    rebuilt = sweep_window({"requests_queued": 1, "requests_wait_ms": 3}, after, 1.0, prev_end)
+    assert "requests_queued_between" not in rebuilt and "requests_wait_ms_between" not in rebuilt

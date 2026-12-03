@@ -28,7 +28,7 @@ This section exists because design decisions for this system have historically o
 
 **The design rule every trigger kind here follows, learned the hard way across several rounds:**
 - **Ground every gate condition in a real, already-computed field.** Never invent a derived signal or guess a boolean from vibes — if the field doesn't exist yet, the condition doesn't ship yet (see `chat_turn`'s own history below, where two originally-proposed conditions got dropped for exactly this reason).
-- **One gate module per trigger kind** (`app/chat_turn_metacog_gate.py`, `app/telemetry_anomaly_metacog_gate.py`, `app/transport_metacog_gate.py`, etc.) — never one shared mega-function.
+- **One gate module per trigger kind** (`app/chat_turn_metacog_gate.py`, `app/transport_metacog_gate.py`, etc.) — never one shared mega-function.
 - **Give a new kind its own cooldown lane if it fires on a fundamentally different cadence than the shared periodic/rare pattern.** `chat_turn` (fires on essentially every remarkable turn) originally shared the global `EQUILIBRIUM_METACOG_COOLDOWN_SEC` lane with `baseline`/`manual`/`pulse`/`relational`/`telemetry_anomaly` — a real bug, since a burst of `chat_turn` fires could silently starve the others. Fixed 2026-07-23 (`_publish_metacog_trigger`'s `_PER_KIND_COOLDOWN_SETTINGS_ATTR` dict, generalized from a hardcoded if/else the same day `transport` needed its own lane too). Any future kind that fires often should get its own `EQUILIBRIUM_METACOG_<KIND>_COOLDOWN_SEC` from day one, not retrofit it after shipping.
 - **Ships disabled by default.** Every kind flips on only after a real, non-degenerate `orion_metacog` row has been observed post-deploy — "the flag is on" is not the same claim as "it's verified," and this repo's own history (`telemetry_anomaly`'s 2026-07-21 arsonist audit, in the design doc below) is a documented case of that distinction being missed for a while.
 - **`orion_metacog` currently has no confirmed real consumer.** This is a standing open question, not resolved by adding more trigger kinds — see `docs/superpowers/design/2026-07-18-collapse-mirror-metacog-redesign.md`'s "Missing questions" for the full framing (`orion_metacog` vs. the separately-fed `orion_metacognitive_trace` table). Shipping a new trigger kind is real, verifiable progress on *evidence quality* regardless — but it is not, by itself, progress toward that open question, and shouldn't be reported as if it were.
@@ -41,7 +41,7 @@ This section exists because design decisions for this system have historically o
 | `manual` | User-triggered Collapse Mirror event | shared | live |
 | `dense` / `pulse` | Substrate self-state eventfulness score | — | **retired 2026-09-29** (never fired; see below) |
 | `relational` | Real `repair_pressure_v2` appraisal | shared | live |
-| `telemetry_anomaly` | Trained autoencoder reconstruction-loss anomaly | none: episode-shaped, bypasses the lane (2026-10-13) | live (2026-07-21) |
+| `telemetry_anomaly` | Trained autoencoder reconstruction-loss anomaly | — | **retired 2026-12-02** (producer retired, #4310; see below) |
 | `chat_turn` | Correlated `ThoughtEventV1` + `HarnessRunV1` (or a governor/stance-react timeout) | own (`EQUILIBRIUM_METACOG_CHAT_TURN_COOLDOWN_SEC`) | live (2026-07-23) |
 | `transport` | per-hop baseline gate episodes (timeout / zero_success / spike / saturation / regime_shift) + real per-call RPC timeout grammar events for timeouts no gate window claims (pooled timeouts retired 2026-09-29; bus_synaptic retired 2026-09-30) | own (`EQUILIBRIUM_METACOG_TRANSPORT_COOLDOWN_SEC`) | live; gate emitting since 2026-10-01 |
 | `insight` | Sustained low→high recovery in `AttentionSelfModelV1.prediction_error_confidence` (`substrate_attention_self_model`) | own (`EQUILIBRIUM_METACOG_INSIGHT_COOLDOWN_SEC`) | **ships disabled**, not yet live-verified |
@@ -108,33 +108,9 @@ Shipped 2026-07-30 (hop 0 of the stream-of-consciousness hop-chain design) but u
 | `EQUILIBRIUM_METACOG_REPAIR_PRESSURE_TREND_STATE_KEY` | `equilibrium:metacog_trend_state:repair_pressure` | Redis key for the checkpointed EWMA state |
 | `EQUILIBRIUM_METACOG_REPAIR_PRESSURE_TREND_COOLDOWN_SEC` | `1800` | Own cooldown lane |
 
-### Telemetry-anomaly metacog trigger
+### Telemetry-anomaly metacog trigger -- RETIRED 2026-12-02
 
-When `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TRIGGER_ENABLE=true`, equilibrium subscribes to `orion:field_channel:anomaly_score`, published by `orion-field-digester`'s periodic anomaly-scoring loop (`app/anomaly_scorer.py`) whenever `FIELD_CHANNEL_ANOMALY_ENABLED=true` there. The score is reconstruction loss from a trained `orion/mood_arc/fit_encoder.py` autoencoder against the most recent rolling window of live `field_channel_corpus.v1` pressures.
-
-Same design as the relational trigger above: the producer publishes the raw measurement (`recon_loss`, plus its own train-time `recon_error_p95` reference), this service applies its OWN `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_THRESHOLD_MULTIPLIER` rather than trusting the producer's embedded `anomalous` flag -- so trigger sensitivity is tunable here without redeploying `orion-field-digester`. Fires `trigger_kind=telemetry_anomaly` when `recon_loss > recon_error_p95 * threshold_multiplier`, carrying `recon_loss`/`recon_error_p95`/`threshold`/`window_start`/`window_end`/`encoder_id`/`encoder_version` in the trigger's `upstream` field.
-
-Added 2026-07-21 -- see `docs/superpowers/design/2026-07-18-collapse-mirror-metacog-redesign.md`'s trigger taxonomy.
-
-| Env | Default | Purpose |
-|-----|---------|---------|
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TRIGGER_ENABLE` | `false` (since 2026-11) | Master gate for the telemetry-anomaly trigger. Off until the mood-arc encoder is retrained: v4 drifted and its bus_synaptic input was retired (PE suite rebuild step 5). |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_THRESHOLD_MULTIPLIER` | `3.0` | Multiplier applied to the encoder's own `recon_error_p95` |
-| `CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE` | `orion:field_channel:anomaly_score` | Source channel (also read by substrate-runtime's brain frame and persisted by sql-writer) |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_ENABLE` | `true` | One fire per anomaly episode (off = old one-fire-per-window on the shared lane) |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_CALM_GAP_SEC` | `150` | Episode ends after this long with no flagged window (>= 2 calm 60s windows) |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_SUSTAINED_WINDOWS` | `15` | Flagged windows within the horizon after which turn suppression stops applying (0 = never) |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_SUSTAINED_HORIZON_SEC` | `1800` | Trailing horizon for that count (spans episode closes, so a flickering outage accumulates) |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_EPISODE_STATE_KEY` | `equilibrium:telemetry_anomaly_episode:v1` | Redis key for the open episode (restart-safe) |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TURN_SUPPRESS_ENABLE` | `true` | Leave turn-coupled windows to the chat_turn trigger |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TURN_CARRY_SEC` | `150` | How long after a turn a turn-derived channel can still elevate a window |
-| `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_TURN_OPEN_MAX_SEC` | `900` | An unclosed turn silent this long stops counting (live max in-turn gap 855s) |
-
-**Episodes (2026-10-13).** The scorer runs every 60s, the shared cooldown was 30s, so every flagged window used to fire (10-08: 396 fires, one LLM metacog entry each). Now `orion/metacog/anomaly_episode.py` groups flagged windows into an episode and fires once, on the first window no chat turn explains; it re-fires only when the ratio climbs into a higher `evidence_map` band (nominal -> degraded -> critical). The `reason` string is unchanged, so orion-dream's novelty key is too; `upstream` gains `episode_id`, `episode_fire_reason`, `episode_windows`, `episode_turn_explained_windows`, `episode_duration_sec`, `episode_peak_ratio`, `lead_channel_category`, `turn_active`.
-
-**Turn suppression.** A window is left to the chat_turn trigger when its lead channel's glossary category (`config/field/field_channel_glossary.v1.yaml`, copied into the image) is `task_execution` -- the channels built from harness/execution run deltas -- and a harness turn was active within `TURN_CARRY_SEC` of the window. Turn activity comes from `orion-harness-governor` events on `orion:grammar:event` (they stream through the turn), closed by `HarnessRunV1` (whose `fcc_elapsed_sec` back-dates the start) or Hub's `exec_turn_timeout`. Once `SUSTAINED_WINDOWS` flagged windows land inside `SUSTAINED_HORIZON_SEC` it fires anyway: on 10-08 the GPU outage hung turns for 20-70 minutes, so turn brackets covered every outage window and without the override it never fired at all. Turn tracking is in-memory; the open episode is in Redis, so a restart mid-anomaly does not re-fire.
-
-Replay over 15 days of stored fires (`scripts/analysis/replay_telemetry_anomaly_episodes.py`, eval `evals/test_telemetry_anomaly_episode_replay_eval.py`): 2,485 fires -> 140; 10-08 outage first fires 14:54Z (onset ~14:40Z). A large backward step in the digester clock closes the episode instead of muting anomalies until the clock catches up.
+This trigger read `orion:field_channel:anomaly_score`, the mood-arc encoder's reconstruction loss from orion-field-digester. It was off from 2026-11-11 (PE suite rebuild step 5, #3201) and was deleted 2026-12-02 with its producer (#4310): the v4 encoder flagged 100% of windows every day. Removed: `app/telemetry_anomaly_metacog_gate.py`, `orion/metacog/anomaly_episode.py`, the episode state and turn tracker, the subscription, every `EQUILIBRIUM_METACOG_TELEMETRY_ANOMALY_*` key and `CHANNEL_FIELD_CHANNEL_ANOMALY_SCORE`, the replay script and its eval. Stored `metacog_trigger` rows with `trigger_kind=telemetry_anomaly` still parse: `orion/metacog/evidence_map.py` keeps its mapper. `tests/test_telemetry_anomaly_trigger_retired.py` keeps the trigger gone. The Redis key `equilibrium:telemetry_anomaly_episode:v1` is no longer read or written.
 
 ### chat_turn metacog trigger
 

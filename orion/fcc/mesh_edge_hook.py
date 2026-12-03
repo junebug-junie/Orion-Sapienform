@@ -98,8 +98,6 @@ def _gh_api_writes(cmd: str, m: "re.Match[str]") -> bool:
 
 def is_github_write(command: str) -> bool:
     cmd = _unfold(command)
-    if _reads_text_only(cmd):
-        return False
     for m in _GH_CALL.finditer(cmd):
         group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()
         if group == "api":
@@ -138,15 +136,24 @@ _TEXT_READERS = frozenset({"cat", "head", "tail", "grep", "egrep", "fgrep", "rg"
 _SEPARATOR_CHARS = frozenset(";&|()")
 
 
+# Characters where shlex and bash read a command differently (or where bash runs code): $ (expansions, $'..'
+# quoting), backslash, # (comments), < (heredocs, input redirects), { } (groups, braces), backticks, and control
+# characters. A command holding any of them takes the full checks; the fast path is only for plain text.
+_FAST_PATH_REJECT = re.compile(r"[$\\#<{}`!]|[\x00-\x08\x0b-\x1f\x7f]")
+_FD_DUP = re.compile(r"(?<=\s)\d>&\d(?=\s|$|[;&|])")   # 2>&1: a pure fd copy, no file, no command
+
+
 def _reads_text_only(cmd: str) -> bool:
     """True when every simple command in `cmd` is a plain text reader (_TEXT_READERS) and nothing in it can run
-    code: no `$(`, backticks, process substitution, or ripgrep's --pre. Anything the tokenizer cannot split is
-    False, so the full checks run. Newlines count as separators, so `grep x f\ngh pr merge 5` is two commands."""
-    if any(s in cmd for s in ("$(", "`", "<(", ">(")):
+    code. Conservative: any character where shlex and bash disagree (_FAST_PATH_REJECT), a separator glued to a
+    redirect (`;>grep`, `&>`), a command that starts with a redirect, ripgrep's --pre, or anything the tokenizer
+    cannot split returns False, so the full checks run. A newline is a separator: `grep x f\ngh pr merge 5` is two
+    commands (code review of PR #4268 r4: `;<`, `#'`, `$'\\''` and heredoc bodies each hid a call)."""
+    if _FAST_PATH_REJECT.search(cmd):
         return False
-    lex = shlex.shlex(cmd.replace("\r\n", "\n").replace("\n", " ; "), posix=True, punctuation_chars=True)
+    lex = shlex.shlex(_FD_DUP.sub(" ", cmd).replace("\n", " ; "), posix=True, punctuation_chars=True)
     lex.whitespace_split = True
-    lex.commenters = ""   # shell comment rules differ from shlex's; a '#' stays a word, so the next word still counts
+    lex.commenters = ""   # '#' is rejected above
     try:
         tokens = list(lex)
     except ValueError:
@@ -154,8 +161,12 @@ def _reads_text_only(cmd: str) -> bool:
     first = True
     for tok in tokens:
         if tok and set(tok) <= _SEPARATOR_CHARS:
-            first = True   # ; && || | & ( ) start a new simple command (a redirect like >& or 2> is not one)
+            first = True   # ; && || | & ( ) start a new simple command
             continue
+        if tok and set(tok) <= _SEPARATOR_CHARS | {">", "<"}:
+            if first or set(tok) & _SEPARATOR_CHARS:
+                return False   # `;>grep gh ...` or a leading `>x`: bash runs the next word as the command
+            continue           # a plain > or >> inside a reader: output goes to a file, nothing runs
         if tok.startswith("--pre"):
             return False   # rg --pre runs a program on every file
         if first:
@@ -182,9 +193,11 @@ def read_only_reason(command: str) -> Optional[str]:
     """The rule a read-only turn's command breaks, or None. Refused: a gh call outside the read allowlist (pr|issue|
     repo|release|run|workflow|label with view/list/diff/checks/status/ls; search, status, help, version; gh api with
     no write method and no fields), a curl write to GitHub, `git push`, or any non-gh, non-curl call to GitHub's
-    API. A command made only of plain text readers (grep, cat, rg, ...; _reads_text_only) runs no gh at all."""
+    API. A command made only of plain text readers (grep, cat, rg, ...; _reads_text_only) runs no gh at all. Only
+    this read-only check takes that fast path: is_github_write still sends such a command through the mesh-edge
+    text check, which fails nothing that quotes no memory text."""
     cmd = _unfold(command)
-    if _reads_text_only(cmd):
+    if _reads_text_only(command or ""):
         return None
     for m in _GH_CALL.finditer(cmd):
         group, verb = _gh_group(m, cmd), (m.group(2) or "").lower()

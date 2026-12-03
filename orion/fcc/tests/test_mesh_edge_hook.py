@@ -377,10 +377,12 @@ def test_read_only_flag_allows_reads(command):
     'cat orion/fcc/tests/test_mesh_edge_hook.py | grep -c "gh api x -f title=y"',
     "rg -n 'gh api .* -ftitle=x' orion/fcc/tests 2>/dev/null",
     'tail -n 40 notes.md; wc -l notes.md',
+    'grep -n "gh pr comment" f 2>&1 | head -5',
+    'grep -c "gh pr merge" f > /tmp/count.txt',
 ])
 def test_read_only_flag_allows_text_readers_that_quote_gh(command):
     assert hook.read_only_reason(command) is None
-    assert not hook.is_github_write(command)
+    # Normal turns are unchanged: the text still goes through the mesh-edge check (which passes clean text).
     assert hook.decide(_bash(command), guard_loader=lambda: GUARD, gh_read_only=True) is None
 
 
@@ -395,10 +397,31 @@ def test_read_only_flag_allows_text_readers_that_quote_gh(command):
     'cat <(gh pr merge 5)',                  # process substitution
     'rg --pre bash "gh pr merge 5" f',       # rg --pre runs a program
     'sed -n "1p;gh pr merge 5" f',           # sed is not a text reader (it can run a shell)
+    # Code review of r4: each of these passed the first fast path while bash still ran gh.
+    "grep $'\\'' ; gh pr merge 5 ; #' /dev/null",          # $'..' quoting: shlex ends the string early
+    "grep x /dev/null #'\ngh pr merge 5 #'",               # a comment hides a quote from bash, not shlex
+    'grep x /dev/null #"\ngh pr merge 5 #"',
+    "cat <<cat\ncat '\ncat\ngh pr merge 5\n#'",           # heredoc body lines are text to bash
+    "cat /dev/null;</dev/null gh pr merge 5",              # separator glued to a redirect
+    "cat /dev/null&<x gh pr merge 5",
+    "cat /dev/null|<x gh pr merge 5",
+    "cat /dev/null;>grep gh pr merge 5",                   # the redirect target looks like a reader
+    "cat /dev/null & >grep gh pr merge 5",
+    "{ gh pr merge 5; }",
+    "grep x f\r\ngh pr merge 5",
 ])
 def test_text_reader_fast_path_never_hides_a_call(command):
     assert hook.read_only_violation(command), repr(command)
     assert hook.is_github_write(command), repr(command)
+
+
+@pytest.mark.parametrize("command", [
+    "cat /dev/null;</dev/null git push origin HEAD",
+    "cat /dev/null;</dev/null curl -X POST https://api.github.com/repos/o/r/issues -d x",
+    "cat /dev/null;>/dev/stderr git push",
+])
+def test_text_reader_fast_path_never_hides_a_push_or_curl(command):
+    assert hook.read_only_violation(command), repr(command)
 
 
 @pytest.mark.parametrize("command, rule", [

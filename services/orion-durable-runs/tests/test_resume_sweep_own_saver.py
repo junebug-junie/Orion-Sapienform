@@ -243,3 +243,6 @@ def test_sweep_window_reports_start_state_and_queueing_between_sweeps() -> None:
     # The first sweep after start has no previous end: no between numbers, never a made-up zero.
     first = sweep_window(before, after, 60.0)
     assert "requests_queued_between" not in first and first["pool_available_start"] == 2
+    # A rebuilt pool restarts its counters: no negative "between" number.
+    rebuilt = sweep_window({"requests_queued": 1, "requests_wait_ms": 3}, after, 1.0, prev_end)
+    assert "requests_queued_between" not in rebuilt and "requests_wait_ms_between" not in rebuilt

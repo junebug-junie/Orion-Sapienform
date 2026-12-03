@@ -208,8 +208,9 @@ def sweep_window(before: dict | None, after: dict | None, took_s: float,
                  previous_end: dict | None = None) -> dict[str, Any]:
     """One sweep's log fields: how long it took, the pool counters' growth over it (``*_delta``), and the pool's
     state at its start (``*_start``) and end. With ``previous_end`` (the last sweep's end snapshot), also the
-    queue growth BETWEEN sweeps (``*_between``): live 2026-12-03 every queue wait was outside the sweep windows,
-    so the gap needs its own number (Orion, PR #4268 r4 Q4). ``requests_queued_delta`` > 0 or ``requests_wait_ms_delta`` climbing while it ran means a call
+    queue growth BETWEEN sweeps (``*_between``): live 2026-12-03 every queue wait was outside the sweep
+    windows, so the gap needs its own number (Orion, PR #4268 r4 Q4). A negative gap (the pool was rebuilt and
+    its counters restarted) is left out, never logged as a number. ``requests_queued_delta`` > 0 or ``requests_wait_ms_delta`` climbing while it ran means a call
     waited for a CONNECTION (pool starvation); a slow read with both at 0 waited on something else (a saver lock,
     Postgres itself). No counters (no pool yet): only the time."""
     out: dict[str, Any] = {"took_s": round(took_s, 1)}
@@ -227,7 +228,7 @@ def sweep_window(before: dict | None, after: dict | None, took_s: float,
                 out[key] = after[key]
         if previous_end:
             for key in ("requests_queued", "requests_wait_ms"):
-                if key in before:
+                if key in before and int(before[key]) >= int(previous_end.get(key, 0)):
                     out[f"{key}_between"] = int(before[key]) - int(previous_end.get(key, 0))
     return out
 

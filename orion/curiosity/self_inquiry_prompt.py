@@ -632,7 +632,12 @@ def build_self_inquiry_prompt(
             question_id=question_id,
             revises=revises,
         )
-        lines += current_gists_section(current_gists, own_graph=own_graph, run_id=run_id)
+        # The question being answered now does not see its own short version: the new answer is
+        # written from the evidence, not from the summary of the last one (PR #4320, Orion r2 Q2).
+        lines += current_gists_section(
+            [g for g in current_gists if g.question_id != question_id],
+            own_graph=own_graph, run_id=run_id,
+        )
         if contractor_peer_enabled:
             answer_label = (
                 f":{LABEL_LIVED_ANSWER}" if family == "lived" else f":{LABEL_SELF_DEFINITION}"

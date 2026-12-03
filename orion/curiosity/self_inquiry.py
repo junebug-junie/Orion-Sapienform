@@ -935,6 +935,10 @@ GIST_ANSWER_REF_PREFIX = "self_concept_history:"
 GIST_RETIRES_REF_PREFIX = "retires:self_concept_history:"
 GIST_WRITTEN_BY_REF_PREFIX = "written_by:"
 GIST_FROM_REF_PREFIX = "gist_from:"
+# The check hop's outcome on a stored gist: "check:no" (the writer's text passed as written) or
+# "check:corrected" (the check hop rewrote it; that text was not checked a second time).
+GIST_CHECK_REF_PREFIX = "check:"
+GIST_CHECK_OUTCOMES = ("no", "corrected")
 # Where a stored gist came from: the run's own answer, the one-per-run catch-up, the one-time
 # backfill script, or Orion's retire-and-replace.
 GIST_ORIGINS = ("own", "catch_up", "backfill", "retire")
@@ -1050,6 +1054,7 @@ def build_lived_gist_history_write(
     version: int,
     model_label: str = "",
     origin: str = "own",
+    check: str = "",
 ) -> Optional[SelfConceptHistoryV1]:
     """The gist row, or None when the gist or its pairing is missing. ``content`` is the gist
     exactly as accepted; the first ref names the answer row it speaks for."""
@@ -1059,6 +1064,8 @@ def build_lived_gist_history_write(
     refs = [f"{GIST_ANSWER_REF_PREFIX}{answer_entry_id}"]
     refs.append(f"{GIST_WRITTEN_BY_REF_PREFIX}{(model_label or 'unknown').strip()[:120]}")
     refs.append(f"{GIST_FROM_REF_PREFIX}{origin if origin in GIST_ORIGINS else 'own'}")
+    if check in GIST_CHECK_OUTCOMES:
+        refs.append(f"{GIST_CHECK_REF_PREFIX}{check}")
     return SelfConceptHistoryV1(
         entry_id=entry_id,
         concept_id=lived_gist_concept_id(question_id),

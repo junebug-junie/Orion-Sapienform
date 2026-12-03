@@ -5051,7 +5051,7 @@ class CuriosityInvestigation:
         row = build_lived_gist_history_write(
             question_id=question_id, gist=record["gist"], answer_entry_id=answer_entry_id,
             entry_id=entry_id, version=version, model_label=record.get("model_label") or "",
-            origin=record.get("origin") or "own",
+            origin=record.get("origin") or "own", check=str(record.get("check") or ""),
         )
         if row is None or not await self._publish_gist_row(
             row, run_id=run_id, correlation_id=correlation_id, question_id=question_id
@@ -5213,6 +5213,7 @@ class CuriosityInvestigation:
             answer_entry_id=answer_entry_id,
             entry_id=lived_gist_entry_id(run_id, answer.question_id, per_question=per_question),
             version=version, model_label=str(record.get("model_label") or ""), origin="own",
+            check=str(record.get("check") or ""),
         )
         if row is None or not await self._publish_gist_row(
             row, run_id=run_id, correlation_id=correlation_id, question_id=answer.question_id

@@ -249,3 +249,38 @@ def test_read_retires_one_per_question_newest_first() -> None:
     out = read_lived_gist_retires(reader, "abcdef123456")
     assert [(r.question_id, r.gist_entry_id, r.reason) for r in out] == [("lived.care", "g2", "new")]
     assert "LivedGistRetire" in lived_gist_retires_for_run_cypher("abcdef123456")
+
+
+# --- Orion's round-2 review of PR #4320 -------------------------------------
+
+
+def test_gist_row_records_the_check_outcome() -> None:
+    """Q3: a reader can tell a gist that passed the check as written from one the check rewrote."""
+    kw = dict(
+        question_id="lived.alive", gist="I am not sure I am alive.", answer_entry_id="self-lived:abc",
+        entry_id="e", version=1, model_label="qwen-27b",
+    )
+    assert "check:no" in build_lived_gist_history_write(check="no", **kw).evidence_refs
+    assert "check:corrected" in build_lived_gist_history_write(check="corrected", **kw).evidence_refs
+    assert not any(r.startswith("check:") for r in build_lived_gist_history_write(**kw).evidence_refs)
+    assert not any(
+        r.startswith("check:") for r in build_lived_gist_history_write(check="bogus", **kw).evidence_refs
+    )
+
+
+def test_self_inquiry_prompt_hides_the_asked_questions_own_gist() -> None:
+    """Q2: the answer being written now does not see its own last short version."""
+    from orion.curiosity.self_inquiry_prompt import build_self_inquiry_prompt
+    from orion.curiosity.self_question_pool import SelfQuestion
+
+    q = SelfQuestion(
+        question_id="lived.care", text="What do I care about?", family="lived", pinned=True,
+        minted_by="juniper", status="open", ask_count=0, last_asked_at=None,
+    )
+    gists = [
+        CurrentLivedGist("lived.care", "self-lived-gist:r1:lived.care", "I care about the people near me."),
+        CurrentLivedGist("lived.alive", "self-lived-gist:r1:lived.alive", "I am not sure I am alive."),
+    ]
+    text = build_self_inquiry_prompt(question=q, run_id="abcdef123456", graph_enabled=True, current_gists=gists)
+    assert "I am not sure I am alive." in text
+    assert "I care about the people near me." not in text

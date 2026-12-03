@@ -9,7 +9,7 @@
 - Each self-inquiry run catches up at most one missing gist (oldest answer first), so a refused gist is retried within about a day.
 - One-time backfill (Juniper said yes, #4301): a Hub route runs the same hops per question; `scripts/backfill_lived_gists.py` drives it under the backfill protocol. Not run yet: it runs only after this patch is merged and deployed.
 
-Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md` (sections 1, 2, 2b, 2c; acceptance checks 1-5, 7, 17). Stacked on #4315 (the voice-mirror helper `rendered_lived_question_ids`, which keeps `lived.voice` out). Nothing reads the gist rows until build patch 2 (consumer) lands, so no prompt changes in this PR.
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md` (sections 1, 2, 2b, 2c; acceptance checks 1-5, 7, 17). Stacked on #4315 (the voice-mirror helper `rendered_lived_question_ids`, which keeps `lived.voice` out). The chat (motor) prompt does not change until build patch 2 (consumer) lands. Two curiosity prompts do change here: the self-inquiry prompt and the investigation kickoff prompt show Orion's CURRENT gists with the retire MERGE (writable runs only). That section is empty until a gist row exists, and the self-inquiry prompt leaves out the gist of the question being answered (Orion round 2).
 
 ## Outcome moved
 
@@ -163,3 +163,12 @@ python3 services/orion-hub/scripts/backfill_lived_gists.py --dry-run && python3 
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4320
+
+## Orion review round 2 (keep-up run, 2026-12-03)
+
+- Q1: the report line above was wrong; corrected. With the flag on and no gist rows yet, both sections render nothing.
+- Q2: the self-inquiry prompt no longer shows the asked question's own gist, so a new answer is not written from the last summary. No cross-generation check exists beyond that.
+- Q3: gist rows now carry `check:no` or `check:corrected`. `written_by` still names the writing hop's model.
+- Q4, Q5: answered in the reply; the planted part's pass rule is the gate before the backfill; the real-answer disagreement rate is reported, with no threshold.
+- Q6, Q7: ticketed (durable reason for `missing`; a retire of a non-current gist is dropped invisibly).
+- Q8: the backfill runs before the consumer deploys (patch 2's own order); issue #4342 corrected.

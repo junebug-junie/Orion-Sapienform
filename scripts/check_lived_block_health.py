@@ -39,7 +39,8 @@ WHERE concept_id = ANY(:ids) AND produced_by = 'curiosity_self_inquiry'
 ORDER BY concept_id, created_at DESC NULLS LAST, version DESC
 """
 TURNS_SQL = """
-SELECT COALESCE(jsonb_array_length(s.summary->'lived'->'gists'), 0) AS sent_gists, g.lb
+SELECT COALESCE(jsonb_array_length(s.summary->'lived'->'gists'), 0) AS sent_gists, g.lb,
+       EXISTS (SELECT 1 FROM harness_turn_trace h2 WHERE h2.correlation_id = s.correlation_id) AS traced
 FROM cockpit_turn_sighting s
 LEFT JOIN LATERAL (
   SELECT h.run_artifact->'lived_block' AS lb FROM harness_turn_trace h
@@ -66,10 +67,22 @@ def count_current(qids: Iterable[str], newest: dict[str, dict]) -> dict[str, Any
             "pass": current >= MIN_CURRENT}
 
 
-def tally_turns(rows: Iterable[tuple[int, Any]]) -> dict[str, Any]:
+# A turn that sent gists and has a governor run record WITHOUT ``lived_block`` is an old governor
+# image: that fails. A turn with no run record at all under its correlation id is a join gap, not
+# proof of a drop (PR #4326 Orion round 2, Q2: about 6% of Hub motor turns in 24 h had no
+# harness_turn_trace row; cause not yet known, issue #4373). It is counted and only fails above
+# this share, so a scheduled run does not cry wolf on the known gap.
+MAX_UNTRACED_SHARE = 0.15
+
+
+def tally_turns(rows: Iterable[tuple]) -> dict[str, Any]:
+    """Rows are ``(sent_gists, lived_block_or_None[, traced])``. ``traced`` (a run record exists for
+    the id) defaults to ``lb is not None`` for two-field rows."""
     out = {"turns": 0, "turns_with_gists_sent": 0, "governor_reported": 0, "block_in_prompt": 0,
-           "skew": 0, "unreported": 0}
-    for sent, lb in rows:
+           "skew": 0, "unreported": 0, "untraced": 0}
+    for row in rows:
+        sent, lb = row[0], row[1]
+        traced = bool(row[2]) if len(row) > 2 else lb is not None
         out["turns"] += 1
         if lb is not None:
             out["governor_reported"] += 1
@@ -77,8 +90,14 @@ def tally_turns(rows: Iterable[tuple[int, Any]]) -> dict[str, Any]:
             out["skew"] += int(bool(lb.get("skew")))
         if sent > 0:
             out["turns_with_gists_sent"] += 1
-            out["unreported"] += int(lb is None)
-    out["pass"] = out["skew"] == 0 and out["unreported"] == 0
+            if lb is None and traced:
+                out["unreported"] += 1  # run record exists, field missing: old governor image
+            elif lb is None:
+                out["untraced"] += 1  # no run record at all: join gap, not a proven drop
+    sent_n = out["turns_with_gists_sent"]
+    out["untraced_share"] = round(out["untraced"] / sent_n, 3) if sent_n else 0.0
+    out["pass"] = (out["skew"] == 0 and out["unreported"] == 0
+                   and out["untraced_share"] <= MAX_UNTRACED_SHARE)
     return out
 
 
@@ -98,7 +117,7 @@ def main(argv: list[str] | None = None) -> int:
         engine = create_engine(args.database_url)
         with engine.connect() as conn:
             newest = {r["concept_id"]: dict(r) for r in conn.execute(text(NEWEST_SQL), {"ids": ids}).mappings()}
-            turns = [(int(r[0] or 0), r[1]) for r in conn.execute(text(TURNS_SQL), {"hours": args.hours}).all()]
+            turns = [(int(r[0] or 0), r[1], bool(r[2])) for r in conn.execute(text(TURNS_SQL), {"hours": args.hours}).all()]
         engine.dispose()
     except Exception as exc:  # noqa: BLE001
         print(json.dumps({"error": f"database read failed: {type(exc).__name__}"}))

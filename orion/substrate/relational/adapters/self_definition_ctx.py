@@ -218,17 +218,43 @@ def lived_block_report(capsule: Any, prompt: str) -> dict[str, Any]:
         prov = getattr(capsule, "provenance", None)
         if isinstance(prov, dict) and isinstance(prov.get("lived"), dict):
             lived = prov["lived"]
-    sent_gists = len(lived.get("gists") or [])
-    sent_full = bool(lived.get("full"))
-    text = prompt or ""
-    block = LIVED_GISTS_HEADER in text
-    full = LIVED_FULL_HEADER in text or LIVED_FULL_CUT_HEADER in text
+    sent_ids = [str(q) for q in (lived.get("gists") or []) if str(q).strip()]
+    sent_gists = len(sent_ids)
+    full_meta = lived.get("full")
+    sent_full = bool(full_meta)
+    # Read only from the WHO YOU ARE line on, and match whole lines, never a substring anywhere:
+    # the header words can come back inside recalled or pasted text later in the prompt (PR #4326
+    # Orion round 2, Q3). A copy of the block placed inside WHO YOU ARE itself (for example quoted
+    # in a core page) can still not be told apart from the real one.
+    lines = (prompt or "").splitlines()
+    try:
+        start = lines.index("WHO YOU ARE")
+    except ValueError:
+        start = len(lines)
+    region = lines[start:]
+    rendered: set[str] = set()
+    block = False
+    for i, line in enumerate(region):
+        if line != LIVED_GISTS_HEADER:
+            continue
+        block = True
+        for follow in region[i + 1:]:
+            if not follow.startswith("- "):
+                break
+            slug = follow[2:].split(":", 1)[0].split(" (", 1)[0]
+            rendered.add(slug)
+        break
+    rendered_gists = sum(1 for q in sent_ids if _lived_slug(q) in rendered)
+    full_cut = any(line.startswith(f"{LIVED_FULL_CUT_HEADER} (lived / ") for line in region)
+    full = full_cut or any(line.startswith(f"{LIVED_FULL_HEADER} (lived / ") for line in region)
     return {
         "sent_gists": sent_gists,
         "capsule_gists": len(getattr(capsule, "lived_gists", None) or []) if capsule is not None else 0,
         "block_in_prompt": block,
+        "rendered_gists": rendered_gists,
         "sent_full": sent_full,
         "full_in_prompt": full,
-        "full_cut_in_prompt": LIVED_FULL_CUT_HEADER in text,
-        "skew": (sent_gists > 0 and not block) or (sent_full and not full),
+        "full_cut_in_prompt": full_cut,
+        # Fewer rendered than sent is skew too: seven sent, three shown is not healthy.
+        "skew": (rendered_gists < sent_gists) or (sent_full and not full),
     }

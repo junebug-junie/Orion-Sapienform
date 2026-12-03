@@ -13,7 +13,8 @@ from orion.memory.pages.origin import CTX_KEY_ORIGIN as CORE_PAGE_ORIGIN_CTX_KEY
 from orion.memory.pages.origin import core_page_from_payload as origin_page_from_payload
 from orion.memory.pages.lately import CTX_KEY_LATELY as CORE_PAGE_LATELY_CTX_KEY
 from orion.memory.pages.lately import core_page_from_payload as lately_page_from_payload
-from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
+from orion.curiosity.self_question_pool import is_voice_question
+from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
 
 from .pcr_chat_memory import pcr_phase01_complete, run_pcr_phase0_and_1, run_pcr_phase3
@@ -141,12 +142,102 @@ def hydrate_core_pages(ctx: Dict[str, Any]) -> None:
         ctx.pop("_context_provenance_cache", None)
 
 
+# ctx keys of the lived lane (services/orion-cortex-exec/app/chat_stance.py apply_lived_self_to_ctx;
+# ``orion_lived_full`` comes from the relevance pick, build patch 3).
+LIVED_GISTS_CTX_KEY = "orion_lived_gists"
+LIVED_TRACE_CTX_KEY = "orion_lived_trace"
+LIVED_FULL_CTX_KEY = "orion_lived_full"
+
+
+def lived_gists_for_ctx(ctx: Dict[str, Any]) -> list[LivedGistV1]:
+    """``ctx["orion_lived_gists"]`` as capsule items, in order; the voice question and blank or
+    malformed items are dropped."""
+    out: list[LivedGistV1] = []
+    raw = ctx.get(LIVED_GISTS_CTX_KEY)
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        qid = str(item.get("question_id") or "").strip()
+        gist = str(item.get("gist") or "").strip()
+        if not qid or not gist or is_voice_question(qid):
+            continue
+        written = item.get("written_at")
+        out.append(LivedGistV1(question_id=qid, gist=gist, written_at=str(written) if written else None))
+    return out
+
+
+def lived_full_for_ctx(ctx: Dict[str, Any]) -> LivedFullAnswerV1 | None:
+    """``ctx["orion_lived_full"]`` as the capsule's one full answer, or None (absent, blank,
+    malformed, or the voice question)."""
+    raw = ctx.get(LIVED_FULL_CTX_KEY)
+    if not isinstance(raw, dict):
+        return None
+    qid = str(raw.get("question_id") or "").strip()
+    if not qid or not str(raw.get("text") or "").strip() or is_voice_question(qid):
+        return None
+    try:
+        return LivedFullAnswerV1.model_validate(raw)
+    except Exception:  # noqa: BLE001 -- a malformed pick is no full answer, never a failed turn
+        logger.warning("lived_full_malformed question_id=%s", qid, exc_info=True)
+        return None
+
+
+def lived_trace_for_ctx(ctx: Dict[str, Any], full: LivedFullAnswerV1 | None) -> Dict[str, Any]:
+    """``capsule.provenance["lived"]``: what the lived lane showed this turn and why (spec section
+    7). ``lane_absent`` when identity injection never ran the lane on this ctx."""
+    raw = ctx.get(LIVED_TRACE_CTX_KEY)
+    trace: Dict[str, Any] = dict(raw) if isinstance(raw, dict) else {
+        "hydrated": 0,
+        "gists": [],
+        "gist_missing": [],
+        "gist_stale": [],
+        "gist_retired": [],
+        "reason": "lane_absent",
+    }
+    return {
+        "carrier": "capsule",
+        **trace,
+        "full": full.question_id if full is not None else None,
+        "full_cut": bool(full.full_cut) if full is not None else False,
+    }
+
+
+def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
+    """One line per turn: ``lived_answers_turn corr= hydrated= gists= gist_missing= full= score=
+    threshold= reason=``. Question ids, counts and scores only, never text."""
+    reason = str(lived.get("reason") or "")
+    log = logger.warning if reason in ("lane_absent", "read_failed") else logger.info
+
+    def _num(key: str) -> str:
+        value = lived.get(key)
+        return f"{value:.3f}" if isinstance(value, (int, float)) and not isinstance(value, bool) else "-"
+
+    log(
+        "lived_answers_turn corr=%s hydrated=%s gists=%d gist_missing=%s gist_stale=%s gist_retired=%s "
+        "full=%s full_cut=%s score=%s threshold=%s reason=%s",
+        correlation_id,
+        lived.get("hydrated", 0),
+        len(lived.get("gists") or []),
+        ",".join(lived.get("gist_missing") or []) or "-",
+        ",".join(lived.get("gist_stale") or []) or "-",
+        ",".join(lived.get("gist_retired") or []) or "-",
+        lived.get("full") or "-",
+        str(bool(lived.get("full_cut"))).lower(),
+        _num("score"),
+        _num("threshold"),
+        reason or "-",
+    )
+
+
 def build_grounding_capsule(
     ctx: Dict[str, Any], *, pcr_ran: bool, core_pages_enabled: bool = False
 ) -> GroundingCapsuleV1:
-    """Assemble the capsule from identity summaries + PCR digests already in ctx."""
+    """Assemble the capsule from identity summaries + PCR digests + lived gists already in ctx."""
+    lived_full = lived_full_for_ctx(ctx)
     return GroundingCapsuleV1(
         core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled),
+        lived_gists=lived_gists_for_ctx(ctx),
+        lived_full=lived_full,
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
         relationship_summary=_str_list(ctx.get("juniper_relationship_summary")),
         response_policy_summary=_str_list(ctx.get("response_policy_summary")),
@@ -156,6 +247,7 @@ def build_grounding_capsule(
         provenance={
             "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
             "pcr_ran": bool(pcr_ran),
+            "lived": lived_trace_for_ctx(ctx, lived_full),
         },
         context_provenance=context_provenance_for_ctx(ctx),
     )
@@ -228,4 +320,5 @@ async def assemble_stance_grounding(
         len(capsule.memory_digest or ""),
         ",".join(f"{p.concept_id}@v{p.version}" for p in capsule.core_pages) or "-",
     )
+    log_lived_answers_turn(correlation_id, capsule.provenance.get("lived") or {})
     return capsule

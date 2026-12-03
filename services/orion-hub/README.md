@@ -1623,8 +1623,10 @@ self-priors (`line = "self"`), and writes either a `:SelfDefinition` (anatomy)
 or a `:LivedAnswer` (lived) to their own graph. Hub mirrors evidenced rows into
 `self_concept_history` — `self:definition` or `self:lived:<question_id>`,
 `produced_by="curiosity_self_inquiry"`. Chat reads both through the shared
-identity inject: lived lines (`In my own words (lived / …):`) prepend the
-anatomy definition line ("In my own words, ...") and the operator-authored card.
+identity inject: the anatomy definition line ("In my own words, ...") leads the
+identity list, and the pinned lived answers reach WHO YOU ARE as Orion's own
+short versions (gists) through the grounding capsule's `lived_gists` field. Each
+motor_boot cockpit hop records which ones in `summary["lived"]`.
 
 **Answers are kept whole; the 1200-character budget is a reading budget.**
 The prompt tells Orion the budget (`SELF_DEFINITION_TEXT_CAP`,

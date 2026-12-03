@@ -15,6 +15,13 @@ right kind of each number, so the agent sends one short line that labels them.
 It never blocks twice in a row (stop_hook_active), and any error means no
 output and exit 0.
 
+It checks only what a person reads live, so it does nothing in headless runs
+(claude -p and the Agent SDK set CLAUDE_CODE_ENTRYPOINT to "sdk-..."). Those
+turns' output can be machine-parsed (Orion's round-up answers), and a forced
+extra line would break the parse. A number whose kind cannot be looked up
+(gh down, refused, or past the lookup cap) is skipped, not flagged: the hook
+asks only for fixes it can name.
+
 Not checked: code (fenced blocks and inline backticks), numbers under 1000
 ("#333" is a colour, "#1" a rank), and other repos' refs ("owner/repo#12").
 
@@ -23,6 +30,7 @@ Env:
   ORION_GH_REF_CACHE    cache file (default ~/.cache/orion/github_ref_kinds.json)
   ORION_GH_REF_OFFLINE  "1" = never call gh or git; use the cache only (tests)
   ORION_GH_REF_REPO     owner/repo, overrides the git remote (tests)
+  CLAUDE_CODE_ENTRYPOINT  set by Claude Code: "cli" interactive, "sdk-cli" for claude -p
 """
 from __future__ import annotations
 
@@ -156,9 +164,11 @@ def lookup_many(repo: str | None, numbers: list[str]) -> dict[str, tuple[str, st
     return {n: r for n, r in zip(numbers, results) if r}
 
 
-def describe(n: str, kind: str | None, state: str | None) -> str:
-    if kind is None:
-        return f"#{n} (kind unknown: check with gh)"
+def headless() -> bool:
+    return os.environ.get("CLAUDE_CODE_ENTRYPOINT", "").startswith("sdk")
+
+
+def describe(n: str, kind: str, state: str | None) -> str:
     word = "PR" if kind == "pr" else "issue"
     return f"{word} #{n}" + (f" ({state})" if state else "")
 
@@ -181,7 +191,9 @@ def problems(text: str) -> list[str]:
     seen: set[str] = set()
     for n, label in refs:
         kind = cache.get(key(n))
-        if n not in seen and (label is None or (kind and label != kind)):
+        if kind is None:  # unknown: cannot name the fix, so do not ask for one
+            continue
+        if n not in seen and (label is None or label != kind):
             seen.add(n)
             flagged.append((n, label))
     if not flagged:
@@ -189,7 +201,7 @@ def problems(text: str) -> list[str]:
     found.update(lookup_many(repo, [n for n, _ in flagged if n not in found]))  # state for the message
     out: list[str] = []
     for n, label in flagged:
-        kind = cache.get(key(n))
+        kind = cache[key(n)]
         state = found[n][1] if n in found else None
         if label is None:
             out.append(f"bare #{n} -> write {describe(n, kind, state)}")
@@ -204,7 +216,7 @@ def main() -> int:
         payload = json.loads(sys.stdin.read() or "{}")
     except Exception:
         return 0
-    if not isinstance(payload, dict) or payload.get("stop_hook_active"):
+    if headless() or not isinstance(payload, dict) or payload.get("stop_hook_active"):
         return 0
     text = payload.get("last_assistant_message")
     if not isinstance(text, str) or "#" not in text:

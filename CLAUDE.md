@@ -14,7 +14,7 @@ Juniper has said twice that dense technical answers lose her. This is the defaul
 
 **Use ordinary words.** Assume she is smart and does not know the jargon. Define a necessary technical term in plain words the first time it appears. Say what a thing does first. Put the identifier, file path, or line number after it, never first.
 
-**Name the kind of every GitHub number.** Write `PR #4192` or `issue #4193`, never a bare `#4192`. PRs and issues share one number series, and Juniper can't tell them apart. A Stop hook, `scripts/hooks/stop_label_github_refs.py`, checks each reply against GitHub and asks for a one-line fix when a number has no kind word or the wrong one.
+**Name the kind of every GitHub number in prose a person reads.** Write `PR #4192` or `issue #4193`, never a bare `#4192`: in replies, PR reports, issue text and PR comments. PRs and issues share one number series, and Juniper can't tell them apart. Keep GitHub's own syntax where GitHub parses it: `Fixes #4193` in a PR body or commit message stays as it is. A Stop hook, `scripts/hooks/stop_label_github_refs.py`, checks the final reply of interactive coding sessions only. It skips headless runs (`claude -p`) and Orion's harness turns, which load no project hooks.
 
 **Explain mechanisms in causal order.** What happens first, what happens next, why. Use a concrete example or a physical analogy when the idea is abstract. Explain a number by what changes when it moves.
 

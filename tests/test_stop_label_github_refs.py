@@ -12,14 +12,15 @@ REPO = "o/r"
 KINDS = {f"{REPO}#{n}": k for n, k in {"4192": "pr", "4194": "pr", "4196": "pr", "4193": "issue", "4306": "issue"}.items()}
 
 
-def run(tmp_path: Path, payload, kinds=KINDS):
+def run(tmp_path: Path, payload, kinds=KINDS, entrypoint="cli"):
     cache = tmp_path / "kinds.json"
     cache.write_text(json.dumps(kinds))
     proc = subprocess.run(
         [sys.executable, str(HOOK)],
         input=payload if isinstance(payload, str) else json.dumps(payload),
         capture_output=True, text=True, timeout=20,
-        env={"PATH": "/usr/bin:/bin", "ORION_GH_REF_CACHE": str(cache), "ORION_GH_REF_OFFLINE": "1", "ORION_GH_REF_REPO": REPO},
+        env={"PATH": "/usr/bin:/bin", "ORION_GH_REF_CACHE": str(cache), "ORION_GH_REF_OFFLINE": "1", "ORION_GH_REF_REPO": REPO,
+             "CLAUDE_CODE_ENTRYPOINT": entrypoint},
     )
     assert proc.returncode == 0, proc.stderr
     return json.loads(proc.stdout) if proc.stdout.strip() else None
@@ -58,9 +59,17 @@ def test_zero_width_space_ref_still_counts(tmp_path):
     assert "issue #4193" in out["reason"]
 
 
-def test_unknown_number_is_flagged_as_unknown(tmp_path):
-    out = run(tmp_path, msg("see #9999"), kinds={})
-    assert "#9999 (kind unknown" in out["reason"]
+def test_unknown_number_is_skipped_not_flagged(tmp_path):
+    # gh down, refused, or past the lookup cap: the hook cannot name the fix, so it asks for none.
+    assert run(tmp_path, msg("see #9999"), kinds={}) is None
+    out = run(tmp_path, msg("see #9999 and #4193"))
+    assert "issue #4193" in out["reason"] and "9999" not in out["reason"]
+
+
+def test_headless_runs_are_never_blocked(tmp_path):
+    # claude -p (round-up turns, keep-up runs): output may be machine-parsed.
+    assert run(tmp_path, msg("#4193 is open"), entrypoint="sdk-cli") is None
+    assert run(tmp_path, msg("#4193 is open"), entrypoint="sdk-ts") is None
 
 
 def test_code_blocks_ranks_colors_and_other_repos_are_ignored(tmp_path):
@@ -111,5 +120,4 @@ def test_inline_code_and_unclosed_fence_are_ignored(tmp_path):
 
 
 def test_cache_is_keyed_by_repo(tmp_path):
-    out = run(tmp_path, msg("#4193 open"), kinds={"other/repo#4193": "pr"})
-    assert "#4193 (kind unknown" in out["reason"]
+    assert run(tmp_path, msg("#4193 open"), kinds={"other/repo#4193": "pr"}) is None

@@ -52,7 +52,7 @@ Project Stop hooks (`.claude/settings.json`) were the agent-board reminder and t
 
 ```text
 orion_dev/bin/pytest -q tests/test_stop_label_github_refs.py tests/test_agent_contract_docs.py
-19 passed
+20 passed
 ```
 
 Live run against GitHub, from the worktree:
@@ -99,6 +99,13 @@ A code-review subagent found five bugs in the first version.
   - Fix: "/" is a list link.
   - Evidence: `test_slash_list_carries_the_kind_and_catches_a_wrong_one`.
 
+## Orion's first review
+
+- Scope (Q1, Q4): the rule now says it covers prose a person reads. `Fixes #N` stays plain where GitHub parses it. The hook covers interactive coding sessions only. Orion's harness turns load no project hooks or CLAUDE.md. Whether Orion's own answers should follow the rule is Juniper's call, issue #4332.
+- Failed lookups (Q2): a number the hook cannot look up is now skipped, not flagged. So gh down, a refused call, or more than 12 new numbers never asks for a fix the agent cannot name. Test: `test_unknown_number_is_skipped_not_flagged`.
+- Cache (Q3): only the kind is cached, and a kind never changes, so nothing needs invalidating. The state ("open", "merged") is fetched fresh for each flagged number and never cached. A worktree shares the main checkout's origin. A fork's checkout caches under the fork's own `owner/repo` key, so it cannot poison the upstream entries.
+- Machine-parsed turns (Q5): the hook now does nothing when `CLAUDE_CODE_ENTRYPOINT` starts with "sdk". That is how Claude Code marks `claude -p` and Agent SDK runs: a live `claude -p` printed `sdk-cli`, and this interactive session prints `cli`. So a round-up turn never gets the extra line, even if someone sets `HARNESS_FCC_SETTING_SOURCES` empty. Test: `test_headless_runs_are_never_blocked`.
+
 ## Restart required
 
 ```text
@@ -112,11 +119,11 @@ No restart required. Sessions in the primary checkout pick up the hook after thi
   - Mitigation: the rule in CLAUDE.md asks for the kind word right before the number, which avoids all of them.
 - Severity: low
   - Concern: each unknown number costs one gh call, at most 4 s each, run in parallel.
-  - Mitigation: kinds are cached for good, so each number costs a call only once per host. When gh is down, the hook blocks with "kind unknown" for a bare number, which is still a bare number.
+  - Mitigation: kinds are cached for good, so each number costs a call only once per host. When gh is down, the hook skips numbers it cannot look up (see Orion's review below).
 - Severity: low
   - Concern: it checks only the final reply of a turn, not text written earlier in the turn or text posted to GitHub.
   - Mitigation: the CLAUDE.md rule covers all writing to Juniper. The final reply is where she reads.
-- Issues opened: none. Issues closed: none.
+- Issues opened: issue #4332 (Orion's round-up answers use bare numbers; needs Juniper). Issues closed: none.
 
 ## PR link
 

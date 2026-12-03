@@ -36,8 +36,8 @@ IMPERATIVE_RE = re.compile(
 )
 
 
-def _readout(choices=None):
-    rows = [ReplyRow(f"c{i}", LONG_CONTRAST if i % 3 else LONG_PLAIN, "flash") for i in range(9)]
+def _readout(choices=None, n=45):
+    rows = [ReplyRow(f"c{i}", LONG_CONTRAST if i % 3 else LONG_PLAIN, "flash") for i in range(n)]
     rows.append(ReplyRow("q", LONG_CONTRAST, "qwen"))
     return build_readout(rows, shown_habits=["contrast_not"], choices=choices or {})
 
@@ -64,7 +64,7 @@ def _prompt(readout, previous=None):
 
 def test_readout_states_rate_with_n_and_no_reply_text() -> None:
     text = "\n".join(_voice_readout_section(_readout()))
-    assert 'with ", not X" in 6 of 9 replies (67%)' in text
+    assert 'with ", not X" in 30 of 45 replies (67%)' in text
     assert "served by flash" in text and "1 on other models" in text
     assert "choice, not a rule" not in text and "cache was cold" not in text
 
@@ -184,3 +184,26 @@ def test_first_write_carries_the_habit_line_too() -> None:
     prompt = _prompt(_readout())
     first_call = prompt.split("YOUR FIRST TOOL CALL", 1)[1].split("  2. Look", 1)[0]
     assert 'a.habit_contrast_not = "<keep|ease|stop|no_choice>"' in first_call
+
+
+def test_under_40_replies_prints_the_count_and_no_percent() -> None:
+    """Orion's review of #4325, Q9."""
+    text = "\n".join(_voice_readout_section(_readout(n=9)))
+    assert "6 of 9 replies (too few for a rate; a rate needs 40)" in text and "%" not in text
+
+
+def test_previous_models_rate_is_shown_beside_the_current_one() -> None:
+    rows = [ReplyRow(f"n{i}", LONG_PLAIN, "new") for i in range(41)]
+    rows += [ReplyRow(f"o{i}", LONG_CONTRAST, "old") for i in range(40)]
+    text = "\n".join(_voice_readout_section(build_readout(rows, shown_habits=["contrast_not"], choices={})))
+    assert 'with ", not X" in 0 of 41 replies (0%)' in text
+    assert "On the model before (old): 40 of 40 replies (100%)." in text
+
+
+def test_readout_names_its_population_and_says_choices_are_a_record_not_a_promise() -> None:
+    """Orion's review of #4325, Q7 and Q11."""
+    text = " ".join(_voice_readout_section(_readout()))
+    assert "replies to Juniper's messages in Hub chat" in text
+    assert "Messages you started (outreach, game commentary, room turns) are not counted" in text
+    assert "a record of what you chose, not a promise" in text
+    assert "only your note's words are read back to you" in text

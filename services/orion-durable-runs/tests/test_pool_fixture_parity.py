@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import importlib
+import sys
 from datetime import datetime, timezone
 from typing import Any
 
@@ -63,6 +64,9 @@ def gateway_call_sites(monkeypatch) -> dict[str, dict[str, Any]]:
     the real client and codec, with no stand-in in between."""
     _package(monkeypatch, "parity_gateway", ROOT / "services/orion-llm-gateway/app")
     placement = importlib.import_module("parity_gateway.pool_placement")
+    for name in [m for m in sys.modules if m.startswith("parity_gateway.")]:
+        module = sys.modules.pop(name)
+        monkeypatch.setitem(sys.modules, name, module)   # recorded as new, so teardown removes it again
     monkeypatch.setattr(placement.settings, "gpu_pool_config_path", str(DEFAULT_PATH))
     placement.reset_pool_config_cache()
     seen: list[dict[str, Any]] = []
@@ -81,8 +85,10 @@ def gateway_call_sites(monkeypatch) -> dict[str, dict[str, Any]]:
     async def call(route: str, hold: GpuLeaseRefV1 | None) -> dict[str, Any]:
         lease = placement.PoolLease(route=route, spec=routes[route], holder="cortex-exec", turn_correlation_id="c-1",
                                     min_ctx_tokens=8192, deadline_sec=30.0, hold=hold)
+        before = len(seen)
         with pytest.raises(LeaseUnavailable):
             await lease.acquire()
+        assert len(seen) == before + 1, f"PoolLease.acquire({route!r}) never reached gpu_lease"
         return seen[-1]
 
     async def both():
@@ -152,5 +158,9 @@ def test_the_fixture_pool_runs_on_the_production_routes_table():
     # PR #4355, Orion round 2, Q1: the in-process pool loads config/gpu_pool.yaml itself, so a judge route
     # missing there (or mapped to another class) fails the gpu2 acceptance cases instead of passing quietly.
     assert DEFAULT_PATH == ROOT / "config" / "gpu_pool.yaml"
-    assert CFG.digest == load_pool_config().digest
+    # The digest is taken at load time, so it also pins that cold() and nothing else touched the file's
+    # content; the routes compare pins that nobody edited the loaded routes table afterwards (code review).
+    production = load_pool_config()
+    assert CFG.digest == production.digest
+    assert dict(CFG.routes) == dict(production.routes)
     assert CFG.routes["judge"].work_class == "judge"

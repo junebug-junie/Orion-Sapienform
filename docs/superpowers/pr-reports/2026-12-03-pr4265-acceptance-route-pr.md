@@ -57,6 +57,15 @@ services/orion-durable-runs tests (whole folder, throwaway postgres:16)         
   mutation: fixture strips route                                                         2 failed (gpu2 cases)
 orion/gpu_pool/tests                                                                     785 passed
 services/orion-llm-gateway tests                                                         683 passed
+
+Round 2 (Orion's review), after merging origin/main 0cdfea731:
+services/orion-durable-runs tests/test_durable_acceptance.py (throwaway postgres:16)      6 passed
+  mutation: TURN_CAP_EXEMPT_CLASSES emptied                                               4 failed (gpu2 + wrong-route)
+  mutation: judge dropped from the fixture pool's routes                                  2 failed (gpu2 cases)
+  mutation: pool trusts any route of a judge call (class check removed)                   2 failed (wrong-route cases)
+services/orion-durable-runs tests (whole folder, throwaway postgres:16)                   1389 passed, 3 skipped
+orion/gpu_pool/tests                                                                     785 passed
+services/orion-llm-gateway tests                                                         683 passed
 ```
 
 ## Evals run
@@ -96,6 +105,31 @@ None: `gpu_lease`'s wire payload is unchanged (refactor only); no deploy needed.
   - Fix: `LeaseUnavailable`.
   - Evidence: client tests pass.
 
+- Finding (Orion round 2, Q1): no acceptance case covered a route that arrives but names the wrong class.
+  - Fix: new placement `gpu2-wrong-route`: the judge names route `agent`. The pool records `cap_exempt_refused=agent`, keeps the judge at `background`, never grants it, and finalize falls back to its degraded reflection (no judge model call, repair text). The fixture pool loads `config/gpu_pool.yaml` itself; a test pins its digest and routes to the production file.
+  - Evidence: 6 acceptance cases pass; dropping `judge` from the fixture pool's routes fails both gpu2 cases.
+- Finding (Orion round 2, Q2): only the "route stripped" mutation had been run.
+  - Fix: ran "exemption disabled" (`TURN_CAP_EXEMPT_CLASSES` emptied). The gpu2 case also asserts the pool's own mark (`cap_exempt_route=judge` on the admitted event).
+  - Evidence: 4 cases fail under that mutation (gpu2 and wrong-route); a third mutation (pool trusts any route) fails the 2 wrong-route cases.
+- Finding (Orion round 2, Q3): parity cases were per argument, not per production call.
+  - Fix: the gateway cases are captured from the real `PoolLease.acquire` (plain acquire on route judge; attach under a hold). The gateway has no hold acquire; a run's hold goes through `acquire_hold` to the real pool with no stand-in. Two other `gpu_lease` shapes stay so every builder argument is pinned.
+  - Evidence: `test_pool_fixture_parity.py` 5 passed.
+- Finding (Orion round 2, Q4): the attach test read only the first payload.
+  - Fix: asserts exactly one payload (`attach`) and that none carries `route`.
+  - Evidence: client tests 7 passed.
+- Finding (Orion round 2, Q5): the route is persisted only when the judge exemption fires or is refused.
+  - Fix: not in this PR (pool runtime change plus deploy). Issue #4392 opened. Note added to issue #4294: its checks 2-2c read `gpu_pool_events` (about 30 days), only 2d reads logs.
+  - Evidence: live, 9 of 9 judge admitted events since the 03:20Z deploy carry `cap_exempt_route=judge`, 0 refused.
+- Finding (code review, minor): the config pin test compared only the digest, which cannot see an edit to the loaded routes.
+  - Fix: also compares the routes table.
+  - Evidence: parity tests pass.
+- Finding (code review, minor): the call-site capture could reuse the previous call's kwargs if `PoolLease.acquire` failed early.
+  - Fix: asserts each call added exactly one capture.
+  - Evidence: parity tests pass.
+- Finding (code review, nit): the gateway modules imported under `parity_gateway` stayed in `sys.modules`.
+  - Fix: registered with monkeypatch so teardown removes them.
+  - Evidence: none left after the session (checked with a session-finish hook).
+
 ## Restart required
 
 ```text
@@ -108,7 +142,7 @@ No restart required.
 - Concern: main's durable-runs CI stays red until this merges.
 - Mitigation: test-only change; merge it first.
 
-- Issues: closes issue #4357 (durable-runs CI red on main). Opened issue #4363 (session-threads CI red on main: the gh shim installer test assumes it never runs on main; not touched here).
+- Issues: closes issue #4357 (durable-runs CI red on main). Opened issue #4392 (route persisted only for the judge exemption). Opened issue #4363 (session-threads CI red on main: the gh shim installer test assumes it never runs on main; not touched here).
 
 ## PR link
 

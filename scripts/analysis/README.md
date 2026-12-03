@@ -182,3 +182,20 @@ verifies the session is read-only via `SHOW default_transaction_read_only` and
 **refuses to run if it is not `on`**. Drive-audit reads use a SPARQL `SELECT`
 only (no `UPDATE`). No runtime service, schema, channel, env, or substrate row is
 modified.
+
+## Read-only database access (`ORION_READONLY_PG_DSN`)
+
+`check_voice_habit_labels.py`, `measure_tone_dial_baseline.py`, and `measure_voice_mirror.py` read
+Postgres only as the `orion_readonly` role. They take the DSN from `ORION_READONLY_PG_DSN`, or from
+the repo-root `.env` (registered in the root `.env_example`), and refuse when it is unset. There is
+no superuser fallback. From the host the database is `localhost:55432`.
+
+## Voice habit label check (`check_voice_habit_labels.py`)
+
+One labeling round, in order: `sample` -> `show` (the blind labeler only) -> `freeze` ->
+`attest-labeler --transcript <labeler JSONL>` -> `spot-check <hash> --habit NAME` (Juniper, once per
+habit: `--agree-all`, `--disagree 3,7`, or `--reject-definition --reason "..."`) -> `check
+--write-quality orion/personality/voice_habits_quality.json`. A habit clears for Orion only with a
+passing record, a blind attestation, and Juniper's own verdict on that habit. The attestation is a
+best-effort record of the labeler's tool calls, not proof; context injected at session start is not
+covered.

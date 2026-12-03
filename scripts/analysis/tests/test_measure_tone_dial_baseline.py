@@ -170,3 +170,78 @@ def test_build_report_carries_weekly_trend_into_summary():
     assert r["contrast_not_by_week"]["chat_replies"][0]["share_with_contrast_not"] == 1.0
     assert "contrast_not_by_week:chat_replies" in render_summary(r)
     assert "contrast=100.0%" in render_summary(r)
+
+
+def test_voice_habits_by_week_filters_dedupes_and_splits_by_model():
+    from measure_tone_dial_baseline import voice_habits_by_week
+
+    long_contrast = "That is a choice, not a rule. " * 10  # > 200 chars
+    long_plain = "The cache was cold after the restart today. " * 6
+    rows = [
+        # same turn twice (two log rows, newest first as SQL_HISTORY orders): the newest counts
+        {"correlation_id": "a", "source": "hub_orion", "response": long_contrast,
+         "created_at": "2026-11-03T10:00:01", "served_model": "flash"},
+        {"correlation_id": "a", "source": "hub_orion", "response": long_plain,
+         "created_at": "2026-11-03T10:00:00", "served_model": "flash"},
+        {"correlation_id": "b", "source": "hub_orion", "response": long_plain,
+         "created_at": "2026-11-04T10:00:00", "served_model": "qwen"},
+        # not Orion's Hub reply, and too short: left out
+        {"correlation_id": "c", "source": "retro_guest", "response": long_contrast,
+         "created_at": "2026-11-04T10:00:00", "served_model": "flash"},
+        {"correlation_id": "d", "source": "hub_orion", "response": "Short, not long.",
+         "created_at": "2026-11-04T10:00:00", "served_model": "flash"},
+        {"correlation_id": "e", "source": "hub_orion", "response": long_plain,
+         "created_at": "2026-11-05T10:00:00", "served_model": None},
+    ]
+    rows.append({"correlation_id": "f", "source": "hub_orion", "response": long_contrast,
+                 "created_at": "2026-11-05T10:00:00", "served_model": "<synthetic>"})
+    weekly = voice_habits_by_week(rows)
+    # all = real models only: a (flash) and b (qwen); e (no model) and f (synthetic) are reported apart
+    assert [r["n"] for r in weekly["all"]] == [2]
+    assert weekly["all"][0]["counts"] == {"contrast_not": 1}
+    assert weekly["model:flash"][0]["n"] == 1 and weekly["model:flash"][0]["counts"] == {"contrast_not": 1}
+    assert weekly["model:qwen"][0]["n"] == 1
+    assert weekly["model:(no finalize sighting)"][0]["n"] == 1
+    assert weekly["model:<synthetic>"][0]["n"] == 1
+    assert list(weekly)[0] == "all"
+
+
+def test_build_report_voice_habits_flag_adds_section():
+    rows = [{"correlation_id": "a", "source": "hub_orion", "prompt": "hi", "served_model": "flash",
+             "response": "That is a choice, not a rule. " * 10, "created_at": "2026-11-03T10:00:00"}]
+    plain = build_report(rows, [], window_days=7)
+    assert "voice_habits_by_week" not in plain
+    with_voice = build_report(rows, [], window_days=7, voice_habits=True)
+    assert with_voice["voice_habits_by_week"]["all"][0]["n"] == 1
+    assert "voice_habits_by_week:all" in render_summary(with_voice)
+
+
+def test_sql_history_checks_stage_before_reading_raw():
+    """raw holds whole motor prompts; reading it for every stage row timed the query out."""
+    from measure_tone_dial_baseline import SQL_HISTORY
+
+    assert "CASE WHEN s.stage = 'finalize' THEN s.raw->>'fcc_served_model' IS NOT NULL ELSE false END" in SQL_HISTORY
+    assert "h.source" in SQL_HISTORY
+    assert "ORDER BY h.created_at DESC" in SQL_HISTORY
+
+
+def test_feedback_join_uses_the_newest_copy_whatever_the_input_order():
+    """Orion, #4319 round 2, Q8: the fold sorts by created_at itself, so a repeated
+    correlation_id joins its newest copy even when rows arrive oldest first."""
+    from datetime import datetime, timedelta, timezone
+
+    from orion.personality.tone_dials import measure_tone_dials
+
+    now = datetime.now(timezone.utc)
+    old_text = "Short old reply here."
+    new_text = "A newer and much longer reply, with several more words in it than the old one had."
+    rows = [
+        {"correlation_id": "dup", "prompt": "q", "response": old_text, "created_at": now - timedelta(days=2)},
+        {"correlation_id": "dup", "prompt": "q", "response": new_text,
+         "created_at": (now - timedelta(days=1)).replace(tzinfo=None)},  # naive, as chat_history_log
+    ]
+    feedback = [{"target_correlation_id": "dup", "feedback_value": "up", "categories": ["good_tone"]}]
+    expected = measure_tone_dials(new_text).as_dict()
+    for history in (rows, list(reversed(rows))):
+        sep = build_report(history, feedback, window_days=7)["separation"]["good_tone_vs_bad_tone"]["dials"]
+        assert {k: v["good_median"] for k, v in sep.items()} == expected

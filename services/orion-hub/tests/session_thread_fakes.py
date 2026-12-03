@@ -307,7 +307,9 @@ class FakeDurable:
         elif isinstance(reply, dict):
             self.runs[req.run_id] = reply
         else:
-            self.runs[req.run_id] = {"status": "completed", "harness_steps": {"turn": {"text": reply}}}
+            # The step record carries the turn's own id, as durable-runs' harness_step does.
+            self.runs[req.run_id] = {"status": "completed", "harness_steps": {"turn": {
+                "text": reply, "turn_correlation_id": f"turn-{req.run_id}"}}}
         return 202, "{}"
 
     async def cancel(self, run_id):

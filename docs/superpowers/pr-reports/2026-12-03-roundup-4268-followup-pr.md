@@ -7,7 +7,7 @@
 - Each `durable_run_sweep_window` line also logs the pool's free connections at the sweep's start, and how much queueing happened between the last sweep and this one (Q4).
 - Issue #4269's live check gets absolute UTC times, a Hub-restart rule, a curl-free health recipe, and a journald retention warning (Q1-Q3, issue comments).
 - Issue #4296 now lists only the escaped / quoted / variable gh forms; `bash -c` and `eval` are covered on main. New issue #4362: no alarm watches the checkpoint pool (Q6).
-- Orion's first review of this PR (r1): a read-only round-up turn now refuses common shell writes to protected paths (the gh shim, system and PATH directories, /app where this hook lives, .git and shell dotfiles, devices like /dev/tcp, and paths built at run time). Reader flags on the fast path are now an allowlist per reader. The shim mount is tested to stay read-only. Commits e5c8735d0 and the r1 review commit.
+- Orion's first review of this PR (r1): a read-only round-up turn now refuses common shell writes to protected paths (the gh shim, system and PATH directories, /app where this hook lives, .git and shell dotfiles, devices like /dev/tcp, and paths built at run time). Reader flags on the fast path are now an allowlist per reader. The shim mount is tested to stay read-only. Commits e5c8735d0 and 0e839f9b6.
 
 ## Outcome moved
 
@@ -82,7 +82,7 @@ Not run. Log-only and hook-only change; durable-runs and Hub pick it up on their
   - Fix: default-deny: each reader has a flag allowlist; any other flag leaves the fast path. Commit e5c8735d0.
   - Evidence: `test_reader_flags_are_default_deny`, `test_reader_flags_on_the_allowlist_keep_the_fast_path`.
 - Finding (code review of r1): the write rule missed quoted command names (`t''ee`), prefixes (`sudo`, `env`, `timeout 5`, `X=1`, `if ...; then`, `{ ...; }`, `xargs`), `sh -c` / `eval` strings, `-t` glued and cluster forms, `//`, `/./` and `..` paths, `cd` before a relative write, globs and braces, and curl -o / wget -O / sort -o / tar -C / git -C. It falsely refused `sed -i 's/a$/b/' notes.md` and `rm -rf .pytest_cache`.
-  - Fix: always tokenize; skip prefix words; check nested shell strings; read every `-t` form; normalize paths; treat a relative target after cd as unknown; refuse glob characters; skip the sed/perl script; protect a named set of dot paths. Commit (r1 review, see branch log).
+  - Fix: always tokenize; skip prefix words; check nested shell strings; read every `-t` form; normalize paths; treat a relative target after cd as unknown; refuse glob characters; skip the sed/perl script; protect a named set of dot paths. Commit 0e839f9b6.
   - Evidence: `test_protected_write_rule_sees_through_common_shell_forms`, `test_protected_write_rule_allows_ordinary_workspace_writes`.
 - Not fixed, ticketed: the rule reads only command text, so a write from inside a program (python `open()`), through a symlink, or by `find -exec` is not seen. The turn runs as root and /app is writable. Issue #4374 (make the container the wall).
 - Finding: a rebuilt pool restarts its counters, so a between-sweep gap could go negative.

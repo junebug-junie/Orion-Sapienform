@@ -144,6 +144,9 @@ MERGE (a:LivedAnswer {run_id: "<run>", question_id: "lived.voice"}) SET
   - **The real-path test cannot pass by accident.** It runs on the path #4138 adds (`ensure_chat_stance_pipeline_ctx` -> `build_grounding_capsule` -> `_format_grounding_self_block`) with a `lived.voice` row and two other lived rows. It asserts the voice header appears exactly once, no "(lived / voice)" line appears, and the two other lived lines DO appear. Without #4138 that last assertion fails, loudly: no skip marker, no conditional. So Patch 3 cannot merge before #4138, and its PR says so.
 - **Size.** The run prompt tells Orion to write about 400 characters. The render cuts at 500 characters on a sentence boundary with `fit_to_budget`, as the self-definition is cut (`_SELF_DEFINITION_CHAT_CAP`, chat_stance.py:824).
 - If Orion writes no new note for 30 days, it drops out of the prompt. A stale note does not keep steering.
+- **No row, or a row older than 30 days, renders nothing.** No header prints without a note behind it. `orion_voice_note` is empty, `core_pages_for_ctx` adds no page, and the `motor_boot` trace records `voice_note=absent` or `voice_note=stale` (with the row's age), so a missing note is visible, never silent. Patch 3 tests both cases: no row, and a 31-day-old row. Each asserts no "How I choose to sound" header and the trace value.
+- **Evals see the note the way chat does.** The self-sense eval (`services/orion-hub/evals/run_self_sense_eval.py`) and model replay build their envelope from the same lived set as chat, so they also leave `lived.voice` out of the lived lane. Patch 3 adds the voice note to the eval envelope through the same `core_pages_for_ctx` path, and a test asserts the eval envelope and the chat capsule carry the same voice page for the same rows.
+- **Live proof of the render.** After Patch 3 deploys `orion-cortex-exec`: the newest `cockpit_turn_sighting` row with `stage = 'motor_boot'` has, inside WHO YOU ARE in `raw->>'prompt'`, exactly one line starting "How I choose to sound, in my own words (voice note v", right after the page:origin line, and no "(lived / voice" line. Before that, `ctx["orion_voice_note"]` is set in the chat container's stance step, and its log line names the version.
 
 ### 4. Measurement: did the choice move the replies?
 
@@ -285,7 +288,15 @@ If a later patch moves the readout into its own scheduled job, that job is a new
 
 ## Recommended next patch
 
-Patch 1, measurement only, no prompt change: `orion/personality/voice_habits.py` with tests, the `--voice-habits` section in the baseline script, and the 60-reply labeled precision and recall check (labels by Juniper or a blind second session). The two word sets are built only if Juniper says yes to missing question 2. Orion sees nothing yet. Patch 2 is the readout section and the seed question. Patch 3 is the voice-note lane, the render in `prefix.py`, the `lived.voice` exclusion, and `measure_voice_mirror.py`. Patch 3 goes after PR #4138, so its never-twice test runs on the fixed path.
+Patch 1, measurement only, no prompt change: `orion/personality/voice_habits.py` with tests, the `--voice-habits` section in the baseline script, and the 60-reply labeled precision and recall check (labels by Juniper or a blind second session). The two word sets are built only if Juniper says yes to missing question 2. Orion sees nothing yet. Patch 0 (PR #4315) is the shared helper that keeps `lived.voice` out of the shared lived lane. Patch 2 is the readout section. Patch 3 is the seed question, the voice-note lane, the render in `prefix.py`, the eval-envelope update, and `measure_voice_mirror.py`. The seed waits for Patch 3 so the question is never asked while its answer can reach no prompt; `test_voice_not_seeded_before_its_renderer` fails CI if the seed lands first, and Patch 3 deletes that test in the same change that adds the real-path render test. Patch 3 goes after PR #4138, so its never-twice test runs on the fixed path.
+
+## Changes in rev 5 (Orion's review of PR #4315)
+
+- The `lived.voice` seed moves from Patch 2 into Patch 3, so the question is never asked before its answer can render. A CI test fails if it is seeded early.
+- No row or a stale row renders no header, and the trace says `absent` or `stale`. Patch 3 tests both.
+- Patch 3 adds the voice note to the eval envelope through the core-page path, with a test that eval and chat carry the same page.
+- The live proof of the render is named: which table, which stage, which line.
+- A CI test fails when new code filters seed questions by pinned and lived by hand instead of calling the helper.
 
 ## Changes in rev 4 (Orion's third review)
 

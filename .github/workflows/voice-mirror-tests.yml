@@ -32,6 +32,9 @@ on:
       - "services/orion-hub/scripts/curiosity_investigation.py"
       - "services/orion-hub/tests/test_voice_mirror_readout.py"
       - "services/orion-hub/evals/run_voice_readout_eval.py"
+      - "scripts/analysis/freeze_voice_baseline.py"
+      - "scripts/analysis/tests/test_freeze_voice_baseline.py"
+      - "orion/personality/voice_baseline_frozen.json"
       - ".github/workflows/voice-mirror-tests.yml"
   workflow_dispatch:
 
@@ -56,7 +59,8 @@ jobs:
           python -m pytest -q -p no:cacheprovider orion/personality/tests/test_voice_habits.py \
             orion/personality/tests/test_voice_mirror.py \
             orion/curiosity/tests/test_lived_voice_exclusion.py \
-            orion/curiosity/tests/test_voice_readout_prompt.py
+            orion/curiosity/tests/test_voice_readout_prompt.py \
+            scripts/analysis/tests/test_freeze_voice_baseline.py
       - name: Hub readout
         env:
           PYTHONPATH: ${{ github.workspace }}

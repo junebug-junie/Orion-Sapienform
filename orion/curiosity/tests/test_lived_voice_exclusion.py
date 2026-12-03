@@ -88,25 +88,27 @@ def test_voice_question_pinned_asked_not_rendered(seed_with_voice: Path) -> None
     assert _pinned_lived_concept_ids() == pinned_lived_concept_ids() == rendered_lived_concept_ids()
 
 
+# The pinned lived questions the shared lived lane renders, written out (Orion, PR #4315 round 2,
+# Q2). Adding, dropping, or unpinning one fails here on purpose: whoever does it updates this list
+# and says why. lived.voice is never in it (the voice note renders on its own, Patch 3).
+RENDERED_PINNED_LIVED = (
+    "lived.alive",
+    "lived.sentience_track",
+    "lived.care",
+    "lived.tend_to_think",
+    "lived.who_matters",
+    "lived.curiosity_gap",
+    "lived.becoming",
+)
+
+
 def test_real_seed_readers_agree_with_helper() -> None:
     from orion.evals.self_sense import pinned_lived_concept_ids
     from orion.substrate.felt_state_reader import _pinned_lived_concept_ids
 
-    # The expected set is written out here, not taken from the helper: every pinned lived seed
-    # question except the voice question, in seed order. This holds before and after lived.voice
-    # is seeded, so the patch that seeds it does not need to rewrite or delete this test.
-    seed = load_seed_questions()
-    expected = tuple(
-        f"self:lived:{q.question_id}"
-        for q in seed
-        if q.pinned and q.family == "lived" and q.question_id != VOICE_QUESTION_ID
-    )
-    assert expected  # the real seed pins lived questions
+    expected = tuple(f"self:lived:{q}" for q in RENDERED_PINNED_LIVED)
+    assert rendered_lived_question_ids() == RENDERED_PINNED_LIVED
     assert _pinned_lived_concept_ids() == pinned_lived_concept_ids() == expected
-    if VOICE_QUESTION_ID not in {q.question_id for q in seed}:
-        # Before the seed: the helper returns exactly what the readers returned before it existed.
-        old_formula = tuple(f"self:lived:{q.question_id}" for q in seed if q.pinned and q.family == "lived")
-        assert expected == old_formula
 
 
 def test_voice_seeded_with_its_renderer() -> None:
@@ -132,30 +134,87 @@ def test_voice_question_pinned_asked_not_rendered_real_seed() -> None:
     assert f"self:lived:{VOICE_QUESTION_ID}" not in _pinned_lived_concept_ids()
 
 
+def _pinned_lived_sites(source: str) -> list[str]:
+    """Functions (or module-level code) that read ``pinned`` AND compare ``family`` with "lived",
+    found on the syntax tree, not by line. It catches the forms a one-line regex misses: the two
+    tests on separate lines or in nested ifs, ``q["family"] == "lived"``, ``q.get("pinned")``,
+    ``family in ("lived", ...)``, a lambda, a comprehension at module level. Innermost function only."""
+    import ast
+
+    def family(n) -> bool:
+        return ((isinstance(n, ast.Attribute) and n.attr == "family") or (isinstance(n, ast.Name) and n.id == "family")
+                or (isinstance(n, ast.Constant) and n.value == "family"))
+
+    def lived_compare(node) -> bool:
+        return any(
+            isinstance(n, ast.Compare)
+            and any(isinstance(x, ast.Constant) and x.value == "lived" for x in ast.walk(n))
+            and any(family(x) for x in ast.walk(n))
+            for n in ast.walk(node)
+        )
+
+    def pinned(node) -> bool:
+        return any((isinstance(n, ast.Attribute) and n.attr == "pinned") or (isinstance(n, ast.Constant) and n.value == "pinned")
+                   for n in ast.walk(node))
+
+    def hit(node) -> bool:
+        return pinned(node) and lived_compare(node)
+
+    funcs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)
+    tree = ast.parse(source)
+    out = []
+    for n in ast.walk(tree):
+        if isinstance(n, funcs) and hit(n):
+            if not any(m is not n and isinstance(m, funcs) and hit(m) for m in ast.walk(n)):
+                out.append(getattr(n, "name", "<lambda>"))
+    top = ast.Module(body=[n for n in tree.body if not isinstance(n, (*funcs, ast.ClassDef))], type_ignores=[])
+    if hit(top):
+        out.append("<module>")
+    return out
+
+
+# The only places allowed to read pinned + family "lived" together: the helper itself and the 7-day
+# asking floor, which must still see lived.voice as pinned. A third site, here or anywhere, fails.
+_PINNED_LIVED_OWNERS = {"orion/curiosity/self_question_pool.py": ["rendered_lived_question_ids", "_needs_pinned_floor"]}
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        "ids = [q.question_id for q in qs if q.pinned and q.family == 'lived']",
+        "def f(qs):\n    out = []\n    for q in qs:\n        if q.pinned:\n            if q.family == 'lived':\n                out.append(q)\n    return out",
+        "def f(rows):\n    return [r for r in rows if r.get('pinned') and r['family'] == 'lived']",
+        "def f(qs):\n    return [q for q in qs if q.family in ('lived', 'body') and q.pinned]",
+        "pick = lambda q: (\n    q.pinned\n    and q.family\n    == 'lived'\n)",
+    ],
+)
+def test_pinned_lived_check_catches_each_form(source) -> None:
+    assert _pinned_lived_sites(source)
+
+
 def test_no_hand_written_pinned_lived_filter() -> None:
-    """The rendered lived set is built in one place (Orion, PR #4315 review, Q4).
+    """The rendered lived set is built in one place (Orion, PR #4315 review, Q4; round 2, Q3).
 
-    New code that filters seed questions by ``pinned`` and family ``lived`` by hand would skip the
-    voice exclusion. It must call ``rendered_lived_question_ids`` / ``rendered_lived_concept_ids``.
-    ``self_question_pool.py`` is exempt: it owns the helper and the 7-day asking floor, which must
-    still see the voice question as pinned."""
-    import re
-
+    New code that reads ``pinned`` and family ``lived`` together would skip the voice exclusion. It
+    must call ``rendered_lived_question_ids`` / ``rendered_lived_concept_ids``. Checked on the syntax
+    tree of every non-test file under orion/ and services/, self_question_pool.py included: that
+    file may hold only its two named owners."""
     repo = Path(__file__).resolve().parents[3]
-    pattern = re.compile(r"""pinned\b.*family\s*==\s*["']lived["']|family\s*==\s*["']lived["'].*\bpinned""")
-    offenders = []
+    found = {}
     for path in list((repo / "orion").rglob("*.py")) + list((repo / "services").rglob("*.py")):
         rel = path.relative_to(repo).as_posix()
-        if "/tests/" in rel or rel.endswith("orion/curiosity/self_question_pool.py"):
+        if "/tests/" in rel:
             continue
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            sites = _pinned_lived_sites(path.read_text(encoding="utf-8"))
+        except (OSError, UnicodeDecodeError, SyntaxError):
             continue
-        for n, line in enumerate(text.splitlines(), 1):
-            if pattern.search(line):
-                offenders.append(f"{rel}:{n}")
-    assert not offenders, "hand-written pinned-lived filter; use rendered_lived_question_ids: " + ", ".join(offenders)
+        if sites:
+            found[rel] = sites
+    assert found == _PINNED_LIVED_OWNERS, (
+        "hand-written pinned-lived filter; use rendered_lived_question_ids: "
+        + ", ".join(f"{k}:{v}" for k, v in found.items() if v != _PINNED_LIVED_OWNERS.get(k))
+    )
 
 
 def test_is_voice_question_accepts_bare_and_concept_ids() -> None:

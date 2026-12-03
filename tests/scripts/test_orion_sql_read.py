@@ -57,3 +57,13 @@ def test_the_target_is_fixed_not_read_from_env(monkeypatch):
     import importlib
     a = importlib.reload(sr).argv("select 1")
     assert a[a.index("exec") + 2] == "orion-athena-sql-db" and a[a.index("-d") + 1] == "conjourney"
+
+
+
+@pytest.mark.parametrize("rows", ["SET\nok\n", "BEGIN\nROLLBACK\n", "2806\n", ""])
+def test_rows_are_passed_through_whole_even_when_they_read_like_psql_tags(monkeypatch, capsys, rows):
+    """Orion r3 on PR #4327, q2: a row whose value was SET, BEGIN or ROLLBACK was dropped."""
+    import subprocess
+    monkeypatch.setattr(sr.subprocess, "run", lambda a, **k: subprocess.CompletedProcess(a, 0, rows, ""))
+    assert sr.main(["select 1"]) == 0
+    assert capsys.readouterr().out == rows

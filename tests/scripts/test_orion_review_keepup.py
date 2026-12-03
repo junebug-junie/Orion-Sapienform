@@ -735,3 +735,57 @@ def test_a_bad_env_number_falls_back_and_is_recorded(monkeypatch):
     assert "ORION_REVIEW_KEEPUP_X" in ku._BAD_ENV
     monkeypatch.setenv("ORION_REVIEW_KEEPUP_X", "3")
     assert ku._env_num("ORION_REVIEW_KEEPUP_X", 30, int) == 3
+
+
+@pytest.mark.parametrize("script", [
+    "echo 'Failed to resume session: gone'\necho 'I looked at it; no marker'\n",                 # quote, no marker
+    "echo 'Working...'\necho 'Failed to resume session: quoted' \nexit 1\n",                     # quote, then fails
+])
+def test_a_fork_that_ran_and_quoted_the_failure_without_the_marker_is_still_a_fork(tmp_path, monkeypatch, script):
+    """Orion r3 on PR #4327, q1: the reply is on stdout; a resume failure leaves stdout with nothing else."""
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(tmp_path, "cat > /dev/null\n" + script))
+    monkeypatch.setattr(ku, "RESUME_FAIL_S", 0)   # no fresh rerun: the line below is the fork try's own
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
+    assert "tried=fork " in line and line.endswith("origin=fork")
+
+
+def test_resume_failed_reads_the_cli_line_on_stderr_with_empty_stdout():
+    assert ku.resume_failed("", "Warning: x\nFailed to resume session: Code Mode\n")
+    assert ku.resume_failed("No conversation found with session ID abc\n", "")
+    assert not ku.resume_failed("my reply\n", "Failed to resume session: x\n")
+    assert not ku.resume_failed("", "Warning: x\n")
+
+
+def test_a_new_stated_reset_time_is_said_again(monkeypatch):
+    """Orion r3 on PR #4327, q3: a stated reset that passed and was hit again must not leave the old time."""
+    bodies = []
+    monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: bodies.append(kw.get("input")) or
+                        subprocess.CompletedProcess(args, 0, "", ""))
+    first = datetime(2026, 12, 2, 15, 20, tzinfo=timezone.utc)
+    later = first + timedelta(hours=5)
+    assert ku.say_paused(thread(pr_number=4200), until=first)
+    assert not ku.say_paused(thread(pr_number=4200), until=first)
+    assert ku.say_paused(thread(pr_number=4200), until=later)
+    assert "20:20 UTC" in bodies[-1]
+    assert ku.say_paused(thread(pr_number=4200), until=later, guessed=True)        # now a guess: said once
+    assert not ku.say_paused(thread(pr_number=4200), until=later + timedelta(hours=1), guessed=True)
+    assert len(bodies) == 3
+
+
+def test_a_fork_cut_at_the_timeout_is_a_fork_and_its_output_is_text(tmp_path, monkeypatch, capsys):
+    """Review of Orion r3 fixes: a try that ran to the timeout got past the resume; its partial output is text."""
+    _transcript(age_s=10)
+    monkeypatch.setattr(ku, "CLAUDE_BIN", _fake_claude(
+        tmp_path, "cat > /dev/null\necho 'Failed to resume session: quoted'\nsleep 5\n"))
+    monkeypatch.setattr(ku, "RUN_TIMEOUT_S", 1)
+    monkeypatch.setattr(ku, "RESUME_FAIL_S", 0)
+    job = tmp_path / "job.json"
+    job.write_text(json.dumps({"prompt": "P", "owner": OWNER, "pr": 4200, "thread": "abc", "attempt": 1}))
+    ku.run_job(job)
+    line = [ln for ln in _keepup_lines() if "run_ended" in ln][-1]
+    assert "exit=124" in line and line.endswith("origin=fork")
+    assert "b'" not in capsys.readouterr().out

@@ -1,13 +1,13 @@
 ## Summary
 
-- The keep-up runner now records in its own log line what each run tried and what ran: `run_ended ... tried=fork,fresh origin=fork|fork_failed|fresh`. `tried` comes from the command lines. `origin` comes from the output: a fork try is `fork_failed` when a line of its output starts with the CLI's "Failed to resume session" and the try never reached KEEPUP_DONE. A reply that only quotes the message stays `fork` (Orion r2 on #4327, q2). The record is in keepup.log, which Orion cannot read yet (issue #4336).
+- The keep-up runner now records in its own log line what each run tried and what ran: `run_ended ... tried=fork,fresh origin=fork|fork_failed|fresh`. `tried` comes from the command lines. `origin` comes from the output: a fork try is `fork_failed` when a line of its output starts with the CLI's "Failed to resume session" and stdout (where the model's reply goes) holds nothing else. A fork that ran and quotes the message stays `fork`, with or without KEEPUP_DONE, and so does a try cut at the timeout (Orion r2 q2, r3 q1). The record is in keepup.log, which Orion cannot read yet (issue #4336).
 - The "could not answer" PR comment names the origin of the last try.
 - Keep-up runs are now also denied `psql`. Their one door to live Postgres is the new `scripts/orion_sql_read.py "<one SELECT>"`. It allows one read statement only, runs it inside BEGIN READ ONLY ... ROLLBACK, and refuses known side-effect functions. It connects as orion_readonly, Orion's own read role, so it reads only what Orion can read. That role cannot read `substrate_node_prediction_error_history` today, so PE-history evidence is cannot-check for keep-up runs, as it is for Orion. The grant is issue #4354 (needs-juniper). Since round 2 the guard refuses only side-effect function calls (`name(`), not words in string literals, and the container and database are fixed, not read from env (Orion r2 on #4327, q6 and q7).
 - While Claude's plan limit pauses keep-up, the sweep starts nothing and posts one PR comment on each PR whose Orion questions wait, once per limit episode. An episode ends when a run ends without the limit; a pause lasting over 24 h is said again daily. When Claude's message names no reset time, the note says the time is a guess and that keep-up retries hourly (Orion r2 on #4327, q5). While paused, a PR already told is skipped without a Hub read. Before, the pause was only a file on the host, so a silent thread looked like "nothing is coming" (Orion r1 on #4327, q2 and q4).
 
 ## Outcome moved
 
-Orion and Juniper can tell a fork from a cold start, and a pause from a stall, from a record the runner writes. This answers Orion's round 2 on PR #4237, questions 2 and 4.
+Juniper can tell a fork from a cold start, and a pause from a stall, from a record the runner writes and a PR comment. Orion cannot yet: the record lives on athena and Orion does not read PR comments (issue #4336, not built; not needed for this merge). This answers Orion's round 2 on PR #4237, questions 2 and 4, for Juniper.
 
 ## Current architecture
 
@@ -44,7 +44,7 @@ Orion and Juniper can tell a fork from a cold start, and a pause from a stall, f
 ## Tests run
 
 ```text
-pytest tests/scripts/test_orion_review_keepup.py tests/scripts/test_orion_sql_read.py -q   -> 99 passed (after Orion round 2, merged with origin/main)
+pytest tests/scripts/test_orion_review_keepup.py tests/scripts/test_orion_sql_read.py -q   -> 99 passed (after Orion round 2, merged with origin/main); 108 passed after Orion round 3 (2026-12-03)
 python scripts/check_pe_alarm_readers.py -> OK
 ```
 
@@ -108,7 +108,19 @@ Read role, 2026-12-03 02:55Z: the script now connects as orion_readonly (Orion's
 - Finding (review subagent, round 2): `RETRY_AFTER_S` still crashed on a bad value; `set_config/**/(` and `"set_config"(` passed the guard; stdout+stderr joined without a newline could hide the resume line; `--run-job` did not log bad env keys.
   - Fix: `_env_num` for it; comments and identifier quotes stripped before the guard; joined with "\n"; `main()` logs `bad_env` on both paths.
   - Evidence: two new refused cases in `test_writes_and_escapes_are_refused`; 99 passed.
-- Known, not changed: a second limit within 24 h of the last notice, with no clean run between, gets no new comment, so the PR still shows the first note.
+- Finding (Orion r3 q1): a fork that resumed, quoted the failure line and ended without KEEPUP_DONE (timeout, or no marker) was stamped `fork_failed`, so the gave-up comment would wrongly say it ran without the transcript.
+  - Fix: `resume_failed(stdout, stderr)`: the failure line must be present and stdout must hold no other line; a timed-out try is `fork`.
+  - Evidence: `test_a_fork_that_ran_and_quoted_the_failure_without_the_marker_is_still_a_fork` (2 cases), `test_resume_failed_reads_the_cli_line_on_stderr_with_empty_stdout`. Live failures (2026-12-02 logs for PR #4187, PR #4237) had the line on stderr and no stdout.
+- Finding (Orion r3 q2): the door dropped a row whose value was SET, BEGIN or ROLLBACK.
+  - Fix: the filter is gone. `psql -q` prints no command tags (live 2026-12-03: raw stdout `'SET\nok\n'`), so stdout passes through whole.
+  - Evidence: `test_rows_are_passed_through_whole_even_when_they_read_like_psql_tags`; live `select 'SET' as a union all select 'ok' as b` now prints both rows.
+- Finding (Orion r3 q3): a stated reset that passed and was hit again, with no clean run between, left the old "tries again at T" note standing.
+  - Fix: the per-PR marker stores the promised reset (or "guessed"); a new stated time posts a new note. Guessed notes already say "every hour", so they are not repeated hourly.
+  - Evidence: `test_a_new_stated_reset_time_is_said_again`.
+  - Note: markers written before this change are empty, so a PR told during a pause that is live at deploy gets one repeat note.
+- Finding (review subagent, round 3): a timed-out try wrote `b'...'` into the log (TimeoutExpired carries bytes) and dropped stderr.
+  - Fix: both decoded and kept.
+  - Evidence: `test_a_fork_cut_at_the_timeout_is_a_fork_and_its_output_is_text`.
 
 ## Restart required
 
@@ -121,8 +133,8 @@ No restart required. Cron runs main's script; a git pull on main applies it.
 - Severity: low. Concern: a weekly limit prints no reset time, so the pause falls back to 1 hour and up to 3 runs retry each hour; each fails in seconds and its try is refunded. Comments stay one per PR per episode.
 - Severity: low. Concern: Orion does not read PR comments or ~/.orion/review_keepup, so the pause and origin reach Juniper, not Orion: issue #4336.
 - UNVERIFIED live: issue #4337 holds the first live checks after merge.
-- Severity: low. Concern: while paused, the sweep still reads each not-yet-told open-PR thread from Hub every 5 min. That is the same load as every normal sweep (41 open-PR threads in the 168 h list on 2026-12-03 03:31Z), and PRs already told are now skipped.
-- Issues opened: #4333 (closed: the door moved to orion_readonly instead), #4336, #4337. PE-history grant: #4354 (needs-juniper). Issues closed: none by this PR.
+- Severity: low. Concern: while paused, the sweep still reads each not-yet-told open-PR thread from Hub every 5 min. That is the same load as every normal sweep (41 open-PR threads in the 168 h list on 2026-12-03 03:31Z), and PRs already told are now skipped. Comments go only to PRs whose Orion questions wait, not to all 41 threads: at most one per such PR per episode (plus one per new stated reset time).
+- Issues opened: #4333 (closed: the door moved to orion_readonly instead), #4336, #4337, #4370 (name the door in Orion's round-up guidance). PE-history grant: #4354 (needs-juniper). Issues closed: none by this PR.
 
 ## PR link
 

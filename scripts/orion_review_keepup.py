@@ -97,6 +97,15 @@ LIMIT_RE = re.compile(r"hit your [^\n]{0,40}limit", re.IGNORECASE)
 # count: only a line that starts with it, in a try that never reached KEEPUP_DONE (Orion r2 on #4327, q2).
 RESUME_FAILED_RE = re.compile(r"^(?:Failed to resume session|No conversation found with session ID)",
                               re.IGNORECASE | re.MULTILINE)
+def resume_failed(stdout: str, stderr: str) -> bool:
+    """The CLI could not load the transcript: its failure line is in the output and stdout holds no reply.
+    With --output-format text the model's reply is stdout, so a fork that resumed and then quoted the failure
+    (with or without KEEPUP_DONE, or cut at the timeout) has other stdout lines (Orion r3 on #4327, q1)."""
+    if not RESUME_FAILED_RE.search(stdout + "\n" + stderr):
+        return False
+    return not [ln for ln in stdout.splitlines() if ln.strip() and not RESUME_FAILED_RE.match(ln)]
+
+
 # One plan-limit notice per PR per limit episode; a limit lasting longer (a weekly one) is said again daily.
 PAUSE_NOTICE_EVERY_S = _env_num("ORION_REVIEW_KEEPUP_PAUSE_NOTICE_EVERY_S", 86400)
 RESET_RE = re.compile(r"resets\s+(\d{1,2})(?::(\d{2}))?\s*([ap]m)\s*\(UTC\)", re.IGNORECASE)
@@ -375,13 +384,15 @@ def run_job(job_path: Path) -> int:
                                   timeout=RUN_TIMEOUT_S, check=False, capture_output=True)
             # "\n" between: the CLI's resume-failure line on stderr must start a line for RESUME_FAILED_RE.
             code, output = proc.returncode, (proc.stdout or "") + "\n" + (proc.stderr or "")
+            cold = resume_failed(proc.stdout or "", proc.stderr or "")
         except subprocess.TimeoutExpired as exc:
-            code, output = 124, f"{exc.stdout or ''}\n# cut at {RUN_TIMEOUT_S}s"
+            # A try that ran RUN_TIMEOUT_S got past the resume (a failed resume exits in about a second).
+            parts = [p.decode(errors="replace") if isinstance(p, bytes) else (p or "") for p in (exc.stdout, exc.stderr)]
+            code, output, cold = 124, f"{parts[0]}\n{parts[1]}\n# cut at {RUN_TIMEOUT_S}s", False
         print(output, flush=True)
         # Observation, apart from intent: a fork try whose output says the resume failed ran cold (or not
         # at all), whatever its exit code or run time.
-        origin = "fresh" if tried[-1] == "fresh" else (
-            "fork_failed" if RESUME_FAILED_RE.search(output) and "KEEPUP_DONE" not in output else "fork")
+        origin = "fresh" if tried[-1] == "fresh" else ("fork_failed" if cold else "fork")
         if code == 0 or not resume or time.monotonic() - start > RESUME_FAIL_S:
             break
         print(f"# resume failed in {time.monotonic() - start:.0f}s (exit {code}); starting fresh", flush=True)
@@ -459,10 +470,20 @@ def _notice_dir() -> Path:
     return STATE_DIR / "paused_said"
 
 
-def _notice_due(pr: int, *, now: float) -> bool:
-    """True when PR `pr` has not been told about this limit episode, or was told PAUSE_NOTICE_EVERY_S ago."""
+def _notice_stamp(until: datetime | None, guessed: bool) -> str:
+    """What a pause note promised: the stated reset time, or "guessed" (that note already says hourly tries)."""
+    return "guessed" if guessed or until is None else until.isoformat()
+
+
+def _notice_due(pr: int, *, now: float, until: datetime | None = None, guessed: bool = False) -> bool:
+    """True when PR `pr` has not been told about this limit episode, was told PAUSE_NOTICE_EVERY_S ago, or
+    was told a reset time that is no longer the one keep-up waits for (Orion r3 on #4327, q3: a stated reset
+    that passed and was hit again would otherwise leave the old "tries again at T" standing)."""
+    marker = _notice_dir() / f"pr-{pr}"
     try:
-        return now - (_notice_dir() / f"pr-{pr}").stat().st_mtime >= PAUSE_NOTICE_EVERY_S
+        if now - marker.stat().st_mtime >= PAUSE_NOTICE_EVERY_S:
+            return True
+        return until is not None and marker.read_text(encoding="utf-8").strip() != _notice_stamp(until, guessed)
     except FileNotFoundError:
         return True
     except OSError as exc:
@@ -488,9 +509,13 @@ def say_paused(thread: dict[str, Any], *, until: datetime, guessed: bool = False
     marker = _notice_dir() / f"pr-{pr}"
     try:
         _notice_dir().mkdir(parents=True, exist_ok=True)
-        if _notice_due(pr, now=time.time()):
-            marker.unlink(missing_ok=True)   # told more than a day ago: say it again
-        os.close(os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
+        if _notice_due(pr, now=time.time(), until=until, guessed=guessed):
+            marker.unlink(missing_ok=True)   # told a day ago, or told another reset time: say it again
+        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        try:
+            os.write(fd, _notice_stamp(until, guessed).encode())
+        finally:
+            os.close(fd)
     except FileExistsError:
         return False
     except OSError as exc:
@@ -653,7 +678,8 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
     for thread in threads:
         if thread.get("status") == "closed" or not thread.get("pr_number"):
             continue
-        if held is not None and not _notice_due(int(thread["pr_number"]), now=time.time()):
+        if held is not None and not _notice_due(int(thread["pr_number"]), now=time.time(), until=held,
+                                                 guessed=guessed):
             continue   # paused and this PR was already told: no Hub read needed (Orion r2 on #4327, q7)
         try:
             full, turns = lib.thread_view(str(thread["thread_id"]))
@@ -670,7 +696,7 @@ def sweep(*, dry_run: bool = False) -> list[dict[str, Any]]:
                    "turn": (turn or {}).get("turn_id"), "skip": "usage_limit", "paused_until": held.isoformat()}
             pr = int(thread["pr_number"])
             if (why in ("", "run_in_flight") and pr not in seen_prs and not dry_run
-                    and _notice_due(pr, now=time.time()) and not pr_gate(pr)):
+                    and _notice_due(pr, now=time.time(), until=held, guessed=guessed) and not pr_gate(pr)):
                 seen_prs.add(pr)
                 row["notified"] = say_paused(thread, until=held, guessed=guessed)
             report.append(row)

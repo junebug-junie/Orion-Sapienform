@@ -75,8 +75,9 @@ def main(args: list[str]) -> int:
         print(f"refused: {exc}", file=sys.stderr)
         return 2
     proc = subprocess.run(argv(query), capture_output=True, text=True, timeout=90, check=False)
-    lines = [ln for ln in proc.stdout.splitlines() if ln not in ("SET", "BEGIN", "ROLLBACK")]
-    sys.stdout.write("\n".join(lines) + ("\n" if lines else ""))
+    # psql -q prints no command tags (checked live 2026-12-03: "select 'SET' union all select 'ok'" gives
+    # "SET\nok\n"), so stdout is passed through whole. A value filter here once ate real rows (Orion r3, q2).
+    sys.stdout.write(proc.stdout)
     sys.stderr.write(proc.stderr)
     return proc.returncode
 

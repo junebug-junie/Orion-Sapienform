@@ -197,11 +197,12 @@ def test_flag_ships_on():
     assert Settings.model_fields["HUB_ACT_LEDGER_ENABLED"].default is True
 
 
-def test_retro_watch_look_bets_output_used_and_unlisted_play_acts_keep_their_own_bet():
+def test_unlisted_retro_acts_keep_their_own_bet():
     # act consequence bets, Patch 1b: per actor, from config/grammar/output_used_families.yaml.
+    # hub.retro_watch was unlisted in Orion's review round 3 (waits on #4317): its look keeps artifact_produced.
     look = act_emit._look_act("want-1", "S1")
-    assert look.actor == "hub.retro_watch" and look.expect.signal_id == "output_used"
-    assert look.expect.horizon_sec == 86400.0 and "deadline 120s" in look.expect.basis
+    assert look.actor == "hub.retro_watch" and look.expect.signal_id == "artifact_produced"
+    assert look.expect.horizon_sec == act_emit.LOOK_HORIZON_SEC and look.expect.basis == act_emit.LOOK_BASIS
     # hub.retro_leisure is not listed on day one (0 credited uses in 14 d to 2026-12-02): unchanged.
     play = act_emit._play_act("d-1", "sess-1")
     assert play.expect.signal_id == "artifact_produced" and play.expect.horizon_sec == act_emit.PLAY_HORIZON_SEC

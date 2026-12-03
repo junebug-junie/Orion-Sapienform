@@ -2,6 +2,7 @@
 
 - The keep-up runner now records in its own log line whether each run forked the author's transcript or started fresh: `run_ended ... origin=fork|fresh`. Before, only the model's sentence in its reply said so.
 - The "could not answer" PR comment names the origin of the last try.
+- Keep-up runs are now also denied `psql`. Their one door to live Postgres is the new `scripts/orion_sql_read.py "<one SELECT>"`. It allows one read statement only, runs it inside BEGIN READ ONLY ... ROLLBACK, and refuses known side-effect functions. The prompt names it, so PE-side evidence for Orion still reaches the next round (Orion, PR #4237 round 3).
 - When a run hits Claude's plan limit, keep-up posts one PR comment saying it is paused and until when. Before, the pause was only a file on the host, so a silent thread looked like "nothing is coming".
 
 ## Outcome moved
@@ -19,7 +20,8 @@ Orion and Juniper can tell a fork from a cold start, and a pause from a stall, f
 ## Files changed
 
 - `scripts/orion_review_keepup.py`: `origin` in `run_ended`, `usage_limit` and the gave-up comment, plus `say_paused()`.
-- `tests/scripts/test_orion_review_keepup.py`: 4 tests.
+- `tests/scripts/test_orion_review_keepup.py`: 8 tests.
+- `scripts/orion_sql_read.py` and `tests/scripts/test_orion_sql_read.py`: the read-only door and its 17 tests.
 - `docs/superpowers/pr-reports/2026-12-02-keepup-origin-and-pause-notice-pr.md`: this report.
 
 ## Schema / bus / API changes
@@ -42,7 +44,7 @@ Orion and Juniper can tell a fork from a cold start, and a pause from a stall, f
 ## Tests run
 
 ```text
-pytest tests/scripts/test_orion_review_keepup.py -q   -> 67 passed
+pytest tests/scripts/test_orion_review_keepup.py -q   -> 85 passed (with test_orion_sql_read.py)
 ```
 
 ## Evals run
@@ -60,6 +62,11 @@ Live, before this PR (main with #4237), from keepup.log and the run logs:
 Deny rule, live 23:44Z, a headless run with this command line asked to run docker ps:
 "Permission denied for Bash: Permission to use Bash with command rtk docker ps --format {{.Names}} has been denied."
 ```
+
+Read door, live 01:27-01:29Z:
+- `orion_sql_read.py "select count(*) from substrate_node_prediction_error_history"` -> 7715.
+- `orion_sql_read.py "with x as (delete from substrate_node_prediction_error_history where false returning 1) select count(*) from x"` -> Postgres refused it inside the read-only transaction (exit 1).
+- A headless run with this command line: plain `psql ...` was refused with "Permission to use Bash with command rtk psql ... has been denied". The `PGPASSWORD=... psql` form was refused by the auto-mode classifier. `python3 scripts/orion_sql_read.py ...` ran.
 
 ## Review findings fixed
 
@@ -83,7 +90,7 @@ No restart required. Cron runs main's script; a git pull on main applies it.
 ## Risks / concerns
 
 - Severity: low. Concern: a weekly limit prints no reset time, so the pause falls back to 1 hour. Mitigation: keep-up retries once an hour, and the limited try fails in seconds and is given back.
-- Issues opened: none. Issues closed: none.
+- Issues opened: #4333 (needs-juniper: a real read-all, write-none role). Issues closed: none.
 
 ## PR link
 

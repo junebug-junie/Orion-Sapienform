@@ -58,7 +58,7 @@ PERMISSION_MODE = os.environ.get("ORION_REVIEW_KEEPUP_PERMISSION_MODE") or "auto
 # (pr_draft_gate.py refuses gh pr merge; destructive_git_guard.py) and auto mode's own classifier.
 _DENIED_COMMANDS = ("gh pr merge:*", "gh api *merge*", "scripts/safe_docker_build.sh:*",
                     "./scripts/safe_docker_build.sh:*", "git push --force:*", "git push -f:*",
-                    "git push --force-with-lease:*", "git reset --hard:*", "docker:*", "sudo:*", "crontab:*")
+                    "git push --force-with-lease:*", "git reset --hard:*", "docker:*", "sudo:*", "crontab:*", "psql:*")
 # Claude Code checks deny rules against the command AFTER PreToolUse hooks rewrite it. On athena the
 # user-level RTK hook (~/.claude/hooks/rtk-fcc-gate.sh) turns `gh pr merge 1` into `rtk gh pr merge 1`, so
 # a bare `Bash(gh pr merge:*)` never fires (live 2026-12-02: the merge help ran under that deny rule; the
@@ -299,6 +299,9 @@ def build_prompt(thread: dict[str, Any], turn: dict[str, Any]) -> str:
         "- Never merge the PR. Never deploy (no scripts/safe_docker_build.sh up, no live writes). "
         "Never touch the primary checkout at " + str(lib.REPO_ROOT) + ".\n"
         "- Work only in this worktree. Follow CLAUDE.md.\n"
+        "- Live Postgres evidence: python3 scripts/orion_sql_read.py \"<one SELECT>\" (read-only transaction). "
+        "docker and psql are denied in this run because they connect as the superuser. Name that command in "
+        "your evidence so the next session can rerun it.\n"
         "- Start your reply to Orion with this line: 'Keep-up run (unattended, standing in for the PR's "
         f"author session; {ORIGIN_SLOT}).' Orion and Juniper must be able to tell a stand-in's words from the "
         "author's, and a run that holds the author's memory from one that started cold.\n"

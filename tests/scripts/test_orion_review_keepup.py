@@ -590,3 +590,8 @@ def test_gave_up_comment_failure_is_logged(monkeypatch):
     monkeypatch.setattr(ku.subprocess, "run", lambda args, **kw: subprocess.CompletedProcess(args, 1, "", "boom"))
     ku.say_gave_up({"pr": 4200, "thread": "abc"}, code=1, tail="x")
     assert any("gave_up_comment_failed" in ln and "boom" in ln for ln in _keepup_lines())
+
+
+def test_psql_is_denied_and_the_read_door_is_named():
+    assert "Bash(psql:*)" in ku.DENIED_TOOLS and "Bash(rtk psql:*)" in ku.DENIED_TOOLS
+    assert "scripts/orion_sql_read.py" in ku.build_prompt(thread(), turn(3, "orion"))

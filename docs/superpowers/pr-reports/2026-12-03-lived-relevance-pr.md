@@ -15,9 +15,10 @@ Stacked on PR #4326 (patch 2, consumer), which is stacked on PR #4320 (patch 1, 
   0.30 or more. Workflow turns (curiosity, reading, round-ups) never get one and make no embed call.
 - A band check guards the pick. If more than 15 percent or fewer than 1 percent of Juniper's 600
   build messages would fire, the pick switches itself off and every turn says `center_out_of_band`.
-- The three evals the spec names are here: pick accuracy and live fire rate (run live, read-only,
-  all pass), the replay setup (dry run only; generation is ticket #4341), and the budget check
-  (passes). The check-hop hit rate needs a new Hub route and runs after deploy (ticket #4342).
+- The evals the spec names for this patch: pick accuracy and live fire rate (run live, read-only,
+  all pass), the replay setup (dry run only; generation is ticket #4341, so check 14 is NOT met),
+  and the budget check (passes). The check-hop hit rate moved to PR #4320 after Orion's review and
+  runs after the Hub deploy (ticket #4342).
 - Flags: `LIVED_RELEVANCE_ENABLED=true`, `LIVED_RELEVANCE_EMBED_URL` (vector-host, CPU).
 
 ## Outcome moved
@@ -30,7 +31,7 @@ unrelated probe messages would.
 
 ## Current architecture
 
-- Service: orion-cortex-exec (pick), orion-hub (check-hop eval route).
+- Service: orion-cortex-exec only. (No Hub change: the check-hop eval route lives in PR #4320.)
 - Entry point: `assemble_stance_grounding` (`app/grounding_capsule.py`), which runs PCR phase 3,
   core pages, then `build_grounding_capsule`. Patch 2 already reads `ctx["orion_lived_full"]` into
   `capsule.lived_full` and renders it with `lived_gist_lines`; nothing set it before this patch.
@@ -46,7 +47,6 @@ unrelated probe messages would.
   messages through the felt-state database URL cortex-exec already has (read-only). It stores the
   center mean, count and band result in Redis key `orion:lived_relevance:center:v1` (7-day TTL,
   `SET NX` build lock). The 600 message vectors stay in the process.
-- Hub: one new eval route that runs one check hop and writes nothing.
 
 ## Files changed
 
@@ -55,22 +55,18 @@ unrelated probe messages would.
 - `services/orion-cortex-exec/app/grounding_capsule.py`: runs the pick as a task beside PCR phase 3
   and awaits it before the capsule is built.
 - `services/orion-cortex-exec/app/settings.py`, `.env_example`: the two flags.
-- `services/orion-cortex-exec/tests/test_lived_relevance.py`: acceptance check 11 (19 tests).
+- `services/orion-cortex-exec/tests/test_lived_relevance.py`: acceptance check 11 plus the
+  review fixes (24 tests).
 - `services/orion-cortex-exec/tests/test_lived_relevance_evals.py`: fast tests of the eval
-  helpers (9 tests).
+  helpers (7 tests).
 - `services/orion-cortex-exec/evals/run_lived_relevance_eval.py`, `evals/fixtures/lived_relevance_probes.json`: check 13.
 - `services/orion-cortex-exec/evals/run_lived_block_replay_eval.py`: check 14, dry run.
 - `services/orion-cortex-exec/evals/run_lived_budget_check.py`: check 15.
-- `services/orion-hub/scripts/curiosity_investigation.py`: `gist_check_eval`.
-- `services/orion-hub/scripts/curiosity_routes.py`: `POST /curiosity/api/self-inquiry/gist-check-eval`.
-- `services/orion-hub/tests/test_curiosity_lived_gist.py`: 2 route tests.
-- `services/orion-cortex-exec/README.md`, `services/orion-hub/README.md`.
+- `services/orion-cortex-exec/README.md`.
 
 ## Schema / bus / API changes
 
-- Added: Hub route `POST /curiosity/api/self-inquiry/gist-check-eval` (`{answer, gist}` in,
-  `{outcome, verdict, reply_chars, model_label}` out; 400 bad body, 409 flag off, 503 no loop).
-  Redis key `orion:lived_relevance:center:v1` and its lock.
+- Added: Redis key `orion:lived_relevance:center:v1` and its lock (token-checked release).
 - Removed: none. Renamed: none.
 - Behavior changed: `ctx["orion_lived_full"]` is now set on some Juniper turns, so
   `capsule.lived_full` and the `provenance["lived"]` fields `full`, `score`, `best`,
@@ -91,18 +87,20 @@ unrelated probe messages would.
 ## Tests run
 
 ```text
-services/orion-cortex-exec: pytest tests/test_lived_relevance.py tests/test_lived_relevance_evals.py -> 28 passed
-services/orion-cortex-exec: pytest tests (14 files ignored that fail collection the same way on the base branch,
-  "Verb already registered") -> base 1060 passed / 145 failed; this branch 1079 passed / 145 failed,
-  the same 145 failures (local env), +19 passes
-services/orion-hub: pytest tests/test_curiosity_lived_gist.py -> 41 passed
-services/orion-hub: pytest tests -k curiosity -> 757 passed, 4 skipped
+services/orion-cortex-exec: pytest tests/test_lived_relevance.py tests/test_lived_relevance_evals.py -> 31 passed
+services/orion-cortex-exec: pytest tests/test_lived_answers_reach_motor_prompt.py tests/test_grounding_capsule_assembly.py
+  tests/test_chat_stance_lived_answers.py tests/test_core_page_grounding.py (with the above) -> 72 passed
+services/orion-cortex-exec: pytest tests, run alone on each branch (14 files ignored that fail collection the same way
+  on the base, "Verb already registered") -> base 1060 passed / 145 failed; this branch 1091 passed / 145 failed,
+  the same 145 failures (local env), +31 passes
+services/orion-hub: pytest tests/test_curiosity_lived_gist.py -> 46 passed (identical to PR #4326's Hub code)
 CI gate scripts, all exit 0: check_cortex_routing --require-base, check_integration_seam --require-base,
   check_async_routes_not_blocking, check_chat_route_poachers, check_definition_drift --gate,
   check_env_key_single_source, check_journal_dispatch_registry, check_leased_lane_callers,
   check_metric_lineage --gate, check_scripts_dir_no_stdlib_shadow, check_service_hostname_refs,
   check_settings_defaults orion-hub --example-drift, check_sentience_instruments --static-only,
   check_compose_no_relative_mounts, check_system_health_producers, check_inner_state_registry
+sync_local_env_from_example.py --check -> ok for this HEAD
 ```
 
 ## Evals run
@@ -116,7 +114,9 @@ python3 services/orion-cortex-exec/evals/run_lived_relevance_eval.py --part pick
   unrelated:                  0 of 20 fired, median 0.075 (need <=1, <=0.12) PASS
   live fire rate:             2.0% of newest 300; 3.5% of all 600 (band 1-15%) PASS, band check would be on
   exit 0
-python3 .../run_lived_relevance_eval.py --part check -> NOT RUN: needs the Hub route deployed (ticket #4342)
+  (re-run after the review fixes: same numbers)
+check-hop hit rate -> moved to services/orion-hub/evals/run_lived_gist_check_eval.py in PR #4320; NOT RUN until Hub
+  is deployed with it (ticket #4342)
 
 python3 services/orion-cortex-exec/evals/run_lived_block_replay_eval.py --dry-run [--days N]
   --days 30:  196 Juniper turns with a motor prompt, 4 at or above 0.30, 20 below; full answer inserted 4/4;
@@ -124,7 +124,9 @@ python3 services/orion-cortex-exec/evals/run_lived_block_replay_eval.py --dry-ru
               smallest possible sign-test p with 4 turns = 0.0625, so the spec's p < 0.05 cannot be met in 30 days
   --days 180: 418 turns, 13 at or above, smallest possible p 0.0001; anchor 33/33
   arm sizes (180 d): A p50 34,137 / B p50 34,137 / C p50 34,352 chars; B = A until gists exist
-  generation: not built, ticket #4341 (proxy: cortex chat_quick verb, not fcc_motor)
+  generation: not built, ticket #4341 (proxy: cortex chat_quick verb, not fcc_motor).
+  The arms are rendered by inserting the live renderer's lines (`lived_gist_lines`) into the stored motor prompt,
+  not by rebuilding the capsule through prefix.py. ACCEPTANCE CHECK 14 IS NOT MET by this PR.
 
 python3 services/orion-cortex-exec/evals/run_lived_budget_check.py   (live, read-only, 30 days)
   worst-case block (7 x 200-char gists + 1,200-char full answer): 2,958 chars (limit 3,000) PASS
@@ -162,7 +164,45 @@ container checked by hand (above). Live deploy is not part of this PR.
 
 ## Review findings fixed
 
-REVIEW_PENDING
+Review: a code-review subagent read the diff against spec sections 6 and 7 and checks 11, 13, 14 and 15.
+3 material, 9 minor, 3 nits. It found the live turn path sound: no pick on a workflow turn, no voice
+leak, no exception into the turn, no message text in logs, Redis, traces or eval output, at most one
+embed per turn.
+
+- Finding (material): the check-hop eval used one fixed session, so each pair saw earlier pairs.
+  - Fix: a new session per hop. The eval then moved to PR #4320 (Orion's review asked for it before the
+    consumer). Evidence: PR #4320 tests `test_check_eval_on_a_planted_pair_runs_one_check_hop_and_publishes_nothing`.
+- Finding (material): busy and failed replies came back as 200 and were counted as "no", which could pass
+  the false-alarm rule for the wrong reason.
+  - Fix: 409 busy, 503 failed or empty; the eval exits 2 on any non-verdict. Evidence: PR #4320 tests
+    `test_check_eval_refuses_bad_bodies_and_never_returns_200_without_a_verdict`,
+    `test_eval_script_never_counts_a_non_verdict_as_no`.
+- Finding (material): acceptance check 14 is not met (dry run only; arms not built through prefix.py).
+  - Not fixed here: reported as not met; generation is ticket #4341. Status DONE_WITH_CONCERNS.
+- Finding: a process with a center never looked at Redis again, so it rebuilt (600 embeds) when another
+  process had already built.
+  - Fix: `_warm` adopts a fresh shared center that matches the candidates. Evidence:
+    `test_a_second_process_adopts_the_shared_center_without_rebuilding`.
+- Finding: the mean and band math ran on the event loop (about 0.35 s per build).
+  - Fix: `asyncio.to_thread`.
+- Finding: 4 build embeds at a time beside recall's per-turn embeds; a failed build retried on every turn.
+  - Fix: 2 at a time; 10 minutes before a retry. Evidence: `test_a_failed_build_waits_before_trying_again`.
+- Finding: hydrated answers with no usable candidate left the lane placeholder `disabled`.
+  - Fix: `no_answers`. Evidence: `test_hydrated_answers_with_no_candidate_say_no_answers`.
+- Finding: the shared instance kept the first Redis client. Fix: it always takes the current one.
+- Finding: the log line lacked `best=`. Fix: `best=` and `embed_ms=` added; `reason=` stays last.
+- Finding: tests drift from check 11's wording. Fix: timeout bound tightened to 1.2 s. Not changed: the
+  "at threshold" test uses threshold + 1e-6 (float rounding), and a `candidates_warming` turn makes zero
+  message embeds where check 11 says one. Zero is the better behavior; the README says so.
+- Finding: the Hub README said the eval "writes nothing". Fix (in PR #4320): "publishes no gist row"; a
+  scheduled tick during an eval is skipped.
+- Nit: a cancelled turn left the pick task running. Fix: cancelled with the turn.
+- Nit: the lock release did not check the owner. Fix: token-checked release. Evidence:
+  `test_a_build_does_not_delete_a_lock_it_does_not_own`.
+- Nit: a new embedding length was not detected. Fix: voids the center and cache, `center_warming`.
+  Evidence: `test_a_new_embedding_length_voids_the_center_and_rewarms`.
+- Nit: eval details. Fixed: one served model per turn in the budget query; window read from one profile
+  section. Documented: the fire rate is in-sample, like the live band check.
 
 ## Restart required
 
@@ -170,28 +210,33 @@ Not deployed by this PR. After PR #4320 and PR #4326 are merged and deployed, an
 merged, from the clean primary `main` checkout:
 
 ```bash
-scripts/safe_docker_build.sh orion-hub up -d
 scripts/safe_docker_build.sh orion-cortex-exec up -d
 ```
 
+This PR changes no Hub code (the Hub side of the evals is PR #4320's). Deploy it after PR #4326's
+deploy gate: Hub with PR #4320, the check-hop eval, the backfill, then PR #4326, then this.
+
 The first Juniper turns after a cortex-exec start say `center_warming` while the center builds in
-the background (600 CPU embeds, about 1.5 minutes measured from the host).
+the background (600 CPU embeds; about 1.5 minutes from the host at 4 at a time, so about 3 minutes
+at 2). A process that finds a fresh shared center in Redis adopts it instead.
 
 ## Risks / concerns
 
 - Severity: medium. Concern: the replay eval cannot meet its spec pass rule on a 30-day window
   (only 4 picked turns; smallest p 0.0625). Mitigation: `--days` added; 180 days gives 13. The
   generation half is ticket #4341 and must run after gists exist.
-- Severity: medium. Concern: the check-hop hit rate (is Orion's meaning check a real guard?) is
-  unmeasured until Hub runs this patch. Mitigation: ticket #4342 (`verify-live`); until it reports,
-  the check hop is not described as a guard.
+- Severity: medium. Concern: acceptance check 14 is not met: the replay eval is a dry run.
+  Mitigation: ticket #4341; the analysis half (`summarize`, `sign_test_p`) is built and tested.
+- Severity: medium. Concern: the check-hop hit rate is unmeasured until Hub runs PR #4320.
+  Mitigation: ticket #4342 (`verify-live`); the consumer deploys only after it reports.
 - Severity: low. Concern: the threshold 0.30 was fit on question text alone; gists will move the
   candidates. Mitigation: the band check re-runs whenever a candidate text changes and fails
   closed; re-run eval 13 after the backfill (spec's named point).
-- Severity: low. Concern: each cortex-exec process builds its own 600 vectors once a week (the
-  band check needs them, and they never leave the process). Mitigation: CPU only, background,
-  four at a time; the Redis lock keeps two processes from building at once.
-- Issues opened: ticket #4341, ticket #4342. Issues closed: none. Related: ticket #4300 (scheduling).
+- Severity: low. Concern: a process that adopted the shared center must rebuild (600 embeds) when
+  a gist changes, because the band needs the vectors and they never leave the process that built
+  them. Mitigation: CPU only, background, 2 at a time, token lock, 10-minute backoff after a failure.
+- Issues opened: ticket #4341, ticket #4342 (and ticket #4345 from Orion's review of PR #4320).
+  Issues closed: none. Related: ticket #4300 (scheduling).
 - Live path: UNVERIFIED until deploy (acceptance check 16: a Juniper turn's `motor_boot` hop with
   `reason=chosen`, and a workflow turn's with `reason=not_human_turn`).
 

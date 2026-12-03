@@ -1088,8 +1088,7 @@ Three details that are easy to get wrong and are enforced by tests:
 
 - **`turn_in_flight` reads a per-connection `busy` flag, not just
   `active_turn`.** The ws handler only populates `active_turn["correlation_id"]`
-  for the unified-`orion` and `agent-claude` lanes; the UI's **Quick, Story, and
-  Agent** modes all fall through to the general cortex path and never touch it.
+  for the unified `orion`/`agent` lane; the UI's **Quick and Story** modes fall through to the general cortex path and never touch it.
   `note_busy()`/`note_idle()` are called for every inbound message regardless of
   mode.
 - **The gate is re-checked immediately before delivery.** Generation is a bus
@@ -2588,48 +2587,27 @@ Bridge env keys `SOCIAL_BRIDGE_HUB_MODE` / `SOCIAL_BRIDGE_HUB_VERB` affect **Cal
 
 **Agent mode → FCC:** As of 2026-09-02, Hub **Agent** mode routes through the same FCC/harness-governor `claude -p` mechanism as **Orion** mode (`websocket_handler.py`'s `client_mode in ("orion", "agent")` branch over WebSocket; `handle_chat_request`'s matching `mode in ("orion", "agent")` branch over the HTTP `/api/chat` fallback) — real Claude, same subprocess-spawn machinery, just tagged `"agent"` for tracing instead of `"orion"`. The older context-exec Agent lane, the Pending Decisions proposal-review panel, and `orion-context-exec` itself were deleted 2026-10-10 (a completed experiment with no production use).
 
-### Agent Claude mode (FCC harness)
+### Agent Claude mode: removed (2026-12-03)
 
-When `HUB_AGENT_CLAUDE_ENABLED=true`, Hub exposes **Agent Claude - Opus / Sonnet / Haiku** modes in the Mode dropdown. Each message spawns one `claude -p … --output-format stream-json` turn with `ANTHROPIC_BASE_URL` set to `HUB_FCC_SERVER_URL` (default `http://127.0.0.1:8082`). Tier selection maps to FCC env keys (`MODEL_OPUS`, `MODEL_SONNET`, `MODEL_HAIKU`). **Compute** lane is ignored for these modes.
+The Hub's old **Agent Claude** chat mode is gone (issue #4407). It spawned `claude -p` inside the Hub container, in Orion's FCC sandbox, next to the Hub's Docker socket. Nobody used it. The Hub now spawns no `claude` at all: `tests/test_hub_has_no_claude_spawn.py` fails if a spawn comes back.
 
-**Requirements:** `claude` on PATH (Hub container mount), repo mount, `~/.fcc/.env` (see `config/fcc.env_example`), and **`orion-fcc`** running on host port **8082** (`services/orion-fcc`). Hub uses `HUB_FCC_SERVER_URL=http://127.0.0.1:8082`; Orion harness uses `HARNESS_FCC_SERVER_URL=http://host.docker.internal:8082`.
+To talk to Claude from the Hub, start a chat message with **@claude** (or press **Ask Claude**). The browser posts it to `POST /api/room/claude/invite`; `scripts/room_claude_relay.py` puts it on `orion:room:claude:request`; `orion-room-companion` answers. That container holds the Claude credential, not the Hub (see `services/orion-room-companion/README.md`).
 
-**Permissions:** this container always runs as root (no `USER` directive), so `orion/fcc/claude_spawn.py::claude_permission_argv()` gives these turns full-auto-approve Bash/tool access via `--permission-mode bypassPermissions` (requires the Dockerfile's `ENV IS_SANDBOX=1` — see that function's docstring). That's genuinely unprompted access in a container that also mounts `/var/run/docker.sock`, the operator's real `${HOME}/.ssh` (read-only, for `git push`), and runs `network_mode: "host"` — not narrowed to repo writes. No repo-committed hook gates it (`--setting-sources user,local` drops project-level hooks for FCC turns); whatever gates a bad call must live in the operator-managed Claude config, not this repo.
+Orion's own Claude Code turns (Orion and Agent modes) run in `orion-harness-governor`, not here.
 
-**Live smoke:**
-
-```bash
-docker compose -f services/orion-fcc/docker-compose.yml up -d --build
-PYTHONPATH=services/orion-hub:. python services/orion-hub/scripts/verify_agent_claude_stream_live.py \
-  --ws ws://127.0.0.1:8080/ws \
-  --text "list files in services/orion-hub/scripts" \
-  --fcc-model-label MODEL_HAIKU
-```
-
-### fcc-claude MCP (GitHub + Firecrawl + AI Town)
-
-When `HUB_AGENT_CLAUDE_MCP_ENABLED=true`, each agent-claude turn renders an ephemeral MCP config from `config/fcc_claude_mcp.template.json` and passes `--mcp-config` + per-server `--allowedTools` (e.g. `mcp__firecrawl`; the GitHub MCP server is gone since 2026-12-03, use `gh`) to `claude -p`. No `--disallowedTools` is passed: it previously carried `Bash(gh *)`, which beat `--permission-mode bypassPermissions` and left the agent unable to run `gh pr create` even though `gh` is installed and authenticated in this container. See `extend_mcp_argv()` in `orion/fcc/claude_spawn.py`. Secrets live in operator `~/.fcc/.env` (not Hub `.env`):
-
-**ToolSearch:** FCC Claude subprocesses set `ENABLE_TOOL_SEARCH=true` through `orion.fcc.context_budget.extend_fcc_subprocess_env` (shared with harness-governor). MCP servers stay attached; Claude Code loads tool schemas into context only when ToolSearch pulls them. This counters the custom-`ANTHROPIC_BASE_URL` fallback that otherwise dumps all MCP schemas at spawn. Operators may override `ENABLE_TOOL_SEARCH` in the process environment for debugging (`false` / `auto` / `auto:N`). Optional further GitHub surface tightening: set `GITHUB_TOOLSETS` in `~/.fcc/.env` (code default remains `repos,pull_requests` when unset).
+### AI Town panel
 
 | Key | Required | Purpose |
 |-----|----------|---------|
-| `FIRECRAWL_API_KEY` | yes | Firecrawl MCP (`npx firecrawl-mcp`; Hub image includes Node 20) |
-| `AITOWN_CONVEX_URL` | embodiment / MCP only (`~/.fcc/.env`) | Self-hosted Convex base URL for Orion's body |
-| `AITOWN_ADMIN_KEY` | embodiment / MCP only | Convex admin key |
-| `AITOWN_WORLD_ID` | embodiment / MCP only | World id from `npx convex run init` |
+| `AITOWN_CONVEX_URL` | embodiment only (`~/.fcc/.env`) | Self-hosted Convex base URL for Orion's body |
+| `AITOWN_ADMIN_KEY` | embodiment only | Convex admin key |
+| `AITOWN_WORLD_ID` | embodiment only | World id from `npx convex run init` |
 | `HUB_AITOWN_CONVEX_URL` | when Hub AI Town tab enabled | Convex URL for status + `/aitown-convex` proxy |
 | `HUB_AITOWN_UI_URL` | when Hub AI Town tab enabled | Upstream Vite base (Hub appends `/ai-town/`) |
 | `HUB_AITOWN_ADMIN_KEY` | optional | Richer `/api/aitown/status` probes |
 | `HUB_AITOWN_WORLD_ID` | optional | Status display only |
-| `AITOWN_ORION_PLAYER_ID` | optional | Default player for embodied tools |
-| `AITOWN_ORION_AGENT_ID` | optional | Default agent for embodied tools |
 
-**Rollout order:** (1) set `HUB_AGENT_CLAUDE_MCP_ENABLED=true` with GitHub + Firecrawl secrets, (2) bootstrap `services/orion-ai-town/` on mesh, (3) set `HUB_AITOWN_ENABLED=true` and AI Town secrets, (4) open Hub **AI Town** tab (`#ai-town`) for proxied visualization.
-
-Hub settings: `HUB_AGENT_CLAUDE_MCP_ENABLED`, `HUB_AITOWN_ENABLED`, `HUB_AITOWN_UI_URL`, `HUB_AITOWN_CONVEX_URL` (defaults in `.env_example`; not read from `~/.fcc/.env`). Routes: `GET /api/aitown/status`, `GET /aitown/` reverse proxy, `/aitown-convex/*` Convex proxy for embedded clients.
-
-Preflight errors surface as `fcc_mcp_*` codes before spawn (e.g. `fcc_mcp_github_missing`, `fcc_mcp_aitown_config`).
+Hub settings: `HUB_AITOWN_ENABLED`, `HUB_AITOWN_UI_URL`, `HUB_AITOWN_CONVEX_URL` (defaults in `.env_example`; not read from `~/.fcc/.env`). Routes: `GET /api/aitown/status`, `GET /aitown/` reverse proxy, `/aitown-convex/*` Convex proxy for embedded clients. Open the Hub **AI Town** tab (`#ai-town`) for the proxied view.
 
 ---
 

@@ -96,7 +96,7 @@ def build_subprocess_env(settings: Settings, *, tools: bool = False) -> Dict[str
 
     This is the load-bearing part, not hygiene. orion-hub's FCC lane sets
     ANTHROPIC_BASE_URL to a local gateway and ANTHROPIC_AUTH_TOKEN alongside
-    it (services/orion-hub/scripts/fcc_claude_bridge.py), which turns `claude`
+    it (orion/harness/fcc_motor.py; the Hub's own bridge was removed 2026-12-03), which turns `claude`
     into a harness driving LOCAL models. If either reached this subprocess the
     room would still produce fluent text -- it just would not be Claude, which
     is the hardest failure here to notice by eye. ANTHROPIC_API_KEY would open

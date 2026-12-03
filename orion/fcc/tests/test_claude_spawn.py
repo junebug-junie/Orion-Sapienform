@@ -21,7 +21,6 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # host-run dev smoke script, not a service container -- no Dockerfile owns it.
 _ROOT_CALLERS_TO_DOCKERFILE = {
     "orion/harness/fcc_motor.py": "services/orion-harness-governor/Dockerfile",
-    "services/orion-hub/scripts/fcc_claude_bridge.py": "services/orion-hub/Dockerfile",
     "services/orion-room-companion/app/claude_session.py": "services/orion-room-companion/Dockerfile",
     # One-off spawn-timing probes; both say they run inside the governor container.
     "scripts/probe_fcc_spawn_timing.py": "services/orion-harness-governor/Dockerfile",

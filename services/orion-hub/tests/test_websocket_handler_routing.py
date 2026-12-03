@@ -1,4 +1,4 @@
-"""WebSocket agent-claude mode must branch to FCC bridge, not context-exec."""
+"""Static guards on websocket_handler.py's chat routing."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,16 +8,12 @@ HUB_ROOT = Path(__file__).resolve().parents[1]
 WS_PATH = HUB_ROOT / "scripts" / "websocket_handler.py"
 
 
-def test_websocket_handler_imports_agent_claude_bridge() -> None:
+def test_websocket_handler_has_no_agent_claude_lane() -> None:
+    """agent-claude was removed 2026-12-03 (issue #4407): no Hub branch spawns claude."""
     source = WS_PATH.read_text(encoding="utf-8")
-    assert "run_turn_from_settings" in source
-    assert "prepare_agent_claude_input" in source
-    assert 'mode == "agent-claude"' in source or "agent-claude" in source
-
-
-def test_websocket_handler_emits_claude_step_kind() -> None:
-    source = WS_PATH.read_text(encoding="utf-8")
-    assert '"claude_step"' in source or "'claude_step'" in source
+    assert "agent-claude" not in source
+    assert "fcc_claude_bridge" not in source
+    assert "run_turn_from_settings" not in source
 
 
 def test_turn_orchestrator_import_is_guarded_and_reports_a_client_facing_error() -> None:
@@ -31,9 +27,8 @@ def test_turn_orchestrator_import_is_guarded_and_reports_a_client_facing_error()
     was down; from the browser it looked exactly like a hang, not a crash.
 
     No live-execution test exists for this file (it has no FastAPI
-    TestClient WebSocket harness -- see test_websocket_handler_imports_
-    agent_claude_bridge above for the same static-source-check convention
-    already established here), so this checks the actual guard shape:
+    TestClient WebSocket harness -- see the other static-source checks in
+    this file for the same convention), so this checks the actual guard shape:
     guarded, sent via the disconnect-safe helper, and logged server-side."""
     source = WS_PATH.read_text(encoding="utf-8")
     import_stmt = "from orion.hub.turn_orchestrator import run_unified_turn"

@@ -1,7 +1,6 @@
 """Refresh Orion's FCC sandbox checkout to current ``origin/main`` on session start.
 
-The FCC sandbox (default ``/mnt/orion-fcc/repo``, see ``HUB_AGENT_CLAUDE_WORKSPACE`` /
-``HARNESS_FCC_WORKSPACE``) is a standalone git clone -- not a worktree, so it shares no
+The FCC sandbox (default ``/mnt/orion-fcc/repo``, see ``HARNESS_FCC_WORKSPACE``) is a standalone git clone -- not a worktree, so it shares no
 ``.git`` object store with the primary checkout. Nothing Orion does there can touch the
 real repo directly; the only path back is an explicit ``git push`` to a non-``main``
 branch, gated by GitHub branch protection (PR + review required, force-push disabled).
@@ -63,9 +62,7 @@ def _load_fcc_env_value(key: str) -> str:
     near-identical loader in a hub-scoped script. Duplicating a ~10-line KEY=VALUE
     parser here is cheaper than adding a cross-service import for one field.
     """
-    raw_path = os.environ.get("HARNESS_FCC_ENV_PATH") or os.environ.get(
-        "HUB_FCC_ENV_PATH", "~/.fcc/.env"
-    )
+    raw_path = os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env")
     path = Path(os.path.expanduser(str(raw_path or "~/.fcc/.env").strip() or "~/.fcc/.env"))
     if not path.is_file():
         return ""
@@ -561,9 +558,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m orion.fcc.sandbox_sync")
     parser.add_argument(
         "--workspace",
-        default=os.environ.get("HUB_AGENT_CLAUDE_WORKSPACE")
-        or os.environ.get("HARNESS_FCC_WORKSPACE")
-        or "",
+        default=os.environ.get("HARNESS_FCC_WORKSPACE") or "",
     )
     parser.add_argument("--wait-s", type=float, default=0.0)
     parser.add_argument("--poll-s", type=float, default=10.0)

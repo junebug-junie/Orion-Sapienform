@@ -1,4 +1,4 @@
-"""FCC subprocess motor — patterns adapted from services/orion-hub/scripts/fcc_claude_bridge.py."""
+"""FCC subprocess motor (first adapted from the Hub's agent-claude bridge, removed 2026-12-03)."""
 
 from __future__ import annotations
 
@@ -806,7 +806,7 @@ def _skills_disabled() -> bool:
 
 
 def _fcc_context_env(env: dict[str, str], *, n_ctx: Optional[int] = None) -> None:
-    """Align llamacpp context ceiling + auto-compact with hub agent-claude.
+    """Align llamacpp context ceiling + auto-compact with the served window.
 
     `n_ctx`, when known, is the window the route's worker is actually serving
     and overrides the container-wide env default -- see
@@ -2074,7 +2074,7 @@ async def _drive_fcc_turn(
 
     # Hold the shared sandbox lock for the whole turn. Hub refreshes the sandbox to
     # origin/main on every browser refresh (hard reset + clean), and its only prior
-    # interlock was fcc_claude_bridge.active_turns() -- a dict local to the *hub*
+    # interlock was the Hub bridge's active_turns() -- a dict local to the *hub*
     # process, blind to this one. Since live chat turns dispatch here via the
     # governor's bus RPC path, that dict is empty during essentially every real turn,
     # so a refresh mid-turn could reset the tree out from under this subprocess.

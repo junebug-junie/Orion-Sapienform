@@ -64,7 +64,6 @@ def resolve_github_repo_coordinate(*, workspace: Path | str | None = None) -> Tu
     root = Path(
         str(workspace or "").strip()
         or str(os.environ.get("HARNESS_FCC_WORKSPACE") or "").strip()
-        or str(os.environ.get("HUB_AGENT_CLAUDE_WORKSPACE") or "").strip()
         or str(os.environ.get("ORION_REPO_ROOT") or "").strip()
         or os.getcwd()
     )

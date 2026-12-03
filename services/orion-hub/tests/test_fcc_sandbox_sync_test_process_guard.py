@@ -62,25 +62,15 @@ def test_status_route_reads_the_governors_state_file(tmp_path: Path, monkeypatch
     ws = tmp_path / "repo"
     ws.mkdir()
     (tmp_path / ".fcc-sandbox-sync.json").write_text(json.dumps({"last_attempt": {"result": "synced"}}))
-    monkeypatch.setattr(api_routes.settings, "HUB_AGENT_CLAUDE_WORKSPACE", str(ws))
+    monkeypatch.setattr(api_routes, "FCC_SANDBOX_WORKSPACE", str(ws))
     payload = api_routes.api_fcc_sandbox_sync()
     assert payload["synced_by"] == "orion-harness-governor"
     assert payload["state"]["last_attempt"]["result"] == "synced"
 
 
-def test_agent_claude_mode_is_off_by_default() -> None:
-    # It spawned claude in the sandbox inside the Hub (git on Orion's .git/config next to the socket).
-    from app.settings import Settings
-
-    assert Settings.model_fields["HUB_AGENT_CLAUDE_ENABLED"].default is False
-    example = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
-    assert "\nHUB_AGENT_CLAUDE_ENABLED=false\n" in example
-    assert "HUB_AGENT_CLAUDE_ENABLED:-false" in (HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
-
-
 def test_hub_code_never_runs_git_in_the_sandbox() -> None:
     # Stronger than the sync check: no Hub module may shell out to git with the sandbox as cwd
-    # or -C target. (agent_claude_input used `git remote get-url` there for a GitHub brief.)
+    # or -C target. (The removed agent-claude input builder used `git remote get-url` there.)
     offenders = []
     for p in HUB_CODE:
         text = p.read_text(encoding="utf-8")
@@ -105,15 +95,12 @@ def test_planted_fsmonitor_is_never_run_by_hub_code(tmp_path: Path) -> None:
     assert marker.exists(), "the planted fsmonitor must fire for git status, or this test proves nothing"
     marker.unlink()
 
-    from scripts import agent_claude_input, api_routes
+    from scripts import api_routes
 
-    saved = api_routes.settings.HUB_AGENT_CLAUDE_WORKSPACE
-    api_routes.settings.HUB_AGENT_CLAUDE_WORKSPACE = str(repo)
-    os.environ["HUB_AGENT_CLAUDE_WORKSPACE"] = str(repo)
+    saved = api_routes.FCC_SANDBOX_WORKSPACE
+    api_routes.FCC_SANDBOX_WORKSPACE = str(repo)
     try:
         api_routes.api_fcc_sandbox_sync()
-        agent_claude_input.prepare_agent_claude_input("list PRs")
     finally:
-        api_routes.settings.HUB_AGENT_CLAUDE_WORKSPACE = saved
-        os.environ.pop("HUB_AGENT_CLAUDE_WORKSPACE", None)
+        api_routes.FCC_SANDBOX_WORKSPACE = saved
     assert not marker.exists(), "Hub code ran git in the sandbox"

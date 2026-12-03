@@ -39,18 +39,10 @@ from scripts.social_room import (
 )
 from scripts import social_room_inspection_cache
 from scripts.cortex_chat_display import hub_effective_chat_text
-from scripts.agent_claude_input import prepare_agent_claude_input
 from scripts.outreach_provenance import reply_stamp_for_session
 from scripts.utils import split_sentences
-from scripts.fcc_claude_bridge import (
-    build_harness_reasoning_trace,
-    context_overflow_operator_hint,
-    is_context_overflow_text,
-    run_turn_from_settings,
-)
 from scripts.turn_cancel import cancel_in_flight_turn, run_awaitable_cancel_on_ws_disconnect
 from scripts.settings import settings
-from scripts.fcc_model_mapping import DEFAULT_FCC_MODEL_LABEL
 from scripts.trace_payloads import extract_agent_trace_payload
 from scripts.voice_stt_errors import (
     build_audio_debug,
@@ -856,97 +848,6 @@ async def run_tts_remote(
         await queue.put(msg)
 
 
-def _agent_claude_enabled() -> bool:
-    return bool(getattr(settings, "HUB_AGENT_CLAUDE_ENABLED", False))
-
-
-async def _run_agent_claude_turn_ws(
-    *,
-    websocket: WebSocket,
-    data: Dict[str, Any],
-    transcript: str,
-    trace_id: str,
-    biometrics_cache: Any,
-) -> Optional[Dict[str, Any]]:
-    """Run FCC harness turn; stream claude_step frames. Returns final payload or None if error sent."""
-    if not _agent_claude_enabled():
-        await websocket.send_json(
-            await _with_biometrics(
-                {
-                    "error": "Agent Claude mode is disabled",
-                    "error_code": "agent_claude_disabled",
-                    "mode": "agent-claude",
-                    "correlation_id": trace_id,
-                },
-                cache=biometrics_cache,
-            )
-        )
-        return None
-
-    turn = prepare_agent_claude_input(transcript)
-    fcc_label = str(data.get("fcc_model_label") or DEFAULT_FCC_MODEL_LABEL).strip() or DEFAULT_FCC_MODEL_LABEL
-
-    final_text = ""
-    final_meta: Dict[str, Any] = {}
-    harness_steps: List[Dict[str, Any]] = []
-
-    async def _consume() -> Optional[Dict[str, Any]]:
-        nonlocal final_text, final_meta
-        async for event in run_turn_from_settings(
-            prompt=turn.prompt,
-            fcc_model_label=fcc_label,
-            correlation_id=trace_id,
-        ):
-            etype = str(event.get("type") or "")
-            if etype == "step":
-                step = event.get("step") if isinstance(event.get("step"), dict) else {}
-                harness_steps.append(step)
-                await websocket.send_json(
-                    await _with_biometrics(
-                        {
-                            "kind": "claude_step",
-                            "correlation_id": trace_id,
-                            "mode": "agent-claude",
-                            "step": step,
-                        },
-                        cache=biometrics_cache,
-                    )
-                )
-            elif etype == "error":
-                partial = str(event.get("llm_response") or "")
-                await websocket.send_json(
-                    await _with_biometrics(
-                        {
-                            "error": str(event.get("error") or "agent-claude failed"),
-                            "error_code": str(event.get("error_code") or "fcc_claude_nonzero_exit"),
-                            "mode": "agent-claude",
-                            "correlation_id": trace_id,
-                            "llm_response": partial or None,
-                            "metadata": event.get("metadata"),
-                        },
-                        cache=biometrics_cache,
-                    )
-                )
-                return None
-            elif etype == "final":
-                final_text = str(event.get("llm_response") or "")
-                final_meta = event.get("metadata") if isinstance(event.get("metadata"), dict) else {}
-        return {
-            "llm_response": final_text,
-            "fcc_model_label": fcc_label,
-            "metadata": final_meta,
-            "harness_steps": harness_steps,
-        }
-
-    return await run_awaitable_cancel_on_ws_disconnect(
-        websocket,
-        _consume(),
-        bus=None,
-        correlation_id=trace_id,
-        kind="agent-claude",
-    )
-
-
 async def websocket_endpoint(websocket: WebSocket):
     """Orion capability: Hub chat entry.
 
@@ -1047,7 +948,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 continue
             if endogenous_outreach is not None:
                 # Set for EVERY mode. active_turn["correlation_id"] is only
-                # populated by the unified-orion and agent-claude lanes, so the
+                # populated by the unified orion/agent lane, so the
                 # UI's Quick / Story / Agent modes would otherwise look idle to
                 # outreach for the whole duration of a real turn.
                 endogenous_outreach.note_busy(connection_id)
@@ -1107,8 +1008,6 @@ async def websocket_endpoint(websocket: WebSocket):
 
             # 2. Map modes to verbs for the Visualizer
             if mode == "agent":
-                trace_verb = "task_execution"
-            elif mode == "agent-claude":
                 trace_verb = "task_execution"
             elif mode == "council":
                 trace_verb = "council_deliberation"
@@ -1445,12 +1344,9 @@ async def websocket_endpoint(websocket: WebSocket):
                         cache=biometrics_cache,
                     ),
                 )
-                # "orion" or "agent" -- both are FCC-via-governor turns now;
-                # turn_cancel.py's cancel_in_flight_turn() already treats
-                # any kind other than "agent-claude"/"agent_claude" as "the
-                # default: Orion unified harness motor (and any other
-                # FCC-via-governor path)", so this needs no matching change
-                # there.
+                # "orion" or "agent" -- both are FCC-via-governor turns;
+                # turn_cancel.py's cancel_in_flight_turn() sends every kind
+                # to the harness governor's cancel.
                 active_turn["kind"] = client_mode
                 # Affect bracket, leg 1 of 2. Fired here rather than earlier
                 # (right after voice.stt.done) on purpose: everything between
@@ -1855,183 +1751,138 @@ async def websocket_endpoint(websocket: WebSocket):
             inline_think_content: Optional[str] = None
             thinking_source: str = "none"
             explicit_reasoning_trace: Optional[Dict[str, Any]] = None
-            used_agent_claude_lane = False
             workflow_metadata_only = False
             resp = None
             cortex_result_dump: Dict[str, Any] = {}
             try:
                 logger.info("voice.chat.start corr=%s session_id=%s", trace_id, session_id)
-                if client_mode == "agent-claude":
-                    used_agent_claude_lane = True
-                    active_turn["correlation_id"] = trace_id
-                    active_turn["kind"] = "agent-claude"
-                    try:
-                        agent_claude_out = await _run_agent_claude_turn_ws(
-                            websocket=websocket,
-                            data=data,
-                            transcript=transcript or "",
-                            trace_id=trace_id,
-                            biometrics_cache=biometrics_cache,
-                        )
-                    finally:
-                        active_turn["correlation_id"] = None
-                        active_turn["kind"] = None
-                    if agent_claude_out is None:
-                        continue
-                    orion_response_text = str(agent_claude_out.get("llm_response") or "")
-                    agent_trace = None
-                    cortex_result_dump = {}
-                    route_debug = route_debug if isinstance(route_debug, dict) else {}
-                    agent_meta: Dict[str, Any] = {
-                        "fcc_model_label": agent_claude_out.get("fcc_model_label"),
-                        **(agent_claude_out.get("metadata") or {}),
+                resp: CortexChatResult = await cortex_client.chat(chat_req, correlation_id=trace_id)
+                orion_response_text = hub_effective_chat_text(resp)
+                if resp.cortex_result and isinstance(resp.cortex_result.recall_debug, dict):
+                    recall_debug = resp.cortex_result.recall_debug
+                    memory_digest = recall_debug.get("memory_digest")
+                agent_trace = extract_agent_trace_payload(resp.cortex_result)
+                cortex_result_dump = (
+                    resp.cortex_result.model_dump(mode="json")
+                    if getattr(resp, "cortex_result", None) is not None and hasattr(resp.cortex_result, "model_dump")
+                    else {}
+                )
+                raw_traces = getattr(resp.cortex_result, "metacog_traces", None)
+                if isinstance(raw_traces, list):
+                    metacog_traces = [t for t in raw_traces if isinstance(t, dict)]
+                gateway_meta = resp.cortex_result.metadata if resp.cortex_result and isinstance(resp.cortex_result.metadata, dict) else {}
+                explicit_reasoning_trace = (
+                    cortex_result_dump.get("reasoning_trace")
+                    if isinstance(cortex_result_dump, dict) and isinstance(cortex_result_dump.get("reasoning_trace"), dict)
+                    else None
+                )
+                reasoning_content = (
+                    (gateway_meta or {}).get("reasoning_content")
+                    or (cortex_result_dump.get("reasoning_content") if isinstance(cortex_result_dump, dict) else None)
+                    or (((cortex_result_dump.get("raw") or {}).get("reasoning_content")) if isinstance(cortex_result_dump.get("raw"), dict) else None)
+                )
+                inline_think_content = (
+                    (gateway_meta or {}).get("inline_think_content")
+                    or (cortex_result_dump.get("inline_think_content") if isinstance(cortex_result_dump, dict) else None)
+                )
+                raw_thinking_source = (
+                    (gateway_meta or {}).get("thinking_source")
+                    or (cortex_result_dump.get("thinking_source") if isinstance(cortex_result_dump, dict) else None)
+                )
+                if isinstance(raw_thinking_source, str) and raw_thinking_source.strip():
+                    thinking_source = raw_thinking_source.strip()
+                elif isinstance(reasoning_content, str) and reasoning_content.strip():
+                    thinking_source = "provider_reasoning"
+                elif isinstance(inline_think_content, str) and inline_think_content.strip():
+                    thinking_source = "inline_think_full_block"
+                if reasoning_content and not (isinstance(explicit_reasoning_trace, dict) and str(explicit_reasoning_trace.get("content") or "").strip()):
+                    explicit_reasoning_trace = {
+                        "trace_role": "reasoning",
+                        "trace_stage": "post_answer",
+                        "content": str(reasoning_content).strip(),
+                        "metadata": {"source": "hub_reasoning_content_fallback"},
                     }
-                    if is_context_overflow_text(orion_response_text):
-                        n_ctx = int(getattr(settings, "HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS", 65536))
-                        hint = context_overflow_operator_hint(n_ctx=n_ctx)
-                        if hint.strip() not in orion_response_text:
-                            orion_response_text = f"{orion_response_text.rstrip()}{hint}"
-                        agent_meta["context_overflow"] = True
-                    route_debug["agent_claude"] = agent_meta
-                    harness_steps = agent_claude_out.get("harness_steps") or []
-                    harness_trace = build_harness_reasoning_trace(
-                        steps=harness_steps if isinstance(harness_steps, list) else [],
-                        correlation_id=trace_id,
-                        session_id=publish_session_id,
-                        model_label=str(agent_claude_out.get("fcc_model_label") or ""),
-                    )
-                    if harness_trace:
-                        explicit_reasoning_trace = harness_trace
-                        thinking_source = "agent_claude_harness"
-                else:
-                    resp: CortexChatResult = await cortex_client.chat(chat_req, correlation_id=trace_id)
-                    orion_response_text = hub_effective_chat_text(resp)
-                    if resp.cortex_result and isinstance(resp.cortex_result.recall_debug, dict):
-                        recall_debug = resp.cortex_result.recall_debug
-                        memory_digest = recall_debug.get("memory_digest")
-                    agent_trace = extract_agent_trace_payload(resp.cortex_result)
-                    cortex_result_dump = (
-                        resp.cortex_result.model_dump(mode="json")
-                        if getattr(resp, "cortex_result", None) is not None and hasattr(resp.cortex_result, "model_dump")
-                        else {}
-                    )
-                if not used_agent_claude_lane:
-                    raw_traces = getattr(resp.cortex_result, "metacog_traces", None)
-                    if isinstance(raw_traces, list):
-                        metacog_traces = [t for t in raw_traces if isinstance(t, dict)]
-                    gateway_meta = resp.cortex_result.metadata if resp.cortex_result and isinstance(resp.cortex_result.metadata, dict) else {}
-                    explicit_reasoning_trace = (
-                        cortex_result_dump.get("reasoning_trace")
-                        if isinstance(cortex_result_dump, dict) and isinstance(cortex_result_dump.get("reasoning_trace"), dict)
-                        else None
-                    )
-                    reasoning_content = (
-                        (gateway_meta or {}).get("reasoning_content")
-                        or (cortex_result_dump.get("reasoning_content") if isinstance(cortex_result_dump, dict) else None)
-                        or (((cortex_result_dump.get("raw") or {}).get("reasoning_content")) if isinstance(cortex_result_dump.get("raw"), dict) else None)
-                    )
-                    inline_think_content = (
-                        (gateway_meta or {}).get("inline_think_content")
-                        or (cortex_result_dump.get("inline_think_content") if isinstance(cortex_result_dump, dict) else None)
-                    )
-                    raw_thinking_source = (
-                        (gateway_meta or {}).get("thinking_source")
-                        or (cortex_result_dump.get("thinking_source") if isinstance(cortex_result_dump, dict) else None)
-                    )
-                    if isinstance(raw_thinking_source, str) and raw_thinking_source.strip():
-                        thinking_source = raw_thinking_source.strip()
-                    elif isinstance(reasoning_content, str) and reasoning_content.strip():
-                        thinking_source = "provider_reasoning"
-                    elif isinstance(inline_think_content, str) and inline_think_content.strip():
-                        thinking_source = "inline_think_full_block"
-                    if reasoning_content and not (isinstance(explicit_reasoning_trace, dict) and str(explicit_reasoning_trace.get("content") or "").strip()):
-                        explicit_reasoning_trace = {
-                            "trace_role": "reasoning",
-                            "trace_stage": "post_answer",
-                            "content": str(reasoning_content).strip(),
-                            "metadata": {"source": "hub_reasoning_content_fallback"},
-                        }
-                    trace_content = explicit_reasoning_trace.get("content") if isinstance(explicit_reasoning_trace, dict) else None
-                    print(
-                        "===THINK_HOP=== hop=hub_in "
-                        f"corr={trace_id} "
-                        f"keys={sorted(cortex_result_dump.keys()) if isinstance(cortex_result_dump, dict) else []} "
-                        f"reasoning_len={len(reasoning_content) if isinstance(reasoning_content, str) else 0} "
-                        f"inline_think_len={len(inline_think_content) if isinstance(inline_think_content, str) else 0} "
-                        f"thinking_source={thinking_source} "
-                        f"trace_len={len(trace_content) if isinstance(trace_content, str) else 0} "
-                        f"provider_reasoning_available={(gateway_meta or {}).get('provider_reasoning_available') if isinstance(gateway_meta, dict) else None} "
-                        f"inline_think_extracted={(gateway_meta or {}).get('inline_think_extracted') if isinstance(gateway_meta, dict) else None} "
-                        f"metacog_count={len(metacog_traces) if metacog_traces else 0} "
-                        f"preview={_preview_text(reasoning_content or trace_content)}",
-                        flush=True,
-                    )
-                    selected_reasoning_trace, selected_reasoning_source = select_reasoning_trace_for_history(
-                        correlation_id=trace_id,
-                        reasoning_trace=explicit_reasoning_trace,
-                        metacog_traces=metacog_traces,
-                        reasoning_content=reasoning_content,
-                        session_id=publish_session_id,
-                        message_id=f"{trace_id}:assistant",
-                        model=((gateway_meta or {}).get("model") if isinstance(gateway_meta, dict) else None),
-                    )
-                    explicit_reasoning_trace = selected_reasoning_trace
-                    if _thought_debug_enabled():
-                        first_trace = metacog_traces[0] if metacog_traces else {}
-                        logger.info(
-                            "THOUGHT_DEBUG_HUB stage=ws_ingress_shape corr=%s keys=%s shape=%s",
-                            trace_id,
-                            sorted(list(cortex_result_dump.keys())) if isinstance(cortex_result_dump, dict) else [],
-                            {
-                                "reasoning_content_exists": bool(str(reasoning_content or "").strip()),
-                                "reasoning_content_len": _debug_len(reasoning_content),
-                                "inline_think_content_exists": bool(str(inline_think_content or "").strip()),
-                                "inline_think_content_len": _debug_len(inline_think_content),
-                                "thinking_source": thinking_source,
-                                "reasoning_trace_exists": bool(explicit_reasoning_trace),
-                                "reasoning_trace_content_len": _debug_len((explicit_reasoning_trace or {}).get("content") if isinstance(explicit_reasoning_trace, dict) else None),
-                                "metacog_traces_exists": bool(metacog_traces),
-                                "metacog_first_trace_role": first_trace.get("trace_role") if isinstance(first_trace, dict) else None,
-                                "metacog_first_trace_stage": first_trace.get("trace_stage") if isinstance(first_trace, dict) else None,
-                                "metacog_first_trace_content_len": _debug_len(first_trace.get("content") if isinstance(first_trace, dict) else None),
-                                "selected_reasoning_source": selected_reasoning_source,
-                            },
-                        )
+                trace_content = explicit_reasoning_trace.get("content") if isinstance(explicit_reasoning_trace, dict) else None
+                print(
+                    "===THINK_HOP=== hop=hub_in "
+                    f"corr={trace_id} "
+                    f"keys={sorted(cortex_result_dump.keys()) if isinstance(cortex_result_dump, dict) else []} "
+                    f"reasoning_len={len(reasoning_content) if isinstance(reasoning_content, str) else 0} "
+                    f"inline_think_len={len(inline_think_content) if isinstance(inline_think_content, str) else 0} "
+                    f"thinking_source={thinking_source} "
+                    f"trace_len={len(trace_content) if isinstance(trace_content, str) else 0} "
+                    f"provider_reasoning_available={(gateway_meta or {}).get('provider_reasoning_available') if isinstance(gateway_meta, dict) else None} "
+                    f"inline_think_extracted={(gateway_meta or {}).get('inline_think_extracted') if isinstance(gateway_meta, dict) else None} "
+                    f"metacog_count={len(metacog_traces) if metacog_traces else 0} "
+                    f"preview={_preview_text(reasoning_content or trace_content)}",
+                    flush=True,
+                )
+                selected_reasoning_trace, selected_reasoning_source = select_reasoning_trace_for_history(
+                    correlation_id=trace_id,
+                    reasoning_trace=explicit_reasoning_trace,
+                    metacog_traces=metacog_traces,
+                    reasoning_content=reasoning_content,
+                    session_id=publish_session_id,
+                    message_id=f"{trace_id}:assistant",
+                    model=((gateway_meta or {}).get("model") if isinstance(gateway_meta, dict) else None),
+                )
+                explicit_reasoning_trace = selected_reasoning_trace
+                if _thought_debug_enabled():
+                    first_trace = metacog_traces[0] if metacog_traces else {}
                     logger.info(
-                        "hub_metacog_received corr=%s source=ws traces=%s",
+                        "THOUGHT_DEBUG_HUB stage=ws_ingress_shape corr=%s keys=%s shape=%s",
                         trace_id,
-                        len(metacog_traces),
+                        sorted(list(cortex_result_dump.keys())) if isinstance(cortex_result_dump, dict) else [],
+                        {
+                            "reasoning_content_exists": bool(str(reasoning_content or "").strip()),
+                            "reasoning_content_len": _debug_len(reasoning_content),
+                            "inline_think_content_exists": bool(str(inline_think_content or "").strip()),
+                            "inline_think_content_len": _debug_len(inline_think_content),
+                            "thinking_source": thinking_source,
+                            "reasoning_trace_exists": bool(explicit_reasoning_trace),
+                            "reasoning_trace_content_len": _debug_len((explicit_reasoning_trace or {}).get("content") if isinstance(explicit_reasoning_trace, dict) else None),
+                            "metacog_traces_exists": bool(metacog_traces),
+                            "metacog_first_trace_role": first_trace.get("trace_role") if isinstance(first_trace, dict) else None,
+                            "metacog_first_trace_stage": first_trace.get("trace_stage") if isinstance(first_trace, dict) else None,
+                            "metacog_first_trace_content_len": _debug_len(first_trace.get("content") if isinstance(first_trace, dict) else None),
+                            "selected_reasoning_source": selected_reasoning_source,
+                        },
                     )
-                    workflow = extract_workflow_payload(resp.cortex_result)
-                    autonomy_payload = extract_autonomy_payload(resp.cortex_result)
-                    log_autonomy_payload_extraction(
-                        correlation_id=trace_id,
-                        cortex_result=resp.cortex_result,
-                        payload=autonomy_payload if isinstance(autonomy_payload, dict) else {},
-                        source="ws",
+                logger.info(
+                    "hub_metacog_received corr=%s source=ws traces=%s",
+                    trace_id,
+                    len(metacog_traces),
+                )
+                workflow = extract_workflow_payload(resp.cortex_result)
+                autonomy_payload = extract_autonomy_payload(resp.cortex_result)
+                log_autonomy_payload_extraction(
+                    correlation_id=trace_id,
+                    cortex_result=resp.cortex_result,
+                    payload=autonomy_payload if isinstance(autonomy_payload, dict) else {},
+                    source="ws",
+                )
+                workflow_metadata_only = bool(
+                    isinstance(workflow, dict)
+                    and str(
+                        workflow.get("id")
+                        or workflow.get("workflow_id")
+                        or workflow.get("raw_metadata", {}).get("workflow_id")
+                        or ""
+                    ).strip().lower() == "dream_cycle"
+                )
+                if workflow_metadata_only:
+                    # Dream workflow is rendered as card-only metadata in Hub.
+                    orion_response_text = ""
+                if isinstance(workflow, dict):
+                    logger.info(
+                        "hub_workflow_response corr=%s workflow_id=%s status=%s scheduled_count=%s persisted_count=%s rendered_path=%s source=ws",
+                        trace_id,
+                        workflow.get("workflow_id"),
+                        workflow.get("status"),
+                        len(workflow.get("scheduled") or []),
+                        len(workflow.get("persisted") or []),
+                        "scheduled_confirmation" if len(workflow.get("scheduled") or []) else "immediate_or_unscheduled",
                     )
-                    workflow_metadata_only = bool(
-                        isinstance(workflow, dict)
-                        and str(
-                            workflow.get("id")
-                            or workflow.get("workflow_id")
-                            or workflow.get("raw_metadata", {}).get("workflow_id")
-                            or ""
-                        ).strip().lower() == "dream_cycle"
-                    )
-                    if workflow_metadata_only:
-                        # Dream workflow is rendered as card-only metadata in Hub.
-                        orion_response_text = ""
-                    if isinstance(workflow, dict):
-                        logger.info(
-                            "hub_workflow_response corr=%s workflow_id=%s status=%s scheduled_count=%s persisted_count=%s rendered_path=%s source=ws",
-                            trace_id,
-                            workflow.get("workflow_id"),
-                            workflow.get("status"),
-                            len(workflow.get("scheduled") or []),
-                            len(workflow.get("persisted") or []),
-                            "scheduled_confirmation" if len(workflow.get("scheduled") or []) else "immediate_or_unscheduled",
-                        )
                 else:
                     workflow_metadata_only = False
                 # If the model echoes "Orion:" due to our prompt format, strip it.
@@ -2146,9 +1997,6 @@ async def websocket_endpoint(websocket: WebSocket):
             }
             if substrate_summary is not None:
                 ws_payload["substrate_effect_summary"] = substrate_summary
-            if used_agent_claude_lane:
-                agent_meta = route_debug.get("agent_claude") if isinstance(route_debug, dict) else {}
-                ws_payload["metadata"] = agent_meta if isinstance(agent_meta, dict) else {}
             if mode == "council" or settings.HUB_DEBUG_COUNCIL:
                 council_debug = _extract_council_debug_from_result(resp)
                 if council_debug:
@@ -2193,10 +2041,7 @@ async def websocket_endpoint(websocket: WebSocket):
 
                     # Extract rich metadata
                     gateway_meta = {}
-                    if used_agent_claude_lane:
-                        agent_meta = route_debug.get("agent_claude") if isinstance(route_debug, dict) else {}
-                        gateway_meta = agent_meta if isinstance(agent_meta, dict) else {}
-                    elif resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
+                    if resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
                         gateway_meta = resp.cortex_result.metadata or {}
 
                     # Include trace_verb in spark_meta for the Visualizer
@@ -2348,10 +2193,7 @@ async def websocket_endpoint(websocket: WebSocket):
                 # Publish assistant reply into chat history
                 try:
                     gateway_meta = {}
-                    if used_agent_claude_lane:
-                        agent_meta = route_debug.get("agent_claude") if isinstance(route_debug, dict) else {}
-                        gateway_meta = agent_meta if isinstance(agent_meta, dict) else {}
-                    elif resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
+                    if resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
                         gateway_meta = resp.cortex_result.metadata or {}
                     history_correlation_id = trace_id
                     if resp is not None and hasattr(resp, "cortex_result") and resp.cortex_result:
@@ -2365,13 +2207,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         reasoning_content=reasoning_content,
                         session_id=publish_session_id,
                         message_id=f"{trace_id}:assistant",
-                        model=((gateway_meta or {}).get("model") if isinstance(gateway_meta, dict) else None)
-                        or (
-                            route_debug.get("agent_claude", {}).get("fcc_model_label")
-                            if isinstance(route_debug, dict)
-                            and isinstance(route_debug.get("agent_claude"), dict)
-                            else None
-                        ),
+                        model=((gateway_meta or {}).get("model") if isinstance(gateway_meta, dict) else None),
                     )
                     assistant_env = build_chat_history_envelope(
                         content=orion_response_text,
@@ -2381,7 +2217,7 @@ async def websocket_endpoint(websocket: WebSocket):
                         speaker=gateway_meta.get("speaker") or settings.SERVICE_NAME,
                         model=gateway_meta.get("model") or gateway_meta.get("fcc_model_label"),
                         provider=gateway_meta.get("provider"),
-                        tags=[client_mode if used_agent_claude_lane else mode, trace_verb],
+                        tags=[mode, trace_verb],
                         message_id=f"{trace_id}:assistant",
                         memory_status="accepted",
                         memory_tier="ephemeral",

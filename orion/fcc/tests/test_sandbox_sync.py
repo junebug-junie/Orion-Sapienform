@@ -38,7 +38,6 @@ def _no_real_fcc_env(tmp_path, monkeypatch):
     genuinely exercise push auth override this with their own fixture file.
     """
     monkeypatch.setenv("HARNESS_FCC_ENV_PATH", str(tmp_path / "no-such-fcc.env"))
-    monkeypatch.delenv("HUB_FCC_ENV_PATH", raising=False)
 
 
 @pytest.fixture
@@ -447,7 +446,6 @@ def test_cli_waits_for_a_turn_then_reports_the_skip_nonzero(origin_and_clone, ca
 def test_cli_without_workspace_is_a_nonzero_skip(monkeypatch, capsys):
     from orion.fcc.sandbox_sync import main
 
-    monkeypatch.delenv("HUB_AGENT_CLAUDE_WORKSPACE", raising=False)
     monkeypatch.delenv("HARNESS_FCC_WORKSPACE", raising=False)
     assert main([]) == 1
     assert capsys.readouterr().out.strip().startswith("result=skipped_no_workspace")

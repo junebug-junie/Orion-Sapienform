@@ -1,0 +1,99 @@
+"""The Hub never spawns `claude`; "@claude" still goes to the room companion.
+
+Juniper, 2026-12-03 (issue #4407): remove agent-claude mode, kill means kill. It spawned
+`claude` inside the Hub, in Orion's sandbox, next to the Hub's Docker socket. She uses
+"@claude" instead: app.js posts it to /api/room/claude/invite, the route hands it to
+scripts/room_claude_relay.py, and the relay puts it on the bus for orion-room-companion,
+which holds the Claude credential. These checks fail if a Hub claude spawn comes back or the
+@claude path breaks.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from pathlib import Path
+
+os.environ.setdefault("CHANNEL_VOICE_TRANSCRIPT", "orion:voice:transcript")
+os.environ.setdefault("CHANNEL_VOICE_LLM", "orion:voice:llm")
+os.environ.setdefault("CHANNEL_VOICE_TTS", "orion:voice:tts")
+os.environ.setdefault("CHANNEL_COLLAPSE_INTAKE", "orion:collapse:intake")
+os.environ.setdefault("CHANNEL_COLLAPSE_TRIAGE", "orion:collapse:triage")
+
+HUB_ROOT = Path(__file__).resolve().parents[1]
+HUB_PY = [p for d in ("scripts", "app") for p in (HUB_ROOT / d).rglob("*.py")]
+# Same shape as orion/fcc/tests/test_claude_spawn_sites_inventory.py's SPAWN pattern.
+SPAWN = re.compile(r'\[\s*(?:claude_bin|claude_path|self\.claude_bin|"claude"|\'claude\')\s*,\s*"(?:-p|--print)"')
+SPAWN_HELPERS = ("orion.fcc.claude_spawn", "claude_permission_argv", "fcc_claude_bridge", "run_turn_from_settings")
+
+
+def test_no_hub_module_spawns_claude() -> None:
+    offenders = []
+    for p in HUB_PY:
+        text = p.read_text(encoding="utf-8")
+        if SPAWN.search(text) or any(h in text for h in SPAWN_HELPERS):
+            offenders.append(str(p.relative_to(HUB_ROOT)))
+    assert offenders == [], f"Hub code spawns claude again: {offenders}"
+
+
+def test_agent_claude_modules_and_keys_are_gone() -> None:
+    for rel in ("scripts/fcc_claude_bridge.py", "scripts/agent_claude_input.py", "scripts/fcc_env_catalog.py"):
+        assert not (HUB_ROOT / rel).exists(), rel
+    from app.settings import Settings
+
+    assert [k for k in Settings.model_fields if k.startswith(("HUB_AGENT_CLAUDE_", "HUB_FCC_"))] == []
+    for rel in (".env_example", "docker-compose.yml"):
+        text = (HUB_ROOT / rel).read_text(encoding="utf-8")
+        assert "HUB_AGENT_CLAUDE_" not in text, rel
+        assert "HUB_FCC_" not in text, rel
+    compose = (HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    assert "/usr/local/bin/claude" not in compose, "the claude binary is mounted into the Hub again"
+    assert "IS_SANDBOX" not in (HUB_ROOT / "Dockerfile").read_text(encoding="utf-8")
+
+
+def test_ui_sends_no_agent_claude_mode() -> None:
+    app_js = (HUB_ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    assert "agent-claude" not in app_js
+    assert "applyAgentClaudePayloadFields" not in app_js
+
+
+def test_at_claude_goes_from_the_chat_box_to_the_room_relay() -> None:
+    app_js = (HUB_ROOT / "static" / "js" / "app.js").read_text(encoding="utf-8")
+    ask = app_js[app_js.index("async function askClaude(") :]
+    assert "/api/room/claude/invite" in ask[:4000]
+    routes = (HUB_ROOT / "scripts" / "api_routes.py").read_text(encoding="utf-8")
+    route = routes[routes.index('@router.post("/api/room/claude/invite")') :]
+    assert "room_claude_relay.invite(" in route[:4000]
+    relay = (HUB_ROOT / "scripts" / "room_claude_relay.py").read_text(encoding="utf-8")
+    assert "await self._publish(self.request_channel" in relay
+    main = (HUB_ROOT / "scripts" / "main.py").read_text(encoding="utf-8")
+    assert "CHANNEL_ROOM_CLAUDE_REQUEST" in main[main.index("RoomClaudeRelay(") :][:1500]
+
+
+def test_invite_route_hands_the_prompt_to_the_relay(monkeypatch) -> None:
+    import scripts.api_routes as routes
+    import scripts.main as hub_main
+    from orion.schemas.room_claude import RoomClaudeRequestV1
+    from scripts.settings import settings
+
+    class _Relay:
+        enabled = True
+        kw: dict = {}
+
+        async def invite(self, **kw):
+            self.kw = kw
+            return RoomClaudeRequestV1(
+                room_id=kw["room_id"], invited_by=kw["invited_by"], prompt=kw["prompt"], transcript=kw["transcript"]
+            )
+
+    async def _no_transcript(session_id, limit):
+        return []
+
+    relay = _Relay()
+    monkeypatch.setattr(hub_main, "room_claude_relay", relay, raising=False)
+    monkeypatch.setattr(settings, "HUB_ROOM_CLAUDE_CONTEXT_MODE", "recent", raising=False)
+    monkeypatch.setattr(routes, "_recent_room_transcript", _no_transcript)
+    out = asyncio.run(routes.api_room_claude_invite(routes.RoomClaudeInviteRequest(prompt="why?", session_id="s")))
+    assert out["ok"] is True
+    assert relay.kw["prompt"] == "why?"

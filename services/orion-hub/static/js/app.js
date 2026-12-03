@@ -10669,14 +10669,6 @@ let chatTurnTimer = null;
     return HUB_MODE_SPECS[key] || HUB_MODE_SPECS.orion;
   }
 
-  function applyAgentClaudePayloadFields(payload) {
-    const spec = hubModeSpec();
-    if (spec.mode !== 'agent-claude') return;
-    payload.fcc_model_label = spec.fccModelLabel || 'MODEL_SONNET';
-    payload.use_recall = false;
-    payload.llm_route = null;
-  }
-
   function applyOrionUnifiedPayloadFields(payload) {
     const spec = hubModeSpec();
     if (spec.mode !== 'orion') return;
@@ -12362,7 +12354,6 @@ let chatTurnTimer = null;
     if (outboundAttachments.length) {
       payload.attachments = outboundAttachments;
     }
-    applyAgentClaudePayloadFields(payload);
     applyOrionUnifiedPayloadFields(payload);
     const optFromOpts = opts && opts.options && typeof opts.options === 'object' ? { ...opts.options } : {};
     if (isChatQuickSend) {
@@ -12748,7 +12739,6 @@ let chatTurnTimer = null;
             ? socialRedactionPostureSelect.value
             : null,
         };
-        applyAgentClaudePayloadFields(audioPayload);
         applyOrionUnifiedPayloadFields(audioPayload);
         const audioLaneVerbs = modeVerbOverride ? [modeVerbOverride] : selectedVerbs;
         const audioIsChatQuick =

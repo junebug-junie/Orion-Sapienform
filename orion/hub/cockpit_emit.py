@@ -255,6 +255,10 @@ def emit_motor_boot_hop(
         # Voice mirror: v<N> | absent | stale:<days>d | off, from the grounding capsule, so a
         # missing or stale note is visible on the turn, never silent.
         extra["voice_note"] = voice_note
+        # Where the status came from: the grounding capsule Hub received, NOT the prompt the
+        # governor compiled. A stale governor image could drop the note while this still says
+        # v<N> (Orion, PR #4346 r2 Q3). The governor-side record is issue #4376.
+        extra["voice_note_source"] = "hub_capsule"
     hop = hop.model_copy(
         update={
             "summary": {**hop.summary, **extra},

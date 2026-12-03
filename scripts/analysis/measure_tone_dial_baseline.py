@@ -373,6 +373,7 @@ def build_report(
     window_days: int,
     weekly_min_chars: int = WEEKLY_MIN_CHARS,
     voice_habits: bool = False,
+    feedback_readable: bool = True,
 ) -> Dict[str, Any]:
     """history rows: correlation_id, prompt, response. feedback rows:
     target_correlation_id, feedback_value, categories. Pure."""
@@ -439,6 +440,9 @@ def build_report(
             "skipped_unmeasurable": skipped_unmeasurable,
             "feedback_rows": feedback_rows,
             "feedback_joined_in_window": joined,
+            # False when orion_readonly cannot SELECT chat_response_feedback: the separation
+            # sections are then empty because the table was unreadable, not because no one rated.
+            "feedback_readable": feedback_readable,
         },
         "groups": {"chat_replies": group_stats(chat), "outreach": group_stats(outreach)},
         "separation": {
@@ -471,6 +475,9 @@ def render_summary(report: Dict[str, Any]) -> str:
         f"skipped_unmeasurable={c['skipped_unmeasurable']} "
         f"feedback_rows={c['feedback_rows']} feedback_joined_in_window={c['feedback_joined_in_window']}",
     ]
+    if c.get("feedback_readable") is False:
+        out.append("feedback: UNREADABLE as orion_readonly (no SELECT on chat_response_feedback); "
+                   "the thumbs/tone separation below is empty for that reason")
     for group, stats in report["groups"].items():
         out.append("")
         out.append(f"[{group}]  dial: median (p10..p90) frac_zero  flag")
@@ -516,6 +523,22 @@ def _fetch(conn, sql: str, params: Sequence[Any] = ()) -> List[Dict[str, Any]]:
         return [dict(zip(cols, r)) for r in cur.fetchall()]
 
 
+INSUFFICIENT_PRIVILEGE = "42501"
+
+
+def _fetch_optional(conn, sql: str, params: Sequence[Any] = ()) -> tuple[List[Dict[str, Any]], bool]:
+    """Like _fetch, but a table the read role may not SELECT gives ([], False) instead of
+    killing the run (Orion, PR #4346 Q6: orion_readonly has no grant on chat_response_feedback).
+    Any other error still raises."""
+    try:
+        return _fetch(conn, sql, params), True
+    except Exception as exc:  # noqa: BLE001 - psycopg2 errors carry pgcode
+        if getattr(exc, "pgcode", None) != INSUFFICIENT_PRIVILEGE:
+            raise
+        conn.rollback()
+        return [], False
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--window-days", type=int, default=60)
@@ -536,7 +559,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return 2
     try:
         history = _fetch(conn, SQL_HISTORY, (args.window_days,))
-        feedback = _fetch(conn, SQL_FEEDBACK)
+        feedback, feedback_readable = _fetch_optional(conn, SQL_FEEDBACK)
     finally:
         conn.close()
 
@@ -546,6 +569,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         window_days=args.window_days,
         weekly_min_chars=args.weekly_min_chars,
         voice_habits=args.voice_habits,
+        feedback_readable=feedback_readable,
     )
     summary = render_summary(report)
     out = Path(args.out_dir)

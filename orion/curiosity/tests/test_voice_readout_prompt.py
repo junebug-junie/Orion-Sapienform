@@ -144,6 +144,20 @@ def test_habit_refs_survive_the_evidence_cap() -> None:
     assert row.evidence_refs[-1] == "voice_habit:contrast_not=ease"
 
 
+def test_derived_refs_never_push_out_one_of_orions_citations() -> None:
+    """Orion on #4325, round 2 Q7: with 24 citations (the cap every lived answer gets), all 24 stay,
+    and the worldview ref, the readout ref, and the habit ref all follow them."""
+    from orion.curiosity.self_inquiry import SELF_DEFINITION_EVIDENCE_CAP, lived_worldview_evidence_ref
+
+    cited = [f"chat_message:{i}" for i in range(SELF_DEFINITION_EVIDENCE_CAP)]
+    answer = _answer(evidence=cited + ["voice_readout:r1"], habits={"contrast_not": "stop"})
+    refs = build_lived_answer_history_write(answer).evidence_refs
+    assert refs[:SELF_DEFINITION_EVIDENCE_CAP] == cited
+    assert refs[SELF_DEFINITION_EVIDENCE_CAP:] == [
+        lived_worldview_evidence_ref(answer.run_id), "voice_readout:r1", "voice_habit:contrast_not=stop",
+    ]
+
+
 def test_orion_written_habit_refs_cannot_override_the_node() -> None:
     answer = _answer(evidence=["voice_habit:contrast_not=keep"], habits={"contrast_not": "stop"})
     refs = build_lived_answer_history_write(answer).evidence_refs

@@ -7,7 +7,7 @@
     "contrast_not": {
       "checked_on_host": "athena",
       "definition_sha256": "1f228ad45257a7c180faa4883dba1c3f0238609347312630909e5a164168154d",
-      "detector_fingerprint": "23e8ab54cf045b33",
+      "detector_fingerprint": "074762de252e54bb",
       "fn": 0,
       "fp": 2,
       "labeled_habits": [

@@ -56,6 +56,8 @@ The page fold is not gated. `fold_inputs_two_dogs` only reports whether the fold
 71 passed
 ```
 
+Round 2 added `test_rename_apply_stages_the_rename_then_restores_the_event_time` in `orion/memory/episode/tests/test_supersede_pg.py`. It runs the script's stage, `apply_link`, and restore against a throwaway Postgres. One passed locally with `ORION_MEMORY_EPISODE_TEST_DATABASE_URL` pointed at the conjourney admin DSN (a database the test creates and drops). CI runs that file with its own Postgres.
+
 Live dry-run, then apply, then a second dry-run (`pending 0`, `already_linked 4`). Postgres audit is below.
 
 ## Evals run
@@ -156,7 +158,7 @@ Live `repair-occurred-at --yes` on 2026-12-04 put the four successors' `occurred
 | `eaf45233` nap | 2026-11-08 03:57 UTC | empty | 2026-11-26 21:33 UTC |
 | `feb2c363` follow-up | 2026-11-08 03:57 UTC | 2026-11-08 16:00 UTC | 2026-11-26 21:33 UTC |
 
-Before, every successor `occurred_at` was 2026-11-26 21:33 UTC. Private before/after: `/tmp/arturo-occurred-at-repair/`. A later dry-run now stops on `fff43ea0` (active, Arturo still a living name, not one of the known rows).
+Before, every successor `occurred_at` was 2026-11-26 21:33 UTC. Private before/after: `/tmp/arturo-occurred-at-repair/`. That repair is an in-place `UPDATE` of `occurred_at`. It writes no `episode_memory_event`. A dry-run after the name-as-word exemption no longer stops on `fff43ea0` ("the name Arturo"). `pending 0`, `already_linked 4`.
 
 ## PR link
 

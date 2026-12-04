@@ -84,6 +84,10 @@ def test_alias_marks_the_name_former_and_keeps_the_event():
     assert alias_former_name(alias_former_name(ADOPTION)) == alias_former_name(ADOPTION)
     assert not unmarked_former_name(alias_former_name(NAP))
     assert not unmarked_former_name(RENAME)
+    assert not unmarked_former_name(
+        "I want to ask Juniper if el Coco ever turned around for the name Arturo.")
+    assert unmarked_former_name("Juniper told me she adopted a dog named Arturo Sol.")
+    assert unmarked_former_name("Juniper told me Arturo is settling in.")
 
 
 def test_plan_is_four_update_links_and_follow_up_is_the_only_purpose_exception():
@@ -175,10 +179,12 @@ def test_unexpected_living_name_is_any_date():
     from orion.memory.episode.rename_alias import successor_memory_id as sid
 
     known = [RENAME_MEMORY_ID, *EVENT_ROWS, *(sid(mid) for mid in EVENT_ROWS)]
-    later = _event("fff43ea0", "I want to ask Juniper if el Coco ever turned around for the name Arturo.",
-                   "follow_up", datetime(2026, 12, 4, tzinfo=timezone.utc))
+    later = _event("dec4-living", "Juniper told me Arturo slept in the crate.",
+                   "happened", datetime(2026, 12, 4, tzinfo=timezone.utc))
+    asking = _event("fff43ea0", "I want to ask Juniper if el Coco ever turned around for the name Arturo.",
+                    "follow_up", datetime(2026, 12, 4, tzinfo=timezone.utc))
     marked = _event("marked", alias_former_name(NAP), "happened", datetime(2026, 11, 14, tzinfo=timezone.utc))
     same = _event(RENAME_MEMORY_ID, RENAME, "about_juniper", RENAME_AT)
     nov8_extra = _event("extra-nov8", "Juniper told me Arturo is settling in.", "happened", NOV8)
-    found = unexpected_living_arturo([later, marked, same, nov8_extra], known_ids=known)
-    assert [r["memory_id"] for r in found] == ["fff43ea0", "extra-nov8"]
+    found = unexpected_living_arturo([later, asking, marked, same, nov8_extra], known_ids=known)
+    assert [r["memory_id"] for r in found] == ["dec4-living", "extra-nov8"]

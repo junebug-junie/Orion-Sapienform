@@ -49,6 +49,8 @@ EVENT_PURPOSE = {
 
 _FORMERLY_SPAN = re.compile(r"\(formerly [^)]*\)", re.IGNORECASE)
 _FORMERLY_NAMED = re.compile(r"formerly named [^,.;]+", re.IGNORECASE)
+# "the name Arturo" is the word, not a second dog. "named Arturo" (a living dog) does not match.
+_NAME_AS_WORD = re.compile(r"\bthe name Arturo(?: Sol)?\b", re.IGNORECASE)
 _SAME_DOG = re.compile(r"\bsame dog\b", re.IGNORECASE)
 
 
@@ -128,11 +130,14 @@ def unmarked_former_name(statement: str, *, former_full: str = FORMER_FULL,
                          former_short: str = FORMER_SHORT) -> bool:
     """True when the former name is still spoken as a living name.
 
-    A "(formerly …)" span, a "formerly named …" phrase, and the rename sentence
-    ("the same dog") do not count. Those are the alias, not a second dog.
+    A "(formerly …)" span, a "formerly named …" phrase, "the name Arturo"
+    (the word, as in asking whether he turned around for it), and the rename
+    sentence ("the same dog") do not count. Those are the alias, not a second dog.
+    "named Arturo" still counts: that is a living dog.
     """
     text = _FORMERLY_SPAN.sub(" ", str(statement or ""))
     text = _FORMERLY_NAMED.sub(" ", text)
+    text = _NAME_AS_WORD.sub(" ", text)
     if _SAME_DOG.search(text):
         text = re.sub(rf"\b{re.escape(former_full)}\b", " ", text, flags=re.IGNORECASE)
         text = re.sub(rf"\b{re.escape(former_short)}\b", " ", text, flags=re.IGNORECASE)
@@ -192,9 +197,9 @@ def unexpected_living_arturo(rows: Iterable[Mapping[str, Any]], *,
                              known_ids: Iterable[str] = ()) -> list[dict[str, str]]:
     """Active rows outside ``known_ids`` that still speak the former name as a living name.
 
-    Not limited to one calendar day. A "(formerly …)" span and the same-dog sentence are
-    the alias, so they are not unexpected. ``known_ids`` is the rename row, the four events,
-    and their successors.
+    Not limited to one calendar day. A "(formerly …)" span, "the name Arturo" (the word),
+    and the same-dog sentence are the alias, so they are not unexpected. ``known_ids`` is
+    the rename row, the four events, and their successors.
     """
     known = {str(i) for i in known_ids}
     out: list[dict[str, str]] = []

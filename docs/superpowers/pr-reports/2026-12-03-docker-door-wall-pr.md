@@ -117,6 +117,9 @@ Not run. No live deploy from a worktree. Live wall=on check is UNVERIFIED until 
 - Finding: governor sync loop could run in a test process.
   - Fix: skip when pytest is loaded and no sync is injected; state file skips /mnt paths under pytest.
   - Evidence: `test_real_sync_never_runs_in_a_test_process`.
+- Finding: Orion's review of PR #4411. The governor sync ran plain git in a sandbox whose config Orion can write, and `dig record --turn` said "0 calls" when no row carried a turn id.
+  - Fix: sync git overrides `core.fsmonitor` and `core.hooksPath`. A rescue writes its stash or branch label on `GET /sandbox-sync`. `wall=on` says other containers may still hold a socket. `--turn` says turn ids are not recorded yet when none are stamped.
+  - Evidence: `test_sync_git_does_not_run_a_planted_fsmonitor`, `test_turn_filter_says_when_no_row_is_stamped`.
 - Finding: a failed seal logged an error on every request.
   - Fix: tried once per file. Evidence: `test_a_failed_seal_is_tried_once_per_file_and_never_blocks_the_write`.
 - Finding: `ReadOnlyPsql` over TCP ignored `role`.

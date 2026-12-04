@@ -118,7 +118,8 @@ claude() {
     tries=$((tries + 1))
   done
   [ -f "$__orion_cc_conf" ] && conf_args=(-f "$__orion_cc_conf")
-  tmux -L "$name" "${conf_args[@]}" new-session -s "$name" -c "$PWD" -- claude "$@"
+  # -n "$name": remain-on-exit-format can read #{window_name}; #{session_name} is empty when dead.
+  tmux -L "$name" "${conf_args[@]}" new-session -s "$name" -n "$name" -c "$PWD" -- claude "$@"
   local rc=$?
   __orion_cc_consume_resume "$name"
   local resume_rc=$?

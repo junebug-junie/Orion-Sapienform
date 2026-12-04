@@ -52,7 +52,7 @@ def test_interactive_claude_starts_in_its_own_tmux_server(tmp_path):
     out = _call(tmp_path, "--model opus")
     assert out.startswith("tmux -L cc-"), out
     name = out.split()[2]
-    assert f"new-session -s {name} -c {tmp_path} -- claude --model opus" in out
+    assert f"new-session -s {name} -n {name} -c {tmp_path} -- claude --model opus" in out
 
 
 @pytest.mark.parametrize("args", ["-p hi", "--print x", "--version", "mcp list", "agents", "--bg", "some-new-subcommand"])

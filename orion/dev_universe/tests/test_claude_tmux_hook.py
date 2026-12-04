@@ -71,7 +71,43 @@ def test_enter_leaves_and_r_marks_resume():
     assert '@HOOK@ resume #{session_name}' in conf_text
     assert "kill-session" in conf_text.split("bind-key -n r", 1)[1]
     assert "Enter=leave" in conf_text and "r=resume" in conf_text
-    assert ".brief.txt" in conf_text
+    assert "#{window_name}.brief.txt" in conf_text
+    assert "#{session_name}.brief.txt" not in conf_text  # empty on a dead pane (tmux 3.4)
+
+
+def test_dead_pane_brief_path_uses_window_name(tmp_path):
+    """#{session_name} is blank in remain-on-exit-format; the wrap names the window instead."""
+    name = f"cc-briefpath-{uuid.uuid4().hex[:6]}"
+    conf = tmp_path / "tmux.conf"
+    conf.write_text(
+        'set -g remain-on-exit on\n'
+        'set -g remain-on-exit-format '
+        '"Brief: ~/.orion/dev-universe/ended/#{window_name}.brief.txt"\n',
+        encoding="utf-8",
+    )
+    env = {**os.environ}
+    env.pop("TMUX", None)
+    subprocess.run(
+        ["tmux", "-L", name, "-f", str(conf), "new-session", "-d", "-s", name, "-n", name, "--", "sh", "-c", "exit 0"],
+        check=True, env=env,
+    )
+    try:
+        for _ in range(20):
+            dead = subprocess.run(
+                ["tmux", "-L", name, "display-message", "-p", "#{pane_dead}"],
+                capture_output=True, text=True, env=env,
+            ).stdout.strip()
+            if dead == "1":
+                break
+            time.sleep(0.05)
+        text = subprocess.run(
+            ["tmux", "-L", name, "capture-pane", "-p"],
+            check=True, capture_output=True, text=True, env=env,
+        ).stdout
+    finally:
+        subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+    assert f"ended/{name}.brief.txt" in text
+    assert "ended/.brief.txt" not in text
 
 
 def test_root_keys_bind_enter_and_r(tmp_path):

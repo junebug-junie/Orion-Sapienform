@@ -5399,9 +5399,11 @@ class CuriosityInvestigation:
             stamp = hashlib.sha1(f"{question_id}\n{answer}\n{gist}".encode("utf-8")).hexdigest()[:12]
             corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_CHECK_TAG}:eval:{stamp}:{time.time_ns()}"))
             if question_id:
+                # BaseEnvelope.correlation_id must be a UUID; do not append ":gist" to corr.
+                gist_corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_TAG}:eval:{corr}"))
                 try:
                     raw_gist, _dbg = await self._hop_generate(
-                        build_answer_gist_prompt(answer), f"{corr}:gist", tag=SELF_GIST_TAG,
+                        build_answer_gist_prompt(answer), gist_corr, tag=SELF_GIST_TAG,
                         resume_key=f"eval:{SELF_GIST_TAG}:{corr}", timeout=SELF_FIT_TIMEOUT_SEC,
                         reserve=0.0, gpu_lease=None, session_id=f"{SELF_GIST_TAG}:eval:{corr}",
                     )

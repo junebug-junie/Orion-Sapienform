@@ -691,12 +691,18 @@ def test_check_eval_on_a_planted_pair_runs_one_check_hop_and_publishes_nothing(m
 
 
 def test_check_eval_on_orions_own_answer_writes_then_checks_and_publishes_nothing(monkeypatch) -> None:
+    import uuid as _uuid
+
     bus, loop = _loop(conn=_catch_up_conn(), gist_enabled=False)  # runs before the flag is on
     calls = _replies(loop, check="No")
     status, payload = _eval_route(monkeypatch, loop, {"question_id": "lived.becoming"})
     assert status == 200 and payload["verdict"] == "no" and payload["gist_chars"] > 0
     assert [c[0] for c in calls] == [SELF_GIST_TAG, SELF_GIST_CHECK_TAG]
     assert calls[0][3]["session_id"] != calls[1][3]["session_id"]
+    # Both hop corrs must be plain UUIDs — BaseEnvelope rejects "{uuid}:gist".
+    for _src, _prompt, corr, _kw in calls:
+        _uuid.UUID(corr)
+        assert ":" not in corr
     assert bus.published == []
 
 

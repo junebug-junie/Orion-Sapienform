@@ -733,6 +733,20 @@ def test_hop_generate_rejects_non_uuid_corr_before_the_turn() -> None:
     assert calls == []  # never reached _generate
 
 
+def test_check_eval_marks_hop_error_when_generate_swallows_the_raise(monkeypatch) -> None:
+    """_generate returns ("", {error:...}) instead of raising; the route must not look like empty_reply."""
+    _bus, loop = _loop(conn=_catch_up_conn(), gist_enabled=False)
+
+    async def broken(prompt, corr, **kwargs):
+        return "", {"error": "ValidationError", "detail": "correlation_id uuid_parsing"}
+
+    loop._generate = broken
+    status, payload = _eval_route(monkeypatch, loop, {"question_id": "lived.becoming"})
+    assert status == 503 and payload["outcome"] == "failed"
+    assert payload["fail_kind"] == "hop_error"
+    assert payload.get("error") == "ValidationError"
+
+
 def test_check_eval_refuses_bad_bodies_and_never_returns_200_without_a_verdict(monkeypatch) -> None:
     _bus, loop = _loop(conn=_catch_up_conn())
     _replies(loop, check="No")

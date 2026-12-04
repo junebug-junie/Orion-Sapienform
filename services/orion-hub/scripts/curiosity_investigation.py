@@ -5405,21 +5405,34 @@ class CuriosityInvestigation:
                 return {"outcome": "no_answer", "question_id": question_id}
             out["question_id"] = question_id
         async with self._run_lock:
-            # resume_key derives from stamp alone so a failed hop can resume (session_resume
-            # wants a durable id). session_id adds a per-call nonce so two evals of the same
-            # pair do not share chat history.
+            # Independent re-grade: call_id is in corr, resume_key, and session_id so a second
+            # eval of the same pair does not collide on orion_turn_step PK or continue a prior
+            # transcript. Within one POST, harness retries still share the same call_id.
             stamp = hashlib.sha1(f"{question_id}\n{answer}\n{gist}".encode("utf-8")).hexdigest()[:12]
             call_id = uuid4().hex[:12]
-            corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_CHECK_TAG}:eval:{stamp}"))
+            corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_CHECK_TAG}:eval:{stamp}:{call_id}"))
             gist_corr = ""
+
+            def _empty_fail(hop: str, hop_corr: str, dbg: dict | None) -> dict[str, Any]:
+                """Tell 'hop raised inside _generate' apart from 'reply came back empty'."""
+                err = str((dbg or {}).get("error") or "")
+                detail = str((dbg or {}).get("detail") or "")[:160]
+                kind = "hop_error" if err else "empty_reply"
+                logger.warning(
+                    "curiosity_gist_check_eval_failed hop=%s corr=%s fail_kind=%s err=%s:%s",
+                    hop, hop_corr, kind, err or "-", detail or "-",
+                )
+                return {**out, "outcome": "failed", "reply_chars": 0, "fail_kind": kind, "error": err or None}
+
             if question_id:
-                gist_corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_TAG}:eval:{stamp}"))
+                gist_corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_TAG}:eval:{stamp}:{call_id}"))
                 out["gist_corr"] = gist_corr
                 out["check_corr"] = corr
                 try:
-                    raw_gist, _dbg = await self._hop_generate(
+                    raw_gist, gist_dbg = await self._hop_generate(
                         build_answer_gist_prompt(answer), gist_corr, tag=SELF_GIST_TAG,
-                        resume_key=f"eval:{SELF_GIST_TAG}:{stamp}", timeout=SELF_FIT_TIMEOUT_SEC,
+                        resume_key=f"eval:{SELF_GIST_TAG}:{stamp}:{call_id}",
+                        timeout=SELF_FIT_TIMEOUT_SEC,
                         reserve=0.0, gpu_lease=None,
                         session_id=f"{SELF_GIST_TAG}:eval:{stamp}:{call_id}",
                     )
@@ -5427,12 +5440,12 @@ class CuriosityInvestigation:
                     raise
                 except Exception as exc:  # noqa: BLE001
                     logger.warning(
-                        "curiosity_gist_check_eval_failed hop=gist corr=%s err=%s:%s",
+                        "curiosity_gist_check_eval_failed hop=gist corr=%s fail_kind=raised err=%s:%s",
                         gist_corr, type(exc).__name__, str(exc)[:160],
                     )
-                    return {**out, "outcome": "failed"}
+                    return {**out, "outcome": "failed", "fail_kind": "raised", "error": type(exc).__name__}
                 if not raw_gist:
-                    return {**out, "outcome": "failed", "reply_chars": 0}
+                    return _empty_fail("gist", gist_corr, gist_dbg)
                 gist = accept_gist_text(raw_gist, answer)
                 out["gist_chars"] = len(gist)
                 if not gist:
@@ -5442,7 +5455,8 @@ class CuriosityInvestigation:
             try:
                 raw, debug = await self._hop_generate(
                     build_gist_check_prompt(answer, gist), corr, tag=SELF_GIST_CHECK_TAG,
-                    resume_key=f"eval:{SELF_GIST_CHECK_TAG}:{stamp}", timeout=SELF_FIT_TIMEOUT_SEC,
+                    resume_key=f"eval:{SELF_GIST_CHECK_TAG}:{stamp}:{call_id}",
+                    timeout=SELF_FIT_TIMEOUT_SEC,
                     reserve=0.0, gpu_lease=None,
                     session_id=f"{SELF_GIST_CHECK_TAG}:eval:{stamp}:{call_id}",
                 )
@@ -5450,12 +5464,12 @@ class CuriosityInvestigation:
                 raise
             except Exception as exc:  # noqa: BLE001
                 logger.warning(
-                    "curiosity_gist_check_eval_failed hop=check corr=%s err=%s:%s",
+                    "curiosity_gist_check_eval_failed hop=check corr=%s fail_kind=raised err=%s:%s",
                     corr, type(exc).__name__, str(exc)[:160],
                 )
-                return {**out, "outcome": "failed"}
+                return {**out, "outcome": "failed", "fail_kind": "raised", "error": type(exc).__name__}
         if not raw:
-            return {**out, "outcome": "failed", "reply_chars": 0}  # no reply is not Orion's verdict
+            return _empty_fail("check", corr, debug)
         verdict, _rest = parse_gist_check(raw)
         outcome, _gist = resolve_gist_check(raw, answer=answer, gist=gist)
         return {

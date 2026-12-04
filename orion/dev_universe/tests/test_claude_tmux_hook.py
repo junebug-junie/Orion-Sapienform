@@ -1,5 +1,9 @@
 """scripts/claude_tmux_hook.sh + the remain-on-exit settings in claude_tmux.conf, in real tmux:
-an ended Claude session keeps its pane, its session id is saved, and claude-reopen lists it."""
+an ended Claude session keeps its pane, its session id is saved, and claude-reopen lists it.
+
+Tests that only stub tmux or python live in test_claude_tmux_hook_stubs.py and run
+when tmux is not installed.
+"""
 
 from __future__ import annotations
 
@@ -8,28 +12,12 @@ import shutil
 import subprocess
 import time
 import uuid
-from pathlib import Path
 
 import pytest
 
-REPO = Path(__file__).resolve().parents[3]
+from orion.dev_universe.tests._claude_tmux_hook_testlib import REPO, _conf, _stub_python, _wait
+
 pytestmark = pytest.mark.skipif(shutil.which("tmux") is None, reason="tmux not installed")
-
-
-def _conf(tmp_path: Path) -> Path:
-    text = (REPO / "scripts" / "claude_tmux.conf").read_text()
-    out = tmp_path / "claude-tmux.conf"
-    out.write_text(text.replace("@HOOK@", str(REPO / "scripts" / "claude_tmux_hook.sh")))
-    return out
-
-
-def _wait(pred, timeout=8.0):
-    end = time.monotonic() + timeout
-    while time.monotonic() < end:
-        if pred():
-            return True
-        time.sleep(0.1)
-    return False
 
 
 def test_ended_session_keeps_its_pane_and_saves_its_session_id(tmp_path):
@@ -48,13 +36,24 @@ def test_ended_session_keeps_its_pane_and_saves_its_session_id(tmp_path):
         assert _wait(lambda: (ended / f"{name}.txt").exists(), timeout=12), "pane-died hook never ran"
         saved = (ended / f"{name}.txt").read_text()
         assert "status=3" in saved and "session=sid-123" in saved and "cwd=/work/here" in saved
-        assert not (ended / f"{name}.live").exists()
-        dead = subprocess.run(["tmux", "-L", name, "display-message", "-p", "#{pane_dead}"],
-                              capture_output=True, text=True).stdout.strip()
-        assert dead == "1", "the ended session must stay, not vanish"
-        listing = subprocess.run(["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
-                                 capture_output=True, text=True, env=env).stdout
-        assert f"{name}\tended\t/work/here\tsid-123" in listing
+        assert _wait(lambda: not (ended / f"{name}.live").exists()), "track file was not cleared"
+        # Respawn is expected to succeed. Wait until the live pane is `brief`.
+        assert _wait(lambda: subprocess.run(
+            ["tmux", "-L", name, "has-session", "-t", name], capture_output=True,
+        ).returncode == 0), "the ended session must stay, not vanish"
+
+        def listed() -> str:
+            return subprocess.run(
+                ["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
+                capture_output=True, text=True, env=env,
+            ).stdout
+
+        brief = f"{name}\tbrief\t/work/here\tsid-123"
+        assert _wait(lambda: brief in listed(), timeout=12), listed()
+        listing = listed()
+        assert brief in listing
+        assert f"{name}\tended\t" not in listing
+        assert f"{name}\twaiting\t" not in listing
         subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
         listing = subprocess.run(["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
                                  capture_output=True, text=True, env=env).stdout
@@ -63,15 +62,39 @@ def test_ended_session_keeps_its_pane_and_saves_its_session_id(tmp_path):
         subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
 
 
-def test_enter_leaves_and_r_marks_resume():
-    conf_text = (REPO / "scripts" / "claude_tmux.conf").read_text()
-    assert "bind-key -n Enter if-shell -F '#{pane_dead}' 'kill-session' 'send-keys Enter'" in conf_text
-    assert "set -g remain-on-exit on" in conf_text
-    assert "bind-key -n r if-shell -F '#{pane_dead}'" in conf_text
-    assert '@HOOK@ resume #{session_name}' in conf_text
-    assert "kill-session" in conf_text.split("bind-key -n r", 1)[1]
-    assert "Enter=leave" in conf_text and "r=resume" in conf_text
-    assert ".brief.txt" in conf_text
+def test_dead_pane_brief_path_uses_window_name(tmp_path):
+    """#{session_name} is blank in remain-on-exit-format; the wrap names the window instead."""
+    name = f"cc-briefpath-{uuid.uuid4().hex[:6]}"
+    conf = tmp_path / "tmux.conf"
+    conf.write_text(
+        'set -g remain-on-exit on\n'
+        'set -g remain-on-exit-format '
+        '"Brief: ~/.orion/dev-universe/ended/#{window_name}.brief.txt"\n',
+        encoding="utf-8",
+    )
+    env = {**os.environ}
+    env.pop("TMUX", None)
+    subprocess.run(
+        ["tmux", "-L", name, "-f", str(conf), "new-session", "-d", "-s", name, "-n", name, "--", "sh", "-c", "exit 0"],
+        check=True, env=env,
+    )
+    try:
+        for _ in range(20):
+            dead = subprocess.run(
+                ["tmux", "-L", name, "display-message", "-p", "#{pane_dead}"],
+                capture_output=True, text=True, env=env,
+            ).stdout.strip()
+            if dead == "1":
+                break
+            time.sleep(0.05)
+        text = subprocess.run(
+            ["tmux", "-L", name, "capture-pane", "-p"],
+            check=True, capture_output=True, text=True, env=env,
+        ).stdout
+    finally:
+        subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+    assert f"ended/{name}.brief.txt" in text
+    assert "ended/.brief.txt" not in text
 
 
 def test_root_keys_bind_enter_and_r(tmp_path):
@@ -97,154 +120,45 @@ def test_root_keys_bind_enter_and_r(tmp_path):
     assert any("kill-session" in line for line in enter_lines)
 
 
-def _stub_python(tmp_path: Path) -> Path:
-    log = tmp_path / "py.log"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    stub = bin_dir / "python3"
-    stub.write_text(
-        "#!/bin/sh\n"
-        f'printf "PYTHONPATH=%s\\n" "$PYTHONPATH" >> "{log}"\n'
-        f'printf "%s\\n" "$*" >> "{log}"\n'
-        'prev=""\n'
-        'tmux_name=""\n'
-        'ended_dir=""\n'
-        'for a in "$@"; do\n'
-        '  if [ "$prev" = "--tmux" ]; then tmux_name="$a"; fi\n'
-        '  if [ "$prev" = "--ended-dir" ]; then ended_dir="$a"; fi\n'
-        '  prev="$a"\n'
-        "done\n"
-        'case " $* " in\n'
-        '  *" write-brief "*) printf "brief %s\\n" "$tmux_name" > "$ended_dir/$tmux_name.brief.txt" ;;\n'
-        "esac\n"
-        "exit 0\n"
-    )
-    stub.chmod(0o755)
-    return log
-
-
-def test_ended_hook_writes_brief_and_keeps_a_resume_flag(tmp_path):
+def test_ended_pane_shows_brief_text(tmp_path):
+    """A pane that exits immediately is respawned onto the brief, not only a path."""
     ended = tmp_path / "ended"
     ended.mkdir()
-    (ended / "cc-fast.txt").write_text("resume=1\n", encoding="utf-8")
-    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
-    log = _stub_python(tmp_path)
+    name = f"cc-show-{uuid.uuid4().hex[:6]}"
+    _stub_python(tmp_path)
     env = {
         **os.environ,
         "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
         "ORION_CC_ENDED_DIR": str(ended),
         "HOME": str(tmp_path),
+        "TERM": "xterm",
     }
-    proc = subprocess.run(
-        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%1", "4"],
-        capture_output=True, text=True, env=env, timeout=20,
-    )
-    assert proc.returncode == 0, proc.stderr
-    saved = (ended / "cc-fast.txt").read_text()
-    assert "status=4" in saved and "session=sid-1" in saved and "cwd=/work/here" in saved
-    assert "resume=1" in saved
-    assert not (ended / "cc-fast.live").exists()
-    recorded = log.read_text()
-    assert f"PYTHONPATH={REPO}" in recorded
-    assert "write-brief" in recorded and "--tmux cc-fast" in recorded
-    assert (ended / "cc-fast.brief.txt").read_text() == "brief cc-fast\n"
-
-
-def test_resume_verb_writes_resume_file(tmp_path):
-    ended = tmp_path / "ended"
-    ended.mkdir()
-    (ended / "cc-fast.txt").write_text("session=sid-1\nstatus=0\n", encoding="utf-8")
-    env = {**os.environ, "ORION_CC_ENDED_DIR": str(ended), "HOME": str(tmp_path)}
+    env.pop("TMUX", None)
     subprocess.run(
-        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "resume", "cc-fast"],
-        check=True, env=env, timeout=20,
+        [
+            "tmux", "-L", name, "-f", str(_conf(tmp_path)),
+            "new-session", "-d", "-s", name, "-n", name, "--", "sh", "-c", "exit 0",
+        ],
+        check=True, env=env,
     )
-    assert (ended / "cc-fast.txt").read_text() == "session=sid-1\nstatus=0\n"
-    assert (ended / "cc-fast.resume").read_text() == "resume=1\n"
-    assert not (ended / "cc-fast.resume.tmp").exists()
-    subprocess.run(
-        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "resume", "../cc-fast"],
-        check=True, env=env, timeout=20,
-    )
-    assert (ended / "cc-fast.txt").read_text() == "session=sid-1\nstatus=0\n"
-    assert (ended / "cc-fast.resume").read_text() == "resume=1\n"
-    subprocess.run(
-        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "resume", "cc-new"],
-        check=True, env=env, timeout=20,
-    )
-    assert (ended / "cc-new.resume").read_text() == "resume=1\n"
-    assert not (ended / "cc-new.txt").exists()
+    try:
+        def shown() -> bool:
+            text = subprocess.run(
+                ["tmux", "-L", name, "capture-pane", "-p"],
+                capture_output=True, text=True, env=env,
+            ).stdout
+            # The remain-on-exit line also contains "Enter=leave". Wait for the
+            # brief body, which only show-brief prints.
+            return f"brief {name}" in text
 
-
-def test_ended_keeps_resume_from_the_resume_file(tmp_path):
-    ended = tmp_path / "ended"
-    ended.mkdir()
-    (ended / "cc-fast.resume").write_text("resume=1\n", encoding="utf-8")
-    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
-    log = _stub_python(tmp_path)
-    env = {
-        **os.environ,
-        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
-        "ORION_CC_ENDED_DIR": str(ended),
-        "HOME": str(tmp_path),
-    }
-    proc = subprocess.run(
-        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%1", "4"],
-        capture_output=True, text=True, env=env, timeout=20,
-    )
-    assert proc.returncode == 0, proc.stderr
-    saved = (ended / "cc-fast.txt").read_text()
-    assert "status=4" in saved and "session=sid-1" in saved and "resume=1" in saved
-    assert "write-brief" in log.read_text()
-
-
-def test_resume_file_appearing_during_ended_rewrite_is_kept(tmp_path):
-    ended = tmp_path / "ended"
-    ended.mkdir()
-    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
-    hook = tmp_path / "race.sh"
-    hook.write_text(
-        "#!/bin/sh\n"
-        f'printf "resume=1\\n" > "{ended}/cc-fast.resume.tmp"\n'
-        f'mv "{ended}/cc-fast.resume.tmp" "{ended}/cc-fast.resume"\n'
-    )
-    hook.chmod(0o755)
-    log = _stub_python(tmp_path)
-    env = {
-        **os.environ,
-        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
-        "ORION_CC_ENDED_DIR": str(ended),
-        "HOME": str(tmp_path),
-        "ORION_CC_ENDED_RACE_HOOK": str(hook),
-    }
-    proc = subprocess.run(
-        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%1", "4"],
-        capture_output=True, text=True, env=env, timeout=20,
-    )
-    assert proc.returncode == 0, proc.stderr
-    saved = (ended / "cc-fast.txt").read_text()
-    assert "resume=1" in saved
-    assert "session=sid-1" in saved and "status=4" in saved
-    assert (ended / "cc-fast.resume").read_text() == "resume=1\n"
-    assert "write-brief" in log.read_text()
-
-
-def test_hook_warns_when_the_checkout_is_missing(tmp_path):
-    ended = tmp_path / "ended"
-    ended.mkdir()
-    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
-    hook = tmp_path / "hook.sh"
-    text = (REPO / "scripts" / "claude_tmux_hook.sh").read_text().replace(
-        "@REPO@", str(tmp_path / "gone"),
-    )
-    hook.write_text(text)
-    hook.chmod(0o755)
-    env = {**os.environ, "ORION_CC_ENDED_DIR": str(ended), "HOME": str(tmp_path)}
-    proc = subprocess.run(
-        ["bash", str(hook), "ended", "cc-fast", "%1", "0"],
-        capture_output=True, text=True, env=env, timeout=20,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert "session brief helper missing" in proc.stderr
-    assert "scripts/install_claude_tmux.sh" in proc.stderr
-    assert "session=sid-1" in (ended / "cc-fast.txt").read_text()
+        assert _wait(shown, timeout=12), "brief never appeared on the pane"
+        text = subprocess.run(
+            ["tmux", "-L", name, "capture-pane", "-p"],
+            check=True, capture_output=True, text=True, env=env,
+        ).stdout
+    finally:
+        subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+    assert f"brief {name}" in text
+    assert "Enter=leave" in text
+    assert "ended/.brief.txt" not in text
+    assert (ended / f"{name}.brief.txt").read_text() == f"brief {name}\n"

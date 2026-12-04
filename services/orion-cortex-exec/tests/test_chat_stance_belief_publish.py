@@ -148,9 +148,9 @@ def test_publish_chat_stance_classification_calls_publish_with_regime_and_mode(m
     kwargs = calls[0]
     assert kwargs["interaction_regime"] == "relational"
     assert kwargs["task_mode"] == "reflective_dialogue"
-    assert kwargs["raw_interaction_regime"] == "relational"
-    assert kwargs["raw_task_mode"] == "reflective_dialogue"
-    assert kwargs["classification_mutated"] is False
+    assert kwargs["raw_interaction_regime"] is None
+    assert kwargs["raw_task_mode"] is None
+    assert kwargs["classification_mutated"] is None
     assert kwargs["anchors"] is None
     assert kwargs["degraded_producers"] is None
     assert kwargs["lineage"] is None
@@ -201,6 +201,27 @@ def test_publish_chat_stance_classification_case_only_change_is_not_mutation(mon
             raw_task_mode="reflective_dialogue",
         )
     )
+    assert calls[0]["classification_mutated"] is False
+
+
+def test_publish_omitted_raw_field_is_not_a_mutation(monkeypatch):
+    """Passing one raw field must not treat the omitted one as a change."""
+    calls = []
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", spy)
+    brief = _FakeBrief(interaction_regime="relational", task_mode="reflective_dialogue")
+    asyncio.run(
+        chat_stance.publish_chat_stance_classification(
+            {},
+            brief,
+            raw_task_mode="reflective_dialogue",
+        )
+    )
+    assert calls[0]["raw_interaction_regime"] is None
+    assert calls[0]["raw_task_mode"] == "reflective_dialogue"
     assert calls[0]["classification_mutated"] is False
 
 

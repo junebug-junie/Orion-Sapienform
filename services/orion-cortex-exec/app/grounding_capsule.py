@@ -334,6 +334,13 @@ async def assemble_stance_grounding(
     """
     cfg = exec_settings or settings
     if not cfg.orion_unified_grounding_enabled:
+        # Router also skips this call when the flag is off, so a turn log
+        # never appears. The process startup line is the one that names the
+        # flag on a container that is up and not publishing.
+        logger.info(
+            "unified_grounding_skip flag=ORION_UNIFIED_GROUNDING_ENABLED enabled=false corr=%s",
+            correlation_id,
+        )
         return None
 
     pcr_ran = False
@@ -361,6 +368,8 @@ async def assemble_stance_grounding(
             # publish failure must not skip PCR.
             if ctx["chat_stance_brief"]:
                 try:
+                    # This hop does not run enforce. Omit raw_* so they stay
+                    # null instead of copying the effective regime and mode.
                     await publish_chat_stance_classification(
                         ctx, _HarnessSliceBrief(ctx["chat_stance_brief"])
                     )

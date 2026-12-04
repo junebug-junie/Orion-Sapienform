@@ -3075,7 +3075,9 @@ async def _attempt_mind_handoff_chat_stance_shortcut(
                     # Same observability write as the LLM-synthesis path below --
                     # without it, every Mind-handoff turn (this shortcut's whole
                     # purpose) would be invisible to the "what did stance decide"
-                    # query this table exists to answer.
+                    # query this table exists to answer. Enforce did not run, so
+                    # raw_* stays null. This step is chat_general, not
+                    # stance_react, so the hub grounding hop does not also publish.
                     await publish_chat_stance_classification(ctx, parsed_brief)
                     ctx["chat_stance_debug"] = build_chat_stance_debug_payload(
                         ctx=ctx,

@@ -72,3 +72,28 @@ def test_every_guarded_statement_is_a_shape_the_guard_can_skip():
         if not GuardedDDL(lambda *a: None, lambda q: everything[q]).satisfied(sql):
             unjudged.append((node.lineno, sql.strip()[:80]))
     assert unjudged == []
+
+
+def test_classification_mutation_boot_literals_match_the_model_constant():
+    """Boot ALTER is inlined so the guard scan above can see each statement.
+
+    CLASSIFICATION_MUTATION_COLUMNS_DDL is what the Postgres round-trip runs.
+    If those two drift, a missing column fails every belief insert while the
+    bus publish still looks healthy.
+    """
+    from app.models.chat_stance_belief import CLASSIFICATION_MUTATION_COLUMNS_DDL
+
+    calls = [
+        sql
+        for _, sql in _calls(TREE, lambda f: isinstance(f, ast.Name) and f.id == "ddl")
+        if sql and (
+            "raw_interaction_regime" in sql
+            or "raw_task_mode" in sql
+            or "classification_mutated" in sql
+        )
+    ]
+
+    def norm(statement: str) -> str:
+        return " ".join(statement.split())
+
+    assert [norm(sql) for sql in calls] == [norm(sql) for sql in CLASSIFICATION_MUTATION_COLUMNS_DDL]

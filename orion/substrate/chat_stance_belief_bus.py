@@ -165,8 +165,10 @@ def publish_chat_stance_belief_log_sync(
 
     ``interaction_regime``/``task_mode`` are the effective harness decision
     for this turn (see the schema module docstring). ``raw_*`` is the
-    classifier value before enforce, and ``classification_mutated`` records
-    whether regime or task_mode changed. Belief rows leave those three unset."""
+    classifier value before enforce. Pass them only when enforce ran.
+    ``classification_mutated`` is true when a passed raw value differs,
+    false when enforce ran and nothing changed, and null when raw was
+    omitted. Belief rows leave those three unset."""
     if str(os.getenv("ORION_BUS_ENABLED", "true")).strip().lower() in {"0", "false", "no"}:
         return
     ctx = ctx if isinstance(ctx, dict) else {}

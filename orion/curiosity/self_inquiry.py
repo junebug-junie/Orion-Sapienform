@@ -1279,9 +1279,10 @@ LEDGER_TS_COLUMNS: dict[str, str] = {
 LEDGER_RETIREMENTS: dict[str, tuple[str, ...]] = {
     "chat_stance_belief_log": (
         "from 2026-12-04 a hub turn also writes a classification row beside the belief row. "
-        "The classification row has interaction_regime and task_mode set and no anchors. "
+        "The classification row has interaction_regime or task_mode set and no anchors. "
         "A jump in this count is that second row, not twice as many turns. "
-        "classification_mutated stays false on the hub path: that path does not rewrite regime or mode.",
+        "On a hub row raw_interaction_regime, raw_task_mode, and classification_mutated stay null. "
+        "Null means enforce did not run. It does not mean enforce ran and changed nothing.",
     ),
     "self_concept_history": (
         "retired 2026-10-30: the daily self-study reflection (produced_by='layer3_reflect') "

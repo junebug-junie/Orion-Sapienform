@@ -476,9 +476,10 @@ async def publish_chat_stance_classification(
     interaction_regime/task_mode on the row are the effective harness slice
     (what the motor reads). raw_* is the classifier value before
     enforce_chat_stance_quality. Omit raw_* when this path did not run
-    enforce; they then copy the effective values and classification_mutated
-    stays false. Best-effort/never raises, same discipline as
-    _publish_chat_stance_belief."""
+    enforce. Those columns stay null, and classification_mutated stays
+    null, so a grade can tell "enforce never ran" from "enforce ran and
+    changed nothing" (raw equals effective, flag false). Best-effort/never
+    raises, same discipline as _publish_chat_stance_belief."""
     effective_regime = getattr(brief, "interaction_regime", None)
     effective_mode = getattr(brief, "task_mode", None)
     # A parsed slice can be a non-empty dict of blank strings. That still
@@ -490,12 +491,20 @@ async def publish_chat_stance_classification(
             ctx.get("correlation_id"),
         )
         return
-    raw_regime = effective_regime if raw_interaction_regime is _RAW_UNSET else raw_interaction_regime
-    raw_mode = effective_mode if raw_task_mode is _RAW_UNSET else raw_task_mode
-    mutated = (
-        _stance_field_text(raw_regime) != _stance_field_text(effective_regime)
-        or _stance_field_text(raw_mode) != _stance_field_text(effective_mode)
-    )
+    raw_regime_passed = raw_interaction_regime is not _RAW_UNSET
+    raw_mode_passed = raw_task_mode is not _RAW_UNSET
+    raw_regime = None if not raw_regime_passed else raw_interaction_regime
+    raw_mode = None if not raw_mode_passed else raw_task_mode
+    # Compare only fields the caller passed. A missing raw is "enforce did
+    # not run", not a mutation of null into the effective value.
+    if not raw_regime_passed and not raw_mode_passed:
+        mutated = None
+    else:
+        mutated = False
+        if raw_regime_passed and _stance_field_text(raw_regime) != _stance_field_text(effective_regime):
+            mutated = True
+        if raw_mode_passed and _stance_field_text(raw_mode) != _stance_field_text(effective_mode):
+            mutated = True
     try:
         await asyncio.to_thread(
             publish_chat_stance_belief_log_sync,

@@ -59,9 +59,11 @@ class ChatStanceBeliefLogV1(BaseModel):
     interaction_regime: str | None = None
     task_mode: str | None = None
     # Effective values above are what the harness reads after enforce.
-    # raw_* is the classifier output before that mutation. classification_mutated
-    # is true only when regime or task_mode changed. None on belief rows that
-    # are not a classification write (those rows leave all three unset).
+    # raw_* is the classifier output before that mutation. Leave both null
+    # when the writer did not run enforce. classification_mutated is true
+    # only when a passed raw value differs from the effective one, false
+    # when enforce ran and nothing changed, and null when raw was not
+    # passed (and on belief rows, which leave all three unset).
     raw_interaction_regime: str | None = None
     raw_task_mode: str | None = None
     classification_mutated: bool | None = None

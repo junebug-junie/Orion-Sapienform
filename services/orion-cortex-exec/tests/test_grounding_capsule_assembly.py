@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import logging
+from pathlib import Path
+
 import pytest
 
 from app.grounding_capsule import (
@@ -140,22 +143,32 @@ async def test_assemble_ships_identity_only_capsule_when_pcr_raises(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_assemble_returns_none_when_flag_off() -> None:
+async def test_assemble_returns_none_when_flag_off(caplog) -> None:
     cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=False)
     ctx: dict = {"orion_identity_summary": ["I am Oríon."]}
-    result = await assemble_stance_grounding(
-        bus=None,
-        source=None,
-        ctx=ctx,
-        correlation_id="c-1",
-        recall_cfg={},
-        stance_step_text="{}",
-        exec_settings=cfg,
-    )
+    with caplog.at_level(logging.INFO, logger="orion.cortex.grounding_capsule"):
+        result = await assemble_stance_grounding(
+            bus=None,
+            source=None,
+            ctx=ctx,
+            correlation_id="c-1",
+            recall_cfg={},
+            stance_step_text="{}",
+            exec_settings=cfg,
+        )
     assert result is None
     # Flag off ⇒ short-circuit before any stance-brief / PCR side effect on ctx.
     assert "grounding_capsule" not in ctx
     assert "chat_stance_brief" not in ctx
+    assert any(
+        "ORION_UNIFIED_GROUNDING_ENABLED" in rec.message and "enabled=false" in rec.message
+        for rec in caplog.records
+    )
+
+
+def test_cortex_exec_startup_names_the_grounding_flag() -> None:
+    text = (Path(__file__).resolve().parents[1] / "app" / "main.py").read_text()
+    assert "unified_grounding flag=ORION_UNIFIED_GROUNDING_ENABLED enabled=%s lane=%s" in text
 
 
 @pytest.mark.asyncio
@@ -202,9 +215,9 @@ async def test_assemble_publishes_classification_from_stance_react_slice(monkeyp
     assert kwargs["lineage"] is None
     assert kwargs["interaction_regime"] == "Relational"
     assert kwargs["task_mode"] == "reflective_dialogue"
-    assert kwargs["raw_interaction_regime"] == "Relational"
-    assert kwargs["raw_task_mode"] == "reflective_dialogue"
-    assert kwargs["classification_mutated"] is False
+    assert kwargs["raw_interaction_regime"] is None
+    assert kwargs["raw_task_mode"] is None
+    assert kwargs["classification_mutated"] is None
 
 
 @pytest.mark.asyncio

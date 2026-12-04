@@ -237,7 +237,7 @@ class LivedRelevance:
             vec = await asyncio.wait_for(self.embed(message, EMBED_TIMEOUT_SEC), timeout=EMBED_TIMEOUT_SEC)
         except Exception as exc:  # noqa: BLE001 -- timeout or embedder down: no full answer
             trace["message_embed_ms"] = round((time.monotonic() - started) * 1000)
-            logger.info("lived_relevance_embed_unavailable err=%s", type(exc).__name__)
+            logger.warning("lived_relevance_embed_unavailable err=%s", type(exc).__name__)
             return {**trace, "reason": "embed_unavailable"}
         trace["message_embed_ms"] = round((time.monotonic() - started) * 1000)
         if len(vec) != len(state.mean) or any(len(self._cand[c["_hash"]]) != len(vec) for c in candidates):

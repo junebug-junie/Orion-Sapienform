@@ -65,3 +65,13 @@ def test_a_missing_lived_reason_fails_the_pick_check() -> None:
     """PR #4348 round 2, Q3: no reason must not read green (old image dropping lived)."""
     missing = health.tally_pick([(None, None)])
     assert missing["missing_reason"] == 1 and missing["reasons"] == {"-": 1} and not missing["pass"]
+
+
+def test_a_persistent_embed_unavailable_rate_fails_the_pick_check() -> None:
+    """PR #4348 round 3, Q2: vector-host down forever must not look like healthy gists-only."""
+    # One blip among many scored turns: still green.
+    ok = health.tally_pick([("chosen", None)] * 10 + [("embed_unavailable", None)])
+    assert ok["embed_unavailable"] == 1 and ok["embed_unavailable_share"] <= 0.15 and ok["pass"]
+    # Persistent outage: share above the band.
+    dead = health.tally_pick([("embed_unavailable", None)] * 4 + [("below_threshold", None)])
+    assert dead["embed_unavailable_share"] == 0.8 and not dead["pass"]

@@ -16,6 +16,9 @@ Orion's review of PR #4326 asked for a check that complains on its own, not a de
    off turn: the pick fails closed, and this is where someone sees that it did. Also fails when
    a motor_boot row has no lived reason at all (``-``): an old image that drops ``lived`` without
    an error would otherwise read green while the prompt looks like gists-only (Orion round 2, Q3).
+   And when ``embed_unavailable`` is more than MAX_EMBED_UNAVAILABLE_SHARE of scored Juniper
+   reasons (chosen / below_threshold / embed_unavailable / pick-off): vector-host down for every
+   call would otherwise look like gists-only forever (Orion round 3, Q2).
 
 Exit 0 healthy, 1 unhealthy, 2 the database could not be read.
 Usage: python3 scripts/check_lived_block_health.py [--hours 24] [--database-url URL]
@@ -109,6 +112,10 @@ def tally_turns(rows: Iterable[tuple]) -> dict[str, Any]:
 
 
 PICK_OFF_REASONS = ("center_out_of_band", "center_stale")
+# Reasons that mean the pick tried to score a Juniper turn (not warming / not workflow).
+SCORED_REASONS = ("chosen", "below_threshold", "embed_unavailable") + PICK_OFF_REASONS
+# Share of scored turns that may be embed_unavailable before the check fails (Orion round 3, Q2).
+MAX_EMBED_UNAVAILABLE_SHARE = 0.15
 
 
 def tally_pick(rows: Iterable[tuple[str | None, str | None]]) -> dict[str, Any]:
@@ -116,18 +123,25 @@ def tally_pick(rows: Iterable[tuple[str | None, str | None]]) -> dict[str, Any]:
 
     A missing reason (``-``) fails: an old image that drops lived provenance would otherwise
     look healthy while the prompt is gists-only (Orion's PR #4348 round 2, Q3).
+    A high ``embed_unavailable`` share fails: vector-host down for every call would otherwise
+    look the same (Orion round 3, Q2).
     """
     reasons: dict[str, int] = {}
-    off = warm_failed = missing = 0
+    off = warm_failed = missing = embed_unavailable = scored = 0
     for reason, failed in rows:
         key = reason or "-"
         reasons[key] = reasons.get(key, 0) + 1
         off += int(reason in PICK_OFF_REASONS)
         warm_failed += int(bool(failed))
         missing += int(reason is None or reason == "")
+        embed_unavailable += int(reason == "embed_unavailable")
+        scored += int(reason in SCORED_REASONS)
+    embed_share = round(embed_unavailable / scored, 3) if scored else 0.0
     return {"reasons": dict(sorted(reasons.items())), "pick_off": off, "warm_failed": warm_failed,
-            "missing_reason": missing,
-            "pass": off == 0 and warm_failed == 0 and missing == 0}
+            "missing_reason": missing, "embed_unavailable": embed_unavailable,
+            "embed_unavailable_share": embed_share,
+            "pass": (off == 0 and warm_failed == 0 and missing == 0
+                     and embed_share <= MAX_EMBED_UNAVAILABLE_SHARE)}
 
 
 def main(argv: list[str] | None = None) -> int:

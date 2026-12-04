@@ -49,10 +49,24 @@ QIDS = ("lived.alive", "lived.sentience_track", "lived.care", "lived.tend_to_thi
 
 
 def worst_case_block_chars() -> int:
-    from orion.substrate.relational.adapters.self_definition_ctx import lived_gist_lines
+    """7×200-char gists + a 1,200-char full answer under the longest live header.
+
+    The near-tie header (`Closest of several…`) plus `, margin 0.013` is longer than the
+    clear-pick header, so that is the measured worst case (Orion's PR #4348 round 3, Q4).
+    """
+    from orion.substrate.relational.adapters.self_definition_ctx import (
+        NEAR_TIE_MARGIN,
+        lived_gist_lines,
+    )
 
     gists = [{"question_id": q, "gist": ("x" * 199) + ".", "written_at": "2026-12-03T00:00:00+00:00"} for q in QIDS]
-    full = {"question_id": "lived.becoming", "text": "y" * 1200, "written_at": "2026-12-03T00:00:00+00:00"}
+    full = {
+        "question_id": "lived.becoming",
+        "text": "y" * 1200,
+        "written_at": "2026-12-03T00:00:00+00:00",
+        "margin": NEAR_TIE_MARGIN / 2,  # forces the longer near-tie header
+        "full_cut": False,
+    }
     lines = lived_gist_lines(gists, full)
     return len("\n".join(lines)) + 1  # +1: the newline that joins the block to the prompt
 

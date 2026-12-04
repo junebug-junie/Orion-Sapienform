@@ -145,7 +145,7 @@ python3 services/orion-cortex-exec/evals/run_lived_block_replay_eval.py --dry-ru
   not by rebuilding the capsule through prefix.py. ACCEPTANCE CHECK 14 IS NOT MET by this PR.
 
 python3 services/orion-cortex-exec/evals/run_lived_budget_check.py   (live, read-only, 30 days)
-  worst-case block (7 x 200-char gists + 1,200-char full answer): 2,958 chars (limit 3,000) PASS
+  worst-case block (7 x 200-char gists + 1,200-char full answer): 2,983 chars (limit 3,000; near-tie header + margin) PASS
   6,643 motor_boot rows; rows that would cross 80% of their model's window: 0  PASS
     qwen3.8-flash-next-iq3_s     4,715 rows, max 186,843, window 524,288 chars, max+block 36.2%
     Ternary-Bonsai-2-27B-PQ2_0   1,501 rows, max 141,890, window 262,144, 55.3%
@@ -238,7 +238,8 @@ embed per turn.
    margin p50 0.091; 11/12 survive 0.02, 8/12 survive 0.05, 3/12 survive 0.10.
 6. `lived.voice` exclusion is permanent (#4096 / voice-mirror): the voice note already renders
    whole every turn, so it is never the relevance full-answer.
-7. Fixed: stale/retired gist answers are not candidates and cannot be inserted full.
+7. Round 1 excluded both stale and retired; round 2 Q4 kept only retired out — stale scores on
+   question text like missing. README corrected in round 3.
 8. Cut is visible (`Cut at a sentence…` + ellipsis). Day of `written_at`/`created_at` shows when
    parseable. Orion's "no sign" worry does not match the current renderer.
 9. `message_embed_ms` is live vector-host wall time. Pick runs beside PCR; when PCR is off/fast
@@ -255,8 +256,9 @@ embed per turn.
 
 ## Review findings fixed (Orion round on this PR)
 
-- Finding: stale/retired answers could still win the full insert.
-  - Fix: `INELIGIBLE_GIST_STATES` skip in `candidates_from_ctx`.
+- Finding: stale/retired answers could still win the full insert (round 1).
+  - Fix then: skip both. Round 2 Q4: only `retired` stays ineligible; stale uses question-text
+    scoring. README matched in round 3.
 - Finding: candidate-embed failure did not set the backoff; every turn retried.
   - Fix: unified `_fail` / `_backing_off` for candidate embeds and center build; `warm_failed`.
 - Finding: TTL-expired center kept scoring with no age cap.
@@ -282,6 +284,15 @@ embed per turn.
    still be the full answer until catch-up (~one/day queue, or own hop / backfill).
 5. No in-repo p50/p95 under recall load — only per-turn `message_embed_ms`. Build concurrency 2
    is center-only; turn embeds do not take that semaphore.
+
+## Orion review answers (round 3, thread d55befae0773)
+
+1. README + PR-report fix bullet corrected to the shipped rule: stale eligible (question text);
+   retired out.
+2. Persistent `embed_unavailable` now fails health when >15% of scored Juniper reasons; check-16
+   marks each `embed_unavailable` row FAIL. Log line raised to WARNING.
+3. Check-16 emits an aggregate FAIL row when Juniper traffic exists and `chosen` count is 0.
+4. Budget fixture uses the near-tie header + margin; re-measured **2,983 / 3,000** (still pass).
 
 ## Restart required
 

@@ -68,7 +68,20 @@ def test_replay_request_validates_against_the_cortex_contract() -> None:
 
 
 def test_worst_case_block_fits_3000() -> None:
-    assert budget.worst_case_block_chars() <= budget.BLOCK_MAX
+    """Includes the near-tie header + margin (Orion PR #4348 round 3, Q4)."""
+    from orion.substrate.relational.adapters.self_definition_ctx import LIVED_FULL_NEAR_TIE_HEADER
+
+    n = budget.worst_case_block_chars()
+    assert n <= budget.BLOCK_MAX
+    # The fixture must exercise the longer header, not the clear-pick one.
+    from orion.substrate.relational.adapters.self_definition_ctx import lived_gist_lines
+
+    gists = [{"question_id": q, "gist": ("x" * 199) + ".", "written_at": "2026-12-03T00:00:00+00:00"}
+             for q in budget.QIDS]
+    full = {"question_id": "lived.becoming", "text": "y" * 1200, "written_at": "2026-12-03T00:00:00+00:00",
+            "margin": 0.01, "full_cut": False}
+    assert lived_gist_lines(gists, full)[-2].startswith(LIVED_FULL_NEAR_TIE_HEADER)
+    assert n == len("\n".join(lived_gist_lines(gists, full))) + 1
 
 
 def test_model_windows_use_the_smallest_per_slot_window() -> None:

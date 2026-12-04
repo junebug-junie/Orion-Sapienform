@@ -385,8 +385,8 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
    the first three drops `lived_gists` without an error, and WHO YOU ARE would lose all lived text.
 6. Relevance pick (`app/lived_relevance.py`, spec section 6). On a turn Juniper typed
    (`human_chat_turn_reason`), at most one full answer joins the gists. It runs beside PCR phase 3.
-   - Eligible answers: gist `current`, or no gist yet (`missing`, question text alone). An answer
-     whose gist is `stale` or `retired` never goes in full. The voice question never does either: its
+   - Eligible answers: gist `current`; `missing` or `stale` (question text alone until the next
+     gist catch-up); never `retired` (Orion withdrew it). The voice question never does either: its
      note already renders whole on every turn.
    - Candidate per answer: question text plus Orion's gist. Candidate vectors are embedded only in a
      background task, cached by content hash. A turn whose candidates are not all cached picks
@@ -409,8 +409,10 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
      `embed_unavailable`, `candidates_warming`, `center_warming`, `center_out_of_band`,
      `center_stale`, `disabled`). `LIVED_RELEVANCE_ENABLED=false` keeps the gists only.
    - Checks: `scripts/check_lived_block_health.py` fails on any `center_out_of_band` /
-     `center_stale` turn or a `warm_failed` turn; `scripts/check_lived_relevance_turns.sql` is the
-     post-deploy proof (Juniper turn scored, workflow turn `not_human_turn`).
+     `center_stale` turn, a `warm_failed` turn, a missing lived reason, or when
+     `embed_unavailable` is more than 15% of scored Juniper reasons; `scripts/check_lived_relevance_turns.sql`
+     is the post-deploy proof (Juniper turn scored, workflow turn `not_human_turn`, at least one
+     `chosen`, and `embed_unavailable` / pick-off as FAIL).
    - Evals, run by hand (nothing schedules them, ticket #4300): `evals/run_lived_relevance_eval.py`
      (pick accuracy, live fire rate in-sample and out-of-sample; the check-hop hit rate is Hub's `evals/run_lived_gist_check_eval.py`),
      `evals/run_lived_block_replay_eval.py --dry-run` (replay setup; generation is ticketed) and

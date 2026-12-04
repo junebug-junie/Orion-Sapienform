@@ -28,8 +28,8 @@ DEFAULT_PATH = Path(__file__).resolve().parents[2] / "config" / "gpu_pool.yaml"
 # system work by priority instead of by arrival; shed by heat like system (shed.py SHEDDABLE).
 # The word is the scheduling one: work that keeps losing to higher-priority work is starved.
 # A config file that predates it still loads: the validator inserts it just above ``system``.
-PRIORITIES = ("urgent", "interactive", "perception", "starved", "system", "background")
-Priority = Literal["urgent", "interactive", "perception", "starved", "system", "background"]
+# The ordered list and Priority alias live in orion.physiology.scale (one source).
+from orion.physiology.scale import PRIORITIES, Priority
 # Pool-side swap preconditions (stage 4 spec, "Guards"). A guard named here must be one the
 # scheduler evaluates; the scheduler side lands with the actuation engine (stage 4.3).
 SwapGuard = Literal["thermal"]   # visual_baseline deleted in stage 5.4

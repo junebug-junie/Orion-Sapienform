@@ -39,8 +39,7 @@ from datetime import datetime
 from typing import Any
 
 from orion.gpu_pool.value_order import is_operator_class
-
-SHEDDABLE: tuple[str, ...] = ("background", "system", "starved")
+from orion.physiology.scale import SHEDDABLE
 
 
 @dataclass(frozen=True)

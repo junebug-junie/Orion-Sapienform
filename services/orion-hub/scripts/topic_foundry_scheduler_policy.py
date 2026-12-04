@@ -12,7 +12,7 @@ See docs/superpowers/specs/2026-08-28-concept-induction-topic-model-rebuild-desi
 
 from __future__ import annotations
 
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, Optional, Sequence
 
 # Short grace period before the startup tick so it does not race the rest of
 # app startup. Not an env knob: nothing an operator would tune, and the
@@ -34,8 +34,43 @@ RETRYABLE_TRIGGER_REASONS = frozenset(
         "dataset_or_model_resolution_failed",
         "topic_foundry_base_url_not_configured",
         "topic_foundry_trigger_failed",
+        "train_trigger_failed",
     }
 )
+
+# After we skip AI Town train because the shared vector-host is busy (Orion
+# just queued a train), do not wait a full 86400s. Catch up once Orion is
+# done so AI Town still gets a same-day train without relying on Hub recreates.
+AITOWN_CATCHUP_DELAY_SEC = 900.0
+# Bound catch-up so a pinned running/missing-stage run cannot force a full
+# scheduler tick every 15 minutes forever (~96/day). After this many deferred
+# catch-ups, fall back to the normal interval (run_recovery should have
+# reaped; if not, AI Town waits for the next daily tick).
+AITOWN_CATCHUP_MAX_ATTEMPTS = 8
+
+# Skip reasons that should get the short catch-up wait instead of 86400s.
+AITOWN_CATCHUP_REASONS = frozenset(
+    {
+        "vector_host_busy",
+        "orion_train_active",
+        "active_runs_census_unavailable",
+        "orion_train_retryable_failure",
+        "orion_train_status_missing",
+        "orion_train_status_unknown",
+        "orion_train_summary_missing",
+    }
+)
+
+# Statuses that mean work is still open on topic-foundry. Enrichment also
+# sets status=running, so stage must be checked too (see run_holds_vector_host).
+# Match RunListItem.status Literal: queued/running/complete/failed.
+ACTIVE_TRAIN_STATUSES = frozenset({"queued", "running"})
+TERMINAL_TRAIN_STATUSES = frozenset({"complete", "failed"})
+
+# Stages that mean the run is still in (or about to enter) the embed/UMAP/
+# HDBSCAN path. Enrichment writes status=running/stage=enriching with no
+# embedding calls -- that must NOT block AI Town.
+VECTOR_HOST_BUSY_STAGES = frozenset({"", "training"})
 
 
 def next_wait_seconds(
@@ -44,6 +79,10 @@ def next_wait_seconds(
     interval_sec: float,
     attempt: int = 0,
     startup_delay_sec: float = STARTUP_TICK_DELAY_SEC,
+    aitown_catchup_pending: bool = False,
+    aitown_catchup_attempt: int = 0,
+    aitown_catchup_delay_sec: float = AITOWN_CATCHUP_DELAY_SEC,
+    aitown_catchup_max_attempts: int = AITOWN_CATCHUP_MAX_ATTEMPTS,
 ) -> float:
     """Seconds to wait before the next tick.
 
@@ -51,13 +90,22 @@ def next_wait_seconds(
     the short startup delay, NOT ``interval_sec``. Retries back off
     geometrically from the same base so a slow-starting topic-foundry gets a
     few widening chances well inside one interval.
+
+    ``aitown_catchup_pending`` shortens a steady-state wait after we deferred
+    AI Town because Orion (or another run) held the vector-host, so AI Town
+    can still train the same UTC day without depending on Hub recreates.
+    After ``aitown_catchup_max_attempts`` deferred catch-ups, fall back to the
+    normal interval so a pinned run cannot force ~96 full ticks/day.
     """
-    if not startup_pending:
-        return max(0.0, float(interval_sec))
-    delay = max(0.0, float(startup_delay_sec)) * (2 ** max(0, int(attempt)))
-    # Never let a backed-off startup retry exceed the normal cadence -- at
-    # that point the interval tick is the better deal.
-    return min(delay, max(0.0, float(interval_sec)))
+    if startup_pending:
+        delay = max(0.0, float(startup_delay_sec)) * (2 ** max(0, int(attempt)))
+        # Never let a backed-off startup retry exceed the normal cadence -- at
+        # that point the interval tick is the better deal.
+        return min(delay, max(0.0, float(interval_sec)))
+    interval = max(0.0, float(interval_sec))
+    if aitown_catchup_pending and int(aitown_catchup_attempt) < int(aitown_catchup_max_attempts):
+        return min(interval, max(0.0, float(aitown_catchup_delay_sec)))
+    return interval
 
 
 def should_retry_startup_tick(summary: Optional[Mapping[str, Any]], attempt: int) -> bool:
@@ -76,3 +124,74 @@ def should_retry_startup_tick(summary: Optional[Mapping[str, Any]], attempt: int
     if summary.get("triggered"):
         return False
     return str(summary.get("reason") or "") in RETRYABLE_TRIGGER_REASONS
+
+
+def run_holds_vector_host(run: Mapping[str, Any]) -> bool:
+    """True when this topic-foundry run is (or will be) embedding/clustering.
+
+    ``queued`` always counts. ``running`` counts only when stage is missing or
+    ``training`` -- enrichment sets ``running``/``enriching`` with no embeds.
+    Unknown status fail closed (treat as holding): better a deferred AI Town
+    train than a silent parallel mill.
+    """
+    status = str(run.get("status") or "").strip().lower()
+    if not status:
+        return True
+    if status == "queued":
+        return True
+    if status == "running":
+        stage = str(run.get("stage") or "").strip().lower()
+        return stage in VECTOR_HOST_BUSY_STAGES
+    if status in ACTIVE_TRAIN_STATUSES:
+        return True
+    # complete / failed / enriched / unknown non-active: not holding
+    if status in TERMINAL_TRAIN_STATUSES:
+        return False
+    # Future fourth non-terminal status: fail closed.
+    return True
+
+
+def should_trigger_aitown_train(
+    *,
+    orion_train_summary: Optional[Mapping[str, Any]],
+    active_runs: Optional[Sequence[Mapping[str, Any]]],
+) -> tuple[bool, str]:
+    """Whether this tick should call AI Town's train trigger.
+
+    Returns ``(ok, reason)``. Reasons are log-stable strings, not prose.
+
+    Decision order (Orion review 2026-12-04 on PR #4420):
+    1. Live census wins. ``active_runs`` is the topic-foundry queued+running
+       list at decision time (after Orion's enrich/ingest steps). If the
+       census could not be taken, fail closed.
+    2. Any census row that ``run_holds_vector_host`` still owns the mill.
+    3. Orion summary retryable failure / missing summary: skip (do not pile a
+       second train onto a dead or unknown host). ``triggered=False`` with a
+       non-retryable reason is fine -- Orion had nothing to do.
+    4. Orion summary with triggered + unknown/missing status: fail closed.
+       Known complete/failed statuses: ok.
+    """
+    if active_runs is None:
+        return False, "active_runs_census_unavailable"
+    for run in active_runs:
+        if run_holds_vector_host(run):
+            return False, "vector_host_busy"
+
+    if orion_train_summary is None:
+        return False, "orion_train_summary_missing"
+    if not orion_train_summary.get("triggered"):
+        reason = str(orion_train_summary.get("reason") or "")
+        if reason in RETRYABLE_TRIGGER_REASONS:
+            return False, "orion_train_retryable_failure"
+        return True, "ok"
+
+    status = str(orion_train_summary.get("status") or "").strip().lower()
+    if not status:
+        return False, "orion_train_status_missing"
+    if status in {"queued", "running"}:
+        # Census should already have caught these; keep as belt-and-braces when
+        # the just-queued Orion run has not yet appeared in list_runs.
+        return False, "orion_train_active"
+    if status in TERMINAL_TRAIN_STATUSES:
+        return True, "ok"
+    return False, "orion_train_status_unknown"

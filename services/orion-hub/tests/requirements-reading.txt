@@ -3,11 +3,11 @@ pytest>=8.2,<10
 pytest-asyncio>=0.23,<1
 fakeredis[lua]>=2.23,<3
 mcp>=1,<2
-# Cap below 0.165: FastAPI 0.165 turns on telemetry that calls OpenTelemetry
+# Cap below 0.164: FastAPI 0.164+ turns on telemetry that calls OpenTelemetry
 # get_logger(name, version, provider) while CI only has opentelemetry-api's
-# stub (1 positional arg). Broke reading + orion-day hub TestClient suites
-# on main 2026-12-04 (same TypeError in fastapi/telemetry/_asgi.py).
-fastapi>=0.115,<0.165
+# stub (1 positional arg). 0.165 pin was not enough — CI still failed on
+# fastapi-0.164.0 (PR #4432 hub job). Live Hub stays on fastapi==0.111.0.
+fastapi>=0.115,<0.164
 redis>=5,<6
 PyYAML>=6
 jinja2>=3

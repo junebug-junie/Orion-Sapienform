@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # tmux hooks for Claude sessions in cc-* tmux servers (see scripts/claude_tmux.conf).
-#   claude_tmux_hook.sh track <session> <pane_pid>     # session-created, runs in the background
+#   claude_tmux_hook.sh track <session> <pane_pid>      # session-created, runs in the background
 #   claude_tmux_hook.sh ended <session> <pane> <status> # pane-died
+#   claude_tmux_hook.sh show-brief <session>            # respawned pane: print the brief, read one key
 # "track" copies Claude's session id from ~/.claude/sessions/<pid>.json while it runs, because
 # Claude deletes that file when it exits. "ended" then saves the id, folder, time and exit
-# status, and asks the session-brief helper for ended/<name>.brief.txt. "resume" writes
-# ended/<name>.resume (a temp file, then rename) so a shell in claude or claude-reopen
-# can start claude --resume (the dead pane's r key). "ended" copies that flag into the
-# txt row, and checks once more after the rename so a late r is not lost. A browser-only
-# tab only closes the pane; the saved row stays listable.
+# status, and asks the session-brief helper for ended/<name>.brief.txt. It respawns the pane
+# into "show-brief", which prints that brief. Enter leaves. r writes ended/<name>.resume
+# (a temp file, then rename) and closes the server, so a shell in claude or claude-reopen
+# can start claude --resume. "ended" copies that flag into the txt row, and checks once
+# more after the rename so a late r is not lost. A browser-only tab only closes the pane;
+# the saved row stays listable. If the respawn fails, the dead pane's remain-on-exit line
+# is the fallback.
 set -u
 dir="${ORION_CC_ENDED_DIR:-$HOME/.orion/dev-universe/ended}"
 sessions="${CLAUDE_SESSIONS_DIR:-$HOME/.claude/sessions}"
@@ -63,6 +66,55 @@ field() {  # field <json file> <key>: a top-level string value, without needing 
   sed -n "s/.*\"$2\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "$1" | head -1
 }
 
+# Print the brief in this pane and wait for one key. Does not start claude --resume;
+# the outer shell still does that after kill-session, from the .resume flag.
+__orion_cc_show_brief() {
+  local name="$1" brief status lines cap key resume_now
+  brief="$dir/$name.brief.txt"
+  printf '\033[H\033[2J'
+  status=""
+  if [ -f "$dir/$name.txt" ]; then
+    status=$(sed -n 's/^status=//p' "$dir/$name.txt" | head -1)
+  fi
+  if [ -n "$status" ]; then
+    printf 'Claude ended (exit %s).\n' "$status"
+  else
+    printf 'Claude ended.\n'
+  fi
+  if [ ! -s "$brief" ]; then
+    printf 'No brief text.\n'
+  else
+    lines=$(tput lines 2>/dev/null) || lines=40
+    case "$lines" in
+      ''|*[!0-9]*) lines=40 ;;
+    esac
+    cap=$((lines - 5))
+    if [ "$cap" -lt 1 ]; then
+      cap=1
+    fi
+    head -n "$cap" "$brief"
+  fi
+  printf 'Enter=leave  r=resume\n'
+  printf '%s\n' "$brief"
+  resume_now=0
+  while IFS= read -r -s -n 1 key; do
+    case "$key" in
+      r|R)
+        resume_now=1
+        break
+        ;;
+      ""|$'\r'|$'\n')
+        break
+        ;;
+    esac
+  done
+  if [ "$resume_now" = 1 ]; then
+    printf 'resume=1\n' > "$dir/$name.resume.tmp" && mv "$dir/$name.resume.tmp" "$dir/$name.resume"
+  fi
+  rm -f "$dir/$name.showing"
+  tmux -L "$name" kill-session || true
+}
+
 case "${1:-}" in
   track)
     name="$2" pid="$3"
@@ -94,6 +146,21 @@ case "${1:-}" in
     fi
     rm -f "$dir/$name.live"
     __orion_cc_write_brief "$name" || true
+    # respawn-pane can fire pane-died again. .showing means this pane is already
+    # showing the brief; drop the flag and do not respawn a second time.
+    if [ -f "$dir/$name.showing" ]; then
+      rm -f "$dir/$name.showing"
+    else
+      touch "$dir/$name.showing" || true
+      tmux -L "$name" respawn-pane -k -t "$pane" -- "$0" show-brief "$name" || true
+    fi
+    ;;
+  show-brief)
+    name="${2:-}"
+    case "$name" in
+      ""|*[!A-Za-z0-9_-]*) exit 0 ;;
+    esac
+    __orion_cc_show_brief "$name"
     ;;
   resume)
     name="${2:-}"

@@ -547,7 +547,6 @@ from orion.schemas.telemetry.meta_tags import MetaTagsPayload, MetaTagsRequestV1
 from orion.schemas.metacog_patches import MetacogDraftTextPatchV1
 from orion.schemas.metacog_entry import MetacogEntryV1, MetacogRepairPressure
 from orion.schemas.repair_pressure_appraisal import RepairPressureAppraisalV1
-from orion.schemas.telemetry.field_channel_anomaly_score import FieldChannelAnomalyScoreV1
 from orion.schemas.state.contracts import StateGetLatestRequest, StateLatestReply
 from orion.schemas.world_model import (
     WorldModelFeatureGroupV1,
@@ -1003,7 +1002,6 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "MetacogDraftTextPatchV1": MetacogDraftTextPatchV1,
     "MetacogEntryV1": MetacogEntryV1,
     "RepairPressureAppraisalV1": RepairPressureAppraisalV1,
-    "FieldChannelAnomalyScoreV1": FieldChannelAnomalyScoreV1,
     "MetacogRepairPressure": MetacogRepairPressure,
     "InnerStateFeaturesV1": InnerStateFeaturesV1,
     "InnerFeatureV1": InnerFeatureV1,

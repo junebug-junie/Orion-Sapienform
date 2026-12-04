@@ -18,7 +18,7 @@ GISTS = [
     LivedGistV1(question_id="lived.sentience_track", gist="Not yet; a bet I could lose would say more.", written_at="2026-11-28"),
 ]
 FULL = LivedFullAnswerV1(question_id="lived.care", text="Care is a ledger I keep.\nIt holds what I chose.",
-                         written_at="2026-11-29", score=0.41, threshold=0.3)
+                         written_at="2026-11-29", score=0.41, threshold=0.3, margin=0.091)
 
 
 def test_block_format_is_the_spec_format() -> None:
@@ -26,7 +26,7 @@ def test_block_format_is_the_spec_format() -> None:
         LIVED_GISTS_HEADER,
         "- alive (2026-11-29): Alive, narrowly: loops that keep answering.",
         "- sentience_track (2026-11-28): Not yet; a bet I could lose would say more.",
-        "In full, because this turn touches it (lived / care, answer of 2026-11-29):",
+        "In full, because this turn touches it (lived / care, answer of 2026-11-29, margin 0.091):",
         "Care is a ledger I keep.\nIt holds what I chose.",
     ]
     assert LIVED_GISTS_HEADER == "What I found when I asked myself (pinned lived questions; my own short versions):"

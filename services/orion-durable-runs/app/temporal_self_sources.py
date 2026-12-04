@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable, Optional
 
+from orion.gpu_pool.priority_ceiling import not_a_hold_child_sql
 from orion.schemas.temporal_self import TemporalSelfEventV1
 from orion.temporal_self.arcs import event_available_at
 from orion.temporal_self.broadcast import BroadcastTickView, tick_from_log_row
@@ -108,12 +109,17 @@ FROM reverie_visual_attempt
 WHERE started_at >= %(lo)s AND started_at < %(hi)s
   AND outcome IS NOT NULL AND outcome <> 'produced' AND outcome <> ALL(%(in_flight)s)
 """),
+    # A call made inside a hold is not a gpu_wait: it waits only for its own run's previous call, and
+    # since #4217 it reads 'background' like its run (Orion's review of #4265, round 2: without this,
+    # 7 days to 12-02 would have added 731 waits to 1,307, all the run waiting for itself). The
+    # predicate reads the call's own admitted event (orion/gpu_pool/priority_ceiling.py).
     SourceQuery("gpu_wait", """
 SELECT event_id, generated_at, event, holder, priority, work_class, waited_ms, turn_correlation_id
 FROM gpu_pool_events
 WHERE generated_at >= %(lo)s AND generated_at < %(hi)s
   AND priority = 'background' AND holder NOT LIKE 'http:%%'
   AND (event = 'unavailable' OR (event = 'granted' AND waited_ms >= 500))
+  AND """ + not_a_hold_child_sql() + """
 """),
     SourceQuery("dream_cycle", """
 SELECT cycle_id, trigger, status, started_at, ended_at, pressure, replay_count, hypothesis_count,

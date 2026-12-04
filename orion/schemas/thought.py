@@ -119,6 +119,9 @@ class LivedGistV1(BaseModel):
     question_id: str
     gist: str
     written_at: str | None = None   # date of the answer the gist belongs to
+    # True: not Orion's gist but code's sentence cut of the answer, because no current gist exists
+    # (missing or stale). Rendered with a note saying so. An older reader ignores the field.
+    code_cut: bool = False
 
 
 class LivedFullAnswerV1(BaseModel):
@@ -130,6 +133,9 @@ class LivedFullAnswerV1(BaseModel):
     score: float                    # centered cosine of the message and the candidate text
     threshold: float
     full_cut: bool = False          # True when an unfitted row was cut at a sentence to fit
+    # Gap to the runner-up (Orion's PR #4348 round 2, Q1). Optional so older writers still validate.
+    margin: float | None = None
+    runner_up: str | None = None
 
 
 class GroundingCapsuleV1(BaseModel):

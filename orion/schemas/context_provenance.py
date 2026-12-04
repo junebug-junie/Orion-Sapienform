@@ -96,6 +96,13 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
             "(orion/memory/pages/origin.py); hydrated by the felt-state reader.",
         ),
         _entry(
+            "orion_voice_note",
+            "memory_recall",
+            "Latest self:lived:lived.voice row from self_concept_history: Orion's own voice note "
+            "(how I choose to sound), written in a self-inquiry run after a readout of their reply "
+            "habits; hydrated by the felt-state reader (voice mirror).",
+        ),
+        _entry(
             "orion_core_page_lately",
             "memory_recall",
             "Latest page:lately row from self_concept_history: Orion's own page 'what has mattered "
@@ -264,6 +271,9 @@ CONTEXT_PROVENANCE_REGISTRY: dict[str, ContextKeyProvenance] = {
 # the six meaningful kinds above.
 PLUMBING_KEYS: frozenset[str] = frozenset(
     {
+        # Voice mirror: a marker ({age_days}) that Orion's newest voice note is older than 30
+        # days and was not rendered; recorded as voice_note=stale on the turn. Not a memory.
+        "orion_voice_note_stale",
         # Lived-lane trace: question ids, counts and a reason, never text (capsule provenance["lived"]).
         "orion_lived_trace",
         "metadata",

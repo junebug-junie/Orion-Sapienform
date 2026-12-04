@@ -56,6 +56,11 @@ LIVED_GISTS_HEADER = "What I found when I asked myself (pinned lived questions; 
 LIVED_FULL_HEADER = "In full, because this turn touches it"
 # A full answer that code cut at a sentence to fit never sits under a header that promises "in full".
 LIVED_FULL_CUT_HEADER = "Cut at a sentence to fit, because this turn touches it"
+# Near-tie: winner and runner-up within NEAR_TIE_MARGIN (Orion's PR #4348 round 2, Q1).
+LIVED_FULL_NEAR_TIE_HEADER = "Closest of several, because this turn touches it"
+NEAR_TIE_MARGIN = 0.02
+# Line note for a code-cut stand-in (no current short version of Orion's own for that answer).
+LIVED_CODE_CUT_NOTE = "no short version of mine yet; my answer, cut by code to fit"
 
 
 def _lived_slug(question_id: str) -> str:
@@ -104,6 +109,60 @@ def lived_gists_from_answers(answers) -> tuple[list[dict[str, Any]], dict[str, l
     return gists, states
 
 
+# Fallback for an answer with no current gist of Orion's own (missing or stale; never retired --
+# a retire is Orion's own withdrawal). PR #4138's code cut, which is what reached the prompt before
+# gists existed: without it, the day this ships with 0 gist rows every lived line would vanish
+# instead of shrinking (Orion's review of PR #4320, round 3, Q2). Same total budget as PR #4138.
+LIVED_FALLBACK_CHAR_BUDGET = 5600
+LIVED_FALLBACK_MIN_CHARS = 240
+
+
+def lived_fallback_gists(
+    answers,
+    question_ids,
+    budget: int = LIVED_FALLBACK_CHAR_BUDGET,
+    min_chars: int = LIVED_FALLBACK_MIN_CHARS,
+) -> list[dict[str, Any]]:
+    """Code-cut stand-ins for the answers named in ``question_ids``, in the answers' order.
+
+    Each item is ``{"question_id", "gist", "written_at", "code_cut": True}``. The answers share
+    ``budget`` by water-fill (short answers take only what they need); an answer over its share is
+    cut at a sentence end and marked "…" (``fit_to_budget``). If a share would fall under
+    ``min_chars``, the last answers are left out rather than shown as stubs. The voice question is
+    never a stand-in."""
+    from orion.curiosity.self_question_pool import is_voice_question
+    from orion.text_fit import fit_to_budget
+
+    wanted = {str(q) for q in question_ids or []}
+    items: list[tuple[str, str, Any]] = []
+    for answer in answers or []:
+        if not isinstance(answer, dict):
+            continue
+        qid = str(answer.get("question_id") or "").strip()
+        if qid not in wanted or is_voice_question(qid):
+            continue
+        content = " ".join(str(answer.get("content") or "").split())
+        if content:
+            items.append((qid, content, answer.get("created_at")))
+    min_chars = max(1, int(min_chars))
+    while items and budget // len(items) < min_chars:
+        items.pop()
+    if not items:
+        return []
+    needs = [len(c) for _, c, _ in items]
+    alloc = [0] * len(items)
+    remaining = budget
+    for k, idx in enumerate(sorted(range(len(items)), key=needs.__getitem__)):
+        alloc[idx] = min(needs[idx], remaining // (len(items) - k))
+        remaining -= alloc[idx]
+    out: list[dict[str, Any]] = []
+    for (qid, content, written), room in zip(items, alloc):
+        text = fit_to_budget(content, room)
+        if text:
+            out.append({"question_id": qid, "gist": text, "written_at": written, "code_cut": True})
+    return out
+
+
 def lived_gist_lines(gists, full: Any = None) -> list[str]:
     """THE lived-block renderer: the WHO YOU ARE prefix, the stance prompt and the model-replay
     eval all call this, so the three cannot drift.
@@ -124,15 +183,35 @@ def lived_gist_lines(gists, full: Any = None) -> list[str]:
         if not text:
             continue
         day = _day(_field(item, "written_at"))
-        body.append(f"- {_lived_slug(qid)}{f' ({day})' if day else ''}: {text}")
+        if _field(item, "code_cut"):
+            # Not Orion's own short version: code's sentence cut of the answer, said so on the line.
+            note = f"{day}, " if day else ""
+            body.append(f"- {_lived_slug(qid)} ({note}{LIVED_CODE_CUT_NOTE}): {text}")
+        else:
+            body.append(f"- {_lived_slug(qid)}{f' ({day})' if day else ''}: {text}")
     lines = [LIVED_GISTS_HEADER, *body] if body else []
     if full is not None:
         qid = str(_field(full, "question_id") or "").strip()
         text = str(_field(full, "text") or "").strip()
         if qid and text and not is_voice_question(qid):
             day = _day(_field(full, "written_at"))
-            header = LIVED_FULL_CUT_HEADER if _field(full, "full_cut") else LIVED_FULL_HEADER
-            lines.append(f"{header} (lived / {_lived_slug(qid)}{f', answer of {day}' if day else ''}):")
+            margin = _field(full, "margin")
+            try:
+                margin_f = float(margin) if margin is not None else None
+            except (TypeError, ValueError):
+                margin_f = None
+            if _field(full, "full_cut"):
+                header = LIVED_FULL_CUT_HEADER
+            elif margin_f is not None and margin_f < NEAR_TIE_MARGIN:
+                header = LIVED_FULL_NEAR_TIE_HEADER
+            else:
+                header = LIVED_FULL_HEADER
+            bits = [f"lived / {_lived_slug(qid)}"]
+            if day:
+                bits.append(f"answer of {day}")
+            if margin_f is not None:
+                bits.append(f"margin {margin_f:.3f}")
+            lines.append(f"{header} ({', '.join(bits)}):")
             lines.append(text)
     return lines
 
@@ -218,17 +297,43 @@ def lived_block_report(capsule: Any, prompt: str) -> dict[str, Any]:
         prov = getattr(capsule, "provenance", None)
         if isinstance(prov, dict) and isinstance(prov.get("lived"), dict):
             lived = prov["lived"]
-    sent_gists = len(lived.get("gists") or [])
-    sent_full = bool(lived.get("full"))
-    text = prompt or ""
-    block = LIVED_GISTS_HEADER in text
-    full = LIVED_FULL_HEADER in text or LIVED_FULL_CUT_HEADER in text
+    sent_ids = [str(q) for q in (lived.get("gists") or []) if str(q).strip()]
+    sent_gists = len(sent_ids)
+    full_meta = lived.get("full")
+    sent_full = bool(full_meta)
+    # Read only from the WHO YOU ARE line on, and match whole lines, never a substring anywhere:
+    # the header words can come back inside recalled or pasted text later in the prompt (PR #4326
+    # Orion round 2, Q3). A copy of the block placed inside WHO YOU ARE itself (for example quoted
+    # in a core page) can still not be told apart from the real one.
+    lines = (prompt or "").splitlines()
+    try:
+        start = lines.index("WHO YOU ARE")
+    except ValueError:
+        start = len(lines)
+    region = lines[start:]
+    rendered: set[str] = set()
+    block = False
+    for i, line in enumerate(region):
+        if line != LIVED_GISTS_HEADER:
+            continue
+        block = True
+        for follow in region[i + 1:]:
+            if not follow.startswith("- "):
+                break
+            slug = follow[2:].split(":", 1)[0].split(" (", 1)[0]
+            rendered.add(slug)
+        break
+    rendered_gists = sum(1 for q in sent_ids if _lived_slug(q) in rendered)
+    full_cut = any(line.startswith(f"{LIVED_FULL_CUT_HEADER} (lived / ") for line in region)
+    full = full_cut or any(line.startswith(f"{LIVED_FULL_HEADER} (lived / ") for line in region)
     return {
         "sent_gists": sent_gists,
         "capsule_gists": len(getattr(capsule, "lived_gists", None) or []) if capsule is not None else 0,
         "block_in_prompt": block,
+        "rendered_gists": rendered_gists,
         "sent_full": sent_full,
         "full_in_prompt": full,
-        "full_cut_in_prompt": LIVED_FULL_CUT_HEADER in text,
-        "skew": (sent_gists > 0 and not block) or (sent_full and not full),
+        "full_cut_in_prompt": full_cut,
+        # Fewer rendered than sent is skew too: seven sent, three shown is not healthy.
+        "skew": (rendered_gists < sent_gists) or (sent_full and not full),
     }

@@ -87,6 +87,9 @@ class Settings(BaseSettings):
     # self-definition; issue #3462) and page:lately (top of DURABLE MEMORY; issue #3463) on the grounding
     # capsule. false => today's identity-yaml slots.
     orion_core_pages_enabled: bool = Field(True, alias="ORION_CORE_PAGES_ENABLED")
+    # Voice mirror: Orion's voice note (self:lived:lived.voice, written in a self-inquiry run) in WHO
+    # YOU ARE after page:origin, cut at 500 chars. false => the note is not rendered.
+    voice_note_render_enabled: bool = Field(True, alias="VOICE_NOTE_RENDER_ENABLED")
     # Lived relevance pick (app/lived_relevance.py): on a turn Juniper typed, at most one of Orion's
     # full lived answers, chosen by centered embedding similarity. false => gists only, reason=disabled.
     lived_relevance_enabled: bool = Field(True, alias="LIVED_RELEVANCE_ENABLED")
@@ -345,8 +348,10 @@ class Settings(BaseSettings):
     tailscale_path: str = Field("tailscale", alias="ORION_ACTIONS_TAILSCALE_PATH")
     # Optional absolute path to nvidia-smi (host bind-mount or image-installed). When unset, skill resolves PATH.
     nvidia_smi_path: str | None = Field(None, alias="ORION_ACTIONS_NVIDIA_SMI_PATH")
-    smartctl_path: str = Field("smartctl", alias="ORION_ACTIONS_SMARTCTL_PATH")
-    nvme_path: str = Field("nvme", alias="ORION_ACTIONS_NVME_PATH")
+    # skills.storage.disk_health_snapshot.v1 reads the host's snapshot (scripts/ops/orion_disk_health_snapshot.py)
+    # from this read-only bind; this container runs no smartctl/nvme and needs no privileged mode (D4).
+    disk_health_snapshot_dir: str = Field("/hostfs/disk_health", alias="DISK_HEALTH_SNAPSHOT_DIR")
+    disk_health_snapshot_max_age_sec: float = Field(7200.0, alias="DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC")
     github_api_url: str = Field("https://api.github.com", alias="ORION_ACTIONS_GITHUB_API_URL")
     github_token: str | None = Field(None, alias="GITHUB_TOKEN")
     github_owner: str | None = Field(None, alias="ORION_ACTIONS_GITHUB_OWNER")

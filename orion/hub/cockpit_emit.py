@@ -248,6 +248,7 @@ def emit_motor_boot_hop(
     prompt: str,
     producer: str = "orion-hub",
     assembled_by: str = "hub_pre_dispatch",
+    voice_note: str | None = None,
     lived: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record the motor prompt Soft HUD should show before/with harness dispatch.
@@ -269,10 +270,19 @@ def emit_motor_boot_hop(
         producer=producer,
         lived=lived if isinstance(lived, dict) else {"carrier": "none"},
     )
+    extra: dict[str, Any] = {"assembled_by": assembled_by}
+    if voice_note:
+        # Voice mirror: v<N> | absent | stale:<days>d | off, from the grounding capsule, so a
+        # missing or stale note is visible on the turn, never silent.
+        extra["voice_note"] = voice_note
+        # Where the status came from: the grounding capsule Hub received, NOT the prompt the
+        # governor compiled. A stale governor image could drop the note while this still says
+        # v<N> (Orion, PR #4346 r2 Q3). The governor-side record is issue #4376.
+        extra["voice_note_source"] = "hub_capsule"
     hop = hop.model_copy(
         update={
-            "summary": {**hop.summary, "assembled_by": assembled_by},
-            "raw": {**hop.raw, "assembled_by": assembled_by},
+            "summary": {**hop.summary, **extra},
+            "raw": {**hop.raw, **extra},
         }
     )
     return _hop_frame(correlation_id, hop)

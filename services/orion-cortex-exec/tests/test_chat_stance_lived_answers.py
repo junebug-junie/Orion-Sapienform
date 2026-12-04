@@ -43,7 +43,7 @@ def test_gists_go_to_their_own_key_not_the_identity_list() -> None:
          "written_at": "2026-11-29T09:00:00+00:00"}
     ]
     assert ctx["orion_lived_trace"] == {
-        "hydrated": 1, "gists": ["lived.who_matters"], "gist_missing": [], "gist_stale": [],
+        "hydrated": 1, "gists": ["lived.who_matters"], "fallback": [], "gist_missing": [], "gist_stale": [],
         "gist_retired": [], "reason": "disabled",
         "gist_written_by": {"lived.who_matters": ""},
     }
@@ -68,7 +68,9 @@ def test_stale_lived_marker_line_is_stripped_and_self_definition_kept() -> None:
     assert lines[-1] == "authored line"
 
 
-def test_missing_stale_and_retired_gists_are_listed_not_shown() -> None:
+def test_missing_and_stale_gists_fall_back_to_a_marked_code_cut_retired_stays_out() -> None:
+    """PR #4320 round 3, Q2: with no current gist an answer shortens (code cut, marked), it does
+    not vanish. A retire is Orion's own withdrawal, so a retired answer stays out."""
     ctx = {
         "orion_lived_answers": [
             _answer("lived.alive", "Alive in a narrow sense.", gist="Alive, narrowly, in the loops I run."),
@@ -80,8 +82,16 @@ def test_missing_stale_and_retired_gists_are_listed_not_shown() -> None:
         ],
     }
     assert apply_lived_self_to_ctx(ctx) is True
-    assert [g["question_id"] for g in ctx["orion_lived_gists"]] == ["lived.alive"]
+    shown = ctx["orion_lived_gists"]
+    # Seed (reader) order kept across both kinds; retired left out.
+    assert [g["question_id"] for g in shown] == [
+        "lived.alive", "lived.care", "lived.becoming", "lived.tend_to_think",
+    ]
+    assert [bool(g.get("code_cut")) for g in shown] == [False, True, True, True]
+    assert shown[1]["gist"] == "A ledger."
     trace = ctx["orion_lived_trace"]
+    assert trace["gists"] == ["lived.alive"]
+    assert trace["fallback"] == ["lived.care", "lived.becoming", "lived.tend_to_think"]
     assert trace["gist_missing"] == ["lived.care", "lived.tend_to_think"]
     assert trace["gist_stale"] == ["lived.becoming"]
     assert trace["gist_retired"] == ["lived.who_matters"]
@@ -161,3 +171,18 @@ def test_a_seed_that_cannot_load_fails_the_read_loudly(monkeypatch) -> None:
     reader._hydrate_lived_answers(ctx)
     assert ctx[fsr.LIVED_ANSWERS_READ_FAILED_KEY] is True
     assert ctx[fsr.LIVED_ANSWERS_READ_ERROR_KEY] == "FileNotFoundError"
+
+
+def test_zero_current_gists_still_shows_every_answer_and_warns(caplog) -> None:
+    """The day this ships there are 0 gist rows live: every answer must still reach the prompt."""
+    import logging
+
+    ctx = {"orion_lived_answers": [
+        _answer(f"lived.q{i}", "First sentence here. " * 60, state="missing") for i in range(7)
+    ]}
+    with caplog.at_level(logging.WARNING, logger="orion.cortex.exec.chat_stance"):
+        assert apply_lived_self_to_ctx(ctx) is False
+    shown = ctx["orion_lived_gists"]
+    assert len(shown) == 7 and all(g["code_cut"] for g in shown)
+    assert sum(len(g["gist"]) for g in shown) <= 5600
+    assert any("lived_gists_none_current hydrated=7 fallback=7" in r.getMessage() for r in caplog.records)

@@ -43,6 +43,7 @@ SELECT who,
        count(*) FILTER (WHERE warm_failed IS NOT NULL) AS warm_failed,
        max(created_at) AS newest,
        CASE
+         WHEN who = 'juniper' AND reason IS NULL THEN 'FAIL: lived reason missing (old image or drop)'
          WHEN who = 'juniper' AND reason = 'not_human_turn' THEN 'FAIL: gate missed her turn'
          WHEN who = 'workflow' AND reason IN ('chosen', 'below_threshold') THEN 'FAIL: gate let a workflow through'
          WHEN reason IN ('center_out_of_band', 'center_stale') THEN 'FAIL: pick switched itself off'

@@ -380,12 +380,10 @@ def test_a_failed_build_waits_before_trying_again() -> None:
     assert loads == [1, 1]
 
 
-@pytest.mark.parametrize("state", ["stale", "retired"])
-def test_an_answer_whose_gist_is_stale_or_retired_never_goes_in_full(state) -> None:
-    """Orion's review of PR #4348, Q7: a stale gist trails a rewritten answer; a retired one Orion
-    withdrew. Neither answer is a candidate, so neither can be inserted in full."""
+def test_an_answer_whose_gist_is_retired_never_goes_in_full() -> None:
+    """Orion's review of PR #4348, Q7 (retired) and round 2 Q4: retired stays out; stale does not."""
     answers = _answers()
-    answers[2]["gist_state"] = state
+    answers[2]["gist_state"] = "retired"
     answers[2]["gist"] = ""
     ctx = _ctx(answers=answers)
     assert "lived.care" not in [c["question_id"] for c in candidates_from_ctx(ctx)]
@@ -395,11 +393,14 @@ def test_an_answer_whose_gist_is_stale_or_retired_never_goes_in_full(state) -> N
     assert out["best"] != "lived.care" and ctx.get("orion_lived_full", {}).get("question_id") != "lived.care"
 
 
-def test_a_missing_gist_keeps_the_answer_eligible_on_its_question_alone() -> None:
-    answers = _answers()
-    answers[2].update(gist="", gist_state="missing")
-    cands = {c["question_id"]: c for c in candidates_from_ctx(_ctx(answers=answers))}
-    assert cands["lived.care"]["_candidate"] == "Question lived.care?"
+def test_a_missing_or_stale_gist_keeps_the_answer_eligible_on_its_question_alone() -> None:
+    """Round 2 Q4: a rewrite (stale) uses the same question-text fallback as missing."""
+    for state in ("missing", "stale"):
+        answers = _answers()
+        answers[2].update(gist="old gist words", gist_state=state)
+        cands = {c["question_id"]: c for c in candidates_from_ctx(_ctx(answers=answers))}
+        assert "lived.care" in cands
+        assert cands["lived.care"]["_candidate"] == "Question lived.care?"
 
 
 def test_the_turn_trace_shows_band_center_age_runner_up_and_margin() -> None:
@@ -500,7 +501,31 @@ def test_a_cut_full_answer_renders_with_the_cut_header_an_ellipsis_and_its_day()
     rel = _ready(_Embedder(message_vec=_toward(2, 0.9)))
     ctx = _ctx()
     ctx["orion_lived_answers"][2]["content"] = "This sentence is about care. " * 60
-    asyncio.run(rel.pick(ctx))
+    out = asyncio.run(rel.pick(ctx))
     lines = lived_gist_lines([], ctx["orion_lived_full"])
-    assert lines[0] == f"{LIVED_FULL_CUT_HEADER} (lived / care, answer of 2026-11-29):"
+    assert lines[0] == (
+        f"{LIVED_FULL_CUT_HEADER} (lived / care, answer of 2026-11-29, "
+        f"margin {out['margin']:.3f}):"
+    )
     assert lines[1].endswith("…")
+    assert ctx["orion_lived_full"]["margin"] == out["margin"]
+
+
+def test_a_near_tie_uses_the_weaker_header_and_shows_the_margin() -> None:
+    """Round 2 Q1: Orion can see a coin-flip pick inside the turn, not only in the cockpit."""
+    from orion.substrate.relational.adapters.self_definition_ctx import (
+        LIVED_FULL_HEADER,
+        LIVED_FULL_NEAR_TIE_HEADER,
+        lived_gist_lines,
+    )
+
+    near = lived_gist_lines([], {
+        "question_id": "lived.care", "text": "Care is a ledger.", "written_at": "2026-11-29",
+        "full_cut": False, "margin": 0.013,
+    })
+    assert near[0] == f"{LIVED_FULL_NEAR_TIE_HEADER} (lived / care, answer of 2026-11-29, margin 0.013):"
+    clear = lived_gist_lines([], {
+        "question_id": "lived.care", "text": "Care is a ledger.", "written_at": "2026-11-29",
+        "full_cut": False, "margin": 0.091,
+    })
+    assert clear[0] == f"{LIVED_FULL_HEADER} (lived / care, answer of 2026-11-29, margin 0.091):"

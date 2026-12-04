@@ -13,6 +13,13 @@ from orion.memory.pages.origin import CTX_KEY_ORIGIN as CORE_PAGE_ORIGIN_CTX_KEY
 from orion.memory.pages.origin import core_page_from_payload as origin_page_from_payload
 from orion.memory.pages.lately import CTX_KEY_LATELY as CORE_PAGE_LATELY_CTX_KEY
 from orion.memory.pages.lately import core_page_from_payload as lately_page_from_payload
+from orion.personality.voice_mirror import (
+    VOICE_NOTE_CTX_KEY,
+    VOICE_NOTE_STALE_CTX_KEY,
+    voice_note_page_from_payload,
+    voice_note_status,
+)
+from orion.schemas.thought import CorePageV1, GroundingCapsuleV1
 from orion.curiosity.self_question_pool import is_voice_question
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
@@ -109,18 +116,23 @@ def context_provenance_for_ctx(ctx: Dict[str, Any]) -> Dict[str, str]:
     return computed
 
 
-def core_pages_for_ctx(ctx: Dict[str, Any], *, enabled: bool) -> list[CorePageV1]:
+def core_pages_for_ctx(
+    ctx: Dict[str, Any], *, enabled: bool, voice_note_enabled: bool = False
+) -> list[CorePageV1]:
     """The core pages ctx carries, anchor first: Juniper's fixed page:anchor lines, Orion's
     page:juniper, then Orion's page:origin (issue #3462), then page:lately (issue #3463). Any may be missing. Empty when the flag is
-    off or no row was hydrated, so the prefix falls back to the identity-yaml bullets."""
-    if not enabled:
-        return []
-    pages = [
-        anchor_page_from_payload(ctx.get(CORE_PAGE_ANCHOR_CTX_KEY)),
-        core_page_from_payload(ctx.get(CORE_PAGE_JUNIPER_CTX_KEY)),
-        origin_page_from_payload(ctx.get(CORE_PAGE_ORIGIN_CTX_KEY)),
-        lately_page_from_payload(ctx.get(CORE_PAGE_LATELY_CTX_KEY)),
-    ]
+    off or no row was hydrated, so the prefix falls back to the identity-yaml bullets. Orion's voice
+    note (``self:lived:lived.voice``) rides along under its own flag (VOICE_NOTE_RENDER_ENABLED)."""
+    pages = []
+    if enabled:
+        pages += [
+            anchor_page_from_payload(ctx.get(CORE_PAGE_ANCHOR_CTX_KEY)),
+            core_page_from_payload(ctx.get(CORE_PAGE_JUNIPER_CTX_KEY)),
+            origin_page_from_payload(ctx.get(CORE_PAGE_ORIGIN_CTX_KEY)),
+            lately_page_from_payload(ctx.get(CORE_PAGE_LATELY_CTX_KEY)),
+        ]
+    if voice_note_enabled:
+        pages.append(voice_note_page_from_payload(ctx.get(VOICE_NOTE_CTX_KEY)))
     return [p for p in pages if p is not None]
 
 
@@ -128,10 +140,12 @@ _CORE_PAGE_CTX_KEYS = (CORE_PAGE_ANCHOR_CTX_KEY, CORE_PAGE_JUNIPER_CTX_KEY, CORE
                        CORE_PAGE_LATELY_CTX_KEY)
 
 
-def hydrate_core_pages(ctx: Dict[str, Any]) -> None:
+def hydrate_core_pages(ctx: Dict[str, Any], *, pages: bool = True, voice_note: bool = False) -> None:
     """Pull ONLY the core-page felt-state lanes (page:anchor, page:juniper, page:origin, page:lately; cached 5 min;
-    fail-open, never raises). Lanes already in ctx are not read again."""
-    missing = tuple(k for k in _CORE_PAGE_CTX_KEYS if ctx.get(k) is None)
+    fail-open, never raises), and the voice-note lane when ``voice_note``. Lanes already in ctx are
+    not read again."""
+    keys = (_CORE_PAGE_CTX_KEYS if pages else ()) + ((VOICE_NOTE_CTX_KEY,) if voice_note else ())
+    missing = tuple(k for k in keys if ctx.get(k) is None)
     if not missing:
         return
     from app.substrate_felt_state_reader import hydrate_felt_state_ctx
@@ -163,7 +177,14 @@ def lived_gists_for_ctx(ctx: Dict[str, Any]) -> list[LivedGistV1]:
         if not qid or not gist or is_voice_question(qid):
             continue
         written = item.get("written_at")
-        out.append(LivedGistV1(question_id=qid, gist=gist, written_at=str(written) if written else None))
+        out.append(
+            LivedGistV1(
+                question_id=qid,
+                gist=gist,
+                written_at=str(written) if written else None,
+                code_cut=bool(item.get("code_cut")),
+            )
+        )
     return out
 
 
@@ -241,12 +262,13 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
 
 
 def build_grounding_capsule(
-    ctx: Dict[str, Any], *, pcr_ran: bool, core_pages_enabled: bool = False
+    ctx: Dict[str, Any], *, pcr_ran: bool, core_pages_enabled: bool = False,
+    voice_note_enabled: bool = False,
 ) -> GroundingCapsuleV1:
     """Assemble the capsule from identity summaries + PCR digests + lived gists already in ctx."""
     lived_full = lived_full_for_ctx(ctx)
     return GroundingCapsuleV1(
-        core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled),
+        core_pages=core_pages_for_ctx(ctx, enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
         lived_gists=lived_gists_for_ctx(ctx),
         lived_full=lived_full,
         identity_summary=_str_list(ctx.get("orion_identity_summary")),
@@ -258,10 +280,27 @@ def build_grounding_capsule(
         provenance={
             "identity_source": str(ctx.get("identity_kernel_source") or "unknown"),
             "pcr_ran": bool(pcr_ran),
+            # v<N> | absent | stale:<days>d | off -- copied to the motor_boot trace by Hub. v<N> means
+            # "on the capsule"; the prefix skips the whole self block when identity_summary is empty,
+            # so the measurement (Patch 4) reads the header from the prompt itself, not this value.
+            "voice_note": voice_note_status(ctx, enabled=voice_note_enabled),
             "lived": lived_trace_for_ctx(ctx, lived_full),
         },
-        context_provenance=context_provenance_for_ctx(ctx),
+        context_provenance=_rendered_provenance(
+            ctx, core_pages_enabled=core_pages_enabled, voice_note_enabled=voice_note_enabled),
     )
+
+
+def _rendered_provenance(ctx: Dict[str, Any], *, core_pages_enabled: bool, voice_note_enabled: bool) -> Dict[str, str]:
+    """CONTEXT PROVENANCE without the page keys whose flag is off. Other steps (stance, metacog,
+    Hub association) hydrate every lane, so ctx can hold a page the prompt does not carry; listing
+    it would claim a memory the prompt does not contain. ctx itself is not changed."""
+    hidden = set()
+    if not core_pages_enabled:
+        hidden.update(_CORE_PAGE_CTX_KEYS)
+    if not voice_note_enabled:
+        hidden.update((VOICE_NOTE_CTX_KEY, VOICE_NOTE_STALE_CTX_KEY))
+    return {k: v for k, v in context_provenance_for_ctx(ctx).items() if k not in hidden}
 
 
 async def assemble_stance_grounding(
@@ -336,15 +375,18 @@ async def assemble_stance_grounding(
         logger.warning("lived_relevance_task_failed corr=%s", correlation_id, exc_info=True)
 
     core_pages_on = bool(getattr(cfg, "orion_core_pages_enabled", False))
-    if core_pages_on:
+    voice_note_on = bool(getattr(cfg, "voice_note_render_enabled", False))
+    if core_pages_on or voice_note_on:
         try:
-            await asyncio.to_thread(hydrate_core_pages, ctx)
+            await asyncio.to_thread(hydrate_core_pages, ctx, pages=core_pages_on, voice_note=voice_note_on)
         except Exception:  # noqa: BLE001 -- a page is never worth a failed turn
             logger.warning("core_page_hydrate_failed corr=%s", correlation_id, exc_info=True)
-    capsule = build_grounding_capsule(ctx, pcr_ran=pcr_ran, core_pages_enabled=core_pages_on)
+    capsule = build_grounding_capsule(
+        ctx, pcr_ran=pcr_ran, core_pages_enabled=core_pages_on, voice_note_enabled=voice_note_on
+    )
     logger.info(
         "unified_grounding_capsule_ready corr=%s identity=%s relationship=%s policy=%s pcr_ran=%s memory_chars=%s "
-        "core_pages=%s",
+        "core_pages=%s voice_note=%s",
         correlation_id,
         len(capsule.identity_summary),
         len(capsule.relationship_summary),
@@ -352,6 +394,7 @@ async def assemble_stance_grounding(
         pcr_ran,
         len(capsule.memory_digest or ""),
         ",".join(f"{p.concept_id}@v{p.version}" for p in capsule.core_pages) or "-",
+        capsule.provenance.get("voice_note"),
     )
     log_lived_answers_turn(correlation_id, capsule.provenance.get("lived") or {})
     return capsule

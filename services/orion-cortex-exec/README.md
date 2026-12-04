@@ -512,6 +512,19 @@ gone as well. There is presently nothing for Orion to contend with, which makes
 `"waited":{"n":0,...}` the correct reading rather than a broken one — the path lights up when
 the load returns.
 
+## Voice note in WHO YOU ARE (voice mirror)
+
+`VOICE_NOTE_RENDER_ENABLED` (default true). The felt-state lane `orion_voice_note` reads Orion's newest
+`self:lived:lived.voice` row (written by a Hub self-inquiry run, at most 30 days old).
+`core_pages_for_ctx` puts it on the grounding capsule as a `CorePageV1`, and `orion/harness/prefix.py`
+renders it in WHO YOU ARE right after page:origin:
+"How I choose to sound, in my own words (voice note v<N>, written <date>):", cut at 500 characters by
+`fit_to_budget` (a sentence end when one falls in the second half, else a word boundary plus "…").
+The shared lived lane never carries `lived.voice`
+(`orion.curiosity.self_question_pool.rendered_lived_question_ids`), so the note renders once.
+`scripts/analysis/measure_voice_mirror.py` (Patch 4) reads that header from `motor_boot` prompts to tell which
+replies carried which note version. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`.
+
 ## Running & Testing
 
 ### Run via Docker
@@ -600,3 +613,33 @@ which runs on the harness, not through this executor.
 ### Stance build: no full-graph hydrate (2026-10-06)
 
 The unification layer behind every chat stance build reads Falkor through `FalkorAnchorStanceStore` (`orion/substrate/falkor_anchor_store.py`, chosen by `build_unification_store_from_env()` when `SUBSTRATE_STORE_BACKEND=falkor`). It fetches only the non-`world` anchor nodes (216 of 5,051 live) and the concept region, in about 80 ms each. Before this, each Hub turn's build re-hydrated the whole graph (38k edges, ~14 s, 17-28 s live) because the store's 30 s refresh ceiling had always lapsed by the next human turn. Each build logs `stance_build_phase_timing corr=... queue_wait_ms=... felt_state_ms=... beliefs_ms=... snapshot_calls=... snapshot_ms=...`.
+
+## Disk health snapshot (host timer)
+
+`skills.storage.disk_health_snapshot.v1` no longer runs `smartctl`/`nvme` in this container. That needed
+`privileged: true`, and a privileged container leads back to the host (safe-sandbox spec D4, 2026-12-03).
+Now the host runs the probes every 30 minutes and writes `/mnt/telemetry/disk_health/<node>.json`. This
+container reads it through a read-only bind at `/hostfs/disk_health` (`ORION_HOST_DISK_HEALTH_DIR`).
+
+What the skill answers:
+
+- no file for this executor's own node: `available=false`, reason `disk_health_snapshot_missing`,
+  plus `other_snapshots` (other `*.json` names in the folder, so a wrong file name is visible);
+- a file whose `schema` is not `orion.disk_health_raw.v1`: reason `disk_health_snapshot_bad_schema`;
+- another node's file, and this host has none: reason `disk_health_not_collected_on_this_node`
+  (the mesh round lists that; it does not call the disk missing);
+- a file older than `DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC` (default 2 h): every device carries `snapshot_stale`;
+- a device asked for but not in the file: that device with `device_not_in_snapshot`.
+
+Install on every node that runs a cortex-exec lane (athena today), **before** redeploying cortex-exec.
+The timer runs a root-owned copy of the script, not the file in the checkout (a root timer must not run
+a file the operator user or an agent can edit). One line:
+
+```bash
+sudo install -d -m 0755 /mnt/telemetry/disk_health /usr/local/libexec/orion && sudo install -o root -g root -m 0755 /mnt/scripts/Orion-Sapienform/scripts/ops/orion_disk_health_snapshot.py /usr/local/libexec/orion/ && sudo install -m 0644 /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.service /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now orion-disk-health-snapshot.timer && sudo systemctl start orion-disk-health-snapshot.service
+```
+
+Check: `ls -l /mnt/telemetry/disk_health/` shows `<node>.json` with a fresh time. The unit sets
+`NODE_NAME=athena`. On another host, change that line so the file name equals that host's
+cortex-exec `NODE_NAME`. A cortex-exec on athena only reads files in its own folder; other nodes
+answer `disk_health_not_collected_on_this_node` until their own timer is installed.

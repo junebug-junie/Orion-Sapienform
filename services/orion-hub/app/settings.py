@@ -134,19 +134,6 @@ class Settings(BaseSettings):
         default=10.0,
         alias="WORLD_PULSE_PROXY_TIMEOUT_SEC",
     )
-    # --- Field digester (mood-arc/field-anomaly operator status) ---
-    # Same-host service, same pattern as TOPIC_FOUNDRY_BASE_URL/
-    # WORLD_PULSE_BASE_URL above -- the container-DNS default here is a
-    # best-effort fallback, not the live value; .env_example sets the real
-    # 127.0.0.1 + published-port form for the host-network dev deployment.
-    FIELD_DIGESTER_BASE_URL: str = Field(
-        default="http://orion-field-digester:8116",
-        alias="FIELD_DIGESTER_BASE_URL",
-    )
-    FIELD_DIGESTER_CLIENT_TIMEOUT_SEC: float = Field(
-        default=5.0,
-        alias="FIELD_DIGESTER_CLIENT_TIMEOUT_SEC",
-    )
     # --- Exo Exploration (KSL classifieds tech/compute finds) tab ---
     HUB_EXO_EXPLORATION_BASE_URL: str = Field(
         default="http://orion-exo-exploration:8622",
@@ -1456,6 +1443,12 @@ class Settings(BaseSettings):
     )
     HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS: float = Field(
         default=7.0, alias="HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS"
+    )
+    # Voice mirror (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md): a self-inquiry
+    # run on the pinned lived.voice question first shows Orion counts of their own reply habits.
+    # Off parks lived.voice (never picked) and builds no readout.
+    HUB_CURIOSITY_VOICE_MIRROR_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_VOICE_MIRROR_ENABLED"
     )
     # Naming branch of the self-inquiry line: Orion is shown one personality disposition
     # (GET HUB_CURIOSITY_DURABLE_RUNS_URL/personality/naming/next) and names, rejects or merges

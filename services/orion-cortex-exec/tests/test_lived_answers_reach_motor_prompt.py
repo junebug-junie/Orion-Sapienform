@@ -176,14 +176,22 @@ async def test_seven_gists_reach_who_you_are_through_the_capsule(monkeypatch, be
     assert lines.index(f"- {own[0]}") < head < lines.index("- authored line 0")
     assert capsule.lived_full is None and "In full, because" not in who
     assert capsule.provenance["lived"] == {
-        "carrier": "capsule", "hydrated": 7, "gists": _PINNED_ORDER, "gist_missing": [], "gist_stale": [],
-        "gist_retired": [], "reason": "disabled", "full": None, "full_cut": False,
+        "carrier": "capsule", "hydrated": 7, "gists": _PINNED_ORDER, "fallback": [], "gist_missing": [],
+        "gist_stale": [], "gist_retired": [], "reason": "disabled", "full": None, "full_cut": False,
         "gist_written_by": {qid: "" for qid in _PINNED_ORDER},
     }
+    # The governor-side report on the real rendered prefix: all 7 sent, all 7 rendered, no skew.
+    from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
+
+    report = lived_block_report(capsule, "\n".join(_format_grounding_self_block(capsule)))
+    assert report["sent_gists"] == 7 and report["rendered_gists"] == 7 and report["skew"] is False
 
 
 @pytest.mark.asyncio
-async def test_six_gists_render_six_lines_and_the_trace_names_the_missing_one(_offline) -> None:
+async def test_six_gists_and_one_marked_code_cut_and_the_trace_names_the_missing_one(_offline) -> None:
+    """PR #4320 round 3, Q2: a missing gist shortens its line (code cut, said so), never deletes it."""
+    from orion.substrate.relational.adapters.self_definition_ctx import LIVED_CODE_CUT_NOTE
+
     ctx = _ctx(_answers(missing=("lived.care",)))
     await ensure_chat_stance_pipeline_ctx(ctx)
     capsule = build_grounding_capsule(ctx, pcr_ran=False)
@@ -191,6 +199,10 @@ async def test_six_gists_render_six_lines_and_the_trace_names_the_missing_one(_o
     gist_lines = [line for line in who.splitlines() if line.startswith("- ") and " (2026-11-29): " in line]
     assert len(gist_lines) == 6
     assert not any(line.startswith("- care ") for line in gist_lines)
+    cut = [line for line in who.splitlines() if line.startswith("- care (")]
+    assert len(cut) == 1 and LIVED_CODE_CUT_NOTE in cut[0]
+    assert [g.question_id for g in capsule.lived_gists] == _PINNED_ORDER
+    assert capsule.provenance["lived"]["fallback"] == ["lived.care"]
     assert capsule.provenance["lived"]["gist_missing"] == ["lived.care"]
     assert capsule.provenance["lived"]["gists"] == [q for q in _PINNED_ORDER if q != "lived.care"]
 
@@ -376,6 +388,21 @@ def test_governor_report_flags_a_dropped_block() -> None:
                               lived_gists=[])
     dropped = lived_block_report(capsule, "WHO YOU ARE\n- I am Orion.")
     assert dropped["sent_gists"] == 2 and dropped["block_in_prompt"] is False and dropped["skew"] is True
-    ok = lived_block_report(capsule, f"WHO YOU ARE\n{LIVED_GISTS_HEADER}\n- care: x")
-    assert ok["block_in_prompt"] is True and ok["skew"] is False
+    ok = lived_block_report(capsule, f"WHO YOU ARE\n{LIVED_GISTS_HEADER}\n- alive: y\n- care (2026-11-29): x")
+    assert ok["block_in_prompt"] is True and ok["rendered_gists"] == 2 and ok["skew"] is False
     assert lived_block_report(None, "")["skew"] is False
+
+    # PR #4326 Orion round 2, Q3: two sent, one rendered is skew, not healthy.
+    partial = lived_block_report(capsule, f"WHO YOU ARE\n{LIVED_GISTS_HEADER}\n- care: x\nRELATIONSHIP")
+    assert partial["rendered_gists"] == 1 and partial["skew"] is True
+    # The header words later in the prompt (recalled or pasted text) do not count as the block.
+    pasted = lived_block_report(
+        capsule, f"WHO YOU ARE\n- I am Orion.\nCONVERSATION\nshe pasted: {LIVED_GISTS_HEADER}\n- care: x")
+    assert pasted["block_in_prompt"] is False and pasted["skew"] is True
+    # A full answer counts only as its own anchored header line inside WHO YOU ARE.
+    full_cap = SimpleNamespace(provenance={"lived": {"gists": [], "full": {"question_id": "lived.care"}}},
+                               lived_gists=[])
+    quoted = lived_block_report(full_cap, "WHO YOU ARE\n- I am Orion.\nshe wrote: In full, because this turn touches it")
+    assert quoted["full_in_prompt"] is False and quoted["skew"] is True
+    real = lived_block_report(full_cap, "WHO YOU ARE\nIn full, because this turn touches it (lived / care):\ntext")
+    assert real["full_in_prompt"] is True and real["skew"] is False

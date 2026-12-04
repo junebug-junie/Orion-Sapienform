@@ -326,6 +326,12 @@ Each step leaves no consumer reading a dead or stale value.
    standard deviations. Its job (field-wide "something is off") moves to family A's joint
    surprise. Keep `field_channel_anomaly_score` as the baseline flag rate the successor must
    beat.
+   **Done 2026-12-02 (#4310).** On 11-11 Juniper chose to keep the encoder for a retrain
+   (#3582), so only the metacog trigger went quiet and the corpus writer was turned back on.
+   By 12-02 v4 flagged 100% of windows every day (since at least 11-18), with six dead inputs.
+   The scorer, the bus channel, every reader (equilibrium trigger, brain-frame
+   `field_anomaly` region, sql-writer, Hub Mood Arc Status tab) and the corpus writer were
+   removed in one change. `field_channel_anomaly_score` keeps its rows as the baseline.
 6. **Remove execution, chat, biometrics** as their successors (A/B targets, turn self-bets)
    pass the gate. Not before: they hold attention and goal share today.
 7. **Purge or fence history** for each removed node: 7-day self-reading cache, episode gate

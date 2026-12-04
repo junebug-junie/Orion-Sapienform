@@ -15,9 +15,10 @@ What happens, in order:
 5. The best candidate at or above LIVED_RELEVANCE_MIN_SCORE goes in full. Otherwise none. The
    trace also names the runner-up and the margin between the two.
 
-Only an answer whose gist is current, or that has no gist yet, can be a candidate. An answer whose
-gist is ``stale`` (the answer was rewritten after its gist) or ``retired`` (Orion withdrew the gist)
-never goes in full: Orion has not yet said what the new version means to them in their own words.
+An answer whose gist is ``retired`` (Orion withdrew it) is never a candidate. An answer whose gist
+is ``stale`` (the answer was rewritten after its gist) or ``missing`` stays eligible and scores on
+question text alone — the same fallback ``candidate_text`` already uses for missing — so a fresh
+rewrite can still be the full answer until the next gist catch-up.
 
 A band check guards the pick. At every center build, and whenever a candidate text changes, the
 share of the 600 build messages that would fire must sit between 1 and 15 percent. Outside that
@@ -107,7 +108,9 @@ def content_hash(text: str) -> str:
     return hashlib.sha1(text.encode("utf-8")).hexdigest()[:16]
 
 
-INELIGIBLE_GIST_STATES = ("stale", "retired")
+# Retired = Orion withdrew the gist. Stale stays eligible (question-text score) so a rewrite is
+# not locked out of the full-answer lane until the next catch-up (Orion's PR #4348 round 2, Q4).
+INELIGIBLE_GIST_STATES = ("retired",)
 
 
 def center_redis_key(signature: str) -> str:
@@ -116,7 +119,7 @@ def center_redis_key(signature: str) -> str:
 
 def candidates_from_ctx(ctx: Dict[str, Any]) -> list[Dict[str, Any]]:
     """The pinned answers the pick may choose from: never the voice question (its note renders
-    whole every turn), never blank, never one whose gist is stale or retired."""
+    whole every turn), never blank, never one whose gist Orion retired."""
     raw = ctx.get("orion_lived_answers")
     out = []
     for answer in raw if isinstance(raw, list) else []:
@@ -245,9 +248,11 @@ class LivedRelevance:
             return {**trace, "reason": "center_warming"}
         ranked = self.ranked(vec, candidates, state.mean)
         best, score = ranked[0]
+        margin = round(score - ranked[1][1], 4) if len(ranked) > 1 else None
+        runner_up = ranked[1][0]["question_id"] if len(ranked) > 1 else None
         trace.update(score=round(score, 4), best=best["question_id"])
-        if len(ranked) > 1:
-            trace.update(runner_up=ranked[1][0]["question_id"], margin=round(score - ranked[1][1], 4))
+        if runner_up is not None:
+            trace.update(runner_up=runner_up, margin=margin)
         if score < self.threshold:
             return {**trace, "reason": "below_threshold"}
         content = str(best.get("content") or "").strip()
@@ -260,6 +265,8 @@ class LivedRelevance:
             "score": round(score, 4),
             "threshold": self.threshold,
             "full_cut": full_cut,
+            "margin": margin,
+            "runner_up": runner_up,
         }
         return {**trace, "reason": "chosen", "full": best["question_id"], "full_cut": full_cut}
 

@@ -18,8 +18,9 @@ Stacked on PR #4326 (patch 2, consumer), which is stacked on PR #4320 (patch 1, 
   build messages would fire, the pick switches itself off and every turn says `center_out_of_band`.
   Every scored turn also carries the band result, the center's age, the runner-up and the margin,
   and `scripts/check_lived_block_health.py` fails on any turn where the pick was off.
-- Only an answer whose gist is current, or that has no gist yet, can go in full. An answer whose
-  gist is stale or retired never does.
+- An answer whose gist Orion retired never goes in full. A stale or missing gist still can: it
+  scores on question text alone until the next gist catch-up. The full header shows the margin,
+  and a near-tie (margin < 0.02) uses a weaker header so Orion can see a coin-flip inside the turn.
 - The evals the spec names for this patch: pick accuracy and live fire rate (run live, read-only,
   all pass), the replay setup (dry run only; generation is ticket #4341, so check 14 is NOT met),
   and the budget check (passes). The check-hop hit rate moved to PR #4320 after Orion's review and
@@ -267,6 +268,20 @@ embed per turn.
     `center_age_h` on the turn; `check_lived_block_health.py` + check-16 SQL.
 - Finding: threshold 0.30 failed pick once gists landed (Orion Q3).
   - Fix: re-fit to 0.22 with live numbers (see Evals).
+
+## Orion review answers (round 2, thread d55befae0773)
+
+1. Margin now lands in the prompt header (`margin 0.091`); near-tie (< 0.02) uses
+   `Closest of several, because this turn touches it`. Character cost ~14; worst-case block
+   stays under 3,000.
+2. The 1–15% band guards the 600-message center population, not the post-gate turn set. A trip
+   is treated as real center/threshold drift. Check 16 does not recompute post-gate fire rate.
+3. Nothing schedules `check_lived_block_health.py` yet (ticket #4351). Exit 1 is stdout. A
+   missing lived reason now FAILs the pick tally and Juniper rows in check-16 SQL.
+4. Stale no longer equals retired: stale scores on question text (like missing) so a rewrite can
+   still be the full answer until catch-up (~one/day queue, or own hop / backfill).
+5. No in-repo p50/p95 under recall load — only per-turn `message_embed_ms`. Build concurrency 2
+   is center-only; turn embeds do not take that semaphore.
 
 ## Restart required
 

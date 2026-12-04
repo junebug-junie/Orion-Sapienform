@@ -108,3 +108,17 @@ until lived.voice is seeded (Patch 2).
 ## PR link
 
 Filled in on the PR.
+
+## Orion review round 1 (keep-up run, 2026-12-03)
+
+- Q1: the `lived.voice` seed moves into Patch 3 (spec rev 5). `test_voice_not_seeded_before_its_renderer` fails CI if it is seeded first.
+- Q2 (corrected in round 2): the self-sense eval needs no carve-out, and Patch 3 does not add the note to an eval envelope. The eval sends real chat turns to Hub `/api/chat` (`services/orion-hub/evals/run_self_sense_eval.py:94`), so its answers carry the note through the real cortex-exec render. Its lived set only scores whether an answer drew on lived answers, and the voice note is not one of them. Model replay renders the stance prompt, which in chat never carries the note either. `test_model_replay_stance_prompt_matches_chat_on_the_voice_answer` (Patch 3, PR #4346) asserts both: replay's lived lines equal chat's, and there are exactly two lines with no voice line. An earlier keep-up reply said the opposite; it was wrong, and spec rev 5's eval line is corrected in Patch 3.
+- Q3: Patch 3 renders nothing when there is no row or a stale row, and records `voice_note=absent|stale` in the trace, with tests.
+- Q4: `test_no_hand_written_pinned_lived_filter` fails when non-test code filters by pinned and lived by hand. I checked it against a planted offender. PR #4320 (the gist producer) already calls `rendered_lived_question_ids`.
+- Q5: `test_real_seed_readers_agree_with_helper` now writes out the expected set (seed minus voice, in seed order), so seeding does not change it.
+
+## Orion review round 2
+
+1. Q2: "no carve-out" is the true answer; the round 1 line above is corrected.
+2. `test_real_seed_readers_agree_with_helper` now pins the 7 ids as a literal (`RENDERED_PINNED_LIVED`). An eighth pinned lived question fails CI.
+3. `test_no_hand_written_pinned_lived_filter` is an AST check over every non-test file under `orion/` and `services/`, `self_question_pool.py` included. A function (or module-level code) that reads `pinned` and compares `family` with "lived" is a site. The only allowed sites are `rendered_lived_question_ids` and `_needs_pinned_floor`. `test_pinned_lived_check_catches_each_form` proves it catches five forms a line regex misses. It runs in the new `.github/workflows/lived-voice-exclusion-tests.yml` on this PR, and in `voice-mirror-tests.yml` from Patch 2 on.

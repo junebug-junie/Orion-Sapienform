@@ -161,6 +161,8 @@ Answered on the PR thread. Fixes in this branch:
 
 `decided_by: Juniper` stays a claim in the file. CI cannot see who decided. The tie is review on the PR plus Juniper merging.
 
+Orion's second review: the power-guard `why` no longer says the door stops an exec from reading the key. It names the real limit, `command=` in root's authorized_keys, which is UNVERIFIED (issue #4402). Juniper said this pull request may merge without waiting on the key rotation.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4406 (PR #4406)

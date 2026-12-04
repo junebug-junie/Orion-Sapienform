@@ -36,8 +36,10 @@ Two lists described who goes first on the GPUs: physiology `tier` (0/1/2) for th
 - Added: none at runtime (FamilyConfig still ignores `priority` / `bids` YAML keys).
 - Removed: none.
 - Renamed: none.
-- Behavior changed: none at the GPU seat or in the market.
-- Compatibility notes: declarative YAML keys are ignored by today's parser; the gate is the consumer.
+- Behavior changed (after Juniper took the design defaults on this same PR):
+  - Market: `durable.pr_field_note`, `compactor.digest`, `curiosity.compaction` moved tier 1 → 2.
+  - Pool H6: system-priority holds now share the 9000 s hold clock (issue #4305). Seat queue order from producers is still their hard-coded literals until Steps 3–5.
+- Compatibility notes: `priority` / `bids` YAML keys are allowed by the loader but not yet stored on `FamilyConfig`; the gate is their consumer until the market cutover.
 
 ## Env/config changes
 

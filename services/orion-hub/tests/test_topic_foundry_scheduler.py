@@ -105,6 +105,28 @@ def test_list_datasets_malformed_response_raises(monkeypatch: pytest.MonkeyPatch
         tfc.list_datasets(FAKE_BASE_URL)
 
 
+def test_list_active_runs_merges_queued_and_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    from scripts import topic_foundry_client as tfc
+
+    calls: list[dict] = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append(dict(params or {}))
+        status = (params or {}).get("status")
+        if status == "queued":
+            return _FakeResponse(200, {"runs": [{"run_id": "q1", "status": "queued"}]})
+        if status == "running":
+            return _FakeResponse(
+                200, {"runs": [{"run_id": "r1", "status": "running", "stage": "training"}]}
+            )
+        raise AssertionError(f"unexpected status={status}")
+
+    monkeypatch.setattr(tfc.requests, "get", fake_get)
+    rows = tfc.list_active_runs(FAKE_BASE_URL)
+    assert [r["run_id"] for r in rows] == ["q1", "r1"]
+    assert [c.get("status") for c in calls] == ["queued", "running"]
+
+
 def test_list_models_returns_items(monkeypatch: pytest.MonkeyPatch) -> None:
     from scripts import topic_foundry_client as tfc
 

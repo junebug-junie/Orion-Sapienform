@@ -23,10 +23,12 @@ for _p in (str(HUB_ROOT), str(HUB_ROOT / "scripts")):
         sys.path.insert(0, _p)
 
 from topic_foundry_scheduler_policy import (  # noqa: E402
+    AITOWN_CATCHUP_DELAY_SEC,
     RETRYABLE_TRIGGER_REASONS,
     STARTUP_TICK_DELAY_SEC,
     STARTUP_TICK_MAX_ATTEMPTS,
     next_wait_seconds,
+    run_holds_vector_host,
     should_retry_startup_tick,
     should_trigger_aitown_train,
 )
@@ -44,6 +46,16 @@ def test_first_wait_is_the_startup_delay_not_a_whole_interval() -> None:
 
 def test_steady_state_still_uses_the_configured_interval() -> None:
     assert next_wait_seconds(startup_pending=False, interval_sec=PROD_INTERVAL) == PROD_INTERVAL
+
+
+def test_aitown_catchup_shortens_steady_state_wait() -> None:
+    wait = next_wait_seconds(
+        startup_pending=False,
+        interval_sec=PROD_INTERVAL,
+        aitown_catchup_pending=True,
+    )
+    assert wait == AITOWN_CATCHUP_DELAY_SEC
+    assert wait < PROD_INTERVAL
 
 
 def test_startup_retries_back_off_but_stay_well_inside_one_interval() -> None:
@@ -101,48 +113,108 @@ def test_main_loop_waits_via_the_policy_rather_than_a_bare_interval_sleep() -> N
     source = (HUB_ROOT / "scripts" / "main.py").read_text()
     body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
     assert "_tf_next_wait_seconds(" in body
+    assert "aitown_catchup_pending=" in body
     assert "await asyncio.sleep(topic_foundry_interval_sec)" not in body
 
 
-def test_aitown_train_is_allowed_on_startup_when_orion_already_complete() -> None:
-    """Startup is often the only tick that fires (86400s interval + frequent
-    Hub restarts). Blanket-skipping startup would starve AI Town trains."""
+def test_queued_run_holds_vector_host() -> None:
+    assert run_holds_vector_host({"status": "queued", "stage": None}) is True
+
+
+def test_training_run_holds_vector_host() -> None:
+    assert run_holds_vector_host({"status": "running", "stage": "training"}) is True
+    assert run_holds_vector_host({"status": "running", "stage": None}) is True
+
+
+def test_enriching_run_does_not_hold_vector_host() -> None:
+    """enrichment.py sets running/enriching with no embedding calls."""
+    assert run_holds_vector_host({"status": "running", "stage": "enriching"}) is False
+
+
+def test_unknown_status_fails_closed_on_census_row() -> None:
+    assert run_holds_vector_host({"status": "weird_future_status"}) is True
+
+
+def test_aitown_train_allowed_when_census_clear_and_orion_complete() -> None:
     ok, reason = should_trigger_aitown_train(
         orion_train_summary={"triggered": True, "status": "complete", "run_id": "r"},
+        active_runs=[],
     )
     assert ok is True
     assert reason == "ok"
 
 
-def test_aitown_train_waits_while_orion_train_is_active() -> None:
-    for status in ("queued", "running"):
-        ok, reason = should_trigger_aitown_train(
-            orion_train_summary={"triggered": True, "status": status, "run_id": "r"},
-        )
-        assert ok is False, status
-        assert reason == "orion_train_active", status
-
-
-def test_aitown_train_runs_when_orion_already_complete_for_the_day() -> None:
+def test_aitown_train_waits_on_live_vector_host_busy() -> None:
     ok, reason = should_trigger_aitown_train(
         orion_train_summary={"triggered": True, "status": "complete", "run_id": "r"},
+        active_runs=[{"run_id": "x", "status": "queued", "stage": None}],
     )
-    assert ok is True
-    assert reason == "ok"
-
-
-def test_aitown_train_stays_off_when_orion_trigger_raised() -> None:
-    ok, reason = should_trigger_aitown_train(orion_train_summary=None)
     assert ok is False
-    assert reason == "orion_train_summary_missing"
+    assert reason == "vector_host_busy"
 
 
-def test_main_loop_gates_aitown_train_through_the_policy() -> None:
+def test_aitown_train_allows_when_only_enriching_is_active() -> None:
+    ok, reason = should_trigger_aitown_train(
+        orion_train_summary={"triggered": True, "status": "complete", "run_id": "r"},
+        active_runs=[{"run_id": "x", "status": "running", "stage": "enriching"}],
+    )
+    assert ok is True
+    assert reason == "ok"
+
+
+def test_aitown_train_fails_closed_without_census() -> None:
+    ok, reason = should_trigger_aitown_train(
+        orion_train_summary={"triggered": True, "status": "complete", "run_id": "r"},
+        active_runs=None,
+    )
+    assert ok is False
+    assert reason == "active_runs_census_unavailable"
+
+
+def test_aitown_train_skips_retryable_orion_failure() -> None:
+    ok, reason = should_trigger_aitown_train(
+        orion_train_summary={"triggered": False, "reason": "train_trigger_failed"},
+        active_runs=[],
+    )
+    assert ok is False
+    assert reason == "orion_train_retryable_failure"
+
+
+def test_aitown_train_fails_closed_on_missing_orion_status() -> None:
+    ok, reason = should_trigger_aitown_train(
+        orion_train_summary={"triggered": True, "run_id": "r"},
+        active_runs=[],
+    )
+    assert ok is False
+    assert reason == "orion_train_status_missing"
+
+
+def test_aitown_train_fails_closed_on_unknown_orion_status() -> None:
+    ok, reason = should_trigger_aitown_train(
+        orion_train_summary={"triggered": True, "status": "limbo", "run_id": "r"},
+        active_runs=[],
+    )
+    assert ok is False
+    assert reason == "orion_train_status_unknown"
+
+
+def test_aitown_train_belt_and_braces_on_just_queued_orion() -> None:
+    """If census races ahead of the just-queued Orion row, summary still blocks."""
+    ok, reason = should_trigger_aitown_train(
+        orion_train_summary={"triggered": True, "status": "queued", "run_id": "r"},
+        active_runs=[],
+    )
+    assert ok is False
+    assert reason == "orion_train_active"
+
+
+def test_main_loop_gates_aitown_train_through_live_census() -> None:
     source = (HUB_ROOT / "scripts" / "main.py").read_text()
     body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
     assert "_tf_should_trigger_aitown_train(" in body
-    assert "orion_train_summary=trigger_summary" in body
-    assert "is_startup_tick=" not in body.split("_tf_should_trigger_aitown_train(")[1].split(")")[0]
+    assert "_tf_list_active_runs" in body
+    assert "active_runs=active_runs" in body
+    assert "aitown_catchup_pending = True" in body
     policy = Path(HUB_ROOT / "scripts" / "topic_foundry_scheduler_policy.py").read_text()
-    assert "orion_train_active" in policy
-    assert "deferred_off_startup_tick" not in policy
+    assert "vector_host_busy" in policy
+    assert "active_runs_census_unavailable" in policy

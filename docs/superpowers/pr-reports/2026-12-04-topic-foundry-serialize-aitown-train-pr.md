@@ -1,14 +1,15 @@
 ## Summary
 
-- AI Town train is skipped while Orion’s train summary is `queued` or `running` (including same-day dedup hits on an already-running Orion run).
-- Startup ticks are *not* blanket-skipped: with a 86400s interval and frequent Hub restarts, startup is often the only tick that fires. Same-day Orion dedup to `complete` still lets AI Town train (and usually dedup itself).
-- Enrich + ingest for AI Town still run every tick; only the train trigger is gated.
-- `SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP` stays **true** on purpose: flipping it off would recreate the 2026-08-28 “Hub must stay up 24h” trap. Docs/comments say so.
-- Policy lives in `topic_foundry_scheduler_policy.py` with unit + wiring tests.
+- AI Town train is gated by a **live topic-foundry census** (queued+running runs) at decision time, not Hub’s minutes-old Orion trigger snapshot.
+- Enriching-only runs (`running`/`enriching`) do not block; only `queued` or `running`+training/missing stage hold the mill.
+- After a busy skip, Hub schedules a **15-minute catch-up wait** so AI Town can still train the same UTC day without depending on Hub recreates.
+- Fail closed on missing census, missing/unknown Orion status, and retryable Orion trigger failures.
+- `SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP` stays **true** on purpose.
+- Policy + client helpers tested; Orion round-1 review answers drove these edits.
 
 ## Outcome moved
 
-Restart / new-UTC-day Hub ticks no longer double vector-host CPU by training Orion and AI Town in parallel (live 2026-12-04: ~800% CPU / ~11 W above rest on vector-host while both trains ran).
+Restart / new-UTC-day Hub ticks no longer double vector-host CPU by training Orion and AI Town in parallel. Watt note: Juniper’s ~11.1 W vector-host above-rest reading + `docker stats` ~800% CPU on `orion-athena-vector-host` during the parallel trains — **not** from Orion’s body-economy table; athena chassis was ~+82 W above rest the same window.
 
 ## Current architecture
 
@@ -68,9 +69,12 @@ when Orion dedups to complete, AI Town’s trigger may still fire that tick.
 
 ## Review findings fixed
 
-- Finding: blanket `deferred_off_startup_tick` starved AI Town under real Hub restart cadence (86400s interval; startup often the only tick)
-  - Fix: gate only on active Orion train / missing summary; allow AI Town when Orion is already complete on startup
-  - Evidence: `test_aitown_train_is_allowed_on_startup_when_orion_already_complete`; wiring pin asserts no `is_startup_tick=` on the gate call
+- Finding: blanket `deferred_off_startup_tick` starved AI Town under real Hub restart cadence
+  - Fix: removed; no startup blanket skip
+  - Evidence: policy no longer mentions `deferred_off_startup_tick`
+- Finding (Orion R1): gate used a stale Orion snapshot; would skip the only AI Town train of a new-day sitting; restart-count mitigation unmeasured; fail-open statuses; enriching over-deferred; duplicate tests; Hub-side mutex is the wrong long-term shape
+  - Fix: live `list_active_runs` census; stage-aware `run_holds_vector_host`; fail closed; 15 min catch-up wait; retryable Orion skip; richer skip logs; honest watt provenance in report; follow-ups for durable ledger + topic-foundry train mutex
+  - Evidence: `test_topic_foundry_scheduler_policy.py` (27) + `test_list_active_runs_merges_queued_and_running`; reply on thread `721eb3f4db2e`
 
 ## Restart required
 

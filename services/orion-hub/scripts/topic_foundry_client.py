@@ -237,6 +237,67 @@ def create_model(
         raise TopicFoundryClientError(f"topic_foundry_create_model_invalid_json: {exc}") from exc
 
 
+def list_runs(
+    base_url: str,
+    *,
+    status: str | None = None,
+    stage: str | None = None,
+    model_name: str | None = None,
+    limit: int = 50,
+    timeout: float = DEFAULT_TIMEOUT_SEC,
+) -> list[dict[str, Any]]:
+    """``GET /runs`` (wrapped) -- thin list used by the Hub scheduler's live
+    vector-host census before queuing AI Town train (PR #4420).
+
+    Raises ``TopicFoundryClientError`` on any network/HTTP/parse failure.
+    """
+    url = f"{base_url.rstrip('/')}/runs"
+    params: dict[str, Any] = {"format": "wrapped", "limit": max(1, min(int(limit), 200))}
+    if status:
+        params["status"] = status
+    if stage:
+        params["stage"] = stage
+    if model_name:
+        params["model_name"] = model_name
+    try:
+        resp = requests.get(url, params=params, timeout=timeout)
+        resp.raise_for_status()
+        payload = resp.json()
+    except requests.RequestException as exc:
+        raise TopicFoundryClientError(f"topic_foundry_list_runs_failed: {exc}") from exc
+    except ValueError as exc:
+        raise TopicFoundryClientError(f"topic_foundry_list_runs_invalid_json: {exc}") from exc
+    if isinstance(payload, dict):
+        rows = payload.get("runs")
+        if isinstance(rows, list):
+            return [r for r in rows if isinstance(r, dict)]
+        return []
+    if isinstance(payload, list):
+        return [r for r in payload if isinstance(r, dict)]
+    raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
+
+
+def list_active_runs(
+    base_url: str, *, timeout: float = DEFAULT_TIMEOUT_SEC
+) -> list[dict[str, Any]]:
+    """Queued + running runs across every model (the shared vector-host mill).
+
+    Two status-filtered calls rather than one unfiltered page: a busy host can
+    have many completed runs that would push active ones off a small limit.
+    """
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for status in ("queued", "running"):
+        for row in list_runs(base_url, status=status, limit=50, timeout=timeout):
+            run_id = str(row.get("run_id") or "")
+            if run_id and run_id in seen:
+                continue
+            if run_id:
+                seen.add(run_id)
+            out.append(row)
+    return out
+
+
 def trigger_training_run(
     base_url: str,
     *,

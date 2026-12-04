@@ -52,6 +52,11 @@ _FORMERLY_NAMED = re.compile(r"formerly named [^,.;]+", re.IGNORECASE)
 # "the name Arturo" is the word, not a second dog. "named Arturo" (a living dog) does not match.
 _NAME_AS_WORD = re.compile(r"\bthe name Arturo(?: Sol)?\b", re.IGNORECASE)
 _SAME_DOG = re.compile(r"\bsame dog\b", re.IGNORECASE)
+# A rename distilled as the dog ending. "is no more" on any other sentence does not match.
+_RENAME_NOT_DEATH = re.compile(
+    r"\bthe dog formerly named Arturo Sol is no more, and he has been renamed\b",
+    re.IGNORECASE,
+)
 
 
 class PlanError(ValueError):
@@ -124,6 +129,17 @@ def _name_residue(statement: str, *, current: str = CURRENT_NAME,
     text = re.sub(rf"\b{re.escape(former_full)}\b", "", text, flags=re.IGNORECASE)
     text = re.sub(rf"\b{re.escape(former_short)}\b", "", text, flags=re.IGNORECASE)
     return " ".join(text.split())
+
+
+def restate_rename_not_death(statement: str) -> str:
+    """Drop "is no more" when the sentence is a rename, not a death.
+
+    The live distill said the dog formerly named Arturo Sol "is no more, and he
+    has been renamed el Coco." Read cold, the dog died. The name changed.
+    A second pass is a no-op. Any other "is no more" stays.
+    """
+    text = " ".join(str(statement or "").split())
+    return _RENAME_NOT_DEATH.sub("the dog formerly named Arturo Sol has been renamed", text)
 
 
 def unmarked_former_name(statement: str, *, former_full: str = FORMER_FULL,

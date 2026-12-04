@@ -25,6 +25,11 @@ Statements are private. They are printed for the operator and written under
     .venv/bin/python scripts/arturo_rename_supersede.py repair-occurred-at --yes \
         --dir /tmp/arturo-occurred-at-repair
 
+    # 5. A rename stored as the dog ending ("is no more, and he has been renamed").
+    #    Rewrites that one shape. Does not change confirmation_state.
+    .venv/bin/python scripts/arturo_rename_supersede.py restate-death --yes \
+        --dir /tmp/arturo-restate-death
+
 Undo one pair with the generic pass (the superseded event is the same shape):
 
     .venv/bin/python scripts/memory_supersede_pass.py undo --old <OLD_ID> --new <NEW_ID> \
@@ -52,12 +57,15 @@ sys.path.insert(0, str(REPO))
 
 from orion.memory.episode.rename_alias import (  # noqa: E402
     ACTOR, CHECK_VERSION, EVENT_ROWS, REASON, RENAME_MEMORY_ID, ArturoPlan, PlanError,
-    fold_inputs_two_dogs, plan_arturo_pairs, successor_memory_id, unexpected_living_arturo,
+    fold_inputs_two_dogs, plan_arturo_pairs, restate_rename_not_death, successor_memory_id,
+    unexpected_living_arturo,
 )
 from orion.memory.episode.supersede import SUPERSEDE_NAMESPACE, Link, apply_link  # noqa: E402
 from scripts.memory_supersede_pass import default_dsn, private_dir, sha, write_private  # noqa: E402
 
 DEFAULT_DIR = Path("/tmp/arturo-rename-supersede")
+RESTATE_DIR = Path("/tmp/arturo-restate-death")
+RESTATE_REASON = "rename was stored as the dog ending; the dog was renamed"
 
 LOAD_SQL = """
 SELECT memory_id::text AS memory_id, status, purpose, confirmation_state, voice,
@@ -564,6 +572,92 @@ async def cmd_repair_occurred_at(args: argparse.Namespace) -> int:
     return 0
 
 
+DEATH_MISREAD_SQL = """
+SELECT memory_id::text AS memory_id, status, confirmation_state, statement
+FROM episode_memory
+WHERE status = 'active'
+  AND statement ILIKE '%%is no more%%'
+  AND statement ILIKE '%%formerly named Arturo%%'
+ORDER BY memory_id
+"""
+RESTATE_UPDATE_SQL = """
+UPDATE episode_memory
+SET statement = %s, updated_at = %s
+WHERE memory_id = %s AND status = 'active' AND statement = %s
+"""
+RESTATE_EVENT_SQL = """
+INSERT INTO episode_memory_event (event_id, memory_id, op, actor, episode_id, evidence, reason, created_at)
+VALUES (%s, %s, 'restated', %s, NULL, %s, %s, %s)
+ON CONFLICT (event_id) DO NOTHING
+"""
+
+
+def restate_event_id(memory_id: str) -> str:
+    return str(uuid.uuid5(SUPERSEDE_NAMESPACE, f"rename-not-death|{memory_id}"))
+
+
+def death_misreads(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    """Active rows whose statement is a rename written as the dog ending."""
+    out = []
+    for row in rows:
+        before = " ".join(str(row.get("statement") or "").split())
+        after = restate_rename_not_death(before)
+        if after == before or str(row.get("status") or "active") != "active":
+            continue
+        out.append({
+            "memory_id": str(row["memory_id"]),
+            "confirmation_state": str(row.get("confirmation_state") or ""),
+            "before": before,
+            "after": after,
+        })
+    return out
+
+
+async def cmd_restate_death(args: argparse.Namespace) -> int:
+    import psycopg
+    from psycopg.rows import dict_row
+    from psycopg.types.json import Jsonb
+
+    out = private_dir(Path(args.dir))
+    progress = Progress(out / "progress.log", 1)
+    async with await psycopg.AsyncConnection.connect(args.dsn, row_factory=dict_row, autocommit=True) as conn:
+        cur = await conn.execute(DEATH_MISREAD_SQL)
+        rows = [dict(r) for r in await cur.fetchall()]
+        pending = death_misreads(rows)
+        write_private(out / "snapshot.jsonl", "".join(json.dumps(r) + "\n" for r in pending))
+        if not args.yes:
+            progress.done = 1
+            progress.line("restate dry", anomalies=f"would_update {len(pending)}")
+            print(f"restate dry-run: {len(pending)} row(s). Nothing written. confirmation_state is not changed.")
+            for row in pending:
+                print(f"{row['memory_id']} {row['confirmation_state']}")
+                print(f"before: {row['before']}")
+                print(f"after:  {row['after']}")
+            return 0
+        now = datetime.now(timezone.utc)
+        updated = 0
+        async with conn.transaction():
+            for row in pending:
+                cur = await conn.execute(
+                    RESTATE_UPDATE_SQL, (row["after"], now, row["memory_id"], row["before"]))
+                if cur.rowcount != 1:
+                    progress.errors += 1
+                    progress.line("restate skipped", anomalies=row["memory_id"])
+                    continue
+                await conn.execute(
+                    RESTATE_EVENT_SQL,
+                    (restate_event_id(row["memory_id"]), row["memory_id"], ACTOR,
+                     Jsonb({"before_sha": sha(row["before"]), "after_sha": sha(row["after"]),
+                            "confirmation_state": row["confirmation_state"]}),
+                     RESTATE_REASON, now))
+                updated += 1
+                progress.line(f"restated {row['memory_id']}")
+        progress.done = 1
+        progress.line("restate done", anomalies=f"updated {updated}")
+    print(f"restated {updated} row(s); report {out}/snapshot.jsonl. confirmation_state was not written.")
+    return 0 if progress.errors == 0 else 1
+
+
 async def cmd_audit(args: argparse.Namespace) -> int:
     import psycopg
     from psycopg.rows import dict_row
@@ -590,6 +684,10 @@ def main() -> int:
                             help="put each successor's occurred_at back to its event; leave due_after")
     repair.add_argument("--dir", default=str(REPAIR_DIR))
     repair.add_argument("--yes", action="store_true")
+    restate = sub.add_parser("restate-death",
+                             help="rewrite a rename that was stored as the dog ending; leave confirmation_state")
+    restate.add_argument("--dir", default=str(RESTATE_DIR))
+    restate.add_argument("--yes", action="store_true")
     args = ap.parse_args()
     args.dsn = args.dsn or default_dsn()
     if args.cmd == "dry-run":
@@ -598,6 +696,8 @@ def main() -> int:
         return asyncio.run(cmd_apply(args))
     if args.cmd == "repair-occurred-at":
         return asyncio.run(cmd_repair_occurred_at(args))
+    if args.cmd == "restate-death":
+        return asyncio.run(cmd_restate_death(args))
     return asyncio.run(cmd_audit(args))
 
 

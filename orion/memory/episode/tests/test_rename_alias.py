@@ -90,6 +90,31 @@ def test_alias_marks_the_name_former_and_keeps_the_event():
     assert unmarked_former_name("Juniper told me Arturo is settling in.")
 
 
+def test_a_rename_stored_as_the_dog_ending_is_restated_once():
+    from orion.memory.episode.rename_alias import restate_rename_not_death
+
+    raw = ("Juniper told me the dog formerly named Arturo Sol is no more, "
+           "and he has been renamed el Coco.")
+    fixed = "Juniper told me the dog formerly named Arturo Sol has been renamed el Coco."
+    assert restate_rename_not_death(raw) == fixed
+    assert restate_rename_not_death(fixed) == fixed
+    assert restate_rename_not_death("The old crate is no more.") == "The old crate is no more."
+    assert not unmarked_former_name(fixed)
+    from scripts.arturo_rename_supersede import RESTATE_UPDATE_SQL, death_misreads
+    compact = " ".join(RESTATE_UPDATE_SQL.split())
+    assert "SET statement = %s" in compact
+    assert "confirmation_state" not in compact
+    rows = death_misreads([
+        {"memory_id": "49a3fd94", "status": "active", "confirmation_state": "pending_confirmation",
+         "statement": raw},
+        {"memory_id": "other", "status": "active", "confirmation_state": "auto",
+         "statement": "The old crate is no more."},
+    ])
+    assert [r["memory_id"] for r in rows] == ["49a3fd94"]
+    assert rows[0]["after"] == fixed
+    assert rows[0]["confirmation_state"] == "pending_confirmation"
+
+
 def test_plan_is_four_update_links_and_follow_up_is_the_only_purpose_exception():
     plan = plan_arturo_pairs(_rows())
     assert [p.label for p in plan.pending] == ["adoption", "crate", "nap", "follow_up"]

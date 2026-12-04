@@ -160,6 +160,14 @@ Live `repair-occurred-at --yes` on 2026-12-04 put the four successors' `occurred
 
 Before, every successor `occurred_at` was 2026-11-26 21:33 UTC. Private before/after: `/tmp/arturo-occurred-at-repair/`. That repair is an in-place `UPDATE` of `occurred_at`. It writes no `episode_memory_event`. A dry-run after the name-as-word exemption no longer stops on `fff43ea0` ("the name Arturo"). `pending 0`, `already_linked 4`.
 
+## Round 3
+
+`fff43ea0` ("the name Arturo") is the word, so the dry-run stays idempotent (`pending 0`, exit 0, re-run 2026-12-04). `49a3fd94` said the dog "is no more, and he has been renamed." That read as a death. `restate-death --yes` on 2026-12-04 rewrote only that shape to "has been renamed" and left `confirmation_state` at `pending_confirmation`. A second dry-run updated 0 rows. It is not a new supersede. `apply_link` will not retire an open confirmation.
+
+The window read still returns both wordings when the successor is dated on the event and the old row is still valid. That is the update contract: past-tense can still reach the prior name. Dropping the old row whenever the successor is also in the window would hide a real change that happened inside the window (the Fort Collins case in `test_an_update_ends_validity`). No third mechanism.
+
+The nightly fold is not paused. Issue #4428 has the deadline: 2026-12-05 01:00 America/Denver. A veto row was not inserted. The two-dog clause shares a sentence with the adoption, so a veto drops that whole sentence if the night's rewrites fail. Juniper decides hold or veto.
+
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4429

@@ -24,7 +24,7 @@ unable to check, diverge, or retire Arturo Sol.
 | Turns with `harness_step_count=3` | **17 / 20** (plus 1×4, 1×7, 1×16) — corrected after Orion re-ran the board SQL; earlier draft wrongly said 18/20 |
 | Only high-step turn | goodnight + Arturo rename correction (`2b5e7a92-…`, steps=16) |
 | `chat_response_feedback` rows in window | 0 for operator/`postgres` role. **UNVERIFIED for `orion_readonly`** (permission denied) — do not treat as Orion-visible proof |
-| `interaction_regime` / `task_mode` fills on `chat_stance_belief_log` | **0 on every row since 2026-09-05** (78,842 rows in Orion’s re-run), not only the Dec-3 slice. `shift_kind` also null on all of them |
+| `interaction_regime` / `task_mode` fills on `chat_stance_belief_log` | **0 on every row since 2026-09-05** (78,845 in Orion round-2 re-run). Window: 20 hub turns → **20** belief rows (pre-classification anchors only). Named hop (Rev 2): hub `stance_react` → `assemble_stance_grounding` never calls `publish_chat_stance_classification` |
 
 `harness_grounding_status=grounded` on these turns means the harness finished
 without erroring — **not** that the answer was verified against memory or

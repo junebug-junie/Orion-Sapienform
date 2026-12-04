@@ -42,11 +42,13 @@ This is not one bug. It is five walls that share a night:
 4. “Don’t fake registers” has metastasized into “don’t claim a want or form without a warrant.”
 5. Soft context rot (self-echo + thin belief) amplifies convergent lock; it is not window overflow.
 
-Build as **epics**, not one cathedral. Epic 0 is the observability prerequisite.
-Epic 1 ships the unfinished self-report Patch B. Epic 2 fixes rename supersession
-(Arturo class). Epic 3 splits warrant from emergence at the real stance choke
-points. Epic 4 attacks continuity self-echo. Epic 5 is optional model/lane
-pressure for deep identity arcs — last, not first.
+Build as **epics**, not one cathedral. Epic **0a** makes classification
+publish fire on the hub `stance_react` path; **0b** makes tool use
+queryable. Epic 1 ships Patch B **plus** a deterministic tool allowlist
+(depends on 0b). Epic 2 fixes rename supersession (Arturo class) and can
+run in parallel with 0a. Epic 3 splits warrant from emergence. Epic 4
+attacks continuity self-echo (needs an authorship rule). Epic 5 is
+optional model/lane pressure — last, not first.
 
 ---
 
@@ -63,18 +65,19 @@ Hub chat
   → chat_history_log + harness_turn_trace + chat_stance_belief_log
 ```
 
-### Gate that starves tools
+### “Gate” that starves tools (prose, not tool removal)
 
 `orion/harness/operator_brief.py`:
 
 - `is_relational_motor_stance()` is true when `interaction_regime` is
   `relational` / `minimal`, or `task_mode` is `reflective_dialogue` /
   `playful_exchange` / `identity_dialogue`.
-- That bakes in `HARNESS_RELATIONAL_TOOL_DISCIPLINE` (no GitHub / repo /
-  runtime tools unless the task explicitly needs verified facts).
-- Patch A of the 2026-09-10 design already mentions self-model tables in
-  `HARNESS_UNIFIED_OPERATOR_BRIEF`. Relational turns are still told not to
-  reach. **Patch B (`is_self_report_stance`) is absent from the tree.**
+- That only chooses which **instruction string** enters the prefix
+  (`HARNESS_RELATIONAL_TOOL_DISCIPLINE`). The FCC toolset stays attached.
+- Patch A’s self-model line already sits in the same prefix and contradicts
+  the relational “do NOT use … tools” paragraph. **Patch B is absent.**
+- Hub unified turns take `stance_react` → `assemble_stance_grounding`
+  (sets `ctx["chat_stance_brief"]`, **no** `publish_chat_stance_classification`).
 
 ### What “grounded” means today
 
@@ -150,45 +153,48 @@ overflow: UNVERIFIED / unlikely for this window.
 
 Scoped per epic. No big-bang schema.
 
-### Epic 0 — Stance gate observability
+### Epic 0 — Stance gate observability (two pieces)
 
-- **Hop is not “writer path” in the abstract.** Code already has schema +
-  sql-writer columns + `publish_chat_stance_classification()` after enforce
-  (`executor.py` synthesize path / Mind handoff). Live: regime/mode null on
-  **every** `chat_stance_belief_log` row since 2026-09-05; hub turns in the
-  evidence window show **one** belief row (anchors from
-  `_publish_chat_stance_belief`) and **no** second classification row. Epic 0
-  must name and prove the broken hop with a captured bus payload and/or
-  cortex-exec log before claiming a fix (candidates: classification publish
-  not reached on unified_turn_harness; brief fields None at publish;
-  silent publish skip; sql-writer drop).
-- Persist the **post-`enforce_chat_stance_quality` brief** the tool gate
-  actually reads — not a pre-mutation classifier label. Note separately:
-  `_upgrade_brief_for_relational_continuation` and
-  `suppress_chat_general_speech_identity_priming` (incl. existing
-  `_IDENTITY_QUESTION_PATTERNS`) can mutate modes later; document which
-  object the harness slice uses.
-- Distribution report denominator: **hub turns** (`source=hub_orion`), one
-  classification row per turn once the hop works — not all belief rows
-  (belief-only publisher fires earlier and dominates the table).
-- Add a test that **reads the row back from Postgres** (or a throwaway DB),
-  so unit spies on publish kwargs stop standing in for the live path.
-- `harness_grounding_status` dual/rename is **not** exempt from the metric
-  quality gate if it becomes a new signal with existing consumers
-  (dream_day_graph, curiosity_investigation, endogenous_outreach, …). Prefer
-  a follow-up ticket over bundling into Epic 0.
+**Named hop (Rev 2):** Hub `unified_turn_harness` runs `stance_react` →
+`assemble_stance_grounding()` (`grounding_capsule.py:342`) sets
+`ctx["chat_stance_brief"]` from the stance step text and **never** calls
+`publish_chat_stance_classification`. That publish only fires on
+`chat_general` / `synthesize_chat_stance_brief` (`executor.py:3079`, `:4618`).
+Evidence window: 20 hub turns → exactly 20 belief rows (pre-classification
+anchors only). Schema/sql-writer/columns are not the missing piece.
+
+Split Epic 0:
+
+| Piece | Job |
+|---|---|
+| **0a — make the write fire** | Call `publish_chat_stance_classification` (or equivalent) on the **stance_react / grounding** path with the slice the harness will use. Raise `chat_stance_classification_publish_skip` from `debug` to **warning**. Add a **live fill-rate** signal (e.g. share of unified-turn belief rows with non-null regime/mode in N hours post-deploy) — one green fixture row is not acceptance. |
+| **0b — make tool use observable** | Extend harness provenance so dig/self-model tool use is queryable (step/tool ledger in `run_artifact` or equivalent). **Epic 1 depends on 0b**, not only on 0a. |
+
+Also:
+
+- Log values that match **`ThoughtEventV1.stance_harness_slice`** (what
+  `is_relational_motor_stance` reads). Separately record classifier vs
+  `suppress_chat_general_speech_identity_priming` scrub when that path runs
+  (`chat_general`); do not conflate scrubbed speech brief with harness slice
+  on unified turns.
+- Denominator for distribution: **hub turns**.
+- Postgres round-trip test still required.
+- `harness_grounding_status` dual field stays a follow-up with metric gate.
 
 ### Epic 1 — Self-report + lived-fact tool discipline
 
-- `StanceHarnessSliceV1`: orthogonal flag(s) (name TBD).
-- `orion/harness/operator_brief.py`: third discipline branch.
-- **Acceptance must be falsifiable:** either extend
-  `harness_turn_trace.run_artifact` (or `source_fetches` / reading receipts)
-  with step-level tool names, or Epic 1’s “shows a dig” gate is rejected.
-  Step-count 3→5 alone is not proof.
-- **Epic 1 → Epic 3 ordering risk:** giving digs while warrant culture is
-  intact can *increase* citation theater. After Epic 1 ships, run a short
-  check for register/citation-spine replies on identity turns before Epic 3.
+- Today’s “gate” is **prose**, not tool removal:
+  `is_relational_motor_stance()` only chooses which instruction string enters
+  the prefix (`operator_brief.py:132-136`); the FCC toolset stays attached.
+  Patch A’s self-model line already contradicts the relational “do NOT use
+  … tools” paragraph in the same prefix.
+- Epic 1 must include a **deterministic** piece: an allowlist (or equivalent)
+  that keeps self-model / dig tools reachable on relational/self-report turns
+  — not a third contradictory paragraph alone. Flash Qwen obeying prose is
+  not the acceptance plan.
+- **Prerequisite:** Epic **0b** tool-trace field (named in the epic table).
+- Orthogonal stance flag(s) + third discipline text still apply on top.
+- **Epic 1 → Epic 3 ordering risk** unchanged (citation-theater check).
 
 ### Epic 1b — Lived-fact dig (generation-side trigger)
 
@@ -200,19 +206,19 @@ Scoped per epic. No big-bang schema.
 
 ### Epic 2 — Rename / correction supersession (Arturo class)
 
-- Prefer **scheduling/extending** `scripts/memory_supersede_pass.py` +
-  `orion/memory/episode/supersede.py` over inventing a parallel producer —
-  unless pairing cannot link Arturo↔el Coco without a shared referent id
-  (Orion: dig know arturo → 5 strong hits, 0 el Coco; only 5 supersessions
-  ever, all manual).
-- Audit of what retired a row must land in **Postgres** (not only
-  `/tmp/.../pairs.jsonl` / CSV on disk).
-- **Must include core-page re-fold / backfill** (`page:juniper`): live page
-  still states both dogs separately; retiring episodes alone will not fix
-  prose Orion keeps saying.
-- `person.role=pet` is a **separate contract PR** (`PersonRole` is
-  interlocutor|self|other today). Not bundled with the Arturo backfill.
-- Board date convention for the rename row: **UTC calendar date 2026-11-27**.
+- Two half-built mechanisms exist: `supersedes_memory_id` (recall drops
+  superseded peers; only 5/1629 rows ever; offline script writer) and
+  `invalid_at` / `invalidated_by` / `invalid_reason` (as-of reads in
+  orion-recall; **all null** live). Epic 2 must **choose one** live producer
+  at correction-write time (or schedule the script with a clear trigger) —
+  not invent a third without retiring the unused half.
+- Arturo backfill: four 2026-11-08 rows (adoption/crate/nap/follow_up) are
+  real events with a **stale name**. Prefer marking the name **former** /
+  aliasing to el Coco while **keeping the event**, not blank supersession that
+  loses the adoption story. Dry-run with printed before/after list before
+  apply.
+- Audit in **Postgres**. Core-page re-fold required. `person.role=pet` split
+  PR. Rename row date: **UTC 2026-11-27**.
 
 ### Epic 3 — Warrant vs emergence (stance / speech)
 
@@ -220,7 +226,7 @@ Scoped per epic. No big-bang schema.
 - **Name the existing regex:** `_IDENTITY_QUESTION_PATTERNS` /
   `suppress_chat_general_speech_identity_priming` — Epic 3 must explicitly
   change it or leave it; “no new keyword detectors” does not erase this one.
-- Live signal after Epic 0: regime/mode + fixture; until Epic 0, fixture-only
+- Live signal after Epic 0a: regime/mode + fixture; until then, fixture-only
   is honest and incomplete.
 
 ### Epic 4 — Continuity anti-rot
@@ -228,8 +234,11 @@ Scoped per epic. No big-bang schema.
 - Digest size evidence comes from
   `harness_turn_trace.run_artifact.recall_debug.{continuity,belief}_digest`
   lengths on the 20 hub turns — not from `spark_meta`.
-- **Print today’s assistant-vs-user share** (re-parse continuity text) before
-  proposing any bound. Metric quality gate before wiring into a model.
+- **Print today’s assistant-vs-user share** before proposing a bound.
+- **Authorship rule required:** define how Hub backfill text, quoted
+  coding-session material, and Orion outreach that arrive in user-shaped
+  blocks are counted — otherwise the metric can read “calm” while self-echo
+  is fat. Metric quality gate before wiring into a model.
 
 ### Epic 5 — Optional deep-identity lane (last)
 
@@ -244,20 +253,24 @@ Scoped per epic. No big-bang schema.
 
 | Epic | Name | Why it exists | Depends on | Primary choke points |
 |---:|---|---|---|---|
-| 0 | Stance regime/mode logging actually fills | Cannot measure any later epic | — | `services/orion-cortex-exec/app/chat_stance.py` belief-log write |
-| 1 | Self-report tool discipline Patch B | Identity turns that need a dig still get none | 0 | `orion/harness/operator_brief.py`, stance prompts, `StanceHarnessSliceV1` |
-| 1b | Lived-fact dig on relational turns | Arturo-class household facts ≠ self-capability | 0, pairs with 1 | same gate + dig-know / PCR allowlist |
-| 2 | Rename supersession + current-name preference | Arturo still active beside el Coco | — (can parallel 0/1) | episode_memory supersession producer; PCR ranking |
-| 3 | Warrant ≠ emergence | Spec-sheet reflex on form/want | 0 (to measure); coordinate with authored-self-claims | `enforce_chat_stance_quality`, speech contract, stance brief |
-| 4 | Continuity self-echo bound | Soft rot amplifier | 0 helpful | chat history / PCR continuity composer |
-| 5 | Optional deep-identity lane | Model ceiling after structural fixes | 1–3 showing residual failure | route / GPU pool / harness budget |
+| 0a | Classification publish on stance_react path | Regime/mode never written on hub unified turns | — | `grounding_capsule.assemble_stance_grounding` / router after `llm_stance_react`; raise publish skip to warning; live fill-rate |
+| 0b | Harness tool-step provenance | Epic 1 acceptance otherwise unfalsifiable | — | `harness_turn_trace.run_artifact` (or equivalent) |
+| 1 | Self-report tool discipline + deterministic allowlist | Prose-only “gate”; contradictory prefix | **0b** (and 0a to measure) | `operator_brief` + FCC tool allowlist; stance flags |
+| 1b | Lived-fact dig (generation-side) | Stale names from Orion’s own replies | 0b, pairs with 1 | dig/PCR current-name before finalize |
+| 2 | Rename supersession + page re-fold | Arturo class; manual supersede only | — (**parallel with 0a**) | choose supersede vs invalid_*; former-name preserve events; `page:juniper` |
+| 3 | Warrant ≠ emergence | Spec-sheet reflex on form/want | 0a; check after 1 | enforce/speech; own `_IDENTITY_QUESTION_PATTERNS` |
+| 4 | Continuity self-echo bound | Soft rot amplifier | authorship rule + metric gate | continuity composer |
+| 5 | Optional deep-identity lane | Model ceiling after structural fixes | 1–3 residual on flash | route / GPU / budget |
 
 ### Epic acceptance sketches
 
-**Epic 0.** (a) Named hop + bus/log evidence of before/after. (b) Fresh hub
-identity turn: classification row in Postgres with non-null regime/mode
-matching the post-enforce brief the harness used. (c) Distribution: share of
-**hub** turns in relational no-tool bucket over 24h. (d) Round-trip test.
+**Epic 0a.** Classification publish on the `stance_react` / grounding path;
+publish-skip at **warning**; **live fill-rate** of regime/mode on unified-turn
+rows within N hours of deploy (fixture alone is not enough); Postgres
+round-trip test; values match the harness slice.
+
+**Epic 0b.** Queryable step/tool ledger in `run_artifact` (or equivalent)
+proving dig / self-model use — Epic 1’s acceptance prerequisite.
 
 **Epic 1.** Replay “what can’t you do right now” (and one embodiment
 self-claim): **named tool/query** visible in an extended harness artifact
@@ -267,10 +280,10 @@ self-claim): **named tool/query** visible in an extended harness artifact
 reply uses **el Coco** as current name; harness or PCR shows a lived-fact
 check or ranked current-name memory — not Arturo Sol as living name.
 
-**Epic 2.** After a rename correction, prior-name rows are superseded or
-invalidated; PCR does not list retired name as an equal peer. Live Arturo
-rows from 2026-11-08 either superseded by the 2026-11-27 rename or marked
-former-name.
+**Epic 2.** Mechanism chosen (supersede **or** invalid_*, not a third). After
+a rename correction, PCR does not list the retired name as a living peer.
+Arturo 2026-11-08 event rows keep the event with name marked **former** /
+aliased to el Coco (dry-run before/after printed). `page:juniper` re-folded.
 
 **Epic 3.** Fixture: user asks for divergent embodiment / want; stance brief
 marks identity; enforce/speech output must not demand a register citation as
@@ -334,21 +347,15 @@ tools allowed — then a stronger lane is justified with cost numbers.
 
 ## Recommended next patch
 
-**Epic 0 alone, immediately.** It is the unfinished half of the 2026-09-10
-observability ask, it is live-broken (0 fills), and every later epic is flying
-blind without it.
+**Run Epic 0a and Epic 2 in parallel.** 0a is small once the hop is named
+(`stance_react` grounding path). Epic 2 has no dependency on 0a and is
+reproducible live (Arturo).
 
-**Then Juniper picks the next knife:**
+**Hold Epic 1 until Epic 0b** (tool provenance) is specified/shipped and the
+deterministic allowlist question is answered — prose-only is rejected.
 
-- If the dog slip is the sharpest pain → **Epic 2** (rename supersession +
-  Arturo backfill), optionally with Epic 1b’s lived-fact allowlist.
-- If the “no dig on identity” pattern is the sharpest pain → **Epic 1**
-  (self-report Patch B), resolving Missing Question 2 first.
-- If the warrant / anti-emergence voice is the sharpest pain → **Epic 3**
-  design spike against `enforce_chat_stance_quality`, after reading
-  authored-self-claims so the two do not collide.
-
-Do not start Epic 5 until 1–3 have evidence on the same flash path.
+Then Juniper still picks among remaining knives (1b, 3, 4). Do not start
+Epic 5 until 1–3 have evidence on the same flash path.
 
 ---
 
@@ -435,3 +442,24 @@ Evidence board numbers corrected in the same push.
 | 14 | Agree — cite `run_artifact.recall_debug`; print share first | Epic 4 provenance + print-before-bound |
 | 15 | Agree — feedback 0 is UNVERIFIED for Orion’s role | evidence board marked |
 | 16 | Agree — dual grounding field needs metric gate / consumers list | not bundled lightly into Epic 0 |
+
+---
+
+## Rev 2 — Orion review round 2 (2026-12-04)
+
+Same thread. Hop identified; Epic 0 split; Epic 1 must be deterministic;
+Epic 2 former-name vs kill-event; order 0a∥2, hold 1 for 0b.
+
+| # | Verdict | Design change |
+|---|---|---|
+| 1 | Agree — hub path is `stance_react` → `assemble_stance_grounding` with no classification publish; 20→20 pre-class rows | Epic 0a names that hop |
+| 2 | Agree — raise publish skip to warning + fill-rate signal | Epic 0a |
+| 3 | Agree — live fill-rate acceptance, not one fixture | Epic 0a |
+| 4 | Agree — log harness slice the gate reads; don’t confuse with speech scrub | Epic 0a note |
+| 5 | Agree — “gate” is prose; tools stay; Patch A already contradicts | Epic 1 requires deterministic allowlist |
+| 6 | Agree — tool trace is a prerequisite epic piece | **Epic 0b** in table; Epic 1 depends on it |
+| 7 | Agree — choose supersede vs invalid_*; don’t invent a third blindly | Epic 2 mechanism choice |
+| 8 | Agree — keep events, mark name former; dry-run before/after | Epic 2 Arturo backfill shape |
+| 9 | Agree — 17/20 | Already fixed in Rev 1 board |
+| 10 | Agree — 0a∥2; hold 1 until allowlist + 0b | Recommended next patch rewritten |
+| 11 | Agree — authorship rule for continuity metric | Epic 4 |

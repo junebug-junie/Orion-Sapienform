@@ -2362,7 +2362,7 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-09-05"
-    description: "Durable per-turn log of chat_stance.py's real belief computation (anchors/shift-kind/lineage), previously discarded after every turn. Read by curiosity self-inquiry (orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES, read-only). The self_study Layer 1 scan that copied it into Self Atlas was retired 2026-11 -- part of the self-model rebuild arc."
+    description: "Durable per-turn log of chat_stance.py's real belief computation (anchors/shift-kind/lineage), previously discarded after every turn. Read by curiosity self-inquiry (orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES, read-only). The self_study Layer 1 scan that copied it into Self Atlas was retired 2026-11 -- part of the self-model rebuild arc. 2026-12-04: classification rows (null anchor_summary) also carry interaction_regime/task_mode from the hub stance_react hop, plus optional raw_interaction_regime/raw_task_mode/classification_mutated so a later grade can see the classifier value from before enforce. Belief rows leave those three unset."
 
   - name: "orion:self_concept:history:write"
     kind: "event"

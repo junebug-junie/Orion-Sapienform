@@ -94,11 +94,13 @@ def test_stance_slice_brief_from_step_text_extracts_mode_and_frame() -> None:
     text = (
         '{"imperative":"Stay present.","tone":"warm",'
         '"stance_harness_slice":{"task_mode":"reflective_dialogue",'
-        '"conversation_frame":"reflective","answer_strategy":"companion"}}'
+        '"conversation_frame":"reflective","interaction_regime":"relational",'
+        '"answer_strategy":"companion"}}'
     )
     brief = stance_slice_brief_from_step_text(text)
     assert brief["task_mode"] == "reflective_dialogue"
     assert brief["conversation_frame"] == "reflective"
+    assert brief["interaction_regime"] == "relational"
 
 
 def test_stance_slice_brief_from_step_text_tolerates_garbage() -> None:
@@ -154,3 +156,52 @@ async def test_assemble_returns_none_when_flag_off() -> None:
     # Flag off ⇒ short-circuit before any stance-brief / PCR side effect on ctx.
     assert "grounding_capsule" not in ctx
     assert "chat_stance_brief" not in ctx
+
+
+@pytest.mark.asyncio
+async def test_assemble_publishes_classification_from_stance_react_slice(monkeypatch) -> None:
+    """Hub path: stance_react text becomes a classification publish with
+    null anchors and the regime/mode the slice carried."""
+    from app import chat_stance
+
+    calls: list[dict] = []
+
+    def _spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", _spy)
+    cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=True, CHAT_PCR_ENABLED=False)
+    ctx: dict = {
+        "correlation_id": "corr-ground",
+        "orion_identity_summary": ["I am Oríon."],
+        "juniper_relationship_summary": [],
+        "response_policy_summary": [],
+        "identity_kernel_source": "configured_yaml",
+    }
+    text = (
+        '{"stance_harness_slice":{"task_mode":"reflective_dialogue",'
+        '"conversation_frame":"reflective","interaction_regime":"Relational"}}'
+    )
+    capsule = await assemble_stance_grounding(
+        bus=None,
+        source=None,
+        ctx=ctx,
+        correlation_id="corr-ground",
+        recall_cfg={},
+        stance_step_text=text,
+        exec_settings=cfg,
+    )
+    assert capsule is not None
+    assert ctx["chat_stance_brief"]["interaction_regime"] == "Relational"
+    assert ctx["chat_stance_brief"]["task_mode"] == "reflective_dialogue"
+    assert len(calls) == 1
+    kwargs = calls[0]
+    assert kwargs["ctx"] is ctx
+    assert kwargs["anchors"] is None
+    assert kwargs["degraded_producers"] is None
+    assert kwargs["lineage"] is None
+    assert kwargs["interaction_regime"] == "Relational"
+    assert kwargs["task_mode"] == "reflective_dialogue"
+    assert kwargs["raw_interaction_regime"] == "Relational"
+    assert kwargs["raw_task_mode"] == "reflective_dialogue"
+    assert kwargs["classification_mutated"] is False

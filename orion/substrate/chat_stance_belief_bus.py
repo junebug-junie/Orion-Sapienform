@@ -153,6 +153,9 @@ def publish_chat_stance_belief_log_sync(
     ctx: dict[str, Any] | None = None,
     interaction_regime: str | None = None,
     task_mode: str | None = None,
+    raw_interaction_regime: str | None = None,
+    raw_task_mode: str | None = None,
+    classification_mutated: bool | None = None,
 ) -> None:
     """Publish one real ChatStanceBeliefLogV1 row for this turn. Best-effort;
     never raises -- same discipline as publish_substrate_tier_outcomes_sync,
@@ -160,9 +163,10 @@ def publish_chat_stance_belief_log_sync(
     the self-model design doc's own resolved append-only-granularity
     question -- appending is cheap, complexity belongs at query time.
 
-    ``interaction_regime``/``task_mode`` are the classifier's own decision
-    for this turn (see the schema module docstring for why they're written
-    from a separate call site than the other fields)."""
+    ``interaction_regime``/``task_mode`` are the effective harness decision
+    for this turn (see the schema module docstring). ``raw_*`` is the
+    classifier value before enforce, and ``classification_mutated`` records
+    whether regime or task_mode changed. Belief rows leave those three unset."""
     if str(os.getenv("ORION_BUS_ENABLED", "true")).strip().lower() in {"0", "false", "no"}:
         return
     ctx = ctx if isinstance(ctx, dict) else {}
@@ -183,6 +187,9 @@ def publish_chat_stance_belief_log_sync(
         lineage_summary=lineage_summary,
         interaction_regime=_normalize_stance_field(interaction_regime),
         task_mode=_normalize_stance_field(task_mode),
+        raw_interaction_regime=_normalize_stance_field(raw_interaction_regime),
+        raw_task_mode=_normalize_stance_field(raw_task_mode),
+        classification_mutated=None if classification_mutated is None else bool(classification_mutated),
     )
     envelope = BaseEnvelope(
         kind="chat_stance.belief.write.v1",

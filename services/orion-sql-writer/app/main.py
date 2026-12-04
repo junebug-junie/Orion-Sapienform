@@ -1013,6 +1013,19 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning("chat_stance_belief_log interaction_regime/task_mode migration warning: %s", e)
 
+    # Epic 0a: raw classifier vs effective regime/mode. Same UndefinedColumn
+    # hazard as the block above — a missing column fails every insert, not
+    # just the classification rows.
+    try:
+        from app.models.chat_stance_belief import CLASSIFICATION_MUTATION_COLUMNS_DDL
+
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            for statement in CLASSIFICATION_MUTATION_COLUMNS_DDL:
+                ddl(statement)
+    except Exception as e:
+        logger.warning("chat_stance_belief_log classification mutation migration warning: %s", e)
+
     # drive_audits retention startup job removed 2026-08-13 (same patch that
     # fully untangled DriveAuditSQL's write path) -- the table and its boot
     # DDL are both gone, so a DELETE against it was dead weight even guarded

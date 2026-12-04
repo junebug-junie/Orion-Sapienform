@@ -4615,7 +4615,15 @@ async def call_step_services(
                         semantic_fallback,
                     )
                     ctx["chat_stance_brief"] = parsed_brief.model_dump(mode="json")
-                    await publish_chat_stance_classification(ctx, parsed_brief)
+                    # synthesized_brief is the classifier dump from before
+                    # enforce_chat_stance_quality. The row's regime/mode stay
+                    # the effective brief; raw_* keeps the pre-mutation value.
+                    await publish_chat_stance_classification(
+                        ctx,
+                        parsed_brief,
+                        raw_interaction_regime=synthesized_brief.get("interaction_regime"),
+                        raw_task_mode=synthesized_brief.get("task_mode"),
+                    )
                     _session_id = str(ctx.get("session_id") or "")
                     if _session_id:
                         _prior_stance_cache_set(_session_id, {

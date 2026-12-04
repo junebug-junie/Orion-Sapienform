@@ -127,10 +127,96 @@ def test_publish_chat_stance_classification_calls_publish_with_regime_and_mode(m
     kwargs = calls[0]
     assert kwargs["interaction_regime"] == "relational"
     assert kwargs["task_mode"] == "reflective_dialogue"
+    assert kwargs["raw_interaction_regime"] == "relational"
+    assert kwargs["raw_task_mode"] == "reflective_dialogue"
+    assert kwargs["classification_mutated"] is False
     assert kwargs["anchors"] is None
     assert kwargs["degraded_producers"] is None
     assert kwargs["lineage"] is None
     assert kwargs["ctx"] is ctx
+
+
+def test_publish_chat_stance_classification_records_pre_enforce_mutation(monkeypatch):
+    calls = []
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", spy)
+
+    brief = _FakeBrief(interaction_regime="relational", task_mode="reflective_dialogue")
+    asyncio.run(
+        chat_stance.publish_chat_stance_classification(
+            {"correlation_id": "corr-6"},
+            brief,
+            raw_interaction_regime="instrumental",
+            raw_task_mode="direct_response",
+        )
+    )
+
+    assert len(calls) == 1
+    kwargs = calls[0]
+    assert kwargs["interaction_regime"] == "relational"
+    assert kwargs["task_mode"] == "reflective_dialogue"
+    assert kwargs["raw_interaction_regime"] == "instrumental"
+    assert kwargs["raw_task_mode"] == "direct_response"
+    assert kwargs["classification_mutated"] is True
+    assert kwargs["anchors"] is None
+
+
+def test_publish_chat_stance_classification_case_only_change_is_not_mutation(monkeypatch):
+    calls = []
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", spy)
+    brief = _FakeBrief(interaction_regime="relational", task_mode="reflective_dialogue")
+    asyncio.run(
+        chat_stance.publish_chat_stance_classification(
+            {},
+            brief,
+            raw_interaction_regime="Relational",
+            raw_task_mode="reflective_dialogue",
+        )
+    )
+    assert calls[0]["classification_mutated"] is False
+
+
+def test_publish_chat_stance_classification_skip_is_a_warning(monkeypatch, caplog):
+    import logging
+
+    def broken(**kwargs):
+        raise RuntimeError("simulated redis failure")
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", broken)
+    with caplog.at_level(logging.DEBUG, logger="orion.cortex.exec.chat_stance"):
+        asyncio.run(chat_stance.publish_chat_stance_classification({}, _FakeBrief()))
+    warnings = [
+        rec
+        for rec in caplog.records
+        if rec.levelno == logging.WARNING and "chat_stance_classification_publish_skip" in rec.message
+    ]
+    assert warnings
+
+
+def test_synthesize_path_passes_pre_enforce_raw_fields():
+    """The LLM synthesize site publishes after enforce. The raw keywords
+    must be on that call. The mind-handoff shortcut has no enforce step,
+    so it keeps the two-argument call."""
+    import ast
+
+    tree = ast.parse((APP_DIR / "executor.py").read_text())
+    calls = []
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", None)
+        if name == "publish_chat_stance_classification":
+            calls.append({kw.arg for kw in node.keywords})
+    assert {"raw_interaction_regime", "raw_task_mode"} in calls
+    assert set() in calls or any("raw_interaction_regime" not in names for names in calls)
 
 
 def test_publish_chat_stance_classification_never_raises_when_publish_fails(monkeypatch):

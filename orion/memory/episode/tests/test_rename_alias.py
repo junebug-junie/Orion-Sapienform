@@ -8,8 +8,9 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from orion.memory.episode.rename_alias import (
-    EVENT_ROWS, RENAME_MEMORY_ID, alias_former_name, fold_inputs_two_dogs, plan_arturo_pairs,
-    successor_memory_id, two_living_name_peers, unmarked_former_name,
+    EVENT_ROWS, RENAME_MEMORY_ID, alias_former_name, event_time, fold_inputs_two_dogs,
+    page_juniper_statements, plan_arturo_pairs, successor_memory_id, two_living_name_peers,
+    unexpected_living_arturo, unmarked_former_name,
 )
 from orion.memory.episode.supersede import MemoryRow, row_supersede_blocked
 from orion.memory.pages.juniper import sources_from_rows
@@ -54,6 +55,7 @@ def _rows():
 
 def _after(rows, plan):
     retired = {p.old_id: p for p in plan.pending}
+    by_id = {r["memory_id"]: r for r in rows}
     out = []
     for row in rows:
         if row["memory_id"] in retired:
@@ -62,10 +64,12 @@ def _after(rows, plan):
         else:
             out.append(row)
     for pair in plan.pending:
+        old = by_id[pair.old_id]
         out.append({
             "memory_id": pair.new_id, "status": "active", "purpose": pair.purpose,
             "confirmation_state": "auto", "statement": pair.after,
-            "supersedes_memory_id": pair.old_id, "occurred_at": plan.rename_at,
+            "supersedes_memory_id": pair.old_id, "occurred_at": event_time(old),
+            "due_after": old.get("due_after"),
         })
     return out
 
@@ -126,3 +130,55 @@ def test_refold_inputs_drop_the_second_living_dog_name():
     joined = "\n".join(after_text)
     assert "adopted" in joined and "formerly Arturo Sol" in joined
     assert "named Arturo Sol" not in joined
+
+
+def test_successor_keeps_the_event_time_not_the_rename():
+    rows = _rows()
+    plan = plan_arturo_pairs(rows)
+    after = _after(rows, plan)
+    by_old = {r["memory_id"]: r for r in rows}
+    successors = [r for r in after if r.get("supersedes_memory_id")]
+    assert len(successors) == 4
+    for row in successors:
+        old = by_old[row["supersedes_memory_id"]]
+        assert row["occurred_at"] == event_time(old)
+        assert row["occurred_at"] != plan.rename_at
+    from scripts.arturo_rename_supersede import INSERT_SUCCESSOR_SQL
+    compact = " ".join(INSERT_SUCCESSOR_SQL.split())
+    assert "channel, %s, occurred_at, stakes" in compact
+    assert "SELECT %s, NULL, purpose" in compact
+
+
+def test_page_statements_use_the_real_page_predicate():
+    from orion.memory.pages.juniper import EPISODE_MEMORY_SQL, EPISODE_SCOPE_SQL
+    from scripts.arturo_rename_supersede import PAGE_SQL
+
+    assert "status = 'active'" in EPISODE_MEMORY_SQL
+    assert "confirmation_state <> 'rejected'" in EPISODE_MEMORY_SQL
+    assert EPISODE_SCOPE_SQL in EPISODE_MEMORY_SQL
+    assert "status = 'active'" in PAGE_SQL
+    assert "confirmation_state <> 'rejected'" in PAGE_SQL
+    assert "purpose = 'about_juniper'" in PAGE_SQL
+    assert "statement ILIKE '%%juniper%%'" in PAGE_SQL
+    kept = _event("kept", ADOPTION, "happened", NOV8)
+    rejected = _event("rej", ADOPTION, "happened", NOV8, confirmation_state="rejected")
+    missing = _event("missing-state", ADOPTION, "happened", NOV8, confirmation_state=None)
+    follow = _event("follow", FOLLOW, "follow_up", NOV8)
+    silent = _event("silent", "The crate is in the hall.", "happened", NOV8)
+    rename = _event(RENAME_MEMORY_ID, RENAME, "about_juniper", RENAME_AT)
+    got = page_juniper_statements([kept, rejected, missing, follow, silent, rename])
+    assert got == [" ".join(ADOPTION.split()), " ".join(RENAME.split())]
+    assert not fold_inputs_two_dogs([rejected, _event("coco", EL_COCO, "happened", NOV8)])
+
+
+def test_unexpected_living_name_is_any_date():
+    from orion.memory.episode.rename_alias import successor_memory_id as sid
+
+    known = [RENAME_MEMORY_ID, *EVENT_ROWS, *(sid(mid) for mid in EVENT_ROWS)]
+    later = _event("fff43ea0", "I want to ask Juniper if el Coco ever turned around for the name Arturo.",
+                   "follow_up", datetime(2026, 12, 4, tzinfo=timezone.utc))
+    marked = _event("marked", alias_former_name(NAP), "happened", datetime(2026, 11, 14, tzinfo=timezone.utc))
+    same = _event(RENAME_MEMORY_ID, RENAME, "about_juniper", RENAME_AT)
+    nov8_extra = _event("extra-nov8", "Juniper told me Arturo is settling in.", "happened", NOV8)
+    found = unexpected_living_arturo([later, marked, same, nov8_extra], known_ids=known)
+    assert [r["memory_id"] for r in found] == ["fff43ea0", "extra-nov8"]

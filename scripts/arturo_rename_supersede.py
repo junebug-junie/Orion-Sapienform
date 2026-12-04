@@ -20,6 +20,11 @@ Statements are private. They are printed for the operator and written under
     # 3. Read-only audit.
     .venv/bin/python scripts/arturo_rename_supersede.py audit
 
+    # 4. If a previous apply stored the rename moment as the successor's occurred_at,
+    #    put each event's own time back. due_after and invalid_at are not touched.
+    .venv/bin/python scripts/arturo_rename_supersede.py repair-occurred-at --yes \
+        --dir /tmp/arturo-occurred-at-repair
+
 Undo one pair with the generic pass (the superseded event is the same shape):
 
     .venv/bin/python scripts/memory_supersede_pass.py undo --old <OLD_ID> --new <NEW_ID> \
@@ -47,7 +52,7 @@ sys.path.insert(0, str(REPO))
 
 from orion.memory.episode.rename_alias import (  # noqa: E402
     ACTOR, CHECK_VERSION, EVENT_ROWS, REASON, RENAME_MEMORY_ID, ArturoPlan, PlanError,
-    fold_inputs_two_dogs, plan_arturo_pairs, successor_memory_id,
+    fold_inputs_two_dogs, plan_arturo_pairs, successor_memory_id, unexpected_living_arturo,
 )
 from orion.memory.episode.supersede import SUPERSEDE_NAMESPACE, Link, apply_link  # noqa: E402
 from scripts.memory_supersede_pass import default_dsn, private_dir, sha, write_private  # noqa: E402
@@ -63,23 +68,26 @@ FROM episode_memory
 WHERE memory_id = ANY(%s::uuid[])
 ORDER BY coalesce(occurred_at, created_at), memory_id
 """
-NOV8_EXTRA_SQL = """
-SELECT memory_id::text AS memory_id, purpose, left(statement, 160) AS statement
+# Every active Arturo row, any date. The plan refuses one that still uses the name as living
+# and is not the rename row, one of the four events, or a successor (see unexpected_living_arturo).
+ARTURO_ACTIVE_SQL = """
+SELECT memory_id::text AS memory_id, status, purpose, confirmation_state, statement
 FROM episode_memory
 WHERE status = 'active'
   AND statement ILIKE '%%arturo%%'
-  AND coalesce(occurred_at, created_at) >= '2026-11-08 00:00:00+00'
-  AND coalesce(occurred_at, created_at) < '2026-11-09 00:00:00+00'
-  AND NOT (memory_id = ANY(%s::uuid[]))
 ORDER BY memory_id
 """
+# episode_id stays NULL: apply_link refuses a pair that shares an episode_id, because siblings
+# from one distill never retire each other. occurred_at and due_after are copied from the old
+# row (the event). apply_one stages the rename moment onto occurred_at only for the apply_link
+# call — an update's invalid_at is the new row's occurred_at — then puts the event time back.
 INSERT_SUCCESSOR_SQL = """
 INSERT INTO episode_memory (
     memory_id, episode_id, purpose, voice, channel, statement, occurred_at, stakes, stakes_reason,
     confirmation_state, strength, half_life_days, last_reinforced_at, reinforcement_count,
     due_after, expires_at, status, model_route, prompt_version, run_id, created_at, updated_at
 )
-SELECT %s, NULL, purpose, voice, channel, %s, %s, stakes, stakes_reason,
+SELECT %s, NULL, purpose, voice, channel, %s, occurred_at, stakes, stakes_reason,
        confirmation_state, strength, half_life_days, last_reinforced_at, reinforcement_count,
        due_after, expires_at, 'active', %s, %s, %s, %s, %s
 FROM episode_memory
@@ -152,15 +160,16 @@ def load_ids() -> list[str]:
 async def fetch_rows(conn: Any) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     cur = await conn.execute(LOAD_SQL, (load_ids(),))
     rows = [dict(r) for r in await cur.fetchall()]
-    cur = await conn.execute(NOV8_EXTRA_SQL, (list(EVENT_ROWS),))
+    cur = await conn.execute(ARTURO_ACTIVE_SQL)
     extra = [dict(r) for r in await cur.fetchall()]
     return rows, extra
 
 
 def build_plan(rows: list[dict[str, Any]], extra: list[dict[str, Any]]) -> ArturoPlan:
-    if extra:
-        ids = ", ".join(r["memory_id"] for r in extra)
-        raise PlanError(f"unexpected active Arturo rows on 2026-11-08: {ids}")
+    unexpected = unexpected_living_arturo(extra, known_ids=watched_ids())
+    if unexpected:
+        ids = ", ".join(r["memory_id"] for r in unexpected)
+        raise PlanError(f"unexpected active rows that still use Arturo as a living name: {ids}")
     return plan_arturo_pairs(rows)
 
 
@@ -302,17 +311,28 @@ async def apply_one(conn: Any, pair: Any, *, plan: ArturoPlan, run_id: str, now:
 
     inserted = await conn.execute(
         INSERT_SUCCESSOR_SQL,
-        (pair.new_id, pair.after, plan.rename_at, ACTOR, CHECK_VERSION, run_id, now, now, pair.old_id))
+        (pair.new_id, pair.after, ACTOR, CHECK_VERSION, run_id, now, now, pair.old_id))
     await conn.execute(COPY_REFERENTS_SQL, (pair.new_id, pair.old_id))
     evidence = {"supersedes_memory_id": pair.old_id, "relation": "update", "label": pair.label,
                 "check_version": CHECK_VERSION}
     await conn.execute(
         INSERT_CREATED_SQL,
         (created_event_id(pair.new_id), pair.new_id, ACTOR, Jsonb(evidence), REASON, now))
+    # An update's invalid_at is the successor's occurred_at. The prior-name row stays true
+    # until the rename, which is later than the event. Stage that moment only for this call.
+    await conn.execute(
+        "UPDATE episode_memory SET occurred_at = %s WHERE memory_id = %s",
+        (plan.rename_at, pair.new_id))
     link = Link(old_id=pair.old_id, new_id=pair.new_id, reason=REASON, relation="update",
                 path="operator", check_version=CHECK_VERSION)
     allow = ("follow_up",) if pair.allow_purpose else ()
     written = await apply_link(conn, link, actor=ACTOR, now=now, allow_purposes=allow)
+    await conn.execute(
+        """UPDATE episode_memory AS s
+           SET occurred_at = coalesce(o.occurred_at, o.created_at)
+           FROM episode_memory AS o
+           WHERE s.memory_id = %s AND o.memory_id = %s""",
+        (pair.new_id, pair.old_id))
     if not written:
         raise RuntimeError(f"{pair.label} apply_link wrote nothing (successor insert rowcount={inserted.rowcount})")
     return written
@@ -374,6 +394,176 @@ async def write_audit(conn: Any, out: Path) -> None:
     print("\n".join(lines))
 
 
+REPAIR_DIR = Path("/tmp/arturo-occurred-at-repair")
+REPAIR_SELECT_SQL = """
+SELECT s.memory_id::text AS memory_id,
+       o.memory_id::text AS old_id,
+       s.occurred_at AS successor_occurred_at,
+       coalesce(o.occurred_at, o.created_at) AS event_at,
+       s.due_after AS successor_due_after,
+       o.due_after AS old_due_after,
+       o.invalid_at AS old_invalid_at,
+       s.status AS successor_status,
+       s.model_route AS model_route,
+       s.prompt_version AS prompt_version,
+       s.supersedes_memory_id::text AS supersedes,
+       s.statement AS successor_statement
+FROM episode_memory s
+JOIN episode_memory o ON o.memory_id = s.supersedes_memory_id
+WHERE s.memory_id = ANY(%s::uuid[])
+ORDER BY s.memory_id
+"""
+REPAIR_UPDATE_SQL = """
+UPDATE episode_memory AS s
+SET occurred_at = coalesce(o.occurred_at, o.created_at),
+    updated_at = %s
+FROM episode_memory AS o
+WHERE s.memory_id = %s
+  AND o.memory_id = %s
+  AND s.supersedes_memory_id = o.memory_id
+  AND s.status = 'active'
+  AND s.model_route = %s
+  AND s.prompt_version = %s
+  AND s.occurred_at IS DISTINCT FROM coalesce(o.occurred_at, o.created_at)
+"""
+
+
+def successor_ids() -> list[str]:
+    return [successor_memory_id(mid) for mid in EVENT_ROWS]
+
+
+def _iso(value: Any) -> str:
+    return value.isoformat() if isinstance(value, datetime) else ""
+
+
+def repair_blockers(rows: list[dict[str, Any]]) -> list[str]:
+    """Why these rows are not the four already-applied former-name successors."""
+    by_new = {successor_memory_id(old): old for old in EVENT_ROWS}
+    found = {str(r["memory_id"]): r for r in rows}
+    reasons = []
+    for new_id, old_id in by_new.items():
+        row = found.get(new_id)
+        if row is None:
+            reasons.append(f"missing successor {new_id}")
+            continue
+        if str(row.get("supersedes") or "") != old_id:
+            reasons.append(f"{new_id} does not supersede {old_id}")
+        if str(row.get("successor_status") or "") != "active":
+            reasons.append(f"{new_id} status is {row.get('successor_status')}")
+        if str(row.get("model_route") or "") != ACTOR or str(row.get("prompt_version") or "") != CHECK_VERSION:
+            reasons.append(f"{new_id} was not written by {ACTOR} {CHECK_VERSION}")
+        if row.get("event_at") is None:
+            reasons.append(f"{new_id} has no event time to copy")
+    extra = [mid for mid in found if mid not in by_new]
+    if extra:
+        reasons.append("unexpected ids: " + ", ".join(extra))
+    return reasons
+
+
+def _repair_snapshot(rows: list[dict[str, Any]]) -> list[dict[str, str]]:
+    out = []
+    for row in rows:
+        out.append({
+            "memory_id": str(row["memory_id"]),
+            "old_id": str(row["old_id"]),
+            "occurred_at": _iso(row.get("successor_occurred_at")),
+            "event_at": _iso(row.get("event_at")),
+            "due_after": _iso(row.get("successor_due_after")),
+            "old_due_after": _iso(row.get("old_due_after")),
+            "old_invalid_at": _iso(row.get("old_invalid_at")),
+        })
+    return out
+
+
+def write_repair_report(out: Path, before: list[dict[str, str]], after: list[dict[str, str]], *,
+                        updated: int, errors: int) -> None:
+    changed = {b["memory_id"]: b for b in before}
+    lines = [
+        "# Arturo successor occurred_at repair", "",
+        f"- Verdict: {'REPAIRED' if updated else 'ALREADY ALIGNED'}.",
+        f"- Rows updated: {updated}. Errors: {errors}.",
+        "- due_after was not written. invalid_at on the prior-name row was not written.",
+        "- Another pass: no, unless a later apply stages the rename moment again and fails before the restore.",
+        "",
+        "## Before / after", "",
+    ]
+    for row in after:
+        prev = changed.get(row["memory_id"], {})
+        lines.append(
+            f"- `{row['memory_id']}` occurred_at {prev.get('occurred_at')} -> {row['occurred_at']} "
+            f"(event {row['event_at']}); due_after {row['due_after']}; old invalid_at {row['old_invalid_at']}")
+    lines.append("")
+    lines.append(f"Files: {out}/snapshot.jsonl, before_after.csv, report.md, progress.log")
+    write_private(out / "report.md", "\n".join(lines) + "\n")
+    ba = out / "before_after.csv"
+    with ba.open("w", encoding="utf-8", newline="") as fh:
+        writer = csv.writer(fh)
+        writer.writerow(["memory_id", "old_id", "occurred_at_before", "occurred_at_after", "event_at",
+                         "due_after", "old_due_after", "old_invalid_at"])
+        after_by = {r["memory_id"]: r for r in after}
+        for row in before:
+            now = after_by.get(row["memory_id"], row)
+            writer.writerow([row["memory_id"], row["old_id"], row["occurred_at"], now["occurred_at"],
+                             now["event_at"], now["due_after"], now["old_due_after"], now["old_invalid_at"]])
+    os.chmod(ba, 0o600)
+
+
+async def _select_successors(conn: Any) -> list[dict[str, Any]]:
+    cur = await conn.execute(REPAIR_SELECT_SQL, (successor_ids(),))
+    return [dict(r) for r in await cur.fetchall()]
+
+
+async def cmd_repair_occurred_at(args: argparse.Namespace) -> int:
+    import psycopg
+    from psycopg.rows import dict_row
+
+    out = private_dir(Path(args.dir))
+    progress = Progress(out / "progress.log", 4)
+    async with await psycopg.AsyncConnection.connect(args.dsn, row_factory=dict_row, autocommit=True) as conn:
+        before_rows = await _select_successors(conn)
+        reasons = repair_blockers(before_rows)
+        if reasons:
+            progress.errors += 1
+            progress.line("repair refused", anomalies="; ".join(reasons))
+            raise SystemExit("repair refused: " + "; ".join(reasons))
+        before = _repair_snapshot(before_rows)
+        write_private(out / "snapshot.jsonl", "".join(json.dumps(r) + "\n" for r in before))
+        needs = [r for r in before_rows if r["successor_occurred_at"] != r["event_at"]]
+        if not args.yes:
+            progress.done = 4
+            progress.line("repair dry", anomalies=f"would_update {len(needs)}")
+            print(f"repair dry-run: {len(needs)} successors still dated at the rename moment. Nothing written.")
+            for row in before:
+                print(f"{row['memory_id']} occurred_at {row['occurred_at']} event {row['event_at']} "
+                      f"due_after {row['due_after']}")
+            return 0
+        now = datetime.now(timezone.utc)
+        updated = 0
+        async with conn.transaction():
+            for row in needs:
+                cur = await conn.execute(
+                    REPAIR_UPDATE_SQL,
+                    (now, row["memory_id"], row["old_id"], ACTOR, CHECK_VERSION))
+                updated += cur.rowcount
+                progress.done += 1
+                progress.line(f"repaired {row['memory_id']}")
+        progress.done = 4
+        after_rows = await _select_successors(conn)
+        after = _repair_snapshot(after_rows)
+        still = [r for r in after if r["occurred_at"] != r["event_at"]]
+        if still:
+            progress.errors += 1
+            progress.line("repair incomplete", anomalies=str(len(still)))
+            raise SystemExit("repair did not align: " + ", ".join(r["memory_id"] for r in still))
+        progress.line("repair done", anomalies=f"updated {updated}")
+    write_repair_report(out, before, after, updated=updated, errors=progress.errors)
+    print(f"repaired {updated} successor occurred_at values; report {out}/report.md")
+    for row in after:
+        print(f"{row['memory_id']} occurred_at {row['occurred_at']} due_after {row['due_after']} "
+              f"old_invalid_at {row['old_invalid_at']}")
+    return 0
+
+
 async def cmd_audit(args: argparse.Namespace) -> int:
     import psycopg
     from psycopg.rows import dict_row
@@ -396,12 +586,18 @@ def main() -> int:
     apply_p.add_argument("--yes", action="store_true")
     audit = sub.add_parser("audit", help="print prior-name status and supersede links")
     audit.add_argument("--dir", default=str(DEFAULT_DIR))
+    repair = sub.add_parser("repair-occurred-at",
+                            help="put each successor's occurred_at back to its event; leave due_after")
+    repair.add_argument("--dir", default=str(REPAIR_DIR))
+    repair.add_argument("--yes", action="store_true")
     args = ap.parse_args()
     args.dsn = args.dsn or default_dsn()
     if args.cmd == "dry-run":
         return asyncio.run(cmd_dry_run(args))
     if args.cmd == "apply":
         return asyncio.run(cmd_apply(args))
+    if args.cmd == "repair-occurred-at":
+        return asyncio.run(cmd_repair_occurred_at(args))
     return asyncio.run(cmd_audit(args))
 
 

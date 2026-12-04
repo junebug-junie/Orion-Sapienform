@@ -149,13 +149,18 @@ def two_living_name_peers(statements: Iterable[str], *, current: str = CURRENT_N
 
 
 def page_juniper_statements(rows: Iterable[Mapping[str, Any]]) -> list[str]:
-    """Statements ``page:juniper`` would read: active ``about_juniper``, or ``happened`` that names her.
+    """Statements ``page:juniper`` would read.
 
-    Same predicate as ``EPISODE_SCOPE_SQL`` in ``orion/memory/pages/juniper.py`` plus ``status = active``.
+    Same gates as ``EPISODE_MEMORY_SQL`` in ``orion/memory/pages/juniper.py``: ``status = active``,
+    ``confirmation_state <> 'rejected'`` (a missing state does not pass, matching ``<>``), and
+    ``EPISODE_SCOPE_SQL`` (``about_juniper``, or ``happened`` whose text names Juniper).
     """
     out: list[str] = []
     for row in rows:
         if str(row.get("status") or "active") != "active":
+            continue
+        state = row.get("confirmation_state")
+        if state is None or str(state) == "rejected":
             continue
         statement = " ".join(str(row.get("statement") or "").split())
         if not statement:
@@ -172,6 +177,37 @@ def _norm_statement(value: Any) -> str:
 
 def _as_dt(value: Any) -> Optional[datetime]:
     return value if isinstance(value, datetime) else None
+
+
+def event_time(row: Mapping[str, Any]) -> Optional[datetime]:
+    """When the event happened. A successor keeps this time.
+
+    The rename moment is not this time. ``apply_link`` writes it as ``invalid_at`` on the
+    prior-name row, then the script puts this time back on the successor.
+    """
+    return _as_dt(row.get("occurred_at")) or _as_dt(row.get("created_at"))
+
+
+def unexpected_living_arturo(rows: Iterable[Mapping[str, Any]], *,
+                             known_ids: Iterable[str] = ()) -> list[dict[str, str]]:
+    """Active rows outside ``known_ids`` that still speak the former name as a living name.
+
+    Not limited to one calendar day. A "(formerly …)" span and the same-dog sentence are
+    the alias, so they are not unexpected. ``known_ids`` is the rename row, the four events,
+    and their successors.
+    """
+    known = {str(i) for i in known_ids}
+    out: list[dict[str, str]] = []
+    for row in rows:
+        mid = str(row.get("memory_id") or "")
+        if not mid or mid in known:
+            continue
+        if str(row.get("status") or "active") != "active":
+            continue
+        statement = " ".join(str(row.get("statement") or "").split())
+        if unmarked_former_name(statement):
+            out.append({"memory_id": mid, "purpose": str(row.get("purpose") or ""), "statement": statement})
+    return out
 
 
 @dataclass(frozen=True)
@@ -196,8 +232,8 @@ def plan_arturo_pairs(rows: Sequence[Mapping[str, Any]]) -> ArturoPlan:
     """Build the four update pairs from the loaded rows. Refuses a different shape.
 
     ``rows`` must include the rename row and the four event rows (by id). Extra
-    rows are ignored here; the script refuses an unexpected 2026-11-08 Arturo row
-    before it calls this.
+    rows are ignored here; the script refuses any other active row that still
+    uses Arturo as a living name, on any date, before it calls this.
     """
     by_id = {str(r["memory_id"]): r for r in rows}
     missing = [mid for mid in (RENAME_MEMORY_ID, *EVENT_ROWS) if mid not in by_id]
@@ -211,7 +247,7 @@ def plan_arturo_pairs(rows: Sequence[Mapping[str, Any]]) -> ArturoPlan:
         raise PlanError("rename row does not say the two names are the same dog")
     if not re.search(r"el coco", rename_statement, flags=re.IGNORECASE):
         raise PlanError("rename row does not name el Coco")
-    rename_at = _as_dt(rename.get("occurred_at")) or _as_dt(rename.get("created_at"))
+    rename_at = event_time(rename)
     if rename_at is None:
         raise PlanError("rename row has no time, so an update cannot place invalid_at")
     pending: list[RenamePair] = []
@@ -244,7 +280,7 @@ def plan_arturo_pairs(rows: Sequence[Mapping[str, Any]]) -> ArturoPlan:
             raise PlanError(f"{label} row {mid} status is {status}, not an update link to its successor")
         if not unmarked_former_name(before):
             raise PlanError(f"{label} row {mid} does not still use Arturo as a living name")
-        old_start = _as_dt(row.get("occurred_at")) or _as_dt(row.get("created_at"))
+        old_start = event_time(row)
         if old_start is None or rename_at <= old_start:
             raise PlanError(f"{label} row {mid} is not older than the rename, so update would hide history")
         pending.append(pair)

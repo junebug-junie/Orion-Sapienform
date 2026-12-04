@@ -21,10 +21,10 @@ unable to check, diverge, or retire Arturo Sol.
 | Hub turns in window | 20 |
 | Route | `unified_turn_harness` / `thinking_source=orion_unified_turn` |
 | Served model | `qwen3.8-flash-next-iq3_s` |
-| Turns with `harness_step_count=3` | 18 / 20 |
+| Turns with `harness_step_count=3` | **17 / 20** (plus 1×4, 1×7, 1×16) — corrected after Orion re-ran the board SQL; earlier draft wrongly said 18/20 |
 | Only high-step turn | goodnight + Arturo rename correction (`2b5e7a92-…`, steps=16) |
-| `chat_response_feedback` rows in window | 0 |
-| `interaction_regime` / `task_mode` fills on `chat_stance_belief_log` since 2026-12-03 | **0 / 521** |
+| `chat_response_feedback` rows in window | 0 for operator/`postgres` role. **UNVERIFIED for `orion_readonly`** (permission denied) — do not treat as Orion-visible proof |
+| `interaction_regime` / `task_mode` fills on `chat_stance_belief_log` | **0 on every row since 2026-09-05** (78,842 rows in Orion’s re-run), not only the Dec-3 slice. `shift_kind` also null on all of them |
 
 `harness_grounding_status=grounded` on these turns means the harness finished
 without erroring — **not** that the answer was verified against memory or
@@ -80,10 +80,11 @@ Proxy for whether a tool loop ran. 3 ≈ system hooks + direct draft.
 
 ### 3. No tools on the hard turns
 
-- **Where:** 18/20 hub turns at `harness_step_count=3`.
+- **Where:** **17/20** hub turns at `harness_step_count=3` (1 at 4, 1 at 7, 1 at 16).
 - **Evidence:** relational / identity bucket still forbids tool search.
   Self-report design Patch A shipped (table mention). **Patch B never shipped**
-  (`is_self_report_stance` absent from code).
+  (`is_self_report_stance` absent from code). Step count alone does **not** prove
+  a dig; `harness_turn_trace.run_artifact` has no per-tool step list today.
 - **Read:** unified turn correctly protects morning small-talk; it also starves
   personal+factual and household-fact turns that need a dig.
 
@@ -112,7 +113,8 @@ Proxy for whether a tool loop ran. 3 ≈ system hooks + direct draft.
 | Mind nudges / telemetry | Shapes vocabulary | °C, 79 dB, `prime_concern` ids become the only “honest” self-portrait |
 | Soft context rot | Contributor, not root | Continuity digests ~1–5k chars (not near FCC ceiling); Orion’s prior long prose re-injected; belief digest often ~102 chars on failing turns |
 | Model (`qwen3.8-flash-next-iq3_s`) | Real, not primary | Held warmth; failed multi-turn divergent embodiment and name discipline under pressure |
-| Observability hole | Blocks learning | regime/mode columns empty — cannot measure no-tool bucket rate |
+| Observability hole | Blocks learning | regime/mode null table-wide since 2026-09-05; classification second-row appears absent on hub turns |
+| Core page lag | Permanent two-dogs prose | Live `page:juniper` still states Arturo Sol and el Coco as separate dogs (Orion round-1) |
 
 ## Soft context rot (checked)
 
@@ -123,6 +125,19 @@ Hard overflow / silent shrink: **UNVERIFIED** and unlikely for this window
 2. **Contradiction stew** — rename + Arturo rows co-present when PCR fired.
 3. **Thin durable belief** — belief digest often empty-ish while continuity was fat.
 4. **Telemetry without tools** — fixed lived noise; no dig to resolve conflict.
+
+**Provenance for digest sizes:** lengths taken from
+`harness_turn_trace.run_artifact->recall_debug` fields `continuity_digest` /
+`belief_digest` on the 20 hub correlation_ids (not from `spark_meta`). Assistant
+vs user share inside continuity was **not** persisted; Epic 4 must print that
+share from a re-parse before proposing a bound.
+
+**Arturo dig (Orion live, round-1):** `orion.dig know arturo` → 5 strong hits
+(adoption, crate, napping, follow_up, rename) and **zero** el Coco rows.
+`supersedes_memory_id` non-null on only 5 / 1,629 episode rows ever — all from
+manual `scripts/memory_supersede_pass.py`, nothing scheduled. Rename row
+`created_at` UTC date **2026-12-04 board convention: 2026-11-27** (recall UI may
+show 2026-11-26 local).
 
 ## Upstream designs already on the shelf
 

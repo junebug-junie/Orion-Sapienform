@@ -88,7 +88,8 @@ CI static gates (orion-static-gates.yml): 45/45 ok (before review fixes)
 
 ```text
 No eval harness for the door wall. The offline acceptance checks are tests:
-socket mount absent, .fcc read-only, canary import gone, planted core.fsmonitor never run by Hub code.
+socket mount absent, .fcc read-only, canary import gone, planted core.fsmonitor never run by Hub code
+or by the governor's sandbox sync (`git -c core.fsmonitor=`).
 ```
 
 ## Docker/build/smoke checks

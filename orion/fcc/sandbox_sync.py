@@ -142,8 +142,11 @@ class _SyncAbort(Exception):
 
 
 def _run_git(workspace: Path, *args: str) -> subprocess.CompletedProcess:
+    # The sandbox .git/config is writable by Orion. A planted core.fsmonitor or core.hooksPath
+    # would run on the next fetch. These -c flags override the repo config for this process.
+    # A clean/smudge filter in that config is not overridden here.
     return subprocess.run(
-        ["git", *args],
+        ["git", "-c", "core.fsmonitor=", "-c", "core.hooksPath=/dev/null", *args],
         cwd=str(workspace),
         capture_output=True,
         text=True,
@@ -169,12 +172,13 @@ def _stamp() -> str:
     return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
 
 
-def _rescue_dirty_worktree(workspace: Path, branch: str) -> str | None:
+def _rescue_dirty_worktree(workspace: Path, branch: str) -> tuple[str, str] | None:
     """Stash everything dirty (including untracked) under a findable label.
 
-    Returns how the work was rescued (``"stash"`` or ``"branch"``) when the worktree
-    is clean afterwards and the caller may reset, or ``None`` if it could not be
-    rescued at all. The caller needs the *method*, not just success: the branch
+    Returns ``(method, label)`` when the worktree is clean afterwards and the caller
+    may reset, or ``None`` if it could not be rescued at all. ``method`` is ``"stash"``
+    or ``"branch"``. ``label`` is the stash message, or the rescue branch name.
+    The caller needs the method, not just success: the branch
     fallback moves HEAD, which changes what the detached-HEAD check below should do.
 
     ``stash push -u`` is the first choice because it leaves the branch's own history
@@ -196,7 +200,7 @@ def _rescue_dirty_worktree(workspace: Path, branch: str) -> str | None:
         logger.info(
             "fcc_sandbox_sync_rescued_dirty_work branch=%s stash=%s", branch or "main", label
         )
-        return "stash"
+        return "stash", label
 
     # git writes the stash refusal to stdout, not stderr. Reading only stderr here
     # produced a live log line of literally `err=` on the one verdict that means
@@ -207,7 +211,7 @@ def _rescue_dirty_worktree(workspace: Path, branch: str) -> str | None:
     )
 
     if _rescue_to_branch(workspace, label):
-        return "branch"
+        return "branch", label
 
     logger.warning("fcc_sandbox_sync_rescue_failed branch=%s reason=%s", branch or "main", reason)
     return None
@@ -449,9 +453,10 @@ def _sync_locked(workspace: str, path: Path) -> str:
             path, "status", "--porcelain", error_status="error_status_check"
         )
         rescue_method = None
+        rescue_label = None
         if status.stdout.strip():
-            rescue_method = _rescue_dirty_worktree(path, current_branch)
-            if rescue_method is None:
+            rescued = _rescue_dirty_worktree(path, current_branch)
+            if rescued is None:
                 # Rescue failed, so a reset would genuinely destroy work. Decline,
                 # under a status distinct from the ordinary skips so a wedge here
                 # reads as "needs a human" rather than "working as designed".
@@ -461,6 +466,7 @@ def _sync_locked(workspace: str, path: Path) -> str:
                     branch=current_branch or "main",
                     behind_main=_behind_main(path),
                 )
+            rescue_method, rescue_label = rescued
 
         detached_ref = None
         # Only when nothing has already given this HEAD a ref: the branch fallback
@@ -524,7 +530,8 @@ def _sync_locked(workspace: str, path: Path) -> str:
             else None,
             rescued_from=(current_branch or "main") if rescued else None,
             rescue_method=rescue_method,
-            rescued_detached_ref=detached_ref,
+            rescue_label=rescue_label,
+            rescued_detached_ref=detached_ref
         )
     except _SyncAbort as exc:
         return _record(workspace, exc.status)

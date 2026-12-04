@@ -64,6 +64,17 @@ def test_refused_and_turn_filters(folder: Path) -> None:
     assert len(lines) == 3 and "turn=corr-1" in lines[2]
 
 
+def test_turn_filter_says_when_no_row_is_stamped(tmp_path: Path) -> None:
+    day_dir = tmp_path / "orion-record"
+    day_dir.mkdir()
+    row = {"ts": "2026-12-04T10:00:01+00:00", "decision": "allow", "method": "GET", "path": "/containers/json",
+           "reason": "look"}
+    (day_dir / f"docker-{DAY}.jsonl").write_text(json.dumps(row) + "\n")
+    lines, _ = record.run(record.Query(day=DAY, turn="corr-1"), day_dir, socket_paths=[])
+    assert "not recorded" in lines[1]
+    assert "0 calls" not in lines[1]
+
+
 def test_steps_say_none_until_patch_a2(folder: Path) -> None:
     lines, _ = record.run(record.Query(day=DAY, steps=True), folder, socket_paths=[])
     assert "no turn steps recorded" in lines[1]

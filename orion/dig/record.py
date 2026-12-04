@@ -71,7 +71,9 @@ def wall_line(socket_paths: Optional[Iterable[str]] = None) -> str:
     if found:
         return (f"wall=off: a Docker socket exists here ({', '.join(found)}); docker calls can skip "
                 "the door, so this record is partial.")
-    return "wall=on: no Docker socket here; every docker call goes through the door and is recorded."
+    return ("wall=on: no Docker socket in this container. Calls from here go through the door and are "
+            "recorded. Other containers can still hold a socket, so this record is not every Docker "
+            "call on the machine.")
 
 
 def _is_socket(path: str) -> bool:
@@ -140,6 +142,10 @@ def run(q: Query, folder: Optional[Path] = None,
     prefix = "steps" if q.steps else "docker"
     path, rows = read_rows(folder, prefix, q.day)
     if q.turn:
+        if not any(_turn_of(r) for r in rows):
+            lines.append("turn ids are not recorded on these rows yet (patch A2). --turn cannot match, "
+                         "so this is not \"your turn made no calls\".")
+            return lines, {"folder": str(folder), "file": str(path), "rows": []}
         rows = [r for r in rows if _turn_of(r) == q.turn]
     if q.refused and not q.steps:
         rows = [r for r in rows if r.get("decision") != "allow"]

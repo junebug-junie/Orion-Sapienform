@@ -496,3 +496,22 @@ def test_sync_with_no_token_still_scrubs_the_old_one(origin_and_clone, tmp_path,
     everything = _git(clone, "config", "--local", "--list").stdout
     assert old not in everything
     assert "x-access-token" not in everything
+
+
+def test_sync_git_does_not_run_a_planted_fsmonitor(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    marker = tmp_path / "fsmonitor-ran"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    hook.chmod(0o755)
+    _git(repo, "config", "core.fsmonitor", str(hook))
+    subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True)
+    assert marker.exists(), "the planted fsmonitor must fire for plain git, or this test proves nothing"
+    marker.unlink()
+
+    from orion.fcc.sandbox_sync import _run_git
+
+    _run_git(repo, "status", "--porcelain")
+    assert not marker.exists()

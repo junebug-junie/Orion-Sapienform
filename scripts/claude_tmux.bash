@@ -6,6 +6,15 @@
 __orion_cc_conf="${XDG_CONFIG_HOME:-$HOME/.config}/orion/claude-tmux.conf"
 __orion_cc_map="${ORION_CLAUDE_MAP_URL:-http://100.92.216.81:8790/}"
 __orion_cc_ended_dir="${ORION_CC_ENDED_DIR:-$HOME/.orion/dev-universe/ended}"
+# Checkout that owns the session-brief helper. install_claude_tmux.sh sets this in ~/.bashrc,
+# because the inlined copy has no path of its own. Sourcing this file from the repo uses its parent.
+if [ -z "${__orion_cc_repo:-}" ]; then
+  __orion_cc_src="${BASH_SOURCE[0]:-}"
+  if [ -n "$__orion_cc_src" ]; then
+    __orion_cc_repo=$(cd "$(dirname "$__orion_cc_src")/.." 2>/dev/null && pwd) || true
+  fi
+  unset __orion_cc_src
+fi
 
 # One tmux server per Claude session (socket cc-<name>): the session keeps this shell's
 # exact environment, and no session can see another's.
@@ -49,11 +58,52 @@ claude() {
   done
   [ -f "$__orion_cc_conf" ] && conf_args=(-f "$__orion_cc_conf")
   tmux -L "$name" "${conf_args[@]}" new-session -s "$name" -c "$PWD" -- claude "$@"
-  local rc=$? st
+  local rc=$? st resume sid cwd file
+  file="$__orion_cc_ended_dir/$name.txt"
   # Return Claude's own exit status (saved by the pane-died hook), not tmux's.
-  st=$(sed -n 's/^status=//p' "$__orion_cc_ended_dir/$name.txt" 2>/dev/null)
+  # r on the dead pane appends resume=1; then start a new wrapped session from the saved folder.
+  st=$(sed -n 's/^status=//p' "$file" 2>/dev/null | head -1)
+  resume=$(sed -n 's/^resume=//p' "$file" 2>/dev/null | head -1)
+  sid=$(sed -n 's/^session=//p' "$file" 2>/dev/null | head -1)
+  cwd=$(sed -n 's/^cwd=//p' "$file" 2>/dev/null | head -1)
+  if [ "$resume" = 1 ] && [ -n "$sid" ]; then
+    tmux -L "$name" kill-server 2>/dev/null || true
+    rm -f "$file"
+    (
+      cd "${cwd:-$PWD}" 2>/dev/null || true
+      claude --resume "$sid"
+    )
+    return $?
+  fi
   [[ "$st" =~ ^[0-9]+$ ]] && return "$st"
   return $rc
+}
+
+# Best-effort. A missing helper must not break the list or the exit status.
+__orion_cc_session_brief() {
+  [ -n "${__orion_cc_repo:-}" ] && [ -d "${__orion_cc_repo}/orion" ] || return 1
+  PYTHONPATH="$__orion_cc_repo" timeout 3 python3 -m orion.dev_universe.session_brief "$@"
+}
+
+# One numbered row: helper line 1, then an indented line 2. Falls back to name and folder.
+__orion_cc_print_choice() {
+  local i="$1" name="$2" state="$3" path="$4" sid="$5"
+  local label line1 rest line
+  label=$(__orion_cc_session_brief list-label --session "$sid" --tmux "$name" --cwd "$path" --state "$state" 2>/dev/null) || label=""
+  if [ -z "$label" ]; then
+    printf '  %s) %s  %s  (%s)\n' "$i" "$state" "$name" "$path"
+    return 0
+  fi
+  line1=${label%%$'\n'*}
+  printf '  %s) %s\n' "$i" "$line1"
+  rest=${label#"$line1"}
+  rest=${rest#$'\n'}
+  if [ -n "$rest" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      line="${line#"${line%%[![:space:]]*}"}"
+      [ -n "$line" ] && printf '    %s\n' "$line"
+    done <<< "$rest"
+  fi
 }
 
 # Every Claude session in a cc-* tmux server, one line each:
@@ -97,12 +147,7 @@ claude-reopen() {
   if [ ${#rows[@]} -eq 0 ]; then echo "No Claude sessions to reopen. Map: $__orion_cc_map"; return 0; fi
   for i in "${!rows[@]}"; do
     IFS=$'\t' read -r name state path sid <<< "${rows[$i]}"
-    case "$state" in
-      waiting) state="running, no window" ;;
-      open) state="running, open in another window (joining shares it)" ;;
-      ended|closed) state="ended, resume: claude --resume ${sid:-<unknown id>}" ;;
-    esac
-    printf '  %d) %s  %s  (%s)\n' $((i + 1)) "$name" "$state" "$path"
+    __orion_cc_print_choice "$((i + 1))" "$name" "$state" "$path" "$sid"
   done
   read -r -p "Open which one? " pick
   [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le ${#rows[@]} ] || return 0

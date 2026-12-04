@@ -2,8 +2,10 @@
 # Install (or remove) the Claude-in-tmux shell functions for this user.
 #   scripts/install_claude_tmux.sh            # install or update
 #   scripts/install_claude_tmux.sh --uninstall
-# Writes a managed block into ~/.bashrc with the functions inlined (no path back into a
-# checkout, so no worktree gets pinned), and the tmux config to ~/.config/orion/.
+# Writes a managed block into ~/.bashrc with the functions inlined, and the tmux config
+# to ~/.config/orion/. The block sets __orion_cc_repo to this checkout (parent of scripts/)
+# so the resume list and the exit brief can import orion.dev_universe.session_brief.
+# Re-run this script after pulling those changes, or after moving the checkout.
 # Backs up ~/.bashrc first, both ways. Writes in place, so a symlinked ~/.bashrc stays a
 # symlink and keeps its mode. Refuses to touch a file whose markers do not pair up.
 set -euo pipefail
@@ -42,17 +44,33 @@ if [ "${1:-}" = "--uninstall" ]; then
 fi
 
 command -v tmux >/dev/null || { echo "tmux is not installed" >&2; exit 1; }
+command -v python3 >/dev/null || { echo "python3 is not installed" >&2; exit 1; }
 backup
 strip_block
 mkdir -p "$conf_dir"
-install -m 755 "$here/claude_tmux_hook.sh" "$conf_dir/claude-tmux-hook.sh"
-sed "s#@HOOK@#$conf_dir/claude-tmux-hook.sh#g" "$here/claude_tmux.conf" > "$conf_dir/claude-tmux.conf"
+repo=$(cd "$here/.." && pwd)
+# Placeholders, not sed: a checkout path may contain #, &, or backslashes.
+python3 -c '
+import pathlib, sys
+src, dest, hook, repo = sys.argv[1:5]
+text = pathlib.Path(src).read_text()
+text = text.replace("@HOOK@", hook).replace("@REPO@", repo)
+pathlib.Path(dest).write_text(text)
+' "$here/claude_tmux_hook.sh" "$conf_dir/claude-tmux-hook.sh" "$conf_dir/claude-tmux-hook.sh" "$repo"
+chmod 755 "$conf_dir/claude-tmux-hook.sh"
+python3 -c '
+import pathlib, sys
+src, dest, hook = sys.argv[1:4]
+text = pathlib.Path(src).read_text().replace("@HOOK@", hook)
+pathlib.Path(dest).write_text(text)
+' "$here/claude_tmux.conf" "$conf_dir/claude-tmux.conf" "$conf_dir/claude-tmux-hook.sh"
 # A file without a final newline would glue the marker onto its last line.
 if [ -s "$rc" ] && [ -n "$(tail -c1 "$rc")" ]; then
   echo >> "$rc"
 fi
 {
   echo "$begin"
+  printf '__orion_cc_repo=%q\n' "$repo"
   cat "$here/claude_tmux.bash"
   echo "$end"
 } >> "$rc"

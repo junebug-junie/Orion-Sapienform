@@ -63,7 +63,107 @@ def test_ended_session_keeps_its_pane_and_saves_its_session_id(tmp_path):
         subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
 
 
-def test_enter_closes_only_an_ended_pane():
+def test_enter_leaves_and_r_marks_resume():
     conf_text = (REPO / "scripts" / "claude_tmux.conf").read_text()
     assert "bind-key -n Enter if-shell -F '#{pane_dead}' 'kill-session' 'send-keys Enter'" in conf_text
     assert "set -g remain-on-exit on" in conf_text
+    assert "bind-key -n r if-shell -F '#{pane_dead}'" in conf_text
+    assert '@HOOK@ resume #{session_name}' in conf_text
+    assert "kill-session" in conf_text.split("bind-key -n r", 1)[1]
+    assert "Enter=leave" in conf_text and "r=resume" in conf_text
+    assert ".brief.txt" in conf_text
+
+
+def test_root_keys_bind_enter_and_r(tmp_path):
+    name = f"cc-keys-{uuid.uuid4().hex[:6]}"
+    env = {**os.environ}
+    env.pop("TMUX", None)
+    subprocess.run(
+        ["tmux", "-L", name, "-f", str(_conf(tmp_path)), "new-session", "-d", "-s", name, "--", "sleep", "30"],
+        check=True, env=env,
+    )
+    try:
+        keys = subprocess.run(
+            ["tmux", "-L", name, "list-keys", "-T", "root"],
+            check=True, capture_output=True, text=True,
+        ).stdout
+    finally:
+        subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
+    assert "Enter" in keys and "kill-session" in keys
+    resume_lines = [line for line in keys.splitlines() if "resume" in line]
+    assert resume_lines and all("kill-session" in line and "{" in line for line in resume_lines)
+    enter_lines = [line for line in keys.splitlines() if "Enter" in line]
+    assert enter_lines and all("resume" not in line for line in enter_lines)
+    assert any("kill-session" in line for line in enter_lines)
+
+
+def _stub_python(tmp_path: Path) -> Path:
+    log = tmp_path / "py.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "python3"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f'printf "PYTHONPATH=%s\\n" "$PYTHONPATH" >> "{log}"\n'
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        'prev=""\n'
+        'tmux_name=""\n'
+        'ended_dir=""\n'
+        'for a in "$@"; do\n'
+        '  if [ "$prev" = "--tmux" ]; then tmux_name="$a"; fi\n'
+        '  if [ "$prev" = "--ended-dir" ]; then ended_dir="$a"; fi\n'
+        '  prev="$a"\n'
+        "done\n"
+        'case " $* " in\n'
+        '  *" write-brief "*) printf "brief %s\\n" "$tmux_name" > "$ended_dir/$tmux_name.brief.txt" ;;\n'
+        "esac\n"
+        "exit 0\n"
+    )
+    stub.chmod(0o755)
+    return log
+
+
+def test_ended_hook_writes_brief_and_keeps_a_resume_flag(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-fast.txt").write_text("resume=1\n", encoding="utf-8")
+    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
+    log = _stub_python(tmp_path)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+        "ORION_CC_ENDED_DIR": str(ended),
+        "HOME": str(tmp_path),
+    }
+    proc = subprocess.run(
+        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%1", "4"],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    saved = (ended / "cc-fast.txt").read_text()
+    assert "status=4" in saved and "session=sid-1" in saved and "cwd=/work/here" in saved
+    assert "resume=1" in saved
+    assert not (ended / "cc-fast.live").exists()
+    recorded = log.read_text()
+    assert f"PYTHONPATH={REPO}" in recorded
+    assert "write-brief" in recorded and "--tmux cc-fast" in recorded
+    assert (ended / "cc-fast.brief.txt").read_text() == "brief cc-fast\n"
+
+
+def test_resume_verb_appends_resume_flag(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-fast.txt").write_text("session=sid-1\nstatus=0\n", encoding="utf-8")
+    env = {**os.environ, "ORION_CC_ENDED_DIR": str(ended), "HOME": str(tmp_path)}
+    subprocess.run(
+        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "resume", "cc-fast"],
+        check=True, env=env, timeout=20,
+    )
+    text = (ended / "cc-fast.txt").read_text()
+    assert text.startswith("session=sid-1\n")
+    assert text.endswith("resume=1\n")
+    subprocess.run(
+        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "resume", "../cc-fast"],
+        check=True, env=env, timeout=20,
+    )
+    assert (ended / "cc-fast.txt").read_text() == text

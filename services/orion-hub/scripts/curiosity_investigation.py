@@ -84,7 +84,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from typing import Any, Awaitable, Callable, Mapping, Optional, Tuple
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 from orion.core.bus.resilience import run_subscription
@@ -4849,7 +4849,16 @@ class CuriosityInvestigation:
         gpu_lease: GpuLeaseRefV1 | None,
         session_id: str | None = None,
     ) -> tuple[str, dict]:
-        """One short writing turn, the same call shape as the fit hop."""
+        """One short writing turn, the same call shape as the fit hop.
+
+        ``hop_corr`` must be a plain UUID string: ``HarnessGovernorClient.run`` builds
+        ``BaseEnvelope(correlation_id=...)`` with no coercion, so a tagged id like
+        ``{uuid}:gist`` fails before the turn starts.
+        """
+        try:
+            UUID(str(hop_corr))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"hop_corr must be a UUID, got {hop_corr!r}") from exc
         return await self._generate(
             prompt,
             hop_corr,
@@ -5396,21 +5405,31 @@ class CuriosityInvestigation:
                 return {"outcome": "no_answer", "question_id": question_id}
             out["question_id"] = question_id
         async with self._run_lock:
+            # resume_key derives from stamp alone so a failed hop can resume (session_resume
+            # wants a durable id). session_id adds a per-call nonce so two evals of the same
+            # pair do not share chat history.
             stamp = hashlib.sha1(f"{question_id}\n{answer}\n{gist}".encode("utf-8")).hexdigest()[:12]
-            corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_CHECK_TAG}:eval:{stamp}:{time.time_ns()}"))
+            call_id = uuid4().hex[:12]
+            corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_CHECK_TAG}:eval:{stamp}"))
+            gist_corr = ""
             if question_id:
-                # BaseEnvelope.correlation_id must be a UUID; do not append ":gist" to corr.
-                gist_corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_TAG}:eval:{corr}"))
+                gist_corr = str(uuid5(NAMESPACE_URL, f"{SELF_GIST_TAG}:eval:{stamp}"))
+                out["gist_corr"] = gist_corr
+                out["check_corr"] = corr
                 try:
                     raw_gist, _dbg = await self._hop_generate(
                         build_answer_gist_prompt(answer), gist_corr, tag=SELF_GIST_TAG,
-                        resume_key=f"eval:{SELF_GIST_TAG}:{corr}", timeout=SELF_FIT_TIMEOUT_SEC,
-                        reserve=0.0, gpu_lease=None, session_id=f"{SELF_GIST_TAG}:eval:{corr}",
+                        resume_key=f"eval:{SELF_GIST_TAG}:{stamp}", timeout=SELF_FIT_TIMEOUT_SEC,
+                        reserve=0.0, gpu_lease=None,
+                        session_id=f"{SELF_GIST_TAG}:eval:{stamp}:{call_id}",
                     )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("curiosity_gist_check_eval_failed hop=gist err=%s", type(exc).__name__)
+                    logger.warning(
+                        "curiosity_gist_check_eval_failed hop=gist corr=%s err=%s:%s",
+                        gist_corr, type(exc).__name__, str(exc)[:160],
+                    )
                     return {**out, "outcome": "failed"}
                 if not raw_gist:
                     return {**out, "outcome": "failed", "reply_chars": 0}
@@ -5418,16 +5437,22 @@ class CuriosityInvestigation:
                 out["gist_chars"] = len(gist)
                 if not gist:
                     return {**out, "outcome": "gist_refused", "reply_chars": len(raw_gist)}
+            else:
+                out["check_corr"] = corr
             try:
                 raw, debug = await self._hop_generate(
                     build_gist_check_prompt(answer, gist), corr, tag=SELF_GIST_CHECK_TAG,
-                    resume_key=f"eval:{SELF_GIST_CHECK_TAG}:{corr}", timeout=SELF_FIT_TIMEOUT_SEC,
-                    reserve=0.0, gpu_lease=None, session_id=f"{SELF_GIST_CHECK_TAG}:eval:{corr}",
+                    resume_key=f"eval:{SELF_GIST_CHECK_TAG}:{stamp}", timeout=SELF_FIT_TIMEOUT_SEC,
+                    reserve=0.0, gpu_lease=None,
+                    session_id=f"{SELF_GIST_CHECK_TAG}:eval:{stamp}:{call_id}",
                 )
             except asyncio.CancelledError:
                 raise
             except Exception as exc:  # noqa: BLE001
-                logger.warning("curiosity_gist_check_eval_failed hop=check err=%s", type(exc).__name__)
+                logger.warning(
+                    "curiosity_gist_check_eval_failed hop=check corr=%s err=%s:%s",
+                    corr, type(exc).__name__, str(exc)[:160],
+                )
                 return {**out, "outcome": "failed"}
         if not raw:
             return {**out, "outcome": "failed", "reply_chars": 0}  # no reply is not Orion's verdict

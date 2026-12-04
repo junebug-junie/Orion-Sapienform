@@ -691,7 +691,9 @@ def test_check_eval_on_a_planted_pair_runs_one_check_hop_and_publishes_nothing(m
 
 
 def test_check_eval_on_orions_own_answer_writes_then_checks_and_publishes_nothing(monkeypatch) -> None:
-    import uuid as _uuid
+    from uuid import UUID
+
+    from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
     bus, loop = _loop(conn=_catch_up_conn(), gist_enabled=False)  # runs before the flag is on
     calls = _replies(loop, check="No")
@@ -699,11 +701,36 @@ def test_check_eval_on_orions_own_answer_writes_then_checks_and_publishes_nothin
     assert status == 200 and payload["verdict"] == "no" and payload["gist_chars"] > 0
     assert [c[0] for c in calls] == [SELF_GIST_TAG, SELF_GIST_CHECK_TAG]
     assert calls[0][3]["session_id"] != calls[1][3]["session_id"]
-    # Both hop corrs must be plain UUIDs — BaseEnvelope rejects "{uuid}:gist".
+    # Contract: each hop corr must build the same BaseEnvelope HarnessGovernorClient.run uses
+    # (no coercion). A tagged id like "{uuid}:gist" raises here.
+    source = ServiceRef(service="test", instance="t")
     for _src, _prompt, corr, _kw in calls:
-        _uuid.UUID(corr)
-        assert ":" not in corr
+        env = BaseEnvelope(
+            kind="harness.run.request.v1",
+            source=source,
+            correlation_id=corr,
+            payload={},
+        )
+        assert str(env.correlation_id) == corr
+        assert UUID(corr) == env.correlation_id
+    assert payload.get("gist_corr") and payload.get("check_corr")
+    assert payload["gist_corr"] != payload["check_corr"]
     assert bus.published == []
+
+
+def test_hop_generate_rejects_non_uuid_corr_before_the_turn() -> None:
+    _bus, loop = _loop(conn=_catch_up_conn())
+    calls = _replies(loop)
+
+    async def bad():
+        return await loop._hop_generate(
+            "x", "not-a-uuid:gist", tag=SELF_GIST_TAG, resume_key="r",
+            timeout=1.0, reserve=0.0, gpu_lease=None,
+        )
+
+    with pytest.raises(ValueError, match="hop_corr must be a UUID"):
+        asyncio.run(bad())
+    assert calls == []  # never reached _generate
 
 
 def test_check_eval_refuses_bad_bodies_and_never_returns_200_without_a_verdict(monkeypatch) -> None:

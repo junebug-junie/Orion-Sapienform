@@ -22,6 +22,13 @@ def _families(tmp_path: Path, body: str) -> Path:
     return path
 
 
+def _empty_verbs(tmp_path: Path) -> Path:
+    """Fixture trees that override families.yaml must not scan the real verb tree."""
+    verbs = tmp_path / "verbs"
+    verbs.mkdir(exist_ok=True)
+    return verbs
+
+
 def test_real_repo_passes() -> None:
     assert gate.check(REPO) == []
     assert gate.main([]) == 0
@@ -37,6 +44,7 @@ def test_missing_priority_fails(tmp_path: Path) -> None:
     errors = gate.check(
         REPO,
         families_path=families,
+        verbs_dir=_empty_verbs(tmp_path),
         disagreement_allowlist={},
         bids_exception_list={},
     )
@@ -55,6 +63,7 @@ def test_illegal_pair_fails(tmp_path: Path) -> None:
     errors = gate.check(
         REPO,
         families_path=families,
+        verbs_dir=_empty_verbs(tmp_path),
         disagreement_allowlist={},
         bids_exception_list={"example.work": {"juniper": "2026-10-23", "ref": "#4253"}},
     )
@@ -72,6 +81,7 @@ def test_stale_allowlist_fails(tmp_path: Path) -> None:
     errors = gate.check(
         REPO,
         families_path=families,
+        verbs_dir=_empty_verbs(tmp_path),
         disagreement_allowlist={"dream.cycle": {"issue": 4414}},
         bids_exception_list={},
     )
@@ -90,6 +100,7 @@ def test_bids_on_non_exception_fails(tmp_path: Path) -> None:
     errors = gate.check(
         REPO,
         families_path=families,
+        verbs_dir=_empty_verbs(tmp_path),
         disagreement_allowlist={},
         bids_exception_list={},
     )
@@ -126,6 +137,7 @@ def test_orphan_allowlist_entry_fails(tmp_path: Path) -> None:
     errors = gate.check(
         REPO,
         families_path=families,
+        verbs_dir=_empty_verbs(tmp_path),
         disagreement_allowlist={"ghost.family": {"issue": 4414}},
         bids_exception_list={},
     )
@@ -149,7 +161,71 @@ def test_priorities_order_mismatch_fails(tmp_path: Path) -> None:
         REPO,
         families_path=families,
         pool_path=pool,
+        verbs_dir=_empty_verbs(tmp_path),
         disagreement_allowlist={},
         bids_exception_list={},
     )
     assert any("priorities" in err and "!=" in err for err in errors)
+
+
+def test_verb_unknown_family_fails(tmp_path: Path) -> None:
+    """Orion r3 Q2: every verb physiology.family must exist in families.yaml."""
+    families = _families(tmp_path, """
+        version: 1
+        families:
+          hub.chat_reply:
+            tier: 0
+            priority: interactive
+    """)
+    verbs = tmp_path / "verbs"
+    verbs.mkdir()
+    (verbs / "ghost.yaml").write_text(
+        "physiology:\n  family: missing.family\n  tier: 1\n",
+        encoding="utf-8",
+    )
+    errors = gate.check(
+        REPO,
+        families_path=families,
+        verbs_dir=verbs,
+        disagreement_allowlist={},
+        bids_exception_list={},
+    )
+    assert any("missing.family" in err and "not in families.yaml" in err for err in errors)
+
+
+def test_verb_tier_mismatch_fails(tmp_path: Path) -> None:
+    """Orion r3 Q3: verb physiology.tier must match the family's tier."""
+    families = _families(tmp_path, """
+        version: 1
+        families:
+          compactor.digest:
+            tier: 2
+            priority: background
+    """)
+    verbs = tmp_path / "verbs"
+    verbs.mkdir()
+    (verbs / "digest.yaml").write_text(
+        "physiology:\n  family: compactor.digest\n  tier: 1\n",
+        encoding="utf-8",
+    )
+    errors = gate.check(
+        REPO,
+        families_path=families,
+        verbs_dir=verbs,
+        disagreement_allowlist={},
+        bids_exception_list={},
+    )
+    assert any("digest.yaml" in err and "!=" in err and "compactor.digest" in err for err in errors)
+
+
+def test_growth_check_flags_new_allowlist_name(monkeypatch) -> None:
+    """Orion r3 Q4: plant a disagreement vs a fake origin/main and prove the gate goes red."""
+    fake_main = "DISAGREEMENT_ALLOWLIST = {}\n"
+    monkeypatch.setattr(gate, "_origin_main_source", lambda _repo: (fake_main, []))
+    monkeypatch.setattr(
+        gate,
+        "DISAGREEMENT_ALLOWLIST",
+        {"planted.family": {"issue": 4414}},
+    )
+    errors = gate._growth_errors(REPO)
+    assert any("gained entries" in err and "planted.family" in err for err in errors)

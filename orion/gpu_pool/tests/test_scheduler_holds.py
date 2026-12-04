@@ -177,6 +177,19 @@ def test_a_long_system_hold_on_the_home_seat_is_capped_like_background():
     assert (r.lease_id, r.reason) == ("h", "background_max_hold")
 
 
+def test_system_h6_can_roll_back_without_disabling_background():
+    # Orion r3 Q1: independent system_max_hold_sec=None leaves background H6 on.
+    cfg = CFG.model_copy(update={"defaults": CFG.defaults.model_copy(update={"system_max_hold_sec": None})})
+    system = hold("granted", "agent", lease_id="s", priority="system",
+                  granted_at=T0 - timedelta(seconds=CAP * 3))
+    background = hold("granted", "agent", lease_id="b", priority="background",
+                      granted_at=T0 - timedelta(seconds=CAP))
+    assert not of(Recall, run([system], cfg=cfg))
+    assert [(r.lease_id, r.reason) for r in of(Recall, run([background], cfg=cfg))] == [
+        ("b", "background_max_hold")
+    ]
+
+
 def test_the_cap_is_for_any_work_class_and_a_hold_nobody_retries():
     # The 11-13 trial: a plain background hold on the agent lane, not retryable, 7 h long.
     trial = lease("operator_agent", "granted", "agent", priority="background", kind="hold",

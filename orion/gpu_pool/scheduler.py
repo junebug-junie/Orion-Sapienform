@@ -986,12 +986,14 @@ def schedule(
         if lease.kind == "hold" and not lease.operator and spec.swap is None and spec.max_hold_sec \
                 and lease.granted_at and (now - lease.granted_at).total_seconds() >= spec.max_hold_sec:
             recall(lease, "max_hold")
-        # H6: no background (or durable system) hold keeps a seat past
-        # defaults.background_max_hold_sec (#3391; one-scale Q6 / issue #4305, 2026-12-04).
+        # H6: background uses background_max_hold_sec (#3391); system uses system_max_hold_sec
+        # (#4305 / PR #4415). Separate knobs so system can be rolled back without reopening the
+        # background hole. Reason string stays background_max_hold (historical); join on priority.
         if lease.kind == "hold" and not lease.operator and lease.priority in H6_HOLD_CAP_PRIORITIES \
-                and d.background_max_hold_sec and lease.granted_at \
-                and (now - lease.granted_at).total_seconds() >= d.background_max_hold_sec:
-            recall(lease, BACKGROUND_MAX_HOLD)
+                and lease.granted_at:
+            cap = d.background_max_hold_sec if lease.priority == "background" else d.system_max_hold_sec
+            if cap and (now - lease.granted_at).total_seconds() >= cap:
+                recall(lease, BACKGROUND_MAX_HOLD)
 
     # U1: each urgent lease still owed a pause pauses one preemptible hold it could replace:
     # background before system, most recently granted first.

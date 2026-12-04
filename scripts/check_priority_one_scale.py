@@ -38,20 +38,19 @@ from orion.physiology import scale  # noqa: E402
 
 DEFAULT_FAMILIES = REPO_ROOT / "config" / "physiology" / "families.yaml"
 DEFAULT_POOL = REPO_ROOT / "config" / "gpu_pool.yaml"
+DEFAULT_VERBS = REPO_ROOT / "orion" / "cognition" / "verbs"
 MARKET_RULES = frozenset({"never", "reserved", "open"})
 PRIORITY_WORDS = frozenset(scale.PRIORITIES)
 SCAN_ROOTS = ("orion", "services", "scripts")
+NON_VERB_FILES = frozenset({"active.yaml"})
 _MISSING = object()
 # One AST walk per process. check() is called once per failing fixture in tests, and the
 # tree under test does not change between those calls.
 _LITERAL_CACHE: dict[str, list[str]] = {}
 
-# Frozen Step 1 disagreements: tier 1 families whose priority is background. Each names issue 4414.
-# Do not add a key. Removing one is allowed once the family agrees.
-DISAGREEMENT_ALLOWLIST = {
-    # Cleared 2026-12-04: Juniper took the design defaults on issue #4414.
-}
-# The only families allowed to write bids:. Both dates are Juniper's; both refs are PR #4253.
+# Cleared 2026-12-04: Juniper took the design defaults on issue #4414. Must not gain entries vs main.
+DISAGREEMENT_ALLOWLIST: dict[str, dict] = {}
+# Families allowed to write bids:. Day letter bids:never is Juniper's Q2 default (issue #4414, 2026-12-04).
 BIDS_EXCEPTION_LIST = {
     "aitown.session": {"juniper": "2026-10-23", "ref": "#4253"},
     "hub.retro_coplay": {"juniper": "2026-10-24", "ref": "#4253"},
@@ -63,12 +62,14 @@ def check(
     repo_root: Path,
     families_path: Path | None = None,
     pool_path: Path | None = None,
+    verbs_dir: Path | None = None,
     disagreement_allowlist: dict | None = None,
     bids_exception_list: dict | None = None,
 ) -> list[str]:
     """Error strings. Empty means the tree agrees with scale.py."""
     families_path = families_path or (repo_root / "config" / "physiology" / "families.yaml")
     pool_path = pool_path or (repo_root / "config" / "gpu_pool.yaml")
+    verbs_dir = verbs_dir or (repo_root / "orion" / "cognition" / "verbs")
     if disagreement_allowlist is None:
         disagreement_allowlist = DISAGREEMENT_ALLOWLIST
     if bids_exception_list is None:
@@ -83,6 +84,7 @@ def check(
         errors.extend(_family_errors(families, disagreement_allowlist, bids_exception_list))
         errors.extend(_missing_bids_lines(families, bids_exception_list))
         errors.extend(_orphan_allowlist_entries(families, disagreement_allowlist))
+        errors.extend(_verb_family_errors(verbs_dir, families, repo_root))
     errors.extend(_pool_errors(pool_path, repo_root))
     errors.extend(_literal_errors(repo_root))
     errors.extend(_growth_errors(repo_root))
@@ -221,6 +223,43 @@ def _orphan_allowlist_entries(families: dict, allowlist: dict) -> list[str]:
         for name in allowlist
         if name not in families
     ]
+
+
+def _verb_family_errors(verbs_dir: Path, families: dict, repo_root: Path) -> list[str]:
+    """Every verb physiology.family must exist in families.yaml, and its tier must match (Orion r3 Q2/Q3)."""
+    if not verbs_dir.is_dir():
+        return [f"{_display(verbs_dir, repo_root)}: verbs dir missing"]
+    errors: list[str] = []
+    for path in sorted(p for p in verbs_dir.glob("*.yaml") if p.name not in NON_VERB_FILES):
+        rel = _display(path, repo_root)
+        try:
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except yaml.YAMLError as exc:
+            errors.append(f"{rel}: YAML does not parse: {exc}")
+            continue
+        if not isinstance(data, dict):
+            continue
+        phys = data.get("physiology")
+        if not isinstance(phys, dict):
+            continue
+        family = phys.get("family")
+        tier = phys.get("tier")
+        if not isinstance(family, str) or not family:
+            errors.append(f"{rel}: physiology.family missing")
+            continue
+        body = families.get(family)
+        if body is None:
+            errors.append(f"{rel}: physiology.family {family!r} is not in families.yaml")
+            continue
+        if type(tier) is not int:
+            errors.append(f"{rel}: physiology.tier must be an int, got {tier!r}")
+            continue
+        fam_tier = body.get("tier") if isinstance(body, dict) else None
+        if fam_tier != tier:
+            errors.append(
+                f"{rel}: physiology.tier {tier} != families.yaml[{family}].tier {fam_tier}"
+            )
+    return errors
 
 
 def _pool_errors(path: Path, repo_root: Path) -> list[str]:

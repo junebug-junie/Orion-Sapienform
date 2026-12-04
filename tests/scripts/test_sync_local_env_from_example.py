@@ -975,3 +975,38 @@ def test_unreadable_main_template_refuses_a_structured_overwrite(tmp_path, monke
     assert code == 1, out
     assert "could not be read" in out
     assert _env(live, "svc").read_text() == MAIN_LIST
+
+
+# --- Orion's review of PR #4365 ----------------------------------------------
+
+
+def test_gate_blocks_a_live_value_that_lost_its_shape(tmp_path) -> None:
+    for broken in ('ZZ_CHANNELS=a,b\nZZ_ROUTES={"a":"A","gone":"G"}\n', 'ZZ_CHANNELS=[broken\n'):
+        up, _ = _repo(tmp_path / str(len(broken)), {"svc": MAIN_LIST})
+        live = _live(tmp_path / str(len(broken)), {"svc": broken})
+        assert any("ZZ_CHANNELS is not a JSON list" in b for b in _parity_blocks(up, live))
+
+
+def test_shape_change_is_held_until_merge(tmp_path, monkeypatch, capsys):
+    up, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=a,b\nZZ_ROUTES={"a":"A","gone":"G"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == MAIN_LIST
+    assert sync_mod.SHAPE_HELD in out
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+
+
+def test_host_only_entry_survives_while_an_entry_is_held() -> None:
+    assert sync_mod.hold_main_entries('["a"]', '["a","gone","host"]', '["a","gone"]') == (
+        '["a","gone","host"]', ["gone"])
+    live = '{"a":"A","gone":"mine","host":"H"}'
+    assert sync_mod.hold_main_entries('{"a":"A"}', live, '{"a":"A","gone":"G"}') == (live, ["gone"])
+
+
+def test_shape_hold_never_reverts_an_applied_value_or_leaves_it_short() -> None:
+    h = sync_mod.hold_main_entries
+    assert h('{"a":"A"}', '{"a":"A"}', '["a"]') == ('{"a":"A"}', [])
+    assert h("a,b", "a,b", '["a","b"]') == ("a,b", [])
+    assert h('{"a":"A"}', '["a"]', '["a","b"]') == ('["a","b"]', [sync_mod.SHAPE_HELD])

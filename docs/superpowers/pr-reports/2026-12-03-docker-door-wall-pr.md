@@ -1,6 +1,6 @@
 ## Summary
 
-- The harness governor (where Orion's turns run) loses the real Docker socket. Every docker call now goes through Orion's Docker door (`DOCKER_HOST=tcp://orion-athena-docker-door:2375`). The door and the governor share a private network, `orion-door-net`; the door leaves app-net.
+- The harness governor (where Orion's turns run) loses the real Docker socket. Every docker call now goes through Orion's Docker door (`DOCKER_HOST=tcp://orion-athena-docker-door:2375`). The door and the governor share a private network, `orion-door-net`, for Docker API traffic; the door stays dual-homed on `app-net` for the bus. `host_reach` ignores `LINUX_IMMUTABLE` so the door is registered for its socket, not for sealing the record.
 - The door refuses every exec and copy into `orion-athena-sql-db`, and into any container that shares its network or PID namespace (`DOCKER_DOOR_NO_EXEC`). Database reads move to TCP as `orion_readonly` (`ORION_MESH_EDGE_PG_DSN`).
 - The door sets the kernel append-only flag on each day's record file. The governor mounts the record read-only, and Orion reads it with `dig record [--day] [--turn] [--refused] [--steps]`; line 1 says `wall=on` or `wall=off`.
 - The sandbox git sync moves from the Hub into the governor (issue #4358). The Hub mounts the sandbox read-only and runs no git there.
@@ -18,7 +18,7 @@ The governor mounted `/var/run/docker.sock`. `DOCKER_HOST` pointed at the door o
 
 ## Architecture touched
 
-- `services/orion-docker-door`: no-exec list, append-only seal, own network, `CAP_LINUX_IMMUTABLE`.
+- `services/orion-docker-door`: no-exec list, append-only seal, dual-home network, `CAP_LINUX_IMMUTABLE` (carve-out in `host_reach`).
 - `services/orion-harness-governor`: no socket, door network, read-only `.fcc`, record mount, sandbox sync loop, `GET /sandbox-sync`.
 - `services/orion-hub`: read-only sandbox, no sync, Docker-network caller guard, agent-claude mode deleted (bridge, input builder, FCC env catalog, model mapping, WS/HTTP branches, `/api/fcc-model-labels`, settings keys, claude binary mount, `IS_SANDBOX`, the `~/.fcc` secrets mount).
 - `orion/fcc`, `orion/harness`: canary and GitHub MCP removed; push auth reads `ORION_GITHUB_TOKEN` from env; sync verdict written to `/mnt/orion-fcc/.fcc-sandbox-sync.json`.

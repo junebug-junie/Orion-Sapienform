@@ -5,13 +5,17 @@
 #   claude_tmux_hook.sh show-brief <session>            # respawned pane: print the brief, read one key
 # "track" copies Claude's session id from ~/.claude/sessions/<pid>.json while it runs, because
 # Claude deletes that file when it exits. "ended" then saves the id, folder, time and exit
-# status, and asks the session-brief helper for ended/<name>.brief.txt. It respawns the pane
-# into "show-brief", which prints that brief. Enter leaves. r writes ended/<name>.resume
+# status, and asks the session-brief helper for ended/<name>.brief.txt. It renames the
+# window to the session name (so a session started before -n still has a real
+# #{window_name}), then respawns the pane into "show-brief", which prints that brief.
+# .showing and .briefed are written only after that respawn works. A later death
+# (show-brief, or kill-session) finds .briefed: it keeps Claude's status line, does
+# not respawn, and clears .showing. Enter leaves. r writes ended/<name>.resume
 # (a temp file, then rename) and closes the server, so a shell in claude or claude-reopen
 # can start claude --resume. "ended" copies that flag into the txt row, and checks once
 # more after the rename so a late r is not lost. A browser-only tab only closes the pane;
-# the saved row stays listable. If the respawn fails, the dead pane's remain-on-exit line
-# is the fallback.
+# the saved row stays listable. If the respawn fails, neither flag file is left, and the
+# dead pane's remain-on-exit line is the fallback.
 set -u
 dir="${ORION_CC_ENDED_DIR:-$HOME/.orion/dev-universe/ended}"
 sessions="${CLAUDE_SESSIONS_DIR:-$HOME/.claude/sessions}"
@@ -92,7 +96,11 @@ __orion_cc_show_brief() {
     if [ "$cap" -lt 1 ]; then
       cap=1
     fi
+    total=$(awk 'END { print NR+0 }' "$brief")
     head -n "$cap" "$brief"
+    if [ "$total" -gt "$cap" ]; then
+      printf '(showing %s of %s lines)\n' "$cap" "$total"
+    fi
   fi
   printf 'Enter=leave  r=resume\n'
   printf '%s\n' "$brief"
@@ -129,6 +137,13 @@ case "${1:-}" in
     ;;
   ended)
     name="$2" pane="$3" status="${4:-}"
+    # A later death is the brief pane or kill-session, not Claude. Keep the
+    # status line from the first exit. Do not respawn. Drop .showing if the
+    # brief pane is gone.
+    if [ -f "$dir/$name.briefed" ]; then
+      rm -f "$dir/$name.showing"
+      exit 0
+    fi
     # r can land before this rewrite finishes. Keep the flag if .resume exists
     # or the old txt already said resume=1. Check .resume again after the
     # rename: it can appear in that gap, and one more write keeps it.
@@ -146,13 +161,17 @@ case "${1:-}" in
     fi
     rm -f "$dir/$name.live"
     __orion_cc_write_brief "$name" || true
-    # respawn-pane can fire pane-died again. .showing means this pane is already
-    # showing the brief; drop the flag and do not respawn a second time.
-    if [ -f "$dir/$name.showing" ]; then
-      rm -f "$dir/$name.showing"
+    # Sessions started before -n have a window name that is not the cc-* id.
+    # #{window_name} is what the dead-pane fallback line prints. Rename first,
+    # so a failed respawn still points at the real brief file.
+    tmux -L "$name" rename-window -t "$pane" "$name" || true
+    # Touch the flags only after the brief pane is actually up. A failed
+    # respawn must not leave .briefed (a later death would then skip the
+    # real exit) or a stale .showing.
+    if tmux -L "$name" respawn-pane -k -t "$pane" -- "$0" show-brief "$name"; then
+      touch "$dir/$name.showing" "$dir/$name.briefed" || rm -f "$dir/$name.showing" "$dir/$name.briefed"
     else
-      touch "$dir/$name.showing" || true
-      tmux -L "$name" respawn-pane -k -t "$pane" -- "$0" show-brief "$name" || true
+      rm -f "$dir/$name.showing" "$dir/$name.briefed"
     fi
     ;;
   show-brief)

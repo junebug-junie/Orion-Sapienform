@@ -63,6 +63,8 @@ __orion_cc_write_without_resume() {
 # shell lost the lock. Before Claude starts, the ended row is put back without
 # resume=, so a failed resume stays listable. That Claude status can also be 1,
 # so __orion_cc_did_resume=1 only after Claude was actually started.
+# .briefed is removed once this shell claims the resume, so a later death of
+# this name is not treated as the brief pane.
 __orion_cc_consume_resume() {
   local name="$1" file resume_file sid cwd claim_txt claim_resume lockdir rc resume_line
   unset __orion_cc_did_resume
@@ -95,7 +97,7 @@ __orion_cc_consume_resume() {
   elif [ -f "$file" ]; then
     __orion_cc_write_without_resume "$file" "$file"
   fi
-  rm -f "$claim_txt" "$claim_resume" "$resume_file"
+  rm -f "$claim_txt" "$claim_resume" "$resume_file" "$__orion_cc_ended_dir/$name.briefed"
   rmdir "$lockdir" 2>/dev/null || true
   (
     cd "${cwd:-$PWD}" 2>/dev/null || true
@@ -152,11 +154,16 @@ __orion_cc_warn_missing_brief() {
 # One numbered row: helper line 1, then an indented line 2. Falls back to name and folder.
 __orion_cc_print_choice() {
   local i="$1" name="$2" state="$3" path="$4" sid="$5"
-  local label line1 rest line
+  local label line1 rest line shown
   __orion_cc_warn_missing_brief
-  label=$(__orion_cc_session_brief list-label --session "$sid" --tmux "$name" --cwd "$path" --state "$state" 2>/dev/null) || label=""
+  # The list word stays `brief`. The menu says what that pane is.
+  shown="$state"
+  if [ "$state" = brief ]; then
+    shown="ended, brief on screen"
+  fi
+  label=$(__orion_cc_session_brief list-label --session "$sid" --tmux "$name" --cwd "$path" --state "$shown" 2>/dev/null) || label=""
   if [ -z "$label" ]; then
-    printf '  %s) %s  %s  (%s)\n' "$i" "$state" "$name" "$path"
+    printf '  %s) %s  %s  (%s)\n' "$i" "$shown" "$name" "$path"
     return 0
   fi
   line1=${label%%$'\n'*}
@@ -173,18 +180,23 @@ __orion_cc_print_choice() {
 
 # Every Claude session in a cc-* tmux server, one line each:
 #   <name> TAB <state> TAB <folder> TAB <session id>
-# state: waiting (running, no window), open (running, a window is attached), ended (Claude
-# exited, the pane is kept), closed (ended in the last 3 days; only its saved id is left).
+# state: waiting (running, no window), open (running, a window is attached), brief (Claude
+# ended and show-brief is on the pane), ended (Claude exited, the pane is dead), closed
+# (ended in the last 3 days; only its saved id is left).
 __orion_cc_list() {
-  local dir sock name dead att path sid f seen=" "
+  local dir sock name dead att path sid f seen=" " cmd saved
   dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
   for sock in "$dir"/cc-*; do
     [ -S "$sock" ] || continue
     name=$(basename "$sock")
     # A wedged tmux server must not stall every SSH login: one second each, at most.
-    IFS=$'\t' read -r dead att path < <(timeout 1 tmux -L "$name" display-message -p '#{pane_dead}	#{session_attached}	#{pane_current_path}' 2>/dev/null) || continue
+    IFS=$'\t' read -r dead att path cmd < <(timeout 1 tmux -L "$name" display-message -p '#{pane_dead}	#{session_attached}	#{pane_current_path}	#{pane_start_command}' 2>/dev/null) || continue
     sid=$(sed -n 's/^session=//p' "$__orion_cc_ended_dir/$name.txt" "$__orion_cc_ended_dir/$name.live" 2>/dev/null | head -1)
-    if [ "$dead" = 1 ]; then
+    if [ -f "$__orion_cc_ended_dir/$name.showing" ] || [[ "$cmd" == *show-brief* ]]; then
+      saved=$(sed -n 's/^cwd=//p' "$__orion_cc_ended_dir/$name.txt" 2>/dev/null | head -1)
+      [ -n "$saved" ] && path="$saved"
+      printf '%s\tbrief\t%s\t%s\n' "$name" "$path" "$sid"
+    elif [ "$dead" = 1 ]; then
       path=$(sed -n 's/^cwd=//p' "$__orion_cc_ended_dir/$name.txt" 2>/dev/null | head -1)
       printf '%s\tended\t%s\t%s\n' "$name" "$path" "$sid"
     elif [ "$att" = 0 ]; then printf '%s\twaiting\t%s\t%s\n' "$name" "$path" "$sid"
@@ -196,7 +208,10 @@ __orion_cc_list() {
     name=$(basename "$f" .txt)
     [[ "$seen" == *" $name "* ]] && continue
     # Closed: no live socket. A browser r left .resume and nobody consumed it.
-    rm -f "$__orion_cc_ended_dir/$name.resume"
+    # .showing and .briefed are the brief pane's flags; they are stale too.
+    rm -f "$__orion_cc_ended_dir/$name.resume" \
+      "$__orion_cc_ended_dir/$name.showing" \
+      "$__orion_cc_ended_dir/$name.briefed"
     sid=$(sed -n 's/^session=//p' "$f" | head -1)
     [ -n "$sid" ] || continue
     printf '%s\tclosed\t%s\t%s\n' "$name" "$(sed -n 's/^cwd=//p' "$f" | head -1)" "$sid"
@@ -221,7 +236,7 @@ claude-reopen() {
   [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le ${#rows[@]} ] || return 0
   IFS=$'\t' read -r name state path sid <<< "${rows[$((pick - 1))]}"
   case "$state" in
-    waiting|open)
+    brief|waiting|open)
       tmux -L "$name" attach
       attach_rc=$?
       # r during this attach writes .resume, then the server dies and attach returns.
@@ -253,7 +268,7 @@ claude-resume() { claude-reopen "$@"; }
 # On SSH login, say once if sessions are waiting, and where to open them.
 if [ -n "$SSH_CONNECTION" ] && [ -z "$TMUX" ] && [ -t 1 ]; then
   __orion_cc_waiting=$(__orion_cc_list | awk -F'\t' '$2 == "waiting"' | wc -l)
-  __orion_cc_ended=$(__orion_cc_list | awk -F'\t' '$2 == "ended" || $2 == "closed"' | wc -l)
+  __orion_cc_ended=$(__orion_cc_list | awk -F'\t' '$2 == "brief" || $2 == "ended" || $2 == "closed"' | wc -l)
   if [ "$__orion_cc_waiting" -gt 0 ] || [ "$__orion_cc_ended" -gt 0 ]; then
     echo "Claude: $__orion_cc_waiting running with no window, $__orion_cc_ended ended in the last 3 days. Type claude-reopen (map: $__orion_cc_map)"
   fi

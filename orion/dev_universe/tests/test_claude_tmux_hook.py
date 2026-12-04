@@ -56,9 +56,11 @@ def test_ended_session_keeps_its_pane_and_saves_its_session_id(tmp_path):
         ).returncode == 0), "the ended session must stay, not vanish"
         listing = subprocess.run(["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
                                  capture_output=True, text=True, env=env).stdout
-        assert f"{name}\tended\t/work/here\tsid-123" in listing or (
-            f"{name}\twaiting\t" in listing and "sid-123" in listing
-        )
+        # Alive show-brief pane is `brief`. A failed respawn leaves the dead pane as `ended`.
+        assert f"{name}\tbrief\t/work/here\tsid-123" in listing or (
+            f"{name}\tended\t/work/here\tsid-123" in listing
+        ), listing
+        assert f"{name}\twaiting\t" not in listing
         subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
         listing = subprocess.run(["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
                                  capture_output=True, text=True, env=env).stdout
@@ -361,6 +363,42 @@ def test_show_brief_prints_text_and_leave_or_resume(tmp_path):
     assert "Enter=leave  r=resume" in missing.stdout
 
 
+def test_show_brief_marks_a_truncated_brief(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    name = f"cc-brief-{uuid.uuid4().hex[:6]}"
+    (ended / f"{name}.txt").write_text("status=4\n", encoding="utf-8")
+    (ended / f"{name}.brief.txt").write_text("".join(f"line {i}\n" for i in range(1, 11)), encoding="utf-8")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    tput = bin_dir / "tput"
+    # 12 rows: cap is lines-5, so 7 lines of the 10-line brief.
+    tput.write_text("#!/bin/sh\nprintf '12\\n'\n", encoding="utf-8")
+    tput.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "ORION_CC_ENDED_DIR": str(ended),
+        "HOME": str(tmp_path),
+        "TERM": "dumb",
+    }
+    proc = subprocess.run(
+        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "show-brief", name],
+        input="\n",
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=10,
+    )
+    assert proc.returncode == 0, proc.stderr
+    text = proc.stdout
+    assert "line 7" in text and "line 8" not in text
+    marker = "(showing 7 of 10 lines)"
+    assert marker in text
+    assert text.index(marker) < text.index("Enter=leave  r=resume")
+    assert str(ended / f"{name}.brief.txt") in text
+
+
 def test_ended_respawns_show_brief_once(tmp_path):
     ended = tmp_path / "ended"
     ended.mkdir()
@@ -380,18 +418,66 @@ def test_ended_respawns_show_brief_once(tmp_path):
     )
     assert proc.returncode == 0, proc.stderr
     recorded = log.read_text()
+    assert "rename-window -t %7 cc-fast" in recorded
+    assert recorded.index("rename-window") < recorded.index("respawn-pane")
+    assert recorded.count("respawn-pane") == 1
     assert "respawn-pane -k -t %7 --" in recorded
     assert "show-brief cc-fast" in recorded
     assert (ended / "cc-fast.showing").is_file()
+    assert (ended / "cc-fast.briefed").is_file()
     assert (ended / "cc-fast.brief.txt").read_text() == "brief cc-fast\n"
+    saved = (ended / "cc-fast.txt").read_text()
+    assert "status=4" in saved
     before = recorded
-    again = subprocess.run(
-        ["bash", hook, "ended", "cc-fast", "%7", "4"],
+    # Second and third deaths are show-brief and kill-session. Their status
+    # must not replace Claude's, and they must not respawn again.
+    for later in ("0", "1"):
+        again = subprocess.run(
+            ["bash", hook, "ended", "cc-fast", "%7", later],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+        assert again.returncode == 0, again.stderr
+    assert log.read_text() == before
+    assert (ended / "cc-fast.txt").read_text() == saved
+    assert not (ended / "cc-fast.showing").exists()
+    assert (ended / "cc-fast.briefed").is_file()
+
+
+def test_ended_respawn_failure_leaves_no_brief_flags(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
+    (ended / "cc-fast.showing").write_text("", encoding="utf-8")
+    _stub_python(tmp_path)
+    log = tmp_path / "tmux.log"
+    tmux = tmp_path / "bin" / "tmux"
+    tmux.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        'case " $* " in\n'
+        '  *" respawn-pane "*) exit 1 ;;\n'
+        "esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    tmux.chmod(0o755)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+        "ORION_CC_ENDED_DIR": str(ended),
+        "HOME": str(tmp_path),
+    }
+    proc = subprocess.run(
+        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%7", "4"],
         capture_output=True, text=True, env=env, timeout=20,
     )
-    assert again.returncode == 0, again.stderr
-    assert log.read_text() == before
+    assert proc.returncode == 0, proc.stderr
+    recorded = log.read_text()
+    assert "rename-window -t %7 cc-fast" in recorded
+    assert "respawn-pane" in recorded
+    assert "status=4" in (ended / "cc-fast.txt").read_text()
     assert not (ended / "cc-fast.showing").exists()
+    assert not (ended / "cc-fast.briefed").exists()
 
 
 def test_ended_pane_shows_brief_text(tmp_path):

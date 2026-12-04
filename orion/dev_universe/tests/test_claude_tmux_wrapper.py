@@ -183,6 +183,27 @@ def test_reopen_row_prints_helper_lines(tmp_path):
     assert "--cwd /work/sky" in recorded and "--state ended" in recorded
 
 
+def test_brief_row_says_the_brief_is_on_screen(tmp_path):
+    log = tmp_path / "py.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "python3"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        "exit 1\n"
+    )
+    stub.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{FN}"; __orion_cc_print_choice 2 cc-main-9 brief /work/sky sid-9'],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "  2) ended, brief on screen  cc-main-9  (/work/sky)\n"
+    assert "--state ended, brief on screen" in log.read_text()
+
+
 def test_reopen_row_falls_back_when_the_helper_fails(tmp_path):
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -281,7 +302,7 @@ def test_resume_flag_without_a_session_id_keeps_claudes_exit_status(tmp_path):
     assert (tmp_path / "rc").read_text().strip() == "rc=7"
 
 
-def _run_reopen(tmp_path: Path, *, attached: str, write_resume: bool):
+def _run_reopen(tmp_path: Path, *, attached: str, write_resume: bool, showing: bool = False):
     """One fake cc-* server. Attach either writes resume=1 or exits 6."""
     ended = tmp_path / "ended"
     work = tmp_path / "work"
@@ -328,6 +349,9 @@ def _run_reopen(tmp_path: Path, *, attached: str, write_resume: bool):
         (bin_dir / "python3").write_text("#!/bin/sh\nexit 1\n")
         for tool in ("tmux", "claude", "python3"):
             (bin_dir / tool).chmod(0o755)
+        if showing:
+            (ended / "cc-reopen-1.showing").write_text("", encoding="utf-8")
+            (ended / "cc-reopen-1.briefed").write_text("", encoding="utf-8")
         env = {
             "PATH": f"{bin_dir}:/usr/bin:/bin",
             "HOME": str(tmp_path),
@@ -365,6 +389,16 @@ def test_reopen_attach_consumes_resume_flag(tmp_path, attached):
     assert "resume=" not in restored
     assert not (ended / "cc-reopen-1.claim").exists()
     assert list(ended.glob("cc-reopen-1.txt.claim.*")) == []
+
+
+def test_reopen_brief_attaches_then_consumes_resume(tmp_path):
+    proc, recorded, ended = _run_reopen(tmp_path, attached="0", write_resume=True, showing=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "ended, brief on screen" in proc.stdout
+    assert "rc=4" in proc.stdout, (proc.stdout, proc.stderr, recorded)
+    assert " attach" in recorded
+    assert "claude --resume sid-reopen" in recorded, recorded
+    assert not (ended / "cc-reopen-1.briefed").exists()
 
 
 def test_reopen_attach_without_resume_keeps_attach_status(tmp_path):
@@ -441,6 +475,7 @@ def test_failed_consume_resume_leaves_the_ended_row(tmp_path):
         encoding="utf-8",
     )
     (ended / f"{name}.resume").write_text("resume=1\n", encoding="utf-8")
+    (ended / f"{name}.briefed").write_text("", encoding="utf-8")
     log = tmp_path / "log"
     log.write_text("")
     bin_dir = tmp_path / "bin"
@@ -468,7 +503,28 @@ def test_failed_consume_resume_leaves_the_ended_row(tmp_path):
     assert "status=2" in restored
     assert "resume=" not in restored
     assert not (ended / f"{name}.resume").exists()
+    assert not (ended / f"{name}.briefed").exists()
     assert not (ended / f"{name}.claim").exists()
+
+
+def test_consume_resume_leaves_briefed_when_resume_was_not_claimed(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    name = "cc-stay"
+    (ended / f"{name}.txt").write_text("session=sid-stay\nstatus=0\n", encoding="utf-8")
+    (ended / f"{name}.briefed").write_text("", encoding="utf-8")
+    env = {
+        "PATH": "/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "ORION_CC_ENDED_DIR": str(ended),
+        "CLAUDE_NO_TMUX": "1",
+    }
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{FN}"; __orion_cc_consume_resume {name}; echo "rc=$?"'],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert "rc=1" in proc.stdout, proc.stderr
+    assert (ended / f"{name}.briefed").is_file()
 
 
 def test_resume_file_without_txt_flag_still_resumes(tmp_path):
@@ -482,6 +538,7 @@ def test_resume_file_without_txt_flag_still_resumes(tmp_path):
         encoding="utf-8",
     )
     (ended / f"{name}.resume").write_text("resume=1\n", encoding="utf-8")
+    (ended / f"{name}.briefed").write_text("", encoding="utf-8")
     log = tmp_path / "log"
     log.write_text("")
     bin_dir = tmp_path / "bin"
@@ -506,6 +563,7 @@ def test_resume_file_without_txt_flag_still_resumes(tmp_path):
     assert "session=sid-flag" in (ended / f"{name}.txt").read_text()
     assert "resume=" not in (ended / f"{name}.txt").read_text()
     assert not (ended / f"{name}.resume").exists()
+    assert not (ended / f"{name}.briefed").exists()
 
 
 def test_failed_menu_resume_keeps_the_closed_row(tmp_path):
@@ -556,8 +614,12 @@ def test_closed_list_clears_resume_flag_and_a_live_socket_keeps_it(tmp_path):
     ended.mkdir()
     (ended / "cc-stale.txt").write_text("session=sid-stale\ncwd=/work/sky\nstatus=0\n", encoding="utf-8")
     (ended / "cc-stale.resume").write_text("resume=1\n", encoding="utf-8")
+    (ended / "cc-stale.showing").write_text("", encoding="utf-8")
+    (ended / "cc-stale.briefed").write_text("", encoding="utf-8")
     (ended / "cc-live.txt").write_text("resume=1\nsession=sid-live\ncwd=/work/live\n", encoding="utf-8")
     (ended / "cc-live.resume").write_text("resume=1\n", encoding="utf-8")
+    (ended / "cc-live.showing").write_text("", encoding="utf-8")
+    (ended / "cc-live.briefed").write_text("", encoding="utf-8")
     short = Path(tempfile.mkdtemp(prefix="occl-"))
     sock = socket.socket(socket.AF_UNIX)
     try:
@@ -583,9 +645,73 @@ def test_closed_list_clears_resume_flag_and_a_live_socket_keeps_it(tmp_path):
         shutil.rmtree(short, ignore_errors=True)
     assert proc.returncode == 0, proc.stderr
     assert "cc-stale\tclosed\t/work/sky\tsid-stale" in proc.stdout
-    assert "cc-live\twaiting\t/work/live\tsid-live" in proc.stdout
+    assert "cc-live\tbrief\t/work/live\tsid-live" in proc.stdout
     assert not (ended / "cc-stale.resume").exists()
+    assert not (ended / "cc-stale.showing").exists()
+    assert not (ended / "cc-stale.briefed").exists()
     assert (ended / "cc-live.resume").read_text() == "resume=1\n"
+    assert (ended / "cc-live.showing").is_file()
+    assert (ended / "cc-live.briefed").is_file()
+
+
+def test_list_brief_from_the_pane_command_and_ssh_counts_it_as_ended(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-old.txt").write_text("session=sid-old\ncwd=/work/old\nstatus=0\n", encoding="utf-8")
+    (ended / "cc-flag.txt").write_text("session=sid-flag\ncwd=/work/flag\nstatus=4\n", encoding="utf-8")
+    (ended / "cc-flag.showing").write_text("", encoding="utf-8")
+    (ended / "cc-pane.txt").write_text("session=sid-pane\ncwd=/work/pane\nstatus=4\n", encoding="utf-8")
+    short = Path(tempfile.mkdtemp(prefix="occb-"))
+    socks = []
+    try:
+        sock_dir = short / f"tmux-{os.getuid()}"
+        sock_dir.mkdir(parents=True)
+        for name in ("cc-wait", "cc-flag", "cc-pane"):
+            sock = socket.socket(socket.AF_UNIX)
+            sock.bind(str(sock_dir / name))
+            socks.append(sock)
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "tmux").write_text(
+            "#!/bin/sh\n"
+            'name=""; prev=""\n'
+            'for a in "$@"; do\n'
+            '  if [ "$prev" = "-L" ]; then name="$a"; fi\n'
+            '  prev="$a"\n'
+            "done\n"
+            'case "$name" in\n'
+            '  cc-pane) printf "0\\t0\\t/work/pane\\t/bin/bash hook show-brief cc-pane\\n" ;;\n'
+            '  cc-flag) printf "0\\t0\\t/work/flag\\tsleep\\n" ;;\n'
+            '  *) printf "0\\t0\\t/work/wait\\tsleep\\n" ;;\n'
+            "esac\n"
+            "exit 0\n",
+            encoding="utf-8",
+        )
+        (bin_dir / "tmux").chmod(0o755)
+        env = {
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "ORION_CC_ENDED_DIR": str(ended),
+            "TMUX_TMPDIR": str(short),
+            "SSH_CONNECTION": "1.2.3.4 1 5.6.7.8 22",
+        }
+        script_file = tmp_path / "login.sh"
+        script_file.write_text(f'source "{FN}"\n__orion_cc_list\n')
+        proc = subprocess.run(
+            ["script", "-qec", f"bash {script_file}", "/dev/null"],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+    finally:
+        for sock in socks:
+            sock.close()
+        shutil.rmtree(short, ignore_errors=True)
+    assert proc.returncode == 0, proc.stderr
+    text = " ".join(proc.stdout.split())
+    assert "cc-wait\twaiting\t/work/wait\t" in proc.stdout
+    assert "cc-flag\tbrief\t/work/flag\tsid-flag" in proc.stdout
+    assert "cc-pane\tbrief\t/work/pane\tsid-pane" in proc.stdout
+    assert "cc-old\tclosed\t/work/old\tsid-old" in proc.stdout
+    assert "Claude: 1 running with no window, 3 ended in the last 3 days." in text
 
 
 def test_missing_brief_helper_warns_once(tmp_path):

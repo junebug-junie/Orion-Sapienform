@@ -1223,3 +1223,36 @@ def test_own_python_code_mounts_are_also_baked_into_the_image() -> None:
         "bind-mounted Python code with no matching Dockerfile COPY; a pull would "
         f"leave the old process running: {offenders}"
     )
+
+
+def _module():
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("rebuild_affected_services_mod", MODULE)
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    sys.modules[spec.name] = mod  # dataclasses look their module up here
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def test_start_before_puts_the_door_before_the_governor() -> None:
+    mod = _module()
+    order = {"orion-docker-door": ["orion-harness-governor"]}
+    # Alphabetical order would already agree; a reversed key proves the rule moves things.
+    assert mod.apply_start_before(["a", "orion-harness-governor", "z"], order) == ["a", "orion-harness-governor", "z"]
+    assert mod.apply_start_before(["orion-harness-governor", "orion-docker-door"], order) == [
+        "orion-docker-door", "orion-harness-governor"]
+    assert mod.apply_start_before(["b-svc", "a-svc"], {"a-svc": ["b-svc"]}) == ["a-svc", "b-svc"]
+
+
+def test_start_before_cycle_fails_loudly() -> None:
+    with pytest.raises(RuntimeError, match="cycle"):
+        _module().apply_start_before(["a", "b"], {"a": ["b"], "b": ["a"]})
+
+
+def test_mapping_orders_the_door_before_the_governor() -> None:
+    import yaml
+
+    mapping = yaml.safe_load((ROOT / "scripts" / "service_rebuild_paths.yaml").read_text(encoding="utf-8"))
+    assert "orion-harness-governor" in mapping["start_before"]["orion-docker-door"]

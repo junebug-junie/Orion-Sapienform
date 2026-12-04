@@ -58,8 +58,7 @@ def test_cancel_and_tts_calls_are_also_tagged_by_client_mode():
     source = _ws_source()
     assert "kind=client_mode," in source
     assert "lane=client_mode," in source
-    # The only remaining "orion"-literal `kind=`/`lane=` should be the
-    # agent-claude branch's own unrelated tagging, not this one.
+    # No "orion"-literal `kind=`/`lane=` remains.
     assert 'kind="orion",' not in source
     assert 'lane="orion",' not in source
 

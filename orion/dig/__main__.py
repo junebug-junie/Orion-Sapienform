@@ -84,6 +84,8 @@ path of a file with the full result; read only what you need from that file.
   watch [off|on] --why "..."  watch a person's game or decline.
   arc|act <id>           open a cited arc/act.  consult [<id>]: a Claude consult by its Hub ref.
   sky <ref>              open a "> sky:" line.
+  record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
+                         calls (UTC day; default today). Line 1: wall=on|off. You cannot change it.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   --dig <id>             before the command: group results under one dig (default: today).
@@ -2153,6 +2155,20 @@ def cmd_notes(text: str | None, out: Out) -> str:
     return capped(lines, tail=f"notes: {path}")
 
 
+def cmd_record(args: list[str], out: Out, folder: Path | None = None, socket_paths=None) -> str:
+    """`record`: the Docker door's record, read-only (orion/dig/record.py; spec 2026-12-03 A3)."""
+    from orion.dig import record
+
+    try:
+        q = record.parse_args(args)
+    except record.RecordError as exc:
+        raise DigError(f"record: {exc}") from exc
+    kwargs = {} if socket_paths is None else {"socket_paths": socket_paths}
+    lines, full = record.run(q, folder, **kwargs)
+    path = out.write(f"record-{'steps' if q.steps else 'docker'}-{q.day.isoformat()}", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 # One dig command per reference kind (orion/refs.py KINDS); orion/dig/tests/test_refs_contract.py checks the match.
 REF_COMMANDS = ("arc", "act")
 
@@ -2264,6 +2280,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_gpt(a, out)
         elif ns.command == "sky":
             text = cmd_sky(a, out)
+        elif ns.command == "record":
+            text = cmd_record(a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):

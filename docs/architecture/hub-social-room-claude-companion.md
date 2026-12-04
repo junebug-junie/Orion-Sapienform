@@ -94,6 +94,10 @@ is not on the path for this feature. The live path is Hub's own social_room.
 
 ### Claude Code from inside Hub
 
+> Removed 2026-12-03 (issue #4407): the Hub's agent-claude mode, `fcc_claude_bridge.py`, its
+> `HUB_AGENT_CLAUDE_*` keys, the claude binary mount and `IS_SANDBOX` are gone. The Hub spawns no
+> `claude`. This section is the history of why the companion was built instead.
+
 `services/orion-hub/scripts/fcc_claude_bridge.py` already spawns `claude` as an
 async subprocess with `--output-format stream-json`, streams `claude_step` WS
 frames (`websocket_handler.py:609-619`), renders them in a live trace panel

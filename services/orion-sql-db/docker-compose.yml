@@ -143,8 +143,12 @@ services:
       - "${VOLUMES_ORION_POSTGRES_PATH}"
     networks:
       - app-net
+    # Loopback only. A publish on 0.0.0.0 accepts a superuser TCP login from any
+    # interface, and that login never passes the Docker door. Containers on
+    # app-net still reach this database by its Docker name; taking the postgres
+    # role away from them is issue #4201, not this line.
     ports:
-      - "${POSTGRES_PORT:-55432}:5432"
+      - "127.0.0.1:${POSTGRES_PORT:-55432}:5432"
 
   orion-sql-client:
     logging:

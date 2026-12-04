@@ -31,7 +31,7 @@ def test_render_defaults_exclude_self_index_servers(
 ) -> None:
     _patch_all_tools(monkeypatch)
     data = _render(tmp_path)
-    assert set(data["mcpServers"]) == {"github", "firecrawl"}
+    assert set(data["mcpServers"]) == {"firecrawl"}
 
 
 def test_render_gitnexus_adds_server_without_extra_secrets(

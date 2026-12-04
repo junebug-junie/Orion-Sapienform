@@ -204,7 +204,6 @@ class Settings(BaseSettings):
         alias="HUB_CHAT_ATTACHMENT_MAX_PER_TURN",
     )
 
-    # --- Hub Agent Claude (FCC harness in chat) ---
     # ── Room companion (Claude as a third social-room participant) ────
     # Hub publishes an invite and relays the reply; it never spawns `claude`
     # and never holds the Claude credential -- that lives in
@@ -300,63 +299,6 @@ class Settings(BaseSettings):
     # The Claude usage meter (orion-cocreation-signals). The budget gate reads it.
     CHANNEL_CLAUDE_LIMIT: str = Field(default="orion:substrate:claude_limit")
 
-    HUB_AGENT_CLAUDE_ENABLED: bool = Field(
-        default=True,
-        alias="HUB_AGENT_CLAUDE_ENABLED",
-    )
-    HUB_FCC_ENV_PATH: str = Field(
-        default="~/.fcc/.env",
-        alias="HUB_FCC_ENV_PATH",
-    )
-    HUB_FCC_SERVER_URL: str = Field(
-        default="http://127.0.0.1:8082",
-        alias="HUB_FCC_SERVER_URL",
-    )
-    HUB_FCC_AUTH_TOKEN: str = Field(
-        default="",
-        alias="HUB_FCC_AUTH_TOKEN",
-    )
-    HUB_AGENT_CLAUDE_BIN: str = Field(
-        default="claude",
-        alias="HUB_AGENT_CLAUDE_BIN",
-    )
-    HUB_AGENT_CLAUDE_WORKSPACE: str = Field(
-        default="/mnt/orion-fcc/repo",
-        alias="HUB_AGENT_CLAUDE_WORKSPACE",
-    )
-    HUB_AGENT_CLAUDE_CONFIG_DIR: str = Field(
-        default="~/.claude-fcc",
-        alias="HUB_AGENT_CLAUDE_CONFIG_DIR",
-        description=(
-            "CLAUDE_CONFIG_DIR for the FCC claude subprocess, read directly from "
-            "the environment by orion.fcc.context_budget.orion_fcc_claude_config_dir; "
-            "mirrored here so operators see the effective value."
-        ),
-    )
-    HUB_AGENT_CLAUDE_SETTING_SOURCES: str = Field(
-        default="user,local",
-        alias="HUB_AGENT_CLAUDE_SETTING_SOURCES",
-        description=(
-            "--setting-sources for the FCC claude subprocess, read directly from "
-            "the environment by orion.fcc.claude_spawn.setting_sources_argv; "
-            "mirrored here so operators see the effective value. Default skips "
-            "the repo's own project-level CLAUDE.md/hooks (not needed for a "
-            "headless cognition turn, not a safety regression since the repo "
-            "mount here is read-only)."
-        ),
-    )
-    HUB_AGENT_CLAUDE_TIMEOUT_SEC: float = Field(
-        default=900.0,
-        alias="HUB_AGENT_CLAUDE_TIMEOUT_SEC",
-    )
-    HUB_AGENT_CLAUDE_MAX_CONCURRENT: int = Field(
-        default=1,
-        alias="HUB_AGENT_CLAUDE_MAX_CONCURRENT",
-    )
-    HUB_AGENT_CLAUDE_MCP_ENABLED: bool = Field(
-        default=True,
-        alias="HUB_AGENT_CLAUDE_MCP_ENABLED",
-    )
     HUB_AITOWN_ENABLED: bool = Field(
         default=True,
         alias="HUB_AITOWN_ENABLED",
@@ -379,37 +321,6 @@ class Settings(BaseSettings):
         default="",
         alias="HUB_AITOWN_WORLD_ID",
         description="Optional AI Town world id (status display only; not a secret).",
-    )
-    HUB_AGENT_CLAUDE_STREAM_READ_LIMIT: int = Field(
-        default=8 * 1024 * 1024,
-        alias="HUB_AGENT_CLAUDE_STREAM_READ_LIMIT",
-        description="asyncio StreamReader limit for one claude stream-json line (bytes). Default 8MB.",
-    )
-    HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS: int = Field(
-        default=65536,
-        alias="HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS",
-        description="Passed to claude as CLAUDE_CODE_MAX_CONTEXT_TOKENS for llamacpp parity.",
-    )
-    HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS: int = Field(
-        default=8192,
-        alias="HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS",
-        description="Passed to claude as CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS to cap single Read payloads.",
-    )
-    HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS: int = Field(
-        default=16384,
-        alias="HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS",
-        description=(
-            "Passed to claude as CLAUDE_CODE_MAX_OUTPUT_TOKENS. The CLI reserves "
-            "min(this, 20000) + 13000 tokens before auto-compacting."
-        ),
-    )
-    HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: float = Field(
-        default=90.0,
-        alias="HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
-        description=(
-            "Passed to claude as CLAUDE_AUTOCOMPACT_PCT_OVERRIDE. "
-            "CLI compacts at min((window - output cap) * pct, window - output cap - 13000). Set 0 to omit."
-        ),
     )
 
     # --- Self-observability (hub presence) ---

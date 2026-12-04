@@ -45,13 +45,6 @@ bypass:
     ref: "#2514"
     decided_by: juniper
     decided_on: "2026-10-06"
-  services/orion-hub/scripts/fcc_claude_bridge.py:
-    rails: [claude]
-    status: decided
-    reason: "Hub agent-claude mode spawns one Claude Code turn per chat message (#812); fcc_motor.py is adapted from it."
-    ref: "#812"
-    decided_by: juniper
-    decided_on: "2026-07-05"
 
   # --- decided: runs the claude CLI but asks no model for text
   orion/dev_universe/live.py:

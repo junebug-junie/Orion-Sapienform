@@ -42,11 +42,11 @@ def extend_mcp_argv(
     Keeping the deny actively broke Orion's only route to opening a PR, and
     a deny rule beats ``--permission-mode bypassPermissions`` -- so ``gh``
     was the single tool Orion could not run while holding otherwise
-    unrestricted Bash. The github MCP server is rendered read-only
-    (``GITHUB_READ_ONLY=1``, see orion/fcc/mcp_config.py), so it exposes no
-    ``create_pull_request``; with ``Bash(gh *)`` denied as well, BOTH
+    unrestricted Bash. The github MCP server was rendered read-only, so it
+    exposed no ``create_pull_request``; with ``Bash(gh *)`` denied as well, BOTH
     PR-creation paths were closed. Confirmed live 2026-08-13 from the
-    running governor's own rendered argv.
+    running governor's own rendered argv. (The GitHub MCP server is gone since
+    2026-12-03, spec A1: ``gh`` is Orion's only GitHub path.)
 
     Do not re-add a ``gh`` deny to steer tool choice. If ``gh`` should ever
     be blocked again, verify first that it is actually absent or unusable

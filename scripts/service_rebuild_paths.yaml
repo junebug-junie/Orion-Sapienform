@@ -107,6 +107,13 @@ service_rebuild_only:
     - docker-compose.yml
     - Dockerfile
 
+# Deploy order: each key starts before the services it lists, when both are in one rebuild.
+# orion-docker-door creates the orion-door-net network the governor joins as external
+# (spec 2026-12-03 A1, issue #3980), so the governor's `up` fails if the door is not up first.
+start_before:
+  orion-docker-door:
+    - orion-harness-governor
+
 # Single files at repo root with no runtime docker effect.
 skip_exact:
   - AGENTS.md

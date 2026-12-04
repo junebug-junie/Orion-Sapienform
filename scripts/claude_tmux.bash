@@ -45,30 +45,58 @@ __orion_cc_name() {
   printf 'cc-%s-%04x' "$slug" $(( ((RANDOM << 15) | RANDOM) & 0xffff ))
 }
 
-# r writes resume=1 into ended/<name>.txt and closes that tmux server.
+# Copy src to dest with any resume= line removed. The row stays listable.
+__orion_cc_write_without_resume() {
+  local src="$1" dest="$2" tmp
+  [ -f "$src" ] || return 0
+  tmp="$dest.tmp.$$"
+  grep -v '^resume=' "$src" > "$tmp" || true
+  mv "$tmp" "$dest"
+}
+
+# r writes ended/<name>.resume and closes that tmux server.
 # Whichever shell was blocked in `claude` or `claude-reopen` calls this when
-# tmux returns. Both can wake up. The mv is the claim: one shell resumes.
-# Return 1, and do not start Claude, when resume is not 1, the session id is
-# missing, or this shell lost the claim. Otherwise return the resumed Claude's
-# exit status. That status can also be 1, so __orion_cc_did_resume=1 only after
-# Claude was actually started.
+# tmux returns. Both can wake up. mkdir is the lock so only one shell resumes;
+# inside it, mv claims .resume and/or the txt row. Resume is requested when
+# .resume exists or the txt row says resume=1. Return 1, and do not start
+# Claude, when resume was not requested, the session id is missing, or this
+# shell lost the lock. Before Claude starts, the ended row is put back without
+# resume=, so a failed resume stays listable. That Claude status can also be 1,
+# so __orion_cc_did_resume=1 only after Claude was actually started.
 __orion_cc_consume_resume() {
-  local name="$1" file resume sid cwd claim rc
+  local name="$1" file resume_file sid cwd claim_txt claim_resume lockdir rc resume_line
   unset __orion_cc_did_resume
   file="$__orion_cc_ended_dir/$name.txt"
-  resume=$(sed -n 's/^resume=//p' "$file" 2>/dev/null | head -1)
+  resume_file="$__orion_cc_ended_dir/$name.resume"
+  claim_txt="$file.claim.$$"
+  claim_resume="$resume_file.claim.$$"
+  lockdir="$__orion_cc_ended_dir/$name.claim"
+  if ! mkdir "$lockdir" 2>/dev/null; then
+    return 1
+  fi
+  resume_line=$(sed -n 's/^resume=//p' "$file" 2>/dev/null | head -1)
   sid=$(sed -n 's/^session=//p' "$file" 2>/dev/null | head -1)
   cwd=$(sed -n 's/^cwd=//p' "$file" 2>/dev/null | head -1)
-  if [ "$resume" != 1 ] || [ -z "$sid" ]; then
+  if { [ ! -f "$resume_file" ] && [ "$resume_line" != 1 ]; } || [ -z "$sid" ]; then
+    rmdir "$lockdir" 2>/dev/null || true
     return 1
   fi
-  claim="$file.claim.$$"
-  if ! mv "$file" "$claim" 2>/dev/null; then
-    return 1
+  if [ -f "$resume_file" ]; then
+    mv "$resume_file" "$claim_resume" 2>/dev/null || true
+  fi
+  if [ -f "$file" ] && [ "$resume_line" = 1 ]; then
+    mv "$file" "$claim_txt" 2>/dev/null || true
   fi
   tmux -L "$name" kill-server 2>/dev/null || true
-  # pane-died can rewrite the original name while the server exits.
-  rm -f "$claim" "$file"
+  # Put the row back before Claude starts. Do not delete it: a failed resume
+  # must stay in claude-reopen. Drop only the claim and the flag file.
+  if [ -f "$claim_txt" ]; then
+    __orion_cc_write_without_resume "$claim_txt" "$file"
+  elif [ -f "$file" ]; then
+    __orion_cc_write_without_resume "$file" "$file"
+  fi
+  rm -f "$claim_txt" "$claim_resume" "$resume_file"
+  rmdir "$lockdir" 2>/dev/null || true
   (
     cd "${cwd:-$PWD}" 2>/dev/null || true
     claude --resume "$sid"
@@ -106,15 +134,25 @@ claude() {
 }
 
 # Best-effort. A missing helper must not break the list or the exit status.
+# The warning is printed by the caller: this function is often inside a
+# redirect, and a flag set in that subshell would not stick.
 __orion_cc_session_brief() {
   [ -n "${__orion_cc_repo:-}" ] && [ -d "${__orion_cc_repo}/orion" ] || return 1
   PYTHONPATH="$__orion_cc_repo" timeout 3 python3 -m orion.dev_universe.session_brief "$@"
+}
+
+__orion_cc_warn_missing_brief() {
+  [ -n "${__orion_cc_repo:-}" ] && [ -d "${__orion_cc_repo}/orion" ] && return 0
+  [ "${__orion_cc_brief_warned:-}" = 1 ] && return 0
+  __orion_cc_brief_warned=1
+  echo "claude-tmux: session brief helper missing (re-run scripts/install_claude_tmux.sh)" >&2
 }
 
 # One numbered row: helper line 1, then an indented line 2. Falls back to name and folder.
 __orion_cc_print_choice() {
   local i="$1" name="$2" state="$3" path="$4" sid="$5"
   local label line1 rest line
+  __orion_cc_warn_missing_brief
   label=$(__orion_cc_session_brief list-label --session "$sid" --tmux "$name" --cwd "$path" --state "$state" 2>/dev/null) || label=""
   if [ -z "$label" ]; then
     printf '  %s) %s  %s  (%s)\n' "$i" "$state" "$name" "$path"
@@ -156,6 +194,8 @@ __orion_cc_list() {
   for f in $(find "$__orion_cc_ended_dir" -maxdepth 1 -name 'cc-*.txt' -mtime -3 2>/dev/null | sort); do
     name=$(basename "$f" .txt)
     [[ "$seen" == *" $name "* ]] && continue
+    # Closed: no live socket. A browser r left .resume and nobody consumed it.
+    rm -f "$__orion_cc_ended_dir/$name.resume"
     sid=$(sed -n 's/^session=//p' "$f" | head -1)
     [ -n "$sid" ] || continue
     printf '%s\tclosed\t%s\t%s\n' "$name" "$(sed -n 's/^cwd=//p' "$f" | head -1)" "$sid"
@@ -169,6 +209,7 @@ __orion_cc_detached() {
 
 claude-reopen() {
   local rows=() row i pick name state path sid attach_rc resume_rc
+  unset __orion_cc_brief_warned
   while IFS= read -r row; do [ -n "$row" ] && rows+=("$row"); done < <(__orion_cc_list)
   if [ ${#rows[@]} -eq 0 ]; then echo "No Claude sessions to reopen. Map: $__orion_cc_map"; return 0; fi
   for i in "${!rows[@]}"; do
@@ -182,7 +223,7 @@ claude-reopen() {
     waiting|open)
       tmux -L "$name" attach
       attach_rc=$?
-      # r during this attach writes resume=1, then the server dies and attach returns.
+      # r during this attach writes .resume, then the server dies and attach returns.
       __orion_cc_consume_resume "$name"
       resume_rc=$?
       if [ "${__orion_cc_did_resume:-}" = 1 ]; then
@@ -193,8 +234,13 @@ claude-reopen() {
       ;;
     *)
       if [ -z "$sid" ]; then echo "Its session id was not saved. Find it on the map: $__orion_cc_map"; return 1; fi
-      tmux -L "$name" kill-server 2>/dev/null
-      rm -f "$__orion_cc_ended_dir/$name.txt"
+      tmux -L "$name" kill-server 2>/dev/null || true
+      # Keep the ended row. Clear the flag so it is not consumed again.
+      # A failed resume stays listable.
+      if [ -f "$__orion_cc_ended_dir/$name.txt" ]; then
+        __orion_cc_write_without_resume "$__orion_cc_ended_dir/$name.txt" "$__orion_cc_ended_dir/$name.txt"
+      fi
+      rm -f "$__orion_cc_ended_dir/$name.resume"
       (cd "${path:-$PWD}" 2>/dev/null || true; claude --resume "$sid")
       ;;
   esac

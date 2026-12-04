@@ -150,7 +150,7 @@ def test_ended_hook_writes_brief_and_keeps_a_resume_flag(tmp_path):
     assert (ended / "cc-fast.brief.txt").read_text() == "brief cc-fast\n"
 
 
-def test_resume_verb_appends_resume_flag(tmp_path):
+def test_resume_verb_writes_resume_file(tmp_path):
     ended = tmp_path / "ended"
     ended.mkdir()
     (ended / "cc-fast.txt").write_text("session=sid-1\nstatus=0\n", encoding="utf-8")
@@ -159,11 +159,92 @@ def test_resume_verb_appends_resume_flag(tmp_path):
         ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "resume", "cc-fast"],
         check=True, env=env, timeout=20,
     )
-    text = (ended / "cc-fast.txt").read_text()
-    assert text.startswith("session=sid-1\n")
-    assert text.endswith("resume=1\n")
+    assert (ended / "cc-fast.txt").read_text() == "session=sid-1\nstatus=0\n"
+    assert (ended / "cc-fast.resume").read_text() == "resume=1\n"
+    assert not (ended / "cc-fast.resume.tmp").exists()
     subprocess.run(
         ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "resume", "../cc-fast"],
         check=True, env=env, timeout=20,
     )
-    assert (ended / "cc-fast.txt").read_text() == text
+    assert (ended / "cc-fast.txt").read_text() == "session=sid-1\nstatus=0\n"
+    assert (ended / "cc-fast.resume").read_text() == "resume=1\n"
+    subprocess.run(
+        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "resume", "cc-new"],
+        check=True, env=env, timeout=20,
+    )
+    assert (ended / "cc-new.resume").read_text() == "resume=1\n"
+    assert not (ended / "cc-new.txt").exists()
+
+
+def test_ended_keeps_resume_from_the_resume_file(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-fast.resume").write_text("resume=1\n", encoding="utf-8")
+    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
+    log = _stub_python(tmp_path)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+        "ORION_CC_ENDED_DIR": str(ended),
+        "HOME": str(tmp_path),
+    }
+    proc = subprocess.run(
+        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%1", "4"],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    saved = (ended / "cc-fast.txt").read_text()
+    assert "status=4" in saved and "session=sid-1" in saved and "resume=1" in saved
+    assert "write-brief" in log.read_text()
+
+
+def test_resume_file_appearing_during_ended_rewrite_is_kept(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
+    hook = tmp_path / "race.sh"
+    hook.write_text(
+        "#!/bin/sh\n"
+        f'printf "resume=1\\n" > "{ended}/cc-fast.resume.tmp"\n'
+        f'mv "{ended}/cc-fast.resume.tmp" "{ended}/cc-fast.resume"\n'
+    )
+    hook.chmod(0o755)
+    log = _stub_python(tmp_path)
+    env = {
+        **os.environ,
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+        "ORION_CC_ENDED_DIR": str(ended),
+        "HOME": str(tmp_path),
+        "ORION_CC_ENDED_RACE_HOOK": str(hook),
+    }
+    proc = subprocess.run(
+        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%1", "4"],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    saved = (ended / "cc-fast.txt").read_text()
+    assert "resume=1" in saved
+    assert "session=sid-1" in saved and "status=4" in saved
+    assert (ended / "cc-fast.resume").read_text() == "resume=1\n"
+    assert "write-brief" in log.read_text()
+
+
+def test_hook_warns_when_the_checkout_is_missing(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
+    hook = tmp_path / "hook.sh"
+    text = (REPO / "scripts" / "claude_tmux_hook.sh").read_text().replace(
+        "@REPO@", str(tmp_path / "gone"),
+    )
+    hook.write_text(text)
+    hook.chmod(0o755)
+    env = {**os.environ, "ORION_CC_ENDED_DIR": str(ended), "HOME": str(tmp_path)}
+    proc = subprocess.run(
+        ["bash", str(hook), "ended", "cc-fast", "%1", "0"],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "session brief helper missing" in proc.stderr
+    assert "scripts/install_claude_tmux.sh" in proc.stderr
+    assert "session=sid-1" in (ended / "cc-fast.txt").read_text()

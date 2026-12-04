@@ -399,7 +399,8 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
      process. A center more than 8 days old is not used (`center_stale`).
    - A failed background step (candidate embeds or the center build) waits 600 s before the next
      try; the turn trace says which step failed (`warm_failed`).
-   - Threshold `LIVED_RELEVANCE_MIN_SCORE = 0.30`. Band check: when the share of the 600 build
+   - Threshold `LIVED_RELEVANCE_MIN_SCORE = 0.22` (re-fit 2026-12-03 after the first four gists
+     landed; the pre-gist 0.30 failed pick). Band check: when the share of the 600 build
      messages that would fire is outside 1 to 15 percent, the pick turns off and every turn says
      `center_out_of_band` (WARNING `lived_relevance_out_of_band fire_rate=`).
    - Trace fields on `provenance["lived"]`: `full`, `full_cut`, `score`, `best`, `runner_up`,

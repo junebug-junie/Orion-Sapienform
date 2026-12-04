@@ -56,9 +56,13 @@ from .current_turn_llm_signals import human_chat_turn_reason
 
 logger = logging.getLogger("orion.cortex.exec.lived_relevance")
 
-# Above the real-message top-1 p95 (0.278) and below the related p10 (0.418) in the 2026-12-02
-# probe. Juniper kept it on 2026-12-02 (ticket #4301, question 2).
-LIVED_RELEVANCE_MIN_SCORE = 0.30
+# Re-fit 2026-12-03 after the first four gists landed (spec §6 step 6 / acceptance "before
+# merge"): question-only 0.30 failed pick (themed 16/21, avoiding 7/14). With question+gist
+# candidates the unrelated-probe p95 is 0.145 and the related-avoiding right-answer p10 is
+# 0.241; 0.22 sits between them and passes pick + the 1–15% fire band (in-sample and
+# forward out-of-sample). Juniper kept the pre-gist 0.30 on 2026-12-02 (ticket #4301 Q2).
+# Re-run the pick+fire eval again when the remaining gists land.
+LIVED_RELEVANCE_MIN_SCORE = 0.22
 CENTER_N = 600
 MESSAGE_MAX_CHARS = 3000
 EMBED_TIMEOUT_SEC = 1.0

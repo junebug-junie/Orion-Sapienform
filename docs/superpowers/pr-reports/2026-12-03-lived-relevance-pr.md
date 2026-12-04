@@ -12,9 +12,14 @@ Stacked on PR #4326 (patch 2, consumer), which is stacked on PR #4320 (patch 1, 
 - How it picks: it embeds Juniper's message once (1.0 s timeout) and compares it with each pinned
   question plus Orion's gist. The comparison is a centered cosine: both vectors first have the
   mean of Juniper's newest 600 Hub messages subtracted. The best answer goes in when it scores
-  0.30 or more. Workflow turns (curiosity, reading, round-ups) never get one and make no embed call.
+  0.22 or more (re-fit 2026-12-03 after the first four gists landed; the pre-gist 0.30 failed
+  pick). Workflow turns (curiosity, reading, round-ups) never get one and make no embed call.
 - A band check guards the pick. If more than 15 percent or fewer than 1 percent of Juniper's 600
   build messages would fire, the pick switches itself off and every turn says `center_out_of_band`.
+  Every scored turn also carries the band result, the center's age, the runner-up and the margin,
+  and `scripts/check_lived_block_health.py` fails on any turn where the pick was off.
+- Only an answer whose gist is current, or that has no gist yet, can go in full. An answer whose
+  gist is stale or retired never does.
 - The evals the spec names for this patch: pick accuracy and live fire rate (run live, read-only,
   all pass), the replay setup (dry run only; generation is ticket #4341, so check 14 is NOT met),
   and the budget check (passes). The check-hop hit rate moved to PR #4320 after Orion's review and
@@ -25,9 +30,9 @@ Stacked on PR #4326 (patch 2, consumer), which is stacked on PR #4320 (patch 1, 
 
 Before: a turn saw only the gists (patch 2), or the old seven full answers on every turn (main).
 After: a turn about something Orion has thought through also carries that one full answer, in
-Orion's words, and nothing else. Live read-only numbers today (question text only, since no gists
-exist yet): 2.0 percent of Juniper's newest 300 messages would get a full answer; 0 of 20
-unrelated probe messages would.
+Orion's words, and nothing else. Live read-only numbers today (4 gists live, threshold 0.22):
+5.0 percent of Juniper's newest 300 Hub messages would get a full answer (9.0 percent of all
+600; forward out-of-sample 4.7 percent); 0 of 20 unrelated probe messages would.
 
 ## Current architecture
 
@@ -45,8 +50,11 @@ unrelated probe messages would.
 
 - cortex-exec: new pick module, wired beside PCR phase 3. It reads Juniper's newest 600 Hub
   messages through the felt-state database URL cortex-exec already has (read-only). It stores the
-  center mean, count and band result in Redis key `orion:lived_relevance:center:v1` (7-day TTL,
-  `SET NX` build lock). The 600 message vectors stay in the process.
+  center mean, count and band result in Redis, one key per candidate signature
+  (`orion:lived_relevance:center:v2:<signature>`, 7-day TTL; build lock
+  `orion:lived_relevance:build_lock:v2`, `SET NX`, token-checked release). The 600 message vectors
+  stay in the process. (The spec names one key, `...:center:v1`; Orion's review of PR #4348, Q11,
+  showed two lanes could overwrite it.)
 
 ## Files changed
 
@@ -56,9 +64,12 @@ unrelated probe messages would.
   and awaits it before the capsule is built.
 - `services/orion-cortex-exec/app/settings.py`, `.env_example`: the two flags.
 - `services/orion-cortex-exec/tests/test_lived_relevance.py`: acceptance check 11 plus the
-  review fixes (24 tests).
+  review fixes (33 tests).
 - `services/orion-cortex-exec/tests/test_lived_relevance_evals.py`: fast tests of the eval
-  helpers (7 tests).
+  helpers (9 tests).
+- `scripts/check_lived_block_health.py`, `tests/test_check_lived_block_health.py`: the pick-off
+  count (Orion's review, Q3 and Q10).
+- `scripts/check_lived_relevance_turns.sql`: the post-deploy proof for acceptance check 16.
 - `services/orion-cortex-exec/evals/run_lived_relevance_eval.py`, `evals/fixtures/lived_relevance_probes.json`: check 13.
 - `services/orion-cortex-exec/evals/run_lived_block_replay_eval.py`: check 14, dry run.
 - `services/orion-cortex-exec/evals/run_lived_budget_check.py`: check 15.
@@ -66,7 +77,10 @@ unrelated probe messages would.
 
 ## Schema / bus / API changes
 
-- Added: Redis key `orion:lived_relevance:center:v1` and its lock (token-checked release).
+- Added: Redis keys `orion:lived_relevance:center:v2:<signature>` and the lock
+  `orion:lived_relevance:build_lock:v2` (token-checked release).
+- Added trace fields on `provenance["lived"]` (a plain dict, no schema): `runner_up`, `margin`,
+  `band_ok`, `fire_rate`, `center_age_h`, `warm_failed`; new reason `center_stale`.
 - Removed: none. Renamed: none.
 - Behavior changed: `ctx["orion_lived_full"]` is now set on some Juniper turns, so
   `capsule.lived_full` and the `provenance["lived"]` fields `full`, `score`, `best`,
@@ -87,7 +101,7 @@ unrelated probe messages would.
 ## Tests run
 
 ```text
-services/orion-cortex-exec: pytest tests/test_lived_relevance.py tests/test_lived_relevance_evals.py -> 31 passed
+services/orion-cortex-exec: pytest tests/test_lived_relevance.py tests/test_lived_relevance_evals.py tests/../../tests/test_check_lived_block_health.py -> 44 passed
 services/orion-cortex-exec: pytest tests/test_lived_answers_reach_motor_prompt.py tests/test_grounding_capsule_assembly.py
   tests/test_chat_stance_lived_answers.py tests/test_core_page_grounding.py (with the above) -> 72 passed
 services/orion-cortex-exec: pytest tests, run alone on each branch (14 files ignored that fail collection the same way
@@ -107,23 +121,24 @@ sync_local_env_from_example.py --check -> ok for this HEAD
 
 ```text
 python3 services/orion-cortex-exec/evals/run_lived_relevance_eval.py --part pick --part fire
-  (live, read-only: vector-host + Postgres; center = newest 600 Hub messages; 0 gists live, so
-   candidates are question text alone)
-  related, themed:            19 of 21 right and above threshold (need 17)   PASS  right-answer p50 0.689
-  related, avoiding words:    12 of 14 (need 9)                              PASS  right-answer p50 0.522
-  unrelated:                  0 of 20 fired, median 0.075 (need <=1, <=0.12) PASS
-  live fire rate:             2.0% of newest 300; 3.5% of all 600 (band 1-15%) PASS, band check would be on
+  (live, read-only: vector-host + Postgres; center = newest 600 Hub messages; 4 gists live;
+   threshold re-fit to 0.22 after pre-gist 0.30 failed pick: themed 16/21, avoiding 7/14)
+  related, themed:            18 of 21 right and above threshold (need 17)   PASS  right-answer p50 0.487
+  related, avoiding words:    10 of 14 (need 9)                              PASS  right-answer p50 0.363
+  unrelated:                  0 of 20 fired, median 0.069 (need <=1, <=0.12) PASS
+  live fire rate:             5.0% of newest 300; 9.0% of all 600 (band 1-15%) PASS
+  out-of-sample forward:      4.7% (older-300 center, newer-300 msgs) PASS (deploy gate)
+  out-of-sample backward:     16.3% (reported; not a deploy gate)
   exit 0
-  (re-run after the review fixes: same numbers)
 check-hop hit rate -> moved to services/orion-hub/evals/run_lived_gist_check_eval.py in PR #4320; NOT RUN until Hub
   is deployed with it (ticket #4342)
 
 python3 services/orion-cortex-exec/evals/run_lived_block_replay_eval.py --dry-run [--days N]
-  --days 30:  196 Juniper turns with a motor prompt, 4 at or above 0.30, 20 below; full answer inserted 4/4;
-              WHO YOU ARE anchor 24/24; 72 cortex requests built and validated, 0 sent;
-              smallest possible sign-test p with 4 turns = 0.0625, so the spec's p < 0.05 cannot be met in 30 days
-  --days 180: 418 turns, 13 at or above, smallest possible p 0.0001; anchor 33/33
-  arm sizes (180 d): A p50 34,137 / B p50 34,137 / C p50 34,352 chars; B = A until gists exist
+  --days 30 at threshold 0.22 / 4 gists: 205 Juniper turns with a motor prompt, 12 at or above,
+              20 below; full answer inserted 12/12; WHO YOU ARE anchor 32/32; 96 cortex requests
+              built and validated, 0 sent; smallest possible sign-test p with 12 turns = 0.0002
+  margins on the 12 fired: p50 0.091; survive min-margin 0.02 → 11/12, 0.05 → 8/12, 0.10 → 3/12
+  (no margin gate shipped; numbers only, Orion Q5)
   generation: not built, ticket #4341 (proxy: cortex chat_quick verb, not fcc_motor).
   The arms are rendered by inserting the live renderer's lines (`lived_gist_lines`) into the stored motor prompt,
   not by rebuilding the capsule through prefix.py. ACCEPTANCE CHECK 14 IS NOT MET by this PR.
@@ -204,6 +219,55 @@ embed per turn.
 - Nit: eval details. Fixed: one served model per turn in the budget query; window read from one profile
   section. Documented: the fire rate is in-sample, like the live band check.
 
+## Orion review answers (PR #4348, thread d55befae0773)
+
+1. `prompt` is her typed text. The center only covers `hub_orion` rows that finished with a Hub
+   reply (length 10–3000). Other Juniper sources exist (`hub_ws` 34, `hub_http` 3) and are absent;
+   `hub_orion` is 676 of 713 of those three (~95%). Share of *all* typed turns is UNVERIFIED.
+2. Out-of-sample added: forward (older-300 center → newer-300 msgs) is the deploy gate beside
+   in-sample 600. At threshold 0.22: in-sample 9.0%, forward 4.7%, both in band. Only ~620 Hub
+   messages exist, so a second full 600 window is impossible; the halves are the disjoint test.
+3. Re-fit ran before merge. Pre-gist 0.30 failed pick once four gists landed; threshold is now
+   0.22. Fail-closed stays: `center_out_of_band` on every turn + `check_lived_block_health.py`.
+   Weekly eval schedule is still ticket #4300. Re-run again when the remaining gists land.
+4. Gate description is right. The reported fire rates score the center's Hub-message window, not
+   the post-gate turn set. Live pick only runs after the gate.
+5. Winner is still plain max ≥ threshold. Trace now carries `runner_up` and `margin`. No minimum
+   margin gate (needs Juniper if wanted). At threshold 0.22 / 4 gists / 30 d: 12 fired turns,
+   margin p50 0.091; 11/12 survive 0.02, 8/12 survive 0.05, 3/12 survive 0.10.
+6. `lived.voice` exclusion is permanent (#4096 / voice-mirror): the voice note already renders
+   whole every turn, so it is never the relevance full-answer.
+7. Fixed: stale/retired gist answers are not candidates and cannot be inserted full.
+8. Cut is visible (`Cut at a sentence…` + ellipsis). Day of `written_at`/`created_at` shows when
+   parseable. Orion's "no sign" worry does not match the current renderer.
+9. `message_embed_ms` is live vector-host wall time. Pick runs beside PCR; when PCR is off/fast
+   a human turn still pays up to the 1.0 s embed timeout. No separate shared turn deadline on
+   this path.
+10. Fixed: one backoff for candidate-embed and center-build failures (`warm_failed` on the turn).
+    A center past TTL+1d is not used (`center_stale`). Health check fails on both.
+11. Fixed: Redis center is per candidate signature (`…:center:v2:<signature>`), so two lanes with
+    different gist snapshots do not clobber each other into perpetual `center_warming`.
+12. Check 16 post-deploy: `scripts/check_lived_relevance_turns.sql` (Juniper turn scored;
+    workflow `not_human_turn`), run by the deploying agent at deploy and +24h. Check 14 outcome
+    variable: centered similarity(reply, injected full) with-full minus without; p<0.05 is still
+    in the spec; this PR does not meet it (ticket #4341). Ticket #4342 does not replace check 14.
+
+## Review findings fixed (Orion round on this PR)
+
+- Finding: stale/retired answers could still win the full insert.
+  - Fix: `INELIGIBLE_GIST_STATES` skip in `candidates_from_ctx`.
+- Finding: candidate-embed failure did not set the backoff; every turn retried.
+  - Fix: unified `_fail` / `_backing_off` for candidate embeds and center build; `warm_failed`.
+- Finding: TTL-expired center kept scoring with no age cap.
+  - Fix: `CENTER_MAX_AGE_SEC` → `center_stale`.
+- Finding: one Redis center key let mismatched signatures overwrite each other.
+  - Fix: per-signature keys `orion:lived_relevance:center:v2:<signature>`.
+- Finding: no out-of-sample fire rate; no runner-up/margin on the turn; silent pick-off.
+  - Fix: OOS forward gate in the fire eval; `runner_up`/`margin`/`band_ok`/`fire_rate`/
+    `center_age_h` on the turn; `check_lived_block_health.py` + check-16 SQL.
+- Finding: threshold 0.30 failed pick once gists landed (Orion Q3).
+  - Fix: re-fit to 0.22 with live numbers (see Evals).
+
 ## Restart required
 
 Not deployed by this PR. After PR #4320 and PR #4326 are merged and deployed, and this one is
@@ -222,23 +286,24 @@ at 2). A process that finds a fresh shared center in Redis adopts it instead.
 
 ## Risks / concerns
 
-- Severity: medium. Concern: the replay eval cannot meet its spec pass rule on a 30-day window
-  (only 4 picked turns; smallest p 0.0625). Mitigation: `--days` added; 180 days gives 13. The
-  generation half is ticket #4341 and must run after gists exist.
+- Severity: medium. Concern: the replay eval still cannot meet check 14 because generation is
+  not built (ticket #4341). With threshold 0.22 the 30-day window now has 12 picked turns
+  (smallest possible sign-test p 0.0002), so sample size is no longer the blocker.
 - Severity: medium. Concern: acceptance check 14 is not met: the replay eval is a dry run.
   Mitigation: ticket #4341; the analysis half (`summarize`, `sign_test_p`) is built and tested.
 - Severity: medium. Concern: the check-hop hit rate is unmeasured until Hub runs PR #4320.
   Mitigation: ticket #4342 (`verify-live`); the consumer deploys only after it reports.
-- Severity: low. Concern: the threshold 0.30 was fit on question text alone; gists will move the
-  candidates. Mitigation: the band check re-runs whenever a candidate text changes and fails
-  closed; re-run eval 13 after the backfill (spec's named point).
+- Severity: low. Concern: the remaining three gists will move candidates again.
+  Mitigation: threshold re-fit to 0.22 on the first four; re-run pick+fire when the rest land;
+  band check still fails closed.
 - Severity: low. Concern: a process that adopted the shared center must rebuild (600 embeds) when
   a gist changes, because the band needs the vectors and they never leave the process that built
   them. Mitigation: CPU only, background, 2 at a time, token lock, 10-minute backoff after a failure.
 - Issues opened: ticket #4341, ticket #4342 (and ticket #4345 from Orion's review of PR #4320).
   Issues closed: none. Related: ticket #4300 (scheduling).
-- Live path: UNVERIFIED until deploy (acceptance check 16: a Juniper turn's `motor_boot` hop with
-  `reason=chosen`, and a workflow turn's with `reason=not_human_turn`).
+- Live path: UNVERIFIED until deploy (acceptance check 16: run
+  `scripts/check_lived_relevance_turns.sql` for a Juniper turn scored and a workflow turn
+  `not_human_turn`).
 
 ## PR link
 

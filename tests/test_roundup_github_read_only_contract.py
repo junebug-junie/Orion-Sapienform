@@ -13,7 +13,8 @@ How it is held, layer by layer. Each test below pins one layer; if a refactor dr
 3. gh shim: the turn's environment carries ORION_GH_READ_ONLY=1 (fcc_motor._build_subprocess_env), and Orion's gh
    (scripts/gh_shim.sh, mounted as gh in the harness container) refuses every non-read. This catches a gh call the
    hook cannot see in the command text (a script Orion wrote, a variable).
-4. MCP: the GitHub MCP server is read-only unless GITHUB_READ_ONLY is set otherwise (orion/fcc/mcp_config.py).
+4. MCP: the GitHub MCP server is not configured (orion/fcc/mcp_config.py and
+   fcc_claude_mcp.template.json). A round-up cannot write through it. GitHub reads go through gh.
 
 Known gap, accepted: a deliberate bypass (calling gh.real by a path built at run time, unsetting the env key,
 raw HTTP with the token from a script). The risk being guarded is an accidental duplicate write on a resend, not
@@ -21,8 +22,8 @@ an adversarial turn. See the design spec docs/superpowers/specs/2026-11-15-sessi
 """
 from __future__ import annotations
 
+import json
 import os
-import re
 import stat
 import subprocess
 import sys
@@ -101,6 +102,18 @@ def test_layer3_the_shim_refuses_a_write_from_a_script_the_hook_never_saw(tmp_pa
     assert out.returncode == 3 and "ran" not in out.stdout
 
 
-def test_layer4_mcp_github_is_read_only_by_default():
-    src = (ROOT / "orion" / "fcc" / "mcp_config.py").read_text(encoding="utf-8")
-    assert re.search(r'fcc_env\.get\("GITHUB_READ_ONLY"\) or "1"', src)
+def test_layer4_mcp_github_server_is_gone():
+    """The old layer pinned GITHUB_READ_ONLY=1 on the GitHub MCP server. That server was removed
+    (spec 2026-12-03, A1). Absence is the read-only guarantee: a turn cannot call mcp__github__*."""
+    template = json.loads(
+        (ROOT / "orion" / "fcc" / "fcc_claude_mcp.template.json").read_text(encoding="utf-8")
+    )
+    assert "github" not in template["mcpServers"]
+    code = "\n".join(
+        line for line in (ROOT / "orion" / "fcc" / "mcp_config.py").read_text(encoding="utf-8").splitlines()
+        if not line.lstrip().startswith("#")
+    )
+    assert "GITHUB_READ_ONLY" not in code
+    assert "mcp__github__" not in code
+    assert '["github"]' not in code
+    assert '"github"' not in code

@@ -120,8 +120,10 @@ from orion.schemas.physiology_want import WANT_DECISION_KIND, WANT_KIND, WantDec
 from orion.schemas.docker_door import (
     DOCKER_DOOR_CALL_KIND,
     DOOR_FAULT_KIND,
+    HOST_REACH_CENSUS_KIND,
     DockerDoorCallV1,
     DoorFaultV1,
+    HostReachCensusV1,
 )
 from orion.schemas.physiology_run_cap import RUN_CAP_OVERRIDE_KIND, RunCapOverrideV1
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_KIND, LlmCallUsageV1
@@ -1681,9 +1683,10 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     # (durable-runs -> sql-writer want_ledger). Both also in SCHEMA_REGISTRY.
     "WantV1": WantV1,
     "WantDecisionV1": WantDecisionV1,
-    # Docker door record mirror + write-fault signal (safe-sandbox A2, 2026-12-03).
+    # Docker door record mirror + write-fault signal + host_reach census (safe-sandbox A2/D3).
     "DockerDoorCallV1": DockerDoorCallV1,
     "DoorFaultV1": DoorFaultV1,
+    "HostReachCensusV1": HostReachCensusV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
     # (orion:physiology:run_cap:<family>, always with a TTL); no channel. Also in SCHEMA_REGISTRY.
     "RunCapOverrideV1": RunCapOverrideV1,
@@ -2369,6 +2372,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DreamDayV1": SchemaRegistration(model=DreamDayV1, kind="dream.day.v1"),
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
+    "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),
 }
 
 

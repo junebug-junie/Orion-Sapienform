@@ -1,0 +1,109 @@
+"""D3: hourly host_reach census — fake daemon; privileged without registry is drift."""
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
+
+from app.census import (  # noqa: E402
+    collect_rows,
+    compose_key_from_labels,
+    match_registry_entry,
+    write_and_publish,
+)
+from app.door import Record, host_reach  # noqa: E402
+from orion.schemas.docker_door import HostReachCensusV1  # noqa: E402
+
+
+def test_host_reach_flags_privileged() -> None:
+    assert host_reach({"HostConfig": {"Privileged": True}, "Mounts": []}) == "privileged"
+
+
+def test_compose_key_from_labels() -> None:
+    key, service = compose_key_from_labels({
+        "com.docker.compose.service": "hub-app",
+        "com.docker.compose.project.config_files":
+            "/mnt/scripts/Orion-Sapienform/services/orion-hub/docker-compose.yml",
+    })
+    assert service == "hub-app"
+    assert key == "services/orion-hub/docker-compose.yml:hub-app"
+
+
+def test_match_registry_decided_vs_missing() -> None:
+    registry = {
+        "services/orion-docker-door/docker-compose.yml:docker-door": {
+            "socket:/var/run/docker.sock": {"status": "decided", "why": "wall"},
+        }
+    }
+    status, key = match_registry_entry(
+        registry,
+        compose_key="services/orion-docker-door/docker-compose.yml:docker-door",
+        service="docker-door",
+        reason="socket:/var/run/docker.sock",
+    )
+    assert status == "decided" and "docker-door" in key
+    status2, _ = match_registry_entry(
+        registry, compose_key="", service="", reason="privileged",
+    )
+    assert status2 == "missing"
+
+
+@pytest.mark.asyncio
+async def test_census_privileged_is_drift(tmp_path: Path) -> None:
+    async def fake_get(_socket: str, path: str):
+        if path == "/info":
+            return {"DockerRootDir": "/mnt/docker"}
+        if path == "/containers/json":
+            return [{"Id": "abc123", "Names": ["/hand-started"], "Labels": {}}]
+        if path == "/containers/abc123/json":
+            return {
+                "Name": "/hand-started",
+                "HostConfig": {"Privileged": True},
+                "Mounts": [],
+                "Config": {"Labels": {}},
+            }
+        return None
+
+    rows = await collect_rows(
+        socket_path="/dev/null",
+        registry={},
+        get_json=fake_get,
+    )
+    assert rows[0]["status"] == "ok"
+    reaching = [r for r in rows if r["container"]]
+    assert len(reaching) == 1
+    assert reaching[0]["reason"] == "privileged"
+    assert reaching[0]["registry_status"] == "missing"
+    assert reaching[0]["drift"] is True
+
+    published: list[tuple] = []
+    record = Record(tmp_path, prefix="census", seal=lambda _fd: True)
+    n = write_and_publish(
+        rows, record=record, channel="orion:record:host_reach_census",
+        publish=lambda *a, **k: published.append(a) or True,
+    )
+    assert n == len(rows)
+    assert list(tmp_path.glob("census-*.jsonl"))
+    HostReachCensusV1.model_validate(reaching[0])
+    assert any(p[1] == "host.reach.census.v1" for p in published)
+
+
+@pytest.mark.asyncio
+async def test_census_daemon_failure_is_loud() -> None:
+    async def boom(_socket: str, path: str):
+        raise ConnectionError("daemon down")
+
+    rows = await collect_rows(socket_path="/dev/null", registry={}, get_json=boom)
+    assert len(rows) == 1
+    assert rows[0]["status"] == "census_failed"
+    assert "ConnectionError" in rows[0]["error"]
+
+
+def test_supervise_lists_census() -> None:
+    text = (Path(__file__).resolve().parents[1] / "app/supervise.py").read_text(encoding="utf-8")
+    assert '"census"' in text
+    assert "app.census" in text

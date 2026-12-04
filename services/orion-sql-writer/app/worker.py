@@ -79,6 +79,7 @@ from app.models import (
     PhysiologyStateSQL,
     WantLedgerSQL,
     OrionDockerCallSQL,
+    OrionHostReachCensusSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
@@ -139,8 +140,12 @@ from app.models.gpu_pool_state import state_history_row
 from app.models.physiology_state import physiology_state_row
 from orion.schemas.physiology import PhysiologyStateV1
 from app.models.want_ledger import want_ledger_row
-from app.models.orion_record import orion_docker_call_row, orion_turn_step_row
-from orion.schemas.docker_door import DockerDoorCallV1
+from app.models.orion_record import (
+    orion_docker_call_row,
+    orion_host_reach_census_row,
+    orion_turn_step_row,
+)
+from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
 from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
@@ -289,6 +294,7 @@ INSERT_ONLY_MODELS = {
     PhysiologyStateSQL,
     WantLedgerSQL,
     OrionDockerCallSQL,
+    OrionHostReachCensusSQL,
     OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
@@ -586,6 +592,7 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "WantLedgerSQL": (WantLedgerSQL, WantDecisionV1),
     "OrionDockerCallSQL": (OrionDockerCallSQL, DockerDoorCallV1),
     "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
+    "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
@@ -2305,6 +2312,7 @@ async def _write(
                 want_ledger_row(obj) if sql_model_cls is WantLedgerSQL else
                 orion_docker_call_row(obj) if sql_model_cls is OrionDockerCallSQL else
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
+                orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
         # Cockpit markers (step_index < 0) are not durable audit rows.
         if sql_model_cls is OrionTurnStepSQL and data is None:

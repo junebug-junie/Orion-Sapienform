@@ -74,7 +74,7 @@ Check the flag on the host: `lsattr /mnt/storage-warm/orion-record/` (an `a` in 
 
 ## A2+A4 (record complete + tripwires)
 
-The container runs four processes via `python3 -m app.supervise`:
+The container runs five processes via `python3 -m app.supervise`:
 
 1. **door** — Docker API proxy (stdlib). Records `claimed_turn` from `X-Orion-Turn`. Serves
    `GET /_door/health` (`failed_writes`, `append_only`, `bus`). Publishes
@@ -83,8 +83,13 @@ The container runs four processes via `python3 -m app.supervise`:
 3. **tripwires** — minute scan; first 7 days count only; enable rules with
    `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` after shadow.
 4. **retention** — after 90 days, gzip day files in place and keep append-only on the `.gz`.
+5. **census** (D3) — hourly `host_reach` over every running container; appends
+   `census-YYYY-MM-DD.jsonl` and publishes `orion:record:host_reach_census`. A daemon
+   or inspect failure writes `census_failed` (Hub goes red/stale, never calm).
 
-Redis is required for side processes (`requirements.txt`). The Docker API process itself stays thin.
+Redis + PyYAML are required for side processes (`requirements.txt`). The Docker API
+process itself stays thin. The image bakes `config/integration/host_reach.yaml` for
+registry join (Juniper-only decisions).
 
 ## Run
 

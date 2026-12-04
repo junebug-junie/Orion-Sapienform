@@ -1,4 +1,4 @@
-"""Run the door API plus A2/A4 side processes in one container."""
+"""Run the door API plus A2/A4/D3 side processes in one container."""
 from __future__ import annotations
 
 import logging
@@ -10,7 +10,7 @@ import time
 
 logger = logging.getLogger("orion.docker_door.supervise")
 
-# Only the wall itself is critical. Audit sidecars (steps/tripwires/retention) respawn;
+# Only the wall itself is critical. Audit sidecars (steps/tripwires/retention/census) respawn;
 # a dead recorder must not take docker ps/logs/exec down for every turn.
 CRITICAL = frozenset({"door"})
 CHILDREN = (
@@ -18,6 +18,7 @@ CHILDREN = (
     ("record_steps", [sys.executable, "-m", "app.record_steps"]),
     ("tripwires", [sys.executable, "-m", "app.tripwires"]),
     ("retention", [sys.executable, "-m", "app.retention"]),
+    ("census", [sys.executable, "-m", "app.census"]),
 )
 
 

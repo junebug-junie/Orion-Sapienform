@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Host reach</title>
+<style>
+:root {
+  color-scheme: light;
+  --plane: #f9f9f7; --surface: #fcfcfb; --ink: #0b0b0b; --ink-2: #52514e; --ink-muted: #898781;
+  --grid: #e1e0d9; --hairline: rgba(11,11,11,0.10);
+  --good: #0ca30c; --critical: #d03b3b; --good-text: #006300;
+  --shadow: 0 1px 2px rgba(11,11,11,0.05), 0 4px 12px rgba(11,11,11,0.04);
+}
+@media (prefers-color-scheme: dark) {
+  :root:where(:not([data-theme="light"])) {
+    color-scheme: dark;
+    --plane: #0d0d0d; --surface: #1a1a19; --ink: #ffffff; --ink-2: #c3c2b7; --ink-muted: #898781;
+    --grid: #2c2c2a; --hairline: rgba(255,255,255,0.10); --good-text: #0ca30c;
+  }
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--plane); color: var(--ink); font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; }
+main { max-width: 1100px; margin: 0 auto; padding: 16px; display: flex; flex-direction: column; gap: 14px; }
+header { display: flex; flex-wrap: wrap; align-items: baseline; gap: 12px; justify-content: space-between; }
+h1 { font-size: 18px; margin: 0; }
+.muted { color: var(--ink-muted); }
+.panel { background: var(--surface); border: 1px solid var(--hairline); border-radius: 12px; padding: 14px; box-shadow: var(--shadow); }
+.badge { display: inline-block; padding: 2px 10px; border-radius: 999px; border: 1px solid var(--hairline); font-size: 12px; font-weight: 600; }
+.badge.ok { color: var(--good-text); border-color: var(--good); }
+.badge.red { color: var(--critical); border-color: var(--critical); background: rgba(208,59,59,0.08); }
+table { width: 100%; border-collapse: collapse; font-size: 12px; }
+th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--hairline); vertical-align: top; }
+th { color: var(--ink-2); font-weight: 600; }
+tr.drift td { color: var(--critical); }
+button { font: inherit; color: var(--ink); background: var(--plane); border: 1px solid var(--grid); border-radius: 8px; padding: 4px 10px; cursor: pointer; }
+button:hover { border-color: var(--ink-2); }
+.meta { display: flex; flex-wrap: wrap; gap: 12px 18px; }
+.meta div span { display: block; color: var(--ink-muted); font-size: 11px; }
+code { font-size: 11px; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>Host reach census</h1>
+      <p class="muted">Hourly live check: which running containers can reach the host, versus <code>config/integration/host_reach.yaml</code>.</p>
+    </div>
+    <div>
+      <span id="panelBadge" class="badge">…</span>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+  </header>
+
+  <section class="panel meta" id="summary">
+    <div><span>Verdict</span><strong id="reason">—</strong></div>
+    <div><span>Last good run</span><strong id="lastGood">—</strong></div>
+    <div><span>Age</span><strong id="age">—</strong></div>
+    <div><span>Reaching / drift</span><strong id="counts">—</strong></div>
+    <div><span>Last run</span><strong id="lastRun">—</strong></div>
+  </section>
+
+  <section class="panel">
+    <p class="muted" id="errorLine" hidden></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Container</th>
+          <th>Service</th>
+          <th>Reason</th>
+          <th>Registry</th>
+          <th>Compose key</th>
+        </tr>
+      </thead>
+      <tbody id="rows">
+        <tr><td colspan="5" class="muted">Loading…</td></tr>
+      </tbody>
+    </table>
+  </section>
+</main>
+<script>
+async function load() {
+  const badge = document.getElementById("panelBadge");
+  const rowsEl = document.getElementById("rows");
+  const err = document.getElementById("errorLine");
+  try {
+    const resp = await fetch("/api/host-reach/census", { cache: "no-store" });
+    const data = await resp.json();
+    const red = data.panel !== "ok";
+    badge.textContent = red ? "RED" : "OK";
+    badge.className = "badge " + (red ? "red" : "ok");
+    document.getElementById("reason").textContent = data.reason || "—";
+    document.getElementById("lastGood").textContent = data.last_good_run_at || "none";
+    document.getElementById("age").textContent =
+      data.age_sec == null ? "—" : Math.round(data.age_sec / 60) + " min";
+    document.getElementById("counts").textContent =
+      (data.reaching_count || 0) + " / " + (data.drift_count || 0);
+    document.getElementById("lastRun").textContent =
+      (data.last_run_status || "—") + (data.last_run_at ? " @ " + data.last_run_at : "");
+    if (data.error || data.db_error) {
+      err.hidden = false;
+      err.textContent = data.error || data.db_error;
+    } else {
+      err.hidden = true;
+    }
+    const rows = data.rows || [];
+    if (!rows.length) {
+      rowsEl.innerHTML = '<tr><td colspan="5" class="muted">No host-reaching containers in the latest good run.</td></tr>';
+      return;
+    }
+    rowsEl.innerHTML = rows.map((r) => {
+      const cls = r.drift ? ' class="drift"' : "";
+      return `<tr${cls}><td>${esc(r.container)}</td><td>${esc(r.service)}</td><td><code>${esc(r.reason)}</code></td><td>${esc(r.registry_status)}</td><td><code>${esc(r.compose_key)}</code></td></tr>`;
+    }).join("");
+  } catch (e) {
+    badge.textContent = "RED";
+    badge.className = "badge red";
+    rowsEl.innerHTML = `<tr><td colspan="5" class="muted">Failed to load: ${esc(String(e))}</td></tr>`;
+  }
+}
+function esc(s) {
+  return String(s || "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"
+  }[c]));
+}
+document.getElementById("refresh").addEventListener("click", load);
+load();
+setInterval(load, 60000);
+</script>
+</body>
+</html>

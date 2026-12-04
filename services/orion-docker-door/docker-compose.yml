@@ -37,6 +37,10 @@ services:
       DOCKER_DOOR_STEP_CHANNEL: ${DOCKER_DOOR_STEP_CHANNEL:-orion:harness:run:step}
       DOCKER_DOOR_CALL_CHANNEL: ${DOCKER_DOOR_CALL_CHANNEL:-orion:record:docker_call}
       DOCKER_DOOR_FAULT_CHANNEL: ${DOCKER_DOOR_FAULT_CHANNEL:-orion:record:door_fault}
+      # D3: hourly live host_reach census (Hub panel reads the Postgres mirror).
+      DOCKER_DOOR_CENSUS_CHANNEL: ${DOCKER_DOOR_CENSUS_CHANNEL:-orion:record:host_reach_census}
+      DOCKER_DOOR_CENSUS_INTERVAL_SEC: ${DOCKER_DOOR_CENSUS_INTERVAL_SEC:-3600}
+      DOCKER_DOOR_HOST_REACH_REGISTRY: ${DOCKER_DOOR_HOST_REACH_REGISTRY:-/app/config/host_reach.yaml}
       # First 7 days: counts only. Comma list of RULES to notify after shadow (empty = none).
       DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES: ${DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES:-}
       DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL: ${DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL:-}

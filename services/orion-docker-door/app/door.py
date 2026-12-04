@@ -417,8 +417,11 @@ class Record:
             os.fsync(fh.fileno())
 
 
-async def docker_get_json(socket_path: str, path: str, timeout: float = 5.0) -> Optional[dict[str, Any]]:
-    """GET a JSON object from the real daemon (HTTP/1.0, so the body is plain and the socket closes)."""
+async def docker_http_json(socket_path: str, path: str, timeout: float = 5.0) -> Any:
+    """GET JSON from the real daemon (HTTP/1.0). Returns dict/list, or None on non-200/bad JSON.
+
+    Used by the door and by the D3 census (``/containers/json`` is a list).
+    """
     reader, writer = await asyncio.wait_for(asyncio.open_unix_connection(socket_path), timeout)
     try:
         writer.write(f"GET {path} HTTP/1.0\r\nHost: docker\r\n\r\n".encode())
@@ -431,9 +434,14 @@ async def docker_get_json(socket_path: str, path: str, timeout: float = 5.0) -> 
     if status != [b"200"]:
         return None
     try:
-        data = json.loads(body)
+        return json.loads(body)
     except ValueError:
         return None
+
+
+async def docker_get_json(socket_path: str, path: str, timeout: float = 5.0) -> Optional[dict[str, Any]]:
+    """GET a JSON object from the real daemon. Lists return None (use ``docker_http_json``)."""
+    data = await docker_http_json(socket_path, path, timeout=timeout)
     return data if isinstance(data, dict) else None
 
 

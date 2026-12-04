@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import os
+import shutil
+import socket
 import subprocess
+import tempfile
 from pathlib import Path
 
 import pytest
@@ -115,6 +118,11 @@ def test_installer_round_trip(tmp_path):
     assert text.count(">>> orion claude-tmux >>>") == 1 and "export KEEP=1" in text and "claude() {" in text
     conf = (tmp_path / "cfg" / "orion" / "claude-tmux.conf").read_text()
     assert "@HOOK@" not in conf and str(tmp_path / "cfg" / "orion" / "claude-tmux-hook.sh") in conf
+    assert "Enter=leave" in conf and "r=resume" in conf and ".brief.txt" in conf
+    assert "bind-key -n r " in conf and "resume" in conf
+    hook = (tmp_path / "cfg" / "orion" / "claude-tmux-hook.sh").read_text()
+    assert "@REPO@" not in hook and str(REPO) in hook
+    assert f"__orion_cc_repo={REPO}" in text
     assert os.access(tmp_path / "cfg" / "orion" / "claude-tmux-hook.sh", os.X_OK)
     subprocess.run([str(script), "--uninstall"], env=env, check=True, capture_output=True)
     assert rc.read_text() == "export KEEP=1\n"
@@ -146,6 +154,456 @@ def test_installer_refuses_unbalanced_markers(tmp_path):
     rc, proc = _install(tmp_path, text, "--uninstall")
     assert proc.returncode != 0 and "refusing" in proc.stderr
     assert rc.read_text() == text
+
+
+def test_reopen_row_prints_helper_lines(tmp_path):
+    log = tmp_path / "py.log"
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "python3"
+    stub.write_text(
+        "#!/bin/sh\n"
+        f'printf "PYTHONPATH=%s\\n" "$PYTHONPATH" >> "{log}"\n'
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        'printf "%s\\n" "ended  Sky map  (cc-main-1 · sky)"\n'
+        'printf "%s\\n" "  ship the tests  open PRs: 2"\n'
+    )
+    stub.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{FN}"; __orion_cc_print_choice 1 cc-main-1 ended /work/sky sid-1'],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert proc.stdout == "  1) ended  Sky map  (cc-main-1 · sky)\n    ship the tests  open PRs: 2\n"
+    recorded = log.read_text()
+    assert f"PYTHONPATH={REPO}" in recorded
+    assert "list-label" in recorded
+    assert "--session sid-1" in recorded and "--tmux cc-main-1" in recorded
+    assert "--cwd /work/sky" in recorded and "--state ended" in recorded
+
+
+def test_reopen_row_falls_back_when_the_helper_fails(tmp_path):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "python3"
+    stub.write_text("#!/bin/sh\nexit 1\n")
+    stub.chmod(0o755)
+    env = {"PATH": f"{bin_dir}:/usr/bin:/bin", "HOME": str(tmp_path)}
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{FN}"; __orion_cc_print_choice 2 cc-main-9 waiting /work/sky ""'],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.stdout == "  2) waiting  cc-main-9  (/work/sky)\n"
+
+
+def test_resume_flag_starts_claude_resume_in_the_saved_folder(tmp_path):
+    ended = tmp_path / "ended"
+    work = tmp_path / "work"
+    ended.mkdir()
+    work.mkdir()
+    log = tmp_path / "log"
+    _stub_path(tmp_path)
+    tm = tmp_path / "bin" / "tmux"
+    tm.write_text(
+        "#!/bin/sh\n"
+        'echo "tmux $*" >> "$LOG"\n'
+        'name=""\n'
+        'for a in "$@"; do\n'
+        '  case "$a" in cc-*) name="$a" ;; esac\n'
+        "done\n"
+        'case " $* " in\n'
+        '  *" has-session "*) exit 1 ;;\n'
+        '  *" kill-server "*|*" kill-session "*) exit 0 ;;\n'
+        "esac\n"
+        'if echo "$*" | grep -q -- "--resume"; then\n'
+        '  echo "second $name" >> "$LOG"\n'
+        '  printf "status=9\\n" > "$ORION_CC_ENDED_DIR/$name.txt"\n'
+        "  exit 0\n"
+        "fi\n"
+        'echo "first $name" >> "$LOG"\n'
+        'printf "resume=1\\nsession=sid-123\\ncwd=%s\\nstatus=7\\n" "$ORION_CC_SAVED" > "$ORION_CC_ENDED_DIR/$name.txt"\n'
+        "exit 0\n"
+    )
+    tm.chmod(0o755)
+    script_file = tmp_path / "rc.sh"
+    script_file.write_text(f'source "{FN}"\nclaude; echo "rc=$?" > {tmp_path}/rc\n')
+    env = {
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+        "LOG": str(log),
+        "HOME": str(tmp_path),
+        "ORION_CC_ENDED_DIR": str(ended),
+        "ORION_CC_SAVED": str(work),
+    }
+    subprocess.run(
+        ["script", "-qec", f"bash {script_file}", "/dev/null"],
+        env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20,
+    )
+    recorded = log.read_text()
+    assert "--resume sid-123" in recorded, recorded
+    assert f"-c {work}" in recorded, recorded
+    assert "kill-server" in recorded, recorded
+    first = next(line.split()[1] for line in recorded.splitlines() if line.startswith("first "))
+    second = next(line.split()[1] for line in recorded.splitlines() if line.startswith("second "))
+    assert first != second
+    restored = (ended / f"{first}.txt").read_text()
+    assert "session=sid-123" in restored
+    assert "resume=" not in restored
+    assert not (ended / f"{first}.claim").exists()
+    assert (ended / f"{second}.txt").read_text() == "status=9\n"
+    assert (tmp_path / "rc").read_text().strip() == "rc=9"
+
+
+def test_resume_flag_without_a_session_id_keeps_claudes_exit_status(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    _stub_path(tmp_path)
+    tm = tmp_path / "bin" / "tmux"
+    tm.write_text(
+        "#!/bin/sh\n"
+        '[ "$3" = has-session ] && exit 1\n'
+        'for a; do case "$a" in cc-*) n="$a";; esac; done\n'
+        f'printf "resume=1\\nstatus=7\\n" > {ended}/$n.txt\n'
+        "exit 0\n"
+    )
+    tm.chmod(0o755)
+    script_file = tmp_path / "rc.sh"
+    script_file.write_text(f'source "{FN}"\nclaude; echo "rc=$?" > {tmp_path}/rc\n')
+    env = {
+        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "ORION_CC_ENDED_DIR": str(ended),
+    }
+    subprocess.run(
+        ["script", "-qec", f"bash {script_file}", "/dev/null"],
+        env=env, cwd=tmp_path, capture_output=True, text=True, timeout=20,
+    )
+    assert (tmp_path / "rc").read_text().strip() == "rc=7"
+
+
+def _run_reopen(tmp_path: Path, *, attached: str, write_resume: bool):
+    """One fake cc-* server. Attach either writes resume=1 or exits 6."""
+    ended = tmp_path / "ended"
+    work = tmp_path / "work"
+    ended.mkdir()
+    work.mkdir()
+    log = tmp_path / "log"
+    log.write_text("")
+    short = Path(tempfile.mkdtemp(prefix="occr-"))
+    name = "cc-reopen-1"
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock_dir = short / f"tmux-{os.getuid()}"
+        sock_dir.mkdir(parents=True)
+        sock.bind(str(sock_dir / name))
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "tmux").write_text(
+            "#!/bin/sh\n"
+            'echo "tmux $*" >> "$LOG"\n'
+            'name=""; prev=""\n'
+            'for a in "$@"; do\n'
+            '  if [ "$prev" = "-L" ]; then name="$a"; fi\n'
+            '  prev="$a"\n'
+            "done\n"
+            'case " $* " in\n'
+            '  *" display-message "*)\n'
+            '    printf "%s\\t%s\\t%s\\n" "0" "$PANE_ATT" "$ORION_CC_SAVED"\n'
+            "    exit 0 ;;\n"
+            '  *" attach "*)\n'
+            '    if [ "$WRITE_RESUME" = 1 ]; then\n'
+            '      printf "resume=1\\nsession=sid-reopen\\ncwd=%s\\nstatus=3\\n" '
+            '"$ORION_CC_SAVED" > "$ORION_CC_ENDED_DIR/$name.txt"\n'
+            "      exit 0\n"
+            "    fi\n"
+            "    exit 6 ;;\n"
+            "esac\n"
+            "exit 0\n"
+        )
+        (bin_dir / "claude").write_text(
+            "#!/bin/sh\n"
+            'printf "claude %s pwd=%s\\n" "$*" "$(pwd)" >> "$LOG"\n'
+            "exit 4\n"
+        )
+        (bin_dir / "python3").write_text("#!/bin/sh\nexit 1\n")
+        for tool in ("tmux", "claude", "python3"):
+            (bin_dir / tool).chmod(0o755)
+        env = {
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "LOG": str(log),
+            "ORION_CC_ENDED_DIR": str(ended),
+            "ORION_CC_SAVED": str(work),
+            "TMUX_TMPDIR": str(short),
+            "PANE_ATT": attached,
+            "WRITE_RESUME": "1" if write_resume else "0",
+        }
+        proc = subprocess.run(
+            ["bash", "-c", f'source "{FN}"; claude-reopen; echo "rc=$?"'],
+            input="1\n",
+            capture_output=True,
+            text=True,
+            env=env,
+            timeout=20,
+        )
+        return proc, log.read_text(), ended
+    finally:
+        sock.close()
+        shutil.rmtree(short, ignore_errors=True)
+
+
+@pytest.mark.parametrize("attached", ["0", "1"])
+def test_reopen_attach_consumes_resume_flag(tmp_path, attached):
+    proc, recorded, ended = _run_reopen(tmp_path, attached=attached, write_resume=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "rc=4" in proc.stdout, (proc.stdout, proc.stderr, recorded)
+    assert "claude --resume sid-reopen" in recorded, recorded
+    assert f"pwd={tmp_path / 'work'}" in recorded, recorded
+    assert "kill-server" in recorded, recorded
+    restored = (ended / "cc-reopen-1.txt").read_text()
+    assert "session=sid-reopen" in restored
+    assert "resume=" not in restored
+    assert not (ended / "cc-reopen-1.claim").exists()
+    assert list(ended.glob("cc-reopen-1.txt.claim.*")) == []
+
+
+def test_reopen_attach_without_resume_keeps_attach_status(tmp_path):
+    proc, recorded, _ended = _run_reopen(tmp_path, attached="0", write_resume=False)
+    assert "rc=6" in proc.stdout, (proc.stdout, proc.stderr, recorded)
+    assert "claude --resume" not in recorded, recorded
+    assert " attach" in recorded
+
+
+def test_overlapping_resume_claim_starts_claude_once(tmp_path):
+    ended = tmp_path / "ended"
+    work = tmp_path / "work"
+    ended.mkdir()
+    work.mkdir()
+    name = "cc-race"
+    (ended / f"{name}.txt").write_text(
+        f"resume=1\nsession=sid-race\ncwd={work}\nstatus=0\n",
+        encoding="utf-8",
+    )
+    log = tmp_path / "log"
+    log.write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    # Hold both readers inside sed so each has seen resume=1 before either mv.
+    (bin_dir / "sed").write_text('#!/bin/bash\nsleep 0.2\nexec /usr/bin/sed "$@"\n')
+    (bin_dir / "tmux").write_text('#!/bin/sh\necho "tmux $*" >> "$LOG"\nexit 0\n')
+    (bin_dir / "claude").write_text('#!/bin/sh\nprintf "claude %s\\n" "$*" >> "$LOG"\nexit 0\n')
+    for tool in ("sed", "tmux", "claude"):
+        (bin_dir / tool).chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "LOG": str(log),
+        "ORION_CC_ENDED_DIR": str(ended),
+        "CLAUDE_NO_TMUX": "1",
+    }
+    procs = []
+    for i in (1, 2):
+        rc_path = tmp_path / f"rc-{i}"
+        runner = tmp_path / f"run-{i}.sh"
+        runner.write_text(
+            f'source "{FN}"\n__orion_cc_consume_resume {name}\necho $? > "{rc_path}"\n'
+        )
+        procs.append(subprocess.Popen(
+            ["bash", str(runner)],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        ))
+    for proc in procs:
+        _out, err = proc.communicate(timeout=20)
+        assert proc.returncode == 0, err
+    recorded = log.read_text()
+    assert recorded.count("claude --resume sid-race") == 1, recorded
+    assert recorded.count("kill-server") == 1, recorded
+    codes = sorted((tmp_path / f"rc-{i}").read_text().strip() for i in (1, 2))
+    assert codes == ["0", "1"], (codes, recorded)
+    restored = (ended / f"{name}.txt").read_text()
+    assert "session=sid-race" in restored
+    assert "resume=" not in restored
+    assert not (ended / f"{name}.claim").exists()
+    assert list(ended.glob(f"{name}.txt.claim.*")) == []
+
+
+def test_failed_consume_resume_leaves_the_ended_row(tmp_path):
+    ended = tmp_path / "ended"
+    work = tmp_path / "work"
+    ended.mkdir()
+    work.mkdir()
+    name = "cc-fail"
+    (ended / f"{name}.txt").write_text(
+        f"resume=1\nsession=sid-keep\ncwd={work}\nstatus=2\n",
+        encoding="utf-8",
+    )
+    (ended / f"{name}.resume").write_text("resume=1\n", encoding="utf-8")
+    log = tmp_path / "log"
+    log.write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "tmux").write_text('#!/bin/sh\necho "tmux $*" >> "$LOG"\nexit 0\n')
+    (bin_dir / "claude").write_text('#!/bin/sh\nprintf "claude %s\\n" "$*" >> "$LOG"\nexit 1\n')
+    for tool in ("tmux", "claude"):
+        (bin_dir / tool).chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "LOG": str(log),
+        "ORION_CC_ENDED_DIR": str(ended),
+        "CLAUDE_NO_TMUX": "1",
+    }
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{FN}"; __orion_cc_consume_resume {name}; echo "rc=$?"'],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "rc=1" in proc.stdout
+    assert "claude --resume sid-keep" in log.read_text()
+    restored = (ended / f"{name}.txt").read_text()
+    assert "session=sid-keep" in restored
+    assert "status=2" in restored
+    assert "resume=" not in restored
+    assert not (ended / f"{name}.resume").exists()
+    assert not (ended / f"{name}.claim").exists()
+
+
+def test_resume_file_without_txt_flag_still_resumes(tmp_path):
+    ended = tmp_path / "ended"
+    work = tmp_path / "work"
+    ended.mkdir()
+    work.mkdir()
+    name = "cc-flag"
+    (ended / f"{name}.txt").write_text(
+        f"session=sid-flag\ncwd={work}\nstatus=0\n",
+        encoding="utf-8",
+    )
+    (ended / f"{name}.resume").write_text("resume=1\n", encoding="utf-8")
+    log = tmp_path / "log"
+    log.write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "tmux").write_text("#!/bin/sh\nexit 0\n")
+    (bin_dir / "claude").write_text('#!/bin/sh\nprintf "claude %s\\n" "$*" >> "$LOG"\nexit 0\n')
+    for tool in ("tmux", "claude"):
+        (bin_dir / tool).chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "LOG": str(log),
+        "ORION_CC_ENDED_DIR": str(ended),
+        "CLAUDE_NO_TMUX": "1",
+    }
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{FN}"; __orion_cc_consume_resume {name}; echo "rc=$?"'],
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert "rc=0" in proc.stdout, proc.stderr
+    assert "claude --resume sid-flag" in log.read_text()
+    assert "session=sid-flag" in (ended / f"{name}.txt").read_text()
+    assert "resume=" not in (ended / f"{name}.txt").read_text()
+    assert not (ended / f"{name}.resume").exists()
+
+
+def test_failed_menu_resume_keeps_the_closed_row(tmp_path):
+    ended = tmp_path / "ended"
+    work = tmp_path / "work"
+    ended.mkdir()
+    work.mkdir()
+    name = "cc-closed-1"
+    (ended / f"{name}.txt").write_text(
+        f"resume=1\nsession=sid-keep\ncwd={work}\nstatus=0\n",
+        encoding="utf-8",
+    )
+    (ended / f"{name}.resume").write_text("resume=1\n", encoding="utf-8")
+    log = tmp_path / "log"
+    log.write_text("")
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (bin_dir / "tmux").write_text('#!/bin/sh\necho "tmux $*" >> "$LOG"\nexit 0\n')
+    (bin_dir / "claude").write_text('#!/bin/sh\nprintf "claude %s pwd=%s\\n" "$*" "$(pwd)" >> "$LOG"\nexit 1\n')
+    (bin_dir / "python3").write_text("#!/bin/sh\nexit 1\n")
+    for tool in ("tmux", "claude", "python3"):
+        (bin_dir / tool).chmod(0o755)
+    env = {
+        "PATH": f"{bin_dir}:/usr/bin:/bin",
+        "HOME": str(tmp_path),
+        "LOG": str(log),
+        "ORION_CC_ENDED_DIR": str(ended),
+        "CLAUDE_NO_TMUX": "1",
+    }
+    proc = subprocess.run(
+        ["bash", "-c", f'source "{FN}"; claude-reopen; echo "rc=$?"'],
+        input="1\n",
+        capture_output=True, text=True, env=env, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "rc=1" in proc.stdout, proc.stdout
+    recorded = log.read_text()
+    assert "claude --resume sid-keep" in recorded, recorded
+    assert f"pwd={work}" in recorded
+    restored = (ended / f"{name}.txt").read_text()
+    assert "session=sid-keep" in restored
+    assert "resume=" not in restored
+    assert not (ended / f"{name}.resume").exists()
+
+
+def test_closed_list_clears_resume_flag_and_a_live_socket_keeps_it(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-stale.txt").write_text("session=sid-stale\ncwd=/work/sky\nstatus=0\n", encoding="utf-8")
+    (ended / "cc-stale.resume").write_text("resume=1\n", encoding="utf-8")
+    (ended / "cc-live.txt").write_text("resume=1\nsession=sid-live\ncwd=/work/live\n", encoding="utf-8")
+    (ended / "cc-live.resume").write_text("resume=1\n", encoding="utf-8")
+    short = Path(tempfile.mkdtemp(prefix="occl-"))
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock_dir = short / f"tmux-{os.getuid()}"
+        sock_dir.mkdir(parents=True)
+        sock.bind(str(sock_dir / "cc-live"))
+        bin_dir = tmp_path / "bin"
+        bin_dir.mkdir()
+        (bin_dir / "tmux").write_text("#!/bin/sh\nprintf '0\\t0\\t/work/live\\n'\nexit 0\n")
+        (bin_dir / "tmux").chmod(0o755)
+        env = {
+            "PATH": f"{bin_dir}:/usr/bin:/bin",
+            "HOME": str(tmp_path),
+            "ORION_CC_ENDED_DIR": str(ended),
+            "TMUX_TMPDIR": str(short),
+        }
+        proc = subprocess.run(
+            ["bash", "-c", f'source "{FN}"; __orion_cc_list'],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+    finally:
+        sock.close()
+        shutil.rmtree(short, ignore_errors=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "cc-stale\tclosed\t/work/sky\tsid-stale" in proc.stdout
+    assert "cc-live\twaiting\t/work/live\tsid-live" in proc.stdout
+    assert not (ended / "cc-stale.resume").exists()
+    assert (ended / "cc-live.resume").read_text() == "resume=1\n"
+
+
+def test_missing_brief_helper_warns_once(tmp_path):
+    proc = subprocess.run(
+        ["bash", "-c",
+         f'source "{FN}"\n'
+         '__orion_cc_repo=/no/such/orion-checkout\n'
+         '__orion_cc_print_choice 1 cc-a ended /work sid-1\n'
+         '__orion_cc_print_choice 2 cc-b ended /work sid-2\n'
+         'echo --- >&2\n'
+         'unset __orion_cc_brief_warned\n'
+         '__orion_cc_print_choice 3 cc-c ended /work sid-3\n'],
+        capture_output=True, text=True, env={"PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}, timeout=20,
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "ended  cc-a" in proc.stdout
+    message = "claude-tmux: session brief helper missing (re-run scripts/install_claude_tmux.sh)"
+    assert proc.stderr.splitlines() == [message, "---", message]
 
 
 def test_installer_keeps_a_symlinked_bashrc_a_symlink(tmp_path):

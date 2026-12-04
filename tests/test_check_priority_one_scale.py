@@ -96,6 +96,25 @@ def test_bids_on_non_exception_fails(tmp_path: Path) -> None:
     assert any("example.work" in err and "BIDS_EXCEPTION_LIST" in err for err in errors)
 
 
+def test_rule7_flags_hand_copied_priority_tuple(tmp_path: Path) -> None:
+    """Orion r1 Q9 on PR #4415: the multi-word literal scan must have a failing fixture."""
+    planted = tmp_path / "plant.py"
+    planted.write_text('HAND = ("background", "system", "starved")\n', encoding="utf-8")
+    errors = gate._scan_file(planted, tmp_path)
+    assert len(errors) == 1
+    assert "priority words" in errors[0]
+    assert "background" in errors[0] and "system" in errors[0]
+
+
+def test_rule7_skips_typing_literal(tmp_path: Path) -> None:
+    planted = tmp_path / "schema.py"
+    planted.write_text(
+        'from typing import Literal\nPriority = Literal["background", "system", "urgent"]\n',
+        encoding="utf-8",
+    )
+    assert gate._scan_file(planted, tmp_path) == []
+
+
 def test_orphan_allowlist_entry_fails(tmp_path: Path) -> None:
     families = _families(tmp_path, """
         version: 1

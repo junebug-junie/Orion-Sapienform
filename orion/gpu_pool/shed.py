@@ -39,7 +39,7 @@ from datetime import datetime
 from typing import Any
 
 from orion.gpu_pool.value_order import is_operator_class
-from orion.physiology.scale import SHEDDABLE
+from orion.physiology.scale import NEVER_SHED, SHEDDABLE
 
 
 @dataclass(frozen=True)
@@ -75,12 +75,18 @@ REFLEX_REASONS: frozenset[str] = frozenset({"cabinet_hot", "cabinet_unknown", "c
 
 
 def _validate(reasons: dict[str, ShedReasonSpec]) -> None:
+    overlap = NEVER_SHED.intersection(SHEDDABLE)
+    if overlap:
+        raise ValueError(f"NEVER_SHED and SHEDDABLE must be disjoint, overlap={sorted(overlap)}")
     for key, spec in reasons.items():
         if key != spec.name:
             raise ValueError(f"shed reason key {key!r} != spec name {spec.name!r}")
         bad = [p for p in spec.blocks if p not in SHEDDABLE]
         if bad or not spec.blocks:
             raise ValueError(f"shed reason {key!r} may only block {SHEDDABLE}, got {spec.blocks}")
+        never = [p for p in spec.blocks if p in NEVER_SHED]
+        if never:
+            raise ValueError(f"shed reason {key!r} must not block NEVER_SHED priorities {never}")
 
 
 _validate(SHED_REASONS)

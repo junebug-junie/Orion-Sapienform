@@ -146,6 +146,21 @@ def test_host_reach_passes_ordinary_organs(inspect: dict) -> None:
     assert host_reach(inspect, "/mnt/docker") is None
 
 
+def test_host_reach_ignores_linux_immutable_alone() -> None:
+    """Append-only capability does not reach the host (safe-sandbox round 3 carve-out)."""
+    assert host_reach({"HostConfig": {"CapAdd": ["LINUX_IMMUTABLE"]}}, "/mnt/docker") is None
+    assert host_reach({"HostConfig": {"CapAdd": ["CAP_LINUX_IMMUTABLE"]}}, "/mnt/docker") is None
+
+
+def test_host_reach_still_flags_dangerous_caps_beside_immutable() -> None:
+    assert host_reach(
+        {"HostConfig": {"CapAdd": ["LINUX_IMMUTABLE", "SYS_ADMIN"]}}, "/mnt/docker"
+    ) == "cap_add:SYS_ADMIN"
+    assert host_reach(
+        {"HostConfig": {"CapAdd": ["CAP_LINUX_IMMUTABLE", "CAP_NET_ADMIN"]}}, "/mnt/docker"
+    ) == "cap_add:CAP_NET_ADMIN"
+
+
 def test_default_docker_root_keeps_named_volumes_ordinary() -> None:
     vol = {"Mounts": [{"Type": "volume", "Source": "/var/lib/docker/volumes/x/_data", "Destination": "/d", "RW": True}]}
     assert host_reach(vol) is None

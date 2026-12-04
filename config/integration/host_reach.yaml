@@ -21,8 +21,8 @@
 # unreviewed_ceiling.count is how many entries may stay unreviewed. It only goes down.
 
 unreviewed_ceiling:
-  count: 67
-  why: "Seeded at the unreviewed count so the list cannot grow. Deciding an entry, or deleting one after a fix, lowers it."
+  count: 64
+  why: "Lowered by A1 (PR #4411): deleted the governor's three now-stale unreviewed entries (socket, writable ~/.fcc, claude_with_socket). Deciding an entry, or deleting one after a fix, lowers it."
 
 superuser_dsn_ceiling:
   # git ls-files '*.env_example' | xargs grep -l 'postgresql://postgres:'  -> 24 on 2026-12-03
@@ -33,9 +33,13 @@ superuser_dsn_ceiling:
   decided_by: Juniper
   decided_on: "2026-12-03"
 
+# Governor lost its socket in A1, so its claude_with_socket entry is gone (turns still spawn
+# claude in the governor, but not next to a runtime socket).
 claude_with_socket:
-  services/orion-hub/docker-compose.yml:hub-app: {status: decided, why: "Hub agent-claude mode spawns claude next to the real socket (services/orion-hub/scripts/fcc_claude_bridge.py). The one exception until swing C moves agent turns to the governor; C deletes this entry.", ref: "#4360", decided_by: Juniper, decided_on: "2026-12-03"}
-  services/orion-harness-governor/docker-compose.yml:harness-governor: {status: unreviewed, why: "Every governor turn spawns claude (orion/harness/fcc_motor.py, fcc_warm_pool.py) while the governor still mounts the real socket. Patch A1 (branch feat/docker-door-wall) removes the socket; A1 must delete this entry."}
+  # Agent-claude mode and fcc_claude_bridge.py are gone in A1, but the Hub still imports
+  # orion/harness/fcc_motor.py (which starts claude) while holding the socket. Keep this
+  # exception until that import path is severed; then delete the entry.
+  services/orion-hub/docker-compose.yml:hub-app: {status: decided, why: "Hub holds the socket for operator features and still imports harness code that starts claude (fcc_motor). Agent-claude mode itself is removed in A1; this entry stays until the import path is gone.", ref: "#4411", decided_by: Juniper, decided_on: "2026-12-04"}
 
 services:
   services/orion-analytics/docker-compose.yml:analytics-dbt:
@@ -72,15 +76,16 @@ services:
   services/orion-gpu-lane-controller/docker-compose.yml:gpu-lane-controller:
     socket:/var/run/docker.sock: {status: unreviewed, why: "Starts and stops the GPU lane containers. Spec non-goal: it keeps the socket; listed so D3 can show it."}
   services/orion-harness-governor/docker-compose.yml:harness-governor:
-    socket:/var/run/docker.sock: {status: unreviewed, why: "Goes away with patch A1 (branch feat/docker-door-wall, built in parallel): the governor talks to the Docker door only. A1 must delete this entry."}
-    writable:/home/operator/.fcc: {status: unreviewed, why: "~/.fcc writable; the model proxy orion-fcc reads it at start, so Orion could rewrite its .env. Patch A1 makes it :ro."}
+    # Socket and writable ~/.fcc deleted by A1. Remaining: read-only dig record mount.
+    data:/mnt/storage-warm/orion-record: {status: decided, why: "A1 mounts the Docker-door record read-only so Orion can dig record. Read-only; the door alone writes it and seals it append-only.", ref: "#4411", decided_by: Juniper, decided_on: "2026-12-04"}
   services/orion-hub/docker-compose.yml:hub-retro-gateway:
     network_host: {status: unreviewed, why: "Hub's retro gateway runs on the host network with the Hub."}
     mount:/dev/null: {status: unreviewed, why: "A file masked with /dev/null (a compose default for an unset token file). Harmless, but the door counts any /dev bind; set the variable to a real file to clear it."}
   services/orion-hub/docker-compose.yml:hub-app:
     network_host: {status: decided, why: "The Hub stays on the host network (Juniper; recorded in the PR #4169 thread and the safe-sandbox spec). Spec non-goal: removing it.", ref: "#4360", decided_by: Juniper, decided_on: "2026-12-03"}
-    socket:/var/run/docker.sock: {status: decided, why: "The Hub keeps the socket for the logs panel and the rebuild button (Juniper, 2026-08-14; spec non-goal). Swing C removes the claude spawn next to it, not the socket.", ref: "#4360", decided_by: Juniper, decided_on: "2026-12-03"}
+    socket:/var/run/docker.sock: {status: decided, why: "The Hub keeps the socket for the logs panel and the rebuild button (Juniper, 2026-08-14; spec non-goal). A1 removed the Hub's claude spawn; the socket stays for operator features.", ref: "#4360", decided_by: Juniper, decided_on: "2026-12-03"}
     mount:/dev/null: {status: unreviewed, why: "A file masked with /dev/null (a compose default for an unset variable). Harmless, but the door counts any /dev bind; set the variable to a real file to clear it."}
+    data:/mnt/orion-fcc: {status: decided, why: "A1 made the Hub's sandbox mount read-only; the Hub no longer runs git there. Read-only view of Orion's FCC sandbox for operator UI.", ref: "#4411", decided_by: Juniper, decided_on: "2026-12-04"}
     writable:/mnt/scripts/Orion-Sapienform/services/orion-hub/templates: {status: unreviewed, why: "Hot-reload bind for templates. Probably safe as :ro (the Hub does not write templates); not changed here because the Hub has the socket and host network anyway. Check and fix with a :ro."}
     writable:/mnt/scripts/Orion-Sapienform/services/orion-hub/static: {status: unreviewed, why: "Hot-reload bind for static assets. Same as templates: check the Hub writes nothing there, then :ro."}
     data:/mnt/storage-lukewarm/orion/reverie-visual: {status: unreviewed, why: "Read-only bind of reverie images. A memory folder, so the registry names it."}

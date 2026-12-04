@@ -46,8 +46,11 @@ The governor has no Docker socket. Its container env sets `DOCKER_HOST=tcp://ori
 so every docker call from Orion's turns goes through the door. There is no canary window and no
 fallback to the socket.
 
-- **Own network.** The door is on `orion-door-net` only, with the governor (issue #3980). This
-  compose file creates the network; the governor joins it as external. So the door deploys first.
+- **Dual-home network.** The door joins `orion-door-net` with the governor for Docker API traffic
+  (issue #3980) and stays on `app-net` for the bus (A2 steps, A4 notices, D3 census). This compose
+  file creates `orion-door-net`; the governor joins it as external. So the door deploys first.
+  `host_reach` ignores `LINUX_IMMUTABLE`, so the door is registered for its socket, not for sealing
+  the record.
 - **No exec into sql-db.** `DOCKER_DOOR_NO_EXEC=orion-athena-sql-db` refuses every exec (create and
   start) and every copy-out into that container, with reason `no_exec`. sql-db trusts local
   logins, so an exec there was the Postgres superuser with no password. dig reads Postgres over TCP

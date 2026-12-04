@@ -58,6 +58,11 @@ RUN_ALLOWED = ("/run/orion-audio", "/run/orion-sensors")
 DEFAULT_DOCKER_ROOT = "/var/lib/docker"
 NAMESPACE_KEYS = ("NetworkMode", "PidMode", "IpcMode")
 RUNTIME_SOCKET_NAMES = frozenset({"docker.sock", "containerd.sock"})
+# Capabilities that do not lead back to the host. The door holds LINUX_IMMUTABLE only to set
+# the kernel append-only flag on the record (safe-sandbox spec, Orion review round 3). Filter
+# these out before building a cap_add: reason so the wall is not listed as host-reaching for
+# sealing its own files. Compare without a CAP_ prefix (compose and inspect disagree on it).
+NON_HOST_CAPS = frozenset({"LINUX_IMMUTABLE"})
 REFUSE_CHANGE = "Orion's Docker door: changing containers is off (Juniper, 2026-11-24)."
 REFUSE_HOST = "Orion's Docker door: exec into a container that leads back to the host is off."
 REFUSE_COPY = "Orion's Docker door: copying files out of a container that leads back to the host is off."
@@ -160,8 +165,12 @@ def host_reach(inspect: dict[str, Any], docker_root: str = DEFAULT_DOCKER_ROOT) 
                        ("UTSMode", "uts_host"), ("CgroupnsMode", "cgroupns_host")):
         if str(host.get(key) or "") == "host":
             return label
-    if host.get("CapAdd"):
-        return "cap_add:" + ",".join(str(c) for c in host["CapAdd"])
+    reaching_caps = [
+        str(c) for c in (host.get("CapAdd") or [])
+        if str(c).upper().removeprefix("CAP_") not in NON_HOST_CAPS
+    ]
+    if reaching_caps:
+        return "cap_add:" + ",".join(reaching_caps)
     if host.get("Devices"):
         return "devices"
     if host.get("DeviceCgroupRules"):

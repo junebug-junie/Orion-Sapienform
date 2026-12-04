@@ -2,7 +2,7 @@
 
 - DOCKER_DOOR_NO_EXEC: no exec (create or run) and no copy-out into a named container.
 - The record's day files get the kernel append-only flag.
-- The door sits on its own network with the governor only, and holds CAP_LINUX_IMMUTABLE.
+- The door is dual-homed (app-net + orion-door-net) and holds CAP_LINUX_IMMUTABLE.
 """
 from __future__ import annotations
 
@@ -187,10 +187,12 @@ def _compose() -> dict:
     return yaml.safe_load((SERVICE / "docker-compose.yml").read_text())
 
 
-def test_door_is_on_its_own_network_only() -> None:
+def test_door_is_dual_homed_for_bus_and_governor() -> None:
+    # Spec round 3: door stays on app-net (bus) and joins orion-door-net (governor Docker API).
     compose = _compose()
     svc = compose["services"]["docker-door"]
-    assert svc["networks"] == ["orion-door-net"], "the door leaves app-net (issue #3980)"
+    assert set(svc["networks"]) == {"app-net", "orion-door-net"}
+    assert compose["networks"]["app-net"].get("external") is True
     net = compose["networks"]["orion-door-net"]
     assert net.get("external") in (None, False) and net["name"] == "orion-door-net"
 

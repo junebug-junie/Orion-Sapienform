@@ -52,14 +52,14 @@ class ShedReasonSpec:
 
 SHED_REASONS: dict[str, ShedReasonSpec] = {
     "cabinet_hot": ShedReasonSpec(
-        "cabinet_hot", 0, ("background", "system", "starved"),
+        "cabinet_hot", 0, SHEDDABLE,
         "orion-hardware-watch reflex (v2): the cabinet is at/above 34 C, or unreadable while the AC reads low"),
     "cabinet_unknown": ShedReasonSpec(
         "cabinet_unknown", 0, ("background",),
         "orion-hardware-watch reflex (v2): no cabinet reading past the grace window (counts as elevated)"),
     # v1 rollback path only (HARDWARE_WATCH_HEAT_CONTROLLER=v1); delete after v2 runs clean a week.
     "cooling_incident": ShedReasonSpec(
-        "cooling_incident", 0, ("background", "system", "starved"),
+        "cooling_incident", 0, SHEDDABLE,
         "orion-hardware-watch (v1 rollback): the cabinet AC incident is open and the cabinet is warming"),
     # Background only, never system: system work is Orion's own cognition/execution; shedding it on a
     # routine warm afternoon is the self-DOS failure mode (design, "Background only, not system").

@@ -110,11 +110,11 @@ from typing import Collection, Iterable, Mapping, Union
 
 from orion.gpu_pool.config import PoolConfig, RoleSpec
 from orion.gpu_pool.value_order import VALUE_PRIORITY, ValueOrderConfig, is_operator_class, sequence
+from orion.physiology.scale import SHEDDABLE as PREEMPTIBLE
 from orion.schemas.gpu_pool import URGENT_PREEMPT as PREEMPT
 
 ACTIVE = ("granted", "recalling")
 URGENT = "urgent"
-PREEMPTIBLE = ("background", "system", "starved")
 # H5 recall reason: a hold recalled from a seat that drains only for background owner demand.
 BACKGROUND_DRAIN = "draining_background"
 # H5 abort reason: that long grace cut back because the seat now drains for something else.

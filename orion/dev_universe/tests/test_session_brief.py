@@ -128,6 +128,20 @@ def test_list_clips_primary_and_second_line_prompt_plus_open_prs():
     )
     assert same is None
 
+    # Line-1 label is the rename: still show the shared first/last prompt on line 2.
+    _, renamed_same_prompts = brief.format_list_entry(
+        state="ended", tmux="cc-main-6882", folder="/work/sky",
+        rename="Sky map", title="build the sky", last_prompt="build the sky", open_pr_count=0,
+    )
+    assert renamed_same_prompts == "build the sky"
+
+    # Last prompt equals the rename: do not repeat it on line 2.
+    _, renamed_equals_last = brief.format_list_entry(
+        state="ended", tmux="cc-main-6882", folder="/work/sky",
+        rename="ship the tests", title="build the sky", last_prompt="ship the tests", open_pr_count=0,
+    )
+    assert renamed_equals_last is None
+
 
 def test_open_pr_numbers_are_open_state_only():
     session = _session(prs=[7, 8, 9, 11])

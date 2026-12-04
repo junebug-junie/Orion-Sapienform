@@ -207,8 +207,8 @@ def format_list_entry(
     left = "  ".join(part for part in (_norm(state), primary) if part)
     line1 = f"{left}  ({paren})" if paren else left
     parts: list[str] = []
-    reference = title_n or rename_n
-    if last_n and last_n != reference:
+    # Compare to the label on line 1 (rename wins), not only the first prompt.
+    if last_n and last_n != primary_raw:
         parts.append(clip(last_n, LIST_CLIP))
     if isinstance(open_pr_count, int) and not isinstance(open_pr_count, bool) and open_pr_count > 0:
         parts.append(f"open PRs: {open_pr_count}")

@@ -267,11 +267,20 @@ def list_runs(
         raise TopicFoundryClientError(f"topic_foundry_list_runs_failed: {exc}") from exc
     except ValueError as exc:
         raise TopicFoundryClientError(f"topic_foundry_list_runs_invalid_json: {exc}") from exc
+    # Wrapped ``RunListPage`` (any status/stage/model_name filter forces this
+    # branch server-side) uses ``items``. Unwrapped ``RunListResponse`` uses
+    # ``runs``. Reading the wrong key returns [] and looks like an idle host
+    # (Orion review PR #4420 round 2) -- fail closed on unrecognized shapes.
     if isinstance(payload, dict):
-        rows = payload.get("runs")
-        if isinstance(rows, list):
-            return [r for r in rows if isinstance(r, dict)]
-        return []
+        if "items" in payload:
+            rows = payload["items"]
+        elif "runs" in payload:
+            rows = payload["runs"]
+        else:
+            raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
+        if not isinstance(rows, list):
+            raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
+        return [r for r in rows if isinstance(r, dict)]
     if isinstance(payload, list):
         return [r for r in payload if isinstance(r, dict)]
     raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")

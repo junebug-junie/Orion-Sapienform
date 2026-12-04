@@ -106,6 +106,7 @@ def test_list_datasets_malformed_response_raises(monkeypatch: pytest.MonkeyPatch
 
 
 def test_list_active_runs_merges_queued_and_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Uses the live wrapped shape (``items``), not the client's assumption."""
     from scripts import topic_foundry_client as tfc
 
     calls: list[dict] = []
@@ -113,11 +114,20 @@ def test_list_active_runs_merges_queued_and_running(monkeypatch: pytest.MonkeyPa
     def fake_get(url, params=None, timeout=None):
         calls.append(dict(params or {}))
         status = (params or {}).get("status")
+        # Captured live 2026-12-04: GET /runs?format=wrapped&status=... returns RunListPage.
         if status == "queued":
-            return _FakeResponse(200, {"runs": [{"run_id": "q1", "status": "queued"}]})
+            return _FakeResponse(
+                200, {"items": [{"run_id": "q1", "status": "queued"}], "limit": 50, "offset": 0, "total": 1}
+            )
         if status == "running":
             return _FakeResponse(
-                200, {"runs": [{"run_id": "r1", "status": "running", "stage": "training"}]}
+                200,
+                {
+                    "items": [{"run_id": "r1", "status": "running", "stage": "training"}],
+                    "limit": 50,
+                    "offset": 0,
+                    "total": 1,
+                },
             )
         raise AssertionError(f"unexpected status={status}")
 
@@ -125,6 +135,33 @@ def test_list_active_runs_merges_queued_and_running(monkeypatch: pytest.MonkeyPa
     rows = tfc.list_active_runs(FAKE_BASE_URL)
     assert [r["run_id"] for r in rows] == ["q1", "r1"]
     assert [c.get("status") for c in calls] == ["queued", "running"]
+
+
+def test_list_runs_malformed_response_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shape miss must not look like an idle host (Orion PR #4420 R2)."""
+    from scripts import topic_foundry_client as tfc
+
+    monkeypatch.setattr(
+        tfc.requests, "get", lambda *a, **k: _FakeResponse(200, {"not_items": []})
+    )
+    with pytest.raises(tfc.TopicFoundryClientError, match="unexpected_shape"):
+        tfc.list_runs(FAKE_BASE_URL, status="queued")
+
+
+def test_list_runs_wrong_key_does_not_look_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: reading ``runs`` on a wrapped ``items`` page returned []."""
+    from scripts import topic_foundry_client as tfc
+
+    monkeypatch.setattr(
+        tfc.requests,
+        "get",
+        lambda *a, **k: _FakeResponse(
+            200,
+            {"items": [{"run_id": "busy", "status": "queued"}], "limit": 5, "offset": 0, "total": 1},
+        ),
+    )
+    rows = tfc.list_runs(FAKE_BASE_URL, status="queued")
+    assert rows == [{"run_id": "busy", "status": "queued"}]
 
 
 def test_list_models_returns_items(monkeypatch: pytest.MonkeyPatch) -> None:

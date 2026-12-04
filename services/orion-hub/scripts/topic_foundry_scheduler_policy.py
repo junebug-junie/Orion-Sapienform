@@ -42,10 +42,30 @@ RETRYABLE_TRIGGER_REASONS = frozenset(
 # just queued a train), do not wait a full 86400s. Catch up once Orion is
 # done so AI Town still gets a same-day train without relying on Hub recreates.
 AITOWN_CATCHUP_DELAY_SEC = 900.0
+# Bound catch-up so a pinned running/missing-stage run cannot force a full
+# scheduler tick every 15 minutes forever (~96/day). After this many deferred
+# catch-ups, fall back to the normal interval (run_recovery should have
+# reaped; if not, AI Town waits for the next daily tick).
+AITOWN_CATCHUP_MAX_ATTEMPTS = 8
+
+# Skip reasons that should get the short catch-up wait instead of 86400s.
+AITOWN_CATCHUP_REASONS = frozenset(
+    {
+        "vector_host_busy",
+        "orion_train_active",
+        "active_runs_census_unavailable",
+        "orion_train_retryable_failure",
+        "orion_train_status_missing",
+        "orion_train_status_unknown",
+        "orion_train_summary_missing",
+    }
+)
 
 # Statuses that mean work is still open on topic-foundry. Enrichment also
 # sets status=running, so stage must be checked too (see run_holds_vector_host).
+# Match RunListItem.status Literal: queued/running/complete/failed.
 ACTIVE_TRAIN_STATUSES = frozenset({"queued", "running"})
+TERMINAL_TRAIN_STATUSES = frozenset({"complete", "failed"})
 
 # Stages that mean the run is still in (or about to enter) the embed/UMAP/
 # HDBSCAN path. Enrichment writes status=running/stage=enriching with no
@@ -60,7 +80,9 @@ def next_wait_seconds(
     attempt: int = 0,
     startup_delay_sec: float = STARTUP_TICK_DELAY_SEC,
     aitown_catchup_pending: bool = False,
+    aitown_catchup_attempt: int = 0,
     aitown_catchup_delay_sec: float = AITOWN_CATCHUP_DELAY_SEC,
+    aitown_catchup_max_attempts: int = AITOWN_CATCHUP_MAX_ATTEMPTS,
 ) -> float:
     """Seconds to wait before the next tick.
 
@@ -72,6 +94,8 @@ def next_wait_seconds(
     ``aitown_catchup_pending`` shortens a steady-state wait after we deferred
     AI Town because Orion (or another run) held the vector-host, so AI Town
     can still train the same UTC day without depending on Hub recreates.
+    After ``aitown_catchup_max_attempts`` deferred catch-ups, fall back to the
+    normal interval so a pinned run cannot force ~96 full ticks/day.
     """
     if startup_pending:
         delay = max(0.0, float(startup_delay_sec)) * (2 ** max(0, int(attempt)))
@@ -79,7 +103,7 @@ def next_wait_seconds(
         # that point the interval tick is the better deal.
         return min(delay, max(0.0, float(interval_sec)))
     interval = max(0.0, float(interval_sec))
-    if aitown_catchup_pending:
+    if aitown_catchup_pending and int(aitown_catchup_attempt) < int(aitown_catchup_max_attempts):
         return min(interval, max(0.0, float(aitown_catchup_delay_sec)))
     return interval
 
@@ -121,7 +145,7 @@ def run_holds_vector_host(run: Mapping[str, Any]) -> bool:
     if status in ACTIVE_TRAIN_STATUSES:
         return True
     # complete / failed / enriched / unknown non-active: not holding
-    if status in {"complete", "failed", "cancelled"}:
+    if status in TERMINAL_TRAIN_STATUSES:
         return False
     # Future fourth non-terminal status: fail closed.
     return True
@@ -168,6 +192,6 @@ def should_trigger_aitown_train(
         # Census should already have caught these; keep as belt-and-braces when
         # the just-queued Orion run has not yet appeared in list_runs.
         return False, "orion_train_active"
-    if status in {"complete", "failed", "cancelled"}:
+    if status in TERMINAL_TRAIN_STATUSES:
         return True, "ok"
     return False, "orion_train_status_unknown"

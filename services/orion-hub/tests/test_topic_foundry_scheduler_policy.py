@@ -24,6 +24,8 @@ for _p in (str(HUB_ROOT), str(HUB_ROOT / "scripts")):
 
 from topic_foundry_scheduler_policy import (  # noqa: E402
     AITOWN_CATCHUP_DELAY_SEC,
+    AITOWN_CATCHUP_MAX_ATTEMPTS,
+    AITOWN_CATCHUP_REASONS,
     RETRYABLE_TRIGGER_REASONS,
     STARTUP_TICK_DELAY_SEC,
     STARTUP_TICK_MAX_ATTEMPTS,
@@ -53,9 +55,20 @@ def test_aitown_catchup_shortens_steady_state_wait() -> None:
         startup_pending=False,
         interval_sec=PROD_INTERVAL,
         aitown_catchup_pending=True,
+        aitown_catchup_attempt=0,
     )
     assert wait == AITOWN_CATCHUP_DELAY_SEC
     assert wait < PROD_INTERVAL
+
+
+def test_aitown_catchup_falls_back_after_max_attempts() -> None:
+    wait = next_wait_seconds(
+        startup_pending=False,
+        interval_sec=PROD_INTERVAL,
+        aitown_catchup_pending=True,
+        aitown_catchup_attempt=AITOWN_CATCHUP_MAX_ATTEMPTS,
+    )
+    assert wait == PROD_INTERVAL
 
 
 def test_startup_retries_back_off_but_stay_well_inside_one_interval() -> None:
@@ -208,6 +221,11 @@ def test_aitown_train_belt_and_braces_on_just_queued_orion() -> None:
     assert reason == "orion_train_active"
 
 
+def test_census_unavailable_and_retryable_are_catchup_reasons() -> None:
+    assert "active_runs_census_unavailable" in AITOWN_CATCHUP_REASONS
+    assert "orion_train_retryable_failure" in AITOWN_CATCHUP_REASONS
+
+
 def test_main_loop_gates_aitown_train_through_live_census() -> None:
     source = (HUB_ROOT / "scripts" / "main.py").read_text()
     body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
@@ -215,6 +233,11 @@ def test_main_loop_gates_aitown_train_through_live_census() -> None:
     assert "_tf_list_active_runs" in body
     assert "active_runs=active_runs" in body
     assert "aitown_catchup_pending = True" in body
+    assert "aitown_catchup_attempt" in body
     policy = Path(HUB_ROOT / "scripts" / "topic_foundry_scheduler_policy.py").read_text()
     assert "vector_host_busy" in policy
     assert "active_runs_census_unavailable" in policy
+    assert 'elif "runs" in payload' in (
+        Path(HUB_ROOT / "scripts" / "topic_foundry_client.py").read_text()
+    )
+    assert '"items" in payload' in Path(HUB_ROOT / "scripts" / "topic_foundry_client.py").read_text()

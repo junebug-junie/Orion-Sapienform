@@ -1509,6 +1509,7 @@ async def startup_event():
             list_active_runs as _tf_list_active_runs,
         )
         from scripts.topic_foundry_scheduler_policy import (
+            AITOWN_CATCHUP_REASONS as _TF_AITOWN_CATCHUP_REASONS,
             next_wait_seconds as _tf_next_wait_seconds,
             should_retry_startup_tick as _tf_should_retry_startup_tick,
             should_trigger_aitown_train as _tf_should_trigger_aitown_train,
@@ -1558,10 +1559,11 @@ async def startup_event():
                 getattr(settings, "SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP", True)
             )
             startup_attempt = 0
-            # Set when AI Town train is deferred because the shared vector-host
-            # is busy; shortens the next wait so AI Town can still train the
-            # same UTC day without depending on Hub recreates (PR #4420).
+            # Set when AI Town train is deferred; shortens the next wait so AI
+            # Town can still train the same UTC day without depending on Hub
+            # recreates (PR #4420). Bounded by AITOWN_CATCHUP_MAX_ATTEMPTS.
             aitown_catchup_pending = False
+            aitown_catchup_attempt = 0
             if not startup_pending:
                 logger.info("substrate_topic_foundry_scheduler_startup_tick_disabled")
             else:
@@ -1591,6 +1593,7 @@ async def startup_event():
                         interval_sec=topic_foundry_interval_sec,
                         attempt=startup_attempt,
                         aitown_catchup_pending=aitown_catchup_pending,
+                        aitown_catchup_attempt=aitown_catchup_attempt,
                     )
                 )
                 # Consume the catch-up flag for this wait; re-set below if we
@@ -1717,11 +1720,11 @@ async def startup_event():
                         active_runs=active_runs,
                     )
                     if not aitown_train_ok:
-                        if aitown_train_skip_reason in {
-                            "vector_host_busy",
-                            "orion_train_active",
-                        }:
+                        if aitown_train_skip_reason in _TF_AITOWN_CATCHUP_REASONS:
                             aitown_catchup_pending = True
+                            aitown_catchup_attempt += 1
+                        else:
+                            aitown_catchup_attempt = 0
                         busy = [
                             {
                                 "run_id": r.get("run_id"),
@@ -1733,14 +1736,16 @@ async def startup_event():
                         logger.info(
                             "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=False "
                             "run_id=None status=None reason=%s orion_run_id=%s orion_status=%s "
-                            "active_runs=%s catchup_pending=%s",
+                            "active_runs=%s catchup_pending=%s catchup_attempt=%s",
                             aitown_train_skip_reason,
                             (trigger_summary or {}).get("run_id"),
                             (trigger_summary or {}).get("status"),
                             busy,
                             aitown_catchup_pending,
+                            aitown_catchup_attempt,
                         )
                     else:
+                        aitown_catchup_attempt = 0
                         try:
                             aitown_trigger_summary = await asyncio.to_thread(
                                 concept_atlas_routes_runtime.trigger_topic_foundry_aitown_training_run

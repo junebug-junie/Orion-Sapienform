@@ -1,0 +1,43 @@
+"""Docker door record schemas (safe-sandbox spec A2/A4, 2026-12-03).
+
+Host JSONL files stay the copy of record. These payloads are the Postgres mirror and
+the door_fault bus signal. HostReachCensusV1 is D3 and lives elsewhere when that lands.
+"""
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any, Literal, Optional
+from uuid import uuid4
+
+from pydantic import BaseModel, Field
+
+DOCKER_DOOR_CALL_KIND = "docker.door.call.v1"
+DOOR_FAULT_KIND = "docker.door.fault.v1"
+
+
+class DockerDoorCallV1(BaseModel):
+    """One Docker API call through the door, mirrored from the host JSONL row."""
+
+    schema_version: Literal["docker.door.call.v1"] = "docker.door.call.v1"
+    call_id: str = Field(default_factory=lambda: str(uuid4()))
+    ts: datetime
+    method: str = ""
+    path: str = ""
+    target: str = Field(default="", description="Container name when known.")
+    exec_cmd: Optional[Any] = None
+    exec_user: str = ""
+    decision: Literal["allow", "refuse"]
+    reason: str = ""
+    caller: str = Field(default="", description="Caller IP (or DNS when known).")
+    claimed_turn: str = Field(
+        default="",
+        description="X-Orion-Turn claim from the client. Orion is root and can forge it.",
+    )
+
+
+class DoorFaultV1(BaseModel):
+    """Door could not append a record row; published at most once per minute while > 0."""
+
+    schema_version: Literal["docker.door.fault.v1"] = "docker.door.fault.v1"
+    failed_writes: int = Field(..., ge=1)
+    since: datetime

@@ -144,11 +144,21 @@ def _kill_group(proc: Any) -> None:
             pass
 
 
-def write_turn_env_file(path: Path, values: Mapping[str, str]) -> None:
-    """Rewrite the slot's CLAUDE_ENV_FILE with this turn's clock (truncates; absent keys stay absent)."""
-    body = "".join(f"export {key}={shlex.quote(str(value))}\n" for key, value in values.items())
+def write_turn_env_file(path: Path, values: Mapping[str, Optional[str]]) -> None:
+    """Rewrite the slot's CLAUDE_ENV_FILE with this turn's clock.
+
+    Truncates the file. A value of ``None`` emits ``unset KEY`` so a prior turn's
+    ``export`` (for example ``DOCKER_CONFIG``) cannot linger in the Bash shell when
+    the next turn omits the key.
+    """
+    lines: list[str] = []
+    for key, value in values.items():
+        if value is None:
+            lines.append(f"unset {key}\n")
+        else:
+            lines.append(f"export {key}={shlex.quote(str(value))}\n")
     tmp = path.with_suffix(".tmp")
-    tmp.write_text(body, encoding="utf-8")
+    tmp.write_text("".join(lines), encoding="utf-8")
     os.replace(tmp, path)
 
 
@@ -445,12 +455,21 @@ class WarmPool:
         slot.stderr_tail.clear()
         try:
             from orion.harness.fcc_motor import TURN_CORRELATION_ENV
+            from orion.harness.turn_docker_config import docker_config_env
 
             # The warm process env predates this turn; the env file is sourced by every Bash call.
             # No DOCKER_HOST here: the container env already names the door (spec 2026-12-03, A1).
-            per_turn = dict(turn_env)
-            write_turn_env_file(slot.env_file, {**per_turn, TURN_CORRELATION_ENV: correlation_id}
-                                if correlation_id else per_turn)
+            # A2: DOCKER_CONFIG stamps X-Orion-Turn on every docker CLI call from this turn.
+            # Always set or unset DOCKER_CONFIG: a bare omit leaves the previous export in Bash.
+            per_turn: dict[str, Optional[str]] = dict(turn_env)
+            if correlation_id:
+                state = self._state_dir or Path(tempfile.gettempdir())
+                per_turn.update(docker_config_env(correlation_id, state))
+                per_turn[TURN_CORRELATION_ENV] = correlation_id
+            else:
+                per_turn["DOCKER_CONFIG"] = None
+                per_turn[TURN_CORRELATION_ENV] = None
+            write_turn_env_file(slot.env_file, per_turn)
             if slot.reading_tools:
                 write_slot_bindings(slot, reading_binding)
             await self._clear(slot, timeout=self.config.clear_timeout_sec)

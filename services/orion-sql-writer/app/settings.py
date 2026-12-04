@@ -76,6 +76,9 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "physiology.state.v1": "PhysiologyStateSQL",
     # Body economy Patch C1: one row per shadow bid decision (durable-runs POST /physiology/bid).
     "physiology.want.decision.v1": "WantLedgerSQL",
+    # Docker door record mirror (safe-sandbox A2).
+    "docker.door.call.v1": "OrionDockerCallSQL",
+    "harness.run.step.v1": "OrionTurnStepSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
     "llm.call.usage.v1": "LlmCallUsageSQL",
     # Claude's tools in Hub chat (Patch 1b): one row per phase of each tool call (governor broker).
@@ -1128,6 +1131,12 @@ class Settings(BaseSettings):
         # without the channel want_ledger stays empty while /physiology/bid looks healthy).
         if "orion:physiology:want:decision" not in channels:
             channels.append("orion:physiology:want:decision")
+        # Docker door record mirror + turn steps (safe-sandbox A2). SQL_WRITER_SUBSCRIBE_CHANNELS
+        # replaces rather than merges, so force-append for a stale operator .env.
+        if "orion:record:docker_call" not in channels:
+            channels.append("orion:record:docker_call")
+        if "orion:harness:run:step" not in channels:
+            channels.append("orion:harness:run:step")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:

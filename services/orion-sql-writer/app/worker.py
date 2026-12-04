@@ -78,6 +78,8 @@ from app.models import (
     GpuPoolStateSQL,
     PhysiologyStateSQL,
     WantLedgerSQL,
+    OrionDockerCallSQL,
+    OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
     TransportBaselineHourlySQL,
@@ -137,6 +139,9 @@ from app.models.gpu_pool_state import state_history_row
 from app.models.physiology_state import physiology_state_row
 from orion.schemas.physiology import PhysiologyStateV1
 from app.models.want_ledger import want_ledger_row
+from app.models.orion_record import orion_docker_call_row, orion_turn_step_row
+from orion.schemas.docker_door import DockerDoorCallV1
+from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
 from orion.schemas.telemetry.transport_baseline_hourly import TransportBaselineHourlyV1
@@ -283,6 +288,8 @@ INSERT_ONLY_MODELS = {
     GpuPoolStateSQL,
     PhysiologyStateSQL,
     WantLedgerSQL,
+    OrionDockerCallSQL,
+    OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
     TransportBaselineHourlySQL,
@@ -577,6 +584,8 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "GpuPoolStateSQL": (GpuPoolStateSQL, GpuPoolStateV1),
     "PhysiologyStateSQL": (PhysiologyStateSQL, PhysiologyStateV1),
     "WantLedgerSQL": (WantLedgerSQL, WantDecisionV1),
+    "OrionDockerCallSQL": (OrionDockerCallSQL, DockerDoorCallV1),
+    "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
@@ -2294,7 +2303,12 @@ async def _write(
         data = (state_history_row(obj) if sql_model_cls is GpuPoolStateSQL else
                 physiology_state_row(obj) if sql_model_cls is PhysiologyStateSQL else
                 want_ledger_row(obj) if sql_model_cls is WantLedgerSQL else
+                orion_docker_call_row(obj) if sql_model_cls is OrionDockerCallSQL else
+                orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
+        # Cockpit markers (step_index < 0) are not durable audit rows.
+        if sql_model_cls is OrionTurnStepSQL and data is None:
+            return False
         if sql_model_cls is DispositionNamingSQL:
             # jsonb columns hold the nested packet (datetimes inside); the engine's serializer is
             # plain json.dumps. Top-level written_at stays a datetime for its timestamptz column.

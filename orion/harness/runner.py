@@ -721,11 +721,16 @@ class HarnessRunner:
                     if not progress_frame:
                         collector.record_step_completed(order=step_count)
                     try:
+                        # Stamp summary the door/sql mirrors already look for (A2).
+                        step_for_record = dict(step) if isinstance(step, dict) else {"raw": step}
+                        step_for_record.setdefault("summary", summary)
+                        if tool_name and "type" not in step_for_record:
+                            step_for_record["type"] = tool_name
                         await publish_harness_run_step(
                             self.bus,
                             correlation_id=request.correlation_id,
                             step_index=step_count - 1,
-                            step=step,
+                            step=step_for_record,
                             channel=self.step_channel,
                         )
                     except Exception:

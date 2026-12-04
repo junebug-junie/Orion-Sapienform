@@ -1,19 +1,13 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 741,
+  "metric_count": 743,
   "_last_change": {
-    "change_count": 9,
-    "high_severity_count": 9,
+    "change_count": 3,
+    "high_severity_count": 1,
     "changes": [
-      "high   removed metric://brain_region/orion-field-digester/field_anomaly",
-      "high   removed metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score",
-      "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1",
-      "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#mean_signed_deviation",
-      "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#recon_error_p95",
-      "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#recon_loss",
-      "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold",
-      "high   removed metric://inner_state/orion-field-digester/field_channel_anomaly_score.v1#threshold_multiplier",
-      "high   removed metric://inner_state/orion-field-digester/field_channel_corpus.v1"
+      "high   routing_changed metric://bus_channel/orion-harness-governor/orion:harness:run:step (declared_consumers: ['orion-hub'] -> ['orion-docker-door', 'orion-hub', 'orion-sql-writer'])",
+      "medium added metric://bus_channel/orion-docker-door/orion:record:docker_call",
+      "medium added metric://bus_channel/orion-docker-door/orion:record:door_fault"
     ]
   },
   "definitions": {
@@ -1184,6 +1178,28 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-docker-door/orion:record:docker_call": {
+      "schema_id": "DockerDoorCallV1",
+      "all_producers": [
+        "orion-docker-door"
+      ],
+      "declared_consumers": [
+        "orion-sql-writer"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
+    "metric://bus_channel/orion-docker-door/orion:record:door_fault": {
+      "schema_id": "DoorFaultV1",
+      "all_producers": [
+        "orion-docker-door"
+      ],
+      "declared_consumers": [
+        "*"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-dream/orion:dream:carry:step:reply:*": {
       "schema_id": "DreamCarryStepResultV1",
       "all_producers": [
@@ -1897,7 +1913,9 @@
         "orion-harness-governor"
       ],
       "declared_consumers": [
-        "orion-hub"
+        "orion-docker-door",
+        "orion-hub",
+        "orion-sql-writer"
       ],
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"

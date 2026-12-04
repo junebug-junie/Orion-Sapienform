@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -995,6 +996,14 @@ def _build_subprocess_env(
         env.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None)
     # DOCKER_HOST is not set per turn: the governor container's own env points every docker
     # call at Orion's Docker door, and the container has no socket (spec 2026-12-03, A1).
+    # A2: cold/spawn path stamps X-Orion-Turn via DOCKER_CONFIG (warm path does this in
+    # fcc_warm_pool via CLAUDE_ENV_FILE).
+    if corr:
+        from orion.harness.turn_docker_config import docker_config_env
+
+        env.update(docker_config_env(corr, Path(tempfile.gettempdir()) / "orion-fcc-docker-config"))
+    else:
+        env.pop("DOCKER_CONFIG", None)
     return env
 
 

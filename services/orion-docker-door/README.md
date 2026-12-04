@@ -72,10 +72,24 @@ python3 services/orion-docker-door/app/report.py --since 2026-12-04T00:00Z --unt
 
 Check the flag on the host: `lsattr /mnt/storage-warm/orion-record/` (an `a` in the flags).
 
+## A2+A4 (record complete + tripwires)
+
+The container runs four processes via `python3 -m app.supervise`:
+
+1. **door** — Docker API proxy (stdlib). Records `claimed_turn` from `X-Orion-Turn`. Serves
+   `GET /_door/health` (`failed_writes`, `append_only`, `bus`). Publishes
+   `orion:record:docker_call` and `orion:record:door_fault` when `ORION_BUS_URL` is set.
+2. **record_steps** — subscribes to `orion:harness:run:step`, appends `steps-YYYY-MM-DD.jsonl`.
+3. **tripwires** — minute scan; first 7 days count only; enable rules with
+   `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` after shadow.
+4. **retention** — after 90 days, gzip day files in place and keep append-only on the `.gz`.
+
+Redis is required for side processes (`requirements.txt`). The Docker API process itself stays thin.
+
 ## Run
 
-Stdlib only, no requirements. `scripts/safe_docker_build.sh orion-docker-door up -d --build`
-(from the clean primary main checkout).
+`scripts/safe_docker_build.sh orion-docker-door up -d --build` (from the clean primary main
+checkout; door before governor so `orion-door-net` exists).
 
 ## Tests
 

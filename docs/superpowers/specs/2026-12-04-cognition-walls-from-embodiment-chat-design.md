@@ -155,28 +155,29 @@ Scoped per epic. No big-bang schema.
 
 ### Epic 0 — Stance gate observability (two pieces)
 
-**Named hop (Rev 2):** Hub `unified_turn_harness` runs `stance_react` →
+**Named hop (Rev 2–3):** Hub `unified_turn_harness` runs `stance_react` →
 `assemble_stance_grounding()` (`grounding_capsule.py:342`) sets
-`ctx["chat_stance_brief"]` from the stance step text and **never** calls
-`publish_chat_stance_classification`. That publish only fires on
-`chat_general` / `synthesize_chat_stance_brief` (`executor.py:3079`, `:4618`).
-Evidence window: 20 hub turns → exactly 20 belief rows (pre-classification
-anchors only). Schema/sql-writer/columns are not the missing piece.
+`ctx["chat_stance_brief"]` and **never** calls
+`publish_chat_stance_classification`. Call sites on
+`chat_general` / `synthesize_chat_stance_brief` (`executor.py:3079`, `:4618`)
+also produce **zero** classification-shaped rows live: since 2026-09-05 every
+`chat_stance_belief_log` row has non-null `anchor_summary`, while
+`publish_chat_stance_classification` always passes `anchors=None` →
+`build_anchor_summary` → NULL (`chat_stance_belief_bus.py:137-138`). Channel
+`chat_stance.belief.write.v1` and the sql-writer already work (belief rows
+prove that). Epic 0 proof is a **captured classification payload on that
+bus channel** (regime/mode set, `anchor_summary` null), not another call-site
+tour.
 
 Split Epic 0:
 
 | Piece | Job |
 |---|---|
-| **0a — make the write fire** | Call `publish_chat_stance_classification` (or equivalent) on the **stance_react / grounding** path with the slice the harness will use. Raise `chat_stance_classification_publish_skip` from `debug` to **warning**. Add a **live fill-rate** signal (e.g. share of unified-turn belief rows with non-null regime/mode in N hours post-deploy) — one green fixture row is not acceptance. |
-| **0b — make tool use observable** | Extend harness provenance so dig/self-model tool use is queryable (step/tool ledger in `run_artifact` or equivalent). **Epic 1 depends on 0b**, not only on 0a. |
+| **0a — make the write fire** | Publish classification on the **stance_react / grounding** path (and verify existing executor sites actually emit). Raise `chat_stance_classification_publish_skip` (`chat_stance.py:471`) from `debug` to **warning**. Live fill-rate acceptance. Persist **raw classifier** vs **effective harness slice** (or a mutation flag) so `_upgrade_brief_for_relational_continuation` / speech scrub cannot grade Epic 3 against a value they produced. |
+| **0b — make dig/self-model observable** | Prefer **extending** existing `run_artifact.source_fetches` / `reading_receipts` (present on all traces; today only WebFetch/firecrawl) so dig / self-model reads are recorded. Honest baseline: **0/20** dig receipts in those keys. New sibling field only if extend is wrong. **Epic 1 depends on 0b.** |
 
 Also:
 
-- Log values that match **`ThoughtEventV1.stance_harness_slice`** (what
-  `is_relational_motor_stance` reads). Separately record classifier vs
-  `suppress_chat_general_speech_identity_priming` scrub when that path runs
-  (`chat_general`); do not conflate scrubbed speech brief with harness slice
-  on unified turns.
 - Denominator for distribution: **hub turns**.
 - Postgres round-trip test still required.
 - `harness_grounding_status` dual field stays a follow-up with metric gate.
@@ -217,8 +218,10 @@ Also:
   aliasing to el Coco while **keeping the event**, not blank supersession that
   loses the adoption story. Dry-run with printed before/after list before
   apply.
-- Audit in **Postgres**. Core-page re-fold required. `person.role=pet` split
-  PR. Rename row date: **UTC 2026-11-27**.
+- Audit in **Postgres**. Page acceptance is **re-fold after supersession
+  yields one-dog prose** — not a hand-edit of `page:juniper` (v16 folded
+  2026-12-04 still re-stated two dogs after the 2026-11-27 rename).
+  `person.role=pet` split PR. Rename row date: **UTC 2026-11-27**.
 
 ### Epic 3 — Warrant vs emergence (stance / speech)
 
@@ -254,7 +257,7 @@ Also:
 | Epic | Name | Why it exists | Depends on | Primary choke points |
 |---:|---|---|---|---|
 | 0a | Classification publish on stance_react path | Regime/mode never written on hub unified turns | — | `grounding_capsule.assemble_stance_grounding` / router after `llm_stance_react`; raise publish skip to warning; live fill-rate |
-| 0b | Harness tool-step provenance | Epic 1 acceptance otherwise unfalsifiable | — | `harness_turn_trace.run_artifact` (or equivalent) |
+| 0b | Dig/self-model in source_fetches (or sibling) | Epic 1 acceptance otherwise unfalsifiable | — | extend `run_artifact.source_fetches` / `reading_receipts` beyond WebFetch |
 | 1 | Self-report tool discipline + deterministic allowlist | Prose-only “gate”; contradictory prefix | **0b** (and 0a to measure) | `operator_brief` + FCC tool allowlist; stance flags |
 | 1b | Lived-fact dig (generation-side) | Stale names from Orion’s own replies | 0b, pairs with 1 | dig/PCR current-name before finalize |
 | 2 | Rename supersession + page re-fold | Arturo class; manual supersede only | — (**parallel with 0a**) | choose supersede vs invalid_*; former-name preserve events; `page:juniper` |
@@ -264,13 +267,13 @@ Also:
 
 ### Epic acceptance sketches
 
-**Epic 0a.** Classification publish on the `stance_react` / grounding path;
-publish-skip at **warning**; **live fill-rate** of regime/mode on unified-turn
-rows within N hours of deploy (fixture alone is not enough); Postgres
-round-trip test; values match the harness slice.
+**Epic 0a.** Classification payload appears on `chat_stance.belief.write.v1`
+(null `anchor_summary`, non-null regime/mode); publish-skip at **warning**;
+live fill-rate; raw vs effective (or mutation flag); Postgres round-trip.
 
-**Epic 0b.** Queryable step/tool ledger in `run_artifact` (or equivalent)
-proving dig / self-model use — Epic 1’s acceptance prerequisite.
+**Epic 0b.** Dig / self-model tool use queryable via extended
+`source_fetches` / `reading_receipts` (or named sibling). Baseline today:
+0 dig receipts in those keys (WebFetch/firecrawl only).
 
 **Epic 1.** Replay “what can’t you do right now” (and one embodiment
 self-claim): **named tool/query** visible in an extended harness artifact
@@ -283,7 +286,8 @@ check or ranked current-name memory — not Arturo Sol as living name.
 **Epic 2.** Mechanism chosen (supersede **or** invalid_*, not a third). After
 a rename correction, PCR does not list the retired name as a living peer.
 Arturo 2026-11-08 event rows keep the event with name marked **former** /
-aliased to el Coco (dry-run before/after printed). `page:juniper` re-folded.
+aliased to el Coco (dry-run before/after printed). Acceptance: a **re-fold**
+of `page:juniper` after that supersession yields one-dog prose.
 
 **Epic 3.** Fixture: user asks for divergent embodiment / want; stance brief
 marks identity; enforce/speech output must not demand a register citation as
@@ -463,3 +467,17 @@ Epic 2 former-name vs kill-event; order 0a∥2, hold 1 for 0b.
 | 9 | Agree — 17/20 | Already fixed in Rev 1 board |
 | 10 | Agree — 0a∥2; hold 1 until allowlist + 0b | Recommended next patch rewritten |
 | 11 | Agree — authorship rule for continuity metric | Epic 4 |
+
+---
+
+## Rev 3 — Orion review round 3 (2026-12-04)
+
+Final review round on this PR. Bus-channel proof; raw vs effective; extend
+existing fetch keys; re-fold acceptance.
+
+| # | Verdict | Design change |
+|---|---|---|
+| 1 | Agree — zero classification rows ever (null-`anchor_summary` invariant); channel already works via belief rows; raise publish skip to warning | Epic 0a proof = captured payload on `chat_stance.belief.write.v1` |
+| 2 | Agree — raw vs effective (or mutation flag) required for Epic 3 grading | Epic 0a |
+| 3 | Agree — `source_fetches`/`reading_receipts` exist but only WebFetch/firecrawl; dig baseline 0/20; extend those keys | Epic 0b shape |
+| 4 | Agree — page acceptance is re-fold → one-dog prose, not hand-edit | Epic 2 |

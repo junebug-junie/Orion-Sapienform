@@ -107,7 +107,7 @@ organs:
     # producer change), so against its 30-day history every ordinary scene read >= 0.9 (88% live, 11-15).
     salience_magnitude:
       office_session: visit_seconds
-    families: [vision.council, perception, perception.office, orion.look, orion.look_check, vision.ask]
+    families: [vision.council, perception, perception.office, orion.look, orion.look_check, vision.ask, autonomic]
     reads_now: null
     # Integration patch 7b looked and kept this exempt: no camera model step should cite other organs' experiences.
     exempt_read: "no model step of its own that could cite: a look (orion.look, orion.look_check) is a dig command inside a chat or curiosity turn that copies a frame or files a check, so its read of the now is that turn's organ's; vision.council and perception describe frames, and mixing other organs' experiences into perception would corrupt it; camera asks (vision.ask) are opened by rules in sql-writer. A cite here would be another organ's cite under the camera's name (#3429)"
@@ -180,7 +180,7 @@ organs:
     # count as chat's use (shown rows reader_organ=chat, run ref thought_decision:<corr>).
     stance_workflows: [chat, consult_orion_turn, session_roundup, endogenous_outreach]
     temporal_sources: [chat_turn]
-    families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup]
+    families: [hub.chat_reply, hub.outreach, durable.consult_orion_turn, durable.session_roundup, turn]
     workflows: [consult.orion_turn, session_roundup.orion_turn]
     reads_now: null
     exempt_read: "the chat turn does not read the now: its stance reads the day frame's arcs, and those arc cites are stored as experience_use under each turn's own organ through POST /temporal-self/arcs/use (patch 7d). OPEN GAP: the Prime block shows the chat turn the now's top lines and nothing stores whether the reply used them (orion/hub/turn_orchestrator.py _log_prime_citations logs only; #4121)."
@@ -239,6 +239,7 @@ organs:
     # day_letter (integration patch 7a, #3429): one experience per written letter, its threads as refs
     # (orion_day_letter:<day>#thread<i>, the ref each thread's Prime concern carries). No magnitude.
     temporal_sources: [day_letter]
+    families: [orion_day.letter]
     workflows: [orion_day.letter]
     reads_now: null
     # Integration patch 4: the letter's input carries the daily organ roundup (orion/dig/organs.py), with the

@@ -72,6 +72,14 @@ readers:
   - module: orion/gpu_pool/shed.py
     role: spinal
     reason: pool shed-reason table; cabinet_hot is the reflex reason that sheds background leases.
+  - module: orion/gpu_pool/config.py
+    role: spinal
+    reason: "imports PRIORITIES from orion.physiology.scale (one-scale Step 1); does not read live body state or veto."
+    note: PR #4415
+  - module: orion/gpu_pool/scheduler.py
+    role: spinal
+    reason: "imports SHEDDABLE from orion.physiology.scale (one-scale Step 1); shed/preempt sets only, no live body veto."
+    note: PR #4415
   - module: services/orion-gpu-pool/app/runtime.py
     role: spinal
     reason: pool runtime applies hardware-watch's cabinet_hot / cabinet_unknown reflex claims.
@@ -187,6 +195,10 @@ readers:
     note: 2026-11-05, ladder retirement PR 5; replaces execution dispatch as the act's only trigger
 
   # --- display: reads the state, gates nothing. ---
+  - module: scripts/check_priority_one_scale.py
+    role: display
+    reason: "CI gate for one-scale GPU priority (PR #4415); imports orion.physiology.scale constants only; gates nothing at runtime."
+    note: PR #4415 Step 1
   - module: services/orion-thought/app/visual_chain_health_monitor.py
     role: display
     reason: diagnostic read that explains a baseline deferral; its own comment says it gates nothing.

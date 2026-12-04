@@ -39,8 +39,7 @@ from datetime import datetime
 from typing import Any
 
 from orion.gpu_pool.value_order import is_operator_class
-
-SHEDDABLE: tuple[str, ...] = ("background", "system", "starved")
+from orion.physiology.scale import NEVER_SHED, SHEDDABLE
 
 
 @dataclass(frozen=True)
@@ -53,14 +52,14 @@ class ShedReasonSpec:
 
 SHED_REASONS: dict[str, ShedReasonSpec] = {
     "cabinet_hot": ShedReasonSpec(
-        "cabinet_hot", 0, ("background", "system", "starved"),
+        "cabinet_hot", 0, SHEDDABLE,
         "orion-hardware-watch reflex (v2): the cabinet is at/above 34 C, or unreadable while the AC reads low"),
     "cabinet_unknown": ShedReasonSpec(
         "cabinet_unknown", 0, ("background",),
         "orion-hardware-watch reflex (v2): no cabinet reading past the grace window (counts as elevated)"),
     # v1 rollback path only (HARDWARE_WATCH_HEAT_CONTROLLER=v1); delete after v2 runs clean a week.
     "cooling_incident": ShedReasonSpec(
-        "cooling_incident", 0, ("background", "system", "starved"),
+        "cooling_incident", 0, SHEDDABLE,
         "orion-hardware-watch (v1 rollback): the cabinet AC incident is open and the cabinet is warming"),
     # Background only, never system: system work is Orion's own cognition/execution; shedding it on a
     # routine warm afternoon is the self-DOS failure mode (design, "Background only, not system").
@@ -76,12 +75,18 @@ REFLEX_REASONS: frozenset[str] = frozenset({"cabinet_hot", "cabinet_unknown", "c
 
 
 def _validate(reasons: dict[str, ShedReasonSpec]) -> None:
+    overlap = NEVER_SHED.intersection(SHEDDABLE)
+    if overlap:
+        raise ValueError(f"NEVER_SHED and SHEDDABLE must be disjoint, overlap={sorted(overlap)}")
     for key, spec in reasons.items():
         if key != spec.name:
             raise ValueError(f"shed reason key {key!r} != spec name {spec.name!r}")
         bad = [p for p in spec.blocks if p not in SHEDDABLE]
         if bad or not spec.blocks:
             raise ValueError(f"shed reason {key!r} may only block {SHEDDABLE}, got {spec.blocks}")
+        never = [p for p in spec.blocks if p in NEVER_SHED]
+        if never:
+            raise ValueError(f"shed reason {key!r} must not block NEVER_SHED priorities {never}")
 
 
 _validate(SHED_REASONS)

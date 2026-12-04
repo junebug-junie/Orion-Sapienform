@@ -223,6 +223,11 @@ jobs:
           python scripts/check_verb_physiology.py
           python -m pytest tests/test_check_verb_physiology.py orion/physiology/tests/test_family_lanes.py -q -p no:cacheprovider
 
+      - name: GPU priority one scale (priority equals derived tier, one list)
+        run: |
+          python scripts/check_priority_one_scale.py
+          python -m pytest tests/test_check_priority_one_scale.py -q -p no:cacheprovider
+
       # The integration gate (CLAUDE.md "Integration gate"; integration design 2026-11-15 Part A.6): every
       # family, DurableWorkflowV1 value, intention adapter and TemporalSourceKind belongs to an organ in
       # config/integration/organs.yaml or is exempt with a reason; every organ reads the now or says why

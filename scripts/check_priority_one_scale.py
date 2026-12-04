@@ -9,8 +9,9 @@ exception families. ``config/gpu_pool.yaml`` ``priorities:`` must be ``scale.PRI
 Tuple, list, and set literals that hold two or more priority words are refused outside
 ``orion/physiology/scale.py`` (tests, evals, and ``Literal[...]`` annotations are skipped).
 
-The allowlist and the bids-exception list must not become a strict superset of the copy on
-``origin/main``. The first landing has no copy there, so that comparison is skipped once.
+``DISAGREEMENT_ALLOWLIST`` must not gain any name vs the copy on ``origin/main`` (a swap
+still fails). ``BIDS_EXCEPTION_LIST`` may grow when the new entry has juniper + ref. The
+first landing has no copy on main, so the disagreement growth comparison is skipped once.
 
 Spec: docs/superpowers/specs/2026-12-02-gpu-priority-one-scale-design.md Step 1.
 Structural only: YAML plus an AST scan, no live data. Run from the repo root:
@@ -85,6 +86,7 @@ def check(
     if families is not None:
         errors.extend(_family_errors(families, disagreement_allowlist, bids_exception_list))
         errors.extend(_missing_bids_lines(families, bids_exception_list))
+        errors.extend(_orphan_allowlist_entries(families, disagreement_allowlist))
     errors.extend(_pool_errors(pool_path, repo_root))
     errors.extend(_literal_errors(repo_root))
     errors.extend(_growth_errors(repo_root))
@@ -102,9 +104,9 @@ def _allowlist_shape_errors(allowlist: dict) -> list[str]:
     errors: list[str] = []
     for name, meta in allowlist.items():
         issue = meta.get("issue") if isinstance(meta, dict) else None
-        if type(issue) is not int or issue != 4414:
+        if type(issue) is not int or issue < 1:
             errors.append(
-                f"DISAGREEMENT_ALLOWLIST[{name}]: issue must be int 4414, got {issue!r}"
+                f"DISAGREEMENT_ALLOWLIST[{name}]: issue must be a positive int, got {issue!r}"
             )
     return errors
 
@@ -215,6 +217,14 @@ def _missing_bids_lines(families: dict, exceptions: dict) -> list[str]:
         if not isinstance(body, dict) or "bids" not in body:
             errors.append(f"{name}: BIDS_EXCEPTION_LIST entry has no bids: line in families yaml")
     return errors
+
+
+def _orphan_allowlist_entries(families: dict, allowlist: dict) -> list[str]:
+    return [
+        f"{name}: DISAGREEMENT_ALLOWLIST entry has no family row (stale; delete it)"
+        for name in allowlist
+        if name not in families
+    ]
 
 
 def _pool_errors(path: Path, repo_root: Path) -> list[str]:
@@ -380,10 +390,13 @@ def _dict_keys(source: str, name: str) -> set[str]:
 
 
 def _growth_errors(repo_root: Path) -> list[str]:
-    """Fail when this file's lists are a strict superset of the copy on origin/main.
+    """Fail when DISAGREEMENT_ALLOWLIST gains any name vs origin/main.
 
-    Compares the module constants, not a check() override. The first landing has no
-    copy on main: print a note and skip.
+    A swap (add one, drop one) must fail: any new key is growth. Shrinks are fine.
+    ``BIDS_EXCEPTION_LIST`` may grow when the new entry carries juniper + ref
+    (shape check above); the design allows that list alone to grow.
+    Compares the module constants, not a check() override. The first landing has
+    no copy on main: print a note and skip.
     """
     source, git_errors = _origin_main_source(repo_root)
     if git_errors:
@@ -396,19 +409,12 @@ def _growth_errors(repo_root: Path) -> list[str]:
         return []
     try:
         main_disagreement = _dict_keys(source, "DISAGREEMENT_ALLOWLIST")
-        main_bids = _dict_keys(source, "BIDS_EXCEPTION_LIST")
     except (SyntaxError, ValueError) as exc:
         return [f"growth check: could not parse origin/main script: {exc}"]
-    errors: list[str] = []
-    current_disagreement = set(DISAGREEMENT_ALLOWLIST)
-    current_bids = set(BIDS_EXCEPTION_LIST)
-    if current_disagreement > main_disagreement:
-        extra = sorted(current_disagreement - main_disagreement)
-        errors.append(f"DISAGREEMENT_ALLOWLIST grew vs origin/main: {extra}")
-    if current_bids > main_bids:
-        extra = sorted(current_bids - main_bids)
-        errors.append(f"BIDS_EXCEPTION_LIST grew vs origin/main: {extra}")
-    return errors
+    added = sorted(set(DISAGREEMENT_ALLOWLIST) - main_disagreement)
+    if added:
+        return [f"DISAGREEMENT_ALLOWLIST gained entries vs origin/main: {added}"]
+    return []
 
 
 def main(argv: list[str] | None = None) -> int:

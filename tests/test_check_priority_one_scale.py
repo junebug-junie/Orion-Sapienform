@@ -96,6 +96,23 @@ def test_bids_on_non_exception_fails(tmp_path: Path) -> None:
     assert any("example.work" in err and "BIDS_EXCEPTION_LIST" in err for err in errors)
 
 
+def test_orphan_allowlist_entry_fails(tmp_path: Path) -> None:
+    families = _families(tmp_path, """
+        version: 1
+        families:
+          hub.chat_reply:
+            tier: 0
+            priority: interactive
+    """)
+    errors = gate.check(
+        REPO,
+        families_path=families,
+        disagreement_allowlist={"ghost.family": {"issue": 4414}},
+        bids_exception_list={},
+    )
+    assert any("ghost.family" in err and "no family row" in err for err in errors)
+
+
 def test_priorities_order_mismatch_fails(tmp_path: Path) -> None:
     families = _families(tmp_path, """
         version: 1

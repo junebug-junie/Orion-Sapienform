@@ -45,6 +45,39 @@ __orion_cc_name() {
   printf 'cc-%s-%04x' "$slug" $(( ((RANDOM << 15) | RANDOM) & 0xffff ))
 }
 
+# r writes resume=1 into ended/<name>.txt and closes that tmux server.
+# Whichever shell was blocked in `claude` or `claude-reopen` calls this when
+# tmux returns. Both can wake up. The mv is the claim: one shell resumes.
+# Return 1, and do not start Claude, when resume is not 1, the session id is
+# missing, or this shell lost the claim. Otherwise return the resumed Claude's
+# exit status. That status can also be 1, so __orion_cc_did_resume=1 only after
+# Claude was actually started.
+__orion_cc_consume_resume() {
+  local name="$1" file resume sid cwd claim rc
+  unset __orion_cc_did_resume
+  file="$__orion_cc_ended_dir/$name.txt"
+  resume=$(sed -n 's/^resume=//p' "$file" 2>/dev/null | head -1)
+  sid=$(sed -n 's/^session=//p' "$file" 2>/dev/null | head -1)
+  cwd=$(sed -n 's/^cwd=//p' "$file" 2>/dev/null | head -1)
+  if [ "$resume" != 1 ] || [ -z "$sid" ]; then
+    return 1
+  fi
+  claim="$file.claim.$$"
+  if ! mv "$file" "$claim" 2>/dev/null; then
+    return 1
+  fi
+  tmux -L "$name" kill-server 2>/dev/null || true
+  # pane-died can rewrite the original name while the server exits.
+  rm -f "$claim" "$file"
+  (
+    cd "${cwd:-$PWD}" 2>/dev/null || true
+    claude --resume "$sid"
+  )
+  rc=$?
+  __orion_cc_did_resume=1
+  return "$rc"
+}
+
 claude() {
   if ! __orion_cc_should_wrap "$@"; then
     command claude "$@"
@@ -58,23 +91,16 @@ claude() {
   done
   [ -f "$__orion_cc_conf" ] && conf_args=(-f "$__orion_cc_conf")
   tmux -L "$name" "${conf_args[@]}" new-session -s "$name" -c "$PWD" -- claude "$@"
-  local rc=$? st resume sid cwd file
-  file="$__orion_cc_ended_dir/$name.txt"
-  # Return Claude's own exit status (saved by the pane-died hook), not tmux's.
-  # r on the dead pane appends resume=1; then start a new wrapped session from the saved folder.
-  st=$(sed -n 's/^status=//p' "$file" 2>/dev/null | head -1)
-  resume=$(sed -n 's/^resume=//p' "$file" 2>/dev/null | head -1)
-  sid=$(sed -n 's/^session=//p' "$file" 2>/dev/null | head -1)
-  cwd=$(sed -n 's/^cwd=//p' "$file" 2>/dev/null | head -1)
-  if [ "$resume" = 1 ] && [ -n "$sid" ]; then
-    tmux -L "$name" kill-server 2>/dev/null || true
-    rm -f "$file"
-    (
-      cd "${cwd:-$PWD}" 2>/dev/null || true
-      claude --resume "$sid"
-    )
-    return $?
+  local rc=$?
+  __orion_cc_consume_resume "$name"
+  local resume_rc=$?
+  # Not resuming: return Claude's own exit status (saved by the pane-died hook), not tmux's.
+  if [ "${__orion_cc_did_resume:-}" = 1 ]; then
+    unset __orion_cc_did_resume
+    return "$resume_rc"
   fi
+  local st
+  st=$(sed -n 's/^status=//p' "$__orion_cc_ended_dir/$name.txt" 2>/dev/null | head -1)
   [[ "$st" =~ ^[0-9]+$ ]] && return "$st"
   return $rc
 }
@@ -142,7 +168,7 @@ __orion_cc_detached() {
 }
 
 claude-reopen() {
-  local rows=() row i pick name state path sid
+  local rows=() row i pick name state path sid attach_rc resume_rc
   while IFS= read -r row; do [ -n "$row" ] && rows+=("$row"); done < <(__orion_cc_list)
   if [ ${#rows[@]} -eq 0 ]; then echo "No Claude sessions to reopen. Map: $__orion_cc_map"; return 0; fi
   for i in "${!rows[@]}"; do
@@ -153,7 +179,18 @@ claude-reopen() {
   [[ "$pick" =~ ^[0-9]+$ ]] && [ "$pick" -ge 1 ] && [ "$pick" -le ${#rows[@]} ] || return 0
   IFS=$'\t' read -r name state path sid <<< "${rows[$((pick - 1))]}"
   case "$state" in
-    waiting|open) tmux -L "$name" attach ;;
+    waiting|open)
+      tmux -L "$name" attach
+      attach_rc=$?
+      # r during this attach writes resume=1, then the server dies and attach returns.
+      __orion_cc_consume_resume "$name"
+      resume_rc=$?
+      if [ "${__orion_cc_did_resume:-}" = 1 ]; then
+        unset __orion_cc_did_resume
+        return "$resume_rc"
+      fi
+      return "$attach_rc"
+      ;;
     *)
       if [ -z "$sid" ]; then echo "Its session id was not saved. Find it on the map: $__orion_cc_map"; return 1; fi
       tmux -L "$name" kill-server 2>/dev/null

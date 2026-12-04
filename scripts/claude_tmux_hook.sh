@@ -5,7 +5,8 @@
 # "track" copies Claude's session id from ~/.claude/sessions/<pid>.json while it runs, because
 # Claude deletes that file when it exits. "ended" then saves the id, folder, time and exit
 # status, and asks the session-brief helper for ended/<name>.brief.txt. "resume" appends
-# resume=1 so the outer shell can start claude --resume (the dead pane's r key).
+# resume=1 so a shell in claude or claude-reopen can start claude --resume (the dead
+# pane's r key). A browser-only tab only closes the pane; the saved row stays listable.
 set -u
 dir="${ORION_CC_ENDED_DIR:-$HOME/.orion/dev-universe/ended}"
 sessions="${CLAUDE_SESSIONS_DIR:-$HOME/.claude/sessions}"

@@ -38,6 +38,8 @@ def _run(root: Path, *, registry: dict | None = None, spawns: dict | None = None
          base_registry=gate.SEEDING, base_dsn=None, ceiling: int = 0):
     raw = registry if registry is not None else yaml.safe_load((root / gate.REGISTRY).read_text())
     reg = gate.load_registry_text(yaml.safe_dump(raw))
+    if not isinstance((reg.get("unreviewed_ceiling") or {}).get("count"), int):
+        reg["unreviewed_ceiling"] = {"count": gate.count_unreviewed(reg)}
     if not reg["superuser_dsn_ceiling"]:
         reg["superuser_dsn_ceiling"] = {"count": ceiling, **{k: v for k, v in DECIDED.items() if k != "status"}}
     found = gate.census(root)
@@ -97,7 +99,7 @@ def test_a_variable_with_no_default_fails_and_env_example_fills_it(tmp_path: Pat
     root = _repo(tmp_path, {"app": {"image": "x", "volumes": ["${DATA_DIR}:/data"]}})
     assert any("no value and no default" in f for f in _run(root)[0].failures)
     root2 = _repo(tmp_path / "b", {"app": {"image": "x", "volumes": ["${DATA_DIR}:/data:ro"]}},
-                  env_example="DATA_DIR=/mnt/storage-warm/x\n")
+                  env_example="DATA_DIR=/var/lib/orion-fixture\n")
     assert _run(root2)[0].failures == []
 
 
@@ -258,3 +260,51 @@ def test_dsn_regex_catches_driver_and_short_forms(tmp_path: Path) -> None:
         d.mkdir(parents=True)
         (d / ".env_example").write_text(f"DSN={dsn}\n")
     assert len(gate.superuser_dsn_files(tmp_path)) == 2
+
+
+def test_a_read_only_memory_bind_is_a_reason(tmp_path: Path) -> None:
+    root = _repo(tmp_path, {"app": {"image": "x", "volumes": ["/mnt/postgres:/data:ro"]}})
+    assert _run(root)[1][0].reasons == ["data:/mnt/postgres"]
+
+
+def test_unreviewed_over_the_ceiling_fails(tmp_path: Path) -> None:
+    reg = {"services": {KEY: {"network_host": UNREVIEWED}}, "unreviewed_ceiling": {"count": 0}}
+    root = _repo(tmp_path, {"app": {"image": "x", "network_mode": "host"}}, registry=reg)
+    fails = _run(root)[0].failures
+    assert any("unreviewed" in f and "ceiling" in f for f in fails), fails
+
+
+def test_raising_the_unreviewed_ceiling_fails(tmp_path: Path) -> None:
+    reg = {"services": {KEY: {"network_host": UNREVIEWED}}, "unreviewed_ceiling": {"count": 2}}
+    base = {"services": {KEY: {"network_host": UNREVIEWED}}, "unreviewed_ceiling": {"count": 1}}
+    root = _repo(tmp_path, {"app": {"image": "x", "network_mode": "host"}}, registry=reg)
+    fails = _run(root, base_registry=base)[0].failures
+    assert any("raised" in f for f in fails), fails
+
+
+def test_pinned_vectors_match_the_door() -> None:
+    text = (REPO / gate.VECTORS).read_text(encoding="utf-8")
+    assert gate.vector_problems(REPO, gate.load_vectors_text(text), None) == []
+
+
+def test_a_weakened_vector_fails() -> None:
+    text = "vectors:\n- {name: privileged, expect: privileged, inspect: {HostConfig: {Privileged: false}, Mounts: []}}\n"
+    assert any("no longer reads" in p for p in gate.vector_problems(REPO, gate.load_vectors_text(text), None))
+    kept = "vectors:\n- {name: other, expect: privileged, inspect: {HostConfig: {Privileged: true}, Mounts: []}}\n"
+    assert any("was removed" in p for p in gate.vector_problems(REPO, gate.load_vectors_text(kept), {"privileged"}))
+
+
+def test_seeding_stops_once_the_base_ref_has_the_registry(tmp_path: Path, monkeypatch) -> None:
+    def fake_git(root, *args):
+        if args[:2] == ("cat-file", "-e") and str(args[2]).startswith("BASE:"):
+            return None
+        if args[:2] == ("cat-file", "-e") and "commit" in str(args[2]):
+            return ""
+        if args[0] == "show" and str(args[1]).startswith("origin/main:"):
+            return "services: {}\nunreviewed_ceiling: {count: 0}\n"
+        return None
+
+    monkeypatch.setattr(gate, "_git", fake_git)
+    registry, note = gate.load_base_registry(tmp_path, "BASE", "origin/main")
+    assert registry != gate.SEEDING and "compared with origin/main" in note
+    assert registry["unreviewed_ceiling"]["count"] == 0

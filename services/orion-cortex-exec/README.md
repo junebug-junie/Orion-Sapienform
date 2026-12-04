@@ -591,7 +591,11 @@ container reads it through a read-only bind at `/hostfs/disk_health` (`ORION_HOS
 
 What the skill answers:
 
-- no file for the node: `available=false`, reason `disk_health_snapshot_missing`;
+- no file for this executor's own node: `available=false`, reason `disk_health_snapshot_missing`,
+  plus `other_snapshots` (other `*.json` names in the folder, so a wrong file name is visible);
+- a file whose `schema` is not `orion.disk_health_raw.v1`: reason `disk_health_snapshot_bad_schema`;
+- another node's file, and this host has none: reason `disk_health_not_collected_on_this_node`
+  (the mesh round lists that; it does not call the disk missing);
 - a file older than `DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC` (default 2 h): every device carries `snapshot_stale`;
 - a device asked for but not in the file: that device with `device_not_in_snapshot`.
 
@@ -603,5 +607,7 @@ a file the operator user or an agent can edit). One line:
 sudo install -d -m 0755 /mnt/telemetry/disk_health /usr/local/libexec/orion && sudo install -o root -g root -m 0755 /mnt/scripts/Orion-Sapienform/scripts/ops/orion_disk_health_snapshot.py /usr/local/libexec/orion/ && sudo install -m 0644 /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.service /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now orion-disk-health-snapshot.timer && sudo systemctl start orion-disk-health-snapshot.service
 ```
 
-Check: `ls -l /mnt/telemetry/disk_health/` shows `<node>.json` with a fresh time. The file name is the
-host name (or `NODE_NAME` in the unit's environment); it must equal cortex-exec's `NODE_NAME`.
+Check: `ls -l /mnt/telemetry/disk_health/` shows `<node>.json` with a fresh time. The unit sets
+`NODE_NAME=athena`. On another host, change that line so the file name equals that host's
+cortex-exec `NODE_NAME`. A cortex-exec on athena only reads files in its own folder; other nodes
+answer `disk_health_not_collected_on_this_node` until their own timer is installed.

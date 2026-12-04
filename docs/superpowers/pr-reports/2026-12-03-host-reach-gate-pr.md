@@ -140,11 +140,26 @@ sudo install -D -m 0400 -o root -g root /root/.ssh/powerguard_shutdown /etc/orio
 ## Risks / concerns
 
 - Severity: medium. Concern: biometrics without privileged is UNVERIFIED live. AppArmor now applies. Mitigation: issue #4401 lists the readings to check; the revert is one line.
-- Severity: medium. Concern: the power-guard key may not be limited with `command=`. The README's SSH test only works on an unrestricted key. UNVERIFIED. Mitigation: the key stays under `/etc`, so the door still refuses exec into power-guard. Issue #4402 tracks the check.
+- Severity: medium. Concern: the power-guard key may not be limited with `command=`. The README's SSH test only works on an unrestricted key. UNVERIFIED. The door refusing exec into power-guard is not enough: cortex-exec, the Hub, mesh-guardian, and the door hold the real socket and can exec in directly. Deleting the old `/root/.ssh/powerguard_shutdown` and rotating the key wait on Juniper. Issue #4402 tracks all three.
 - Severity: low. Concern: the disk health skill answers "missing" until the timer is installed. Mitigation: install first (issue #4400).
 - Severity: low. Concern: patch A1 (branch feat/docker-door-wall) must delete the governor's socket entry and its `claude_with_socket` entry. The stale rule fails A1's CI until it does, which is intended. Both branches touch this YAML, so A1 may need a rebase.
 - Severity: low. Concern: the gate judges the `.env_example` values, not each host's live `.env`. Live drift is the job of D3 (the live census).
-- Issues opened: issue #4400, issue #4401, issue #4402, issue #4403, issue #4404, issue #4405. Closed: none.
+- Issues opened: issue #4400, issue #4401, issue #4402, issue #4403, issue #4404, issue #4405, issue #4412 (containers with no tracked compose), issue #4413 (nvidia toolkit, verify live). Closed: none.
+
+## Orion's first review
+
+Answered on the PR thread. Fixes in this branch:
+
+- The shutdown-key check looks at the key file, not at the command text.
+- `unreviewed_ceiling.count` is 67 and only goes down.
+- Seeding is allowed only while `origin/main` has no registry.
+- `config/integration/host_reach_vectors.yaml` pins the door's holes, including the Docker data root and a read-only memory bind.
+- Read-only binds of Orion memory folders (`data:`) and of `/mnt/docker` (`docker_root:`) are now registry reasons.
+- The mesh round says `disk_health_not_collected_on_this_node` for another node with no file here, and lists that in `partial_failures`. A missing file also lists `other_snapshots`.
+- The disk-health unit sets `NODE_NAME=athena`. The reader refuses a snapshot whose schema is not `orion.disk_health_raw.v1`.
+- Biometrics sets `cpu_power_scope` to `host_rapl` or `absent`. A blocked `/sys` does not publish `cpu_package_watts: 0`.
+
+`decided_by: Juniper` stays a claim in the file. CI cannot see who decided. The tie is review on the PR plus Juniper merging.
 
 ## PR link
 

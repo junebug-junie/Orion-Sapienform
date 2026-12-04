@@ -11,6 +11,9 @@ RequiresMountsFor=/mnt/telemetry
 
 [Service]
 Type=oneshot
+# The snapshot file is <NODE_NAME>.json. This copy is athena's. On another host, change the
+# value to that host's cortex-exec NODE_NAME before install, or the skill looks for the wrong file.
+Environment=NODE_NAME=athena
 ExecStart=/usr/bin/python3 -I /usr/local/libexec/orion/orion_disk_health_snapshot.py --outdir /mnt/telemetry/disk_health
 TimeoutStartSec=5min
 Nice=10

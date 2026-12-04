@@ -40,7 +40,12 @@ from .router import PlanRouter
 from . import orch_paths
 from .self_study_analysis import run_self_study_analysis
 from .settings import settings
-from .disk_health import _normalize_nvme_smart_log, _normalize_smartctl_device, read_disk_health_snapshot  # noqa: F401
+from .disk_health import (  # noqa: F401
+    _normalize_nvme_smart_log,
+    _normalize_smartctl_device,
+    other_snapshot_names,
+    read_disk_health_snapshot,
+)
 from .workflow_journal_exec import maybe_publish_workflow_journal_write
 from .executor import _truncate_list
 
@@ -1469,12 +1474,26 @@ class DiskHealthSnapshotVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
         wanted = None
         if isinstance(skill_args.get("devices"), list) and skill_args.get("devices"):
             wanted = {str(d).strip() for d in skill_args["devices"] if str(d).strip()}
-        result = read_disk_health_snapshot(
-            Path(settings.disk_health_snapshot_dir),
-            node_name=node_name,
-            max_age_sec=float(settings.disk_health_snapshot_max_age_sec),
-            wanted=wanted,
-        )
+        folder = Path(settings.disk_health_snapshot_dir)
+        # This process only has the snapshots on this host. Asking for another node must not
+        # come back as "the disk is missing" when the timer was never installed there.
+        if node_name != settings.node_name and not (folder / f"{node_name}.json").is_file():
+            result = {
+                "node_name": node_name, "available": False,
+                "reason": "disk_health_not_collected_on_this_node",
+                "executor_node": settings.node_name,
+                "other_snapshots": other_snapshot_names(folder, node_name),
+                "snapshot_path": str(folder / f"{node_name}.json"),
+                "devices": [], "summary": {"healthy": 0, "warning": 0, "failed": 0, "unsupported": 0},
+            }
+        else:
+            result = read_disk_health_snapshot(
+                folder,
+                node_name=node_name,
+                max_age_sec=float(settings.disk_health_snapshot_max_age_sec),
+                wanted=wanted,
+            )
+            result["executor_node"] = settings.node_name
         if result.get("available") is False:
             return _skill_result_output(skill_name="skills.storage.disk_health_snapshot.v1", result=result, ok=False,
                                         status="unavailable", error={"message": result["reason"]}), []
@@ -2511,6 +2530,11 @@ class MeshOpsRoundVerb(BaseVerb[PlanExecutionRequest, SkillVerbOutput]):
                     None if mesh_snapshot.ok else "mesh_presence_failed",
                     None if (not include_pr_digest or pr_result.get("available", True)) else "pr_digest_unavailable",
                     None if (not include_docker_housekeeping or docker_result.get("status") not in {"failed", "blocked"}) else f"docker_{docker_result.get('status')}",
+                    *[
+                        f"disk_health:{node.get('node_name')}:{node.get('reason')}"
+                        for node in disk_result["nodes"]
+                        if isinstance(node, dict) and node.get("available") is False
+                    ],
                 ]
                 if item
             ],

@@ -285,7 +285,9 @@ def shutdown_key_problem(settings, key_path: str = SHUTDOWN_KEY_PATH) -> Optiona
     """
     import os
 
-    if not settings.POWER_GUARD_ENABLE_SHUTDOWN or key_path not in settings.POWER_GUARD_SHUTDOWN_CMD:
+    # The mount is the check, not the command text. A rewritten POWER_GUARD_SHUTDOWN_CMD that no
+    # longer mentions the path used to hide a missing key until the UPS was already on battery.
+    if not settings.POWER_GUARD_ENABLE_SHUTDOWN:
         return None
     if not os.path.isfile(key_path):
         return (f"shutdown is armed but {key_path} is not a file (is POWER_GUARD_SSH_KEY_HOST_PATH on the host "

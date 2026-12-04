@@ -21,6 +21,14 @@ def test_missing_key_file_is_reported_when_armed(tmp_path: Path) -> None:
     assert shutdown_key_problem(settings, str(key)) is None
 
 
+def test_a_rewritten_command_still_checks_the_key_file(tmp_path: Path) -> None:
+    settings = SimpleNamespace(POWER_GUARD_ENABLE_SHUTDOWN=True, POWER_GUARD_SHUTDOWN_CMD="shutdown -h now")
+    assert "not a file" in (shutdown_key_problem(settings, str(tmp_path / "missing")) or "")
+    key = tmp_path / "real_key"
+    key.write_text("k")
+    assert shutdown_key_problem(settings, str(key)) is None
+
+
 def test_not_armed_is_quiet(tmp_path: Path) -> None:
     settings = SimpleNamespace(POWER_GUARD_ENABLE_SHUTDOWN=False, POWER_GUARD_SHUTDOWN_CMD=CMD)
     assert shutdown_key_problem(settings, str(tmp_path / "none")) is None

@@ -47,6 +47,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import functools
 import importlib.util
 import json
 import posixpath
@@ -61,6 +62,7 @@ import yaml
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = "config/integration/host_reach.yaml"
+VECTORS = "config/integration/host_reach_vectors.yaml"
 DOOR_APP = "services/orion-docker-door/app"
 STATUSES = ("decided", "unreviewed")
 # postgresql://postgres:..., postgres://postgres:..., postgresql+asyncpg://postgres:...
@@ -88,6 +90,50 @@ def load_door(root: Path):
     door = _load("orion_docker_door_rule", root / DOOR_APP / "door.py")
     reach = _load("orion_docker_door_compose_reach", root / DOOR_APP / "compose_reach.py")
     return door, reach
+
+
+def door_rule(door, reach):
+    """door.host_reach with the host's Docker data root (the live door reads it from the daemon)."""
+    return functools.partial(door.host_reach, docker_root=reach.HOST_DOCKER_ROOT)
+
+
+# --- rule 6: pinned vectors ------------------------------------------------------------------
+
+def load_vectors_text(text: str) -> list[dict[str, Any]]:
+    data = yaml.safe_load(text) or {}
+    vectors = data.get("vectors") if isinstance(data, Mapping) else None
+    return [v for v in vectors or [] if isinstance(v, Mapping)]
+
+
+def vector_problems(root: Path, vectors: list[Mapping[str, Any]], base_names: Optional[set[str]]) -> list[str]:
+    """Every pinned vector must still read as host reach; a vector at the merge base may not be removed.
+
+    The gate loads door.py from the tree it checks, so a narrowed host_reach() would make registry
+    entries look stale (fixed) when the rule was only weakened. These vectors are the door's known
+    holes, written as inspect shapes; each one must still give a reason that starts with "expect".
+    """
+    out: list[str] = []
+    if not vectors:
+        return [f"{VECTORS}: no vectors (the door rule is unpinned)"]
+    door, reach = load_door(root)
+    rule = door_rule(door, reach)
+    names = set()
+    for v in vectors:
+        name = str(v.get("name") or "")
+        expect = str(v.get("expect") or "")
+        names.add(name)
+        if not name or not expect or not isinstance(v.get("inspect"), Mapping):
+            out.append(f"{VECTORS}: vector {name or '?'} needs name, expect and inspect")
+            continue
+        got = reach.all_reasons(dict(v["inspect"]), rule)
+        if not any(r.startswith(expect) for r in got):
+            out.append(f"{VECTORS}: vector {name!r} no longer reads as host reach (want a reason starting "
+                       f"{expect!r}, got {got}). The door rule was narrowed: restore it, or Juniper removes "
+                       f"the vector in its own reviewed PR.")
+    for gone in sorted((base_names or set()) - names):
+        out.append(f"{VECTORS}: vector {gone!r} was removed. Vectors only grow; removing one is how a "
+                   f"weakened door rule would pass.")
+    return out
 
 
 # --- census ----------------------------------------------------------------------------------
@@ -138,7 +184,7 @@ def census(root: Path) -> list[ServiceReach]:
             item = ServiceReach(f"{rel}:{name}", rel, svc_dir)
             try:
                 inspect = reach.inspect_service(reach.expand_service(services, name), env, base_dir)
-                item.reasons = reach.all_reasons(inspect, door.host_reach)
+                item.reasons = reach.all_reasons(inspect, door_rule(door, reach))
             except reach.ComposeReachError as exc:
                 item.error = str(exc)
             out.append(item)
@@ -267,7 +313,8 @@ def load_registry_text(text: str) -> dict[str, Any]:
     data.setdefault("services", {})
     data.setdefault("claude_with_socket", {})
     data.setdefault("superuser_dsn_ceiling", {})
-    for key in ("services", "claude_with_socket", "superuser_dsn_ceiling"):
+    data.setdefault("unreviewed_ceiling", {})
+    for key in ("services", "claude_with_socket", "superuser_dsn_ceiling", "unreviewed_ceiling"):
         if data[key] is None:
             data[key] = {}
     return data
@@ -283,6 +330,13 @@ def load_base_registry(root: Path, merge_base: str, base_ref: str) -> tuple[Opti
     if _git(root, "cat-file", "-e", f"{merge_base}:{REGISTRY}") is None:
         if _git(root, "cat-file", "-e", f"{merge_base}^{{commit}}") is None:
             return None, f"cannot read merge base {merge_base[:10]}"
+        # A branch cut before the registry landed has no registry at its merge base. Seeding is allowed
+        # only while the base ref has none either; otherwise compare with the base ref's registry, so an
+        # old branch (or a delete-and-re-add) cannot add an unreviewed entry.
+        tip = _git(root, "show", f"{base_ref}:{REGISTRY}")
+        if tip is not None:
+            return load_registry_text(tip), (f"{REGISTRY} is missing at merge base {merge_base[:10]} but exists "
+                                             f"on {base_ref}; compared with {base_ref}")
         return SEEDING, f"{REGISTRY} is new on this branch (seeding); new-entry rule skipped"
     text = _git(root, "show", f"{merge_base}:{REGISTRY}")
     if text is None:
@@ -402,6 +456,23 @@ def evaluate(registry: Mapping[str, Any], found: list[ServiceReach], spawns: Map
             continue  # a ref for the ceiling cannot name a compose file
         res.failures.append(f"superuser_dsn_ceiling: {problem}")
 
+    # Rule 7: the unreviewed count only goes down. Fixing a compose file or Juniper deciding lowers it.
+    n_unrev = count_unreviewed(registry)
+    ceiling_u = (registry.get("unreviewed_ceiling") or {}).get("count")
+    if not isinstance(ceiling_u, int) or ceiling_u < 0:
+        res.failures.append(f"unreviewed_ceiling.count must be a whole number, got {ceiling_u!r}")
+    else:
+        if n_unrev > ceiling_u:
+            res.failures.append(f"{n_unrev} entries are 'unreviewed'; the ceiling is {ceiling_u}. The unreviewed "
+                                f"list only shrinks: fix the compose file, or Juniper decides the entry.")
+        elif n_unrev < ceiling_u:
+            res.notes.append(f"unreviewed_ceiling.count is {ceiling_u} but only {n_unrev} entries are unreviewed. "
+                             f"Lower the count to {n_unrev} (the ratchet moving the right way).")
+        if isinstance(base_registry, Mapping):
+            base_u = (base_registry.get("unreviewed_ceiling") or {}).get("count")
+            if isinstance(base_u, int) and ceiling_u > base_u:
+                res.failures.append(f"unreviewed_ceiling raised {base_u} -> {ceiling_u}. It only goes down.")
+
     # Rule 5: new entries must be decided.
     if isinstance(base_registry, Mapping):
         base_services = base_registry.get("services") or {}
@@ -431,6 +502,16 @@ def evaluate(registry: Mapping[str, Any], found: list[ServiceReach], spawns: Map
                 res.new_decided.append(f"superuser_dsn_ceiling raised {base_count} -> {count} ({_who(ceiling)}): "
                                        f"{ceiling.get('why')}")
     return res
+
+
+def count_unreviewed(registry: Mapping[str, Any]) -> int:
+    n = 0
+    for entries in (registry.get("services") or {}).values():
+        if isinstance(entries, Mapping):
+            n += sum(1 for e in entries.values() if isinstance(e, Mapping) and e.get("status") == "unreviewed")
+    n += sum(1 for e in (registry.get("claude_with_socket") or {}).values()
+             if isinstance(e, Mapping) and e.get("status") == "unreviewed")
+    return n
 
 
 def _compare(label: str, entry: Mapping[str, Any], old: Any) -> tuple[list[str], list[str]]:
@@ -499,6 +580,16 @@ def main(argv: Optional[list[str]] = None) -> int:
     base_dsn = base_superuser_dsn_files(root, merge_base) if merge_base else None
     res = evaluate(registry, found, spawns, dsn_files, base_registry=base_registry, base_dsn_files=base_dsn,
                    root=root)
+    vec_path = root / VECTORS
+    if not vec_path.is_file():
+        res.failures.append(f"{VECTORS} missing: the door rule is unpinned")
+    else:
+        base_vec_text = _git(root, "show", f"{merge_base}:{VECTORS}") if merge_base else None
+        if base_vec_text is None:
+            base_vec_text = _git(root, "show", f"{args.base}:{VECTORS}")
+        base_names = ({str(v.get("name")) for v in load_vectors_text(base_vec_text)}
+                      if base_vec_text is not None else None)
+        res.failures += vector_problems(root, load_vectors_text(vec_path.read_text(encoding="utf-8")), base_names)
     if base_registry == SEEDING:
         res.notes.append(base_note)
     elif base_registry is None:

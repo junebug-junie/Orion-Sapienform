@@ -18,6 +18,11 @@
 #   unreviewed  found by the 2026-12-03 seed; nobody has decided. Fix the compose file or ask Juniper.
 # A NEW entry (since the merge base) must be decided. A fixed service makes its entry stale, and the
 # gate fails until the entry is deleted: the list only shrinks.
+# unreviewed_ceiling.count is how many entries may stay unreviewed. It only goes down.
+
+unreviewed_ceiling:
+  count: 67
+  why: "Seeded at the unreviewed count so the list cannot grow. Deciding an entry, or deleting one after a fix, lowers it."
 
 superuser_dsn_ceiling:
   # git ls-files '*.env_example' | xargs grep -l 'postgresql://postgres:'  -> 24 on 2026-12-03
@@ -38,20 +43,27 @@ services:
   services/orion-biometrics/docker-compose.yml:biometrics:
     mount:/proc: {status: unreviewed, why: "Host /proc read-only at /host_proc: host NIC counters come from /host_proc/1/net/dev (the container's own /proc/net/dev shows only its veth). Privileged was removed (D4); this bind stays."}
     mount:/sys: {status: unreviewed, why: "Host /sys read-only at /host_sys: NIC link speed, RAPL energy_uj (CPU watts), cgroup cpu.stat (per-container watts). Privileged was removed (D4); this bind stays."}
+    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker, not /var/lib/docker). It holds every container's files. The live door reads the root from the daemon; the gate pins it."}
+    data:/mnt/postgres: {status: unreviewed, why: "Read-only bind of the Postgres data dir. A service that mounts another organ's store can read memory past every grant."}
+    data:/mnt/graphdb: {status: unreviewed, why: "Read-only bind of the graph store. A service that mounts another organ's store can read memory past every grant."}
   services/orion-cortex-exec/docker-compose.tailscale-live.yml:cortex-exec:
     run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
   services/orion-cortex-exec/docker-compose.yml:cortex-exec:
     run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
     socket:/var/run/docker.sock: {status: unreviewed, why: "Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed so D3 can show it."}
+    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files, not just the socket."}
   services/orion-cortex-exec/docker-compose.yml:cortex-exec-chat:
     run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
     socket:/var/run/docker.sock: {status: unreviewed, why: "Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed so D3 can show it."}
+    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files, not just the socket."}
   services/orion-cortex-exec/docker-compose.yml:cortex-exec-spark:
     run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
     socket:/var/run/docker.sock: {status: unreviewed, why: "Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed so D3 can show it."}
+    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files, not just the socket."}
   services/orion-cortex-exec/docker-compose.yml:cortex-exec-background:
     run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
     socket:/var/run/docker.sock: {status: unreviewed, why: "Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed so D3 can show it."}
+    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files, not just the socket."}
   services/orion-docker-door/docker-compose.yml:docker-door:
     socket:/var/run/docker.sock: {status: decided, why: "The door is the filter in front of the real socket; it must hold it. It refuses exec into itself.", ref: "#4360", decided_by: Juniper, decided_on: "2026-12-03"}
     writable:/mnt/storage-warm/orion-record: {status: unreviewed, why: "The record the door appends to. Writable by design (A2 adds the kernel append-only flag); only the door writes it."}
@@ -71,6 +83,7 @@ services:
     mount:/dev/null: {status: unreviewed, why: "A file masked with /dev/null (a compose default for an unset variable). Harmless, but the door counts any /dev bind; set the variable to a real file to clear it."}
     writable:/mnt/scripts/Orion-Sapienform/services/orion-hub/templates: {status: unreviewed, why: "Hot-reload bind for templates. Probably safe as :ro (the Hub does not write templates); not changed here because the Hub has the socket and host network anyway. Check and fix with a :ro."}
     writable:/mnt/scripts/Orion-Sapienform/services/orion-hub/static: {status: unreviewed, why: "Hot-reload bind for static assets. Same as templates: check the Hub writes nothing there, then :ro."}
+    data:/mnt/storage-lukewarm/orion/reverie-visual: {status: unreviewed, why: "Read-only bind of reverie images. A memory folder, so the registry names it."}
   services/orion-juniper-affective-state/docker-compose.yml:juniper-affective-state:
     writable:/mnt/scripts/orion-affectgpt-scratch: {status: unreviewed, why: "AffectGPT scratch folder under /mnt/scripts. Data, not code; moving it under /mnt/storage-warm would clear the reason."}
   services/orion-kev/docker-compose.yml:kev:
@@ -111,5 +124,21 @@ services:
   services/orion-vision-retina/docker-compose.yml:orion-vision-retina-doorbell:
     writable:/mnt/scripts/Orion-Sapienform/services/orion-vision-retina/app: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
     writable:/mnt/scripts/Orion-Sapienform/orion: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
+  services/orion-cocreation-signals/docker-compose.yml:cocreation-signals:
+    data:/mnt/storage-warm/orion-graphify: {status: unreviewed, why: "Read-only bind of the graphify store. A memory folder, so the registry names it."}
+    data:/home/athena/.claude/projects: {status: unreviewed, why: "Read-only bind of Claude session files. Those sessions hold prompts and tool output."}
+  services/orion-curiosity-peer/docker-compose.yml:curiosity-peer:
+    data:/home/athena/.claude/projects: {status: unreviewed, why: "Read-only bind of Claude session files. Those sessions hold prompts and tool output."}
+  services/orion-durable-runs/docker-compose.yml:durable-runs:
+    data:/mnt/orion-fcc/repo: {status: unreviewed, why: "Read-only bind of the FCC sandbox repo. A memory folder, so the registry names it."}
+  services/orion-hardware-watch/docker-compose.yml:hardware-watch:
+    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files."}
+  services/orion-prediction/docker-compose.yml:prediction:
+    data:/mnt/storage-warm/orion-dojo/models: {status: unreviewed, why: "Read-only bind of world-model weights. A memory folder, so the registry names it."}
   services/orion-voip-endpoint/docker-compose.yml:voip-endpoint:
     network_host: {status: unreviewed, why: "SIP/RTP needs the host network (many UDP ports, NAT)."}
+    docker_root:/mnt/docker/orion-voip-endpoint/tftpboot:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
+    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/etc:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
+    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/lib:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
+    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/log:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
+    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/spool:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}

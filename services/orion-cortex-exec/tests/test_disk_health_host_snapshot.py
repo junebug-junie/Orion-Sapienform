@@ -43,8 +43,18 @@ def test_fresh_snapshot_is_normalized(tmp_path: Path) -> None:
 
 
 def test_missing_snapshot_is_unavailable_not_empty_success(tmp_path: Path) -> None:
+    _write(tmp_path, "athena", NOW, [ATA])
     out = disk_health.read_disk_health_snapshot(tmp_path, node_name="circe", max_age_sec=7200, now=NOW)
     assert out["available"] is False and out["reason"] == "disk_health_snapshot_missing"
+    assert out["other_snapshots"] == ["athena"]
+
+
+def test_wrong_schema_is_refused(tmp_path: Path) -> None:
+    (tmp_path).mkdir(parents=True, exist_ok=True)
+    (tmp_path / "athena.json").write_text(json.dumps({
+        "schema": "orion.disk_health_raw.v0", "devices": [ATA]}))
+    out = disk_health.read_disk_health_snapshot(tmp_path, node_name="athena", max_age_sec=7200, now=NOW)
+    assert out["available"] is False and out["reason"] == "disk_health_snapshot_bad_schema"
 
 
 def test_old_snapshot_marks_every_device_stale(tmp_path: Path) -> None:

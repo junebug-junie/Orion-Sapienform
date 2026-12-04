@@ -87,6 +87,14 @@ def _normalize_nvme_smart_log(*, node_name: str, device: str, payload: Dict[str,
 
 _NVME_METRIC_KEYS = ("temperature_c", "power_on_hours", "critical_warning", "percentage_used", "media_errors",
                      "available_spare")
+SCHEMA = "orion.disk_health_raw.v1"
+
+
+def other_snapshot_names(folder: Path, node_name: str) -> List[str]:
+    """Other *.json stems in the folder. A name here with a missing file is a naming bug, not a dead timer."""
+    if not folder.is_dir():
+        return []
+    return sorted(p.stem for p in folder.glob("*.json") if p.stem != node_name)
 
 
 def read_disk_health_snapshot(
@@ -100,11 +108,13 @@ def read_disk_health_snapshot(
     """The skill's result from <folder>/<node_name>.json (schema orion.disk_health_raw.v1)."""
     path = folder / f"{node_name}.json"
     empty_summary = {"healthy": 0, "warning": 0, "failed": 0, "unsupported": 0}
+    others = other_snapshot_names(folder, node_name)
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return {"node_name": node_name, "available": False, "reason": "disk_health_snapshot_missing",
-                "snapshot_path": str(path), "devices": [], "summary": empty_summary, "observed_at_utc": _utc_now_iso()}
+                "snapshot_path": str(path), "other_snapshots": others, "devices": [], "summary": empty_summary,
+                "observed_at_utc": _utc_now_iso()}
     except (OSError, ValueError) as exc:
         return {"node_name": node_name, "available": False, "reason": "disk_health_snapshot_unreadable",
                 "detail": str(exc)[:200], "snapshot_path": str(path), "devices": [], "summary": empty_summary,
@@ -112,6 +122,10 @@ def read_disk_health_snapshot(
     if not isinstance(raw, dict) or not isinstance(raw.get("devices"), list):
         return {"node_name": node_name, "available": False, "reason": "disk_health_snapshot_unreadable",
                 "snapshot_path": str(path), "devices": [], "summary": empty_summary, "observed_at_utc": _utc_now_iso()}
+    if raw.get("schema") != SCHEMA:
+        return {"node_name": node_name, "available": False, "reason": "disk_health_snapshot_bad_schema",
+                "schema": raw.get("schema"), "snapshot_path": str(path), "devices": [], "summary": empty_summary,
+                "observed_at_utc": _utc_now_iso()}
     observed = str(raw.get("observed_at_utc") or "")
     age_sec: Optional[float] = None
     try:

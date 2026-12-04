@@ -28,6 +28,20 @@ HOST_REPO_ROOT = "/mnt/scripts/Orion-Sapienform"
 # Host variables a compose file may use that no .env_example sets. Any path under /home gets the same
 # door verdict (HOST_WRITE_PREFIXES holds /home), so the exact user does not matter.
 HOST_ENV = {"HOME": "/home/operator"}
+# The Docker daemon's data root on athena (`docker info` -> "Docker Root Dir: /mnt/docker", 2026-12-03).
+# The live door asks the daemon (Door.docker_root); the gate has no daemon, so the value is pinned here.
+# With door.py's default (/var/lib/docker) a bind of /mnt/docker, which holds every container's files and
+# volumes, would read as harmless.
+HOST_DOCKER_ROOT = "/mnt/docker"
+# Gate-only reason "data:<src>": a READ-ONLY bind of a folder that holds Orion's memory or state. The door
+# does not refuse exec for these (reading is not reaching the host), but a service that mounts another
+# organ's store can read memory past every grant, so the registry must name it. Roots from the compose
+# census of 2026-12-03: Postgres data (/mnt/postgres), FalkorDB and organ logs (/mnt/graphdb), warm and
+# lukewarm storage, Claude session folders (/mnt/orion-fcc, ~/.claude), percepts, chat attachments.
+# Writable binds under these are the organ's own store (the service that writes it); they are not listed.
+# /mnt/telemetry is left out on purpose: it holds sensor and snapshot files, not memory.
+DATA_ROOTS = ("/mnt/postgres", "/mnt/graphdb", "/mnt/storage-warm", "/mnt/storage-lukewarm", "/mnt/orion-fcc",
+              "/mnt/orion-percepts", "/mnt/orion-chat-attachments")
 
 
 class ComposeReachError(ValueError):
@@ -221,6 +235,9 @@ def all_reasons(inspect: Mapping[str, Any], host_reach: Callable[[dict[str, Any]
     for m in inspect.get("Mounts") or []:
         reason = host_reach({"HostConfig": {}, "Mounts": [m]})
         if reason is None:
+            reason = data_reason(m)
+            if reason and reason not in reasons:
+                reasons.append(reason)
             continue
         # host_reach gives "mount:/sys" for a read-only and a writable bind alike. The registry must see
         # the difference, or dropping ":ro" would still match the entry written for the read-only bind.
@@ -229,6 +246,23 @@ def all_reasons(inspect: Mapping[str, Any], host_reach: Callable[[dict[str, Any]
         if reason not in reasons:
             reasons.append(reason)
     return reasons
+
+
+def _under(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip("/") + "/")
+
+
+def data_reason(mount: Mapping[str, Any]) -> Optional[str]:
+    """"data:<src>" for a read-only bind of an Orion memory/state folder (DATA_ROOTS, ~/.claude), else None."""
+    src = posixpath.normpath(str(mount.get("Source") or "")) if mount.get("Source") else ""
+    if not src or mount.get("RW") or mount.get("Type") not in (None, "bind"):
+        return None
+    if any(_under(src, root) for root in DATA_ROOTS):
+        return f"data:{src}"
+    parts = src.split("/")
+    if _under(src, "/home") and ".claude" in parts:
+        return f"data:{src}"
+    return None
 
 
 def _device_host_path(device: Any) -> str:

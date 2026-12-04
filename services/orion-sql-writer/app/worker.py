@@ -2306,6 +2306,9 @@ async def _write(
                 orion_docker_call_row(obj) if sql_model_cls is OrionDockerCallSQL else
                 orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
+        # Cockpit markers (step_index < 0) are not durable audit rows.
+        if sql_model_cls is OrionTurnStepSQL and data is None:
+            return False
         if sql_model_cls is DispositionNamingSQL:
             # jsonb columns hold the nested packet (datetimes inside); the engine's serializer is
             # plain json.dumps. Top-level written_at stays a datetime for its timestamptz column.

@@ -326,8 +326,10 @@ def read_append_only(path: Path) -> Optional[bool]:
 
 def health_body(*, failed_writes: int, append_only: Optional[bool], bus: str,
                 failed_since: Optional[str] = None) -> bytes:
+    # append_only False (seal failed / flag missing on an existing file) is unhealthy.
+    # None means "no file yet" and does not fail the probe by itself.
     payload = {
-        "ok": failed_writes == 0 and bus != "down",
+        "ok": failed_writes == 0 and bus != "down" and append_only is not False,
         "failed_writes": failed_writes,
         "append_only": append_only,
         "bus": bus,
@@ -583,6 +585,10 @@ class Door:
     def _publish_call(self, entry: dict[str, Any]) -> None:
         if self.publish is None:
             return
+        decision = entry.get("decision")
+        if decision not in ("allow", "refuse"):
+            logger.error("DOCKER_DOOR skip_bus_mirror reason=bad_decision decision=%r", decision)
+            return
         payload = {
             "schema_version": "docker.door.call.v1",
             "call_id": entry.get("call_id") or "",
@@ -592,7 +598,7 @@ class Door:
             "target": entry.get("container") or "",
             "exec_cmd": entry.get("exec_cmd"),
             "exec_user": entry.get("exec_user") or "",
-            "decision": entry.get("decision") or "",
+            "decision": decision,
             "reason": entry.get("reason") or "",
             "caller": entry.get("caller_ip") or "",
             "claimed_turn": entry.get("claimed_turn") or "",

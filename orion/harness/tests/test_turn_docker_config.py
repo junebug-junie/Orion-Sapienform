@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from orion.harness.fcc_warm_pool import write_turn_env_file
 from orion.harness.turn_docker_config import docker_config_env, write_turn_docker_config
 
 
@@ -20,3 +21,14 @@ def test_docker_config_env_empty_without_corr(tmp_path: Path) -> None:
     assert Path(env["DOCKER_CONFIG"]).is_dir()
     cfg = json.loads((Path(env["DOCKER_CONFIG"]) / "config.json").read_text(encoding="utf-8"))
     assert cfg["HttpHeaders"]["X-Orion-Turn"] == "c2"
+
+
+def test_warm_env_file_unsets_docker_config_across_turns(tmp_path: Path) -> None:
+    path = tmp_path / "claude.env"
+    write_turn_env_file(path, {"DOCKER_CONFIG": "/tmp/turn-a", "ORION_TURN_BUDGET_SEC": "30"})
+    body_a = path.read_text(encoding="utf-8")
+    assert "export DOCKER_CONFIG=" in body_a
+    write_turn_env_file(path, {"DOCKER_CONFIG": None, "ORION_TURN_BUDGET_SEC": "30"})
+    body_b = path.read_text(encoding="utf-8")
+    assert "unset DOCKER_CONFIG" in body_b
+    assert "export DOCKER_CONFIG=" not in body_b

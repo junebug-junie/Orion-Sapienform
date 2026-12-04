@@ -9,9 +9,7 @@ import json
 import logging
 import os
 import signal
-import sys
 import time
-from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -20,6 +18,10 @@ from app.door import Record, set_append_only
 logger = logging.getLogger("orion.docker_door.steps")
 
 DEFAULT_CHANNEL = "orion:harness:run:step"
+# Bound the jsonb mirror: tool outputs can be huge (chats, memory reads).
+_MAX_STRING = 4096
+_MAX_LIST = 64
+_MAX_DEPTH = 6
 
 
 def _payload_of(raw: Any) -> dict[str, Any]:
@@ -36,19 +38,76 @@ def _payload_of(raw: Any) -> dict[str, Any]:
     return payload if isinstance(payload, dict) else raw
 
 
+def _extract_tool_name(step: dict[str, Any]) -> str:
+    raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
+    if not isinstance(raw, dict):
+        return ""
+    message = raw.get("message") if isinstance(raw.get("message"), dict) else {}
+    content = message.get("content")
+    if not isinstance(content, list):
+        return ""
+    for block in content:
+        if isinstance(block, dict) and block.get("name"):
+            return str(block["name"])
+    return ""
+
+
+def _flatten_summary(step: dict[str, Any], *, index: Any) -> str:
+    """Door-local summary: prefer governor-stamped summary, else tool name / type."""
+    for key in ("summary", "text", "name"):
+        val = step.get(key)
+        if isinstance(val, str) and val.strip():
+            return val.strip()[:500]
+    tool = _extract_tool_name(step)
+    raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
+    rtype = ""
+    if isinstance(raw, dict):
+        rtype = str(raw.get("type") or "")
+    kind = str(step.get("type") or step.get("kind") or rtype or "step")
+    idx = index if index is not None else "?"
+    if tool:
+        return f"[{idx}] {kind}: {tool}"[:500]
+    return f"[{idx}] {kind}"[:500]
+
+
+def _bound(value: Any, *, depth: int = 0) -> Any:
+    if depth >= _MAX_DEPTH:
+        return "<max-depth>"
+    if isinstance(value, str):
+        if len(value) <= _MAX_STRING:
+            return value
+        return value[:_MAX_STRING] + f"…(+{len(value) - _MAX_STRING} chars)"
+    if isinstance(value, list):
+        head = [_bound(v, depth=depth + 1) for v in value[:_MAX_LIST]]
+        if len(value) > _MAX_LIST:
+            head.append(f"<+{len(value) - _MAX_LIST} items>")
+        return head
+    if isinstance(value, dict):
+        return {str(k): _bound(v, depth=depth + 1) for k, v in list(value.items())[:128]}
+    return value
+
+
 def step_row(payload: dict[str, Any]) -> dict[str, Any]:
     """Flatten a HarnessRunStepV1-shaped payload (or envelope payload) for JSONL."""
     corr = str(payload.get("correlation_id") or "")
     step = payload.get("step") if isinstance(payload.get("step"), dict) else {}
-    kind = step.get("type") or step.get("kind") or step.get("tool") or "step"
-    summary = step.get("summary") or step.get("text") or step.get("name") or ""
+    raw = step.get("raw") if isinstance(step.get("raw"), dict) else step
+    kind = (
+        _extract_tool_name(step)
+        or (str(raw.get("type")) if isinstance(raw, dict) and raw.get("type") else "")
+        or step.get("type")
+        or step.get("kind")
+        or step.get("tool")
+        or "step"
+    )
+    summary = _flatten_summary(step, index=payload.get("step_index"))
     return {
         "correlation_id": corr,
         "claimed_turn": corr,
         "step_index": payload.get("step_index"),
-        "kind": kind,
-        "summary": str(summary)[:500],
-        "step": step,
+        "kind": str(kind),
+        "summary": summary,
+        "step": _bound(step),
         "schema_version": payload.get("schema_version") or "harness.run.step.v1",
     }
 
@@ -57,6 +116,14 @@ def handle_message(record: Record, raw: Any) -> bool:
     payload = _payload_of(raw)
     if not payload.get("correlation_id"):
         logger.warning("DOCKER_DOOR step_skip reason=no_correlation")
+        return False
+    try:
+        idx = int(payload.get("step_index"))
+    except (TypeError, ValueError):
+        idx = 0
+    # Cockpit markers use step_index=-1 (motor_boot / working_notes); not durable audit rows.
+    if idx < 0:
+        logger.info("DOCKER_DOOR step_skip reason=marker step_index=%s", idx)
         return False
     record.write(step_row(payload))
     return True

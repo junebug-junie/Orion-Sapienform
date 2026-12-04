@@ -33,16 +33,18 @@ def configure(url: str) -> None:
 
 
 def bus_status() -> str:
-    """ok | down | unknown — for /_door/health."""
+    """ok | down | unknown — for /_door/health.
+
+    A failed ping/publish sets ``_last_err`` and clears the last-success stamp, so a
+    mid-flight outage reports ``down`` (not ``ok``/``unknown`` until the next success).
+    """
     if not _url:
         return "down"
     with _lock:
-        if _last_ok and (time.monotonic() - _last_ok) < 60:
-            return "ok"
-        if _last_err and not _last_ok:
+        if _last_err:
             return "down"
-        if _last_ok:
-            return "ok" if (time.monotonic() - _last_ok) < 300 else "unknown"
+        if _last_ok and (time.monotonic() - _last_ok) < 300:
+            return "ok"
         return "unknown"
 
 
@@ -92,6 +94,7 @@ def publish(channel: str, kind: str, payload: dict[str, Any],
     except Exception as exc:  # noqa: BLE001 -- bus must never stop the door
         with _lock:
             _last_err = repr(exc)
+            _last_ok = 0.0
             _client = None
         logger.warning("DOCKER_DOOR bus_publish_failed channel=%s error=%r", channel, exc)
         return False
@@ -114,5 +117,6 @@ def ping() -> bool:
     except Exception as exc:  # noqa: BLE001
         with _lock:
             _last_err = repr(exc)
+            _last_ok = 0.0
             _client = None
         return False

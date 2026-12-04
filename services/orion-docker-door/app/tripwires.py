@@ -34,6 +34,13 @@ DANGEROUS_RE = re.compile(
 )
 ENV_RE = re.compile(r"(?:^|/)(?:env|printenv)(?:\s|$)|/proc/[^/\s]+/environ", re.I)
 SHADOW_DAYS = 7
+# A claimed turn is "known" only when a step for it landed recently (not all of today).
+KNOWN_TURN_SEC = 30 * 60.0
+# "Turn running" for no_header: recent step or recent claimed docker call.
+TURN_RUNNING_SEC = 120.0
+# Dead-man: activity window for "a turn is still going" vs quiet step gap.
+TURN_ACTIVE_SEC = 30 * 60.0
+DEAD_MAN_QUIET_SEC = 900.0
 
 
 def _today_utc() -> date:
@@ -86,6 +93,21 @@ def step_corrs_recent(steps: Iterable[dict[str, Any]], *, within_sec: float,
         corr = str(row.get("claimed_turn") or row.get("correlation_id") or "")
         if corr:
             out.add(corr)
+    return out
+
+
+def docker_claimed_recent(rows: Iterable[dict[str, Any]], *, within_sec: float,
+                          now: Optional[datetime] = None) -> set[str]:
+    now = now or datetime.now(timezone.utc)
+    out: set[str] = set()
+    for row in rows:
+        claimed = str(row.get("claimed_turn") or "").strip()
+        if not claimed:
+            continue
+        ts = _parse_ts(row.get("ts") or row.get("at"))
+        if ts is None or (now - ts).total_seconds() > within_sec:
+            continue
+        out.add(claimed)
     return out
 
 
@@ -199,17 +221,22 @@ def scan(*, record_dir: Path, day: date, seen: set[str], known_turns: set[str],
     return hits
 
 
-def dead_man(*, steps_recent: bool, last_step_write_at: Optional[float],
+def dead_man(*, turn_active: bool, last_step_write_at: Optional[float],
              failed_writes: int, bus_down: bool, now_mono: Optional[float] = None,
-             quiet_sec: float = 900.0) -> list[str]:
-    """Rules that fire for dead-man conditions."""
+             quiet_sec: float = DEAD_MAN_QUIET_SEC) -> list[str]:
+    """Rules that fire for dead-man conditions.
+
+    ``turn_active`` means recent claimed docker activity or recent steps in a longer
+    window — not "a step in the last 120s", which would make the quiet branch impossible.
+    ``last_step_write_at`` is a monotonic timestamp (callers convert from mtime).
+    """
     now_mono = time.monotonic() if now_mono is None else now_mono
     hits: list[str] = []
-    if steps_recent and last_step_write_at is not None and (now_mono - last_step_write_at) > quiet_sec:
+    if turn_active and last_step_write_at is not None and (now_mono - last_step_write_at) > quiet_sec:
         hits.append("dead_man")
     if failed_writes > 0:
         hits.append("dead_man")
-    if bus_down and steps_recent:
+    if bus_down and turn_active:
         hits.append("dead_man")
     return hits
 
@@ -220,6 +247,37 @@ def fetch_health(port: int = 2375) -> dict[str, Any]:
             return json.loads(resp.read().decode())
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return {}
+
+
+def seed_seen_for_day(record_dir: Path, day: date) -> set[str]:
+    """Mark every existing docker line as already counted (restart-safe)."""
+    seen: set[str] = set()
+    path = record_dir / f"docker-{day.isoformat()}.jsonl"
+    if not path.is_file():
+        return seen
+    with path.open(encoding="utf-8") as fh:
+        for i, _line in enumerate(fh):
+            seen.add(f"{path.name}:{i}")
+    return seen
+
+
+def load_counts(path: Path) -> dict[str, int]:
+    if not path.is_file():
+        return defaultdict(int)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return defaultdict(int)
+    raw = data.get("counts") if isinstance(data, dict) else None
+    if not isinstance(raw, dict):
+        return defaultdict(int)
+    out: dict[str, int] = defaultdict(int)
+    for key, val in raw.items():
+        try:
+            out[str(key)] = int(val)
+        except (TypeError, ValueError):
+            continue
+    return out
 
 
 def tick(
@@ -234,20 +292,33 @@ def tick(
     health: Optional[dict[str, Any]] = None,
     now: Optional[datetime] = None,
     notice_fn: Callable[[str, str, str, str], bool] = send_notice,
+    now_mono: Optional[float] = None,
 ) -> list[str]:
     """One minute tick. Returns rule names that notified (not merely counted)."""
     now = now or datetime.now(timezone.utc)
+    mono = time.monotonic() if now_mono is None else now_mono
     day = now.date()
+    yesterday = day - timedelta(days=1)
     steps = read_jsonl(record_dir / f"steps-{day.isoformat()}.jsonl")
-    recent = step_corrs_recent(steps, within_sec=120.0, now=now)
-    all_turns = {str(r.get("claimed_turn") or r.get("correlation_id") or "") for r in steps}
-    all_turns.discard("")
+    steps += read_jsonl(record_dir / f"steps-{yesterday.isoformat()}.jsonl")
+    docker_rows = read_jsonl(record_dir / f"docker-{day.isoformat()}.jsonl")
+    docker_rows += read_jsonl(record_dir / f"docker-{yesterday.isoformat()}.jsonl")
+
+    known_turns = step_corrs_recent(steps, within_sec=KNOWN_TURN_SEC, now=now)
+    turn_running = bool(
+        step_corrs_recent(steps, within_sec=TURN_RUNNING_SEC, now=now)
+        or docker_claimed_recent(docker_rows, within_sec=TURN_RUNNING_SEC, now=now)
+    )
+    turn_active = bool(
+        step_corrs_recent(steps, within_sec=TURN_ACTIVE_SEC, now=now)
+        or docker_claimed_recent(docker_rows, within_sec=TURN_ACTIVE_SEC, now=now)
+    )
+
     health = health if health is not None else fetch_health(int(os.environ.get("DOCKER_DOOR_PORT", "2375")))
-    turn_running = bool(recent)
     notified: list[str] = []
     in_shadow = shadow_active(started_on, today=day)
 
-    for rule, row in scan(record_dir=record_dir, day=day, seen=seen, known_turns=all_turns,
+    for rule, row in scan(record_dir=record_dir, day=day, seen=seen, known_turns=known_turns,
                           turn_running=turn_running):
         counts[rule] = int(counts.get(rule) or 0) + 1
         if in_shadow or rule not in notify_rules:
@@ -257,29 +328,36 @@ def tick(
         if notice_fn(notify_url, notify_token, msg, rule):
             notified.append(rule)
 
-    last_step_mtime = None
+    last_step_write_at: Optional[float] = None
     step_path = record_dir / f"steps-{day.isoformat()}.jsonl"
     if step_path.is_file():
-        last_step_mtime = step_path.stat().st_mtime
-    # Convert mtime to monotonic-ish by comparing wall deltas via health only for faults.
+        age = max(0.0, now.timestamp() - step_path.stat().st_mtime)
+        last_step_write_at = mono - age
+    elif steps:
+        # Yesterday-only steps near midnight: use newest step ts.
+        newest = None
+        for row in steps:
+            ts = _parse_ts(row.get("ts") or row.get("at"))
+            if ts is not None and (newest is None or ts > newest):
+                newest = ts
+        if newest is not None:
+            age = max(0.0, (now - newest).total_seconds())
+            last_step_write_at = mono - age
+
     for rule in dead_man(
-        steps_recent=turn_running,
-        last_step_write_at=None,  # file mtime checked below
+        turn_active=turn_active,
+        last_step_write_at=last_step_write_at,
         failed_writes=int(health.get("failed_writes") or 0),
         bus_down=str(health.get("bus") or "") == "down",
+        now_mono=mono,
     ):
-        # Prefer mtime-based quiet check when we have a file.
-        if rule == "dead_man" and turn_running and last_step_mtime is not None:
-            if (now.timestamp() - last_step_mtime) <= 900:
-                if int(health.get("failed_writes") or 0) <= 0 and str(health.get("bus") or "") != "down":
-                    continue
         counts[rule] = int(counts.get(rule) or 0) + 1
         if in_shadow or rule not in notify_rules:
             continue
         if notice_fn(notify_url, notify_token, f"dead_man health={health}", rule):
             notified.append(rule)
 
-    # Daily count line (always).
+    # Daily count line (always). Durable across restarts when loaded on boot.
     count_path = record_dir / f"tripwire-counts-{day.isoformat()}.json"
     count_path.write_text(json.dumps({"day": day.isoformat(), "shadow": in_shadow,
                                       "counts": dict(counts)}, sort_keys=True) + "\n",
@@ -303,8 +381,9 @@ def main() -> None:
     notify_rules = notify_rules_from_env(os.environ.get("DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES", ""))
     notify_url = os.environ.get("ORION_NOTIFY_URL", "").strip()
     notify_token = os.environ.get("ORION_NOTIFY_TOKEN", "").strip()
-    seen: set[str] = set()
-    counts: dict[str, int] = defaultdict(int)
+    today = _today_utc()
+    seen = seed_seen_for_day(folder, today)
+    counts = load_counts(folder / f"tripwire-counts-{today.isoformat()}.json")
     stop = {"flag": False}
 
     def _stop(*_a: object) -> None:
@@ -312,9 +391,16 @@ def main() -> None:
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
-    logger.info("DOCKER_DOOR tripwires_start started_on=%s notify_rules=%s", started, sorted(notify_rules))
+    logger.info("DOCKER_DOOR tripwires_start started_on=%s notify_rules=%s counts=%s",
+                started, sorted(notify_rules), dict(counts))
     while not stop["flag"]:
         try:
+            # Roll seen/counts at UTC day boundary.
+            day = _today_utc()
+            if day != today:
+                today = day
+                seen = seed_seen_for_day(folder, today)
+                counts = load_counts(folder / f"tripwire-counts-{today.isoformat()}.json")
             notified = tick(record_dir=folder, seen=seen, counts=counts, started_on=started,
                             notify_rules=notify_rules, notify_url=notify_url, notify_token=notify_token)
             if notified:

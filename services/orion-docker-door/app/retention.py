@@ -34,17 +34,41 @@ def clear_append_only(fd: int) -> bool:
         return False
 
 
+def _gzip_readable(path: Path) -> bool:
+    try:
+        with gzip.open(path, "rb") as fh:
+            while fh.read(1024 * 1024):
+                pass
+        return path.stat().st_size > 0
+    except OSError:
+        return False
+
+
 def archive_one(path: Path, *, seal: Callable[[int], bool] = set_append_only,
                 clear: Callable[[int], bool] = clear_append_only) -> Path:
-    """Gzip ``path`` in place to ``path.gz`` with append-only on the archive."""
+    """Gzip ``path`` in place to ``path.gz`` with append-only on the archive.
+
+    If a prior crash left a truncated ``.gz`` beside the plain file, rebuild.
+    The plain file is removed only after the gzip round-trips.
+    """
     gz_path = path.with_suffix(path.suffix + ".gz")
-    if gz_path.exists():
+    if gz_path.exists() and not path.exists():
         return gz_path
+    if gz_path.exists() and path.exists():
+        # Truncated archive from a crash: drop it and rebuild (clear append-only first).
+        with gz_path.open("a+b") as fh:
+            clear(fh.fileno())
+        gz_path.unlink()
     with path.open("a+b") as fh:
         if not clear(fh.fileno()):
             raise OSError(f"could not clear append-only on {path}")
     with path.open("rb") as src, gzip.open(gz_path, "wb") as dst:
         shutil.copyfileobj(src, dst)
+    if not _gzip_readable(gz_path):
+        with gz_path.open("a+b") as fh:
+            clear(fh.fileno())
+        gz_path.unlink(missing_ok=True)
+        raise OSError(f"gzip verify failed for {path}")
     path.unlink()
     with gz_path.open("a+b") as fh:
         if not seal(fh.fileno()):

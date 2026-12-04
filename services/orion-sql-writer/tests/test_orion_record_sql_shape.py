@@ -68,4 +68,7 @@ def test_row_builders() -> None:
     srow = orion_turn_step_row(step)
     assert srow == {"correlation_id": "c1", "step_index": 3, "kind": "Bash",
                     "summary": "ps", "step": {"type": "Bash", "summary": "ps"}}
+    assert orion_turn_step_row(
+        HarnessRunStepV1(correlation_id="c1", step_index=-1, step={"_cockpit": "motor_boot"})
+    ) is None
     assert OrionTurnStepSQL.__tablename__ == "orion_turn_step"

@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from datetime import date, datetime, timezone
 from pathlib import Path
 
@@ -11,15 +12,18 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from app import bus_pub  # noqa: E402
 from app.door import Door, Record, health_body  # noqa: E402
 from app.record_steps import handle_message, step_row  # noqa: E402
 from app.retention import archive_one, due_files  # noqa: E402
 from app.tripwires import (  # noqa: E402
     classify_docker_row,
+    dead_man,
     notify_rules_from_env,
     shadow_active,
     tick,
 )
+from orion.schemas.docker_door import DockerDoorCallV1  # noqa: E402
 
 
 def test_health_body_shape() -> None:
@@ -27,6 +31,26 @@ def test_health_body_shape() -> None:
     assert raw.startswith(b"HTTP/1.1 200")
     body = json.loads(raw.split(b"\r\n\r\n", 1)[1])
     assert body["failed_writes"] == 2 and body["append_only"] is True and body["bus"] == "ok"
+    assert body["ok"] is False  # failed_writes > 0
+    bad_seal = json.loads(health_body(failed_writes=0, append_only=False, bus="ok").split(b"\r\n\r\n", 1)[1])
+    assert bad_seal["ok"] is False
+
+
+def test_bus_status_down_after_midflight_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    bus_pub.configure("redis://example.invalid:6379/0")
+    bus_pub._last_ok = time.monotonic()
+    bus_pub._last_err = None
+
+    class Boom:
+        def ping(self):
+            raise ConnectionError("bus gone")
+
+        def publish(self, *_a, **_k):
+            raise ConnectionError("bus gone")
+
+    monkeypatch.setattr(bus_pub, "_get_client", lambda: Boom())
+    assert bus_pub.ping() is False
+    assert bus_pub.bus_status() == "down"
 
 
 @pytest.mark.asyncio
@@ -119,6 +143,70 @@ def test_record_steps_flattens_harness_step(tmp_path: Path) -> None:
     row = json.loads(next(tmp_path.glob("steps-*.jsonl")).read_text().strip().splitlines()[0])
     assert row["claimed_turn"] == "c1" and row["kind"] == "Bash"
     assert step_row({"correlation_id": "x", "step_index": 0, "step": {}})["correlation_id"] == "x"
+
+
+def test_record_steps_extracts_live_motor_shape(tmp_path: Path) -> None:
+    record = Record(tmp_path, prefix="steps", seal=lambda _fd: True)
+    live = {
+        "correlation_id": "c9",
+        "step_index": 0,
+        "step": {
+            "raw": {
+                "type": "assistant",
+                "message": {"content": [{"type": "tool_use", "name": "Bash", "input": {"command": "docker ps"}}]},
+            }
+        },
+    }
+    assert handle_message(record, {"payload": live})
+    row = json.loads(next(tmp_path.glob("steps-*.jsonl")).read_text().strip().splitlines()[0])
+    assert row["kind"] == "Bash" and "Bash" in row["summary"]
+    assert handle_message(record, {"payload": {**live, "step_index": -1}}) is False
+
+
+def test_dead_man_quiet_branch_fires() -> None:
+    mono = 10_000.0
+    assert "dead_man" in dead_man(
+        turn_active=True,
+        last_step_write_at=mono - 901,
+        failed_writes=0,
+        bus_down=False,
+        now_mono=mono,
+    )
+    assert dead_man(
+        turn_active=True,
+        last_step_write_at=mono - 10,
+        failed_writes=0,
+        bus_down=False,
+        now_mono=mono,
+    ) == []
+
+
+def test_publish_call_payload_validates_as_schema(tmp_path: Path) -> None:
+    published: list[tuple] = []
+
+    def publish(channel, kind, payload, corr):
+        published.append((channel, kind, payload, corr))
+        DockerDoorCallV1.model_validate(payload)
+        return True
+
+    door = Door(
+        socket_path="/dev/null",
+        record=Record(tmp_path, seal=lambda _fd: True),
+        allowed_callers=(),
+        publish=publish,
+        bus_status=lambda: "ok",
+    )
+    door._publish_call({
+        "ts": "2026-12-04T12:00:00+00:00",
+        "method": "GET",
+        "path": "/version",
+        "decision": "allow",
+        "claimed_turn": "c1",
+        "caller_ip": "10.0.0.1",
+    })
+    assert published and published[0][1] == "docker.door.call.v1"
+    door._publish_call({"decision": "", "method": "GET", "path": "/x"})
+    assert len(published) == 1
 
 
 def test_tripwire_unknown_turn_and_no_header_split() -> None:
@@ -214,3 +302,14 @@ def test_retention_gz_seals(tmp_path: Path) -> None:
     assert gz.suffixes[-2:] == [".jsonl", ".gz"] or gz.name.endswith(".jsonl.gz")
     assert sealed == ["gz"] and not old.exists()
     assert due_files(tmp_path, today=datetime(2026, 12, 4, tzinfo=timezone.utc)) == []
+
+
+def test_retention_rebuilds_truncated_gz(tmp_path: Path) -> None:
+    plain = tmp_path / "docker-2020-01-02.jsonl"
+    plain.write_text('{"ts":"good"}\n', encoding="utf-8")
+    bad = tmp_path / "docker-2020-01-02.jsonl.gz"
+    bad.write_bytes(b"not-gzip")
+    gz = archive_one(plain, seal=lambda _fd: True, clear=lambda _fd: True)
+    assert gz.exists() and not plain.exists()
+    import gzip
+    assert gzip.open(gz, "rb").read() == b'{"ts":"good"}\n'

@@ -62,14 +62,41 @@ def orion_docker_call_row(call) -> dict:
     )
 
 
-def orion_turn_step_row(step) -> dict:
+def _tool_name(body: dict) -> str:
+    raw = body.get("raw") if isinstance(body.get("raw"), dict) else body
+    if not isinstance(raw, dict):
+        return ""
+    message = raw.get("message") if isinstance(raw.get("message"), dict) else {}
+    content = message.get("content")
+    if not isinstance(content, list):
+        return ""
+    for block in content:
+        if isinstance(block, dict) and block.get("name"):
+            return str(block["name"])
+    return ""
+
+
+def orion_turn_step_row(step) -> dict | None:
+    """Build a SQL row. Returns None for cockpit markers (step_index < 0)."""
     payload = step.model_dump(mode="json") if hasattr(step, "model_dump") else dict(step)
+    try:
+        idx = int(payload.get("step_index"))
+    except (TypeError, ValueError):
+        idx = 0
+    if idx < 0:
+        return None
     body = payload.get("step") if isinstance(payload.get("step"), dict) else {}
-    kind = body.get("type") or body.get("kind") or body.get("tool") or "step"
+    kind = (
+        _tool_name(body)
+        or body.get("type")
+        or body.get("kind")
+        or body.get("tool")
+        or "step"
+    )
     summary = body.get("summary") or body.get("text") or body.get("name") or ""
     return dict(
         correlation_id=str(payload.get("correlation_id") or ""),
-        step_index=int(payload.get("step_index") or 0),
+        step_index=idx,
         kind=str(kind),
         summary=str(summary)[:2000],
         step=body,

@@ -90,6 +90,9 @@ def build_panel(
             "error": db_error,
             "rows": [],
             "drift_count": 0,
+            "missing_count": 0,
+            "unreviewed_count": 0,
+            "decided_count": 0,
             "reaching_count": 0,
         }
     if not rows:
@@ -105,6 +108,9 @@ def build_panel(
             "error": "no census rows yet",
             "rows": [],
             "drift_count": 0,
+            "missing_count": 0,
+            "unreviewed_count": 0,
+            "decided_count": 0,
             "reaching_count": 0,
         }
 
@@ -151,7 +157,18 @@ def build_panel(
         for r in (good_rows or latest_rows)
         if str(r.get("container") or "") and str(r.get("status") or "") == "ok"
     ]
+    # missing first (new / hand-started), then unreviewed backlog, then decided.
+    _status_rank = {"missing": 0, "unreviewed": 1, "decided": 2}
+    reaching.sort(
+        key=lambda r: (
+            _status_rank.get(str(r.get("registry_status") or ""), 0),
+            str(r.get("container") or ""),
+        )
+    )
     drift_count = sum(1 for r in reaching if r["drift"])
+    missing_count = sum(1 for r in reaching if r["registry_status"] == "missing")
+    unreviewed_count = sum(1 for r in reaching if r["registry_status"] == "unreviewed")
+    decided_count = sum(1 for r in reaching if r["registry_status"] == "decided")
     age_sec = None
     stale = True
     if good_at is not None:
@@ -166,9 +183,15 @@ def build_panel(
     elif stale:
         panel = "red"
         reason = "stale"
-    elif drift_count:
+    elif missing_count:
+        # New holes / hand-started privileged: highest-signal red reason.
         panel = "red"
-        reason = "drift"
+        reason = "missing"
+    elif drift_count:
+        # Spec: without a decided entry is drift — unreviewed backlog stays red
+        # until Juniper decides or compose is fixed; counts split so it is readable.
+        panel = "red"
+        reason = "unreviewed" if unreviewed_count and not missing_count else "drift"
 
     return {
         "panel": panel,
@@ -183,6 +206,9 @@ def build_panel(
         "error": latest_error,
         "rows": reaching,
         "drift_count": drift_count,
+        "missing_count": missing_count,
+        "unreviewed_count": unreviewed_count,
+        "decided_count": decided_count,
         "reaching_count": len(reaching),
     }
 

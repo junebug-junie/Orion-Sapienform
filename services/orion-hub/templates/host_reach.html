@@ -57,7 +57,7 @@ code { font-size: 11px; }
     <div><span>Verdict</span><strong id="reason">—</strong></div>
     <div><span>Last good run</span><strong id="lastGood">—</strong></div>
     <div><span>Age</span><strong id="age">—</strong></div>
-    <div><span>Reaching / drift</span><strong id="counts">—</strong></div>
+    <div><span>Reaching · missing / unreviewed / decided</span><strong id="counts">—</strong></div>
     <div><span>Last run</span><strong id="lastRun">—</strong></div>
   </section>
 
@@ -95,7 +95,10 @@ async function load() {
     document.getElementById("age").textContent =
       data.age_sec == null ? "—" : Math.round(data.age_sec / 60) + " min";
     document.getElementById("counts").textContent =
-      (data.reaching_count || 0) + " / " + (data.drift_count || 0);
+      (data.reaching_count || 0) + " · "
+      + (data.missing_count || 0) + " / "
+      + (data.unreviewed_count || 0) + " / "
+      + (data.decided_count || 0);
     document.getElementById("lastRun").textContent =
       (data.last_run_status || "—") + (data.last_run_at ? " @ " + data.last_run_at : "");
     if (data.error || data.db_error) {

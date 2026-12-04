@@ -14,7 +14,7 @@ from app.door import FS_APPEND_FL, FS_IOC_GETFLAGS, FS_IOC_SETFLAGS, set_append_
 
 logger = logging.getLogger("orion.docker_door.retention")
 
-PREFIXES = ("docker", "steps")
+PREFIXES = ("docker", "steps", "census")
 KEEP_PLAIN_DAYS = 90
 
 

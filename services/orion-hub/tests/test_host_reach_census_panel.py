@@ -42,9 +42,68 @@ def test_privileged_drift_turns_panel_red() -> None:
     ]
     panel = build_panel(rows, now=now)
     assert panel["panel"] == "red"
-    assert panel["reason"] == "drift"
+    assert panel["reason"] == "missing"
     assert panel["drift_count"] == 1
+    assert panel["missing_count"] == 1
     assert panel["rows"][0]["reason"] == "privileged"
+
+
+def test_db_error_and_no_rows_are_red() -> None:
+    panel = build_panel([], db_error="UndefinedTable: orion_host_reach_census")
+    assert panel["panel"] == "red"
+    assert panel["reason"] == "db_unavailable"
+    assert panel["stale"] is True
+    empty = build_panel([])
+    assert empty["panel"] == "red"
+    assert empty["reason"] == "no_census"
+
+
+def test_unreviewed_backlog_is_red_with_split_counts() -> None:
+    now = datetime(2026, 12, 4, 12, tzinfo=timezone.utc)
+    rows = [
+        {
+            "run_id": "run-u",
+            "run_at": now.isoformat(),
+            "status": "ok",
+            "container": "",
+            "drift": False,
+            "error": "",
+            "reason": "",
+            "registry_status": "",
+        },
+        {
+            "run_id": "run-u",
+            "run_at": now.isoformat(),
+            "status": "ok",
+            "container": "known-organ",
+            "service": "organ",
+            "compose_key": "services/orion-x/docker-compose.yml:organ",
+            "reason": "privileged",
+            "registry_status": "unreviewed",
+            "drift": True,
+            "error": "",
+        },
+        {
+            "run_id": "run-u",
+            "run_at": now.isoformat(),
+            "status": "ok",
+            "container": "door",
+            "service": "docker-door",
+            "compose_key": "services/orion-docker-door/docker-compose.yml:docker-door",
+            "reason": "socket:/var/run/docker.sock",
+            "registry_status": "decided",
+            "drift": False,
+            "error": "",
+        },
+    ]
+    panel = build_panel(rows, now=now)
+    assert panel["panel"] == "red"
+    assert panel["reason"] == "unreviewed"
+    assert panel["unreviewed_count"] == 1
+    assert panel["decided_count"] == 1
+    assert panel["missing_count"] == 0
+    # missing/unreviewed sort before decided
+    assert panel["rows"][0]["registry_status"] == "unreviewed"
 
 
 def test_stale_good_run_is_red() -> None:

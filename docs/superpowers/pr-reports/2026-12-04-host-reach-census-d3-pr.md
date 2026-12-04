@@ -81,28 +81,42 @@ After merge + OK: rebuild door, sql-writer, hub; apply census migration + grant;
 
 ## Review findings fixed
 
-- Finding: (filled after Orion review rounds)
-  - Fix:
-  - Evidence:
+- Finding (Orion round 1): registry baked immutable; "without restart" claim false.
+  - Fix: compose bind-mounts `host_reach.yaml` `:ro`; reload comment corrected; image COPY kept as no-mount fallback.
+  - Evidence: `services/orion-docker-door/docker-compose.yml` volume + README.
+- Finding: first census red for ~64 unreviewed; missing vs unreviewed not split; hand-started stays missing.
+  - Fix: panel/API expose `missing_count` / `unreviewed_count` / `decided_count`; sort missing first; reason `missing` vs `unreviewed`. Hand-started clear = stop/remove the container (or Juniper adds a decided entry that can match).
+  - Evidence: `build_panel` + `test_unreviewed_backlog_is_red_with_split_counts`.
+- Finding: who watches — Hub tab only.
+  - Fix: answered in session reply. D3 acceptance is the panel; unprompted notify is a follow-up (not in this patch). Organ exemption stays (audit, not experience).
+  - Evidence: reply on thread `b250ae23b4fd`.
+- Finding: deploy order rebuilt door before migration.
+  - Fix: PR restart block + README: migration+grant → sql-writer → door → hub. Missing table → sql-writer logs + `bus_fallback_log`/retry then dead-letter; host JSONL still has the run.
+  - Evidence: this report + door README.
+- Finding: supervise test was source-grep only; no db_error / no-rows panel test.
+  - Fix: import `CHILDREN`/`CRITICAL`; retention prefix assert; `test_db_error_and_no_rows_are_red`.
+  - Evidence: `test_d3_census.py`, `test_host_reach_census_panel.py`.
+- Finding: retention PREFIXES missed `census`; census daemon calls vs `orion_docker_call`.
+  - Fix: `PREFIXES = (..., "census")`. Census inspects stay in `census-*.jsonl` (inside the door); caller turns still write `orion_docker_call`.
+  - Evidence: `retention.py` + README.
 
 ## Restart required
 
 ```bash
-# From clean primary main after merge + Juniper OK:
-scripts/safe_docker_build.sh orion-docker-door up -d --build
+# From clean primary main after merge + Juniper OK — ORDER MATTERS:
+psql … -f services/orion-sql-db/manual_migration_orion_host_reach_census_v1.sql
+psql … -f scripts/sql/2026-12-04_grant_orion_readonly_orion_host_reach_census.sql
 scripts/safe_docker_build.sh orion-sql-writer up -d --build
+scripts/safe_docker_build.sh orion-docker-door up -d --build
 scripts/safe_docker_build.sh orion-hub up -d --build
-# Apply if post-pull did not:
-#   psql … -f services/orion-sql-db/manual_migration_orion_host_reach_census_v1.sql
-#   psql … -f scripts/sql/2026-12-04_grant_orion_readonly_orion_host_reach_census.sql
 ```
 
 ## Risks / concerns
 
 - Severity: low–medium
-- Concern: first census after deploy will likely show red for every `unreviewed` registry entry (expected until Juniper decides or compose is fixed). Panel red on unreviewed is deliberate ("without a decided entry").
+- Concern: first census after deploy will likely show red for every `unreviewed` registry entry (expected until Juniper decides or compose is fixed). Panel red on unreviewed is deliberate ("without a decided entry"); counts now split so missing/new is visible first.
 - Mitigation: read the panel as a decision queue, not an outage. Forced daemon failure path is covered by tests.
-- Issues opened: none (issue #4427 remains open, out of scope).
+- Issues opened: none this round (issue #4427 remains open, out of scope). Unprompted census notify deferred — ask Juniper before filing.
 - Issues closed: none.
 
 ## PR link

@@ -104,6 +104,16 @@ async def test_census_daemon_failure_is_loud() -> None:
 
 
 def test_supervise_lists_census() -> None:
-    text = (Path(__file__).resolve().parents[1] / "app/supervise.py").read_text(encoding="utf-8")
-    assert '"census"' in text
-    assert "app.census" in text
+    from app.supervise import CHILDREN, CRITICAL  # noqa: WPS433 -- intentional import under test
+
+    names = [name for name, _cmd in CHILDREN]
+    assert "census" in names
+    assert "census" not in CRITICAL  # crash-loop must not take the wall down
+    census_cmd = dict(CHILDREN)["census"]
+    assert census_cmd[-1] == "app.census"
+
+
+def test_retention_includes_census_prefix() -> None:
+    from app.retention import PREFIXES  # noqa: WPS433
+
+    assert "census" in PREFIXES

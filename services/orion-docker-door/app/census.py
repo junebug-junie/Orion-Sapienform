@@ -342,7 +342,8 @@ def main() -> None:
             stats["last_status"] = "census_failed"
             stats["last_error"] = "census_run_crashed"
             write_census_status(folder, stats)
-        # Reload registry each cycle so a decided entry lands without restart.
+        # Reload each cycle. Compose mounts host_reach.yaml :ro so a Juniper edit
+        # lands without image rebuild; the baked COPY is only the no-mount fallback.
         registry = load_registry(registry_path)
         elapsed = time.monotonic() - started
         remaining = max(1.0, interval - elapsed)

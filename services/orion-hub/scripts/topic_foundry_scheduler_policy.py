@@ -76,3 +76,45 @@ def should_retry_startup_tick(summary: Optional[Mapping[str, Any]], attempt: int
     if summary.get("triggered"):
         return False
     return str(summary.get("reason") or "") in RETRYABLE_TRIGGER_REASONS
+
+
+# Topic-foundry statuses that mean a train (or its follow-on enrich stage) is
+# still holding the shared vector-host CPU mill. Enrichment is included because
+# the train endpoint can leave a run at status=running / stage=enriching, and
+# a second HDBSCAN train against the same host is what doubled wall watts on
+# Hub restart 2026-12-04 (Orion + AI Town queued in one tick).
+ACTIVE_TRAIN_STATUSES = frozenset({"queued", "running"})
+
+
+def should_trigger_aitown_train(
+    *,
+    is_startup_tick: bool,
+    orion_train_summary: Optional[Mapping[str, Any]],
+) -> tuple[bool, str]:
+    """Whether this tick should call AI Town's train trigger.
+
+    Returns ``(ok, reason)``. Reasons are log-stable strings, not prose.
+
+    Rules (live 2026-12-04 vector-host ~800% CPU / ~11 W above rest):
+    1. Never train AI Town on the Hub *startup* tick. Restart already (may)
+       train Orion for today's window; stacking AI Town on the same boot
+       doubles embed load. AI Town waits for a later interval tick, when
+       Orion's summary is usually a same-day completed dedup.
+    2. Never train AI Town in the same tick that left Orion's run non-terminal
+       (``queued`` / ``running``), including a dedup hit on an already-running
+       Orion train from an earlier tick.
+    Turning ``SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP`` off entirely
+    is *not* the fix for restart watts: with the 86400s interval that would
+    recreate the 2026-08-28 "Hub must stay up 24 unbroken hours" trap. Same-day
+    restarts already dedup Orion's train; the watt bug was parallel AI Town.
+    """
+    if is_startup_tick:
+        return False, "deferred_off_startup_tick"
+    if orion_train_summary is None:
+        # Orion's trigger raised; do not pile a second train onto an unknown host.
+        return False, "orion_train_summary_missing"
+    if orion_train_summary.get("triggered") and str(
+        orion_train_summary.get("status") or ""
+    ) in ACTIVE_TRAIN_STATUSES:
+        return False, "orion_train_active"
+    return True, "ok"

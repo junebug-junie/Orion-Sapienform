@@ -1507,6 +1507,7 @@ async def startup_event():
         from scripts.topic_foundry_scheduler_policy import (
             next_wait_seconds as _tf_next_wait_seconds,
             should_retry_startup_tick as _tf_should_retry_startup_tick,
+            should_trigger_aitown_train as _tf_should_trigger_aitown_train,
             STARTUP_TICK_MAX_ATTEMPTS as _TF_STARTUP_TICK_MAX_ATTEMPTS,
         )
 
@@ -1684,19 +1685,36 @@ async def startup_event():
                 # (source_table=aitown_chat_history_log) -- interpretability-
                 # only, never feeds Orion's own cognition.
                 if settings.SUBSTRATE_TOPIC_FOUNDRY_AITOWN_SCHEDULER_ENABLED:
-                    try:
-                        aitown_trigger_summary = await asyncio.to_thread(
-                            concept_atlas_routes_runtime.trigger_topic_foundry_aitown_training_run
-                        )
+                    # Serialize AI Town train behind Orion / off the startup
+                    # tick -- see should_trigger_aitown_train(). Enrich+ingest
+                    # below still run: they act on prior completed runs and are
+                    # not the vector-host CPU mill.
+                    aitown_train_ok, aitown_train_skip_reason = _tf_should_trigger_aitown_train(
+                        is_startup_tick=is_startup_tick,
+                        orion_train_summary=trigger_summary,
+                    )
+                    if not aitown_train_ok:
                         logger.info(
-                            "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=%s run_id=%s status=%s reason=%s",
-                            aitown_trigger_summary.get("triggered"),
-                            aitown_trigger_summary.get("run_id"),
-                            aitown_trigger_summary.get("status"),
-                            aitown_trigger_summary.get("reason"),
+                            "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=False "
+                            "run_id=None status=None reason=%s",
+                            aitown_train_skip_reason,
                         )
-                    except Exception as exc:  # advisory runtime loop; never crash service startup
-                        logger.warning("substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc)
+                    else:
+                        try:
+                            aitown_trigger_summary = await asyncio.to_thread(
+                                concept_atlas_routes_runtime.trigger_topic_foundry_aitown_training_run
+                            )
+                            logger.info(
+                                "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=%s run_id=%s status=%s reason=%s",
+                                aitown_trigger_summary.get("triggered"),
+                                aitown_trigger_summary.get("run_id"),
+                                aitown_trigger_summary.get("status"),
+                                aitown_trigger_summary.get("reason"),
+                            )
+                        except Exception as exc:  # advisory runtime loop; never crash service startup
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc
+                            )
 
                     try:
                         aitown_enrich_summary = await asyncio.to_thread(

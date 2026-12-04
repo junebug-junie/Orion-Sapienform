@@ -28,6 +28,7 @@ from topic_foundry_scheduler_policy import (  # noqa: E402
     STARTUP_TICK_MAX_ATTEMPTS,
     next_wait_seconds,
     should_retry_startup_tick,
+    should_trigger_aitown_train,
 )
 
 PROD_INTERVAL = 86400.0
@@ -101,3 +102,48 @@ def test_main_loop_waits_via_the_policy_rather_than_a_bare_interval_sleep() -> N
     body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
     assert "_tf_next_wait_seconds(" in body
     assert "await asyncio.sleep(topic_foundry_interval_sec)" not in body
+
+
+def test_aitown_train_is_deferred_off_the_startup_tick() -> None:
+    ok, reason = should_trigger_aitown_train(
+        is_startup_tick=True,
+        orion_train_summary={"triggered": True, "status": "complete"},
+    )
+    assert ok is False
+    assert reason == "deferred_off_startup_tick"
+
+
+def test_aitown_train_waits_while_orion_train_is_active() -> None:
+    for status in ("queued", "running"):
+        ok, reason = should_trigger_aitown_train(
+            is_startup_tick=False,
+            orion_train_summary={"triggered": True, "status": status, "run_id": "r"},
+        )
+        assert ok is False, status
+        assert reason == "orion_train_active", status
+
+
+def test_aitown_train_runs_when_orion_already_complete_for_the_day() -> None:
+    ok, reason = should_trigger_aitown_train(
+        is_startup_tick=False,
+        orion_train_summary={"triggered": True, "status": "complete", "run_id": "r"},
+    )
+    assert ok is True
+    assert reason == "ok"
+
+
+def test_aitown_train_stays_off_when_orion_trigger_raised() -> None:
+    ok, reason = should_trigger_aitown_train(
+        is_startup_tick=False, orion_train_summary=None
+    )
+    assert ok is False
+    assert reason == "orion_train_summary_missing"
+
+
+def test_main_loop_gates_aitown_train_through_the_policy() -> None:
+    source = (HUB_ROOT / "scripts" / "main.py").read_text()
+    body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
+    assert "_tf_should_trigger_aitown_train(" in body
+    assert "deferred_off_startup_tick" in (
+        Path(HUB_ROOT / "scripts" / "topic_foundry_scheduler_policy.py").read_text()
+    )

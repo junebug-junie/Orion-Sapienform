@@ -2294,8 +2294,9 @@ class Settings(BaseSettings):
     # Run one scheduler tick shortly after startup instead of waiting a full
     # interval. Default on: at the 86400s interval the loop's old sleep-first
     # shape required 24 unbroken hours of Hub uptime to fire even once, and it
-    # had never fired in production. Turn off only to deliberately suppress
-    # the startup tick without disabling the scheduler entirely.
+    # had never fired in production. Leave on -- turning this off to cut
+    # restart watts recreates that trap. Parallel Orion+AI Town trains are
+    # gated instead (see topic_foundry_scheduler_policy.should_trigger_aitown_train).
     SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP: bool = Field(
         default=True, alias="SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP"
     )

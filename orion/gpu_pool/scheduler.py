@@ -110,7 +110,7 @@ from typing import Collection, Iterable, Mapping, Union
 
 from orion.gpu_pool.config import PoolConfig, RoleSpec
 from orion.gpu_pool.value_order import VALUE_PRIORITY, ValueOrderConfig, is_operator_class, sequence
-from orion.physiology.scale import SHEDDABLE as PREEMPTIBLE
+from orion.physiology.scale import H6_HOLD_CAP_PRIORITIES, SHEDDABLE as PREEMPTIBLE
 from orion.schemas.gpu_pool import URGENT_PREEMPT as PREEMPT
 
 ACTIVE = ("granted", "recalling")
@@ -986,8 +986,9 @@ def schedule(
         if lease.kind == "hold" and not lease.operator and spec.swap is None and spec.max_hold_sec \
                 and lease.granted_at and (now - lease.granted_at).total_seconds() >= spec.max_hold_sec:
             recall(lease, "max_hold")
-        # H6: no background hold keeps a seat past defaults.background_max_hold_sec (#3391).
-        if lease.kind == "hold" and not lease.operator and lease.priority == "background" \
+        # H6: no background (or durable system) hold keeps a seat past
+        # defaults.background_max_hold_sec (#3391; one-scale Q6 / issue #4305, 2026-12-04).
+        if lease.kind == "hold" and not lease.operator and lease.priority in H6_HOLD_CAP_PRIORITIES \
                 and d.background_max_hold_sec and lease.granted_at \
                 and (now - lease.granted_at).total_seconds() >= d.background_max_hold_sec:
             recall(lease, BACKGROUND_MAX_HOLD)

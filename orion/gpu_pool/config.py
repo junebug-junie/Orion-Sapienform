@@ -72,7 +72,9 @@ class Defaults(BaseModel):
     # took 11-05..11-15 (1,650 durable-run holds: p50 337 s, p99 5,761 s, max 8,545 s). A
     # retryable hold (every durable run) is re-queued in its old place, not failed, so it may be
     # granted again at once when nothing of higher priority waits. Operator holds (the Hub button,
-    # interactive) are exempt. None = no cap (rollback).
+    # interactive) are exempt. One-scale Q6 / issue #4305 (2026-12-04): system-priority holds use
+    # the same clock (durable upkeep moved onto system must not sit forever on agent/chat).
+    # None = no cap (rollback).
     background_max_hold_sec: float | None = Field(9000, gt=0)
     swap_min_residency_sec: float = Field(600, ge=0)    # after a seat unloads, evicted residents stay this long
     actuate_ack_sec: float = Field(10, gt=0)            # no "accepted" within this -> actuator_unreachable

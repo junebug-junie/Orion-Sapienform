@@ -41,3 +41,4 @@ def test_pinned_hand_table_members():
     assert scale.TURN_PRIORITIES == frozenset({"interactive", "urgent"})
     assert scale.NEVER_SHED == frozenset({"urgent", "interactive", "perception"})
     assert scale.SHEDDABLE == ("background", "system", "starved")
+    assert scale.H6_HOLD_CAP_PRIORITIES == frozenset({"background", "system"})

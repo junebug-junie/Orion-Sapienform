@@ -49,17 +49,13 @@ _LITERAL_CACHE: dict[str, list[str]] = {}
 # Frozen Step 1 disagreements: tier 1 families whose priority is background. Each names issue 4414.
 # Do not add a key. Removing one is allowed once the family agrees.
 DISAGREEMENT_ALLOWLIST = {
-    "durable.pr_field_note": {"issue": 4414},
-    "dream.cycle": {"issue": 4414},
-    "durable.journal_compose": {"issue": 4414},
-    "durable.intention": {"issue": 4414},
-    "compactor.digest": {"issue": 4414},
-    "curiosity.compaction": {"issue": 4414},
+    # Cleared 2026-12-04: Juniper took the design defaults on issue #4414.
 }
 # The only families allowed to write bids:. Both dates are Juniper's; both refs are PR #4253.
 BIDS_EXCEPTION_LIST = {
     "aitown.session": {"juniper": "2026-10-23", "ref": "#4253"},
     "hub.retro_coplay": {"juniper": "2026-10-24", "ref": "#4253"},
+    "orion_day.letter": {"juniper": "2026-12-04", "ref": "#4414"},
 }
 
 

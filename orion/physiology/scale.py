@@ -42,6 +42,8 @@ _TIER_FOR_RULE: dict[str, int] = {"never": 0, "reserved": 1, "open": 2}
 # Pinned copies of today's hand tables (no starved / no perception). Changing either is its own patch.
 TOWN_HOLD_STOP_PRIORITIES = ("urgent", "interactive", "perception", "system")
 TURN_PRIORITIES = frozenset({"interactive", "urgent"})
+# H6 hold clock (background_max_hold_sec): background since #3391; system added by one-scale Q6 / #4305.
+H6_HOLD_CAP_PRIORITIES = frozenset({"background", "system"})
 
 
 def bids_for(priority: str) -> MarketRule:

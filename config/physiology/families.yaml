@@ -69,6 +69,20 @@ families:
       2026-11-15). Done inside the same turn as the look; never bids. A spot-check want that bids on its
       own (tier 2, Juniper's call) comes later, once hand-filed checks show the rate is not pinned.
 
+  turn:
+    tier: 0
+    priority: interactive
+    note: "Juniper's turn family for verbs (one-scale Q4 / design). Never bids."
+  autonomic:
+    tier: 0
+    priority: perception
+    note: "Autonomic verbs (one-scale Q4 default). Never bids; perception priority."
+  orion_day.letter:
+    tier: 0
+    priority: system
+    bids: never
+    note: "Day letter (one-scale Q2 default): system priority; bids never so it stays out of the market. Priority-only until durable_workflows lands in Step 3."
+
   # --- Tier 1: critical upkeep, a reserved share of each lane. ---
   actions.journal:
     tier: 1
@@ -78,7 +92,7 @@ families:
     placement: one_of
   dream.cycle:
     tier: 1
-    priority: background
+    priority: system
     deferrable_window_s: 21600
     lanes: [fast]
     placement: one_of
@@ -93,7 +107,7 @@ families:
     receptors: [slow]
   durable.journal_compose:
     tier: 1
-    priority: background
+    priority: system
     deferrable_window_s: 86400
     lanes: [fast]
     placement: one_of
@@ -115,7 +129,7 @@ families:
     # ("yes to all 4", 2026-11-04): critical upkeep, she accepts 1-2 h/day of reserved agent-lane time.
     # Past the window a note is overdue, not dropped (the poller submits a later run inside its 72 h
     # lookback). Bids are shadow (not a binding family in app/run_bids.py). No receptors.
-    tier: 1
+    tier: 2
     priority: background
     deferrable_window_s: 86400
     lanes: [agent, agent-gpu2]
@@ -211,7 +225,7 @@ families:
     # after a fresh promise still ranks ~0; the 11-13 carry (promise 36.6 h old at bid) would have ranked 0.78,
     # not 0.00. The hold end still counts from the run's own request (run_bids.hold_end), not the promise.
     tier: 1
-    priority: background
+    priority: system
     deferrable_window_s: 86400
     hunger_from: want_opened
     lanes: [agent, agent-gpu2, agent-deep]
@@ -482,14 +496,14 @@ families:
     lanes: [fast]
     placement: one_of
   compactor.digest:
-    tier: 1
+    tier: 2
     priority: background
     deferrable_window_s: 86400
     # verbs: chat_history_compactor_digest_v1, github_compactor_digest_v1
     lanes: [agent]
     placement: one_of
   curiosity.compaction:
-    tier: 1
+    tier: 2
     priority: background
     deferrable_window_s: 86400
     # verbs: curiosity_compactor_digest_v1

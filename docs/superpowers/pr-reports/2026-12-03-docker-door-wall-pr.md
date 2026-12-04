@@ -112,6 +112,12 @@ Not run. No live deploy from a worktree. Live wall=on check is UNVERIFIED until 
 - Finding: the governor could change containers through Hub `/api/chat` skill dispatch.
   - Fix: Docker-network caller guard on skill-dispatch chat; comments name the bus path (issue #4359).
   - Evidence: `test_api_chat_refuses_direct_skill_dispatch_from_a_docker_network`.
+- Finding: Postgres is published on every interface, so a superuser TCP login never passes the door.
+  - Fix: the publish is `127.0.0.1` only. It takes effect when sql-db is recreated. Logins from other containers, as the postgres role, stay open (106 live sessions). Cutting those is issue #4201 and would stop the mesh.
+  - Evidence: `tests/test_sql_publish_is_loopback.py`.
+- Finding: sandbox push auth still fell back to `GITHUB_PAT` in `~/.fcc/.env`.
+  - Fix: push auth reads only `ORION_GITHUB_TOKEN`. The live file is root-owned mode 0600, so the line is still there until Juniper removes it.
+  - Evidence: `test_sync_configures_push_auth_from_orion_github_token`, `test_sync_with_no_token_still_scrubs_the_old_one`.
 - Finding: Postgres superuser password may still be the default (UNVERIFIED).
   - Fix: not in this PR; recorded on issue #4201.
 - Finding: governor sync loop could run in a test process.

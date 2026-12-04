@@ -54,28 +54,6 @@ _GIT_TIMEOUT_S = 30
 _SUCCESS_RESULTS = frozenset({"synced", "synced_after_rescue"})
 
 
-def _load_fcc_env_value(key: str) -> str:
-    """Minimal dotenv read for ``key``, mirroring fcc_motor.load_fcc_env's parsing.
-
-    Not importing that function directly: it lives in orion.harness (governor-only
-    territory) and this module is shared with orion-hub, which has its own
-    near-identical loader in a hub-scoped script. Duplicating a ~10-line KEY=VALUE
-    parser here is cheaper than adding a cross-service import for one field.
-    """
-    raw_path = os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env")
-    path = Path(os.path.expanduser(str(raw_path or "~/.fcc/.env").strip() or "~/.fcc/.env"))
-    if not path.is_file():
-        return ""
-    for line in path.read_text(encoding="utf-8").splitlines():
-        stripped = line.strip()
-        if not stripped or stripped.startswith("#") or "=" not in stripped:
-            continue
-        k, _, v = stripped.partition("=")
-        if k.strip() == key:
-            return v.strip().strip('"').strip("'")
-    return ""
-
-
 def _configure_push_auth(workspace: Path) -> None:
     """Rewrite the sandbox's SSH-style remote to token-authenticated HTTPS.
 
@@ -85,14 +63,13 @@ def _configure_push_auth(workspace: Path) -> None:
     caused one outage here, nothing should write secrets into that file) and
     scopes it to this one disposable clone. ``git push``/``gh`` in the sandbox
     otherwise have no credentials at all -- confirmed live (git push failed with no
-    SSH agent and no HTTPS credential available). The token is ORION_GITHUB_TOKEN from
-    the governor's env (since 2026-12-03 nothing copies it into the read-only ~/.fcc),
-    else GITHUB_PAT from ~/.fcc/.env.
+    SSH agent and no HTTPS credential available). The token is ORION_GITHUB_TOKEN
+    from the governor's env. ``~/.fcc/.env`` is not read: that file is the
+    operator's, it is mounted read-only, and a GITHUB_PAT left in it must not
+    become Orion's push credential.
     """
     _scrub_stale_push_credentials(workspace)
-    # Env first: the governor gets Orion's token as ORION_GITHUB_TOKEN and no longer copies it into
-    # ~/.fcc/.env (that folder is read-only there since 2026-12-03, spec A1).
-    token = (os.environ.get("ORION_GITHUB_TOKEN") or "").strip() or _load_fcc_env_value("GITHUB_PAT")
+    token = (os.environ.get("ORION_GITHUB_TOKEN") or "").strip()
     if not token:
         logger.warning("fcc_sandbox_push_auth_skipped_no_token (fetch works anonymously; push will fail)")
         return

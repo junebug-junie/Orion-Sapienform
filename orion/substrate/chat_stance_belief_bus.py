@@ -101,7 +101,7 @@ def _sync_redis() -> redis.Redis | None:
         _redis_client = client
         return _redis_client
     except Exception as exc:
-        logger.debug("chat_stance_belief_redis_connect_failed error=%s", exc)
+        logger.warning("chat_stance_belief_redis_connect_failed error=%s", exc)
         _last_connect_failure_monotonic = now
         return None
 
@@ -202,11 +202,11 @@ def publish_chat_stance_belief_log_sync(
     )
     client = _sync_redis()
     if client is None:
-        logger.debug("chat_stance_belief_publish_skip no_redis")
+        logger.warning("chat_stance_belief_publish_skip no_redis")
         return
     try:
         data = OrionCodec().encode(envelope)
         client.publish(CHANNEL_CHAT_STANCE_BELIEF_WRITE, data)
     except Exception as exc:
-        logger.debug("chat_stance_belief_publish_failed error=%s", exc)
+        logger.warning("chat_stance_belief_publish_failed error=%s", exc)
         _reset_redis()

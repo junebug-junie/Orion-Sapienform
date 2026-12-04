@@ -106,6 +106,27 @@ class _FakeBrief:
         self.task_mode = task_mode
 
 
+def test_publish_chat_stance_classification_skips_blank_regime_and_mode(monkeypatch, caplog):
+    """A slice of empty strings must not land a null/null/null row."""
+    import logging
+
+    calls = []
+
+    def spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", spy)
+    with caplog.at_level(logging.WARNING, logger="orion.cortex.exec.chat_stance"):
+        asyncio.run(
+            chat_stance.publish_chat_stance_classification(
+                {"correlation_id": "corr-empty"},
+                _FakeBrief(interaction_regime="  ", task_mode=""),
+            )
+        )
+    assert calls == []
+    assert any("empty_regime_and_mode" in rec.message for rec in caplog.records)
+
+
 def test_publish_chat_stance_classification_calls_publish_with_regime_and_mode(monkeypatch):
     """2026-09-10 (design doc: self-report-tool-discipline-design.md) --
     the whole point of this function: interaction_regime/task_mode reach
@@ -203,7 +224,11 @@ def test_publish_chat_stance_classification_skip_is_a_warning(monkeypatch, caplo
 def test_synthesize_path_passes_pre_enforce_raw_fields():
     """The LLM synthesize site publishes after enforce. The raw keywords
     must be on that call. The mind-handoff shortcut has no enforce step,
-    so it keeps the two-argument call."""
+    so it keeps the two-argument call.
+
+    This only checks that the call is in executor.py. It does not show the
+    step ran. Live hub turns use stance_react, not chat_general's
+    synthesize_chat_stance_brief, so this call site writes no rows today."""
     import ast
 
     tree = ast.parse((APP_DIR / "executor.py").read_text())

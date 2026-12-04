@@ -481,6 +481,15 @@ async def publish_chat_stance_classification(
     _publish_chat_stance_belief."""
     effective_regime = getattr(brief, "interaction_regime", None)
     effective_mode = getattr(brief, "task_mode", None)
+    # A parsed slice can be a non-empty dict of blank strings. That still
+    # passed the caller's truthiness check and wrote a row with null anchor,
+    # null regime, and null mode. Skip it. Belief rows are a different call.
+    if _stance_field_text(effective_regime) is None and _stance_field_text(effective_mode) is None:
+        logger.warning(
+            "chat_stance_classification_publish_skip corr=%s reason=empty_regime_and_mode",
+            ctx.get("correlation_id"),
+        )
+        return
     raw_regime = effective_regime if raw_interaction_regime is _RAW_UNSET else raw_interaction_regime
     raw_mode = effective_mode if raw_task_mode is _RAW_UNSET else raw_task_mode
     mutated = (

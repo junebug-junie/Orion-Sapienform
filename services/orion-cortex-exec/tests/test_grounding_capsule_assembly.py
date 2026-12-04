@@ -205,3 +205,38 @@ async def test_assemble_publishes_classification_from_stance_react_slice(monkeyp
     assert kwargs["raw_interaction_regime"] == "Relational"
     assert kwargs["raw_task_mode"] == "reflective_dialogue"
     assert kwargs["classification_mutated"] is False
+
+
+@pytest.mark.asyncio
+async def test_assemble_skips_classification_when_slice_regime_and_mode_blank(monkeypatch) -> None:
+    from app import chat_stance
+
+    calls: list[dict] = []
+
+    def _spy(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(chat_stance, "publish_chat_stance_belief_log_sync", _spy)
+    cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=True, CHAT_PCR_ENABLED=False)
+    ctx: dict = {
+        "correlation_id": "corr-blank",
+        "orion_identity_summary": ["I am Oríon."],
+        "juniper_relationship_summary": [],
+        "response_policy_summary": [],
+        "identity_kernel_source": "configured_yaml",
+    }
+    text = (
+        '{"stance_harness_slice":{"task_mode":"","conversation_frame":"technical",'
+        '"interaction_regime":""}}'
+    )
+    capsule = await assemble_stance_grounding(
+        bus=None,
+        source=None,
+        ctx=ctx,
+        correlation_id="corr-blank",
+        recall_cfg={},
+        stance_step_text=text,
+        exec_settings=cfg,
+    )
+    assert capsule is not None
+    assert calls == []

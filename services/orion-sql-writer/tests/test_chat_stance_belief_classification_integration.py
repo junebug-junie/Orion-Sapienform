@@ -26,6 +26,10 @@ from app.models.chat_stance_belief import (
 
 pytestmark = pytest.mark.integration
 
+# Column set from before the raw/mutation ALTER. Live also has three indexes
+# (created_at, session_id, correlation_id). This boot path does not create
+# them, so the fixture leaves them out. The risk under test is a failed
+# ADD COLUMN, which the round-trip below catches.
 _OLD_TABLE = """
 CREATE TABLE chat_stance_belief_log (
     entry_id VARCHAR PRIMARY KEY,

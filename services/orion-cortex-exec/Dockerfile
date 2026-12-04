@@ -25,11 +25,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     build-essential \
     python3-dev \
     pkg-config \
-    smartmontools \
-    nvme-cli \
     && rm -rf /var/lib/apt/lists/*
 
-# smartctl/nvme live under /usr/sbin; slim images often omit it from default PATH for non-root.
+# Keep /usr/sbin on PATH for non-root tools. Disk health (smartctl/nvme) runs on the host now:
+# scripts/ops/orion_disk_health_snapshot.py (safe-sandbox spec D4).
 ENV PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 ENV PYTHONUNBUFFERED=1
 

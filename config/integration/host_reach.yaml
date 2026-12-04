@@ -105,7 +105,7 @@ services:
   services/orion-office-env/docker-compose.yml:orion-closet-env:
     devices:/dev/serial/by-id/CHANGE-ME-usb-Arduino_Nano_ESP32: {status: unreviewed, why: "USB serial device for the closet air sensor."}
   services/orion-power-guard/docker-compose.yml:power-guard:
-    mount:/etc/orion/power-guard/ssh_key: {status: unreviewed, why: "The host shutdown key, read-only (moved out of /root/.ssh by D4). Kept under /etc on purpose: the door keeps refusing exec here, so an exec cannot read the key. Whether root's authorized_keys limits it with command= is UNVERIFIED."}
+    mount:/etc/orion/power-guard/ssh_key: {status: unreviewed, why: "The host shutdown key, read-only, moved out of /root/.ssh by D4. The door refusing exec into power-guard does not protect it: any container that holds the real Docker socket can docker exec in and read the key. The only limit is command= in root's authorized_keys, and that is UNVERIFIED (issue #4402). The old key is not deleted and not rotated."}
   services/orion-retro/docker-compose.yml:retro:
     writable:/home/athena/.local/share/orion/retro/service/ipc: {status: unreviewed, why: "Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable: the retro socket lives here (the Hub gateway mounts it :ro). A data folder, not code; moving it out of /home would clear the reason."}
     writable:/home/athena/.local/share/orion/retro/service/evidence: {status: unreviewed, why: "Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable: session evidence (screenshots, logs). A data folder, not code; moving it out of /home would clear the reason."}

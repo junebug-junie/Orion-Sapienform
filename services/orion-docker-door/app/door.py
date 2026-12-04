@@ -353,21 +353,28 @@ def read_steps_status(folder: Path) -> dict[str, Any]:
 
 def health_body(*, failed_writes: int, append_only: Optional[bool], bus: str,
                 failed_since: Optional[str] = None,
-                steps: Optional[dict[str, Any]] = None) -> bytes:
+                steps: Optional[dict[str, Any]] = None,
+                record_writes: int = 0,
+                bus_publishes: int = 0) -> bytes:
     # append_only False (seal failed / flag missing on an existing file) is unhealthy.
     # None means "no file yet" and does not fail the probe by itself.
+    ok = failed_writes == 0 and bus != "down" and append_only is not False
     payload: dict[str, Any] = {
-        "ok": failed_writes == 0 and bus != "down" and append_only is not False,
+        "ok": ok,
         "failed_writes": failed_writes,
         "append_only": append_only,
         "bus": bus,
+        "record_writes": record_writes,
+        "bus_publishes": bus_publishes,
     }
     if failed_since:
         payload["failed_since"] = failed_since
     if steps:
         payload["steps"] = steps
     body = json.dumps(payload, sort_keys=True).encode()
-    return (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+    # 503 when unhealthy so compose/guardian probes fail without parsing (body still carries detail).
+    status = b"HTTP/1.1 200 OK\r\n" if ok else b"HTTP/1.1 503 Service Unavailable\r\n"
+    return (status + b"Content-Type: application/json\r\n"
             + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
 
 
@@ -478,6 +485,8 @@ class Door:
     # A2: failed record writes stay loud (issue #4328). Publish hooks are injectable for tests.
     failed_writes: int = 0
     failed_since: Optional[datetime] = None
+    record_writes: int = 0
+    bus_publishes: int = 0
     _fault_published_at: float = 0.0
     docker_call_channel: str = "orion:record:docker_call"
     door_fault_channel: str = "orion:record:door_fault"
@@ -636,12 +645,17 @@ class Door:
         if not payload["call_id"]:
             import uuid
             payload["call_id"] = str(uuid.uuid4())
-        self.publish(
+        # Redact only the bus/Postgres mirror — host JSONL stays verbatim for audit + tripwires.
+        if payload.get("exec_cmd") is not None:
+            payload["exec_cmd"] = redact_exec_cmd(payload.get("exec_cmd"))
+        ok = self.publish(
             self.docker_call_channel,
             "docker.door.call.v1",
             payload,
             payload["claimed_turn"] or None,
         )
+        if ok:
+            self.bus_publishes += 1
 
     async def _write_record(self, entry: dict[str, Any]) -> bool:
         import uuid
@@ -650,10 +664,9 @@ class Door:
             entry = {**entry, "call_id": str(uuid.uuid4())}
         if "ts" not in entry:
             entry = {**entry, "ts": datetime.now(timezone.utc).isoformat()}
-        if entry.get("exec_cmd") is not None:
-            entry = {**entry, "exec_cmd": redact_exec_cmd(entry.get("exec_cmd"))}
         try:
             await asyncio.to_thread(self.record.write, entry)  # fsync stays off the event loop
+            self.record_writes += 1
             # Bus mirror is best-effort and must not add Redis latency to the Docker path.
             asyncio.create_task(asyncio.to_thread(self._publish_call, entry))
             return True
@@ -678,6 +691,8 @@ class Door:
             bus=self.bus_status(),
             failed_since=self.failed_since.isoformat() if self.failed_since else None,
             steps=steps,
+            record_writes=self.record_writes,
+            bus_publishes=self.bus_publishes,
         )
 
     async def _send(self, client_w: asyncio.StreamWriter, data: bytes) -> None:

@@ -42,14 +42,14 @@ services:
       DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL: ${DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL:-}
       ORION_NOTIFY_URL: ${ORION_NOTIFY_URL:-http://notify:8080}
       ORION_NOTIFY_TOKEN: ${ORION_NOTIFY_TOKEN:-}
-    # Compose probe hits /_door/health (exempt from the caller fence). Tripwires also poll it.
+    # Compose probe hits /_door/health (exempt from the caller fence). Unhealthy → HTTP 503.
     healthcheck:
       test:
         [
           "CMD",
           "python",
           "-c",
-          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2375/_door/health', timeout=2).read()",
+          "import json,sys,urllib.request; r=urllib.request.urlopen('http://127.0.0.1:2375/_door/health', timeout=2); d=json.loads(r.read()); sys.exit(0 if d.get('ok') else 1)",
         ]
       interval: 30s
       timeout: 5s

@@ -10,8 +10,9 @@ import time
 
 logger = logging.getLogger("orion.docker_door.supervise")
 
-# Retention is best-effort archival. Its death must not take the wall down.
-CRITICAL = frozenset({"door", "record_steps", "tripwires"})
+# Only the wall itself is critical. Audit sidecars (steps/tripwires/retention) respawn;
+# a dead recorder must not take docker ps/logs/exec down for every turn.
+CRITICAL = frozenset({"door"})
 CHILDREN = (
     ("door", [sys.executable, "-m", "app.door"]),
     ("record_steps", [sys.executable, "-m", "app.record_steps"]),

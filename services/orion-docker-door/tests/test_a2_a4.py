@@ -28,12 +28,14 @@ from orion.schemas.docker_door import DockerDoorCallV1  # noqa: E402
 
 def test_health_body_shape() -> None:
     raw = health_body(failed_writes=2, append_only=True, bus="ok", failed_since="2026-12-04T00:00:00+00:00")
-    assert raw.startswith(b"HTTP/1.1 200")
+    assert raw.startswith(b"HTTP/1.1 503")  # unhealthy → non-2xx for compose/guardian
     body = json.loads(raw.split(b"\r\n\r\n", 1)[1])
     assert body["failed_writes"] == 2 and body["append_only"] is True and body["bus"] == "ok"
     assert body["ok"] is False  # failed_writes > 0
-    bad_seal = json.loads(health_body(failed_writes=0, append_only=False, bus="ok").split(b"\r\n\r\n", 1)[1])
-    assert bad_seal["ok"] is False
+    bad_seal = health_body(failed_writes=0, append_only=False, bus="ok")
+    assert bad_seal.startswith(b"HTTP/1.1 503")
+    healthy = health_body(failed_writes=0, append_only=True, bus="ok")
+    assert healthy.startswith(b"HTTP/1.1 200")
 
 
 def test_bus_status_down_after_midflight_failure(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,22 +167,26 @@ def test_record_steps_extracts_live_motor_shape(tmp_path: Path) -> None:
     assert handle_message(record, {"payload": {**live, "step_index": -1}}) is False
 
 
-def test_dead_man_quiet_branch_fires() -> None:
+def test_dead_man_quiet_needs_live_docker_not_idle() -> None:
     mono = 10_000.0
-    assert "dead_man" in dead_man(
-        turn_active=True,
+    assert "dead_man_quiet" in dead_man(
+        docker_live=True,
         last_step_write_at=mono - 901,
         failed_writes=0,
         bus_down=False,
         now_mono=mono,
     )
+    # Idle night: no claimed docker traffic → quiet branch stays dark.
     assert dead_man(
-        turn_active=True,
-        last_step_write_at=mono - 10,
+        docker_live=False,
+        last_step_write_at=mono - 901,
         failed_writes=0,
         bus_down=False,
         now_mono=mono,
     ) == []
+    assert "dead_man_failed_writes" in dead_man(
+        docker_live=False, last_step_write_at=None, failed_writes=1, bus_down=False, now_mono=mono,
+    )
 
 
 @pytest.mark.asyncio
@@ -226,6 +232,47 @@ async def test_health_bypasses_caller_fence(tmp_path: Path) -> None:
 def test_redact_exec_cmd_hides_dsn() -> None:
     assert "***" in redact_exec_cmd('psql postgres://orion:secret@sql/orion')
     assert "secret" not in redact_exec_cmd(["sh", "-c", "PASSWORD=hunter2 env"])
+
+
+@pytest.mark.asyncio
+async def test_host_jsonl_keeps_verbatim_exec_cmd(tmp_path: Path) -> None:
+    """Copy of record stays verbatim; redaction is bus/Postgres only."""
+    published: list[tuple] = []
+
+    async def get_json(_s: str, path: str):
+        if path.startswith("/containers/") and not path.endswith("/json"):
+            return None
+        return {"Name": "/orion-athena-thought", "HostConfig": {}, "Mounts": [], "Config": {"User": ""}}
+
+    door = Door(
+        socket_path="/dev/null",
+        record=Record(tmp_path, seal=lambda _fd: True),
+        allowed_callers=(),
+        get_json=get_json,
+        publish=lambda *a: published.append(a) or True,
+        bus_status=lambda: "ok",
+    )
+    # Force an exec_create refuse so we get exec_cmd on the row without a real daemon.
+    server = await asyncio.start_server(door.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    body = b'{"Cmd":["sh","-c","PASSWORD=hunter2 env"],"User":""}'
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(
+            b"POST /containers/orion-athena-thought/exec HTTP/1.1\r\n"
+            b"Host: d\r\nContent-Length: " + str(len(body)).encode() + b"\r\n\r\n" + body
+        )
+        await w.drain()
+        await asyncio.wait_for(r.read(), 5)
+        w.close()
+        await asyncio.sleep(0.05)
+    finally:
+        server.close()
+        await server.wait_closed()
+    row = json.loads(next(tmp_path.glob("docker-*.jsonl")).read_text().splitlines()[0])
+    assert "hunter2" in json.dumps(row.get("exec_cmd"))
+    bus_payloads = [p[2] for p in published if p[1] == "docker.door.call.v1"]
+    assert bus_payloads and "hunter2" not in json.dumps(bus_payloads[0].get("exec_cmd"))
 
 
 def test_publish_call_payload_validates_as_schema(tmp_path: Path) -> None:

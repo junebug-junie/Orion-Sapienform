@@ -26,8 +26,14 @@ RULES = (
     "env_leak_exec",
     "unknown_turn",
     "no_header_while_turn",
-    "dead_man",
+    "dead_man_quiet",
+    "dead_man_failed_writes",
+    "dead_man_bus_down",
 )
+# Convenience: DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES=dead_man enables all three branches.
+DEAD_MAN_RULES = frozenset({"dead_man_quiet", "dead_man_failed_writes", "dead_man_bus_down"})
+# Claimed docker traffic within this window means "a turn is still talking to Docker".
+DOCKER_LIVE_SEC = 300.0
 DANGEROUS_RE = re.compile(
     r"(?:-U\s*postgres|\bDROP\b|\bTRUNCATE\b|DELETE\s+FROM|\bALTER\b|rm\s+-rf)",
     re.I,
@@ -38,8 +44,6 @@ SHADOW_DAYS = 7
 KNOWN_TURN_SEC = 30 * 60.0
 # "Turn running" for no_header: recent step or recent claimed docker call.
 TURN_RUNNING_SEC = 120.0
-# Dead-man: activity window must outlast quiet_sec so the quiet branch can fire.
-TURN_ACTIVE_SEC = 2 * 60 * 60.0
 DEAD_MAN_QUIET_SEC = 900.0
 
 
@@ -170,6 +174,9 @@ def notify_rules_from_env(raw: str) -> set[str]:
         name = part.strip()
         if not name:
             continue
+        if name == "dead_man":
+            out |= set(DEAD_MAN_RULES)
+            continue
         if name not in RULES:
             logger.error("DOCKER_DOOR tripwire_unknown_rule name=%r known=%s", name, list(RULES))
             continue
@@ -230,30 +237,38 @@ def scan(*, record_dir: Path, day: date, seen: set[str], known_turns: set[str],
     return hits
 
 
-def dead_man(*, turn_active: bool, last_step_write_at: Optional[float],
+def dead_man(*, docker_live: bool, last_step_write_at: Optional[float],
              failed_writes: int, bus_down: bool, now_mono: Optional[float] = None,
              quiet_sec: float = DEAD_MAN_QUIET_SEC) -> list[str]:
-    """Rules that fire for dead-man conditions.
+    """Dead-man branch names currently true (not yet incident-counted).
 
-    ``turn_active`` means recent claimed docker activity or recent steps in a longer
-    window — not "a step in the last 120s", which would make the quiet branch impossible.
-    ``last_step_write_at`` is a monotonic timestamp (callers convert from mtime).
+    Quiet = claimed docker traffic still arriving (``docker_live``) while steps have
+    been quiet for ``quiet_sec``. That is "a turn is talking to Docker and the step
+    pipe is stuck" — not "the lab is idle overnight".
     """
     now_mono = time.monotonic() if now_mono is None else now_mono
     hits: list[str] = []
-    if turn_active and last_step_write_at is not None and (now_mono - last_step_write_at) > quiet_sec:
-        hits.append("dead_man")
+    steps_quiet = last_step_write_at is not None and (now_mono - last_step_write_at) > quiet_sec
+    if docker_live and steps_quiet:
+        hits.append("dead_man_quiet")
     if failed_writes > 0:
-        hits.append("dead_man")
-    if bus_down and turn_active:
-        hits.append("dead_man")
+        hits.append("dead_man_failed_writes")
+    if bus_down and docker_live:
+        hits.append("dead_man_bus_down")
     return hits
 
 
 def fetch_health(port: int = 2375) -> dict[str, Any]:
+    url = f"http://127.0.0.1:{port}/_door/health"
     try:
-        with urllib.request.urlopen(f"http://127.0.0.1:{port}/_door/health", timeout=2) as resp:
+        with urllib.request.urlopen(url, timeout=2) as resp:
             return json.loads(resp.read().decode())
+    except urllib.error.HTTPError as exc:
+        # Unhealthy door answers 503 with the same JSON body.
+        try:
+            return json.loads(exc.read().decode())
+        except (OSError, ValueError):
+            return {"ok": False, "bus": "unknown", "failed_writes": 0}
     except (urllib.error.URLError, TimeoutError, OSError, ValueError):
         return {}
 
@@ -308,8 +323,14 @@ def tick(
     now: Optional[datetime] = None,
     notice_fn: Callable[[str, str, str, str], bool] = send_notice,
     now_mono: Optional[float] = None,
+    active_dead: Optional[set[str]] = None,
 ) -> list[str]:
-    """One minute tick. Returns rule names that notified (not merely counted)."""
+    """One minute tick. Returns rule names that notified (not merely counted).
+
+    Dead-man branches are incident-counted: ``counts`` increments when a branch
+    newly becomes true, not once per minute while it stays true. Pass a durable
+    ``active_dead`` set across ticks to track that edge.
+    """
     now = now or datetime.now(timezone.utc)
     mono = time.monotonic() if now_mono is None else now_mono
     day = now.date()
@@ -327,10 +348,7 @@ def tick(
         step_corrs_recent(steps, within_sec=TURN_RUNNING_SEC, now=now)
         or docker_claimed_recent(docker_rows, within_sec=TURN_RUNNING_SEC, now=now)
     )
-    turn_active = bool(
-        step_corrs_recent(steps, within_sec=TURN_ACTIVE_SEC, now=now)
-        or docker_claimed_recent(docker_rows, within_sec=TURN_ACTIVE_SEC, now=now)
-    )
+    docker_live = bool(docker_claimed_recent(docker_rows, within_sec=DOCKER_LIVE_SEC, now=now))
 
     health = health if health is not None else fetch_health(int(os.environ.get("DOCKER_DOOR_PORT", "2375")))
     notified: list[str] = []
@@ -362,23 +380,29 @@ def tick(
             age = max(0.0, (now - newest).total_seconds())
             last_step_write_at = mono - age
 
-    for rule in dead_man(
-        turn_active=turn_active,
+    current_dead = set(dead_man(
+        docker_live=docker_live,
         last_step_write_at=last_step_write_at,
         failed_writes=int(health.get("failed_writes") or 0),
         bus_down=str(health.get("bus") or "") == "down",
         now_mono=mono,
-    ):
+    ))
+    prev = active_dead if active_dead is not None else set()
+    for rule in sorted(current_dead - prev):
         counts[rule] = int(counts.get(rule) or 0) + 1
         if in_shadow or rule not in notify_rules:
             continue
-        if notice_fn(notify_url, notify_token, f"dead_man health={health}", rule):
+        if notice_fn(notify_url, notify_token, f"{rule} health={health}", rule):
             notified.append(rule)
+    if active_dead is not None:
+        active_dead.clear()
+        active_dead |= current_dead
 
     # Daily count line (always). Durable across restarts when loaded on boot.
     count_path = record_dir / f"tripwire-counts-{day.isoformat()}.json"
     count_path.write_text(json.dumps({"day": day.isoformat(), "shadow": in_shadow,
-                                      "counts": dict(counts)}, sort_keys=True) + "\n",
+                                      "counts": dict(counts),
+                                      "active_dead": sorted(current_dead)}, sort_keys=True) + "\n",
                           encoding="utf-8")
     return notified
 
@@ -401,7 +425,15 @@ def main() -> None:
     notify_token = os.environ.get("ORION_NOTIFY_TOKEN", "").strip()
     today = _today_utc()
     seen, skipped = seed_seen_for_day(folder, today)
-    counts = load_counts(folder / f"tripwire-counts-{today.isoformat()}.json")
+    count_path = folder / f"tripwire-counts-{today.isoformat()}.json"
+    counts = load_counts(count_path)
+    active_dead: set[str] = set()
+    if count_path.is_file():
+        try:
+            raw = json.loads(count_path.read_text(encoding="utf-8"))
+            active_dead = {str(x) for x in (raw.get("active_dead") or []) if str(x) in DEAD_MAN_RULES}
+        except (OSError, ValueError):
+            active_dead = set()
     if skipped:
         counts["skipped_while_down"] = int(counts.get("skipped_while_down") or 0) + skipped
         logger.warning("DOCKER_DOOR tripwire_seed_skipped rows=%s (not classified while down)", skipped)
@@ -422,10 +454,12 @@ def main() -> None:
                 today = day
                 seen, skipped = seed_seen_for_day(folder, today)
                 counts = load_counts(folder / f"tripwire-counts-{today.isoformat()}.json")
+                active_dead = set()
                 if skipped:
                     counts["skipped_while_down"] = int(counts.get("skipped_while_down") or 0) + skipped
             notified = tick(record_dir=folder, seen=seen, counts=counts, started_on=started,
-                            notify_rules=notify_rules, notify_url=notify_url, notify_token=notify_token)
+                            notify_rules=notify_rules, notify_url=notify_url, notify_token=notify_token,
+                            active_dead=active_dead)
             if notified:
                 logger.info("DOCKER_DOOR tripwire_notices rules=%s", notified)
         except Exception:  # noqa: BLE001

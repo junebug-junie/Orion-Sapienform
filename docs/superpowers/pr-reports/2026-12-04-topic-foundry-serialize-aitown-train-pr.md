@@ -90,7 +90,7 @@ scripts/safe_docker_build.sh orion-hub up
 - Severity: low
 - Concern: On a new UTC day, if Orion queues a fresh train, AI Town skips that tick and waits for a later tick (often the next Hub restart once Orion is `complete`, or the 86400s interval). No in-tick deferred AI Town retry yet.
 - Mitigation: enrich/ingest still refresh completed AI Town runs; frequent Hub restarts usually re-enter with Orion already complete; operator can still trigger AI Town train manually via topic-foundry if needed.
-- Issues opened: none
+- Issues opened: issue #4424 (topic-foundry train mutex), issue #4425 (durable AI Town skip ledger)
 - Issues closed: none
 
 ## PR link

@@ -2296,7 +2296,9 @@ class Settings(BaseSettings):
     # shape required 24 unbroken hours of Hub uptime to fire even once, and it
     # had never fired in production. Leave on -- turning this off to cut
     # restart watts recreates that trap. Parallel Orion+AI Town trains are
-    # gated instead (see topic_foundry_scheduler_policy.should_trigger_aitown_train).
+    # gated by active Orion status instead (see
+    # topic_foundry_scheduler_policy.should_trigger_aitown_train); do not
+    # blanket-skip AI Town on the startup tick for the same trap reason.
     SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP: bool = Field(
         default=True, alias="SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP"
     )

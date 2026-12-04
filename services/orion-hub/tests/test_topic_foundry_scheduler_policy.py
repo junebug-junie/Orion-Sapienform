@@ -104,19 +104,19 @@ def test_main_loop_waits_via_the_policy_rather_than_a_bare_interval_sleep() -> N
     assert "await asyncio.sleep(topic_foundry_interval_sec)" not in body
 
 
-def test_aitown_train_is_deferred_off_the_startup_tick() -> None:
+def test_aitown_train_is_allowed_on_startup_when_orion_already_complete() -> None:
+    """Startup is often the only tick that fires (86400s interval + frequent
+    Hub restarts). Blanket-skipping startup would starve AI Town trains."""
     ok, reason = should_trigger_aitown_train(
-        is_startup_tick=True,
-        orion_train_summary={"triggered": True, "status": "complete"},
+        orion_train_summary={"triggered": True, "status": "complete", "run_id": "r"},
     )
-    assert ok is False
-    assert reason == "deferred_off_startup_tick"
+    assert ok is True
+    assert reason == "ok"
 
 
 def test_aitown_train_waits_while_orion_train_is_active() -> None:
     for status in ("queued", "running"):
         ok, reason = should_trigger_aitown_train(
-            is_startup_tick=False,
             orion_train_summary={"triggered": True, "status": status, "run_id": "r"},
         )
         assert ok is False, status
@@ -125,7 +125,6 @@ def test_aitown_train_waits_while_orion_train_is_active() -> None:
 
 def test_aitown_train_runs_when_orion_already_complete_for_the_day() -> None:
     ok, reason = should_trigger_aitown_train(
-        is_startup_tick=False,
         orion_train_summary={"triggered": True, "status": "complete", "run_id": "r"},
     )
     assert ok is True
@@ -133,9 +132,7 @@ def test_aitown_train_runs_when_orion_already_complete_for_the_day() -> None:
 
 
 def test_aitown_train_stays_off_when_orion_trigger_raised() -> None:
-    ok, reason = should_trigger_aitown_train(
-        is_startup_tick=False, orion_train_summary=None
-    )
+    ok, reason = should_trigger_aitown_train(orion_train_summary=None)
     assert ok is False
     assert reason == "orion_train_summary_missing"
 
@@ -144,6 +141,8 @@ def test_main_loop_gates_aitown_train_through_the_policy() -> None:
     source = (HUB_ROOT / "scripts" / "main.py").read_text()
     body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
     assert "_tf_should_trigger_aitown_train(" in body
-    assert "deferred_off_startup_tick" in (
-        Path(HUB_ROOT / "scripts" / "topic_foundry_scheduler_policy.py").read_text()
-    )
+    assert "orion_train_summary=trigger_summary" in body
+    assert "is_startup_tick=" not in body.split("_tf_should_trigger_aitown_train(")[1].split(")")[0]
+    policy = Path(HUB_ROOT / "scripts" / "topic_foundry_scheduler_policy.py").read_text()
+    assert "orion_train_active" in policy
+    assert "deferred_off_startup_tick" not in policy

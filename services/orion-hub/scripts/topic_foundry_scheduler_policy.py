@@ -88,7 +88,6 @@ ACTIVE_TRAIN_STATUSES = frozenset({"queued", "running"})
 
 def should_trigger_aitown_train(
     *,
-    is_startup_tick: bool,
     orion_train_summary: Optional[Mapping[str, Any]],
 ) -> tuple[bool, str]:
     """Whether this tick should call AI Town's train trigger.
@@ -96,20 +95,20 @@ def should_trigger_aitown_train(
     Returns ``(ok, reason)``. Reasons are log-stable strings, not prose.
 
     Rules (live 2026-12-04 vector-host ~800% CPU / ~11 W above rest):
-    1. Never train AI Town on the Hub *startup* tick. Restart already (may)
-       train Orion for today's window; stacking AI Town on the same boot
-       doubles embed load. AI Town waits for a later interval tick, when
-       Orion's summary is usually a same-day completed dedup.
-    2. Never train AI Town in the same tick that left Orion's run non-terminal
-       (``queued`` / ``running``), including a dedup hit on an already-running
-       Orion train from an earlier tick.
-    Turning ``SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP`` off entirely
-    is *not* the fix for restart watts: with the 86400s interval that would
-    recreate the 2026-08-28 "Hub must stay up 24 unbroken hours" trap. Same-day
-    restarts already dedup Orion's train; the watt bug was parallel AI Town.
+    Never train AI Town in the same tick that left Orion's run non-terminal
+    (``queued`` / ``running``), including a dedup hit on an already-running
+    Orion train from an earlier tick. Parallel HDBSCAN/embed on the shared
+    vector-host is the watt bug.
+
+    Do *not* blanket-skip AI Town on the Hub startup tick. Interval is 86400s
+    and Hub restarts many times a day, so startup is often the only tick that
+    fires; a blanket startup deferral would recreate the 2026-08-28 "must stay
+    up 24 unbroken hours" trap for AI Town alone. Same-day restarts already
+    dedup Orion to ``complete``; in that common case AI Town may train (and
+    usually dedups itself). Turning
+    ``SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP`` off is also not the
+    fix for restart watts for the same trap reason.
     """
-    if is_startup_tick:
-        return False, "deferred_off_startup_tick"
     if orion_train_summary is None:
         # Orion's trigger raised; do not pile a second train onto an unknown host.
         return False, "orion_train_summary_missing"

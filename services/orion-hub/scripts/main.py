@@ -1685,12 +1685,13 @@ async def startup_event():
                 # (source_table=aitown_chat_history_log) -- interpretability-
                 # only, never feeds Orion's own cognition.
                 if settings.SUBSTRATE_TOPIC_FOUNDRY_AITOWN_SCHEDULER_ENABLED:
-                    # Serialize AI Town train behind Orion / off the startup
-                    # tick -- see should_trigger_aitown_train(). Enrich+ingest
-                    # below still run: they act on prior completed runs and are
+                    # Serialize AI Town train behind an active Orion train --
+                    # see should_trigger_aitown_train(). Do not blanket-skip
+                    # the startup tick: with a 86400s interval, startup is
+                    # often the only tick that fires. Enrich+ingest below
+                    # still run: they act on prior completed runs and are
                     # not the vector-host CPU mill.
                     aitown_train_ok, aitown_train_skip_reason = _tf_should_trigger_aitown_train(
-                        is_startup_tick=is_startup_tick,
                         orion_train_summary=trigger_summary,
                     )
                     if not aitown_train_ok:

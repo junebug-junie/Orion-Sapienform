@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import os
 import shutil
+import socket
 import subprocess
+import tempfile
 import time
 import uuid
 from pathlib import Path
@@ -49,17 +51,22 @@ def test_ended_session_keeps_its_pane_and_saves_its_session_id(tmp_path):
         saved = (ended / f"{name}.txt").read_text()
         assert "status=3" in saved and "session=sid-123" in saved and "cwd=/work/here" in saved
         assert _wait(lambda: not (ended / f"{name}.live").exists()), "track file was not cleared"
-        # The session must stay. The pane is usually alive (show-brief). It is dead
-        # only when respawn failed and remain-on-exit held it.
+        # Respawn is expected to succeed. Wait until the live pane is `brief`.
         assert _wait(lambda: subprocess.run(
             ["tmux", "-L", name, "has-session", "-t", name], capture_output=True,
         ).returncode == 0), "the ended session must stay, not vanish"
-        listing = subprocess.run(["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
-                                 capture_output=True, text=True, env=env).stdout
-        # Alive show-brief pane is `brief`. A failed respawn leaves the dead pane as `ended`.
-        assert f"{name}\tbrief\t/work/here\tsid-123" in listing or (
-            f"{name}\tended\t/work/here\tsid-123" in listing
-        ), listing
+
+        def listed() -> str:
+            return subprocess.run(
+                ["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
+                capture_output=True, text=True, env=env,
+            ).stdout
+
+        brief = f"{name}\tbrief\t/work/here\tsid-123"
+        assert _wait(lambda: brief in listed(), timeout=12), listed()
+        listing = listed()
+        assert brief in listing
+        assert f"{name}\tended\t" not in listing
         assert f"{name}\twaiting\t" not in listing
         subprocess.run(["tmux", "-L", name, "kill-server"], capture_output=True)
         listing = subprocess.run(["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
@@ -405,13 +412,27 @@ def test_ended_respawns_show_brief_once(tmp_path):
     (ended / "cc-fast.live").write_text("session=sid-1\ncwd=/work/here\n", encoding="utf-8")
     _stub_python(tmp_path)
     log = _stub_tmux(tmp_path)
+    hook = str(REPO / "scripts" / "claude_tmux_hook.sh")
+    # respawn-pane fires pane-died again before it returns. Flags must already
+    # be down, or this second ended rewrites status and respawns in a loop.
+    (tmp_path / "bin" / "tmux").write_text(
+        "#!/bin/sh\n"
+        f'printf "%s\\n" "$*" >> "{log}"\n'
+        'case " $* " in\n'
+        '  *" respawn-pane "*)\n'
+        f'    bash "{hook}" ended cc-fast %7 0\n'
+        "    ;;\n"
+        "esac\n"
+        "exit 0\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "bin" / "tmux").chmod(0o755)
     env = {
         **os.environ,
         "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
         "ORION_CC_ENDED_DIR": str(ended),
         "HOME": str(tmp_path),
     }
-    hook = str(REPO / "scripts" / "claude_tmux_hook.sh")
     proc = subprocess.run(
         ["bash", hook, "ended", "cc-fast", "%7", "4"],
         capture_output=True, text=True, env=env, timeout=20,
@@ -423,13 +444,15 @@ def test_ended_respawns_show_brief_once(tmp_path):
     assert recorded.count("respawn-pane") == 1
     assert "respawn-pane -k -t %7 --" in recorded
     assert "show-brief cc-fast" in recorded
-    assert (ended / "cc-fast.showing").is_file()
+    # The death during respawn hit .briefed, cleared .showing, and left status.
+    assert not (ended / "cc-fast.showing").exists()
     assert (ended / "cc-fast.briefed").is_file()
     assert (ended / "cc-fast.brief.txt").read_text() == "brief cc-fast\n"
     saved = (ended / "cc-fast.txt").read_text()
     assert "status=4" in saved
+    assert "status=0" not in saved
     before = recorded
-    # Second and third deaths are show-brief and kill-session. Their status
+    # Later deaths are show-brief and kill-session. Their status
     # must not replace Claude's, and they must not respawn again.
     for later in ("0", "1"):
         again = subprocess.run(
@@ -457,27 +480,47 @@ def test_ended_respawn_failure_leaves_no_brief_flags(tmp_path):
         'case " $* " in\n'
         '  *" respawn-pane "*) exit 1 ;;\n'
         "esac\n"
+        'case " $* " in\n'
+        '  *display-message*) printf "1\\t0\\t/work/here\\tshow-brief cc-fast\\n" ;;\n'
+        "esac\n"
         "exit 0\n",
         encoding="utf-8",
     )
     tmux.chmod(0o755)
-    env = {
-        **os.environ,
-        "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
-        "ORION_CC_ENDED_DIR": str(ended),
-        "HOME": str(tmp_path),
-    }
-    proc = subprocess.run(
-        ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%7", "4"],
-        capture_output=True, text=True, env=env, timeout=20,
-    )
-    assert proc.returncode == 0, proc.stderr
-    recorded = log.read_text()
-    assert "rename-window -t %7 cc-fast" in recorded
-    assert "respawn-pane" in recorded
-    assert "status=4" in (ended / "cc-fast.txt").read_text()
-    assert not (ended / "cc-fast.showing").exists()
-    assert not (ended / "cc-fast.briefed").exists()
+    short = Path(tempfile.mkdtemp(prefix="occf-"))
+    sock = socket.socket(socket.AF_UNIX)
+    try:
+        sock_dir = short / f"tmux-{os.getuid()}"
+        sock_dir.mkdir(parents=True)
+        sock.bind(str(sock_dir / "cc-fast"))
+        env = {
+            **os.environ,
+            "PATH": f"{tmp_path / 'bin'}:/usr/bin:/bin",
+            "ORION_CC_ENDED_DIR": str(ended),
+            "HOME": str(tmp_path),
+            "TMUX_TMPDIR": str(short),
+        }
+        proc = subprocess.run(
+            ["bash", str(REPO / "scripts" / "claude_tmux_hook.sh"), "ended", "cc-fast", "%7", "4"],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+        assert proc.returncode == 0, proc.stderr
+        recorded = log.read_text()
+        assert "rename-window -t %7 cc-fast" in recorded
+        assert "respawn-pane" in recorded
+        assert "status=4" in (ended / "cc-fast.txt").read_text()
+        assert not (ended / "cc-fast.showing").exists()
+        assert not (ended / "cc-fast.briefed").exists()
+        listing = subprocess.run(
+            ["bash", "-c", f'source "{REPO}/scripts/claude_tmux.bash"; __orion_cc_list'],
+            capture_output=True, text=True, env=env, timeout=20,
+        )
+        assert listing.returncode == 0, listing.stderr
+        assert "cc-fast\tended\t/work/here\tsid-1" in listing.stdout
+        assert "cc-fast\tbrief\t" not in listing.stdout
+    finally:
+        sock.close()
+        shutil.rmtree(short, ignore_errors=True)
 
 
 def test_ended_pane_shows_brief_text(tmp_path):

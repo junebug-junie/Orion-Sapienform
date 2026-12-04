@@ -181,8 +181,9 @@ __orion_cc_print_choice() {
 # Every Claude session in a cc-* tmux server, one line each:
 #   <name> TAB <state> TAB <folder> TAB <session id>
 # state: waiting (running, no window), open (running, a window is attached), brief (Claude
-# ended and show-brief is on the pane), ended (Claude exited, the pane is dead), closed
-# (ended in the last 3 days; only its saved id is left).
+# ended, show-brief is on the pane, and the pane is still alive), ended (the pane is
+# dead, even if .showing or a show-brief command is still set), closed (ended in the
+# last 3 days; only its saved id is left).
 __orion_cc_list() {
   local dir sock name dead att path sid f seen=" " cmd saved
   dir="${TMUX_TMPDIR:-/tmp}/tmux-$(id -u)"
@@ -192,7 +193,9 @@ __orion_cc_list() {
     # A wedged tmux server must not stall every SSH login: one second each, at most.
     IFS=$'\t' read -r dead att path cmd < <(timeout 1 tmux -L "$name" display-message -p '#{pane_dead}	#{session_attached}	#{pane_current_path}	#{pane_start_command}' 2>/dev/null) || continue
     sid=$(sed -n 's/^session=//p' "$__orion_cc_ended_dir/$name.txt" "$__orion_cc_ended_dir/$name.live" 2>/dev/null | head -1)
-    if [ -f "$__orion_cc_ended_dir/$name.showing" ] || [[ "$cmd" == *show-brief* ]]; then
+    # brief only while the pane is alive. A dead pane is ended even when the
+    # brief flags or the show-brief command are still set.
+    if { [ -f "$__orion_cc_ended_dir/$name.showing" ] || [[ "$cmd" == *show-brief* ]]; } && [ "$dead" != 1 ]; then
       saved=$(sed -n 's/^cwd=//p' "$__orion_cc_ended_dir/$name.txt" 2>/dev/null | head -1)
       [ -n "$saved" ] && path="$saved"
       printf '%s\tbrief\t%s\t%s\n' "$name" "$path" "$sid"

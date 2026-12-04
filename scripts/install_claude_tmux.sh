@@ -6,6 +6,8 @@
 # to ~/.config/orion/. The block sets __orion_cc_repo to this checkout (parent of scripts/)
 # so the resume list and the exit brief can import orion.dev_universe.session_brief.
 # Re-run this script after pulling those changes, or after moving the checkout.
+# A tmux server already running keeps the conf it loaded at start until that
+# server is killed. This wrap expects tmux 3.4 or newer.
 # Backs up ~/.bashrc first, both ways. Writes in place, so a symlinked ~/.bashrc stays a
 # symlink and keeps its mode. Refuses to touch a file whose markers do not pair up.
 set -euo pipefail
@@ -64,6 +66,10 @@ src, dest, hook = sys.argv[1:4]
 text = pathlib.Path(src).read_text().replace("@HOOK@", hook)
 pathlib.Path(dest).write_text(text)
 ' "$here/claude_tmux.conf" "$conf_dir/claude-tmux.conf" "$conf_dir/claude-tmux-hook.sh"
+if ! grep -F -q '#{window_name}' "$conf_dir/claude-tmux.conf"; then
+  echo "claude-tmux: installed conf is missing #{window_name} ($conf_dir/claude-tmux.conf)" >&2
+  exit 1
+fi
 # A file without a final newline would glue the marker onto its last line.
 if [ -s "$rc" ] && [ -n "$(tail -c1 "$rc")" ]; then
   echo >> "$rc"
@@ -75,3 +81,4 @@ fi
   echo "$end"
 } >> "$rc"
 echo "installed: $rc (block), $conf_dir/claude-tmux.conf. New shells start claude inside tmux."
+echo "claude-tmux: a tmux server already running keeps the conf it loaded at start. Kill that server, or start a new session, after this install."

@@ -112,12 +112,14 @@ def test_installer_round_trip(tmp_path):
     rc.write_text("export KEEP=1\n")
     env = {**os.environ, "BASHRC": str(rc), "XDG_CONFIG_HOME": str(tmp_path / "cfg"), "HOME": str(tmp_path)}
     script = REPO / "scripts" / "install_claude_tmux.sh"
-    subprocess.run([str(script)], env=env, check=True, capture_output=True)
+    first = subprocess.run([str(script)], env=env, check=True, capture_output=True, text=True)
     subprocess.run([str(script)], env=env, check=True, capture_output=True)  # idempotent
     text = rc.read_text()
     assert text.count(">>> orion claude-tmux >>>") == 1 and "export KEEP=1" in text and "claude() {" in text
     conf = (tmp_path / "cfg" / "orion" / "claude-tmux.conf").read_text()
     assert "@HOOK@" not in conf and str(tmp_path / "cfg" / "orion" / "claude-tmux-hook.sh") in conf
+    assert "#{window_name}" in conf
+    assert "keeps the conf it loaded at start" in first.stdout
     assert "Enter=leave" in conf and "r=resume" in conf and ".brief.txt" in conf
     assert "bind-key -n r " in conf and "resume" in conf
     hook = (tmp_path / "cfg" / "orion" / "claude-tmux-hook.sh").read_text()
@@ -661,12 +663,15 @@ def test_list_brief_from_the_pane_command_and_ssh_counts_it_as_ended(tmp_path):
     (ended / "cc-flag.txt").write_text("session=sid-flag\ncwd=/work/flag\nstatus=4\n", encoding="utf-8")
     (ended / "cc-flag.showing").write_text("", encoding="utf-8")
     (ended / "cc-pane.txt").write_text("session=sid-pane\ncwd=/work/pane\nstatus=4\n", encoding="utf-8")
+    (ended / "cc-dead.txt").write_text("session=sid-dead\ncwd=/work/dead\nstatus=4\n", encoding="utf-8")
+    (ended / "cc-dead.showing").write_text("", encoding="utf-8")
+    (ended / "cc-dead.briefed").write_text("", encoding="utf-8")
     short = Path(tempfile.mkdtemp(prefix="occb-"))
     socks = []
     try:
         sock_dir = short / f"tmux-{os.getuid()}"
         sock_dir.mkdir(parents=True)
-        for name in ("cc-wait", "cc-flag", "cc-pane"):
+        for name in ("cc-wait", "cc-flag", "cc-pane", "cc-dead"):
             sock = socket.socket(socket.AF_UNIX)
             sock.bind(str(sock_dir / name))
             socks.append(sock)
@@ -682,6 +687,7 @@ def test_list_brief_from_the_pane_command_and_ssh_counts_it_as_ended(tmp_path):
             'case "$name" in\n'
             '  cc-pane) printf "0\\t0\\t/work/pane\\t/bin/bash hook show-brief cc-pane\\n" ;;\n'
             '  cc-flag) printf "0\\t0\\t/work/flag\\tsleep\\n" ;;\n'
+            '  cc-dead) printf "1\\t0\\t/work/dead\\t/bin/bash hook show-brief cc-dead\\n" ;;\n'
             '  *) printf "0\\t0\\t/work/wait\\tsleep\\n" ;;\n'
             "esac\n"
             "exit 0\n",
@@ -710,8 +716,12 @@ def test_list_brief_from_the_pane_command_and_ssh_counts_it_as_ended(tmp_path):
     assert "cc-wait\twaiting\t/work/wait\t" in proc.stdout
     assert "cc-flag\tbrief\t/work/flag\tsid-flag" in proc.stdout
     assert "cc-pane\tbrief\t/work/pane\tsid-pane" in proc.stdout
+    assert "cc-dead\tended\t/work/dead\tsid-dead" in proc.stdout
+    assert "cc-dead\tbrief\t" not in proc.stdout
+    assert (ended / "cc-dead.showing").is_file()
+    assert (ended / "cc-dead.briefed").is_file()
     assert "cc-old\tclosed\t/work/old\tsid-old" in proc.stdout
-    assert "Claude: 1 running with no window, 3 ended in the last 3 days." in text
+    assert "Claude: 1 running with no window, 4 ended in the last 3 days." in text
 
 
 def test_missing_brief_helper_warns_once(tmp_path):

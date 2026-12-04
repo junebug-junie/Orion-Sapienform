@@ -8,14 +8,15 @@
 # status, and asks the session-brief helper for ended/<name>.brief.txt. It renames the
 # window to the session name (so a session started before -n still has a real
 # #{window_name}), then respawns the pane into "show-brief", which prints that brief.
-# .showing and .briefed are written only after that respawn works. A later death
-# (show-brief, or kill-session) finds .briefed: it keeps Claude's status line, does
-# not respawn, and clears .showing. Enter leaves. r writes ended/<name>.resume
+# .showing and .briefed are touched before the respawn. A second ended during
+# or after that respawn finds .briefed: it keeps Claude's status line, does
+# not respawn, and clears .showing. If the respawn fails, both flags are
+# removed. Enter leaves. r writes ended/<name>.resume
 # (a temp file, then rename) and closes the server, so a shell in claude or claude-reopen
 # can start claude --resume. "ended" copies that flag into the txt row, and checks once
 # more after the rename so a late r is not lost. A browser-only tab only closes the pane;
-# the saved row stays listable. If the respawn fails, neither flag file is left, and the
-# dead pane's remain-on-exit line is the fallback.
+# the saved row stays listable. With the flags gone, the dead pane's remain-on-exit
+# line is the fallback.
 set -u
 dir="${ORION_CC_ENDED_DIR:-$HOME/.orion/dev-universe/ended}"
 sessions="${CLAUDE_SESSIONS_DIR:-$HOME/.claude/sessions}"
@@ -165,12 +166,11 @@ case "${1:-}" in
     # #{window_name} is what the dead-pane fallback line prints. Rename first,
     # so a failed respawn still points at the real brief file.
     tmux -L "$name" rename-window -t "$pane" "$name" || true
-    # Touch the flags only after the brief pane is actually up. A failed
-    # respawn must not leave .briefed (a later death would then skip the
-    # real exit) or a stale .showing.
-    if tmux -L "$name" respawn-pane -k -t "$pane" -- "$0" show-brief "$name"; then
-      touch "$dir/$name.showing" "$dir/$name.briefed" || rm -f "$dir/$name.showing" "$dir/$name.briefed"
-    else
+    # Touch both flags before respawn. A second ended during or after this
+    # respawn sees .briefed and will not rewrite status or respawn again.
+    # If this respawn fails, remove both so the dead pane stays a real exit.
+    touch "$dir/$name.showing" "$dir/$name.briefed" || true
+    if ! tmux -L "$name" respawn-pane -k -t "$pane" -- "$0" show-brief "$name"; then
       rm -f "$dir/$name.showing" "$dir/$name.briefed"
     fi
     ;;

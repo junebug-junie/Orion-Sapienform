@@ -146,7 +146,9 @@ def test_list_clips_primary_and_second_line_prompt_plus_open_prs():
 def test_open_pr_numbers_are_open_state_only():
     session = _session(prs=[7, 8, 9, 11])
     nums = brief.open_pr_numbers(session, _bodies())
-    assert nums == [7]
+    assert nums == [7, 9]
+    lowered = [{**body, "state": body["state"].lower()} for body in _bodies()]
+    assert brief.open_pr_numbers(session, lowered) == [7, 9]
     assert brief.open_pr_numbers(None, _bodies()) == []
 
 
@@ -169,7 +171,7 @@ def test_brief_sections_handoffs_specs_prs_issues_files():
     assert "status: 0" in text
     assert "Handoffs\n- parent-1 via compact" in text
     assert "Specs\n- docs/superpowers/specs/x-design.md" in text
-    assert "Pull requests\n- PR #7  Sky labels  OPEN\n  Orion reviews: 0/3" in text
+    assert "Pull requests\n- PR #7  Sky labels  OPEN\n  Orion reviews: no thread" in text
     assert "- PR #8  Done work  MERGED" in text
     assert "Orion reviews" not in text.split("- PR #8")[1]
     assert "Issues\n- issue #42  A finding" in text
@@ -214,23 +216,39 @@ def test_orion_rounds_uses_core_rule_not_a_raw_orion_count():
     assert calls == ["/api/session-threads?pr=7", "/api/session-threads/t9"]
 
 
-def test_post_merge_findings_count_as_a_full_round_set():
-    """An empty thread id is skipped. post_merge_findings fills every round (core's rule)."""
+def test_rounds_append_hub_thread_status_when_present():
+    def hub_get(path: str, timeout: float) -> dict:
+        if path.startswith("/api/session-threads?"):
+            return {"threads": [{"thread_id": "t9", "status": "reading"}]}
+        return {"turns": [{"speaker": "orion", "meta": {"no_questions": True}}], "status": "asked"}
+
+    assert brief.orion_rounds_for_pr(7, hub_get=hub_get, timeout=1.0) == "0/3 asked"
+
+    def listed_only(path: str, timeout: float) -> dict:
+        if path.startswith("/api/session-threads?"):
+            return {"threads": [{"thread_id": "t2", "status": "reading"}]}
+        return {"turns": [{"speaker": "orion", "meta": {}}]}
+
+    assert brief.orion_rounds_for_pr(2, hub_get=listed_only, timeout=1.0) == "1/3 reading"
+
+
+def test_post_merge_findings_are_labeled_post_merge():
+    """An empty thread id is skipped. post_merge_findings is its own label, not N/3."""
 
     def hub_get(path: str, timeout: float) -> dict:
         if path.startswith("/api/session-threads?"):
-            return {"threads": [{"thread_id": ""}, {"thread_id": "backfill"}]}
-        return {"turns": [{"speaker": "orion", "meta": {"post_merge_findings": True}}]}
+            return {"threads": [{"thread_id": ""}, {"thread_id": "backfill", "status": "closed"}]}
+        return {"turns": [{"speaker": "session", "meta": {"post_merge_findings": True}}], "status": "closed"}
 
-    assert brief.orion_rounds_for_pr(4, hub_get=hub_get, timeout=1.0) == f"{MAX_QUESTION_ROUNDS_PER_THREAD}/3"
+    assert brief.orion_rounds_for_pr(4, hub_get=hub_get, timeout=1.0) == "post-merge"
 
 
-def test_hub_down_is_unavailable_and_empty_thread_is_zero():
+def test_hub_down_is_unavailable_and_empty_thread_is_no_thread():
     def down(path: str, timeout: float) -> dict:
         raise TimeoutError("hub down")
 
     assert brief.orion_rounds_for_pr(7, hub_get=down, timeout=0.2) == "unavailable"
-    assert brief.orion_rounds_for_pr(7, hub_get=_hub_quiet, timeout=0.2) == "0/3"
+    assert brief.orion_rounds_for_pr(7, hub_get=_hub_quiet, timeout=0.2) == "no thread"
 
     def bad(path: str, timeout: float) -> dict:
         return {"nope": True}
@@ -282,8 +300,7 @@ def test_brief_open_prs_only_capped_and_one_failure_does_not_blank_the_rest():
     assert "pr=13" not in "".join(calls)
     looked = [c for c in calls if c.startswith("/api/session-threads?pr=")]
     assert looked == [f"/api/session-threads?pr={n}" for n in (7, 9, 10, 11, 12)]
-    assert "PR #13  T13  OPEN" in text
-    assert "PR #13  T13  OPEN\n  Orion reviews" not in text
+    assert "PR #13  T13  OPEN\n  Orion reviews: skipped" in text
 
 
 def test_brief_stops_hub_lookups_when_the_shared_budget_is_spent():
@@ -305,9 +322,39 @@ def test_brief_stops_hub_lookups_when_the_shared_budget_is_spent():
     text = brief.format_brief(
         session=session, bodies=bodies, rename=None, ended=None, hub_get=hub_get, now=now,
     )
-    assert "Orion reviews: 0/3" in text
+    assert "Orion reviews: no thread" in text
     assert "Orion reviews: unavailable" in text
     assert calls["n"] == 1
+
+
+def test_prs_past_the_cap_are_skipped_and_a_spent_budget_is_unavailable():
+    calls = {"n": 0}
+    clock = {"t": 0.0}
+
+    def now() -> float:
+        return clock["t"]
+
+    def hub_get(path: str, timeout: float) -> dict:
+        calls["n"] += 1
+        clock["t"] = 10.0
+        raise OSError("down")
+
+    prs = [1, 2, 3, 4, 5, 6]
+    bodies = [{"kind": "pr", "number": n, "title": f"T{n}", "state": "OPEN"} for n in prs]
+    bodies[-1]["state"] = "DRAFT"
+    session = _session(prs=prs, issues_filed=[], specs=[], derived_from=[], files=[])
+    text = brief.format_brief(session=session, bodies=bodies, rename=None, ended=None, hub_get=hub_get, now=now)
+    for n in range(1, 6):
+        assert f"PR #{n}  T{n}  OPEN\n  Orion reviews: unavailable" in text
+    assert "PR #6  T6  DRAFT\n  Orion reviews: skipped" in text
+    assert calls["n"] == 1
+
+
+def test_draft_pr_with_no_thread_gets_a_review_line():
+    bodies = [{"kind": "pr", "number": 9, "title": "Draft notes", "state": "DRAFT"}]
+    session = _session(prs=[9], issues_filed=[], specs=[], derived_from=[], files=[])
+    text = brief.format_brief(session=session, bodies=bodies, rename=None, ended=None, hub_get=_hub_quiet)
+    assert "PR #9  Draft notes  DRAFT\n  Orion reviews: no thread" in text
 
 
 def test_format_brief_missing_session_keeps_rename_and_ended():
@@ -317,11 +364,29 @@ def test_format_brief_missing_session_keeps_rename_and_ended():
         rename="Sky map",
         ended={"status": "0", "ended_at": "2026-12-03T01:00:00Z"},
         hub_get=_hub_quiet,
+        session_missing=True,
+        snapshot_note="missing",
     )
+    assert text.startswith("session: missing\nsnapshot: missing\n")
     assert "rename: Sky map" in text
     assert "status: 0" in text
     assert "Pull requests" not in text
     assert "first prompt" not in text
+
+
+def test_format_brief_names_snapshot_built_at_and_a_missing_row():
+    text = brief.format_brief(
+        session=None,
+        bodies=[],
+        rename=None,
+        ended={"status": "0"},
+        hub_get=_hub_quiet,
+        snapshot_note="no-row",
+        snapshot_built_at="2026-12-03T05:00:00+00:00",
+    )
+    assert "snapshot: 2026-12-03T05:00:00+00:00" in text
+    assert "snapshot: no row for this session" in text
+    assert "session: missing" not in text
 
 
 def test_cli_list_label_missing_snapshot_prints_tmux(capsys, tmp_path):
@@ -350,7 +415,7 @@ def test_cli_list_label_uses_rename_and_indents_second_line(capsys, tmp_path):
     )
 
 
-def test_cli_write_brief_missing_session_id_writes_nothing(tmp_path):
+def test_cli_write_brief_without_session_id_still_writes(tmp_path):
     ended = tmp_path / "ended"
     ended.mkdir()
     (ended / "cc-x.txt").write_text("ended_at=2026-12-03T00:00:00Z\nstatus=0\n", encoding="utf-8")
@@ -359,12 +424,56 @@ def test_cli_write_brief_missing_session_id_writes_nothing(tmp_path):
         "--snapshot", str(tmp_path / "missing.json"), "--projects-root", str(tmp_path),
     ])
     assert rc == 0
-    assert not (ended / "cc-x.brief.txt").exists()
+    text = (ended / "cc-x.brief.txt").read_text(encoding="utf-8")
+    assert "session: missing" in text
+    assert "snapshot: missing" in text
+    assert "status: 0" in text
     rc = brief.main([
         "write-brief", "--tmux", "cc-absent", "--ended-dir", str(ended),
         "--snapshot", str(tmp_path / "missing.json"), "--projects-root", str(tmp_path),
     ])
     assert rc == 0
+    assert not (ended / "cc-absent.brief.txt").exists()
+    rc = brief.main([
+        "write-brief", "--tmux", "../cc-x", "--ended-dir", str(ended),
+        "--snapshot", str(tmp_path / "missing.json"), "--projects-root", str(tmp_path),
+    ])
+    assert rc == 0
+    assert not (tmp_path / "cc-x.brief.txt").exists()
+
+
+def test_cli_write_brief_records_snapshot_built_at_or_no_row(tmp_path):
+    ended = tmp_path / "ended"
+    ended.mkdir()
+    (ended / "cc-x.txt").write_text("session=sid-1\nstatus=0\ncwd=/work/sky\n", encoding="utf-8")
+    snap = tmp_path / "snapshot.json"
+    snap.write_text(json.dumps({
+        "schema": "test",
+        "built_at": "2026-12-03T05:00:00+00:00",
+        "sessions": [],
+        "bodies": [],
+    }), encoding="utf-8")
+    rc = brief.main([
+        "write-brief", "--tmux", "cc-x", "--ended-dir", str(ended),
+        "--snapshot", str(snap), "--projects-root", str(tmp_path),
+    ])
+    assert rc == 0
+    text = (ended / "cc-x.brief.txt").read_text(encoding="utf-8")
+    assert "snapshot: 2026-12-03T05:00:00+00:00" in text
+    assert "snapshot: no row for this session" in text
+    assert "session: missing" not in text
+    snap.write_text(json.dumps(_snapshot([_session()], _bodies()) | {
+        "built_at": "2026-12-03T05:00:00+00:00",
+    }), encoding="utf-8")
+    rc = brief.main([
+        "write-brief", "--tmux", "cc-x", "--ended-dir", str(ended),
+        "--snapshot", str(snap), "--projects-root", str(tmp_path),
+    ])
+    assert rc == 0
+    text = (ended / "cc-x.brief.txt").read_text(encoding="utf-8")
+    assert "snapshot: 2026-12-03T05:00:00+00:00" in text
+    assert "no row for this session" not in text
+    assert "first prompt: build the sky" in text
 
 
 def test_cli_write_brief_does_not_call_hub_for_closed_prs(tmp_path, monkeypatch):

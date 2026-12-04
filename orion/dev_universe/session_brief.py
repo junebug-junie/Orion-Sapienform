@@ -2,7 +2,9 @@
 
 Reads ``custom-title.json`` (``/rename``), the dev-universe ``snapshot.json``, and
 Hub ``GET /api/session-threads`` for Orion's question rounds. Missing files are
-omitted. Hub failure is the word ``unavailable``. The CLI does not raise.
+named in the brief (``session: missing``, ``snapshot: missing``). Hub failure
+is the word ``unavailable``. An empty thread list is ``no thread``. A draft
+pull request counts with the open ones. The CLI does not raise.
 """
 
 from __future__ import annotations
@@ -158,11 +160,11 @@ def _numbers(values: Any) -> list[int]:
 
 
 def _is_open_state(state: Any) -> bool:
-    return _norm(state).lower() == "open"
+    return _norm(state).lower() in {"open", "draft"}
 
 
 def open_pr_numbers(session: dict[str, Any] | None, bodies: list | None) -> list[int]:
-    """Pull request numbers on this session whose snapshot body state is OPEN."""
+    """Pull request numbers on this session whose snapshot body state is open or draft."""
     if not session:
         return []
     by_number = _bodies_by_number(bodies, "pr")
@@ -216,10 +218,26 @@ def format_list_entry(
     return line1, line2
 
 
-def orion_rounds_for_pr(pr: int, *, hub_get: HubGet, timeout: float, now: Clock | None = None) -> str:
-    """``N/3`` from ``question_rounds_used``, or ``unavailable`` when Hub does not answer in time.
+def _thread_status(value: Any) -> str:
+    if not isinstance(value, str):
+        return ""
+    return _norm(value)
 
-    An empty thread list is ``0/3``: Hub answered, and Orion has not asked yet.
+
+def _post_merge(turns: list[dict[str, Any]]) -> bool:
+    for turn in turns:
+        meta = turn.get("meta")
+        if isinstance(meta, dict) and meta.get("post_merge_findings"):
+            return True
+    return False
+
+
+def orion_rounds_for_pr(pr: int, *, hub_get: HubGet, timeout: float, now: Clock | None = None) -> str:
+    """How far Orion's review of this pull request has gone.
+
+    ``no thread`` when Hub has no thread. ``post-merge`` when any turn carries
+    ``meta.post_merge_findings``. Otherwise ``N/3``, plus Hub's thread status
+    when it sent one (``1/3 asked``). ``unavailable`` when Hub does not answer.
     """
     clock = now or time.monotonic
     start = clock()
@@ -237,13 +255,15 @@ def orion_rounds_for_pr(pr: int, *, hub_get: HubGet, timeout: float, now: Clock 
         if not isinstance(threads, list):
             return "unavailable"
         if not threads:
-            return f"0/{MAX_QUESTION_ROUNDS_PER_THREAD}"
+            return "no thread"
         thread_id = ""
+        listed_status = ""
         for row in threads:
             if not isinstance(row, dict) or not isinstance(row.get("thread_id"), str):
                 continue
             thread_id = row["thread_id"].strip()
             if thread_id:
+                listed_status = _thread_status(row.get("status"))
                 break
         if not thread_id:
             return "unavailable"
@@ -253,8 +273,14 @@ def orion_rounds_for_pr(pr: int, *, hub_get: HubGet, timeout: float, now: Clock 
         if not isinstance(detail, dict) or not isinstance(detail.get("turns"), list):
             return "unavailable"
         turns = [turn for turn in detail["turns"] if isinstance(turn, dict)]
+        if _post_merge(turns):
+            return "post-merge"
         used = question_rounds_used(turns)
-        return f"{used}/{MAX_QUESTION_ROUNDS_PER_THREAD}"
+        label = f"{used}/{MAX_QUESTION_ROUNDS_PER_THREAD}"
+        status = _thread_status(detail.get("status")) or listed_status
+        if status:
+            return f"{label} {status}"
+        return label
     except Exception:  # noqa: BLE001 -- Hub failure is a label, not a crash
         return "unavailable"
 
@@ -272,7 +298,8 @@ def _review_rounds(
     fetched = 0
     for number in open_nums:
         if fetched >= MAX_HUB_PRS:
-            break
+            rounds[number] = "skipped"
+            continue
         remaining = hub_budget_s - (clock() - start)
         if remaining <= 0:
             rounds[number] = "unavailable"
@@ -317,9 +344,25 @@ def format_brief(
     hub_get: HubGet | None = None,
     hub_budget_s: float = HUB_BUDGET_S,
     now: Clock | None = None,
+    session_missing: bool = False,
+    snapshot_note: str | None = None,
+    snapshot_built_at: str | None = None,
 ) -> str:
-    """Full exit brief. Open PRs get Orion review rounds; other sections come from the snapshot."""
+    """Full exit brief. Open and draft PRs get Orion review rounds.
+
+    ``snapshot_note`` is ``missing`` or ``no-row``. ``snapshot_built_at`` is the
+    snapshot file's ``built_at`` when it loaded.
+    """
     lines: list[str] = []
+    if session_missing:
+        lines.append("session: missing")
+    built = _norm(snapshot_built_at)
+    if built:
+        lines.append(f"snapshot: {built}")
+    if snapshot_note == "missing":
+        lines.append("snapshot: missing")
+    elif snapshot_note == "no-row":
+        lines.append("snapshot: no row for this session")
     _add(lines, "rename", rename, limit=BRIEF_CLIP)
     session = session if isinstance(session, dict) else None
     if session:
@@ -470,33 +513,53 @@ def write_brief_file(
     projects_root: Path | str,
     hub_get: HubGet | None = None,
 ) -> Path | None:
-    """Write ``ended/<tmux>.brief.txt``. No session id, or nothing to say: write nothing."""
+    """Write ``ended/<tmux>.brief.txt`` whenever that tmux name's ended row exists.
+
+    A missing session id or a missing snapshot is written as its own line. The
+    file is not written when the tmux name is unsafe or the ended row is absent.
+    """
     name = _safe_tmux(tmux)
     if name is None:
         return None
     directory = Path(ended_dir)
-    meta = _parse_ended(directory / f"{name}.txt")
-    session_id = meta.get("session") or ""
-    if not _safe_session_id(session_id):
+    ended_path = directory / f"{name}.txt"
+    if not ended_path.is_file():
         return None
-    snap = load_snapshot(snapshot_path) or {}
+    meta = _parse_ended(ended_path)
+    session_id = meta.get("session") or ""
+    safe_sid = _safe_session_id(session_id)
+    snap = load_snapshot(snapshot_path)
     session = None
-    for row in snap.get("sessions") or []:
-        if isinstance(row, dict) and row.get("id") == session_id:
-            session = row
-            break
-    bodies = snap.get("bodies") if isinstance(snap.get("bodies"), list) else []
+    bodies: list = []
+    built_at = None
+    snapshot_note: str | None = "missing"
+    if isinstance(snap, dict):
+        snapshot_note = None
+        raw_built = snap.get("built_at")
+        if isinstance(raw_built, str):
+            built_at = _norm(raw_built) or None
+        if safe_sid:
+            for row in snap.get("sessions") or []:
+                if isinstance(row, dict) and row.get("id") == safe_sid:
+                    session = row
+                    break
+            if session is None:
+                snapshot_note = "no-row"
+        raw_bodies = snap.get("bodies")
+        if isinstance(raw_bodies, list):
+            bodies = raw_bodies
     cwd = meta.get("cwd") or (_norm((session or {}).get("cwd")) if session else "")
-    rename = load_rename(session_id, claude_projects_root=projects_root, cwd=cwd or None)
+    rename = load_rename(safe_sid, claude_projects_root=projects_root, cwd=cwd or None) if safe_sid else None
     text = format_brief(
         session=session,
         bodies=bodies,
         rename=rename,
         ended=meta,
         hub_get=hub_get or default_hub_get,
+        session_missing=safe_sid is None,
+        snapshot_note=snapshot_note,
+        snapshot_built_at=built_at,
     )
-    if not text.strip():
-        return None
     if not text.endswith("\n"):
         text += "\n"
     dest = directory / f"{name}.brief.txt"

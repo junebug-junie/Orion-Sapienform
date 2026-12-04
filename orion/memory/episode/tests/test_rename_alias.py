@@ -20,7 +20,7 @@ RENAME_AT = datetime(2026, 11, 26, 21, 33, tzinfo=timezone.utc)
 
 ADOPTION = ("Juniper told me she adopted a 3-year-old dog named Arturo Sol, "
             "who was rescued from a Mexican dump and brought to Utah.")
-CRATE = "Juniper told me Amanda is adamant that Arturo goes to the crate."
+CRATE = "Juniper told me a friend is adamant that Arturo goes to the crate."
 NAP = "Juniper told me she is sitting near Arturo while he naps."
 FOLLOW = ("I want to ask Juniper if Arturo slept his first night or patrolled, "
           "and if he has claimed the crate yet.")

@@ -24,6 +24,7 @@ from orion.curiosity.self_question_pool import is_voice_question
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
 
+from .lived_relevance import run_lived_relevance
 from .pcr_chat_memory import pcr_phase01_complete, run_pcr_phase0_and_1, run_pcr_phase3
 from .settings import Settings, settings
 
@@ -225,9 +226,12 @@ def lived_trace_for_ctx(ctx: Dict[str, Any], full: LivedFullAnswerV1 | None) -> 
 
 def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
     """One line per turn: ``lived_answers_turn corr= hydrated= gists= gist_missing= full= score=
-    threshold= reason=``. Question ids, counts and scores only, never text."""
+    best= margin= embed_ms= threshold= fire_rate= center_age_h= warm_failed= reason=``. Question
+    ids, counts and scores only, never text. WARNING when the lane or the pick is off for a reason
+    someone has to fix (no lane, a failed read, the band check, a stale center)."""
     reason = str(lived.get("reason") or "")
-    log = logger.warning if reason in ("lane_absent", "read_failed") else logger.info
+    off = ("lane_absent", "read_failed", "center_out_of_band", "center_stale")
+    log = logger.warning if reason in off or lived.get("warm_failed") else logger.info
 
     def _num(key: str) -> str:
         value = lived.get(key)
@@ -235,7 +239,8 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
 
     log(
         "lived_answers_turn corr=%s hydrated=%s gists=%d gist_missing=%s gist_stale=%s gist_retired=%s "
-        "full=%s full_cut=%s score=%s threshold=%s reason=%s",
+        "full=%s full_cut=%s score=%s best=%s margin=%s embed_ms=%s threshold=%s fire_rate=%s "
+        "center_age_h=%s warm_failed=%s reason=%s",
         correlation_id,
         lived.get("hydrated", 0),
         len(lived.get("gists") or []),
@@ -245,7 +250,13 @@ def log_lived_answers_turn(correlation_id: str, lived: Dict[str, Any]) -> None:
         lived.get("full") or "-",
         str(bool(lived.get("full_cut"))).lower(),
         _num("score"),
+        lived.get("best") or "-",
+        _num("margin"),
+        lived.get("message_embed_ms") if lived.get("message_embed_ms") is not None else "-",
         _num("threshold"),
+        _num("fire_rate"),
+        lived.get("center_age_h") if lived.get("center_age_h") is not None else "-",
+        lived.get("warm_failed") or "-",
         reason or "-",
     )
 
@@ -312,11 +323,34 @@ async def assemble_stance_grounding(
         return None
 
     pcr_ran = False
+    # The lived relevance pick runs beside PCR phase 3 (spec section 6): one CPU embed on a Juniper
+    # turn, none on a workflow turn. It only adds latency when it is slower than PCR.
     try:
-        ctx["chat_stance_brief"] = stance_slice_brief_from_step_text(stance_step_text)
-        if cfg.chat_pcr_enabled:
-            if not pcr_phase01_complete(ctx):
-                await run_pcr_phase0_and_1(
+        redis = bus.redis
+    except Exception:  # noqa: BLE001 -- no Redis: the center lives in this process only
+        redis = None
+    lived_task = asyncio.create_task(
+        run_lived_relevance(
+            ctx,
+            enabled=bool(getattr(cfg, "lived_relevance_enabled", False)),
+            embed_url=str(getattr(cfg, "lived_relevance_embed_url", "") or ""),
+            redis=redis,
+        )
+    )
+    try:
+        try:
+            ctx["chat_stance_brief"] = stance_slice_brief_from_step_text(stance_step_text)
+            if cfg.chat_pcr_enabled:
+                if not pcr_phase01_complete(ctx):
+                    await run_pcr_phase0_and_1(
+                        bus,
+                        source=source,
+                        ctx=ctx,
+                        correlation_id=correlation_id,
+                        recall_cfg=recall_cfg,
+                        exec_settings=cfg,
+                    )
+                _pcr, _step, _debug = await run_pcr_phase3(
                     bus,
                     source=source,
                     ctx=ctx,
@@ -324,22 +358,21 @@ async def assemble_stance_grounding(
                     recall_cfg=recall_cfg,
                     exec_settings=cfg,
                 )
-            _pcr, _step, _debug = await run_pcr_phase3(
-                bus,
-                source=source,
-                ctx=ctx,
-                correlation_id=correlation_id,
-                recall_cfg=recall_cfg,
-                exec_settings=cfg,
+                pcr_ran = True
+        except Exception:
+            logger.warning(
+                "unified_grounding_pcr_failed corr=%s (shipping identity-only capsule)",
+                correlation_id,
+                exc_info=True,
             )
-            pcr_ran = True
-    except Exception:
-        logger.warning(
-            "unified_grounding_pcr_failed corr=%s (shipping identity-only capsule)",
-            correlation_id,
-            exc_info=True,
-        )
-        pcr_ran = False
+            pcr_ran = False
+    except BaseException:
+        lived_task.cancel()  # the turn was cancelled during PCR: do not leave the pick running
+        raise
+    try:
+        await lived_task
+    except Exception:  # noqa: BLE001 -- run_lived_relevance never raises; belt only
+        logger.warning("lived_relevance_task_failed corr=%s", correlation_id, exc_info=True)
 
     core_pages_on = bool(getattr(cfg, "orion_core_pages_enabled", False))
     voice_note_on = bool(getattr(cfg, "voice_note_render_enabled", False))

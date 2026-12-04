@@ -48,3 +48,30 @@ def test_untraced_turns_are_a_join_gap_with_a_tolerance() -> None:
     assert report["untraced"] == 6 and report["unreported"] == 0 and report["pass"]
     many = health.tally_turns([(7, ok, True)] * 5 + [(7, None, False)] * 5)
     assert many["untraced_share"] == 0.5 and not many["pass"]
+
+
+def test_a_pick_switched_off_by_its_own_guard_fails_the_check() -> None:
+    """PR #4348 review, Q3 and Q10: the fail-closed states are counted, not only logged."""
+    fine = health.tally_pick([("chosen", None), ("not_human_turn", None), ("below_threshold", None)])
+    assert fine["pass"] and fine["reasons"]["chosen"] == 1
+    for reason in ("center_out_of_band", "center_stale"):
+        off = health.tally_pick([("chosen", None), (reason, None)])
+        assert off["pick_off"] == 1 and not off["pass"]
+    failed = health.tally_pick([("center_warming", "candidate_embed")])
+    assert failed["warm_failed"] == 1 and not failed["pass"]
+
+
+def test_a_missing_lived_reason_fails_the_pick_check() -> None:
+    """PR #4348 round 2, Q3: no reason must not read green (old image dropping lived)."""
+    missing = health.tally_pick([(None, None)])
+    assert missing["missing_reason"] == 1 and missing["reasons"] == {"-": 1} and not missing["pass"]
+
+
+def test_a_persistent_embed_unavailable_rate_fails_the_pick_check() -> None:
+    """PR #4348 round 3, Q2: vector-host down forever must not look like healthy gists-only."""
+    # One blip among many scored turns: still green.
+    ok = health.tally_pick([("chosen", None)] * 10 + [("embed_unavailable", None)])
+    assert ok["embed_unavailable"] == 1 and ok["embed_unavailable_share"] <= 0.15 and ok["pass"]
+    # Persistent outage: share above the band.
+    dead = health.tally_pick([("embed_unavailable", None)] * 4 + [("below_threshold", None)])
+    assert dead["embed_unavailable_share"] == 0.8 and not dead["pass"]

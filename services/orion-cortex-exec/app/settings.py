@@ -90,6 +90,13 @@ class Settings(BaseSettings):
     # Voice mirror: Orion's voice note (self:lived:lived.voice, written in a self-inquiry run) in WHO
     # YOU ARE after page:origin, cut at 500 chars. false => the note is not rendered.
     voice_note_render_enabled: bool = Field(True, alias="VOICE_NOTE_RENDER_ENABLED")
+    # Lived relevance pick (app/lived_relevance.py): on a turn Juniper typed, at most one of Orion's
+    # full lived answers, chosen by centered embedding similarity. false => gists only, reason=disabled.
+    lived_relevance_enabled: bool = Field(True, alias="LIVED_RELEVANCE_ENABLED")
+    # vector-host /embedding (bge-large on CPU), the same endpoint recall's lived memory uses.
+    lived_relevance_embed_url: str = Field(
+        "http://orion-athena-vector-host:8320/embedding", alias="LIVED_RELEVANCE_EMBED_URL"
+    )
     channel_council_intake: str = Field("orion:agent-council:intake", alias="CHANNEL_COUNCIL_INTAKE")
     channel_council_reply_prefix: str = Field("orion:council:reply", alias="CHANNEL_COUNCIL_REPLY_PREFIX")
     channel_cognition_trace_pub: str = Field("orion:cognition:trace", alias="CHANNEL_COGNITION_TRACE_PUB")

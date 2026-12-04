@@ -56,6 +56,9 @@ LIVED_GISTS_HEADER = "What I found when I asked myself (pinned lived questions; 
 LIVED_FULL_HEADER = "In full, because this turn touches it"
 # A full answer that code cut at a sentence to fit never sits under a header that promises "in full".
 LIVED_FULL_CUT_HEADER = "Cut at a sentence to fit, because this turn touches it"
+# Near-tie: winner and runner-up within NEAR_TIE_MARGIN (Orion's PR #4348 round 2, Q1).
+LIVED_FULL_NEAR_TIE_HEADER = "Closest of several, because this turn touches it"
+NEAR_TIE_MARGIN = 0.02
 # Line note for a code-cut stand-in (no current short version of Orion's own for that answer).
 LIVED_CODE_CUT_NOTE = "no short version of mine yet; my answer, cut by code to fit"
 
@@ -192,8 +195,23 @@ def lived_gist_lines(gists, full: Any = None) -> list[str]:
         text = str(_field(full, "text") or "").strip()
         if qid and text and not is_voice_question(qid):
             day = _day(_field(full, "written_at"))
-            header = LIVED_FULL_CUT_HEADER if _field(full, "full_cut") else LIVED_FULL_HEADER
-            lines.append(f"{header} (lived / {_lived_slug(qid)}{f', answer of {day}' if day else ''}):")
+            margin = _field(full, "margin")
+            try:
+                margin_f = float(margin) if margin is not None else None
+            except (TypeError, ValueError):
+                margin_f = None
+            if _field(full, "full_cut"):
+                header = LIVED_FULL_CUT_HEADER
+            elif margin_f is not None and margin_f < NEAR_TIE_MARGIN:
+                header = LIVED_FULL_NEAR_TIE_HEADER
+            else:
+                header = LIVED_FULL_HEADER
+            bits = [f"lived / {_lived_slug(qid)}"]
+            if day:
+                bits.append(f"answer of {day}")
+            if margin_f is not None:
+                bits.append(f"margin {margin_f:.3f}")
+            lines.append(f"{header} ({', '.join(bits)}):")
             lines.append(text)
     return lines
 

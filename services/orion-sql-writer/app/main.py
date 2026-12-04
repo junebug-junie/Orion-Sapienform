@@ -1015,14 +1015,23 @@ async def lifespan(app: FastAPI):
 
     # Epic 0a: raw classifier vs effective regime/mode. Same UndefinedColumn
     # hazard as the block above — a missing column fails every insert, not
-    # just the classification rows.
+    # just the classification rows. Literals here (not a loop over an import)
+    # so test_boot_ddl_guarded can see every guarded statement.
     try:
-        from app.models.chat_stance_belief import CLASSIFICATION_MUTATION_COLUMNS_DDL
-
         with engine.begin() as conn:
             ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
-            for statement in CLASSIFICATION_MUTATION_COLUMNS_DDL:
-                ddl(statement)
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS raw_interaction_regime TEXT;"
+            )
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS raw_task_mode TEXT;"
+            )
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS classification_mutated BOOLEAN;"
+            )
     except Exception as e:
         logger.warning("chat_stance_belief_log classification mutation migration warning: %s", e)
 

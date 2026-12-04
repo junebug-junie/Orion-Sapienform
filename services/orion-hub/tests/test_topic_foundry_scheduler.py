@@ -135,6 +135,7 @@ def test_list_active_runs_merges_queued_and_running(monkeypatch: pytest.MonkeyPa
     rows = tfc.list_active_runs(FAKE_BASE_URL)
     assert [r["run_id"] for r in rows] == ["q1", "r1"]
     assert [c.get("status") for c in calls] == ["queued", "running"]
+    assert all(c.get("format") == "wrapped" for c in calls)
 
 
 def test_list_runs_malformed_response_raises(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -143,6 +144,21 @@ def test_list_runs_malformed_response_raises(monkeypatch: pytest.MonkeyPatch) ->
 
     monkeypatch.setattr(
         tfc.requests, "get", lambda *a, **k: _FakeResponse(200, {"not_items": []})
+    )
+    with pytest.raises(tfc.TopicFoundryClientError, match="unexpected_shape"):
+        tfc.list_runs(FAKE_BASE_URL, status="queued")
+
+
+def test_list_runs_rejects_unwrapped_runs_key_when_wrapped_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Census always asks for wrapped; accepting ``runs`` would re-hide busy hosts."""
+    from scripts import topic_foundry_client as tfc
+
+    monkeypatch.setattr(
+        tfc.requests,
+        "get",
+        lambda *a, **k: _FakeResponse(200, {"runs": [{"run_id": "busy", "status": "queued"}]}),
     )
     with pytest.raises(tfc.TopicFoundryClientError, match="unexpected_shape"):
         tfc.list_runs(FAKE_BASE_URL, status="queued")
@@ -160,8 +176,26 @@ def test_list_runs_wrong_key_does_not_look_idle(monkeypatch: pytest.MonkeyPatch)
             {"items": [{"run_id": "busy", "status": "queued"}], "limit": 5, "offset": 0, "total": 1},
         ),
     )
-    rows = tfc.list_runs(FAKE_BASE_URL, status="queued")
+    rows, total = tfc.list_runs(FAKE_BASE_URL, status="queued")
     assert rows == [{"run_id": "busy", "status": "queued"}]
+    assert total == 1
+
+
+def test_list_runs_raises_on_short_page_when_total_says_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import topic_foundry_client as tfc
+
+    monkeypatch.setattr(
+        tfc.requests,
+        "get",
+        lambda *a, **k: _FakeResponse(
+            200,
+            {"items": [{"run_id": "only"}], "limit": 50, "offset": 0, "total": 3},
+        ),
+    )
+    with pytest.raises(tfc.TopicFoundryClientError, match="truncated"):
+        tfc.list_runs(FAKE_BASE_URL, status="queued", limit=50)
 
 
 def test_list_models_returns_items(monkeypatch: pytest.MonkeyPatch) -> None:

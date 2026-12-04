@@ -237,6 +237,12 @@ def create_model(
         raise TopicFoundryClientError(f"topic_foundry_create_model_invalid_json: {exc}") from exc
 
 
+# Census calls hit topic-foundry while the mill may already be loaded; the
+# default 5s list timeout is too tight then (Orion PR #4420 R3) and would
+# mis-label a busy host as ``active_runs_census_unavailable``.
+ACTIVE_RUNS_TIMEOUT_SEC = 15.0
+
+
 def list_runs(
     base_url: str,
     *,
@@ -244,15 +250,26 @@ def list_runs(
     stage: str | None = None,
     model_name: str | None = None,
     limit: int = 50,
+    offset: int = 0,
     timeout: float = DEFAULT_TIMEOUT_SEC,
-) -> list[dict[str, Any]]:
-    """``GET /runs`` (wrapped) -- thin list used by the Hub scheduler's live
-    vector-host census before queuing AI Town train (PR #4420).
+) -> tuple[list[dict[str, Any]], int]:
+    """``GET /runs?format=wrapped`` -- returns ``(items, total)``.
 
-    Raises ``TopicFoundryClientError`` on any network/HTTP/parse failure.
+    Always requests wrapped ``RunListPage`` and **requires** the ``items`` key.
+    Accepting an unwrapped ``runs`` body when wrapped was asked for is the same
+    "shape miss looks idle" failure Orion caught in PR #4420 R2/R3.
+
+    Raises ``TopicFoundryClientError`` on network/HTTP/parse failure, wrong
+    shape, or a truncated page (``total > len(items)`` for this request's
+    window -- caller must page or treat as incomplete census).
     """
     url = f"{base_url.rstrip('/')}/runs"
-    params: dict[str, Any] = {"format": "wrapped", "limit": max(1, min(int(limit), 200))}
+    page_limit = max(1, min(int(limit), 200))
+    params: dict[str, Any] = {
+        "format": "wrapped",
+        "limit": page_limit,
+        "offset": max(0, int(offset)),
+    }
     if status:
         params["status"] = status
     if stage:
@@ -267,43 +284,63 @@ def list_runs(
         raise TopicFoundryClientError(f"topic_foundry_list_runs_failed: {exc}") from exc
     except ValueError as exc:
         raise TopicFoundryClientError(f"topic_foundry_list_runs_invalid_json: {exc}") from exc
-    # Wrapped ``RunListPage`` (any status/stage/model_name filter forces this
-    # branch server-side) uses ``items``. Unwrapped ``RunListResponse`` uses
-    # ``runs``. Reading the wrong key returns [] and looks like an idle host
-    # (Orion review PR #4420 round 2) -- fail closed on unrecognized shapes.
-    if isinstance(payload, dict):
-        if "items" in payload:
-            rows = payload["items"]
-        elif "runs" in payload:
-            rows = payload["runs"]
-        else:
-            raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
-        if not isinstance(rows, list):
-            raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
-        return [r for r in rows if isinstance(r, dict)]
-    if isinstance(payload, list):
-        return [r for r in payload if isinstance(r, dict)]
-    raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
+    if not isinstance(payload, dict) or "items" not in payload:
+        raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
+    rows = payload["items"]
+    if not isinstance(rows, list):
+        raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape")
+    items = [r for r in rows if isinstance(r, dict)]
+    raw_total = payload.get("total")
+    try:
+        total = int(raw_total) if raw_total is not None else len(items)
+    except (TypeError, ValueError) as exc:
+        raise TopicFoundryClientError("topic_foundry_list_runs_unexpected_shape") from exc
+    # This page window is incomplete relative to the request limit: more rows
+    # exist than we received. Fail closed so the census cannot look idle.
+    if total > (params["offset"] + len(items)) and len(items) < page_limit:
+        raise TopicFoundryClientError(
+            f"topic_foundry_list_runs_truncated total={total} got={len(items)} "
+            f"offset={params['offset']} limit={page_limit}"
+        )
+    return items, total
 
 
 def list_active_runs(
-    base_url: str, *, timeout: float = DEFAULT_TIMEOUT_SEC
+    base_url: str, *, timeout: float = ACTIVE_RUNS_TIMEOUT_SEC
 ) -> list[dict[str, Any]]:
     """Queued + running runs across every model (the shared vector-host mill).
 
-    Two status-filtered calls rather than one unfiltered page: a busy host can
-    have many completed runs that would push active ones off a small limit.
+    Pages each status until ``total`` is covered (cap 200 rows/status) so a
+    busy host with >50 active rows cannot hide the mill holder off-page.
     """
     out: list[dict[str, Any]] = []
     seen: set[str] = set()
+    page_limit = 50
+    max_rows_per_status = 200
     for status in ("queued", "running"):
-        for row in list_runs(base_url, status=status, limit=50, timeout=timeout):
-            run_id = str(row.get("run_id") or "")
-            if run_id and run_id in seen:
-                continue
-            if run_id:
-                seen.add(run_id)
-            out.append(row)
+        offset = 0
+        while offset < max_rows_per_status:
+            items, total = list_runs(
+                base_url,
+                status=status,
+                limit=page_limit,
+                offset=offset,
+                timeout=timeout,
+            )
+            for row in items:
+                run_id = str(row.get("run_id") or "")
+                if run_id and run_id in seen:
+                    continue
+                if run_id:
+                    seen.add(run_id)
+                out.append(row)
+            offset += len(items)
+            if offset >= total or not items:
+                break
+            if offset >= max_rows_per_status and total > max_rows_per_status:
+                raise TopicFoundryClientError(
+                    f"topic_foundry_list_active_runs_overflow status={status} total={total}"
+                )
     return out
 
 

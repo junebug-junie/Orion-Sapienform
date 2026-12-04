@@ -80,6 +80,9 @@ Not rebuilt/redeployed in this patch.
 - Finding (Orion R2): census read `runs` but wrapped API returns `items` → always-empty “idle”; catch-up too narrow / uncapped; report contradictions
   - Fix: read `items` (raise on unrecognized shape); arm catch-up for census/retryable/status skips; max 8 catch-ups; report/tests/comments corrected
   - Evidence: `test_list_runs_wrong_key_does_not_look_idle`, `test_list_runs_malformed_response_raises`, live curl body above
+- Finding (Orion R3): empty idle page ≠ proof; dead `runs` fallback; `total` truncation; 5s timeout; durable proof vs #4425
+  - Fix: items-only (unwrapped `runs` raises); page to `total` (raise on short page / overflow past 200/status); `ACTIVE_RUNS_TIMEOUT_SEC=15`; verify-live **issue #4426** for post-redeploy busy log (durable ledger stays on #4425 after)
+  - Evidence: `test_list_runs_rejects_unwrapped_runs_key_when_wrapped_requested`, `test_list_runs_raises_on_short_page_when_total_says_more`; busy-mill path still **UNVERIFIED** until Juniper redeploys Hub
 
 ## Restart required
 
@@ -93,7 +96,7 @@ scripts/safe_docker_build.sh orion-hub up
 - Severity: low–medium until Hub redeploy (live Hub still has the empty-census bug until then)
 - Concern: After 8 catch-ups (~2 h) against a pinned `running`/missing-stage run, AI Town falls back to the 86400s interval until run_recovery reaps or the next daily tick.
 - Mitigation: stage-aware busy check; catch-up cap; issue #4424 for topic-foundry-side mutex; issue #4425 for durable skip ledger (ships **after** this PR).
-- Issues opened: issue #4424, issue #4425
+- Issues opened: issue #4424, issue #4425, issue #4426 (verify-live busy census after Hub redeploy)
 - Issues closed: none
 
 ## PR link

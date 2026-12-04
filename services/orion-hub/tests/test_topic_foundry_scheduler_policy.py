@@ -237,7 +237,7 @@ def test_main_loop_gates_aitown_train_through_live_census() -> None:
     policy = Path(HUB_ROOT / "scripts" / "topic_foundry_scheduler_policy.py").read_text()
     assert "vector_host_busy" in policy
     assert "active_runs_census_unavailable" in policy
-    assert 'elif "runs" in payload' in (
-        Path(HUB_ROOT / "scripts" / "topic_foundry_client.py").read_text()
-    )
-    assert '"items" in payload' in Path(HUB_ROOT / "scripts" / "topic_foundry_client.py").read_text()
+    client = Path(HUB_ROOT / "scripts" / "topic_foundry_client.py").read_text()
+    assert '"items" not in payload' in client or '"items" in payload' in client
+    assert 'elif "runs" in payload' not in client
+    assert "ACTIVE_RUNS_TIMEOUT_SEC" in client

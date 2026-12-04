@@ -32,6 +32,16 @@ services:
       # No exec (and no copy-out) into these containers, whatever else they look like.
       # sql-db trusts local logins: an exec there is the Postgres superuser with no password.
       DOCKER_DOOR_NO_EXEC: ${DOCKER_DOOR_NO_EXEC:-orion-athena-sql-db}
+      # A2/A4: bus on app-net (dual-home). Steps, docker_call mirror, door_fault, tripwires.
+      ORION_BUS_URL: ${ORION_BUS_URL:-redis://bus-core:6379/0}
+      DOCKER_DOOR_STEP_CHANNEL: ${DOCKER_DOOR_STEP_CHANNEL:-orion:harness:run:step}
+      DOCKER_DOOR_CALL_CHANNEL: ${DOCKER_DOOR_CALL_CHANNEL:-orion:record:docker_call}
+      DOCKER_DOOR_FAULT_CHANNEL: ${DOCKER_DOOR_FAULT_CHANNEL:-orion:record:door_fault}
+      # First 7 days: counts only. Comma list of RULES to notify after shadow (empty = none).
+      DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES: ${DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES:-}
+      DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL: ${DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL:-}
+      ORION_NOTIFY_URL: ${ORION_NOTIFY_URL:-http://notify:8080}
+      ORION_NOTIFY_TOKEN: ${ORION_NOTIFY_TOKEN:-}
     # Dual-home: orion-door-net for the governor's Docker API; app-net for the bus.
     # Deploy order: the door first (it creates orion-door-net), then the governor.
     networks:

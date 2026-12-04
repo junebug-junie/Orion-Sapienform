@@ -445,12 +445,17 @@ class WarmPool:
         slot.stderr_tail.clear()
         try:
             from orion.harness.fcc_motor import TURN_CORRELATION_ENV
+            from orion.harness.turn_docker_config import docker_config_env
 
             # The warm process env predates this turn; the env file is sourced by every Bash call.
             # No DOCKER_HOST here: the container env already names the door (spec 2026-12-03, A1).
+            # A2: DOCKER_CONFIG stamps X-Orion-Turn on every docker CLI call from this turn.
             per_turn = dict(turn_env)
-            write_turn_env_file(slot.env_file, {**per_turn, TURN_CORRELATION_ENV: correlation_id}
-                                if correlation_id else per_turn)
+            if correlation_id:
+                state = self._state_dir or Path(tempfile.gettempdir())
+                per_turn.update(docker_config_env(correlation_id, state))
+                per_turn[TURN_CORRELATION_ENV] = correlation_id
+            write_turn_env_file(slot.env_file, per_turn)
             if slot.reading_tools:
                 write_slot_bindings(slot, reading_binding)
             await self._clear(slot, timeout=self.config.clear_timeout_sec)

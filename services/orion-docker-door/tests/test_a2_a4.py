@@ -1,0 +1,216 @@
+"""A2+A4: claimed_turn, health, write faults, steps, tripwires, retention."""
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from datetime import date, datetime, timezone
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from app.door import Door, Record, health_body  # noqa: E402
+from app.record_steps import handle_message, step_row  # noqa: E402
+from app.retention import archive_one, due_files  # noqa: E402
+from app.tripwires import (  # noqa: E402
+    classify_docker_row,
+    notify_rules_from_env,
+    shadow_active,
+    tick,
+)
+
+
+def test_health_body_shape() -> None:
+    raw = health_body(failed_writes=2, append_only=True, bus="ok", failed_since="2026-12-04T00:00:00+00:00")
+    assert raw.startswith(b"HTTP/1.1 200")
+    body = json.loads(raw.split(b"\r\n\r\n", 1)[1])
+    assert body["failed_writes"] == 2 and body["append_only"] is True and body["bus"] == "ok"
+
+
+@pytest.mark.asyncio
+async def test_claimed_turn_recorded(tmp_path: Path) -> None:
+    published: list[tuple] = []
+
+    async def get_json(_s: str, path: str):
+        if path == "/info":
+            return {"DockerRootDir": "/mnt/docker"}
+        return {"Name": "/orion-athena-thought", "HostConfig": {}, "Mounts": []}
+
+    door = Door(
+        socket_path="/dev/null",
+        record=Record(tmp_path, seal=lambda _fd: True),
+        allowed_callers=(),
+        get_json=get_json,
+        publish=lambda *a: published.append(a) or True,
+        bus_status=lambda: "ok",
+    )
+    server = await asyncio.start_server(door.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(
+            b"POST /containers/orion-athena-thought/restart HTTP/1.1\r\n"
+            b"Host: d\r\nX-Orion-Turn: corr-abc\r\n\r\n"
+        )
+        await w.drain()
+        out = await asyncio.wait_for(r.read(), 5)
+        w.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert out.startswith(b"HTTP/1.1 403")
+    rows = list(tmp_path.glob("docker-*.jsonl"))
+    assert rows
+    entry = json.loads(rows[0].read_text(encoding="utf-8").strip().splitlines()[0])
+    assert entry["claimed_turn"] == "corr-abc" and entry["decision"] == "refuse"
+    assert any(p[1] == "docker.door.call.v1" for p in published)
+
+
+@pytest.mark.asyncio
+async def test_refuse_still_sent_when_writer_fails(tmp_path: Path) -> None:
+    class Boom(Record):
+        def write(self, entry):  # type: ignore[override]
+            raise OSError("disk full")
+
+    published: list[tuple] = []
+    door = Door(
+        socket_path="/dev/null",
+        record=Boom(tmp_path, seal=lambda _fd: True),
+        allowed_callers=(),
+        publish=lambda *a: published.append(a) or True,
+        bus_status=lambda: "down",
+    )
+    server = await asyncio.start_server(door.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        r, w = await asyncio.open_connection("127.0.0.1", port)
+        w.write(b"POST /containers/x/restart HTTP/1.1\r\nHost: d\r\n\r\n")
+        await w.drain()
+        out = await asyncio.wait_for(r.read(), 5)
+        w.close()
+        hr, hw = await asyncio.open_connection("127.0.0.1", port)
+        hw.write(b"GET /_door/health HTTP/1.1\r\nHost: d\r\n\r\n")
+        await hw.drain()
+        health = await asyncio.wait_for(hr.read(), 5)
+        hw.close()
+    finally:
+        server.close()
+        await server.wait_closed()
+    assert out.startswith(b"HTTP/1.1 403")
+    body = json.loads(health.split(b"\r\n\r\n", 1)[1])
+    assert body["failed_writes"] >= 1 and body["bus"] == "down"
+    assert any(p[1] == "docker.door.fault.v1" for p in published)
+
+
+def test_record_steps_flattens_harness_step(tmp_path: Path) -> None:
+    record = Record(tmp_path, prefix="steps", seal=lambda _fd: True)
+    ok = handle_message(record, {
+        "kind": "harness.run.step.v1",
+        "payload": {
+            "schema_version": "harness.run.step.v1",
+            "correlation_id": "c1",
+            "step_index": 2,
+            "step": {"type": "Bash", "summary": "docker ps"},
+        },
+    })
+    assert ok
+    row = json.loads(next(tmp_path.glob("steps-*.jsonl")).read_text().strip().splitlines()[0])
+    assert row["claimed_turn"] == "c1" and row["kind"] == "Bash"
+    assert step_row({"correlation_id": "x", "step_index": 0, "step": {}})["correlation_id"] == "x"
+
+
+def test_tripwire_unknown_turn_and_no_header_split() -> None:
+    known = {"real"}
+    assert "unknown_turn" in classify_docker_row(
+        {"decision": "allow", "claimed_turn": "forged", "method": "GET", "path": "/x"},
+        known_turns=known, turn_running=True,
+    )
+    assert "no_header_while_turn" in classify_docker_row(
+        {"decision": "allow", "method": "GET", "path": "/x"},
+        known_turns=known, turn_running=True,
+    )
+    assert "no_header_while_turn" not in classify_docker_row(
+        {"decision": "allow", "method": "GET", "path": "/x"},
+        known_turns=known, turn_running=False,
+    )
+
+
+def test_tripwire_shadow_suppresses_notify(tmp_path: Path) -> None:
+    day = date(2026, 12, 4)
+    docker = tmp_path / f"docker-{day.isoformat()}.jsonl"
+    docker.write_text(
+        json.dumps({"ts": "2026-12-04T12:00:00+00:00", "decision": "refuse",
+                    "method": "POST", "path": "/containers/x/restart", "reason": "change",
+                    "claimed_turn": "c1"}) + "\n",
+        encoding="utf-8",
+    )
+    notices: list[str] = []
+
+    def notice(_url, _tok, _msg, rule):
+        notices.append(rule)
+        return True
+
+    notified = tick(
+        record_dir=tmp_path,
+        seen=set(),
+        counts={},
+        started_on=day,  # day 0 of shadow
+        notify_rules={"refused"},
+        notify_url="http://notify",
+        notify_token="",
+        health={"failed_writes": 0, "bus": "ok"},
+        now=datetime(2026, 12, 4, 12, 0, tzinfo=timezone.utc),
+        notice_fn=notice,
+    )
+    assert notified == [] and notices == []
+    assert shadow_active(day, today=day) is True
+    assert notify_rules_from_env("refused,bogus") == {"refused"}
+
+
+def test_tripwire_notifies_when_rule_enabled_after_shadow(tmp_path: Path) -> None:
+    day = date(2026, 12, 20)
+    docker = tmp_path / f"docker-{day.isoformat()}.jsonl"
+    docker.write_text(
+        json.dumps({"ts": "2026-12-20T12:00:00+00:00", "decision": "refuse",
+                    "method": "POST", "path": "/containers/x/restart", "reason": "change"}) + "\n",
+        encoding="utf-8",
+    )
+    notices: list[str] = []
+
+    def notice(_url, _tok, _msg, rule):
+        notices.append(rule)
+        return True
+
+    notified = tick(
+        record_dir=tmp_path,
+        seen=set(),
+        counts={},
+        started_on=date(2026, 12, 1),  # past shadow
+        notify_rules={"refused"},
+        notify_url="http://notify",
+        notify_token="",
+        health={"failed_writes": 0, "bus": "ok"},
+        now=datetime(2026, 12, 20, 12, 0, tzinfo=timezone.utc),
+        notice_fn=notice,
+    )
+    assert "refused" in notified and notices == ["refused"]
+
+
+def test_retention_gz_seals(tmp_path: Path) -> None:
+    old = tmp_path / "docker-2020-01-01.jsonl"
+    old.write_text('{"ts":"x"}\n', encoding="utf-8")
+    sealed: list[str] = []
+
+    def seal(fd: int) -> bool:
+        sealed.append("gz")
+        return True
+
+    def clear(fd: int) -> bool:
+        return True
+
+    gz = archive_one(old, seal=seal, clear=clear)
+    assert gz.suffixes[-2:] == [".jsonl", ".gz"] or gz.name.endswith(".jsonl.gz")
+    assert sealed == ["gz"] and not old.exists()
+    assert due_files(tmp_path, today=datetime(2026, 12, 4, tzinfo=timezone.utc)) == []

@@ -13,7 +13,7 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from app import bus_pub  # noqa: E402
-from app.door import Door, Record, health_body  # noqa: E402
+from app.door import Door, Record, health_body, redact_exec_cmd  # noqa: E402
 from app.record_steps import handle_message, step_row  # noqa: E402
 from app.retention import archive_one, due_files  # noqa: E402
 from app.tripwires import (  # noqa: E402
@@ -81,6 +81,7 @@ async def test_claimed_turn_recorded(tmp_path: Path) -> None:
         await w.drain()
         out = await asyncio.wait_for(r.read(), 5)
         w.close()
+        await asyncio.sleep(0.05)  # bus mirror is fire-and-forget off the Docker path
     finally:
         server.close()
         await server.wait_closed()
@@ -89,6 +90,7 @@ async def test_claimed_turn_recorded(tmp_path: Path) -> None:
     assert rows
     entry = json.loads(rows[0].read_text(encoding="utf-8").strip().splitlines()[0])
     assert entry["claimed_turn"] == "corr-abc" and entry["decision"] == "refuse"
+    assert entry.get("call_id")  # join key on the host copy of record
     assert any(p[1] == "docker.door.call.v1" for p in published)
 
 
@@ -179,6 +181,51 @@ def test_dead_man_quiet_branch_fires() -> None:
         bus_down=False,
         now_mono=mono,
     ) == []
+
+
+@pytest.mark.asyncio
+async def test_health_bypasses_caller_fence(tmp_path: Path) -> None:
+    """Loopback tripwires must reach /_door/health without polluting the refuse record."""
+    door = Door(
+        socket_path="/dev/null",
+        record=Record(tmp_path, seal=lambda _fd: True),
+        allowed_callers=("orion-athena-harness-governor",),
+        publish=lambda *a: True,
+        bus_status=lambda: "ok",
+    )
+
+    async def deny_all(_ip: str) -> bool:
+        return False
+
+    door.caller_allowed = deny_all  # type: ignore[method-assign]
+    server = await asyncio.start_server(door.handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        hr, hw = await asyncio.open_connection("127.0.0.1", port)
+        hw.write(b"GET /_door/health HTTP/1.1\r\nHost: d\r\n\r\n")
+        await hw.drain()
+        health = await asyncio.wait_for(hr.read(), 5)
+        hw.close()
+        br, bw = await asyncio.open_connection("127.0.0.1", port)
+        bw.write(b"GET /version HTTP/1.1\r\nHost: d\r\n\r\n")
+        await bw.drain()
+        bad = await asyncio.wait_for(br.read(), 5)
+        bw.close()
+        await asyncio.sleep(0.05)
+    finally:
+        server.close()
+        await server.wait_closed()
+    body = json.loads(health.split(b"\r\n\r\n", 1)[1])
+    assert health.startswith(b"HTTP/1.1 200") and body["bus"] == "ok"
+    assert bad.startswith(b"HTTP/1.1 403")
+    rows = [json.loads(l) for l in next(tmp_path.glob("docker-*.jsonl")).read_text().splitlines() if l]
+    assert all(r.get("path") != "/_door/health" for r in rows)
+    assert any(r.get("reason") == "caller" for r in rows)
+
+
+def test_redact_exec_cmd_hides_dsn() -> None:
+    assert "***" in redact_exec_cmd('psql postgres://orion:secret@sql/orion')
+    assert "secret" not in redact_exec_cmd(["sh", "-c", "PASSWORD=hunter2 env"])
 
 
 def test_publish_call_payload_validates_as_schema(tmp_path: Path) -> None:

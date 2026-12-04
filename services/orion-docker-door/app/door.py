@@ -324,11 +324,39 @@ def read_append_only(path: Path) -> Optional[bool]:
         return False
 
 
+_SECRET_RE = re.compile(
+    r"(?i)(password|passwd|pwd|secret|token|api[_-]?key|dsn)\s*[=:]\s*([^\s\"']+)"
+)
+_URL_USERINFO_RE = re.compile(r"(?i)(postgres(?:ql)?|mysql|mongodb|redis|amqp)://([^:/@]+):([^@/]+)@")
+
+
+def redact_exec_cmd(cmd: Any) -> Any:
+    """Light redaction so DSNs/passwords in argv do not land verbatim in the audit copy."""
+    if isinstance(cmd, list):
+        return [redact_exec_cmd(part) for part in cmd]
+    if not isinstance(cmd, str):
+        return cmd
+    text = _URL_USERINFO_RE.sub(r"\1://\2:***@", cmd)
+    return _SECRET_RE.sub(r"\1=***", text)
+
+
+def read_steps_status(folder: Path) -> dict[str, Any]:
+    path = folder / ".steps_status.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
 def health_body(*, failed_writes: int, append_only: Optional[bool], bus: str,
-                failed_since: Optional[str] = None) -> bytes:
+                failed_since: Optional[str] = None,
+                steps: Optional[dict[str, Any]] = None) -> bytes:
     # append_only False (seal failed / flag missing on an existing file) is unhealthy.
     # None means "no file yet" and does not fail the probe by itself.
-    payload = {
+    payload: dict[str, Any] = {
         "ok": failed_writes == 0 and bus != "down" and append_only is not False,
         "failed_writes": failed_writes,
         "append_only": append_only,
@@ -336,6 +364,8 @@ def health_body(*, failed_writes: int, append_only: Optional[bool], bus: str,
     }
     if failed_since:
         payload["failed_since"] = failed_since
+    if steps:
+        payload["steps"] = steps
     body = json.dumps(payload, sort_keys=True).encode()
     return (b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
             + f"Content-Length: {len(body)}\r\nConnection: close\r\n\r\n".encode() + body)
@@ -614,12 +644,18 @@ class Door:
         )
 
     async def _write_record(self, entry: dict[str, Any]) -> bool:
+        import uuid
+        # call_id lives on the host JSONL too so Postgres can join (not invent a mirror-only key).
+        if not entry.get("call_id"):
+            entry = {**entry, "call_id": str(uuid.uuid4())}
+        if "ts" not in entry:
+            entry = {**entry, "ts": datetime.now(timezone.utc).isoformat()}
+        if entry.get("exec_cmd") is not None:
+            entry = {**entry, "exec_cmd": redact_exec_cmd(entry.get("exec_cmd"))}
         try:
             await asyncio.to_thread(self.record.write, entry)  # fsync stays off the event loop
-            # Record.write stamps ts; re-read is unnecessary for the bus mirror.
-            if "ts" not in entry:
-                entry = {**entry, "ts": datetime.now(timezone.utc).isoformat()}
-            self._publish_call(entry)
+            # Bus mirror is best-effort and must not add Redis latency to the Docker path.
+            asyncio.create_task(asyncio.to_thread(self._publish_call, entry))
             return True
         except (OSError, ValueError, TypeError) as exc:
             logger.error("DOCKER_DOOR record_write_failed error=%r entry=%r", exc, entry)
@@ -635,11 +671,13 @@ class Door:
             append = False
         else:
             append = read_append_only(today)
+        steps = read_steps_status(self.record.folder)
         return health_body(
             failed_writes=self.failed_writes,
             append_only=append,
             bus=self.bus_status(),
             failed_since=self.failed_since.isoformat() if self.failed_since else None,
+            steps=steps,
         )
 
     async def _send(self, client_w: asyncio.StreamWriter, data: bytes) -> None:
@@ -668,22 +706,23 @@ class Door:
                       writers: list[asyncio.StreamWriter]) -> None:
         peer = client_w.get_extra_info("peername") or ("?", 0)
         entry: dict[str, Any] = {"caller_ip": str(peer[0])}
-        if not await self.caller_allowed(str(peer[0])):
-            await self._refuse(client_w, {**entry, "reason": "caller"}, REFUSE_CALLER)
-            return
+        # Parse the head before the caller fence so /_door/health is reachable from loopback
+        # (tripwires) without writing refuse rows into the audit record.
         try:
             head = await asyncio.wait_for(client_r.readuntil(b"\r\n\r\n"), self.head_timeout)
             if len(head) > MAX_HEADER_BYTES:
                 raise BadRequest("head_too_large")
             req = parse_head(head)
             entry.update(method=req.method, path=req.target)
-            # A2: X-Orion-Turn is a claim the governor sets per turn (Orion can forge it).
             claimed = (req.header("X-Orion-Turn") or "").strip()
             if claimed:
                 entry["claimed_turn"] = claimed
             raw_path = req.target.split("?", 1)[0]
             if req.method in ("GET", "HEAD") and raw_path == "/_door/health":
                 await self._send(client_w, self.health_response())
+                return
+            if not await self.caller_allowed(str(peer[0])):
+                await self._refuse(client_w, {**entry, "reason": "caller"}, REFUSE_CALLER)
                 return
             path = normalize_path(req.target)
             entry["path"] = path

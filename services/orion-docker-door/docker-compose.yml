@@ -42,6 +42,19 @@ services:
       DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL: ${DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL:-}
       ORION_NOTIFY_URL: ${ORION_NOTIFY_URL:-http://notify:8080}
       ORION_NOTIFY_TOKEN: ${ORION_NOTIFY_TOKEN:-}
+    # Compose probe hits /_door/health (exempt from the caller fence). Tripwires also poll it.
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:2375/_door/health', timeout=2).read()",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     # Dual-home: orion-door-net for the governor's Docker API; app-net for the bus.
     # Deploy order: the door first (it creates orion-door-net), then the governor.
     networks:

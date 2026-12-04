@@ -5,7 +5,11 @@ import json
 from pathlib import Path
 
 from orion.harness.fcc_warm_pool import write_turn_env_file
-from orion.harness.turn_docker_config import docker_config_env, write_turn_docker_config
+from orion.harness.turn_docker_config import (
+    cleanup_stale_docker_configs,
+    docker_config_env,
+    write_turn_docker_config,
+)
 
 
 def test_write_turn_docker_config_sets_header(tmp_path: Path) -> None:
@@ -32,3 +36,14 @@ def test_warm_env_file_unsets_docker_config_across_turns(tmp_path: Path) -> None
     body_b = path.read_text(encoding="utf-8")
     assert "unset DOCKER_CONFIG" in body_b
     assert "export DOCKER_CONFIG=" not in body_b
+
+
+def test_cleanup_stale_docker_configs(tmp_path: Path) -> None:
+    old = tmp_path / "docker-config-old"
+    old.mkdir()
+    (old / "config.json").write_text("{}", encoding="utf-8")
+    import os
+    os.utime(old, (1_000_000_000.0, 1_000_000_000.0))
+    fresh = write_turn_docker_config(tmp_path / "docker-config-new", "new")
+    removed = cleanup_stale_docker_configs(tmp_path, ttl_sec=60, now=1_000_000_000.0 + 120)
+    assert removed == 1 and not old.exists() and fresh.exists()

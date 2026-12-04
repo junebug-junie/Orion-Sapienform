@@ -76,6 +76,29 @@ def _tool_name(body: dict) -> str:
     return ""
 
 
+_MAX_STRING = 4096
+_MAX_LIST = 64
+_MAX_DEPTH = 6
+
+
+def _bound_step(value, *, depth: int = 0):
+    """Same caps as the door JSONL mirror — Postgres must not keep unbounded tool output."""
+    if depth >= _MAX_DEPTH:
+        return "<max-depth>"
+    if isinstance(value, str):
+        if len(value) <= _MAX_STRING:
+            return value
+        return value[:_MAX_STRING] + f"…(+{len(value) - _MAX_STRING} chars)"
+    if isinstance(value, list):
+        head = [_bound_step(v, depth=depth + 1) for v in value[:_MAX_LIST]]
+        if len(value) > _MAX_LIST:
+            head.append(f"<+{len(value) - _MAX_LIST} items>")
+        return head
+    if isinstance(value, dict):
+        return {str(k): _bound_step(v, depth=depth + 1) for k, v in list(value.items())[:128]}
+    return value
+
+
 def orion_turn_step_row(step) -> dict | None:
     """Build a SQL row. Returns None for cockpit markers (step_index < 0)."""
     payload = step.model_dump(mode="json") if hasattr(step, "model_dump") else dict(step)
@@ -99,5 +122,5 @@ def orion_turn_step_row(step) -> dict | None:
         step_index=idx,
         kind=str(kind),
         summary=str(summary)[:2000],
-        step=body,
+        step=_bound_step(body),
     )

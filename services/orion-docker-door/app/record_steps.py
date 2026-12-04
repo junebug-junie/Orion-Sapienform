@@ -10,8 +10,9 @@ import logging
 import os
 import signal
 import time
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any
+from typing import Any, Optional
 
 from app.door import Record, set_append_only
 
@@ -112,10 +113,12 @@ def step_row(payload: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def handle_message(record: Record, raw: Any) -> bool:
+def handle_message(record: Record, raw: Any, *, stats: Optional[dict[str, int]] = None) -> bool:
     payload = _payload_of(raw)
     if not payload.get("correlation_id"):
         logger.warning("DOCKER_DOOR step_skip reason=no_correlation")
+        if stats is not None:
+            stats["dropped_payloads"] = int(stats.get("dropped_payloads") or 0) + 1
         return False
     try:
         idx = int(payload.get("step_index"))
@@ -126,7 +129,25 @@ def handle_message(record: Record, raw: Any) -> bool:
         logger.info("DOCKER_DOOR step_skip reason=marker step_index=%s", idx)
         return False
     record.write(step_row(payload))
+    if stats is not None:
+        stats["written"] = int(stats.get("written") or 0) + 1
+        stats["last_write_at"] = time.time()
     return True
+
+
+def write_steps_status(folder: Path, stats: dict[str, Any]) -> None:
+    path = folder / ".steps_status.json"
+    payload = {
+        "last_write_at": stats.get("last_write_at"),
+        "written": int(stats.get("written") or 0),
+        "reconnects": int(stats.get("reconnects") or 0),
+        "dropped_payloads": int(stats.get("dropped_payloads") or 0),
+        "write_errors": int(stats.get("write_errors") or 0),
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(payload, sort_keys=True) + "\n", encoding="utf-8")
+    os.replace(tmp, path)
 
 
 def main() -> None:
@@ -142,12 +163,17 @@ def main() -> None:
     import redis  # type: ignore
 
     stop = {"flag": False}
+    stats: dict[str, Any] = {
+        "written": 0, "reconnects": 0, "dropped_payloads": 0, "write_errors": 0,
+        "last_write_at": None,
+    }
 
     def _stop(*_a: object) -> None:
         stop["flag"] = True
 
     signal.signal(signal.SIGTERM, _stop)
     signal.signal(signal.SIGINT, _stop)
+    write_steps_status(folder, stats)
 
     while not stop["flag"]:
         try:
@@ -162,10 +188,14 @@ def main() -> None:
                 if msg.get("type") != "message":
                     continue
                 try:
-                    handle_message(record, msg.get("data"))
+                    handle_message(record, msg.get("data"), stats=stats)
                 except Exception:  # noqa: BLE001
+                    stats["write_errors"] = int(stats.get("write_errors") or 0) + 1
                     logger.exception("DOCKER_DOOR step_write_failed")
+                write_steps_status(folder, stats)
         except Exception as exc:  # noqa: BLE001 -- reconnect
+            stats["reconnects"] = int(stats.get("reconnects") or 0) + 1
+            write_steps_status(folder, stats)
             logger.error("DOCKER_DOOR steps_bus_error error=%r; retry in 5s", exc)
             time.sleep(5)
 

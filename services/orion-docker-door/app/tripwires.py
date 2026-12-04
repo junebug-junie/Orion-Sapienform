@@ -38,8 +38,8 @@ SHADOW_DAYS = 7
 KNOWN_TURN_SEC = 30 * 60.0
 # "Turn running" for no_header: recent step or recent claimed docker call.
 TURN_RUNNING_SEC = 120.0
-# Dead-man: activity window for "a turn is still going" vs quiet step gap.
-TURN_ACTIVE_SEC = 30 * 60.0
+# Dead-man: activity window must outlast quiet_sec so the quiet branch can fire.
+TURN_ACTIVE_SEC = 2 * 60 * 60.0
 DEAD_MAN_QUIET_SEC = 900.0
 
 
@@ -165,7 +165,16 @@ def load_or_init_started(path: Path, today: Optional[date] = None) -> date:
 
 
 def notify_rules_from_env(raw: str) -> set[str]:
-    return {p.strip() for p in raw.split(",") if p.strip() and p.strip() in RULES}
+    out: set[str] = set()
+    for part in raw.split(","):
+        name = part.strip()
+        if not name:
+            continue
+        if name not in RULES:
+            logger.error("DOCKER_DOOR tripwire_unknown_rule name=%r known=%s", name, list(RULES))
+            continue
+        out.add(name)
+    return out
 
 
 def send_notice(url: str, token: str, message: str, rule: str) -> bool:
@@ -249,16 +258,22 @@ def fetch_health(port: int = 2375) -> dict[str, Any]:
         return {}
 
 
-def seed_seen_for_day(record_dir: Path, day: date) -> set[str]:
-    """Mark every existing docker line as already counted (restart-safe)."""
+def seed_seen_for_day(record_dir: Path, day: date) -> tuple[set[str], int]:
+    """Mark every existing docker line as already counted (restart-safe).
+
+    Returns ``(seen, skipped_count)`` so a restart records how many rows were
+    never classified while tripwires was down.
+    """
     seen: set[str] = set()
+    skipped = 0
     path = record_dir / f"docker-{day.isoformat()}.jsonl"
     if not path.is_file():
-        return seen
+        return seen, 0
     with path.open(encoding="utf-8") as fh:
         for i, _line in enumerate(fh):
             seen.add(f"{path.name}:{i}")
-    return seen
+            skipped += 1
+    return seen, skipped
 
 
 def load_counts(path: Path) -> dict[str, int]:
@@ -304,7 +319,10 @@ def tick(
     docker_rows = read_jsonl(record_dir / f"docker-{day.isoformat()}.jsonl")
     docker_rows += read_jsonl(record_dir / f"docker-{yesterday.isoformat()}.jsonl")
 
+    # Steps OR recent claimed docker calls: a long tool call with no new step events
+    # still counts as a known turn while its docker traffic carries the header.
     known_turns = step_corrs_recent(steps, within_sec=KNOWN_TURN_SEC, now=now)
+    known_turns |= docker_claimed_recent(docker_rows, within_sec=KNOWN_TURN_SEC, now=now)
     turn_running = bool(
         step_corrs_recent(steps, within_sec=TURN_RUNNING_SEC, now=now)
         or docker_claimed_recent(docker_rows, within_sec=TURN_RUNNING_SEC, now=now)
@@ -382,8 +400,11 @@ def main() -> None:
     notify_url = os.environ.get("ORION_NOTIFY_URL", "").strip()
     notify_token = os.environ.get("ORION_NOTIFY_TOKEN", "").strip()
     today = _today_utc()
-    seen = seed_seen_for_day(folder, today)
+    seen, skipped = seed_seen_for_day(folder, today)
     counts = load_counts(folder / f"tripwire-counts-{today.isoformat()}.json")
+    if skipped:
+        counts["skipped_while_down"] = int(counts.get("skipped_while_down") or 0) + skipped
+        logger.warning("DOCKER_DOOR tripwire_seed_skipped rows=%s (not classified while down)", skipped)
     stop = {"flag": False}
 
     def _stop(*_a: object) -> None:
@@ -399,8 +420,10 @@ def main() -> None:
             day = _today_utc()
             if day != today:
                 today = day
-                seen = seed_seen_for_day(folder, today)
+                seen, skipped = seed_seen_for_day(folder, today)
                 counts = load_counts(folder / f"tripwire-counts-{today.isoformat()}.json")
+                if skipped:
+                    counts["skipped_while_down"] = int(counts.get("skipped_while_down") or 0) + skipped
             notified = tick(record_dir=folder, seen=seen, counts=counts, started_on=started,
                             notify_rules=notify_rules, notify_url=notify_url, notify_token=notify_token)
             if notified:

@@ -1,7 +1,7 @@
-"""Docker door record schemas (safe-sandbox spec A2/A4, 2026-12-03).
+"""Docker door record schemas (safe-sandbox spec A2/A4/D3, 2026-12-03).
 
-Host JSONL files stay the copy of record. These payloads are the Postgres mirror and
-the door_fault bus signal. HostReachCensusV1 is D3 and lives elsewhere when that lands.
+Host JSONL files stay the copy of record. These payloads are the Postgres mirror,
+the door_fault bus signal, and the hourly host_reach census (D3).
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pydantic import BaseModel, Field
 
 DOCKER_DOOR_CALL_KIND = "docker.door.call.v1"
 DOOR_FAULT_KIND = "docker.door.fault.v1"
+HOST_REACH_CENSUS_KIND = "host.reach.census.v1"
 
 
 class DockerDoorCallV1(BaseModel):
@@ -41,3 +42,41 @@ class DoorFaultV1(BaseModel):
     schema_version: Literal["docker.door.fault.v1"] = "docker.door.fault.v1"
     failed_writes: int = Field(..., ge=1)
     since: datetime
+
+
+class HostReachCensusV1(BaseModel):
+    """One row from the door's hourly live host_reach census (safe-sandbox D3).
+
+    A successful run emits one row per host-reaching container, plus a marker row
+    (empty container) so an all-clear still stamps ``run_at``. Daemon or list
+    failure emits one ``census_failed`` row. A single inspect race emits
+    ``inspect_failed`` for that id and the run continues. Hub turns red on
+    drift (live reach without a decided registry entry) or when the last good run
+    is older than two hours.
+    """
+
+    schema_version: Literal["host.reach.census.v1"] = "host.reach.census.v1"
+    row_id: str = Field(default_factory=lambda: str(uuid4()))
+    run_id: str = Field(..., description="Shared id for every row from one hourly run.")
+    run_at: datetime
+    status: Literal["ok", "census_failed", "inspect_failed"]
+    error: str = ""
+    container: str = Field(default="", description="Container name; empty on marker/failure rows.")
+    service: str = Field(default="", description="Compose service label when known.")
+    compose_key: str = Field(
+        default="",
+        description="Registry key shape services/<svc>/docker-compose.yml:<service>.",
+    )
+    reason: str = Field(default="", description="door.host_reach() reason, or empty on marker.")
+    registry_status: str = Field(
+        default="",
+        description="decided | unreviewed | missing | empty on marker/failure.",
+    )
+    matched_registry_reason: str = Field(
+        default="",
+        description="Registry reason key that matched (may be a specialization of live reason).",
+    )
+    drift: bool = Field(
+        default=False,
+        description="True when the container reaches the host without a decided entry.",
+    )

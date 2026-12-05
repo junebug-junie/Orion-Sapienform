@@ -74,19 +74,36 @@ Check the flag on the host: `lsattr /mnt/storage-warm/orion-record/` (an `a` in 
 
 ## A2+A4 (record complete + tripwires)
 
-The container runs four processes via `python3 -m app.supervise`:
+The container runs five processes via `python3 -m app.supervise`:
 
 1. **door** — Docker API proxy (stdlib). Records `claimed_turn` from `X-Orion-Turn`. Serves
    `GET /_door/health` (`failed_writes`, `append_only`, `bus`). Publishes
    `orion:record:docker_call` and `orion:record:door_fault` when `ORION_BUS_URL` is set.
 2. **record_steps** — subscribes to `orion:harness:run:step`, appends `steps-YYYY-MM-DD.jsonl`.
 3. **tripwires** — minute scan; first 7 days count only; enable rules with
-   `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` after shadow.
-4. **retention** — after 90 days, gzip day files in place and keep append-only on the `.gz`.
+   `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` after shadow. D3 adds `census_failed` /
+   `census_stale` / `census_missing_rose` (alias `census`) reading `.census_status.json`.
+4. **retention** — after 90 days, gzip `docker-` / `steps-` / `census-` day files in place
+   and keep append-only on the `.gz`.
+5. **census** (D3) — hourly `host_reach` over every running container; appends
+   `census-YYYY-MM-DD.jsonl` and publishes `orion:record:host_reach_census`. A daemon
+   or inspect failure writes `census_failed` (Hub goes red/stale, never calm).
+   Census talks to the daemon socket from inside the door (same process tree as the
+   wall) via `docker_http_json`; those inspects are the census record, not
+   `orion_docker_call` rows (caller turns still go through the HTTP wall + call record).
 
-Redis is required for side processes (`requirements.txt`). The Docker API process itself stays thin.
+Redis + PyYAML are required for side processes (`requirements.txt`). Compose mounts
+`config/integration/host_reach.yaml` read-only into the census path so a decided entry
+lands on the next hourly cycle without rebuilding; the image still bakes a copy as
+fallback when the bind is absent.
 
 ## Run
+
+Deploy order for D3: apply the census migration + `orion_readonly` grant first, then
+`orion-sql-writer`, then the door, then Hub. `safe_docker_build.sh` refuses sql-writer
+`up` while the migration tagged `ORION-MIGRATION-REQUIRED-BY: orion-sql-writer` is
+unapplied. Host JSONL still records if the table is late; sql-writer logs the write
+failure and keeps a `bus_fallback_log` / retry until age, then dead-letters.
 
 `scripts/safe_docker_build.sh orion-docker-door up -d --build` (from the clean primary main
 checkout; door before governor so `orion-door-net` exists).

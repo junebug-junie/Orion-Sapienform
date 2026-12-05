@@ -4184,3 +4184,13 @@ channels:
     stability: "experimental"
     since: "2026-12-04"
     description: "Door failed to append a record row; published at most once per minute while the counter is above zero."
+
+  - name: "orion:record:host_reach_census"
+    kind: "event"
+    schema_id: "HostReachCensusV1"
+    message_kind: "host.reach.census.v1"
+    producer_services: ["orion-docker-door"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-04"
+    description: "One row from the door's hourly live host_reach census (D3). Host census-YYYY-MM-DD.jsonl is the copy of record; Postgres is the query mirror. A census_failed row means the daemon or an inspect failed — Hub must not read that as calm."

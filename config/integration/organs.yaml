@@ -284,3 +284,4 @@ exempt_channels:
   "orion:heartbeat:seat:rollup": "telemetry, not experience: a 5-minute per-seat sum of the heartbeat's routed grammar atoms, stored for the field-demon replay (scripts/demon_network_replay.py, issue #3886); no organ reads it at runtime and it carries no content of its own"
   "orion:record:docker_call": "audit, not experience: Docker door call mirror for Postgres queries (safe-sandbox A2); host JSONL is the copy of record; dig record and tripwires read the files"
   "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
+  "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"

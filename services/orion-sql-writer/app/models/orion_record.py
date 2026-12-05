@@ -1,7 +1,7 @@
-"""Postgres mirror of the Docker door record (safe-sandbox A2). Host JSONL is the copy of record."""
+"""Postgres mirror of the Docker door record (safe-sandbox A2/D3). Host JSONL is the copy of record."""
 from __future__ import annotations
 
-from sqlalchemy import JSON, Column, DateTime, Index, Integer, String, Text
+from sqlalchemy import Boolean, JSON, Column, DateTime, Index, Integer, String, Text
 from sqlalchemy.sql import func
 
 from app.db import Base
@@ -42,6 +42,30 @@ class OrionTurnStepSQL(Base):
 
     __table_args__ = (
         Index("idx_orion_turn_step_recorded", "recorded_at"),
+    )
+
+
+class OrionHostReachCensusSQL(Base):
+    __tablename__ = "orion_host_reach_census"
+
+    row_id = Column(String, primary_key=True)
+    run_id = Column(String, nullable=False)
+    run_at = Column(DateTime(timezone=True), nullable=False)
+    status = Column(String, nullable=False)
+    error = Column(Text, nullable=False, default="")
+    container = Column(String, nullable=False, default="")
+    service = Column(String, nullable=False, default="")
+    compose_key = Column(String, nullable=False, default="")
+    reason = Column(String, nullable=False, default="")
+    registry_status = Column(String, nullable=False, default="")
+    matched_registry_reason = Column(String, nullable=False, default="")
+    drift = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_orion_host_reach_census_run_at", "run_at"),
+        Index("idx_orion_host_reach_census_run_id", "run_id"),
+        Index("idx_orion_host_reach_census_drift", "drift"),
     )
 
 
@@ -123,4 +147,22 @@ def orion_turn_step_row(step) -> dict | None:
         kind=str(kind),
         summary=str(summary)[:2000],
         step=_bound_step(body),
+    )
+
+
+def orion_host_reach_census_row(row) -> dict:
+    as_json = row.model_dump(mode="json") if hasattr(row, "model_dump") else dict(row)
+    return dict(
+        row_id=as_json.get("row_id") or "",
+        run_id=as_json.get("run_id") or "",
+        run_at=row.run_at if hasattr(row, "run_at") else as_json.get("run_at"),
+        status=as_json.get("status") or "",
+        error=as_json.get("error") or "",
+        container=as_json.get("container") or "",
+        service=as_json.get("service") or "",
+        compose_key=as_json.get("compose_key") or "",
+        reason=as_json.get("reason") or "",
+        registry_status=as_json.get("registry_status") or "",
+        matched_registry_reason=as_json.get("matched_registry_reason") or "",
+        drift=bool(as_json.get("drift")),
     )

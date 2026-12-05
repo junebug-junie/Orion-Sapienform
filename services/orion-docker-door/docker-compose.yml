@@ -19,6 +19,10 @@ services:
       - ${DOCKER_SOCK_PATH:-/var/run/docker.sock}:/var/run/docker.sock
       # The record Orion cannot erase: append-only JSONL on the host, one file per day.
       - ${DOCKER_DOOR_RECORD_HOST_DIR:-/mnt/storage-warm/orion-record}:/record
+      # D3: live registry (Juniper-only decisions). Rooted at ORION_HOST_REPO_ROOT so a
+      # worktree deploy cannot pin a disposable tree as production. Image still bakes a
+      # copy as fallback when this bind is absent (local/unit runs).
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/config/integration/host_reach.yaml:/app/config/host_reach.yaml:ro
     # The one capability the door needs: setting the kernel append-only flag (chattr +a) on
     # each day's record file, so not even root elsewhere can truncate or delete it. Nothing else.
     # host_reach ignores LINUX_IMMUTABLE (NON_HOST_CAPS); the door stays registered for its socket.
@@ -37,6 +41,10 @@ services:
       DOCKER_DOOR_STEP_CHANNEL: ${DOCKER_DOOR_STEP_CHANNEL:-orion:harness:run:step}
       DOCKER_DOOR_CALL_CHANNEL: ${DOCKER_DOOR_CALL_CHANNEL:-orion:record:docker_call}
       DOCKER_DOOR_FAULT_CHANNEL: ${DOCKER_DOOR_FAULT_CHANNEL:-orion:record:door_fault}
+      # D3: hourly live host_reach census (Hub panel reads the Postgres mirror).
+      DOCKER_DOOR_CENSUS_CHANNEL: ${DOCKER_DOOR_CENSUS_CHANNEL:-orion:record:host_reach_census}
+      DOCKER_DOOR_CENSUS_INTERVAL_SEC: ${DOCKER_DOOR_CENSUS_INTERVAL_SEC:-3600}
+      DOCKER_DOOR_HOST_REACH_REGISTRY: ${DOCKER_DOOR_HOST_REACH_REGISTRY:-/app/config/host_reach.yaml}
       # First 7 days: counts only. Comma list of RULES to notify after shadow (empty = none).
       DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES: ${DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES:-}
       DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL: ${DOCKER_DOOR_TRIPWIRE_SHADOW_UNTIL:-}

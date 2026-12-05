@@ -1,7 +1,7 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer
 -- Docker door record mirror (safe-sandbox A2, 2026-12-03). Host JSONL under
 -- /mnt/storage-warm/orion-record is the copy of record; these tables are for queries.
--- Additive only.
+-- Additive only. D3 census table: manual_migration_orion_host_reach_census_v1.sql.
 
 CREATE TABLE IF NOT EXISTS orion_docker_call (
     call_id         text PRIMARY KEY,

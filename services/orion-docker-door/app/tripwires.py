@@ -16,7 +16,7 @@ import urllib.request
 from collections import defaultdict
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, Mapping, Optional
 
 logger = logging.getLogger("orion.docker_door.tripwires")
 
@@ -29,9 +29,15 @@ RULES = (
     "dead_man_quiet",
     "dead_man_failed_writes",
     "dead_man_bus_down",
+    # D3: read .census_status.json (same record volume). Shadow by default like the rest.
+    "census_failed",
+    "census_stale",
+    "census_missing_rose",
 )
 # Convenience: DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES=dead_man enables all three branches.
 DEAD_MAN_RULES = frozenset({"dead_man_quiet", "dead_man_failed_writes", "dead_man_bus_down"})
+CENSUS_RULES = frozenset({"census_failed", "census_stale", "census_missing_rose"})
+CENSUS_STALE_SEC = 2 * 3600.0
 # Claimed docker traffic within this window means "a turn is still talking to Docker".
 DOCKER_LIVE_SEC = 300.0
 DANGEROUS_RE = re.compile(
@@ -177,10 +183,51 @@ def notify_rules_from_env(raw: str) -> set[str]:
         if name == "dead_man":
             out |= set(DEAD_MAN_RULES)
             continue
+        if name == "census":
+            out |= set(CENSUS_RULES)
+            continue
         if name not in RULES:
             logger.error("DOCKER_DOOR tripwire_unknown_rule name=%r known=%s", name, list(RULES))
             continue
         out.add(name)
+    return out
+
+
+def read_census_status(record_dir: Path) -> dict[str, Any]:
+    path = record_dir / ".census_status.json"
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def census_alarms(
+    status: Mapping[str, Any],
+    *,
+    now: Optional[datetime] = None,
+    prev_missing: Optional[int] = None,
+    stale_sec: float = CENSUS_STALE_SEC,
+) -> list[str]:
+    """Return census tripwire rule names that are currently true."""
+    now = now or datetime.now(timezone.utc)
+    if not status:
+        # No status file yet: treat as stale so a dead census child is not calm.
+        return ["census_stale"]
+    out: list[str] = []
+    if str(status.get("last_status") or "") == "census_failed":
+        out.append("census_failed")
+    last = _parse_ts(status.get("last_run_at"))
+    if last is None or (now - last).total_seconds() > stale_sec:
+        out.append("census_stale")
+    try:
+        missing = int(status.get("missing") or 0)
+    except (TypeError, ValueError):
+        missing = 0
+    if prev_missing is not None and missing > prev_missing:
+        out.append("census_missing_rose")
     return out
 
 
@@ -324,12 +371,14 @@ def tick(
     notice_fn: Callable[[str, str, str, str], bool] = send_notice,
     now_mono: Optional[float] = None,
     active_dead: Optional[set[str]] = None,
+    active_census: Optional[set[str]] = None,
+    last_census_missing: Optional[list[int]] = None,
 ) -> list[str]:
     """One minute tick. Returns rule names that notified (not merely counted).
 
-    Dead-man branches are incident-counted: ``counts`` increments when a branch
-    newly becomes true, not once per minute while it stays true. Pass a durable
-    ``active_dead`` set across ticks to track that edge.
+    Dead-man / census branches are incident-counted: ``counts`` increments when a
+    branch newly becomes true, not once per minute while it stays true. Pass
+    durable ``active_dead`` / ``active_census`` sets across ticks to track edges.
     """
     now = now or datetime.now(timezone.utc)
     mono = time.monotonic() if now_mono is None else now_mono
@@ -398,11 +447,43 @@ def tick(
         active_dead.clear()
         active_dead |= current_dead
 
+    census_status = read_census_status(record_dir)
+    prev_missing = None
+    if last_census_missing is not None and last_census_missing:
+        prev_missing = last_census_missing[0]
+    try:
+        cur_missing = int(census_status.get("missing") or 0) if census_status else 0
+    except (TypeError, ValueError):
+        cur_missing = 0
+    current_census = set(census_alarms(
+        census_status, now=now, prev_missing=prev_missing,
+    ))
+    # census_missing_rose is edge-only; drop it from the sticky active set next tick.
+    sticky_census = current_census - {"census_missing_rose"}
+    prev_c = active_census if active_census is not None else set()
+    for rule in sorted(current_census - prev_c):
+        counts[rule] = int(counts.get(rule) or 0) + 1
+        if in_shadow or rule not in notify_rules:
+            continue
+        if notice_fn(
+            notify_url, notify_token,
+            f"{rule} census={census_status}", rule,
+        ):
+            notified.append(rule)
+    if active_census is not None:
+        active_census.clear()
+        active_census |= sticky_census
+    if last_census_missing is not None:
+        last_census_missing.clear()
+        last_census_missing.append(cur_missing)
+
     # Daily count line (always). Durable across restarts when loaded on boot.
     count_path = record_dir / f"tripwire-counts-{day.isoformat()}.json"
     count_path.write_text(json.dumps({"day": day.isoformat(), "shadow": in_shadow,
                                       "counts": dict(counts),
-                                      "active_dead": sorted(current_dead)}, sort_keys=True) + "\n",
+                                      "active_dead": sorted(current_dead),
+                                      "active_census": sorted(sticky_census),
+                                      "census_missing": cur_missing}, sort_keys=True) + "\n",
                           encoding="utf-8")
     return notified
 
@@ -428,12 +509,21 @@ def main() -> None:
     count_path = folder / f"tripwire-counts-{today.isoformat()}.json"
     counts = load_counts(count_path)
     active_dead: set[str] = set()
+    active_census: set[str] = set()
+    last_census_missing: list[int] = []
     if count_path.is_file():
         try:
             raw = json.loads(count_path.read_text(encoding="utf-8"))
             active_dead = {str(x) for x in (raw.get("active_dead") or []) if str(x) in DEAD_MAN_RULES}
-        except (OSError, ValueError):
+            active_census = {
+                str(x) for x in (raw.get("active_census") or []) if str(x) in CENSUS_RULES
+            }
+            if raw.get("census_missing") is not None:
+                last_census_missing = [int(raw["census_missing"])]
+        except (OSError, ValueError, TypeError):
             active_dead = set()
+            active_census = set()
+            last_census_missing = []
     if skipped:
         counts["skipped_while_down"] = int(counts.get("skipped_while_down") or 0) + skipped
         logger.warning("DOCKER_DOOR tripwire_seed_skipped rows=%s (not classified while down)", skipped)
@@ -455,11 +545,15 @@ def main() -> None:
                 seen, skipped = seed_seen_for_day(folder, today)
                 counts = load_counts(folder / f"tripwire-counts-{today.isoformat()}.json")
                 active_dead = set()
+                active_census = set()
                 if skipped:
                     counts["skipped_while_down"] = int(counts.get("skipped_while_down") or 0) + skipped
-            notified = tick(record_dir=folder, seen=seen, counts=counts, started_on=started,
-                            notify_rules=notify_rules, notify_url=notify_url, notify_token=notify_token,
-                            active_dead=active_dead)
+            notified = tick(
+                record_dir=folder, seen=seen, counts=counts, started_on=started,
+                notify_rules=notify_rules, notify_url=notify_url, notify_token=notify_token,
+                active_dead=active_dead, active_census=active_census,
+                last_census_missing=last_census_missing,
+            )
             if notified:
                 logger.info("DOCKER_DOOR tripwire_notices rules=%s", notified)
         except Exception:  # noqa: BLE001

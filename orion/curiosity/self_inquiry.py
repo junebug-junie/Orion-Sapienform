@@ -156,7 +156,9 @@ SELF_INQUIRY_PG_TABLES: tuple[tuple[str, str], ...] = (
     (
         "chat_stance_belief_log",
         "rows on the stance table, not one per turn: a belief row before a chat turn, "
-        "and from 2026-12-04 a second classification row on a hub turn (regime and mode set). "
+        "and from 2026-12-04 a classification row on every successful stance_react "
+        "(the grounding stance step: hub chat, reading, curiosity, and outreach). "
+        "On a non-chat turn that row is often the only row for that correlation id. "
         "Count rows. A classification row is interaction_regime or task_mode set; "
         "a null anchor alone is not that mark",
     ),
@@ -1273,16 +1275,22 @@ LEDGER_TS_COLUMNS: dict[str, str] = {
 # A ledger count that freezes looks the same as a part of Orion that died. When a producer
 # is retired on purpose, the ledger says so under that table's row, so a self-inquiry run
 # reads a frozen count as a decision with a date, not as a fault to chase. The same note
-# covers a count that jumps because a second row kind started (chat_stance_belief_log,
-# 2026-12-04). Code-owned text: add a line here in the same patch that retires a producer
-# of one of these tables, or that adds a row kind a count would misread as more turns.
+# covers a count that jumps because a new row kind started (chat_stance_belief_log,
+# 2026-12-04: one classification row per successful stance_react). Code-owned text:
+# add a line here in the same patch that retires a producer of one of these tables,
+# or that adds a row kind a count would misread as more turns.
 LEDGER_RETIREMENTS: dict[str, tuple[str, ...]] = {
     "chat_stance_belief_log": (
-        "from 2026-12-04 a hub turn also writes a classification row beside the belief row. "
+        "from 2026-12-04 every successful stance_react writes a classification row "
+        "(the grounding stance step: hub chat, reading, curiosity, and outreach). "
         "The classification row has interaction_regime or task_mode set and no anchors. "
-        "A jump in this count is that second row, not twice as many turns. "
+        "On a non-chat turn it is often the only row for that correlation id. "
+        "A chat turn may also have a belief row beside it. "
+        "A jump in this count is those classification rows, not more turns. "
         "On a hub row raw_interaction_regime, raw_task_mode, and classification_mutated stay null. "
         "Null means enforce did not run. It does not mean enforce ran and changed nothing.",
+        "accepted 2026-12-04: about 600 extra rows a day, append-only, no retention bound in this change. "
+        "A bound is a later follow-up (issue #4435).",
     ),
     "self_concept_history": (
         "retired 2026-10-30: the daily self-study reflection (produced_by='layer3_reflect') "

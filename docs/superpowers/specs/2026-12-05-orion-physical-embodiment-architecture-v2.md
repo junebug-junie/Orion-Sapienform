@@ -4,7 +4,7 @@
 - Status: PROPOSAL — architecture only; no runtime, schema, autonomy, memory, or economy changes are authorized by this document.
 - Scope: physical embodiment using a Raspberry Pi, ELEGOO Uno R3, webcam, microphone, speaker, external Pi battery, existing RC control, Circe inference, Orion Vision Retina, Cortex, substrate grammar / act ledger, attention, Temporal Self, memory, prediction, Body Atlas, and Hub.
 - Supersedes: the initial physical embodiment architecture discussion in the 2026-12-05 conversation. It does not supersede the AI Town embodiment design, Retro embodiment/experience-learning design, Temporal Self design, Body Economy design, substrate grammar / Prime designs, or the 2026-10-14 Live Body Map proposal. It composes with them.
-- Revision note: clarifies Inner Sky vs Body Atlas vs Live Body Map vs Grammar Atlas; makes substrate grammar a first-class integration path; thins Phase 1 contracts and defers full Live Body Map revival past the first physical state spine. 2026-12-05 round-1 review (`fa040a13a284`) locks RC-without-Pi, organ name, body.inspect contract, action dedupe, act key, memory eligibility timing, E_STOP reset without Hub, and battery gating. Round-2 locks wiring diagram path, in-repo firmware/runtime homes, independent act outcome witness, ActVerb extension as Phase 4 blocker, semantic re-admission dedupe, Pi-store-loss behavior, salience/deploy-order/reads_now, embodiment.active pool priority, and battery `not_fitted`.
+- Revision note: clarifies Inner Sky vs Body Atlas vs Live Body Map vs Grammar Atlas; makes substrate grammar a first-class integration path; thins Phase 1 contracts and defers full Live Body Map revival past the first physical state spine. 2026-12-05 round-1 review (`fa040a13a284`) locks RC-without-Pi, organ name, body.inspect contract, action dedupe, act key, memory eligibility timing, E_STOP reset without Hub, and battery gating. Round-2 locks wiring diagram path, in-repo firmware/runtime homes, independent act outcome witness, ActVerb extension as Phase 4 blocker, semantic re-admission dedupe, Pi-store-loss behavior, salience/deploy-order/reads_now, embodiment.active pool priority, and battery `not_fitted`. Round-3 (final) locks single act actor `orion-body-runtime` for open+close, workspace binding via `ACT_ANSWERS_WORKSPACE_REFS`, measured horizon + censored mid-goal loss, now-mix corpus/threshold, `orion_readonly` grants + arc reader registrations, and E_STOP drive-only cut with lattice-visible settlement.
 
 ## 1. Purpose
 
@@ -526,12 +526,20 @@ Act verbs must stay inside the closed ActVerb vocabulary or go through an explic
 
 **Locked act key (review round 1 + 2):** For an Orion-initiated physical act, `build_act(..., key=...)` uses the stable `action_id` (same id the Pi dedupes on). Live ledger behavior is `ON CONFLICT (act_id) DO UPDATE … WHERE grammar_acts.opened_at IS NULL` (`orion/grammar/act_ledger.py`) — that guard blocks outbox *replay* of an already-opened act; it does not by itself block a *re-admission* with a new `action_id` (see dedupe locks above). Do not use a per-emission random key. `event_id` may still be unique per emission (`act_opened:{act_id}:{nonce}`); uniqueness of the *event row* must not fork the *act*.
 
+**Locked single actor for open+close (review round 3):** `stable_act_id` hashes `actor|verb|key` (`orion/grammar/acts.py`). The **same** actor string is used for both `act_opened` and `act_closed`: **`orion-body-runtime`**. `services/orion-body-runtime` is the component that calls `build_act` for the open (after Cortex has admitted the goal and issued `action_id`) and emits the matching close event carrying that same `act_id`. Cortex does **not** open physical acts under a Cortex/hub actor. sql-writer may *resolve* the outcome (preferred `motor_applied` / `body_outcome_observed` path) but must close **by the existing `act_id`**, never by re-`build_act` under a different actor. A Cortex-open / body-close actor split is a Phase 4 blocker — it orphans the open.
+
+**Locked workspace binding (review round 3):** Effect posteriors key `(dispatch_kind="act:<verb>", target_id=actor, signal_id)`. Workspace loop stamping only runs for actors in `ACT_ANSWERS_WORKSPACE_REFS` (`orion/grammar/act_ledger.py` — today only `hub.chat_reply` → `world:chat` and `hub.retro_commentary` → `world:play`). Movement must not be deliberately unbound: the Phase 4 vocabulary-extension review **must** add `orion-body-runtime` to `ACT_ANSWERS_WORKSPACE_REFS` with the body/mission world-target ref(s) named by the attention bridge (candidate `world:body`; exact id locked with open decision #9 / Phase 7 spike). Until that map entry lands, do not ship attended-movement claims that cannot stamp a workspace winner.
+
 **Locked ActVerb / posterior (review round 2):** `ActVerb` is closed and has no motion verb today (`sense/look/recall/infer/predict/say/ask/wait/make/maintain/regulate/play`). Effect posteriors key by `act:<verb>` via `act_dispatch_kind`. Closing a traverse as `make` or `maintain` would pool physical outcomes with writing/upkeep. Phase 4 is blocked on an explicit vocabulary-extension review that adds a physical motion verb (candidate name `traverse`, matching the shared skill) and keeps physical posteriors separable (at least by actor, and by skill where the shared skill is body-specific). Do not ship Phase 4 grammar acts for movement before that lands.
 
 **Locked ActSignal / independent witness (review round 2):** Existing `ActSignal` values are `juniper_replied`, `artifact_produced`, `juniper_answered`, `promise_kept`, `output_used`. `artifact_produced` is producer-reported on close; `juniper_replied` / `juniper_answered` are deliberately resolver-graded so producers cannot self-report success. Producer-only close for movement would contradict “observe the result, not just the request.” Phase 4 is blocked on either:
 1. a new ActSignal (candidate `motor_applied` / `body_outcome_observed`) resolved by sql-writer from Uno applied-command + telemetry rows (preferred), or
 2. an explicit SHADOW rule: physical acts must not update `substrate_action_effect_posterior` / prediction learning until that resolver exists.
 Stating (2) as a silent default without (1) is not enough for Phase 4 exit of “settled acts.”
+
+**Locked horizon / mid-goal loss (review round 3):** `build_act` requires `horizon_sec` and a stated basis (house pattern: `JUNIPER_REPLY_BASIS` — median, n, measurement date, P(≤horizon)). `resolve_due_acts` closes producer-reported signals past horizon at 0 as `expired`, while some resolver/void paths are `not_graded`. For physical motion acts:
+- Horizon and basis are **Phase 4 blockers**: ship a measured basis (median time from open to resolver-settled close over a labeled mission sample, with n and date) before graded posterior updates are enabled. A provisional numeric horizon may gate *expiry polling* only under SHADOW (no posterior write).
+- Body lost power mid-goal (E_STOP latch that strands the drive, Pi off, outbox lost before ack): close as **censored / `not_graded`**, never as graded 0 `expired`. Dead battery / reflash / cut power must not write false zeros into the movement posterior.
 
 ### 11.3 Reducers and field
 
@@ -674,6 +682,13 @@ Proposed first-class records:
 
 High-frequency telemetry may use bounded sampling or a separate time-series relation after actual rates and volume are measured. Do not put video bytes into PostgreSQL. Store frame pointers, content hashes, and artifact URIs.
 
+**Locked grants + readers (review round 3):** Every new embodied migration (`embodied_action_episode`, `embodied_body_event`, PhysicalBodyState / related tables) **must** close with the house `GRANT SELECT … TO orion_readonly` block (same pattern as `services/orion-sql-db/manual_migration_prediction_v1.sql` and the other ~250 migrations). `dig body` / Body Atlas must read those tables (or explicit Atlas projections fed from them) — rows Orion cannot SELECT are not remembered experience. Phase 4 must also land Temporal Self arc/day reader registrations so embodied kinds are not “in now and nowhere else”:
+- `embodied_episode` → `PROCESS_KINDS` (arc kind provisional name `embodiment`);
+- `embodied_action` → `CONTEXT_KINDS` (bindable to the episode arc);
+- `embodied_observation` → `CONTEXT_KINDS` and `AVAILABLE_AT_KINDS` when write-lag can trail occurrence;
+- `embodied_body_event` → `CONTEXT_KINDS` and `_DAY_CONTEXT_KINDS` so unbound faults/takeovers still land in the day record;
+- chat-recall / episode-memory adapters that already consume process/context kinds must include these source kinds (or an explicit bridge) before Phase 4 exit.
+
 ### 15.2 Delivery and idempotency
 
 - Define typed events and registered bus channels.
@@ -708,6 +723,8 @@ Physical embodiment is an experience-producing organ. It must join the existing 
 - Phase 4 exit includes a before/after now-mix check using already-reported `dropped_by_organ_cap` / `dropped_by_total_cap` (cheap).
 - Athena-side organs.yaml + Temporal Self source adapters must deploy before the Pi is allowed to emit `embodied_*` kinds (feature flag / schema gate on the Athena write path). If the Pi emits a kind Athena cannot parse: reject or dead-letter with a durable ack the Pi can see — never a silent row that never reaches Orion's now.
 - Ordering mirrors the `retro_look` consumer-first pattern: readers before first live emission.
+
+**Locked now-mix corpus / failure threshold (review round 3):** Before enabling Pi emission of `embodied_*` kinds, run an offline before/after on **replayed real now candidate frames** (not only live-after-deploy): at least the last **7 days** of stored now-build inputs, or **≥1000** frames if the 7-day store is thinner. Inject `physical_body` candidates at the intended first-release cadence/magnitude rules (`build_now` seats every organ before any gets a second — `orion/temporal_self/now.py`). **Failure** (Phase 4 exit blocked) if either: (a) seated-item share for hub/chat or curiosity-bearing organs drops by **>15% relative** vs the before baseline, or (b) `dropped_by_organ_cap` for those organs rises by **>10 absolute per 100 frames**. A check that only looks live after deploy, or that has no numeric fail bar, does not pass.
 
 **Locked `reads_now` (review round 2):** `scripts/check_integration_seam.py` requires a repo-path `reads_now` module (or `exempt_read`). `physical_body.reads_now` is a **Cortex-side** module in this repo (provisional: `orion/embodiment/physical_now.py`, invoked from Cortex before high-level physical goals). It is not the Pi control loop. The Pi must not wait on Temporal Self. If the Pi drops off mid-mission after Cortex opened a now-read, close that read through the interrupted/abandoned mission path (uncited/abandoned — same family as interrupted arcs); do not leave an open read that still expects cites from a box that is offline.
 
@@ -893,8 +910,9 @@ Must verify and document:
 - Whether Pi and drivetrain share a battery/rail.
 - Battery telemetry: fitted (parts/cost) or `not_fitted` + Juniper allowance.
 - Commit `docs/hardware/orion-body-wiring.md` with the measured rail/RC/E_STOP diagram.
+- **E_STOP bookkeeping (review round 3):** the interlock must cut **drive** and leave the Pi (+ outbox path) powered whenever the chassis allows, so an active Orion goal can still emit `embodied_body_event`, publish state, and settle the open act. If a design must also drop Pi power, Phase 0 must prove the outbox survives the cut (hold-up / flush-before-cut) **or** document that Athena marks unreachable and the act settles as censored/`not_graded` on recovery — not a silent orphan and not a graded 0. Record the chosen path in `docs/hardware/orion-body-wiring.md`.
 
-Exit: verified hardware inventory and approved electrical/safety design, including the Pi-independent RC path, Hub-independent E_STOP clear, committed wiring doc, and battery fit-or-allowance decision.
+Exit: verified hardware inventory and approved electrical/safety design, including the Pi-independent RC path, Hub-independent E_STOP clear, drive-vs-Pi cut semantics, committed wiring doc, and battery fit-or-allowance decision.
 
 ### Phase 1 — Thin contracts and Atlas hooks
 
@@ -1001,6 +1019,7 @@ At minimum, tests must cover:
 - RC takeover during Orion motion;
 - Hub lease expiry/disconnect (when HUB_MANUAL is enabled);
 - E_STOP at every control mode;
+- E_STOP during an active Orion goal still yields `embodied_body_event` plus a settled act (resolver close or censored/`not_graded` — never a silent orphan or false graded 0);
 - low/stale/unknown battery;
 - unavailable/stale sensor;
 - mode transition during an active goal;

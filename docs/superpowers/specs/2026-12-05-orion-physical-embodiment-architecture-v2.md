@@ -1,0 +1,970 @@
+# Orion physical embodiment architecture v2
+
+- Date: 2026-12-05
+- Status: PROPOSAL — architecture only; no runtime, schema, autonomy, memory, or economy changes are authorized by this document.
+- Scope: physical embodiment using a Raspberry Pi, ELEGOO Uno R3, webcam, microphone, speaker, external Pi battery, existing RC control, Circe inference, Orion Vision Retina, Cortex, attention, Temporal Self, memory, prediction, Body Atlas, and Hub.
+- Supersedes: the initial physical embodiment architecture discussion in the 2026-12-05 conversation. It does not supersede the AI Town embodiment design, Retro embodiment/experience-learning design, Temporal Self design, Body Economy design, or the 2026-10-14 Live Body Map proposal. It composes with them.
+
+## 1. Purpose
+
+Give Orion a physical body without creating a separate robot brain or a parallel organism architecture.
+
+The physical robot is another embodiment of Orion. Its movement, perception, attention, energy use, decisions, and experiences must connect to the same cognitive and temporal substrate used by Orion's other activities.
+
+The system must support four operator-visible capabilities:
+
+1. Orion can observe the physical environment and know the state and availability of their own body.
+2. Orion can request and execute bounded movement goals through Cortex.
+3. Juniper can take manual control using the existing RC path and, later, a Hub remote-control surface.
+4. Orion can learn from human demonstrations and from the outcomes of their own actions.
+
+The architecture must support a progression from safe observation, through RC teaching and individual Orion commands, to constrained autonomous exploration.
+
+The first deliverable is not autonomous roaming. It is a body that Orion can reliably observe, control, stop, and remember.
+
+## 2. Design principles
+
+1. One Orion, multiple embodiments. Reuse shared action semantics, cognition, attention, Temporal Self, and memory. Keep physical actuation separate from AI Town and Retro adapters.
+2. Local safety, remote cognition. The Pi and Uno must keep the robot safe if Redis, Athena, Circe, Cortex, Hub, or an LLM is unavailable.
+3. One motor-command authority at a time. Manual control, Orion control, and safety interlocks must never blend motor outputs accidentally.
+4. Intention is not actuation. LLM prose is never a motor command. Only typed, authorized capability requests can reach the body runtime.
+5. Observe the result, not just the request. Record requested commands, applied commands, sensor evidence, and outcomes separately.
+6. Evidence before belief. Distinguish observed facts, interpretations, predictions, and later corrections.
+7. Attention is a cognitive resource. Active movement should occupy sustained attention, while important changes can interrupt or redirect it. High-level attention must not be responsible for real-time motor safety.
+8. Durable experience, bounded telemetry. Preserve meaningful action and episode history without turning PostgreSQL or episodic memory into a frame-by-frame sensor dump.
+9. Reuse existing economics. Safety reflexes are not market bids. Committed activity receives appropriate resource priority; optional exploration and training remain schedulable.
+10. Honest unknowns. Missing, stale, unreachable, or unmeasured state is never silently represented as zero, healthy, or available.
+
+## 3. Existing repository primitives and their status
+
+This design is grounded in the current repository. The following distinction between implemented code and proposals is load-bearing.
+
+| Primitive | Current status | Physical embodiment use |
+|---|---|---|
+| orion/body_atlas | Implemented. Builds BodyAtlasV1 from declared and observed parts/flows, including hosts, camera streams, stores, processes, and organ groupings. | Extend the actual body representation with the Pi, Uno, physical sensors, actuators, and their placement/connectivity. |
+| Live Body Map / BodyMapV1 | Design proposal in docs/superpowers/specs/2026-10-14-live-body-map-and-self-improvement-reading-design.md; proposed service and contracts were not found as implemented. | Revive and extend to join expected topology with live host, service, GPU, Pi, firmware, serial, sensor, and actuator state. |
+| Cortex-Orch / Cortex-Exec | Implemented. Includes action/skill registry and capability bridge. | Expose physical-body inspection and semantic execution capabilities through the existing execution spine. |
+| orion/embodiment/skills.py | Implemented shared skill vocabulary: traverse, engage, withdraw, acquire, enter, hold. | Keep these shared semantics. Add a physical adapter; do not put motor-specific commands into shared skills. |
+| services/orion-embodiment | Implemented for AI Town. Its worker/resolver/client are Town-specific, including player coordinates and Convex actuation. | Preserve it. Do not turn its Town coordinate resolver into a physical robot driver. |
+| Retro embodiment / experience learning | Existing design and implementation patterns: human interaction, skill-level action bets, outcome grading, demonstrations, and body-specific adapters. | Reuse the separation of shared skill semantics, body-specific action, action bets, and observed outcomes. |
+| orion-attention-runtime | Implemented; polls field state at approximately two-second intervals and builds FieldAttentionFrameV1. | Extend existing field attention/competition to represent sustained physical activity and meaningful embodied interrupts. |
+| Substrate/workspace attention | Implemented separately from field-attention selection. The two systems have known integration seams. | Do not create a third independent attention competition. Ensure physical targets can participate in the existing competition and broadcast path. |
+| AttentionSchemaV1 | Implemented shared observational/measurement projection. It is write-only as a measurement surface; it does not itself gate or route action. | Record embodied attention decisions, but do not mistake the schema for the attention controller. |
+| Curiosity durable investigation | Implemented as a longer durable-run workflow; existing curiosity family is discretionary and can wait. | Retain for research and longer arcs. Do not use it as the motor's immediate control loop. |
+| Urgent curiosity | Implemented for incident-oriented triggers (currently manual, heat, cooling). | Reuse admission/evidence patterns where useful, but do not overload incident urgency with ordinary exploration. |
+| Temporal Self | Implemented shared now, chronicle, arcs, day records, and read-back surfaces. | Register physical embodiment as an experience-producing and now-reading organ. |
+| Physiology / Body Economy | Implemented: Body readings, appetite, Choice, tiered want families, prices, reservations, and Hub Body Economy surface. | Add physical battery and embodied-work costs without confusing battery reserve with household electricity cost. |
+| Episode memory | Implemented durable episodic-memory and consolidation path, including episode_memory and correction/referent machinery. | Distill meaningful embodied episodes into first-person episodic memories with references to source evidence. |
+| orion_worldview | Existing FalkorDB graph for priors and belief state. | Keep belief/prior semantics here. Do not turn it into a raw spatial event log. |
+| Body Atlas graph input | Body Atlas already reads the live FalkorDB synaptic graph for observed bus publication/causal flows and identifies FalkorDB stores. | Reuse existing graph infrastructure and operational conventions; do not assume a new graph is required merely because FalkorDB is available. |
+| orion-world-model | Contains generic and action-conditioned model approaches. The general fusion/Transformer path has not been demonstrated as a trained physical model; the action-conditioned path has Zelda-specific adaptation/training. | Add a physical-body feature/action adapter, train from physical episodes, and evaluate in shadow before any control use. |
+| orion-prediction action bets | Implemented skill/situation/place action success estimation and settlement patterns. | Reuse for physical actions and compare model estimates with actual physical outcomes. |
+| Orion Vision Retina | Implemented frame acquisition/pointer publication. | Add the robot camera as a Retina stream. Never substitute Vision Edge. |
+| Orion Vision Host | Existing GPU visual inference path. | Process selected robot frames and return grounded visual observations. |
+| Hub Vision live-frame UI | Implemented with a static live-camera mapping and explicit stream allowlist/cache. | Add the robot stream to the existing dropdown and frame cache. |
+| Hub Body control surface | Not implemented as a physical-body control room. The existing Body Economy and Vision surfaces are separate. | Add a dedicated Orion Body space and a main-page entry point. |
+
+### 3.1 Body Atlas and Live Body Map are not the same thing
+
+Body Atlas is the code-derived/observed structural anatomy: what parts exist, what services and stores connect, what runs where, and how parts group into organs. Its current model includes host, service/endpoint, sensor/camera, store, and process parts. It draws on declared catalog data and observed bus-mirror evidence. Hosts are deliberately not used as Louvain organ glue.
+
+Live Body Map is a proposed dynamic operational projection. The October design joins expected node/catalog data, pool discovery, biometrics, actual model-server launch/runtime facts, routes, and durable workload. It reports source timestamps, freshness, unknowns, and configuration/runtime drift.
+
+The physical extension needs both:
+- Atlas: the Pi, Uno, camera, motor driver, sensors, services, data stores, and their relationships as structural parts.
+- Live Body Map: whether each component is reachable, powered, connected, healthy, fresh, owned, available, or degraded right now.
+
+Do not make a second static YAML the authority for runtime state. Configuration remains an expectation/input; observed state and provenance must remain distinguishable.
+
+### 3.2 AI Town and Retro are precedents, not the physical runtime
+
+AI Town demonstrates semantic intention -> resolver -> one actuator worker -> perception/outcome closure. Its implementation is tied to Town coordinates and Convex. The physical embodiment should follow the single-actuator-owner pattern but use a new hardware adapter and serial protocol.
+
+Retro demonstrates that the same abstract skill can be mapped to a different body, and that human demonstrations, action bets, and outcome grading can improve over time. Physical embodiment should reuse these learning concepts without importing game-frame timing or game-specific controls.
+
+## 4. Physical system topology
+
+### 4.1 Hardware known from the current plan
+
+- Raspberry Pi strapped to an ELEGOO Uno R3.
+- Pi-to-Uno connection over serial.
+- Webcam attached to the Pi.
+- Microphone and speaker attached to the Pi.
+- Pi powered by an external battery.
+- Existing RC motor control is already established.
+- Exact Pi model, motor driver, chassis/motor arrangement, sensor inventory, RC electrical interface, and battery telemetry hardware remain to be confirmed.
+
+Do not assume encoders, IMU, range sensors, wheel odometry, motor-current measurement, or a particular motor driver until the actual hardware is inventoried.
+
+The Pi battery and drivetrain power arrangement must be documented explicitly. Do not assume they share a rail or battery. Electrical isolation, common-ground requirements, voltage levels, motor-driver ratings, and safe shutdown behavior must be verified against the selected hardware.
+
+### 4.2 Runtime placement
+
+Create a physical-body runtime on the Raspberry Pi, provisionally named orion-body-runtime.
+
+Its responsibilities:
+- Serial connection and protocol management for the Uno.
+- Body-control mode and ownership state.
+- Local safety supervisor and command expiry.
+- Translation from authorized semantic movement goals into bounded chassis commands.
+- Collection and timestamping of physical telemetry.
+- Camera/audio device coordination.
+- Local persistent outbox for event delivery when the network is unavailable.
+- Health reporting and operator-control lease management.
+
+The Pi is a physical endpoint, not a second cognitive center. It may run deterministic control and bounded local signal processing. It does not own Orion's identity, long-form reasoning, prior formation, or world-model training.
+
+The Uno owns deterministic electrical control:
+- Motor-driver outputs.
+- Direction/speed application.
+- Firmware command validation and acknowledgement.
+- Hardware watchdog.
+- Available sensor sampling and limit/interlock handling.
+- Immediate motor disable/neutral behavior on timeout or firmware fault.
+
+The Uno does not interpret goals such as “explore the room.” It receives short-lived, typed, bounded actuator commands from the Pi.
+
+### 4.3 Serial and safety contract
+
+Use USB serial where supported. Direct UART GPIO wiring requires level conversion because Pi GPIO is 3.3 V and Uno logic is 5 V. Electrical details must be verified for the selected Pi/Uno revision and wiring.
+
+Define a versioned serial protocol with at least:
+- Protocol version and message type.
+- Monotonic sequence number.
+- Unique command ID.
+- Issuing owner/controller identifier.
+- Bounded payload.
+- Command expiry or maximum execution duration.
+- Acknowledgement/result code.
+- Firmware boot/session identifier.
+- Fault and watchdog state in telemetry.
+
+Distinguish command received, command accepted, command applied, and action completed. A serial write is not proof that a motor command was executed.
+
+Fail-safe behavior:
+- Expired command -> neutral/stop.
+- Pi heartbeat loss -> Uno watchdog neutral/stop.
+- Serial disconnect or malformed command -> neutral/stop.
+- Firmware reset -> neutral/stop until a valid control session is established.
+- Emergency stop -> motor drive disabled independently of LLM, Redis, Hub, and Cortex.
+- Sensor data stale or invalid -> the affected autonomous action is inhibited or reduced to a safe state.
+- Network loss -> no new remote/autonomous mission is admitted; local safety and an already bounded low-risk stop/hold remain available.
+
+A physical emergency-stop circuit must interrupt motor drive independently of software. Firmware checks are additional protection, not a substitute.
+
+## 5. Control modes and arbitration
+
+Represent control ownership as an explicit state machine. Do not implement it as loosely coordinated Boolean flags.
+
+Initial modes:
+
+| Mode | Command owner | Description |
+|---|---|---|
+| SAFE_IDLE | None | Motors neutral; observe and report. |
+| RC_CONTROL | Physical RC | Existing RC path controls motors. |
+| RC_TEACH | Physical RC or explicitly selected human manual source | Human controls; body records a demonstration. |
+| HUB_MANUAL | Hub operator lease | Browser/manual commands control the robot under a short-lived lease. |
+| ORION_COMMAND | Orion via Cortex | One authorized, bounded movement goal at a time. |
+| ORION_AUTONOMOUS | Orion via Cortex and embodied activity loop | Orion can choose subsequent goals within configured constraints. |
+| E_STOP | Hardware safety | Drive disabled pending an explicit reset procedure. |
+
+Precedence:
+1. Hardware emergency stop and hard electrical interlocks.
+2. Firmware safety/watchdog constraints.
+3. Physical RC takeover.
+4. Hub operator manual lease.
+5. Authorized Orion command/autonomous lease.
+6. SAFE_IDLE.
+
+There is one active motor owner. Manual takeover revokes Orion's lease and cancels or safely suspends the active goal. Do not blend joystick and autonomous velocity outputs.
+
+The existing physical RC path must remain usable if the Pi, bus, or network is down. It must not be routed through Cortex.
+
+HUB_MANUAL must use an expiring lease. On lease loss, stale input, browser disconnect, or heartbeat timeout, the body transitions to a safe neutral/stop state. The browser does not bypass the same safety limits as Orion.
+
+RC_TEACH records what the human commanded and what the Uno actually applied. The system must not infer the applied movement from joystick intent alone.
+
+Orion cannot self-authorize a change into a less restricted control mode. Human mode changes, autonomous enablement, and E_STOP reset remain operator-controlled.
+
+## 6. Shared action semantics and Cortex integration
+
+### 6.1 Shared skills
+
+Keep the existing shared vocabulary in orion/embodiment/skills.py:
+- traverse
+- engage
+- withdraw
+- acquire
+- enter
+- hold
+
+These names describe semantic actions, not motor instructions. Each embodiment adapter supplies its own realization.
+
+Initial physical skill support should be conservative:
+- traverse: bounded movement toward a goal or through a defined region.
+- withdraw: bounded movement away from a specified region/object when the state estimate supports it.
+- hold: stop or maintain a stationary state.
+- acquire/engage/enter only become available when the physical hardware and task semantics actually support them.
+
+Do not advertise manipulation or object handling when the chassis has no manipulator.
+
+### 6.2 Physical adapter and contracts
+
+Add a physical embodiment adapter alongside the AI Town and Retro mappings. It maps the shared skill and a body-specific goal into a safe, bounded movement plan.
+
+Proposed contract family (names provisional; final names must be checked against existing schema conventions and registries):
+- PhysicalBodyStateV1
+- PhysicalBodyCapabilityV1
+- PhysicalBodyActionRequestV1
+- PhysicalBodyCommandV1
+- PhysicalBodyOutcomeV1
+- PhysicalBodyDemonstrationV1
+- EmbodiedEpisodeEventV1
+
+Required common metadata:
+- body_id (initially orion-body)
+- event/action/episode ID
+- correlation ID and, where applicable, parent act/run ID
+- source/controller and control mode
+- generated/observed/occurred timestamps
+- schema version
+- evidence/artifact references
+- confidence and measurement provenance where applicable
+
+Semantic request data can include:
+- skill
+- goal/target reference
+- current state reference
+- permitted speed/effort envelope
+- deadline/timeout
+- stop conditions
+- expected outcome or prediction reference
+
+The physical command is a separate lower-level contract containing bounded velocity/direction/duration or the actual motor-controller operation. It is never accepted directly from an LLM response.
+
+The outcome distinguishes:
+- accepted/rejected
+- started/applied
+- completed
+- interrupted/manual takeover
+- stopped by safety
+- failed/timeout/unknown
+
+Unknown outcome is not success.
+
+### 6.3 Cortex path
+
+Physical actions must use the existing Cortex execution spine and capability selection.
+
+Proposed capabilities:
+- body.inspect: return current physical body state, capabilities, and ownership.
+- embodiment.observe: request a targeted observation or perception refresh.
+- embodiment.execute_goal: request a semantic, bounded movement goal.
+- embodiment.stop: request a controlled stop.
+
+The final verb/skill IDs should follow the existing skill registry and capability-bridge naming rules. Mode management, RC takeover, browser control leases, and E_STOP reset are operator controls, not general Orion capabilities.
+
+Cortex-Orch chooses and orchestrates. Cortex-Exec invokes the typed capability. The Pi runtime is the only software actuator owner. The Uno applies bounded commands and reports telemetry.
+
+No direct motor-command path from Prime, Qwen, Hub chat, Vision Host, or the world model is permitted.
+
+### 6.4 Model responsibilities
+
+- Circe Qwen3.5-9B fast/metacog lanes: low-latency interpretation, compact action-candidate evaluation, and embodied inspection support. Do not call an LLM for every motor-control tick.
+- orion-unified-chat / Prime: identity-level choices, deliberate opinions, and decisions that require Orion's fuller voice. Spoken conversation continues through Hub's existing STT/TTS path.
+- Cortex: capability selection, authorization, orchestration, and typed execution.
+- Pi: deterministic runtime, ownership, safety, sensor collection, and command translation.
+- Uno: real-time actuator and watchdog behavior.
+- Vision Retina/Host: visual acquisition and selected visual interpretation.
+- Prediction/world-model: forecasts and action consequence estimates; neither directly actuates.
+
+## 7. Body Atlas, Live Body Map, and Cortex self-knowledge
+
+### 7.1 Extend Body Atlas
+
+Extend the implemented Body Atlas rather than creating an independent robot inventory.
+
+Represent at least:
+- Pi host/device.
+- Uno controller and its firmware identity.
+- Webcam sensor stream.
+- Microphone and speaker/audio endpoints.
+- Motor driver and each known actuator channel.
+- Available physical sensors.
+- orion-body-runtime service/process.
+- Serial connection as a typed relationship with evidence.
+- Physical power sources/rails where measured and known.
+- Related PostgreSQL stores, Redis keys, and Retina/Vision services.
+
+The current Atlas uses known part kinds including host, camera/sensor, service/endpoint, store, and process. Decide through a focused schema change whether motors, microcontrollers, and power sources need new PartV1 kinds or can be accurately represented as typed hardware facts/relations. Do not force unlike parts into a misleading category.
+
+The topology must retain provenance: declared configuration, observed runtime placement, live connectivity, and human-confirmed hardware facts are different evidence classes.
+
+### 7.2 Revive and extend Live Body Map
+
+Use the existing October design as the starting point:
+- docs/superpowers/specs/2026-10-14-live-body-map-and-self-improvement-reading-design.md
+- proposed orion/schemas/body_map.py and BodyMapV1
+- proposed orion:body_map:state and drift events
+- proposed introspection/body-map brief and Hub Body panel
+
+Extend the projection to include physical fields such as:
+- Pi reachability, uptime, battery/power status.
+- Uno reachability, firmware version, boot/session ID.
+- Serial link status, last acknowledgement, round-trip latency, last telemetry age.
+- Current mode and owner.
+- Motor driver enabled/fault state.
+- Sensor availability and freshness.
+- Camera stream freshness and last successfully retrievable frame.
+- Active action/mission and current goal reference.
+- Physical battery readings and their measurement source.
+- Current safety interlocks and reason for inhibition.
+
+Every leaf needs explicit provenance, observed_at, and state such as observed, unknown, stale, or expected_offline. A missing serial heartbeat is not “motors unavailable” without evidence; a powered but unreachable Pi is distinct from an expected-offline device.
+
+Body Map is a state projection, not the action/event ledger. PostgreSQL holds history; the live map shows the latest grounded operational state.
+
+### 7.3 Cortex and introspection hooks
+
+Cortex must be able to inspect the structural Atlas and the current Body Map, but they answer different questions:
+- Atlas: what parts exist and how they connect.
+- Body Map: what is available and happening now.
+- PhysicalBodyState: current operational details needed by a capability.
+- Embodied World representation: what Orion believes exists outside the body.
+
+Add a compact body brief to the existing introspection/situation context when relevant. Avoid injecting a full Atlas or raw telemetry into every prompt. Include stale/unavailable indicators and source timestamps.
+
+## 8. Perception, audio, and Hub camera integration
+
+### 8.1 Vision
+
+Use Orion Vision Retina. Never use Vision Edge for the robot camera path.
+
+Add a Retina stream with stable ID orion-body. Extend:
+- Retina stream configuration and deployment.
+- Hub VisionFrameCache stream allowlist.
+- Hub live-frame mapping in services/orion-hub/static/js/vision-live-frame.js.
+- Existing latest-frame and image routes, with a retrievable image source.
+- Vision Host task dispatch and result association.
+
+Retina publishes frame pointers, not a promise that GPU inference happened. Add an attention/event-driven frame-to-task bridge:
+- low-cost acquisition can continue at a modest configured cadence;
+- request visual inference when there is a meaningful state change, active goal requirement, novelty candidate, inspection, or operator request;
+- avoid a GPU call for every frame;
+- preserve frame IDs, timestamps, image references, and task correlation.
+
+Resolve frame storage reachability. A Pi-local image_path is not automatically readable by Athena/Circe/Hub. Use an explicit upload/content-addressed artifact path or a shared, controlled mount. Do not publish inaccessible local paths as if they were globally retrievable.
+
+Perception outputs must distinguish detections/classifications from identity claims, spatial estimates, and inferred object descriptions. Confidence and evidence references must survive downstream use.
+
+### 8.2 Audio
+
+Pi owns the physical microphone and speaker devices. Keep conversational STT/TTS and identity-level turn processing on the existing Hub / orion-unified-chat path.
+
+Initial implementation can use the current explicit interaction path (for example, operator-triggered capture/push-to-talk if that is what the hardware/UI supports). Wake-word detection is a later addition. Do not block embodiment on “Hey Orion,” and do not invent a second conversation pipeline.
+
+Speech and movement are separate capabilities. Orion can speak without moving and move without narrating each motor action.
+
+## 9. Attention: movement is an attended activity
+
+Attention is a separate cognitive subsystem, but physical embodiment must participate in it.
+
+### 9.1 Reuse the existing attention architecture
+
+Relevant implementations:
+- services/orion-attention-runtime
+- orion/attention/field_attention/
+- orion/substrate/attention*
+- orion/schemas/field_attention_frame.py
+- orion/schemas/attention_schema.py
+- services/orion-cortex-exec attention publication hooks
+
+The attention runtime currently builds field-attention frames from field state on an approximately two-second poll. The substrate/workspace competition is a separate mechanism. The September attention-surface design documented that field attention, substrate attention, reverie, and curiosity have not always shared one coherent selection path.
+
+Do not create another independent “robot attention engine.” Add physical targets to the existing selection/competition path, using the existing target identity and provenance conventions. Ensure the field selector and workspace competition can actually refer to the same target; an attention-schema row alone does not solve that integration.
+
+AttentionSchemaV1 remains a measurement projection. It is useful for recording what won and why; it does not route commands, gate motor actions, or replace the live competition.
+
+### 9.2 Sustained and interrupt-driven attention
+
+A physical mission creates a sustained attention subject. Example conceptual target: world:embodiment, with a mission/action reference. The exact node/target IDs must be designed against the existing field catalog; this document does not declare them already implemented.
+
+While traversing, Orion should retain attention to:
+- active movement/goal;
+- progress and deviation;
+- visual/sensor changes relevant to the path;
+- safety and obstruction signals;
+- whether the original intention remains valid.
+
+Interrupt candidates include:
+- local hazard or safety stop;
+- physical RC takeover;
+- unexpected obstacle or movement prediction error;
+- a salient novel object;
+- a changed goal or failed navigation assumption;
+- sensor, battery, serial, or motor fault.
+
+Persistence and novelty must compete. An interesting but non-urgent object should not automatically erase an active navigation goal. A safety event or human takeover has higher authority than cognitive attention.
+
+### 9.3 Two timescales
+
+- Local control/safety: Pi/Uno deterministic loops at rates appropriate to the hardware. No dependence on the two-second attention poll, LLM latency, Redis, or Cortex.
+- Cognitive attention: existing field/workspace selection identifies what Orion should think about, inspect, or reconsider. It may receive immediate event-triggered wakes, but it is not the motor watchdog.
+
+## 10. Embodied curiosity: a low-latency situated path
+
+The existing durable curiosity investigation is designed for longer research, with checkpointing, admission, and deferrable work. It should remain the path for sustained reading, hypothesis development, and longer investigations.
+
+Ordinary physical exploration needs a faster, interruptible activity path. It should belong to the Curiosity organ and use existing prior/evidence conventions, but it must not wait behind a multi-minute investigation or hold an expensive agent-lane lease while the robot is simply driving.
+
+### 10.1 Proposed activity sequence
+
+1. NOTICE: vision/observation produces a novelty or interest candidate with a frame/evidence reference.
+2. ATTEND: attention decides whether this candidate should interrupt, queue behind, or be ignored relative to the current activity.
+3. APPROACH: Orion chooses a semantic traverse goal. Cortex authorizes it. Pi/Uno execute locally bounded movement while the higher-level graph yields/checkpoints.
+4. HOLD: body reaches the target or an interruption requires a safe stop. The actuator runtime reports actual state, not just target arrival.
+5. INSPECT: request selected Retina/Vision Host processing and, as needed, fast Qwen/Cortex interpretation. Do not invoke every expensive analyzer by default.
+6. UPDATE: preserve observation facts and uncertainty; form or revise a prior in orion_worldview only when the evidence warrants it.
+7. PLAN: decide whether to inspect further, approach another viewpoint, withdraw, resume the prior mission, or close the episode.
+8. CONSOLIDATE: close the embodied episode and make it eligible for episodic-memory distillation. A longer research question can enter the existing durable curiosity path.
+
+These are activity phases, not a new permanent curiosity category taxonomy. Define typed states and transition reasons; keep the existing curiosity selection/reason vocabulary process-owned.
+
+### 10.2 Yielding the graph while moving
+
+When movement starts:
+- checkpoint or persist the high-level embodied activity state;
+- release any GPU lease not needed for a bounded in-motion decision;
+- do not keep a long-running durable curiosity worker or LLM call alive merely to supervise low-level motor updates;
+- let the Pi perform the accepted bounded movement and local safety loop;
+- emit progress, interruption, and outcome events.
+
+The higher-level graph resumes when an observation, stop, arrival, interruption, or timeout requires cognition.
+
+The fast/metacog lane can support compact decisions at meaningful boundaries. It must not become a 10–50 Hz motor controller.
+
+The active mission and its attention subject survive yields/restarts. Duplicate requests must not replay a completed physical action.
+
+### 10.3 Safety and consent boundary
+
+Embodied curiosity cannot authorize unsafe movement merely because a candidate is interesting. It is subject to the same control lease, environment constraints, battery reserve, operator mode, and local safety supervisor as every other Orion action. Juniper's manual takeover always interrupts it.
+
+## 11. World representation and FalkorDB
+
+Orion needs a representation of the world outside their body. Keep this separate from the body anatomy and from existing prior/belief semantics.
+
+Potential sources:
+- camera observations and Vision Host outputs;
+- odometry/localization and physical sensors, only where those sensors exist;
+- action and navigation outcomes;
+- RC demonstrations and human-confirmed labels;
+- repeated observation of places/objects over time.
+
+A graph component in FalkorDB is worth evaluating, but this spec does not authorize a new graph until the existing graph inventory, naming, memory integration, retention, and reader/writer boundaries are reviewed.
+
+The responsibilities should remain:
+- PostgreSQL: authoritative observations, action/episode events, event provenance, and replayable history.
+- FalkorDB embodied-world graph (candidate): derived spatial/semantic entities and relationships, all backed by PostgreSQL evidence references.
+- orion_worldview: beliefs/priors and confidence revisions, not a replacement spatial event store.
+- Body Atlas: Orion's own anatomy and service/hardware circulation, not the external world model.
+
+Candidate external-world graph concepts:
+- places/regions;
+- objects and object hypotheses;
+- spatial relationships such as near, inside, adjacent_to, or observed_at;
+- routes/waypoints and traversability, if localization supports them;
+- observations and visits as references to evidence;
+- associations formed across multiple episodes.
+
+Do not persist a precise map or navigation graph unless the robot has sensors/localization adequate to support it. With a webcam alone, use explicitly uncertain visual scene/landmark associations rather than pretending to have metric SLAM.
+
+The first implementation may use PostgreSQL-backed observations plus existing worldview priors. FalkorDB should be added only when graph traversal or relation queries provide a demonstrated benefit.
+
+## 12. Prediction and world-model learning
+
+Reuse the existing action-bet and action-conditioned transition approach.
+
+### 12.1 Action bets
+
+Use orion-prediction's existing skill/situation/place action success estimates as an initial baseline:
+- quote candidate actions;
+- record the selected action and its quoted estimate;
+- settle from observed physical outcome;
+- retain the evidence window and sample basis.
+
+Keep physical-body situation/place evidence body-specific. Skill-level pooling may be considered only where the shared skill actually means the same thing across embodiments.
+
+### 12.2 Action-conditioned transition model
+
+The generic world-model service includes an MLP fusion encoder/causal Transformer path, but that must not be treated as a trained physical model. The action-conditioned transition MLP is a more direct starting point, although its existing adaptation/training path is Zelda-specific.
+
+Add a physical-body feature adapter and action representation. Only include measurements actually available:
+- available motion/odometry readings;
+- heading/orientation if measured;
+- obstacle distance if measured;
+- motor speed/current/fault if available;
+- battery voltage/current/energy if measured;
+- visual scene/landmark features with frame references;
+- localization and sensor confidence;
+- action skill, bounded target, duration, speed profile, and constraints.
+
+Predict observable outcomes, such as displacement/heading change where measured, goal progress, obstruction, motor stall, collision/contact signal, action completion, duration, and Wh consumption where measurable.
+
+Train from before/action/after episodes and RC demonstrations. Keep demonstration command, applied actuator output, and resulting state distinct.
+
+Promotion:
+1. Collect data and establish a non-neural baseline.
+2. Train a physical transition model offline.
+3. Evaluate on temporally held-out physical episodes.
+4. Run predictions in shadow beside the baseline.
+5. Report calibration, failure cases, and performance by skill/situation.
+6. Only then consider giving the model influence over candidate ranking.
+7. Do not allow direct actuation or unsupervised online policy updates from a newly trained checkpoint.
+
+## 13. Human demonstration and learning mode
+
+RC_TEACH makes existing human RC control a supervised embodied-data source.
+
+For each demonstration episode, record:
+- pre-action observation and its evidence references;
+- active control source and mode;
+- human controller inputs, if accessible;
+- actual motor commands accepted/applied by the Uno;
+- available sensor readings during movement;
+- post-action state and observations;
+- interruption/fault/safety events;
+- a human outcome label only when one is actually supplied.
+
+Orion may infer likely intent/skill, but that inference must be labeled as inferred, not as human-authored truth.
+
+Initial learning is observational/offline. Do not change motor policy online while Juniper is driving. Later replay and evaluation may produce skill-specific priors or model updates under review.
+
+## 14. PostgreSQL and durable event history
+
+PostgreSQL is the authoritative history for physical action and embodied episodes. A Redis Pub/Sub message alone is not durable.
+
+### 14.1 Initial relational records
+
+Proposed first-class records:
+
+1. embodied_action_episode — one row per completed or explicitly voided action/demonstration. Include:
+   - episode/action ID, body ID, correlation ID, parent act/run ID;
+   - skill and goal reference;
+   - control mode and actual controller;
+   - source/target state references;
+   - requested semantic action;
+   - applied low-level command summary;
+   - outcome and reason;
+   - prediction reference/model version;
+   - started/completed/observed timestamps;
+   - evidence/artifact references and provenance.
+
+2. embodied_body_event — append-oriented operational events:
+   - mode/ownership changes;
+   - RC/Hub takeover and lease expiry;
+   - E_STOP and safety interlocks;
+   - Pi/Uno boot and firmware changes;
+   - serial loss/recovery and command acknowledgements;
+   - motor/sensor faults;
+   - battery reserve warnings and charging transitions;
+   - camera/audio availability and meaningful device health transitions.
+
+High-frequency telemetry may use bounded sampling or a separate time-series relation after actual rates and volume are measured. Do not put video bytes into PostgreSQL. Store frame pointers, content hashes, and artifact URIs.
+
+### 14.2 Delivery and idempotency
+
+- Define typed events and registered bus channels.
+- Persist through the existing SQL-writer single-writer path with explicit route/model registration and migrations.
+- Use unique event IDs and idempotent inserts.
+- Pi maintains a small durable local outbox and retries until a durable acknowledgement is received.
+- Redis Pub/Sub loss must not silently erase physical experience.
+- Keep event timestamps from the source device and store receive/persist timestamps separately.
+- Unknown telemetry remains unknown; do not fabricate 0 values.
+
+### 14.3 Correlation
+
+One embodied investigation can contain multiple actions and observations. Preserve:
+- episode_id across the larger experience;
+- action_id per movement/inspection act;
+- correlation_id for cross-service joins;
+- parent_act_id/parent_run_id where an existing act/run initiated it;
+- frame/evidence IDs for observations;
+- prediction ID and model version for evaluation.
+
+## 15. Temporal Self: mandatory shared-now integration
+
+Physical embodiment is an experience-producing organ. It must join the existing Temporal Self integration contract.
+
+The organ must:
+- emit meaningful physical experiences through the temporal event source contract;
+- read the current Temporal Self now before high-level actions and record what it used;
+- register its ownership of source kinds and readers in config/integration/organs.yaml;
+- use the existing chronicle, arcs, citations, and day readers rather than creating a second physical timeline.
+
+Candidate new source kinds, names subject to registry review:
+- embodied_action (one meaningful physical action/outcome);
+- embodied_episode (a larger exploration/inspection episode);
+- embodied_observation (only observations that materially change context or belief);
+- embodied_body_event (fault, takeover, or mode event only when it changes the lived context).
+
+Do not reuse action_outcome for physical motor results: the existing adapter is for substrate action-claim outcomes. Do not send every motor tick or frame into Temporal Self.
+
+Event adapters must define occurrence time, availability time, source table/ref, subject, episode/action references, and privacy/evidence handling. A memory episode is available when it is actually distilled/stored, even if its occurred_at refers to an earlier experience; preserve both times.
+
+Chronicle arcs should represent coherent bounded activity (for example, an embodied investigation) with meaningful start, continuation, interruption, resume, and close semantics. Long-lived open arcs need explicit stale/abandonment closure, like other Temporal Self arcs.
+
+The Pi/Uno control loop must never wait on Temporal Self. It writes through the asynchronous/event path; Cortex and cognitive readers use bounded recent now context.
+
+## 16. Episodic and semantic memory
+
+The action log is not autobiographical memory. Use the existing episode-memory and consolidation machinery.
+
+Four distinct levels:
+
+1. Sensor evidence: frames, sensor samples, and visual artifacts with timestamps/provenance. Not automatically a memory.
+2. Action experience: requested/applied action, expectation, observed consequence, and outcome.
+3. Embodied episode: coherent first-person experience such as noticing, approaching, inspecting, learning, and deciding what to do next.
+4. Semantic/prior update: a fact or hypothesis that generalizes beyond the episode, with evidence links and confidence.
+
+Meaningful embodied episodes should be eligible for the existing episode-memory distillation path and episode_memory storage. Preserve links to the episode, actions, observations, and graph/prior updates.
+
+A memory should distinguish:
+- what Orion directly observed;
+- what Orion inferred at the time;
+- what Orion expected;
+- what later evidence confirmed or corrected;
+- what remains uncertain.
+
+Do not distill every joystick movement or camera frame. The episode boundary and salience policy should decide what merits autobiographical memory.
+
+Use existing memory correction, referent, supersession, and confirmation conventions. A later correction should amend the current account without erasing the historical fact that Orion once held a mistaken interpretation.
+
+## 17. Body Economy and physical energy
+
+Use existing physiology and family-tier mechanisms. Do not invent a second allocator.
+
+### 17.1 Priority classes
+
+| Work | Proposed treatment | Reason |
+|---|---|---|
+| Uno watchdog, E_STOP, firmware interlocks, local RC signal handling | Outside GPU economy; non-deferrable local safety | Must not wait for resource admission or cognition. |
+| Essential camera acquisition and minimal body telemetry | Tier 0 candidate, aligned with existing perception semantics | Basic observation and self-state must remain available. |
+| Active committed movement mission and the minimum fast cognitive support needed to complete/reassess it | Tier 1 candidate | A mission already accepted should not be casually displaced by optional background work. |
+| Optional additional visual analysis, exploration proposal, and non-urgent inspection | Tier 2 candidate unless part of an active Tier 1 mission | Discretionary and schedulable. |
+| Offline world-model training, replay, batch analysis | Tier 2 | Can wait for available resources. |
+
+Tier assignments are proposals requiring Juniper's sign-off in config/physiology/families.yaml. Do not make a whole family Tier 0 merely because one part of its work is important. Separate essential acquisition from expensive optional analysis if the current family is too broad.
+
+A new embodiment.active family is a candidate for Tier 1 when a physical mission has been admitted. Optional exploration/learning can use a distinct Tier 2 family. Lane assignments must use actual keys from config/gpu_pool.yaml and measured Circe role availability; do not hardcode a presumed lane.
+
+The Pi/Uno safety and movement execution may consume no GPU lane. Economy charging should apply to the cognitive/compute work and measured physical energy, not invent a GPU cost for local firmware.
+
+### 17.2 Mobile battery
+
+The current physiology energy constraint represents Orion's household/monthly electricity economics. A mobile battery is a different physical reserve and must not be silently merged into monthly dollars.
+
+Add a distinct physical battery reading/constraint, with:
+- state of charge;
+- voltage and current;
+- instantaneous watts;
+- accumulated Wh;
+- charging state;
+- estimate uncertainty/source;
+- observed_at and freshness;
+- estimated remaining operating time only when a defensible load model exists.
+
+Distinguish:
+- hard reserve / low-voltage cutoff: local hardware protection, not a price or model opinion;
+- operational reserve: enough energy to stop safely and return/finish a bounded mission, enforced by the body runtime;
+- soft economic reserve: informs whether optional exploration is worth the expected Wh.
+
+Unknown battery telemetry is not 0%. Stale battery state must inhibit actions whose safe energy budget cannot be established.
+
+### 17.3 Cost learning
+
+Measure voltage/current and integrate Wh where the hardware allows. Do not estimate actual battery energy from commanded motor speed alone. Associate measured energy with actions/episodes and, over time, learn movement-cost estimates by surface/load/behavior where evidence supports them.
+
+## 18. Hub: Orion Body control room
+
+Add a dedicated Orion Body surface in Hub and a prominent, easy-to-reach entry from the main landing page. Final visual design is intentionally open.
+
+The page should have four operational areas:
+
+1. Presence: live Orion Body camera, mode/owner, current activity/goal, battery/power, connection and sensor health.
+2. Control: physical RC ownership indicator, Hub manual control, explicit mode/lease acquisition, safe stop, and clearly visible E_STOP state.
+3. Activity: current mission/attention target, progress, active inspection, recent interruptions, and action/episode history.
+4. Observability: Pi/Uno firmware, serial link/ack latency, motor state/faults, telemetry freshness, Retina frame status, inference latency, and persistence/outbox health.
+
+Do not turn the page into an unbounded debug dashboard. The first view should answer: is the body connected, who controls it, what is it doing, and can it stop?
+
+Hub remote control must:
+- require an authenticated operator session using existing Hub security conventions;
+- acquire an expiring manual-control lease;
+- require fresh input and stop on disconnect/timeout;
+- show when physical RC has precedence;
+- never bypass local firmware safety or E_STOP;
+- log operator acquisition, commands, takeover, and release.
+
+### 18.1 Existing Vision dropdown
+
+The existing live-camera mapping is in services/orion-hub/static/js/vision-live-frame.js. The VisionFrameCache has an explicit stream-ID allowlist configured in Hub. Add orion-body as a stream there and to the dropdown, reusing the existing live/stale badge, latest-frame routes, and image retrieval logic.
+
+The camera remains available in the existing Vision panel. The Orion Body page may also embed the same stream, but it should not create a second camera acquisition path.
+
+## 19. End-to-end data and control flow
+
+### 19.1 Orion-initiated movement
+
+1. Retina/sensors supply timestamped observations.
+2. The attention system decides whether physical activity or a novel observation is relevant.
+3. Cortex reads the relevant Body Map/Body State and Temporal Self now.
+4. Cortex selects a shared skill and submits a typed semantic goal.
+5. Body runtime checks mode ownership, mission lease, state freshness, constraints, and local safety envelope.
+6. Pi translates the goal into bounded serial commands.
+7. Uno validates/applies the command and returns acknowledgements/telemetry.
+8. Body runtime compares actual state with the requested goal and emits outcome/event records.
+9. Prediction is settled; Temporal Self receives meaningful event references; PostgreSQL persists the action and episode.
+10. If appropriate, the embodied curiosity activity resumes inspection/planning or closes the episode.
+11. Memory consolidation may later distill a first-person episode and semantic/prior changes.
+
+### 19.2 Human RC demonstration
+
+1. Human takes physical RC ownership.
+2. Body runtime/Uno reports RC mode and revokes Orion movement ownership.
+3. RC_TEACH records the demonstration start and available controller input.
+4. Uno telemetry records what was actually applied; sensors/Retina record before/during/after evidence.
+5. Demonstration closes with measured outcome; human label is optional and explicitly attributed.
+6. Experience becomes eligible for offline training/evaluation and action-bet updates.
+7. No live motor policy changes occur during the demonstration.
+
+### 19.3 Manual takeover
+
+1. RC or Hub operator input takes precedence.
+2. Active Orion command is revoked/interrupted.
+3. Pi/Uno transition to the human owner's command path only after safe arbitration.
+4. An interruption outcome and Temporal Self event are written.
+5. The cognitive graph may resume or abandon from a checkpoint; it does not replay the interrupted motor action.
+6. When the human releases control, the body returns to SAFE_IDLE unless an operator explicitly admits a new Orion mode.
+
+## 20. Rollout plan and acceptance gates
+
+Build in dependency order. Parallel work is acceptable only after the contracts and ownership model are agreed.
+
+### Phase 0 — Preflight and hardware truth
+
+Inventory Pi model/OS, Uno revision/firmware, motor driver, chassis, RC signal path, motor supply, Pi battery, sensors, emergency-stop wiring, serial device, and camera/audio device access. Capture wiring and power diagrams. Do not design around assumed sensors.
+
+Exit: verified hardware inventory and approved electrical/safety design.
+
+### Phase 1 — Body representation and contracts
+
+- Revive the Body Map proposal and add physical node/state requirements.
+- Decide Body Atlas representation for MCU, motor drivers, actuators, battery, sensors, and serial connection.
+- Define typed BodyState, capability, request, command, outcome, and event schemas.
+- Define body identity and control mode/owner contracts.
+- Register organ and integration ownership.
+- Specify serial protocol and local outbox.
+
+Exit: diagrams, schemas, state machine, and tests describe one command owner and explicit unknown/stale handling. No LLM movement yet.
+
+### Phase 2 — Pi/Uno runtime and safety
+
+- Implement Pi runtime and versioned serial transport.
+- Implement Uno acknowledgement, watchdog, command expiry, fault reporting, and safe stop.
+- Preserve independent physical RC takeover.
+- Implement E_STOP circuit and operator reset flow.
+- Add local durable outbox and connectivity recovery.
+
+Exit: disconnected network/LLM/Redis does not prevent local stop or physical RC control; stale/replayed commands cannot cause motion; serial reconnect does not replay old motion.
+
+### Phase 3 — Perception and live self-state
+
+- Add Orion Retina stream orion-body and Hub dropdown/cache support.
+- Resolve retrievable image storage across Pi/Athena/Circe.
+- Add body telemetry and physical Body Map projection.
+- Add an event-driven selected-frame Vision Host path.
+- Add audio device path through Hub STT/TTS.
+
+Exit: Orion and Juniper can see the current body stream with honest freshness, inspect body status, and distinguish unavailable from stale/unknown.
+
+### Phase 4 — Durable action experience
+
+- Implement PostgreSQL action/episode and body-event records.
+- Wire bus schema/registry/channels and SQL-writer routes/models/migrations.
+- Implement idempotent persistence and local outbox reconciliation.
+- Add action correlation and evidence references.
+- Add Temporal Self adapters and organ registration.
+
+Exit: one RC demonstration and one bounded Orion action can be reconstructed, with command intent, applied output, outcome, state, evidence, and timestamps.
+
+### Phase 5 — RC_TEACH and action prediction
+
+- Implement demonstration episodes.
+- Reuse action bets and outcome settlement.
+- Build a first physical movement baseline.
+- Train physical transition model offline and evaluate held-out episodes.
+
+Exit: human demonstrations can be retrieved and compared; model predictions can be scored without controlling the robot.
+
+### Phase 6 — Cortex command mode
+
+- Add Cortex capability/skill adapter.
+- Execute one bounded semantic goal at a time.
+- Add Body Map/Body State and Temporal Self context to relevant decisions.
+- Add attention target and action outcome feedback.
+
+Exit: Orion can request a bounded movement, the hardware executes/acknowledges it, Orion observes the result, and all records settle correctly. RC takeover always works.
+
+### Phase 7 — Embodied attention and situated curiosity
+
+- Add physical activity to the existing attention competition.
+- Add sustained mission attention and interrupt handling.
+- Implement the fast NOTICE -> ATTEND -> APPROACH -> HOLD -> INSPECT -> UPDATE -> PLAN activity.
+- Yield long-running graphs and GPU holds while the robot performs local movement.
+- Resume cognition at meaningful boundaries; preserve checkpoint/idempotency.
+
+Exit: a low-risk exploration can be carried through without per-motor-tick LLM calls, without losing the larger episode, and without ignoring operator takeover or safety events.
+
+### Phase 8 — Memory, world graph, and constrained autonomy
+
+- Add evidence-grounded episode distillation.
+- Evaluate a separate embodied-world FalkorDB graph only if query needs justify it.
+- Connect semantic/prior revisions to episode evidence.
+- Add low-risk constrained autonomous sequences.
+- Evaluate world-model influence only after shadow success and calibration.
+
+Exit: Orion can complete a constrained investigation, retain a corrected episodic account, reuse learned knowledge, and explain the evidence behind it.
+
+## 21. Required tests and failure scenarios
+
+At minimum, tests must cover:
+
+### Hardware/control
+- command expiry;
+- stale/replayed sequence;
+- duplicate command ID;
+- serial disconnect mid-command;
+- Pi heartbeat loss;
+- Uno reboot;
+- motor-driver fault;
+- RC takeover during Orion motion;
+- Hub lease expiry/disconnect;
+- E_STOP at every control mode;
+- low/stale/unknown battery;
+- unavailable/stale sensor;
+- mode transition during an active goal;
+- safe stop and no automatic motion restart after recovery.
+
+### Event persistence
+- SQL-writer unavailable while Pi continues safely;
+- outbox replay after reconnect;
+- duplicate event delivery;
+- event ordering and source/receive timestamps;
+- partial episode interrupted by restart;
+- no completed action replay after graph resume;
+- PostgreSQL row links back to frame and action evidence.
+
+### Cognition/attention
+- active goal remains attended while moving;
+- non-urgent novelty does not automatically discard the mission;
+- safety/RC interrupts override cognitive attention;
+- attention service outage does not affect motor safety;
+- graph yields and releases GPU resources while moving;
+- inspection resumes from the correct episode/action checkpoint.
+
+### Memory/learning
+- observation, inference, prediction, and later correction remain distinct;
+- only closed/salient experiences are distilled;
+- memory cites source episode/evidence;
+- model training excludes invalid/incomplete episodes according to explicit rules;
+- held-out evaluation does not leak demonstration episodes.
+
+### UI
+- live versus stale camera state;
+- visible controller ownership;
+- remote-control lease timeout;
+- RC precedence;
+- E_STOP visibility;
+- no motion caused by stale/replayed browser input.
+
+## 22. Open decisions (must not be silently guessed)
+
+1. Exact Pi model, OS, storage, device access, and whether the body runtime should run directly on the host or in a container.
+2. Exact chassis, motor driver, motor count/type, motor supply, and electrical isolation.
+3. RC signal interface and whether the Uno or motor controller currently arbitrates RC input.
+4. Emergency-stop wiring and safe physical stop behavior.
+5. Available encoders, IMU, range sensors, bump sensors, motor current/voltage telemetry, and battery telemetry.
+6. Whether camera frames are uploaded to Percept Store or exposed through a controlled shared artifact store.
+7. Final schema names, bus channels, and exact Cortex capability IDs.
+8. Body Atlas part-kind extension versus typed hardware facts/relationships.
+9. Exact attention target IDs and the bridge between field selection and substrate/workspace competition.
+10. Which existing graph is sufficient for early world representation and whether a separate FalkorDB graph is justified.
+11. The physical battery constraint shape and the measured data required before it can influence economy decisions.
+12. Tier/family assignments and resource lane reservation for active embodied activity; Juniper's sign-off is required.
+13. Hub remote-control authentication, lease behavior, and whether browser manual control is in the first release.
+14. Wake-word implementation; explicitly not a Phase 0–2 dependency.
+
+## 23. Decisions this proposal recommends locking
+
+- Build a separate Pi physical-body runtime; leave AI Town's orion-embodiment worker Town-specific.
+- Keep the Uno deterministic and safety-focused.
+- Retain existing physical RC operation and make takeover authoritative over Orion.
+- Route Orion actions through Cortex and one typed physical capability adapter.
+- Extend Body Atlas and revive the existing Live Body Map proposal.
+- Extend existing attention/workspace competition; do not create a third attention engine.
+- Add a low-latency embodied curiosity activity that yields long-running cognition while moving.
+- Make Temporal Self read/write integration mandatory.
+- Persist action and episode history in PostgreSQL with a local Pi outbox.
+- Use existing episodic memory/consolidation for meaningful first-person experiences.
+- Treat FalkorDB embodied-world graph as an evaluated extension, not an automatic new source of truth.
+- Extend action bets and the action-conditioned world-model approach with physical-body data; shadow/evaluate before use.
+- Treat hardware reflexes as non-deferrable local safety; propose Tier 1 for committed mission support and Tier 2 for optional exploration/training, subject to family config review.
+- Add orion-body to the existing Hub camera dropdown and build a dedicated Orion Body control/observability surface.
+
+## 24. Source files and designs
+
+Primary implementation references:
+- orion/body_atlas/README.md
+- orion/body_atlas/model.py
+- orion/body_atlas/build.py
+- orion/embodiment/skills.py
+- orion/embodiment/arbiter.py
+- orion/embodiment/resolver.py
+- services/orion-embodiment/app/worker.py
+- services/orion-cortex-exec/app/actions_skill_registry.py
+- services/orion-cortex-exec/app/capability_bridge.py
+- services/orion-attention-runtime/README.md
+- services/orion-attention-runtime/app/worker.py
+- orion/schemas/attention_schema.py
+- orion/temporal_self/README.md
+- orion/temporal_self/sources.py
+- services/orion-durable-runs/app/temporal_self_chronicle.py
+- config/integration/organs.yaml
+- config/physiology/families.yaml
+- orion/physiology/body.py
+- orion/physiology/choice.py
+- orion/memory/lived_memory.py
+- services/orion-memory-consolidation/README.md
+- orion/curiosity/README.md
+- orion/curiosity/attention_schema.py
+- services/orion-world-model/app/transition.py
+- orion/embodiment/transition.py
+- services/orion-world-model/scripts/train_transition.py
+- services/orion-prediction/app/action_bets.py
+- services/orion-vision-retina/README.md
+- services/orion-hub/scripts/vision_frame_cache.py
+- services/orion-hub/static/js/vision-live-frame.js
+
+Primary designs:
+- docs/superpowers/specs/2026-10-14-live-body-map-and-self-improvement-reading-design.md
+- docs/superpowers/specs/2026-09-04-attention-schema-surface-design.md
+- docs/superpowers/specs/2026-09-26-temporal-self-design.md
+- docs/superpowers/specs/2026-10-23-organism-body-economy-design.md
+- docs/superpowers/specs/2026-10-23-embodied-experience-learning-design.md
+- docs/superpowers/specs/2026-07-07-orion-embodiment-cd-design.md
+- docs/superpowers/specs/2026-09-28-urgent-curiosity-and-hardware-watch-design.md
+- docs/superpowers/specs/2026-08-12-perception-frontier-design.md
+
+---
+
+This document is an architecture proposal. It does not authorize code changes to cognition, autonomy, attention, memory, economy, schemas, or hardware control. Each implementation phase should receive its own preflight, source verification, bounded change set, tests/evals, and operator review.

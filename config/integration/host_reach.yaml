@@ -19,131 +19,143 @@
 # A NEW entry (since the merge base) must be decided. A fixed service makes its entry stale, and the
 # gate fails until the entry is deleted: the list only shrinks.
 # unreviewed_ceiling.count is how many entries may stay unreviewed. It only goes down.
+# hand_started:<container> keys are for host containers outside Orion compose (D3 census).
 
 unreviewed_ceiling:
-  count: 64
-  why: "Lowered by A1 (PR #4411): deleted the governor's three now-stale unreviewed entries (socket, writable ~/.fcc, claude_with_socket). Deciding an entry, or deleting one after a fix, lowers it."
-
-superuser_dsn_ceiling:
-  # git ls-files '*.env_example' | xargs grep -l 'postgresql://postgres:'  -> 24 on 2026-12-03
-  # (23 under services/*/ plus the root .env_example). D1 (per-service Postgres roles) lowers it.
-  count: 24
-  why: "Seeded at today's count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser."
-  ref: "#4360"
-  decided_by: Juniper
-  decided_on: "2026-12-03"
-
-# Governor lost its socket in A1, so its claude_with_socket entry is gone (turns still spawn
-# claude in the governor, but not next to a runtime socket).
+  count: 23
+  why: 'Lowered by host-reach clear-queue after D3: cut vision/hub writable code binds (:ro), decided intentional keepers on the live census. Ceiling equals remaining unreviewed (23).'
+superuser_dsn_ceiling: {count: 24, why: 'Seeded at today''s count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser.', ref: '#4360', decided_by: Juniper, decided_on: '2026-12-03'}
 claude_with_socket:
-  # Agent-claude mode and fcc_claude_bridge.py are gone in A1, but the Hub still imports
-  # orion/harness/fcc_motor.py (which starts claude) while holding the socket. Keep this
-  # exception until that import path is severed; then delete the entry.
-  services/orion-hub/docker-compose.yml:hub-app: {status: decided, why: "Hub holds the socket for operator features and still imports harness code that starts claude (fcc_motor). Agent-claude mode itself is removed in A1; this entry stays until the import path is gone.", ref: "#4411", decided_by: Juniper, decided_on: "2026-12-04"}
-
+  services/orion-hub/docker-compose.yml:hub-app: {status: decided, why: Hub holds the socket for operator features and still imports harness code that starts claude (fcc_motor). Agent-claude mode itself
+      is removed in A1; this entry stays until the import path is gone., ref: '#4411', decided_by: Juniper, decided_on: '2026-12-04'}
 services:
   services/orion-analytics/docker-compose.yml:analytics-dbt:
-    writable:/mnt/scripts/Orion-Sapienform/services/orion-analytics: {status: unreviewed, why: "dbt project bind, writable because dbt writes target/ and logs/ into the project folder. Fix: point dbt's target-path and log-path at a volume, then mount :ro."}
+    writable:/mnt/scripts/Orion-Sapienform/services/orion-analytics: {status: unreviewed, why: 'dbt project bind, writable because dbt writes target/ and logs/ into the project folder. Fix: point dbt''s
+        target-path and log-path at a volume, then mount :ro.'}
   services/orion-biometrics/docker-compose.yml:biometrics:
-    mount:/proc: {status: unreviewed, why: "Host /proc read-only at /host_proc: host NIC counters come from /host_proc/1/net/dev (the container's own /proc/net/dev shows only its veth). Privileged was removed (D4); this bind stays."}
-    mount:/sys: {status: unreviewed, why: "Host /sys read-only at /host_sys: NIC link speed, RAPL energy_uj (CPU watts), cgroup cpu.stat (per-container watts). Privileged was removed (D4); this bind stays."}
-    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker, not /var/lib/docker). It holds every container's files. The live door reads the root from the daemon; the gate pins it."}
-    data:/mnt/postgres: {status: unreviewed, why: "Read-only bind of the Postgres data dir. A service that mounts another organ's store can read memory past every grant."}
-    data:/mnt/graphdb: {status: unreviewed, why: "Read-only bind of the graph store. A service that mounts another organ's store can read memory past every grant."}
+    mount:/proc: {status: decided, why: 'Host /proc read-only at /host_proc: host NIC counters come from /host_proc/1/net/dev (the container''s own /proc/net/dev shows only its veth). Privileged was removed
+        (D4); this bind stays.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    mount:/sys: {status: decided, why: 'Host /sys read-only at /host_sys: NIC link speed, RAPL energy_uj (CPU watts), cgroup cpu.stat (per-container watts). Privileged was removed (D4); this bind stays.',
+      ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    docker_root:/mnt/docker: {status: decided, why: 'Read-only bind of the Docker data root (athena''s daemon root is /mnt/docker, not /var/lib/docker). It holds every container''s files. The live door
+        reads the root from the daemon; the gate pins it.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    data:/mnt/postgres: {status: decided, why: Read-only bind of the Postgres data dir. A service that mounts another organ's store can read memory past every grant., ref: '#4432', decided_by: Juniper,
+      decided_on: '2026-12-05'}
+    data:/mnt/graphdb: {status: decided, why: Read-only bind of the graph store. A service that mounts another organ's store can read memory past every grant., ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-cortex-exec/docker-compose.tailscale-live.yml:cortex-exec:
-    run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
+    run:/var/run/tailscale: {status: decided, why: 'Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled.',
+      ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-cortex-exec/docker-compose.yml:cortex-exec:
-    run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
-    socket:/var/run/docker.sock: {status: unreviewed, why: "Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed so D3 can show it."}
-    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files, not just the socket."}
+    run:/var/run/tailscale: {status: decided, why: 'Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled.',
+      ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    socket:/var/run/docker.sock: {status: decided, why: 'Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed
+        so D3 can show it.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    docker_root:/mnt/docker: {status: decided, why: 'Read-only bind of the Docker data root (athena''s daemon root is /mnt/docker). Container files, not just the socket.', ref: '#4432', decided_by: Juniper,
+      decided_on: '2026-12-05'}
   services/orion-cortex-exec/docker-compose.yml:cortex-exec-chat:
-    run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
-    socket:/var/run/docker.sock: {status: unreviewed, why: "Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed so D3 can show it."}
-    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files, not just the socket."}
+    run:/var/run/tailscale: {status: decided, why: 'Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled.',
+      ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    socket:/var/run/docker.sock: {status: decided, why: 'Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed
+        so D3 can show it.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    docker_root:/mnt/docker: {status: decided, why: 'Read-only bind of the Docker data root (athena''s daemon root is /mnt/docker). Container files, not just the socket.', ref: '#4432', decided_by: Juniper,
+      decided_on: '2026-12-05'}
   services/orion-cortex-exec/docker-compose.yml:cortex-exec-spark:
-    run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
-    socket:/var/run/docker.sock: {status: unreviewed, why: "Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed so D3 can show it."}
-    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files, not just the socket."}
+    run:/var/run/tailscale: {status: decided, why: 'Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled.',
+      ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    socket:/var/run/docker.sock: {status: decided, why: 'Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed
+        so D3 can show it.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    docker_root:/mnt/docker: {status: decided, why: 'Read-only bind of the Docker data root (athena''s daemon root is /mnt/docker). Container files, not just the socket.', ref: '#4432', decided_by: Juniper,
+      decided_on: '2026-12-05'}
   services/orion-cortex-exec/docker-compose.yml:cortex-exec-background:
-    run:/var/run/tailscale: {status: unreviewed, why: "Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled."}
-    socket:/var/run/docker.sock: {status: unreviewed, why: "Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed so D3 can show it."}
-    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files, not just the socket."}
+    run:/var/run/tailscale: {status: decided, why: 'Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled.',
+      ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    socket:/var/run/docker.sock: {status: decided, why: 'Docker socket for the docker skills (prune, compose_service_bringup, builder_prune). Spec non-goal: organs that manage containers keep it; listed
+        so D3 can show it.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    docker_root:/mnt/docker: {status: decided, why: 'Read-only bind of the Docker data root (athena''s daemon root is /mnt/docker). Container files, not just the socket.', ref: '#4432', decided_by: Juniper,
+      decided_on: '2026-12-05'}
   services/orion-docker-door/docker-compose.yml:docker-door:
-    socket:/var/run/docker.sock: {status: decided, why: "The door is the filter in front of the real socket; it must hold it. It refuses exec into itself.", ref: "#4360", decided_by: Juniper, decided_on: "2026-12-03"}
-    writable:/mnt/storage-warm/orion-record: {status: unreviewed, why: "The record the door appends to. Writable by design (A2 adds the kernel append-only flag); only the door writes it."}
+    socket:/var/run/docker.sock: {status: decided, why: The door is the filter in front of the real socket; it must hold it. It refuses exec into itself., ref: '#4360', decided_by: Juniper, decided_on: '2026-12-03'}
+    writable:/mnt/storage-warm/orion-record: {status: decided, why: The record the door appends to. Writable by design (A2 adds the kernel append-only flag); only the door writes it., ref: '#4432', decided_by: Juniper,
+      decided_on: '2026-12-05'}
   services/orion-gpu-cluster-power/docker-compose.yml:gpu-cluster-power:
-    network_host: {status: unreviewed, why: "Host network for wake-on-LAN broadcast and power control of the GPU hosts."}
+    network_host: {status: decided, why: Host network for wake-on-LAN broadcast and power control of the GPU hosts., ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-gpu-lane-controller/docker-compose.yml:gpu-lane-controller:
-    socket:/var/run/docker.sock: {status: unreviewed, why: "Starts and stops the GPU lane containers. Spec non-goal: it keeps the socket; listed so D3 can show it."}
+    socket:/var/run/docker.sock: {status: decided, why: 'Starts and stops the GPU lane containers. Spec non-goal: it keeps the socket; listed so D3 can show it.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-harness-governor/docker-compose.yml:harness-governor:
-    # Socket and writable ~/.fcc deleted by A1. Remaining: read-only dig record mount.
-    data:/mnt/storage-warm/orion-record: {status: decided, why: "A1 mounts the Docker-door record read-only so Orion can dig record. Read-only; the door alone writes it and seals it append-only.", ref: "#4411", decided_by: Juniper, decided_on: "2026-12-04"}
+    data:/mnt/storage-warm/orion-record: {status: decided, why: A1 mounts the Docker-door record read-only so Orion can dig record. Read-only; the door alone writes it and seals it append-only., ref: '#4411',
+      decided_by: Juniper, decided_on: '2026-12-04'}
   services/orion-hub/docker-compose.yml:hub-retro-gateway:
-    network_host: {status: unreviewed, why: "Hub's retro gateway runs on the host network with the Hub."}
-    mount:/dev/null: {status: unreviewed, why: "A file masked with /dev/null (a compose default for an unset token file). Harmless, but the door counts any /dev bind; set the variable to a real file to clear it."}
+    network_host: {status: decided, why: Hub's retro gateway runs on the host network with the Hub., ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    mount:/dev/null: {status: decided, why: 'A file masked with /dev/null (a compose default for an unset token file). Harmless, but the door counts any /dev bind; set the variable to a real file to clear
+        it.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-hub/docker-compose.yml:hub-app:
-    network_host: {status: decided, why: "The Hub stays on the host network (Juniper; recorded in the PR #4169 thread and the safe-sandbox spec). Spec non-goal: removing it.", ref: "#4360", decided_by: Juniper, decided_on: "2026-12-03"}
-    socket:/var/run/docker.sock: {status: decided, why: "The Hub keeps the socket for the logs panel and the rebuild button (Juniper, 2026-08-14; spec non-goal). A1 removed the Hub's claude spawn; the socket stays for operator features.", ref: "#4360", decided_by: Juniper, decided_on: "2026-12-03"}
-    mount:/dev/null: {status: unreviewed, why: "A file masked with /dev/null (a compose default for an unset variable). Harmless, but the door counts any /dev bind; set the variable to a real file to clear it."}
-    data:/mnt/orion-fcc: {status: decided, why: "A1 made the Hub's sandbox mount read-only; the Hub no longer runs git there. Read-only view of Orion's FCC sandbox for operator UI.", ref: "#4411", decided_by: Juniper, decided_on: "2026-12-04"}
-    writable:/mnt/scripts/Orion-Sapienform/services/orion-hub/templates: {status: unreviewed, why: "Hot-reload bind for templates. Probably safe as :ro (the Hub does not write templates); not changed here because the Hub has the socket and host network anyway. Check and fix with a :ro."}
-    writable:/mnt/scripts/Orion-Sapienform/services/orion-hub/static: {status: unreviewed, why: "Hot-reload bind for static assets. Same as templates: check the Hub writes nothing there, then :ro."}
-    data:/mnt/storage-lukewarm/orion/reverie-visual: {status: unreviewed, why: "Read-only bind of reverie images. A memory folder, so the registry names it."}
+    network_host: {status: decided, why: 'The Hub stays on the host network (Juniper; recorded in the PR #4169 thread and the safe-sandbox spec). Spec non-goal: removing it.', ref: '#4360', decided_by: Juniper,
+      decided_on: '2026-12-03'}
+    socket:/var/run/docker.sock: {status: decided, why: 'The Hub keeps the socket for the logs panel and the rebuild button (Juniper, 2026-08-14; spec non-goal). A1 removed the Hub''s claude spawn; the
+        socket stays for operator features.', ref: '#4360', decided_by: Juniper, decided_on: '2026-12-03'}
+    mount:/dev/null: {status: unreviewed, why: 'A file masked with /dev/null (a compose default for an unset variable). Harmless, but the door counts any /dev bind; set the variable to a real file to clear
+        it.'}
+    data:/mnt/orion-fcc: {status: decided, why: A1 made the Hub's sandbox mount read-only; the Hub no longer runs git there. Read-only view of Orion's FCC sandbox for operator UI., ref: '#4411', decided_by: Juniper,
+      decided_on: '2026-12-04'}
+    data:/mnt/storage-lukewarm/orion/reverie-visual: {status: unreviewed, why: 'Read-only bind of reverie images. A memory folder, so the registry names it.'}
   services/orion-juniper-affective-state/docker-compose.yml:juniper-affective-state:
-    writable:/mnt/scripts/orion-affectgpt-scratch: {status: unreviewed, why: "AffectGPT scratch folder under /mnt/scripts. Data, not code; moving it under /mnt/storage-warm would clear the reason."}
+    writable:/mnt/scripts/orion-affectgpt-scratch: {status: unreviewed, why: 'AffectGPT scratch folder under /mnt/scripts. Data, not code; moving it under /mnt/storage-warm would clear the reason.'}
   services/orion-kev/docker-compose.yml:kev:
-    writable:/mnt/scripts/kev/.hf-cache: {status: unreviewed, why: "Hugging Face model cache under /mnt/scripts. Data, not code; moving it off /mnt/scripts would clear the reason."}
+    writable:/mnt/scripts/kev/.hf-cache: {status: unreviewed, why: 'Hugging Face model cache under /mnt/scripts. Data, not code; moving it off /mnt/scripts would clear the reason.'}
   services/orion-lane-door/docker-compose.yml:lane-door-chat:
-    network_host: {status: unreviewed, why: "Lane door publishes the model lane on the host's port (GPU-host lane gate)."}
+    network_host: {status: unreviewed, why: Lane door publishes the model lane on the host's port (GPU-host lane gate).}
   services/orion-lane-door/docker-compose.yml:lane-door-agent:
-    network_host: {status: unreviewed, why: "Lane door publishes the model lane on the host's port (GPU-host lane gate)."}
+    network_host: {status: unreviewed, why: Lane door publishes the model lane on the host's port (GPU-host lane gate).}
   services/orion-lane-door/docker-compose.yml:lane-door-agent-gpu2:
-    network_host: {status: unreviewed, why: "Lane door publishes the model lane on the host's port (GPU-host lane gate)."}
+    network_host: {status: unreviewed, why: Lane door publishes the model lane on the host's port (GPU-host lane gate).}
   services/orion-lane-door/docker-compose.yml:lane-door-fast:
-    network_host: {status: unreviewed, why: "Lane door publishes the model lane on the host's port (GPU-host lane gate)."}
+    network_host: {status: unreviewed, why: Lane door publishes the model lane on the host's port (GPU-host lane gate).}
   services/orion-lane-door/docker-compose.yml:lane-door-agent-deep:
-    network_host: {status: unreviewed, why: "Lane door publishes the model lane on the host's port (GPU-host lane gate)."}
+    network_host: {status: unreviewed, why: Lane door publishes the model lane on the host's port (GPU-host lane gate).}
   services/orion-mesh-guardian/docker-compose.yml:mesh-guardian:
-    socket:/var/run/docker.sock: {status: unreviewed, why: "Mesh guardian restarts unhealthy organs. Spec non-goal: it keeps the socket; listed so D3 can show it."}
+    socket:/var/run/docker.sock: {status: decided, why: 'Mesh guardian restarts unhealthy organs. Spec non-goal: it keeps the socket; listed so D3 can show it.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-office-env/docker-compose.yml:orion-office-env:
-    devices:/dev/serial/by-id/CHANGE-ME-usb-Arduino_Nano_ESP32: {status: unreviewed, why: "USB serial device for the office air sensor."}
+    devices:/dev/serial/by-id/CHANGE-ME-usb-Arduino_Nano_ESP32: {status: unreviewed, why: USB serial device for the office air sensor.}
   services/orion-office-env/docker-compose.yml:orion-closet-env:
-    devices:/dev/serial/by-id/CHANGE-ME-usb-Arduino_Nano_ESP32: {status: unreviewed, why: "USB serial device for the closet air sensor."}
+    devices:/dev/serial/by-id/CHANGE-ME-usb-Arduino_Nano_ESP32: {status: unreviewed, why: USB serial device for the closet air sensor.}
   services/orion-power-guard/docker-compose.yml:power-guard:
-    mount:/etc/orion/power-guard/ssh_key: {status: unreviewed, why: "The host shutdown key, read-only, moved out of /root/.ssh by D4. The door refusing exec into power-guard does not protect it: any container that holds the real Docker socket can docker exec in and read the key. The only limit is command= in root's authorized_keys, and that is UNVERIFIED (issue #4402). The old key is not deleted and not rotated."}
+    mount:/etc/orion/power-guard/ssh_key: {status: decided, why: 'The host shutdown key, read-only, moved out of /root/.ssh by D4. The door refusing exec into power-guard does not protect it: any container
+        that holds the real Docker socket can docker exec in and read the key. The only limit is command= in root''s authorized_keys, and that is UNVERIFIED (issue #4402). The old key is not deleted and
+        not rotated.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-retro/docker-compose.yml:retro:
-    writable:/home/athena/.local/share/orion/retro/service/ipc: {status: unreviewed, why: "Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable: the retro socket lives here (the Hub gateway mounts it :ro). A data folder, not code; moving it out of /home would clear the reason."}
-    writable:/home/athena/.local/share/orion/retro/service/evidence: {status: unreviewed, why: "Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable: session evidence (screenshots, logs). A data folder, not code; moving it out of /home would clear the reason."}
-    writable:/home/athena/.local/share/orion/retro/service/saves: {status: unreviewed, why: "Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable: save states. A data folder, not code; moving it out of /home would clear the reason."}
+    writable:/home/athena/.local/share/orion/retro/service/ipc: {status: decided, why: 'Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable: the retro
+        socket lives here (the Hub gateway mounts it :ro). A data folder, not code; moving it out of /home would clear the reason.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    writable:/home/athena/.local/share/orion/retro/service/evidence: {status: decided, why: 'Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable:
+        session evidence (screenshots, logs). A data folder, not code; moving it out of /home would clear the reason.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    writable:/home/athena/.local/share/orion/retro/service/saves: {status: decided, why: 'Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable: save
+        states. A data folder, not code; moving it out of /home would clear the reason.', ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-vision-retina/docker-compose.yml:orion-vision-retina:
-    devices:/dev/null: {status: unreviewed, why: "Camera device for the local retina (RETINA_VIDEO_DEVICE; the template default is /dev/null, the live .env names the camera). The gate judges the template value."}
-    writable:/mnt/scripts/Orion-Sapienform/services/orion-vision-retina/app: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
-    writable:/mnt/scripts/Orion-Sapienform/orion: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
-    run:/run/user/1000/pulse:rw: {status: unreviewed, why: "PulseAudio socket folder for the microphone. A socket by another name."}
-  services/orion-vision-retina/docker-compose.yml:orion-vision-retina-walkway:
-    writable:/mnt/scripts/Orion-Sapienform/services/orion-vision-retina/app: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
-    writable:/mnt/scripts/Orion-Sapienform/orion: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
-  services/orion-vision-retina/docker-compose.yml:orion-vision-retina-office:
-    writable:/mnt/scripts/Orion-Sapienform/services/orion-vision-retina/app: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
-    writable:/mnt/scripts/Orion-Sapienform/orion: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
-  services/orion-vision-retina/docker-compose.yml:orion-vision-retina-doorbell:
-    writable:/mnt/scripts/Orion-Sapienform/services/orion-vision-retina/app: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
-    writable:/mnt/scripts/Orion-Sapienform/orion: {status: unreviewed, why: "Writable code bind. Waits on Juniper (issue #4200): retina is the camera organ, and a :ro bind there changes how it reloads code."}
+    devices:/dev/null: {status: decided, why: 'Camera device for the local retina (RETINA_VIDEO_DEVICE; the template default is /dev/null, the live .env names the camera). The gate judges the template value.',
+      ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
+    run:/run/user/1000/pulse:rw: {status: decided, why: PulseAudio socket folder for the microphone. A socket by another name., ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-cocreation-signals/docker-compose.yml:cocreation-signals:
-    data:/mnt/storage-warm/orion-graphify: {status: unreviewed, why: "Read-only bind of the graphify store. A memory folder, so the registry names it."}
-    data:/home/athena/.claude/projects: {status: unreviewed, why: "Read-only bind of Claude session files. Those sessions hold prompts and tool output."}
+    data:/mnt/storage-warm/orion-graphify: {status: unreviewed, why: 'Read-only bind of the graphify store. A memory folder, so the registry names it.'}
+    data:/home/athena/.claude/projects: {status: unreviewed, why: Read-only bind of Claude session files. Those sessions hold prompts and tool output.}
   services/orion-curiosity-peer/docker-compose.yml:curiosity-peer:
-    data:/home/athena/.claude/projects: {status: unreviewed, why: "Read-only bind of Claude session files. Those sessions hold prompts and tool output."}
+    data:/home/athena/.claude/projects: {status: unreviewed, why: Read-only bind of Claude session files. Those sessions hold prompts and tool output.}
   services/orion-durable-runs/docker-compose.yml:durable-runs:
-    data:/mnt/orion-fcc/repo: {status: unreviewed, why: "Read-only bind of the FCC sandbox repo. A memory folder, so the registry names it."}
+    data:/mnt/orion-fcc/repo: {status: unreviewed, why: 'Read-only bind of the FCC sandbox repo. A memory folder, so the registry names it.'}
   services/orion-hardware-watch/docker-compose.yml:hardware-watch:
-    docker_root:/mnt/docker: {status: unreviewed, why: "Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files."}
+    docker_root:/mnt/docker: {status: decided, why: Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files., ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-prediction/docker-compose.yml:prediction:
-    data:/mnt/storage-warm/orion-dojo/models: {status: unreviewed, why: "Read-only bind of world-model weights. A memory folder, so the registry names it."}
+    data:/mnt/storage-warm/orion-dojo/models: {status: unreviewed, why: 'Read-only bind of world-model weights. A memory folder, so the registry names it.'}
   services/orion-voip-endpoint/docker-compose.yml:voip-endpoint:
-    network_host: {status: unreviewed, why: "SIP/RTP needs the host network (many UDP ports, NAT)."}
-    docker_root:/mnt/docker/orion-voip-endpoint/tftpboot:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
-    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/etc:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
-    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/lib:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
-    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/log:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
-    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/spool:rw: {status: unreviewed, why: "Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear the reason."}
+    network_host: {status: unreviewed, why: 'SIP/RTP needs the host network (many UDP ports, NAT).'}
+    docker_root:/mnt/docker/orion-voip-endpoint/tftpboot:rw: {status: unreviewed, why: 'Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would clear
+        the reason.'}
+    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/etc:rw: {status: unreviewed, why: 'Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would
+        clear the reason.'}
+    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/lib:rw: {status: unreviewed, why: 'Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would
+        clear the reason.'}
+    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/log:rw: {status: unreviewed, why: 'Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would
+        clear the reason.'}
+    docker_root:/mnt/docker/orion-voip-endpoint/asterisk/spool:rw: {status: unreviewed, why: 'Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would
+        clear the reason.'}
+  hand_started:athena-zwave-js-ui:
+    devices: {why: Juniper home Z-Wave stick via athena-zwave-js-ui (/home/athena/zwave-js). Not an Orion organ; USB serial is required. Listed so D3 missing does not stay red forever., status: decided,
+      ref: '#4432', decided_by: Juniper, decided_on: '2026-12-05'}

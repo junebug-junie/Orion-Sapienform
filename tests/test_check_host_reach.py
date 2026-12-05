@@ -308,3 +308,27 @@ def test_seeding_stops_once_the_base_ref_has_the_registry(tmp_path: Path, monkey
     registry, note = gate.load_base_registry(tmp_path, "BASE", "origin/main")
     assert registry != gate.SEEDING and "compared with origin/main" in note
     assert registry["unreviewed_ceiling"]["count"] == 0
+
+
+def test_hand_started_registry_key_is_not_stale():
+    """D3 census keys for host containers outside Orion compose are not compose-stale."""
+    from pathlib import Path
+    import check_host_reach as gate
+    reg = {
+        "unreviewed_ceiling": {"count": 0},
+        "superuser_dsn_ceiling": {"count": 0, "why": "x", "ref": "#1", "decided_by": "Juniper", "decided_on": "2026-12-03"},
+        "claude_with_socket": {},
+        "services": {
+            "hand_started:athena-zwave-js-ui": {
+                "devices": {
+                    "status": "decided",
+                    "why": "home stick",
+                    "ref": "#4432",
+                    "decided_by": "Juniper",
+                    "decided_on": "2026-12-05",
+                }
+            }
+        },
+    }
+    res = gate.evaluate(reg, found=[], spawns={}, dsn_files=[], base_registry=None, base_dsn_files=None, root=Path("."))
+    assert not any("stale" in f for f in res.failures), res.failures

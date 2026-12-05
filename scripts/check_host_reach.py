@@ -402,15 +402,20 @@ def evaluate(registry: Mapping[str, Any], found: list[ServiceReach], spawns: Map
                 res.failures.append(f"{s.key}: reaches the host ({reason}) and has no entry. {FIX}")
 
     # Rule 2 + entry shape.
+    # hand_started:<container> is a D3 live-census key for host containers outside
+    # Orion compose (no compose file to judge). It is never "stale" against found[].
     for key, entries in sorted(services.items()):
-        compose = key.rsplit(":", 1)[0]
+        hand_started = key.startswith("hand_started:")
+        compose = "" if hand_started else key.rsplit(":", 1)[0]
         s = by_key.get(key)
         if not isinstance(entries, Mapping) or not entries:
             res.failures.append(f"{key}: entry must map each reason to {{status, why, ...}}")
             continue
         for reason, entry in sorted(entries.items()):
-            for problem in entry_problems(entry, root, compose):
+            for problem in entry_problems(entry, root, compose or REGISTRY):
                 res.failures.append(f"{key} [{reason}]: {problem}")
+            if hand_started:
+                continue
             if s is None:
                 res.failures.append(f"{key} [{reason}]: stale entry (the service is gone). Delete it from {REGISTRY}.")
             elif not s.error and reason not in s.reasons:

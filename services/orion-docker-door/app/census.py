@@ -95,7 +95,9 @@ def match_registry_entry(
     exact first, then registry specializations of the live reason — never a live
     path that is broader than what Juniper reviewed.
 
-    Hand-started containers (no compose labels) can be decided under
+    Containers with no Orion-repo compose key (``compose_key`` empty — including
+    external compose projects whose config path has no ``services/`` segment, e.g.
+    zwave under ``/home/athena/zwave-js``) can be decided under
     ``hand_started:<container>`` (concrete name only; no wildcard).
     """
     candidates: list[str] = []

@@ -68,13 +68,14 @@ code { font-size: 11px; }
         <tr>
           <th>Container</th>
           <th>Service</th>
-          <th>Reason</th>
+          <th>Live reason</th>
           <th>Registry</th>
+          <th>Matched key</th>
           <th>Compose key</th>
         </tr>
       </thead>
       <tbody id="rows">
-        <tr><td colspan="5" class="muted">Loading…</td></tr>
+        <tr><td colspan="6" class="muted">Loading…</td></tr>
       </tbody>
     </table>
   </section>
@@ -109,17 +110,18 @@ async function load() {
     }
     const rows = data.rows || [];
     if (!rows.length) {
-      rowsEl.innerHTML = '<tr><td colspan="5" class="muted">No host-reaching containers in the latest good run.</td></tr>';
+      rowsEl.innerHTML = '<tr><td colspan="6" class="muted">No host-reaching containers in the latest good run.</td></tr>';
       return;
     }
     rowsEl.innerHTML = rows.map((r) => {
       const cls = r.drift ? ' class="drift"' : "";
-      return `<tr${cls}><td>${esc(r.container)}</td><td>${esc(r.service)}</td><td><code>${esc(r.reason)}</code></td><td>${esc(r.registry_status)}</td><td><code>${esc(r.compose_key)}</code></td></tr>`;
+      const matched = r.matched_registry_reason || "";
+      return `<tr${cls}><td>${esc(r.container)}</td><td>${esc(r.service)}</td><td><code>${esc(r.reason)}</code></td><td>${esc(r.registry_status)}</td><td><code>${esc(matched)}</code></td><td><code>${esc(r.compose_key)}</code></td></tr>`;
     }).join("");
   } catch (e) {
     badge.textContent = "RED";
     badge.className = "badge red";
-    rowsEl.innerHTML = `<tr><td colspan="5" class="muted">Failed to load: ${esc(String(e))}</td></tr>`;
+    rowsEl.innerHTML = `<tr><td colspan="6" class="muted">Failed to load: ${esc(String(e))}</td></tr>`;
   }
 }
 function esc(s) {

@@ -58,6 +58,7 @@ class OrionHostReachCensusSQL(Base):
     compose_key = Column(String, nullable=False, default="")
     reason = Column(String, nullable=False, default="")
     registry_status = Column(String, nullable=False, default="")
+    matched_registry_reason = Column(String, nullable=False, default="")
     drift = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
 
@@ -162,5 +163,6 @@ def orion_host_reach_census_row(row) -> dict:
         compose_key=as_json.get("compose_key") or "",
         reason=as_json.get("reason") or "",
         registry_status=as_json.get("registry_status") or "",
+        matched_registry_reason=as_json.get("matched_registry_reason") or "",
         drift=bool(as_json.get("drift")),
     )

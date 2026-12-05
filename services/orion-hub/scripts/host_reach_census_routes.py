@@ -152,6 +152,7 @@ def build_panel(
             "compose_key": str(r.get("compose_key") or ""),
             "reason": str(r.get("reason") or ""),
             "registry_status": str(r.get("registry_status") or ""),
+            "matched_registry_reason": str(r.get("matched_registry_reason") or ""),
             "drift": bool(r.get("drift")),
         }
         for r in (good_rows or latest_rows)
@@ -224,7 +225,7 @@ def _fetch_recent_rows(limit_rows: int = 500) -> tuple[list[dict[str, Any]], str
             result = conn.execute(text(
                 """
                 SELECT row_id, run_id, run_at, status, error, container, service,
-                       compose_key, reason, registry_status, drift
+                       compose_key, reason, registry_status, matched_registry_reason, drift
                 FROM orion_host_reach_census
                 WHERE run_at >= (
                     SELECT COALESCE(max(run_at) - interval '12 hours', '-infinity'::timestamptz)

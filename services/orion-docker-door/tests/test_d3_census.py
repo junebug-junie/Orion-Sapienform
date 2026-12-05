@@ -39,17 +39,48 @@ def test_match_registry_decided_vs_missing() -> None:
             "socket:/var/run/docker.sock": {"status": "decided", "why": "wall"},
         }
     }
-    status, key = match_registry_entry(
+    status, key, matched = match_registry_entry(
         registry,
         compose_key="services/orion-docker-door/docker-compose.yml:docker-door",
         service="docker-door",
         reason="socket:/var/run/docker.sock",
     )
     assert status == "decided" and "docker-door" in key
-    status2, _ = match_registry_entry(
+    assert matched == "socket:/var/run/docker.sock"
+    status2, _, _ = match_registry_entry(
         registry, compose_key="", service="", reason="privileged",
     )
     assert status2 == "missing"
+
+
+def test_broader_live_path_is_not_decided() -> None:
+    registry = {
+        "services/orion-x/docker-compose.yml:x": {
+            "bind:/mnt/storage-warm/orion-record:rw": {"status": "decided", "why": "record"},
+        }
+    }
+    status, _, matched = match_registry_entry(
+        registry,
+        compose_key="services/orion-x/docker-compose.yml:x",
+        service="x",
+        reason="bind:/mnt/storage-warm",
+    )
+    assert status == "missing"
+    assert matched == ""
+
+
+def test_hand_started_registry_key() -> None:
+    registry = {
+        "hand_started:debug-priv": {
+            "privileged": {"status": "decided", "why": "juniper one-off"},
+        }
+    }
+    status, key, matched = match_registry_entry(
+        registry, compose_key="", service="", reason="privileged", container="debug-priv",
+    )
+    assert status == "decided"
+    assert key == "hand_started:debug-priv"
+    assert matched == "privileged"
 
 
 @pytest.mark.asyncio
@@ -101,6 +132,35 @@ async def test_census_daemon_failure_is_loud() -> None:
     assert len(rows) == 1
     assert rows[0]["status"] == "census_failed"
     assert "ConnectionError" in rows[0]["error"]
+
+
+@pytest.mark.asyncio
+async def test_one_inspect_race_does_not_blank_run() -> None:
+    async def flaky(_socket: str, path: str):
+        if path == "/info":
+            return {"DockerRootDir": "/mnt/docker"}
+        if path == "/containers/json":
+            return [
+                {"Id": "deadbeef01", "Names": ["/gone"], "Labels": {}},
+                {"Id": "alivebeef02", "Names": ["/hand"], "Labels": {}},
+            ]
+        if path.endswith("/deadbeef01/json"):
+            raise ConnectionError("no such container")
+        if path.endswith("/alivebeef02/json"):
+            return {
+                "Name": "/hand",
+                "HostConfig": {"Privileged": True},
+                "Mounts": [],
+                "Config": {"Labels": {}},
+            }
+        return None
+
+    rows = await collect_rows(socket_path="/dev/null", registry={}, get_json=flaky)
+    assert rows[0]["status"] == "ok"
+    assert any(r.get("status") == "inspect_failed" for r in rows)
+    reaching = [r for r in rows if r.get("status") == "ok" and r.get("container")]
+    assert len(reaching) == 1
+    assert reaching[0]["reason"] == "privileged"
 
 
 def test_supervise_lists_census() -> None:

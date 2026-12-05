@@ -48,8 +48,9 @@ class HostReachCensusV1(BaseModel):
     """One row from the door's hourly live host_reach census (safe-sandbox D3).
 
     A successful run emits one row per host-reaching container, plus a marker row
-    (empty container) so an all-clear still stamps ``run_at``. A daemon/inspect
-    failure emits one ``census_failed`` row with ``error`` set. Hub turns red on
+    (empty container) so an all-clear still stamps ``run_at``. Daemon or list
+    failure emits one ``census_failed`` row. A single inspect race emits
+    ``inspect_failed`` for that id and the run continues. Hub turns red on
     drift (live reach without a decided registry entry) or when the last good run
     is older than two hours.
     """
@@ -58,7 +59,7 @@ class HostReachCensusV1(BaseModel):
     row_id: str = Field(default_factory=lambda: str(uuid4()))
     run_id: str = Field(..., description="Shared id for every row from one hourly run.")
     run_at: datetime
-    status: Literal["ok", "census_failed"]
+    status: Literal["ok", "census_failed", "inspect_failed"]
     error: str = ""
     container: str = Field(default="", description="Container name; empty on marker/failure rows.")
     service: str = Field(default="", description="Compose service label when known.")
@@ -70,6 +71,10 @@ class HostReachCensusV1(BaseModel):
     registry_status: str = Field(
         default="",
         description="decided | unreviewed | missing | empty on marker/failure.",
+    )
+    matched_registry_reason: str = Field(
+        default="",
+        description="Registry reason key that matched (may be a specialization of live reason).",
     )
     drift: bool = Field(
         default=False,

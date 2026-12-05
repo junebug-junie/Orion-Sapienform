@@ -100,6 +100,10 @@ After merge + OK: rebuild door, sql-writer, hub; apply census migration + grant;
   - Fix: `PREFIXES = (..., "census")`. Census inspects stay in `census-*.jsonl` (inside the door); caller turns still write `orion_docker_call`.
   - Evidence: `retention.py` + README.
 
+- Finding (Orion rounds 2–3): relative registry bind; invisible socket reader; inspect abort; loose reason match; no census tripwire; env overwrite; PG retention.
+  - Fix: `ORION_HOST_REPO_ROOT` absolute mount; one `CENSUS` docker_call summary per run; per-container `inspect_failed` continue; reason match only equal/specialize; `hand_started:<name>` registry keys; tripwire census rules; env backup diff shows census-only adds; PG retention deferred to issue #4427.
+  - Evidence: commit answering rounds 2–3; tests for inspect race / broader path / hand_started.
+
 ## Restart required
 
 ```bash

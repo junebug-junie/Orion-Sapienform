@@ -14,6 +14,7 @@ CREATE TABLE IF NOT EXISTS orion_host_reach_census (
     compose_key      text NOT NULL DEFAULT '',
     reason           text NOT NULL DEFAULT '',
     registry_status  text NOT NULL DEFAULT '',
+    matched_registry_reason text NOT NULL DEFAULT '',
     drift            boolean NOT NULL DEFAULT false,
     created_at       timestamptz NOT NULL DEFAULT now()
 );

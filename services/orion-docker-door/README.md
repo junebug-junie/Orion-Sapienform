@@ -81,7 +81,8 @@ The container runs five processes via `python3 -m app.supervise`:
    `orion:record:docker_call` and `orion:record:door_fault` when `ORION_BUS_URL` is set.
 2. **record_steps** — subscribes to `orion:harness:run:step`, appends `steps-YYYY-MM-DD.jsonl`.
 3. **tripwires** — minute scan; first 7 days count only; enable rules with
-   `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` after shadow.
+   `DOCKER_DOOR_TRIPWIRE_NOTIFY_RULES` after shadow. D3 adds `census_failed` /
+   `census_stale` / `census_missing_rose` (alias `census`) reading `.census_status.json`.
 4. **retention** — after 90 days, gzip `docker-` / `steps-` / `census-` day files in place
    and keep append-only on the `.gz`.
 5. **census** (D3) — hourly `host_reach` over every running container; appends

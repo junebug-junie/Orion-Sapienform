@@ -24,6 +24,7 @@ from orion.curiosity.self_question_pool import is_voice_question
 from orion.schemas.thought import CorePageV1, GroundingCapsuleV1, LivedFullAnswerV1, LivedGistV1
 from orion.thought.json_extract import extract_first_json_object_text
 
+from .chat_stance import publish_chat_stance_classification
 from .lived_relevance import run_lived_relevance
 from .pcr_chat_memory import pcr_phase01_complete, run_pcr_phase0_and_1, run_pcr_phase3
 from .settings import Settings, settings
@@ -42,11 +43,23 @@ def _clean(value: Any) -> str | None:
     return text or None
 
 
+class _HarnessSliceBrief:
+    """Regime and mode from a stance_react slice. publish_chat_stance_classification
+    only reads these two attributes; the full ChatStanceBrief is not on this path."""
+
+    def __init__(self, data: Dict[str, Any]) -> None:
+        self.interaction_regime = _clean(data.get("interaction_regime"))
+        self.task_mode = _clean(data.get("task_mode"))
+
+
 def stance_slice_brief_from_step_text(text: str) -> Dict[str, Any]:
-    """Minimal stance brief (task_mode/conversation_frame) parsed from stance JSON.
+    """Minimal stance brief parsed from stance_react JSON.
 
     Feeds run_pcr_phase3's retrieval-intent derivation, which reads
-    ctx['chat_stance_brief']. Tolerant of markdown wrappers and non-JSON.
+    ctx['chat_stance_brief'], and the classification publish on this same
+    hop. interaction_regime rides along with task_mode and conversation_frame
+    so the belief log can store what the classifier wrote. Tolerant of
+    markdown wrappers and non-JSON.
     """
     import json
 
@@ -71,6 +84,7 @@ def stance_slice_brief_from_step_text(text: str) -> Dict[str, Any]:
     return {
         "task_mode": str(sl.get("task_mode") or "").strip(),
         "conversation_frame": str(sl.get("conversation_frame") or "").strip(),
+        "interaction_regime": str(sl.get("interaction_regime") or "").strip(),
     }
 
 
@@ -320,6 +334,13 @@ async def assemble_stance_grounding(
     """
     cfg = exec_settings or settings
     if not cfg.orion_unified_grounding_enabled:
+        # Router also skips this call when the flag is off, so a turn log
+        # never appears. The process startup line is the one that names the
+        # flag on a container that is up and not publishing.
+        logger.info(
+            "unified_grounding_skip flag=ORION_UNIFIED_GROUNDING_ENABLED enabled=false corr=%s",
+            correlation_id,
+        )
         return None
 
     pcr_ran = False
@@ -340,6 +361,24 @@ async def assemble_stance_grounding(
     try:
         try:
             ctx["chat_stance_brief"] = stance_slice_brief_from_step_text(stance_step_text)
+            # Hub unified turns classify in stance_react, then land here.
+            # The executor synthesize path is a different route and does not
+            # run for these turns, so this is the publish that makes
+            # interaction_regime / task_mode queryable. Best-effort: a
+            # publish failure must not skip PCR.
+            if ctx["chat_stance_brief"]:
+                try:
+                    # This hop does not run enforce. Omit raw_* so they stay
+                    # null instead of copying the effective regime and mode.
+                    await publish_chat_stance_classification(
+                        ctx, _HarnessSliceBrief(ctx["chat_stance_brief"])
+                    )
+                except Exception:  # noqa: BLE001 -- publish never raises; belt so PCR still runs
+                    logger.warning(
+                        "chat_stance_classification_publish_skip corr=%s",
+                        correlation_id,
+                        exc_info=True,
+                    )
             if cfg.chat_pcr_enabled:
                 if not pcr_phase01_complete(ctx):
                     await run_pcr_phase0_and_1(

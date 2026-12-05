@@ -434,7 +434,23 @@ async def _publish_chat_stance_belief(ctx: Dict[str, Any], beliefs: UnifiedRelat
         logger.debug("chat_stance_belief_log_publish_skip error=%s", exc)
 
 
-async def publish_chat_stance_classification(ctx: Dict[str, Any], brief: ChatStanceBrief) -> None:
+_RAW_UNSET = object()
+
+
+def _stance_field_text(value: Any) -> str | None:
+    """Same empty/case collapse as the belief bus, so 'Relational' vs
+    'relational' is not recorded as a mutation."""
+    text = str(value).strip().lower() if value else ""
+    return text or None
+
+
+async def publish_chat_stance_classification(
+    ctx: Dict[str, Any],
+    brief: ChatStanceBrief,
+    *,
+    raw_interaction_regime: Any = _RAW_UNSET,
+    raw_task_mode: Any = _RAW_UNSET,
+) -> None:
     """Durable per-turn record of what the stance classifier actually
     decided (docs/superpowers/specs/2026-09-10-self-report-tool-discipline-
     design.md, "Observability, prerequisite to trusting either patch").
@@ -449,13 +465,46 @@ async def publish_chat_stance_classification(ctx: Dict[str, Any], brief: ChatSta
     Separate call site from _publish_chat_stance_belief on purpose: that one
     fires from build_chat_stance_inputs(), before the LLM has classified this
     turn -- interaction_regime/task_mode don't exist yet at that point. This
-    fires once executor.py has the classified brief, producing a second row
-    for the same turn rather than an update to the first. That is not a
-    workaround; chat_stance_belief_log is already append-only by design
+    fires once the classified brief is known (executor synthesize, or the
+    hub stance_react grounding hop), producing a second row for the same
+    turn rather than an update to the first. That is not a workaround;
+    chat_stance_belief_log is already append-only by design
     (_publish_chat_stance_belief's own docstring: "appending is cheap,
     complexity belongs at query time") -- a second row is the same pattern,
-    not a new one. Best-effort/never raises, same discipline as
-    _publish_chat_stance_belief."""
+    not a new one.
+
+    interaction_regime/task_mode on the row are the effective harness slice
+    (what the motor reads). raw_* is the classifier value before
+    enforce_chat_stance_quality. Omit raw_* when this path did not run
+    enforce. Those columns stay null, and classification_mutated stays
+    null, so a grade can tell "enforce never ran" from "enforce ran and
+    changed nothing" (raw equals effective, flag false). Best-effort/never
+    raises, same discipline as _publish_chat_stance_belief."""
+    effective_regime = getattr(brief, "interaction_regime", None)
+    effective_mode = getattr(brief, "task_mode", None)
+    # A parsed slice can be a non-empty dict of blank strings. That still
+    # passed the caller's truthiness check and wrote a row with null anchor,
+    # null regime, and null mode. Skip it. Belief rows are a different call.
+    if _stance_field_text(effective_regime) is None and _stance_field_text(effective_mode) is None:
+        logger.warning(
+            "chat_stance_classification_publish_skip corr=%s reason=empty_regime_and_mode",
+            ctx.get("correlation_id"),
+        )
+        return
+    raw_regime_passed = raw_interaction_regime is not _RAW_UNSET
+    raw_mode_passed = raw_task_mode is not _RAW_UNSET
+    raw_regime = None if not raw_regime_passed else raw_interaction_regime
+    raw_mode = None if not raw_mode_passed else raw_task_mode
+    # Compare only fields the caller passed. A missing raw is "enforce did
+    # not run", not a mutation of null into the effective value.
+    if not raw_regime_passed and not raw_mode_passed:
+        mutated = None
+    else:
+        mutated = False
+        if raw_regime_passed and _stance_field_text(raw_regime) != _stance_field_text(effective_regime):
+            mutated = True
+        if raw_mode_passed and _stance_field_text(raw_mode) != _stance_field_text(effective_mode):
+            mutated = True
     try:
         await asyncio.to_thread(
             publish_chat_stance_belief_log_sync,
@@ -464,11 +513,14 @@ async def publish_chat_stance_classification(ctx: Dict[str, Any], brief: ChatSta
             lineage=None,
             shift_kind=None,
             ctx=ctx,
-            interaction_regime=brief.interaction_regime,
-            task_mode=brief.task_mode,
+            interaction_regime=effective_regime,
+            task_mode=effective_mode,
+            raw_interaction_regime=raw_regime,
+            raw_task_mode=raw_mode,
+            classification_mutated=mutated,
         )
     except Exception as exc:
-        logger.debug("chat_stance_classification_publish_skip error=%s", exc)
+        logger.warning("chat_stance_classification_publish_skip error=%s", exc)
 
 
 def _env_float(name: str, default: float) -> float:

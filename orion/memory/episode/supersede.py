@@ -240,6 +240,25 @@ def can_be_superseded(row: MemoryRow) -> bool:
             and row.purpose not in NOT_SUPERSEDABLE_PURPOSES)
 
 
+# The model never retires a follow-up (a to-do is closed, not corrected). An operator rename that
+# restates the same to-do under the current name may pass that one purpose to apply_link. Views stay
+# blocked even if a caller names them: a changed view is growth, not a rename.
+OPERATOR_PURPOSE_EXCEPTIONS = frozenset({"follow_up"})
+
+
+def row_supersede_blocked(row: MemoryRow, allow_purposes: Iterable[str] = ()) -> bool:
+    """True when :func:`apply_link` must not retire ``row``.
+
+    ``allow_purposes`` is the operator exception above. Confirmation protections still hold
+    (Juniper-confirmed, still-open, rejected). The classifier never passes this argument."""
+    allowed = frozenset(allow_purposes) & OPERATOR_PURPOSE_EXCEPTIONS
+    if row.purpose in allowed:
+        return (row.confirmation_state in PROTECTED_CONFIRMATION_STATES
+                or row.confirmation_state in OPEN_CONFIRMATION_STATES
+                or row.confirmation_state == "rejected")
+    return not can_be_superseded(row)
+
+
 def can_correct(row: MemoryRow) -> bool:
     return (row.purpose not in SKIPPED_PURPOSES and bool(row.statement)
             and row.confirmation_state in CORRECTION_STATES)
@@ -727,14 +746,18 @@ def invalid_at_for(relation: str, old: Mapping[str, Any], new: Mapping[str, Any]
 
 
 async def apply_link(conn: Any, link: Link, *, actor: str, now: Optional[datetime] = None,
-                     episode_id: Optional[str] = None) -> Optional[dict[str, Any]]:
+                     episode_id: Optional[str] = None,
+                     allow_purposes: Iterable[str] = ()) -> Optional[dict[str, Any]]:
     """Write the marks for one pair. Re-checks live state first: the old row must still be
     active and supersedable, the new row active, and the pair never undone before. Returns what
     was written, or None when nothing was (the caller counts it as skipped).
 
     Marks: the old row ``status = 'superseded'`` with ``invalid_at`` / ``invalidated_by`` /
     ``invalid_reason`` (and ``confirmation_state = 'corrected'`` only for a correction: an update's
-    old row was right at its time); the new row's pointer; one ``superseded`` event."""
+    old row was right at its time); the new row's pointer; one ``superseded`` event.
+
+    ``allow_purposes`` lets an operator rename restate a follow-up under the current name
+    (:func:`row_supersede_blocked`). The classifier and the generic pass leave it empty."""
     from psycopg.types.json import Jsonb
 
     now = now or datetime.now(timezone.utc)
@@ -750,8 +773,9 @@ async def apply_link(conn: Any, link: Link, *, actor: str, now: Optional[datetim
     old, new = locked.get(link.old_id), locked.get(link.new_id)
     if not old or not new or link.old_id == link.new_id or old["status"] != "active" or new["status"] != "active":
         return None
-    if not can_be_superseded(MemoryRow(memory_id=link.old_id, statement="", purpose=old["purpose"],
-                                       created_at=None, confirmation_state=old["confirmation_state"])):
+    if row_supersede_blocked(MemoryRow(memory_id=link.old_id, statement="", purpose=old["purpose"],
+                                       created_at=None, confirmation_state=old["confirmation_state"]),
+                             allow_purposes):
         return None
     if new["confirmation_state"] not in CORRECTION_STATES:
         return None
@@ -781,6 +805,8 @@ async def apply_link(conn: Any, link: Link, *, actor: str, now: Optional[datetim
                 "pointer_set": pointer_set, "check_version": link.check_version, "dense": link.dense,
                 "shared": list(link.shared), "relation": relation, "invalid_at": invalid_at.isoformat(),
                 "path": link.path, "votes": list(link.votes)}
+    if old["purpose"] in (frozenset(allow_purposes) & OPERATOR_PURPOSE_EXCEPTIONS):
+        evidence["operator_purpose"] = old["purpose"]
     await conn.execute(
         "INSERT INTO episode_memory_event (event_id, memory_id, op, actor, episode_id, evidence, reason, created_at) "
         "VALUES (%s, %s, %s, %s, %s, %s, %s, %s) ON CONFLICT (event_id) DO NOTHING",

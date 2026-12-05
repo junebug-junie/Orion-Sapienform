@@ -402,14 +402,21 @@ def evaluate(registry: Mapping[str, Any], found: list[ServiceReach], spawns: Map
                 res.failures.append(f"{s.key}: reaches the host ({reason}) and has no entry. {FIX}")
 
     # Rule 2 + entry shape.
-    # hand_started:<container> is a D3 live-census key for host containers outside
-    # Orion compose (no compose file to judge). It is never "stale" against found[].
+    # hand_started:<container> is a D3 live-census key for containers whose compose
+    # lives outside this repo (external compose projects, or truly hand-started).
+    # The gate has no compose YAML to judge them against, so they are never
+    # "stale" here. Orphans (renamed/deleted containers) are a live concern:
+    # D3 marks unmatched live reachers missing; a registry row with no live
+    # container simply stops appearing on the panel. Audit those separately.
     for key, entries in sorted(services.items()):
         hand_started = key.startswith("hand_started:")
         compose = "" if hand_started else key.rsplit(":", 1)[0]
         s = by_key.get(key)
         if not isinstance(entries, Mapping) or not entries:
             res.failures.append(f"{key}: entry must map each reason to {{status, why, ...}}")
+            continue
+        if hand_started and key.rstrip(":") == "hand_started":
+            res.failures.append(f"{key}: hand_started key must name a container (hand_started:<name>).")
             continue
         for reason, entry in sorted(entries.items()):
             for problem in entry_problems(entry, root, compose or REGISTRY):

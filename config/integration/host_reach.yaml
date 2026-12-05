@@ -22,8 +22,8 @@
 # hand_started:<container> keys are for host containers outside Orion compose (D3 census).
 
 unreviewed_ceiling:
-  count: 23
-  why: 'Lowered by host-reach clear-queue after D3: cut vision/hub writable code binds (:ro), decided intentional keepers on the live census. Ceiling equals remaining unreviewed (23).'
+  count: 22
+  why: 'Ceiling tracks the registry file unreviewed count (not the Hub panel). Panel shows one live reason per container; registry may list more gate-only reasons. 22 = remaining unreviewed keys after clear-queue.'
 superuser_dsn_ceiling: {count: 24, why: 'Seeded at today''s count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser.', ref: '#4360', decided_by: Juniper, decided_on: '2026-12-03'}
 claude_with_socket:
   services/orion-hub/docker-compose.yml:hub-app: {status: decided, why: Hub holds the socket for operator features and still imports harness code that starts claude (fcc_motor). Agent-claude mode itself
@@ -39,9 +39,9 @@ services:
       ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
     docker_root:/mnt/docker: {status: decided, why: 'Read-only bind of the Docker data root (athena''s daemon root is /mnt/docker, not /var/lib/docker). It holds every container''s files. The live door
         reads the root from the daemon; the gate pins it.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
-    data:/mnt/postgres: {status: decided, why: Read-only bind of the Postgres data dir. A service that mounts another organ's store can read memory past every grant., ref: '#4436', decided_by: Juniper,
+    data:/mnt/postgres: {status: decided, why: 'Accepted risk (still open): read-only bind of the Postgres data dir. A service that mounts another organ''s store can read memory past every grant. Follow-up to cut or replace with a grant-scoped view.', ref: '#4436', decided_by: Juniper,
       decided_on: '2026-12-05'}
-    data:/mnt/graphdb: {status: decided, why: Read-only bind of the graph store. A service that mounts another organ's store can read memory past every grant., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
+    data:/mnt/graphdb: {status: decided, why: 'Accepted risk (still open): read-only bind of the graph store. A service that mounts another organ''s store can read memory past every grant. Follow-up to cut or replace with a grant-scoped view.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-cortex-exec/docker-compose.tailscale-live.yml:cortex-exec:
     run:/var/run/tailscale: {status: decided, why: 'Tailscale CLI socket folder, read-only, for skills.mesh.tailscale_mesh_status.v1. A socket by another name: whoever execs here can drive tailscaled.',
       ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
@@ -93,8 +93,8 @@ services:
       decided_on: '2026-12-03'}
     socket:/var/run/docker.sock: {status: decided, why: 'The Hub keeps the socket for the logs panel and the rebuild button (Juniper, 2026-08-14; spec non-goal). A1 removed the Hub''s claude spawn; the
         socket stays for operator features.', ref: '#4360', decided_by: Juniper, decided_on: '2026-12-03'}
-    mount:/dev/null: {status: unreviewed, why: 'A file masked with /dev/null (a compose default for an unset variable). Harmless, but the door counts any /dev bind; set the variable to a real file to clear
-        it.'}
+    mount:/dev/null: {status: decided, why: 'A file masked with /dev/null (a compose default for an unset variable). Harmless, but the door counts any /dev bind; set the variable to a real file to clear
+        it.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
     data:/mnt/orion-fcc: {status: decided, why: A1 made the Hub's sandbox mount read-only; the Hub no longer runs git there. Read-only view of Orion's FCC sandbox for operator UI., ref: '#4411', decided_by: Juniper,
       decided_on: '2026-12-04'}
     data:/mnt/storage-lukewarm/orion/reverie-visual: {status: unreviewed, why: 'Read-only bind of reverie images. A memory folder, so the registry names it.'}
@@ -119,9 +119,9 @@ services:
   services/orion-office-env/docker-compose.yml:orion-closet-env:
     devices:/dev/serial/by-id/CHANGE-ME-usb-Arduino_Nano_ESP32: {status: unreviewed, why: USB serial device for the closet air sensor.}
   services/orion-power-guard/docker-compose.yml:power-guard:
-    mount:/etc/orion/power-guard/ssh_key: {status: decided, why: 'The host shutdown key, read-only, moved out of /root/.ssh by D4. The door refusing exec into power-guard does not protect it: any container
-        that holds the real Docker socket can docker exec in and read the key. The only limit is command= in root''s authorized_keys, and that is UNVERIFIED (issue #4402). The old key is not deleted and
-        not rotated.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
+    mount:/etc/orion/power-guard/ssh_key: {status: decided, why: 'Accepted risk (still open, issue #4402): host shutdown key, read-only, moved out of /root/.ssh by D4. The door refusing exec into
+        power-guard does not protect it: any container that holds the real Docker socket can docker exec in and read the key. The only limit is command= in root''s authorized_keys, and that is UNVERIFIED.
+        The old key is not deleted and not rotated.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-retro/docker-compose.yml:retro:
     writable:/home/athena/.local/share/orion/retro/service/ipc: {status: decided, why: 'Retro is caged (network none, cap_drop ALL, read_only rootfs, uid 1000) but needs this host folder writable: the retro
         socket lives here (the Hub gateway mounts it :ro). A data folder, not code; moving it out of /home would clear the reason.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
@@ -156,6 +156,6 @@ services:
         clear the reason.'}
     docker_root:/mnt/docker/orion-voip-endpoint/asterisk/spool:rw: {status: unreviewed, why: 'Asterisk state under the Docker data root, writable, and not under /mnt/docker/volumes. Moving it there would
         clear the reason.'}
-  hand_started:athena-zwave-js-ui:
+  hand_started:athena-zwave-js-ui:  # external compose (/home/athena/zwave-js), not Orion-repo compose
     devices: {why: Juniper home Z-Wave stick via athena-zwave-js-ui (/home/athena/zwave-js). Not an Orion organ; USB serial is required. Listed so D3 missing does not stay red forever., status: decided,
       ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}

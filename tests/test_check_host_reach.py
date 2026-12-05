@@ -308,3 +308,47 @@ def test_seeding_stops_once_the_base_ref_has_the_registry(tmp_path: Path, monkey
     registry, note = gate.load_base_registry(tmp_path, "BASE", "origin/main")
     assert registry != gate.SEEDING and "compared with origin/main" in note
     assert registry["unreviewed_ceiling"]["count"] == 0
+
+
+def test_hand_started_registry_key_is_not_stale():
+    """External-compose / hand-started keys are not compose-stale; normal keys still are."""
+    from pathlib import Path
+    import check_host_reach as gate
+
+    decided = {
+        "status": "decided",
+        "why": "home stick",
+        "ref": "#4436",
+        "decided_by": "Juniper",
+        "decided_on": "2026-12-05",
+    }
+    hand_reg = {
+        "unreviewed_ceiling": {"count": 0},
+        "superuser_dsn_ceiling": {
+            "count": 0, "why": "x", "ref": "#1",
+            "decided_by": "Juniper", "decided_on": "2026-12-03",
+        },
+        "claude_with_socket": {},
+        "services": {
+            "hand_started:athena-zwave-js-ui": {"devices": dict(decided)},
+        },
+    }
+    hand_res = gate.evaluate(
+        hand_reg, found=[], spawns={}, dsn_files=[],
+        base_registry=None, base_dsn_files=None, root=Path("."),
+    )
+    assert hand_res.failures == [], hand_res.failures
+
+    stale_reg = {
+        "unreviewed_ceiling": {"count": 0},
+        "superuser_dsn_ceiling": hand_reg["superuser_dsn_ceiling"],
+        "claude_with_socket": {},
+        "services": {
+            "services/gone/docker-compose.yml:gone": {"devices": dict(decided)},
+        },
+    }
+    stale_res = gate.evaluate(
+        stale_reg, found=[], spawns={}, dsn_files=[],
+        base_registry=None, base_dsn_files=None, root=Path("."),
+    )
+    assert any("stale" in f for f in stale_res.failures), stale_res.failures

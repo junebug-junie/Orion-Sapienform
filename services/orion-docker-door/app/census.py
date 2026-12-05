@@ -95,8 +95,10 @@ def match_registry_entry(
     exact first, then registry specializations of the live reason — never a live
     path that is broader than what Juniper reviewed.
 
-    Hand-started containers (no compose labels) can be decided under
-    ``hand_started:<container>`` or ``hand_started:*``.
+    Containers with no Orion-repo compose key (``compose_key`` empty — including
+    external compose projects whose config path has no ``services/`` segment, e.g.
+    zwave under ``/home/athena/zwave-js``) can be decided under
+    ``hand_started:<container>`` (concrete name only; no wildcard).
     """
     candidates: list[str] = []
     if compose_key:
@@ -109,8 +111,6 @@ def match_registry_entry(
         hand = f"hand_started:{container}"
         if hand in registry:
             candidates.append(hand)
-        if "hand_started:*" in registry and "hand_started:*" not in candidates:
-            candidates.append("hand_started:*")
 
     for key in candidates:
         reasons = registry.get(key) or {}

@@ -4,7 +4,7 @@
 - Status: PROPOSAL — architecture only; no runtime, schema, autonomy, memory, or economy changes are authorized by this document.
 - Scope: physical embodiment using a Raspberry Pi, ELEGOO Uno R3, webcam, microphone, speaker, external Pi battery, existing RC control, Circe inference, Orion Vision Retina, Cortex, substrate grammar / act ledger, attention, Temporal Self, memory, prediction, Body Atlas, and Hub.
 - Supersedes: the initial physical embodiment architecture discussion in the 2026-12-05 conversation. It does not supersede the AI Town embodiment design, Retro embodiment/experience-learning design, Temporal Self design, Body Economy design, substrate grammar / Prime designs, or the 2026-10-14 Live Body Map proposal. It composes with them.
-- Revision note: clarifies Inner Sky vs Body Atlas vs Live Body Map vs Grammar Atlas; makes substrate grammar a first-class integration path; thins Phase 1 contracts and defers full Live Body Map revival past the first physical state spine. 2026-12-05 round-1 review (`fa040a13a284`) locks RC-without-Pi, organ name, body.inspect contract, action dedupe, act key, memory eligibility timing, E_STOP reset without Hub, and battery gating.
+- Revision note: clarifies Inner Sky vs Body Atlas vs Live Body Map vs Grammar Atlas; makes substrate grammar a first-class integration path; thins Phase 1 contracts and defers full Live Body Map revival past the first physical state spine. 2026-12-05 round-1 review (`fa040a13a284`) locks RC-without-Pi, organ name, body.inspect contract, action dedupe, act key, memory eligibility timing, E_STOP reset without Hub, and battery gating. Round-2 locks wiring diagram path, in-repo firmware/runtime homes, independent act outcome witness, ActVerb extension as Phase 4 blocker, semantic re-admission dedupe, Pi-store-loss behavior, salience/deploy-order/reads_now, embodiment.active pool priority, and battery `not_fitted`.
 
 ## 1. Purpose
 
@@ -133,6 +133,11 @@ Its responsibilities:
 
 The Pi is a physical endpoint, not a second cognitive center. It may run deterministic control and bounded local signal processing. It does not own Orion's identity, long-form reasoning, prior formation, world-model training, or substrate reducer ownership.
 
+**Locked homes (review round 2):** Both live in this repository so static gates can see them:
+- Uno firmware: `firmware/orion-body-uno/` (new; do not overload `firmware/athena-cabinet-nano` or `firmware/pan-1-office-nano`).
+- Pi runtime: `services/orion-body-runtime/` (new service tree with tests and a CI workflow).
+Phase 2 exit requires at least compile/flash or unit coverage under `tests/` / `.github/workflows` that references those paths. Grammar producer registration for `orion-body-runtime` is mandatory when acts/atoms ship (catalog + `acts.py` provenance branch) so `orion:grammar:event` producer honesty scans can see the body. Out-of-tree firmware/runtime that the repo cannot see is not allowed for the grammar path this spec relies on.
+
 The Uno owns deterministic electrical control:
 - Motor-driver outputs.
 - Direction/speed application.
@@ -199,7 +204,7 @@ There is one active motor owner. Manual takeover revokes Orion's lease and cance
 
 The existing physical RC path must remain usable if the Pi, bus, or network is down. It must not be routed through Cortex.
 
-**Locked (review round 1):** RC reaches the motors without the Pi. The Uno (or the motor controller the Uno already shares arbitration with) receives the RC signal on a path that does not depend on Pi power, Pi software, or the Pi↔Uno serial link. The Pi may *observe* RC mode and applied outputs when it is alive; it must not be the sole electrical path for RC. Phase 0 verifies this against the real wiring. If today’s chassis routes RC only through the Pi, Phase 0 redesigns the electrical path before Phase 2 claims the “Pi-down RC still works” guarantee. Open decision #3 shrinks to confirming which board arbitrates RC and documenting that Pi-independent path — not whether RC may depend on the Pi.
+**Locked (review round 1 + 2):** RC reaches the motors without the Pi. Today’s wiring is **UNVERIFIED in-repo** (no ELEGOO/chassis/RC receiver record in markdown, yaml, or Python). Phase 0 must measure the live rails and commit a wiring/rail diagram at `docs/hardware/orion-body-wiring.md` naming: which board arbitrates RC, whether the Uno/RC receiver share the Pi’s USB/5 V feed, and which supplies survive Pi power loss. The locked electrical requirement is: RC receiver + motor-drive path remain powered and usable when the Pi is unpowered. If measurement shows the Uno is only USB-powered from the Pi (so Pi loss kills Uno/RC), Phase 0 redesigns that rail before Phase 2 may claim the §5 guarantee. The Pi may *observe* RC mode and applied outputs when alive; it must not be the sole electrical path for RC.
 
 HUB_MANUAL, when shipped, must use an expiring lease. On lease loss, stale input, browser disconnect, or heartbeat timeout, the body transitions to a safe neutral/stop state. The browser does not bypass the same safety limits as Orion. First release may ship observe + RC + Orion command without browser driving.
 
@@ -482,10 +487,12 @@ The fast/metacog lane can support compact decisions at meaningful boundaries. It
 
 The active mission and its attention subject survive yields/restarts. Duplicate requests must not replay a completed physical action.
 
-**Locked dedupe (review round 1):**
+**Locked dedupe (review round 1 + 2):**
 - Dedupe key: stable `action_id` issued when Cortex admits the semantic goal (before Pi execution). `correlation_id` alone is not sufficient (one investigation may contain many actions).
 - Owner: the Pi `orion-body-runtime` is the execution authority that refuses to re-drive motors for an `action_id` already completed, voided, or safely stopped. Cortex should also avoid re-submitting a completed `action_id`, but Pi enforcement is mandatory because graph resume/outbox replay can bypass cognitive intent.
 - Window: retain completed/voided `action_id`s for at least 24 h on the Pi (and durably in PostgreSQL). After the window, a *new* `action_id` is required for any similar movement; never reuse an old id to mean a new motion.
+- Re-admission: a fresh `action_id` for the same physical goal must not silently create a second completed act. Within the window, Cortex and Pi also refuse a new admission for the same `(body_id, episode_id, skill, goal_ref)` unless an explicit operator `force_new` (or a new episode) is set. Lexical `action_id` uniqueness alone is not enough after Cortex restart.
+- Pi local-store loss (SD corruption / reflash): when network is up, Pi consults PostgreSQL as authority before admitting ORION_COMMAND/AUTONOMOUS motion. When network is down and local dedupe state is empty/unknown, refuse Orion-initiated motion (RC and E_STOP still work) until sync or operator clear — do not “go ahead” after a blank store.
 
 ### 10.3 Safety and consent boundary
 
@@ -517,7 +524,14 @@ Do not emit grammar for every motor sample or every Retina frame. High-frequency
 
 Act verbs must stay inside the closed ActVerb vocabulary or go through an explicit vocabulary-extension review. Shared embodiment skills (traverse/hold/…) are Cortex/skill-layer names; grammar acts use the ledger’s verb set and carry body skill/goal references in act metadata or linked SQL rows — do not silently overload ActVerb without registry work.
 
-**Locked act key (review round 1):** For an Orion-initiated physical act, `build_act(..., key=...)` uses the stable `action_id` (same id the Pi dedupes on). Because `act_id = hash(actor, verb, key)` and ledger open is a no-op on conflict, an outbox-replayed `act_opened` hits the same act instead of opening a second act for one movement. Do not use a per-emission random key. `event_id` may still be unique per emission (`act_opened:{act_id}:{nonce}`); uniqueness of the *event row* must not fork the *act*.
+**Locked act key (review round 1 + 2):** For an Orion-initiated physical act, `build_act(..., key=...)` uses the stable `action_id` (same id the Pi dedupes on). Live ledger behavior is `ON CONFLICT (act_id) DO UPDATE … WHERE grammar_acts.opened_at IS NULL` (`orion/grammar/act_ledger.py`) — that guard blocks outbox *replay* of an already-opened act; it does not by itself block a *re-admission* with a new `action_id` (see dedupe locks above). Do not use a per-emission random key. `event_id` may still be unique per emission (`act_opened:{act_id}:{nonce}`); uniqueness of the *event row* must not fork the *act*.
+
+**Locked ActVerb / posterior (review round 2):** `ActVerb` is closed and has no motion verb today (`sense/look/recall/infer/predict/say/ask/wait/make/maintain/regulate/play`). Effect posteriors key by `act:<verb>` via `act_dispatch_kind`. Closing a traverse as `make` or `maintain` would pool physical outcomes with writing/upkeep. Phase 4 is blocked on an explicit vocabulary-extension review that adds a physical motion verb (candidate name `traverse`, matching the shared skill) and keeps physical posteriors separable (at least by actor, and by skill where the shared skill is body-specific). Do not ship Phase 4 grammar acts for movement before that lands.
+
+**Locked ActSignal / independent witness (review round 2):** Existing `ActSignal` values are `juniper_replied`, `artifact_produced`, `juniper_answered`, `promise_kept`, `output_used`. `artifact_produced` is producer-reported on close; `juniper_replied` / `juniper_answered` are deliberately resolver-graded so producers cannot self-report success. Producer-only close for movement would contradict “observe the result, not just the request.” Phase 4 is blocked on either:
+1. a new ActSignal (candidate `motor_applied` / `body_outcome_observed`) resolved by sql-writer from Uno applied-command + telemetry rows (preferred), or
+2. an explicit SHADOW rule: physical acts must not update `substrate_action_effect_posterior` / prediction learning until that resolver exists.
+Stating (2) as a silent default without (1) is not enough for Phase 4 exit of “settled acts.”
 
 ### 11.3 Reducers and field
 
@@ -688,9 +702,18 @@ Physical embodiment is an experience-producing organ. It must join the existing 
 
 **Locked organ identity (review round 1):** Do **not** join the existing `body` organ in `config/integration/organs.yaml`. That organ is the cabinet reflex body (`body_binding`, `gpu_wait`, `arousal_transition`; `self_regulate.shed`; `exempt_read` as a sensor/economy reflex). The robot is a new organ named `physical_body`. It owns the embodied_* temporal source kinds below and participates in now/salience under that name. Cabinet reflex sources stay on `body`. Mixing them would corrupt both regulation and lived physical experience ranking.
 
+**Locked salience / now caps / deploy order (review round 2):**
+- `build_now` shows at most 12 items, at most 2 per organ; salience comes only from a real `MAGNITUDE_RULES` entry (missing rule raises at load; no rule → salience NULL, never 0).
+- First-release magnitude intent: `embodied_action` and `embodied_episode` get an explicit duration/outcome rule added with the adapters (new rule name TBD; do not overload unrelated rules); `embodied_observation` may be NULL; `embodied_body_event` gets a severity-like rule for faults/takeovers. Naming a rule that is not in `MAGNITUDE_RULES` is forbidden.
+- Phase 4 exit includes a before/after now-mix check using already-reported `dropped_by_organ_cap` / `dropped_by_total_cap` (cheap).
+- Athena-side organs.yaml + Temporal Self source adapters must deploy before the Pi is allowed to emit `embodied_*` kinds (feature flag / schema gate on the Athena write path). If the Pi emits a kind Athena cannot parse: reject or dead-letter with a durable ack the Pi can see — never a silent row that never reaches Orion's now.
+- Ordering mirrors the `retro_look` consumer-first pattern: readers before first live emission.
+
+**Locked `reads_now` (review round 2):** `scripts/check_integration_seam.py` requires a repo-path `reads_now` module (or `exempt_read`). `physical_body.reads_now` is a **Cortex-side** module in this repo (provisional: `orion/embodiment/physical_now.py`, invoked from Cortex before high-level physical goals). It is not the Pi control loop. The Pi must not wait on Temporal Self. If the Pi drops off mid-mission after Cortex opened a now-read, close that read through the interrupted/abandoned mission path (uncited/abandoned — same family as interrupted arcs); do not leave an open read that still expects cites from a box that is offline.
+
 The organ must:
 - emit meaningful physical experiences through the temporal event source contract;
-- read the current Temporal Self now before high-level actions and record what it used;
+- read the current Temporal Self now before high-level actions and record what it used (Cortex-side `reads_now`);
 - register as `physical_body` with ownership of its source kinds and readers in config/integration/organs.yaml;
 - use the existing chronicle, arcs, citations, and day readers rather than creating a second physical timeline.
 
@@ -748,7 +771,7 @@ Use existing physiology and family-tier mechanisms. Do not invent a second alloc
 
 Tier assignments are proposals requiring Juniper's sign-off in config/physiology/families.yaml. Do not make a whole family Tier 0 merely because one part of its work is important. Separate essential acquisition from expensive optional analysis if the current family is too broad.
 
-A new embodiment.active family is a candidate for Tier 1 when a physical mission has been admitted. Optional exploration/learning can use a distinct Tier 2 family. Lane assignments must use actual keys from config/gpu_pool.yaml and measured Circe role availability; do not hardcode a presumed lane.
+A new `embodiment.active` family is required for committed physical-mission cognitive support. **Locked (review round 2):** tier alone does not protect queue order — `config/physiology/families.yaml` states for `durable.session_roundup` that “the pool queue orders by priority, then age, and ignores tier.” Therefore `embodiment.active` must carry both `tier: 1` and an explicit `priority:` value that the pool actually honors (not tier-only). Exact priority label is Juniper sign-off in families.yaml; without `priority:`, §18.1’s “mission not casually displaced” claim is false. Optional exploration/learning uses a distinct Tier 2 family. Lane assignments must use actual keys from config/gpu_pool.yaml and measured Circe role availability; do not hardcode a presumed lane.
 
 The Pi/Uno safety and movement execution may consume no GPU lane. Economy charging should apply to the cognitive/compute work and measured physical energy, not invent a GPU cost for local firmware.
 
@@ -771,7 +794,12 @@ Distinguish:
 - operational reserve: enough energy to stop safely and return/finish a bounded mission, enforced by the body runtime;
 - soft economic reserve: a *separate* constraint from household kWh. The body runtime may refuse optional exploration when projected Wh would breach soft reserve. Separately, once measured Wh exists, a Body Economy *reading* may expose mobile-battery cost so Tier 2 wants can see a price — it must not be merged into the monthly household electricity constraint.
 
-**Locked minimum data before battery gates optional exploration (review round 1):** fresh state-of-charge **or** calibrated voltage→SoC with declared model; `observed_at` inside the freshness window; known measurement source; and operational-reserve threshold configured from Phase 0 hardware truth. Missing/stale/unknown battery telemetry inhibits optional exploration (unknown ≠ allow). Soft ledger pricing can wait until Wh integration is measured; the runtime inhibit does not wait on pricing.
+**Locked battery fitting / gating (review round 1 + 2):**
+- Extend leaf availability with `not_fitted` (telemetry hardware not installed — distinct from `unknown`/`stale`/`unreachable`).
+- Phase 0 must either (a) fit voltage/current sensing and record parts/cost in `docs/hardware/orion-body-wiring.md`, or (b) record `not_fitted` plus an explicit Juniper config allowance for whether optional exploration may run without battery telemetry (default: **false**).
+- When fitted: gating still requires fresh SoC (or calibrated voltage→SoC), `observed_at` inside freshness, known source, and operational-reserve threshold. Missing/stale/unknown (fitted but bad) inhibits optional exploration.
+- When `not_fitted` and Juniper has not allowed exploration-without-battery: optional exploration (Phase 7 situated curiosity) stays blocked — honest, not silent. Observe / RC / bounded Orion command phases may still proceed.
+- §18.3 Wh learning waits on fitted sensing; same Phase 0 decision covers both inhibit and Wh paths.
 
 ### 18.3 Cost learning
 
@@ -860,11 +888,13 @@ Build in dependency order. Parallel work is acceptable only after the contracts 
 Inventory Pi model/OS, Uno revision/firmware, motor driver, chassis, RC signal path, motor supply, Pi battery, sensors, emergency-stop wiring, serial device, and camera/audio device access. Capture wiring and power diagrams. Do not design around assumed sensors.
 
 Must verify and document:
-- RC reaches motors with Pi powered off (locked requirement in §5).
+- RC reaches motors with Pi powered off (locked requirement in §5), including whether Uno/RC share Pi USB/5 V.
 - E_STOP engage and local clear without Hub/browser (physical latch and/or documented RC-local clear).
 - Whether Pi and drivetrain share a battery/rail.
+- Battery telemetry: fitted (parts/cost) or `not_fitted` + Juniper allowance.
+- Commit `docs/hardware/orion-body-wiring.md` with the measured rail/RC/E_STOP diagram.
 
-Exit: verified hardware inventory and approved electrical/safety design, including the Pi-independent RC path and Hub-independent E_STOP clear.
+Exit: verified hardware inventory and approved electrical/safety design, including the Pi-independent RC path, Hub-independent E_STOP clear, committed wiring doc, and battery fit-or-allowance decision.
 
 ### Phase 1 — Thin contracts and Atlas hooks
 
@@ -872,22 +902,23 @@ Exit: verified hardware inventory and approved electrical/safety design, includi
 - Decide Body Atlas representation for MCU, motor drivers, actuators, battery, sensors, and serial connection (kinds vs typed facts).
 - Define body identity and control mode/owner contracts.
 - Specify serial protocol and local outbox.
-- Sketch grammar emission boundaries and distinct source-service identity for orion-body-runtime (no ActVerb invention without registry review); act `key` = stable `action_id`.
-- Plan `physical_body` organ registration (not the existing `body` organ) for Temporal Self wiring.
-- Specify `PhysicalBodyStateV1` leaf availability enum and `body.inspect` return shape (§7.2).
+- Sketch grammar emission boundaries and distinct source-service identity for `services/orion-body-runtime` (in-repo); act `key` = stable `action_id`.
+- Plan `physical_body` organ registration (not the existing `body` organ), Cortex-side `reads_now` module path, and salience rules (or explicit NULL kinds).
+- Specify `PhysicalBodyStateV1` leaf availability enum including `not_fitted` and `body.inspect` return shape (§7.2).
+- Open ActVerb + ActSignal extension drafts (motion verb; resolver-graded motor outcome) as Phase 4 blockers — do not invent them silently in Phase 1 code.
 
-Exit: diagrams, minimal schemas, state machine, and tests describe one command owner and explicit unknown/stale handling. No LLM movement yet. Live Body Map revival is explicitly not required here.
+Exit: diagrams, minimal schemas, state machine, and tests describe one command owner and explicit unknown/stale/`not_fitted` handling. No LLM movement yet. Live Body Map revival is explicitly not required here.
 
 ### Phase 2 — Pi/Uno runtime and safety
 
-- Implement Pi runtime and versioned serial transport.
-- Implement Uno acknowledgement, watchdog, command expiry, fault reporting, and safe stop.
-- Preserve independent physical RC takeover.
+- Implement `services/orion-body-runtime` and `firmware/orion-body-uno` in this repo with CI references.
+- Implement versioned serial transport; Uno acknowledgement, watchdog, command expiry, fault reporting, and safe stop.
+- Preserve independent physical RC takeover per committed wiring doc.
 - Implement E_STOP circuit and operator reset flow.
-- Add local durable outbox and connectivity recovery.
-- Publish PhysicalBodyState with honest freshness.
+- Add local durable outbox and connectivity recovery; empty dedupe store + no network ⇒ refuse Orion motion.
+- Publish PhysicalBodyState with honest freshness including `not_fitted` when applicable.
 
-Exit: disconnected network/LLM/Redis does not prevent local stop or physical RC control; stale/replayed commands cannot cause motion; serial reconnect does not replay old motion.
+Exit: disconnected network/LLM/Redis does not prevent local stop or physical RC control; stale/replayed commands cannot cause motion; serial reconnect does not replay old motion; firmware/runtime paths are visible to CI.
 
 ### Phase 3 — Perception and live self-state
 
@@ -905,11 +936,15 @@ Exit: Orion and Juniper can see the current body stream with honest freshness, i
 - Implement PostgreSQL action/episode and body-event records.
 - Wire bus schema/registry/channels and SQL-writer routes/models/migrations.
 - Implement idempotent persistence and local outbox reconciliation.
-- Emit lattice-visible body transitions and Orion physical acts through grammar / act ledger (`key` = `action_id`; replay does not open a second act).
-- Register `physical_body` in organs.yaml and add Temporal Self adapters for its source kinds.
+- Land ActVerb + ActSignal extensions (or SHADOW-with-no-posterior-learning is insufficient for exit).
+- Emit lattice-visible body transitions and Orion physical acts through grammar / act ledger (`key` = `action_id`; replay and semantic re-admission guards as locked).
+- Register `physical_body` in organs.yaml (with `reads_now` + salience rules) and Temporal Self adapters; deploy Athena readers before enabling Pi emission.
+- Register `orion-body-runtime` in the grammar producer catalog.
 - Closed embodied episodes become eligible for the existing consolidation path (Phase 8 does not gate first eligibility).
+- Now-mix before/after check via `dropped_by_organ_cap` / `dropped_by_total_cap`.
+- `embodiment.active` family with `tier: 1` and explicit `priority:` (Juniper sign-off).
 
-Exit: one RC demonstration and one bounded Orion action can be reconstructed from SQL, with command intent, applied output, outcome, state, evidence, timestamps, and matching grammar act close where Orion initiated the action; Temporal Self can surface the corresponding embodied_* items under `physical_body`.
+Exit: one RC demonstration and one bounded Orion action can be reconstructed from SQL, with command intent, applied Uno output, resolver-witnessed outcome, state, evidence, timestamps, and matching grammar act close; Temporal Self can surface embodied_* under `physical_body`; movement posteriors do not pool with unrelated `make`/`maintain` cells.
 
 ### Phase 5 — RC_TEACH and action prediction
 
@@ -1030,15 +1065,19 @@ At minimum, tests must cover:
 
 - Build a separate Pi physical-body runtime; leave AI Town's orion-embodiment worker Town-specific.
 - Keep the Uno deterministic and safety-focused.
-- Retain existing physical RC operation and make takeover authoritative over Orion; RC must work with Pi down.
+- Retain existing physical RC operation and make takeover authoritative over Orion; RC must work with Pi down; Phase 0 commits `docs/hardware/orion-body-wiring.md`.
 - E_STOP clear must work without Hub/browser (physical latch and/or documented RC-local clear).
+- In-repo homes: `firmware/orion-body-uno/`, `services/orion-body-runtime/` with CI; grammar producer catalog must see the runtime.
 - Route Orion actions through Cortex and one typed physical capability adapter.
 - Extend Body Atlas; ship thin PhysicalBodyState before full Live Body Map revival.
-- `body.inspect` returns typed `PhysicalBodyStateV1` with per-leaf availability/freshness; Pi runtime writes; heartbeat + on-change cadence.
-- Register Temporal Self organ `physical_body` (do not overload cabinet `body`); it owns embodied_* source kinds.
-- Action dedupe key is stable `action_id`, enforced by Pi for ≥24 h; grammar act `key` = that `action_id` so outbox replay does not open a second act.
+- `body.inspect` returns typed `PhysicalBodyStateV1` with per-leaf availability/freshness including `not_fitted`; Pi runtime writes; heartbeat + on-change cadence.
+- Register Temporal Self organ `physical_body` (do not overload cabinet `body`); Cortex-side `reads_now`; salience rules or explicit NULL; Athena adapters before Pi emission.
+- Action dedupe: stable `action_id` + semantic `(body_id, episode_id, skill, goal_ref)` re-admission guard; empty Pi store without Postgres ⇒ refuse Orion motion.
+- Grammar act `key` = `action_id`; ledger replay guard is `opened_at IS NULL`, not a blanket no-op.
+- Phase 4 blockers: motion ActVerb + resolver-graded motor ActSignal (or no posterior learning until resolver exists).
 - Phase 4 eligibility for existing episodic consolidation; Phase 8 tunes policy / autonomy / world graph — does not gate first memory entry.
-- Mobile battery is a separate constraint from household kWh; unknown/stale battery inhibits optional exploration; soft pricing may follow measured Wh.
+- `embodiment.active` needs `tier: 1` and explicit pool `priority:` (tier alone is ignored by the queue).
+- Mobile battery is a separate constraint from household kWh; `not_fitted` is distinct; optional exploration blocked until fitted sensing or Juniper allowance.
 - Do not treat Inner Sky as Live Body Map or Body Atlas; Inner Sky is a visualization over Temporal Self + grammar (+ optional Atlas/Body Map annotations).
 - Join substrate grammar / act ledger for lattice-visible body events and Orion-initiated physical acts; no parallel private event ontology.
 - Extend existing attention/workspace competition; do not create a third attention engine.

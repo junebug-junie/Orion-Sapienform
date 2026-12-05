@@ -24,8 +24,20 @@
 unreviewed_ceiling:
   count: 22
   why: 'Ceiling tracks the registry file unreviewed count (not the Hub panel). Panel shows one live reason per container; registry may list more gate-only reasons. 22 = remaining unreviewed keys after clear-queue.'
-superuser_dsn_ceiling: {count: 24, why: 'Seeded at today''s count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser.', ref: '#4360', decided_by: Juniper, decided_on: '2026-12-03'}
+superuser_dsn_ceiling:
+  # git ls-files '*.env_example' | xargs grep -l 'postgresql://postgres:'  -> 24 on 2026-12-03
+  # (23 under services/*/ plus the root .env_example). D1 (per-service Postgres roles) lowers it.
+  count: 24
+  why: 'Seeded at today''s count so it cannot grow. A new service gets its own Postgres role (D1), not the superuser.'
+  ref: '#4360'
+  decided_by: Juniper
+  decided_on: '2026-12-03'
 claude_with_socket:
+  # Governor lost its socket in A1, so its claude_with_socket entry is gone (turns still spawn
+  # claude in the governor, but not next to a runtime socket).
+  # Agent-claude mode and fcc_claude_bridge.py are gone in A1, but the Hub still imports
+  # orion/harness/fcc_motor.py (which starts claude) while holding the socket. Keep this
+  # exception until that import path is severed; then delete the entry.
   services/orion-hub/docker-compose.yml:hub-app: {status: decided, why: Hub holds the socket for operator features and still imports harness code that starts claude (fcc_motor). Agent-claude mode itself
       is removed in A1; this entry stays until the import path is gone., ref: '#4411', decided_by: Juniper, decided_on: '2026-12-04'}
 services:
@@ -82,6 +94,7 @@ services:
   services/orion-gpu-lane-controller/docker-compose.yml:gpu-lane-controller:
     socket:/var/run/docker.sock: {status: decided, why: 'Starts and stops the GPU lane containers. Spec non-goal: it keeps the socket; listed so D3 can show it.', ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-harness-governor/docker-compose.yml:harness-governor:
+    # Socket and writable ~/.fcc deleted by A1. Remaining: read-only dig record mount.
     data:/mnt/storage-warm/orion-record: {status: decided, why: A1 mounts the Docker-door record read-only so Orion can dig record. Read-only; the door alone writes it and seals it append-only., ref: '#4411',
       decided_by: Juniper, decided_on: '2026-12-04'}
   services/orion-hub/docker-compose.yml:hub-retro-gateway:

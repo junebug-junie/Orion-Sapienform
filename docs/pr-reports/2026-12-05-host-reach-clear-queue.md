@@ -3,7 +3,7 @@
 - Cut vision-retina and Hub code/template mounts to `:ro` so live writable code binds leave the census.
 - Marked the intentional keepers in `host_reach.yaml` as decided (cages, sockets, data dirs, camera/pulse, zwave stick).
 - Added `hand_started:` registry keys for host containers outside Orion compose; CI no longer treats them as compose-stale.
-- Lowered `unreviewed_ceiling` to 23 (matches remaining unreviewed, none of which are on the live red panel after cut+decide).
+- Lowered `unreviewed_ceiling` to 22 (matches remaining unreviewed, none of which are on the live red panel after cut+decide).
 
 ## Outcome moved
 
@@ -24,7 +24,7 @@ D3 (PR #4432) censuses Docker host reach hourly into SQL + Hub. Hub paints red f
 
 - `services/orion-vision-retina/docker-compose.yml`: app + orion package mounts `:ro` (issue #4200 for retina)
 - `services/orion-hub/docker-compose.yml`: templates/static `:ro`
-- `config/integration/host_reach.yaml`: drop cut rows; decide keepers; hand_started zwave; ceiling 23
+- `config/integration/host_reach.yaml`: drop cut rows; decide keepers; hand_started zwave; ceiling 22
 - `scripts/check_host_reach.py`: skip compose-stale for `hand_started:` keys
 - `tests/test_check_host_reach.py`: hand_started not-stale regression
 - `docs/pr-reports/2026-12-05-host-reach-clear-queue.md`: this report
@@ -90,7 +90,7 @@ Do not run these from a worktree. Print-only until Juniper deploys.
 - Severity: low
 - Concern: Until vision+hub redeploy, live census still shows old writable rows; Hub may stay red for those until compose remount.
 - Mitigation: redeploy commands above; then wait one census tick or restart door.
-- Issues: comments issue #4200 (retina `:ro`); remaining 23 unreviewed are off the live red panel (analytics/lanes/etc.) — Swing B later.
+- Issues: comments issue #4200 (retina `:ro`); remaining 22 unreviewed are off the live red panel (analytics/lanes/etc.) — Swing B later.
 - Opened: none this PR
 - Closed: none yet (issue #4200 closes after live verify of `:ro`)
 

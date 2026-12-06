@@ -293,3 +293,4 @@ exempt_channels:
   "orion:record:docker_call": "audit, not experience: Docker door call mirror for Postgres queries (safe-sandbox A2); host JSONL is the copy of record; dig record and tripwires read the files"
   "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
   "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"
+  "orion:dig:project": "temporary until Swing B slice 2 (issue #4462): open/close lifecycle rows for dig project folders; experience-shaped (title/why) but TemporalSourceKind.project_step + organ projects are not wired yet. Expires when that organ lands — do not treat as permanent telemetry"

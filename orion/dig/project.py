@@ -128,6 +128,31 @@ def _active_count(runner: PsqlRunner) -> int:
         return 0
 
 
+def on_disk_project_ids(dig_home: Path) -> set[str]:
+    """Project folders that look real (id shape + .git). Used so the max-3 cap
+    still holds when the Postgres mirror lags the bus."""
+    root = projects_root(dig_home)
+    if not root.is_dir():
+        return set()
+    found: set[str] = set()
+    for child in root.iterdir():
+        if child.is_dir() and PROJECT_ID_RE.fullmatch(child.name) and (child / ".git").exists():
+            found.add(child.name)
+    return found
+
+
+def effective_active_count(runner: PsqlRunner, dig_home: Path) -> int:
+    """Union of active DB rows and on-disk project folders (mirror-lag safe)."""
+    disk = on_disk_project_ids(dig_home)
+    try:
+        rows = _psql_rows(runner, list_sql())
+    except RuntimeError as exc:
+        raise ProjectError(_readonly_hint(exc)) from exc
+    active_ids = {str(r.get("project_id") or "") for r in rows if r.get("status") == "active"}
+    active_ids.discard("")
+    return len(active_ids | disk)
+
+
 def _readonly_hint(exc: RuntimeError) -> str:
     text = str(exc)
     if "orion_project" in text and "GRANT" not in text:
@@ -181,7 +206,7 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
     if not wall_up(socket_paths):
         raise ProjectError("wall is not up: refuse project open while a Docker socket exists here "
                            f"or DOCKER_HOST is not {DOCKER_DOOR_HOST}")
-    if _active_count(runner) >= MAX_ACTIVE:
+    if effective_active_count(runner, dig_home) >= MAX_ACTIVE:
         raise ProjectError(f"refuse: already {MAX_ACTIVE} active projects (Part C Q10)")
     opened_at = now or datetime.now(timezone.utc)
     root = projects_root(dig_home)
@@ -210,17 +235,33 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
     return lines, body
 
 
-def cmd_list(runner: PsqlRunner) -> tuple[list[str], dict[str, Any]]:
+def cmd_list(runner: PsqlRunner, dig_home: Optional[Path] = None) -> tuple[list[str], dict[str, Any]]:
     try:
         rows = _psql_rows(runner, list_sql())
     except RuntimeError as exc:
         raise ProjectError(_readonly_hint(exc)) from exc
-    if not rows:
-        return ["no projects yet"], {"rows": []}
-    lines = [f"{len(rows)} project(s)"]
+    disk = on_disk_project_ids(dig_home) if dig_home is not None else set()
+    row_ids = {str(r.get("project_id") or "") for r in rows}
+    row_ids.discard("")
+    orphans_disk = sorted(disk - row_ids)
+    orphans_row = sorted(
+        pid for pid in (row_ids - disk)
+        if any(r.get("project_id") == pid and r.get("status") == "active" for r in rows)
+    )
+    if not rows and not orphans_disk:
+        return ["no projects yet"], {"rows": [], "folders_without_rows": [], "rows_without_folders": []}
+    lines = [f"{len(rows)} project(s)"] if rows else ["0 project row(s)"]
     for row in rows:
         lines.append(f"{row.get('status') or '?'} {row.get('project_id')}: {row.get('title') or '?'}")
-    return lines, {"rows": rows}
+    for pid in orphans_disk:
+        lines.append(f"folder-without-row {pid}")
+    for pid in orphans_row:
+        lines.append(f"row-without-folder {pid}")
+    return lines, {
+        "rows": rows,
+        "folders_without_rows": orphans_disk,
+        "rows_without_folders": orphans_row,
+    }
 
 
 def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishFn] = None,
@@ -250,7 +291,18 @@ def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishF
     )
     _publish(project, publish)
     body = project.model_dump(mode="json")
-    return [f"closed {pid}: {project.title}"], body
+    lines = [f"closed {pid}: {project.title}"]
+    # Bus publish is not the same as the Postgres mirror landing.
+    try:
+        after = _psql_rows(runner, fetch_sql(pid))
+    except RuntimeError:
+        after = []
+    if not after or after[0].get("status") != "closed":
+        lines.append("UNCONFIRMED: Postgres mirror still shows active (or missing); sql-writer may lag")
+        body["mirror_confirmed"] = False
+    else:
+        body["mirror_confirmed"] = True
+    return lines, body
 
 
 def run(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs: Any) -> tuple[list[str], dict[str, Any]]:
@@ -258,7 +310,7 @@ def run(cmd: str, tail: list[str], runner: PsqlRunner, dig_home: Path, **kwargs:
         title, why = parse_open_args(["open", *tail])
         return cmd_open(title, why, runner, dig_home, **kwargs)
     if cmd == "list":
-        return cmd_list(runner)
+        return cmd_list(runner, dig_home)
     if cmd == "close":
         return cmd_close(tail[0], runner, **kwargs)
     raise ProjectError(USAGE)

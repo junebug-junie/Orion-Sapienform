@@ -82,9 +82,25 @@ def test_open_refuses_when_wall_down(dig_home: Path, monkeypatch: pytest.MonkeyP
 
 def test_open_refuses_a_fourth_active_project(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _wall_ok(monkeypatch)
-    active = [{"project_id": f"p{i}", "status": "active"} for i in range(3)]
+    active = [{"project_id": f"proj_{i:012x}", "status": "active", "title": "t", "why": "w",
+               "workdir": "", "opened_at": NOW.isoformat(), "closed_at": "", "last_step_corr": ""}
+              for i in range(3)]
     with pytest.raises(pr.ProjectError, match="3 active"):
         pr.cmd_open("Fourth", "why", FakePsql(active), dig_home, publish=lambda _e: None, now=NOW)
+
+
+def test_open_refuses_when_disk_and_db_together_hit_cap(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mirror lag: two DB actives + one on-disk folder still blocks a third open."""
+    _wall_ok(monkeypatch)
+    disk_id = "proj_aaaaaaaaaaaa"
+    folder = dig_home / "projects" / disk_id
+    folder.mkdir(parents=True)
+    (folder / ".git").mkdir()
+    active = [{"project_id": f"proj_{i:012x}", "status": "active", "title": "t", "why": "w",
+               "workdir": "", "opened_at": NOW.isoformat(), "closed_at": "", "last_step_corr": ""}
+              for i in (1, 2)]
+    with pytest.raises(pr.ProjectError, match="3 active"):
+        pr.cmd_open("Third", "why", FakePsql(active), dig_home, publish=lambda _e: None, now=NOW)
 
 
 def test_open_creates_workdir_git_init_and_publishes(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -120,20 +136,70 @@ def test_list_and_close_round_trip(dig_home: Path, monkeypatch: pytest.MonkeyPat
         "title": "T",
         "why": "w",
         "status": "active",
-        "workdir": str(dig_home / "projects" / "proj_abc123"),
+        "workdir": str(dig_home / "projects" / "proj_abc123def456"),
         "opened_at": NOW.isoformat(),
         "closed_at": "",
         "last_step_corr": "",
     }
     store = FakePsql([row])
     sent: list[OrionProjectV1] = []
-    lines, _ = pr.cmd_list(store)
+
+    def capture(ev: OrionProjectV1) -> None:
+        sent.append(ev)
+        store.rows = [ev.model_dump(mode="json")]
+
+    lines, body = pr.cmd_list(store, dig_home)
     assert "proj_abc123def456" in lines[1]
-    close_lines, closed = pr.cmd_close("proj_abc123def456", store, publish=sent.append, now=NOW)
+    assert body["folders_without_rows"] == []  # no on-disk folder yet
+    close_lines, closed = pr.cmd_close("proj_abc123def456", store, publish=capture, now=NOW)
     assert sent[0].status == "closed" and sent[0].closed_at is not None
     assert "closed" in close_lines[0].lower()
-    assert closed["status"] == "closed"
+    assert closed["status"] == "closed" and closed.get("mirror_confirmed") is True
     assert "proj_abc123def456" in close_lines[0]
+    assert not any("UNCONFIRMED" in line for line in close_lines)
+
+
+def test_close_prints_unconfirmed_when_mirror_lags(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    row = {
+        "project_id": "proj_abc123def456",
+        "title": "T",
+        "why": "w",
+        "status": "active",
+        "workdir": "/tmp/x",
+        "opened_at": NOW.isoformat(),
+        "closed_at": "",
+        "last_step_corr": "",
+    }
+    store = FakePsql([row])
+    lines, body = pr.cmd_close("proj_abc123def456", store, publish=lambda _e: None, now=NOW)
+    assert any("UNCONFIRMED" in line for line in lines)
+    assert body.get("mirror_confirmed") is False
+
+
+def test_list_reports_folder_without_row(dig_home: Path) -> None:
+    orphan = dig_home / "projects" / "proj_bbbbbbbbbbbb"
+    orphan.mkdir(parents=True)
+    (orphan / ".git").mkdir()
+    lines, body = pr.cmd_list(FakePsql([]), dig_home)
+    assert "folder-without-row proj_bbbbbbbbbbbb" in lines
+    assert body["folders_without_rows"] == ["proj_bbbbbbbbbbbb"]
+
+
+def test_socket_paths_match_door_and_governor_names() -> None:
+    """Pin dig's self-check paths to the door/governor socket basenames (Orion review Q2)."""
+    from pathlib import Path as P
+
+    root = P(__file__).resolve().parents[3]
+    door = (root / "services/orion-docker-door/app/door.py").read_text(encoding="utf-8")
+    assert 'RUNTIME_SOCKET_NAMES = frozenset({"docker.sock", "containerd.sock"})' in door
+    gov = (root / "services/orion-harness-governor/tests/test_governor_docker_wall.py").read_text()
+    assert 'SOCKET_NAMES = ("docker.sock", "containerd.sock")' in gov
+    basenames = {P(p).name for p in pr.SOCKET_PATHS}
+    assert basenames <= {"docker.sock", "containerd.sock"}
+    assert "docker.sock" in basenames
+
+
 
 
 def test_cli_project_open_list_close(dig_home: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

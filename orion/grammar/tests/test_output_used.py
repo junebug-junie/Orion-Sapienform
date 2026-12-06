@@ -4,6 +4,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta, timezone
 
 from orion.grammar.output_used import (
+    CHAT_QUIET_VOID_NOTE,
     UNOBSERVABLE_NOTE,
     UNUSED_NOTE,
     UseEvidence,
@@ -74,6 +75,22 @@ def test_observable_and_unused_at_horizon_is_a_real_zero():
     assert out is not None and out.value == 0.0 and out.source == "expired" and out.note == UNUSED_NOTE
     assert not is_void_note(out.note)
     assert act_outcome({"outcome_source": "expired", "outcome_note": out.note, "outcome_value": 0.0}) == "refuted"
+
+
+def test_observable_unused_with_no_juniper_chat_in_window_is_void():
+    """issue #4295: overnight unused must not teach 'nobody used it' when she never chatted."""
+    out = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=False,
+    )
+    assert out is not None and out.note == CHAT_QUIET_VOID_NOTE and is_void_note(out.note)
+    assert act_outcome({"outcome_source": "expired", "outcome_note": out.note, "outcome_value": 0.0}) is None
+    # Chat happened: real unused still grades.
+    used_path = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=True,
+    )
+    assert used_path is not None and used_path.note == UNUSED_NOTE and not is_void_note(used_path.note)
 
 
 def test_unobservable_at_horizon_is_void_and_never_graded():

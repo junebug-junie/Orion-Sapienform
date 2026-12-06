@@ -16,7 +16,7 @@ This file records **measured** rails and devices. Anything not measured is marke
 | Pi OS | Ubuntu 24.04.5 LTS (`6.8.0-1064-raspi`, aarch64) |
 | Uno link | USB CH340 (`1a86:7523`) → `/dev/ttyUSB0` (`usb-1a86_USB_Serial-if00-port0`) |
 | Serial baud | **115200 8N1** (not stock ELEGOO 9600 JSON) |
-| Firmware **on car now** | `orion_body_uno_rc_pi_v1` **v1.2** (flashed Hermes 2026-12-06; boot `orion-body-uno v1.2` confirmed). Observe-only snapshot kept as `orion_body_uno_rc_observe.ino` (historical). |
+| Firmware **on car now** | `orion_body_uno_rc_pi_v1` **v1.2** (flashed Hermes 2026-12-06; **boot banner + idle telemetry only** — no `m` drive on v1.2 yet). Evidence note: `docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md` (in-repo prose, **not** a bus/ledger row Orion can query). Observe sketch kept as historical. |
 | Prior source (Carbon X1) | `~/Arduino/sketch_may27a/sketch_may27a.ino` (“FlySky RC control…”) — pre-v1 baseline |
 | Motor driver | TB6612 (pins in firmware below) |
 | Chassis | ELEGOO Smart Robot Car V4.0 class (TB6612 shield path) |
@@ -122,7 +122,21 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 
 - **No unattended `m`.** Latch fitted **or** a written Juniper waiver in this doc / issue #4449 must exist before Hermes may leave a live Pi drive path without an operator present.
 - **Locked 2026-12-05 (Juniper):** take the attended-only rule; do **not** add Docker `/dev/ttyUSB0` until a decided Hermes `host_reach` entry exists; reflash in-repo firmware (v1.2+) when the serial contract changes.
+- **Code gate:** `python -m app.cli nudge` requires `--i-am-present` or it refuses. Each accepted nudge appends one JSON line to `ORION_BODY_DRIVE_LOG` (default `~/.orion/body_drive_log.jsonl`) with who/when/host/speeds/ttl/correlation_id. That log is **host-local** — not yet a bus/`embodied_body_event` Orion can read. Phase 2 must publish an attributable drive record into Orion-readable state.
 - Preferred future interlock: cut **drive**, keep Pi + outbox powered (spec round-3). Choice not recorded as fitted yet — only preferred.
+
+### Soft-stop worst case (computed, not stopwatch-measured)
+
+Firmware loop ≈ two `pulseIn(..., 25000)` (up to 25 ms each) + `delay(20)` ≈ **~70 ms** per iteration (matches ~21 Hz telemetry). Values below are **upper bounds from code**, not timed with a human stopwatch (`UNVERIFIED` as measured reaction times).
+
+| Path | What the operator does | Worst case to motors stopped (code bound) |
+|---|---|---|
+| RC sticks win | Deflect stick out of deadzone while Pi TTL live | ≤ one loop (~70 ms) after RC sample shows non-zero — Pi command cleared |
+| `stop` serial | Send `stop` on USB | ≤ one loop after line parsed (~70 ms) + USB/host scheduling (**UNVERIFIED** host lag) |
+| TTL expiry | Wait | Remaining TTL (≤ 1000 ms) + ≤ one loop |
+| TX on, sticks centered | — | **No** inhibit except stick out of deadzone, `stop`, or TTL expiry. Centered TX does **not** block Pi. |
+
+RC-path human reaction time is outside this table (operator → stick).
 
 ## 6. Camera / audio
 
@@ -161,8 +175,10 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 - Stick motion produced non-zero frames (Hermes capture).
 - Operator confirmed RC still drove after Hermes unplug (**observe-era firmware**); serial returned after replug.
 - Firmware source located on Carbon X1: `Arduino/sketch_may27a/sketch_may27a.ino`.
-- Flashed `orion_body_uno_rc_pi_v1` via `arduino-cli` on Hermes; boot `orion-body-uno v1.1` (operator-directed lab step).
-- Pi nudge confirmed: `ok m` then `mode=pi left=… right=…` (operator present; **heard motor noise**; wheels **not** confirmed lifted — treat as **on-floor risk**).
-- **Not evidenced:** TX off + live `m` + Pi killed mid-TTL on v1.1; Docker body-runtime with `/dev/ttyUSB0`; bus/`embodied_body_event` row.
+- Flashed `orion_body_uno_rc_pi_v1` via `arduino-cli` on Hermes; boot `orion-body-uno v1.1` (operator-directed lab step 2026-12-05).
+- Pi nudge confirmed on v1.1: `ok m` then `mode=pi left=… right=…` (operator present; **heard motor noise**; wheels **not** confirmed lifted — treat as **on-floor risk**).
+- Reflashed **v1.2** on Hermes 2026-12-06; boot `orion-body-uno v1.2` + idle `mode=stop` telemetry confirmed (see `docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md`). **No `m` drive on v1.2.**
+- Juniper accepted attended-only / no Docker serial without `host_reach` / reflash-on-contract-change (2026-12-05); noted on issue #4449.
+- **Not evidenced:** any v1.2 motor drive; TX off + live `m` + Pi killed mid-TTL; wheels lifted vs floor on v1.2; Docker body-runtime with `/dev/ttyUSB0`; bus/`embodied_body_event` row.
 - ModemManager ignore udev rule installed at `/etc/udev/rules.d/99-orion-body-ch340.rules`.
 - In-repo `services/orion-body-runtime` serial-protocol slice + CI workflow; athena/circe exclude tests wired into that workflow.

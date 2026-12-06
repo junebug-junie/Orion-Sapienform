@@ -14,10 +14,14 @@ Compose defaults to an **idle** command with no `devices:` until a decided `host
 
 ```bash
 python3 -m app.cli listen --port /dev/ttyUSB0
-python3 -m app.cli nudge --port /dev/ttyUSB0 --left 40 --right 40 --ttl-ms 200
+python3 -m app.cli nudge --port /dev/ttyUSB0 --left 40 --right 40 --ttl-ms 200 --i-am-present
 ```
 
+`nudge` refuses without `--i-am-present`. Each nudge appends one line to `~/.orion/body_drive_log.jsonl` (or `ORION_BODY_DRIVE_LOG`). That file is host-local until Phase 2 publishes body drive events.
+
 Run from `services/orion-body-runtime/` with `PYTHONPATH=.`.
+
+Dockerfile and compose default to **idle** (no serial listen) until a decided `host_reach` entry mounts `/dev/ttyUSB0`.
 
 ## Tests
 

@@ -12,8 +12,10 @@ services:
       context: ../..
       dockerfile: services/orion-body-runtime/Dockerfile
     restart: unless-stopped
+    # Prefer environment: / defaults. Optional .env when present (compose v2.24+).
     env_file:
-      - .env
+      - path: .env
+        required: false
     environment:
       SERVICE_NAME: ${SERVICE_NAME:-orion-body-runtime}
       ORION_BODY_SERIAL_PORT: ${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}

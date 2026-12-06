@@ -4,11 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import select
 import sys
 import termios
 import time
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 
 from app.serial_protocol import format_motor, format_stop, parse_line
 
@@ -16,6 +20,8 @@ BAUD_MAP = {
     9600: termios.B9600,
     115200: termios.B115200,
 }
+
+DEFAULT_DRIVE_LOG = os.path.expanduser("~/.orion/body_drive_log.jsonl")
 
 
 def open_port(path: str, baud: int) -> int:
@@ -58,6 +64,14 @@ def read_seconds(fd: int, seconds: float) -> list[str]:
     return lines
 
 
+def append_drive_log(record: dict) -> Path:
+    path = Path(os.environ.get("ORION_BODY_DRIVE_LOG", DEFAULT_DRIVE_LOG))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps(record, sort_keys=True) + "\n")
+    return path
+
+
 def cmd_listen(args: argparse.Namespace) -> int:
     fd = open_port(args.port, args.baud)
     try:
@@ -71,11 +85,34 @@ def cmd_listen(args: argparse.Namespace) -> int:
 
 
 def cmd_nudge(args: argparse.Namespace) -> int:
+    if not args.i_am_present:
+        print(
+            "refusing nudge: pass --i-am-present (attended operator required until E_STOP)",
+            file=sys.stderr,
+        )
+        return 2
     try:
         payload = format_motor(args.left, args.right, args.ttl_ms)
     except ValueError as exc:
         print(f"err m range: {exc}", file=sys.stderr)
         return 2
+
+    correlation_id = args.correlation_id or str(uuid.uuid4())
+    record = {
+        "kind": "body_drive_nudge",
+        "who": os.environ.get("USER") or os.environ.get("LOGNAME") or "unknown",
+        "when": datetime.now(timezone.utc).isoformat(),
+        "host": os.uname().nodename,
+        "port": args.port,
+        "left": args.left,
+        "right": args.right,
+        "ttl_ms": args.ttl_ms,
+        "correlation_id": correlation_id,
+        "i_am_present": True,
+    }
+    log_path = append_drive_log(record)
+    print(f"drive_log={log_path} correlation_id={correlation_id}", file=sys.stderr)
+
     fd = open_port(args.port, args.baud)
     try:
         termios.tcflush(fd, termios.TCIOFLUSH)
@@ -103,6 +140,16 @@ def main(argv: list[str] | None = None) -> int:
     p_nudge.add_argument("--left", type=int, default=40)
     p_nudge.add_argument("--right", type=int, default=40)
     p_nudge.add_argument("--ttl-ms", type=int, default=200)
+    p_nudge.add_argument(
+        "--i-am-present",
+        action="store_true",
+        help="Required. Attended operator confirmation until E_STOP is fitted.",
+    )
+    p_nudge.add_argument(
+        "--correlation-id",
+        default="",
+        help="Optional id written to the local drive log.",
+    )
 
     args = ap.parse_args(argv)
     if args.cmd == "listen":

@@ -1,13 +1,15 @@
 ## Summary
 
 - Re-ran the trained-network field demon preview on ~11 days of `heartbeat_seat_rollup_5m`.
-- Forecast gate PASSES (network beats linear at every lag, P(real)=1.00 at k=1).
-- MIP-vs-null gate FAILS. Still PREVIEW; no live wiring.
+- Written forecast gate (vs linear) PASSES; skill half-life vs best(clock, persistence) holds through k=6 only.
+- MIP-vs-null gate FAILS (null means also negative). Still PREVIEW; no live wiring.
+- Report corrected after Orion review: skill vs bits labels, n beside claims, per-organ bus-dominated win.
 
 ## Outcome moved
 
 Compared with the 39 h Nov-25 preview (network lost to linear), the durable rollup flips the
-forecast result. Partition/Φ readout is still not above chance.
+vs-linear forecast result. Vs persistence the edge is smaller and dies by 60 min. Partition/Φ
+readout is still not above chance.
 
 ## Current architecture
 
@@ -51,7 +53,12 @@ None; docs only.
 
 ## Review findings fixed
 
-- none (evidence)
+- Finding: report called +0.051 “bits/row”; that number is the skill ratio. Fix: print skill and `bits_per_row` (+0.395 at k=1) separately.
+- Finding: “beats linear everywhere” overstated the useful horizon. Fix: add vs best(clock, persistence); last P≥0.9 lag is k=6.
+- Finding: n missing beside claims. Fix: scored_rows=585, lattice 895/436, n_null=20 stated next to gates.
+- Finding: negative MIP and negative null. Fix: call the gate uninformative / FAIL, not a metaphysics “no integration”; 14d still required.
+- Finding: possible low-entropy artifact. Fix: per-organ table — win is almost all bus (+0.43 bits); biometrics residual bins are not collapsed.
+- Finding: holes vs scored span / 11d wording. Fix: scored 1790 is all rollup; dirty buckets outside; ~6.2d continuous inside ~11d table.
 
 ## Restart required
 

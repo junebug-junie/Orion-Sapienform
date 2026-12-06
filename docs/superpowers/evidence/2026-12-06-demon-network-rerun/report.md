@@ -9,51 +9,101 @@ seat rollup (#3896).
 
 ## Short answer
 
-**Forecast gate: PASS.** The network beats the linear model at every lag, with P(real) = 1.00.
-At 5 minutes the skill is +0.051 bits/row [+0.036, +0.072].
+**Forecast vs linear: PASS on the written gate** (network beats linear at every lag, P(real)=1.00).
+That gate is weak here: linear itself loses to persistence at every lag
+(`linear_vs_best_of_clock_persistence` skill negative, P(real) ≤ 0.01).
 
-**MIP-vs-null gate: FAIL.** At every lag the network's cheapest cut is slightly *negative*
-(cheaper than the whole), and that cost does not beat the shifted null (P(real) = 0.00). Linear
-and network also disagree on the weakest cut at every lag.
+**Skill half-life vs the best cheap baseline** (clock or persistence, whichever wins):
+network still beats that best baseline with P(real) ≥ 0.9 through **k=6 (30 min)**.
+At k=12 (60 min) it does not (P(real)=0.57 vs best; p10 of skill crosses below 0).
 
-**Do not go live.** Forecast skill is real on this seat preview; the partition/Φ readout is not
-above chance yet.
+At k=1 the skill *ratio* vs linear is +0.051 [p10 +0.036, p90 +0.072] (dimensionless,
+`1 − network/linear`). The matching **bits/row** gain is **+0.395**
+(`linear − network`; from `skill.network_vs.linear.bits_per_row`). Do not attach “bits/row”
+to the ratio.
+
+**MIP-vs-null gate: FAIL.** Network MIP cut costs are negative at every k, and so are the
+shifted-null means at the same partitions. That is a property of this score on smooth seat
+rollups, not a clean “integration above chance” readout. P(real vs null MIPs)=0.00.
+
+**Do not go live.** Do not read this as “Orion has no integration” — read it as “this MIP
+score does not beat its null on this preview.”
+
+## Sample sizes (next to the claims)
+
+| Stage | n |
+|---|---|
+| Table span (rollup rows / distinct buckets) | 15,870 rows / 3,170 complete `rollup` buckets (~11 calendar days) |
+| Longest clean scored stretch | **1,790** buckets, all `rollup` (~149 h / ~6.2 days) |
+| Skill held-out origins | **585** (`skill.scored_rows`) |
+| Lattice train / test | **895 / 436** |
+| Null draws | **20** time-shifts (`n_null`). Bounds sampling noise of the null mean; does **not** bound systematic bias from smooth series or capacity. |
 
 ## What was read
 
 - **Organs:** hub, biometrics, cortex-exec, bus, harness-governor (heartbeat seats).
 - **Source:** `heartbeat_seat_rollup_5m`, routing_version `95931cd5f497` only.
-  Rollup span ~11 days (2026-11-25 → 2026-12-06), 3170 complete rollup buckets.
-- **Scored run:** longest complete stretch used by the script —
-  2026-11-26T03:00Z → 2026-12-02T08:05Z, **1790 rows (~149 h)**, all from rollup.
-- Hygiene gate: passed. Runtime 115 s.
+- **Scored run:** 2026-11-26T03:00Z → 2026-12-02T08:05Z, **1790 rows**, `rows_by_source={rollup:1790}`.
+- Hygiene gate: passed on that scored stretch.
+- Full-table audit also saw 2 `grammar_events`, 4 `rollup_partial`, 3 `none`, and
+  `holes_inside_span=6`. Those dirty/hole buckets sit on the table edges and in the
+  post-scored gap (see `load.source_spans`); **none fall inside the scored 1790**.
+- A 14-day re-run (#3886) adds calendar span. Whether scored *continuous* rows grow depends
+  on holes; each bucket still contributes 5 seat rows to the table count.
 
-## Forecast skill (held-out)
+## Forecast skill (held-out, n=585)
 
-Log-loss bits/row (lower better). Uniform guess ≈ 7.93 bits.
+Log-loss bits/row summed over 5 organs (lower better). Uniform guess ≈ 7.93 bits.
 
-| k | network | linear | clock | persistence | vs linear skill [p10,p90] | P(real) |
-|---|---|---|---|---|---|---|
-| 1 (5m) | **7.317** | 7.712 | 7.926 | 7.465 | +0.051 [+0.036,+0.072] | 1.00 |
-| 3 (15m) | **7.309** | 7.837 | 7.926 | 7.545 | +0.067 [+0.056,+0.084] | 1.00 |
-| 6 (30m) | **7.559** | 8.013 | 7.926 | 7.750 | +0.057 [+0.041,+0.074] | 1.00 |
-| 12 (60m) | **7.838** | 8.213 | 7.926 | 7.849 | +0.046 [+0.030,+0.064] | 1.00 |
+| k | network | linear | clock | persistence | vs linear: skill [p10,p90] / bits | P(real) vs linear | vs best(clock,pers): skill / bits | P(real) vs best |
+|---|---|---|---|---|---|---|---|---|
+| 1 (5m) | **7.317** | 7.712 | 7.926 | 7.465 | +0.051 [+0.036,+0.072] / **+0.395** | 1.00 | +0.020 / +0.148 | 0.97 |
+| 3 (15m) | **7.309** | 7.837 | 7.926 | 7.545 | +0.067 [+0.056,+0.084] / **+0.528** | 1.00 | +0.031 / +0.236 | 1.00 |
+| 6 (30m) | **7.559** | 8.013 | 7.926 | 7.750 | +0.057 [+0.041,+0.074] / **+0.455** | 1.00 | +0.025 / +0.192 | 1.00 |
+| 12 (60m) | **7.838** | 8.213 | 7.926 | 7.849 | +0.046 [+0.030,+0.064] / **+0.375** | 1.00 | +0.001 / +0.011 | **0.57** |
 
 vs Nov 25 preview: network then *lost* to linear at every lag on 39 h of data.
 
-## Lattice / MIP
+### Per-organ bits at each k (network vs linear)
 
-At every k the network MIP is `hub | biometrics+cortex-exec+bus+harness-governor` with negative
-bits (−0.10 to −0.06) and P(real vs null) = 0.00. Linear MIPs differ; agree=False.
+Same fit as the replay (585 origins, lags 1/3/6/12). The +0.395 bits/row at k=1 is **not**
+a uniform win: almost all of it is **bus**. Biometrics and cortex-exec lose slightly to linear
+at k=1. Low raw `count_cv` on biometrics (0.037–0.047) does not collapse the 3-level residual
+bins (held-out level hist ≈ balanced; modal share ~0.45).
+
+| organ | k=1 net | k=1 lin | k=1 net−lin bits | count_cv |
+|---|---|---|---|---|
+| hub | 1.548 | 1.561 | +0.013 | 1.003 |
+| biometrics | 1.390 | 1.383 | **−0.008** | 0.047 |
+| cortex-exec | 1.458 | 1.399 | **−0.060** | 1.227 |
+| bus | 1.480 | 1.907 | **+0.427** | 0.206 |
+| harness-governor | 1.442 | 1.464 | +0.022 | 1.132 |
+
+At k=12 the network is within +0.011 bits of persistence overall; bus still carries a large
+linear miss (+0.44), while hub/biometrics/cortex lose to linear.
+
+## Lattice / MIP (train 895, test 436, n_null=20)
+
+At every k the network MIP is `hub | biometrics+cortex-exec+bus+harness-governor` with
+**negative** bits (−0.10 to −0.06). Shifted-null means at that partition are also slightly
+negative (≈ −0.008 … −0.001), not ~0. So “cheaper than the whole” appears under the null too:
+cutting can look helpful when the trained chain is capacity-limited / regularized on a smooth
+rollup, independent of true cross-organ coupling. P(real vs null MIPs)=0.00. Linear MIPs differ;
+agree=False.
 
 Pipeline block (hub+exec+bus+harness | biometrics): mixed; not a clean lead above null across lags.
+
+Until a labelled run shows MIP above null with a null mean near 0 (or a documented reason it
+should not be), treat Φ/MIP as **uninformative on this seat preview**, including at 11 days.
+The 14-day re-run (#3886) is still required; it is not promised to clear this gate.
 
 ## Gate checklist (spec)
 
 | Check | Result |
 |---|---|
-| Network beats linear at k=1, P(real) ≥ 0.9 | **PASS** (1.00) |
-| MIP beats time-shift null | **FAIL** (0.00) |
+| Network beats linear at k=1, P(real) ≥ 0.9 | **PASS** (1.00) — note linear ≺ persistence |
+| Network beats best(clock, persistence), P≥0.9 | **PASS through k=6; FAIL at k=12** |
+| MIP beats time-shift null | **FAIL** (0.00); null mean also negative |
 | Stable-mode organs (not seats) | not this run |
 | Live wiring | blocked |
 

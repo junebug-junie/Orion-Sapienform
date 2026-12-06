@@ -1072,6 +1072,15 @@ def _step_from_row(row: Any) -> StepRow:
     return _step_from_tuple(row)
 
 
+def _as_asyncpg_timestamptz(value: Any) -> datetime:
+    """asyncpg binds timestamptz as datetime; an ISO string is rejected even with ``::timestamptz``."""
+    if isinstance(value, datetime):
+        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+    text = str(value).strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text)
+    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
+
+
 _INSERT_STEP_ASYNC = (
     "INSERT INTO orion_project_step "
     "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
@@ -1129,7 +1138,8 @@ class AsyncpgProjectStore:
                     await conn.execute(
                         _INSERT_STEP_ASYNC,
                         step.step_id, step.project_id, step.correlation_id, step.produced,
-                        step.artifact, step.note, step.closed_at, step.workdir,
+                        step.artifact, step.note,
+                        _as_asyncpg_timestamptz(step.closed_at), step.workdir,
                     )
                     await conn.execute(_LAST_STEP_ASYNC, correlation_id, project_id)
             return step

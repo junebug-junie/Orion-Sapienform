@@ -3,6 +3,11 @@
 Lifted from ``orion.dig.digs`` so harness tool-trace code can reuse the same
 rule without importing digs' organs/Postgres stack. ``digs`` re-exports these
 names; keep the semantics identical.
+
+Shell lexing helpers (``shell_tokens``, ``command_position``, heredoc/ops
+constants) are shared with ``orion.harness.reading_receipts`` so dig and
+self_model detectors stay one Python truth for command-position (Orion r3
+on PR #4453).
 """
 from __future__ import annotations
 
@@ -16,33 +21,60 @@ DIG_RE = re.compile(r"(?<![\w.])-m\s+orion\.dig(?![\w.])")
 # words inside a quoted string or a heredoc (a note written with printf/cat, live 2026-11-17)?
 _PYTHON_RE = re.compile(r"(?:.*/)?python(?:\d+(?:\.\d+)*)?")
 # A heredoc body, only when its terminator line exists (so `1 << shift` in Python code is not one).
-_HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?\n\s*\2[ \t]*(?:\n|$)", re.S)
+HEREDOC_RE = re.compile(r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?\n\s*\2[ \t]*(?:\n|$)", re.S)
 _SHELLS = frozenset({"bash", "sh", "zsh", "/bin/bash", "/bin/sh", "/usr/bin/bash", "/usr/bin/zsh"})
 # What may stand before a command word: an operator, a keyword, or a wrapper (with its options and values).
-_OPS = frozenset({";", "&", "&&", "|", "||", "|&", "(", ")", ";;", "!", "{", "do", "then", "else", "elif", "if",
-                  "while", "until", "time"})
-_WRAPPERS = frozenset({"env", "timeout", "nice", "nohup", "exec", "sudo", "command", "stdbuf", "ionice"})
-_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
-_WRAPPER_ARG_RE = re.compile(r"-.*|\d+(?:\.\d+)?[smhd]?|[A-Z]+", re.S)  # `timeout -s KILL 120`, `nice -n 5`
+SHELL_OPS = frozenset({";", "&", "&&", "|", "||", "|&", "(", ")", ";;", "!", "{", "do", "then", "else", "elif", "if",
+                       "while", "until", "time"})
+SHELL_WRAPPERS = frozenset({"env", "timeout", "nice", "nohup", "exec", "sudo", "command", "stdbuf", "ionice"})
+ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+WRAPPER_ARG_RE = re.compile(r"-.*|\d+(?:\.\d+)?[smhd]?|[A-Z]+", re.S)  # `timeout -s KILL 120`, `nice -n 5`
+
+# Back-compat aliases for digs / older imports that used the private names.
+_HEREDOC_RE = HEREDOC_RE
+_OPS = SHELL_OPS
+_WRAPPERS = SHELL_WRAPPERS
+_ASSIGN_RE = ASSIGN_RE
+_WRAPPER_ARG_RE = WRAPPER_ARG_RE
 
 
-def _command_position(tokens: list[str], i: int) -> bool:
+def shell_tokens(command: str) -> list[str] | None:
+    """Tokenize a shell line the way dig/self_model detectors agree on.
+
+    Heredoc bodies are stripped (so dig words inside a note do not count);
+    newlines become command separators. Unbalanced quotes → None.
+    """
+    text = HEREDOC_RE.sub("\n", command).replace("\n", "\n;")
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
+        lex.whitespace_split = True
+        lex.commenters = "#"
+        return list(lex)
+    except ValueError:
+        return None
+
+
+def command_position(tokens: list[str], i: int) -> bool:
     """Is tokens[i] a command word: first, after an operator/keyword, past assignments and wrappers?"""
     j = i - 1
     while j >= 0:
         tok = tokens[j]
-        if _ASSIGN_RE.fullmatch(tok) or tok in _WRAPPERS:
+        if ASSIGN_RE.fullmatch(tok) or tok in SHELL_WRAPPERS:
             j -= 1
-        elif _WRAPPER_ARG_RE.fullmatch(tok) and any(t in _WRAPPERS for t in tokens[max(0, j - 4):j]):
+        elif WRAPPER_ARG_RE.fullmatch(tok) and any(t in SHELL_WRAPPERS for t in tokens[max(0, j - 4):j]):
             j -= 1
         else:
             break
-    return j < 0 or tokens[j] in _OPS or set(tokens[j]) <= set(";&|()")
+    return j < 0 or tokens[j] in SHELL_OPS or set(tokens[j]) <= set(";&|()")
+
+
+# Private alias used inside this module and by any code that imported _command_position.
+_command_position = command_position
 
 
 def _invocation(tokens: list[str], depth: int) -> Optional[str]:
     for i, tok in enumerate(tokens):
-        if not _command_position(tokens, i):
+        if not command_position(tokens, i):
             continue
         if _PYTHON_RE.fullmatch(tok):
             j = i + 1
@@ -77,15 +109,11 @@ def dig_invocation(command: Any, depth: int = 0) -> Optional[str]:
     Known misses (documented in tests): combined flags ``python -Pm orion.dig`` and a quoted module name."""
     if not isinstance(command, str) or DIG_RE.search(command) is None:
         return None
-    text = _HEREDOC_RE.sub("\n", command).replace("\n", "\n;")  # a newline ends a command (and a comment)
+    text = HEREDOC_RE.sub("\n", command).replace("\n", "\n;")  # a newline ends a command (and a comment)
     if DIG_RE.search(text) is None:
         return None
-    try:
-        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
-        lex.whitespace_split = True
-        lex.commenters = "#"
-        tokens = list(lex)
-    except ValueError:  # unbalanced quotes: the shell would refuse it too
+    tokens = shell_tokens(command)
+    if tokens is None:
         return None
     return _invocation(tokens, depth)
 

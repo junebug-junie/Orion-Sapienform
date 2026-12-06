@@ -64,12 +64,24 @@ receipts in those keys (WebFetch/firecrawl only).
 
 ## Env/config changes
 
-- Added keys: none
+- Added keys: `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` (default **false**)
 - Removed keys: none
 - Renamed keys: none
-- `.env_example` updated: no
-- local `.env` synced: n/a
+- `.env_example` updated: yes (`services/orion-harness-governor/.env_example`)
+- `docker-compose.yml` updated: yes (compose default `false` — this is the
+  tracked contract; a host `.env` line from `sync_local_env_from_example.py`
+  is operator prep on athena, not a substitute for the compose default)
+- local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-harness-governor`
 - skipped keys requiring operator action: none
+
+**Flip to `true` (live-fill switch-on)** — not a casual edit. Before flipping:
+
+1. Confirm `orion-prediction` is running an image that includes
+   `is_outside_source_fetch` / `outside_web_fetch.v1` (this PR's prediction
+   settle). A dig-only fixture must settle **not** outside.
+2. Then set `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=true` and restart
+   harness-governor. That is the deliberate moment Orion can query
+   `kind=dig` / `kind=self_model` on `harness_turn_trace`.
 
 ## Tests run
 
@@ -91,9 +103,10 @@ post-restart hub dig turn is inspected.
 ## Docker/build/smoke checks
 
 ```text
-No Docker rebuild required for schema/harness library change until services
-that import orion.harness / orion.schemas.reading are redeployed
-(harness-governor, hub, prediction). Compose config unchanged.
+Redeploy prediction first (or same wave), then harness-governor with the new
+compose key still false. Flip HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED only
+after the settle check above. Compose carries the default; merge wave must
+ship the tracked compose line.
 ```
 
 ## Review findings fixed

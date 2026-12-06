@@ -749,3 +749,35 @@ def test_one_bash_with_dig_and_psql_yields_one_dig_row_only():
     (fetch,) = tracker.source_fetches()
     assert fetch.kind == "dig"
     assert "orion.dig" in fetch.url
+
+
+def test_argumentless_introspect_does_not_mint_self_model():
+    """Orion r3: bare tool name is not a named query for Epic 1."""
+    from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
+
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    name = mcp_tool(ORION_INTROSPECT, "curiosity")
+    tracker.observe(
+        {
+            "type": "assistant",
+            "raw": {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {"type": "tool_use", "id": "bare-1", "name": name, "input": {}}
+                    ]
+                },
+            },
+        }
+    )
+    tracker.observe(_tool_result("bare-1", '{"ok": true, "items": []}'))
+    assert tracker.source_fetches() == []
+
+
+def test_self_model_and_dig_share_invocation_lexing_helpers():
+    """Orion r3: one Python truth for command-position (no second lexer copy)."""
+    from orion.dig import invocation as inv
+    from orion.harness import reading_receipts as rr
+
+    assert rr.shell_tokens is inv.shell_tokens
+    assert rr.command_position is inv.command_position

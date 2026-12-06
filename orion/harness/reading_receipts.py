@@ -16,7 +16,7 @@ from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
-from orion.dig.invocation import dig_invocation
+from orion.dig.invocation import command_position, dig_invocation, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
     ReadingRecommendationOutcomeV1,
@@ -135,22 +135,7 @@ def _fetch_url(name: str, arguments: Any) -> str | None:
 
 # Literal DSNs must not ride in harness_turn_trace as query identity.
 _DSN_LITERAL_RE = re.compile(r"postgres(?:ql)?://\S+", re.I)
-# Heredoc body (same shape as dig/invocation.py): dig words / DSN talk inside
-# a note must not mint a self_model receipt.
-_HEREDOC_RE = re.compile(
-    r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?\n\s*\2[ \t]*(?:\n|$)",
-    re.S,
-)
 _PSQL_RE = re.compile(r"(?:.*/)?psql(?:\d+(?:\.\d+)*)?")
-_SHELL_OPS = frozenset(
-    {";", "&", "&&", "|", "||", "|&", "(", ")", ";;", "!", "{", "do", "then", "else", "elif", "if",
-     "while", "until", "time"}
-)
-_SHELL_WRAPPERS = frozenset(
-    {"env", "timeout", "nice", "nohup", "exec", "sudo", "command", "stdbuf", "ionice"}
-)
-_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
-_WRAPPER_ARG_RE = re.compile(r"-.*|\d+(?:\.\d+)?[smhd]?|[A-Z]+", re.S)
 
 
 def _clip_query(raw: str) -> str:
@@ -165,32 +150,6 @@ def _scrub_query_identity(raw: str) -> str:
     return _clip_query(_DSN_LITERAL_RE.sub("postgresql://***", raw))
 
 
-def _shell_tokens(command: str) -> list[str] | None:
-    text = _HEREDOC_RE.sub("\n", command).replace("\n", "\n;")
-    try:
-        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
-        lex.whitespace_split = True
-        lex.commenters = "#"
-        return list(lex)
-    except ValueError:
-        return None
-
-
-def _command_position(tokens: list[str], i: int) -> bool:
-    j = i - 1
-    while j >= 0:
-        prev = tokens[j]
-        if _ASSIGN_RE.fullmatch(prev) or prev in _SHELL_WRAPPERS:
-            j -= 1
-        elif _WRAPPER_ARG_RE.fullmatch(prev) and any(
-            t in _SHELL_WRAPPERS for t in tokens[max(0, j - 4) : j]
-        ):
-            j -= 1
-        else:
-            break
-    return j < 0 or tokens[j] in _SHELL_OPS or set(tokens[j]) <= set(";&|()")
-
-
 def _self_model_bash_query(command: Any) -> str | None:
     """Bash that opens the Patch A self-model Postgres door (not dig).
 
@@ -199,14 +158,17 @@ def _self_model_bash_query(command: Any) -> str | None:
     "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. Dig invocations that
     also mention the DSN stay dig (``dig_invocation`` wins upstream). One Bash
     tool_use yields at most one self_model row (first matching psql).
+
+    Lexing is ``orion.dig.invocation.shell_tokens`` / ``command_position`` —
+    same helpers as dig (Orion r3).
     """
     if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
         return None
-    tokens = _shell_tokens(command)
+    tokens = shell_tokens(command)
     if tokens is None:
         return None
     for i, tok in enumerate(tokens):
-        if not _command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
+        if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
             continue
         end = i + 1
         while end < len(tokens) and not set(tokens[end]) <= set(";&|()<>"):
@@ -219,21 +181,26 @@ def _self_model_bash_query(command: Any) -> str | None:
     return None
 
 
-def _introspect_query(name: str, arguments: Any) -> str:
-    """Stable identity for an orion-introspect MCP call."""
-    if isinstance(arguments, dict) and arguments:
-        try:
-            payload = json.dumps(arguments, sort_keys=True, default=str)
-        except (TypeError, ValueError):
-            payload = str(arguments)
-        return _clip_query(f"{name} {payload}")
-    return name
+def _introspect_query(name: str, arguments: Any) -> str | None:
+    """Named query identity for a self-facing introspect call, or None.
+
+    Epic 1 wants a named dig/query. A bare tool name with empty arguments is
+    not a named query (Orion r3) — do not mint a self_model row for it.
+    """
+    if not isinstance(arguments, dict) or not arguments:
+        return None
+    try:
+        payload = json.dumps(arguments, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        payload = str(arguments)
+    if not str(payload).strip() or payload in ("{}", "null"):
+        return None
+    return _clip_query(f"{name} {payload}")
 
 
 def _is_self_model_introspect(name: str) -> bool:
     """True for allowlisted self-facing introspect tools (not reading_results)."""
     return name in _SELF_MODEL_INTROSPECT_TOOLS
-
 def _url_identity(raw: str) -> tuple[str, str, str, str] | None:
     try:
         parts = urlsplit(raw)
@@ -408,10 +375,13 @@ class ReadingReceiptTracker:
                 )
                 return
         if _is_self_model_introspect(name):
+            identity = _introspect_query(name, arguments)
+            if identity is None:
+                return
             self._pending[tool_use_id] = _PendingCall(
                 "internal_read",
                 tool_use_id,
-                _scrub_query_identity(_introspect_query(name, arguments)),
+                _scrub_query_identity(identity),
                 tool_name=name,
                 fetch_kind="self_model",
             )

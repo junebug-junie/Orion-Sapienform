@@ -89,3 +89,8 @@ No restart required.
 ## PR link
 
 https://github.com/junebug-junie/Orion-Sapienform/pull/4525
+Sun Dec  6 11:37:45 PM UTC 2026
+
+## CI
+
+Retriggered after `project_step` rhythm exemption (`9ad7db7e62`).

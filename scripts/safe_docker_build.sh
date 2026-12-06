@@ -285,6 +285,29 @@ fi
 # vars. Stay at repo root and pass both --env-file flags plus -f explicitly,
 # matching AGENTS.md's own documented pattern exactly. exec replaces this
 # shell process so the wrapper's exit code is exactly docker compose's.
+#
+# Shell environment wins over --env-file for ${VAR} interpolation in the
+# compose YAML. A Hub session often exports POSTGRES_URI=127.0.0.1:55432; that
+# poisons app-net services whose .env says orion-athena-sql-db:5432 (live
+# 2026-12-06: durable-runs crash-looped on localhost after a clean rebuild).
+# Drop every key named in the service .env from this process so --env-file
+# supplies the values. Override (rare, conscious): ORION_ALLOW_SHELL_COMPOSE_ENV=1.
+if [ "${ORION_ALLOW_SHELL_COMPOSE_ENV:-}" != "1" ] && [ -f "services/$SERVICE/.env" ]; then
+    while IFS= read -r _orion_env_line || [ -n "$_orion_env_line" ]; do
+        case "$_orion_env_line" in
+            ''|\#*|export\ \#*) continue ;;
+        esac
+        # Strip optional "export " and take KEY from KEY=...
+        _orion_env_line="${_orion_env_line#export }"
+        _orion_env_key="${_orion_env_line%%=*}"
+        case "$_orion_env_key" in
+            ''|*[!A-Za-z0-9_]*) continue ;;
+        esac
+        unset "$_orion_env_key" 2>/dev/null || true
+    done < "services/$SERVICE/.env"
+    unset _orion_env_line _orion_env_key
+fi
+
 exec docker compose \
     --env-file .env \
     --env-file "services/$SERVICE/.env" \

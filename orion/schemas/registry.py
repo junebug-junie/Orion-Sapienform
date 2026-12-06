@@ -125,6 +125,7 @@ from orion.schemas.docker_door import (
     DoorFaultV1,
     HostReachCensusV1,
 )
+from orion.schemas.rhythm import RHYTHM_CLOCK_MEASURE_KIND, RhythmClockMeasureV1
 from orion.schemas.physiology_run_cap import RUN_CAP_OVERRIDE_KIND, RunCapOverrideV1
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_KIND, LlmCallUsageV1
 from orion.schemas.physiology_report import PHYSIOLOGY_REPORT_KIND, PhysiologyReportV1
@@ -1779,6 +1780,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "EmbodimentOutcomeV1": EmbodimentOutcomeV1,
     "WorldPerceptionV1": WorldPerceptionV1,
     "OrionTownPersonaV1": OrionTownPersonaV1,
+    # Layer A1 clock measure (R10/R23/R24). Postgres rhythm_clock_measure. No bus channel.
+    # Also in SCHEMA_REGISTRY.
+    "RhythmClockMeasureV1": RhythmClockMeasureV1,
 
 }
 
@@ -2373,6 +2377,11 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
     "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),
+    # Layer A1: one stored window of a clock. Also in `_REGISTRY`. No bus channel.
+    "RhythmClockMeasureV1": SchemaRegistration(
+        model=RhythmClockMeasureV1,
+        kind=RHYTHM_CLOCK_MEASURE_KIND,
+    ),
 }
 
 

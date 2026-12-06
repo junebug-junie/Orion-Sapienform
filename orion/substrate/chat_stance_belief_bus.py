@@ -71,6 +71,20 @@ def _normalize_shift_kind(shift_kind: str | None) -> str | None:
     return normalized if normalized in _VALID_SHIFT_KINDS else None
 
 
+def _normalize_optional_bool(value: bool | None) -> bool | None:
+    """Keep a real bool. Coerce a JSON true/false string. None stays None.
+
+    ``bool("false")`` is True, so a string must not go through ``bool()``.
+    """
+    if value is None:
+        return None
+    if isinstance(value, bool):
+        return value
+    from orion.schemas.thought import coerce_needs_self_model_check
+
+    return coerce_needs_self_model_check(value)
+
+
 def _normalize_stance_field(value: str | None) -> str | None:
     """interaction_regime/task_mode are free-text (not a Literal) here --
     stored as the classifier wrote them, lowercased for consistency with
@@ -156,6 +170,7 @@ def publish_chat_stance_belief_log_sync(
     raw_interaction_regime: str | None = None,
     raw_task_mode: str | None = None,
     classification_mutated: bool | None = None,
+    needs_self_model_check: bool | None = None,
 ) -> None:
     """Publish one real ChatStanceBeliefLogV1 row for this turn. Best-effort;
     never raises -- same discipline as publish_substrate_tier_outcomes_sync,
@@ -192,6 +207,7 @@ def publish_chat_stance_belief_log_sync(
         raw_interaction_regime=_normalize_stance_field(raw_interaction_regime),
         raw_task_mode=_normalize_stance_field(raw_task_mode),
         classification_mutated=None if classification_mutated is None else bool(classification_mutated),
+        needs_self_model_check=_normalize_optional_bool(needs_self_model_check),
     )
     envelope = BaseEnvelope(
         kind="chat_stance.belief.write.v1",

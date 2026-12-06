@@ -104,6 +104,24 @@ requires verified repo or runtime facts.
 Record each meaningful step before answering.
 """
 
+# Epic 1 (docs/superpowers/specs/2026-12-06-epic-1-self-report-tool-allowlist-design.md).
+# Relational tone stays. The "do NOT use tools" line does not: this turn is
+# about Orion's own record, and the spawn allowlist is what actually closes
+# repo / GitHub / firecrawl. Permit the check; do not refuse the reply when
+# the receipt is missing.
+HARNESS_SELF_REPORT_TOOL_DISCIPLINE = """\
+Relational turn about your own capabilities, continuity, behavior, or self-record.
+Before you answer that claim, check self_concept_history and self_sense_eval_log
+via $ORION_CURIOSITY_PG_DSN (psql), or an allowlisted introspect tool.
+Do not open general repo search, GitHub, or firecrawl for this turn. No task tracking.
+Give the message what it actually asks for, at the length it needs: a short reply to a short
+remark.
+Produce exactly one reply in your own voice. Never invent the other person's next message:
+do not write their replies or continue this conversation on their behalf. Characters,
+dialogue and narration inside a story or game they asked for are not their replies; write
+those freely, including about people who are present.
+"""
+
 HARNESS_RESPOND_TO_TASK = (
     "Respond to the User message; use your stance guidance for how, not for what."
 )
@@ -124,17 +142,31 @@ def is_relational_motor_stance(thought: ThoughtEventV1) -> bool:
     return task_mode in {"reflective_dialogue", "playful_exchange", "identity_dialogue"}
 
 
+def is_self_report_stance(thought: ThoughtEventV1) -> bool:
+    """True when the stance slice asked for a self-model check.
+
+    Orthogonal to ``is_relational_motor_stance``. A missing slice or a
+    missing flag is false, which keeps today's toolset.
+    """
+    sl = _stance_slice(thought)
+    if sl is None:
+        return False
+    return bool(getattr(sl, "needs_self_model_check", False))
+
+
 def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
     read_cap = (
         f"Do not Read whole files over {HARNESS_MOTOR_MAX_READ_LINES} lines — "
         "use rg/Grep or Read offset/limit."
     )
-    if is_relational_motor_stance(thought):
+    if is_relational_motor_stance(thought) and is_self_report_stance(thought):
+        # No repo Read/rg cap here: this turn's shell is self-model psql only.
         return (
-            f"{HARNESS_RELATIONAL_TOOL_DISCIPLINE.strip()}\n"
-            f"{HARNESS_RESPOND_TO_TASK} {read_cap}"
+            f"{HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip()}\n"
+            f"{HARNESS_RESPOND_TO_TASK}"
         )
-    return (
-        f"{HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE.strip()}\n"
-        f"{HARNESS_RESPOND_TO_TASK} {read_cap}"
-    )
+    if is_relational_motor_stance(thought):
+        body = HARNESS_RELATIONAL_TOOL_DISCIPLINE
+    else:
+        body = HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE
+    return f"{body.strip()}\n{HARNESS_RESPOND_TO_TASK} {read_cap}"

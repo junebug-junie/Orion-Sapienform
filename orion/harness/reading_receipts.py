@@ -54,6 +54,8 @@ _SELF_MODEL_INTROSPECT_TOOLS = frozenset({
     CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
     RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS,
 })
+# Public name for the Epic 1 allowlist. Same set; do not copy it.
+SELF_MODEL_INTROSPECT_TOOLS = _SELF_MODEL_INTROSPECT_TOOLS
 
 
 def internal_source_fetches_enabled(environ: Optional[dict] = None) -> bool:
@@ -150,6 +152,20 @@ def _scrub_query_identity(raw: str) -> str:
     return _clip_query(_DSN_LITERAL_RE.sub("postgresql://***", raw))
 
 
+def _argv_end(tokens: list[str], start: int) -> int:
+    """Index just past the argv of the command that starts at ``start``.
+
+    Same span ``_self_model_bash_query`` has always used: stop at a shell
+    operator, and keep a ``2>`` file-descriptor digit out of the argv.
+    """
+    end = start + 1
+    while end < len(tokens) and not set(tokens[end]) <= set(";&|()<>"):
+        end += 1
+    if end < len(tokens) and set(tokens[end]) & set("<>") and tokens[end - 1].isdigit() and end - 1 > start:
+        end -= 1
+    return end
+
+
 def _self_model_bash_query(command: Any) -> str | None:
     """Bash that opens the Patch A self-model Postgres door (not dig).
 
@@ -170,15 +186,45 @@ def _self_model_bash_query(command: Any) -> str | None:
     for i, tok in enumerate(tokens):
         if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
             continue
-        end = i + 1
-        while end < len(tokens) and not set(tokens[end]) <= set(";&|()<>"):
-            end += 1
-        if end < len(tokens) and set(tokens[end]) & set("<>") and tokens[end - 1].isdigit() and end - 1 > i:
-            end -= 1
-        argv = tokens[i:end]
+        argv = tokens[i:_argv_end(tokens, i)]
         if any(_SELF_MODEL_PG_DSN_TOKEN in part for part in argv):
             return _scrub_query_identity(shlex.join(argv))
     return None
+
+
+def self_model_bash_query(command: Any) -> str | None:
+    """Public name for the Epic 0b self-model Bash lex. Same function."""
+    return _self_model_bash_query(command)
+
+
+def self_model_bash_only(command: Any) -> bool:
+    """True when every command in the line is a self-model ``psql``.
+
+    The receipt lex above still records a ``psql`` that shares a line with
+    ``rg``. The Epic 1 Bash hook must not: a self-report turn's shell call
+    is allowed only when the whole line is self-model psqls. Same tokenizer
+    and the same argv span. Unbalanced quotes refuse (lex returns None).
+    """
+    if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
+        return False
+    tokens = shell_tokens(command)
+    if not tokens:
+        return False
+    saw = False
+    i = 0
+    while i < len(tokens):
+        if not command_position(tokens, i):
+            i += 1
+            continue
+        end = _argv_end(tokens, i)
+        argv = tokens[i:end]
+        if not _PSQL_RE.fullmatch(tokens[i]) or not any(
+            _SELF_MODEL_PG_DSN_TOKEN in part for part in argv
+        ):
+            return False
+        saw = True
+        i = end if end > i else i + 1
+    return saw
 
 
 def _introspect_query(name: str, arguments: Any) -> str | None:

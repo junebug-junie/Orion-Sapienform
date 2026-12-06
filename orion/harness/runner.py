@@ -33,6 +33,7 @@ from orion.harness.fcc_motor import (
     summarize_harness_step,
     text_tool_call,
 )
+from orion.harness.operator_brief import is_self_report_stance
 from orion.harness.grammar_emit import (
     HarnessGrammarCollector,
     build_harness_grammar_events,
@@ -328,6 +329,7 @@ async def default_fcc_runner(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    self_report_tool_scope: bool = False,
     workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
@@ -345,6 +347,7 @@ async def default_fcc_runner(
         resume_key=resume_key,
         task_anchor=task_anchor,
         gh_read_only=gh_read_only,
+        self_report_tool_scope=self_report_tool_scope,
         reading_binding=reading_binding,
         reading_only=reading_only,
         prompt=prompt,
@@ -688,6 +691,9 @@ class HarnessRunner:
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
+                # Self-report turns spawn with a narrowed tool list. Passed only
+                # when true, so older custom fcc_runner callables keep working.
+                **({"self_report_tool_scope": True} if is_self_report_stance(thought) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.
                 **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,

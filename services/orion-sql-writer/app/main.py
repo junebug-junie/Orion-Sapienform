@@ -1035,6 +1035,19 @@ async def lifespan(app: FastAPI):
     except Exception as e:
         logger.warning("chat_stance_belief_log classification mutation migration warning: %s", e)
 
+    # Epic 1: needs_self_model_check. Same UndefinedColumn hazard — a missing
+    # column fails every belief insert. Literal here so the boot guard can
+    # see the statement. Matches NEEDS_SELF_MODEL_CHECK_COLUMN_DDL.
+    try:
+        with engine.begin() as conn:
+            ddl = GuardedDDL(conn.exec_driver_sql, lambda q: conn.exec_driver_sql(q).fetchall())
+            ddl(
+                "ALTER TABLE IF EXISTS chat_stance_belief_log "
+                "ADD COLUMN IF NOT EXISTS needs_self_model_check BOOLEAN;"
+            )
+    except Exception as e:
+        logger.warning("chat_stance_belief_log needs_self_model_check migration warning: %s", e)
+
     # drive_audits retention startup job removed 2026-08-13 (same patch that
     # fully untangled DriveAuditSQL's write path) -- the table and its boot
     # DDL are both gone, so a DELETE against it was dead weight even guarded

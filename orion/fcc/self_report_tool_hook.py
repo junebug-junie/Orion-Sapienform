@@ -1,0 +1,113 @@
+"""PreToolUse hook for a self-report FCC turn.
+
+Installed only when ``needs_self_model_check`` is set. Bash is allowed only
+when ``self_model_bash_only`` says the whole line is self-model psql (the
+Epic 0b lex). Every other tool is allowed only when it is Bash's companions
+on the same list: ToolSearch and the self-model introspect tools.
+
+``bypassPermissions`` does not skip this hook. Exit 2 is the refusal the
+model sees. A turn that is not self-report never installs the hook, so
+today's toolset is unchanged.
+"""
+from __future__ import annotations
+
+import json
+import shlex
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+# Run by file path from the claude subprocess (python .../self_report_tool_hook.py).
+# Put the repo root on sys.path before importing orion, same as mesh_edge_hook.
+_REPO = Path(__file__).resolve().parents[2]
+if str(_REPO) not in sys.path:
+    sys.path.insert(0, str(_REPO))
+
+from orion.harness.reading_receipts import (  # noqa: E402
+    SELF_MODEL_INTROSPECT_TOOLS,
+    self_model_bash_only,
+)
+
+# Set on the claude subprocess for the turn. The hook does not read it:
+# installation is the gate. The env is the trace that this process is scoped.
+SELF_REPORT_SCOPE_ENV = "ORION_FCC_SELF_REPORT_TOOL_SCOPE"
+BLOCK_MARKER = "Self-report tool scope"
+
+# Built-ins the self-report allowlist keeps besides the introspect set.
+_SELF_REPORT_BARE_TOOLS = ("Bash", "ToolSearch")
+
+
+def self_report_allowed_tools() -> List[str]:
+    """``--allowedTools`` for a self-report turn, in a stable order.
+
+    Bash is hook-narrowed. ToolSearch is how Claude Code loads a deferred
+    introspect tool. The introspect names are Epic 0b's set, not a copy.
+    """
+    return [*_SELF_REPORT_BARE_TOOLS, *sorted(SELF_MODEL_INTROSPECT_TOOLS)]
+
+
+def apply_self_report_tool_scope(argv: List[str], mcp_config_path: Path) -> None:
+    """Attach MCP, but pre-approve only the self-report allowlist.
+
+    The config may still list firecrawl. Those servers are not in
+    ``--allowedTools``. The hook refuses them if the model calls one anyway.
+    """
+    from orion.fcc.claude_spawn import extend_mcp_argv
+
+    extend_mcp_argv(argv, mcp_config_path, allowed_tools=self_report_allowed_tools())
+
+
+def _refuse(reason: str) -> str:
+    return (
+        f"{BLOCK_MARKER}: Blocked: {reason} "
+        "This turn can check self_concept_history and self_sense_eval_log "
+        "with psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool. "
+        "Repo search, GitHub, and firecrawl stay closed."
+    )
+
+
+def decide(payload: Dict[str, Any]) -> Optional[str]:
+    """Block message for this PreToolUse payload, or None to allow."""
+    name = str(payload.get("tool_name") or "")
+    if not name:
+        return _refuse("the call did not name a tool.")
+    if name == "Bash":
+        tool_input = payload.get("tool_input") or {}
+        command = tool_input.get("command") if isinstance(tool_input, dict) else ""
+        if self_model_bash_only(command if isinstance(command, str) else ""):
+            return None
+        return _refuse(
+            "Bash on this turn may only run psql against $ORION_CURIOSITY_PG_DSN."
+        )
+    if name in self_report_allowed_tools():
+        return None
+    return _refuse(f"{name} is not on the self-report allowlist.")
+
+
+def hook_entry(python_bin: str) -> Dict[str, Any]:
+    """The PreToolUse entry for ``--settings``. Matcher ``*`` so firecrawl is judged too."""
+    parts = [python_bin, str(Path(__file__).resolve())]
+    cmd = " ".join(shlex.quote(p) for p in parts)
+    return {"matcher": "*", "hooks": [{"type": "command", "command": cmd}]}
+
+
+def main(argv: Optional[List[str]] = None) -> int:
+    del argv
+    try:
+        payload = json.load(sys.stdin)
+    except Exception:  # noqa: BLE001 -- unreadable payload: nothing to judge
+        return 0
+    if not isinstance(payload, dict):
+        return 0
+    try:
+        message = decide(payload)
+    except Exception as exc:  # noqa: BLE001 -- a check we could not finish holds the call
+        message = _refuse(f"the self-report check failed ({type(exc).__name__}).")
+    if message is None:
+        return 0
+    sys.stderr.write(message + "\n")
+    return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

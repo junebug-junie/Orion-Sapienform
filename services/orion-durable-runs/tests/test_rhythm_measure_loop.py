@@ -60,9 +60,10 @@ class _Cursor:
 
 
 class FakeConn:
-    def __init__(self, *, gpu_rows=None, gpu_error=None):
+    def __init__(self, *, gpu_rows=None, gpu_error=None, by_table=None):
         self.gpu_rows = gpu_rows
         self.gpu_error = gpu_error
+        self.by_table = by_table
         self.calls: list[tuple[str, object]] = []
         self.inserts: list[dict] = []
 
@@ -75,6 +76,11 @@ class FakeConn:
             return _Cursor(self.gpu_rows or [{"n": 0}])
         if "INSERT INTO rhythm_clock_measure" in text:
             self.inserts.append(dict(params))
+            return _Cursor([])
+        if self.by_table is not None:
+            for table, rows in self.by_table.items():
+                if f"FROM {table} " in text or text.rstrip().endswith(f"FROM {table}"):
+                    return _Cursor(rows)
             return _Cursor([])
         ticks = [
             {"occurred_at": NOW - timedelta(days=2), "source_ref": "a"},
@@ -112,6 +118,98 @@ def test_missing_gpu_table_stores_null_load_and_skips_unverified():
     assert source_params["window_start"] == NOW - timedelta(days=WINDOW_DAYS)
     assert source_params["window_end"] == NOW
     assert all("UNVERIFIED" not in sql for sql, _params in conn.calls)
+
+
+def test_bad_timestamps_on_one_clock_do_not_block_later_clocks(caplog):
+    import asyncio
+    import logging
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    caplog.set_level(logging.ERROR)
+    bad = ClockEntry(
+        id="orion-equilibrium-service.metacog_tick",
+        organ="metacognition",
+        band=0,
+        configured_sec=30.0,
+        configured_from="const:test",
+        source=MeasureSource(table="orion_metacog", time_column="timestamp"),
+    )
+    good = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=90.0,
+        configured_from="const:test",
+        source=MeasureSource(
+            table="temporal_self_event",
+            time_column="occurred_at",
+            tick_key="source_ref",
+        ),
+    )
+    registry = ClockRegistry(clocks={bad.id: bad, good.id: good}, exemptions={})
+    conn = FakeConn(
+        by_table={
+            "orion_metacog": [
+                {"timestamp": "2026-12-01T00:00:00Z"},
+                {"timestamp": "not-a-timestamp"},
+            ],
+            "temporal_self_event": [
+                {"occurred_at": NOW - timedelta(days=2), "source_ref": "a"},
+                {"occurred_at": NOW - timedelta(days=1), "source_ref": "b"},
+            ],
+        }
+    )
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+
+    assert result.written == 1
+    assert result.skipped == ("orion-equilibrium-service.metacog_tick",)
+    assert [row["clock_id"] for row in conn.inserts] == ["orion-mind.prime_tick"]
+    assert conn.inserts[0]["tick_count"] == 2
+    assert "clock_id=orion-equilibrium-service.metacog_tick" in caplog.text
+    assert "measure_failed" in caplog.text
+
+
+def test_rate_above_band_ceiling_logs_alarm(caplog):
+    import asyncio
+    import logging
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    caplog.set_level(logging.WARNING)
+    conn = FakeConn()
+    result = asyncio.run(run_rhythm_measure_once(conn, _registry(), now=NOW))
+
+    assert result.written == 1
+    assert "rhythm_band_alarm clock_id=orion-mind.prime_tick" in caplog.text
+    assert "band=3" in caplog.text
+
+
+def test_rate_inside_band_ceiling_does_not_alarm(caplog):
+    import asyncio
+    import logging
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    caplog.set_level(logging.WARNING)
+    slow = ClockEntry(
+        id="orion-mind.appetite_window",
+        organ="prime",
+        band=5,
+        configured_sec=2592000.0,
+        configured_from="const:test",
+        source=MeasureSource(table="temporal_self_event", time_column="occurred_at"),
+    )
+    registry = ClockRegistry(clocks={slow.id: slow}, exemptions={})
+    result = asyncio.run(run_rhythm_measure_once(FakeConn(), registry, now=NOW))
+
+    assert result.written == 1
+    assert result.skipped == ()
+    assert "rhythm_band_alarm" not in caplog.text
 
 
 def test_load_count_is_copied_onto_the_measure_row():

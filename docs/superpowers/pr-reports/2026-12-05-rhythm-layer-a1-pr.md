@@ -80,7 +80,7 @@ Loop periods lived in about 30 service env files and in code constants. Nothing 
   services/orion-durable-runs/tests/test_rhythm_routes.py \
   services/orion-durable-runs/tests/test_rhythm_measure_loop.py \
   -q --import-mode=importlib
-41 passed in 4.02s
+48 passed in 4.67s
 
 The same command without --import-mode=importlib exits 2 during collection.
 Root tests/ is a package. services/orion-durable-runs/tests/ has the same
@@ -97,7 +97,7 @@ All claims hold.
 exit 0
 
 scripts/check_schema_registry.py is not in this tree.
-orion/rhythm/tests/test_measure.py::test_schema_is_registered passed inside the 41.
+orion/rhythm/tests/test_measure.py::test_schema_is_registered passed inside the 48.
 ```
 
 ## Evals run
@@ -119,9 +119,17 @@ The migration and the read grant were not applied.
 
 ## Review findings fixed
 
-- Finding: none in this task. No review subagent ran. Orion reviews the draft after it opens.
-  - Fix: none.
-  - Evidence: the acceptance suite above.
+- Finding: `orion-equilibrium-service.metacog_tick` read `orion_metacog.timestamp`, a text column. One bad value aborted the whole daily measure pass.
+  - Fix: each clock is measured in its own try. A failure logs `clock_id` and the pass continues. `_utc` accepts an ISO-8601 string. That clock's source is `UNVERIFIED`: the table has no timestamptz column. The clock keeps band 0 and the 30 s configured period.
+  - Evidence: `test_bad_timestamps_on_one_clock_do_not_block_later_clocks`, `test_iso_text_timestamps_are_measured`, `test_metacog_tick_text_column_is_not_a_measure_source`.
+
+- Finding: personality half-life, reverie thread lapse, and appetite window were measured from stand-in rows (choices, last activity, act closes), not from their own ticks.
+  - Fix: the three clocks keep their bands and configured periods. `table` and `time_column` are `UNVERIFIED`, so the reducer skips them.
+  - Evidence: `test_duration_clocks_keep_bands_and_skip_false_measures`.
+
+- Finding: a measured rate can sit above its census band ceiling with no signal.
+  - Fix: after a non-burst write, a rate above the census ceiling logs `rhythm_band_alarm clock_id=...`. No schema change. Band ceilings are 15 s, 5 min, 1 h, 12 h, 24 h, and 30 days.
+  - Evidence: `test_rate_above_band_ceiling_logs_alarm`, `test_rate_inside_band_ceiling_does_not_alarm`.
 
 ## Restart required
 
@@ -142,7 +150,7 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 - Mitigation: apply the two SQL files, restart orion-durable-runs from the primary checkout, then read `GET /rhythm/clocks` and one measure row.
 
 - Severity: medium
-- Concern: many clocks name a source table as UNVERIFIED. The daily pass skips those clocks, so their measure stays null. The six slow-loop notes quote the design census. They are not new measurements from this table.
+- Concern: many clocks name a source table as UNVERIFIED. The daily pass skips those clocks, so their measure stays null. That set now includes the metacog tick (text timestamp, no timestamptz column) and the three duration clocks that had no tick rows: personality half-life, reverie thread lapse, and appetite window. The six slow-loop notes quote the design census. They are not new measurements from this table.
 - Mitigation: a later patch points each skipped clock at a real tick table, then the reducer fills `rate_period_sec`.
 
 - Severity: low

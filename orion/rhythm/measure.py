@@ -35,12 +35,12 @@ class MeasureResult:
 
 
 def collapse_to_ticks(
-    timestamps: list[datetime] | tuple[datetime, ...],
+    timestamps: list[datetime | str] | tuple[datetime | str, ...],
     tick_key_values: list[str | None] | tuple[str | None, ...] | None = None,
 ) -> list[datetime]:
     """One tick per shared time or shared tick id. The tick's time is the earliest row."""
 
-    stamps = list(timestamps)
+    stamps: list[datetime | str] = list(timestamps)
     keys: list[str | None]
     if tick_key_values is None:
         keys = [None] * len(stamps)
@@ -80,14 +80,14 @@ def collapse_to_ticks(
 
     groups: dict[int, list[datetime]] = {}
     for i, stamp in enumerate(stamps):
-        groups.setdefault(find(i), []).append(stamp)
+        groups.setdefault(find(i), []).append(_utc(stamp))
     ticks = [min(group) for group in groups.values()]
     ticks.sort()
     return ticks
 
 
 def measure_ticks(
-    ticks: list[datetime] | tuple[datetime, ...],
+    ticks: list[datetime | str] | tuple[datetime | str, ...],
     window_start: datetime,
     window_end: datetime,
 ) -> MeasureResult:
@@ -151,7 +151,23 @@ def _hourly_shares(ticks: list[datetime]) -> tuple[float, ...]:
     return tuple(count / total for count in counts)
 
 
-def _utc(stamp: datetime) -> datetime:
-    if stamp.tzinfo is None or stamp.tzinfo.utcoffset(stamp) is None:
+def _utc(stamp: datetime | str) -> datetime:
+    """Timezone-aware UTC. An ISO-8601 string is accepted. Anything else raises."""
+    parsed = _as_datetime(stamp)
+    if parsed.tzinfo is None or parsed.tzinfo.utcoffset(parsed) is None:
         raise ValueError("timestamps must be timezone-aware")
-    return stamp.astimezone(UTC)
+    return parsed.astimezone(UTC)
+
+
+def _as_datetime(stamp: datetime | str) -> datetime:
+    if isinstance(stamp, datetime):
+        return stamp
+    if isinstance(stamp, str):
+        text = stamp.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        try:
+            return datetime.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError(f"unparseable timestamp: {stamp!r}") from exc
+    raise ValueError(f"unparseable timestamp: {stamp!r}")

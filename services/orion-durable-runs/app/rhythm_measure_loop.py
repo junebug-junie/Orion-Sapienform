@@ -9,7 +9,10 @@ checkpointer pool, once the service is enabled. The loop calls
 connection uses dict rows, as the pool does. A missing ``gpu_pool_events``
 table stores ``load_holds_ge_10m`` null and still writes the clock rows. A
 clock whose source table is ``UNVERIFIED``, or whose table is not in this
-database, is skipped: a zero-tick row would claim the loop did not run.
+database, is skipped: a zero-tick row would claim the loop did not run. A
+clock that raises (bad timestamps, a query error) is logged and skipped.
+Later clocks in the same pass still run. The checkpointer pool is
+autocommit, so one failed statement does not poison the connection.
 
 Load is the R33 stored-load count: agent-card holds whose wait was 10 minutes
 or more and whose terminal event fell inside the window. The class list is
@@ -40,6 +43,16 @@ logger = logging.getLogger("orion-durable-runs.rhythm_measure")
 WINDOW_DAYS = 14
 MEASURE_INTERVAL_SEC = 86400.0
 LOAD_WAIT_SEC = 600
+# Census ceilings from the 2026-12-02 rhythm design. Band 4 is the day (24 h).
+# A non-burst rate above its ceiling is a log line only. The stored row stays.
+BAND_MAX_SEC = {
+    0: 15.0,
+    1: 5 * 60.0,
+    2: 60 * 60.0,
+    3: 12 * 60 * 60.0,
+    4: 24 * 60 * 60.0,
+    5: 30 * 24 * 60 * 60.0,
+}
 AGENT_CARD_ROLES = ("agent", "agent-gpu2")
 STATEMENT_TIMEOUT = "120s"
 
@@ -206,6 +219,21 @@ async def _measure_clock(
     )
 
 
+def _band_alarm(entry: ClockEntry, measure: RhythmClockMeasureV1) -> None:
+    if measure.burst or measure.rate_period_sec is None:
+        return
+    ceiling = BAND_MAX_SEC.get(entry.band)
+    if ceiling is None or measure.rate_period_sec <= ceiling:
+        return
+    logger.warning(
+        "rhythm_band_alarm clock_id=%s band=%s rate_period_sec=%s band_max_sec=%s",
+        entry.id,
+        entry.band,
+        measure.rate_period_sec,
+        ceiling,
+    )
+
+
 async def run_rhythm_measure_once(
     conn: Any,
     registry: ClockRegistry | None = None,
@@ -229,17 +257,22 @@ async def run_rhythm_measure_once(
         try:
             measure = await _measure_clock(conn, entry, start, end, load)
         except Exception as exc:
+            skipped.append(entry.id)
             if _missing_table(exc):
-                skipped.append(entry.id)
                 logger.info(
                     "rhythm_measure_skip clock=%s reason=missing_table table=%s",
                     entry.id,
                     entry.source.table,
                 )
-                continue
-            raise
+            else:
+                logger.exception(
+                    "rhythm_measure_skip clock_id=%s reason=measure_failed",
+                    entry.id,
+                )
+            continue
         await upsert_measure(conn, measure)
         written += 1
+        _band_alarm(entry, measure)
     logger.info(
         "rhythm_measure_pass written=%s skipped=%s load_holds_ge_10m=%s",
         written,

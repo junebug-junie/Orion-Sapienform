@@ -194,6 +194,25 @@ def test_measure_model_round_trip_and_burst_contract():
         RhythmClockMeasureV1.model_validate(zero_period)
 
 
+def test_iso_text_timestamps_are_measured():
+    start, end = _window(100)
+    result = measure_ticks(
+        ["2026-01-01T00:00:10+00:00", "2026-01-01T00:00:40Z"],
+        start,
+        end,
+    )
+    assert result.tick_count == 2
+    assert result.burst is False
+    assert result.rate_period_sec == pytest.approx(50.0)
+    assert result.median_tick_gap_sec == pytest.approx(30.0)
+
+
+def test_unparseable_text_timestamp_raises():
+    start, end = _window(100)
+    with pytest.raises(ValueError, match="unparseable"):
+        measure_ticks(["not-a-timestamp"], start, end)
+
+
 def test_schema_is_registered():
     from orion.schemas.registry import SCHEMA_REGISTRY, resolve
     from orion.schemas.rhythm import RHYTHM_CLOCK_MEASURE_KIND, RhythmClockMeasureV1

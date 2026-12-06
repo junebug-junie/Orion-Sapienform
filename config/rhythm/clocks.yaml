@@ -106,12 +106,13 @@ clocks:
     configured_sec: 30
     configured_from: EQUILIBRIUM_METACOG_GENERATIVE_POLL_INTERVAL_SEC
     source:
-      table: orion_metacog
-      time_column: timestamp
+      table: UNVERIFIED
+      time_column: UNVERIFIED
     notes: >
       Census metacog tick, measured median 10 s. The generative poll is
       configured at 30 s. Which loop the 10 s median came from is UNVERIFIED.
-      This names orion_metacog.timestamp, the raw observation table.
+      orion_metacog.timestamp is text, not timestamptz, and that table has no
+      timestamptz column. Measure table UNVERIFIED until a tick row has one.
 
   orion-hub.outreach_decision:
     organ: chat
@@ -397,9 +398,9 @@ clocks:
       temporal_source_kind: personality_choice
       filter_sql: "source_kind = 'personality_choice'"
     notes: >
-      Personality fold loop, configured 600 s. The 14-day half-life is
-      orion-durable-runs.personality_half_life, which reads the same
-      personality_choice rows. A tick with no new choice still fades and
+      Personality fold loop, configured 600 s. The 14-day half-life constant
+      is orion-durable-runs.personality_half_life. That clock is not measured
+      from these rows. A tick with no new choice still fades and
       writes no experience row, so the measured gap is the choice rate.
 
   orion-durable-runs.situation:
@@ -605,14 +606,13 @@ clocks:
     configured_sec: 1209600
     configured_from: const:half_life_days
     source:
-      table: temporal_self_event
-      time_column: occurred_at
-      temporal_source_kind: personality_choice
-      filter_sql: "source_kind = 'personality_choice'"
+      table: UNVERIFIED
+      time_column: UNVERIFIED
     notes: >
       Census personality half-life, 14 days. The constant is
       PersonalityParams.half_life_days in orion/personality/graph.py. The
-      fold loop is orion-durable-runs.personality_tick.
+      fold loop is orion-durable-runs.personality_tick. This clock has no
+      tick rows of its own. Measure table UNVERIFIED.
 
   orion-thought.thread_lapse:
     organ: reverie
@@ -620,12 +620,14 @@ clocks:
     configured_sec: 1209600
     configured_from: ORION_REVERIE_THREAD_LAPSE_DAYS
     source:
-      table: reverie_thread
-      time_column: last_activity_at
+      table: UNVERIFIED
+      time_column: UNVERIFIED
     notes: >
       Census reverie thread lapse, 14 days
       (ORION_REVERIE_THREAD_LAPSE_DAYS). Two reveries on one thread inside
-      this lapse share a thread.
+      this lapse share a thread. reverie_thread.last_activity_at is activity,
+      not a lapse tick. Measure table UNVERIFIED until the lapse has its own
+      tick rows.
 
   orion-substrate-runtime.concept_activation_half_life:
     organ: memory
@@ -647,11 +649,12 @@ clocks:
     configured_sec: 2592000
     configured_from: const:WINDOW
     source:
-      table: grammar_acts
-      time_column: closed_at
+      table: UNVERIFIED
+      time_column: UNVERIFIED
     notes: >
       Census appetite window, 30 days. WINDOW in orion/physiology/appetite.py
       is timedelta(days=30). Appetite reads act closes. It is not its own tick.
+      Measure table UNVERIFIED until it has tick rows.
 
 # Period keys and TemporalSourceKinds that are not mind clocks.
 # scripts/check_rhythm_registry.py fails when one of these is missing from

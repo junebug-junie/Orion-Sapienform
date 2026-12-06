@@ -141,6 +141,32 @@ def test_six_slow_loops_name_configured_and_live(repo_root: Path):
         assert "live" in notes
 
 
+def test_duration_clocks_keep_bands_and_skip_false_measures(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    expected = {
+        "orion-durable-runs.personality_half_life": 1209600.0,
+        "orion-thought.thread_lapse": 1209600.0,
+        "orion-mind.appetite_window": 2592000.0,
+    }
+    for clock_id, configured in expected.items():
+        clock = reg.clocks[clock_id]
+        assert clock.band == 5
+        assert clock.configured_sec == configured
+        assert clock.source.table == "UNVERIFIED"
+        assert clock.source.time_column == "UNVERIFIED"
+        assert "UNVERIFIED" in clock.notes
+
+
+def test_metacog_tick_text_column_is_not_a_measure_source(repo_root: Path):
+    clock = load_clock_registry(repo_root).clocks["orion-equilibrium-service.metacog_tick"]
+    assert clock.band == 0
+    assert clock.configured_sec == 30
+    assert clock.source.table == "UNVERIFIED"
+    assert clock.source.time_column == "UNVERIFIED"
+    assert "text" in clock.notes
+    assert "UNVERIFIED" in clock.notes
+
+
 def test_unverified_sources_say_so(repo_root: Path):
     reg = load_clock_registry(repo_root)
     for clock in reg.clocks.values():

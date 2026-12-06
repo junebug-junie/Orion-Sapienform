@@ -64,7 +64,92 @@ def test_replay_arms_strip_old_lines_and_insert_before_the_authored_bullets() ->
 def test_replay_request_validates_against_the_cortex_contract() -> None:
     req = replay.build_request("prompt", "hi", corr="c1")
     assert req.verb == replay.REPLY_VERB and req.recall.enabled is False
-    assert [m.role for m in req.context.messages] == ["system", "user"]
+    # First system slot is overwritten by chat_quick.j2; arm prompt is second.
+    assert [m.role for m in req.context.messages] == ["system", "system", "user"]
+    assert req.context.messages[1].content == "prompt"
+    assert req.context.messages[2].content == "hi"
+    seeded = replay.build_request("p", "hi", corr="c2", seed=7)
+    assert seeded.options.get("seed") == 7
+
+
+def test_extract_reply_text_prefers_final_text_and_ignores_failures() -> None:
+    assert replay.extract_reply_text({"ok": True, "final_text": "  hello  "}) == "hello"
+    assert replay.extract_reply_text({"ok": False, "final_text": "nope"}) == ""
+    assert replay.extract_reply_text({
+        "ok": True, "final_text": "",
+        "steps": [{"result": {"LLMGatewayService": {"content": "from-step"}}}],
+    }) == "from-step"
+    assert replay.extract_reply_text(None) == ""
+
+
+def test_send_cortex_request_publishes_on_cortex_request_and_returns_text() -> None:
+    """Generation path: one CortexClientRequest over orion:cortex:request, reply text out."""
+    import asyncio
+    from types import SimpleNamespace
+    from uuid import UUID
+
+    published: list[tuple] = []
+
+    class _FakeCodec:
+        def decode(self, data):
+            env = SimpleNamespace(payload={"ok": True, "final_text": "arm-reply"})
+            return SimpleNamespace(ok=True, envelope=env, error=None)
+
+    class _FakeBus:
+        codec = _FakeCodec()
+
+        async def rpc_request(self, channel, env, *, reply_channel, timeout_sec):
+            published.append((channel, env, reply_channel, timeout_sec))
+            return {"data": b"ignored"}
+
+    req = replay.build_request("arm-prompt", "user-hi", corr="t1:A_none")
+    text = asyncio.run(replay.send_cortex_request(_FakeBus(), req, timeout_sec=12.0))
+    assert text == "arm-reply"
+    assert len(published) == 1
+    channel, env, reply_channel, timeout_sec = published[0]
+    assert channel == replay.CORTEX_REQUEST_CHANNEL
+    assert timeout_sec == 12.0
+    assert reply_channel.startswith(replay.CORTEX_RESULT_PREFIX + ":")
+    assert isinstance(env.correlation_id, UUID) or UUID(str(env.correlation_id))
+    assert env.payload["verb"] == replay.REPLY_VERB
+    assert env.payload["recall"]["enabled"] is False
+    msgs = env.payload["context"]["messages"]
+    assert msgs[1]["content"] == "arm-prompt"
+    assert msgs[2]["content"] == "user-hi"
+
+
+def test_summarize_reply_lengths_shape_for_generation_report() -> None:
+    """Generation report uses summarize() plus per-arm reply length percentiles."""
+    # 5 positive diffs → sign-test p = 1/32 < 0.05 (same floor as test_sign_test_p).
+    out = replay.summarize([0.05] * 5, [0.91, 0.88], [0.93, 0.90])
+    assert out["use_pass"] is True
+    assert out["drift_gists_vs_none_p50"] == 0.895
+    assert out["drift_seed_vs_seed_p50"] == 0.915
+    lengths = replay._reply_len_report({"A_none": [10, 20, 30], "B_gists": [12, 12], "C_gists_full": []})
+    assert lengths["A_none"] == {"p50": 20, "max": 30}
+    assert lengths["B_gists"] == {"p50": 12, "max": 12}
+    assert lengths["C_gists_full"] == {}
+
+
+def test_main_defaults_days_by_mode() -> None:
+    """Generation defaults to 180 days; dry-run keeps the spec's 30."""
+    from unittest.mock import patch
+
+    captured: list[int] = []
+
+    async def fake_dry(args):
+        captured.append(args.days)
+        return {"dry_run": True, "days": args.days}
+
+    async def fake_gen(args):
+        captured.append(args.days)
+        return {"dry_run": False, "days": args.days}
+
+    with patch.object(replay, "dry_run", new=fake_dry), patch.object(replay, "generate", new=fake_gen), patch("builtins.print"):
+        assert replay.main(["--dry-run"]) == 0
+        assert replay.main([]) == 0
+        assert replay.main(["--days", "90"]) == 0
+    assert captured == [30, 180, 90]
 
 
 def test_worst_case_block_fits_3000() -> None:

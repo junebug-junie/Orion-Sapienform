@@ -1,4 +1,4 @@
--- Morning-after check: did any output_used act close on path (a) via an |arc:| experience_use cite
+-- Morning-after check: did any output_used act close on path (a) via an |arc: experience_use cite
 -- since deploy? (PR #4456 / Orion review r3 Q2.)
 --
 -- The naive join (arc in citing_ref + shared correlation_id) false-positives path (b): painting acts that
@@ -6,23 +6,25 @@
 -- unrelated row carries |arc: on the same correlation_id. This query matches orion/grammar/output_used.py
 -- path (a): USED_NOTE stem, own-organ experience kind, different citing organ, not seed.
 --
--- Usage (set deploy_at to hub+durable-runs+sql-writer rebuild time, Denver or UTC):
+-- Usage (set deploy_at to hub+durable-runs+sql-writer rebuild time, UTC):
 --   psql "$ORION_LIVE_DSN" -v deploy_at="'2026-12-07 00:00:00+00'" -f scripts/sql/pr4456_output_used_arc_path_morning_after.sql
 --
--- Expect 0 rows until issue #4317 stamps correlation_id on visual_run / dream_* experiences. Path (b) arc
--- noise never matches USED_NOTE.
+-- Expect 0 rows until issue #4317 stamps correlation_id on visual_run / dream_* experiences
+-- (or until a listed actor whose kinds already stamp correlation_id is added — gated by issue #4490
+-- and tests/test_output_used_families.py). Path (b) arc noise never matches USED_NOTE.
 
 WITH org AS (
     SELECT * FROM unnest(
         ARRAY['thought.painting', 'dream.cycle']::text[],
-        ARRAY['thought', 'dream']::text[]
+        ARRAY['painting', 'dream']::text[]
     ) AS t(actor, organ)
 ), kinds AS (
     -- Pairs from act_output_kinds for actors in config/grammar/output_used_families.yaml at PR #4456.
-    -- Regenerate after adding actors: PYTHONPATH=. python3 -c "from orion.integration.organs import load_organs; from orion.grammar.output_used import act_output_kinds; from orion.grammar.output_used_families import load_output_used_actors; reg=load_organs(); k=act_output_kinds(reg.raw, reg.organ_of); print(list(zip(k.kind_actors, k.kinds)))"
+    -- Regenerate after adding actors:
+    --   PYTHONPATH=. python3 -c "from orion.integration.organs import load_organs; from orion.grammar.output_used import act_output_kinds; from orion.grammar.output_used_families import load_output_used_actors; reg=load_organs(); k=act_output_kinds(reg.raw, reg.organ_of); listed=load_output_used_actors(); print([(a,kind) for a,kind in zip(k.kind_actors, k.kinds) if a in listed]); print([(a,o) for a,o in zip(k.actors, k.organs) if a in listed])"
     SELECT * FROM unnest(
-        ARRAY['thought.painting', 'dream.cycle', 'dream.cycle', 'dream.cycle']::text[],
-        ARRAY['visual_run', 'dream_cycle', 'dream_day', 'dream_hypothesis']::text[]
+        ARRAY['thought.painting', 'thought.painting', 'dream.cycle', 'dream.cycle', 'dream.cycle']::text[],
+        ARRAY['visual_run', 'visual_deferral', 'dream_cycle', 'dream_day', 'dream_hypothesis']::text[]
     ) AS t(actor, kind)
 )
 SELECT a.act_id,

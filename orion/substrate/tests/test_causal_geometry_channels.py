@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import numpy as np
 
@@ -47,3 +48,53 @@ def test_fetch_surprise_channels_uses_tod_and_drops_constant(monkeypatch) -> Non
     assert "mind:turns" in channels
     # Lookback is 14 days before the window, matching PROFILE_DAYS.
     assert PROFILE_DAYS == 14
+
+
+def test_loader_sql_pins_the_queries_that_run_live() -> None:
+    assert "GROUP BY correlation_id" in cgch.SQL_TURNS
+    assert "coalesce(stale, false)" in cgch.SQL_COOLING
+    assert "bus_traffic_rollup_5m" in cgch.SQL_BUS_ROLLUP
+    assert "chat_message" in cgch.SQL_CHAT_USER
+    assert "role = 'user'" in cgch.SQL_CHAT_USER
+    source = Path(cgch.__file__).read_text(encoding="utf-8")
+    for name in (
+        "SQL_BIOMETRICS",
+        "SQL_BUS_ROLLUP",
+        "SQL_TURNS",
+        "SQL_CHAT_USER",
+        "SQL_COOLING",
+        "SQL_VISION",
+        "SQL_HUB_BEATS",
+    ):
+        assert name in source
+        assert getattr(cgch, name) in cgch.LOADER_SQL
+
+
+def test_fetch_surprise_channels_merges_near_exact_copies(monkeypatch) -> None:
+    day = BUCKETS_PER_DAY
+    n = 20 * day
+    idx = np.arange(1_700_000 * day, 1_700_000 * day + n)
+    rng = np.random.default_rng(1)
+    surprise = rng.normal(size=n)
+    names = ["bus:req", "bus:reply", "mind:turns"]
+    x = np.column_stack(
+        [
+            surprise,
+            surprise + 1e-4 * rng.normal(size=n),
+            rng.normal(size=n),
+        ]
+    )
+    groups = {name: ("mind" if name.startswith("mind:") else "mind") for name in names}
+
+    def fake_load(uri, since, **kwargs):
+        return x, names, groups, idx, {"bus_traffic_rollup_5m": n}
+
+    monkeypatch.setattr(cgch, "load", fake_load)
+    window_end = datetime.fromtimestamp(int(idx[-1] + 1) * 300, tz=timezone.utc)
+    window_start = window_end - timedelta(days=7)
+    channels, counts = cgch.fetch_surprise_channels("postgresql://unused", window_start, window_end)
+    assert counts["meta:copy_groups_merged"] >= 1
+    assert counts["meta:channels_after_copy_merge"] < counts["meta:channels_before_copy_merge"]
+    assert "bus:reply" not in channels
+    assert any("copies" in name for name in channels)
+    assert "mind:turns" in channels

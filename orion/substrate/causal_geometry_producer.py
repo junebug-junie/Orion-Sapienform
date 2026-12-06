@@ -18,6 +18,7 @@ same hard constraint as `field_topology_plasticity.py` itself.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List
 
@@ -65,6 +66,11 @@ _TRIAL_RUNNER = SubstrateTrialRunner(
 # limit of 50.
 DEDUP_SCAN_LIMIT = 1000
 
+# Wall-clock cap for one measurement pass. The digester interval is 24h, so a
+# multi-minute N^2 surrogate sweep is fine; a hang is not. Inner pairwise loop
+# checks this deadline; the worker also wait_for's the thread slightly above it.
+MEASUREMENT_TIMEOUT_SECONDS = 30 * 60
+
 
 def run_causal_geometry_production_cycle(
     *,
@@ -104,6 +110,8 @@ def run_causal_geometry_production_cycle(
     """
     moment = now or datetime.now(timezone.utc)
     window_start = moment - timedelta(hours=window_hours)
+    started = time.monotonic()
+    deadline = started + float(MEASUREMENT_TIMEOUT_SECONDS)
 
     try:
         channels, table_row_counts = fetch_surprise_channels(
@@ -120,6 +128,7 @@ def run_causal_geometry_production_cycle(
             seed=seed,
             table_row_counts=table_row_counts,
             top_n=top_n,
+            deadline_monotonic=deadline,
         )
     except Exception as exc:
         logger.warning("causal_geometry_production_cycle_measurement_failed: %s", exc, exc_info=True)
@@ -133,6 +142,7 @@ def run_causal_geometry_production_cycle(
             "proposals_created": 0,
             "proposals_skipped_pending_duplicate": 0,
             "snapshot_published": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
         }
 
     # Publishing is best-effort and must never fail the measurement/proposal
@@ -196,6 +206,7 @@ def run_causal_geometry_production_cycle(
             "proposals_created": 0,
             "proposals_skipped_pending_duplicate": 0,
             "snapshot_published": snapshot_published,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
         }
 
     return {
@@ -208,4 +219,5 @@ def run_causal_geometry_production_cycle(
         "candidates_found": len(proposals),
         "proposals_created": created,
         "proposals_skipped_pending_duplicate": skipped,
+        "elapsed_seconds": round(time.monotonic() - started, 3),
     }

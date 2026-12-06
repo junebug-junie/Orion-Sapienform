@@ -38,6 +38,11 @@ CAP_CAP_EDGE_TYPE = "capability_capability"
 # deltas nobody should act on. Named constant per CLAUDE.md's "no magic numbers" rule.
 MIN_MEANINGFUL_DELTA = 0.02
 
+# V2 publishes a full top-50, so more `both` divergence rows can appear than under
+# BH. Cap HITL enqueue per cycle (pending-duplicate skip still applies). The live
+# lattice has one capability_capability edge, so expected live count is 0 or 1.
+MAX_PROPOSALS_PER_CYCLE = 5
+
 
 def edge_ref_for(source_id: str, target_id: str) -> str:
     """Canonical edge identifier used as `MutationPatchV1.target_ref` for this class."""
@@ -196,4 +201,6 @@ def propose_field_topology_patches(
         field_edges=field_edges,
         min_meaningful_delta=min_meaningful_delta,
     )
-    return [_proposal_for_candidate(candidate, snapshot=snapshot) for candidate in candidates]
+    candidates.sort(key=lambda candidate: abs(candidate.raw_delta), reverse=True)
+    capped = candidates[:MAX_PROPOSALS_PER_CYCLE]
+    return [_proposal_for_candidate(candidate, snapshot=snapshot) for candidate in capped]

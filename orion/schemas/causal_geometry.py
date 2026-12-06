@@ -43,6 +43,7 @@ class CausalGeometryEdgeV2(BaseModel):
     window_start: datetime
     window_end: datetime
     claim_kind: Literal["observed_lead", "experimental_effect"] = CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD
+    bh_q: float | None = Field(default=None, ge=0.0, le=1.0)  # matrix-wide BH q; None if unscored
 
 
 class CausalGeometryDivergenceEntryV1(BaseModel):

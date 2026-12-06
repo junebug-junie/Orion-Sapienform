@@ -23,8 +23,48 @@ from orion.substrate.causal_geometry_engine import (
 )
 from orion.substrate.whole_body_structure import (
     PROFILE_DAYS,
+    merge_named_copies,
     select_channels,
     tod_residuals,
+)
+
+# Loader SQL the live path actually runs. Tests pin these strings so a column
+# rename cannot silently degrade to `causal_geometry_production_cycle_measurement_failed`.
+SQL_BIOMETRICS = (
+    "SELECT timestamp::timestamptz, pressures FROM orion_biometrics_summary "
+    "WHERE node = %s AND timestamp::timestamptz >= %s"
+)
+SQL_BUS_ROLLUP = (
+    "SELECT bucket_start, channel_counts, partial FROM bus_traffic_rollup_5m "
+    "WHERE bucket_start >= %s"
+)
+SQL_SALIENCE = "SELECT created_at FROM attention_salience_trace WHERE created_at >= %s"
+SQL_GRAMMAR_ACTS = "SELECT opened_at, actor FROM grammar_acts WHERE opened_at >= %s"
+SQL_TURNS = (
+    "SELECT min(ts), correlation_id FROM cockpit_turn_sighting WHERE ts >= %s "
+    "GROUP BY correlation_id"
+)
+SQL_CURIOSITY = "SELECT completed_at FROM curiosity_run_outcomes WHERE completed_at >= %s"
+SQL_CHAT_USER = "SELECT timestamp FROM chat_message WHERE role = 'user' AND timestamp >= %s"
+SQL_VISION = (
+    "SELECT created_at, stream_id, event_type FROM vision_events WHERE created_at >= %s"
+)
+SQL_HUB_BEATS = "SELECT minute, beats FROM hub_attention_minute WHERE minute >= %s"
+SQL_COOLING = (
+    "SELECT ts, cooling_watts FROM home_cooling_sample WHERE ts >= %s "
+    "AND cooling_watts IS NOT NULL AND NOT coalesce(stale, false)"
+)
+LOADER_SQL = (
+    SQL_BIOMETRICS,
+    SQL_BUS_ROLLUP,
+    SQL_SALIENCE,
+    SQL_GRAMMAR_ACTS,
+    SQL_TURNS,
+    SQL_CURIOSITY,
+    SQL_CHAT_USER,
+    SQL_VISION,
+    SQL_HUB_BEATS,
+    SQL_COOLING,
 )
 
 
@@ -64,11 +104,7 @@ def load(
     try:
         cur = conn.cursor()
 
-        cur.execute(
-            "SELECT timestamp::timestamptz, pressures FROM orion_biometrics_summary "
-            "WHERE node = %s AND timestamp::timestamptz >= %s",
-            (biometrics_node, since),
-        )
+        cur.execute(SQL_BIOMETRICS, (biometrics_node, since))
         rows = cur.fetchall()
         rows_seen["orion_biometrics_summary"] = len(rows)
         for ts, pressures in rows:
@@ -76,11 +112,7 @@ def load(
                 if isinstance(v, (int, float)) and not isinstance(v, bool):
                     add(f"body:{k}", "body", bucket_index(ts), float(v))
 
-        cur.execute(
-            "SELECT bucket_start, channel_counts, partial FROM bus_traffic_rollup_5m "
-            "WHERE bucket_start >= %s",
-            (since,),
-        )
+        cur.execute(SQL_BUS_ROLLUP, (since,))
         rows = cur.fetchall()
         rows_seen["bus_traffic_rollup_5m"] = len(rows)
         bus_rows = []
@@ -103,55 +135,20 @@ def load(
             for row in rows:
                 add(name_fn(row), grp, bucket_index(row[0]), 1.0, count=True)
 
-        counts_query(
-            "SELECT created_at FROM attention_salience_trace WHERE created_at >= %s",
-            "attention_salience_trace",
-            "mind",
-            lambda r: "mind:salience_traces",
-        )
-        counts_query(
-            "SELECT opened_at, actor FROM grammar_acts WHERE opened_at >= %s",
-            "grammar_acts",
-            "mind",
-            lambda r: f"mind:act:{r[1]}",
-        )
-        counts_query(
-            "SELECT min(ts), correlation_id FROM cockpit_turn_sighting WHERE ts >= %s "
-            "GROUP BY correlation_id",
-            "cockpit_turn_sighting",
-            "mind",
-            lambda r: "mind:turns",
-        )
-        counts_query(
-            "SELECT completed_at FROM curiosity_run_outcomes WHERE completed_at >= %s",
-            "curiosity_run_outcomes",
-            "mind",
-            lambda r: "mind:curiosity_runs",
-        )
-        counts_query(
-            "SELECT timestamp FROM chat_message WHERE role = 'user' AND timestamp >= %s",
-            "chat_message(user)",
-            "world",
-            lambda r: "world:juniper_messages",
-        )
-        counts_query(
-            "SELECT created_at, stream_id, event_type FROM vision_events WHERE created_at >= %s",
-            "vision_events",
-            "world",
-            lambda r: f"world:vision:{r[1]}:{r[2]}",
-        )
+        counts_query(SQL_SALIENCE, "attention_salience_trace", "mind", lambda r: "mind:salience_traces")
+        counts_query(SQL_GRAMMAR_ACTS, "grammar_acts", "mind", lambda r: f"mind:act:{r[1]}")
+        counts_query(SQL_TURNS, "cockpit_turn_sighting", "mind", lambda r: "mind:turns")
+        counts_query(SQL_CURIOSITY, "curiosity_run_outcomes", "mind", lambda r: "mind:curiosity_runs")
+        counts_query(SQL_CHAT_USER, "chat_message(user)", "world", lambda r: "world:juniper_messages")
+        counts_query(SQL_VISION, "vision_events", "world", lambda r: f"world:vision:{r[1]}:{r[2]}")
 
-        cur.execute("SELECT minute, beats FROM hub_attention_minute WHERE minute >= %s", (since,))
+        cur.execute(SQL_HUB_BEATS, (since,))
         rows = cur.fetchall()
         rows_seen["hub_attention_minute"] = len(rows)
         for ts, beats in rows:
             add("world:hub_attention_beats", "world", bucket_index(ts), float(beats or 0), count=True)
 
-        cur.execute(
-            "SELECT ts, cooling_watts FROM home_cooling_sample WHERE ts >= %s "
-            "AND cooling_watts IS NOT NULL AND NOT coalesce(stale, false)",
-            (since,),
-        )
+        cur.execute(SQL_COOLING, (since,))
         rows = cur.fetchall()
         rows_seen["home_cooling_sample"] = len(rows)
         for ts, w in rows:
@@ -215,10 +212,12 @@ def fetch_surprise_channels(
     """Load the wide channel set, convert to 14-day TOD surprise, keep the window.
 
     Drops channels that are missing in more than 10% of the window or are constant
-    after residualizing. Forecast-miss substitution is UNVERIFIED (TOD only).
+    after residualizing. Then merges near-exact copies the same way the Patch 2
+    replay does (`merge_named_copies`), so bus request/reply plumbing is one channel
+    instead of a fake lead. Forecast-miss substitution is UNVERIFIED (TOD only).
     """
     since = window_start - timedelta(days=PROFILE_DAYS)
-    values, names, _group, idx, counts = load(
+    values, names, group, idx, counts = load(
         postgres_uri, since, until=window_end, biometrics_node=biometrics_node
     )
     if values.size == 0 or not names:
@@ -235,5 +234,12 @@ def fetch_surprise_channels(
     if keep.size == 0:
         return {}, counts
     kept_names = [names[int(j)] for j in keep]
-    channels = matrix_to_channel_series(window_x[:, keep], window_idx, kept_names)
+    kept_group = {name: group[name] for name in kept_names if name in group}
+    merged_x, merged_names, _merged_group, merge_info = merge_named_copies(
+        window_x[:, keep], kept_names, kept_group
+    )
+    counts["meta:channels_before_copy_merge"] = int(merge_info["before"])
+    counts["meta:channels_after_copy_merge"] = int(merge_info["after"])
+    counts["meta:copy_groups_merged"] = len(merge_info["groups"])  # type: ignore[arg-type]
+    channels = matrix_to_channel_series(merged_x, window_idx, merged_names)
     return channels, counts

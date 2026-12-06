@@ -10,6 +10,7 @@ from orion.substrate.mutation_contracts import CONTRACTS
 from orion.substrate.mutation_scoring import ClassSpecificScorer
 from orion.substrate.mutation_trials import ReplayCorpusRegistry, SubstrateTrialRunner
 from orion.substrate.field_topology_plasticity import (
+    MAX_PROPOSALS_PER_CYCLE,
     MIN_MEANINGFUL_DELTA,
     MUTATION_CLASS,
     edge_ref_for,
@@ -65,6 +66,27 @@ def test_proposal_generated_for_diverging_cap_cap_edge_with_clamped_delta() -> N
     assert proposal.patch.mutation_class == MUTATION_CLASS
     assert proposal.evidence_refs
     assert proposal.source_signal_ids
+
+
+def test_per_cycle_cap_keeps_largest_deltas() -> None:
+    n = MAX_PROPOSALS_PER_CYCLE + 3
+    divergence = [
+        CausalGeometryDivergenceEntryV1(
+            source_id=f"cap:a{i}",
+            target_id=f"cap:b{i}",
+            observed_strength=0.40 + 0.05 * (i + 1),
+            designed_weight=0.40,
+            delta=0.05 * (i + 1),
+            status="both",
+        )
+        for i in range(n)
+    ]
+    snapshot = _snapshot(divergence)
+    field_edges = [_cap_cap_edge(f"cap:a{i}", f"cap:b{i}") for i in range(n)]
+    proposals = propose_field_topology_patches(snapshot, field_edges=field_edges)
+    assert len(proposals) == MAX_PROPOSALS_PER_CYCLE
+    deltas = [abs(p.patch.patch["edge_weight_delta"]) for p in proposals]
+    assert deltas == sorted(deltas, reverse=True)
 
 
 def test_below_threshold_divergence_produces_no_proposal() -> None:

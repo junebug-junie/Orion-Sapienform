@@ -71,7 +71,8 @@ Live producer still published `CausalGeometrySnapshotV1`: 19 body+attention chan
   orion/substrate/tests/test_causal_geometry_fdr_correction.py \
   orion/substrate/tests/test_field_topology_plasticity.py \
   tests/test_causal_geometry_report.py
-# 51 passed
+# 51 passed (pre-review)
+# After Orion review round 1: 71 passed (substrate/schema/grant + whole-body + producer notes)
 
 # from services/orion-sql-writer
 pytest -q tests/test_causal_geometry_snapshot_sql_shape.py tests/test_route_map_completeness.py
@@ -83,7 +84,9 @@ pytest -q tests/test_causal_geometry_page.py tests/test_causal_geometry_api.py
 
 # from services/orion-field-digester
 pytest -q tests/test_worker_causal_geometry_producer.py
-# 3 passed
+# 4 passed (was 3)
+
+# tests/test_orion_readonly_causal_geometry_grant_sql.py included in the 71 above
 
 python3 scripts/sync_local_env_from_example.py --check
 # exit 0
@@ -108,6 +111,34 @@ Not run. Contract + unit tests only. Deploy is from primary main after merge.
 - Finding: duplicate unused `FORECAST_MISS_UNVERIFIED_NOTE` on the channels module
   - Fix: keep the note only on the engine V2 snapshot path
   - Evidence: channels module docstring still states TOD-only / forecast UNVERIFIED
+
+- Finding (Orion Q1): live `fetch_surprise_channels` skipped `merge_copies` that the replay uses, so the first live top-50 can be bus request/reply plumbing
+  - Fix: live fetch now runs `merge_named_copies` (same survivor name as the replay). Replay `_merge` is a one-line wrapper around that shared function.
+  - Evidence: `orion/substrate/tests/test_causal_geometry_channels.py::test_fetch_surprise_channels_merges_near_exact_copies`
+
+- Finding (Orion Q2): top-50 with no matrix-wide correction has a noise tail and no way to see where signal ends
+  - Fix: snapshot notes carry uncorrected expected false-lead count (`n_scored * alpha`) plus how many published rows have BH q <= 0.05 and the strongest/weakest published BH q. Each V2 edge stores `bh_q`; Hub shows a BH q column on V2 rows.
+  - Evidence: `test_published_snapshot_notes_carry_false_lead_count`, `test_build_edges_v2_top50_sorted_by_p_real_no_bh`
+
+- Finding (Orion Q3): `orion_readonly` denied SELECT on `causal_geometry_snapshots`, `bus_traffic_rollup_5m`, and `chat_message`
+  - Fix: added `scripts/sql/2026-12-06_grant_orion_readonly_causal_geometry.sql` (full SELECT on the first two; column grant `timestamp, role` on `chat_message` so the loader count query works without exposing chat body to the FCC sandbox). Not auto-applied — needs Juniper ops. Ticket comment on issue #3291.
+  - Evidence: `tests/test_orion_readonly_causal_geometry_grant_sql.py`. Apply is UNVERIFIED until the operator runs the SQL.
+
+- Finding (Orion Q4): no CI test of the loader SQL that actually runs
+  - Fix: loader queries are named constants; tests pin `GROUP BY correlation_id`, `coalesce(stale, false)`, bus rollup, and chat_message. Alarm when measurement fails: log `causal_geometry_production_cycle_measurement_failed` / `causal_geometry_production_cycle_failed`, and Hub shows a stale `generated_at` banner after 36h because nothing new is published.
+  - Evidence: `test_loader_sql_pins_the_queries_that_run_live`; Hub JS `Stale snapshot`
+
+- Finding (Orion Q5): Hub sorts leftover V1 p-values as if they were P(real); no prune for `causal_geometry_snapshots`
+  - Fix: history and snapshot views label pre-V2 rows `legacy p-value` and sort V1 by p ascending. No prune/delete exists for that table (confirmed by search); old rows do not age out.
+  - Evidence: `test_causal_geometry_js_renders_real_tables_not_raw_json_dumps` asserts `legacy p-value` and `score_kind`
+
+- Finding (Orion Q6): live cost / timeout / whether the producer is on
+  - Fix: 30-minute measurement deadline inside pairwise scoring plus worker `wait_for` at 31 minutes. Live container env (docker inspect, no secrets): `FIELD_PLASTICITY_PRODUCER_ENABLED=true`, interval 24h, window 168h. Measured runtime on the wide merged set is UNVERIFIED (no V2 cycle has run yet). V1 was 171 pairs; after copy-merge the pair count is N(N-1)/2 on the merged channel set. Cycle period is runtime + 24h wait.
+  - Evidence: `test_pairwise_deadline_in_the_past_returns_no_pairs`, `test_producer_loop_has_timeout_guard`
+
+- Finding (Orion Q7): plasticity now feeds from a noisier top-50
+  - Fix: `MAX_PROPOSALS_PER_CYCLE = 5`, largest |delta| kept; pending-duplicate skip unchanged. HITL still required: `field_topology_weight_patch.auto_promote_default=False`; producer never imports `mutation_apply` and never calls `store.adopt()`. Expected live proposals-per-cycle is 0 or 1 (the designed lattice has one `capability_capability` edge).
+  - Evidence: `test_per_cycle_cap_keeps_largest_deltas`, `test_field_topology_weight_patch_contract_registered`, `test_module_never_imports_patch_applier`
 
 ## Restart required
 
@@ -136,8 +167,12 @@ sql-writer must pick up the V2 route. field-digester must pick up the V2 produce
 - Mitigation: `MIN_MEANINGFUL_DELTA` still applies; issue #3291 already has a 30-day proposer revisit.
 
 - Severity: low
-- Concern: Hub history of V1 rows shows leftover p-values under the P(real) header.
-- Mitigation: new rows are V2; old rows age out.
+- Concern: leftover V1 rows store a p-value in the same `significance` field V2 uses for P(real).
+- Mitigation: Hub now labels those rows `legacy p-value` and sorts them by p ascending. There is no prune for `causal_geometry_snapshots`.
+
+- Severity: low
+- Concern: `orion_readonly` still cannot SELECT the V2 artifact until the new grant SQL is applied by hand.
+- Mitigation: grant file is in this PR; apply is operator-only. Until then Orion's audit of live V2 rows is UNVERIFIED.
 
 ## PR link
 

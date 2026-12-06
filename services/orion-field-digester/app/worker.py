@@ -27,7 +27,10 @@ from app.store import FieldDigesterStore, PendingDelta
 from app.tensor.field_state import empty_field_state, new_tick_id
 from app.tensor.reconcile import reconcile_field_state_with_lattice
 from app.tensor.update_rules import run_digestion_tick
-from orion.substrate.causal_geometry_producer import run_causal_geometry_production_cycle
+from orion.substrate.causal_geometry_producer import (
+    MEASUREMENT_TIMEOUT_SECONDS,
+    run_causal_geometry_production_cycle,
+)
 
 logger = logging.getLogger("orion.field.digester")
 
@@ -142,25 +145,35 @@ class FieldDigesterWorker:
             logger.info(
                 "causal_geometry_production_cycle_completed snapshot_id=%s "
                 "snapshot_published=%s insufficient_data=%s candidates_found=%d "
-                "proposals_created=%d proposals_skipped_pending_duplicate=%d",
+                "proposals_created=%d proposals_skipped_pending_duplicate=%d elapsed_seconds=%s",
                 result["snapshot_id"],
                 result["snapshot_published"],
                 result["insufficient_data"],
                 result["candidates_found"],
                 result["proposals_created"],
                 result["proposals_skipped_pending_duplicate"],
+                result.get("elapsed_seconds"),
             )
         else:
             logger.warning(
-                "causal_geometry_production_cycle_failed stage=%s error=%s",
+                "causal_geometry_production_cycle_failed stage=%s error=%s elapsed_seconds=%s",
                 result["stage"],
                 result["error"],
+                result.get("elapsed_seconds"),
             )
 
     async def _causal_geometry_producer_loop(self) -> None:
         while not self._stop.is_set():
             try:
-                await asyncio.to_thread(self._causal_geometry_producer_tick)
+                await asyncio.wait_for(
+                    asyncio.to_thread(self._causal_geometry_producer_tick),
+                    timeout=float(MEASUREMENT_TIMEOUT_SECONDS) + 60.0,
+                )
+            except asyncio.TimeoutError:
+                logger.warning(
+                    "causal_geometry_production_cycle_timeout timeout_sec=%s",
+                    float(MEASUREMENT_TIMEOUT_SECONDS) + 60.0,
+                )
             except Exception:
                 logger.exception("field_digester_causal_geometry_producer_tick_failed")
             try:

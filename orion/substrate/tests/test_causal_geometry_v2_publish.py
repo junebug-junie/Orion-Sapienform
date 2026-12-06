@@ -10,8 +10,10 @@ from orion.substrate.causal_geometry_engine import (
     DirectionResult,
     PairResult,
     _apply_fdr_correction,
+    _assign_bh_qvalues,
     build_edges,
     build_edges_v2,
+    compute_pairwise_results,
     p_real_from_pvalue,
 )
 
@@ -58,3 +60,21 @@ def test_build_edges_v2_top50_sorted_by_p_real_no_bh() -> None:
     p_reals = [e.significance for e in edges]
     assert p_reals == sorted(p_reals, reverse=True)
     assert all(e.claim_kind == CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD for e in edges)
+    assert all(e.bh_q is not None and 0.0 <= e.bh_q <= 1.0 for e in edges)
+
+
+def test_assign_bh_qvalues_stays_in_unit_interval() -> None:
+    results = [_pair("a", "b", p=0.001), _pair("c", "d", p=0.04), _pair("e", "f", p=0.9)]
+    _assign_bh_qvalues(results)
+    assert all(r.bh_q is not None and 0.0 <= r.bh_q <= 1.0 for r in results)
+    by_p = sorted(results, key=lambda r: r.p_value)
+    assert by_p[0].bh_q <= by_p[-1].bh_q
+
+
+def test_pairwise_deadline_in_the_past_returns_no_pairs() -> None:
+    import time
+
+    buckets = {f"c{i}": {j: float(j) for j in range(40)} for i in range(6)}
+    planned = 6 * 5 // 2
+    results = compute_pairwise_results(buckets, min_samples=30, deadline_monotonic=time.monotonic() - 1)
+    assert len(results) < planned

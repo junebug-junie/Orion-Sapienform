@@ -349,16 +349,7 @@ def _active(raw_col: np.ndarray, name: str) -> bool:
 
 
 def _merge(x: np.ndarray, names: list[str], group: dict) -> tuple[np.ndarray, list[str], dict, dict]:
-    groups = wbs.merge_copies(x)
-    merged = wbs.merged_series(x, groups)
-    new_names, new_group, merged_sets = [], dict(group), []
-    for g in groups:
-        name = names[g[0]] if len(g) == 1 else f"{names[g[0]]}(+{len(g) - 1} copies)"
-        new_names.append(name)
-        new_group[name] = group[names[g[0]]]
-        if len(g) > 1:
-            merged_sets.append([names[i] for i in g])
-    return merged, new_names, new_group, {"before": len(names), "after": len(groups), "groups": merged_sets}
+    return wbs.merge_named_copies(x, names, group)
 
 
 # --- main ---------------------------------------------------------------------------------

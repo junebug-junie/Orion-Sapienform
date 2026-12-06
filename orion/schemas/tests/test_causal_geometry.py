@@ -94,6 +94,7 @@ def test_causal_geometry_snapshot_v2_round_trip_and_defaults() -> None:
     assert restored.schema_version == "causal.geometry.snapshot.v2"
     assert restored.edges[0].claim_kind == "observed_lead"
     assert restored.edges[0].significance == 0.91
+    assert restored.edges[0].bh_q is None
 
 
 def test_causal_geometry_snapshot_v2_registered() -> None:

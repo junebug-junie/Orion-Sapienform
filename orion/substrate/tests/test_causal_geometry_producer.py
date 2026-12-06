@@ -116,6 +116,7 @@ def test_successful_cycle_creates_a_new_pending_proposal(monkeypatch) -> None:
     assert result["ok"] is True
     assert result["stage"] == "completed"
     assert result["proposals_created"] == 1
+    assert result["elapsed_seconds"] >= 0
     assert result["proposals_skipped_pending_duplicate"] == 0
     pending = store.list_pending()
     assert len(pending) == 1
@@ -207,6 +208,14 @@ def test_intra_cycle_duplicate_candidates_for_the_same_edge_enqueue_only_one_pro
     pending = store.list_pending()
     assert len(pending) == 1, f"expected exactly one pending proposal, got {len(pending)}: {[p.patch.target_ref for p in pending]}"
     assert pending[0].patch.target_ref == "cap:transport->cap:orchestration"
+
+
+def test_published_snapshot_notes_carry_false_lead_count(monkeypatch) -> None:
+    mock_publish = MagicMock(return_value={"ok": True, "error": None})
+    _run(monkeypatch, publish_snapshot_mock=mock_publish)
+    notes = mock_publish.call_args.kwargs["snapshot"].notes
+    assert any("expected false leads" in note for note in notes)
+    assert any("BH q" in note for note in notes)
 
 
 def test_successful_cycle_publishes_the_built_snapshot(monkeypatch) -> None:

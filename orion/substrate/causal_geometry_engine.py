@@ -20,7 +20,9 @@ disambiguation suffix -- see `orion/substrate/field_topology_plasticity.py`'s
 """
 from __future__ import annotations
 
+import logging
 import math
+import time
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +39,8 @@ from orion.schemas.causal_geometry import (
     CausalGeometrySnapshotV1,
     CausalGeometrySnapshotV2,
 )
+
+logger = logging.getLogger(__name__)
 
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 
@@ -528,7 +532,7 @@ def time_shift_pvalue(
 
 
 class PairResult:
-    __slots__ = ("channel_a", "channel_b", "n_lag0", "winner", "significant", "p_value")
+    __slots__ = ("channel_a", "channel_b", "n_lag0", "winner", "significant", "p_value", "bh_q")
 
     def __init__(self, channel_a: str, channel_b: str, n_lag0: int):
         self.channel_a = channel_a
@@ -537,6 +541,7 @@ class PairResult:
         self.winner: Optional[DirectionResult] = None
         self.significant = False
         self.p_value: Optional[float] = None
+        self.bh_q: Optional[float] = None
 
 
 def compute_pairwise_results(
@@ -549,6 +554,7 @@ def compute_pairwise_results(
     bucket_seconds: int = BUCKET_SECONDS,
     seed: int = DEFAULT_SEED,
     apply_fdr: bool = True,
+    deadline_monotonic: Optional[float] = None,
 ) -> List[PairResult]:
     """Compute lagged cross-correlation + surrogate significance for every
     unordered pair of channels.
@@ -563,9 +569,14 @@ def compute_pairwise_results(
     channel_ids = sorted(channel_buckets.keys())
     results: List[PairResult] = []
     rng = np.random.default_rng(seed)
+    planned_pairs = len(channel_ids) * (len(channel_ids) - 1) // 2
+    truncated = False
 
     for i, a in enumerate(channel_ids):
         for b in channel_ids[i + 1 :]:
+            if deadline_monotonic is not None and time.monotonic() > deadline_monotonic:
+                truncated = True
+                break
             bucket_a = channel_buckets[a]
             bucket_b = channel_buckets[b]
             n_lag0 = len(set(bucket_a.keys()) & set(bucket_b.keys()))
@@ -603,9 +614,19 @@ def compute_pairwise_results(
             result.winner = winner
             result.p_value = p_value
             results.append(result)
+        if truncated:
+            break
+
+    if truncated:
+        logger.warning(
+            "causal_geometry_pairwise_deadline_exceeded scored=%s planned=%s",
+            len(results),
+            planned_pairs,
+        )
 
     if apply_fdr:
         _apply_fdr_correction(results, alpha=alpha)
+    _assign_bh_qvalues(results)
     return results
 
 
@@ -637,6 +658,27 @@ def _apply_fdr_correction(results: List["PairResult"], *, alpha: float) -> None:
             largest_k = i
     for i, result in enumerate(tested, start=1):
         result.significant = i <= largest_k
+
+
+def _assign_bh_qvalues(results: List["PairResult"]) -> None:
+    """Benjamini-Hochberg q-values for every tested pair, even when FDR is not a gate.
+
+    q_i = min_{k>=i} (p_(k) * m / k), clipped to 1. Unscored pairs stay bh_q=None.
+    """
+    tested = [r for r in results if r.p_value is not None]
+    m = len(tested)
+    if m == 0:
+        return
+    order = sorted(range(m), key=lambda i: tested[i].p_value)  # type: ignore[arg-type,return-value]
+    q_running = 1.0
+    q_by_index = [1.0] * m
+    for rank in range(m, 0, -1):
+        idx = order[rank - 1]
+        p_val = float(tested[idx].p_value)  # type: ignore[arg-type]
+        q_running = min(q_running, p_val * m / rank)
+        q_by_index[idx] = min(1.0, q_running)
+    for result, q_val in zip(tested, q_by_index):
+        result.bh_q = float(q_val)
 
 
 def _bucket_idx_to_datetime(idx: int, bucket_seconds: int = BUCKET_SECONDS) -> datetime:
@@ -687,6 +729,7 @@ def build_edges_v2(
     Pairs without a winner or p-value are skipped. Sort is P(real) descending,
     then |r| descending. Every published row is `observed_lead`.
     """
+    _assign_bh_qvalues(pair_results)
     scored = [r for r in pair_results if r.winner is not None and r.p_value is not None]
     scored.sort(key=lambda r: (-p_real_from_pvalue(r.p_value), -abs(r.winner.r)))
     edges: List[CausalGeometryEdgeV2] = []
@@ -703,6 +746,7 @@ def build_edges_v2(
                 window_start=window_start,
                 window_end=window_end,
                 claim_kind=CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD,
+                bh_q=result.bh_q,
             )
         )
     return edges
@@ -944,6 +988,8 @@ def build_snapshot_v2(
     seed: int = DEFAULT_SEED,
     table_row_counts: Optional[Dict[str, int]] = None,
     top_n: int = DEFAULT_TOP_EDGES,
+    alpha: float = DEFAULT_ALPHA,
+    deadline_monotonic: Optional[float] = None,
 ) -> Tuple[CausalGeometrySnapshotV2, List[PairResult]]:
     """Layer 1 V2: correlate surprises, no BH gate, top `top_n` by P(real)."""
     channel_buckets = {
@@ -954,10 +1000,12 @@ def build_snapshot_v2(
         channel_buckets,
         min_samples=min_samples,
         n_surrogates=n_surrogates,
+        alpha=alpha,
         lag_grid_seconds=lag_grid_seconds,
         bucket_seconds=bucket_seconds,
         seed=seed,
         apply_fdr=False,
+        deadline_monotonic=deadline_monotonic,
     )
     edges = build_edges_v2(
         pair_results, window_start=window_start, window_end=window_end, top_n=top_n
@@ -966,7 +1014,17 @@ def build_snapshot_v2(
 
     notes: List[str] = [FORECAST_MISS_UNVERIFIED_NOTE]
     if table_row_counts:
+        before = table_row_counts.get("meta:channels_before_copy_merge")
+        after = table_row_counts.get("meta:channels_after_copy_merge")
+        copy_groups = table_row_counts.get("meta:copy_groups_merged")
+        if before is not None and after is not None:
+            notes.append(
+                f"copy-merge (|r|>=0.95): {before} channels -> {after} after merging "
+                f"{copy_groups if copy_groups is not None else 0} near-exact copy groups."
+            )
         for table_name, row_count in table_row_counts.items():
+            if table_name.startswith("meta:"):
+                continue
             if row_count == 0:
                 notes.append(
                     f"source table {table_name!r} returned 0 rows in the requested window -- "
@@ -977,11 +1035,28 @@ def build_snapshot_v2(
     n_insufficient = sum(1 for r in pair_results if r.n_lag0 < min_samples)
     n_pairs_with_data = n_pairs_tested - n_insufficient
     n_scored = sum(1 for r in pair_results if r.winner is not None and r.p_value is not None)
+    planned_pairs = len(channels) * (len(channels) - 1) // 2
     notes.append(
         f"{len(channels)} channels, {n_pairs_tested} channel pairs considered, "
         f"{n_insufficient} below --min-samples={min_samples}, "
         f"{n_scored} scored, {len(edges)} published (top {top_n} by P(real); no BH alpha gate)."
     )
+    expected_false = n_scored * alpha
+    published_bh_pass = sum(1 for edge in edges if edge.bh_q is not None and edge.bh_q <= alpha)
+    published_q = [edge.bh_q for edge in edges if edge.bh_q is not None]
+    weakest_q = max(published_q) if published_q else None
+    strongest_q = min(published_q) if published_q else None
+    weakest_txt = f"{weakest_q:.4g}" if weakest_q is not None else "n/a"
+    strongest_txt = f"{strongest_q:.4g}" if strongest_q is not None else "n/a"
+    notes.append(
+        f"uncorrected expected false leads among {n_scored} scored pairs at alpha={alpha}: "
+        f"{expected_false:.2f}. Of {len(edges)} published, {published_bh_pass} have BH q <= {alpha}; "
+        f"strongest published BH q={strongest_txt}, weakest published BH q={weakest_txt}."
+    )
+    if planned_pairs > n_pairs_tested:
+        notes.append(
+            f"pairwise scoring stopped at deadline after {n_pairs_tested}/{planned_pairs} pairs."
+        )
     insufficient_data = n_scored == 0
     if insufficient_data:
         if n_pairs_with_data == 0:

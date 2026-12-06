@@ -67,7 +67,14 @@
     tbody.appendChild(row);
   }
 
-  function renderEdgesTable(container, edges) {
+  function snapshotIsV2(data) {
+    const edges = Array.isArray(data?.edges) ? data.edges : [];
+    if (edges.some((edge) => edge && edge.claim_kind)) return true;
+    const notes = Array.isArray(data?.notes) ? data.notes : [];
+    return notes.some((note) => typeof note === 'string' && note.includes('P(real)'));
+  }
+
+  function renderEdgesTable(container, edges, { isV2 } = { isV2: false }) {
     if (!container) return;
     container.textContent = '';
     if (!Array.isArray(edges) || edges.length === 0) {
@@ -78,21 +85,26 @@
       return;
     }
 
-    // V2: sort by P(real) (stored in significance), then |strength|. V1 rows have
-    // no claim_kind; P(real) column still shows the stored significance field.
+    // V2 significance is P(real); leftover V1 rows store a p-value. Sort and label
+    // accordingly so a p=0.001 V1 edge is not shown as 0.1% real under a P(real) header.
     const sorted = [...edges].sort((a, b) => {
-      const pDelta = (Number(b?.significance) || 0) - (Number(a?.significance) || 0);
+      const aSig = Number(a?.significance) || 0;
+      const bSig = Number(b?.significance) || 0;
+      const pDelta = isV2 ? bSig - aSig : aSig - bSig;
       if (pDelta !== 0) return pDelta;
       return Math.abs(Number(b?.strength) || 0) - Math.abs(Number(a?.strength) || 0);
     });
 
-    const { table, tbody } = buildTable(['source_id', 'target_id', 'lag_sec', 'strength', 'P(real)', 'claim_kind', 'n_samples']);
+    const scoreHeader = isV2 ? 'P(real)' : 'legacy p-value';
+    const headers = isV2
+      ? ['source_id', 'target_id', 'lag_sec', 'strength', scoreHeader, 'BH q', 'claim_kind', 'n_samples']
+      : ['source_id', 'target_id', 'lag_sec', 'strength', scoreHeader, 'claim_kind', 'n_samples'];
+    const { table, tbody } = buildTable(headers);
     for (const edge of sorted) {
-      appendRow(
-        tbody,
-        [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.claim_kind, edge?.n_samples],
-        'border-b border-gray-800 text-gray-300',
-      );
+      const values = isV2
+        ? [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.bh_q, edge?.claim_kind, edge?.n_samples]
+        : [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.claim_kind, edge?.n_samples];
+      appendRow(tbody, values, 'border-b border-gray-800 text-gray-300');
     }
     container.appendChild(table);
   }
@@ -154,12 +166,14 @@
       return;
     }
 
+    const isV2 = snapshotIsV2(data);
     const summary = document.createElement('div');
     summary.className = 'text-[11px] text-gray-400 mb-2';
     summary.textContent =
       `snapshot_id=${data.snapshot_id ?? '—'} | generated_at=${data.generated_at ?? '—'} | ` +
       `window=${data.window_start ?? '—'}..${data.window_end ?? '—'} | ` +
-      `designed_topology_version=${data.designed_topology_version ?? '—'}`;
+      `designed_topology_version=${data.designed_topology_version ?? '—'} | ` +
+      `score=${isV2 ? 'V2 P(real)' : 'legacy V1 p-value'}`;
     target.appendChild(summary);
 
     // insufficient_data means the measurement ran but found nothing significant --
@@ -173,6 +187,23 @@
       target.appendChild(banner);
     }
 
+    if (!isV2) {
+      const legacyBanner = document.createElement('div');
+      legacyBanner.className = 'text-xs text-amber-400 border border-amber-900/60 bg-amber-950/30 rounded px-2 py-1 mb-2';
+      legacyBanner.textContent = 'Pre-V2 / leftover snapshot: the score column is a p-value, not P(real). Smaller is stronger.';
+      target.appendChild(legacyBanner);
+    }
+
+    // 24h producer interval plus slack. Stale generated_at is the alarm when a
+    // measurement fails and publishes nothing (`causal_geometry_production_cycle_measurement_failed`).
+    const generatedAtMs = Date.parse(data.generated_at || '');
+    if (Number.isFinite(generatedAtMs) && (Date.now() - generatedAtMs) > 36 * 3600 * 1000) {
+      const staleBanner = document.createElement('div');
+      staleBanner.className = 'text-xs text-amber-400 border border-amber-900/60 bg-amber-950/30 rounded px-2 py-1 mb-2';
+      staleBanner.textContent = 'Stale snapshot: generated_at is more than 36 hours old. The last measurement likely failed and Hub is showing an aged row.';
+      target.appendChild(staleBanner);
+    }
+
     const edgesHeading = document.createElement('div');
     edgesHeading.className = 'text-xs font-medium text-gray-300 mt-2 mb-1';
     edgesHeading.textContent = 'Edges (observed)';
@@ -180,7 +211,7 @@
     const edgesContainer = document.createElement('div');
     edgesContainer.className = 'overflow-auto';
     target.appendChild(edgesContainer);
-    renderEdgesTable(edgesContainer, data.edges);
+    renderEdgesTable(edgesContainer, data.edges, { isV2 });
 
     const divergenceHeading = document.createElement('div');
     divergenceHeading.className = 'text-xs font-medium text-gray-300 mt-3 mb-1';
@@ -233,13 +264,14 @@
     // Most recent first: a timeline reads top-to-bottom as "now back to earlier".
     const sorted = [...data].sort((a, b) => String(b?.generated_at ?? '').localeCompare(String(a?.generated_at ?? '')));
 
-    const { table, tbody } = buildTable(['snapshot_id', 'generated_at', 'insufficient_data', 'edge_count', 'divergence_count']);
+    const { table, tbody } = buildTable(['snapshot_id', 'generated_at', 'score_kind', 'insufficient_data', 'edge_count', 'divergence_count']);
     for (const snap of sorted) {
       const edgeCount = Array.isArray(snap?.edges) ? snap.edges.length : 0;
       const divergenceCount = Array.isArray(snap?.divergence) ? snap.divergence.length : 0;
+      const scoreKind = snapshotIsV2(snap) ? 'V2 P(real)' : 'legacy p-value';
       appendRow(
         tbody,
-        [snap?.snapshot_id, snap?.generated_at, Boolean(snap?.insufficient_data), edgeCount, divergenceCount],
+        [snap?.snapshot_id, snap?.generated_at, scoreKind, Boolean(snap?.insufficient_data), edgeCount, divergenceCount],
         'border-b border-gray-800 text-gray-300',
       );
     }

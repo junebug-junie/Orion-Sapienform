@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock
 
 import app.worker as worker_module
 from app.worker import FieldDigesterWorker
+from orion.substrate.causal_geometry_producer import MEASUREMENT_TIMEOUT_SECONDS
 
 
 def _make_worker(monkeypatch, *, producer_enabled: str = "false") -> FieldDigesterWorker:
@@ -86,3 +88,11 @@ def test_producer_tick_never_raises_on_a_failed_cycle(monkeypatch) -> None:
 
     # Must not raise.
     worker._causal_geometry_producer_tick()
+
+
+def test_producer_loop_has_timeout_guard() -> None:
+    source = Path(worker_module.__file__).read_text(encoding="utf-8")
+    assert "MEASUREMENT_TIMEOUT_SECONDS" in source
+    assert "causal_geometry_production_cycle_timeout" in source
+    assert MEASUREMENT_TIMEOUT_SECONDS == 30 * 60
+    assert worker_module.MEASUREMENT_TIMEOUT_SECONDS == MEASUREMENT_TIMEOUT_SECONDS

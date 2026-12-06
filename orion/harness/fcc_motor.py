@@ -1151,6 +1151,22 @@ def _log_mesh_edge_refusals(parsed: Dict[str, Any], *, correlation_id: str) -> N
         logger.warning("fcc_mesh_edge_refused corr=%s rule=%s detail=%s", correlation_id, rule, flat[:400])
 
 
+def _log_self_report_refusals(parsed: Dict[str, Any], *, correlation_id: str) -> None:
+    """Trace: one log line per tool_result the self-report hook refused.
+
+    Sibling of ``_log_mesh_edge_refusals``. The hook writes its refusal only
+    to stderr, which Claude Code hands back as the tool_result. Query:
+    docker logs orion-athena-harness-governor | grep fcc_self_report_refused.
+    """
+    from orion.fcc.self_report_tool_hook import BLOCK_MARKER as SELF_REPORT_MARKER
+
+    for err in _extract_tool_result_errors(parsed):
+        if SELF_REPORT_MARKER not in err:
+            continue
+        flat = " ".join(err.split())
+        logger.warning("fcc_self_report_refused corr=%s detail=%s", correlation_id, flat[:400])
+
+
 def _log_repeat_failure_blocks(parsed: Dict[str, Any], *, correlation_id: str) -> None:
     """Trace: one log line per tool_result the breaker blocked."""
     from orion.fcc.repeat_failure_breaker import BLOCK_MARKER
@@ -2231,6 +2247,7 @@ async def _drive_fcc_turn(
 
             _log_repeat_failure_blocks(parsed, correlation_id=correlation_id)
             _log_mesh_edge_refusals(parsed, correlation_id=correlation_id)
+            _log_self_report_refusals(parsed, correlation_id=correlation_id)
             step = build_step_frame(parsed)
             if is_compact_boundary_event(parsed):
                 # The CLI just dropped the old transcript for a summary; what the

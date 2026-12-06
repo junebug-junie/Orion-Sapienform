@@ -1,9 +1,12 @@
 """PreToolUse hook for a self-report FCC turn.
 
-Installed only when ``needs_self_model_check`` is set. Bash is allowed only
-when ``self_model_bash_only`` says the whole line is self-model psql (the
-Epic 0b lex). Every other tool is allowed only when it is Bash's companions
-on the same list: ToolSearch and the self-model introspect tools.
+Installed only when the runner applies self-report tool scope: a Juniper
+chat reply, relational stance, ``needs_self_model_check``, and not a
+session round-up. Bash is allowed only when ``self_model_bash_only`` says
+the whole line is strict self-model psql. That checker is fail-closed. It
+is not the Epic 0b receipt lex. Every other tool is allowed only when it
+is Bash's companions on the same list: ToolSearch and the self-model
+introspect tools.
 
 ``bypassPermissions`` does not skip this hook. Exit 2 is the refusal the
 model sees. A turn that is not self-report never installs the hook, so
@@ -95,10 +98,12 @@ def main(argv: Optional[List[str]] = None) -> int:
     del argv
     try:
         payload = json.load(sys.stdin)
-    except Exception:  # noqa: BLE001 -- unreadable payload: nothing to judge
-        return 0
+    except Exception:  # noqa: BLE001 -- unreadable stdin is a refusal, not a pass
+        sys.stderr.write(_refuse("the hook could not read its input.") + "\n")
+        return 2
     if not isinstance(payload, dict):
-        return 0
+        sys.stderr.write(_refuse("the hook input was not a tool call.") + "\n")
+        return 2
     try:
         message = decide(payload)
     except Exception as exc:  # noqa: BLE001 -- a check we could not finish holds the call

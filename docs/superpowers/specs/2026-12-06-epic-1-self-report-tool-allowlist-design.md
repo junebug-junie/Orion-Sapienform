@@ -137,7 +137,11 @@ or allowlisted introspect before answering capability/continuity claims; do
 ### 3. Deterministic allowlist (spawn)
 
 New helper, e.g. `self_report_allowed_tools()` / `apply_self_report_tool_scope(argv, …)`,
-called from the FCC spawn path when `is_self_report_stance(thought)`:
+called from the FCC spawn path when `applies_self_report_tool_scope(thought)`
+(relational and the flag) and the request is a Juniper chat reply
+(`is_chat_reply_request`) and not a session round-up
+(`is_gh_read_only_request`). The flag alone stays on the belief log.
+Curiosity, self-inquiry, world pulse, and round-up keep today's tools.
 
 | Allowed | Denied (omit from `--allowedTools` / refuse in hook) |
 |---|---|
@@ -146,11 +150,13 @@ called from the FCC spawn path when `is_self_report_stance(thought)`:
 | `ToolSearch` if required to load introspect | WebFetch |
 
 **Bash PreToolUse (recommended same PR):** env or settings flag set for the
-turn (`ORION_FCC_SELF_REPORT_TOOL_SCOPE=1` or argv-wired hook). Allow only
-commands Epic 0b would classify as `self_model` (psql + DSN token). Refuse
-other Bash with a short reason the model can see. Reuse
-`reading_receipts._self_model_bash_query` / shared lex — do not fork a second
-parser.
+turn (`ORION_FCC_SELF_REPORT_TOOL_SCOPE=1` or argv-wired hook). The hook uses
+a strict checker (`self_model_bash_only`), not the Epic 0b receipt lex.
+Allow only `psql` whose connection token is exactly `$ORION_CURIOSITY_PG_DSN`
+(bare or quoted). Refuse backticks, `$(`, `${`, backslash meta (`\!`),
+shell redirects and pipes, connection flags (`-h` `-p` `-d` `-U` and the
+long forms), and any env name that merely contains the DSN token. Unreadable
+hook stdin refuses (exit 2). The receipt lex stays as it is.
 
 Instrumental and pure-relational turns: **no change** to today’s full toolset
 + prose gate.

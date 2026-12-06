@@ -30,7 +30,7 @@ Patch A (the 2026-09-10 self-report design) already tells every harness turn tha
 - `orion/fcc/self_report_tool_hook.py`: the PreToolUse hook and the allowlist
 - `orion/fcc/claude_spawn.py`: `--allowedTools` can be replaced for this turn; still no `--disallowedTools`
 - `orion/harness/fcc_motor.py`: self-report turns spawn (the warm pool's tools are fixed at pool start) and install the hook
-- `orion/harness/runner.py`: passes the scope only when the flag is set
+- `orion/harness/runner.py`: passes the scope only for a relational Juniper chat reply with the flag, and not for a session round-up
 - `orion/cognition/prompts/chat_stance_brief.j2`, `stance_react.j2`, `services/orion-mind/app/stance_handoff.py`: teach the flag without a phrase list
 - `services/orion-cortex-exec/app/chat_stance.py`, `grounding_capsule.py`: persist and carry the flag
 - `services/orion-sql-writer`: nullable column and a boot `ALTER`
@@ -95,6 +95,18 @@ services/orion-mind/tests/test_stance_system_examples.py
 services/orion-cortex-exec/tests/test_chat_stance_brief.py::test_parse_chat_stance_brief_and_fallback
 orion/harness/tests/test_self_report_tool_scope.py
 → 6 passed, then 9 passed on the scope + grounding slice tests
+
+Orion round 1, after the fail-closed gate:
+PYTHONPATH=<worktree> /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest \
+  orion/harness/tests/test_self_report_tool_scope.py \
+  orion/harness/tests/test_fcc_motor_self_report_refusal_log.py \
+  orion/harness/tests/test_fcc_motor_mesh_edge_refusal_log.py \
+  orion/harness/tests/test_reading_receipts.py \
+  -q
+→ 88 passed
+
+The same scope file plus orion/fcc/tests/ with -k 'self_report or mesh_edge_refusal'
+→ 29 passed, 481 deselected
 ```
 
 ## Evals run
@@ -118,19 +130,34 @@ Not run. No image build. No restart. No deploy.
   - Fix: that test now expects the operational, personal, and capability examples, and checks the flag is false, false, true.
   - Evidence: `services/orion-mind/tests/test_stance_system_examples.py` passed.
 - An independent review subagent was not run in this session. This session is itself a subagent and was told not to spawn more.
+- Finding (Orion, PR #4533 round 1, Q1–Q2): the Bash allow treated a longer env name as the DSN and skipped redirects, backticks, `$(...)`, and psql `\!`.
+  - Fix: `self_model_bash_only` is now the hook's fail-closed checker. The receipt lex is unchanged.
+  - Evidence: `test_hook_refuses_orion_adversarial_bash` covers `` `id` ``, `$(id)`, `\! rm`, `> /tmp/canary.txt`, `-h 10.0.0.5 -d postgres`, and `ORION_CURIOSITY_PG_DSN_SUPERUSER`.
+- Finding (Orion, Q3–Q4): tool scope followed the flag alone, including instrumental turns and round-ups.
+  - Fix: scope is relational and the flag, and a Juniper chat reply that is not a session round-up. The flag alone still feeds the belief log.
+  - Evidence: instrumental+flag, `utterance_origin=orion`, and `session_roundup` do not set `self_report_tool_scope`.
+- Finding (Orion, Q5): the discipline could dress a closed dig as "I have no record".
+  - Fix: the self-report instruction says dig and episode_memory are not on this door.
+  - Evidence: `test_relational_self_report_uses_the_third_discipline`.
+- Finding (Orion, Q9): a self-report refusal was only visible to the model.
+  - Fix: `fcc_self_report_refused corr=%s` is logged beside the mesh-edge refusal log.
+  - Evidence: `orion/harness/tests/test_fcc_motor_self_report_refusal_log.py`.
+- Finding (Orion, Q11): unreadable hook stdin exited 0.
+  - Fix: non-JSON or non-dict stdin exits 2.
+  - Evidence: `test_hook_main_fails_closed_on_unreadable_stdin`.
 
 ## Restart required
 
 ```text
 No restart from this agent. Do not deploy from this PR until it is marked ready.
-On the later deploy: restart harness-governor so the hook and the allowlist are in the spawn path, and restart sql-writer so the boot ALTER adds needs_self_model_check. Order does not matter for correctness. A sql-writer that has not booted the new column will fail belief inserts once classification starts sending the new key.
+On the later deploy, sql-writer FIRST, so its boot ALTER adds needs_self_model_check before anyone sends the key. Then cortex-exec and harness-governor. ChatStanceBeliefLogV1 is extra=forbid, so an unknown key is not dropped. A writer without the column fails the insert. There is no separate product restart for the project_step clock exemption beyond the normal deploy.
 ```
 
 ## Risks / concerns
 
 - Severity: medium
-- Concern: the live path is UNVERIFIED. `--allowedTools` under bypassPermissions is pre-approval, not a hard deny. The hook (exit 2) is the refuse. A warm-pool slot cannot grow the hook, so these turns spawn instead of using the pool.
-- Mitigation: tests cover the argv allowlist, the hook allow of self-model psql, and the refuse of `rg` and firecrawl. Flag false does not install the hook.
+- Concern: the live path is UNVERIFIED. `--allowedTools` under bypassPermissions is pre-approval, not a hard deny. The hook (exit 2) is the refuse. A warm-pool slot cannot grow the hook, so these turns spawn instead of using the pool (`spawn:self_report_tool_scope`). Context-mode is left off that argv on purpose.
+- Mitigation: tests cover the argv allowlist, the strict Bash refuse (backtick, `$(...)`, `\!`, redirect, connection flags, superuser DSN), and the refuse of `rg` and firecrawl. Flag false, instrumental+flag, Orion-origin turns, and session round-up do not install the scope.
 - Severity: low
 - Concern: the flag is set by the stance model, not by a phrase list. A miss leaves today's full toolset. That is the permit-and-measure choice.
 - Mitigation: the belief log stores the flag. A hard refuse on zero receipts is out of scope.

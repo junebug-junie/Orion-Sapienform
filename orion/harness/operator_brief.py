@@ -112,7 +112,12 @@ Record each meaningful step before answering.
 HARNESS_SELF_REPORT_TOOL_DISCIPLINE = """\
 Relational turn about your own capabilities, continuity, behavior, or self-record.
 Before you answer that claim, check self_concept_history and self_sense_eval_log
-via $ORION_CURIOSITY_PG_DSN (psql), or an allowlisted introspect tool.
+via psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool.
+That variable is the orion_readonly role and can only SELECT. If Postgres denies
+a table, say the role cannot read it. Do not invent another reason.
+Dig and episode_memory are not on this door. If the allowed tables do not cover
+the claim, say that this turn's door does not open that record. Do not dress a
+closed dig as "I have no record".
 Do not open general repo search, GitHub, or firecrawl for this turn. No task tracking.
 Give the message what it actually asks for, at the length it needs: a short reply to a short
 remark.
@@ -154,12 +159,22 @@ def is_self_report_stance(thought: ThoughtEventV1) -> bool:
     return bool(getattr(sl, "needs_self_model_check", False))
 
 
+def applies_self_report_tool_scope(thought: ThoughtEventV1) -> bool:
+    """True when this turn's tools should narrow to the self-report door.
+
+    Relational and ``needs_self_model_check`` together. The flag alone stays
+    readable for the belief log. An instrumental turn that carries the flag
+    keeps today's tools, matching ``harness_motor_instruction``.
+    """
+    return is_relational_motor_stance(thought) and is_self_report_stance(thought)
+
+
 def harness_motor_instruction(*, thought: ThoughtEventV1) -> str:
     read_cap = (
         f"Do not Read whole files over {HARNESS_MOTOR_MAX_READ_LINES} lines — "
         "use rg/Grep or Read offset/limit."
     )
-    if is_relational_motor_stance(thought) and is_self_report_stance(thought):
+    if applies_self_report_tool_scope(thought):
         # No repo Read/rg cap here: this turn's shell is self-model psql only.
         return (
             f"{HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip()}\n"

@@ -1,12 +1,16 @@
 """Epic 1: self-report discipline text plus the spawn allowlist.
 
-Relational + needs_self_model_check gets the self-report instruction and a
-narrow tool list. Relational without the flag stays on today's relational
-instruction and today's tools. Instrumental text does not change.
+Relational + needs_self_model_check gets the self-report instruction and,
+on a Juniper chat reply that is not a round-up, a narrow tool list.
+Relational without the flag stays on today's relational instruction and
+today's tools. Instrumental text does not change, and the flag alone does
+not narrow tools.
 """
 from __future__ import annotations
 
+import io
 import json
+import sys
 from pathlib import Path
 from typing import Any, AsyncIterator
 from unittest.mock import AsyncMock
@@ -16,6 +20,7 @@ import pytest
 from orion.fcc.self_report_tool_hook import (
     BLOCK_MARKER,
     decide,
+    main as hook_main,
     self_report_allowed_tools,
 )
 from orion.harness.fcc_motor import build_claude_argv
@@ -23,6 +28,7 @@ from orion.harness.operator_brief import (
     HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE,
     HARNESS_RELATIONAL_TOOL_DISCIPLINE,
     HARNESS_SELF_REPORT_TOOL_DISCIPLINE,
+    applies_self_report_tool_scope,
     harness_motor_instruction,
     is_self_report_stance,
 )
@@ -98,6 +104,10 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "self_concept_history" in instruction
     assert "self_sense_eval_log" in instruction
     assert "$ORION_CURIOSITY_PG_DSN" in instruction
+    assert "orion_readonly" in instruction
+    assert "episode_memory" in instruction
+    assert "does not open that record" in instruction
+    assert "I have no record" in instruction
     assert "one reply in your own voice" in instruction
 
 
@@ -116,6 +126,9 @@ def test_instrumental_text_is_unchanged_with_or_without_the_flag() -> None:
         assert HARNESS_INSTRUMENTAL_TOOL_DISCIPLINE.strip() in instruction
         assert HARNESS_SELF_REPORT_TOOL_DISCIPLINE.strip() not in instruction
         assert HARNESS_RELATIONAL_TOOL_DISCIPLINE.strip() not in instruction
+        assert applies_self_report_tool_scope(thought) is False
+    flagged = _thought(regime="instrumental", task_mode="technical_collaboration", flag=True)
+    assert is_self_report_stance(flagged) is True
 
 
 def test_self_report_argv_allowlist_omits_firecrawl(tmp_path: Path) -> None:
@@ -146,6 +159,12 @@ def test_self_report_argv_allowlist_omits_firecrawl(tmp_path: Path) -> None:
 
 def test_self_report_hook_allows_psql_and_refuses_rg_and_firecrawl() -> None:
     assert self_model_bash_only(_PSQL) is True
+    assert self_model_bash_only(
+        "psql '$ORION_CURIOSITY_PG_DSN' -c 'SELECT 1 FROM self_concept_history LIMIT 1'"
+    ) is True
+    assert self_model_bash_only(
+        'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1 FROM self_concept_history WHERE created_at > now()"'
+    ) is True
     assert decide({"tool_name": "Bash", "tool_input": {"command": _PSQL}}) is None
     refused_rg = decide({"tool_name": "Bash", "tool_input": {"command": "rg needs_self_model_check orion"}})
     assert refused_rg is not None and BLOCK_MARKER in refused_rg
@@ -159,6 +178,53 @@ def test_self_report_hook_allows_psql_and_refuses_rg_and_firecrawl() -> None:
     assert decide({"tool_name": "ToolSearch", "tool_input": {"query": "select:curiosity"}}) is None
 
 
+@pytest.mark.parametrize("command", [
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1" `id`',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1" $(id)',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT $(id)"',
+    "psql \"$ORION_CURIOSITY_PG_DSN\" -c '\\! rm'",
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1" > /tmp/canary.txt',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1" >> /tmp/canary.txt',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1" < /tmp/canary.txt',
+    'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1" | tee /tmp/canary.txt',
+    'psql $ORION_CURIOSITY_PG_DSN -h 10.0.0.5 -d postgres -c "SELECT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -h10.0.0.5 --host=10.0.0.5 -c "SELECT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" --host 10.0.0.5 --port 5432 -c "SELECT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" --dbname postgres --username orion -c "SELECT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -H -U orion -p 5432 -c "SELECT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN_SUPERUSER" -c "SELECT 1"',
+    'psql $ORION_CURIOSITY_PG_DSN_SUPERUSER -c "SELECT 1"',
+    'PGHOST=10.0.0.5 psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -f /tmp/q.sql',
+])
+def test_hook_refuses_orion_adversarial_bash(command: str) -> None:
+    assert self_model_bash_only(command) is False
+    refused = decide({"tool_name": "Bash", "tool_input": {"command": command}})
+    assert refused is not None and BLOCK_MARKER in refused
+
+
+def test_hook_main_fails_closed_on_unreadable_stdin(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO("not json"))
+    assert hook_main() == 2
+    assert BLOCK_MARKER in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO("[1]"))
+    assert hook_main() == 2
+    assert BLOCK_MARKER in capsys.readouterr().err
+
+    monkeypatch.setattr(sys, "stdin", io.StringIO(""))
+    assert hook_main() == 2
+
+
+def test_hook_main_allows_the_exact_psql(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps({
+        "tool_name": "Bash",
+        "tool_input": {"command": _PSQL},
+    })))
+    assert hook_main() == 0
+    assert capsys.readouterr().err == ""
+
+
 def test_both_stance_prompts_teach_the_flag_without_a_phrase_list() -> None:
     brief = (_REPO / "orion/cognition/prompts/chat_stance_brief.j2").read_text(encoding="utf-8")
     react = (_REPO / "orion/cognition/prompts/stance_react.j2").read_text(encoding="utf-8")
@@ -169,31 +235,67 @@ def test_both_stance_prompts_teach_the_flag_without_a_phrase_list() -> None:
         assert "household" in text
 
 
-@pytest.mark.asyncio
-async def test_runner_forwards_self_report_scope_only_when_the_flag_is_set() -> None:
+async def _scope_kwargs(request: HarnessRunRequestV1) -> dict[str, Any]:
     seen: dict[str, Any] = {}
 
     async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
         seen.update(kwargs)
         yield {"type": "final", "llm_response": "draft", "metadata": {"exit_code": 0}}
 
-    request = HarnessRunRequestV1(
+    await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+    return seen
+
+
+def _request(*, regime: str, task_mode: str, flag: bool, origin: str | None, workflow: str | None, message: str) -> HarnessRunRequestV1:
+    return HarnessRunRequestV1(
         correlation_id="c-scope",
-        thought_event=_thought(regime="relational", task_mode="identity_dialogue", flag=True),
-        user_message="what can't you do right now",
+        thought_event=_thought(regime=regime, task_mode=task_mode, flag=flag),
+        user_message=message,
         permissions=ContextExecPermissionV1(),
         answer_contract=AnswerContract(),
+        utterance_origin=origin,
+        workflow=workflow,
     )
-    await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+
+
+@pytest.mark.asyncio
+async def test_runner_forwards_self_report_scope_only_for_a_relational_chat_reply() -> None:
+    seen = await _scope_kwargs(_request(
+        regime="relational", task_mode="identity_dialogue", flag=True,
+        origin="juniper", workflow="chat", message="what can't you do right now",
+    ))
     assert seen.get("self_report_tool_scope") is True
 
-    seen.clear()
-    quiet = HarnessRunRequestV1(
-        correlation_id="c-quiet",
-        thought_event=_thought(regime="relational", task_mode="reflective_dialogue", flag=False),
-        user_message="how are you",
-        permissions=ContextExecPermissionV1(),
-        answer_contract=AnswerContract(),
-    )
-    await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(quiet)
+    quiet = await _scope_kwargs(_request(
+        regime="relational", task_mode="reflective_dialogue", flag=False,
+        origin="juniper", workflow="chat", message="how are you",
+    ))
+    assert "self_report_tool_scope" not in quiet
+
+
+@pytest.mark.asyncio
+async def test_runner_does_not_scope_an_instrumental_turn_that_only_has_the_flag() -> None:
+    seen = await _scope_kwargs(_request(
+        regime="instrumental", task_mode="technical_collaboration", flag=True,
+        origin="juniper", workflow="chat", message="what can't you do right now",
+    ))
+    assert "self_report_tool_scope" not in seen
+
+
+@pytest.mark.asyncio
+async def test_runner_does_not_scope_orion_origin_turns() -> None:
+    """Curiosity, self-inquiry, and world pulse stay on today's tools."""
+    seen = await _scope_kwargs(_request(
+        regime="relational", task_mode="identity_dialogue", flag=True,
+        origin="orion", workflow=None, message="what can't you do right now",
+    ))
+    assert "self_report_tool_scope" not in seen
+
+
+@pytest.mark.asyncio
+async def test_runner_session_roundup_with_the_flag_does_not_scope() -> None:
+    seen = await _scope_kwargs(_request(
+        regime="relational", task_mode="identity_dialogue", flag=True,
+        origin="juniper", workflow="session_roundup:abc", message="round up",
+    ))
     assert "self_report_tool_scope" not in seen

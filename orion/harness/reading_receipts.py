@@ -138,6 +138,24 @@ def _fetch_url(name: str, arguments: Any) -> str | None:
 # Literal DSNs must not ride in harness_turn_trace as query identity.
 _DSN_LITERAL_RE = re.compile(r"postgres(?:ql)?://\S+", re.I)
 _PSQL_RE = re.compile(r"(?:.*/)?psql(?:\d+(?:\.\d+)*)?")
+# Hook allow: the connection token after quote-stripping, not a longer name
+# that merely contains this string (ORION_CURIOSITY_PG_DSN_SUPERUSER).
+_EXACT_DSN_TOKEN = "$ORION_CURIOSITY_PG_DSN"
+_EXACT_DSN_RE = re.compile(
+    r"(?<![A-Za-z0-9_])\$ORION_CURIOSITY_PG_DSN(?![A-Za-z0-9_])"
+)
+_LONGER_DSN_RE = re.compile(r"\$ORION_CURIOSITY_PG_DSN[A-Za-z0-9_]")
+# Read-only formatting. Anything else (connection, file, output) is refused.
+_ALLOWED_PSQL_FLAGS = frozenset({
+    "-X", "--no-psqlrc",
+    "-t", "--tuples-only",
+    "-A", "--no-align",
+    "-q", "--quiet",
+    "--csv",
+})
+_QUERY_FLAGS = frozenset({"-c", "--command"})
+_CONN_LONG = frozenset({"--host", "--port", "--dbname", "--username"})
+_CONN_SHORT = frozenset({"-h", "-H", "-p", "-d", "-U"})
 
 
 def _clip_query(raw: str) -> str:
@@ -197,15 +215,118 @@ def self_model_bash_query(command: Any) -> str | None:
     return _self_model_bash_query(command)
 
 
-def self_model_bash_only(command: Any) -> bool:
-    """True when every command in the line is a self-model ``psql``.
+def _unquoted_shell_metachar(command: str) -> bool:
+    """True when ``>``, ``<``, or ``|`` sits outside quotes.
 
-    The receipt lex above still records a ``psql`` that shares a line with
-    ``rg``. The Epic 1 Bash hook must not: a self-report turn's shell call
-    is allowed only when the whole line is self-model psqls. Same tokenizer
-    and the same argv span. Unbalanced quotes refuse (lex returns None).
+    Those are shell redirects and pipes. The same characters inside a quoted
+    ``-c`` query are the SQL, not a redirect. An unclosed quote refuses.
     """
-    if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
+    i = 0
+    n = len(command)
+    while i < n:
+        c = command[i]
+        if c == "\\":
+            i += 2
+            if i > n:
+                return True
+            continue
+        if c in "'\"":
+            quote = c
+            i += 1
+            closed = False
+            while i < n:
+                if quote == '"' and command[i] == "\\" and i + 1 < n:
+                    i += 2
+                    continue
+                if command[i] == quote:
+                    i += 1
+                    closed = True
+                    break
+                i += 1
+            if not closed:
+                return True
+            continue
+        if c in ">|<":
+            return True
+        i += 1
+    return False
+
+
+def _forbidden_conn_flag(token: str) -> bool:
+    """Host, port, database, or user overrides, including attached forms."""
+    base = token.split("=", 1)[0]
+    if base in _CONN_LONG or base in _CONN_SHORT:
+        return True
+    return (
+        len(token) > 2
+        and token.startswith("-")
+        and not token.startswith("--")
+        and token[1] in "hHpdU"
+    )
+
+
+def _psql_argv_ok(argv: list[str]) -> bool:
+    """One psql argv: exact DSN token, one or more ``-c`` queries, read-only flags."""
+    if not argv or not _PSQL_RE.fullmatch(argv[0]):
+        return False
+    saw_dsn = False
+    saw_query = False
+    i = 1
+    while i < len(argv):
+        tok = argv[i]
+        if _forbidden_conn_flag(tok):
+            return False
+        if tok == _EXACT_DSN_TOKEN:
+            if saw_dsn:
+                return False
+            saw_dsn = True
+            i += 1
+            continue
+        if tok in _QUERY_FLAGS:
+            if i + 1 >= len(argv):
+                return False
+            query = argv[i + 1]
+            if not query.strip() or query.startswith("-") or query == _EXACT_DSN_TOKEN:
+                return False
+            if "\\" in query or "`" in query or "$(" in query or "${" in query:
+                return False
+            saw_query = True
+            i += 2
+            continue
+        if tok in _ALLOWED_PSQL_FLAGS:
+            i += 1
+            continue
+        return False
+    return saw_dsn and saw_query
+
+
+def self_model_bash_only(command: Any) -> bool:
+    """Strict Bash allow for the self-report hook. Fail closed.
+
+    The receipt lex (``self_model_bash_query``) is unchanged: it can still
+    record a ``psql`` that shares a line with something else. This predicate
+    is only the hook. A line is allowed only when every command is ``psql``
+    against exactly ``$ORION_CURIOSITY_PG_DSN`` (bare, or single- or
+    double-quoted — the shell lex strips the quotes).
+
+    Refused anywhere in the raw text: a backtick, ``$(``, ``${``, a
+    backslash (psql ``\\!`` and the other meta-commands), or a longer env
+    name that merely contains the DSN token. Refused outside quotes: ``>``,
+    ``>>``, ``<``, and ``|``. Also refused: ``-h`` ``-H`` ``-p`` ``-d``
+    ``-U`` and ``--host`` ``--port`` ``--dbname`` ``--username``, attached
+    or with ``=``. Unbalanced quotes refuse.
+    """
+    if not isinstance(command, str) or not command.strip():
+        return False
+    if (
+        "`" in command
+        or "$(" in command
+        or "${" in command
+        or "\\" in command
+        or _LONGER_DSN_RE.search(command) is not None
+        or _EXACT_DSN_RE.search(command) is None
+        or _unquoted_shell_metachar(command)
+    ):
         return False
     tokens = shell_tokens(command)
     if not tokens:
@@ -213,17 +334,18 @@ def self_model_bash_only(command: Any) -> bool:
     saw = False
     i = 0
     while i < len(tokens):
-        if not command_position(tokens, i):
+        if tokens[i] == ";":
             i += 1
             continue
+        if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tokens[i]):
+            return False
         end = _argv_end(tokens, i)
-        argv = tokens[i:end]
-        if not _PSQL_RE.fullmatch(tokens[i]) or not any(
-            _SELF_MODEL_PG_DSN_TOKEN in part for part in argv
-        ):
+        if end <= i or not _psql_argv_ok(tokens[i:end]):
             return False
         saw = True
-        i = end if end > i else i + 1
+        i = end
+        if i < len(tokens) and tokens[i] != ";":
+            return False
     return saw
 
 

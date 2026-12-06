@@ -33,7 +33,7 @@ from orion.harness.fcc_motor import (
     summarize_harness_step,
     text_tool_call,
 )
-from orion.harness.operator_brief import is_self_report_stance
+from orion.harness.operator_brief import applies_self_report_tool_scope
 from orion.harness.grammar_emit import (
     HarnessGrammarCollector,
     build_harness_grammar_events,
@@ -693,7 +693,14 @@ class HarnessRunner:
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
                 # Self-report turns spawn with a narrowed tool list. Passed only
                 # when true, so older custom fcc_runner callables keep working.
-                **({"self_report_tool_scope": True} if is_self_report_stance(thought) else {}),
+                # Scope is the discipline (relational and the flag) plus a
+                # Juniper chat reply that is not a session round-up. Curiosity,
+                # self-inquiry, world pulse, and round-up keep today's tools.
+                **({"self_report_tool_scope": True} if (
+                    applies_self_report_tool_scope(thought)
+                    and is_chat_reply_request(request)
+                    and not is_gh_read_only_request(request)
+                ) else {}),
                 # Project-step cwd. Passed only when set, so older custom runners keep working.
                 **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,

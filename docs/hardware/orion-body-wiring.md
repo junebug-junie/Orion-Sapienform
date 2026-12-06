@@ -126,8 +126,8 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 ## 8. Still open (do not pretend closed)
 
 1. Meter car pack voltage and Pi supply voltage; name connector types.
-2. Fit or formally waive physical E_STOP latch + clear procedure.
-3. Juniper battery-telemetry allowance **or** fit sense hardware.
+2. Fit or formally waive physical E_STOP latch + clear procedure (issue #4449).
+3. Juniper battery-telemetry allowance **or** fit sense hardware (issue #4448).
 4. Confirm shield silk (TB6612 vs DRV8835; gyro present/absent) with a photo; firmware assumes TB6612.
 5. Decide when to extend `sketch_may27a` with a versioned serial command path (Pi may command only after watchdog/ack exist — Phase 2).
 6. Ignore CH340 in ModemManager via udev on Hermes.

@@ -402,9 +402,9 @@ FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
   AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
   AND NOT {_HUNGER_HELD_OUTPUT_USED}
-  -- Code-expanded cites do not count as attending to this surprise: a stance's arc cite (integration patch 7d,
-  -- citing_ref '...|arc:<id>') credits every event behind the arc (#4120), and a reverie seed cite ('...|seed:<ref>',
-  -- #4090) was written by code. Both marks: orion/schemas/temporal_self.py CODE_CITE_MARKS.
+  -- Code-expanded cites do not count as attending to this surprise (headline + Prime hunger refuse all
+  -- CODE_CITE_MARKS, #4186): a stance arc cite ('...|arc:<id>', #4097) and a reverie seed cite ('...|seed:<ref>',
+  -- #4090). output_used accepts arc cites and still refuses seed (#4120); that is a different consumer.
   AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id
                   AND {sql_model_cite("u.citing_ref")})
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC

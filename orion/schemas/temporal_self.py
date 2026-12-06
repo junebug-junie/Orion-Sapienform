@@ -593,13 +593,18 @@ def seed_citing_ref(run_ref: str, seed_ref: str) -> str:
     return f"{run_ref}{SEED_CITE_MARK}{seed_ref}"
 
 
+_CODE_CITE_KIND: dict[str, str] = {SEED_CITE_MARK: "seed", ARC_CITE_MARK: "arc"}
+
+
 def split_citing_ref(citing_ref: str) -> tuple[str, str | None, str | None]:
-    """(run_ref, mark_kind, via_ref). mark_kind is ``\"seed\"``, ``\"arc\"``, or None when the model named the cite."""
+    """(run_ref, mark_kind, via_ref). mark_kind is ``\"seed\"``, ``\"arc\"``, or None when the model named the cite.
+
+    Walks ``CODE_CITE_MARKS`` in order so a new mark added there is labeled as code-written too."""
     raw = str(citing_ref or "")
-    for mark, kind in ((SEED_CITE_MARK, "seed"), (ARC_CITE_MARK, "arc")):
+    for mark in CODE_CITE_MARKS:
         run_ref, sep, via = raw.partition(mark)
         if sep:
-            return run_ref, kind, (via or None)
+            return run_ref, _CODE_CITE_KIND.get(mark, mark.strip("|").rstrip(":") or "code"), (via or None)
     return raw, None, None
 
 

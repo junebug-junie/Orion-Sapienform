@@ -271,13 +271,13 @@ organs:
     temporal_sources: [goal_episode]
     reads_now: services/orion-attention-runtime/app/goal_now.py
   projects:
-    # Swing B thin slice (2026-12-06): dig project open|list|close, orion_project table, wall gate.
-    # Intention adapter stub registers the seam; project_step TemporalSourceKind + experience emit wait
-    # until steps run as governor turns (safe-sandbox Swing B). Exemptions end with issue #4462 slice 2.
+    # Swing B slice 2 (2026-12-06): one closed orion_project_step is one experience. Verdict produced when
+    # the step left a commit (produced column 1), not_produced when HEAD did not move. No magnitude: salience
+    # NULL. The projects organ reads GET /temporal-self/now before a step and records cites
+    # (orion/dig/project_now.py). The step's produced bit comes from git HEAD, not from what the now shows.
     intention_sources: [project_step]
-    exempt_emit: "thin Swing B slice: dig project + orion_project + wall gate only; TemporalSourceKind project_step and experience emit land when project steps run as governor turns (issue #4462 slice 2; design 2026-12-06)"
-    reads_now: null
-    exempt_read: "thin Swing B slice: no project step turn yet that could read the now; ends with issue #4462 slice 2 (governor project turns)"
+    temporal_sources: [project_step]
+    reads_now: orion/dig/project_now.py
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

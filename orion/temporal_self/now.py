@@ -258,6 +258,8 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "personality_choice": lambda p: ("Prime declined every option" if p.get("declined_all")
                                      else f"Prime chose one of {p['alternatives']} options"
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
+    # Swing B slice 2: used only when a stored project step carries no label of its own.
+    "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
 }
 
 

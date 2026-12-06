@@ -71,8 +71,9 @@ def test_a_new_channel_in_the_diff_fails_and_an_old_one_is_not_relitigated(real)
 
 
 def test_a_new_temporal_source_kind_with_no_organ_fails(real):
-    errs = seam.check(planted(real, temporal_kinds=real.temporal_kinds + ["project_step"]))
-    assert len(errs) == 1 and "TemporalSourceKind 'project_step'" in errs[0]
+    # project_step is a real kind owned by organ projects (Swing B slice 2). Plant a name that is not.
+    errs = seam.check(planted(real, temporal_kinds=real.temporal_kinds + ["unregistered_kind"]))
+    assert len(errs) == 1 and "TemporalSourceKind 'unregistered_kind'" in errs[0]
 
 
 def test_an_exemption_with_a_reason_passes_and_one_without_fails(real):

@@ -399,6 +399,14 @@ SELECT episode_id, field_target_id, first_artifact_id, first_ts, last_ts, verdic
   failure_discount_after, verdict_detail_json, verdict_rule
 FROM field_goal_episode WHERE verdict_at >= %(lo)s AND verdict_at < %(hi)s
 """, optional_table="field_goal_episode"),
+    # Swing B slice 2: one closed project step, available at closed_at (written once, never moved, so the
+    # window is exact). optional_table: manual_migration_orion_project_v2.sql may not be applied yet; a missing
+    # table skips this kind and must not fail the chronicle window.
+    SourceQuery("project_step", """
+SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at
+FROM orion_project_step
+WHERE closed_at >= %(lo)s AND closed_at < %(hi)s
+""", optional_table="orion_project_step"),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

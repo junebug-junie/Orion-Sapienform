@@ -198,6 +198,27 @@ def test_block_stability_finds_fixed_modes_above_chance():
     assert st.pairs == 5
     assert st.stable_ranks == [1, 2]
     assert np.all(st.median_by_rank > st.chance_max_by_rank)
+    assert st.pair_similarity_by_rank.shape == (5, 2)
+    assert st.pair_partner_rank.shape == (5, 2)
+    assert np.allclose(st.min_by_rank, st.pair_similarity_by_rank.min(axis=0))
+    assert st.withdrawn_by_min_clause == []
+
+
+def test_block_stability_min_clause_withdraws_when_pairs_ge_5():
+    """Median can clear while one weak pair sits at chance; pairs>=5 then withdraws."""
+    rng = np.random.default_rng(19)
+    # Mostly fixed modes, but splice one day of fresh noise so one adjacent pair collapses.
+    x = _two_mode_series(rng, 6 * DAY)
+    x[2 * DAY:3 * DAY] = rng.normal(size=(DAY, x.shape[1]))
+    st = wbs.block_stability(x, DAY, 2, rng=rng)
+    assert st.pairs == 5
+    # Rank 1 may still have a high median; the min clause must see the weak day.
+    if (st.median_by_rank[0] >= wbs.STABLE_SIMILARITY
+            and st.chance_max_by_rank is not None
+            and st.median_by_rank[0] > st.chance_max_by_rank[0]
+            and st.min_by_rank[0] <= st.chance_max_by_rank[0]):
+        assert 1 not in (st.stable_ranks or [])
+        assert any(w["rank"] == 1 for w in st.withdrawn_by_min_clause)
 
 
 def test_block_stability_refuses_modes_that_change_every_block():

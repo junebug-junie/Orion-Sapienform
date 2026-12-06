@@ -47,11 +47,13 @@ if str(REPO) not in sys.path:
 from orion.body_atlas.sources import psql_rows  # noqa: E402
 from orion.dig import __main__ as dig  # noqa: E402
 from orion.dig import digs  # noqa: E402
+from orion.dig.invocation import DIG_RE  # noqa: E402 — Epic 0b: one dig-word regex
 from orion.evals.model_replay.sandbox import ReadOnlyPsql  # noqa: E402
 
 LIMIT_SEC = 3.0
 LINKED_SHARE = 0.9
-# The same rule as digs.DIG_RE, written as a Postgres regex by hand (no lookbehind there).
+# Postgres dialect of orion.dig.invocation.DIG_RE (PG has no lookbehind). SQL
+# prefilter only; the Python-side truth is digs.is_dig_command / dig_invocation.
 PG_DIG_RE = r"(^|[^[:alnum:]_.])-m[[:space:]]+orion[.]dig($|[^[:alnum:]_.])"
 ID_RE = re.compile(r"[A-Za-z0-9:._-]{1,200}")
 
@@ -82,12 +84,14 @@ SELECT count(*) AS n FROM cockpit_turn_sighting
     return int(rows[0]["n"]) if rows else 0
 
 
-DIG_WORDS = re.compile(r"-m\s+orion\.dig")
-
-
 def explained(command: str) -> bool:
-    """Crude and separate from digs.is_dig_command: every dig word sits after a `<<` or inside open quotes."""
-    for m in DIG_WORDS.finditer(command):
+    """Crude and separate from digs.is_dig_command: every dig word sits after a `<<` or inside open quotes.
+
+    Uses the same dig-word regex as ``orion.dig.invocation.DIG_RE`` (Epic 0b).
+    Epic 1 fill-rate measurement uses harness ``source_fetches`` (kind=dig),
+    which also calls ``dig_invocation`` — not this eval's SQL prefilter alone.
+    """
+    for m in DIG_RE.finditer(command):
         before = command[: m.start()].replace("\\'", "").replace('\\"', "")
         if "<<" not in before and before.count("'") % 2 == 0 and before.count('"') % 2 == 0:
             return False

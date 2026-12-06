@@ -435,6 +435,35 @@ def test_athena_pull_never_rebuilds_hecate_vllm_worker() -> None:
     assert "orion-vllm-host" not in payload["services"]
 
 
+def test_athena_pull_never_rebuilds_body_runtime() -> None:
+    """Hermes-only car body service must stay off athena post-pull rebuilds."""
+    payload = _resolve(
+        [
+            "services/orion-body-runtime/app/serial_protocol.py",
+            "services/orion-body-runtime/docker-compose.yml",
+            "services/orion-body-runtime/Dockerfile",
+        ],
+        ROOT,
+        host="athena",
+    )
+    assert "orion-body-runtime" not in payload["services"]
+
+
+def test_circe_pull_never_rebuilds_body_runtime() -> None:
+    """Circe allowlist omits orion-body-runtime; keep it that way."""
+    payload = _resolve(
+        [
+            "services/orion-body-runtime/app/serial_protocol.py",
+            "services/orion-ai-town/scripts/generate_descriptions.py",
+        ],
+        ROOT,
+        host="circe",
+    )
+    assert "orion-body-runtime" not in payload["services"]
+    assert "orion-body-runtime" in payload["host_filtered_out"]
+    assert "orion-ai-town" in payload["services"]
+
+
 def test_vllm_worker_requires_explicit_compose_profile() -> None:
     import yaml
     compose = yaml.safe_load((ROOT / "services/orion-vllm-host/docker-compose.yml").read_text())

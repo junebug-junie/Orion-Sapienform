@@ -180,11 +180,14 @@ PREEMPT_POLL_SEC = 1.0
 PREEMPT_REQUEUE_MARGIN_SEC = 3.0
 # Background drivers at once. Urgent drivers are outside it, capped at urgent_max_concurrent.
 MAX_CONCURRENT_DRIVERS = 4
-# "system" runs (memory.episode_distill, 2026-10-02) are also outside it, capped here: a system run
-# must not wait behind four background turns before it even asks the pool, where it then ranks
-# above background. One at a time: the producers are the distiller (~1-2 episodes/day) and the day letter
-# (one turn/day, up to 3 attempts; it waits for its hold without holding this slot).
-MAX_CONCURRENT_SYSTEM_DRIVERS = 1
+# "system" runs are also outside the background cap, capped here: a system run must not wait behind
+# four background turns before it even asks the pool, where it then ranks above background.
+# Was 1 (2026-10-02): only the distiller (~1-2/day) and the day letter. Session round-ups then moved
+# to system (2026-11-30) and Hub runs up to HUB_SESSION_ROUNDUP_MAX_CONCURRENT=3 at once; with the
+# cap at 1, parallel rounds sat in waiting_resource with no pool lease while chat/agent-gpu2 sat
+# free (live 2026-12-06). Cap matches that Hub default so concurrent round-ups can ask the pool and
+# spread across agent / agent-gpu2 / lent chat. Distill and the day letter share the same slots.
+MAX_CONCURRENT_SYSTEM_DRIVERS = 3
 # Which pool refusals fail the run is decided in one place: ``pool_hold.refusal_is_terminal``.
 # Any other unavailable (dead-lettered after expiries during a durable-runs outage, an abort) is
 # the hold's own history, not the run's: end it and ask again under a new request id. A refusal

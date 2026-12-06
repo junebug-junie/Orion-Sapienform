@@ -1,0 +1,33 @@
+# Hermes-only. Do not deploy from athena or circe.
+# Post-pull rebuild / bring-up: mesh-utilities/common/exclude_services.txt
+# (athena) and include_services_circe.txt (circe allowlist) keep this off those hosts.
+services:
+  orion-body-runtime:
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+    container_name: ${PROJECT:-orion}-orion-body-runtime
+    build:
+      context: ../..
+      dockerfile: services/orion-body-runtime/Dockerfile
+    restart: unless-stopped
+    # Prefer environment: / defaults. Optional .env when present (compose v2.24+).
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      SERVICE_NAME: ${SERVICE_NAME:-orion-body-runtime}
+      ORION_BODY_SERIAL_PORT: ${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}
+      ORION_BODY_SERIAL_BAUD: ${ORION_BODY_SERIAL_BAUD:-115200}
+      ORION_BUS_URL: ${ORION_BUS_URL:-}
+    # No devices: here yet. Live bring-up on Hermes uses the host CLI with dialout
+    # (host_reach would need a Juniper-decided entry for /dev/ttyUSB0). When Docker
+    # on Hermes needs the CH340, add devices + a decided host_reach.yaml entry.
+    # Idle on purpose: listen without a mounted tty is a lie CI would not catch.
+    command:
+      [
+        "python",
+        "-c",
+        "import time; print('orion-body-runtime idle: no serial device mounted; use Hermes host CLI'); time.sleep(86400)",
+      ]

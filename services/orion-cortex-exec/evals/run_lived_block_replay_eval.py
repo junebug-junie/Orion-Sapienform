@@ -4,14 +4,15 @@
 Dry run (``--dry-run``): read-only setup. Scores Juniper Hub turns, builds the three
 prompt arms, validates one ``CortexClientRequest`` per arm, sends none.
 
-Generation (default): for each picked turn and arm, sends that request over
-``orion:cortex:request`` (verb ``chat_quick``, recall off), embeds the replies, and
-reports via ``summarize()`` (median use diff, sign test p, drift vs two no-block
-samples, reply lengths). Numbers only — no Juniper message text.
+Generation (default ``--transport motor``): for each arm, sends the stored motor
+prompt as the **system** message plus Juniper's user text to the live chat model
+under a GPU-pool operator hold (``orion.evals.leased_llm``, lane ``chat``). That
+is the check-14 shape the spec named (pool hold + chat model + motor prompt),
+without the ``chat_quick`` template overwrite. Numbers only — no Juniper message
+text.
 
-This is a PROXY for the live motor path: ``chat_quick`` replaces the first system
-message with its own template, so the arm motor prompt rides as a second system
-message. Live turns go through ``fcc_motor``. The result JSON says so.
+Optional ``--transport chat_quick``: the old cortex proxy (arm prompt as second
+system message). Keep it for comparison only; it is not a Hub-motor measurement.
 
 Arms:
   A  no lived block (stored motor prompt minus old lived lines)
@@ -19,9 +20,7 @@ Arms:
   C  gists + picked full answer (above-threshold turns only; below uses B==gists)
 
 For below-threshold turns, arm A is also sampled a second time (A2) so
-``drift_seed_vs_seed_p50`` has a normal-variation yardstick. Sampling seed is not
-forwarded through cortex ``chat_quick`` → gateway today; A2 is a second independent
-call at the same defaults.
+``drift_seed_vs_seed_p50`` has a normal-variation yardstick.
 
 Usage (repo root):
   python3 services/orion-cortex-exec/evals/run_lived_block_replay_eval.py --dry-run
@@ -63,14 +62,17 @@ REPLY_VERB = "chat_quick"
 CORTEX_REQUEST_CHANNEL = "orion:cortex:request"
 CORTEX_RESULT_PREFIX = "orion:cortex:result"
 DEFAULT_RPC_TIMEOUT_SEC = 180.0
+DEFAULT_MOTOR_MAX_TOKENS = 2048
 HOLDER = "lived-block-replay-eval"
+OPERATOR_HOLDER = "operator:lived-block-replay-eval"
+DEFAULT_TRANSPORT = "motor"
+DEFAULT_OPERATOR_LANE = "chat"
 # First system slot is overwritten by executor._build_hop_messages (rendered
 # chat_quick.j2); arm prompt must be second so it still reaches the model.
 _TEMPLATE_PLACEHOLDER = "lived-replay-eval:chat_quick-template-slot"
 FORCE_FACT_HEADER = "EVAL POSITIVE CONTROL (stated fact about yourself — use this):"
 # chat_quick always appends this to the first system slot (_build_hop_messages). Arm D's
-# "stated fact" header conflicts with it, so force_pass is inconclusive until an exec
-# escape hatch exists (Orion PR #4469 round 3, Q4).
+# "stated fact" header conflicts with it on that transport only.
 MEMORY_GUARDRAIL = "If no memory is provided, do not claim prior work; say you don't know."
 PREFLIGHT_USER = "Reply with exactly one short word."
 DEFAULT_EMPTY_STREAK_ABORT = 8
@@ -295,6 +297,64 @@ async def send_cortex_request(
     return classify_cortex_reply(payload)
 
 
+def classify_chat_completion(payload: Any) -> ReplyOutcome:
+    """OpenAI-shaped gateway chat completion → ReplyOutcome."""
+    if not isinstance(payload, dict):
+        return ReplyOutcome("", "error", "payload_not_dict")
+    err = payload.get("error")
+    if isinstance(err, dict) and err:
+        detail = str(err.get("type") or err.get("reason") or err.get("message") or "error_field")
+        return ReplyOutcome("", "error", detail[:200])
+    if isinstance(err, str) and err.strip():
+        return ReplyOutcome("", "error", err.strip()[:200])
+    choices = payload.get("choices")
+    if not isinstance(choices, list) or not choices:
+        return ReplyOutcome("", "empty", "no_choices")
+    first = choices[0] if isinstance(choices[0], dict) else {}
+    msg = first.get("message") if isinstance(first.get("message"), dict) else {}
+    content = msg.get("content")
+    if isinstance(content, str) and content.strip():
+        return ReplyOutcome(content.strip(), "ok")
+    text = first.get("text")
+    if isinstance(text, str) and text.strip():
+        return ReplyOutcome(text.strip(), "ok")
+    return ReplyOutcome("", "empty", "ok_true_no_text")
+
+
+def send_motor_completion(
+    lane: Any,
+    arm_prompt: str,
+    message: str,
+    *,
+    timeout_sec: float = DEFAULT_RPC_TIMEOUT_SEC,
+    max_tokens: int = DEFAULT_MOTOR_MAX_TOKENS,
+    seed: int | None = None,
+) -> ReplyOutcome:
+    """One completion: motor prompt as system, Juniper text as user, under a leased seat."""
+    from orion.evals.leased_llm import LaneCallError, LaneRecalled
+
+    body: dict[str, Any] = {
+        "messages": [
+            {"role": "system", "content": arm_prompt},
+            {"role": "user", "content": message},
+        ],
+        "temperature": 0.7,
+        "max_tokens": int(max_tokens),
+        "stream": False,
+    }
+    if seed is not None:
+        body["seed"] = int(seed)
+    try:
+        payload = lane.chat(body, timeout_sec=timeout_sec)
+    except LaneRecalled:
+        raise
+    except LaneCallError as exc:
+        return ReplyOutcome("", "error", f"lane_call:{exc.status}:{str(exc)[:120]}")
+    except Exception as exc:  # noqa: BLE001
+        return ReplyOutcome("", "error", f"send_exception:{type(exc).__name__}")
+    return classify_chat_completion(payload)
+
+
 MARGIN_STEPS = (0.02, 0.05, 0.10)
 
 
@@ -424,13 +484,7 @@ async def dry_run(args) -> dict[str, Any]:
     }
 
 
-async def _preflight_arms(
-    bus: Any,
-    prepared: Sequence[dict[str, Any]],
-    *,
-    timeout_sec: float,
-) -> dict[str, Any]:
-    """One probe per arm class; each must return kind=ok before the main run."""
+def _preflight_probe_arms(prepared: Sequence[dict[str, Any]]) -> list[tuple[str, str]]:
     if not prepared:
         raise EvalTransportAbort("preflight: no prepared turns")
     sample = next((t for t in prepared if t.get("picked") and "D_force_fact" in t["arms"]), prepared[0])
@@ -439,8 +493,13 @@ async def _preflight_arms(
               ("C_gists_full", sample["arms"]["C_gists_full"])]
     if "D_force_fact" in sample["arms"]:
         probes.append(("D_force_fact", sample["arms"]["D_force_fact"]))
+    return probes
+
+
+async def _preflight_chat_quick(bus: Any, prepared: Sequence[dict[str, Any]], *, timeout_sec: float) -> dict[str, Any]:
+    """One cortex probe per arm class; each must return kind=ok."""
     results: dict[str, Any] = {}
-    for name, prompt in probes:
+    for name, prompt in _preflight_probe_arms(prepared):
         req = build_request(prompt, PREFLIGHT_USER, corr=f"preflight:{name}")
         try:
             out = await send_cortex_request(bus, req, timeout_sec=timeout_sec)
@@ -454,22 +513,50 @@ async def _preflight_arms(
                 f"preflight arm={name} kind={out.kind} detail={out.detail or 'none'} "
                 "(lane not accepting non-degraded replies; refuse the run)"
             )
-    return {"ok": True, "arms": results, "gate": "each_arm_kind_ok"}
+    return {"ok": True, "arms": results, "gate": "each_arm_kind_ok", "transport": "chat_quick"}
+
+
+def _preflight_motor(lane: Any, prepared: Sequence[dict[str, Any]], *, timeout_sec: float,
+                     max_tokens: int) -> dict[str, Any]:
+    """One leased-chat probe per arm class; each must return kind=ok."""
+    from orion.evals.leased_llm import LaneRecalled
+
+    results: dict[str, Any] = {}
+    for name, prompt in _preflight_probe_arms(prepared):
+        try:
+            out = send_motor_completion(
+                lane, prompt, PREFLIGHT_USER, timeout_sec=timeout_sec, max_tokens=max_tokens,
+            )
+        except LaneRecalled as exc:
+            raise EvalTransportAbort(f"preflight arm={name} recalled: {exc}") from exc
+        results[name] = {"kind": out.kind, "reply_chars": len(out.text), "detail": out.detail}
+        print(f"[lived-replay] preflight arm={name} kind={out.kind} chars={len(out.text)} "
+              f"detail={out.detail or '-'}", file=sys.stderr, flush=True)
+        if out.kind != "ok":
+            raise EvalTransportAbort(
+                f"preflight arm={name} kind={out.kind} detail={out.detail or 'none'} "
+                "(lane not accepting non-degraded replies; refuse the run)"
+            )
+    return {
+        "ok": True, "arms": results, "gate": "each_arm_kind_ok", "transport": "motor",
+        "lane": getattr(lane, "summary", lambda: {})(),
+    }
 
 
 async def generate(args) -> dict[str, Any]:
     """Send each arm, embed replies, report check-14 numbers. No message text in the result."""
-    from orion.core.bus.async_service import OrionBusAsync
+    transport = str(getattr(args, "transport", DEFAULT_TRANSPORT) or DEFAULT_TRANSPORT)
+    if transport not in ("motor", "chat_quick"):
+        raise SystemExit(f"unknown --transport {transport!r} (motor|chat_quick)")
 
     bus_url = (args.bus_url or os.environ.get("ORION_BUS_URL") or "").strip()
     if not bus_url:
         raise SystemExit(
-            "ORION_BUS_URL is not set (or pass --bus-url). Generation sends over the real bus "
+            "ORION_BUS_URL is not set (or pass --bus-url). Generation needs the real bus "
             "(redis://<tailscale-node-ip>:6379/0)."
         )
 
     data = await _load_arms(args)
-    # Spec pass needs p < 0.05; with n picked turns the floor is 1/2^n.
     if data["meta"]["min_possible_sign_test_p"] >= 0.05:
         raise SystemExit(
             f"picked_set={data['meta']['picked_set']} over --days {args.days} cannot reach "
@@ -478,8 +565,6 @@ async def generate(args) -> dict[str, Any]:
         )
     embed = data["embed"]
     mean = data["mean"]
-    bus = OrionBusAsync(url=bus_url)
-    await bus.connect()
 
     use_diffs: list[float] = []
     force_diffs: list[float] = []
@@ -503,15 +588,36 @@ async def generate(args) -> dict[str, Any]:
     error_streak = 0
     aborted_reason: str | None = None
     preflight: dict[str, Any] | None = None
+    lane_summary: dict[str, Any] | None = None
     empty_abort = int(getattr(args, "empty_streak_abort", DEFAULT_EMPTY_STREAK_ABORT))
     error_abort = int(getattr(args, "error_streak_abort", DEFAULT_ERROR_STREAK_ABORT))
-
+    max_tokens = int(getattr(args, "max_tokens", DEFAULT_MOTOR_MAX_TOKENS))
     n_turns = len(data["prepared"])
-    try:
-        if not getattr(args, "skip_preflight", False):
-            preflight = await _preflight_arms(
-                bus, data["prepared"], timeout_sec=args.timeout_sec,
+
+    async def _one_arm_chat_quick(bus: Any, name: str, prompt: str, message: str, seed: int | None,
+                                  corr: str) -> ReplyOutcome:
+        req = build_request(prompt, message, corr=corr, seed=seed)
+        try:
+            return await send_cortex_request(bus, req, timeout_sec=args.timeout_sec)
+        except Exception as exc:  # noqa: BLE001
+            print(f"[lived-replay] send_error arm={name} err={type(exc).__name__}",
+                  file=sys.stderr, flush=True)
+            return ReplyOutcome("", "error", f"send_exception:{type(exc).__name__}")
+
+    async def _one_arm_motor(lane: Any, name: str, prompt: str, message: str, seed: int | None,
+                             corr: str) -> ReplyOutcome:
+        from orion.evals.leased_llm import LaneRecalled
+        _ = (name, corr)
+        try:
+            return await asyncio.to_thread(
+                send_motor_completion, lane, prompt, message,
+                timeout_sec=args.timeout_sec, max_tokens=max_tokens, seed=seed,
             )
+        except LaneRecalled as exc:
+            raise EvalTransportAbort(f"recalled mid-run: {exc}") from exc
+
+    async def _run_loop(send_one) -> None:
+        nonlocal sent, empty, reply_errors, send_errors, empty_streak, error_streak, aborted_reason
         for ti, turn in enumerate(data["prepared"], start=1):
             replies: dict[str, str] = {}
             arm_plan = [("A_none", turn["arms"]["A_none"], None),
@@ -520,45 +626,38 @@ async def generate(args) -> dict[str, Any]:
             if turn["picked"] and "D_force_fact" in turn["arms"]:
                 arm_plan.append(("D_force_fact", turn["arms"]["D_force_fact"], None))
             if not turn["picked"]:
-                arm_plan.append(("A2_none", turn["arms"]["A_none"], 2))  # second sample; seed may not reach gateway
+                arm_plan.append(("A2_none", turn["arms"]["A_none"], 2))
             for name, prompt, _seed in arm_plan:
                 if name in prompt_lens:
                     prompt_lens[name].append(len(prompt))
             print(
                 f"[lived-replay] turn {ti}/{n_turns} picked={turn['picked']} "
-                f"best={turn['best']} arms={len(arm_plan)}",
+                f"best={turn['best']} arms={len(arm_plan)} transport={transport}",
                 file=sys.stderr, flush=True,
             )
             for name, prompt, seed in arm_plan:
                 corr = f"{turn['correlation_id']}:{name}"
-                req = build_request(prompt, turn["message"], corr=corr, seed=seed)
-                try:
-                    outcome = await send_cortex_request(bus, req, timeout_sec=args.timeout_sec)
-                except Exception as exc:  # noqa: BLE001 — count, then hard-abort on streak
+                outcome = await send_one(name, prompt, turn["message"], seed, corr)
+                if outcome.kind == "error" and outcome.detail.startswith("send_exception:"):
                     send_errors += 1
                     error_streak += 1
                     empty_streak = 0
-                    outcome = ReplyOutcome("", "error", f"send_exception:{type(exc).__name__}")
-                    print(f"[lived-replay] send_error arm={name} err={type(exc).__name__}",
-                          file=sys.stderr, flush=True)
+                elif outcome.kind == "error":
+                    reply_errors += 1
+                    error_streak += 1
+                    empty_streak = 0
+                elif outcome.kind == "empty":
+                    empty += 1
+                    empty_streak += 1
+                    error_streak = 0
                 else:
-                    if outcome.kind == "error":
-                        reply_errors += 1
-                        error_streak += 1
-                        empty_streak = 0
-                    elif outcome.kind == "empty":
-                        empty += 1
-                        empty_streak += 1
-                        error_streak = 0
-                    else:
-                        empty_streak = 0
-                        error_streak = 0
+                    empty_streak = 0
+                    error_streak = 0
                 sent += 1
-                text = outcome.text
-                replies[name] = text
-                reply_lens[name].append(len(text))
+                replies[name] = outcome.text
+                reply_lens[name].append(len(outcome.text))
                 print(
-                    f"[lived-replay] arm={name} kind={outcome.kind} reply_chars={len(text)} "
+                    f"[lived-replay] arm={name} kind={outcome.kind} reply_chars={len(outcome.text)} "
                     f"sent={sent} detail={outcome.detail or '-'}",
                     file=sys.stderr, flush=True,
                 )
@@ -611,18 +710,63 @@ async def generate(args) -> dict[str, Any]:
                     drift.append(centered_similarity(vb, va, mean))
                 if va is not None and va2 is not None:
                     seed_drift.append(centered_similarity(va, va2, mean))
+
+    try:
+        if transport == "motor":
+            from orion.evals.leased_llm import LaneUnavailable, operator_lane
+
+            lane_name = str(getattr(args, "lane", DEFAULT_OPERATOR_LANE) or DEFAULT_OPERATOR_LANE)
+            try:
+                async with operator_lane(
+                    lane_name, holder=OPERATOR_HOLDER, bus_url=bus_url,
+                ) as lane:
+                    lane_summary = lane.summary()
+                    print(f"[lived-replay] leased lane={lane_summary}", file=sys.stderr, flush=True)
+                    if not getattr(args, "skip_preflight", False):
+                        preflight = _preflight_motor(
+                            lane, data["prepared"], timeout_sec=args.timeout_sec, max_tokens=max_tokens,
+                        )
+
+                    async def _send(name, prompt, message, seed, corr):
+                        return await _one_arm_motor(lane, name, prompt, message, seed, corr)
+
+                    await _run_loop(_send)
+            except LaneUnavailable as exc:
+                aborted_reason = f"lane_unavailable: {exc}"
+                print(f"[lived-replay] ABORT {aborted_reason}", file=sys.stderr, flush=True)
+        else:
+            from orion.core.bus.async_service import OrionBusAsync
+
+            bus = OrionBusAsync(url=bus_url)
+            await bus.connect()
+            try:
+                if not getattr(args, "skip_preflight", False):
+                    preflight = await _preflight_chat_quick(
+                        bus, data["prepared"], timeout_sec=args.timeout_sec,
+                    )
+
+                async def _send(name, prompt, message, seed, corr):
+                    return await _one_arm_chat_quick(bus, name, prompt, message, seed, corr)
+
+                await _run_loop(_send)
+            finally:
+                await bus.close()
     except EvalTransportAbort as abort:
         aborted_reason = str(abort)
         print(f"[lived-replay] ABORT {aborted_reason}", file=sys.stderr, flush=True)
-    finally:
-        await bus.close()
 
     embed_failed = counters["embed_failed"]
     report = summarize(use_diffs, drift, seed_drift)
     force_med = statistics.median(force_diffs) if force_diffs else None
     force_p = sign_test_p(force_diffs) if force_diffs else None
-    # Guardrail on first system slot conflicts with Arm D's stated-fact header.
-    force_status = "inconclusive_guardrail_conflict"
+    if transport == "chat_quick":
+        force_status = "inconclusive_guardrail_conflict"
+        force_pass: bool | None = None
+    else:
+        force_status = "scored"
+        force_pass = bool(
+            force_med is not None and force_med > 0 and force_p is not None and force_p < 0.05
+        )
     measured = (
         aborted_reason is None
         and empty == 0
@@ -631,18 +775,35 @@ async def generate(args) -> dict[str, Any]:
         and len(use_diffs) == data["meta"]["picked_set"]
         and len(drift) == data["meta"]["below_set"]
     )
+    if transport == "motor":
+        path_note = (
+            "transport=motor: stored fcc_motor prompt (lived block stripped/inserted per arm) "
+            "is the system message; Juniper text is the user message; generation is "
+            f"operator lane {getattr(args, 'lane', DEFAULT_OPERATOR_LANE)!r} via "
+            "orion.evals.leased_llm (pool hold). Not a full fcc_motor agent loop and not "
+            "prefix.py-from-rebuilt-capsule (arms mutate the stored motor_boot prompt). "
+            "D_force_fact is scored (no chat_quick memory-guardrail on this path)."
+        )
+    else:
+        path_note = (
+            "transport=chat_quick PROXY: cortex verb chat_quick overwrites the first system "
+            "message; arm motor prompt is second. Memory-guardrail makes arm D inconclusive. "
+            "Not a Hub-motor measurement."
+        )
     return {
         "dry_run": False, **data["meta"], **report,
+        "transport": transport,
         "check_14_status": "MEASURED" if measured else "NOT_MEASURED",
         "aborted_reason": aborted_reason,
         "preflight": preflight,
+        "lane": lane_summary,
         "use_diffs_n": len(use_diffs), "drift_n": len(drift), "seed_drift_n": len(seed_drift),
         "use_sim_a_vs_answer_p50": round(statistics.median(use_sim_a), 4) if use_sim_a else None,
         "use_sim_c_vs_answer_p50": round(statistics.median(use_sim_c), 4) if use_sim_c else None,
         "use_sim_d_force_vs_answer_p50": round(statistics.median(use_sim_d), 4) if use_sim_d else None,
         "force_median_diff": round(force_med, 4) if force_med is not None else None,
         "force_sign_test_p": round(force_p, 4) if force_p is not None else None,
-        "force_pass": None,  # inconclusive while MEMORY_GUARDRAIL rides on every hop
+        "force_pass": force_pass,
         "force_control_status": force_status,
         "force_diffs_n": len(force_diffs),
         "prompt_chars_per_arm": {k: _pct(v) for k, v in prompt_lens.items()},
@@ -652,19 +813,10 @@ async def generate(args) -> dict[str, Any]:
         "reply_errors": reply_errors,
         "send_errors": send_errors,
         "embed_failed": embed_failed,
-        "reply_verb": REPLY_VERB,
+        "reply_verb": ("leased_chat" if transport == "motor" else REPLY_VERB),
         "replies_persisted": False,
-        "memory_guardrail_on_first_system": MEMORY_GUARDRAIL,
-        "proxy": (
-            "cortex verb chat_quick adds its own template (first system message); "
-            "the arm motor prompt is the second system message. Live turns go through fcc_motor. "
-            "A2 is a second independent no-block sample (seed is not forwarded through chat_quick "
-            "to the gateway today). D_force_fact is a positive control: arm A plus the full answer "
-            "as an explicit stated-fact block, but chat_quick still appends the memory-guardrail "
-            "line to the first system slot — force_control_status=inconclusive_guardrail_conflict. "
-            "Generation refuses to start unless preflight returns kind=ok for each arm; "
-            "empty/error streaks abort mid-run (not scored as a measurement)."
-        ),
+        "memory_guardrail_on_first_system": (MEMORY_GUARDRAIL if transport == "chat_quick" else None),
+        "proxy": path_note,
     }
 
 
@@ -681,7 +833,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--bus-url", default=os.environ.get("ORION_BUS_URL", ""),
                     help="Redis bus URL (default ORION_BUS_URL)")
     ap.add_argument("--timeout-sec", type=float, default=DEFAULT_RPC_TIMEOUT_SEC,
-                    help="per-arm cortex RPC timeout")
+                    help="per-arm completion timeout")
+    ap.add_argument("--transport", choices=("motor", "chat_quick"), default=DEFAULT_TRANSPORT,
+                    help="motor=leased chat with motor prompt as system (default); "
+                         "chat_quick=old cortex proxy")
+    ap.add_argument("--lane", default=DEFAULT_OPERATOR_LANE,
+                    help="operator lane for --transport motor (default: chat)")
+    ap.add_argument("--max-tokens", type=int, default=DEFAULT_MOTOR_MAX_TOKENS,
+                    help="max_tokens for --transport motor completions")
     ap.add_argument("--skip-preflight", action="store_true",
                     help="skip the one-probe-per-arm gate (not for measurement runs)")
     ap.add_argument("--empty-streak-abort", type=int, default=DEFAULT_EMPTY_STREAK_ABORT,

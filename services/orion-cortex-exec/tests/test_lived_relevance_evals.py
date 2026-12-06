@@ -113,6 +113,33 @@ def test_classify_cortex_reply_separates_error_from_empty() -> None:
     assert ok.kind == "ok" and ok.text == "hi"
 
 
+def test_classify_chat_completion_and_motor_send_uses_system_user() -> None:
+    """Motor transport: gateway chat completion shape; arm prompt is system, not chat_quick."""
+    ok = replay.classify_chat_completion({
+        "choices": [{"message": {"role": "assistant", "content": "  hello  "}}],
+    })
+    assert ok.kind == "ok" and ok.text == "hello"
+    err = replay.classify_chat_completion({"error": {"type": "gpu_pool_unavailable"}})
+    assert err.kind == "error" and "gpu_pool" in err.detail
+    empty = replay.classify_chat_completion({"choices": [{"message": {"content": ""}}]})
+    assert empty.kind == "empty"
+
+    seen: list[dict] = []
+
+    class _Lane:
+        def chat(self, body, timeout_sec=0):
+            seen.append(body)
+            return {"choices": [{"message": {"content": "arm-reply"}}]}
+
+    out = replay.send_motor_completion(_Lane(), "MOTOR PROMPT", "user hi", timeout_sec=12.0, seed=7)
+    assert out.kind == "ok" and out.text == "arm-reply"
+    assert len(seen) == 1
+    assert [m["role"] for m in seen[0]["messages"]] == ["system", "user"]
+    assert seen[0]["messages"][0]["content"] == "MOTOR PROMPT"
+    assert seen[0]["messages"][1]["content"] == "user hi"
+    assert seen[0]["seed"] == 7
+
+
 def test_send_cortex_request_publishes_on_cortex_request_and_returns_text() -> None:
     """Generation path: one CortexClientRequest over orion:cortex:request, reply text out."""
     import asyncio

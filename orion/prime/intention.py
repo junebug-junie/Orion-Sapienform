@@ -39,7 +39,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from orion.grammar.acts import build_act
 from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
-from orion.prime.intention_sources import turn_promise
+from orion.prime.intention_sources import project_step, turn_promise
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern, note_change
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionRoute, IntentionSource
@@ -47,6 +47,7 @@ from orion.schemas.intention import IntentionRoute, IntentionSource
 # prefix of a concern's event_ref -> its adapter. One line per source.
 ADAPTERS: dict[str, ModuleType] = {
     turn_promise.PREFIX: turn_promise,
+    project_step.PREFIX: project_step,  # Swing B slice 2: notes_only step in the project folder
 }
 
 INTENTIONS_KEY = "orion:prime:intentions"

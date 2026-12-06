@@ -230,6 +230,22 @@ def _draft_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
 
 
+def resolve_fcc_workspace(override: str | None) -> str | None:
+    """FCC cwd when a turn names one. None keeps ``HARNESS_FCC_WORKSPACE``.
+
+    A set path must resolve under the projects root. Anything else raises
+    ``ProjectError`` (symlink escape and ``..`` included).
+    """
+    if not override:
+        return None
+    from pathlib import Path
+
+    from orion.dig.project import assert_workdir_under_root, projects_root
+
+    assert_workdir_under_root(Path(override), projects_root())
+    return override
+
+
 def build_harness_prompt(
     *,
     thought: ThoughtEventV1,
@@ -312,11 +328,16 @@ async def default_fcc_runner(
     resume_key: str | None = None,
     task_anchor: str | None = None,
     gh_read_only: bool = False,
+    workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
     env_path = expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env"))
     env = load_fcc_env(env_path)
     token = resolve_auth_token(env, override=os.environ.get("HARNESS_FCC_AUTH_TOKEN", ""))
+    # A project-step turn names its folder. Anything outside the projects root is refused
+    # before claude starts. Unset keeps today's HARNESS_FCC_WORKSPACE (or the process cwd).
+    chosen = resolve_fcc_workspace(workspace)
+    fcc_workspace = chosen if chosen is not None else os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd())
     async for event in run_fcc_turn(
         chat_reply=chat_reply,
         gpu_lease=gpu_lease,
@@ -329,7 +350,7 @@ async def default_fcc_runner(
         prompt=prompt,
         correlation_id=correlation_id,
         fcc_model_label=fcc_model_label,
-        workspace=os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd()),
+        workspace=fcc_workspace,
         fcc_server_url=os.environ.get(
             "HARNESS_FCC_SERVER_URL",
             os.environ.get("ANTHROPIC_BASE_URL", "http://127.0.0.1:8080"),
@@ -534,12 +555,14 @@ class HarnessRunner:
         )
         outside_content = working_notes.OutsideContent()
 
+        # Refuse a project folder outside the projects root before the prompt or the motor.
+        fcc_workspace = resolve_fcc_workspace(getattr(request, "workspace", None))
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
             repair_overlay=overlay,
             answer_contract=request.answer_contract,
-            workspace=os.environ.get("HARNESS_FCC_WORKSPACE"),
+            workspace=fcc_workspace if fcc_workspace is not None else os.environ.get("HARNESS_FCC_WORKSPACE"),
             prior_tool_fetch_names=prior_tool_fetch_names,
             attachments=list(getattr(request, "attachments", None) or []),
             serving_placement=serving_placement,
@@ -636,6 +659,8 @@ class HarnessRunner:
             # Only a reading turn's fetched text is retained (Hub's reading pipeline);
             # chat/outreach/curiosity turns never ship page text over the bus.
             retain_text=bool(getattr(request, "reading_only", False)),
+            # Epic 0b dig/self_model emission: HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED
+            # (default off). Flip on after prediction's outside_web_fetch.v1 is live.
         )
         turn_findings = TurnFindings()
         cut_short_reason: str | None = None
@@ -663,6 +688,8 @@ class HarnessRunner:
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
                 # Round-up turns are read-only on GitHub. Passed only when true, as above.
                 **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
+                # Project-step cwd. Passed only when set, so older custom runners keep working.
+                **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,
                 correlation_id=request.correlation_id,
                 fcc_model_label=request.fcc_model_label,

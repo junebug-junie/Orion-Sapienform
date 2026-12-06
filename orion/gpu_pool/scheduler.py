@@ -111,6 +111,7 @@ from typing import Collection, Iterable, Mapping, Union
 from orion.gpu_pool.config import PoolConfig, RoleSpec
 from orion.gpu_pool.value_order import VALUE_PRIORITY, ValueOrderConfig, is_operator_class, sequence
 from orion.physiology.scale import H6_HOLD_CAP_PRIORITIES, SHEDDABLE as PREEMPTIBLE
+from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD
 from orion.schemas.gpu_pool import URGENT_PREEMPT as PREEMPT
 
 ACTIVE = ("granted", "recalling")
@@ -119,8 +120,7 @@ URGENT = "urgent"
 BACKGROUND_DRAIN = "draining_background"
 # H5 abort reason: that long grace cut back because the seat now drains for something else.
 BACKGROUND_DRAIN_CUT = "background_drain_cut"
-# H6: recall reason of a background hold that reached defaults.background_max_hold_sec (#3391).
-BACKGROUND_MAX_HOLD = "background_max_hold"
+# H6 reason: BACKGROUND_MAX_HOLD imported from orion.schemas.gpu_pool (re-exported above).
 
 
 @dataclass(frozen=True)

@@ -418,10 +418,17 @@ def build_admitted_graph(deps: Deps, admission: AdmissionDeps, checkpointer: Any
             return {**released, "status": "failed", "last_error": "workflow_deadline", **failed_meta}
         except RunControlPending:
             raise
-        except HoldRecalled:
-            # Released by the runtime before the turn started: straight back to resource_request.
+        except HoldRecalled as exc:
+            # Released by the runtime (before start, or mid-node on H6 ``background_max_hold``):
+            # straight back to resource_request for a fresh acquire. Does not spend an attempt
+            # (same as HoldLost). Mid-node max-hold gets retry_base backoff so an armed short-cap
+            # window cannot burn a partial turn every heartbeat (Orion r1 on PR #4509).
+            delay = 0.0
+            if "max_hold" in str(exc):
+                _, retry_base = retry_budget(admission, state)
+                delay = float(retry_base)
             return {"status": "retrying", "lease": None, "hold": None, "retry_node": None,
-                    "retry_at": admission.now().isoformat()}
+                    "retry_at": (admission.now() + timedelta(seconds=delay)).isoformat()}
         except HoldLost as exc:
             # The pool took the hold back (urgent pause, recall past its grace, lost heartbeat): wait
             # for the same hold again now (or ask afresh if the pool ended it), attempt untouched.

@@ -41,7 +41,8 @@ from app.reading_resonance_store import persist_resonance
 from app.journal_compose_graph import build_journal_compose_graph, finish_detail as journal_compose_finish_detail
 from app.harness_smoke_graph import (
     build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, consult_turn_finish_detail,
-    intention_carry_finish_detail, build_session_roundup_graph, session_roundup_finish_detail,
+    intention_carry_finish_detail, intention_carry_view, build_session_roundup_graph,
+    session_roundup_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
@@ -76,8 +77,8 @@ from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
 from app.graph import failed_turn_meta, finish_detail, recorded_turn_correlation_id, turn_correlation_id, urgent_detail
 from app.pool_hold import (
-    HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute, is_hold_ref, is_pool_trouble,
-    hold_placement, ref_dict, refusal_is_terminal,
+    BACKGROUND_MAX_HOLD, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
+    is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal,
 )
 from app.run_acts import RunActEmitter
 from app.run_bids import HOLD_EVENT, RELEASE_EVENT, RunBidder
@@ -907,6 +908,9 @@ class AdmissionRuntime:
         # an operator control or a worker shutdown stops the turn from outside; the attempt's own time
         # budget running out is the turn being too slow, so it gets its own reason and stays a failure.
         stop_reason = "durable_attempt_stopped"
+        # H6 (#4491): a mid-node ``background_max_hold`` recall must release inside clawback, not
+        # burn the full grace until ``recall_grace_exceeded`` (live 2026-12-06 sitting abort).
+        recalled_max_hold = False
         try:
             # Timeout starts only after the hold is confirmed. Each heartbeat re-reads the operator
             # control row and asks the pool whether the hold is still ours at this generation.
@@ -928,6 +932,10 @@ class AdmissionRuntime:
                         raise RuntimeError(f"run_control:{row['control']}")
                     beat = await self._beat(lease, state.get("admission"))
                     if beat is not None:
+                        if beat.status == "recall" and beat.reason == BACKGROUND_MAX_HOLD:
+                            stop_reason = "durable_hold_recalled_max_hold"
+                            recalled_max_hold = True
+                            break
                         wait = min(PREEMPT_POLL_SEC, steady) \
                             if beat.status == "recall" and beat.reason == URGENT_PREEMPT \
                             else steady
@@ -944,6 +952,18 @@ class AdmissionRuntime:
                 await self._cancel_harness(state, stop_reason)
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
+        if recalled_max_hold:
+            # Always release inside clawback. If the turn finished in the same wait window as the
+            # recall beat (urgent preempt keeps working for this race), keep that result.
+            await self._end_hold(state, lease["lease_id"], lease, "recalled")
+            if work.done() and not work.cancelled():
+                try:
+                    return await self._settled(work, lease, state.get("admission"))
+                except TimeoutError as exc:
+                    if deadline and self.now() >= datetime.fromisoformat(deadline):
+                        raise WorkflowDeadline("workflow_deadline") from exc
+                    raise
+            raise HoldRecalled("gpu_hold_recalled_max_hold")
         # Outside the turn's time budget: a slow preempt check must not replace the work's own error.
         try:
             return await self._settled(work, lease, state.get("admission"))
@@ -1780,6 +1800,13 @@ class AdmissionRuntime:
         history = await self.store.history(run_id)
         first_grant = await self.store.first_event_at(run_id, "run.resource_granted")
         wait_end = first_grant or (row["updated_at"] if row.get("terminal") else self.now())
+        carry_view = None
+        if workflow == INTENTION_CARRY_WORKFLOW:
+            brief = values.get("brief") if isinstance(values.get("brief"), dict) else None
+            if not brief:
+                req = row.get("request") if isinstance(row.get("request"), dict) else {}
+                brief = req.get("brief") if isinstance(req.get("brief"), dict) else {}
+            carry_view = intention_carry_view(brief)
         return {"run_id": run_id, "thread_id": run_id, "workflow_kind": workflow,
                 "status": row.get("terminal") or row.get("control") or values.get("status", "waiting_resource"),
                 "requested_resource": row["request"]["admission"]["resource"], "lease": lease, "hold": hold,
@@ -1805,6 +1832,7 @@ class AdmissionRuntime:
                     "attempt": int(values.get("attempt") or 0), "retry_at": values.get("retry_at"),
                     "harness_turn_meta": values.get("harness_turn_meta")}
                    if workflow in HARNESS_STEP_WORKFLOWS or workflow in HARNESS_MULTI_STEP_WORKFLOWS else {}),
+                **({"carry": carry_view} if carry_view is not None else {}),
                 **({"pr_field_note": {"pr_number": (values.get("brief") or {}).get("pr_number"),
                                       "outcome": values.get("outcome"), "note_id": values.get("note_id")}}
                    if workflow == PR_FIELD_NOTE_WORKFLOW else {}),

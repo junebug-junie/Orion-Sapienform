@@ -12,9 +12,9 @@ For each candidate actor (the listed ones plus the day-one candidates), over act
 and the cite lag p50 / p95 / max in seconds. Produced and used are separate factors (spec "Production vs
 use"): a production drop must not read as a use drop. The use test is the resolver's own
 (``orion/grammar/output_used.py`` DUE_OUTPUT_USED_SQL): a different organ's ``experience_use`` of an
-experience of the act's own organ on the act's correlation_id (arc-spread cites excluded), or the act's
-``act_downstream_use`` row with ``used``. The use search looks out to ``LAG_LOOKOUT_SEC`` (3x the
-horizon) so a tail past the horizon shows up instead of being cut off by it.
+experience of the act's own organ on the act's correlation_id (seed cites excluded; arc cites count, #4120),
+or the act's ``act_downstream_use`` row with ``used``. The use search looks out to ``LAG_LOOKOUT_SEC`` (3x
+the horizon) so a tail past the horizon shows up instead of being cut off by it.
 
 It also catches a switch that did not land. A listed actor that opens an ``artifact_produced`` act AFTER its
 first ``output_used`` act is still running the old path somewhere: an image without
@@ -56,6 +56,7 @@ from orion.grammar.output_used_families import (
     ROLLOUT_MAX_LAG_SEC,
     load_output_used_actors,
 )
+from orion.schemas.temporal_self import sql_not_seed_cite
 
 # Day-one candidates from the spec (Patch 1b); printed even when not (or no longer) listed.
 CANDIDATES = ("thought.painting", "hub.world_pulse_read", "hub.retro_watch", "dream.cycle", "hub.retro_leisure")
@@ -89,7 +90,7 @@ GATE_SQL = """
                   JOIN experience_use eu ON eu.event_id = e.event_id
                  WHERE a.correlation_id IS NOT NULL AND e.correlation_id = a.correlation_id
                    AND eu.cited_at >= a.start_at AND eu.cited_at < a.start_at + make_interval(secs => :lookout)
-                   AND position('|arc:' IN COALESCE(eu.citing_ref, '')) = 0
+                   AND __NOT_SEED_CITE__
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL
                 SELECT d.first_use_at AS t
@@ -98,7 +99,7 @@ GATE_SQL = """
                    AND d.first_use_at >= a.start_at AND d.first_use_at < a.start_at + make_interval(secs => :lookout)
             ) x
       ) u ON TRUE
-"""
+""".replace("__NOT_SEED_CITE__", sql_not_seed_cite("COALESCE(eu.citing_ref, '')"))
 
 
 @dataclass(frozen=True)

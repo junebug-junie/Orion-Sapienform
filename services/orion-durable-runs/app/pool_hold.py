@@ -27,7 +27,10 @@ from orion.gpu_pool.client import (
 )
 from orion.gpu_pool.config import PoolConfig, load_pool_config
 from orion.schemas.gpu_pool import GpuLeaseRefV1, GpuLeaseReplyV1
-from orion.schemas.gpu_pool import URGENT_PREEMPT as URGENT_PREEMPT  # re-exported for the graphs
+from orion.schemas.gpu_pool import (  # re-exported for the graphs
+    BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD,
+    URGENT_PREEMPT as URGENT_PREEMPT,
+)
 
 # What a checkpointed ``state["lease"]`` holds once the pool granted the run: the GpuLeaseRefV1
 # fields. A pre-cutover checkpoint may still carry a legacy ResourceLeaseV1 dict (lane,

@@ -14,6 +14,11 @@
 # re-runnable queries so `scripts/check_sentience_instruments.py` can go red the
 # day one drifts, per CLAUDE.md's "deterministic gates over repeated yelling."
 #
+# Integration headline rate (not an instrument here): PR #4456 / issue #4186 changes the
+# definition on deploy (model-named cites only; |arc:| moves to via-arc). Pre-deploy
+# 14 d figures: docs/superpowers/evidence/2026-12-06-pr4456-integration-rate-baseline.json;
+# footnote date INTEGRATION_HEADLINE_MODEL_ONLY_SINCE in orion/integration/coverage.py.
+#
 # WHAT THIS FILE IS NOT
 # ---------------------
 # Not a taxonomy, and not a second metric registry. Every mechanical fact about

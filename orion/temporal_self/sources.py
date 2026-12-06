@@ -24,6 +24,7 @@ import math
 from datetime import datetime
 from typing import Any, Callable, Iterable, Mapping
 
+from orion.dream.correlation import cycle_correlation_id
 from orion.regulation.arousal import strain_causes
 from orion.retro.sitting import SITTING_SUBJECT_PREFIX, who_words
 from orion.schemas.temporal_self import LABEL_MAX, TemporalSelfEventV1
@@ -148,12 +149,15 @@ def curiosity_run(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | 
 def visual_run(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """reverie_visual_chain (created_at is stamped at the END of the run) joined to the
     attempt whose result_json.chain_id matches (``row['attempt_started_at']``,
-    ``row['thermal_state']``). Time: attempt start, else a point at created_at."""
+    ``row['thermal_state']``, ``row['act_correlation_id']`` from stage_json). Time: attempt
+    start, else a point at created_at. ``act_correlation_id`` is the painting act's id
+    (issue #4317) so output_used path (a) can join."""
     end = row.get("created_at")
     return _event(
         kind="visual_run", table="reverie_visual_chain", ref=row.get("chain_id"),
         at=row.get("attempt_started_at") or end, ended=end, tz_name=tz_name,
         subject_ref=str(row.get("chain_id")), label=clip(row.get("theme_key")),
+        correlation_id=row.get("act_correlation_id") or None,
         payload={"terminal_reason": row.get("terminal_reason"),
                  "thermal_state": row.get("thermal_state")},
     )
@@ -191,14 +195,19 @@ def gpu_wait(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
 
 
 def dream_cycle(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
-    """dream_cycle, completed only. Time: started_at .. ended_at. Subject: cycle_id."""
+    """dream_cycle, completed only. Time: started_at .. ended_at. Subject: cycle_id.
+
+    ``correlation_id`` matches the dream.cycle act (orion.dream.correlation.cycle_correlation_id;
+    issue #4317)."""
     if row.get("status") != "completed" or row.get("ended_at") is None:
         return None
     pressure = (_json(row.get("cycle_json")) or {}).get("pressure") or {}
+    cycle_id = row.get("cycle_id")
     return _event(
-        kind="dream_cycle", table="dream_cycle", ref=row.get("cycle_id"), at=row.get("started_at"),
-        ended=row.get("ended_at"), tz_name=tz_name, subject_ref=str(row.get("cycle_id")),
+        kind="dream_cycle", table="dream_cycle", ref=cycle_id, at=row.get("started_at"),
+        ended=row.get("ended_at"), tz_name=tz_name, subject_ref=str(cycle_id),
         label=clip(row.get("trigger")),
+        correlation_id=cycle_correlation_id(str(cycle_id)) if cycle_id else None,
         payload={"pressure": row.get("pressure"), "replay_count": row.get("replay_count"),
                  "hypothesis_count": row.get("hypothesis_count"),
                  "covered_since": pressure.get("since") if isinstance(pressure, dict) else None},
@@ -207,10 +216,15 @@ def dream_cycle(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | No
 
 def dream_hypothesis(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """dream_hypothesis. Time: created_at. Attaches to its sleep arc by cycle_id, never by
-    time. ``claim``/``why`` are model prose and are not copied."""
+    time. ``claim``/``why`` are model prose and are not copied.
+
+    ``correlation_id`` is the parent sleep's act id (issue #4317) so a cite of the hypothesis
+    can grade the dream.cycle act on output_used path (a)."""
+    cycle_id = row.get("cycle_id")
     return _event(
         kind="dream_hypothesis", table="dream_hypothesis", ref=row.get("hypothesis_id"),
-        at=row.get("created_at"), tz_name=tz_name, related_refs=[str(row.get("cycle_id"))],
+        at=row.get("created_at"), tz_name=tz_name, related_refs=[str(cycle_id)] if cycle_id else [],
+        correlation_id=cycle_correlation_id(str(cycle_id)) if cycle_id else None,
         payload={"arm": row.get("arm"),
                  "expires_at": _iso(row.get("expires_at")), "offered_at": _iso(row.get("offered_at")),
                  "offered_run_id": row.get("offered_run_id")},
@@ -574,18 +588,23 @@ def retro_look(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | Non
     unjudged note in. Time: settled_at (when the turn judged it), not looked_at. Subject: the sitting
     (``retro_sitting:<sitting_id>``), so looks open and refresh the sitting's play arc. Label: "Saw on the
     game screen: <note>", so every reader that copies the label into a prompt says it is a look. No
-    salience magnitude: the sitting is this organ's scored experience; a look only fills a free place."""
+    salience magnitude: the sitting is this organ's scored experience; a look only fills a free place.
+
+    ``look_id`` is the hub.retro_watch look act's ``correlation_id`` (live 61/61 on 2026-12-06;
+    issue #4317)."""
     if row.get("verdict") != RETRO_LOOK_HOLDS or row.get("outcome") != "stored":
         return None
     note = " ".join(str(row.get("note") or "").split())
     sitting = str(row.get("sitting_id") or "")
+    look_id = row.get("look_id")
     if not note or not sitting or row.get("settled_at") is None:
         return None
     return _event(
-        kind="retro_look", table="retro_watch_look", ref=row.get("look_id"), at=row.get("settled_at"),
+        kind="retro_look", table="retro_watch_look", ref=look_id, at=row.get("settled_at"),
         tz_name=tz_name, subject_ref=SITTING_SUBJECT_PREFIX + sitting,
         label=clip(RETRO_LOOK_LABEL_PREFIX + note),
-        payload={"look_id": row.get("look_id"), "looked_at": _iso(row.get("looked_at")),
+        correlation_id=str(look_id) if look_id else None,
+        payload={"look_id": look_id, "looked_at": _iso(row.get("looked_at")),
                  "settled_by_line": row.get("settled_by_line"), "game_id": row.get("game_id")},
     )
 
@@ -1076,7 +1095,11 @@ def dream_day(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
     """One night's day dream: a ``dream_day`` row (orion-durable-runs ``dream.day``, day-dream spec Patch 2). Time:
     created_at, when the dream was written. Label: the paragraph of what the day was (Orion's own words, every ref
     in it resolved by code before the row was written), else the count line. related_refs: the memories it kept
-    (``episode_memory:<id>``) and the sleep that dreamt it (``durable_run:<run_id>``)."""
+    (``episode_memory:<id>``) and the sleep that dreamt it (``durable_run:<run_id>``).
+
+    ``correlation_id`` is the dream.cycle run act's id (SourceQuery joins grammar_acts on
+    ``object_ref = 'durable_run:' || run_id``). The row's ``turn_correlation_id`` is the inner LLM
+    turn and does NOT match the act (issue #4317)."""
     if row.get("created_at") is None or not row.get("day"):
         return None
     day = row["day"] if isinstance(row["day"], str) else row["day"].isoformat()
@@ -1087,6 +1110,7 @@ def dream_day(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None
         + [f"episode_memory:{i}" for i in ids][:7],
         label=clip(row.get("day_text") or row.get("note") or f"day dream of {day}"),
         verdict="produced" if row.get("produced") else "no_lasting_trace",
+        correlation_id=row.get("act_correlation_id") or None,
         payload={"day": day, "memories_written": row.get("memories_written"), "memory_ids": ids,
                  "kept": row.get("kept"), "dropped": row.get("dropped"), "new": row.get("new"),
                  "items_dropped": row.get("items_dropped"), "refs_dropped": row.get("refs_dropped")},
@@ -1278,6 +1302,73 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     )
 
 
+def _project_step_label(title: Any, why: Any, core: str) -> str:
+    """Title and a short why in front of the step's own words, so the label is not only a commit hash."""
+    title_s = " ".join(str(title or "").split())
+    why_s = " ".join(str(why or "").split())
+    if len(why_s) > 80:
+        why_s = why_s[:77] + "..."
+    if title_s and why_s:
+        prefix = f"{title_s} ({why_s})"
+    else:
+        prefix = title_s or why_s
+    if prefix and core:
+        return clip(f"{prefix}: {core}")
+    return clip(prefix or core)
+
+
+def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One closed project step (Swing B slice 2): an ``orion_project_step`` row. Time: closed_at, when the
+    step was written. Verdict: produced (the ``produced`` column is 1, a commit hash in ``artifact``) |
+    not_produced. Label: the project title and a short why, then the row's own note, else the commit,
+    else plain words. related_refs: the project, the carry correlation, and the commit. No magnitude:
+    salience NULL."""
+    if row.get("closed_at") is None or not row.get("step_id"):
+        return None
+    produced = row.get("produced") in (1, True)
+    note = clip(row.get("note") or "")
+    artifact = " ".join(str(row.get("artifact") or "").split())
+    project_id = " ".join(str(row.get("project_id") or "").split())
+    correlation_id = " ".join(str(row.get("correlation_id") or "").split())
+    if note:
+        core = note
+    elif produced and artifact:
+        core = f"commit {artifact}"
+    elif produced:
+        core = "step produced"
+    else:
+        core = "no lasting trace"
+    title = row.get("project_title")
+    if title is None:
+        title = row.get("title")
+    why = row.get("project_why")
+    if why is None:
+        why = row.get("why")
+    label = _project_step_label(title, why, core)
+    refs: list[str] = []
+    if project_id:
+        refs.append(f"project:{project_id}")
+    if correlation_id:
+        refs.append(f"correlation:{correlation_id}")
+    if produced and artifact:
+        refs.append(f"commit:{artifact}")
+    workdir = " ".join(str(row.get("workdir") or "").split())
+    payload: dict[str, Any] = {
+        "project_id": project_id or None, "correlation_id": correlation_id or None,
+        "produced": 1 if produced else 0,
+        "artifact": (artifact or None) if produced else None,
+    }
+    if workdir:
+        payload["workdir"] = workdir
+    return _event(
+        kind="project_step", table="orion_project_step", ref=row.get("step_id"),
+        at=row.get("closed_at"), tz_name=tz_name, subject_ref=None,
+        correlation_id=correlation_id or None, related_refs=refs[:8],
+        label=label, verdict="produced" if produced else "not_produced",
+        payload=payload,
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "chat_turn": chat_turn,
     "curiosity_run": curiosity_run,
@@ -1313,6 +1404,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "day_letter": day_letter,
     "personality_choice": personality_choice,
     "goal_episode": goal_episode,
+    "project_step": project_step,
 }
 
 
@@ -1325,10 +1417,10 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 # A row of these tables is never arc evidence (orion-sql-writer act_downstream_use ARC_SOURCE_TABLES).
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
-                                   "personality_choice", "goal_episode"})
+                                   "personality_choice", "goal_episode", "project_step"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
-                                    "field_goal_episode"})
+                                    "field_goal_episode", "orion_project_step"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

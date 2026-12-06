@@ -8,25 +8,60 @@ last gate before draft/final text leaves the harness.
 from __future__ import annotations
 
 import json
+import os
+import re
+import shlex
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from orion.dig.invocation import command_position, dig_invocation, shell_tokens
 from orion.schemas.reading import (
     DurableReadingReceiptV1,
     ReadingRecommendationOutcomeV1,
     ReadingToolBindingV1,
     ReadingToolResultV1,
     SourceFetchEvidenceV1,
+    SourceFetchKind,
 )
-from orion.fcc.mcp_names import CONTEXT_MODE_PLUGIN, ORION_READING, mcp_tool
+from orion.fcc.mcp_names import CONTEXT_MODE_PLUGIN, ORION_INTROSPECT, ORION_READING, mcp_tool
+from orion.introspect.brief import (
+    CURIOSITY,
+    DREAMS,
+    NODE_HISTORY,
+    ORION_DAY,
+    POWER_ATTRIBUTION,
+    QUEUE_CURIOSITY_FOCUS,
+    RECORD_CORRECTION,
+)
 from orion.world_pulse_read.fetch_provenance import fetch_http_error_status
 from orion.world_pulse_read.tools import deterministic_reading_request_id
 from orion.world_pulse_read.urls import normalize_reading_source
 
 _RECOMMEND_TOOL = mcp_tool(ORION_READING, "recommend_reading")
 _CONTEXT_FETCH_TOOL = mcp_tool(CONTEXT_MODE_PLUGIN, "ctx_fetch_and_index")
+_INTROSPECT_TOOL_PREFIX = f"mcp__{ORION_INTROSPECT}__"
+# Patch A's self-model door: the harness brief names this env var for psql.
+_SELF_MODEL_PG_DSN_TOKEN = "ORION_CURIOSITY_PG_DSN"
+# Epic 0b emission gate (Orion r2 on PR #4453). Default off so governor cannot
+# emit dig/self_model rows before prediction's outside_web_fetch.v1 settle is
+# live. Flip on deliberately after prediction deploys (same wave is fine).
+INTERNAL_SOURCE_FETCHES_ENV = "HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
+# Introspect tools that count as self_model. reading_results is world-facing
+# (outside reading corpus) and must not inflate a self_model census.
+_SELF_MODEL_INTROSPECT_TOOLS = frozenset({
+    CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
+    RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS,
+})
+
+
+def internal_source_fetches_enabled(environ: Optional[dict] = None) -> bool:
+    """Whether dig/self_model rows are recorded into source_fetches."""
+    env = environ if environ is not None else os.environ
+    return str(env.get(INTERNAL_SOURCE_FETCHES_ENV, "false")).strip().lower() in (
+        "1", "true", "yes", "on",
+    )
 _FETCH_TOOLS = {
     "WebFetch",
     "mcp__firecrawl__scrape",
@@ -36,6 +71,8 @@ _FETCH_TOOLS = {
     # contacted the source rather than merely seeing a URL in the prompt.
     _CONTEXT_FETCH_TOOL,
 }
+# Cap dig/self-model identity strings stored in SourceFetchEvidenceV1.url.
+_INTERNAL_QUERY_CHARS = 500
 
 
 @dataclass
@@ -54,6 +91,7 @@ class _PendingCall:
     key: str
     url: str
     tool_name: str = ""
+    fetch_kind: SourceFetchKind = "web_fetch"
 
 
 def _content_blocks(step: dict[str, Any]) -> list[dict[str, Any]]:
@@ -95,6 +133,74 @@ def _fetch_url(name: str, arguments: Any) -> str | None:
     return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
 
+# Literal DSNs must not ride in harness_turn_trace as query identity.
+_DSN_LITERAL_RE = re.compile(r"postgres(?:ql)?://\S+", re.I)
+_PSQL_RE = re.compile(r"(?:.*/)?psql(?:\d+(?:\.\d+)*)?")
+
+
+def _clip_query(raw: str) -> str:
+    text = " ".join(raw.split())
+    if len(text) <= _INTERNAL_QUERY_CHARS:
+        return text
+    return text[: _INTERNAL_QUERY_CHARS - 1] + "…"
+
+
+def _scrub_query_identity(raw: str) -> str:
+    """Keep the query shape; never persist a literal Postgres URL."""
+    return _clip_query(_DSN_LITERAL_RE.sub("postgresql://***", raw))
+
+
+def _self_model_bash_query(command: Any) -> str | None:
+    """Bash that opens the Patch A self-model Postgres door (not dig).
+
+    Requires a ``psql`` in command position whose *own argv* carries the
+    ``ORION_CURIOSITY_PG_DSN`` token (Orion r2): ``psql -c "SELECT 1"; echo
+    "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. Dig invocations that
+    also mention the DSN stay dig (``dig_invocation`` wins upstream). One Bash
+    tool_use yields at most one self_model row (first matching psql).
+
+    Lexing is ``orion.dig.invocation.shell_tokens`` / ``command_position`` —
+    same helpers as dig (Orion r3).
+    """
+    if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
+        return None
+    tokens = shell_tokens(command)
+    if tokens is None:
+        return None
+    for i, tok in enumerate(tokens):
+        if not command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
+            continue
+        end = i + 1
+        while end < len(tokens) and not set(tokens[end]) <= set(";&|()<>"):
+            end += 1
+        if end < len(tokens) and set(tokens[end]) & set("<>") and tokens[end - 1].isdigit() and end - 1 > i:
+            end -= 1
+        argv = tokens[i:end]
+        if any(_SELF_MODEL_PG_DSN_TOKEN in part for part in argv):
+            return _scrub_query_identity(shlex.join(argv))
+    return None
+
+
+def _introspect_query(name: str, arguments: Any) -> str | None:
+    """Named query identity for a self-facing introspect call, or None.
+
+    Epic 1 wants a named dig/query. A bare tool name with empty arguments is
+    not a named query (Orion r3) — do not mint a self_model row for it.
+    """
+    if not isinstance(arguments, dict) or not arguments:
+        return None
+    try:
+        payload = json.dumps(arguments, sort_keys=True, default=str)
+    except (TypeError, ValueError):
+        payload = str(arguments)
+    if not str(payload).strip() or payload in ("{}", "null"):
+        return None
+    return _clip_query(f"{name} {payload}")
+
+
+def _is_self_model_introspect(name: str) -> bool:
+    """True for allowlisted self-facing introspect tools (not reading_results)."""
+    return name in _SELF_MODEL_INTROSPECT_TOOLS
 def _url_identity(raw: str) -> tuple[str, str, str, str] | None:
     try:
         parts = urlsplit(raw)
@@ -170,9 +276,21 @@ def _usable_fetch_result(tool_name: str, body: str) -> bool:
 class ReadingReceiptTracker:
     """Collect and aggregate recommendation attempts from raw FCC steps."""
 
-    def __init__(self, binding: ReadingToolBindingV1 | None, *, retain_text: bool = False) -> None:
+    def __init__(
+        self,
+        binding: ReadingToolBindingV1 | None,
+        *,
+        retain_text: bool = False,
+        record_internal_reads: bool | None = None,
+    ) -> None:
         self.binding = binding
         self.retain_text = retain_text
+        # None → env gate (default off). Tests pass True explicitly.
+        self.record_internal_reads = (
+            internal_source_fetches_enabled()
+            if record_internal_reads is None
+            else bool(record_internal_reads)
+        )
         self._pending: dict[str, _PendingCall] = {}
         self._recommendations: dict[str, _Recommendation] = {}
         self._successful_fetch_urls: list[str] = []
@@ -222,7 +340,50 @@ class ReadingReceiptTracker:
         fetch_url = _fetch_url(name, arguments)
         if fetch_url:
             self._pending[tool_use_id] = _PendingCall(
-                "fetch", tool_use_id, fetch_url, tool_name=name
+                "fetch", tool_use_id, fetch_url, tool_name=name, fetch_kind="web_fetch"
+            )
+            return
+        # Epic 0b: dig / self-model reads share source_fetches with web fetches.
+        # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default off) so a
+        # governor deploy before prediction cannot poison fetches_outside grades.
+        # One Bash tool_use → at most one internal row (dig wins over self_model;
+        # dig_invocation returns the first dig on the line). That is the Epic 0b
+        # volume definition: "Bash call containing ≥1 dig", not per-invocation.
+        if not self.record_internal_reads:
+            return
+        if name == "Bash":
+            args = arguments if isinstance(arguments, dict) else {}
+            command = args.get("command")
+            invocation = dig_invocation(command)
+            if invocation:
+                self._pending[tool_use_id] = _PendingCall(
+                    "internal_read",
+                    tool_use_id,
+                    _scrub_query_identity(invocation),
+                    tool_name=name,
+                    fetch_kind="dig",
+                )
+                return
+            self_model_query = _self_model_bash_query(command)
+            if self_model_query:
+                self._pending[tool_use_id] = _PendingCall(
+                    "internal_read",
+                    tool_use_id,
+                    self_model_query,
+                    tool_name=name,
+                    fetch_kind="self_model",
+                )
+                return
+        if _is_self_model_introspect(name):
+            identity = _introspect_query(name, arguments)
+            if identity is None:
+                return
+            self._pending[tool_use_id] = _PendingCall(
+                "internal_read",
+                tool_use_id,
+                _scrub_query_identity(identity),
+                tool_name=name,
+                fetch_kind="self_model",
             )
 
     def _observe_tool_result(self, block: dict[str, Any]) -> None:
@@ -246,8 +407,27 @@ class ReadingReceiptTracker:
                         url=pending.url,
                         tool_name=pending.tool_name,
                         content_chars=len(body.strip()),
+                        kind="web_fetch",
                         # The raw tool_result, never model prose (#2497 evidence).
                         content_text=retained_fetch_text(body) if self.retain_text else None,
+                    )
+                )
+            return
+        if pending.kind == "internal_read":
+            # Epic 0b: a successful *invocation* receipt — tool ran (not
+            # is_error) and returned a body. Dig "no matches" / zero-row psql
+            # still count: Epic 1 asks whether a named dig/query appeared, not
+            # whether rows were rich. Never retain content_text (result rows
+            # can name people; command identity is scrubbed separately).
+            # Do not put these in _successful_fetch_urls (reading source_read).
+            if not block.get("is_error") and body.strip():
+                self._successful_fetches.append(
+                    SourceFetchEvidenceV1(
+                        url=pending.url,
+                        tool_name=pending.tool_name,
+                        content_chars=len(body.strip()),
+                        kind=pending.fetch_kind,
+                        content_text=None,
                     )
                 )
             return
@@ -276,11 +456,14 @@ class ReadingReceiptTracker:
         recommendation.receipt = receipt
 
     def source_fetches(self) -> list[SourceFetchEvidenceV1]:
-        """Every fetch-tool call this turn whose tool_result carried a body
-        (same rule ``outcomes()`` uses for ``source_read``, except that a
-        WebFetch HTTP error notice is reported here but is not ``source_read``;
-        Hub's read_evidence.py rejects it from the text). Tool-trace evidence,
-        not model prose -- see SourceFetchEvidenceV1."""
+        """Every web-fetch, dig, or self-model tool call this turn whose
+        tool_result carried a body (same rule ``outcomes()`` uses for
+        ``source_read`` on web fetches, except that a WebFetch HTTP error
+        notice is reported here but is not ``source_read``; Hub's
+        read_evidence.py rejects it from the text). Dig / self-model rows use
+        ``kind`` so Epic 1 can query them without treating them as outside
+        fetches. Tool-trace evidence, not model prose -- see
+        SourceFetchEvidenceV1."""
         return list(self._successful_fetches)
 
     def outcomes(self) -> list[ReadingRecommendationOutcomeV1]:

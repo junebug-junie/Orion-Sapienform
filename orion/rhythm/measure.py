@@ -1,0 +1,173 @@
+"""Collapse clock rows to ticks and measure one window (R10, R11, R24).
+
+Rows that share an ``occurred_at`` or a tick id are one tick. The rate period is the
+window length divided by the tick count. The spread is the population coefficient of
+variation of the gaps between ticks (``pstdev / mean``), so a Poisson clock sits at 1.
+Fewer than two ticks, or a median gap of 0, stores null periods and ``burst`` — never 0.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from statistics import mean, median, pstdev
+from zoneinfo import ZoneInfo
+
+UTC = timezone.utc
+DENVER = ZoneInfo("America/Denver")
+
+
+@dataclass(frozen=True)
+class MeasureResult:
+    """One window's measured rhythm. Load holds are filled by the reducer, not here."""
+
+    window_start: datetime
+    window_end: datetime
+    window_length_sec: float
+    tick_count: int
+    rate_period_sec: float | None
+    median_tick_gap_sec: float | None
+    spread: float | None
+    active_day_share: float
+    hourly_tick_shares: tuple[float, ...]
+    last_event_phase: float | None
+    burst: bool
+
+
+def collapse_to_ticks(
+    timestamps: list[datetime | str] | tuple[datetime | str, ...],
+    tick_key_values: list[str | None] | tuple[str | None, ...] | None = None,
+) -> list[datetime]:
+    """One tick per shared time or shared tick id. The tick's time is the earliest row."""
+
+    stamps: list[datetime | str] = list(timestamps)
+    keys: list[str | None]
+    if tick_key_values is None:
+        keys = [None] * len(stamps)
+    else:
+        keys = list(tick_key_values)
+    if len(stamps) != len(keys):
+        raise ValueError("timestamps and tick_key_values must be the same length")
+
+    parent = list(range(len(stamps)))
+
+    def find(i: int) -> int:
+        while parent[i] != i:
+            parent[i] = parent[parent[i]]
+            i = parent[i]
+        return i
+
+    def union(a: int, b: int) -> None:
+        ra, rb = find(a), find(b)
+        if ra != rb:
+            parent[rb] = ra
+
+    by_time: dict[datetime, int] = {}
+    by_key: dict[str, int] = {}
+    for i, (stamp, key) in enumerate(zip(stamps, keys)):
+        instant = _utc(stamp)
+        prior = by_time.get(instant)
+        if prior is None:
+            by_time[instant] = i
+        else:
+            union(i, prior)
+        if key:
+            prior_key = by_key.get(key)
+            if prior_key is None:
+                by_key[key] = i
+            else:
+                union(i, prior_key)
+
+    groups: dict[int, list[datetime]] = {}
+    for i, stamp in enumerate(stamps):
+        groups.setdefault(find(i), []).append(_utc(stamp))
+    ticks = [min(group) for group in groups.values()]
+    ticks.sort()
+    return ticks
+
+
+def measure_ticks(
+    ticks: list[datetime | str] | tuple[datetime | str, ...],
+    window_start: datetime,
+    window_end: datetime,
+) -> MeasureResult:
+    """Measure ticks inside ``[window_start, window_end)``.
+
+    ``active_day_share`` is how many of the 24 Denver hours of the day contain a tick,
+    divided by 24. ``hourly_tick_shares`` is the fraction of ticks in each Denver hour.
+    ``last_event_phase`` is how far the last tick sits into the rate period, counted from
+    the window start, and only when the spread is below 1 (R11).
+    """
+
+    start = _utc(window_start)
+    end = _utc(window_end)
+    if end < start:
+        raise ValueError("window_end is before window_start")
+    inside = sorted(_utc(tick) for tick in ticks if start <= _utc(tick) < end)
+    length = (end - start).total_seconds()
+    gaps = [(b - a).total_seconds() for a, b in zip(inside, inside[1:])]
+    gap_median = median(gaps) if gaps else None
+    burst = len(inside) < 2 or gap_median == 0
+    if burst:
+        rate: float | None = None
+        gap_out: float | None = None
+        spread: float | None = None
+        phase: float | None = None
+    else:
+        assert gap_median is not None
+        rate = length / len(inside)
+        gap_out = float(gap_median)
+        gap_mean = mean(gaps)
+        spread = pstdev(gaps) / gap_mean
+        if spread < 1 and rate > 0:
+            elapsed = (inside[-1] - start).total_seconds()
+            phase = (elapsed % rate) / rate
+        else:
+            phase = None
+    shares = _hourly_shares(inside)
+    active = sum(1 for share in shares if share > 0) / 24.0
+    return MeasureResult(
+        window_start=window_start,
+        window_end=window_end,
+        window_length_sec=length,
+        tick_count=len(inside),
+        rate_period_sec=rate,
+        median_tick_gap_sec=gap_out,
+        spread=spread,
+        active_day_share=active,
+        hourly_tick_shares=shares,
+        last_event_phase=phase,
+        burst=burst,
+    )
+
+
+def _hourly_shares(ticks: list[datetime]) -> tuple[float, ...]:
+    counts = [0] * 24
+    for tick in ticks:
+        counts[tick.astimezone(DENVER).hour] += 1
+    total = sum(counts)
+    if total == 0:
+        return tuple(0.0 for _ in range(24))
+    return tuple(count / total for count in counts)
+
+
+def _utc(stamp: datetime | str) -> datetime:
+    """Timezone-aware UTC. An ISO-8601 string is accepted. Anything else raises."""
+    parsed = _as_datetime(stamp)
+    if parsed.tzinfo is None or parsed.tzinfo.utcoffset(parsed) is None:
+        raise ValueError("timestamps must be timezone-aware")
+    return parsed.astimezone(UTC)
+
+
+def _as_datetime(stamp: datetime | str) -> datetime:
+    if isinstance(stamp, datetime):
+        return stamp
+    if isinstance(stamp, str):
+        text = stamp.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        try:
+            return datetime.fromisoformat(text)
+        except ValueError as exc:
+            raise ValueError(f"unparseable timestamp: {stamp!r}") from exc
+    raise ValueError(f"unparseable timestamp: {stamp!r}")

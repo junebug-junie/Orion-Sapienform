@@ -5905,6 +5905,7 @@ class CuriosityInvestigation:
         retrieval_query: str | None = None,
         resume_key: str | None = None,
         curiosity_focus: CuriosityFocusAnchorV1 | None = None,
+        workdir: str | None = None,
     ) -> Tuple[str, dict]:
         """Real unified-turn generation. Returns ("", debug) on any failure,
         defer, or degraded run -- same "never fabricate, silence over a false
@@ -6038,6 +6039,8 @@ class CuriosityInvestigation:
                     ),
                     harness_step_queue=None,
                     urgent=urgent,
+                    # Project-step carry: the governor uses this as the FCC cwd. None keeps the env workspace.
+                    **({"workspace": workdir} if workdir else {}),
                 ),
                 timeout=turn_timeout,
             )
@@ -6826,6 +6829,7 @@ class CuriosityInvestigation:
                     **({"curiosity_focus": request.focus} if request.focus is not None else {}),
                     # A writing-only durable step (consult.orion_turn) says so; None keeps the gate.
                     **({"require_lookup": request.require_lookup} if request.require_lookup is not None else {}),
+                    **({"workdir": request.workdir} if request.workdir else {}),
                     # Stable across attempts, leases and restarts; the purpose keeps two
                     # different turns of one run from sharing a session.
                     resume_key=f"{request.run_id}:{request.source_tag}",

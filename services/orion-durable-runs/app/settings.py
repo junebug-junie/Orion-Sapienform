@@ -546,6 +546,10 @@ class Settings(BaseSettings):
     # fold can cite still holds, and no quote veto names) is rejected. false = the quote check is off;
     # the drift flags (memory_page_fold_guard) are still written.
     core_page_pin_quotes: bool = Field(True, alias="CORE_PAGE_PIN_QUOTES")
+    # Layer A1 daily clock measure. false on the first merge: the loop does not
+    # start. GET /rhythm/clocks still reads the registry and any stored rows.
+    # Rollback is the same switch (false, restart).
+    rhythm_measure_enabled: bool = Field(False, alias="RHYTHM_MEASURE_ENABLED")
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

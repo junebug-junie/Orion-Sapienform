@@ -4194,3 +4194,15 @@ channels:
     stability: "experimental"
     since: "2026-12-04"
     description: "One row from the door's hourly live host_reach census (D3). Host census-YYYY-MM-DD.jsonl is the copy of record; Postgres is the query mirror. A census_failed row means the daemon or an inspect failed — Hub must not read that as calm."
+
+  # Orion project lifecycle (safe-sandbox Swing B slice 1). dig project publishes;
+  # sql-writer mirrors to orion_project for ReadOnlyPsql list/close checks.
+  - name: "orion:dig:project"
+    kind: "event"
+    schema_id: "OrionProjectV1"
+    message_kind: "orion.project.v1"
+    producer_services: ["orion-harness-governor"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-05"
+    description: "One Orion project row on open or close (folder under /mnt/orion-fcc/projects/<id>/). Bus mirror; list reads Postgres as orion_readonly."

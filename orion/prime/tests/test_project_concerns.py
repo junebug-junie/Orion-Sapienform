@@ -90,3 +90,25 @@ def test_an_open_intention_for_the_project_blocks_a_new_concern():
     assert added == [] and blocked.concerns == []
     free, added = open_missing_project_concerns(empty, [_row()], NOW, open_event_refs=set())
     assert added and free.concerns[0].event_ref == f"project:{PID}"
+
+
+def test_a_step_closed_today_utc_does_not_reopen_the_concern():
+    """Until issue #4524: one completed step per project per UTC calendar day."""
+    today = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    closed_today = {**_row(), "last_step_closed_at": datetime(2026, 12, 6, 1, 0, tzinfo=timezone.utc)}
+    state, added = open_missing_project_concerns(PrimeStateV1(), [closed_today], today)
+    assert added == [] and state.concerns == []
+    # The previous concern already ended. A step closed today still blocks the next one.
+    old = _held(PID)
+    ended = close_concern(PrimeStateV1(concerns=[old]), old, end="faded", now=today, note="faded")
+    ended = ended.model_copy(update={"concerns": []})
+    again, more = open_missing_project_concerns(ended, [closed_today], today)
+    assert more == [] and again.concerns == []
+    yesterday = {**_row(), "last_step_closed_at": "2026-12-05T23:30:00+00:00"}
+    nxt, opened = open_missing_project_concerns(PrimeStateV1(), [yesterday], today)
+    assert opened and nxt.concerns[0].event_ref == f"project:{PID}"
+    # 00:30 UTC the next day is a new calendar day, even if Denver is still the 6th.
+    next_morning = datetime(2026, 12, 7, 0, 30, tzinfo=timezone.utc)
+    late = {**_row(), "last_step_closed_at": datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)}
+    day2, added2 = open_missing_project_concerns(PrimeStateV1(), [late], next_morning)
+    assert added2 and day2.concerns[0].event_ref == f"project:{PID}"

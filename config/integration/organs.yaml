@@ -273,9 +273,12 @@ organs:
   projects:
     # Swing B slice 2 (2026-12-06): one closed orion_project_step is one experience. Verdict produced when
     # the step left a commit (produced column 1), not_produced when HEAD did not move. No magnitude: salience
-    # NULL. Before a step, Hub reads GET /temporal-self/now?organ=projects and puts a short "Already lived"
-    # line on the carry prompt (orion/dig/project_now.py). That read cites items about this project only.
-    # It does not choose the step and it does not set produced. Produced still comes from git HEAD.
+    # NULL. Before a step, Hub reads GET /temporal-self/now?organ=projects and closes that read with
+    # POST /temporal-self/now/use (orion/dig/project_now.py). The now hides this organ's own events, and
+    # only project_step emits project:<id>, so that cite list is often empty. When it is, Hub appends the
+    # last 1–3 orion_project_step rows for this project as "Already lived (project ledger):" (title, why,
+    # produced, artifact, note). The now read does not choose the step and it does not set produced.
+    # Produced still comes from git HEAD.
     intention_sources: [project_step]
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py

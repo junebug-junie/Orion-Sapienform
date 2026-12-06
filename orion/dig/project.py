@@ -14,7 +14,7 @@ import subprocess
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Iterable, Optional, Protocol
+from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 from uuid import uuid4
 
 from orion.dig.record import SOCKET_PATHS, _is_socket
@@ -497,6 +497,9 @@ class MemoryStore:
                     workdir: Optional[str] = None) -> StepRow:
         if not any(r.project_id == project_id for r in self.rows):
             raise ProjectError(f"no project {project_id}")
+        prior = self.step_by_correlation(correlation_id)
+        if prior is not None:
+            return prior
         step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
         self.steps.append(step)
         self.set_last_step_corr(project_id, correlation_id)
@@ -704,10 +707,22 @@ def _step_from_tuple(r: Any) -> StepRow:
     )
 
 
-class PsqlStore:
-    """Writes through ORION_MESH_EDGE_PG_DSN without the dig read-only wrapper.
+def is_unique_violation(exc: BaseException) -> bool:
+    """Postgres 23505 (unique_violation), including asyncpg and psycopg2."""
+    code = getattr(exc, "sqlstate", None) or getattr(exc, "pgcode", None)
+    if str(code or "") == "23505":
+        return True
+    name = type(exc).__name__.lower()
+    if "uniqueviolation" in name:
+        return True
+    return "duplicate key" in str(exc).lower()
 
-    Needs INSERT/UPDATE grants on orion_project (migration). Temporary until D1.
+
+class PsqlStore:
+    """Sync writer for dig's own DSN (ORION_MESH_EDGE_PG_DSN).
+
+    Hub's step close does not use this class. Hub writes through the asyncpg pool
+    it already holds for the intention adapter (``AsyncpgProjectStore``).
     """
 
     def __init__(self, dsn: Optional[str] = None, runner: Optional[Callable[..., Any]] = None) -> None:
@@ -832,7 +847,16 @@ class PsqlStore:
                 )
                 cur.execute(_LAST_STEP_SQL, (correlation_id, project_id))
             return step
-        return self._run(_do)
+        try:
+            return self._run(_do)
+        except Exception as exc:
+            if not is_unique_violation(exc):
+                raise
+            # A unique index on correlation_id (migration v4) means this carry already closed.
+            existing = self.step_by_correlation(correlation_id)
+            if existing is None:
+                raise
+            return existing
 
     def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]:
         def _do(conn: Any) -> Optional[StepRow]:
@@ -849,6 +873,99 @@ class PsqlStore:
                 row = cur.fetchone()
                 return str(row[0]) if row and row[0] is not None else None
         return self._run(_do)
+
+
+def _step_from_row(row: Any) -> StepRow:
+    if isinstance(row, Mapping):
+        closed = row.get("closed_at")
+        if hasattr(closed, "isoformat"):
+            closed_at = closed.isoformat()
+        else:
+            closed_at = str(closed) if closed is not None else None
+        workdir = row.get("workdir")
+        artifact = row.get("artifact")
+        note = row.get("note")
+        return StepRow(
+            step_id=str(row.get("step_id")),
+            project_id=str(row.get("project_id")),
+            correlation_id=str(row.get("correlation_id")),
+            produced=int(row.get("produced") or 0),
+            artifact=str(artifact) if artifact is not None else None,
+            note=str(note) if note is not None else None,
+            closed_at=closed_at,
+            workdir=str(workdir) if workdir is not None else None,
+        )
+    return _step_from_tuple(row)
+
+
+_INSERT_STEP_ASYNC = (
+    "INSERT INTO orion_project_step "
+    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
+    "VALUES ($1, $2, $3, $4, $5, $6, $7::timestamptz, $8)"
+)
+_STEP_BY_CORR_ASYNC = (
+    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir "
+    "FROM orion_project_step WHERE correlation_id = $1 ORDER BY closed_at DESC LIMIT 1"
+)
+_LAST_ARTIFACT_ASYNC = (
+    "SELECT artifact FROM orion_project_step "
+    "WHERE project_id = $1 AND produced = 1 AND artifact IS NOT NULL "
+    "ORDER BY closed_at DESC LIMIT 1"
+)
+_PROJECT_EXISTS_ASYNC = "SELECT 1 FROM orion_project WHERE project_id = $1"
+_LAST_STEP_ASYNC = "UPDATE orion_project SET last_step_corr = $1 WHERE project_id = $2"
+
+
+class AsyncpgProjectStore:
+    """Step reads and the step close on Hub's existing asyncpg pool.
+
+    That pool is ``app.state.memory_pg_pool`` (``RECALL_PG_DSN``), the same pool
+    the project-step adapter uses to fetch ``orion_project``. Hub does not open a
+    second DSN for the close.
+    """
+
+    def __init__(self, pool: Any) -> None:
+        self._pool = pool
+
+    async def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(_STEP_BY_CORR_ASYNC, correlation_id)
+            return _step_from_row(row) if row else None
+
+    async def last_artifact(self, project_id: str) -> Optional[str]:
+        async with self._pool.acquire() as conn:
+            row = await conn.fetchrow(_LAST_ARTIFACT_ASYNC, project_id)
+            if not row:
+                return None
+            value = row.get("artifact") if isinstance(row, Mapping) else row[0]
+            return str(value) if value is not None else None
+
+    async def record_step(self, project_id: str, correlation_id: str, produced: int,
+                          artifact: Optional[str] = None, note: Optional[str] = None,
+                          workdir: Optional[str] = None) -> StepRow:
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
+        try:
+            async with self._pool.acquire() as conn:
+                async with conn.transaction():
+                    found = await conn.fetchval(_PROJECT_EXISTS_ASYNC, project_id)
+                    if not found:
+                        raise ProjectError(f"no project {project_id}")
+                    await conn.execute(
+                        _INSERT_STEP_ASYNC,
+                        step.step_id, step.project_id, step.correlation_id, step.produced,
+                        step.artifact, step.note, step.closed_at, step.workdir,
+                    )
+                    await conn.execute(_LAST_STEP_ASYNC, correlation_id, project_id)
+            return step
+        except ProjectError:
+            raise
+        except Exception as exc:
+            if not is_unique_violation(exc):
+                raise
+            existing = await self.step_by_correlation(correlation_id)
+            if existing is None:
+                raise
+            return existing
 
 
 def default_store() -> ProjectStore:

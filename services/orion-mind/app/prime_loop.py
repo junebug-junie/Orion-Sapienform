@@ -355,11 +355,35 @@ def _attention_schema_row(dsn: str) -> Optional[dict[str, Any]]:
         conn.close()
 
 
-_ACTIVE_PROJECTS_SQL = (
+_ACTIVE_PROJECTS_SQL_BARE = (
     "SELECT project_id, title, why, status FROM orion_project "
     "WHERE status = 'active' ORDER BY active_slot NULLS LAST, opened_at ASC "
     "LIMIT 3"
 )
+# last_step_closed_at is the daily cap (one completed step per project per UTC day, until issue #4524).
+# The step table arrives with manual_migration_orion_project_v2.sql. Until then, fall back to the bare read.
+_ACTIVE_PROJECTS_SQL = (
+    "SELECT p.project_id, p.title, p.why, p.status, "
+    "(SELECT MAX(s.closed_at) FROM orion_project_step s WHERE s.project_id = p.project_id) "
+    "AS last_step_closed_at "
+    "FROM orion_project p "
+    "WHERE p.status = 'active' ORDER BY p.active_slot NULLS LAST, p.opened_at ASC "
+    "LIMIT 3"
+)
+
+
+def _step_table_missing(exc: BaseException) -> bool:
+    return "orion_project_step" in str(exc).lower() and "does not exist" in str(exc).lower()
+
+
+def _fetch_active_projects(cur: Any) -> list[dict[str, Any]]:
+    try:
+        cur.execute(_ACTIVE_PROJECTS_SQL)
+    except Exception as exc:
+        if not _step_table_missing(exc):
+            raise
+        cur.execute(_ACTIVE_PROJECTS_SQL_BARE)
+    return [dict(row) for row in cur.fetchall()]
 
 
 def _active_project_rows(dsn: str) -> list[dict[str, Any]]:
@@ -378,8 +402,7 @@ def _active_project_rows(dsn: str) -> list[dict[str, Any]]:
     try:
         conn.set_session(readonly=True, autocommit=True)
         with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
-            cur.execute(_ACTIVE_PROJECTS_SQL)
-            return [dict(row) for row in cur.fetchall()]
+            return _fetch_active_projects(cur)
     finally:
         conn.close()
 

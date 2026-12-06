@@ -404,11 +404,15 @@ FROM field_goal_episode WHERE verdict_at >= %(lo)s AND verdict_at < %(hi)s
     # table skips this kind and must not fail the chronicle window.
     # workdir: manual_migration_orion_project_v3.sql. The column is nullable. A chronicle
     # deploy of this SELECT waits on that migration (REQUIRED-BY orion-durable-runs).
+    # project_title / project_why: the experience label names the project, not only the commit hash.
+    # orion_project is the v1 table. If it is missing, skip this kind rather than fail the window.
     SourceQuery("project_step", """
-SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir
-FROM orion_project_step
-WHERE closed_at >= %(lo)s AND closed_at < %(hi)s
-""", optional_table="orion_project_step"),
+SELECT s.step_id, s.project_id, s.correlation_id, s.produced, s.artifact, s.note, s.closed_at, s.workdir,
+  p.title AS project_title, p.why AS project_why
+FROM orion_project_step s
+LEFT JOIN orion_project p ON p.project_id = s.project_id
+WHERE s.closed_at >= %(lo)s AND s.closed_at < %(hi)s
+""", optional_table="orion_project_step", also_requires=("orion_project",)),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

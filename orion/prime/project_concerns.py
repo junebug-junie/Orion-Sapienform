@@ -11,11 +11,15 @@ When that concern has left both lists and no intention is open for it, the next 
 (a new id, because the ended id is in the record and must not be reused). At most ``MAX_ACTIVE``
 projects are considered. Seating uses ``seat_or_wait``, so a full concern list waits instead of
 growing past ``MAX_CONCERNS``.
+
+Until issue #4524, a project that already closed a step today (UTC calendar day) is skipped.
+That is one completed step per project per day. The caller passes ``last_step_closed_at`` on the
+row (the latest ``orion_project_step.closed_at``). A row without that time can still open.
 """
 from __future__ import annotations
 
 import hashlib
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Optional
 
 from orion.dig.project import MAX_ACTIVE
@@ -76,6 +80,33 @@ def open_intention_project_refs(intentions: Any, state: PrimeStateV1) -> set[str
     return out
 
 
+def _as_utc(raw: Any) -> Optional[datetime]:
+    if raw is None or raw == "":
+        return None
+    if isinstance(raw, datetime):
+        closed = raw
+    else:
+        text = str(raw).strip()
+        if not text:
+            return None
+        try:
+            closed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if closed.tzinfo is None:
+        return closed.replace(tzinfo=timezone.utc)
+    return closed.astimezone(timezone.utc)
+
+
+def _step_closed_today(row: Any, now: datetime) -> bool:
+    """True when the latest step closed on ``now``'s UTC calendar day."""
+    closed = _as_utc(_field(row, "last_step_closed_at"))
+    if closed is None:
+        return False
+    day = now.astimezone(timezone.utc).date() if now.tzinfo else now.date()
+    return closed.date() == day
+
+
 def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datetime,
                                   *, open_event_refs: Optional[set[str]] = None,
                                   ) -> tuple[PrimeStateV1, list[str]]:
@@ -83,10 +114,12 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
 
     ``projects`` is active rows (dicts or objects with project_id, title, why, status). Non-active
     rows are skipped. One concern per project id. A project that already has a held or waiting
-    concern on ``project:<id>``, or an open intention for that ref, is skipped.
+    concern on ``project:<id>``, or an open intention for that ref, is skipped. A project whose
+    latest step closed today (UTC) is also skipped (one completed step per project per day,
+    until issue #4524).
     """
     seen: set[str] = set()
-    chosen: list[tuple[str, str, str]] = []
+    chosen: list[tuple[str, str, str, Any]] = []
     for row in projects or []:
         if str(_field(row, "status") or "").strip() != "active":
             continue
@@ -94,14 +127,16 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
         if not pid or pid in seen:
             continue
         seen.add(pid)
-        chosen.append((pid, str(_field(row, "title") or ""), str(_field(row, "why") or "")))
+        chosen.append((pid, str(_field(row, "title") or ""), str(_field(row, "why") or ""), row))
         if len(chosen) >= MAX_ACTIVE:
             break
     blocking = _blocking_refs(state, open_event_refs=open_event_refs)
     added: list[str] = []
-    for pid, title, why in chosen:
+    for pid, title, why, row in chosen:
         ref = event_ref_for(pid)
         if ref in blocking:
+            continue
+        if _step_closed_today(row, now):
             continue
         cid = concern_id_for(pid, known_ids(state))
         text = concern_text(pid, title, why)

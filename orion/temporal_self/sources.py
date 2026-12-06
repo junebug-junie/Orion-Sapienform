@@ -1278,11 +1278,27 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     )
 
 
+def _project_step_label(title: Any, why: Any, core: str) -> str:
+    """Title and a short why in front of the step's own words, so the label is not only a commit hash."""
+    title_s = " ".join(str(title or "").split())
+    why_s = " ".join(str(why or "").split())
+    if len(why_s) > 80:
+        why_s = why_s[:77] + "..."
+    if title_s and why_s:
+        prefix = f"{title_s} ({why_s})"
+    else:
+        prefix = title_s or why_s
+    if prefix and core:
+        return clip(f"{prefix}: {core}")
+    return clip(prefix or core)
+
+
 def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One closed project step (Swing B slice 2): an ``orion_project_step`` row. Time: closed_at, when the
     step was written. Verdict: produced (the ``produced`` column is 1, a commit hash in ``artifact``) |
-    not_produced. Label: the row's own note, else the commit, else plain words. related_refs: the project,
-    the carry correlation, and the commit. No magnitude: salience NULL."""
+    not_produced. Label: the project title and a short why, then the row's own note, else the commit,
+    else plain words. related_refs: the project, the carry correlation, and the commit. No magnitude:
+    salience NULL."""
     if row.get("closed_at") is None or not row.get("step_id"):
         return None
     produced = row.get("produced") in (1, True)
@@ -1291,13 +1307,20 @@ def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     project_id = " ".join(str(row.get("project_id") or "").split())
     correlation_id = " ".join(str(row.get("correlation_id") or "").split())
     if note:
-        label = note
+        core = note
     elif produced and artifact:
-        label = f"commit {artifact}"
+        core = f"commit {artifact}"
     elif produced:
-        label = "step produced"
+        core = "step produced"
     else:
-        label = "no lasting trace"
+        core = "no lasting trace"
+    title = row.get("project_title")
+    if title is None:
+        title = row.get("title")
+    why = row.get("project_why")
+    if why is None:
+        why = row.get("why")
+    label = _project_step_label(title, why, core)
     refs: list[str] = []
     if project_id:
         refs.append(f"project:{project_id}")

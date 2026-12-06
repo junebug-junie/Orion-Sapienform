@@ -37,6 +37,25 @@ class Conn:
         self.calls.append(("fetchval", sql, args))
         return 1 if self.delivered else None
 
+    async def fetch(self, sql, *args):
+        self.calls.append(("fetch", sql, args))
+        return list(getattr(self, "ledger_rows", None) or [])
+
+    def transaction(self):
+        conn = self
+
+        class _Tx:
+            async def __aenter__(self):
+                return conn
+
+            async def __aexit__(self, *a):
+                return False
+
+        return _Tx()
+
+    async def execute(self, sql, *args):
+        self.calls.append(("execute", sql, args))
+
 
 class Pool:
     def __init__(self, conn):
@@ -304,7 +323,8 @@ def _notes_req():
 def _carry(**kw):
     facts = {
         "source": "project_step", "route": "notes_only", "workdir": FOLDER,
-        "quote_ref": f"orion_project:{PID}", "head_before": "aaa1111", "concern_id": CID,
+        "quote_ref": f"orion_project:{PID}", "head_before": "aaa1111", "head_before_ok": True,
+        "concern_id": CID,
     }
     facts.update(kw)
     return {"status": "completed", "carry": facts}
@@ -418,4 +438,151 @@ def test_order_reads_the_projects_now_before_a_project_step(monkeypatch, tmp_pat
     res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
     assert res.status == "submitted"
     assert seen == [("http://durable.test:8124", PID, intention_correlation_id(CID))]
-    assert "Already lived (projects now): none." in d.durable.submitted[0]["brief"]["prompt"]
+    prompt = d.durable.submitted[0]["brief"]["prompt"]
+    assert "Already lived (projects now): none." in prompt
+    assert "Already lived (project ledger):" not in prompt
+    assert any(call[0] == "fetch" and "orion_project_step" in call[1] for call in d.conn.calls)
+
+
+def test_order_appends_the_step_ledger_when_the_now_cites_nothing(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+
+    def fake_now(base_url, *, project_id, step_ref, http=None):
+        return {"shown_id": "s1", "items": 2, "cites": [], "lived": [], "use_status": 200}
+
+    d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
+    d.conn.ledger_rows = [{
+        "title": "Ridge", "why": "map the ridge", "produced": 1,
+        "artifact": "abc1234", "note": "left a map",
+    }]
+    d._head_reader = lambda path: None
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted"
+    prompt = d.durable.submitted[0]["brief"]["prompt"]
+    assert "Already lived (projects now): none." in prompt
+    assert "Already lived (project ledger):" in prompt
+    assert "Ridge — map the ridge" in prompt and "produced 1" in prompt
+    assert "artifact abc1234" in prompt and "left a map" in prompt
+
+
+def test_order_skips_the_ledger_when_the_now_already_cited_the_project(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+
+    def fake_now(base_url, *, project_id, step_ref, http=None):
+        return {"shown_id": "s1", "items": 1, "cites": ["project_step:step_old"],
+                "lived": ["Ridge: commit abc"], "use_status": 200}
+
+    d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
+    d._head_reader = lambda path: None
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted"
+    prompt = d.durable.submitted[0]["brief"]["prompt"]
+    assert "Ridge: commit abc" in prompt
+    assert "Already lived (project ledger):" not in prompt
+    assert not any(call[0] == "fetch" for call in d.conn.calls)
+
+
+def test_notes_only_missing_head_before_ok_is_unknown():
+    """A project step brief that omits head_before_ok must not be treated as a good capture."""
+    store = _project_store()
+    run = _carry()
+    run["carry"].pop("head_before_ok")
+    d = desk(run=run)
+    d._project_store = store
+    d._head_reader = lambda path: "fff9999"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is False
+    assert store.steps[-1].note == "before head unread"
+
+
+def test_notes_only_git_error_after_head_does_not_write_no_trace(monkeypatch):
+    monkeypatch.setattr("scripts.intention_order.git_head_status", lambda workdir: ("error", None))
+    store = _project_store()
+    d = desk(run=_carry())
+    d._project_store = store
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "unavailable"
+    assert "unread" in (res.detail or "")
+    assert "no lasting trace" not in (res.detail or "")
+    assert store.steps == []
+
+
+def test_notes_only_close_uses_the_hub_pool_not_a_mesh_dsn():
+    """Live close writes through the adapter's asyncpg pool. It does not open PsqlStore."""
+    class _Unique(Exception):
+        sqlstate = "23505"
+
+    class StepConn:
+        def __init__(self):
+            self.executed = []
+            self.by_corr = None
+            self.corr_reads = 0
+
+        def transaction(self):
+            conn = self
+
+            class _Tx:
+                async def __aenter__(self_):
+                    return conn
+
+                async def __aexit__(self_, *a):
+                    return False
+
+            return _Tx()
+
+        async def fetchval(self, sql, *args):
+            return 1
+
+        async def fetchrow(self, sql, *args):
+            if "correlation_id" in sql:
+                self.corr_reads += 1
+                if self.by_corr is None or self.corr_reads == 1:
+                    return None
+                return self.by_corr
+            return None
+
+        async def execute(self, sql, *args):
+            self.executed.append(sql)
+            if "INSERT INTO orion_project_step" in sql:
+                if getattr(self, "raise_unique", False):
+                    raise _Unique("duplicate key value violates unique constraint")
+                self.by_corr = {
+                    "step_id": args[0], "project_id": args[1], "correlation_id": args[2],
+                    "produced": args[3], "artifact": args[4], "note": args[5],
+                    "closed_at": args[6], "workdir": args[7],
+                }
+
+    conn = StepConn()
+    d = IntentionDesk(
+        pool_provider=lambda: Pool(conn), durable=Durable(run=_carry()),
+        outreach_provider=lambda: Outreach(), clock=lambda: NOW)
+    d._head_reader = lambda path: "bbb2222"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "already_delivered" and res.step_produced is True
+    assert any("INSERT INTO orion_project_step" in sql for sql in conn.executed)
+    assert any("last_step_corr" in sql for sql in conn.executed)
+
+    conn.raise_unique = True
+    conn.by_corr = {
+        "step_id": "step_old", "project_id": PID, "correlation_id": CORR,
+        "produced": 1, "artifact": "bbb2222", "note": None,
+        "closed_at": "2026-12-06T00:00:00+00:00", "workdir": FOLDER,
+    }
+    # First correlation read in the desk misses (race); the insert then hits the unique index
+    # and the follow-up read returns the row that won.
+    conn.corr_reads = 0
+    conn.by_corr_reads_return_existing_after = 1
+    res2 = asyncio.run(d.deliver(_notes_req()))
+    assert res2.status == "already_delivered" and res2.step_produced is True

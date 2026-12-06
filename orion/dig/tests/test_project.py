@@ -377,6 +377,10 @@ def test_step_migration_is_auto_apply_allowlisted() -> None:
     assert drift.auto_apply_refusals(v3, existing_tables={"orion_project", "orion_project_step"}) == []
     assert "ADD COLUMN IF NOT EXISTS workdir" in v3
     assert "VALIDATE CONSTRAINT" in v3
+    v4 = (repo / "services/orion-sql-db/manual_migration_orion_project_v4.sql").read_text()
+    assert drift.auto_apply_refusals(v4, existing_tables={"orion_project", "orion_project_step"}) == []
+    assert "CREATE UNIQUE INDEX CONCURRENTLY IF NOT EXISTS uq_orion_project_step_correlation" in v4
+    assert "VALIDATE CONSTRAINT orion_project_active_slot_ck" in v4
 
 
 class _FakeCursor:
@@ -547,6 +551,115 @@ def test_psql_record_step_writes_step_and_last_corr() -> None:
     assert any("INSERT INTO orion_project_step" in sql and "workdir" in sql for sql in sqls)
     assert any("last_step_corr" in sql for sql in sqls)
     assert conn.commits == 1 and conn.closed is True
+
+
+def test_record_step_same_correlation_returns_the_existing_row() -> None:
+    store = pr.MemoryStore()
+    store.insert(_active_row("proj_111111111111"))
+    first = store.record_step("proj_111111111111", "corr-1", 1, artifact="abc1234")
+    second = store.record_step("proj_111111111111", "corr-1", 0, note="no lasting trace")
+    assert second.step_id == first.step_id and second.produced == 1
+    assert len(store.steps) == 1
+
+
+def test_psql_record_step_unique_violation_returns_the_existing_row() -> None:
+    class _Unique(Exception):
+        pgcode = "23505"
+
+    class _InsertCursor(_FakeCursor):
+        def execute(self, sql: str, params: object = None) -> None:
+            self.executed.append((sql, params))
+            if "INSERT INTO orion_project_step" in sql:
+                raise _Unique("duplicate key value violates unique constraint")
+
+    existing = (
+        "step_old", "proj_111111111111", "corr-9", 1, "deadbeef", None,
+        "2026-12-06T00:00:00+00:00", "/mnt/orion-fcc/projects/proj_111111111111",
+    )
+    made: list[int] = []
+
+    def runner():
+        made.append(1)
+        if len(made) == 1:
+            return _FakeConn(_InsertCursor(fetchone_rows=[(1,)]))
+        return _FakeConn(_FakeCursor(fetchone_rows=[existing]))
+
+    store = pr.PsqlStore(dsn="postgresql://unused", runner=runner)
+    step = store.record_step("proj_111111111111", "corr-9", 1, artifact="deadbeef")
+    assert step.step_id == "step_old" and step.artifact == "deadbeef"
+    assert len(made) == 2
+
+
+def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_row() -> None:
+    class _Unique(Exception):
+        sqlstate = "23505"
+
+    class _Conn:
+        def __init__(self) -> None:
+            self.executed: list[str] = []
+            self.existing = None
+            self.reads = 0
+
+        def transaction(self):
+            conn = self
+
+            class _Tx:
+                async def __aenter__(self_):
+                    return conn
+
+                async def __aexit__(self_, *a):
+                    return False
+
+            return _Tx()
+
+        async def fetchval(self, sql, *args):
+            return 1
+
+        async def fetchrow(self, sql, *args):
+            if "correlation_id" in sql:
+                self.reads += 1
+                return self.existing
+            return None
+
+        async def execute(self, sql, *args):
+            self.executed.append(sql)
+            if "INSERT INTO orion_project_step" in sql and self.existing is not None:
+                raise _Unique("duplicate key")
+            if "INSERT INTO orion_project_step" in sql:
+                self.existing = {
+                    "step_id": args[0], "project_id": args[1], "correlation_id": args[2],
+                    "produced": args[3], "artifact": args[4], "note": args[5],
+                    "closed_at": args[6], "workdir": args[7],
+                }
+
+    class _Pool:
+        def __init__(self, conn):
+            self.conn = conn
+
+        def acquire(self):
+            pool = self
+
+            class _Ctx:
+                async def __aenter__(self_):
+                    return pool.conn
+
+                async def __aexit__(self_, *a):
+                    return False
+
+            return _Ctx()
+
+    import asyncio
+
+    conn = _Conn()
+    store = pr.AsyncpgProjectStore(_Pool(conn))
+    step = asyncio.run(store.record_step(
+        "proj_111111111111", "corr-9", 1, artifact="abc1234",
+        workdir="/mnt/orion-fcc/projects/proj_111111111111"))
+    assert step.artifact == "abc1234"
+    assert any("INSERT INTO orion_project_step" in sql for sql in conn.executed)
+    again = asyncio.run(store.record_step(
+        "proj_111111111111", "corr-9", 0, note="no lasting trace"))
+    assert again.step_id == step.step_id and again.produced == 1
 
 
 def test_psql_store_closes_connection_on_query_error() -> None:

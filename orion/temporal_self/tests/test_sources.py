@@ -246,6 +246,14 @@ def test_project_step_is_produced_or_not_from_the_step_row():
     assert "commit:" not in " ".join(quiet.related_refs)
     noted = S.project_step({**row, "note": "left the folder one commit ahead"})
     assert noted.label == "left the folder one commit ahead" and noted.verdict == "produced"
+    named = S.project_step({
+        **row, "project_title": "Ridge map", "project_why": "the next ridge is unmapped",
+    })
+    assert named.label == "Ridge map (the next ridge is unmapped): commit bbb222ccc333"
+    assert named.label != "commit bbb222ccc333"
+    chronicle = (Path(__file__).resolve().parents[3]
+                 / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    assert "p.title AS project_title" in chronicle and "p.why AS project_why" in chronicle
     assert S.project_step({**row, "closed_at": None}) is None
     assert S.project_step({**row, "step_id": ""}) is None
     assert "project_step" in S.EXPERIENCE_ONLY_KINDS and "orion_project_step" in S.EXPERIENCE_ONLY_TABLES

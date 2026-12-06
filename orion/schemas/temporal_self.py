@@ -769,7 +769,8 @@ class ArcUseResultV1(_Forbid):
     What an arc use means, and what it does not: the stance named an arc it was shown (the citation gate checked the
     id), and the experiences behind that arc are credited. It is NOT evidence that the reply depended on each of
     those (up to 12) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
-    arc X sits in". Readers that need attention to one experience ignore arc uses (Prime hunger, output_used; #4120)."""
+    arc X sits in". Per-consumer refuse sets (#4120): headline rate and Prime hunger ignore arc uses; output_used
+    path (a) accepts arc and refuses seed only (live join still needs experience correlation_id; issue #4317)."""
 
     schema_version: Literal["temporal_self.arc_use.v1"] = "temporal_self.arc_use.v1"
     shown_id: str

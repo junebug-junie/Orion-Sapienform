@@ -74,10 +74,10 @@ SELECT
     a.expires_at,
     a.created_at,
     NULLIF(a.answer_detail->>'superseded_by_ask_id', '') AS superseded_by_ask_id,
-    -- SQL-computable stubs; Hub overlay may still refuse (sample/list mismatch).
+    -- SQL cannot see committed quality / freeze match. agreed|corrected → clear_ok NULL.
     CASE
-        WHEN a.status = 'answered' AND a.answer IN ('agreed', 'corrected') THEN true
         WHEN a.status = 'answered' AND a.answer = 'definition_rejected' THEN false
+        WHEN a.status = 'answered' AND a.answer IN ('agreed', 'corrected') THEN NULL
         WHEN a.status = 'open' THEN false
         ELSE false
     END AS clear_ok,

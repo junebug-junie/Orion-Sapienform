@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-hub
+-- ORION-MIGRATION-REQUIRED-BY: none view-only DROP+CREATE; deploy gate cannot detect views, so do not claim orion-hub
 -- Widen eval_label_review_clear: reviewed_indexes/n + clear_ok/clear_block_reason stubs.
 -- DROP+CREATE: CREATE OR REPLACE cannot insert columns mid-list.
 -- Apply:
@@ -39,9 +39,11 @@ SELECT
     a.expires_at,
     a.created_at,
     NULLIF(a.answer_detail->>'superseded_by_ask_id', '') AS superseded_by_ask_id,
+    -- SQL cannot see committed quality / freeze match. agreed|corrected → clear_ok NULL
+    -- (candidate only). Live clear / stale_list is decided in Hub overlay, not this view.
     CASE
-        WHEN a.status = 'answered' AND a.answer IN ('agreed', 'corrected') THEN true
         WHEN a.status = 'answered' AND a.answer = 'definition_rejected' THEN false
+        WHEN a.status = 'answered' AND a.answer IN ('agreed', 'corrected') THEN NULL
         WHEN a.status = 'open' THEN false
         ELSE false
     END AS clear_ok,

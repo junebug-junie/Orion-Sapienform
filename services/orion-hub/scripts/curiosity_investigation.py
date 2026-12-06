@@ -3986,28 +3986,28 @@ class CuriosityInvestigation:
         try:
             pool = self._pool_provider()
             async with pool.acquire() as conn:
-                open_freeze = await conn.fetchrow(
+                open_rows = await conn.fetch(
                     """
-                    SELECT s.sample_sha256, s.list_sha256, s.habit
+                    SELECT DISTINCT ON (s.habit)
+                        s.habit, s.sample_sha256, s.list_sha256
                     FROM orion_ask a
                     JOIN eval_label_review_state s ON s.ask_id = a.ask_id
                     WHERE a.source_kind = $1 AND a.status = 'open'
                       AND (a.expires_at IS NULL OR a.expires_at > now())
-                    ORDER BY a.created_at DESC
-                    LIMIT 1
+                    ORDER BY s.habit, a.created_at DESC
                     """,
                     EVAL_LABEL_REVIEW_KIND,
                 )
-                row = await conn.fetchrow(
+                answered_rows = await conn.fetch(
                     """
-                    SELECT a.answer_detail, s.list_sha256, s.sample_sha256, s.habit
+                    SELECT DISTINCT ON (s.habit)
+                        a.answer_detail, s.list_sha256, s.sample_sha256, s.habit
                     FROM orion_ask a
                     JOIN eval_label_review_state s ON s.ask_id = a.ask_id
                     WHERE a.source_kind = $1
                       AND a.status = 'answered'
                       AND a.answer = ANY($2::text[])
-                    ORDER BY a.answered_at DESC NULLS LAST
-                    LIMIT 1
+                    ORDER BY s.habit, a.answered_at DESC NULLS LAST
                     """,
                     EVAL_LABEL_REVIEW_KIND,
                     ["agreed", "corrected"],
@@ -4015,32 +4015,32 @@ class CuriosityInvestigation:
         except Exception as exc:  # noqa: BLE001 -- fail open to committed quality only
             logger.warning("voice_ask_overlay_unavailable error=%s", exc)
             return cleared_habit_names(quality)
-        if row is None:
-            return cleared_habit_names(quality)
-        detail = row["answer_detail"]
-        if isinstance(detail, str):
-            import json as _json
-            try:
-                detail = _json.loads(detail)
-            except Exception:
-                detail = None
-        overlay = overlay_from_answer_detail(detail)
-        if not overlay:
-            return cleared_habit_names(quality)
-        answered_list = str(overlay.get("list_sha256") or "")
-        answered_sample = str(row["sample_sha256"] or "")
-        habit = str(overlay.get("habit") or row["habit"] or "")
-        current_list = resolve_overlay_freeze(
-            quality=quality,
-            habit=habit,
-            answered_sample=answered_sample,
-            answered_list=answered_list,
-            open_sample=str(open_freeze["sample_sha256"]) if open_freeze else None,
-            open_list=str(open_freeze["list_sha256"]) if open_freeze else None,
-        )
-        if current_list is None:
-            return cleared_habit_names(quality)
-        merged = apply_spot_overlay(quality, overlay, current_list_sha256=current_list)
+        open_by_habit = {str(r["habit"]): r for r in (open_rows or [])}
+        merged = quality
+        for row in answered_rows or []:
+            detail = row["answer_detail"]
+            if isinstance(detail, str):
+                import json as _json
+                try:
+                    detail = _json.loads(detail)
+                except Exception:
+                    detail = None
+            overlay = overlay_from_answer_detail(detail)
+            if not overlay:
+                continue
+            habit = str(overlay.get("habit") or row["habit"] or "")
+            open_freeze = open_by_habit.get(habit)
+            current_list = resolve_overlay_freeze(
+                quality=merged if isinstance(merged, dict) else quality,
+                habit=habit,
+                answered_sample=str(row["sample_sha256"] or ""),
+                answered_list=str(overlay.get("list_sha256") or ""),
+                open_sample=str(open_freeze["sample_sha256"]) if open_freeze else None,
+                open_list=str(open_freeze["list_sha256"]) if open_freeze else None,
+            )
+            if current_list is None:
+                continue
+            merged = apply_spot_overlay(merged, overlay, current_list_sha256=current_list)
         return cleared_habit_names(merged)
 
     async def _self_inquire(

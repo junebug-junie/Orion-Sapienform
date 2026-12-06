@@ -77,6 +77,8 @@ def test_habit_definition_is_plain_words() -> None:
 
 
 def _quality(sample: str, *, spot_list: str | None = None, status: str = "pending") -> dict:
+    from orion.personality.voice_habits import HABITS_BY_NAME, definition_sha
+
     return {
         "habits": {
             "contrast_not": {
@@ -89,13 +91,13 @@ def _quality(sample: str, *, spot_list: str | None = None, status: str = "pendin
                         "transcript_sha256": "c" * 64,
                     },
                 },
-                "detector_fingerprint": "fp",
-                "definition_sha256": "d" * 64,
+                "detector_fingerprint": HABITS_BY_NAME["contrast_not"].fingerprint,
+                "definition_sha256": definition_sha(["contrast_not"]),
                 "labeled_habits": ["contrast_not"],
-                "tp": 10,
+                "tp": 40,
                 "fp": 0,
                 "fn": 0,
-                "tn": 10,
+                "tn": 40,
                 "precision": 1.0,
                 "recall": 1.0,
             }
@@ -135,12 +137,53 @@ def test_resolve_overlay_freeze_open_l2_blocks_l1() -> None:
     )
 
 
-def test_merge_clears_when_freeze_matches() -> None:
+def test_resolve_overlay_freeze_fail_closed_without_sample_or_quality() -> None:
+    list_sha = "1" * 64
+    assert (
+        elr.resolve_overlay_freeze(
+            quality={},
+            habit="contrast_not",
+            answered_sample="a" * 64,
+            answered_list=list_sha,
+            open_sample=None,
+            open_list=None,
+        )
+        is None
+    )
+    bare = {"habits": {"contrast_not": {"labels": {"spot_check_status": "pending"}}}}
+    assert (
+        elr.resolve_overlay_freeze(
+            quality=bare,
+            habit="contrast_not",
+            answered_sample="a" * 64,
+            answered_list=list_sha,
+            open_sample=None,
+            open_list=None,
+        )
+        is None
+    )
+
+
+def test_resolve_overlay_freeze_rejects_definition_rejected_commit() -> None:
+    sample, list_sha = "a" * 64, "1" * 64
+    q = _quality(sample, status="definition_rejected", spot_list=list_sha)
+    assert (
+        elr.resolve_overlay_freeze(
+            quality=q,
+            habit="contrast_not",
+            answered_sample=sample,
+            answered_list=list_sha,
+            open_sample=None,
+            open_list=None,
+        )
+        is None
+    )
+
+
+def test_merge_clears_habit_through_freeze_when_gates_pass() -> None:
     from orion.personality.voice_habits import cleared_habit_names
 
     sample, list_sha = "a" * 64, "1" * 64
-    # habit_clears also needs fingerprint/definition match — stub enough for overlay status only.
-    # Use apply path: merge writes agreed; cleared_habit_names still needs full gates.
     detail = elr.build_answer_detail(
         producer="voice_mirror",
         sample_sha256=sample,
@@ -153,8 +196,9 @@ def test_merge_clears_when_freeze_matches() -> None:
         ask_id="ask-1",
         items_fetched_at=None,
     )
+    q = _quality(sample)
     freeze = elr.resolve_overlay_freeze(
-        quality=_quality(sample),
+        quality=q,
         habit="contrast_not",
         answered_sample=sample,
         answered_list=list_sha,
@@ -162,9 +206,111 @@ def test_merge_clears_when_freeze_matches() -> None:
         open_list=None,
     )
     assert freeze == list_sha
-    merged = elr.merge_quality_with_ask(_quality(sample), detail, current_list_sha256=freeze)
-    labels = merged["habits"]["contrast_not"]["labels"]
-    assert labels["spot_check_status"] == "agreed"
-    assert labels["spot_list_sha256"] == list_sha
-    # Without matching detector gates, cleared_habit_names stays empty — status alone is not enough.
-    assert "contrast_not" not in cleared_habit_names(merged)
+    merged = elr.merge_quality_with_ask(q, detail, current_list_sha256=freeze)
+    assert merged["habits"]["contrast_not"]["labels"]["spot_check_status"] == "agreed"
+    assert "contrast_not" in cleared_habit_names(merged)
+
+
+def test_overlay_path_with_answered_ask_and_expired_open_ignored(monkeypatch) -> None:
+    """Live shape: answered ask + no open freeze → cleared via real overlay helpers."""
+    import asyncio
+
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    sample, list_sha = "a" * 64, "1" * 64
+    q = _quality(sample)
+    detail = elr.build_answer_detail(
+        producer="voice_mirror",
+        sample_sha256=sample,
+        habit="contrast_not",
+        list_sha256=list_sha,
+        verdict="agreed",
+        reviewed_indexes=list(range(1, 11)),
+        disagreed=[],
+        reason="",
+        ask_id="ask-1",
+        items_fetched_at=None,
+    )
+
+    class _Conn:
+        async def fetch(self, sql, *args):
+            if "status = 'open'" in sql or "a.status = 'open'" in sql:
+                return []  # expired / none open
+            return [
+                {
+                    "answer_detail": detail,
+                    "list_sha256": list_sha,
+                    "sample_sha256": sample,
+                    "habit": "contrast_not",
+                }
+            ]
+
+    class _Pool:
+        def acquire(self):
+            class _Ctx:
+                async def __aenter__(self_inner):
+                    return _Conn()
+
+                async def __aexit__(self_inner, *a):
+                    return False
+
+            return _Ctx()
+
+    loop = CuriosityInvestigation.__new__(CuriosityInvestigation)
+    loop._pool_provider = lambda: _Pool()
+    monkeypatch.setattr(
+        "orion.personality.voice_habits.load_quality",
+        lambda: q,
+    )
+    shown = asyncio.run(loop._cleared_habits_with_ask_overlay())
+    assert "contrast_not" in shown
+
+
+def test_overlay_path_missing_quality_fails_closed(monkeypatch) -> None:
+    import asyncio
+
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    sample, list_sha = "a" * 64, "1" * 64
+    detail = elr.build_answer_detail(
+        producer="voice_mirror",
+        sample_sha256=sample,
+        habit="contrast_not",
+        list_sha256=list_sha,
+        verdict="agreed",
+        reviewed_indexes=list(range(1, 11)),
+        disagreed=[],
+        reason="",
+        ask_id="ask-1",
+        items_fetched_at=None,
+    )
+
+    class _Conn:
+        async def fetch(self, sql, *args):
+            if "status = 'open'" in sql or "a.status = 'open'" in sql:
+                return []
+            return [
+                {
+                    "answer_detail": detail,
+                    "list_sha256": list_sha,
+                    "sample_sha256": sample,
+                    "habit": "contrast_not",
+                }
+            ]
+
+    class _Pool:
+        def acquire(self):
+            class _Ctx:
+                async def __aenter__(self_inner):
+                    return _Conn()
+
+                async def __aexit__(self_inner, *a):
+                    return False
+
+            return _Ctx()
+
+    loop = CuriosityInvestigation.__new__(CuriosityInvestigation)
+    loop._pool_provider = lambda: _Pool()
+    monkeypatch.setattr("orion.personality.voice_habits.load_quality", lambda: {})
+    shown = asyncio.run(loop._cleared_habits_with_ask_overlay())
+    assert shown == ()

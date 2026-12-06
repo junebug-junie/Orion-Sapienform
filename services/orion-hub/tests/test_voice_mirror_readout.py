@@ -31,10 +31,12 @@ class _Conn:
         self.calls.append((sql, args))
         if self.fail:
             raise self.fail
+        # Ask-overlay queries join eval_label_review_state; default: no asks.
+        if "eval_label_review_state" in sql:
+            return []
         return self.rows
 
     async def fetchrow(self, sql, *args):
-        # Ask-overlay queries (eval_label_review); default: no open/answered ask.
         self.calls.append((sql, args))
         if self.fail:
             raise self.fail

@@ -203,28 +203,50 @@ def resolve_overlay_freeze(
 ) -> Optional[str]:
     """Return the list sha to pass as current freeze, or None if the overlay must not clear.
 
-    Open ask defines the freeze when present. With no open ask, the answered sample must
-    match the committed quality sample (when set); freeze is committed spot_list_sha256
-    when set, else the answered list (first clear while that field is still null).
+    Fail closed when the committed quality record lacks a sample anchor or the habit is not
+    ``pending``. Open ask (same habit's freeze) must match answered sample+list. With no open
+    ask: answered sample must equal committed sample; freeze is committed ``spot_list_sha256``
+    when set (must equal answered list), else answered list for a first clear of ``pending``.
     """
     if not answered_list or len(answered_list) != 64:
+        return None
+    if not answered_sample or len(answered_sample) != 64:
+        return None
+    habits = (quality or {}).get("habits") if isinstance(quality, Mapping) else None
+    if not isinstance(habits, Mapping):
+        return None
+    rec = habits.get(habit)
+    if not isinstance(rec, Mapping):
+        return None
+    sample = rec.get("sample") if isinstance(rec.get("sample"), Mapping) else {}
+    committed_sample = str((sample or {}).get("sample_sha256") or "")
+    if not committed_sample or len(committed_sample) != 64:
+        return None
+    if answered_sample != committed_sample:
+        return None
+    labels = rec.get("labels") if isinstance(rec.get("labels"), Mapping) else {}
+    status = (labels or {}).get("spot_check_status")
+    committed_list = str((labels or {}).get("spot_list_sha256") or "")
+    if status == "definition_rejected":
+        return None
+    if status in SPOT_CHECK_CLEARS:
+        # Already committed-clear: only re-apply the same list (no silent upgrade).
+        if not committed_list or len(committed_list) != 64 or committed_list != answered_list:
+            return None
+        if open_list is not None and (
+            not open_sample or open_sample != answered_sample or open_list != answered_list
+        ):
+            return None
+        return answered_list
+    if status != "pending":
         return None
     if open_list is not None:
         if not open_sample or open_sample != answered_sample or open_list != answered_list:
             return None
         return answered_list
-    rec = ((quality or {}).get("habits") or {}).get(habit) or {}
-    committed_sample = ""
-    committed_list = ""
-    if isinstance(rec, Mapping):
-        sample = rec.get("sample") if isinstance(rec.get("sample"), Mapping) else {}
-        committed_sample = str((sample or {}).get("sample_sha256") or "")
-        labels = rec.get("labels") if isinstance(rec.get("labels"), Mapping) else {}
-        committed_list = str((labels or {}).get("spot_list_sha256") or "")
-    if committed_sample and answered_sample != committed_sample:
-        return None
     if committed_list and len(committed_list) == 64:
-        return committed_list
+        return answered_list if committed_list == answered_list else None
+    # First clear: pending with null spot_list — freeze is the answered list after sample match.
     return answered_list
 
 

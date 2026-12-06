@@ -850,7 +850,12 @@ async def eval_label_items(request: Request, ask_id: str) -> dict[str, Any]:
                     state["window_start"],
                     state["window_end"],
                 )
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 -- sighting join optional
+                logger.warning(
+                    "eval_label_review_sighting_fallback ask_id=%s error=%s",
+                    ask_id,
+                    exc,
+                )
                 texts = await conn.fetch(
                     elr.SQL_ITEM_TEXT,
                     corr_ids,

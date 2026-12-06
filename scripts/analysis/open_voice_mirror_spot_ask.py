@@ -78,6 +78,12 @@ def main() -> int:
     ap.add_argument("--sample-hash", help="voice-mirror sample sha256 (default: pending from quality)")
     ap.add_argument("--habit", default="", help="habit name (default: pending from quality)")
     ap.add_argument("--dsn", default="", help="Postgres DSN override")
+    ap.add_argument(
+        "--reopen",
+        action="store_true",
+        help="delete expired/dismissed ask with the same deterministic id and insert fresh "
+        "(same source_ref+list_sha → same ten spot items; no new list)",
+    )
     args = ap.parse_args()
 
     if args.sample_hash and args.habit:
@@ -143,8 +149,15 @@ def main() -> int:
             if existing and existing[1] == "open":
                 print(f"already open ask_id={ask_id} source_ref={ref}")
                 return 0
-            if existing:
-                raise SystemExit(f"ask_id {ask_id} exists with status={existing[1]}; pick a new list or clear it")
+            if existing and existing[1] in ("expired", "dismissed") and args.reopen:
+                # CASCADE drops eval_label_review_state + items; same uuid5 id, same ten replies.
+                conn.execute("DELETE FROM orion_ask WHERE ask_id = %s", (ask_id,))
+                print(f"reopen: deleted prior status={existing[1]} ask_id={ask_id}")
+            elif existing:
+                raise SystemExit(
+                    f"ask_id {ask_id} exists with status={existing[1]}; "
+                    "pass --reopen for expired/dismissed, or pick a new list"
+                )
 
             evidence = _json.dumps([f"spot_list_sha256:{list_sha}", f"habit:{habit}"])
             conn.execute(

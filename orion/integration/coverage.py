@@ -8,7 +8,21 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
 
 from __future__ import annotations
 
+from datetime import date
+
 from orion.schemas.temporal_self import ARC_CITE_MARK, SEED_CITE_MARK, sql_model_cite
+
+# Headline integration rate excludes code-expanded |arc:| cites (issue #4186, PR #4456). Days before this use the
+# old headline (arc counted in the rate); dig/report footnote this from the roundup day forward.
+INTEGRATION_HEADLINE_MODEL_ONLY_SINCE = date(2026, 12, 7)
+
+
+def integration_rate_footnote(*, as_of: date) -> str | None:
+    """One-line reminder when ``as_of`` is on or after the definition change (None when still the old headline)."""
+    if as_of < INTEGRATION_HEADLINE_MODEL_ONLY_SINCE:
+        return None
+    return (f"headline rate is model-named cites only since {INTEGRATION_HEADLINE_MODEL_ONLY_SINCE} (PR #4456); "
+            "via-arc / via-seed lines carry code-expanded cites")
 
 # Code-expanded cites (seed #4090, arc #4097) are not a reader's model-named use (#4186): the metric, the
 # cites-made count and the reads split leave them out and show them on their own via lines. Prime hunger uses

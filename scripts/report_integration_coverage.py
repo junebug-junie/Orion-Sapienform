@@ -38,14 +38,15 @@ if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 from orion.integration.coverage import (  # noqa: E402
-    NOW_READS_SQL,
     ARC_READS_SQL,
+    NOW_READS_SQL,
     RATE_CITES_MADE_SQL,
     RATE_KINDS_SQL,
     RATE_USES_SQL,
     STANCE_DECISIONS_BY_TURN_SQL,
     VIA_ARC_SQL,
     VIA_SEED_SQL,
+    integration_rate_footnote,
 )
 from orion.integration.organs import load_organs  # noqa: E402
 from orion.temporal_self.now import OrganRegistry, stance_reader_organ, use_rate  # noqa: E402
@@ -134,6 +135,10 @@ def render(rep: Mapping[str, Any]) -> str:
     lines.append(f"experience use rate: {rep['used_by_other']} / {rep['experiences']} = "
                  f"{'n/a' if rate is None else f'{rate:.2%}'}; closed organs: {rep['closed_count']} of "
                  f"{rep['registered_organs']} ({', '.join(rep['closed_organs']) or 'none'})")
+    as_of = datetime.fromisoformat(rep["window_end"].replace("Z", "+00:00")).date()
+    foot = integration_rate_footnote(as_of=as_of)
+    if foot:
+        lines.append(foot)
     for organ, vals in sorted((rep.get("via_seed") or {}).items()):
         uses, runs, exps = (tuple(vals) + (0, 0, 0))[:3]
         lines.append(f"via seed (code-written, not in the rate or the cites column): {organ} {uses} cites of "

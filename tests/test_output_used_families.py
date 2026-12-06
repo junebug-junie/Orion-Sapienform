@@ -19,6 +19,25 @@ from orion.schemas.grammar import ActSignal
 REPO = Path(__file__).resolve().parents[1]
 # hub.retro_watch passed the lag gate but waits on #4317 (its look experience carries no correlation_id).
 DAY_ONE = {"thought.painting", "dream.cycle"}
+_SOURCES = REPO / "orion" / "temporal_self" / "sources.py"
+_KIND_CORRELATION_ID: dict[str, bool] | None = None
+
+
+def _kind_adapter_sets_correlation_id(kind: str) -> bool:
+    """True when the chronicle adapter's _event call passes correlation_id (path (a) can join live)."""
+    global _KIND_CORRELATION_ID
+    if _KIND_CORRELATION_ID is None:
+        tree = ast.parse(_SOURCES.read_text(encoding="utf-8"))
+        out: dict[str, bool] = {}
+        for node in tree.body:
+            if not isinstance(node, ast.FunctionDef):
+                continue
+            out[node.name] = any(
+                isinstance(sub, ast.keyword) and sub.arg == "correlation_id"
+                for sub in ast.walk(node)
+            )
+        _KIND_CORRELATION_ID = out
+    return bool(_KIND_CORRELATION_ID.get(kind))
 
 
 # --- config -------------------------------------------------------------------------------------
@@ -231,6 +250,24 @@ def _experience_kinds_read_from_act_closes() -> dict[str, bool]:
                 and isinstance(node.args[0], ast.Constant) and isinstance(node.args[1], ast.Constant):
             out[node.args[0].value] = "from grammar_acts" in str(node.args[1].value).lower()
     return out
+
+
+def test_listed_actor_with_correlation_id_kinds_waits_on_4490_before_new_yaml_entries():
+    """Orion PR #4456 r3 Q1: a chat/metacog actor listed in this file would grade arc cites on path (a) immediately
+    (its kinds already carry correlation_id), before issue #4490 names arc-spread in USED_NOTE. Day-one actors only
+    use kinds whose adapters omit correlation_id (#4317), so arc path (a) stays UNVERIFIED live anyway."""
+    from orion.grammar.output_used import act_output_kinds
+    from orion.integration.organs import load_organs
+
+    reg = load_organs()
+    kinds = act_output_kinds(reg.raw, reg.organ_of)
+    by_actor: dict[str, list[str]] = {}
+    for actor, kind in zip(kinds.kind_actors, kinds.kinds):
+        by_actor.setdefault(actor, []).append(kind)
+    for actor in fam.load_output_used_actors():
+        arc_ready = [k for k in by_actor.get(actor, []) if _kind_adapter_sets_correlation_id(k)]
+        assert not arc_ready, (f"{actor} output_used join kinds {arc_ready} already stamp correlation_id; "
+                                "wait for issue #4490 before adding this actor to output_used_families.yaml")
 
 
 def test_every_listed_actor_has_an_experience_that_exists_before_its_act_closes():

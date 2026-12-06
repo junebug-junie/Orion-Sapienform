@@ -104,7 +104,7 @@ ORION_ALLOW_SHARED_CHECKOUT_WRITE=1 scripts/safe_docker_build.sh orion-sql-write
 
 - Severity: medium
 - Concern: headline experience use rate will drop on the day this deploys (arc share leaves the rate). That is a definition change, not a regression.
-- Mitigation: via-arc line stays; report should print before/after on deploy day. Also closed issue #4094 (weight (a) does not widen) and issue #4091 (dream.carry verified live) outside this PR.
+- Mitigation: via-arc line stays; pre-deploy headline baselines are in `docs/superpowers/evidence/2026-12-06-pr4456-integration-rate-baseline.json` (14 d, queried 2026-12-06). Dig/report footnote the definition change from `INTEGRATION_HEADLINE_MODEL_ONLY_SINCE` (2026-12-07, deploy UNVERIFIED). Also closed issue #4094 (weight (a) does not widen) and issue #4091 (dream.carry verified live) outside this PR.
 
 ## Issues opened / closed
 

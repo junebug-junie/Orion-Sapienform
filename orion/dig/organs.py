@@ -34,7 +34,13 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from orion.integration.coverage import NOW_READS_SQL, RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
+from orion.integration.coverage import (
+    NOW_READS_SQL,
+    RATE_CITES_MADE_SQL,
+    RATE_KINDS_SQL,
+    RATE_USES_SQL,
+    integration_rate_footnote,
+)
 from orion.schemas.temporal_self import split_citing_ref
 from orion.temporal_self.now import OrganRegistry, now_label, use_rate
 
@@ -407,6 +413,9 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
     L.append(f"experience use rate: {rate.used_by_other} / {rate.experiences} = {rate_txt} (cited by another organ "
              f"within 24 h); closed organs: {len(rate.closed_organs)} of {rate.registered_organs}"
              + (f" ({', '.join(rate.closed_organs)})" if rate.closed_organs else ""))
+    note = integration_rate_footnote(as_of=day)
+    if note:
+        L.append(f"  {note}")
     if rate.unregistered_kinds:
         L.append(f"unregistered kinds (no organ claims them): {_counts(rate.unregistered_kinds.items())}")
     if unclaimed:

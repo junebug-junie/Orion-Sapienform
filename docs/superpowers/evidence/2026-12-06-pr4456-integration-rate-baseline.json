@@ -1,0 +1,49 @@
+{
+  "schema": "pr4456.integration_rate_baseline.v1",
+  "queried_at": "2026-12-06",
+  "dsn_host": "athena conjourney (127.0.0.1:55432)",
+  "window_days": 14,
+  "definition_change": {
+    "issue": 4186,
+    "pr": 4456,
+    "headline_model_only_since": "2026-12-07",
+    "deploy_live": "UNVERIFIED",
+    "note": "Headline experience use rate excludes |arc:| cites; via-arc line keeps them. Constant INTEGRATION_HEADLINE_MODEL_ONLY_SINCE in orion/integration/coverage.py."
+  },
+  "experiences_in_window": 37528,
+  "used_by_other_distinct_experiences": {
+    "old_headline_excludes_seed_only": 548,
+    "new_headline_excludes_seed_and_arc": 513,
+    "delta_from_arc": 35
+  },
+  "headline_rate": {
+    "old": 0.0146,
+    "new": 0.0137
+  },
+  "experience_use_cites_in_window": {
+    "total": 695,
+    "arc_marker": 110,
+    "seed_marker": 9,
+    "distinct_experiences_with_arc_use": 53
+  },
+  "arc_uses_by_citing_organ_14d": {
+    "chat": {"uses": 55, "model_named_uses": 0},
+    "metacognition": {"uses": 36, "model_named_uses": 0},
+    "memory": {"uses": 18, "model_named_uses": 1},
+    "curiosity": {"uses": 1, "model_named_uses": 0}
+  },
+  "correlation_id_on_experiences_14d": {
+    "chat_turn": {"n": 407, "with_correlation_id": 407},
+    "metacog_observation": {"n": 2496, "with_correlation_id": 2496},
+    "visual_run": {"n": 167, "with_correlation_id": 0},
+    "retro_look": {"n": 61, "with_correlation_id": 0},
+    "dream_cycle": {"n": 23, "with_correlation_id": 0},
+    "dream_day": {"n": 13, "with_correlation_id": 0},
+    "dream_hypothesis": {"n": 1, "with_correlation_id": 0},
+    "memory_episode": {"n": 313, "with_correlation_id": 0}
+  },
+  "output_used_arc_path_morning_after": {
+    "acts_matching_naive_arc_join_14d": 0,
+    "painting_closed_output_used_notes": "7x path (b) thought_decision.day_citations only"
+  }
+}

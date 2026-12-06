@@ -1,19 +1,73 @@
 {
-  "generated_at": "2026-12-06T06:26:34.894075+00:00",
-  "since": "2026-11-06T06:00:00+00:00",
+  "generated_at": "2026-12-06T07:04:47.269413+00:00",
+  "since": "2026-11-06T07:00:00+00:00",
   "source_rows": {
-    "orion_biometrics_summary": 82532,
-    "bus_traffic_rollup_5m": 6605,
-    "attention_salience_trace": 12968,
-    "grammar_acts": 7286,
-    "cockpit_turn_sighting": 7008,
+    "orion_biometrics_summary": 82489,
+    "bus_traffic_rollup_5m": 6612,
+    "attention_salience_trace": 12963,
+    "grammar_acts": 7291,
+    "cockpit_turn_sighting": 7011,
     "curiosity_run_outcomes": 378,
-    "chat_message(user)": 209,
-    "vision_events": 39556,
-    "hub_attention_minute": 2459,
-    "home_cooling_sample": 511450
+    "chat_message(user)": 207,
+    "vision_events": 39430,
+    "hub_attention_minute": 2460,
+    "home_cooling_sample": 511192
   },
   "seed": 3290,
+  "git_rev": "ef30febd78f319b75d855eb08fe78b4d41f3bf24",
+  "command": "scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r2 --seed 3290",
+  "channel_rule": "count channels active (nonzero) in >= 90% of buckets; levels present in >= 90%; near-exact copies (|r| >= 0.95) merged",
+  "copy_threshold": 0.95,
+  "merged_copies": {
+    "before": 69,
+    "after": 55,
+    "groups": [
+      [
+        "bus:orion:biometrics:induction",
+        "bus:orion:biometrics:sample",
+        "bus:orion:biometrics:summary",
+        "bus:orion:telemetry:biometrics"
+      ],
+      [
+        "bus:orion:closet:env:sample",
+        "bus:orion:office:env:sample"
+      ],
+      [
+        "bus:orion:debug:turn:dossier",
+        "bus:orion:memory:identity:snapshot"
+      ],
+      [
+        "bus:orion:embedding:generate",
+        "bus:orion:exec:request:LLMGatewayService",
+        "bus:orion:vector:semantic:upsert"
+      ],
+      [
+        "bus:orion:energy:importer:status",
+        "bus:orion:energy:stakes:snapshot"
+      ],
+      [
+        "bus:orion:exec:request:VisionHostService",
+        "bus:orion:vision:artifacts",
+        "bus:orion:vision:reply:*"
+      ],
+      [
+        "bus:orion:gpu_pool:event",
+        "bus:orion:llm:call:usage"
+      ],
+      [
+        "bus:orion:gpu_pool:lease:request",
+        "bus:orion:gpu_pool:reply:*"
+      ],
+      [
+        "bus:orion:gpu_pool:state:reply:*",
+        "bus:orion:gpu_pool:state:request"
+      ],
+      [
+        "bus:orion:vision:inventory:sql-write",
+        "bus:orion:vision:windows"
+      ]
+    ]
+  },
   "whole_body": {
     "channels": [
       "body:cabinet_ambient_audio_activity",
@@ -67,7 +121,6 @@
       "bus:orion:substrate:claude_limit",
       "bus:orion:system:health",
       "bus:orion:system_one:appraisal",
-      "bus:orion:vision:crops:sql-write",
       "bus:orion:vision:frames",
       "bus:orion:vision:guard:signal",
       "bus:orion:vision:inventory:sql-write(+1 copies)",
@@ -77,15 +130,65 @@
     "first_block_start": "2026-11-16T04:00:00+00:00",
     "null_draws": 20,
     "bucket_minutes": 5,
+    "merged_copies": {
+      "before": 69,
+      "after": 55,
+      "groups": [
+        [
+          "bus:orion:biometrics:induction",
+          "bus:orion:biometrics:sample",
+          "bus:orion:biometrics:summary",
+          "bus:orion:telemetry:biometrics"
+        ],
+        [
+          "bus:orion:closet:env:sample",
+          "bus:orion:office:env:sample"
+        ],
+        [
+          "bus:orion:debug:turn:dossier",
+          "bus:orion:memory:identity:snapshot"
+        ],
+        [
+          "bus:orion:embedding:generate",
+          "bus:orion:exec:request:LLMGatewayService",
+          "bus:orion:vector:semantic:upsert"
+        ],
+        [
+          "bus:orion:energy:importer:status",
+          "bus:orion:energy:stakes:snapshot"
+        ],
+        [
+          "bus:orion:exec:request:VisionHostService",
+          "bus:orion:vision:artifacts",
+          "bus:orion:vision:reply:*"
+        ],
+        [
+          "bus:orion:gpu_pool:event",
+          "bus:orion:llm:call:usage"
+        ],
+        [
+          "bus:orion:gpu_pool:lease:request",
+          "bus:orion:gpu_pool:reply:*"
+        ],
+        [
+          "bus:orion:gpu_pool:state:reply:*",
+          "bus:orion:gpu_pool:state:request"
+        ],
+        [
+          "bus:orion:vision:inventory:sql-write",
+          "bus:orion:vision:windows"
+        ]
+      ]
+    },
     "channels_by_group": {
       "body": 18,
-      "mind": 37,
+      "mind": 36,
       "world": 1
     },
     "modes": [
       {
         "rank": 1,
-        "share": 0.1409,
+        "share": 0.1434,
         "top_channels": [
           "bus:orion:spark:signal(+0.33)",
           "bus:orion:system:health(+0.33)",
@@ -95,7 +198,7 @@
       },
       {
         "rank": 2,
-        "share": 0.0906,
+        "share": 0.0922,
         "top_channels": [
           "bus:orion:gpu_pool:event(+1 copies)(+0.38)",
           "bus:orion:embedding:generate(+2 copies)(+0.37)",
@@ -105,17 +208,17 @@
       },
       {
         "rank": 3,
-        "share": 0.0598,
+        "share": 0.0602,
         "top_channels": [
-          "body:gpu_mem(+0.40)",
+          "body:gpu_mem(+0.41)",
           "bus:orion:substrate:brain_frame(-0.38)",
-          "body:swap(+0.37)",
+          "body:swap(+0.38)",
           "bus:orion:system_one:appraisal(-0.35)"
         ]
       },
       {
         "rank": 4,
-        "share": 0.0523,
+        "share": 0.053,
         "top_channels": [
           "bus:orion:exec:request:VisionHostService(+2 copies)(+0.49)",
           "bus:orion:vision:inventory:sql-write(+1 copies)(+0.45)",
@@ -125,7 +228,7 @@
       },
       {
         "rank": 5,
-        "share": 0.0409,
+        "share": 0.0416,
         "top_channels": [
           "body:cpu(+0.50)",
           "body:thermal(+0.48)",
@@ -135,506 +238,540 @@
       },
       {
         "rank": 6,
-        "share": 0.0364,
+        "share": 0.0371,
         "top_channels": [
           "bus:orion:gpu_pool:actuate:result(+0.63)",
           "bus:orion:gpu_pool:actuate:request(+0.60)",
           "bus:orion:llm:worker:announce(-0.35)",
-          "bus:orion:gpu_pool:state(-0.12)"
+          "bus:orion:gpu_pool:state(-0.13)"
         ]
       },
       {
         "rank": 7,
-        "share": 0.0318,
+        "share": 0.032,
         "top_channels": [
-          "bus:orion:prediction:surprise(+0.68)",
-          "bus:orion:prediction:forecast(+0.64)",
-          "bus:orion:vision:crops:sql-write(-0.18)",
-          "body:disk(+0.15)"
+          "bus:orion:prediction:surprise(+0.69)",
+          "bus:orion:prediction:forecast(+0.67)",
+          "body:disk(+0.11)",
+          "bus:orion:system_one:appraisal(+0.07)"
         ]
       },
       {
         "rank": 8,
-        "share": 0.0255,
+        "share": 0.0248,
         "top_channels": [
-          "bus:orion:vision:crops:sql-write(+0.48)",
-          "body:disk(-0.39)",
-          "bus:orion:gpu_pool:state(+0.28)",
-          "bus:orion:physiology:want:decision(+0.28)"
+          "bus:orion:gpu_pool:state(+0.45)",
+          "bus:orion:biometrics:induction(+3 copies)(+0.37)",
+          "body:mem(+0.30)",
+          "body:disk(-0.29)"
         ]
       }
     ],
+    "rank1_channel_cadence": {
+      "bus:orion:spark:signal": {
+        "active_buckets": 2843,
+        "median_gap_minutes": 5,
+        "autocorr_peak_lag_minutes": 5
+      },
+      "bus:orion:system:health": {
+        "active_buckets": 2843,
+        "median_gap_minutes": 5,
+        "autocorr_peak_lag_minutes": 5
+      },
+      "bus:orion:metacognition:tick": {
+        "active_buckets": 2826,
+        "median_gap_minutes": 5,
+        "autocorr_peak_lag_minutes": 5
+      },
+      "bus:orion:equilibrium:snapshot": {
+        "active_buckets": 2785,
+        "median_gap_minutes": 5,
+        "autocorr_peak_lag_minutes": 5
+      }
+    },
     "by_block_length": {
       "1d": {
         "pairs": 19,
         "median_similarity_by_rank": [
-          0.646,
-          0.571,
-          0.48,
-          0.493,
+          0.693,
+          0.599,
           0.49,
+          0.525,
           0.493,
-          0.428,
-          0.471
+          0.422,
+          0.471,
+          0.408
         ],
         "min_similarity_by_rank": [
-          0.097,
-          0.35,
-          0.021,
-          0.027,
-          0.098,
-          0.058,
-          0.097,
-          0.037
+          0.018,
+          0.384,
+          0.138,
+          0.004,
+          0.012,
+          0.011,
+          0.045,
+          0.113
         ],
         "pair_similarity_by_rank": [
           [
-            0.27,
-            0.395,
-            0.461,
-            0.52,
-            0.551,
+            0.299,
+            0.384,
+            0.449,
+            0.545,
+            0.525,
+            0.571,
+            0.045,
+            0.992
+          ],
+          [
+            0.494,
+            0.629,
+            0.49,
+            0.32,
+            0.499,
+            0.289,
+            0.528,
+            0.99
+          ],
+          [
+            0.018,
+            0.593,
+            0.509,
+            0.522,
+            0.516,
             0.554,
-            0.097,
-            0.992
+            0.282,
+            0.998
           ],
           [
-            0.498,
-            0.623,
-            0.523,
-            0.363,
-            0.527,
-            0.288,
-            0.428,
-            0.992
-          ],
-          [
-            0.097,
-            0.604,
-            0.508,
-            0.48,
-            0.398,
-            0.493,
-            0.263,
-            0.999
-          ],
-          [
-            0.435,
-            0.716,
-            0.13,
-            0.562,
-            0.6,
-            0.507,
+            0.43,
+            0.699,
+            0.21,
+            0.606,
+            0.561,
+            0.548,
             1.0,
-            0.345
+            0.295
           ],
           [
             0.871,
-            0.402,
-            0.48,
-            0.169,
-            0.343,
-            0.565,
-            0.551,
-            1.0
-          ],
-          [
-            0.721,
-            0.571,
-            0.22,
-            0.568,
-            0.605,
-            0.34,
             0.435,
-            1.0
-          ],
-          [
-            0.736,
-            0.417,
-            0.694,
-            0.468,
-            0.537,
-            0.058,
-            0.591,
-            1.0
-          ],
-          [
-            0.633,
-            0.466,
-            0.668,
-            0.586,
-            0.326,
-            0.443,
-            0.169,
-            0.11
-          ],
-          [
-            0.713,
-            0.35,
-            0.458,
-            0.493,
-            0.412,
-            0.348,
-            0.334,
-            0.116
-          ],
-          [
-            0.37,
-            0.544,
-            0.177,
-            0.32,
-            0.098,
-            0.398,
-            0.483,
-            0.396
-          ],
-          [
-            0.614,
-            0.595,
-            0.426,
-            0.489,
-            0.622,
-            0.465,
-            0.631,
-            0.037
-          ],
-          [
-            0.646,
+            0.475,
             0.464,
-            0.717,
-            0.503,
-            0.655,
-            0.374,
-            0.201,
-            0.553
+            0.012,
+            0.467,
+            0.537,
+            1.0
           ],
           [
-            0.533,
-            0.521,
-            0.645,
-            0.031,
+            0.828,
+            0.539,
+            0.587,
+            0.328,
+            0.474,
+            0.08,
             0.49,
-            0.692,
-            0.567,
-            0.471
+            1.0
           ],
           [
-            0.676,
-            0.52,
-            0.425,
-            0.596,
-            0.277,
-            0.708,
-            0.449,
-            0.388
-          ],
-          [
-            0.863,
-            0.591,
+            0.855,
+            0.614,
+            0.339,
+            0.442,
+            0.534,
+            0.015,
             0.579,
-            0.324,
-            0.532,
-            0.575,
-            0.412,
-            0.168
+            1.0
           ],
           [
-            0.87,
-            0.716,
-            0.021,
-            0.507,
+            0.683,
+            0.464,
+            0.653,
+            0.549,
+            0.539,
+            0.403,
+            0.19,
+            0.115
+          ],
+          [
+            0.727,
+            0.518,
+            0.27,
+            0.527,
+            0.493,
+            0.326,
             0.419,
-            0.508,
-            0.287,
-            0.269
+            0.132
           ],
           [
-            0.861,
-            0.626,
-            0.551,
-            0.695,
-            0.384,
-            0.507,
-            0.556,
-            0.598
+            0.399,
+            0.578,
+            0.307,
+            0.082,
+            0.381,
+            0.414,
+            0.471,
+            0.408
           ],
           [
-            0.826,
-            0.773,
-            0.469,
-            0.573,
-            0.28,
-            0.327,
-            0.178,
-            0.479
+            0.635,
+            0.599,
+            0.48,
+            0.478,
+            0.627,
+            0.422,
+            0.513,
+            0.113
           ],
           [
-            0.532,
-            0.732,
-            0.572,
-            0.027,
-            0.512,
-            0.562,
-            0.318,
-            0.336
+            0.7,
+            0.463,
+            0.736,
+            0.525,
+            0.587,
+            0.011,
+            0.35,
+            0.459
+          ],
+          [
+            0.53,
+            0.544,
+            0.663,
+            0.004,
+            0.433,
+            0.685,
+            0.561,
+            0.498
+          ],
+          [
+            0.693,
+            0.651,
+            0.529,
+            0.666,
+            0.055,
+            0.62,
+            0.457,
+            0.379
+          ],
+          [
+            0.864,
+            0.631,
+            0.596,
+            0.719,
+            0.224,
+            0.414,
+            0.388,
+            0.324
+          ],
+          [
+            0.871,
+            0.728,
+            0.138,
+            0.528,
+            0.252,
+            0.462,
+            0.576,
+            0.362
+          ],
+          [
+            0.862,
+            0.622,
+            0.534,
+            0.694,
+            0.424,
+            0.535,
+            0.585,
+            0.65
+          ],
+          [
+            0.831,
+            0.786,
+            0.472,
+            0.638,
+            0.308,
+            0.316,
+            0.169,
+            0.314
+          ],
+          [
+            0.549,
+            0.735,
+            0.591,
+            0.017,
+            0.51,
+            0.533,
+            0.322,
+            0.293
           ]
         ],
         "chance_median_by_rank": [
-          0.255,
-          0.252,
-          0.239,
-          0.209,
-          0.221,
-          0.225,
-          0.209,
-          0.202
+          0.274,
+          0.247,
+          0.241,
+          0.241,
+          0.215,
+          0.222,
+          0.219,
+          0.185
         ],
         "chance_max_by_rank": [
-          0.302,
-          0.32,
-          0.288,
-          0.294,
-          0.28,
+          0.313,
+          0.295,
+          0.328,
+          0.284,
           0.27,
-          0.286,
-          0.243
+          0.27,
+          0.278,
+          0.25
         ],
         "stable_ranks": [],
-        "null_min_gap_buckets": 50,
-        "null_min_gap_minutes": 250,
-        "bucket_minutes": 5
+        "null_min_gap_buckets": 51,
+        "null_min_gap_minutes": 255,
+        "bucket_minutes": 5,
+        "stable_ranks_rule": "median >= 0.7 and median > chance_max; min_similarity_by_rank is published but does not enter the pass/fail"
       },
       "2d": {
         "pairs": 9,
         "median_similarity_by_rank": [
-          0.824,
-          0.513,
-          0.546,
-          0.617,
-          0.609,
-          0.413,
-          0.549,
-          0.279
+          0.837,
+          0.603,
+          0.497,
+          0.596,
+          0.64,
+          0.379,
+          0.519,
+          0.347
         ],
         "min_similarity_by_rank": [
-          0.287,
-          0.139,
-          0.467,
-          0.372,
-          0.021,
-          0.284,
-          0.123,
-          0.023
+          0.015,
+          0.138,
+          0.057,
+          0.418,
+          0.044,
+          0.096,
+          0.122,
+          0.211
         ],
         "pair_similarity_by_rank": [
           [
-            0.287,
-            0.78,
-            0.494,
-            0.517,
-            0.747,
-            0.525,
-            0.528,
-            0.443
-          ],
-          [
-            0.824,
-            0.387,
-            0.546,
-            0.372,
-            0.264,
-            0.362,
-            0.576,
-            0.056
-          ],
-          [
-            0.918,
-            0.139,
-            0.693,
-            0.758,
-            0.697,
-            0.519,
-            1.0,
-            0.345
-          ],
-          [
-            0.587,
-            0.449,
+            0.015,
+            0.744,
             0.467,
-            0.482,
-            0.649,
-            0.284,
-            0.549,
-            0.023
-          ],
-          [
-            0.63,
-            0.513,
             0.533,
-            0.501,
-            0.454,
-            0.301,
-            0.387,
-            0.322
+            0.737,
+            0.525,
+            0.519,
+            0.539
           ],
           [
-            0.88,
-            0.26,
-            0.77,
-            0.832,
-            0.609,
-            0.413,
-            0.619,
-            0.215
+            0.837,
+            0.603,
+            0.242,
+            0.418,
+            0.364,
+            0.366,
+            0.596,
+            0.999
           ],
           [
-            0.705,
-            0.58,
-            0.681,
-            0.756,
-            0.125,
-            0.49,
-            0.673,
-            0.187
+            0.931,
+            0.138,
+            0.73,
+            0.772,
+            0.665,
+            0.354,
+            1.0,
+            0.582
           ],
           [
-            0.841,
-            0.556,
-            0.505,
-            0.617,
-            0.021,
-            0.544,
-            0.386,
-            0.629
-          ],
-          [
-            0.896,
-            0.628,
+            0.72,
+            0.371,
+            0.445,
+            0.465,
             0.684,
-            0.711,
-            0.661,
-            0.288,
+            0.304,
             0.123,
-            0.279
+            0.529
+          ],
+          [
+            0.629,
+            0.52,
+            0.535,
+            0.512,
+            0.404,
+            0.379,
+            0.122,
+            0.296
+          ],
+          [
+            0.892,
+            0.765,
+            0.057,
+            0.836,
+            0.64,
+            0.385,
+            0.61,
+            0.259
+          ],
+          [
+            0.738,
+            0.619,
+            0.684,
+            0.776,
+            0.044,
+            0.481,
+            0.655,
+            0.211
+          ],
+          [
+            0.852,
+            0.552,
+            0.497,
+            0.596,
+            0.048,
+            0.564,
+            0.446,
+            0.344
+          ],
+          [
+            0.924,
+            0.615,
+            0.721,
+            0.681,
+            0.664,
+            0.096,
+            0.295,
+            0.347
           ]
         ],
         "chance_median_by_rank": [
-          0.286,
-          0.273,
-          0.253,
-          0.238,
-          0.238,
-          0.207,
-          0.209,
-          0.216
+          0.295,
+          0.237,
+          0.264,
+          0.25,
+          0.234,
+          0.228,
+          0.212,
+          0.188
         ],
         "chance_max_by_rank": [
-          0.399,
-          0.355,
-          0.356,
-          0.315,
-          0.303,
-          0.313,
-          0.259,
-          0.263
+          0.401,
+          0.335,
+          0.328,
+          0.322,
+          0.322,
+          0.3,
+          0.265,
+          0.239
         ],
         "stable_ranks": [
           1
         ],
         "null_min_gap_buckets": 48,
         "null_min_gap_minutes": 240,
-        "bucket_minutes": 5
+        "bucket_minutes": 5,
+        "stable_ranks_rule": "median >= 0.7 and median > chance_max; min_similarity_by_rank is published but does not enter the pass/fail",
+        "stable_but_weak_pairs": [
+          {
+            "rank": 1,
+            "min": 0.015,
+            "chance_max": 0.401,
+            "note": "weakest pair at or below this rank's chance ceiling"
+          }
+        ]
       },
       "4d": {
         "pairs": 4,
         "median_similarity_by_rank": [
-          0.779,
-          0.622,
-          0.589,
-          0.421,
-          0.529,
-          0.478,
-          0.401,
-          0.036
+          0.795,
+          0.567,
+          0.632,
+          0.452,
+          0.588,
+          0.425,
+          0.337,
+          0.273
         ],
         "min_similarity_by_rank": [
-          0.636,
-          0.532,
-          0.066,
-          0.195,
-          0.363,
-          0.418,
-          0.167,
-          0.029
+          0.684,
+          0.541,
+          0.482,
+          0.387,
+          0.216,
+          0.189,
+          0.123,
+          0.042
         ],
         "pair_similarity_by_rank": [
           [
-            0.885,
-            0.586,
-            0.493,
-            0.195,
-            0.363,
-            0.528,
-            0.319,
-            0.043
+            0.886,
+            0.576,
+            0.613,
+            0.393,
+            0.621,
+            0.189,
+            0.274,
+            0.042
           ],
           [
-            0.853,
-            0.658,
-            0.699,
-            0.493,
-            0.692,
-            0.428,
-            0.167,
-            0.107
+            0.854,
+            0.541,
+            0.651,
+            0.511,
+            0.216,
+            0.516,
+            0.123,
+            0.402
           ],
           [
-            0.636,
-            0.869,
-            0.066,
-            0.505,
-            0.54,
-            0.418,
-            0.483,
-            0.029
+            0.684,
+            0.912,
+            0.482,
+            0.619,
+            0.571,
+            0.334,
+            0.533,
+            0.361
           ],
           [
-            0.705,
-            0.532,
-            0.685,
-            0.35,
-            0.518,
-            0.629,
-            0.515,
-            0.029
+            0.736,
+            0.558,
+            0.728,
+            0.387,
+            0.604,
+            0.61,
+            0.401,
+            0.185
           ]
         ],
         "chance_median_by_rank": [
-          0.3,
-          0.3,
+          0.295,
           0.28,
-          0.236,
-          0.221,
-          0.231,
-          0.199,
-          0.168
+          0.237,
+          0.254,
+          0.214,
+          0.216,
+          0.243,
+          0.206
         ],
         "chance_max_by_rank": [
-          0.513,
-          0.378,
-          0.366,
-          0.421,
+          0.464,
+          0.394,
+          0.306,
+          0.318,
+          0.363,
           0.32,
-          0.322,
-          0.321,
-          0.27
+          0.288,
+          0.319
         ],
         "stable_ranks": [
           1
         ],
-        "null_min_gap_buckets": 42,
-        "null_min_gap_minutes": 210,
-        "bucket_minutes": 5
+        "null_min_gap_buckets": 43,
+        "null_min_gap_minutes": 215,
+        "bucket_minutes": 5,
+        "stable_ranks_rule": "median >= 0.7 and median > chance_max; min_similarity_by_rank is published but does not enter the pass/fail",
+        "stable_but_weak_pairs": []
       }
     }
   },
@@ -658,9 +795,10 @@
       "body:thermal"
     ],
     "days": 27.0,
-    "first_block_start": "2026-11-09T06:00:00+00:00",
+    "first_block_start": "2026-11-09T07:00:00+00:00",
     "null_draws": 20,
     "bucket_minutes": 5,
+    "merged_copies": null,
     "channels_by_group": {
       "body": 16,
       "mind": 0,
@@ -669,7 +807,7 @@
     "modes": [
       {
         "rank": 1,
-        "share": 0.151,
+        "share": 0.1509,
         "top_channels": [
           "body:swap(+0.52)",
           "body:gpu_mem(+0.43)",
@@ -702,831 +840,998 @@
         "share": 0.0679,
         "top_channels": [
           "body:cabinet_climate_activity(+0.67)",
-          "body:cabinet_ambient_audio_activity(+0.44)",
+          "body:cabinet_ambient_audio_activity(+0.43)",
           "body:cabinet_proximity_activity(+0.41)",
           "body:fan(-0.29)"
         ]
       },
       {
         "rank": 5,
-        "share": 0.0636,
+        "share": 0.0635,
         "top_channels": [
-          "body:cabinet_vibration_activity(+0.57)",
-          "body:cabinet_ambient_audio_activity(+0.40)",
-          "body:cabinet_proximity_activity(-0.38)",
-          "body:net(-0.36)"
+          "body:cabinet_vibration_activity(+0.50)",
+          "body:disk_capacity(+0.38)",
+          "body:cabinet_ambient_audio_activity(+0.37)",
+          "body:cabinet_proximity_activity(-0.36)"
         ]
       },
       {
         "rank": 6,
-        "share": 0.0628,
+        "share": 0.0626,
         "top_channels": [
-          "body:disk_capacity(+0.85)",
-          "body:cabinet_vibration_activity(-0.23)",
-          "body:fan(+0.23)",
-          "body:mem(+0.20)"
+          "body:disk_capacity(+0.78)",
+          "body:cabinet_vibration_activity(-0.38)",
+          "body:net(+0.23)",
+          "body:cabinet_climate_activity(-0.20)"
         ]
       },
       {
         "rank": 7,
-        "share": 0.0615,
+        "share": 0.0616,
         "top_channels": [
-          "body:disk(+0.58)",
+          "body:disk(+0.57)",
           "body:cabinet_proximity_activity(+0.44)",
           "body:cabinet_ambient_audio_activity(-0.41)",
-          "body:cabinet_vibration_activity(+0.37)"
+          "body:cabinet_vibration_activity(+0.36)"
         ]
       },
       {
         "rank": 8,
         "share": 0.0614,
         "top_channels": [
-          "body:cabinet_proximity_activity(+0.65)",
-          "body:net(-0.62)",
-          "body:gpu_util(+0.24)",
-          "body:disk(-0.22)"
+          "body:net(+0.65)",
+          "body:cabinet_proximity_activity(-0.63)",
+          "body:gpu_util(-0.25)",
+          "body:disk(+0.20)"
         ]
       }
     ],
+    "rank1_channel_cadence": {
+      "body:swap": {
+        "active_buckets": 2878,
+        "median_gap_minutes": 5,
+        "autocorr_peak_lag_minutes": 5
+      },
+      "body:gpu_mem": {
+        "active_buckets": 2874,
+        "median_gap_minutes": 5,
+        "autocorr_peak_lag_minutes": 5
+      },
+      "body:mem": {
+        "active_buckets": 2878,
+        "median_gap_minutes": 5,
+        "autocorr_peak_lag_minutes": 5
+      },
+      "body:thermal": {
+        "active_buckets": 2878,
+        "median_gap_minutes": 5,
+        "autocorr_peak_lag_minutes": 20
+      }
+    },
     "by_block_length": {
       "1d": {
         "pairs": 26,
         "median_similarity_by_rank": [
-          0.623,
-          0.616,
-          0.507,
-          0.455,
-          0.541,
-          0.504,
-          0.504,
-          0.499
+          0.58,
+          0.562,
+          0.542,
+          0.521,
+          0.525,
+          0.537,
+          0.493,
+          0.511
         ],
         "min_similarity_by_rank": [
-          0.206,
-          0.047,
-          0.099,
-          0.123,
-          0.003,
-          0.051,
+          0.085,
+          0.089,
+          0.096,
+          0.107,
+          0.029,
+          0.018,
           0.132,
-          0.046
+          0.003
         ],
         "pair_similarity_by_rank": [
           [
-            0.646,
-            0.792,
-            0.399,
-            0.599,
-            0.629,
-            0.051,
-            0.507,
-            0.319
-          ],
-          [
-            0.797,
-            0.642,
-            0.658,
-            0.333,
-            0.003,
-            0.59,
-            0.527,
-            0.603
-          ],
-          [
-            0.589,
-            0.566,
+            0.085,
+            0.648,
             0.63,
-            0.229,
-            0.535,
-            0.434,
-            0.556,
-            0.335
-          ],
-          [
-            0.785,
-            0.446,
-            0.352,
-            0.404,
-            0.211,
-            0.496,
-            0.636,
-            0.581
-          ],
-          [
-            0.206,
-            0.637,
-            0.43,
-            0.263,
-            0.464,
-            0.506,
-            0.605,
-            0.468
-          ],
-          [
-            0.474,
-            0.65,
-            0.574,
-            0.417,
-            0.473,
-            0.736,
-            0.408,
-            0.068
-          ],
-          [
-            0.615,
-            0.621,
-            0.167,
-            0.699,
-            0.586,
-            0.484,
-            0.156,
-            0.606
-          ],
-          [
-            0.738,
-            0.297,
-            0.287,
-            0.197,
-            0.649,
-            0.466,
-            0.477,
-            0.773
-          ],
-          [
-            0.702,
-            0.47,
-            0.689,
-            0.355,
+            0.415,
             0.655,
-            0.494,
-            0.405,
-            0.393
-          ],
-          [
-            0.443,
-            0.701,
-            0.561,
-            0.216,
-            0.482,
-            0.502,
-            0.4,
-            0.552
-          ],
-          [
-            0.641,
-            0.698,
-            0.099,
-            0.619,
-            0.419,
-            0.471,
-            0.744,
-            0.631
-          ],
-          [
-            0.729,
-            0.685,
-            0.513,
-            0.677,
-            0.404,
-            0.271,
-            0.132,
-            0.624
-          ],
-          [
-            0.724,
-            0.217,
-            0.63,
-            0.68,
-            0.409,
-            0.769,
-            0.717,
-            0.39
-          ],
-          [
-            0.252,
-            0.828,
-            0.108,
-            0.505,
-            0.467,
-            0.602,
-            0.418,
-            0.615
-          ],
-          [
-            0.44,
-            0.949,
-            0.438,
-            0.546,
-            0.045,
+            0.647,
             0.497,
-            0.383,
+            0.533
+          ],
+          [
+            0.708,
+            0.089,
+            0.644,
+            0.628,
+            0.598,
+            0.548,
+            0.473,
+            0.507
+          ],
+          [
+            0.628,
+            0.624,
+            0.714,
+            0.107,
+            0.34,
+            0.594,
+            0.635,
+            0.564
+          ],
+          [
+            0.851,
+            0.395,
+            0.463,
+            0.576,
+            0.029,
+            0.426,
+            0.786,
+            0.687
+          ],
+          [
+            0.217,
+            0.618,
+            0.39,
+            0.545,
+            0.565,
+            0.591,
+            0.703,
+            0.665
+          ],
+          [
+            0.463,
+            0.637,
+            0.628,
+            0.472,
+            0.554,
+            0.802,
+            0.522,
+            0.067
+          ],
+          [
+            0.546,
+            0.695,
+            0.096,
+            0.651,
+            0.609,
+            0.362,
+            0.35,
+            0.496
+          ],
+          [
+            0.658,
+            0.281,
+            0.525,
+            0.479,
+            0.468,
+            0.52,
+            0.346,
+            0.679
+          ],
+          [
+            0.622,
+            0.499,
+            0.341,
+            0.474,
+            0.652,
+            0.264,
+            0.636,
+            0.353
+          ],
+          [
+            0.194,
+            0.743,
+            0.608,
+            0.545,
+            0.52,
+            0.273,
+            0.349,
             0.463
           ],
           [
-            0.693,
-            0.756,
-            0.53,
-            0.626,
-            0.698,
-            0.31,
-            0.636,
-            0.501
+            0.531,
+            0.799,
+            0.294,
+            0.485,
+            0.567,
+            0.526,
+            0.202,
+            0.441
           ],
           [
-            0.605,
-            0.579,
-            0.594,
-            0.539,
-            0.662,
-            0.546,
-            0.501,
-            0.081
-          ],
-          [
-            0.73,
-            0.144,
+            0.639,
+            0.519,
+            0.412,
+            0.522,
             0.518,
-            0.541,
-            0.633,
-            0.61,
-            0.573,
-            0.746
-          ],
-          [
-            0.749,
-            0.462,
-            0.5,
-            0.501,
-            0.608,
-            0.51,
-            0.457,
-            0.239
-          ],
-          [
-            0.33,
-            0.598,
-            0.532,
-            0.241,
-            0.75,
-            0.19,
-            0.539,
-            0.659
-          ],
-          [
-            0.609,
-            0.451,
-            0.448,
-            0.493,
-            0.213,
-            0.623,
-            0.487,
-            0.497
-          ],
-          [
-            0.554,
-            0.577,
-            0.326,
-            0.277,
-            0.816,
-            0.746,
-            0.324,
-            0.523
-          ],
-          [
-            0.632,
-            0.611,
-            0.518,
-            0.123,
-            0.649,
             0.55,
-            0.291,
-            0.715
+            0.37,
+            0.336
           ],
           [
-            0.672,
-            0.047,
-            0.593,
-            0.132,
-            0.516,
-            0.793,
-            0.626,
-            0.431
+            0.639,
+            0.551,
+            0.496,
+            0.536,
+            0.034,
+            0.711,
+            0.603,
+            0.563
           ],
           [
-            0.524,
-            0.767,
-            0.403,
-            0.594,
-            0.687,
+            0.329,
+            0.785,
+            0.509,
+            0.168,
+            0.612,
+            0.441,
+            0.489,
+            0.048
+          ],
+          [
+            0.439,
+            0.968,
+            0.619,
+            0.556,
+            0.237,
+            0.659,
+            0.49,
+            0.515
+          ],
+          [
+            0.557,
+            0.663,
+            0.558,
+            0.519,
+            0.064,
+            0.602,
             0.464,
-            0.581,
-            0.464
+            0.734
           ],
           [
-            0.306,
+            0.571,
+            0.639,
+            0.61,
+            0.532,
+            0.505,
+            0.641,
+            0.584,
+            0.003
+          ],
+          [
+            0.711,
+            0.485,
+            0.377,
+            0.585,
+            0.554,
+            0.64,
+            0.738,
+            0.424
+          ],
+          [
+            0.744,
+            0.151,
+            0.498,
+            0.215,
+            0.689,
+            0.477,
+            0.632,
+            0.568
+          ],
+          [
+            0.379,
+            0.574,
+            0.597,
+            0.522,
+            0.539,
+            0.018,
+            0.476,
+            0.579
+          ],
+          [
+            0.552,
+            0.544,
+            0.633,
+            0.461,
+            0.481,
+            0.462,
+            0.132,
+            0.546
+          ],
+          [
+            0.59,
+            0.476,
+            0.256,
+            0.466,
+            0.8,
+            0.487,
+            0.574,
+            0.274
+          ],
+          [
+            0.65,
+            0.581,
+            0.194,
+            0.583,
+            0.53,
+            0.384,
+            0.488,
+            0.602
+          ],
+          [
+            0.767,
+            0.273,
+            0.606,
+            0.348,
+            0.51,
+            0.649,
             0.643,
-            0.361,
-            0.293,
-            0.547,
-            0.806,
-            0.715,
-            0.046
+            0.347
+          ],
+          [
+            0.629,
+            0.09,
+            0.645,
+            0.423,
+            0.329,
+            0.429,
+            0.483,
+            0.628
+          ],
+          [
+            0.34,
+            0.466,
+            0.579,
+            0.542,
+            0.431,
+            0.681,
+            0.666,
+            0.371
           ]
         ],
         "chance_median_by_rank": [
-          0.411,
-          0.39,
-          0.438,
-          0.467,
-          0.462,
-          0.486,
+          0.401,
+          0.401,
+          0.42,
+          0.465,
+          0.471,
+          0.502,
           0.476,
-          0.478
+          0.488
         ],
         "chance_max_by_rank": [
-          0.473,
-          0.502,
-          0.517,
-          0.517,
-          0.515,
-          0.55,
-          0.54,
-          0.537
+          0.485,
+          0.464,
+          0.474,
+          0.519,
+          0.582,
+          0.544,
+          0.535,
+          0.541
         ],
         "stable_ranks": [],
         "null_min_gap_buckets": 235,
         "null_min_gap_minutes": 1175,
-        "bucket_minutes": 5
+        "bucket_minutes": 5,
+        "stable_ranks_rule": "median >= 0.7 and median > chance_max; min_similarity_by_rank is published but does not enter the pass/fail"
       },
       "2d": {
         "pairs": 12,
         "median_similarity_by_rank": [
-          0.642,
-          0.656,
-          0.495,
-          0.582,
-          0.414,
-          0.44,
-          0.537,
-          0.572
+          0.623,
+          0.73,
+          0.532,
+          0.562,
+          0.515,
+          0.323,
+          0.545,
+          0.585
         ],
         "min_similarity_by_rank": [
-          0.382,
-          0.158,
-          0.031,
-          0.476,
-          0.108,
-          0.008,
-          0.069,
-          0.1
+          0.231,
+          0.242,
+          0.1,
+          0.458,
+          0.156,
+          0.067,
+          0.061,
+          0.002
         ],
         "pair_similarity_by_rank": [
           [
-            0.382,
-            0.903,
-            0.61,
-            0.622,
-            0.351,
-            0.672,
-            0.657,
-            0.638
+            0.231,
+            0.893,
+            0.594,
+            0.558,
+            0.443,
+            0.26,
+            0.737,
+            0.556
           ],
           [
-            0.759,
-            0.426,
-            0.537,
-            0.584,
-            0.36,
-            0.214,
-            0.08,
+            0.846,
+            0.415,
+            0.489,
+            0.718,
+            0.478,
+            0.391,
+            0.262,
+            0.604
+          ],
+          [
+            0.588,
+            0.894,
+            0.526,
+            0.575,
+            0.597,
+            0.326,
+            0.435,
             0.61
           ],
           [
-            0.546,
-            0.839,
-            0.569,
-            0.623,
-            0.467,
-            0.537,
-            0.069,
-            0.565
+            0.608,
+            0.567,
+            0.127,
+            0.541,
+            0.156,
+            0.226,
+            0.645,
+            0.567
           ],
           [
-            0.551,
+            0.46,
+            0.687,
+            0.794,
             0.545,
-            0.14,
-            0.545,
-            0.263,
-            0.474,
-            0.11,
-            0.559
+            0.261,
+            0.554,
+            0.061,
+            0.671
           ],
           [
-            0.622,
-            0.45,
-            0.785,
-            0.58,
-            0.108,
-            0.733,
-            0.718,
-            0.252
+            0.612,
+            0.858,
+            0.557,
+            0.722,
+            0.522,
+            0.169,
+            0.52,
+            0.622
           ],
           [
-            0.481,
-            0.905,
-            0.031,
-            0.584,
-            0.295,
-            0.518,
-            0.578,
-            0.598
-          ],
-          [
+            0.879,
             0.859,
-            0.842,
-            0.238,
-            0.476,
-            0.626,
-            0.008,
-            0.496,
-            0.349
+            0.257,
+            0.543,
+            0.674,
+            0.067,
+            0.489,
+            0.433
           ],
           [
-            0.549,
-            0.766,
-            0.496,
-            0.576,
-            0.483,
-            0.474,
-            0.697,
-            0.1
-          ],
-          [
-            0.793,
-            0.322,
-            0.589,
-            0.649,
+            0.479,
+            0.773,
+            0.538,
             0.58,
-            0.382,
-            0.484,
-            0.529
+            0.643,
+            0.695,
+            0.806,
+            0.002
           ],
           [
-            0.799,
-            0.485,
-            0.379,
-            0.654,
-            0.338,
-            0.387,
-            0.746,
-            0.638
+            0.786,
+            0.357,
+            0.687,
+            0.565,
+            0.509,
+            0.375,
+            0.57,
+            0.506
           ],
           [
             0.662,
-            0.158,
-            0.061,
-            0.488,
-            0.497,
-            0.3,
-            0.719,
-            0.579
+            0.242,
+            0.449,
+            0.46,
+            0.441,
+            0.502,
+            0.608,
+            0.637
           ],
           [
-            0.777,
-            0.822,
-            0.494,
-            0.561,
-            0.896,
-            0.407,
-            0.327,
-            0.679
+            0.651,
+            0.376,
+            0.1,
+            0.458,
+            0.554,
+            0.32,
+            0.622,
+            0.389
+          ],
+          [
+            0.635,
+            0.842,
+            0.623,
+            0.588,
+            0.831,
+            0.202,
+            0.274,
+            0.65
           ]
         ],
         "chance_median_by_rank": [
-          0.385,
-          0.392,
-          0.444,
-          0.441,
-          0.476,
-          0.504,
-          0.489,
-          0.49
+          0.434,
+          0.419,
+          0.424,
+          0.429,
+          0.459,
+          0.49,
+          0.494,
+          0.475
         ],
         "chance_max_by_rank": [
-          0.524,
-          0.495,
-          0.513,
-          0.512,
-          0.56,
-          0.611,
-          0.605,
-          0.545
+          0.531,
+          0.579,
+          0.546,
+          0.519,
+          0.535,
+          0.543,
+          0.593,
+          0.534
         ],
-        "stable_ranks": [],
+        "stable_ranks": [
+          2
+        ],
         "null_min_gap_buckets": 226,
         "null_min_gap_minutes": 1130,
-        "bucket_minutes": 5
+        "bucket_minutes": 5,
+        "stable_ranks_rule": "median >= 0.7 and median > chance_max; min_similarity_by_rank is published but does not enter the pass/fail",
+        "stable_but_weak_pairs": [
+          {
+            "rank": 2,
+            "min": 0.242,
+            "chance_max": 0.579,
+            "note": "weakest pair at or below this rank's chance ceiling"
+          }
+        ]
       },
       "3d": {
         "pairs": 8,
         "median_similarity_by_rank": [
-          0.542,
-          0.628,
-          0.516,
-          0.506,
-          0.551,
-          0.517,
-          0.574,
-          0.527
+          0.515,
+          0.646,
+          0.547,
+          0.454,
+          0.49,
+          0.419,
+          0.586,
+          0.428
         ],
         "min_similarity_by_rank": [
-          0.308,
-          0.324,
-          0.167,
-          0.005,
-          0.254,
-          0.06,
-          0.002,
-          0.051
+          0.27,
+          0.3,
+          0.436,
+          0.21,
+          0.12,
+          0.076,
+          0.333,
+          0.072
         ],
         "pair_similarity_by_rank": [
           [
-            0.615,
-            0.432,
-            0.414,
-            0.504,
-            0.601,
-            0.489,
-            0.605,
-            0.509
+            0.622,
+            0.421,
+            0.493,
+            0.409,
+            0.595,
+            0.427,
+            0.595,
+            0.384
           ],
           [
-            0.519,
-            0.324,
-            0.565,
-            0.508,
-            0.541,
-            0.606,
-            0.562,
-            0.051
-          ],
-          [
-            0.68,
-            0.462,
-            0.167,
-            0.708,
-            0.254,
-            0.718,
-            0.587,
-            0.459
-          ],
-          [
-            0.308,
-            0.889,
-            0.759,
-            0.229,
-            0.659,
-            0.266,
-            0.685,
-            0.567
-          ],
-          [
-            0.566,
-            0.759,
-            0.548,
-            0.625,
             0.466,
-            0.453,
-            0.529,
-            0.192
+            0.34,
+            0.538,
+            0.5,
+            0.474,
+            0.076,
+            0.633,
+            0.314
           ],
           [
-            0.338,
-            0.912,
-            0.682,
-            0.005,
-            0.555,
-            0.671,
-            0.453,
-            0.544
+            0.676,
+            0.3,
+            0.439,
+            0.68,
+            0.286,
+            0.667,
+            0.516,
+            0.471
+          ],
+          [
+            0.27,
+            0.902,
+            0.704,
+            0.21,
+            0.623,
+            0.411,
+            0.609,
+            0.513
+          ],
+          [
+            0.539,
+            0.694,
+            0.556,
+            0.513,
+            0.388,
+            0.399,
+            0.548,
+            0.072
+          ],
+          [
+            0.452,
+            0.861,
+            0.645,
+            0.253,
+            0.612,
+            0.339,
+            0.646,
+            0.517
           ],
           [
             0.735,
-            0.544,
-            0.484,
-            0.679,
-            0.547,
-            0.545,
-            0.002,
-            0.627
+            0.598,
+            0.436,
+            0.782,
+            0.505,
+            0.532,
+            0.333,
+            0.282
           ],
           [
-            0.496,
-            0.711,
-            0.385,
-            0.325,
-            0.619,
-            0.06,
-            0.675,
-            0.586
+            0.491,
+            0.703,
+            0.585,
+            0.337,
+            0.12,
+            0.546,
+            0.577,
+            0.496
           ]
         ],
         "chance_median_by_rank": [
-          0.345,
-          0.411,
-          0.419,
-          0.464,
-          0.476,
-          0.449,
-          0.472,
-          0.505
+          0.461,
+          0.441,
+          0.416,
+          0.443,
+          0.469,
+          0.484,
+          0.47,
+          0.477
         ],
         "chance_max_by_rank": [
-          0.526,
+          0.591,
           0.541,
-          0.523,
-          0.555,
-          0.584,
-          0.598,
-          0.572,
-          0.561
+          0.522,
+          0.536,
+          0.55,
+          0.6,
+          0.612,
+          0.569
         ],
         "stable_ranks": [],
         "null_min_gap_buckets": 217,
         "null_min_gap_minutes": 1085,
-        "bucket_minutes": 5
+        "bucket_minutes": 5,
+        "stable_ranks_rule": "median >= 0.7 and median > chance_max; min_similarity_by_rank is published but does not enter the pass/fail"
       },
       "5d": {
         "pairs": 4,
         "median_similarity_by_rank": [
-          0.858,
-          0.396,
-          0.34,
-          0.528,
-          0.608,
-          0.515,
-          0.57,
-          0.421
+          0.85,
+          0.371,
+          0.427,
+          0.49,
+          0.587,
+          0.502,
+          0.671,
+          0.404
         ],
         "min_similarity_by_rank": [
-          0.746,
-          0.15,
-          0.262,
-          0.04,
-          0.309,
-          0.36,
-          0.307,
-          0.127
+          0.768,
+          0.043,
+          0.281,
+          0.041,
+          0.216,
+          0.306,
+          0.324,
+          0.242
         ],
         "pair_similarity_by_rank": [
           [
-            0.746,
-            0.15,
-            0.262,
-            0.515,
-            0.309,
-            0.572,
-            0.464,
-            0.765
+            0.768,
+            0.13,
+            0.436,
+            0.437,
+            0.216,
+            0.52,
+            0.667,
+            0.731
           ],
           [
-            0.845,
-            0.199,
-            0.695,
-            0.54,
-            0.829,
-            0.459,
-            0.307,
-            0.304
+            0.853,
+            0.043,
+            0.67,
+            0.542,
+            0.819,
+            0.485,
+            0.324,
+            0.298
           ],
           [
-            0.871,
-            0.753,
-            0.298,
-            0.639,
-            0.639,
-            0.36,
-            0.677,
-            0.127
+            0.848,
+            0.733,
+            0.281,
+            0.65,
+            0.637,
+            0.306,
+            0.675,
+            0.242
           ],
           [
-            0.891,
-            0.594,
-            0.382,
-            0.04,
-            0.576,
-            0.616,
-            0.759,
-            0.539
+            0.882,
+            0.612,
+            0.418,
+            0.041,
+            0.537,
+            0.652,
+            0.732,
+            0.51
           ]
         ],
         "chance_median_by_rank": [
+          0.454,
+          0.408,
+          0.4,
           0.429,
-          0.422,
-          0.425,
-          0.435,
-          0.524,
-          0.476,
-          0.502,
-          0.48
+          0.455,
+          0.461,
+          0.495,
+          0.462
         ],
         "chance_max_by_rank": [
-          0.608,
-          0.605,
-          0.529,
-          0.522,
-          0.587,
-          0.655,
-          0.667,
-          0.629
+          0.649,
+          0.582,
+          0.548,
+          0.603,
+          0.544,
+          0.597,
+          0.612,
+          0.571
         ],
         "stable_ranks": [
           1
         ],
         "null_min_gap_buckets": 199,
         "null_min_gap_minutes": 995,
-        "bucket_minutes": 5
+        "bucket_minutes": 5,
+        "stable_ranks_rule": "median >= 0.7 and median > chance_max; min_similarity_by_rank is published but does not enter the pass/fail",
+        "stable_but_weak_pairs": []
       },
       "7d": {
         "pairs": 2,
         "median_similarity_by_rank": [
-          0.831,
-          0.428,
-          0.392,
-          0.308,
-          0.507,
-          0.459,
-          0.58,
-          0.618
+          0.829,
+          0.431,
+          0.391,
+          0.226,
+          0.418,
+          0.466,
+          0.574,
+          0.605
         ],
         "min_similarity_by_rank": [
-          0.813,
-          0.4,
-          0.318,
-          0.079,
-          0.435,
-          0.197,
-          0.552,
-          0.594
+          0.807,
+          0.411,
+          0.305,
+          0.07,
+          0.368,
+          0.195,
+          0.51,
+          0.595
         ],
         "pair_similarity_by_rank": [
           [
-            0.813,
-            0.455,
-            0.318,
-            0.079,
-            0.435,
-            0.722,
-            0.552,
-            0.594
+            0.807,
+            0.451,
+            0.305,
+            0.07,
+            0.368,
+            0.736,
+            0.51,
+            0.616
           ],
           [
-            0.849,
-            0.4,
-            0.466,
-            0.536,
-            0.579,
-            0.197,
-            0.609,
-            0.642
+            0.852,
+            0.411,
+            0.477,
+            0.382,
+            0.469,
+            0.195,
+            0.637,
+            0.595
           ]
         ],
         "chance_median_by_rank": [
-          0.36,
-          0.379,
-          0.451,
-          0.433,
-          0.417,
-          0.459,
-          0.426,
-          0.492
+          0.346,
+          0.436,
+          0.449,
+          0.412,
+          0.444,
+          0.502,
+          0.437,
+          0.428
         ],
         "chance_max_by_rank": [
-          0.571,
-          0.567,
-          0.693,
-          0.624,
-          0.627,
-          0.674,
-          0.81,
-          0.7
+          0.634,
+          0.577,
+          0.69,
+          0.583,
+          0.608,
+          0.619,
+          0.66,
+          0.575
         ],
         "stable_ranks": [
           1
         ],
         "null_min_gap_buckets": 181,
         "null_min_gap_minutes": 905,
-        "bucket_minutes": 5
+        "bucket_minutes": 5,
+        "stable_ranks_rule": "median >= 0.7 and median > chance_max; min_similarity_by_rank is published but does not enter the pass/fail",
+        "stable_but_weak_pairs": []
       }
     }
+  },
+  "half_span_merge_rank1": {
+    "first_half": {
+      "rows": 2898,
+      "merged_copies": {
+        "before": 69,
+        "after": 54,
+        "groups": [
+          [
+            "bus:orion:biometrics:cluster",
+            "bus:orion:spark:signal"
+          ],
+          [
+            "bus:orion:biometrics:induction",
+            "bus:orion:biometrics:sample",
+            "bus:orion:biometrics:summary",
+            "bus:orion:telemetry:biometrics"
+          ],
+          [
+            "bus:orion:closet:env:sample",
+            "bus:orion:office:env:sample"
+          ],
+          [
+            "bus:orion:debug:turn:dossier",
+            "bus:orion:memory:identity:snapshot"
+          ],
+          [
+            "bus:orion:embedding:generate",
+            "bus:orion:exec:request:LLMGatewayService",
+            "bus:orion:vector:semantic:upsert"
+          ],
+          [
+            "bus:orion:energy:importer:status",
+            "bus:orion:energy:stakes:snapshot"
+          ],
+          [
+            "bus:orion:exec:request:VisionHostService",
+            "bus:orion:vision:artifacts",
+            "bus:orion:vision:reply:*"
+          ],
+          [
+            "bus:orion:gpu_pool:event",
+            "bus:orion:llm:call:usage"
+          ],
+          [
+            "bus:orion:gpu_pool:lease:request",
+            "bus:orion:gpu_pool:reply:*"
+          ],
+          [
+            "bus:orion:gpu_pool:state:reply:*",
+            "bus:orion:gpu_pool:state:request"
+          ],
+          [
+            "bus:orion:vision:inventory:sql-write",
+            "bus:orion:vision:windows"
+          ]
+        ]
+      },
+      "rank1_top_channels": [
+        "bus:orion:system:health(+0.32)",
+        "bus:orion:metacognition:tick(+0.32)",
+        "bus:orion:equilibrium:snapshot(+0.31)",
+        "bus:orion:biometrics:cluster(+1 copies)(+0.31)"
+      ],
+      "rank1_share": 0.1588
+    },
+    "second_half": {
+      "rows": 2898,
+      "merged_copies": {
+        "before": 69,
+        "after": 55,
+        "groups": [
+          [
+            "bus:orion:biometrics:induction",
+            "bus:orion:biometrics:sample",
+            "bus:orion:biometrics:summary",
+            "bus:orion:telemetry:biometrics"
+          ],
+          [
+            "bus:orion:closet:env:sample",
+            "bus:orion:office:env:sample"
+          ],
+          [
+            "bus:orion:debug:turn:dossier",
+            "bus:orion:memory:identity:snapshot"
+          ],
+          [
+            "bus:orion:embedding:generate",
+            "bus:orion:exec:request:LLMGatewayService",
+            "bus:orion:vector:semantic:upsert"
+          ],
+          [
+            "bus:orion:energy:importer:status",
+            "bus:orion:energy:stakes:snapshot"
+          ],
+          [
+            "bus:orion:exec:request:VisionHostService",
+            "bus:orion:vision:artifacts",
+            "bus:orion:vision:reply:*"
+          ],
+          [
+            "bus:orion:gpu_pool:event",
+            "bus:orion:llm:call:usage"
+          ],
+          [
+            "bus:orion:gpu_pool:lease:request",
+            "bus:orion:gpu_pool:reply:*"
+          ],
+          [
+            "bus:orion:gpu_pool:state:reply:*",
+            "bus:orion:gpu_pool:state:request"
+          ],
+          [
+            "bus:orion:vision:inventory:sql-write",
+            "bus:orion:vision:windows"
+          ]
+        ]
+      },
+      "rank1_top_channels": [
+        "bus:orion:gpu_pool:event(+1 copies)(+0.39)",
+        "bus:orion:embedding:generate(+2 copies)(+0.38)",
+        "bus:orion:spark:introspect:candidate(+0.36)",
+        "bus:orion:gpu_pool:lease:request(+1 copies)(+0.30)"
+      ],
+      "rank1_share": 0.0948
+    },
+    "rank1_top_name_overlap": [],
+    "note": "merge_copies is normally fit on the full span; this check re-fits the merge on each half so a mode identity fixed by future data is visible."
   },
   "seed_sensitivity_whole_body": {
     "primary_seed": 3290,
     "extra_seeds": [
       {
         "seed": 3291,
-        "2d_chance_max_rank1": 0.364,
-        "4d_chance_max_rank1": 0.426,
+        "2d_chance_max_rank1": 0.433,
+        "4d_chance_max_rank1": 0.498,
         "2d_stable_ranks": [
           1
         ],
@@ -1536,8 +1841,8 @@
       },
       {
         "seed": 3292,
-        "2d_chance_max_rank1": 0.351,
-        "4d_chance_max_rank1": 0.417,
+        "2d_chance_max_rank1": 0.385,
+        "4d_chance_max_rank1": 0.469,
         "2d_stable_ranks": [
           1
         ],
@@ -1547,8 +1852,8 @@
       },
       {
         "seed": 3293,
-        "2d_chance_max_rank1": 0.394,
-        "4d_chance_max_rank1": 0.454,
+        "2d_chance_max_rank1": 0.416,
+        "4d_chance_max_rank1": 0.488,
         "2d_stable_ranks": [
           1
         ],

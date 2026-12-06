@@ -1,19 +1,35 @@
-# Mode-stability re-run (#3931) — 2026-12-06 (enriched for Orion review on PR #4470)
+# Mode-stability re-run — Orion round-2 enrichment (2026-12-06)
 
-Command: `scripts/whole_body_structure_replay.py --stability-only --seed 3290`.
-Numbers: `stability.json` (now includes per-pair matches, mins, loadings, seed sensitivity).
+`git_rev` at run: `ef30febd78f319b75d855eb08fe78b4d41f3bf24`
+`command`: `scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r2 --seed 3290`
 
-## Answers Orion asked
+## Corrected headline (replaces 0.787/8 and 0.854/3)
 
-1. **Per-pair / min / pair count.** Committed. Whole-body 4d now has **4 pairs** (was 3 earlier today; history grew). Closing #3931 still stands as "re-run performed"; the 4d claim is **weaker than the ticket's 5+ pair ask**. The stronger claim is 2d (9 pairs). Rank-1 4d pair matches: [0.885, 0.853, 0.636, 0.705] (median 0.779, min 0.636).
-2. **What rank 1 is.** Full-span loadings in `stability.json`. Rank 1 share 0.1409: bus:orion:spark:signal(+0.33), bus:orion:system:health(+0.33), bus:orion:metacognition:tick(+0.32), bus:orion:equilibrium:snapshot(+0.31). Groups: {'body': 18, 'mind': 37, 'world': 1}. Cooling is **not** in the top loadings (world has 1 channel in the selected set; rank 1 is bus spark/health/metacognition/equilibrium).
-3. **Null leak direction.** A bucket is **5 minutes** (`bucket_minutes=5`). `null_min_gap_buckets` is in those 5-min rows; also emitted as `null_min_gap_minutes`. At 4d the closest two channels in a null copy are 42 buckets = 210 min. Overlap makes the chance floor **conservative** (harder to beat → fewer false "stable" calls). The opposite risk (real adjacent blocks share drift the null cannot) would make real medians look high relative to null; that is why we also report mins/pair spreads, not only medians.
-4. **Seeds + 0.7 bar.** Extra seeds 3291–3293: rank 1 stays stable at 2d and 4d; chance_max_rank1 at 4d spans 0.417–0.454 (primary seed was 0.513). Soft ceiling moves, verdict does not. **0.7 bar stays Juniper's.** No Φ organs from unsettled ranks.
+| Block | Pairs | Rank1 median | Rank1 min | Chance max r1 | Stable | Weak pairs |
+|---|---|---|---|---|---|---|
+| 2d | 9 | 0.837 | 0.015 | 0.401 | [1] | [{'rank': 1, 'min': 0.015, 'chance_max': 0.401, 'note': "weakest pair at or below this rank's chance ceiling"}] |
+| 4d | 4 | 0.795 | 0.684 | 0.464 | [1] | [] |
 
-## Whole body headline
+4d still below the ticket's 5+ pair ask.
 
-| Block | Pairs | Rank1 median | Rank1 min | Chance max r1 | Stable |
-|---|---|---|---|---|---|
-| 2d | 9 | 0.824 | 0.287 | 0.399 | [1] |
-| 4d | 4 | 0.779 | 0.636 | 0.513 | [1] |
+## Rank 1 composition + cadence
 
+{'rank': 1, 'share': 0.1434, 'top_channels': ['bus:orion:spark:signal(+0.33)', 'bus:orion:system:health(+0.33)', 'bus:orion:metacognition:tick(+0.32)', 'bus:orion:equilibrium:snapshot(+0.31)']}
+
+Cadence (all four top channels): median gap 5 min, autocorr peak 5 min — same clock. Live check asked for: this JSON field `rank1_channel_cadence`. Reading: one cadence counted four times is still open; do not treat as coupled organs without a further gate.
+
+## Half-span merge re-fit
+
+Overlap of rank-1 top names: (empty)
+- first half: ['bus:orion:system:health(+0.32)', 'bus:orion:metacognition:tick(+0.32)', 'bus:orion:equilibrium:snapshot(+0.31)', 'bus:orion:biometrics:cluster(+1 copies)(+0.31)']
+- second half: ['bus:orion:gpu_pool:event(+1 copies)(+0.39)', 'bus:orion:embedding:generate(+2 copies)(+0.38)', 'bus:orion:spark:introspect:candidate(+0.36)', 'bus:orion:gpu_pool:lease:request(+1 copies)(+0.30)']
+
+Full-span merge identity does **not** survive a half-span re-fit.
+
+## Merge provenance
+
+`merged_copies` / `channel_rule` / `copy_threshold=0.95` are in stability.json (10 merged groups).
+
+## Pass rule
+
+`stable_ranks` still uses median only. At 2d, rank 1 is stable=[1] while min=0.015 ≤ chance_max=0.401 (`stable_but_weak_pairs`). Recommendation: once pairs ≥ 5, add a minimum clause (e.g. min > chance_max, or min ≥ 0.5) before calling an organ settled. Not applied in this PR without Juniper.

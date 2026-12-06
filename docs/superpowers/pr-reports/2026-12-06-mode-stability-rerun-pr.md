@@ -6,7 +6,7 @@
 
 ## Outcome moved
 
-Whole-body rank 1 is now stable at 2-day (0.787, 8 pairs) and 4-day (0.854, 3 pairs) blocks under the 0.7 bar. Only one rank clears. Φ (#3296) still lacks 5–8 organs.
+Whole-body rank 1 median clears 0.7 at 2-day (0.837, 9 pairs) and 4-day (0.795, 4 pairs) under seed 3290. Only one rank clears. The 2d min is 0.015 (one pair at chance); half-span merge re-fit shows empty rank-1 name overlap. Φ (#3296) still lacks 5–8 organs.
 
 ## Current architecture
 
@@ -66,9 +66,17 @@ No restart required.
 - Re-run chance floor under seeds 3291–3293; rank-1 stable holds.
 - Answered on session thread `5f2805c34924`.
 
+## Orion review follow-up (round 2)
+
+- Corrected stale 0.787/8 and 0.854/3 tables on #3931, #3296, and this PR report.
+- Stamp `git_rev` + full `command` into stability.json.
+- Emit `merged_copies`, `channel_rule`, `copy_threshold`.
+- Half-span merge re-fit for rank-1 tops; cadence (median gap + autocorr peak) per rank-1 channel.
+- `stable_but_weak_pairs` when min <= chance_max; rule text states min is not in the pass/fail.
+
 ## Risks / concerns
 
-- **Severity:** low. **Concern:** run was ~2 days early vs the ticket's ~12-08 target. **Mitigation:** 4-day blocks already have 3 pairs (ticket asked for 5+); re-run again if ranks 2+ matter.
+- **Severity:** low. **Concern:** run was ~2 days early vs the ticket's ~12-08 target. **Mitigation:** 4-day blocks have 4 pairs (ticket asked for 5+); re-run again if ranks 2+ matter.
 - **Issues opened:** none.
 - **Issues closed:** Fixes #3931.
 

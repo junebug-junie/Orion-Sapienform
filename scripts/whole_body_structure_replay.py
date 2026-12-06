@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -304,7 +305,25 @@ def stability_by_timescale(x: np.ndarray, lengths_days: list[int], rng) -> dict:
             "null_min_gap_buckets": gap,
             "null_min_gap_minutes": None if gap is None else int(gap) * (BUCKET // 60),
             "bucket_minutes": BUCKET // 60,
+            "stable_ranks_rule": (
+                f"median >= {STABLE_SIMILARITY} and median > chance_max; "
+                "min_similarity_by_rank is published but does not enter the pass/fail"
+            ),
         }
+        if st.stable_ranks and st.pairs:
+            weak = []
+            for rank in st.stable_ranks:
+                i = rank - 1
+                mn = float(st.min_by_rank[i])
+                cm = None if st.chance_max_by_rank is None else float(st.chance_max_by_rank[i])
+                if cm is not None and mn <= cm:
+                    weak.append({
+                        "rank": rank,
+                        "min": round(mn, 3),
+                        "chance_max": round(cm, 3),
+                        "note": "weakest pair at or below this rank's chance ceiling",
+                    })
+            out[f"{L}d"]["stable_but_weak_pairs"] = weak
     return out
 
 
@@ -322,6 +341,74 @@ def mode_loadings(x: np.ndarray, names: list[str], group: dict) -> dict:
         ],
     }
 
+
+def _git_rev() -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=str(REPO), text=True).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+
+def channel_cadence(col: np.ndarray) -> dict:
+    """Rough period check: median gap between active buckets, and lag of peak abs autocorr.
+
+    Active = finite and |z| above the series MAD (or nonzero for sparse counts). Used to spot
+    four periodic snapshot producers loading as one 'organ'.
+    """
+    x = np.asarray(col, dtype=float)
+    finite = np.isfinite(x)
+    if finite.sum() < 24:
+        return {"active_buckets": int(finite.sum()), "median_gap_minutes": None,
+                "autocorr_peak_lag_minutes": None}
+    vals = x[finite]
+    # Prefer nonzero for count-like sparse series; else MAD threshold on residual levels.
+    if float(np.mean(vals != 0)) < 0.5:
+        active_idx = np.flatnonzero(finite & (x != 0))
+    else:
+        med = float(np.median(vals))
+        mad = float(np.median(np.abs(vals - med))) or 1.0
+        active_idx = np.flatnonzero(finite & (np.abs(x - med) > mad))
+    gaps = np.diff(active_idx) if len(active_idx) >= 2 else np.array([])
+    # Autocorr on demeaned finite series, lags 1..288 (1 day).
+    y = np.nan_to_num(x - np.nanmean(x), nan=0.0)
+    if np.std(y) == 0:
+        peak_lag = None
+    else:
+        y = y / np.std(y)
+        max_lag = min(WINDOW, len(y) // 3)
+        ac = np.array([float(np.dot(y[:-lag], y[lag:]) / len(y)) for lag in range(1, max_lag + 1)])
+        peak_lag = int(np.argmax(np.abs(ac)) + 1)
+    return {
+        "active_buckets": int(len(active_idx)),
+        "median_gap_minutes": None if len(gaps) == 0 else int(np.median(gaps)) * (BUCKET // 60),
+        "autocorr_peak_lag_minutes": None if peak_lag is None else peak_lag * (BUCKET // 60),
+    }
+
+
+def half_span_merge_rank1(x_pre: np.ndarray, names_pre: list[str], group: dict) -> dict:
+    """Rank-1 top channels when merge_copies is fit on the first half vs the second half only."""
+    mid = len(x_pre) // 2
+    out: dict = {}
+    for label, sl in (("first_half", slice(0, mid)), ("second_half", slice(mid, None))):
+        xm, nm, _, merge = _merge(x_pre[sl], names_pre, group)
+        grp = {}
+        for n in nm:
+            base = n.split("(+")[0]
+            grp[n] = group.get(base, group.get(n, "mind"))
+        loads = mode_loadings(xm, nm, grp)
+        out[label] = {
+            "rows": len(x_pre[sl]),
+            "merged_copies": merge,
+            "rank1_top_channels": loads["modes"][0]["top_channels"],
+            "rank1_share": loads["modes"][0]["share"],
+        }
+    a = {c.split("(")[0] for c in out["first_half"]["rank1_top_channels"]}
+    b = {c.split("(")[0] for c in out["second_half"]["rank1_top_channels"]}
+    out["rank1_top_name_overlap"] = sorted(a & b)
+    out["note"] = ("merge_copies is normally fit on the full span; this check re-fits the merge on "
+                   "each half so a mode identity fixed by future data is visible.")
+    return out
 def organs(x: np.ndarray, names: list[str], stable_by_rank: list[float]) -> tuple[np.ndarray, list[dict], bool]:
     """Organ series: residual scores on the full-period modes that stay recognisable day to day.
 
@@ -473,22 +560,46 @@ def main() -> int:
     res = wbs.tod_residuals(raw, idx)
     quiet_cols = [names.index(n) for n in ("world:juniper_messages", "world:hub_attention_beats") if n in names]
 
-    report: dict = {"generated_at": datetime.now(timezone.utc).isoformat(), "since": since.isoformat(),
-                    "source_rows": rows_seen, "seed": args.seed}
+    report: dict = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "since": since.isoformat(),
+        "source_rows": rows_seen,
+        "seed": args.seed,
+        "git_rev": _git_rev(),
+        "command": " ".join(sys.argv),
+        "channel_rule": (
+            "count channels active (nonzero) in >= 90% of buckets; levels present in >= 90%; "
+            f"near-exact copies (|r| >= {wbs.COPY_THRESHOLD}) merged"
+        ),
+        "copy_threshold": wbs.COPY_THRESHOLD,
+    }
 
     # Whole body: the span where bus residuals exist.
     bus_cols = [j for j, n in enumerate(names) if n.startswith("bus:")]
     bus_rows = np.flatnonzero(np.isfinite(res[:, bus_cols]).any(axis=1))
     lo, hi = int(bus_rows.min()), int(bus_rows.max()) + 1
     sel = [int(j) for j in wbs.select_channels(res[lo:hi]) if _active(raw[lo:hi, j], names[j])]
-    x_all, names_all, group, merge_info = _merge(res[lo:hi][:, sel], [names[j] for j in sel], group)
+    names_pre = [names[j] for j in sel]
+    x_pre = res[lo:hi][:, sel]
+    group_pre = {n: group[n] for n in names_pre}
+    x_all, names_all, group, merge_info = _merge(x_pre, names_pre, group)
     idx_all = idx[lo:hi]
     if args.stability_only:
         xb, nb, idx_b = _body_block(res, idx, names, group)
         body_group = {n: "body" for n in nb}
 
         def block_info(xx: np.ndarray, ii: np.ndarray, nm: list[str], grp: dict,
-                       lengths: list[int], *, local_rng) -> dict:
+                       lengths: list[int], *, local_rng, merge: dict | None = None) -> dict:
+            loads = mode_loadings(xx, nm, grp)
+            # Cadence for rank-1 top members (strip loading suffix and copy annotations).
+            cadence = {}
+            for label in loads["modes"][0]["top_channels"]:
+                base = label.split("(")[0]
+                # Prefer pre-merge residual column when the name is a bare channel.
+                if base in names_pre:
+                    cadence[base] = channel_cadence(x_pre[:, names_pre.index(base)])
+                elif base in nm:
+                    cadence[base] = channel_cadence(xx[:, nm.index(base)])
             return {
                 "channels": xx.shape[1],
                 "days": round(len(xx) / WINDOW, 1),
@@ -496,14 +607,18 @@ def main() -> int:
                     int(ii[0]) * BUCKET, timezone.utc).isoformat(),
                 "null_draws": N_NULL,
                 "bucket_minutes": BUCKET // 60,
-                **mode_loadings(xx, nm, grp),
+                "merged_copies": merge,
+                **loads,
+                "rank1_channel_cadence": cadence,
                 "by_block_length": stability_by_timescale(xx, lengths, local_rng),
             }
 
+        report["merged_copies"] = merge_info
         report["whole_body"] = block_info(
-            x_all, idx_all, names_all, group, [1, 2, 4], local_rng=rng)
+            x_all, idx_all, names_all, group, [1, 2, 4], local_rng=rng, merge=merge_info)
         report["body_only"] = block_info(
             xb, idx_b, nb, body_group, [1, 2, 3, 5, 7], local_rng=rng)
+        report["half_span_merge_rank1"] = half_span_merge_rank1(x_pre, names_pre, group_pre)
         # Soft chance ceiling from one seed: also report rank-1 chance_max under two more seeds.
         seed_spread = []
         for extra in (args.seed + 1, args.seed + 2, args.seed + 3):
@@ -525,7 +640,8 @@ def main() -> int:
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "stability.json").write_text(json.dumps(report, indent=2) + "\n")
         print(json.dumps({k: report[k] for k in ("whole_body", "body_only",
-                                                  "seed_sensitivity_whole_body")}, indent=1))
+                                                  "seed_sensitivity_whole_body",
+                                                  "half_span_merge_rank1")}, indent=1))
         return 0
     if len(quiet_cols) != 2:
         raise SystemExit("quiet-night test needs world:juniper_messages and world:hub_attention_beats")

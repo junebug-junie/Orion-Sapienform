@@ -127,6 +127,33 @@ def run_drift_check(
     )
     holder = create_run_if_mill_free(hold_run)
     if holder:
+        # Durable refuse for daemon and HTTP alike (Orion R2 on PR #4527).
+        try:
+            holding_uuid = UUID(str(holder.get("run_id")))
+        except (TypeError, ValueError):
+            holding_uuid = None
+        try:
+            create_event(
+                event_id=uuid4(),
+                kind="mill.busy",
+                run_id=holding_uuid,
+                model_id=model_id,
+                drift_id=None,
+                payload={
+                    "reason": "vector_host_busy",
+                    "holding_run_id": str(holder.get("run_id")),
+                    "status": holder.get("status"),
+                    "stage": holder.get("stage"),
+                    "refused_party": "drift",
+                    "refused_model_name": model_name,
+                    "refused_window_label": window_label,
+                },
+                bus_status="disabled",
+                bus_error=None,
+                created_at=utc_now(),
+            )
+        except Exception as exc:  # noqa: BLE001 — refuse path must still raise
+            logger.warning("drift_mill_busy_event_failed error=%s", exc)
         raise MillBusyError(holder)
 
     try:
@@ -282,6 +309,17 @@ async def drift_daemon_loop() -> None:
                             threshold_js=None,
                             threshold_outlier=None,
                             window_label=label,
+                        )
+                    except MillBusyError as exc:
+                        holder = exc.holder
+                        logger.warning(
+                            "drift_mill_busy model=%s band=%s hours=%s holding_run_id=%s status=%s stage=%s",
+                            name,
+                            label,
+                            hours,
+                            holder.get("run_id"),
+                            holder.get("status"),
+                            holder.get("stage"),
                         )
                     except Exception as exc:  # noqa: BLE001
                         logger.warning(

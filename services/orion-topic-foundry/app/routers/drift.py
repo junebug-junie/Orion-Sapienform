@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+
 from fastapi import APIRouter, HTTPException, Query
 
 from app.models import DriftListResponse, DriftRunRequest, DriftRunResponse
@@ -24,6 +25,7 @@ def run_drift_endpoint(payload: DriftRunRequest) -> DriftRunResponse:
             window_label=payload.window_label if payload.window_label is not None else "custom",
         )
     except MillBusyError as exc:
+        # mill.busy event is written inside run_drift_check (daemon + HTTP).
         holder = exc.holder
         raise HTTPException(
             status_code=409,
@@ -32,6 +34,7 @@ def run_drift_endpoint(payload: DriftRunRequest) -> DriftRunResponse:
                 "holding_run_id": str(holder.get("run_id")),
                 "status": holder.get("status"),
                 "stage": holder.get("stage"),
+                "refused_party": "drift",
             },
         ) from exc
     except ValueError as exc:

@@ -95,10 +95,24 @@ def _stage_holds_mill(stage) -> bool:
     return text == "" or text.lower() in {"training", "mill_hold"}
 
 
-def _row_holds_mill(row) -> bool:
+def _row_holds_mill(row, *, max_age_sec=None) -> bool:
     if row.get("status") == "queued":
+        status_ok = True
+    elif row.get("status") == "running" and _stage_holds_mill(row.get("stage")):
+        status_ok = True
+    else:
+        status_ok = False
+    if not status_ok:
+        return False
+    # Mirror the SQL age bound so a wrong coalesce/param cannot hide in the fake.
+    age = repository_module.DEFAULT_MILL_HOLDER_MAX_AGE_SEC if max_age_sec is None else max_age_sec
+    stamp = row.get("started_at") or row.get("created_at")
+    if stamp is None:
         return True
-    return row.get("status") == "running" and _stage_holds_mill(row.get("stage"))
+    now = datetime.now(timezone.utc)
+    if getattr(stamp, "tzinfo", None) is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return (now - stamp).total_seconds() <= float(age)
 
 
 class _MillCursor:
@@ -120,7 +134,10 @@ class _MillCursor:
         if "pg_advisory_xact_lock" in lowered:
             return
         if lowered.lstrip().startswith("select") and "topic_foundry_runs" in lowered:
-            holders = [row for row in self.db["rows"] if _row_holds_mill(row)]
+            age = None
+            if params:
+                age = params[0] if isinstance(params, (list, tuple)) else params
+            holders = [row for row in self.db["rows"] if _row_holds_mill(row, max_age_sec=age)]
             holders.sort(key=lambda row: row["created_at"])
             self._pending = dict(holders[0]) if holders else None
             return
@@ -168,7 +185,9 @@ def _seed(db, *, status, stage, run_id=HOLDER_ID, created_at=None):
             "run_id": run_id,
             "status": status,
             "stage": stage,
-            "created_at": created_at or datetime(2026, 12, 1, tzinfo=timezone.utc),
+            # Default must be inside the mill age bound or the fake age filter
+            # treats the seed as stranded residue (Orion R2).
+            "created_at": created_at or datetime.now(timezone.utc),
         }
     )
 
@@ -324,15 +343,34 @@ def test_spec_hash_dedup_returns_before_the_mill_check(monkeypatch):
 
 
 def test_fetch_holder_skips_enriching_and_keeps_the_oldest_queued(monkeypatch):
+    from datetime import timedelta
+
     db = _db()
-    older = datetime(2026, 12, 1, tzinfo=timezone.utc)
-    newer = datetime(2026, 12, 2, tzinfo=timezone.utc)
+    now = datetime.now(timezone.utc)
+    older = now - timedelta(seconds=30)
+    newer = now - timedelta(seconds=10)
     _seed(db, status="running", stage="enriching", run_id="enriching", created_at=older)
     _seed(db, status="queued", stage="training", run_id="newer", created_at=newer)
     _seed(db, status="queued", stage=None, run_id="older-queued", created_at=older)
     _install_db(monkeypatch, db)
     row = repository_module.fetch_vector_host_mill_holder()
     assert row["run_id"] == "older-queued"
+
+
+def test_fetch_holder_ignores_rows_older_than_age_bound(monkeypatch):
+    """Fake cursor applies the age clause (Orion R2 on PR #4527)."""
+    db = _db()
+    aged = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    young = datetime.now(timezone.utc)
+    _seed(db, status="running", stage="training", run_id="aged", created_at=aged)
+    _seed(db, status="queued", stage="training", run_id="young", created_at=young)
+    _install_db(monkeypatch, db)
+    row = repository_module.fetch_vector_host_mill_holder(max_age_sec=3600)
+    assert row["run_id"] == "young"
+    db2 = _db()
+    _seed(db2, status="running", stage="training", run_id="only-aged", created_at=aged)
+    _install_db(monkeypatch, db2)
+    assert repository_module.fetch_vector_host_mill_holder(max_age_sec=3600) is None
 
 
 def test_train_route_records_mill_busy_event() -> None:

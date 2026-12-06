@@ -416,3 +416,20 @@ def test_main_does_not_start_a_live_mill_reaper() -> None:
     text = source.read_text()
     assert "_mill_reaper_loop" not in text
     assert "aged_only=True" not in text
+
+def test_recovery_keeps_mill_hold_stage_on_failed_close() -> None:
+    """Drift holds must not become ordinary failed/failed trains (Orion R2)."""
+    decision = recovery_module.recovery_decision(
+        {
+            "run_id": "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+            "status": "running",
+            "stage": "mill_hold",
+            "spec_hash": "mill-hold-drift-deadbeef",
+        },
+        segment_count=0,
+        enriched_count=0,
+    )
+    assert decision is not None
+    assert decision.status == "failed"
+    assert decision.stage == "mill_hold"
+

@@ -121,6 +121,18 @@ def recovery_decision(
             # future reader wonder what is wrong with it.
             error=None,
         )
+    # Ephemeral drift mill holds (stage mill_hold / mill-hold-drift-* hash) must
+    # keep their marker when closed, or census cannot tell them from failed trains
+    # (Orion R2 on PR #4527).
+    prior_stage = str(run.get("stage") or "").strip().lower()
+    spec_hash = str(run.get("spec_hash") or "")
+    if prior_stage == "mill_hold" or spec_hash.startswith("mill-hold-drift-"):
+        return RunRecovery(
+            run_id=run_id,
+            status="failed",
+            stage="mill_hold",
+            error=INTERRUPTED_ERROR,
+        )
     return RunRecovery(run_id=run_id, status="failed", stage="failed", error=INTERRUPTED_ERROR)
 
 

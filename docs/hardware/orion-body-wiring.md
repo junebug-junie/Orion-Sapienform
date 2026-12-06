@@ -121,6 +121,7 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 ### Attended-only rule (until E_STOP)
 
 - **No unattended `m`.** Latch fitted **or** a written Juniper waiver in this doc / issue #4449 must exist before Hermes may leave a live Pi drive path without an operator present.
+- **Locked 2026-12-05 (Juniper):** take the attended-only rule; do **not** add Docker `/dev/ttyUSB0` until a decided Hermes `host_reach` entry exists; reflash in-repo firmware (v1.2+) when the serial contract changes.
 - Preferred future interlock: cut **drive**, keep Pi + outbox powered (spec round-3). Choice not recorded as fitted yet — only preferred.
 
 ## 6. Camera / audio

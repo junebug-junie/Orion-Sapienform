@@ -8,11 +8,11 @@ This first slice is **serial protocol only**: parse Uno telemetry, format `m`/`s
 
 Live host today: Hermes (`/dev/ttyUSB0`, firmware `orion-body-uno` — reflash to **v1.2** for `err m range` / min TTL 100). Wiring: `docs/hardware/orion-body-wiring.md`.
 
-Compose mounts `/dev/ttyUSB0` (`devices:`, literal) and runs `app.cli listen --seconds 0` (until killed). Decided `host_reach` entry: issue #4485 (Juniper 2026-12-06). **Hermes only** — do not `up` on athena/circe. Nothing in compose refuses another hostname yet (follow-up).
+Compose mounts `/dev/ttyUSB0` (`devices:`, literal) and runs `app.cli listen --seconds 0` (streams lines until killed). Decided `host_reach` entry: issue #4485 (Juniper 2026-12-06). **Hermes only** — do not `up` on athena/circe. Nothing in compose refuses another hostname yet (follow-up).
 
 Dockerfile stays **idle** so a bare `docker run` without devices is not a fake listener.
 
-**Single owner of the serial port.** `open_port` takes `TIOCEXCL`. `listen`/`nudge` refuse any port other than decided `/dev/ttyUSB0`. Compose listen is long-lived (`--seconds 0`).
+**Single owner of the serial port.** `open_port` takes `TIOCEXCL`. `listen`/`nudge` refuse any port other than decided `/dev/ttyUSB0`. Path is pinned three ways (cli `DECIDED_SERIAL_PORT`, compose devices/env, host_reach) — change all three + a new decided entry together. Compose listen is long-lived (`--seconds 0`); after open it prints `body-runtime listen opened …` then streams `mode=` lines.
 
 One operator command while compose is deployed:
 

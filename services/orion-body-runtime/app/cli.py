@@ -43,7 +43,10 @@ def open_port(path: str, baud: int) -> int:
     """
     if baud not in BAUD_MAP:
         raise SystemExit(f"unsupported baud {baud}")
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except FileNotFoundError as exc:
+        raise SystemExit(f"serial missing: {path}: {exc}") from exc
     try:
         fcntl.ioctl(fd, termios.TIOCEXCL)
     except OSError as exc:
@@ -65,11 +68,10 @@ def open_port(path: str, baud: int) -> int:
     return fd
 
 
-def read_seconds(fd: int, seconds: float) -> list[str]:
-    # seconds <= 0 means run until killed (compose long-lived listen).
+def iter_lines(fd: int, seconds: float):
+    """Yield serial lines as they arrive. seconds <= 0 means until killed."""
     deadline = None if seconds <= 0 else time.time() + seconds
     buf = b""
-    lines: list[str] = []
     while deadline is None or time.time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.05)
         if not ready:
@@ -85,8 +87,11 @@ def read_seconds(fd: int, seconds: float) -> list[str]:
             raw, buf = buf.split(b"\n", 1)
             line = raw.decode("utf-8", errors="replace").strip()
             if line:
-                lines.append(line)
-    return lines
+                yield line
+
+
+def read_seconds(fd: int, seconds: float) -> list[str]:
+    return list(iter_lines(fd, seconds))
 
 
 def append_drive_log(record: dict) -> Path:
@@ -99,17 +104,18 @@ def append_drive_log(record: dict) -> Path:
 
 def cmd_listen(args: argparse.Namespace) -> int:
     require_decided_port(args.port)
+    fd = open_port(args.port, args.baud)
+    # Print only after open succeeds so journal "opened" means the port is held.
     print(
-        f"body-runtime listen start port={args.port} decided={DECIDED_SERIAL_PORT} "
+        f"body-runtime listen opened port={args.port} decided={DECIDED_SERIAL_PORT} "
         f"host={os.uname().nodename}",
         flush=True,
     )
-    fd = open_port(args.port, args.baud)
     try:
         termios.tcflush(fd, termios.TCIOFLUSH)
-        for line in read_seconds(fd, args.seconds):
+        for line in iter_lines(fd, args.seconds):
             parsed = parse_line(line)
-            print(f"{line}  # {parsed!r}")
+            print(f"{line}  # {parsed!r}", flush=True)
     finally:
         os.close(fd)
     return 0
@@ -149,11 +155,11 @@ def cmd_nudge(args: argparse.Namespace) -> int:
     try:
         termios.tcflush(fd, termios.TCIOFLUSH)
         os.write(fd, payload)
-        for line in read_seconds(fd, max(0.5, args.ttl_ms / 1000.0 + 0.3)):
-            print(line)
+        for line in iter_lines(fd, max(0.5, args.ttl_ms / 1000.0 + 0.3)):
+            print(line, flush=True)
         os.write(fd, format_stop())
-        for line in read_seconds(fd, 0.4):
-            print(line)
+        for line in iter_lines(fd, 0.4):
+            print(line, flush=True)
     finally:
         os.close(fd)
     return 0

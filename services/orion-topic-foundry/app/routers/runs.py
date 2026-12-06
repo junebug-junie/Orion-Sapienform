@@ -27,7 +27,7 @@ from app.services.spec_hash import compute_spec_hash
 from app.services.training import enqueue_training
 from app.settings import settings
 from app.storage.repository import (
-    create_run,
+    create_run_if_mill_free,
     fetch_dataset,
     fetch_model,
     fetch_run,
@@ -92,7 +92,24 @@ def train_run_endpoint(payload: RunTrainRequest, background_tasks: BackgroundTas
         artifact_paths={},
         created_at=created_at,
     )
-    create_run(run)
+    # force skips the completed-run window only. It does not skip the mill.
+    holder = create_run_if_mill_free(run)
+    if holder:
+        logger.info(
+            "train_mill_busy holding_run_id=%s status=%s stage=%s",
+            holder.get("run_id"),
+            holder.get("status"),
+            holder.get("stage"),
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "vector_host_busy",
+                "holding_run_id": str(holder["run_id"]),
+                "status": holder.get("status"),
+                "stage": holder.get("stage"),
+            },
+        )
     enqueue_training(background_tasks, run_id, payload, model_row, dataset, spec_hash)
     return RunTrainResponse(run_id=run_id, status=run.status)
 

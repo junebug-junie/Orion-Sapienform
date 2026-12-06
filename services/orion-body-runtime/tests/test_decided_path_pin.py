@@ -1,8 +1,6 @@
-"""Pin decided path across host_reach, compose, and cli constant."""
+"""Pin decided path across host_reach, compose, and cli constant (no PyYAML)."""
 
 from pathlib import Path
-
-import yaml
 
 from app import cli
 
@@ -21,8 +19,12 @@ def test_decided_serial_path_pinned_three_ways():
     assert "ORION_BODY_SERIAL_PORT: /dev/ttyUSB0" in compose_text
     assert "${ORION_BODY_SERIAL_PORT" not in compose_text
 
-    registry = yaml.safe_load(HOST_REACH.read_text())
-    entry = registry["services"][KEY]["devices:/dev/ttyUSB0"]
-    assert entry["status"] == "decided"
-    assert entry["ref"] == "#4485"
-    assert "devices:/dev/ttyUSB0" in registry["services"][KEY]
+    reach = HOST_REACH.read_text()
+    assert KEY in reach
+    assert "devices:/dev/ttyUSB0" in reach
+    # Same stanza: decided + ref #4485 for the body-runtime devices entry.
+    idx = reach.index(KEY)
+    stanza = reach[idx : idx + 600]
+    assert "devices:/dev/ttyUSB0" in stanza
+    assert "status: decided" in stanza
+    assert "ref: '#4485'" in stanza or 'ref: "#4485"' in stanza

@@ -4,13 +4,26 @@ Hub's topic-foundry scheduler logs each AI Town train skip or trigger and then
 forgets it. Container logs die on recreate. These two keys keep the latest
 answer. They have no TTL. The next write replaces the previous one.
 
-Keys (read with redis-cli; there is no HTTP route):
+Key inventory (this module is the registry; there is no HTTP route yet):
 
-    redis-cli GET orion:hub:topic_foundry:aitown:last_train_decision
-    redis-cli GET orion:hub:topic_foundry:aitown:last_train_ok
+- ``LAST_TRAIN_DECISION_KEY`` = ``orion:hub:topic_foundry:aitown:last_train_decision``
+- ``LAST_TRAIN_OK_KEY`` = ``orion:hub:topic_foundry:aitown:last_train_ok``
 
-``last_train_decision`` is written on every call. ``last_train_ok`` is written
-only when ``triggered`` is True and ``run_id`` is non-empty.
+``last_train_decision`` is written on every call (skip, trigger result, or
+trigger failure). ``last_train_ok`` is written only when ``triggered`` is True
+and ``run_id`` is non-empty. That means "Hub asked and topic-foundry returned
+a run_id", **not** "embeds ran this tick" — ``status=complete`` is often a
+same-day ``spec_hash`` dedup of an older train.
+
+Payload fields of note:
+
+- ``reason_kind``: ``gate`` (Hub census/policy), ``trigger`` (topic-foundry
+  response reason), or ``trigger_error`` (the POST raised).
+- ``ok_means``: always ``trigger_returned_run_id`` on ``last_train_ok``.
+- ``scheduler_boot_ts``: ISO time when this Hub scheduler loop started (ages
+  a stale record across Hub recreates that somehow skip a write).
+- ``catchup_pending`` / ``catchup_attempt``: the catch-up wait that *preceded*
+  this tick (snapshot before the flag is consumed), not the post-success zero.
 
 ``record_aitown_train_decision`` calls ``redis.set(key, json_str)`` on a sync
 client and returns None. Hub's live client is ``OrionBusAsync.redis``
@@ -20,7 +33,8 @@ returns a finisher the caller must await. Do not wrap the async client in
 key would not be stored.
 
 ``redis`` may be None. ``set`` may raise. Either case logs a warning and does
-not raise to the caller. The returned finisher does not raise either.
+not raise to the caller. The returned finisher does not raise either. A
+successful write logs ``substrate_topic_foundry_aitown_train_ledger_wrote``.
 """
 
 from __future__ import annotations
@@ -81,6 +95,8 @@ def record_aitown_train_decision(
     active_runs: Any,
     catchup_pending: Any,
     catchup_attempt: Any,
+    reason_kind: Any = "gate",
+    scheduler_boot_ts: Optional[Any] = None,
     ts: Optional[Any] = None,
 ) -> Any:
     """Store the last AI Town train decision. See the module docstring.
@@ -88,6 +104,7 @@ def record_aitown_train_decision(
     Returns None when the write finished (sync client, or nothing to do).
     Returns an awaitable when ``redis.set`` is async. The caller must await it.
     """
+    write_ok = triggered is True and _run_id_nonempty(run_id)
     try:
         payload = {
             "ts": _iso_ts(ts),
@@ -95,11 +112,16 @@ def record_aitown_train_decision(
             "run_id": run_id,
             "status": status,
             "reason": reason,
+            "reason_kind": reason_kind,
             "orion_run_id": orion_run_id,
             "orion_status": orion_status,
             "active_runs": active_runs,
             "catchup_pending": catchup_pending,
             "catchup_attempt": catchup_attempt,
+            "scheduler_boot_ts": (
+                _iso_ts(scheduler_boot_ts) if scheduler_boot_ts not in (None, "") else None
+            ),
+            "ok_means": "trigger_returned_run_id" if write_ok else None,
         }
         encoded = json.dumps(payload, default=str)
     except Exception as exc:
@@ -116,7 +138,7 @@ def record_aitown_train_decision(
         return None
 
     keys = [LAST_TRAIN_DECISION_KEY]
-    if triggered is True and _run_id_nonempty(run_id):
+    if write_ok:
         keys.append(LAST_TRAIN_OK_KEY)
 
     pending: list[tuple[str, Any]] = []
@@ -135,6 +157,15 @@ def record_aitown_train_decision(
             pending.append((key, result))
 
     if not pending:
+        logger.info(
+            "substrate_topic_foundry_aitown_train_ledger_wrote keys=%s triggered=%s "
+            "reason_kind=%s reason=%s run_id=%s",
+            keys,
+            triggered,
+            reason_kind,
+            reason,
+            run_id,
+        )
         return None
 
     async def _finish() -> None:
@@ -149,5 +180,14 @@ def record_aitown_train_decision(
                 )
                 _close_awaitables(pending[index + 1 :])
                 return
+        logger.info(
+            "substrate_topic_foundry_aitown_train_ledger_wrote keys=%s triggered=%s "
+            "reason_kind=%s reason=%s run_id=%s",
+            keys,
+            triggered,
+            reason_kind,
+            reason,
+            run_id,
+        )
 
     return _finish()

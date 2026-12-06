@@ -32,11 +32,14 @@ DECISION_FIELDS = {
     "run_id",
     "status",
     "reason",
+    "reason_kind",
     "orion_run_id",
     "orion_status",
     "active_runs",
     "catchup_pending",
     "catchup_attempt",
+    "scheduler_boot_ts",
+    "ok_means",
 }
 
 
@@ -75,20 +78,23 @@ def _record(redis, **overrides):
         run_id=None,
         status=None,
         reason="vector_host_busy",
+        reason_kind="gate",
         orion_run_id="orion-1",
         orion_status="complete",
         active_runs=[{"run_id": "x", "status": "queued", "stage": None}],
         catchup_pending=True,
         catchup_attempt=2,
+        scheduler_boot_ts="2026-12-05T00:00:00+00:00",
         ts="2026-12-05T00:00:00+00:00",
     )
     fields.update(overrides)
     return record_aitown_train_decision(redis, **fields)
 
 
-def test_skip_writes_decision_only() -> None:
+def test_skip_writes_decision_only(caplog: pytest.LogCaptureFixture) -> None:
     redis = FakeRedis()
-    assert _record(redis) is None
+    with caplog.at_level(logging.INFO):
+        assert _record(redis) is None
     assert [key for key, _raw in redis.sets] == [LAST_TRAIN_DECISION_KEY]
     body = json.loads(redis.sets[0][1])
     assert set(body) == DECISION_FIELDS
@@ -96,12 +102,16 @@ def test_skip_writes_decision_only() -> None:
     assert body["run_id"] is None
     assert body["status"] is None
     assert body["reason"] == "vector_host_busy"
+    assert body["reason_kind"] == "gate"
     assert body["orion_run_id"] == "orion-1"
     assert body["orion_status"] == "complete"
     assert body["active_runs"] == [{"run_id": "x", "status": "queued", "stage": None}]
     assert body["catchup_pending"] is True
     assert body["catchup_attempt"] == 2
+    assert body["scheduler_boot_ts"] == "2026-12-05T00:00:00+00:00"
+    assert body["ok_means"] is None
     assert body["ts"] == "2026-12-05T00:00:00+00:00"
+    assert "train_ledger_wrote" in caplog.text
 
 
 def test_success_writes_both_keys_with_the_same_payload() -> None:
@@ -112,7 +122,8 @@ def test_success_writes_both_keys_with_the_same_payload() -> None:
             triggered=True,
             run_id="run-9",
             status="queued",
-            reason="ok",
+            reason=None,
+            reason_kind="trigger",
             catchup_pending=False,
             catchup_attempt=0,
         )
@@ -125,11 +136,13 @@ def test_success_writes_both_keys_with_the_same_payload() -> None:
     assert decision["triggered"] is True
     assert decision["run_id"] == "run-9"
     assert decision["status"] == "queued"
+    assert decision["reason_kind"] == "trigger"
+    assert decision["ok_means"] == "trigger_returned_run_id"
 
 
 def test_triggered_without_run_id_does_not_write_last_ok() -> None:
     redis = FakeRedis()
-    _record(redis, triggered=True, run_id="  ", status="queued", reason="ok")
+    _record(redis, triggered=True, run_id="  ", status="queued", reason="ok", reason_kind="trigger")
     assert [key for key, _raw in redis.sets] == [LAST_TRAIN_DECISION_KEY]
 
 
@@ -161,6 +174,7 @@ def test_async_set_writes_both_keys_when_awaited() -> None:
         run_id="run-9",
         status="queued",
         reason="ok",
+        reason_kind="trigger",
         catchup_pending=False,
         catchup_attempt=0,
     )
@@ -177,6 +191,7 @@ def test_async_set_raising_does_not_raise(caplog: pytest.LogCaptureFixture) -> N
         run_id="run-9",
         status="queued",
         reason="ok",
+        reason_kind="trigger",
     )
     with caplog.at_level(logging.WARNING):
         asyncio.run(pending)
@@ -198,7 +213,19 @@ def test_main_loop_records_aitown_train_decision_on_skip_and_success() -> None:
     assert "record_aitown_train_decision(" in skip_side
     assert "record_aitown_train_decision(" in success_side
     assert "triggered=False" in skip_side
+    # Orion R1 Q1: dropping the await leaves an unawaited aioredis set coroutine
+    # and every unit test still green. Pin both awaits + isawaitable checks.
+    assert "inspect.isawaitable(_ledger_pending)" in skip_side
+    assert "await _ledger_pending" in skip_side
+    assert "inspect.isawaitable(_ledger_pending)" in success_side
+    assert "await _ledger_pending" in success_side
+    assert "reason_kind=\"gate\"" in skip_side or "reason_kind='gate'" in skip_side
+    assert "reason_kind=\"trigger\"" in success_side or "reason_kind='trigger'" in success_side
+    assert "train_trigger_failed" in success_side
+    assert "ledger_catchup_pending" in body
+    assert "aitown_scheduler_boot_ts" in body
     ledger = (HUB_ROOT / "scripts" / "topic_foundry_aitown_ledger.py").read_text()
     assert LAST_TRAIN_DECISION_KEY in ledger
     assert LAST_TRAIN_OK_KEY in ledger
-    assert "redis-cli GET" in ledger
+    assert "Key inventory" in ledger
+    assert "trigger_returned_run_id" in ledger

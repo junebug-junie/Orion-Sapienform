@@ -2529,11 +2529,14 @@ def test_no_questions_and_a_fence_submits_a_brief_the_comment_never_sees(monkeyp
         assert row["fence_json"]["impact"] is None and row["fence_json"]["organs"] == []
         assert row["mapped_head_sha"] == "deadbeefcaf0"
         assert row["prompt_organ_ids"] == [_ORGAN]
+        assert row["prompt_files"] == ["services/orion-hub/app/x.py"]
+        assert row["atlas_unavailable"] is False
         assert row["round_index"] == 0 and row["occurred_at"] is not None
         # A later prompt for the same round reuses the stored map. It does not preview again.
-        again = await w.loop._ensure_brief_preview(
+        again, atlas_down, prior = await w.loop._ensure_brief_preview(
             w.pool, row["roundup_id"], {"thread_id": tid, "pr_number": 77})
-        assert again == [_ORGAN] and w.durable.preview_calls == [77]
+        assert again == [_ORGAN] and atlas_down is False and prior is None
+        assert w.durable.preview_calls == [77]
 
     run("fake", monkeypatch, scenario, review_brief_enabled=True)
 
@@ -2625,13 +2628,79 @@ def test_a_closing_note_submits_no_review_brief(monkeypatch):
     run("fake", monkeypatch, scenario, review_brief_enabled=True)
 
 
+def test_atlas_unavailable_is_named_and_a_built_empty_map_is_not(monkeypatch):
+    async def down(w):
+        w.durable.previews[77] = {
+            "files": ["services/orion-hub/app/x.py"],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": True,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "atlas unavailable" in prompt
+        assert "touches nothing of mine" in prompt
+        assert "The map was built and this pull request touches no organ" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["atlas_unavailable"] is True
+        assert row["prompt_files"] == ["services/orion-hub/app/x.py"]
+        assert row["prompt_organ_ids"] == []
+
+    run("fake", monkeypatch, down, review_brief_enabled=True)
+
+    async def calm(w):
+        w.durable.previews[77] = {
+            "files": ["scripts/check.py"],
+            "mapped_head_sha": "deadbeefcaf0",
+            "body_map": [],
+            "organ_ids": [],
+            "atlas_unavailable": False,
+            "error": None,
+        }
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "The map was built and this pull request touches no organ" in prompt
+        assert "atlas unavailable" not in prompt
+
+    run("fake", monkeypatch, calm, review_brief_enabled=True)
+
+
+def test_a_bad_fence_keeps_a_failed_row_and_the_next_prompt_says_why(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        bad = "```body_change\nnot the five keys\n```"
+        w.durable.replies = [answer((tid, bad))]
+        tick = await w.loop.tick()
+        assert tick["unparsed"] == 1 and w.durable.brief_submits == []
+        failed = [r for r in w.store.review_briefs if r["status"] == "failed"]
+        assert len(failed) == 1 and "key: value" in (failed[0]["reason"] or "")
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "not kept as you wrote it" in prompt and "key: value" in prompt
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
 def test_the_flag_off_still_peels_and_submits_nothing(monkeypatch):
     async def scenario(w):
         tid = await _open_code_diff(w)
         w.clock.to_next_hour()
         w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
         await w.loop.tick()
-        assert "body_change" not in w.durable.submits[-1]["prompt"]
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "body_change" in prompt and "Body map organ ids" not in prompt
         _, turns = await state(w, tid)
         assert [t for t in turns if t["speaker"] == "orion"][-1]["body"] == "NO QUESTIONS"
         assert w.durable.brief_submits == [] and w.store.review_briefs == []

@@ -32,7 +32,8 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
 from orion.session_threads.body_change_fence import (
-    body_change_fence_note, peel_body_change_fence, strip_public_body_change_fences,
+    body_change_answer_format_line, body_change_fence_note, peel_body_change_fence_result,
+    strip_public_body_change_fences,
 )
 
 SPEAKER_SESSION = "session"
@@ -366,7 +367,12 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
     # Hub's words, outside the session fence. Set only for a thread whose prompt carries a code diff.
     # None: the body-map preview failed (tell Orion organs: NONE, and name no organ id).
     if "body_change_organs" in thread:
-        out.append(body_change_fence_note(thread.get("body_change_organs"), no_questions=NO_QUESTIONS))
+        out.append(body_change_fence_note(
+            thread.get("body_change_organs"),
+            no_questions=NO_QUESTIONS,
+            atlas_unavailable=bool(thread.get("body_change_atlas_unavailable")),
+            prior_reason=thread.get("body_change_prior_reason"),
+        ))
     return "\n".join(out)
 
 
@@ -678,7 +684,8 @@ def roundup_prompt(sections: Sequence[Tuple[str, str]], *, nonce: str = "", work
         "`### thread:<thread_id>`.\n"
         "- Under it, your questions for that thread as a short numbered list, in plain words.\n"
         f"- If you have no questions for a thread, write the single line `{NO_QUESTIONS}` under its heading.\n"
-        f"- You get at most {MAX_QUESTION_ROUNDS_PER_THREAD} rounds of questions per thread. A thread with a "
+        + body_change_answer_format_line(NO_QUESTIONS)
+        + f"- You get at most {MAX_QUESTION_ROUNDS_PER_THREAD} rounds of questions per thread. A thread with a "
         f"`[Hub] ANSWER PHASE` line directly under its `## thread:` heading, outside the data fence, used them "
         f"all: read the answers and write `{NO_QUESTIONS}` (plus at most one short line), no new questions.\n"
         "- Nothing before the first heading and nothing after the last section.\n"
@@ -781,6 +788,8 @@ class ThreadAnswer:
     # Parsed ``body_change`` fence cut out of ``text`` before no_questions and the PR comment.
     # None: no single valid fence (missing, unclosed, or more than one). The public words are ``text``.
     body_change_fence: Optional[Dict[str, Any]] = None
+    # Set when one closed fence was cut and did not parse. The public words stay in ``text``.
+    body_change_fence_error: Optional[str] = None
 
 
 def is_no_questions(text: str) -> bool:
@@ -906,18 +915,20 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
         else:
             # Peel before no_questions and before question-line counting. The fence is not public text.
             section = body
-            body, fence = peel_body_change_fence(section)
+            body, fence, fence_error = peel_body_change_fence_result(section)
             body = body.strip()
             if is_no_questions(body) or (fence is not None and not _has_words(body)):
                 # Fence-only, with a fence that parsed: Orion asked nothing. Keep the fence.
                 answer = ThreadAnswer(thread_id=tid, text=NO_QUESTIONS, no_questions=True,
-                                       body_change_fence=fence)
+                                       body_change_fence=fence, body_change_fence_error=fence_error)
             elif not _has_words(body):
                 # A closed fence was cut and did not parse, and nothing else was said.
                 # Not NO QUESTIONS. Unparsed so Hub does not post an empty comment.
-                answer = ThreadAnswer(thread_id=tid, text=section.strip(), unparsed=True)
+                answer = ThreadAnswer(thread_id=tid, text=section.strip(), unparsed=True,
+                                       body_change_fence_error=fence_error)
             else:
-                answer = ThreadAnswer(thread_id=tid, text=body, body_change_fence=fence)
+                answer = ThreadAnswer(thread_id=tid, text=body, body_change_fence=fence,
+                                       body_change_fence_error=fence_error)
         if tid in closing:
             answer.closing = True
             answer.no_questions = False

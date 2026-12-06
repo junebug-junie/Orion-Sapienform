@@ -418,7 +418,7 @@ def _jsonb_param(value: Any) -> Optional[str]:
 
 _LOAD_REVIEW_BRIEF = """
 SELECT turn_id, pr_number, thread_id, roundup_id, status, mapped_head_sha,
-       prompt_body_map, prompt_organ_ids, fence_json
+       prompt_body_map, prompt_organ_ids, prompt_files, atlas_unavailable, fence_json, reason
 FROM body_change_review_event
 WHERE roundup_id = $1 AND thread_id = $2
 ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
@@ -428,12 +428,14 @@ LIMIT 1
 _UPSERT_REVIEW_BRIEF = """
 INSERT INTO body_change_review_event (
     turn_id, pr_number, thread_id, roundup_id, status,
-    mapped_head_sha, prompt_body_map, prompt_organ_ids, fence_json,
+    mapped_head_sha, prompt_body_map, prompt_organ_ids, prompt_files,
+    atlas_unavailable, fence_json, reason,
     round_index, correlation_id, occurred_at
 ) VALUES (
     $1, $2, $3, $4, 'pending',
     $5, $6::jsonb, $7::jsonb, $8::jsonb,
-    $9, $10, $11
+    $9, $10::jsonb, $11,
+    $12, $13, $14
 )
 ON CONFLICT (turn_id) DO UPDATE SET
     pr_number = EXCLUDED.pr_number,
@@ -442,16 +444,39 @@ ON CONFLICT (turn_id) DO UPDATE SET
     mapped_head_sha = EXCLUDED.mapped_head_sha,
     prompt_body_map = EXCLUDED.prompt_body_map,
     prompt_organ_ids = EXCLUDED.prompt_organ_ids,
-    fence_json = CASE WHEN $12::boolean THEN EXCLUDED.fence_json
+    prompt_files = EXCLUDED.prompt_files,
+    atlas_unavailable = EXCLUDED.atlas_unavailable,
+    fence_json = CASE WHEN $15::boolean THEN EXCLUDED.fence_json
                       ELSE body_change_review_event.fence_json END,
-    round_index = CASE WHEN $12::boolean THEN EXCLUDED.round_index
+    reason = CASE WHEN $16::boolean THEN EXCLUDED.reason
+                  ELSE body_change_review_event.reason END,
+    round_index = CASE WHEN $15::boolean THEN EXCLUDED.round_index
                        ELSE body_change_review_event.round_index END,
-    correlation_id = CASE WHEN $12::boolean THEN EXCLUDED.correlation_id
+    correlation_id = CASE WHEN $15::boolean THEN EXCLUDED.correlation_id
                           ELSE body_change_review_event.correlation_id END,
-    occurred_at = CASE WHEN $12::boolean THEN EXCLUDED.occurred_at
+    occurred_at = CASE WHEN $15::boolean THEN EXCLUDED.occurred_at
                        ELSE body_change_review_event.occurred_at END,
     updated_at = now()
 WHERE body_change_review_event.status = 'pending'
+"""
+
+_DROP_OTHER_PENDING_REVIEW_BRIEF = """
+DELETE FROM body_change_review_event
+WHERE roundup_id = $1 AND thread_id = $2 AND status = 'pending' AND turn_id <> $3
+"""
+
+_FAIL_PENDING_REVIEW_BRIEF = """
+UPDATE body_change_review_event
+SET status = 'failed', reason = $3, updated_at = now()
+WHERE roundup_id = $1 AND thread_id = $2 AND status = 'pending'
+"""
+
+_PRIOR_REVIEW_REASON = """
+SELECT reason FROM body_change_review_event
+WHERE thread_id = $1 AND roundup_id IS DISTINCT FROM $2
+  AND reason IS NOT NULL AND btrim(reason) <> ''
+ORDER BY created_at DESC
+LIMIT 1
 """
 
 
@@ -462,7 +487,7 @@ async def load_review_brief(pool, roundup_id: str, thread_id: str) -> Optional[D
     if rec is None:
         return None
     row = dict(rec)
-    for key in ("prompt_body_map", "prompt_organ_ids", "fence_json"):
+    for key in ("prompt_body_map", "prompt_organ_ids", "prompt_files", "fence_json"):
         _json_field(row, key)
     return row
 
@@ -470,21 +495,45 @@ async def load_review_brief(pool, roundup_id: str, thread_id: str) -> Optional[D
 async def upsert_review_brief_pending(
     pool, *, turn_id: str, pr_number: int, thread_id: str, roundup_id: str,
     mapped_head_sha: Optional[str], prompt_body_map: Any, prompt_organ_ids: Any,
-    fence_json: Any = None, round_index: Optional[int] = None, correlation_id: Optional[str] = None,
+    prompt_files: Any = None, atlas_unavailable: bool = False,
+    fence_json: Any = None, reason: Optional[str] = None,
+    round_index: Optional[int] = None, correlation_id: Optional[str] = None,
     occurred_at: Optional[datetime] = None, update_fence: bool = False,
+    update_reason: bool = False,
 ) -> None:
     """Insert the pending row, or refresh it while it is still pending.
 
     ``update_fence`` false (prompt time): the map columns move, the fence stays as it was.
     ``update_fence`` true (after a parsed answer): ``fence_json`` is stored, including SQL NULL when
-    the turn had no valid fence (a code-only brief). A row already ``written`` is left alone.
+    the turn had no valid fence (a code-only brief). ``update_reason`` stores ``reason`` (a fence
+    that did not parse). A row already ``written`` is left alone. Any other pending row for this
+    round and thread is deleted, so a second turn id does not leave an orphan.
     """
+    stored_reason = str(reason)[:500] if reason else None
     async with pool.acquire() as conn:
         await conn.execute(
             _UPSERT_REVIEW_BRIEF, turn_id, int(pr_number), thread_id, roundup_id,
             mapped_head_sha, _jsonb_param(prompt_body_map), _jsonb_param(prompt_organ_ids),
-            _jsonb_param(fence_json), round_index, correlation_id, occurred_at, bool(update_fence),
+            _jsonb_param(prompt_files), bool(atlas_unavailable),
+            _jsonb_param(fence_json), stored_reason,
+            round_index, correlation_id, occurred_at, bool(update_fence), bool(update_reason),
         )
+        await conn.execute(_DROP_OTHER_PENDING_REVIEW_BRIEF, roundup_id, thread_id, turn_id)
+
+
+async def load_prior_review_reason(pool, thread_id: str, roundup_id: str) -> Optional[str]:
+    """The newest fence or brief failure on this thread from another round. None when there is none."""
+    async with pool.acquire() as conn:
+        rec = await conn.fetchrow(_PRIOR_REVIEW_REASON, thread_id, roundup_id)
+    if rec is None or not str(rec["reason"] or "").strip():
+        return None
+    return str(rec["reason"])[:300]
+
+
+async def fail_pending_review_brief(pool, roundup_id: str, thread_id: str, reason: str) -> None:
+    """Keep a pending row as failed, with ``reason``, instead of deleting it."""
+    async with pool.acquire() as conn:
+        await conn.execute(_FAIL_PENDING_REVIEW_BRIEF, roundup_id, thread_id, str(reason or "")[:500])
 
 
 async def drop_pending_review_brief(pool, roundup_id: str, thread_id: Optional[str] = None) -> None:
@@ -1482,7 +1531,9 @@ class SessionRoundupLoop:
         """Stamp ``body_change_organs`` on each diff thread and store the prompt-time map.
 
         The value is a list of organ ids, or None when the preview failed (the prompt then says
-        ``organs: NONE`` and names no id). A row already stored for this round is reused, so a
+        ``organs: NONE`` and names no id). ``body_change_atlas_unavailable`` is set when the atlas
+        itself could not be read, so ``(none)`` is not "touches nothing." A prior fence or brief
+        failure is ``body_change_prior_reason``. A row already stored for this round is reused, so a
         restart does not show Orion a different map than the one already sent.
         """
         if not self.review_brief_enabled:
@@ -1493,8 +1544,13 @@ class SessionRoundupLoop:
             if not thread.get("pr_number") or not core.turns_have_code_diff(turns):
                 out.append((thread, new, earlier))
                 continue
-            organs = await self._ensure_brief_preview(pool, roundup_id, thread)
-            out.append(({**thread, "body_change_organs": organs}, new, earlier))
+            organs, atlas_down, prior = await self._ensure_brief_preview(pool, roundup_id, thread)
+            out.append(({
+                **thread,
+                "body_change_organs": organs,
+                "body_change_atlas_unavailable": atlas_down,
+                "body_change_prior_reason": prior,
+            }, new, earlier))
         return out
 
     async def _fetch_body_map_preview(self, pr_number: int) -> Optional[Dict[str, Any]]:
@@ -1514,10 +1570,22 @@ class SessionRoundupLoop:
             return None
         return data
 
-    async def _ensure_brief_preview(self, pool, roundup_id: str, thread: Dict[str, Any]) -> Optional[List[str]]:
-        """Organ ids to print, or None when the preview failed. Stores the pending row on the way."""
+    async def _ensure_brief_preview(
+        self, pool, roundup_id: str, thread: Dict[str, Any],
+    ) -> Tuple[Optional[List[str]], bool, Optional[str]]:
+        """``(organ ids or None, atlas_unavailable, prior failure reason)``.
+
+        None organs means the preview failed. Stores the pending row, including the file list
+        Orion will cite, on the way.
+        """
         tid = thread["thread_id"]
         pr = int(thread["pr_number"])
+        prior: Optional[str] = None
+        try:
+            prior = await load_prior_review_reason(pool, tid, roundup_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_prior_failed roundup=%s thread=%s err=%s",
+                           roundup_id, tid, type(exc).__name__)
         try:
             row = await load_review_brief(pool, roundup_id, tid)
         except Exception as exc:  # noqa: BLE001
@@ -1526,27 +1594,36 @@ class SessionRoundupLoop:
             row = None
         if row is not None:
             organs = row.get("prompt_organ_ids")
-            return list(organs) if isinstance(organs, list) else None
+            shown = list(organs) if isinstance(organs, list) else None
+            return shown, bool(row.get("atlas_unavailable")), prior
         preview = await self._fetch_body_map_preview(pr)
         if preview is None:
             organs = None
             body_map: Any = []
             sha = None
+            files = None
+            atlas_down = False
         else:
             organs = [str(item) for item in (preview.get("organ_ids") or []) if item]
             body_map = preview.get("body_map") or []
             sha = str(preview.get("mapped_head_sha") or "") or None
+            files = preview.get("files") if isinstance(preview.get("files"), list) else []
+            atlas_down = bool(preview.get("atlas_unavailable"))
         try:
             await upsert_review_brief_pending(
                 pool, turn_id=_new_id(), pr_number=pr, thread_id=tid, roundup_id=roundup_id,
                 mapped_head_sha=sha, prompt_body_map=body_map, prompt_organ_ids=organs,
+                prompt_files=files, atlas_unavailable=atlas_down,
             )
         except Exception as exc:  # noqa: BLE001 -- the prompt still goes out; the answer path inserts again
             logger.warning("session_roundup_review_brief_upsert_failed roundup=%s thread=%s err=%s",
                            roundup_id, tid, type(exc).__name__)
-        shown = "failed" if organs is None else str(len(organs))
-        logger.info("session_roundup_body_map_preview roundup=%s pr=%s organs=%s", roundup_id, pr, shown)
-        return organs
+        shown_n = "failed" if organs is None else str(len(organs))
+        logger.info(
+            "session_roundup_body_map_preview roundup=%s pr=%s organs=%s atlas_unavailable=%s",
+            roundup_id, pr, shown_n, atlas_down,
+        )
+        return organs, atlas_down, prior
 
     async def _abandon_review_brief(self, pool, roundup_id: str, thread_id: Optional[str] = None) -> None:
         """No brief for this round (or this thread): drop the pending row. Never raises."""
@@ -1557,6 +1634,16 @@ class SessionRoundupLoop:
         except Exception as exc:  # noqa: BLE001
             logger.warning("session_roundup_review_brief_drop_failed roundup=%s thread=%s err=%s",
                            roundup_id, thread_id or "-", type(exc).__name__)
+
+    async def _fail_review_brief(self, pool, roundup_id: str, thread_id: str, reason: str) -> None:
+        """A fence was refused: keep the row as failed, with the reason. Never raises."""
+        if not self.review_brief_enabled:
+            return
+        try:
+            await fail_pending_review_brief(pool, roundup_id, thread_id, reason)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_fail_failed roundup=%s thread=%s err=%s",
+                           roundup_id, thread_id, type(exc).__name__)
 
     async def _submit_review_brief(self, pool, *, roundup_id: str, thread: Dict[str, Any],
                                    answer: core.ThreadAnswer, turn: Dict[str, Any],
@@ -1580,14 +1667,21 @@ class SessionRoundupLoop:
             body_map = []
         organs = (row or {}).get("prompt_organ_ids") if row else None
         sha = (row or {}).get("mapped_head_sha") if row else None
+        prompt_files = (row or {}).get("prompt_files") if row else None
+        atlas_down = bool((row or {}).get("atlas_unavailable")) if row else False
+        fence_error = str(answer.body_change_fence_error or "").strip() or None
         correlation_id = str(turn_correlation_id or _run_correlation_id(roundup_id))
         try:
             await upsert_review_brief_pending(
                 pool, turn_id=turn_id, pr_number=int(thread["pr_number"]), thread_id=answer.thread_id,
                 roundup_id=roundup_id, mapped_head_sha=sha, prompt_body_map=body_map,
                 prompt_organ_ids=organs if isinstance(organs, list) else None,
-                fence_json=answer.body_change_fence, round_index=int(round_index),
+                prompt_files=prompt_files if isinstance(prompt_files, list) else None,
+                atlas_unavailable=atlas_down,
+                fence_json=answer.body_change_fence, reason=fence_error,
+                round_index=int(round_index),
                 correlation_id=correlation_id, occurred_at=self._clock(), update_fence=True,
+                update_reason=fence_error is not None,
             )
         except Exception as exc:  # noqa: BLE001
             logger.warning("session_roundup_review_brief_upsert_failed roundup=%s thread=%s err=%s",
@@ -1959,9 +2053,13 @@ class SessionRoundupLoop:
                 # A parse accident is not Orion asking: keep the words, send them nowhere, read again. A
                 # reply shared by several threads holds the others' sections (and session text Orion quoted
                 # in them): it is NOT stored on this thread, only on the round's durable run.
-                # An unparsed turn writes no brief.
+                # An unparsed turn writes no brief. A fence that did not parse keeps a failed row.
                 if answer.thread_id in diff_ids:
-                    await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
+                    if answer.body_change_fence_error:
+                        await self._fail_review_brief(
+                            pool, roundup_id, answer.thread_id, answer.body_change_fence_error)
+                    else:
+                        await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
                 kept = not answer.shared
                 thread, turn, hub, created = await requeue_unparsed(
                     pool, thread_id=answer.thread_id, roundup_id=roundup_id, body=answer.text if kept else None,
@@ -1979,7 +2077,11 @@ class SessionRoundupLoop:
             if answer.unparsed:
                 meta["unparsed"] = True
                 if answer.thread_id in diff_ids:
-                    await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
+                    if answer.body_change_fence_error:
+                        await self._fail_review_brief(
+                            pool, roundup_id, answer.thread_id, answer.body_change_fence_error)
+                    else:
+                        await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
             if answer.no_questions:
                 meta["no_questions"] = True
             findings = (answer.thread_id in post_merge and not answer.closing and not answer.no_questions
@@ -2000,7 +2102,11 @@ class SessionRoundupLoop:
             # answer phase, after those rounds. It does not get a brief.
             if answer.closing:
                 if answer.thread_id in diff_ids:
-                    await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
+                    if answer.body_change_fence_error:
+                        await self._fail_review_brief(
+                            pool, roundup_id, answer.thread_id, answer.body_change_fence_error)
+                    else:
+                        await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
             elif self.review_brief_enabled and answer.thread_id in diff_ids and not answer.unparsed:
                 try:
                     existing_brief = await load_review_brief(pool, roundup_id, answer.thread_id)

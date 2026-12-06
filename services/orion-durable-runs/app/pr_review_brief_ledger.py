@@ -76,6 +76,7 @@ class ReviewBriefLedger:
         roundup_id: str | None = None,
         write_body_map: Any = None,
         no_questions: bool = False,
+        atlas_unavailable: bool = False,
         mirror: Callable[[str, dict, str], None] | None = None,
     ) -> tuple[str, bool]:
         """Append, or no-op when this ``turn_id`` is already live. Returns ``(brief_id, created)``.
@@ -102,6 +103,7 @@ class ReviewBriefLedger:
                 roundup_id=roundup_id,
                 write_body_map=rb.coerce_body_map(_as_list(write_body_map)) if write_body_map is not None else None,
                 no_questions=bool(no_questions),
+                atlas_unavailable=bool(atlas_unavailable),
             )
         except rb.ReviewBriefError as exc:
             raise ReviewBriefWriteError(str(exc)) from exc

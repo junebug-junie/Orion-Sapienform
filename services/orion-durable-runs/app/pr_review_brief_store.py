@@ -15,20 +15,22 @@ logger = logging.getLogger("orion-durable-runs.pr_review_brief_store")
 
 _LOAD = """
 SELECT turn_id, brief_id, pr_number, thread_id, roundup_id, round_index, status,
-       correlation_id, mapped_head_sha, prompt_body_map, fence_json, occurred_at
+       correlation_id, mapped_head_sha, prompt_body_map, prompt_files, atlas_unavailable,
+       fence_json, reason, occurred_at
 FROM body_change_review_event
 WHERE turn_id = %s
 """
 
 _MARK = """
 UPDATE body_change_review_event
-SET status = 'written', brief_id = %s, payload_json = %s, written_at = %s, updated_at = now()
+SET status = 'written', brief_id = %s, payload_json = %s, written_at = %s,
+    reason = COALESCE(NULLIF(%s, ''), reason), updated_at = now()
 WHERE turn_id = %s
 """
 
 _FAIL = """
 UPDATE body_change_review_event
-SET status = 'failed', updated_at = now()
+SET status = 'failed', reason = %s, updated_at = now()
 WHERE turn_id = %s AND status = 'pending'
 """
 
@@ -40,18 +42,23 @@ async def load_pending(pool: Any, turn_id: str) -> dict | None:
 
 
 async def mark_written(pool: Any, turn_id: str, brief_id: str, payload: dict, written_at: str) -> None:
-    """Set the mirror to written. Raises LookupError when the pending row is gone."""
+    """Set the mirror to written. Raises LookupError when the pending row is gone.
+
+    A non-empty ``refusal_reason`` on the payload is stored in ``reason``. An empty one
+    leaves a reason Hub already wrote (a fence that did not parse).
+    """
+    reason = ""
+    if isinstance(payload, dict) and payload.get("refusal_reason"):
+        reason = str(payload["refusal_reason"])[:500]
     async with pool.connection() as conn:
-        cur = await conn.execute(_MARK, (brief_id, Jsonb(payload), written_at, turn_id))
+        cur = await conn.execute(_MARK, (brief_id, Jsonb(payload), written_at, reason, turn_id))
     if getattr(cur, "rowcount", 1) == 0:
         raise LookupError(f"pending row missing at mirror: {turn_id}")
 
 
 async def mark_failed(pool: Any, turn_id: str, reason: str) -> None:
-    """Mark a loaded pending row failed. A missing or already-written row stays as it is.
-
-    The table has no error column. ``reason`` is logged here; the durable run keeps it too.
-    """
-    logger.info("review_brief_row_failed turn_id=%s reason=%s", turn_id, str(reason or "")[:200])
+    """Mark a loaded pending row failed and store ``reason``. A missing or written row stays."""
+    text = str(reason or "")[:500]
+    logger.info("review_brief_row_failed turn_id=%s reason=%s", turn_id, text[:200])
     async with pool.connection() as conn:
-        await conn.execute(_FAIL, (turn_id,))
+        await conn.execute(_FAIL, (text, turn_id))

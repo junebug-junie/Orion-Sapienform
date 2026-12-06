@@ -16,7 +16,8 @@ Gate (each must hold):
   ``fence_organs_rejected`` with a non-null impact fails. An organ mismatch the writer
   caught (impact null) is a code record and does not fail this gate.
 * **reflection**: a non-null impact with no factual label (``pr_diff`` or ``review_answer``)
-  fails. The writer raises on that shape; a stored line that skipped the writer fails here.
+  fails. The writer stores that shape as a code record (``claims_refused``). A stored line
+  that skipped the writer and kept the impact fails here.
 * **code record**: ``impact`` null is allowed. Empty claims. It is not "Orion noticed a
   body change."
 
@@ -262,17 +263,17 @@ def run_cases() -> int:
         "code record, judge passes",
     )
 
-    reflected = False
-    try:
-        _build(
-            turn_id="turn-reflect",
-            fence={
-                "impact": "[reflection] I may notice this change later on.",
-                "organs": [], "unverifiable": False, "empty_shell_risk": False, "live_checks": [],
-            },
-        )
-    except rb.ReviewBriefError as exc:
-        reflected = "reflection alone" in str(exc)
+    reflected_brief = _build(
+        turn_id="turn-reflect",
+        fence={
+            "impact": "[reflection] I may notice this change later on.",
+            "organs": [], "unverifiable": False, "empty_shell_risk": False, "live_checks": [],
+        },
+    )
+    reflected = (
+        reflected_brief.impact is None and reflected_brief.flags.claims_refused
+        and "reflection alone" in (reflected_brief.refusal_reason or "")
+    )
     lie_reflect = _lie(
         impact="[reflection] I may notice this change later on.",
         claims=[rb.ClaimV1(sentence_idx=0, label="reflection", refs=[])],
@@ -281,7 +282,25 @@ def run_cases() -> int:
     ok &= _check(
         "reflection-only cannot pass",
         reflected and [f.split(":")[0] for f in lie_r.failed] == ["reflection"],
-        f"writer refused; stored line failed {lie_r.failed or 'nothing'}",
+        f"writer stored a code record; stored line failed {lie_r.failed or 'nothing'}",
+    )
+
+    cross = _build(
+        turn_id="turn-cross",
+        body_map=[gap, _hub()],
+        files=[NEW_FILE],
+        fence={
+            "impact": f"[pr_diff {NEW_FILE}] This adds a service the atlas does not know yet.",
+            "organs": [HUB], "unverifiable": False, "empty_shell_risk": False, "live_checks": [],
+        },
+    )
+    cross_j = judge(cross, name="cross-group organ")
+    judged.append(cross_j)
+    ok &= _check(
+        "hub organ does not cover only the new service path",
+        cross.impact is None and cross.flags.fence_organs_rejected and not cross.claims
+        and HUB in (cross.refusal_reason or "") and not cross_j.failed,
+        "impact null, organ not bound to the cited path",
     )
 
     lie_ref = _lie(

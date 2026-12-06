@@ -240,11 +240,33 @@ def test_a_skip_does_not_mark_the_row_failed(tmp_path):
     assert admission2.reasons == ["completed"]
 
 
+def test_stored_prompt_files_skip_github_and_a_bad_ref_is_still_written(tmp_path):
+    from orion.body_atlas import review_briefs as rb
+
+    row = _row(
+        prompt_files=["services/hub/app/main.py"],
+        fence_json={
+            "organs": ["organ:0123456789"],
+            "impact": "[pr_diff services/not-here.py] The hub route changed.",
+        },
+    )
+    deps, fetched = _deps(tmp_path, row=row)
+    result, admission = _run(tmp_path, deps)
+    assert fetched["n"] == 0
+    assert result["outcome"] == "written" and result["created"] is True
+    records, skipped = rb.load(deps.ledger.path)
+    assert skipped == 0 and len(records) == 1
+    assert records[0].impact is None and records[0].flags.claims_refused
+    assert records[0].files == ["services/hub/app/main.py"]
+    assert admission.reasons == ["completed"]
+
+
 def test_mark_failed_sql_updates_only_a_pending_row():
     from app.pr_review_brief_store import _FAIL
 
     compact = " ".join(_FAIL.split())
     assert "SET status = 'failed'" in compact
+    assert "reason = %s" in compact
     assert "status = 'pending'" in compact
 
 

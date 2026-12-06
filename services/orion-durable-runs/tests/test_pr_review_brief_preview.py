@@ -43,6 +43,7 @@ def test_preview_pages_the_file_list_and_returns_organ_ids():
     assert len(seen) == 1 and len(seen[0]) == 101
     assert out["mapped_head_sha"] == "deadbeef"
     assert out["organ_ids"] == ["organ:0123456789"]
+    assert out["atlas_unavailable"] is False
     assert out["error"] is None
     assert len(gh.calls) == 2  # a short second page stops the walk
     files, sha = files_and_head(gh, 4242)
@@ -73,6 +74,8 @@ def test_the_route_and_the_cutoff_ship_with_the_service():
         "BODY_CHANGE_REVIEW_NOT_BEFORE",
         "BODY_CHANGE_REVIEW_LEDGER_DIR",
         "ORION_DIG_NOW_ROOT",
+        "FALKORDB_URI",
+        "FALKORDB_BUS_GRAPH",
     ]
     aliases = {f.alias for f in Settings.model_fields.values()}
     for key in keys:

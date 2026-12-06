@@ -68,10 +68,14 @@ class BriefFlagsV1(BaseModel):
     docs_only: bool = False
     design_only: bool = False
     atlas_gap: bool = False
+    # The live atlas could not be read. (none) organs is not "touches nothing."
+    atlas_unavailable: bool = False
     unverifiable: bool = False
     empty_shell_risk: bool = False
     no_questions: bool = False
     fence_organs_rejected: bool = False
+    # A peeled fence whose impact failed the claim check. The brief is a code record.
+    claims_refused: bool = False
 
 
 class ClaimV1(BaseModel):
@@ -100,6 +104,8 @@ class BodyChangeReviewBriefV1(BaseModel):
     body_map: list[BodyMapEntryV1]
     flags: BriefFlagsV1
     impact: str | None = None
+    # Why impact is null when a fence was peeled and then refused. Empty when nothing was refused.
+    refusal_reason: str | None = None
     live_checks: list[str] = Field(default_factory=list)
     claims: list[ClaimV1] = Field(default_factory=list)
     mapped_head_sha: str  # prompt-time head the map was built from
@@ -187,9 +193,39 @@ def parse_impact(
     return out
 
 
+def _bare_ref(ref: str) -> str:
+    return re.sub(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$", "", ref.strip("`'\""))
+
+
 def _file_ref_ok(ref: str, files: list[str]) -> bool:
-    ref = re.sub(r"(?::\d+(?:-\d+)?|#L\d+(?:-L?\d+)?)$", "", ref.strip("`'\""))
+    ref = _bare_ref(ref)
     return ref in files or (ref.endswith("/") and any(f.startswith(ref) for f in files))
+
+
+def organ_bound_to_paths(
+    organ_id: str,
+    body_map: list[BodyMapEntryV1],
+    cited_paths: list[str],
+) -> bool:
+    """An organ on the map, and, when the impact cites files, one of those files.
+
+    An organ id that appears anywhere on the prompt map is not enough. Citing hub's organ
+    next to only a new service's path is rejected. No cited path (impact NONE, or only
+    ``review_answer``) keeps the map-membership check.
+    """
+    if not organ_allowed(organ_id, body_map):
+        return False
+    if not cited_paths:
+        return True
+    prefixes = [e.prefix for e in body_map if e.organ_id == organ_id and e.prefix]
+    if not prefixes:
+        return False
+    for ref in cited_paths:
+        path = _bare_ref(ref)
+        for prefix in prefixes:
+            if path == prefix.rstrip("/") or path.startswith(prefix):
+                return True
+    return False
 
 
 def _cited_organs(fence_organs: list[str], impact: str | None) -> list[str]:
@@ -252,14 +288,19 @@ def validate_and_build_brief(
     write_body_map: list[BodyMapEntryV1] | None = None,
     no_questions: bool = False,
     written_at: str | None = None,
+    atlas_unavailable: bool = False,
 ) -> BodyChangeReviewBriefV1:
     """Build one brief, or refuse it.
 
-    ``body_map`` is the prompt-time map. Fence organs are judged against it. A missing fence
-    (``fence`` None) is a code-only brief. Organ ids the prompt did not show, and that the
-    narrow atlas-gap rule does not cover, set ``fence_organs_rejected``, force ``impact`` null,
-    and drop the claims (decision 26). A non-null impact must carry a factual label, and every
-    ``pr_diff`` ref must be a file from ``files``. ``denylist`` None refuses the write.
+    ``body_map`` is the prompt-time map. Fence organs are judged against it, and against the
+    files the impact cites. A missing fence (``fence`` None) is a code-only brief. Organ ids
+    the prompt did not show, or that do not own a cited path, set ``fence_organs_rejected``,
+    force ``impact`` null, and drop the claims (decision 26). A claim-check failure after a
+    peeled fence (bad tag, a path not in ``files``, reflection alone) does the same and sets
+    ``claims_refused``: the brief is still written, as a code record, with ``refusal_reason``.
+    A personal term, or a denylist that cannot be read, still refuses the write.
+    ``atlas_unavailable`` means the live atlas could not be read. Then ``tooling_only`` and
+    ``no_body_impact`` stay false, so ``(none)`` organs is not a calm judgement.
     """
     if not str(thread_id).strip() or not str(turn_id).strip():
         raise ReviewBriefError("thread_id and turn_id are required")
@@ -275,42 +316,71 @@ def validate_and_build_brief(
     _personal_terms_ok(scanned, denylist)
 
     claims_in: list[tuple[Literal["pr_diff", "review_answer", "reflection"], list[str], str]] | None = None
-    parse_error: ReviewBriefError | None = None
+    claim_error: ReviewBriefError | None = None
     if impact:
         try:
             claims_in = parse_impact(impact)
         except ReviewBriefError as exc:
-            parse_error = exc
+            claim_error = exc
 
-    rejected = [oid for oid in _cited_organs(organs, impact) if not organ_allowed(oid, body_map)]
+    cited_paths = [ref for lab, refs, _ in (claims_in or []) if lab == "pr_diff" for ref in refs]
+
+    def _organ_ok(oid: str) -> bool:
+        # A parse failure has no path list. Membership is checked, and the parse error is kept.
+        if claims_in is None:
+            return organ_allowed(oid, body_map)
+        return organ_bound_to_paths(oid, body_map, cited_paths)
+
+    rejected = [oid for oid in _cited_organs(organs, impact) if not _organ_ok(oid)]
     if rejected:
         log.warning(
             "review_brief_fence_organs_rejected pr=%s turn_id=%s organs=%s",
             pr_number, turn_id, rejected,
         )
+    if claim_error is None and impact is not None and claims_in is not None:
+        try:
+            _check_claims(claims_in, files)
+        except ReviewBriefError as exc:
+            claim_error = exc
+    if claim_error is not None:
+        log.warning(
+            "review_brief_claims_refused pr=%s turn_id=%s reason=%s",
+            pr_number, turn_id, claim_error,
+        )
+
+    reasons: list[str] = []
+    if rejected:
+        reasons.append("fence organs rejected: " + ", ".join(rejected[:5]))
+    if claim_error is not None:
+        reasons.append(str(claim_error))
+    if rejected or claim_error is not None:
         impact = None
         claims_in = []
-    elif parse_error is not None:
-        raise parse_error
-    elif impact is not None:
-        assert claims_in is not None
-        _check_claims(claims_in, files)
-    else:
+    elif impact is None:
         claims_in = []
 
     path_flags = flags_for_paths(files)
     touched = bool(body_map) or bool(write_body_map)
     gap = any(e.atlas_gap for e in body_map) or any(e.atlas_gap for e in (write_body_map or []))
+    map_down = bool(atlas_unavailable)
+    if map_down:
+        tooling_only = False
+        no_body_impact = False
+    else:
+        tooling_only = bool(files) and not touched and not path_flags.docs_only
+        no_body_impact = not touched
     flags = BriefFlagsV1(
-        tooling_only=bool(files) and not touched and not path_flags.docs_only,
-        no_body_impact=not touched,
+        tooling_only=tooling_only,
+        no_body_impact=no_body_impact,
         docs_only=path_flags.docs_only,
         design_only=path_flags.design_only,
         atlas_gap=gap,
+        atlas_unavailable=map_down,
         unverifiable=bool(fence.get("unverifiable")),
         empty_shell_risk=bool(fence.get("empty_shell_risk")),
         no_questions=no_questions,
         fence_organs_rejected=bool(rejected),
+        claims_refused=claim_error is not None,
     )
     if impact is None:
         stored_impact = None
@@ -320,6 +390,7 @@ def validate_and_build_brief(
         claims = [ClaimV1(sentence_idx=i, label=lab, refs=list(refs))
                   for i, (lab, refs, _) in enumerate(claims_in or [])]
     written = written_at or _now()
+    refusal = "; ".join(reasons)[:500] if reasons else None
     return BodyChangeReviewBriefV1(
         brief_id=brief_id_for(pr_number, turn_id),
         pr_number=pr_number,
@@ -332,6 +403,7 @@ def validate_and_build_brief(
         body_map=list(body_map),
         flags=flags,
         impact=stored_impact,
+        refusal_reason=refusal,
         live_checks=live_checks,
         claims=claims,
         mapped_head_sha=mapped_head_sha,

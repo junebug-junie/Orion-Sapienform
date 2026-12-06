@@ -434,6 +434,9 @@ def test_the_prompt_carries_the_code_review_template_and_the_round_count():
     prompt = core.roundup_prompt([("t1", "x")], nonce="n1")
     assert core.CODE_REVIEW_TEMPLATE in prompt and "UNVERIFIED" in prompt
     assert "at most 3 rounds of questions per thread" in prompt and "hourly" not in prompt.lower()
+    assert "[pr_diff services/orion-hub/app/loop.py]" in prompt
+    assert "[pr_diff a.py and b.py]" in prompt
+    assert "even `NO QUESTIONS`" in prompt
 
 
 def test_a_thread_is_in_its_answer_phase_after_one_orion_turn_with_questions(one_round):
@@ -855,6 +858,7 @@ def test_a_bad_closed_fence_is_still_cut_so_no_questions_counts():
     bad = "```body_change\nnot the five keys\n```"
     [answer] = core.parse_roundup_reply(f"### thread:t1\nNO QUESTIONS\n\n{bad}\n", ["t1"])
     assert answer.no_questions and answer.text == "NO QUESTIONS" and answer.body_change_fence is None
+    assert answer.body_change_fence_error and "key: value" in answer.body_change_fence_error
     comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
     assert "body_change" not in comment
 
@@ -869,3 +873,16 @@ def test_a_preview_prints_only_the_organ_ids_it_was_given():
     text = core.thread_section(_thread(body_change_organs=["organ:aabbccddee"]), [_turn()])
     assert "organ:aabbccddee" in text
     assert "Do not invent organ ids" not in text
+
+
+def test_atlas_unavailable_is_not_the_calm_empty_map():
+    down = core.thread_section(
+        _thread(body_change_organs=[], body_change_atlas_unavailable=True), [_turn()])
+    assert "atlas unavailable" in down and "touches nothing of mine" in down
+    calm = core.thread_section(_thread(body_change_organs=[]), [_turn()])
+    assert "The map was built and this pull request touches no organ" in calm
+    assert "atlas unavailable" not in calm
+    prior = core.thread_section(
+        _thread(body_change_organs=[], body_change_prior_reason="a fence line must be key: value"),
+        [_turn()])
+    assert "not kept as you wrote it" in prior and "key: value" in prior

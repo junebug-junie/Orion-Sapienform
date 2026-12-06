@@ -17,6 +17,7 @@ A second run of the same ``turn_id`` appends nothing (decision 21).
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -112,14 +113,30 @@ async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
         return await _fail_loaded(deps, brief.turn_id, f"not_before_unreadable: {type(exc).__name__}: {exc}")
     if _before_cutoff(row.get("occurred_at"), cutoff):
         return _skipped("before_cutoff")
-    try:
-        files, _head = await asyncio.to_thread(deps.fetch_files, brief.pr_number)
-    except Exception as exc:
-        return await _fail_loaded(deps, brief.turn_id, f"github_files_failed: {type(exc).__name__}: {exc}")
+    stored_files = row.get("prompt_files")
+    if isinstance(stored_files, str):
+        try:
+            stored_files = json.loads(stored_files) if stored_files.strip() else None
+        except ValueError:
+            stored_files = None
+    if isinstance(stored_files, list):
+        # The list Orion was shown. A later push must not drop a path they cited from it.
+        files = [str(path) for path in stored_files if str(path or "")]
+        logger.info(
+            "review_brief_files_from_prompt pr=%s turn_id=%s files=%s",
+            brief.pr_number, brief.turn_id, len(files),
+        )
+    else:
+        try:
+            files, _head = await asyncio.to_thread(deps.fetch_files, brief.pr_number)
+        except Exception as exc:
+            return await _fail_loaded(deps, brief.turn_id, f"github_files_failed: {type(exc).__name__}: {exc}")
     try:
         write_map = await asyncio.to_thread(deps.map_paths, files)
     except Exception as exc:
         return await _fail_loaded(deps, brief.turn_id, f"body_map_failed: {type(exc).__name__}: {exc}")
+    atlas_unavailable = bool(row.get("atlas_unavailable")) or bool(
+        getattr(write_map, "atlas_unavailable", False))
     try:
         denylist = deps.denylist()
     except Exception as exc:
@@ -147,6 +164,7 @@ async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
                 roundup_id=row.get("roundup_id") or brief.roundup_id,
                 write_body_map=write_map,
                 no_questions=brief.no_questions,
+                atlas_unavailable=atlas_unavailable,
                 mirror=mirror,
             ))
     except Exception as exc:
@@ -171,7 +189,7 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
     """Live deps: the self-dir ledger, the public GitHub client, dig's mapper, this pool."""
     from app.pr_field_note_poll import GitHubPublic
     from app.pr_review_brief_ledger import ReviewBriefLedger
-    from app.pr_review_brief_preview import files_and_head
+    from app.pr_review_brief_preview import files_and_head, publish_atlas_env
     from app.pr_review_brief_store import load_pending, mark_failed, mark_written
     from orion.dig.body_map import map_changed_paths, privacy_denylist
 
@@ -180,6 +198,13 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
 
     def fetch(pr_number: int) -> tuple[list[str], str]:
         return files_and_head(GitHubPublic(repo), pr_number)
+
+    def map_one(files: list[str]):
+        publish_atlas_env(
+            getattr(settings, "falkordb_uri", None),
+            getattr(settings, "falkordb_bus_graph", None),
+        )
+        return map_changed_paths(files, root=root)
 
     return ReviewBriefDeps(
         ledger=ReviewBriefLedger(getattr(settings, "review_brief_ledger_dir", "/mnt/orion-fcc/self")),
@@ -190,7 +215,7 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
             pool, turn_id, brief_id, payload, written_at),
         mark_failed=lambda turn_id, reason: mark_failed(pool, turn_id, reason),
         fetch_files=fetch,
-        map_paths=lambda files: map_changed_paths(files, root=root),
+        map_paths=map_one,
         denylist=lambda: privacy_denylist(root),
     )
 

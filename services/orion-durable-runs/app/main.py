@@ -1809,8 +1809,9 @@ async def body_map_preview(pr_number: int):
     """
     if pr_number < 1:
         raise HTTPException(400, "pr_number must be >= 1")
-    from app.pr_review_brief_preview import preview_pr
+    from app.pr_review_brief_preview import preview_pr, publish_atlas_env
 
+    publish_atlas_env(_settings.falkordb_uri, _settings.falkordb_bus_graph)
     result = await asyncio.to_thread(
         preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
         enabled=_settings.review_brief_enabled)

@@ -9,8 +9,11 @@
 --   turn_id is the primary key: a second write of the same turn is the same row.
 --   brief_id stays null until the dig write succeeds (rb:<pr>:<hash10> of turn_id).
 --   status: pending (Hub stored the fence) | written (ledger line is live) | failed.
---   prompt_body_map / prompt_organ_ids / mapped_head_sha: the map Hub showed Orion, frozen
---     at prompt time. Fence organs are judged against that snapshot, not a later tree.
+--   prompt_body_map / prompt_organ_ids / prompt_files / mapped_head_sha: the map and the
+--     file list Hub showed Orion, frozen at prompt time. Fence organs and pr_diff refs are
+--     judged against that snapshot, not a later push.
+--   atlas_unavailable: the live atlas could not be read. (none) organs is not "touches nothing."
+--   reason: why a row failed, or why a written brief kept impact null (fence or claim check).
 --   fence_json: the peeled body_change block. payload_json: the completed brief mirror.
 --   occurred_at: when the round-up answer happened. written_at: when the brief landed.
 --
@@ -29,6 +32,9 @@ CREATE TABLE IF NOT EXISTS body_change_review_event (
     mapped_head_sha TEXT,
     prompt_body_map JSONB,
     prompt_organ_ids JSONB,
+    prompt_files JSONB,
+    atlas_unavailable BOOLEAN NOT NULL DEFAULT false,
+    reason TEXT,
     fence_json JSONB,
     payload_json JSONB,
     written_at TIMESTAMPTZ,
@@ -40,3 +46,9 @@ CREATE TABLE IF NOT EXISTS body_change_review_event (
 CREATE INDEX IF NOT EXISTS body_change_review_event_pr_idx ON body_change_review_event (pr_number);
 CREATE INDEX IF NOT EXISTS body_change_review_event_status_idx ON body_change_review_event (status);
 CREATE INDEX IF NOT EXISTS body_change_review_event_occurred_idx ON body_change_review_event (occurred_at);
+
+-- CREATE TABLE IF NOT EXISTS does not add columns to a table that already exists.
+-- These are no-ops when the CREATE above just made the columns.
+ALTER TABLE body_change_review_event ADD COLUMN IF NOT EXISTS prompt_files JSONB;
+ALTER TABLE body_change_review_event ADD COLUMN IF NOT EXISTS atlas_unavailable BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE body_change_review_event ADD COLUMN IF NOT EXISTS reason TEXT;

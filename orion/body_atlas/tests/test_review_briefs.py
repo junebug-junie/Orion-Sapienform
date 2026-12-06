@@ -110,6 +110,8 @@ def test_organ_mismatch_forces_null_impact(caplog):
     assert rec.impact is None
     assert rec.claims == []
     assert rec.flags.fence_organs_rejected is True
+    assert rec.flags.claims_refused is False
+    assert FOREIGN in (rec.refusal_reason or "")
     assert "review_brief_fence_organs_rejected" in caplog.text
 
 
@@ -153,17 +155,51 @@ def test_narrow_atlas_gap_rejects_foreign_organ():
     assert invented.impact is None and invented.flags.fence_organs_rejected is True
 
 
-def test_reflection_only_impact_is_refused():
-    with pytest.raises(rb.ReviewBriefError, match="reflection alone"):
-        _brief(fence=_fence(organs=[], impact="[reflection] I may notice this change later on."))
+def test_reflection_only_impact_is_a_code_record():
+    rec = _brief(fence=_fence(organs=[], impact="[reflection] I may notice this change later on."))
+    assert rec.impact is None and rec.claims == []
+    assert rec.flags.claims_refused is True
+    assert "reflection alone" in (rec.refusal_reason or "")
 
 
 def test_pr_diff_ref_must_be_a_file_in_this_pr():
-    with pytest.raises(rb.ReviewBriefError, match="pr_diff refs must be files"):
-        _brief(fence=_fence(
+    rec = _brief(fence=_fence(
+        organs=[HUB],
+        impact="[pr_diff services/not-in-the-pr/app/x.py] The hub file changed in this diff.",
+    ))
+    assert rec.impact is None and rec.claims == []
+    assert rec.flags.claims_refused is True
+    assert "pr_diff refs must be files" in (rec.refusal_reason or "")
+
+
+def test_hub_organ_does_not_cover_only_the_new_service_path():
+    rec = _brief(
+        body_map=[_gap(), _hub()],
+        fence=_fence(
             organs=[HUB],
-            impact="[pr_diff services/not-in-the-pr/app/x.py] The hub file changed in this diff.",
-        ))
+            impact=f"[pr_diff {NEW_FILE}] This adds a service the atlas does not know yet.",
+        ),
+    )
+    assert rec.impact is None and rec.flags.fence_organs_rejected is True
+    assert HUB in (rec.refusal_reason or "")
+    kept = _brief(
+        body_map=[_gap(), _hub()],
+        fence=_fence(
+            organs=[HUB],
+            impact=f"[pr_diff {HUB_FILE}] The hub file changed in this diff.",
+        ),
+    )
+    assert kept.flags.fence_organs_rejected is False and kept.impact is not None
+
+
+def test_organ_reject_keeps_the_impact_parse_error(caplog):
+    rec = _brief(fence=_fence(organs=[FOREIGN], impact="not a tagged sentence"))
+    assert rec.impact is None
+    assert rec.flags.fence_organs_rejected is True
+    assert rec.flags.claims_refused is True
+    assert "fence organs rejected" in (rec.refusal_reason or "")
+    assert "every impact sentence" in (rec.refusal_reason or "")
+    assert "review_brief_claims_refused" in caplog.text
 
 
 def test_unreadable_denylist_fails_closed():
@@ -249,6 +285,14 @@ def test_tooling_paths_with_no_body_map_set_tooling_only():
     rec = _brief(body_map=[], files=["scripts/check.py"], fence=None)
     assert rec.flags.tooling_only and rec.flags.no_body_impact
     assert not rec.flags.docs_only
+    assert rec.flags.atlas_unavailable is False
+
+
+def test_atlas_unavailable_is_not_a_calm_tooling_only():
+    rec = _brief(body_map=[], files=["scripts/check.py"], fence=None, atlas_unavailable=True)
+    assert rec.flags.atlas_unavailable is True
+    assert rec.flags.tooling_only is False
+    assert rec.flags.no_body_impact is False
 
 
 def test_reviews_began_at_is_the_patch1_cutoff():

@@ -7,11 +7,27 @@ map in place of that scan (the field-note poll's ``bmap=[]`` is a different path
 """
 from __future__ import annotations
 
+import logging
 import os
 from pathlib import Path
 from typing import Any
 
+log = logging.getLogger("orion.dig.body_map")
+
 _UNSET = object()
+
+
+class MappedBody(list):
+    """Body-map entries, plus whether the live atlas itself could not be read.
+
+    ``atlas_unavailable`` is not the same as one entry's ``atlas_gap``. A gap means that
+    one service is not in a map that was built. Unavailable means the atlas read failed,
+    so an empty organ list is not "this pull request touches nothing."
+    """
+
+    def __init__(self, entries, *, atlas_unavailable: bool = False):
+        super().__init__(entries)
+        self.atlas_unavailable = bool(atlas_unavailable)
 
 
 def now_root() -> Path:
@@ -32,7 +48,11 @@ def privacy_denylist(root: Path | str | None = None) -> set[str] | None:
 
 
 def _try_atlas() -> Any:
-    """The named live atlas, or None. A missing graph is not a reason to skip the map."""
+    """The named live atlas, or None. A missing graph is not a reason to skip the map.
+
+    The exception is logged. Returning None used to hide it, so every service path
+    looked like a calm gap and the prompt said organ ids ``(none)``.
+    """
     try:
         from orion.body_atlas import names
         from orion.dig.__main__ import _live_atlas, names_path
@@ -40,6 +60,7 @@ def _try_atlas() -> Any:
         records, _skipped = names.load(names_path())
         return names.apply_names(_live_atlas(), records)
     except Exception:
+        log.warning("body_map_atlas_unavailable", exc_info=True)
         return None
 
 
@@ -59,8 +80,13 @@ def map_changed_paths(
     from orion.body_atlas import field_notes as fn
 
     root_path = Path(root) if root else now_root()
+    atlas_unavailable = False
     if atlas is _UNSET:
-        atlas = _try_atlas() if load_live else None
+        if load_live:
+            atlas = _try_atlas()
+            atlas_unavailable = atlas is None
+        else:
+            atlas = None
     if importers is _UNSET:
         shared = {key for kind, key in map(fn.classify, paths) if kind == "shared"}
         if shared and root_path.is_dir():
@@ -70,4 +96,7 @@ def map_changed_paths(
                 importers = {}
         else:
             importers = {}
-    return fn.body_map(list(paths), atlas, importers or {})
+    return MappedBody(
+        fn.body_map(list(paths), atlas, importers or {}),
+        atlas_unavailable=atlas_unavailable,
+    )

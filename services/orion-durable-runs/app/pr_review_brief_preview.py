@@ -4,6 +4,12 @@ Hub calls ``GET /body-map-preview/{pr_number}`` while it builds a round-up promp
 the full GitHub file list and the head SHA (public API, same client style as the field-note
 poll), then runs the shared mapper. A failure returns empty ``organ_ids`` so Hub tells Orion
 ``organs: NONE``. It does not write a ledger.
+
+Call budget: one ``pull`` plus up to 30 file pages (100 files each) per preview. The public
+client is unauthenticated (60 requests an hour per IP). Hub stores ``files`` and the head on
+the pending row. The write uses that list and does not call GitHub again. A preview failure
+is the ``error`` field and the ``body_map_preview_failed`` log. A write failure is
+``body_change_review_event.reason``.
 """
 from __future__ import annotations
 
@@ -59,8 +65,25 @@ def _organ_ids(body: list[dict]) -> list[str]:
     return out
 
 
+def publish_atlas_env(uri: str | None = None, graph: str | None = None) -> None:
+    """Copy Falkor settings into the process environment when they are not already set.
+
+    The live atlas reads ``os.environ``. Compose sets these keys. A process that only
+    loaded Settings from ``.env`` would otherwise map every service path as unavailable.
+    """
+    import os
+
+    if uri and str(uri).strip() and not os.environ.get("FALKORDB_URI"):
+        os.environ["FALKORDB_URI"] = str(uri).strip()
+    if graph and str(graph).strip() and not os.environ.get("FALKORDB_BUS_GRAPH"):
+        os.environ["FALKORDB_BUS_GRAPH"] = str(graph).strip()
+
+
 def _empty(error: str) -> dict:
-    return {"files": [], "mapped_head_sha": "", "body_map": [], "organ_ids": [], "error": error}
+    return {
+        "files": [], "mapped_head_sha": "", "body_map": [], "organ_ids": [],
+        "atlas_unavailable": False, "error": error,
+    }
 
 
 def preview_pr(
@@ -97,6 +120,7 @@ def preview_pr(
             "mapped_head_sha": sha,
             "body_map": body,
             "organ_ids": _organ_ids(body),
+            "atlas_unavailable": bool(getattr(mapped, "atlas_unavailable", False)),
             "error": None,
         }
     except Exception as exc:

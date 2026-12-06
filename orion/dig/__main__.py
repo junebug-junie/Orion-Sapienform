@@ -1446,9 +1446,22 @@ def _map_organs(entries) -> str:
     return ", ".join(bits) if bits else "none"
 
 
-def _brief_lines(rec) -> list[str]:
+def _current_ids(rows) -> set[str]:
+    """The newest brief per pull request. Newest is written_at, then round_index. No supersedes field."""
+    best = {}
+    for rec in rows:
+        prev = best.get(rec.pr_number)
+        if prev is None or (rec.written_at, rec.round_index) >= (prev.written_at, prev.round_index):
+            best[rec.pr_number] = rec
+    return {rec.brief_id for rec in best.values()}
+
+
+def _brief_lines(rec, *, current: bool = False) -> list[str]:
+    head = f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  written {rec.written_at}"
+    if current:
+        head += "  current"
     lines = [
-        f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  written {rec.written_at}",
+        head,
         f"thread {rec.thread_id}  turn {rec.turn_id}  head {rec.mapped_head_sha}",
         "impact: " + ("code record" if not rec.impact or not rec.impact.strip() else rec.impact),
         f"flags: {_flag_summary(rec.flags)}",
@@ -1469,6 +1482,8 @@ def _brief_lines(rec) -> list[str]:
         lines.append(f"correlation: {rec.correlation_id}")
     if rec.roundup_id:
         lines.append(f"roundup: {rec.roundup_id}")
+    if rec.refusal_reason:
+        lines.append(f"reason: {rec.refusal_reason}")
     return lines
 
 
@@ -1490,25 +1505,29 @@ def cmd_review_briefs(pr: int | None, out: Out) -> str:
     skip = _skip_line(skipped)
     if skip:
         lines.append(skip)
+    current = _current_ids(rows)
     for rec in rows:
+        mark = " current" if rec.brief_id in current else ""
         lines.append(
             f"{rec.brief_id}  #{rec.pr_number}  round {rec.round_index}  "
-            f"flags: {_flag_summary(rec.flags)}  {_impact_oneline(rec.impact)}")
+            f"flags: {_flag_summary(rec.flags)}  {_impact_oneline(rec.impact)}{mark}")
     return capped(lines, tail=f"full result: {path}")
 
 
 def cmd_review_brief(key: str, out: Out) -> str:
     """Read-only: one live brief by ``rb:`` id, or every live brief for a PR number."""
     if key.startswith("rb:"):
-        rows, skipped = _review_rows(None)
-        rows = [r for r in rows if r.brief_id == key]
+        all_rows, skipped = _review_rows(None)
+        rows = [r for r in all_rows if r.brief_id == key]
         if not rows:
             raise DigError(f"no live review brief {key}")
         pr = rows[0].pr_number
+        current = _current_ids([r for r in all_rows if r.pr_number == pr])
         name = f"review-brief-{key.replace(':', '-')}"
     else:
         pr = _parse_pr_number(key)
         rows, skipped = _review_rows(pr)
+        current = _current_ids(rows)
         name = f"review-brief-{pr}"
     path = out.write(name, _review_payload(rows, skipped, pr))
     lines: list[str] = []
@@ -1517,7 +1536,7 @@ def cmd_review_brief(key: str, out: Out) -> str:
     for rec in rows:
         if lines and lines[-1] != "":
             lines.append("")
-        lines.extend(_brief_lines(rec))
+        lines.extend(_brief_lines(rec, current=rec.brief_id in current))
     skip = _skip_line(skipped)
     if skip:
         lines.append(skip)

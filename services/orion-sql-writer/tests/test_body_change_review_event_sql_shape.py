@@ -25,6 +25,9 @@ COLUMNS = (
     "mapped_head_sha",
     "prompt_body_map",
     "prompt_organ_ids",
+    "prompt_files",
+    "atlas_unavailable",
+    "reason",
     "fence_json",
     "payload_json",
     "written_at",
@@ -49,3 +52,6 @@ def test_body_change_review_event_migration_creates_the_table() -> None:
     assert "PRIMARY KEY" in block
     for cols in ("(pr_number)", "(status)", "(occurred_at)"):
         assert cols in text, cols
+    assert "ADD COLUMN IF NOT EXISTS reason TEXT" in text
+    assert "ADD COLUMN IF NOT EXISTS prompt_files JSONB" in text
+    assert "ADD COLUMN IF NOT EXISTS atlas_unavailable BOOLEAN NOT NULL DEFAULT false" in text

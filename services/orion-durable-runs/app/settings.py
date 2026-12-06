@@ -482,8 +482,14 @@ class Settings(BaseSettings):
                                               alias="BODY_CHANGE_REVIEW_NOT_BEFORE")
     review_brief_ledger_dir: str = Field("/mnt/orion-fcc/self", alias="BODY_CHANGE_REVIEW_LEDGER_DIR")
     # Deployed main, read-only in this container, so the body map can scan importers. The live atlas
-    # still needs FALKORDB_URI; without it service paths map as atlas_gap and carry no organ id.
+    # still needs FALKORDB_URI; without it service paths map as atlas_gap, atlas_unavailable is set,
+    # and they carry no organ id.
     review_brief_now_root: str = Field("/mnt/scripts/Orion-Sapienform", alias="ORION_DIG_NOW_ROOT")
+    # Same FalkorDB the harness governor uses for the live body. No password in this URL.
+    # The atlas reads os.environ, not this field. Compose injects both keys. The preview route
+    # copies them into the process environment when they are missing, so a .env load is enough.
+    falkordb_uri: str = Field("redis://orion-athena-falkordb:6379", alias="FALKORDB_URI")
+    falkordb_bus_graph: str = Field("orion_bus_synapse", alias="FALKORDB_BUS_GRAPH")
     # Daily reminiscence, Patch 2 (docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md, section 6):
     # every REMINISCENCE_POLL_SEC, inside the Denver window [REMINISCENCE_HOUR_LOCAL, REMINISCENCE_END_HOUR_LOCAL),
     # submit one reminiscence.episode run for today (five hop turns and one cross-read turn on the agent

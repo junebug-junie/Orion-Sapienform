@@ -77,6 +77,8 @@ def test_list_is_oldest_first_and_a_pr_filter_keeps_that_pr(world, capsys):  # n
     assert out.startswith("3 live review briefs, oldest first\n")
     lines = [ln for ln in out.splitlines() if ln.startswith("rb:")]
     assert [ln.split()[0] for ln in lines] == [older.brief_id, newer.brief_id, code_rec.brief_id]
+    assert not lines[0].endswith(" current")
+    assert lines[1].endswith(" current") and lines[2].endswith(" current")
     assert f"{older.brief_id}  #12  round 1  flags: no_questions  [pr_diff]" in out
     assert "The hub peels the fence" in out
     assert f"{newer.brief_id}  #12  round 2  flags: unverifiable, no_questions  " in out
@@ -105,6 +107,7 @@ def test_review_brief_shows_one_by_id_and_every_live_brief_for_a_pr(world, capsy
     assert f"files: {HUB_FILE}" in out
     assert "claims: 2" in out and f"  [pr_diff] {HUB_FILE}" in out
     assert "correlation: corr-turn-old" in out
+    assert "  current" not in out.split("full brief:")[0]
     assert out.strip().splitlines()[-1].startswith("full brief: ")
     full = _file(out)
     assert full["briefs"][0]["brief_id"] == older.brief_id
@@ -113,6 +116,8 @@ def test_review_brief_shows_one_by_id_and_every_live_brief_for_a_pr(world, capsy
     assert code == 0, err
     assert out.startswith("2 live review briefs for #12, oldest first\n")
     assert out.index(older.brief_id) < out.index(newer.brief_id)
+    assert f"written {newer.written_at}  current" in out
+    assert f"written {older.written_at}  current" not in out
     assert "code record" not in out
 
 
@@ -170,3 +175,17 @@ def test_help_lists_the_commands_and_bad_keys_are_refused(world, capsys):  # noq
     assert code == 2 and "unknown or malformed" in err
     code, _, err = run(capsys, "review-briefs", "12", "extra")
     assert code == 2 and "unknown or malformed" in err
+
+
+def test_a_refusal_reason_is_printed_and_an_older_brief_is_not_current(world, capsys):  # noqa: F811
+    refused = _make(
+        pr=12, turn="turn-refused", written="2026-12-06T01:00:00+00:00", round_index=1,
+        impact="[reflection] I may notice this change later on.",
+    )
+    newer = _make(pr=12, turn="turn-new", written="2026-12-07T01:00:00+00:00", round_index=2)
+    assert refused.impact is None and "reflection alone" in (refused.refusal_reason or "")
+    _save(refused, newer)
+    code, out, err = run(capsys, "review-brief", refused.brief_id)
+    assert code == 0, err
+    assert "reason: " in out and "reflection alone" in out
+    assert "  current" not in out.split("full brief:")[0]

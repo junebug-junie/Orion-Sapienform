@@ -100,27 +100,60 @@ def parse_fence_body(inner: str) -> dict:
     }
 
 
-def peel_body_change_fence(text: str) -> tuple[str, dict | None]:
-    """Cut the one closed fence whose info string is exactly ``body_change``.
+def peel_body_change_fence_result(text: str) -> tuple[str, dict | None, str | None]:
+    """``(remainder, parsed, error)``.
 
-    Returns ``(remainder, parsed)``. Other fences stay in the remainder as prose. Zero closed
-    ``body_change`` fences, or more than one, leaves the text unchanged and returns None (an
-    unclosed fence counts as none). A closed fence whose inside is not the five keys is still
-    cut, and parsed is None: the fence must not leak into the no-questions check or the PR comment.
+    ``error`` is set only when one closed ``body_change`` fence was cut and its inside did not
+    parse. Zero fences, or more than one, leave the text unchanged and set no error (an unclosed
+    fence counts as none). A closed fence that does not parse is still cut, so it cannot leak
+    into the no-questions check or the PR comment, and ``error`` says why.
     """
     raw = str(text or "")
     norm = raw.replace("\r\n", "\n").replace("\r", "\n")
     chosen = [fence for fence in _closed_fences(norm) if fence.info == "body_change"]
     if len(chosen) != 1:
-        return raw, None
+        return raw, None, None
     fence = chosen[0]
+    error: str | None = None
     try:
         parsed: dict | None = parse_fence_body(fence.inner)
-    except ValueError:
+    except ValueError as exc:
         parsed = None
+        error = str(exc)
     lines = norm.split("\n")
     remainder = "\n".join(lines[:fence.start] + lines[fence.end + 1:])
+    return remainder, parsed, error
+
+
+def peel_body_change_fence(text: str) -> tuple[str, dict | None]:
+    """Cut the one closed fence whose info string is exactly ``body_change``.
+
+    Returns ``(remainder, parsed)``. See ``peel_body_change_fence_result`` for the parse error.
+    """
+    remainder, parsed, _error = peel_body_change_fence_result(text)
     return remainder, parsed
+
+
+def body_change_answer_format_line(no_questions: str = "NO QUESTIONS") -> str:
+    """One answer-format bullet. The top of the prompt and the thread note both use it.
+
+    The top-level format block is what Orion follows literally, including on ``NO QUESTIONS``.
+    The example is one path. A tag splits on whitespace, so the word ``and`` becomes a file.
+    """
+    # Kept short on purpose. This line is in every round-up prompt, and the 9300-character
+    # budget test still has to fit two spec threads. A longer lesson drops the second thread.
+    return (
+        f"- One `body_change` fence on a diff, even `{no_questions}`. "
+        "`[pr_diff services/orion-hub/app/loop.py] changed.` "
+        "`[pr_diff a.py and b.py]` (`and` is a file).\n"
+    )
+
+
+def _clip(text: str, limit: int = 240) -> str:
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 3].rstrip() + "..."
 
 
 def strip_public_body_change_fences(text: str) -> str:
@@ -149,11 +182,20 @@ def strip_public_body_change_fences(text: str) -> str:
     return "\n".join(out).strip()
 
 
-def body_change_fence_note(organ_ids: list[str] | None, *, no_questions: str = "NO QUESTIONS") -> str:
+def body_change_fence_note(
+    organ_ids: list[str] | None,
+    *,
+    no_questions: str = "NO QUESTIONS",
+    atlas_unavailable: bool = False,
+    prior_reason: str | None = None,
+) -> str:
     """Hub's lines for a thread that carries a code diff.
 
     ``organ_ids`` None: the preview failed. The note names no organ id and tells Orion to write
-    ``organs: NONE``. A list, even an empty one, is a preview that worked.
+    ``organs: NONE``. A list, even an empty one, is a preview that worked. ``atlas_unavailable``
+    means the atlas read failed: ``(none)`` is not "this pull request touches nothing."
+    ``prior_reason`` is the last brief or fence failure on this thread, so the next round can
+    say why the previous fence was not kept.
     """
     lines = [
         "[Hub] This thread has a pull request code diff. After your questions "
@@ -165,14 +207,30 @@ def body_change_fence_note(organ_ids: list[str] | None, *, no_questions: str = "
         "unverifiable: yes or no",
         "empty_shell_risk: yes or no",
         "live_checks: semicolon-separated checks, or NONE",
+        body_change_answer_format_line(no_questions).strip(),
     ]
     if organ_ids is None:
         lines.append(
             "Hub could not read a body map for this pull request. "
             "Write `organs: NONE`. Do not invent organ ids."
         )
+    elif atlas_unavailable:
+        lines.append(
+            "The body map could not be built (atlas unavailable). "
+            "Organ ids: (none) means the map failed. It does not mean this pull request touches nothing of mine. "
+            "Write `organs: NONE`. Do not invent organ ids."
+        )
     elif not organ_ids:
-        lines.append("Body map organ ids: (none). Write `organs: NONE`.")
+        lines.append(
+            "Body map organ ids: (none). The map was built and this pull request touches no organ on it. "
+            "Write `organs: NONE`."
+        )
     else:
         lines.append("Body map organ ids (use only these, or NONE): " + ", ".join(organ_ids))
+    if prior_reason and str(prior_reason).strip():
+        lines.append(
+            "The last body_change brief on this thread was not kept as you wrote it: "
+            + _clip(prior_reason)
+            + ". Write the fence again."
+        )
     return "\n".join(lines)

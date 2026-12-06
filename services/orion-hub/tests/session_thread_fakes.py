@@ -16,7 +16,8 @@ from scripts import session_roundup_loop as srl
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
                    "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered", "add_hub_line",
-                   "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief")
+                   "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief",
+                   "load_prior_review_reason", "fail_pending_review_brief")
 
 
 class Clock:
@@ -272,20 +273,48 @@ class FakeStore:
 
     async def upsert_review_brief_pending(self, pool, *, turn_id, pr_number, thread_id, roundup_id,
                                           mapped_head_sha, prompt_body_map, prompt_organ_ids,
-                                          fence_json=None, round_index=None, correlation_id=None,
-                                          occurred_at=None, update_fence=False):
+                                          prompt_files=None, atlas_unavailable=False,
+                                          fence_json=None, reason=None, round_index=None,
+                                          correlation_id=None, occurred_at=None, update_fence=False,
+                                          update_reason=False):
         row = next((r for r in self.review_briefs if r["turn_id"] == turn_id), None)
         if row is None:
-            row = {"turn_id": turn_id, "status": "pending", "fence_json": None, "created_at": self.clock.now}
+            row = {"turn_id": turn_id, "status": "pending", "fence_json": None, "reason": None,
+                   "created_at": self.clock.now}
             self.review_briefs.append(row)
         if row.get("status") != "pending":
             return
         row.update(pr_number=pr_number, thread_id=thread_id, roundup_id=roundup_id,
                    mapped_head_sha=mapped_head_sha, prompt_body_map=copy.deepcopy(prompt_body_map),
-                   prompt_organ_ids=copy.deepcopy(prompt_organ_ids))
+                   prompt_organ_ids=copy.deepcopy(prompt_organ_ids),
+                   prompt_files=copy.deepcopy(prompt_files),
+                   atlas_unavailable=bool(atlas_unavailable))
         if update_fence:
             row.update(fence_json=copy.deepcopy(fence_json), round_index=round_index,
                        correlation_id=correlation_id, occurred_at=occurred_at)
+        if update_reason:
+            row["reason"] = (str(reason)[:500] if reason else None)
+        self.review_briefs[:] = [
+            r for r in self.review_briefs
+            if not (r.get("roundup_id") == roundup_id and r.get("thread_id") == thread_id
+                    and r.get("status") == "pending" and r.get("turn_id") != turn_id)
+        ]
+
+    async def load_prior_review_reason(self, pool, thread_id, roundup_id):
+        rows = [r for r in self.review_briefs
+                if r.get("thread_id") == thread_id and r.get("roundup_id") != roundup_id
+                and str(r.get("reason") or "").strip()]
+        if not rows:
+            return None
+        rows.sort(key=lambda r: r.get("created_at") or self.clock.now)
+        return str(rows[-1]["reason"])[:300]
+
+    async def fail_pending_review_brief(self, pool, roundup_id, thread_id, reason):
+        for row in self.review_briefs:
+            if (row.get("roundup_id") == roundup_id and row.get("thread_id") == thread_id
+                    and row.get("status") == "pending"):
+                row["status"] = "failed"
+                row["reason"] = str(reason or "")[:500]
 
     async def drop_pending_review_brief(self, pool, roundup_id, thread_id=None):
         self.review_briefs[:] = [

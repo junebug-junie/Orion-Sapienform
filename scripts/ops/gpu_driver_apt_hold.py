@@ -9,8 +9,10 @@ Automatic-Reboot false — so packages change under a still-running module.
 This job (root, stdlib only):
   install    write apt.conf.d blacklist drop-in, apt-mark hold matching installed packages,
              install a 20-minute systemd timer that runs `check`
-  uninstall  remove drop-in, unhold only packages this tool held, remove units
-  status     one JSON object: holds, blacklist present, reboot_required, pkgs snippet, nvidia-smi ok
+  uninstall  remove drop-in, unhold packages this tool held, remove timer units;
+             write hold_suspended.json (planned upgrade); keep last_check.json + sbin
+  status     one JSON object: holds, blacklist, reboot_required, pkgs, nvidia-smi,
+             last_check_age_s / check_stale, hold_suspended marker fields
   check      CRITICAL + exit 1 when nvidia-smi is broken or NVRM vs userspace mismatch
              (always — the 2026-12-04 incident did not reliably set reboot-required), OR when
              /var/run/reboot-required is set AND reboot-required.pkgs looks GPU/kernel related.
@@ -71,10 +73,13 @@ STATE_DIR = Path("/var/lib/orion-gpu-driver-apt-hold")
 HELD_FILE = STATE_DIR / "held.txt"
 HELD_META_FILE = STATE_DIR / "held_meta.json"
 LAST_CHECK_FILE = STATE_DIR / "last_check.json"
+HOLD_SUSPENDED_FILE = STATE_DIR / "hold_suspended.json"
 REBOOT_REQUIRED = Path("/var/run/reboot-required")
 REBOOT_PKGS = Path("/var/run/reboot-required.pkgs")
 NVIDIA_VERSION = Path("/proc/driver/nvidia/version")
 SMI_TIMEOUT_S = 30
+# Timer is every 20 minutes; stale ≈ older than ~2× interval (or missing).
+CHECK_STALE_AFTER_S = 2400
 # Canonical install entrypoint when the sbin copy has no sibling blacklist template.
 REPO_INSTALL_PATH = (
     "/mnt/scripts/Orion-Sapienform/scripts/ops/gpu_driver_apt_hold.py install"
@@ -104,6 +109,7 @@ def _paths() -> dict[str, Path]:
             "held_file": state / "held.txt",
             "held_meta": state / "held_meta.json",
             "last_check": state / "last_check.json",
+            "hold_suspended": state / "hold_suspended.json",
             "unit_dir": base / "etc" / "systemd" / "system",
             "sbin": base / "usr" / "local" / "sbin" / "orion-gpu-driver-apt-hold",
             "reboot_required": Path(
@@ -133,6 +139,7 @@ def _paths() -> dict[str, Path]:
         "held_file": HELD_FILE,
         "held_meta": HELD_META_FILE,
         "last_check": LAST_CHECK_FILE,
+        "hold_suspended": HOLD_SUSPENDED_FILE,
         "unit_dir": Path(UNIT_DIR),
         "sbin": Path(SBIN),
         "reboot_required": Path(
@@ -269,15 +276,53 @@ def write_held_meta(
     packages: list[str],
     held_at: str,
     last_install_at: str,
+    held_at_reseeded: bool = False,
 ) -> None:
-    """Record hold-in-force age (held_at) and last install time (last_install_at)."""
+    """Record hold-in-force age (held_at) and last install time (last_install_at).
+
+    ``held_at_reseeded`` is true when held.txt/meta were wiped but live apt-mark
+    holds still matched our prefixes — age is reset honestly, not pretended.
+    """
     path.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict = {
+        "held_at": held_at,
+        "last_install_at": last_install_at,
+        "packages": list(packages),
+        "tool": "gpu_driver_apt_hold",
+    }
+    if held_at_reseeded:
+        payload["held_at_reseeded"] = True
+    path.write_text(json.dumps(payload, sort_keys=True) + "\n")
+
+
+def read_held_meta(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def write_hold_suspended(
+    path: Path,
+    *,
+    packages: list[str],
+    held_at: str | None,
+    reason: str = "planned_upgrade",
+) -> None:
+    """Durable marker while holds are intentionally off (reboot pending)."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    suspended_at = _utc_now_iso()
     path.write_text(
         json.dumps(
             {
                 "held_at": held_at,
-                "last_install_at": last_install_at,
+                "note": f"hold off since {suspended_at}, reboot pending",
                 "packages": list(packages),
+                "reason": reason,
+                "suspended_at": suspended_at,
                 "tool": "gpu_driver_apt_hold",
             },
             sort_keys=True,
@@ -286,13 +331,21 @@ def write_held_meta(
     )
 
 
-def read_held_meta(path: Path) -> dict:
+def read_hold_suspended(path: Path) -> dict:
     if not path.is_file():
         return {}
     try:
-        return json.loads(path.read_text())
+        data = json.loads(path.read_text())
     except (OSError, ValueError, TypeError):
         return {}
+    return data if isinstance(data, dict) else {}
+
+
+def clear_hold_suspended(path: Path) -> None:
+    try:
+        path.unlink(missing_ok=True)
+    except OSError as exc:
+        print(f"rm {path}: {exc}", file=sys.stderr)
 
 
 def write_last_check(path: Path, *, ok: bool, reason: str | None) -> None:
@@ -319,6 +372,27 @@ def read_last_check(path: Path) -> dict:
     except (OSError, ValueError, TypeError):
         return {}
     return data if isinstance(data, dict) else {}
+
+
+def last_check_age_seconds(checked_at: object) -> int | None:
+    """Seconds since ``checked_at`` ISO stamp, or None when missing/unparseable."""
+    if not isinstance(checked_at, str) or not checked_at.strip():
+        return None
+    from datetime import datetime, timezone
+
+    try:
+        ts = checked_at.strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(ts)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return max(0, int((datetime.now(timezone.utc) - dt).total_seconds()))
+    except (ValueError, TypeError, OSError):
+        return None
+
+
+def check_is_stale(age_s: int | None, *, stale_after_s: int = CHECK_STALE_AFTER_S) -> bool:
+    """True when last_check is missing/unparseable or older than ~2× timer interval."""
+    return age_s is None or age_s > stale_after_s
 
 
 def live_prefix_holds() -> list[str]:
@@ -439,6 +513,8 @@ def cmd_status() -> int:
     drift = held_file_vs_live(paths["held_file"])
     meta = read_held_meta(paths["held_meta"])
     last_check = read_last_check(paths["last_check"])
+    age_s = last_check_age_seconds(last_check.get("checked_at"))
+    suspended = read_hold_suspended(paths["hold_suspended"])
     pkgs_snippet = ""
     if paths["reboot_pkgs"].is_file():
         try:
@@ -449,6 +525,7 @@ def cmd_status() -> int:
     row = {
         "holds": holds,
         "held_at": meta.get("held_at"),
+        "held_at_reseeded": bool(meta.get("held_at_reseeded")),
         "last_install_at": meta.get("last_install_at"),
         "held_file_vs_live": drift,
         "blacklist_path_present": paths["blacklist"].is_file(),
@@ -458,6 +535,11 @@ def cmd_status() -> int:
         "last_check_at": last_check.get("checked_at"),
         "last_check_ok": last_check.get("ok"),
         "last_check_reason": last_check.get("reason"),
+        "last_check_age_s": age_s,
+        "check_stale": check_is_stale(age_s),
+        "hold_suspended": bool(suspended),
+        "suspended_at": suspended.get("suspended_at"),
+        "suspend_reason": suspended.get("reason"),
     }
     print(json.dumps(row), flush=True)
     return 0
@@ -522,8 +604,21 @@ def install() -> int:
     already = set(apt_mark_showhold())
     to_hold = [p for p in candidates if p not in already]
     previously_held_by_us = set(read_held_file(paths["held_file"]))
-    # Track only packages this tool held (prior state + newly held). Do not claim
-    # pre-existing apt-mark holds that happen to match our prefixes.
+    seeded_from_live = False
+    # If state was wiped but apt-mark holds remain, seed tracked from live
+    # prefix-filtered holds (same fallback uninstall uses) so we do not treat
+    # an empty held.txt as "no holds" and zero the age.
+    if not previously_held_by_us:
+        live_seed = live_prefix_holds()
+        if live_seed:
+            previously_held_by_us = set(live_seed)
+            seeded_from_live = True
+            print(
+                f"held.txt missing/empty; seeding tracked from live apt-mark "
+                f"({len(live_seed)} prefix matches)",
+                file=sys.stderr,
+            )
+    # Track packages this tool held (prior/seeded state + newly held).
     if to_hold:
         apt_mark_hold(to_hold)
     tracked = sorted(previously_held_by_us | set(to_hold))
@@ -532,9 +627,16 @@ def install() -> int:
     prior_held_at = prior_meta.get("held_at")
     now = _utc_now_iso()
     # held_at = hold-in-force age: keep prior stamp when holds remain and we already
-    # recorded one. last_install_at always moves on every install.
+    # recorded one. If meta was wiped but live holds exist, reseed age=now and
+    # mark held_at_reseeded so status does not pretend continuous age.
+    # last_install_at always moves on every install.
+    held_at_reseeded = False
     if isinstance(prior_held_at, str) and prior_held_at and tracked:
         held_at = prior_held_at
+        held_at_reseeded = bool(prior_meta.get("held_at_reseeded"))
+    elif seeded_from_live and tracked:
+        held_at = now
+        held_at_reseeded = True
     else:
         held_at = now
     write_held_meta(
@@ -542,7 +644,9 @@ def install() -> int:
         packages=tracked,
         held_at=held_at,
         last_install_at=now,
+        held_at_reseeded=held_at_reseeded,
     )
+    clear_hold_suspended(paths["hold_suspended"])
     # Optional inspection copy of the blacklist template in the state dir (not used
     # as the install source — re-install from sbin still needs the repo path).
     try:
@@ -586,6 +690,36 @@ def uninstall() -> int:
                 f"({len(held)} prefix matches)",
                 file=sys.stderr,
             )
+    prior_meta = read_held_meta(paths["held_meta"])
+    prior_held_at = prior_meta.get("held_at")
+    if not isinstance(prior_held_at, str):
+        prior_held_at = None
+
+    if os.environ.get("DRY_RUN"):
+        print(f"# write {paths['hold_suspended']} (planned_upgrade); keep {paths['last_check']} + sbin")
+        print(f"rm -f {paths['blacklist']} "
+              f"{' '.join(str(paths['unit_dir'] / u) for u in UNITS)}")
+        print(
+            f"rm -f {paths['held_file']} {paths['held_meta']} "
+            f"{paths['state_dir'] / BLACKLIST_NAME}"
+        )
+        print("systemctl daemon-reload")
+        return 0
+
+    # Write suspend marker before tearing down so planned-upgrade windows keep
+    # evidence a hold existed. Keep last_check.json and the sbin entrypoint so
+    # `status` still reports hold_suspended / last_check through the window.
+    try:
+        write_hold_suspended(
+            paths["hold_suspended"],
+            packages=held,
+            held_at=prior_held_at,
+            reason="planned_upgrade",
+        )
+    except OSError as exc:
+        failed = True
+        print(f"write hold_suspended.json failed: {exc}", file=sys.stderr)
+
     if held:
         try:
             apt_mark_unhold(held)
@@ -593,17 +727,7 @@ def uninstall() -> int:
             failed = True
             print(f"apt-mark unhold failed: {exc}", file=sys.stderr)
 
-    if os.environ.get("DRY_RUN"):
-        print(f"rm -f {paths['blacklist']} {paths['sbin']} "
-              f"{' '.join(str(paths['unit_dir'] / u) for u in UNITS)}")
-        print(
-            f"rm -f {paths['held_file']} {paths['held_meta']} {paths['last_check']} "
-            f"{paths['state_dir'] / BLACKLIST_NAME}"
-        )
-        print("systemctl daemon-reload")
-        return 0
-
-    for path in (paths["blacklist"], paths["sbin"], *(paths["unit_dir"] / u for u in UNITS)):
+    for path in (paths["blacklist"], *(paths["unit_dir"] / u for u in UNITS)):
         try:
             path.unlink(missing_ok=True)
         except OSError as exc:
@@ -613,7 +737,6 @@ def uninstall() -> int:
     for path in (
         paths["held_file"],
         paths["held_meta"],
-        paths["last_check"],
         paths["state_dir"] / BLACKLIST_NAME,
     ):
         try:

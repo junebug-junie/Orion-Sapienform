@@ -22,9 +22,13 @@ This job stops that:
   reboot-required), or when `/var/run/reboot-required` lists NVIDIA/kernel packages. It never
   reboots and never turns on Automatic-Reboot.
 - `held_meta.json` records `held_at` (UTC hold-in-force age; preserved across reinstalls
-  while holds remain) and `last_install_at` (always updates on install). Every `check`
-  writes `/var/lib/orion-gpu-driver-apt-hold/last_check.json`; `status` exposes
-  `last_check_at` / `last_check_ok` / `last_check_reason` plus `held_file_vs_live`.
+  while holds remain) and `last_install_at` (always updates on install). If state was
+  wiped but live apt-mark holds remain, install reseeds from live holds and sets
+  `held_at_reseeded: true` so age-zero is honest. Every `check` writes
+  `/var/lib/orion-gpu-driver-apt-hold/last_check.json`; `status` exposes
+  `last_check_at` / `last_check_ok` / `last_check_reason` / `last_check_age_s` /
+  `check_stale` (missing or older than 40 minutes ≈ 2× timer) plus `held_file_vs_live`.
+  Planned uninstall writes `hold_suspended.json` and keeps `last_check.json`.
 
 ## Install (circe first)
 
@@ -59,8 +63,8 @@ ssh circe@circe journalctl -u orion-gpu-driver-apt-hold-check --since today --no
 
 Expected after a fresh install with no pending reboot:
 - `status` JSON has `"blacklist_path_present": true`, a non-empty `"holds"` list, `"reboot_required": false`,
-  `"nvidia_smi_ok": true`, and (after the timer has fired once) a fresh `"last_check_at"` with
-  `"last_check_ok": true`.
+  `"nvidia_smi_ok": true`, `"hold_suspended": false`, and (after the timer has fired once) a fresh
+  `"last_check_at"` with `"last_check_ok": true` and `"check_stale": false`.
 - Timer is active.
 
 Re-install after script/unit changes must use the **repo** path (the sbin copy does not
@@ -72,16 +76,23 @@ ssh -t circe@circe sudo /mnt/scripts/Orion-Sapienform/scripts/ops/gpu_driver_apt
 
 ## Intentionally upgrade later (planned reboot)
 
-1. Uninstall (unholds + removes blacklist + stops timer):
+1. Uninstall (unholds + removes blacklist + stops/removes timer units). This does **not**
+   erase all evidence: it writes `/var/lib/orion-gpu-driver-apt-hold/hold_suspended.json`
+   (`reason: planned_upgrade`, prior `held_at`, package list, `suspended_at`) and keeps
+   `last_check.json` plus the sbin entrypoint so `status` still reports
+   `hold_suspended: true` / `suspended_at` during the window. The timer stays off while
+   packages intentionally move.
 
 ```bash
 ssh -t circe@circe sudo /mnt/scripts/Orion-Sapienform/scripts/ops/gpu_driver_apt_hold.py uninstall
+ssh circe@circe /usr/local/sbin/orion-gpu-driver-apt-hold status
+# expect hold_suspended=true until reinstall
 ```
 
 2. Upgrade NVIDIA/kernel the normal way (`apt update` / `apt install` / unattended once allowed).
 3. Reboot the host when ready.
 4. Confirm `nvidia-smi` and the new module version look right.
-5. Re-install the hold:
+5. Re-install the hold (clears `hold_suspended.json`, re-enables the timer):
 
 ```bash
 ssh -t circe@circe sudo /mnt/scripts/Orion-Sapienform/scripts/ops/gpu_driver_apt_hold.py install
@@ -98,10 +109,12 @@ v1 is still **manual**: nothing in Orion tails this journal unit or pages Junipe
 (issue #4458). Operator cadence until that lands:
 
 1. Whenever Hub / gpu-pool faults a circe card, run `status` and read `last_check_at`,
-   `last_check_ok`, `last_check_reason`, plus CRITICAL lines in the unit journal.
-2. At least weekly, glance at `held_at` age and `last_check_at` freshness (proof the
-   timer is not silent). Cadence and any max held-kernel age are owned by Juniper via
-   issue #4459 — **none is coded** in this tool.
+   `last_check_ok`, `last_check_reason`, `last_check_age_s`, `check_stale`, plus
+   CRITICAL lines in the unit journal.
+2. At least weekly, glance at `held_at` age and `check_stale` (proof the timer is not
+   silent). Cadence and any max held-kernel age are owned by Juniper via issue #4459 —
+   **none is coded** in this tool. Silent-timer paging still belongs under issue #4458
+   (Done-when today covers check-hit notify only; stale `last_check` must also page).
 
 ```bash
 ssh circe@circe /usr/local/sbin/orion-gpu-driver-apt-hold status

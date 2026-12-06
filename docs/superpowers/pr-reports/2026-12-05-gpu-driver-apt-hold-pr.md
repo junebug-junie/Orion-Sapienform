@@ -26,7 +26,7 @@ Ubuntu defaults on GPU hosts: unattended-upgrades ON, Package-Blacklist empty, a
 - `scripts/ops/51orion-gpu-driver-hold`: new apt.conf.d blacklist template.
 - `scripts/ops/orion-gpu-driver-apt-hold-check.service`, `.timer`: new.
 - `docs/runbooks/2026-12-05-gpu-driver-apt-hold.md`: new. Install, check, intentional upgrade, rollback.
-- `tests/scripts/test_gpu_driver_apt_hold.py`: new. 14 tests.
+- `tests/scripts/test_gpu_driver_apt_hold.py`: new. 30 tests.
 - `docs/superpowers/pr-reports/2026-12-05-gpu-driver-apt-hold-pr.md`: this report.
 
 ## Schema / bus / API changes
@@ -48,7 +48,7 @@ Ubuntu defaults on GPU hosts: unattended-upgrades ON, Package-Blacklist empty, a
 
 ```text
 /mnt/scripts/Orion-Sapienform/.venv/bin/python -m pytest tests/scripts/test_gpu_driver_apt_hold.py -q -p no:cacheprovider
--> 14 passed
+-> 30 passed
 git diff --check -> clean
 ```
 

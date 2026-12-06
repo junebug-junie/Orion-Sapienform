@@ -46,7 +46,7 @@ Host ops only (circe / atlas / hecate). No Orion service, schema, or bus change.
 
 ```text
 /mnt/scripts/Orion-Sapienform/venv/bin/pytest tests/scripts/test_gpu_driver_apt_hold.py -q
-14 passed in 0.30s
+30 passed
 ```
 
 ## Evals run

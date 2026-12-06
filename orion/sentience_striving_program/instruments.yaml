@@ -209,19 +209,25 @@ instruments:
     last_reviewed: 2026-12-06
     claims:
       - id: producers_live
-        question: "How many distinct processes have emitted a row in the retained window? (A lane that emits zero rows is reported, not omitted. Current bar is the live count, not a fixed 'all four'.)"
+        question: "How many distinct processes have emitted a row in the last 7 days? (Windowed on purpose — matches the unlock re-read. A lane that emits zero rows in-window is reported, not omitted. Retention can shrink older historical totals; do not confuse unscoped all-time counts with this claim.)"
         sql: >-
           SELECT count(DISTINCT process) FROM substrate_attention_schema
+          WHERE created_at >= now() - interval '7 days'
         recorded: 3
         recorded_at: 2026-12-06
         blocks: O3
         note: >-
-          2026-12-06 re-read: three distinct processes in the recent window
-          (`substrate_attention`, `cortex_turn`, `curiosity`). `reverie` last
-          row ~2026-11-24 (adapter deleted). `durable_run` last row ~2026-09-13
-          — dark for ~3 months. Historical 2026-09-07 read had recorded: 5
-          (including reverie + durable_run while those lanes were live);
-          do not treat that five as current.
+          2026-12-06 re-read: three distinct processes in the last 7 days
+          (`substrate_attention`, `cortex_turn`, `curiosity`). Unscoped
+          all-time DISTINCT still returns 5 (includes dark/historical
+          lanes); this claim is intentionally windowed so the next read
+          does not "correct" back to 5. Retention can shrink row totals
+          (e.g. 619→611) without changing the 7-day distinct-process
+          count. `reverie` last row ~2026-11-24 (adapter deleted).
+          `durable_run` last row ~2026-09-13 — dark for ~3 months.
+          Historical 2026-09-07 read had recorded: 5 (including reverie
+          + durable_run while those lanes were live); do not treat that
+          five as current.
       - id: cortex_lane_is_constant
         question: "How many distinct reason_narrative strings has the cortex_turn lane emitted? (Acceptance Check 4, per lane: 2 means the lane is a constant, not an instrument.)"
         sql: >-

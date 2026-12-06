@@ -2,13 +2,13 @@
 
 - Swing B thin slice: `dig project open|list|close`, `orion_project` table, wall gate (socket + `DOCKER_HOST` must name the door), max 3 active, kill switch `ORION_DIG_PROJECT_ENABLED` (shipped on).
 - Organ `projects` + intention stub `project_step` (exempt emit/read until step turns).
-- issue #4441 thin slice: `/mnt/orion-fcc` added to `HOST_WRITE_PREFIXES`; governor + durable-runs writable binds newly registered **unreviewed** (issue #4440 — no agent `decided_by: Juniper` stamp).
+- issue #4441 deferred until Juniper decides (issue #4440); prefix not in this PR (CI).
 - D1 design (proposal only): `docs/superpowers/specs/2026-12-06-orion-postgres-per-service-roles-d1-design.md`.
 - Safe-sandbox arc status line updated (A1+A3+A2+A4+D2+D3+D4 live; B and D1 open).
 
 ## Outcome moved
 
-Orion can open a project folder behind the wall in code and tests. Live open after deploy remains UNVERIFIED. Host-reach census can finally see writable `/mnt/orion-fcc` binds (issue #4441), waiting on Juniper’s decide (issue #4440).
+Orion can open a project folder behind the wall in code and tests. Live open after deploy remains UNVERIFIED. issue #4441 still open; path not policed until decide.
 
 ## Current architecture
 

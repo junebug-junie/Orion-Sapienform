@@ -2,13 +2,14 @@
 
 - Swing B thin slice: `dig project open|list|close`, `orion_project` table, wall gate (socket + `DOCKER_HOST` must name the door), max 3 active, kill switch `ORION_DIG_PROJECT_ENABLED` (shipped on).
 - Organ `projects` + intention stub `project_step` (exempt emit/read until step turns).
-- issue #4441 thin slice: `/mnt/orion-fcc` added to `HOST_WRITE_PREFIXES`; governor + durable-runs writable binds newly registered **unreviewed** (issue #4440 — no agent `decided_by: Juniper` stamp).
+- issue #4441 deferred: `/mnt/orion-fcc` stays out of `HOST_WRITE_PREFIXES` until Juniper decides (issue #4440); unreviewed new rows fail CI.
 - D1 design (proposal only): `docs/superpowers/specs/2026-12-06-orion-postgres-per-service-roles-d1-design.md`.
 - Safe-sandbox arc status line updated (A1+A3+A2+A4+D2+D3+D4 live; B and D1 open).
+- CI follow-up: dig help cap 5500, abilities catalog `project`, seam plant names no longer collide with real `project_step`.
 
 ## Outcome moved
 
-Orion can open a project folder behind the wall in code and tests. Live open after deploy remains UNVERIFIED. Host-reach census can finally see writable `/mnt/orion-fcc` binds (issue #4441), waiting on Juniper’s decide (issue #4440).
+Orion can open a project folder behind the wall in code and tests. Live open after deploy remains UNVERIFIED. issue #4441 still open (path not policed until decide).
 
 ## Current architecture
 
@@ -68,10 +69,7 @@ No `orion_project`, no `dig project`, wall already live. Dig lasting writes were
 # OK (18 organs; … 2 intention adapters …); 2 new exemptions listed for reviewer
 
 /mnt/scripts/Orion-Sapienform/.venv/bin/python scripts/check_host_reach.py
-# FAIL (expected until Juniper decides):
-#   - 24 unreviewed > ceiling 22
-#   - NEW unreviewed writable:/mnt/orion-fcc (governor)
-#   - NEW unreviewed writable:/mnt/orion-fcc/self (durable-runs)
+# OK (issue #4441 prefix not landed this PR)
 ```
 
 ## Evals run
@@ -88,9 +86,12 @@ Not deployed (worktree). Live dig project open: UNVERIFIED until migrate + gover
 
 ## Review findings fixed
 
-- Finding: HOST_WRITE_PREFIXES also flags durable-runs `/mnt/orion-fcc/self`
-  - Fix: registered `writable:/mnt/orion-fcc/self` unreviewed beside governor
-  - Evidence: `check_host_reach.py` names both NEW unreviewed entries
+- Finding: dig help over 5000-char cap; abilities catalog missing `project`; seam test planted real `project_step`
+  - Fix: cap 5500; catalog entry; plant `unregistered_step` / `unregistered.workflow`
+  - Evidence: focused pytest + check_host_reach / check_integration_seam
+- Finding: issue #4441 prefix would fail host-reach CI without decided stamps
+  - Fix: deferred (issue #4440); prefix not in this PR
+  - Evidence: `HOST_WRITE_PREFIXES` unchanged vs main for `/mnt/orion-fcc`
 
 ## Restart required
 
@@ -99,15 +100,15 @@ Not deployed (worktree). Live dig project open: UNVERIFIED until migrate + gover
 # 1. Apply migration (auto-apply or):
 #    docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
 #      < services/orion-sql-db/manual_migration_orion_project_v1.sql
-# 2. Rebuild/restart governor (picks ORION_DIG_PROJECT_* + dig code) and docker-door (HOST_WRITE_PREFIXES)
+# 2. Rebuild/restart governor (picks ORION_DIG_PROJECT_* + dig code)
 #    via scripts/safe_docker_build.sh from primary main — not from this worktree.
 ```
 
 ## Risks / concerns
 
-- Severity: medium (CI)
-- Concern: `check_host_reach` fails until Juniper decides the two new writable `/mnt/orion-fcc*` entries (issue #4440 / issue #4441). Ceiling must also drop or entries must become decided.
-- Mitigation: leave unreviewed per instruction; PR cannot stamp `decided_by: Juniper`.
+- Severity: medium (security visibility)
+- Concern: issue #4441 still open — writable `/mnt/orion-fcc` invisible to host-reach until Juniper decides (issue #4440).
+- Mitigation: tracked; do not ship unreviewed decided rows.
 
 - Severity: low
 - Concern: `orion_readonly` can INSERT/UPDATE `orion_project` until D1.

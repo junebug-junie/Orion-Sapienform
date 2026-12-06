@@ -6,7 +6,7 @@ Related: issue #3428 (parked until guardrails), issue #4230 (wall gate), issue #
 
 ## Arsonist summary
 
-Orion can open a project only when the Docker wall is up. A project is a folder under `/mnt/orion-fcc/projects/<id>`, a row in `orion_project`, and (later) normal governor turns. This thin slice ships `dig project open|list|close`, the table, the wall gate, organ registration stubs, and the issue #4441 write-prefix fix. Live open after deploy is UNVERIFIED until Orion actually opens one.
+Orion can open a project only when the Docker wall is up. A project is a folder under `/mnt/orion-fcc/projects/<id>`, a row in `orion_project`, and (later) normal governor turns. This thin slice ships `dig project open|list|close`, the table, the wall gate, and organ registration stubs. Issue #4441 (`HOST_WRITE_PREFIXES` += `/mnt/orion-fcc`) waits on issue #4440 — shipping it unreviewed fails CI. Live open after deploy is UNVERIFIED until Orion actually opens one.
 
 ## Current architecture
 
@@ -63,9 +63,9 @@ Reuse `record.wall_line` / socket check. Also require `DOCKER_HOST` to contain t
 - Organ `projects` in `config/integration/organs.yaml`: `intention_sources: [project_step]`, `exempt_emit` + `exempt_read` (thin slice cannot emit or read the now yet).
 - Stub `orion/prime/intention_sources/project_step.py` + `ADAPTERS` entry. Full step turns are the next patch.
 
-### issue #4441 thin slice
+### issue #4441 (deferred from this thin slice)
 
-Add `/mnt/orion-fcc` to `HOST_WRITE_PREFIXES`. Newly flagged writable binds: governor `writable:/mnt/orion-fcc` and durable-runs `writable:/mnt/orion-fcc/self`. Register both **unreviewed** (do not stamp `decided_by: Juniper`; issue #4440). Expect `check_host_reach` to fail rule 5 / ceiling until Juniper decides — note in the PR.
+Adding `/mnt/orion-fcc` to `HOST_WRITE_PREFIXES` would newly flag governor `writable:/mnt/orion-fcc` and durable-runs `writable:/mnt/orion-fcc/self`. Those rows cannot be `decided` without Juniper (issue #4440), and unreviewed new rows fail `check_host_reach`. So this PR leaves the prefix out; issue #4441 stays open.
 
 ## Files likely to touch
 

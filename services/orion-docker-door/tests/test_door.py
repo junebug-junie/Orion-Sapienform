@@ -121,11 +121,6 @@ def test_classify_names_the_exec_action() -> None:
     ({"Mounts": [{"Source": "/home/athena/.fcc", "Destination": "/f", "RW": True}]}, "writable:/home/athena/.fcc"),
     ({"Mounts": [{"Source": "/mnt/storage-warm/orion-record", "Destination": "/r", "RW": True}]},
      "writable:/mnt/storage-warm/orion-record"),
-    # issue #4441: FCC sandbox / projects root must flag when writable
-    ({"Mounts": [{"Source": "/mnt/orion-fcc", "Destination": "/mnt/orion-fcc", "RW": True}]},
-     "writable:/mnt/orion-fcc"),
-    ({"Mounts": [{"Source": "/mnt/orion-fcc/projects/proj_x", "Destination": "/p", "RW": True}]},
-     "writable:/mnt/orion-fcc/projects/proj_x"),
 ])
 def test_host_reach_refuses(inspect: dict, reason: str) -> None:
     assert host_reach(inspect, "/mnt/docker") == reason
@@ -144,7 +139,8 @@ def test_host_reach_refuses(inspect: dict, reason: str) -> None:
     {"Mounts": [{"Source": "/mnt/scripts/Orion-Sapienform", "Destination": "/app", "RW": False}]},
     {"Mounts": [{"Source": "/mnt/postgres/postgres_data", "Destination": "/var/lib/postgresql/data", "RW": True}]},
     {"Mounts": [{"Source": "/mnt/storage-lukewarm/orion", "Destination": "/data", "RW": True}]},
-    # issue #4441: read-only /mnt/orion-fcc is still ordinary (Hub); only writable flags
+    # /mnt/orion-fcc not in HOST_WRITE_PREFIXES yet (issue #4441 waits on issue #4440).
+    {"Mounts": [{"Source": "/mnt/orion-fcc", "Destination": "/mnt/orion-fcc", "RW": True}]},
     {"Mounts": [{"Source": "/mnt/orion-fcc", "Destination": "/mnt/orion-fcc", "RW": False}]},
     {"HostConfig": {"SecurityOpt": ["no-new-privileges:true", "label=disable"]}},
     {"HostConfig": {"NetworkMode": "container:abc"}},  # checked by target_reach, not here

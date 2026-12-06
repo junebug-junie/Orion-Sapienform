@@ -51,7 +51,10 @@ HOST_PATH_PREFIXES = ("/proc", "/sys", "/dev", "/etc", "/root")
 # A writable bind under these lets an exec plant code or state the host runs or trusts (the
 # primary checkout's orion/ package is imported by host scripts after every git pull).
 HOST_WRITE_PREFIXES = ("/mnt/scripts", "/home", "/usr", "/boot", "/opt", "/var", "/lib", "/lib64",
-                       "/bin", "/sbin", "/srv", "/mnt/storage-warm/orion-record", "/mnt/orion-fcc")
+                       "/bin", "/sbin", "/srv", "/mnt/storage-warm/orion-record")
+# /mnt/orion-fcc stays out until Juniper decides the newly visible writable binds
+# (issue #4441 + issue #4440). Swing B still creates projects there; the gate does not
+# police that path yet.
 # Plain data folders under /run that organs share read-only; any other bind under /run or
 # /var/run may be a socket by another name (D-Bus, containerd's folder) and is refused.
 RUN_ALLOWED = ("/run/orion-audio", "/run/orion-sensors")

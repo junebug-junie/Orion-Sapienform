@@ -399,6 +399,16 @@
           "source": "orion/dig/__main__.py:cmd_record; orion/dig/record.py"
         },
         {
+          "id": "dig-project",
+          "title": "Open and close your own project folders",
+          "description": "A project is a folder under /mnt/orion-fcc/projects with its own git repo and a row in orion_project. Open one with a title and why (max 3 active). Open refuses while the Docker wall is down. List and close by id.",
+          "message": "Open a project for the work I want to keep going on for weeks, with a clear why.",
+          "hint": "(dig: `python -P -m orion.dig project open \"<title>\" --why \"<why>\"` / `project list` / `project close <id>`)",
+          "keywords": ["project", "sandbox", "orion_project", "wall", "git init"],
+          "covers": {"dig": ["project"]},
+          "source": "orion/dig/__main__.py:cmd_project; orion/dig/project.py"
+        },
+        {
           "id": "dig-take-ons",
           "title": "Did your take-ons use sub-agents?",
           "description": "When Orion takes on a promise, a carry turn does the work. This lists each take-on with its attempts, its tool calls, and how many sub-agents it started, by type. A take-on whose record cannot be read says so instead of showing zero.",

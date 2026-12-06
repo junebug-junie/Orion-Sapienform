@@ -143,6 +143,22 @@ def test_a_code_written_seed_cite_is_not_shown_as_the_organs_own_cite():
     assert d.trail[-1].label == "reverie: reverie_question:q1"
 
 
+def test_a_code_written_arc_cite_is_not_shown_as_the_organs_own_cite():
+    """#4241: citing_ref "<run>|arc:<id>" is a cite code wrote; the dossier says so (not the organ's model)."""
+    db = FakeDb([
+        ("FROM public.experience_use WHERE use_id", rows({"use_id": "u3", "event_id": "memory_episode:m2",
+                                                          "citing_organ": "chat",
+                                                          "citing_ref": "thought_decision:c1|arc:aaaaaaaaaaaaaaaa",
+                                                          "shown_id": "s", "at": NOW})),
+        ("SELECT 1 AS ok", rows()),
+    ])
+    d = _go("cite:u3", db)
+    assert "via arc" in d.title and "one by one" in d.plain and "Chat used" not in d.plain
+    assert "thought_decision:c1" in d.plain and "aaaaaaaaaaaaaaaa" in d.plain
+    assert any(f.name == "cite written by" and "via arc" in str(f.value) for f in d.facts)
+    assert d.trail[-1].label == "chat: thought_decision:c1"
+
+
 def test_cite_corr_organ_link_service_resolve_without_a_graph():
     db = FakeDb([
         ("FROM public.experience_use WHERE use_id", rows({"use_id": "u1", "event_id": "gpu_wait:1", "citing_organ": "prime",

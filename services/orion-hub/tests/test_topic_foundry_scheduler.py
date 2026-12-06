@@ -709,18 +709,60 @@ def test_trigger_topic_foundry_training_run_preserves_vector_host_busy(
 
 
 def test_main_aitown_path_arms_catchup_on_trigger_vector_host_busy() -> None:
-    """A mill-busy 409 after the gate said go must still arm the 15-minute catch-up."""
+    """A mill-busy 409 after the gate said go must still arm the 15-minute catch-up.
+
+    The attempt counter must increment (same as the census skip path). Assigning
+    ``= 1`` after zeroing on gate-ok pinned recurring 409s at attempt 1 so the
+    86400s fallback after ``AITOWN_CATCHUP_MAX_ATTEMPTS`` never fired.
+    """
     from pathlib import Path
 
     source = Path(__file__).resolve().parents[1].joinpath("scripts/main.py").read_text()
     body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
     aitown = body.split("if not aitown_train_ok:", 1)[1]
+    # Gate-ok arm is marked by this comment; must not zero before the trigger returns.
+    assert "Do not zero catch-up until the trigger" in aitown
+    gate_ok_arm = aitown.split("Do not zero catch-up until the trigger", 1)[1].split(
+        "trigger_topic_foundry_aitown_training_run", 1
+    )[0]
+    assert "aitown_catchup_attempt = 0" not in gate_ok_arm
     success_side = aitown.split("trigger_topic_foundry_aitown_training_run", 1)[1].split(
         "trigger_topic_foundry_aitown_enrichment", 1
     )[0]
     assert "vector_host_busy" in success_side or "_TF_AITOWN_CATCHUP_REASONS" in success_side
     assert "aitown_catchup_pending = True" in success_side
-    assert "aitown_catchup_attempt = 1" in success_side
+    assert "aitown_catchup_attempt += 1" in success_side
+    assert "aitown_catchup_attempt = 1" not in success_side
+
+
+def test_next_wait_falls_back_after_max_catchup_attempts_from_repeated_busy() -> None:
+    """Two consecutive busy outcomes must raise attempt; at max, wait is 86400s."""
+    from scripts.topic_foundry_scheduler_policy import (
+        AITOWN_CATCHUP_DELAY_SEC,
+        AITOWN_CATCHUP_MAX_ATTEMPTS,
+        next_wait_seconds,
+    )
+
+    attempt = 0
+    for _ in range(2):
+        # Mirror main.py trigger-path arming: pending True, attempt += 1.
+        attempt += 1
+        wait = next_wait_seconds(
+            startup_pending=False,
+            interval_sec=86400.0,
+            aitown_catchup_pending=True,
+            aitown_catchup_attempt=attempt,
+        )
+        assert wait == AITOWN_CATCHUP_DELAY_SEC
+    assert attempt == 2
+
+    wait_at_bound = next_wait_seconds(
+        startup_pending=False,
+        interval_sec=86400.0,
+        aitown_catchup_pending=True,
+        aitown_catchup_attempt=AITOWN_CATCHUP_MAX_ATTEMPTS,
+    )
+    assert wait_at_bound == 86400.0
 
 
 # --- topic_foundry_client.py: trigger_enrichment_for_run, added 2026-07-28 --

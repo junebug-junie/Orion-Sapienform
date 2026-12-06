@@ -1,18 +1,19 @@
 ## Summary
 
-A second train request no longer starts while the shared vector-host embedder is already in use. Topic-foundry is the choke point. Hub's census stays a courtesy check.
+A second **topic-foundry** train request no longer starts while another foundry train still needs the embedder. Scope is foundry-versus-foundry, not a wall around the whole `:8320` vector host. Hub's census stays a courtesy check.
 
 - `POST /runs/train` still returns the existing run when the same spec hash is already in flight or recently complete.
-- After that, it takes a Postgres transaction lock, looks for a run that still needs the embedder, and inserts only when none is there.
+- After that, it takes a Postgres transaction lock, looks for a foundry run that still needs the embedder, and inserts only when none is there.
 - A queued run holds the mill. A running run holds it when its stage is empty or `training`. A running enrich pass does not.
 - If the mill is held, the route answers HTTP 409 with `reason=vector_host_busy` plus the holding run's id, status, and stage. It does not insert and it does not start training.
 - `force` still skips only the "recently completed" window. It does not skip the mill.
+- Other `:8320` callers (durable-runs embeds, recall backfill, dream calibration, evals) are unchanged.
 
 Fixes #4424.
 
 ## Outcome moved
 
-Two train requests can no longer both embed at once. The second request gets a 409 while the first is queued or still training. An enrich-only run no longer blocks the next train.
+Two topic-foundry train requests can no longer both embed at once. The second foundry train gets a 409 while the first is queued or still training. An enrich-only run no longer blocks the next train. This is not a claim that the shared host is protected from every embed client.
 
 ## Current architecture
 
@@ -97,14 +98,18 @@ scripts/safe_docker_build.sh orion-topic-foundry up -d --build topic-foundry
 ## Risks / concerns
 
 - Severity: low
-- Concern: Hub's train client treats the new 409 as a failed trigger. The log will not say `vector_host_busy` unless something reads the response body. The embed does not start. That is the refuse.
-- Mitigation: AI Town already skips the POST from its census. A later Hub change can treat this 409 as a skip. Not in this patch.
+- Concern: Hub's train client used to flatten the new 409 into a failed trigger. PR #4452 (merged) preserves `vector_host_busy`, arms catch-up with `+= 1` (not a pin at 1), and writes the AI Town Redis ledger. This PR keeps that Hub half after merging main.
+- Mitigation: already on main via #4452; this branch no longer reintroduces `aitown_catchup_attempt = 1` (issue #4493).
 
 - Severity: low
 - Concern: the lock-plus-insert race is proven only with a fake connection, one call after another. The SQL is `pg_advisory_xact_lock` on the same connection as the read and the insert, and `pg_conn` commits that transaction before the function returns.
-- Mitigation: a live two-session check after deploy. Until then, live behavior is UNVERIFIED.
+- Mitigation: live two-session / HTTP 409 check after deploy — issue #4481. Until then, live HTTP 409 is UNVERIFIED.
 
-- Issues opened: none.
+- Severity: low
+- Concern: scope is foundry-versus-foundry. Other `:8320` traffic can still load the host.
+- Mitigation: wording in this report and the design doc; not a host-wide fence.
+
+- Issues opened: issue #4479 (stranded reaper), issue #4480 (drift), issue #4481 (verify-live HTTP 409 + Orion read grant), issue #4483 (catch-up vs long hold), issue #4493 (catch-up pin; fixed by merging #4452).
 - Issues closed: this PR says `Fixes #4424`.
 
 ## PR link

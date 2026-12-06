@@ -884,21 +884,26 @@ def test_the_take_back_limit_fails_the_run_instead_of_replaying_forever():
 
 
 def test_a_system_run_is_driven_ahead_of_background_even_when_every_background_slot_is_busy():
-    """memory.episode_distill (2026-10-02) runs at "system" priority: it must reach the pool
-    while four background turns are already driving, and rank behind urgent."""
+    """System priority (distill 2026-10-02; session round-ups since 2026-11-30) must reach the pool
+    while four background turns are already driving, rank behind urgent, and allow several system
+    drivers at once (cap matches Hub's parallel round-ups; live 2026-12-06 jam when cap was 1)."""
     from app.admission_runtime import MAX_CONCURRENT_SYSTEM_DRIVERS
 
     async def scenario():
-        rows = [_row(f"bg-{i}") for i in range(6)] + [_row("s-1", "system"), _row("s-2", "system"),
-                                                     _row("u-1", "urgent")]
+        # One more system row than the cap so the excess stays pending.
+        system_ids = [f"s-{i}" for i in range(1, MAX_CONCURRENT_SYSTEM_DRIVERS + 2)]
+        rows = ([_row(f"bg-{i}") for i in range(6)]
+                + [_row(sid, "system") for sid in system_ids]
+                + [_row("u-1", "urgent")])
         rt = bare_runtime(Holds(), Store(rows))
         order, gate = _driving(rt)
         await rt.reconcile()
         await _settle()
         assert order[0] == "u-1"
-        assert order[1:1 + MAX_CONCURRENT_SYSTEM_DRIVERS] == ["s-1"]          # capped at one system driver
+        driven_system = system_ids[:MAX_CONCURRENT_SYSTEM_DRIVERS]
+        assert order[1:1 + MAX_CONCURRENT_SYSTEM_DRIVERS] == driven_system
         assert order[1 + MAX_CONCURRENT_SYSTEM_DRIVERS:] == [f"bg-{i}" for i in range(MAX_CONCURRENT_DRIVERS)]
-        assert "s-2" not in rt.active
+        assert system_ids[MAX_CONCURRENT_SYSTEM_DRIVERS] not in rt.active
         gate.set()
         await asyncio.gather(*rt.active.values())
         assert rt.active == {} and rt._system_drivers == set()

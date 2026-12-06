@@ -1,10 +1,10 @@
 # Topic-foundry mill mutex (issue #4424)
 
-Approved approach: **refuse** a second `POST /runs/train` while the shared vector-host mill is held.
+Approved approach: **refuse** a second topic-foundry `POST /runs/train` while another foundry train still holds the embed stages.
 
 ## Arsonist summary
 
-One train embeds at a time. Topic-foundry is the choke point; Hub census stays as a courtesy gate.
+Foundry-versus-foundry only: one topic-foundry train embeds at a time. This does **not** fence other `:8320` callers (durable-runs personality/memory embeds, recall backfill, dream calibration, evals). Topic-foundry is the choke point for trains; Hub census stays a courtesy gate.
 
 ## Current architecture
 

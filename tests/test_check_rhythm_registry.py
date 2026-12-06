@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from scripts.check_rhythm_registry import check, gather, period_keys_in_text
+from scripts.check_rhythm_registry import Placement, check, gather, period_keys_in_text
 
 
 def test_gate_passes_on_repo_root():
@@ -51,6 +51,36 @@ def test_gate_fails_when_temporal_kind_unregistered():
     assert len(errs) == 1
     assert "planted_kind" in errs[0]
     assert "temporal_kind:planted_kind" in errs[0]
+
+
+def test_loader_failure_is_a_check_error(tmp_path):
+    errs = check(gather(tmp_path))
+    assert len(errs) == 1
+    assert "clock registry failed to load" in errs[0]
+
+
+def test_thirty_second_clock_on_band_one_fails():
+    inp = gather()
+    planted = replace(
+        inp,
+        placements=inp.placements + (
+            Placement("orion-test.fast", 1, 30.0, "configured 30 s, measured later"),
+        ),
+    )
+    errs = check(planted)
+    assert any("orion-test.fast" in err and "band 0" in err for err in errs)
+
+
+def test_configured_period_outside_band_without_a_note_fails():
+    inp = gather()
+    planted = replace(
+        inp,
+        placements=inp.placements + (
+            Placement("orion-test.day", 0, 86400.0, "once a day"),
+        ),
+    )
+    errs = check(planted)
+    assert any("orion-test.day" in err and "outside band 0" in err for err in errs)
 
 
 def test_env_scan_ignores_comments_and_non_period_keys():

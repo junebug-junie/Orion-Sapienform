@@ -60,7 +60,8 @@ clocks:
       time_column: UNVERIFIED
     notes: >
       Office publish configured 30 s, the cabinet biometrics cadence the
-      digester decay note cites. A row table is UNVERIFIED.
+      digester decay note cites. A row table is UNVERIFIED. Configured 30 s
+      sits in the hole between 15 s and 90 s. Reviewed placement is band 0.
 
   orion-attention-runtime.attention_frames:
     organ: metacognition
@@ -113,6 +114,8 @@ clocks:
       configured at 30 s. Which loop the 10 s median came from is UNVERIFIED.
       orion_metacog.timestamp is text, not timestamptz, and that table has no
       timestamptz column. Measure table UNVERIFIED until a tick row has one.
+      Configured 30 s sits in the hole between 15 s and 90 s. Reviewed
+      placement is band 0.
 
   orion-hub.outreach_decision:
     organ: chat
@@ -155,10 +158,12 @@ clocks:
       thought record.
 
   # --- band 1: percept, 1.5 to 5 min ---
+  # 30 s clocks are band 0: they sit in the hole under 90 s. 60 s clocks stay
+  # here, and their notes name that hole.
 
   orion-substrate-runtime.attention_self_model:
     organ: metacognition
-    band: 1
+    band: 0
     configured_sec: 30
     configured_from: ORION_ATTENTION_BROADCAST_INTERVAL_SEC
     source:
@@ -169,7 +174,8 @@ clocks:
     notes: >
       Census attention rows, measured median 105 s. The self-model tick runs
       inside the attention broadcast loop, configured 30 s. Live row median
-      is not the broadcast log's median.
+      is not the broadcast log's median. Configured 30 s sits in the hole
+      between 15 s and 90 s. Reviewed placement is band 0 (reflex).
 
   orion-sql-writer.action_outcome:
     organ: prediction
@@ -183,7 +189,9 @@ clocks:
       filter_sql: "source_kind = 'action_outcome'"
     notes: >
       Census action outcomes, measured median 132 s. The act resolver poll is
-      configured at 60 s. An outcome is written when an act closes.
+      configured at 60 s. An outcome is written when an act closes. Configured
+      60 s sits in the hole between band 0 (15 s) and band 1 (90 s). Band 1
+      is the reviewed placement.
 
   orion-sql-writer.field_goal_verdict:
     organ: field_goals
@@ -231,7 +239,7 @@ clocks:
 
   orion-substrate-runtime.attention_broadcast:
     organ: metacognition
-    band: 1
+    band: 0
     configured_sec: 30
     configured_from: ORION_ATTENTION_BROADCAST_INTERVAL_SEC
     source:
@@ -243,10 +251,12 @@ clocks:
       and the original table was not recorded. This names
       substrate_attention_broadcast_log, the table the broadcast tick writes.
       Whether the 199 s figure was read from this table is UNVERIFIED.
+      Configured 30 s sits in the hole between 15 s and 90 s. Reviewed
+      placement is band 0 (reflex).
 
   orion-equilibrium-service.metacog_observation:
     organ: metacognition
-    band: 1
+    band: 0
     configured_sec: 30
     configured_from: EQUILIBRIUM_METACOG_GENERATIVE_EXPECTED_TICK_SEC
     source:
@@ -257,10 +267,12 @@ clocks:
     notes: >
       Census metacog observations, measured median 210 s. Expected tick
       configured at 30 s. The experience keeps degraded and critical rows only.
+      Configured 30 s sits in the hole between 15 s and 90 s. Reviewed
+      placement is band 0 (reflex).
 
   orion-prediction.prediction_tick:
     organ: prediction
-    band: 1
+    band: 0
     configured_sec: 30
     configured_from: PREDICTION_TICK_SEC
     source:
@@ -272,6 +284,8 @@ clocks:
       Configured 30 s (PREDICTION_TICK_SEC), live median 255 s.
       prediction_surprise writes several rows per tick, so a raw median gap
       can read 0 (R10). Collapse those rows to one tick before measuring.
+      Configured 30 s sits in the hole between 15 s and 90 s. Reviewed
+      placement is band 0 (reflex).
 
   orion-thought.reverie:
     organ: reverie
@@ -285,7 +299,9 @@ clocks:
       Configured 60 s (ORION_REVERIE_INTERVAL_SEC), live median 256 s. The
       design says reverie decision is not a temporal_self_event kind and the
       service table was not recorded. UNVERIFIED. reverie_question is a
-      separate clock (band 3, measured 1.7 h).
+      separate clock (band 3, measured 1.7 h). Configured 60 s sits in the
+      hole between band 0 (15 s) and band 1 (90 s). Band 1 is the reviewed
+      placement.
 
   orion-substrate-runtime.endogenous_curiosity:
     organ: curiosity
@@ -299,11 +315,12 @@ clocks:
       Configured 60 s (ORION_ENDOGENOUS_CURIOSITY_TICK_INTERVAL_SEC), live
       median 206 s. The design called the finding median's table unrecorded.
       This names the tick's write table. Whether the 206 s figure was read
-      from it is UNVERIFIED.
+      from it is UNVERIFIED. Configured 60 s sits in the hole between band 0
+      (15 s) and band 1 (90 s). Band 1 is the reviewed placement.
 
   orion-substrate-runtime.substrate_dynamics:
     organ: memory
-    band: 1
+    band: 0
     configured_sec: 30
     configured_from: SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC
     source:
@@ -313,7 +330,8 @@ clocks:
       Configured 30 s (SUBSTRATE_DYNAMICS_TICK_INTERVAL_SEC), live 6 to 11
       min. The tick updates the graph store and writes no tick row, so the
       measure table is UNVERIFIED. Filed under memory because the tick is
-      the concept-activation decay writer.
+      the concept-activation decay writer. Configured 30 s sits in the hole
+      between 15 s and 90 s. Reviewed placement is band 0 (reflex).
 
   # --- band 2: thought, 8 min to 1 h ---
 
@@ -565,11 +583,12 @@ clocks:
     configured_from: const:CORE_PAGE_FOLD_HOUR_LOCAL
     source:
       table: memory_page_fold_guard
-      time_column: UNVERIFIED
+      time_column: computed_at
     notes: >
       Census core page fold. CORE_PAGE_FOLD_POLL_SEC=600 inside Denver hours
-      1 to 3, so the clock is daily. The guard table is
-      memory_page_fold_guard. Its time column is UNVERIFIED.
+      1 to 3, so the clock is daily. memory_page_fold_guard.computed_at is
+      the timestamptz the fold writes, one row per page version
+      (manual_migration_memory_page_guard_v1.sql).
 
   orion-durable-runs.reminiscence:
     organ: memory

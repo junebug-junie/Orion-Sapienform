@@ -21,18 +21,18 @@ CENSUS_IDS = {
         "orion-hub.outreach_decision",
         "orion-mind.prime_tick",
         "orion-mind.curiosity_replica_tick",
-    },
-    1: {
         "orion-substrate-runtime.attention_self_model",
-        "orion-sql-writer.action_outcome",
-        "orion-durable-runs.physiology",
-        "orion-vision-window.vision_percept",
         "orion-substrate-runtime.attention_broadcast",
         "orion-equilibrium-service.metacog_observation",
         "orion-prediction.prediction_tick",
+        "orion-substrate-runtime.substrate_dynamics",
+    },
+    1: {
+        "orion-sql-writer.action_outcome",
+        "orion-durable-runs.physiology",
+        "orion-vision-window.vision_percept",
         "orion-thought.reverie",
         "orion-substrate-runtime.endogenous_curiosity",
-        "orion-substrate-runtime.substrate_dynamics",
     },
     2: {
         "orion-hub.chat_turn",
@@ -155,6 +155,33 @@ def test_duration_clocks_keep_bands_and_skip_false_measures(repo_root: Path):
         assert clock.source.table == "UNVERIFIED"
         assert clock.source.time_column == "UNVERIFIED"
         assert "UNVERIFIED" in clock.notes
+
+
+def test_thirty_second_clocks_are_band_zero(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    found = 0
+    for clock in reg.clocks.values():
+        if clock.configured_sec is None or clock.configured_sec > 30:
+            continue
+        if clock.configured_sec > 15:
+            assert clock.band == 0, clock.id
+            assert "hole" in clock.notes.lower()
+            found += 1
+    assert found >= 5
+
+
+def test_goal_verdict_stays_band_one_and_names_the_hole(repo_root: Path):
+    clock = load_clock_registry(repo_root).clocks["orion-sql-writer.field_goal_verdict"]
+    assert clock.band == 1
+    assert clock.configured_sec == 60
+    assert "hole" in clock.notes.lower()
+
+
+def test_core_page_fold_times_on_computed_at(repo_root: Path):
+    clock = load_clock_registry(repo_root).clocks["orion-durable-runs.core_page_fold"]
+    assert clock.source.table == "memory_page_fold_guard"
+    assert clock.source.time_column == "computed_at"
+    assert "UNVERIFIED" not in clock.notes
 
 
 def test_metacog_tick_text_column_is_not_a_measure_source(repo_root: Path):

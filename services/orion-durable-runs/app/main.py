@@ -686,11 +686,15 @@ async def lifespan(app: FastAPI):
         _stop.clear()
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
         # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
-        from app.rhythm_measure_loop import RhythmMeasureLoop
+        # Off by default (RHYTHM_MEASURE_ENABLED). GET /rhythm/clocks does not use this loop.
+        if _settings.rhythm_measure_enabled:
+            from app.rhythm_measure_loop import RhythmMeasureLoop
 
-        rhythm_measure = RhythmMeasureLoop(pool=_checkpointer_cm)
-        _rhythm_measure_task = asyncio.create_task(
-            rhythm_measure.run_forever(_stop), name="rhythm-measure")
+            rhythm_measure = RhythmMeasureLoop(pool=_checkpointer_cm)
+            _rhythm_measure_task = asyncio.create_task(
+                rhythm_measure.run_forever(_stop), name="rhythm-measure")
+        else:
+            logger.info("rhythm_measure_not_started reason=RHYTHM_MEASURE_ENABLED=false")
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 

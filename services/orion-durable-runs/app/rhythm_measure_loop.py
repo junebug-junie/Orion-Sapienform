@@ -1,27 +1,34 @@
 """Daily reducer for ``rhythm_clock_measure`` (R24).
 
 orion-durable-runs starts ``RhythmMeasureLoop`` from its lifespan, on the
-checkpointer pool, once the service is enabled. The loop calls
+checkpointer pool, when ``RHYTHM_MEASURE_ENABLED`` is true. The loop calls
 ``run_rhythm_measure_once`` at boot and then every ``MEASURE_INTERVAL_SEC``
-(24 hours). There is no env key: the period is the design's one-day recompute.
+(24 hours). The period is the design's one-day recompute. The flag defaults
+false so the first merge does not write measures until it is turned on.
+``GET /rhythm/clocks`` does not read the flag.
 
 ``run_rhythm_measure_once(conn, registry=None, *, now=None)`` is one pass. The
-window ends at 00:00:00 UTC on the day of ``now`` (or of the call, when
-``now`` is omitted). A later restart the same UTC day writes the same
-``window_end``, so ``ON CONFLICT (clock_id, window_end)`` replaces that
-day's row. The connection uses dict rows, as the pool does. A missing
-``gpu_pool_events`` table stores ``load_holds_ge_10m`` null and still writes
-the clock rows. A clock whose source table is ``UNVERIFIED``, or whose table
-is not in this database, is skipped: a zero-tick row would claim the loop
-did not run. A clock that raises (bad timestamps, a query error, a failed
-insert) is logged and skipped. Later clocks in the same pass still run. The
-checkpointer pool is autocommit, so one failed statement does not poison
-the connection.
+window ends at America/Denver midnight on the day of ``now`` (or of the call,
+when ``now`` is omitted), stored as that instant in UTC. A later restart the
+same Denver day writes the same ``window_end``, so ``ON CONFLICT (clock_id,
+window_end)`` replaces that day's row. The connection uses dict rows, as the
+pool does. A missing ``gpu_pool_events`` table stores ``load_holds_ge_10m``
+null and still writes the clock rows. A clock whose source table is
+``UNVERIFIED``, or whose table is not in this database, is skipped: a
+zero-tick row would claim the loop did not run. A clock that raises (bad
+timestamps, a query error, a failed insert) is logged and skipped. Later
+clocks in the same pass still run. The checkpointer pool is autocommit, so
+one failed statement does not poison the connection. Each skip records a
+reason on the pass (``unverified_source``, ``missing_table``,
+``measure_failed``, ``upsert_failed``) so a dead clock is not a quiet one.
 
-Load is the R33 stored-load count: agent-card holds whose wait was 10 minutes
-or more and whose terminal event fell inside the window. The class list is
-every class in ``config/gpu_pool.yaml`` whose roles include ``agent`` or
-``agent-gpu2``.
+Load prefers stored ``waited_ms`` on granted agent-role rows (10 minutes is
+600000 ms). ``waited_ms`` is written on grant, so cancelled and unavailable
+leases are not in that count. If the column is missing, the pass falls back
+to the admit-to-terminal join (granted, cancelled, unavailable) and logs
+``load_derivation=admit_join``. A waited_ms count logs
+``load_derivation=waited_ms``. The class list for the fallback is every class
+in ``config/gpu_pool.yaml`` whose roles include ``agent`` or ``agent-gpu2``.
 """
 
 from __future__ import annotations
@@ -37,7 +44,8 @@ from typing import Any, Mapping
 import yaml
 from psycopg.errors import UndefinedTable
 
-from orion.rhythm.measure import collapse_to_ticks, measure_ticks
+from orion.rhythm.bands import BAND_MAX_SEC, BAND_MIN_SEC
+from orion.rhythm.measure import DENVER, collapse_to_ticks, measure_ticks
 from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource, load_clock_registry
 from orion.rhythm.store import upsert_measure
 from orion.schemas.rhythm import RhythmClockMeasureV1
@@ -47,23 +55,27 @@ logger = logging.getLogger("orion-durable-runs.rhythm_measure")
 WINDOW_DAYS = 14
 MEASURE_INTERVAL_SEC = 86400.0
 LOAD_WAIT_SEC = 600
-# Census ceilings from the 2026-12-02 rhythm design. Band 4 is the day (24 h).
-# Those bands were read from median gaps. A non-burst median tick gap above
-# its ceiling is a log line only. The stored row stays.
-BAND_MAX_SEC = {
-    0: 15.0,
-    1: 5 * 60.0,
-    2: 60 * 60.0,
-    3: 12 * 60 * 60.0,
-    4: 24 * 60 * 60.0,
-    5: 30 * 24 * 60 * 60.0,
-}
+# A median more than ten times the configured poll is not this loop's ticks.
+SOURCE_MISMATCH_FACTOR = 10
 AGENT_CARD_ROLES = ("agent", "agent-gpu2")
 STATEMENT_TIMEOUT = "120s"
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _UNSAFE_FILTER = re.compile(r"[;]|--|/\*|\*/")
 
+# Primary load count: the grant row already stores the wait. Agent roles only.
+_LOAD_WAITED_MS_SQL = """
+SELECT count(*) AS n
+FROM gpu_pool_events
+WHERE event = 'granted'
+  AND role = ANY(%(roles)s)
+  AND waited_ms >= %(wait_ms)s
+  AND created_at >= %(window_start)s
+  AND created_at < %(window_end)s
+"""
+
+# Fallback when waited_ms is not a column. Terminal events are granted,
+# cancelled, and unavailable. The wait is the gap from admit to that event.
 _LOAD_SQL = """
 WITH adm AS (
     SELECT lease_id, min(created_at) AS t0
@@ -96,15 +108,32 @@ class MeasurePass:
     window_end: datetime
     written: int
     skipped: tuple[str, ...]
+    skipped_reasons: dict[str, str]
     load_holds_ge_10m: int | None
+    load_derivation: str | None
+
+
+def config_root_from(start: Path) -> Path:
+    """Repo root that holds ``gpu_pool.yaml`` and ``config/rhythm`` side by side.
+
+    The image copies both under ``/app/config``. A root that has the pool file
+    and not the clock registry is the missing-COPY failure, so this refuses it.
+    """
+    for parent in (start, *start.parents):
+        pool = parent / "config" / "gpu_pool.yaml"
+        if not pool.is_file():
+            continue
+        rhythm = parent / "config" / "rhythm" / "clocks.yaml"
+        if not rhythm.is_file():
+            raise FileNotFoundError(
+                f"config/rhythm/clocks.yaml is missing next to {pool}"
+            )
+        return parent
+    raise FileNotFoundError("config/gpu_pool.yaml")
 
 
 def _repo_root() -> Path:
-    here = Path(__file__).resolve()
-    for parent in here.parents:
-        if (parent / "config" / "gpu_pool.yaml").is_file():
-            return parent
-    raise FileNotFoundError("config/gpu_pool.yaml")
+    return config_root_from(Path(__file__).resolve())
 
 
 def agent_card_work_classes(root: Path | None = None) -> list[str]:
@@ -150,6 +179,17 @@ def _missing_table(exc: BaseException) -> bool:
     return isinstance(exc, UndefinedTable) or getattr(exc, "sqlstate", None) == "42P01"
 
 
+def _missing_column(exc: BaseException) -> bool:
+    return type(exc).__name__ == "UndefinedColumn" or getattr(exc, "sqlstate", None) == "42703"
+
+
+def denver_window_end(instant: datetime) -> datetime:
+    """America/Denver midnight of the day that contains ``instant``, as UTC."""
+    local = instant.astimezone(DENVER)
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight.astimezone(timezone.utc)
+
+
 def _count_cell(row: Any) -> int:
     if isinstance(row, Mapping):
         return int(row["n"])
@@ -173,25 +213,53 @@ def _ticks(rows: list[Any], source: MeasureSource) -> list[datetime]:
     return collapse_to_ticks(times)
 
 
-async def _load_holds(conn: Any, start: datetime, end: datetime) -> int | None:
-    params = {
-        "window_start": start,
-        "window_end": end,
-        "wait_sec": LOAD_WAIT_SEC,
-        "roles": list(AGENT_CARD_ROLES),
-        "classes": agent_card_work_classes(),
-    }
-    try:
-        cursor = await conn.execute(_LOAD_SQL, params)
-        rows = await cursor.fetchall()
-    except Exception as exc:
-        if _missing_table(exc):
-            logger.info("rhythm_measure_load_unavailable table=gpu_pool_events")
-            return None
-        raise
+async def _count_load(conn: Any, sql: str, params: dict[str, Any]) -> int:
+    cursor = await conn.execute(sql, params)
+    rows = await cursor.fetchall()
     if not rows:
         return 0
     return _count_cell(rows[0])
+
+
+async def _load_holds(conn: Any, start: datetime, end: datetime) -> tuple[int | None, str | None]:
+    """Agent-card holds of 10 minutes or more inside the window.
+
+    Returns ``(count, derivation)``. ``derivation`` is ``waited_ms`` when the
+    grant column is present, ``admit_join`` when that column is missing, and
+    null when ``gpu_pool_events`` itself is missing (the count is then null).
+    """
+    window = {"window_start": start, "window_end": end}
+    waited_params = {
+        **window,
+        "wait_ms": LOAD_WAIT_SEC * 1000,
+        "roles": list(AGENT_CARD_ROLES),
+    }
+    try:
+        count = await _count_load(conn, _LOAD_WAITED_MS_SQL, waited_params)
+    except Exception as exc:
+        if _missing_table(exc):
+            logger.info("rhythm_measure_load_unavailable table=gpu_pool_events")
+            return None, None
+        if not _missing_column(exc):
+            raise
+        logger.info("rhythm_measure_load_fallback reason=no_waited_ms")
+        join_params = {
+            **window,
+            "wait_sec": LOAD_WAIT_SEC,
+            "roles": list(AGENT_CARD_ROLES),
+            "classes": agent_card_work_classes(),
+        }
+        try:
+            count = await _count_load(conn, _LOAD_SQL, join_params)
+        except Exception as join_exc:
+            if _missing_table(join_exc):
+                logger.info("rhythm_measure_load_unavailable table=gpu_pool_events")
+                return None, None
+            raise
+        logger.info("rhythm_measure_load load_derivation=admit_join n=%s", count)
+        return count, "admit_join"
+    logger.info("rhythm_measure_load load_derivation=waited_ms n=%s", count)
+    return count, "waited_ms"
 
 
 async def _measure_clock(
@@ -225,16 +293,35 @@ async def _measure_clock(
 
 
 def _band_alarm(entry: ClockEntry, measure: RhythmClockMeasureV1) -> None:
+    """Log when the median gap leaves the band. Event-driven clocks are quiet.
+
+    A gap more than ten times ``configured_sec`` is ``rhythm_source_mismatch``:
+    the rows are not this loop's ticks. That log replaces the band alarm.
+    """
+    if entry.configured_sec is None:
+        return
     if measure.burst or measure.median_tick_gap_sec is None:
         return
+    gap = measure.median_tick_gap_sec
+    if gap > SOURCE_MISMATCH_FACTOR * entry.configured_sec:
+        logger.warning(
+            "rhythm_source_mismatch clock_id=%s band=%s median_tick_gap_sec=%s configured_sec=%s",
+            entry.id,
+            entry.band,
+            gap,
+            entry.configured_sec,
+        )
+        return
+    floor = BAND_MIN_SEC.get(entry.band)
     ceiling = BAND_MAX_SEC.get(entry.band)
-    if ceiling is None or measure.median_tick_gap_sec <= ceiling:
+    if floor is None or ceiling is None or floor <= gap <= ceiling:
         return
     logger.warning(
-        "rhythm_band_alarm clock_id=%s band=%s median_tick_gap_sec=%s band_max_sec=%s",
+        "rhythm_band_alarm clock_id=%s band=%s median_tick_gap_sec=%s band_min_sec=%s band_max_sec=%s",
         entry.id,
         entry.band,
-        measure.median_tick_gap_sec,
+        gap,
+        floor,
         ceiling,
     )
 
@@ -245,56 +332,73 @@ async def run_rhythm_measure_once(
     *,
     now: datetime | None = None,
 ) -> MeasurePass:
-    """Measure every registry clock over the 14 days ending at UTC midnight.
+    """Measure every registry clock over the 14 days ending at Denver midnight.
 
-    ``window_end`` is 00:00:00 UTC on the day that contains ``now``. Two passes
-    on that UTC day share the instant, so a restart updates the same row.
+    ``window_end`` is 00:00:00 America/Denver on the day that contains ``now``,
+    stored in UTC. Two passes on that Denver day share the instant, so a
+    restart updates the same row.
     """
     registry = registry if registry is not None else load_clock_registry()
     instant = now if now is not None else datetime.now(timezone.utc)
     if instant.tzinfo is None or instant.tzinfo.utcoffset(instant) is None:
         raise ValueError("now must be timezone-aware")
-    end = instant.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
+    end = denver_window_end(instant)
     start = end - timedelta(days=WINDOW_DAYS)
-    load = await _load_holds(conn, start, end)
+    load, derivation = await _load_holds(conn, start, end)
     written = 0
     skipped: list[str] = []
+    reasons: dict[str, str] = {}
     for entry in registry.clocks.values():
         if not _measurable(entry.source):
             skipped.append(entry.id)
+            reasons[entry.id] = "unverified_source"
             logger.info("rhythm_measure_skip clock=%s reason=unverified_source", entry.id)
             continue
         try:
             measure = await _measure_clock(conn, entry, start, end, load)
-            await upsert_measure(conn, measure)
-            _band_alarm(entry, measure)
         except Exception as exc:
             skipped.append(entry.id)
             if _missing_table(exc):
+                reasons[entry.id] = "missing_table"
                 logger.info(
                     "rhythm_measure_skip clock=%s reason=missing_table table=%s",
                     entry.id,
                     entry.source.table,
                 )
             else:
+                reasons[entry.id] = "measure_failed"
                 logger.exception(
                     "rhythm_measure_skip clock_id=%s reason=measure_failed",
                     entry.id,
                 )
             continue
+        try:
+            await upsert_measure(conn, measure)
+        except Exception:
+            skipped.append(entry.id)
+            reasons[entry.id] = "upsert_failed"
+            logger.exception(
+                "rhythm_measure_skip clock_id=%s reason=upsert_failed",
+                entry.id,
+            )
+            continue
+        _band_alarm(entry, measure)
         written += 1
     logger.info(
-        "rhythm_measure_pass written=%s skipped=%s load_holds_ge_10m=%s",
+        "rhythm_measure_pass written=%s skipped=%s load_holds_ge_10m=%s load_derivation=%s",
         written,
         len(skipped),
         load,
+        derivation,
     )
     return MeasurePass(
         window_start=start,
         window_end=end,
         written=written,
         skipped=tuple(skipped),
+        skipped_reasons=reasons,
         load_holds_ge_10m=load,
+        load_derivation=derivation,
     )
 
 
@@ -328,7 +432,9 @@ class RhythmMeasureLoop:
             "window_end": result.window_end.isoformat(),
             "written": result.written,
             "skipped": list(result.skipped),
+            "skipped_reasons": dict(result.skipped_reasons),
             "load_holds_ge_10m": result.load_holds_ge_10m,
+            "load_derivation": result.load_derivation,
         }
         return result
 

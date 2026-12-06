@@ -13,7 +13,11 @@ What it detects:
    or an exemption ``temporal_kind:<name>``;
 3. an exemption whose key is gone (the env key is not in those files, or the kind
    is not a ``TemporalSourceKind``) is stale. An exemption that repeats a clock
-   is stale too.
+   is stale too;
+4. ``load_clock_registry`` itself. A loader error is a failure. A clock whose
+   ``configured_sec`` sits outside its band is a failure too, unless it is in
+   the 15 s–90 s hole on the reviewed side, or the notes already say the band
+   is the measured median and the configured period is the poll.
 
 Run from the repo root:
 
@@ -38,12 +42,24 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
+from orion.rhythm.bands import configured_band_problem  # noqa: E402
+
 REGISTRY = "config/rhythm/clocks.yaml"
 KIND_PREFIX = "temporal_kind:"
 # Suffix of a loop period. POLL_INTERVAL is named because the plan names it;
 # INTERVAL already matches that suffix.
 _PERIOD_KEY = re.compile(r"(TICK|INTERVAL|PERIOD|POLL_INTERVAL)_SEC(ONDS)?$")
 _ASSIGN = re.compile(r"^(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=")
+
+
+@dataclass(frozen=True)
+class Placement:
+    """One clock's band, configured period, and notes. The range check reads this."""
+
+    clock_id: str
+    band: int
+    configured_sec: float | None
+    notes: str
 
 
 @dataclass(frozen=True)
@@ -56,6 +72,7 @@ class Inputs:
     clock_kinds: frozenset[str]
     exemptions: Mapping[str, str]
     key_paths: Mapping[str, str] = field(default_factory=dict)
+    placements: tuple[Placement, ...] = ()
     error: str | None = None
 
 
@@ -122,6 +139,10 @@ def gather(root: Path | None = None) -> Inputs:
             exemptions={},
             error=f"clock registry failed to load: {exc}",
         )
+    placements = tuple(
+        Placement(c.id, c.band, c.configured_sec, c.notes)
+        for c in reg.clocks.values()
+    )
     paths, err = _tracked_env_examples(root)
     if err:
         return Inputs(
@@ -155,6 +176,7 @@ def gather(root: Path | None = None) -> Inputs:
         clock_kinds=clock_kinds,
         exemptions=dict(reg.exemptions),
         key_paths=key_paths,
+        placements=placements,
     )
 
 
@@ -229,6 +251,12 @@ def check(inp: Inputs | None = None) -> list[str]:
                 f"exemption {key!r} is stale: a clock already sets configured_from to it. "
                 f"Fix: remove the exemption from {REGISTRY}."
             )
+    for place in inp.placements:
+        problem = configured_band_problem(
+            place.clock_id, place.band, place.configured_sec, place.notes,
+        )
+        if problem:
+            errors.append(problem)
     return errors
 
 

@@ -48,6 +48,22 @@ class TopicFoundryClientError(Exception):
     """
 
 
+class TopicFoundryMillBusyError(TopicFoundryClientError):
+    """``POST /runs/train`` returned HTTP 409 ``reason=vector_host_busy``.
+
+    The shared vector-host mill is held by another run. ``detail`` is the
+    topic-foundry JSON body (``reason``, ``holding_run_id``, ``status``,
+    ``stage``). Callers must preserve ``reason=vector_host_busy`` so Hub's
+    AI Town catch-up path can fire (PR #4455 / Orion review).
+    """
+
+    def __init__(self, detail: Any):
+        self.detail = detail if isinstance(detail, dict) else {}
+        reason = str(self.detail.get("reason") or "vector_host_busy")
+        holding = self.detail.get("holding_run_id")
+        super().__init__(f"topic_foundry_mill_busy reason={reason} holding_run_id={holding}")
+
+
 def fetch_latest_completed_run(
     base_url: str, *, model_name: str | None = None, timeout: float = DEFAULT_TIMEOUT_SEC
 ) -> dict[str, Any]:
@@ -372,8 +388,23 @@ def trigger_training_run(
     }
     try:
         resp = requests.post(url, json=payload, timeout=timeout)
+        if resp.status_code == 409:
+            try:
+                body = resp.json()
+            except ValueError as exc:
+                raise TopicFoundryClientError(
+                    f"topic_foundry_train_trigger_failed: 409 with non-JSON body: {exc}"
+                ) from exc
+            detail = body.get("detail", body) if isinstance(body, dict) else {}
+            if isinstance(detail, dict) and str(detail.get("reason") or "") == "vector_host_busy":
+                raise TopicFoundryMillBusyError(detail)
+            raise TopicFoundryClientError(
+                f"topic_foundry_train_trigger_failed: 409 detail={detail!r}"
+            )
         resp.raise_for_status()
         return resp.json()
+    except TopicFoundryMillBusyError:
+        raise
     except requests.RequestException as exc:
         raise TopicFoundryClientError(f"topic_foundry_train_trigger_failed: {exc}") from exc
     except ValueError as exc:

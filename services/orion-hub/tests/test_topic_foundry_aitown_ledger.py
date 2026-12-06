@@ -33,6 +33,8 @@ DECISION_FIELDS = {
     "status",
     "reason",
     "reason_kind",
+    "holding_run_id",
+    "error",
     "orion_run_id",
     "orion_status",
     "active_runs",
@@ -103,6 +105,8 @@ def test_skip_writes_decision_only(caplog: pytest.LogCaptureFixture) -> None:
     assert body["status"] is None
     assert body["reason"] == "vector_host_busy"
     assert body["reason_kind"] == "gate"
+    assert body["holding_run_id"] is None
+    assert body["error"] is None
     assert body["orion_run_id"] == "orion-1"
     assert body["orion_status"] == "complete"
     assert body["active_runs"] == [{"run_id": "x", "status": "queued", "stage": None}]
@@ -195,8 +199,26 @@ def test_async_set_raising_does_not_raise(caplog: pytest.LogCaptureFixture) -> N
     )
     with caplog.at_level(logging.WARNING):
         asyncio.run(pending)
+    # Decision key completes before ok; partial write is logged, not discarded.
     assert [key for key, _raw in redis.sets] == [LAST_TRAIN_DECISION_KEY]
     assert "write_failed" in caplog.text
+    assert "train_ledger_partial" in caplog.text
+
+
+def test_mill_busy_fields_round_trip() -> None:
+    redis = FakeRedis()
+    _record(
+        redis,
+        triggered=False,
+        reason="vector_host_busy",
+        reason_kind="gate",
+        holding_run_id="hold-1",
+        error=None,
+    )
+    body = json.loads(redis.sets[0][1])
+    assert body["reason"] == "vector_host_busy"
+    assert body["reason_kind"] == "gate"
+    assert body["holding_run_id"] == "hold-1"
 
 
 def test_main_loop_records_aitown_train_decision_on_skip_and_success() -> None:
@@ -220,8 +242,11 @@ def test_main_loop_records_aitown_train_decision_on_skip_and_success() -> None:
     assert "inspect.isawaitable(_ledger_pending)" in success_side
     assert "await _ledger_pending" in success_side
     assert "reason_kind=\"gate\"" in skip_side or "reason_kind='gate'" in skip_side
-    assert "reason_kind=\"trigger\"" in success_side or "reason_kind='trigger'" in success_side
     assert "train_trigger_failed" in success_side
+    assert "holding_run_id" in success_side
+    assert "_TF_AITOWN_CATCHUP_REASONS" in success_side
+    assert "aitown_catchup_pending = True" in success_side
+    assert "aitown_catchup_attempt = 1" in success_side
     assert "ledger_catchup_pending" in body
     assert "aitown_scheduler_boot_ts" in body
     ledger = (HUB_ROOT / "scripts" / "topic_foundry_aitown_ledger.py").read_text()
@@ -229,3 +254,4 @@ def test_main_loop_records_aitown_train_decision_on_skip_and_success() -> None:
     assert LAST_TRAIN_OK_KEY in ledger
     assert "Key inventory" in ledger
     assert "trigger_returned_run_id" in ledger
+    assert "holding_run_id" in ledger

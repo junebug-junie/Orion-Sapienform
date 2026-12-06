@@ -1817,6 +1817,7 @@ async def startup_event():
                                     catchup_pending=ledger_catchup_pending,
                                     catchup_attempt=ledger_catchup_attempt,
                                     scheduler_boot_ts=aitown_scheduler_boot_ts,
+                                    error=str(aitown_trigger_error),
                                 )
                                 if inspect.isawaitable(_ledger_pending):
                                     await _ledger_pending
@@ -1833,6 +1834,19 @@ async def startup_event():
                                 aitown_trigger_summary.get("status"),
                                 aitown_trigger_summary.get("reason"),
                             )
+                            # Mill mutex 409 (PR #4455): preserve catch-up + durable reason.
+                            _trig_reason = str(aitown_trigger_summary.get("reason") or "")
+                            if (
+                                not aitown_trigger_summary.get("triggered")
+                                and _trig_reason in _TF_AITOWN_CATCHUP_REASONS
+                            ):
+                                aitown_catchup_pending = True
+                                aitown_catchup_attempt = 1
+                            # vector_host_busy is mill semantics (same as census gate), not a
+                            # transport failure — stamp reason_kind=gate + holding_run_id.
+                            _ledger_reason_kind = (
+                                "gate" if _trig_reason == "vector_host_busy" else "trigger"
+                            )
                             try:
                                 _ledger_pending = record_aitown_train_decision(
                                     _aitown_ledger_redis(),
@@ -1840,13 +1854,15 @@ async def startup_event():
                                     run_id=aitown_trigger_summary.get("run_id"),
                                     status=aitown_trigger_summary.get("status"),
                                     reason=aitown_trigger_summary.get("reason"),
-                                    reason_kind="trigger",
+                                    reason_kind=_ledger_reason_kind,
                                     orion_run_id=(trigger_summary or {}).get("run_id"),
                                     orion_status=(trigger_summary or {}).get("status"),
                                     active_runs=busy,
                                     catchup_pending=ledger_catchup_pending,
                                     catchup_attempt=ledger_catchup_attempt,
                                     scheduler_boot_ts=aitown_scheduler_boot_ts,
+                                    holding_run_id=aitown_trigger_summary.get("holding_run_id"),
+                                    error=aitown_trigger_summary.get("error"),
                                 )
                                 if inspect.isawaitable(_ledger_pending):
                                     await _ledger_pending

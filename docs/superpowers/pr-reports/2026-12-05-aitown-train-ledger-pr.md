@@ -111,9 +111,10 @@ scripts/safe_docker_build.sh orion-hub up
 ## Risks / concerns
 
 - Severity: low until Hub is redeployed
-- Concern: the running Hub still only has logs. The keys appear after the next AI Town train tick on the new process. A trigger that raises still does not write a key (same as before: only the error log).
-- Mitigation: skip and returned-trigger paths both write; Redis failure cannot kill the loop; keys are documented for redis-cli.
-- Issues opened: issue #4466, issue #4467, issue #4468
+- Concern: the running Hub still only has logs until redeploy. After R2: raise/error paths write `last_train_decision` (`trigger_error`); mill-busy 409 is preserved as `reason=vector_host_busy` / `reason_kind=gate` with `holding_run_id`. Decision key is written before ok; a failed ok key leaves a partial write log, not a silent drop of decision.
+- Mitigation: skip, trigger, and trigger_error paths write; Redis failure cannot kill the loop; keys documented in the ledger module (issue #4467 for a broader inventory/read path).
+- Catch-up bound: 900s × 8 ≈ 2 h then 86400s — intentional. Live foundry complete-run spans (started→completed) go to ~3.6 h max, so a long mill hold can exhaust catch-up (issue filed).
+- Issues opened: issue #4466, issue #4467, issue #4468, plus Orion R2 follow-ups
 - Issues closed: issue #4425 when this merges (`Fixes #4425`)
 
 ## PR link

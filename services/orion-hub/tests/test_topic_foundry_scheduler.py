@@ -648,6 +648,81 @@ def test_trigger_topic_foundry_training_run_client_error_degrades(monkeypatch: p
     assert result["reason"] == "train_trigger_failed"
 
 
+def test_trigger_training_run_409_vector_host_busy_raises_mill_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import topic_foundry_client as tfc
+
+    def fake_post(url, json=None, timeout=None):
+        return _FakeResponse(
+            409,
+            {
+                "detail": {
+                    "reason": "vector_host_busy",
+                    "holding_run_id": FAKE_RUN_ID,
+                    "status": "running",
+                    "stage": "training",
+                }
+            },
+        )
+
+    monkeypatch.setattr(tfc.requests, "post", fake_post)
+    with pytest.raises(tfc.TopicFoundryMillBusyError) as exc:
+        tfc.trigger_training_run(
+            FAKE_BASE_URL,
+            model_id=FAKE_MODEL_ID,
+            dataset_id=FAKE_DATASET_ID,
+            start_at="2026-01-01T00:00:00+00:00",
+            end_at="2026-01-31T00:00:00+00:00",
+        )
+    assert exc.value.detail["holding_run_id"] == FAKE_RUN_ID
+
+
+def test_trigger_topic_foundry_training_run_preserves_vector_host_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import concept_atlas_routes as car
+    from scripts.topic_foundry_client import TopicFoundryMillBusyError
+
+    monkeypatch.setattr(car.settings, "TOPIC_FOUNDRY_BASE_URL", FAKE_BASE_URL)
+    monkeypatch.setattr(
+        car,
+        "_ensure_topic_foundry_dataset_and_model",
+        lambda base_url, **kwargs: (FAKE_DATASET_ID, FAKE_MODEL_ID),
+    )
+
+    def fake_trigger_training_run(base_url, *, model_id, dataset_id, start_at, end_at, timeout=None):
+        raise TopicFoundryMillBusyError(
+            {
+                "reason": "vector_host_busy",
+                "holding_run_id": FAKE_RUN_ID,
+                "status": "running",
+                "stage": "training",
+            }
+        )
+
+    monkeypatch.setattr(car, "trigger_training_run", fake_trigger_training_run)
+    result = car.trigger_topic_foundry_training_run()
+    assert result["triggered"] is False
+    assert result["reason"] == "vector_host_busy"
+    assert result["holding_run_id"] == FAKE_RUN_ID
+
+
+def test_main_aitown_path_arms_catchup_on_trigger_vector_host_busy() -> None:
+    """A mill-busy 409 after the gate said go must still arm the 15-minute catch-up."""
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1].joinpath("scripts/main.py").read_text()
+    body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
+    aitown = body.split("if not aitown_train_ok:", 1)[1]
+    success_side = aitown.split("trigger_topic_foundry_aitown_training_run", 1)[1].split(
+        "trigger_topic_foundry_aitown_enrichment", 1
+    )[0]
+    assert "vector_host_busy" in success_side or "_TF_AITOWN_CATCHUP_REASONS" in success_side
+    assert "aitown_catchup_pending = True" in success_side
+    assert "aitown_catchup_attempt = 1" in success_side
+
+
 # --- topic_foundry_client.py: trigger_enrichment_for_run, added 2026-07-28 --
 
 

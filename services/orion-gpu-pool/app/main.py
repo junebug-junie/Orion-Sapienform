@@ -447,8 +447,18 @@ app = FastAPI(title="orion-gpu-pool", lifespan=lifespan)
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
+    # hold_caps: H6 clocks (#3391 / #4305). Exposed so a short-cap smoke (issue #4418) can
+    # capture the effective system/background caps before and after without reading image files.
+    hold_caps = None
+    if runtime is not None:
+        d = runtime.cfg.defaults
+        hold_caps = {
+            "background_max_hold_sec": d.background_max_hold_sec,
+            "system_max_hold_sec": d.system_max_hold_sec,
+        }
     return {"ok": runtime is not None, "service": _settings.service_name, "mode": _settings.mode,
             "config_digest": runtime.cfg.digest if runtime else None,
+            "hold_caps": hold_caps,
             # state=degraded: serving, but the listed columns are held in memory only (lost on a
             # restart) -- apply the named operator migration or let the background retry heal it.
             "schema": _store.schema_status() if _store is not None else None,

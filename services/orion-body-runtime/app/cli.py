@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import select
@@ -25,9 +26,22 @@ DEFAULT_DRIVE_LOG = os.path.expanduser("~/.orion/body_drive_log.jsonl")
 
 
 def open_port(path: str, baud: int) -> int:
+    """Open serial for exclusive use (TIOCEXCL). Second opener fails loudly.
+
+    Container listen and host CLI must not share the port: stop the compose
+    service before host `nudge`, then start it again.
+    """
     if baud not in BAUD_MAP:
         raise SystemExit(f"unsupported baud {baud}")
     fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        fcntl.ioctl(fd, termios.TIOCEXCL)
+    except OSError as exc:
+        os.close(fd)
+        raise SystemExit(
+            f"serial busy (exclusive lock): {path}: {exc}. "
+            "Stop orion-body-runtime before host CLI nudge/listen."
+        ) from exc
     attrs = termios.tcgetattr(fd)
     attrs[0] = 0
     attrs[1] = 0

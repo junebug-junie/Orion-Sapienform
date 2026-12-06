@@ -106,7 +106,9 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 **Canonical host client:** `services/orion-body-runtime` (`app/serial_protocol.py` + `app/cli.py`), tested in CI.  
 `firmware/orion-body-uno/host_serial_probe.py` is a **lab flash helper only** (untested duplicate); do not call it from acts.
 
-**Docker:** Juniper decided `host_reach` for Hermes `/dev/ttyUSB0` (issue #4485, 2026-12-06). Compose mounts `devices:` and runs `app.cli listen --seconds 3600`. Bare Dockerfile stays idle. **Deploy only on Hermes** from clean primary `main` after merge (`scripts/safe_docker_build.sh`); athena/circe stay excluded. Live `docker compose up` with serial on Hermes after that merge is the proof step — until then mark container listen **UNVERIFIED**. Host CLI remains valid for attended `nudge`.
+**Docker:** Juniper decided `host_reach` for Hermes `/dev/ttyUSB0` (issue #4485, 2026-12-06). Compose mounts literal `devices: [/dev/ttyUSB0:/dev/ttyUSB0]` and runs `app.cli listen --seconds 3600`. Bare Dockerfile stays idle. **Deploy only on Hermes** from clean primary `main` after merge (`scripts/safe_docker_build.sh`); athena/circe stay excluded. No mechanical hostname refuse yet (follow-up). Live container listen proof is operator Hermes journal/`docker logs` — Orion cannot see it from their turn; Orion-readable body state stays **UNVERIFIED** until Phase 2 bus publish.
+
+**Serial single-owner:** `open_port` uses `TIOCEXCL`. Stop the compose service before host CLI `nudge`/`listen`, then start again. Concurrent container + host CLI is unsupported (second open fails busy).
 
 ## 5. Control ownership today
 

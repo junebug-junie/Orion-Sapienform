@@ -11,10 +11,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from statistics import mean, median, pstdev
+from typing import Mapping
 from zoneinfo import ZoneInfo
 
 UTC = timezone.utc
 DENVER = ZoneInfo("America/Denver")
+# Phase is counted from this instant, not from the sliding window start (#4502).
+# Two Denver days of the same rhythm then share a phase a listen can use.
+PHASE_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 @dataclass(frozen=True)
@@ -96,7 +100,8 @@ def measure_ticks(
     ``active_day_share`` is how many of the 24 Denver hours of the day contain a tick,
     divided by 24. ``hourly_tick_shares`` is the fraction of ticks in each Denver hour.
     ``last_event_phase`` is how far the last tick sits into the rate period, counted from
-    the window start, and only when the spread is below 1 (R11).
+    ``PHASE_EPOCH`` (Unix epoch), and only when the spread is below 1 (R11). A sliding
+    window start is not the origin: that origin moves every Denver day (#4502).
     """
 
     start = _utc(window_start)
@@ -120,8 +125,7 @@ def measure_ticks(
         gap_mean = mean(gaps)
         spread = pstdev(gaps) / gap_mean
         if spread < 1 and rate > 0:
-            elapsed = (inside[-1] - start).total_seconds()
-            phase = (elapsed % rate) / rate
+            phase = phase_of_last(inside[-1], rate)
         else:
             phase = None
     shares = _hourly_shares(inside)
@@ -139,6 +143,108 @@ def measure_ticks(
         last_event_phase=phase,
         burst=burst,
     )
+
+
+def phase_of_last(last_tick: datetime | str, rate_period_sec: float) -> float:
+    """Fraction of ``rate_period_sec`` the last tick sits at, from ``PHASE_EPOCH``.
+
+    The result is in ``[0, 1)``. The rate period is the measured one (window length
+    over tick count), the same period ``measure_ticks`` stores.
+    """
+
+    if rate_period_sec <= 0:
+        raise ValueError("rate period must be positive")
+    elapsed = (_utc(last_tick) - PHASE_EPOCH).total_seconds()
+    return (elapsed % rate_period_sec) / rate_period_sec
+
+
+def aggregate_fields(ticks: list[datetime | str] | tuple[datetime | str, ...]) -> dict[str, object]:
+    """One-row shape of the SQL collapse: counts and gap stats, not the source rows.
+
+    ``_source_sql`` computes this in Postgres. Tests build the same dict from tick
+    times and pass it through ``measure_from_aggregate``.
+    """
+
+    ordered = sorted(_utc(tick) for tick in ticks)
+    gaps = [(b - a).total_seconds() for a, b in zip(ordered, ordered[1:])]
+    hours = [0] * 24
+    for tick in ordered:
+        hours[tick.astimezone(DENVER).hour] += 1
+    fields: dict[str, object] = {
+        "raw_rows": len(ordered),
+        "tick_count": len(ordered),
+        "last_tick": ordered[-1] if ordered else None,
+        "median_gap": median(gaps) if gaps else None,
+        "gap_sd": pstdev(gaps) if gaps else None,
+        "gap_mean": mean(gaps) if gaps else None,
+    }
+    for hour, count in enumerate(hours):
+        fields[f"h{hour}"] = count
+    return fields
+
+
+def measure_from_aggregate(
+    row: Mapping[str, object],
+    window_start: datetime,
+    window_end: datetime,
+) -> MeasureResult:
+    """Turn one SQL aggregate row into the same result ``measure_ticks`` would store."""
+
+    start = _utc(window_start)
+    end = _utc(window_end)
+    if end < start:
+        raise ValueError("window_end is before window_start")
+    length = (end - start).total_seconds()
+    tick_count = int(row["tick_count"])  # type: ignore[arg-type]
+    hours = tuple(int(row[f"h{hour}"]) for hour in range(24))  # type: ignore[arg-type]
+    total = sum(hours)
+    if total == 0:
+        shares = tuple(0.0 for _ in range(24))
+    else:
+        shares = tuple(count / total for count in hours)
+    active = sum(1 for count in hours if count > 0) / 24.0
+    median_gap = _optional_float(row.get("median_gap"))
+    gap_sd = _optional_float(row.get("gap_sd"))
+    gap_mean = _optional_float(row.get("gap_mean"))
+    burst = tick_count < 2 or median_gap is None or median_gap == 0
+    if burst:
+        rate: float | None = None
+        gap_out: float | None = None
+        spread: float | None = None
+        phase: float | None = None
+    else:
+        assert median_gap is not None
+        rate = length / tick_count
+        gap_out = median_gap
+        last = row.get("last_tick")
+        if gap_mean is None or gap_mean == 0 or gap_sd is None or last is None:
+            spread = None
+            phase = None
+        else:
+            spread = gap_sd / gap_mean
+            if spread < 1 and rate > 0 and isinstance(last, (datetime, str)):
+                phase = phase_of_last(last, rate)
+            else:
+                phase = None
+    return MeasureResult(
+        window_start=window_start,
+        window_end=window_end,
+        window_length_sec=length,
+        tick_count=tick_count,
+        rate_period_sec=rate,
+        median_tick_gap_sec=gap_out,
+        spread=spread,
+        active_day_share=active,
+        hourly_tick_shares=shares,
+        last_event_phase=phase,
+        burst=burst,
+    )
+
+
+def _optional_float(value: object) -> float | None:
+    if value is None:
+        return None
+    return float(value)  # type: ignore[arg-type]
 
 
 def _hourly_shares(ticks: list[datetime]) -> tuple[float, ...]:

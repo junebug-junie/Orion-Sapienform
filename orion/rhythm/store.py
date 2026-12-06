@@ -8,6 +8,7 @@ assume autocommit, which that pool sets.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Mapping, Sequence
 
 from orion.schemas.rhythm import RhythmClockMeasureV1
@@ -139,6 +140,19 @@ async def read_recent(conn: Any, clock_id: str, *, limit: int = 14) -> list[dict
 async def upsert_measure(conn: Any, measure: RhythmClockMeasureV1) -> None:
     """Insert one window. The same clock and window end replaces the stored row."""
     await conn.execute(_UPSERT_SQL, measure_params(measure))
+
+
+# Same horizon as gpu_pool_events (30 days). The measure pass calls this.
+# 0 retention skips the delete. Documented on the table migration.
+_PRUNE_SQL = """
+DELETE FROM rhythm_clock_measure
+WHERE window_end < %(cutoff)s
+"""
+
+
+async def prune_measures(conn: Any, cutoff: datetime) -> None:
+    """Drop windows that ended before ``cutoff``. The caller chooses the age."""
+    await conn.execute(_PRUNE_SQL, {"cutoff": cutoff})
 
 
 class PgRhythmStore:

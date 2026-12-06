@@ -1369,6 +1369,51 @@ def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     )
 
 
+def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One daily clock census (Layer A1, #4503).
+
+    The chronicle groups ``rhythm_clock_measure`` by ``window_end``. Time is that
+    instant. The label is the census counts. The payload lists each clock's rate,
+    spread, and phase. No magnitude: salience NULL. No arc folds it.
+    """
+
+    at = row.get("window_end")
+    occurred = as_utc(at)
+    if occurred is None:
+        return None
+    ref = occurred.strftime("%Y%m%dT%H%M%SZ")
+    clocks = _json(row.get("clocks")) or []
+    if not isinstance(clocks, list):
+        clocks = []
+    measured = int(row.get("measured_count") or 0)
+    burst = int(row.get("burst_count") or 0)
+    skipped = int(row.get("skipped_count") or 0)
+    regular = sum(
+        1 for item in clocks
+        if isinstance(item, Mapping) and item.get("last_event_phase") is not None
+    )
+    label = clip(
+        f"Clock census: {measured} measured, {regular} with a phase, {burst} burst, {skipped} skipped"
+    )
+    load = row.get("load_holds_ge_10m")
+    payload: dict[str, Any] = {
+        "clock_count": int(row.get("clock_count") or 0),
+        "measured_count": measured,
+        "burst_count": burst,
+        "skipped_count": skipped,
+        "regular_count": regular,
+        "load_holds_ge_10m": int(load) if isinstance(load, (int, float)) and not isinstance(load, bool) else None,
+        "clocks": [
+            item for item in clocks if isinstance(item, Mapping)
+        ],
+    }
+    return _event(
+        kind="rhythm_measure", table="rhythm_clock_measure", ref=ref,
+        at=occurred, tz_name=tz_name, subject_ref=None,
+        label=label, payload=payload,
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "chat_turn": chat_turn,
     "curiosity_run": curiosity_run,
@@ -1405,6 +1450,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "personality_choice": personality_choice,
     "goal_episode": goal_episode,
     "project_step": project_step,
+    "rhythm_measure": rhythm_measure,
 }
 
 
@@ -1417,10 +1463,10 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 # A row of these tables is never arc evidence (orion-sql-writer act_downstream_use ARC_SOURCE_TABLES).
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
-                                   "personality_choice", "goal_episode", "project_step"})
+                                   "personality_choice", "goal_episode", "project_step", "rhythm_measure"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
-                                    "field_goal_episode", "orion_project_step"})
+                                    "field_goal_episode", "orion_project_step", "rhythm_clock_measure"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

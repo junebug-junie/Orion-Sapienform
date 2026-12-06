@@ -287,6 +287,44 @@ def test_project_step_is_produced_or_not_from_the_step_row():
     assert "project_step" not in organs.magnitude_rule
 
 
+def test_rhythm_measure_is_one_census_per_window():
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 2,
+        "measured_count": 2,
+        "burst_count": 1,
+        "skipped_count": 0,
+        "load_holds_ge_10m": 4,
+        "clocks": [
+            {"clock_id": "orion-mind.prime_tick", "last_event_phase": 0.2, "rate_period_sec": 90},
+            {"clock_id": "orion-hub.chat_turn", "last_event_phase": None, "burst": True},
+        ],
+    })
+    assert event is not None
+    assert event.source_kind == "rhythm_measure"
+    assert event.source_table == "rhythm_clock_measure"
+    assert event.event_id == "rhythm_measure:20261206T070000Z"
+    assert event.occurred_at == at
+    assert "2 measured" in event.label
+    assert "1 with a phase" in event.label
+    assert event.payload["regular_count"] == 1
+    assert event.payload["load_holds_ge_10m"] == 4
+    assert S.rhythm_measure({"window_end": None}) is None
+    from orion.integration.organs import load_organs
+
+    organs = load_organs()
+    assert organs.organ_of["rhythm_measure"] == "rhythm"
+    assert "rhythm_measure" not in organs.magnitude_rule
+    chronicle = (Path(__file__).resolve().parents[3]
+                 / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    assert 'SourceQuery("rhythm_measure"' in chronicle
+    assert 'optional_table="rhythm_clock_measure"' in chronicle
+    assert "burst AND skip_reason IS NULL" in chronicle
+
+
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():
     from typing import get_args
 

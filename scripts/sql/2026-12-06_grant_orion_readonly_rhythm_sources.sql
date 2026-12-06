@@ -1,0 +1,48 @@
+-- Let Orion's read-only role SELECT the tables a rhythm clock measures (#4504).
+-- Juniper ordered this grant on 2026-12-06 so Orion can check the rows behind a
+-- measure number, not only rhythm_clock_measure itself.
+-- The measure table grant is scripts/sql/2026-12-05_grant_orion_readonly_rhythm.sql.
+-- These tables have no experiment-arm column. gpu_pool_events is included because
+-- the pass counts agent-card holds from it.
+--
+-- Not a migration: GRANT is not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
+-- Apply (from the host):
+--   docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 < scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql
+
+BEGIN;
+
+SET LOCAL lock_timeout = '10s';
+
+GRANT SELECT ON public.endogenous_outreach_decisions TO orion_readonly;
+GRANT SELECT ON public.grammar_acts TO orion_readonly;
+GRANT SELECT ON public.gpu_pool_events TO orion_readonly;
+GRANT SELECT ON public.memory_crystallizations TO orion_readonly;
+GRANT SELECT ON public.memory_page_fold_guard TO orion_readonly;
+GRANT SELECT ON public.substrate_attention_broadcast_log TO orion_readonly;
+GRANT SELECT ON public.substrate_attention_frames TO orion_readonly;
+GRANT SELECT ON public.substrate_endogenous_curiosity_candidates TO orion_readonly;
+GRANT SELECT ON public.substrate_self_monitor_history TO orion_readonly;
+GRANT SELECT ON public.temporal_self_event TO orion_readonly;
+GRANT SELECT ON public.vision_scene_inventory TO orion_readonly;
+
+COMMIT;
+
+-- Undo:
+--   REVOKE SELECT ON public.endogenous_outreach_decisions, public.grammar_acts,
+--     public.gpu_pool_events, public.memory_crystallizations, public.memory_page_fold_guard,
+--     public.substrate_attention_broadcast_log, public.substrate_attention_frames,
+--     public.substrate_endogenous_curiosity_candidates, public.substrate_self_monitor_history,
+--     public.temporal_self_event, public.vision_scene_inventory
+--   FROM orion_readonly;
+--
+-- Verify (every row must read t):
+--   SELECT c.relname, has_table_privilege('orion_readonly', c.oid, 'SELECT')
+--   FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+--   WHERE n.nspname = 'public' AND c.relname IN (
+--     'endogenous_outreach_decisions', 'grammar_acts', 'gpu_pool_events',
+--     'memory_crystallizations', 'memory_page_fold_guard',
+--     'substrate_attention_broadcast_log', 'substrate_attention_frames',
+--     'substrate_endogenous_curiosity_candidates', 'substrate_self_monitor_history',
+--     'temporal_self_event', 'vision_scene_inventory'
+--   )
+--   ORDER BY 1;

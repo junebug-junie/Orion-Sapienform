@@ -690,7 +690,10 @@ async def lifespan(app: FastAPI):
         if _settings.rhythm_measure_enabled:
             from app.rhythm_measure_loop import RhythmMeasureLoop
 
-            rhythm_measure = RhythmMeasureLoop(pool=_checkpointer_cm)
+            rhythm_measure = RhythmMeasureLoop(
+                pool=_checkpointer_cm,
+                retention_days=_settings.rhythm_measure_retention_days,
+            )
             _rhythm_measure_task = asyncio.create_task(
                 rhythm_measure.run_forever(_stop), name="rhythm-measure")
         else:

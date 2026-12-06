@@ -282,6 +282,13 @@ organs:
     intention_sources: [project_step]
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
+  rhythm:
+    # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
+    # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
+    # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
+    temporal_sources: [rhythm_measure]
+    reads_now: null
+    exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake (#4503)"
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

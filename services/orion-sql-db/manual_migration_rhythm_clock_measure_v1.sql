@@ -2,6 +2,10 @@
 -- Layer A1 clock measure (R10, R23, R24). One row per clock per window.
 -- Writer: the daily reducer on orion-durable-runs.
 -- Read grant: scripts/sql/2026-12-05_grant_orion_readonly_rhythm.sql (R20, R29).
+-- Source-table grants: scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql (#4504).
+-- Retention: RHYTHM_MEASURE_RETENTION_DAYS (default 30, same horizon as gpu_pool_events).
+-- The daily pass deletes rows with window_end older than that
+-- (services/orion-durable-runs/app/rhythm_measure_loop.py). 0 keeps every row.
 -- Apply: psql "$POSTGRES_URI" -f services/orion-sql-db/manual_migration_rhythm_clock_measure_v1.sql
 
 CREATE TABLE IF NOT EXISTS rhythm_clock_measure (

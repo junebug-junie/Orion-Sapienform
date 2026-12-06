@@ -7,6 +7,14 @@ checkpointer pool, when ``RHYTHM_MEASURE_ENABLED`` is true. The loop calls
 false so the first merge does not write measures until it is turned on.
 ``GET /rhythm/clocks`` does not read the flag.
 
+Each clock is one checkout of that pool. The statement timeout is set on that
+checkout and reset before the connection goes back, so one slow source cannot
+poison the next clock or leave a short timeout on a checkpoint connection
+(#4499). Collapse runs in SQL (``GROUP BY`` tick key and time). Python receives
+one aggregate row. The pass logs wall time and the biggest raw row count.
+Rows older than ``RHYTHM_MEASURE_RETENTION_DAYS`` (default 30, same horizon as
+``gpu_pool_events``) are deleted at the start of the pass. 0 keeps every row.
+
 ``run_rhythm_measure_once(conn, registry=None, *, now=None)`` is one pass. The
 window ends at America/Denver midnight on the day of ``now`` (or of the call,
 when ``now`` is omitted), stored as that instant in UTC. A later restart the
@@ -41,6 +49,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -50,9 +59,9 @@ import yaml
 from psycopg.errors import UndefinedTable
 
 from orion.rhythm.bands import BAND_MAX_SEC, BAND_MIN_SEC
-from orion.rhythm.measure import DENVER, collapse_to_ticks, measure_ticks
+from orion.rhythm.measure import DENVER, measure_from_aggregate
 from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource, load_clock_registry
-from orion.rhythm.store import upsert_measure
+from orion.rhythm.store import prune_measures, upsert_measure
 from orion.schemas.rhythm import RhythmClockMeasureV1
 
 logger = logging.getLogger("orion-durable-runs.rhythm_measure")
@@ -63,7 +72,10 @@ LOAD_WAIT_SEC = 600
 # A median more than ten times the configured poll is not this loop's ticks.
 SOURCE_MISMATCH_FACTOR = 10
 AGENT_CARD_ROLES = ("agent", "agent-gpu2")
-STATEMENT_TIMEOUT = "120s"
+# Per checkout, not for the whole pass. Reset before the connection returns
+# to the checkpointer pool. One cancelled scan cannot burn the clocks after it.
+CLOCK_STATEMENT_TIMEOUT = "120s"
+DEFAULT_RETENTION_DAYS = 30
 
 _IDENT = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _UNSAFE_FILTER = re.compile(r"[;]|--|/\*|\*/")
@@ -118,6 +130,8 @@ class MeasurePass:
     load_derivation: str | None
     band_alarms: tuple[str, ...]
     source_mismatches: tuple[str, ...]
+    elapsed_sec: float = 0.0
+    peak_rows: int = 0
 
 
 def config_root_from(start: Path) -> Path:
@@ -168,18 +182,57 @@ def _measurable(source: MeasureSource) -> bool:
 
 
 def _source_sql(source: MeasureSource) -> str:
+    """One aggregate row. Ticks are collapsed in SQL. Python never sees source rows.
+
+    A shared tick key is one tick (its earliest time). Rows with no key collapse
+    by time. Two keys that share only a non-minimal timestamp stay two ticks.
+    The union-find in ``collapse_to_ticks`` still describes that rarer join.
+    Gap stats match ``aggregate_fields``: median, population stdev, mean.
+    """
+
     table = _ident(source.table)
     time_col = _ident(source.time_column)
-    if source.tick_key:
-        cols = f"{time_col}, {_ident(source.tick_key)}"
-    else:
-        cols = time_col
     where = f"{time_col} >= %(window_start)s AND {time_col} < %(window_end)s"
     if source.filter_sql:
         if _UNSAFE_FILTER.search(source.filter_sql):
             raise ValueError(f"unsafe filter_sql on {source.table}")
         where += f" AND ({source.filter_sql})"
-    return f"SELECT {cols} FROM {table} WHERE {where}"
+    if source.tick_key:
+        key_expr = f"NULLIF(btrim({_ident(source.tick_key)}::text), '')"
+    else:
+        key_expr = "NULL::text"
+    hours = ",\n".join(
+        f"    count(*) FILTER (WHERE hr = {hour})::int AS h{hour}" for hour in range(24)
+    )
+    return f"""
+WITH keyed AS (
+    SELECT {time_col} AS t, {key_expr} AS k
+    FROM {table} WHERE {where}
+),
+ticks AS (
+    SELECT min(t) AS tick_at
+    FROM keyed
+    GROUP BY COALESCE(k, t::text)
+),
+uniq AS (
+    SELECT tick_at FROM ticks GROUP BY tick_at
+),
+ord AS (
+    SELECT tick_at,
+           extract(epoch FROM (tick_at - lag(tick_at) OVER (ORDER BY tick_at))) AS gap,
+           extract(hour FROM tick_at AT TIME ZONE 'America/Denver')::int AS hr
+    FROM uniq
+)
+SELECT
+    (SELECT count(*)::int FROM keyed) AS raw_rows,
+    count(*)::int AS tick_count,
+    max(tick_at) AS last_tick,
+    percentile_cont(0.5) WITHIN GROUP (ORDER BY gap) AS median_gap,
+    stddev_pop(gap) AS gap_sd,
+    avg(gap) AS gap_mean,
+{hours}
+FROM ord
+"""
 
 
 def _missing_table(exc: BaseException) -> bool:
@@ -203,21 +256,29 @@ def _count_cell(row: Any) -> int:
     return int(row[0])
 
 
-def _ticks(rows: list[Any], source: MeasureSource) -> list[datetime]:
-    times: list[datetime] = []
-    keys: list[str | None] = []
-    for row in rows:
-        if isinstance(row, Mapping):
-            stamp = row[source.time_column]
-            key = row.get(source.tick_key) if source.tick_key else None
-        else:
-            stamp = row[0]
-            key = row[1] if source.tick_key else None
-        times.append(stamp)
-        keys.append(None if key is None else str(key))
-    if source.tick_key:
-        return collapse_to_ticks(times, keys)
-    return collapse_to_ticks(times)
+def _empty_aggregate() -> dict[str, Any]:
+    row: dict[str, Any] = {
+        "raw_rows": 0,
+        "tick_count": 0,
+        "last_tick": None,
+        "median_gap": None,
+        "gap_sd": None,
+        "gap_mean": None,
+    }
+    for hour in range(24):
+        row[f"h{hour}"] = 0
+    return row
+
+
+def _aggregate_row(rows: list[Any]) -> tuple[Mapping[str, Any], int]:
+    """The SQL returns one row. A driver that returns nothing is an empty census."""
+    if not rows:
+        return _empty_aggregate(), 0
+    row = rows[0]
+    if not isinstance(row, Mapping):
+        raise TypeError("rhythm measure aggregate row must be a mapping")
+    raw = int(row["raw_rows"]) if row.get("raw_rows") is not None else 0
+    return row, raw
 
 
 async def _count_load(conn: Any, sql: str, params: dict[str, Any]) -> int:
@@ -275,14 +336,15 @@ async def _measure_clock(
     start: datetime,
     end: datetime,
     load: int | None,
-) -> RhythmClockMeasureV1:
+) -> tuple[int, RhythmClockMeasureV1]:
     cursor = await conn.execute(
         _source_sql(entry.source),
         {"window_start": start, "window_end": end},
     )
     rows = await cursor.fetchall()
-    measured = measure_ticks(_ticks(rows, entry.source), start, end)
-    return RhythmClockMeasureV1(
+    aggregate, raw_rows = _aggregate_row(rows)
+    measured = measure_from_aggregate(aggregate, start, end)
+    return raw_rows, RhythmClockMeasureV1(
         clock_id=entry.id,
         window_start=measured.window_start,
         window_end=measured.window_end,
@@ -380,39 +442,88 @@ def _band_alarm(entry: ClockEntry, measure: RhythmClockMeasureV1) -> str | None:
     return "band_alarm"
 
 
+class _Hold:
+    """Use one connection for every statement. Tests pass a fake this way."""
+
+    def __init__(self, conn: Any) -> None:
+        self.conn = conn
+
+    async def __aenter__(self) -> Any:
+        return self.conn
+
+    async def __aexit__(self, *_args: object) -> bool:
+        return False
+
+
+class _BoundConn:
+    """One checkout per statement. The timeout cannot outlive that statement."""
+
+    def __init__(self, checkout: Any) -> None:
+        self._checkout = checkout
+
+    async def execute(self, sql: str, params: Any = None) -> Any:
+        async with self._checkout() as conn:
+            await conn.execute(f"SET statement_timeout = '{CLOCK_STATEMENT_TIMEOUT}'")
+            try:
+                return await conn.execute(sql, params)
+            finally:
+                await conn.execute("RESET statement_timeout")
+
+
 async def run_rhythm_measure_once(
-    conn: Any,
+    conn: Any | None = None,
     registry: ClockRegistry | None = None,
     *,
     now: datetime | None = None,
+    checkout: Any = None,
+    retention_days: int = DEFAULT_RETENTION_DAYS,
 ) -> MeasurePass:
     """Measure every registry clock over the 14 days ending at Denver midnight.
 
     ``window_end`` is 00:00:00 America/Denver on the day that contains ``now``,
     stored in UTC. Two passes on that Denver day share the instant, so a
-    restart updates the same row.
+    restart updates the same row. ``checkout`` is a zero-arg async context
+    manager factory (the pool's ``connection``). A bare ``conn`` is held open
+    for each statement in turn, which is what the tests use.
     """
+    if checkout is None:
+        if conn is None:
+            raise ValueError("rhythm measure needs a connection or a checkout")
+        checkout = lambda: _Hold(conn)  # noqa: E731 - one-shot adapter for tests
+    db = _BoundConn(checkout)
+    started = time.perf_counter()
     registry = registry if registry is not None else load_clock_registry()
     instant = now if now is not None else datetime.now(timezone.utc)
     if instant.tzinfo is None or instant.tzinfo.utcoffset(instant) is None:
         raise ValueError("now must be timezone-aware")
     end = denver_window_end(instant)
     start = end - timedelta(days=WINDOW_DAYS)
-    load, derivation = await _load_holds(conn, start, end)
+    if retention_days > 0:
+        cutoff = instant - timedelta(days=retention_days)
+        await prune_measures(db, cutoff)
+        logger.info(
+            "rhythm_measure_prune retention_days=%s cutoff=%s",
+            retention_days,
+            cutoff.isoformat(),
+        )
+    load, derivation = await _load_holds(db, start, end)
     written = 0
     skipped: list[str] = []
     reasons: dict[str, str] = {}
     band_alarms: list[str] = []
     source_mismatches: list[str] = []
+    peak_rows = 0
     for entry in registry.clocks.values():
         if not _measurable(entry.source):
             skipped.append(entry.id)
             reasons[entry.id] = "unverified_source"
             logger.info("rhythm_measure_skip clock=%s reason=unverified_source", entry.id)
-            await _write_skip(conn, entry, start, end, load, "unverified_source")
+            await _write_skip(db, entry, start, end, load, "unverified_source")
             continue
         try:
-            measure = await _measure_clock(conn, entry, start, end, load)
+            raw_rows, measure = await _measure_clock(db, entry, start, end, load)
+            if raw_rows > peak_rows:
+                peak_rows = raw_rows
         except Exception as exc:
             skipped.append(entry.id)
             if _missing_table(exc):
@@ -428,10 +539,10 @@ async def run_rhythm_measure_once(
                     "rhythm_measure_skip clock_id=%s reason=measure_failed",
                     entry.id,
                 )
-            await _write_skip(conn, entry, start, end, load, reasons[entry.id])
+            await _write_skip(db, entry, start, end, load, reasons[entry.id])
             continue
         try:
-            await upsert_measure(conn, measure)
+            await upsert_measure(db, measure)
         except Exception:
             skipped.append(entry.id)
             reasons[entry.id] = "upsert_failed"
@@ -439,7 +550,7 @@ async def run_rhythm_measure_once(
                 "rhythm_measure_skip clock_id=%s reason=upsert_failed",
                 entry.id,
             )
-            await _write_skip(conn, entry, start, end, load, "upsert_failed")
+            await _write_skip(db, entry, start, end, load, "upsert_failed")
             continue
         kind = _band_alarm(entry, measure)
         if kind == "band_alarm":
@@ -447,15 +558,18 @@ async def run_rhythm_measure_once(
         elif kind == "source_mismatch":
             source_mismatches.append(entry.id)
         written += 1
+    elapsed = time.perf_counter() - started
     logger.info(
         "rhythm_measure_pass written=%s skipped=%s load_holds_ge_10m=%s load_derivation=%s "
-        "band_alarms=%s source_mismatches=%s",
+        "band_alarms=%s source_mismatches=%s elapsed_sec=%.3f peak_rows=%s",
         written,
         len(skipped),
         load,
         derivation,
         len(band_alarms),
         len(source_mismatches),
+        elapsed,
+        peak_rows,
     )
     return MeasurePass(
         window_start=start,
@@ -467,29 +581,35 @@ async def run_rhythm_measure_once(
         load_derivation=derivation,
         band_alarms=tuple(band_alarms),
         source_mismatches=tuple(source_mismatches),
+        elapsed_sec=elapsed,
+        peak_rows=peak_rows,
     )
 
 
 class RhythmMeasureLoop:
-    """One pass at startup, then every 24 hours, on the checkpointer pool."""
+    """One pass at startup, then every 24 hours, on the checkpointer pool.
+
+    The pool is checked out per statement. A cancelled scan returns its
+    connection before the next clock runs.
+    """
 
     def __init__(self, pool: Any, *, interval_sec: float = MEASURE_INTERVAL_SEC,
-                 now: Any = None) -> None:
+                 now: Any = None, retention_days: int = DEFAULT_RETENTION_DAYS) -> None:
         self.pool = pool
         self.interval_sec = interval_sec
         self.now = now or (lambda: datetime.now(timezone.utc))
+        self.retention_days = retention_days
         self.passes = 0
         self.last: dict[str, Any] | None = None
         self.last_error: str | None = None
 
     async def tick(self) -> MeasurePass | None:
         try:
-            async with self.pool.connection() as conn:
-                await conn.execute(f"SET statement_timeout = '{STATEMENT_TIMEOUT}'")
-                try:
-                    result = await run_rhythm_measure_once(conn, now=self.now())
-                finally:
-                    await conn.execute("RESET statement_timeout")
+            result = await run_rhythm_measure_once(
+                checkout=self.pool.connection,
+                now=self.now(),
+                retention_days=self.retention_days,
+            )
         except Exception as exc:  # noqa: BLE001 - a failed day is logged, the service stays up
             self.last_error = f"{type(exc).__name__}: {exc}"
             logger.exception("rhythm_measure_failed")
@@ -505,6 +625,8 @@ class RhythmMeasureLoop:
             "load_derivation": result.load_derivation,
             "band_alarms": list(result.band_alarms),
             "source_mismatches": list(result.source_mismatches),
+            "elapsed_sec": result.elapsed_sec,
+            "peak_rows": result.peak_rows,
         }
         return result
 

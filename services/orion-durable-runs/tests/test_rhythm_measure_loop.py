@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +15,38 @@ sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
 
 UTC = timezone.utc
 NOW = datetime(2026, 12, 5, 17, 0, tzinfo=UTC)
+
+
+def _aggregate_source(text: str, rows: list, params: dict) -> dict:
+    """The one row Postgres would return. The fake never hands raw rows to the loop."""
+    from orion.rhythm.measure import aggregate_fields, collapse_to_ticks
+
+    time_match = re.search(r"SELECT (\w+) AS t,", text)
+    key_match = re.search(r"NULLIF\(btrim\((\w+)::text\), ''\)", text)
+    time_col = time_match.group(1) if time_match else None
+    tick_key = key_match.group(1) if key_match else None
+    times = []
+    keys: list[str | None] = []
+    for row in rows:
+        if isinstance(row, dict):
+            if time_col and time_col in row:
+                stamp = row[time_col]
+            else:
+                stamp = next(value for key, value in row.items() if key != tick_key)
+            key = row.get(tick_key) if tick_key else None
+        else:
+            stamp = row[0]
+            key = row[1] if tick_key and len(row) > 1 else None
+        times.append(stamp)
+        keys.append(None if key is None else str(key))
+    ticks = collapse_to_ticks(times, keys if tick_key else None)
+    start = params.get("window_start")
+    end = params.get("window_end")
+    if start is not None and end is not None:
+        ticks = [tick for tick in ticks if start <= tick < end]
+    fields = aggregate_fields(ticks)
+    fields["raw_rows"] = len(rows)
+    return fields
 
 
 def _registry():
@@ -72,6 +105,11 @@ class FakeConn:
     async def execute(self, sql, params=None):
         text = str(sql)
         self.calls.append((text, params))
+        stripped = text.lstrip()
+        if stripped.startswith("SET ") or stripped.startswith("RESET "):
+            return _Cursor([])
+        if "DELETE FROM rhythm_clock_measure" in text:
+            return _Cursor([])
         if "gpu_pool_events" in text:
             if self.gpu_error is not None:
                 raise self.gpu_error
@@ -83,17 +121,23 @@ class FakeConn:
                 raise RuntimeError(f"insert failed for {clock_id}")
             self.inserts.append(dict(params))
             return _Cursor([])
+        if "percentile_cont" in text:
+            return _Cursor([_aggregate_source(text, self._source_rows(text), params or {})])
+        if self.by_table is not None:
+            return _Cursor([])
+        return _Cursor([])
+
+    def _source_rows(self, text: str):
         if self.by_table is not None:
             for table, rows in self.by_table.items():
                 if f"FROM {table} " in text or text.rstrip().endswith(f"FROM {table}"):
-                    return _Cursor(rows)
-            return _Cursor([])
-        ticks = [
+                    return rows
+            return []
+        return [
             {"occurred_at": NOW - timedelta(days=2), "source_ref": "a"},
             {"occurred_at": NOW - timedelta(days=1), "source_ref": "b"},
             {"occurred_at": NOW - timedelta(days=1), "source_ref": "b"},
         ]
-        return _Cursor(ticks)
 
 
 def test_missing_gpu_table_stores_null_load_and_skips_unverified():
@@ -421,6 +465,11 @@ def test_real_registry_sources_are_safe_to_query():
         sql = _source_sql(entry.source)
         assert entry.source.table in sql
         assert entry.source.time_column in sql
+        assert "GROUP BY COALESCE" in sql
+        assert "percentile_cont" in sql
+        assert "AS raw_rows" in sql
+        if entry.source.table == "temporal_self_event":
+            assert entry.source.tick_key in sql
         measurable += 1
     assert measurable > 0
 
@@ -443,7 +492,12 @@ def test_measure_interval_is_one_day_and_lifespan_starts_it():
     compose = (SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     dockerfile = (SERVICE_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "RHYTHM_MEASURE_ENABLED=false" in example
+    assert "RHYTHM_MEASURE_RETENTION_DAYS=30" in example
     assert "RHYTHM_MEASURE_ENABLED=${RHYTHM_MEASURE_ENABLED:-false}" in compose
+    assert "RHYTHM_MEASURE_RETENTION_DAYS=${RHYTHM_MEASURE_RETENTION_DAYS:-30}" in compose
+    retention = Settings.model_fields["rhythm_measure_retention_days"]
+    assert retention.default == 30
+    assert retention.alias == "RHYTHM_MEASURE_RETENTION_DAYS"
     assert "COPY config/rhythm /app/config/rhythm" in dockerfile
 
 
@@ -685,3 +739,112 @@ def test_later_pass_clears_skip_reason():
     assert conn.inserts[-1]["skip_reason"] is None
     assert conn.inserts[-1]["tick_count"] >= 2
     assert conn.inserts[-1]["burst"] is False
+
+
+def test_same_correlation_id_at_two_times_is_one_tick():
+    import asyncio
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    from app.rhythm_measure_loop import denver_window_end, run_rhythm_measure_once
+
+    end = denver_window_end(NOW)
+    clock = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=90.0,
+        configured_from="const:test",
+        source=MeasureSource(
+            table="temporal_self_event",
+            time_column="occurred_at",
+            tick_key="correlation_id",
+            temporal_source_kind="prime_thought",
+            filter_sql="source_kind = 'prime_thought'",
+        ),
+    )
+    registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
+    conn = FakeConn(
+        by_table={
+            "temporal_self_event": [
+                {"occurred_at": end - timedelta(hours=5), "correlation_id": "turn-1"},
+                {"occurred_at": end - timedelta(hours=4), "correlation_id": "turn-1"},
+                {"occurred_at": end - timedelta(hours=1), "correlation_id": "turn-2"},
+            ]
+        }
+    )
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW, retention_days=0))
+    row = conn.inserts[0]
+    assert result.written == 1
+    assert row["tick_count"] == 2
+    assert result.peak_rows == 3
+    assert result.elapsed_sec >= 0
+    source_sql = next(sql for sql, _params in conn.calls if "percentile_cont" in sql)
+    assert "GROUP BY COALESCE" in source_sql
+    assert "correlation_id" in source_sql
+
+
+def test_retention_deletes_windows_older_than_the_setting():
+    import asyncio
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    kept = FakeConn()
+    asyncio.run(run_rhythm_measure_once(kept, _registry(), now=NOW, retention_days=0))
+    assert not any("DELETE FROM rhythm_clock_measure" in sql for sql, _params in kept.calls)
+
+    pruned = FakeConn()
+    asyncio.run(run_rhythm_measure_once(pruned, _registry(), now=NOW, retention_days=30))
+    delete = next(params for sql, params in pruned.calls if "DELETE FROM rhythm_clock_measure" in sql)
+    assert delete["cutoff"] == NOW - timedelta(days=30)
+
+
+def test_each_statement_checks_out_its_own_pool_connection():
+    import asyncio
+
+    from orion.rhythm.registry import ClockRegistry
+
+    class Pool:
+        def __init__(self, conn):
+            self.conn = conn
+            self.depth = 0
+            self.max_depth = 0
+            self.checkouts = 0
+
+        def connection(self):
+            pool = self
+
+            class _CM:
+                async def __aenter__(self):
+                    pool.depth += 1
+                    pool.max_depth = max(pool.max_depth, pool.depth)
+                    pool.checkouts += 1
+                    return pool.conn
+
+                async def __aexit__(self, *_args):
+                    pool.depth -= 1
+                    return False
+
+            return _CM()
+
+    clock = _band_clock("orion-mind.prime_tick", 3)
+    registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
+    conn = FakeConn(by_table={"temporal_self_event": [
+        {"occurred_at": NOW - timedelta(hours=3)},
+        {"occurred_at": NOW - timedelta(hours=1)},
+    ]})
+    pool = Pool(conn)
+
+    async def _run():
+        # The loop loads the real registry unless we pass one. Call the pass directly.
+        from app.rhythm_measure_loop import run_rhythm_measure_once
+
+        return await run_rhythm_measure_once(
+            registry=registry, checkout=pool.connection, now=NOW, retention_days=30,
+        )
+
+    result = asyncio.run(_run())
+    assert result.written == 1
+    assert pool.max_depth == 1
+    assert pool.checkouts >= 4
+    assert pool.depth == 0

@@ -255,3 +255,31 @@ exemptions: {}
     )
     with pytest.raises(ValueError, match="not_an_organ"):
         load_clock_registry(tmp_path)
+
+
+def test_temporal_self_event_clocks_name_a_tick_key(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    seen = 0
+    for clock in reg.clocks.values():
+        if clock.source.table != "temporal_self_event":
+            continue
+        seen += 1
+        assert clock.source.tick_key in {"correlation_id", "source_ref"}
+    assert seen > 0
+    assert reg.exemptions["temporal_kind:rhythm_measure"]
+
+
+def test_readonly_grant_covers_measurable_sources(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    grant = (
+        repo_root / "scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql"
+    ).read_text()
+    tables = {c.source.table for c in reg.clocks.values() if c.source.table != "UNVERIFIED"}
+    tables.add("gpu_pool_events")
+    for table in sorted(tables):
+        assert f"GRANT SELECT ON public.{table} TO orion_readonly;" in grant
+    migration = (
+        repo_root / "services/orion-sql-db/manual_migration_rhythm_clock_measure_v1.sql"
+    ).read_text()
+    assert "RHYTHM_MEASURE_RETENTION_DAYS" in migration
+    assert "2026-12-06_grant_orion_readonly_rhythm_sources.sql" in migration

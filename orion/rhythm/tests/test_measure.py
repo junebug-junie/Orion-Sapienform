@@ -108,11 +108,57 @@ def test_hourly_shares_and_active_day_share_use_denver_hours():
 
 
 def test_last_event_phase_is_fraction_of_the_rate_period():
-    start, end = _window(100)
-    result = measure_ticks(_at(10, 40), start, end)
+    from orion.rhythm.measure import PHASE_EPOCH, phase_of_last
+
+    # 7 s past midnight, so the window start is not on the same 50 s grid as
+    # the Unix epoch. A phase counted from the window start then disagrees.
+    start = START + timedelta(seconds=7)
+    end = start + timedelta(seconds=100)
+    last = start + timedelta(seconds=40)
+    result = measure_ticks([start + timedelta(seconds=10), last], start, end)
     assert result.spread == pytest.approx(0.0)
     assert result.rate_period_sec == pytest.approx(50.0)
-    assert result.last_event_phase == pytest.approx(0.8)
+    assert result.last_event_phase == pytest.approx(phase_of_last(last, 50.0))
+    sliding = ((last - start).total_seconds() % 50.0) / 50.0
+    assert PHASE_EPOCH == datetime(1970, 1, 1, tzinfo=UTC)
+    assert result.last_event_phase != pytest.approx(sliding)
+
+
+def test_phase_matches_across_adjacent_denver_days():
+    """A regular clock keeps its phase when the window slides one Denver day.
+
+    The period divides the 14-day window, so the measured rate is that period
+    on both days. It does not divide a day, so a phase counted from the
+    sliding window start moves. A phase counted from the Unix epoch does not.
+    """
+    period = 10080.0
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    end_a = datetime(2026, 12, 6, tzinfo=DENVER).astimezone(UTC)
+    end_b = datetime(2026, 12, 7, tzinfo=DENVER).astimezone(UTC)
+
+    def ticks_for(end: datetime) -> list[datetime]:
+        start = end - timedelta(days=14)
+        first = int((start - epoch).total_seconds() // period) + 1
+        last = int((end - epoch).total_seconds() // period)
+        return [epoch + timedelta(seconds=n * period) for n in range(first, last + 1)]
+
+    def sliding(result, ticks: list[datetime], end: datetime) -> float:
+        start = end - timedelta(days=14)
+        inside = [tick for tick in ticks if start <= tick < end]
+        rate = result.rate_period_sec
+        assert rate is not None
+        elapsed = (inside[-1] - start).total_seconds()
+        return (elapsed % rate) / rate
+
+    ticks_a = ticks_for(end_a)
+    ticks_b = ticks_for(end_b)
+    day_a = measure_ticks(ticks_a, end_a - timedelta(days=14), end_a)
+    day_b = measure_ticks(ticks_b, end_b - timedelta(days=14), end_b)
+    assert day_a.burst is False and day_b.burst is False
+    assert day_a.rate_period_sec == pytest.approx(period)
+    assert day_b.rate_period_sec == pytest.approx(period)
+    assert day_a.last_event_phase == pytest.approx(day_b.last_event_phase)
+    assert sliding(day_a, ticks_a, end_a) != pytest.approx(sliding(day_b, ticks_b, end_b))
 
 
 def test_last_event_phase_is_null_when_spread_is_at_least_one():
@@ -192,6 +238,23 @@ def test_measure_model_round_trip_and_burst_contract():
     zero_period["rate_period_sec"] = 0.0
     with pytest.raises(ValidationError):
         RhythmClockMeasureV1.model_validate(zero_period)
+
+
+def test_sql_aggregate_matches_measure_ticks():
+    from orion.rhythm.measure import aggregate_fields, measure_from_aggregate
+
+    start, end = _window(100)
+    ticks = _at(0, 10, 30, 70)
+    direct = measure_ticks(ticks, start, end)
+    via = measure_from_aggregate(aggregate_fields(ticks), start, end)
+    assert via.tick_count == direct.tick_count
+    assert via.burst is direct.burst
+    assert via.rate_period_sec == pytest.approx(direct.rate_period_sec)
+    assert via.median_tick_gap_sec == pytest.approx(direct.median_tick_gap_sec)
+    assert via.spread == pytest.approx(direct.spread)
+    assert via.last_event_phase == pytest.approx(direct.last_event_phase)
+    assert via.hourly_tick_shares == pytest.approx(direct.hourly_tick_shares)
+    assert via.active_day_share == pytest.approx(direct.active_day_share)
 
 
 def test_iso_text_timestamps_are_measured():

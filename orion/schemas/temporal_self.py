@@ -153,6 +153,10 @@ TemporalSourceKind = Literal[
     # Swing B slice 2: one closed project step (orion_project_step). Verdict is produced when the
     # step left a commit, not_produced when it did not. Experience only (no arc folds it).
     "project_step",
+    # Layer A1 close (#4503): one daily clock census. The measure pass writes rhythm_clock_measure;
+    # the chronicle reads one row per window_end. Experience only (no arc folds it). The payload
+    # holds each clock's rate, spread, and phase so the now can perceive the census.
+    "rhythm_measure",
 ]
 
 ArcKind = Literal[

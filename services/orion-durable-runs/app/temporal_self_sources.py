@@ -429,6 +429,30 @@ LEFT JOIN orion_project p ON p.project_id = s.project_id
 WHERE s.closed_at >= %(lo)s AND s.closed_at < %(hi)s
 """, optional_table="orion_project_step", also_requires=("orion_project",),
                 optional_column=("orion_project_step", "workdir")),
+    # Layer A1 close (#4503): one experience per daily measure window. Available at window_end
+    # (written once per Denver day, replaced on a same-day recompute, so the id is stable).
+    # optional_table: the measure table is created by manual_migration_rhythm_clock_measure_v1.sql.
+    # A database without it skips this kind and must not fail the chronicle window.
+    SourceQuery("rhythm_measure", """
+SELECT window_end,
+  count(*)::int AS clock_count,
+  count(*) FILTER (WHERE skip_reason IS NULL)::int AS measured_count,
+  count(*) FILTER (WHERE burst AND skip_reason IS NULL)::int AS burst_count,
+  count(*) FILTER (WHERE skip_reason IS NOT NULL)::int AS skipped_count,
+  max(load_holds_ge_10m) AS load_holds_ge_10m,
+  json_agg(json_build_object(
+    'clock_id', clock_id,
+    'tick_count', tick_count,
+    'rate_period_sec', rate_period_sec,
+    'spread', spread,
+    'last_event_phase', last_event_phase,
+    'burst', burst,
+    'skip_reason', skip_reason
+  ) ORDER BY clock_id) AS clocks
+FROM rhythm_clock_measure
+WHERE window_end >= %(lo)s AND window_end < %(hi)s
+GROUP BY window_end
+""", optional_table="rhythm_clock_measure"),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"

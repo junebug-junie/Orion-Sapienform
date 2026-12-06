@@ -2,6 +2,8 @@
 # Band is a reviewed value, not a number recomputed from a window (R23).
 # organ is a name in config/integration/organs.yaml (R17).
 # Prefer temporal_self_event plus temporal_source_kind when that kind exists.
+# A temporal_self_event source names tick_key correlation_id or source_ref (#4501).
+# Rows that share that id are one tick.
 # A source whose table or time column is UNVERIFIED is not a confirmed measure yet.
 # Spec: docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md
 
@@ -170,6 +172,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: attention_row
       filter_sql: "source_kind = 'attention_row'"
     notes: >
@@ -186,6 +189,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: action_outcome
       filter_sql: "source_kind = 'action_outcome'"
     notes: >
@@ -202,6 +206,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: goal_episode
       filter_sql: "source_kind = 'goal_episode'"
     notes: >
@@ -218,6 +223,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: body_binding
       filter_sql: "source_kind = 'body_binding'"
     notes: >
@@ -232,6 +238,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: vision_percept
       filter_sql: "source_kind = 'vision_percept'"
     notes: >
@@ -262,6 +269,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: metacog_observation
       filter_sql: "source_kind = 'metacog_observation'"
     notes: >
@@ -278,6 +286,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: prediction_surprise
       filter_sql: "source_kind = 'prediction_surprise'"
     notes: >
@@ -342,6 +351,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: chat_turn
       filter_sql: "source_kind = 'chat_turn'"
     notes: >
@@ -356,6 +366,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: reading_turn
       filter_sql: "source_kind = 'reading_turn'"
     notes: >
@@ -370,6 +381,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: prime_thought
       filter_sql: "source_kind = 'prime_thought'"
     notes: >
@@ -384,6 +396,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: arousal_transition
       filter_sql: "source_kind = 'arousal_transition'"
     notes: >
@@ -398,6 +411,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: curiosity_run
       filter_sql: "source_kind = 'curiosity_run'"
     notes: >
@@ -412,6 +426,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: personality_choice
       filter_sql: "source_kind = 'personality_choice'"
     notes: >
@@ -457,6 +472,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: reverie_question
       filter_sql: "source_kind = 'reverie_question'"
     notes: >
@@ -472,6 +488,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: visual_run
       filter_sql: "source_kind = 'visual_run'"
     notes: >
@@ -486,6 +503,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: consolidation_window_close
       filter_sql: "source_kind = 'consolidation_window_close'"
     notes: >
@@ -512,6 +530,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: dream_cycle
       filter_sql: "source_kind = 'dream_cycle'"
     notes: >
@@ -555,6 +574,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: day_letter
       filter_sql: "source_kind = 'day_letter'"
     notes: >
@@ -569,6 +589,7 @@ clocks:
     source:
       table: temporal_self_event
       time_column: occurred_at
+      tick_key: correlation_id
       temporal_source_kind: dream_day
       filter_sql: "source_kind = 'dream_day'"
     notes: >
@@ -838,3 +859,5 @@ exemptions:
   temporal_kind:office_session: "office visit close, event-driven, not a period loop"
   temporal_kind:experiment_result: "one finished experiment run; the check poll is not a standing mind clock"
   temporal_kind:intention_close: "intention close event when a make act ends, not a period loop"
+  temporal_kind:rhythm_measure: "the daily measure pass is the census of the other clocks, not a loop of its own; one experience per Denver day is written from rhythm_clock_measure"
+  temporal_kind:project_step: "one closed project step; not a period loop. The experience is the step row, not a scheduler tick"

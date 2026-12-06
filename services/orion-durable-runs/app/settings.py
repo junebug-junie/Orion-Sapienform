@@ -550,6 +550,9 @@ class Settings(BaseSettings):
     # start. GET /rhythm/clocks still reads the registry and any stored rows.
     # Rollback is the same switch (false, restart).
     rhythm_measure_enabled: bool = Field(False, alias="RHYTHM_MEASURE_ENABLED")
+    # Drop rhythm_clock_measure rows whose window ended more than this many days
+    # ago. 30 matches gpu_pool_events. 0 keeps every row. The measure pass deletes.
+    rhythm_measure_retention_days: int = Field(30, ge=0, alias="RHYTHM_MEASURE_RETENTION_DAYS")
     request_channel: str = DURABLE_RUN_REQUEST_CHANNEL
     state_channel: str = DURABLE_RUN_STATE_CHANNEL
 

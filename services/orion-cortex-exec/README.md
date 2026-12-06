@@ -416,8 +416,10 @@ Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design
    - Evals, run by hand (nothing schedules them, ticket #4300): `evals/run_lived_relevance_eval.py`
      (pick accuracy, live fire rate in-sample and out-of-sample; the check-hop hit rate is Hub's `evals/run_lived_gist_check_eval.py`),
      `evals/run_lived_block_replay_eval.py` (check 14: dry-run setup, or generation over
-     `orion:cortex:request`; live generation window used: `--days 180`, because 30 days cannot
-     reach a useful picked-set n for the sign test — see issue #4341) and
+     `orion:cortex:request`; intended window `--days 180` because 30 days cannot reach a useful
+     picked-set n for the sign test — see issue #4341; **check 14 NOT MEASURED** yet: run 1 had
+     arm-A contamination, run 2 lost most replies; generation now requires a per-arm preflight
+     and aborts on empty/error streaks) and
      `evals/run_lived_budget_check.py` (block size and per-model window headroom).
 
 ### LLM lane selection, and who yields (ROADMAP A3)

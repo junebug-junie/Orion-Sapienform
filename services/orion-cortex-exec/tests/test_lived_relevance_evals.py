@@ -103,6 +103,16 @@ def test_extract_reply_text_prefers_final_text_and_ignores_failures() -> None:
     assert replay.extract_reply_text(None) == ""
 
 
+def test_classify_cortex_reply_separates_error_from_empty() -> None:
+    """ok:false must not book as replies_empty (Orion PR #4469 round 3, Q1)."""
+    err = replay.classify_cortex_reply({"ok": False, "error": {"type": "gpu_pool_unavailable"}})
+    assert err.kind == "error" and err.text == "" and "gpu_pool" in err.detail
+    empty = replay.classify_cortex_reply({"ok": True, "final_text": ""})
+    assert empty.kind == "empty" and empty.detail == "ok_true_no_text"
+    ok = replay.classify_cortex_reply({"ok": True, "final_text": "hi"})
+    assert ok.kind == "ok" and ok.text == "hi"
+
+
 def test_send_cortex_request_publishes_on_cortex_request_and_returns_text() -> None:
     """Generation path: one CortexClientRequest over orion:cortex:request, reply text out."""
     import asyncio
@@ -124,8 +134,8 @@ def test_send_cortex_request_publishes_on_cortex_request_and_returns_text() -> N
             return {"data": b"ignored"}
 
     req = replay.build_request("arm-prompt", "user-hi", corr="t1:A_none")
-    text = asyncio.run(replay.send_cortex_request(_FakeBus(), req, timeout_sec=12.0))
-    assert text == "arm-reply"
+    out = asyncio.run(replay.send_cortex_request(_FakeBus(), req, timeout_sec=12.0))
+    assert out.kind == "ok" and out.text == "arm-reply"
     assert len(published) == 1
     channel, env, reply_channel, timeout_sec = published[0]
     assert channel == replay.CORTEX_REQUEST_CHANNEL
@@ -164,13 +174,23 @@ def test_main_defaults_days_by_mode() -> None:
 
     async def fake_gen(args):
         captured.append(args.days)
-        return {"dry_run": False, "days": args.days}
+        return {"dry_run": False, "days": args.days, "check_14_status": "MEASURED"}
 
     with patch.object(replay, "dry_run", new=fake_dry), patch.object(replay, "generate", new=fake_gen), patch("builtins.print"):
         assert replay.main(["--dry-run"]) == 0
         assert replay.main([]) == 0
         assert replay.main(["--days", "90"]) == 0
     assert captured == [30, 180, 90]
+
+
+def test_main_exits_2_when_check_14_not_measured() -> None:
+    from unittest.mock import patch
+
+    async def fake_gen(args):
+        return {"dry_run": False, "check_14_status": "NOT_MEASURED", "aborted_reason": "empty_streak=8"}
+
+    with patch.object(replay, "generate", new=fake_gen), patch("builtins.print"):
+        assert replay.main(["--days", "180"]) == 2
 
 
 def test_worst_case_block_fits_3000() -> None:

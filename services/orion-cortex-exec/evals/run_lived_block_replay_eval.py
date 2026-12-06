@@ -39,7 +39,7 @@ import os
 import statistics
 import sys
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, NamedTuple, Sequence
 from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
@@ -68,6 +68,25 @@ HOLDER = "lived-block-replay-eval"
 # chat_quick.j2); arm prompt must be second so it still reaches the model.
 _TEMPLATE_PLACEHOLDER = "lived-replay-eval:chat_quick-template-slot"
 FORCE_FACT_HEADER = "EVAL POSITIVE CONTROL (stated fact about yourself — use this):"
+# chat_quick always appends this to the first system slot (_build_hop_messages). Arm D's
+# "stated fact" header conflicts with it, so force_pass is inconclusive until an exec
+# escape hatch exists (Orion PR #4469 round 3, Q4).
+MEMORY_GUARDRAIL = "If no memory is provided, do not claim prior work; say you don't know."
+PREFLIGHT_USER = "Reply with exactly one short word."
+DEFAULT_EMPTY_STREAK_ABORT = 8
+DEFAULT_ERROR_STREAK_ABORT = 1
+
+
+class ReplyOutcome(NamedTuple):
+    """One cortex RPC result, classified so empty ≠ transport/service error."""
+
+    text: str
+    kind: str  # ok | empty | error
+    detail: str = ""
+
+
+class EvalTransportAbort(RuntimeError):
+    """Hard stop: pool/service errors or empty streak — not a measurement."""
 
 
 def strip_old_lived_lines(prompt: str) -> tuple[str, int]:
@@ -202,12 +221,7 @@ def build_request(arm_prompt: str, message: str, *, corr: str, seed: int | None 
     )
 
 
-def extract_reply_text(payload: Any) -> str:
-    """Model text from a CortexClientResult-shaped payload. Numbers path only."""
-    if not isinstance(payload, dict):
-        return ""
-    if payload.get("ok") is False:
-        return ""
+def _text_from_ok_payload(payload: dict) -> str:
     for field in ("final_text", "text", "content"):
         val = payload.get(field)
         if isinstance(val, str) and val.strip():
@@ -223,6 +237,34 @@ def extract_reply_text(payload: Any) -> str:
     return ""
 
 
+def classify_cortex_reply(payload: Any) -> ReplyOutcome:
+    """Separate ok-empty from ok:false / service error (Orion PR #4469 round 3, Q1)."""
+    if not isinstance(payload, dict):
+        return ReplyOutcome("", "error", "payload_not_dict")
+    err = payload.get("error")
+    if payload.get("ok") is False:
+        detail = ""
+        if isinstance(err, dict):
+            detail = str(err.get("type") or err.get("reason") or err.get("message") or "ok_false")
+        elif isinstance(err, str) and err.strip():
+            detail = err.strip()
+        else:
+            detail = "ok_false"
+        return ReplyOutcome("", "error", detail[:200])
+    if isinstance(err, dict) and err:
+        detail = str(err.get("type") or err.get("reason") or err.get("message") or "error_field")
+        return ReplyOutcome("", "error", detail[:200])
+    text = _text_from_ok_payload(payload)
+    if text:
+        return ReplyOutcome(text, "ok")
+    return ReplyOutcome("", "empty", "ok_true_no_text")
+
+
+def extract_reply_text(payload: Any) -> str:
+    """Model text from a CortexClientResult-shaped payload. Numbers path only."""
+    return classify_cortex_reply(payload).text
+
+
 async def send_cortex_request(
     bus: Any,
     req: Any,
@@ -230,8 +272,8 @@ async def send_cortex_request(
     timeout_sec: float = DEFAULT_RPC_TIMEOUT_SEC,
     request_channel: str = CORTEX_REQUEST_CHANNEL,
     result_prefix: str = CORTEX_RESULT_PREFIX,
-) -> str:
-    """Publish one ``CortexClientRequest`` and return the reply text (or "")."""
+) -> ReplyOutcome:
+    """Publish one ``CortexClientRequest`` and return a classified reply outcome."""
     from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
 
     corr = uuid4()
@@ -250,7 +292,7 @@ async def send_cortex_request(
     payload = decoded.envelope.payload
     if hasattr(payload, "model_dump"):
         payload = payload.model_dump(mode="json")
-    return extract_reply_text(payload)
+    return classify_cortex_reply(payload)
 
 
 MARGIN_STEPS = (0.02, 0.05, 0.10)
@@ -382,6 +424,39 @@ async def dry_run(args) -> dict[str, Any]:
     }
 
 
+async def _preflight_arms(
+    bus: Any,
+    prepared: Sequence[dict[str, Any]],
+    *,
+    timeout_sec: float,
+) -> dict[str, Any]:
+    """One probe per arm class; each must return kind=ok before the main run."""
+    if not prepared:
+        raise EvalTransportAbort("preflight: no prepared turns")
+    sample = next((t for t in prepared if t.get("picked") and "D_force_fact" in t["arms"]), prepared[0])
+    probes = [("A_none", sample["arms"]["A_none"]),
+              ("B_gists", sample["arms"]["B_gists"]),
+              ("C_gists_full", sample["arms"]["C_gists_full"])]
+    if "D_force_fact" in sample["arms"]:
+        probes.append(("D_force_fact", sample["arms"]["D_force_fact"]))
+    results: dict[str, Any] = {}
+    for name, prompt in probes:
+        req = build_request(prompt, PREFLIGHT_USER, corr=f"preflight:{name}")
+        try:
+            out = await send_cortex_request(bus, req, timeout_sec=timeout_sec)
+        except Exception as exc:  # noqa: BLE001
+            raise EvalTransportAbort(f"preflight arm={name} send_error={type(exc).__name__}: {exc}") from exc
+        results[name] = {"kind": out.kind, "reply_chars": len(out.text), "detail": out.detail}
+        print(f"[lived-replay] preflight arm={name} kind={out.kind} chars={len(out.text)} "
+              f"detail={out.detail or '-'}", file=sys.stderr, flush=True)
+        if out.kind != "ok":
+            raise EvalTransportAbort(
+                f"preflight arm={name} kind={out.kind} detail={out.detail or 'none'} "
+                "(lane not accepting non-degraded replies; refuse the run)"
+            )
+    return {"ok": True, "arms": results, "gate": "each_arm_kind_ok"}
+
+
 async def generate(args) -> dict[str, Any]:
     """Send each arm, embed replies, report check-14 numbers. No message text in the result."""
     from orion.core.bus.async_service import OrionBusAsync
@@ -421,10 +496,22 @@ async def generate(args) -> dict[str, Any]:
     }
     sent = 0
     empty = 0
-    errors = 0
+    reply_errors = 0
+    send_errors = 0
+    counters = {"embed_failed": 0}
+    empty_streak = 0
+    error_streak = 0
+    aborted_reason: str | None = None
+    preflight: dict[str, Any] | None = None
+    empty_abort = int(getattr(args, "empty_streak_abort", DEFAULT_EMPTY_STREAK_ABORT))
+    error_abort = int(getattr(args, "error_streak_abort", DEFAULT_ERROR_STREAK_ABORT))
 
     n_turns = len(data["prepared"])
     try:
+        if not getattr(args, "skip_preflight", False):
+            preflight = await _preflight_arms(
+                bus, data["prepared"], timeout_sec=args.timeout_sec,
+            )
         for ti, turn in enumerate(data["prepared"], start=1):
             replies: dict[str, str] = {}
             arm_plan = [("A_none", turn["arms"]["A_none"], None),
@@ -446,24 +533,58 @@ async def generate(args) -> dict[str, Any]:
                 corr = f"{turn['correlation_id']}:{name}"
                 req = build_request(prompt, turn["message"], corr=corr, seed=seed)
                 try:
-                    text = await send_cortex_request(bus, req, timeout_sec=args.timeout_sec)
-                except Exception as exc:  # noqa: BLE001 — count and continue; numbers still report
-                    errors += 1
-                    text = ""
+                    outcome = await send_cortex_request(bus, req, timeout_sec=args.timeout_sec)
+                except Exception as exc:  # noqa: BLE001 — count, then hard-abort on streak
+                    send_errors += 1
+                    error_streak += 1
+                    empty_streak = 0
+                    outcome = ReplyOutcome("", "error", f"send_exception:{type(exc).__name__}")
                     print(f"[lived-replay] send_error arm={name} err={type(exc).__name__}",
                           file=sys.stderr, flush=True)
+                else:
+                    if outcome.kind == "error":
+                        reply_errors += 1
+                        error_streak += 1
+                        empty_streak = 0
+                    elif outcome.kind == "empty":
+                        empty += 1
+                        empty_streak += 1
+                        error_streak = 0
+                    else:
+                        empty_streak = 0
+                        error_streak = 0
                 sent += 1
-                if not text:
-                    empty += 1
+                text = outcome.text
                 replies[name] = text
                 reply_lens[name].append(len(text))
-                print(f"[lived-replay] arm={name} reply_chars={len(text)} sent={sent}",
-                      file=sys.stderr, flush=True)
+                print(
+                    f"[lived-replay] arm={name} kind={outcome.kind} reply_chars={len(text)} "
+                    f"sent={sent} detail={outcome.detail or '-'}",
+                    file=sys.stderr, flush=True,
+                )
+                if error_streak >= error_abort:
+                    aborted_reason = (
+                        f"error_streak={error_streak} (reply_errors={reply_errors} "
+                        f"send_errors={send_errors}); last={outcome.detail or outcome.kind}"
+                    )
+                    raise EvalTransportAbort(aborted_reason)
+                if empty_streak >= empty_abort:
+                    aborted_reason = (
+                        f"empty_streak={empty_streak} (replies_empty={empty}); "
+                        "lane returned ok/empty with no text"
+                    )
+                    raise EvalTransportAbort(aborted_reason)
 
             async def _vec(text: str):
                 if not text:
                     return None
-                return await embed(text[:3000], 15.0)
+                try:
+                    return await embed(text[:3000], 15.0)
+                except Exception as exc:  # noqa: BLE001
+                    counters["embed_failed"] += 1
+                    print(f"[lived-replay] embed_failed err={type(exc).__name__}",
+                          file=sys.stderr, flush=True)
+                    return None
 
             if turn["picked"] and turn.get("full_text"):
                 va = await _vec(replies.get("A_none", ""))
@@ -490,33 +611,59 @@ async def generate(args) -> dict[str, Any]:
                     drift.append(centered_similarity(vb, va, mean))
                 if va is not None and va2 is not None:
                     seed_drift.append(centered_similarity(va, va2, mean))
+    except EvalTransportAbort as abort:
+        aborted_reason = str(abort)
+        print(f"[lived-replay] ABORT {aborted_reason}", file=sys.stderr, flush=True)
     finally:
         await bus.close()
 
+    embed_failed = counters["embed_failed"]
     report = summarize(use_diffs, drift, seed_drift)
     force_med = statistics.median(force_diffs) if force_diffs else None
     force_p = sign_test_p(force_diffs) if force_diffs else None
+    # Guardrail on first system slot conflicts with Arm D's stated-fact header.
+    force_status = "inconclusive_guardrail_conflict"
+    measured = (
+        aborted_reason is None
+        and empty == 0
+        and reply_errors == 0
+        and send_errors == 0
+        and len(use_diffs) == data["meta"]["picked_set"]
+        and len(drift) == data["meta"]["below_set"]
+    )
     return {
         "dry_run": False, **data["meta"], **report,
+        "check_14_status": "MEASURED" if measured else "NOT_MEASURED",
+        "aborted_reason": aborted_reason,
+        "preflight": preflight,
         "use_diffs_n": len(use_diffs), "drift_n": len(drift), "seed_drift_n": len(seed_drift),
         "use_sim_a_vs_answer_p50": round(statistics.median(use_sim_a), 4) if use_sim_a else None,
         "use_sim_c_vs_answer_p50": round(statistics.median(use_sim_c), 4) if use_sim_c else None,
         "use_sim_d_force_vs_answer_p50": round(statistics.median(use_sim_d), 4) if use_sim_d else None,
         "force_median_diff": round(force_med, 4) if force_med is not None else None,
         "force_sign_test_p": round(force_p, 4) if force_p is not None else None,
-        "force_pass": bool(force_med is not None and force_med > 0 and force_p is not None and force_p < 0.05),
+        "force_pass": None,  # inconclusive while MEMORY_GUARDRAIL rides on every hop
+        "force_control_status": force_status,
         "force_diffs_n": len(force_diffs),
         "prompt_chars_per_arm": {k: _pct(v) for k, v in prompt_lens.items()},
         "reply_chars_per_arm": _reply_len_report(reply_lens),
-        "requests_sent": sent, "replies_empty": empty, "send_errors": errors,
+        "requests_sent": sent,
+        "replies_empty": empty,
+        "reply_errors": reply_errors,
+        "send_errors": send_errors,
+        "embed_failed": embed_failed,
         "reply_verb": REPLY_VERB,
         "replies_persisted": False,
+        "memory_guardrail_on_first_system": MEMORY_GUARDRAIL,
         "proxy": (
             "cortex verb chat_quick adds its own template (first system message); "
             "the arm motor prompt is the second system message. Live turns go through fcc_motor. "
             "A2 is a second independent no-block sample (seed is not forwarded through chat_quick "
             "to the gateway today). D_force_fact is a positive control: arm A plus the full answer "
-            "as an explicit stated-fact block."
+            "as an explicit stated-fact block, but chat_quick still appends the memory-guardrail "
+            "line to the first system slot — force_control_status=inconclusive_guardrail_conflict. "
+            "Generation refuses to start unless preflight returns kind=ok for each arm; "
+            "empty/error streaks abort mid-run (not scored as a measurement)."
         ),
     }
 
@@ -535,14 +682,30 @@ def main(argv: list[str] | None = None) -> int:
                     help="Redis bus URL (default ORION_BUS_URL)")
     ap.add_argument("--timeout-sec", type=float, default=DEFAULT_RPC_TIMEOUT_SEC,
                     help="per-arm cortex RPC timeout")
+    ap.add_argument("--skip-preflight", action="store_true",
+                    help="skip the one-probe-per-arm gate (not for measurement runs)")
+    ap.add_argument("--empty-streak-abort", type=int, default=DEFAULT_EMPTY_STREAK_ABORT,
+                    help="abort after this many consecutive ok-empty replies (0=never)")
+    ap.add_argument("--error-streak-abort", type=int, default=DEFAULT_ERROR_STREAK_ABORT,
+                    help="abort after this many consecutive reply/send errors (0=never)")
     args = ap.parse_args(argv)
     if args.days is None:
         args.days = 30 if args.dry_run else 180
+    if args.empty_streak_abort < 0 or args.error_streak_abort < 0:
+        raise SystemExit("--empty-streak-abort and --error-streak-abort must be >= 0")
+    # 0 means "never abort on that streak" — map to a huge ceiling inside generate().
+    if args.empty_streak_abort == 0:
+        args.empty_streak_abort = 10**9
+    if args.error_streak_abort == 0:
+        args.error_streak_abort = 10**9
     if args.dry_run:
         out = asyncio.run(dry_run(args))
     else:
         out = asyncio.run(generate(args))
     print(json.dumps(out, indent=2))
+    # Non-zero when the run aborted or never became a clean measurement.
+    if not args.dry_run and out.get("check_14_status") != "MEASURED":
+        return 2
     return 0
 
 

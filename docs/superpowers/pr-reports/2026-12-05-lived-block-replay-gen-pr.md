@@ -1,17 +1,26 @@
 # PR report: lived block replay eval — generation half (spec check 14)
 
-Fixes #4341. Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md`, acceptance check 14.
+Refs #4341 (leave open). Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md`, acceptance check 14.
 
 ## Summary
 
-- Builds and runs the generation half of `evals/run_lived_block_replay_eval.py`: for each arm, send a validated `CortexClientRequest` (`chat_quick`, recall off) over `orion:cortex:request`, embed replies, report via existing `summarize()`.
-- Dry-run still works (`--dry-run`); generation is the default. Generation defaults to `--days 180` (30 days cannot reach a useful picked-set n for the sign test).
-- Live generation run completed: 140 requests sent, 0 empty, 0 errors. **use_pass = false** — the full answer is not reliably changing replies on this proxy path.
-- README states the live window used was `--days 180`.
+- Builds the generation half of `evals/run_lived_block_replay_eval.py`: for each arm, send a validated `CortexClientRequest` (`chat_quick`, recall off) over `orion:cortex:request`, embed replies, report via existing `summarize()`.
+- Dry-run still works (`--dry-run`); generation is the default. Generation defaults to `--days 180`.
+- **Check 14 status: NOT MEASURED.** Neither live run is a valid measurement (see Outcome).
+- README states the intended window is `--days 180` and that check 14 is not yet measured.
 
 ## Outcome moved
 
-Check 14 is no longer “ticketed / dry-run only.” Numbers exist: median use diff +0.0104, sign-test p = 0.4119 (need median > 0 and p < 0.05). Drift of gists-only vs no-block (p50 0.6919) sits next to two no-block samples (p50 0.668) — gists do not drift more than normal variation on this proxy.
+Harness exists. **Check 14 is NOT MEASURED.** Do not close #4341 on this PR.
+
+| run | what happened | usable? |
+| --- | --- | --- |
+| Run 1 (2026-12-05) | 140 sent, 0 empty; **use_pass=false** (median +0.0104, p=0.4119); drift p50 0.6919 / seed 0.668 | **No** — arm A contaminated on 20/40 turns (new lived header survived old-only strip) |
+| Run 2 (2026-12-06, after strip fix) | strip OK (20→0); **112/160 empty**; use_diffs_n=12; drift_n=0; force numbers incomplete | **No** — sample collapse; empties were booked as `replies_empty` with `send_errors=0` (errors not separated yet) |
+
+Strip fix is in the branch (`strip_old_lived_lines` removes the new gist header). Generation now: classifies `ok:false` as `reply_errors` (not empty), aborts on empty/error streaks, requires a one-probe-per-arm preflight, counts `embed_failed`, marks arm D `force_control_status=inconclusive_guardrail_conflict`, and writes `check_14_status=NOT_MEASURED` unless the run is clean.
+
+Do **not** sit run-1 drift beside run-2 Use as one pass.
 
 ## Current architecture
 
@@ -25,9 +34,9 @@ Check 14 is no longer “ticketed / dry-run only.” Numbers exist: median use d
 
 ## Files changed
 
-- `services/orion-cortex-exec/evals/run_lived_block_replay_eval.py`: generation path (`send_cortex_request`, embed, report); shared `_load_arms`; second system message so the arm motor prompt survives `_build_hop_messages`; bail if picked set cannot reach p < 0.05.
-- `services/orion-cortex-exec/tests/test_lived_relevance_evals.py`: send/extract/summarize/defaults tests.
-- `services/orion-cortex-exec/README.md`: generation exists; window used = 180 days.
+- `services/orion-cortex-exec/evals/run_lived_block_replay_eval.py`: generation path; strip new lived header; classify reply errors vs empty; preflight; streak abort; `embed_failed`; force-control inconclusive note.
+- `services/orion-cortex-exec/tests/test_lived_relevance_evals.py`: send/extract/classify/summarize/defaults tests.
+- `services/orion-cortex-exec/README.md`: generation exists; window = 180 days; check 14 NOT MEASURED.
 - `docs/superpowers/pr-reports/2026-12-05-lived-block-replay-gen-pr.md`: this report.
 
 ## Schema / bus / API changes
@@ -52,30 +61,20 @@ Check 14 is no longer “ticketed / dry-run only.” Numbers exist: median use d
 ```text
 PYTHONPATH=.:services/orion-cortex-exec \
   .venv/bin/python -m pytest services/orion-cortex-exec/tests/test_lived_relevance_evals.py -q
-→ 13 passed
 ```
 
 ## Evals run
 
 ```text
-# dry-run smoke
+# dry-run smoke (earlier)
 python3 services/orion-cortex-exec/evals/run_lived_block_replay_eval.py --dry-run --days 30
-→ exit 0; 7 gists live; 13/198 at or above threshold; 99 requests built, 0 sent
+→ exit 0
 
-# one-shot cortex smoke
-send_cortex_request(chat_quick) → non-empty reply (5 words), ~7.6 s
+# Run 1 — contaminated baseline (do not treat as check 14)
+requests_sent=140, replies_empty=0, use_pass=false, arm A new-header contamination 20/40
 
-# live generation (issue #4341)
-ORION_BUS_URL=redis://100.92.216.81:6379/0 \
-  python3 services/orion-cortex-exec/evals/run_lived_block_replay_eval.py --days 180
-→ exit 0 in ~46 min
-  days=180, turns=449, gists_live=7, threshold=0.22
-  at_or_above=30, picked_set=20, below_set=20, full_answer_inserted=20
-  use_median_diff=0.0104, use_sign_test_p=0.4119, use_pass=false
-  drift_gists_vs_none_p50=0.6919, drift_seed_vs_seed_p50=0.668
-  reply_chars p50: A=760, B=811, C=784, A2=941
-  requests_sent=140, replies_empty=0, send_errors=0
-  proxy: chat_quick template + arm prompt as second system message; live path is fcc_motor
+# Run 2 — strip fixed, transport collapse (do not treat as check 14)
+requests_sent=160, replies_empty=112, use_diffs_n=12, drift_n=0, check_14 NOT MEASURED
 ```
 
 ## Docker/build/smoke checks
@@ -89,9 +88,12 @@ No service image rebuild. Live path used existing cortex-orch / cortex-exec-chat
 - Finding: bare generate with default `--days 30` can burn GPU when the sign test cannot pass
   - Fix: generation defaults to 180 days; refuse generate when `min_possible_sign_test_p >= 0.05`
   - Evidence: `test_main_defaults_days_by_mode`; guard in `generate()`
-- Finding: comment said `chat_quick.j2` overwrites the first system message
-  - Fix: name `_build_hop_messages` as the overwrite site
-  - Evidence: docstring / constant comment in the eval file
+- Finding: arm A contaminated by new lived header (Orion round 2)
+  - Fix: `strip_old_lived_lines` removes new gist/full block; meta counters
+  - Evidence: unit test + run-2 `arm_a_still_has_new_header_after_strip=0`
+- Finding: empty replies collapsed with service errors; no preflight; report claimed Fixes #4341 (Orion round 3)
+  - Fix: `classify_cortex_reply` + `reply_errors`; streak abort; preflight; `embed_failed`; report/README say NOT MEASURED; Refs not Fixes
+  - Evidence: unit tests; this report
 
 ## Restart required
 
@@ -102,10 +104,11 @@ No restart required.
 ## Risks / concerns
 
 - Severity: medium (eval outcome, not a live regression)
-- Concern: `use_pass` is false on the cortex `chat_quick` proxy — the full answer is not reliably pulling replies toward itself. Spec says say so plainly; shipping the measurement closes issue #4341 even when the pass bar is not met.
-- Mitigation: result JSON and issue #4341 comment state the proxy and the fail; live motor path remains `fcc_motor` (UNVERIFIED by this eval).
-- Issues opened: none
-- Issues closed: Fixes #4341
+- Concern: check 14 still needs a clean third pass (preflight green, no empty/error streak). A true GPU-pool operator lease does not wrap this cortex path today — preflight is the observable gate shipped here; quiet-window / lease wrapping is a follow-up.
+- Concern: arm D remains inconclusive while `_build_hop_messages` appends the memory-guardrail line on every hop.
+- Mitigation: `check_14_status=NOT_MEASURED` until a clean run; #4341 stays open.
+- Issues opened: #4512 (third-pass lease/quiet gate), #4513 (arm D vs memory-guardrail)
+- Issues closed: none (Refs #4341)
 
 ## PR link
 

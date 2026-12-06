@@ -1,0 +1,223 @@
+"""pr.review_brief: one admitted durable run that writes a review brief without a harness turn.
+
+    write -> finish
+    write (refused, or GitHub / the ledger unreadable) -> failed
+
+Hub already parsed the fence and stored the pending SQL row. This graph loads that row, builds
+the write-time body map (dig / now_root stack, not the poll's empty map), judges organs against
+the prompt-time map on the row, appends the dig ledger, and marks the row written.
+
+It does not ask the GPU pool. ``POST /runs`` still stores an admission object, because that
+endpoint requires one. ``finish`` releases a hold only if one exists.
+
+A second run of the same ``turn_id`` appends nothing (decision 21).
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from typing import Any, Awaitable, Callable, TypedDict
+
+from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
+
+logger = logging.getLogger("orion-durable-runs.pr_review_brief")
+
+
+@dataclass
+class ReviewBriefDeps:
+    ledger: Any
+    enabled: Callable[[], bool]
+    not_before: Callable[[], datetime]
+    load_pending: Callable[[str], Awaitable[dict | None]]
+    mark_written: Callable[[str, str, dict, str], Awaitable[None]] | None
+    fetch_files: Callable[[int], tuple[list[str], str]]
+    map_paths: Callable[[list[str]], list]
+    denylist: Callable[[], set[str] | None]
+
+
+def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
+    """Ids and the outcome. Not the brief's words."""
+    brief = state.get("brief") or {}
+    return {
+        "line": "pr_review_brief",
+        "pr_number": brief.get("pr_number"),
+        "turn_id": brief.get("turn_id"),
+        "outcome": state.get("outcome"),
+        "brief_id": state.get("brief_id") or None,
+        "created": bool(state.get("created")),
+    }
+
+
+def _aware(value: Any) -> datetime | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        try:
+            value = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if not isinstance(value, datetime):
+        return None
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def _before_cutoff(occurred: Any, cutoff: datetime) -> bool:
+    when = _aware(occurred)
+    start = _aware(cutoff)
+    if when is None or start is None:
+        return False
+    return when < start
+
+
+def _failed(message: str) -> dict:
+    return {"status": "failed", "last_error": message[:500], "outcome": None, "brief_id": None, "created": False}
+
+
+def _skipped(outcome: str) -> dict:
+    return {"status": "running", "outcome": outcome, "brief_id": None, "created": False, "last_error": None}
+
+
+async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
+    """One attempt. Returns a state update. Does not checkpoint the brief's words."""
+    if not deps.enabled():
+        return _skipped("disabled")
+    brief = PrReviewBriefRunBriefV1.model_validate(state["brief"])
+    try:
+        row = await deps.load_pending(brief.turn_id)
+    except Exception as exc:
+        return _failed(f"pending_row_unreadable: {type(exc).__name__}: {exc}")
+    if not row:
+        return _failed("pending_row_missing")
+    if int(row.get("pr_number") or 0) != brief.pr_number:
+        return _failed("pending_pr_mismatch")
+    try:
+        cutoff = deps.not_before()
+    except Exception as exc:
+        return _failed(f"not_before_unreadable: {type(exc).__name__}: {exc}")
+    if _before_cutoff(row.get("occurred_at"), cutoff):
+        return _skipped("before_cutoff")
+    try:
+        files, _head = await asyncio.to_thread(deps.fetch_files, brief.pr_number)
+    except Exception as exc:
+        return _failed(f"github_files_failed: {type(exc).__name__}: {exc}")
+    try:
+        write_map = await asyncio.to_thread(deps.map_paths, files)
+    except Exception as exc:
+        return _failed(f"body_map_failed: {type(exc).__name__}: {exc}")
+    try:
+        denylist = deps.denylist()
+    except Exception as exc:
+        return _failed(f"denylist_unreadable: {type(exc).__name__}: {exc}")
+    box: dict[str, Any] = {}
+
+    def mirror(brief_id: str, payload: dict, written_at: str) -> None:
+        box["brief_id"] = brief_id
+        box["payload"] = payload
+        box["written_at"] = written_at
+
+    try:
+        brief_id, created = await asyncio.to_thread(
+            lambda: deps.ledger.write(
+                pr_number=brief.pr_number,
+                thread_id=str(row.get("thread_id") or brief.thread_id),
+                turn_id=brief.turn_id,
+                round_index=int(row["round_index"] if row.get("round_index") is not None else brief.round_index),
+                prompt_body_map=row.get("prompt_body_map"),
+                files=files,
+                mapped_head_sha=str(row.get("mapped_head_sha") or ""),
+                denylist=denylist,
+                fence=row.get("fence_json"),
+                correlation_id=row.get("correlation_id") or state.get("correlation_id"),
+                roundup_id=row.get("roundup_id") or brief.roundup_id,
+                write_body_map=write_map,
+                no_questions=brief.no_questions,
+                mirror=mirror,
+            ))
+    except Exception as exc:
+        from app.pr_review_brief_ledger import ReviewBriefWriteError
+
+        if isinstance(exc, ReviewBriefWriteError):
+            return _failed(f"review_brief_refused: {exc}")
+        return _failed(f"review_brief_write_failed: {type(exc).__name__}: {exc}")
+    if deps.mark_written is not None and box:
+        try:
+            await deps.mark_written(brief.turn_id, box["brief_id"], box["payload"], box["written_at"])
+        except Exception as exc:
+            return _failed(f"review_brief_mirror_failed: {type(exc).__name__}: {exc}")
+    outcome = "written" if created else "already_live"
+    logger.info("review_brief_%s pr=%s turn_id=%s brief_id=%s", outcome, brief.pr_number, brief.turn_id, brief_id)
+    return {
+        "status": "running", "outcome": outcome, "brief_id": brief_id, "created": created, "last_error": None,
+    }
+
+
+def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
+    """Live deps: the self-dir ledger, the public GitHub client, dig's mapper, this pool."""
+    from app.pr_field_note_poll import GitHubPublic
+    from app.pr_review_brief_ledger import ReviewBriefLedger
+    from app.pr_review_brief_preview import files_and_head
+    from app.pr_review_brief_store import load_pending, mark_written
+    from orion.dig.body_map import map_changed_paths, privacy_denylist
+
+    root = getattr(settings, "review_brief_now_root", "/mnt/scripts/Orion-Sapienform")
+    repo = getattr(settings, "field_note_github_repo", "junebug-junie/Orion-Sapienform")
+
+    def fetch(pr_number: int) -> tuple[list[str], str]:
+        return files_and_head(GitHubPublic(repo), pr_number)
+
+    return ReviewBriefDeps(
+        ledger=ReviewBriefLedger(getattr(settings, "review_brief_ledger_dir", "/mnt/orion-fcc/self")),
+        enabled=lambda: bool(getattr(settings, "review_brief_enabled", True)),
+        not_before=lambda: getattr(settings, "review_brief_not_before"),
+        load_pending=lambda turn_id: load_pending(pool, turn_id),
+        mark_written=lambda turn_id, brief_id, payload, written_at: mark_written(
+            pool, turn_id, brief_id, payload, written_at),
+        fetch_files=fetch,
+        map_paths=lambda files: map_changed_paths(files, root=root),
+        denylist=lambda: privacy_denylist(root),
+    )
+
+
+class ReviewBriefState(TypedDict, total=False):
+    run_id: str
+    correlation_id: str
+    workflow: str
+    brief: dict[str, Any]
+    admission: dict[str, Any]
+    status: str
+    last_error: str | None
+    outcome: str | None
+    brief_id: str | None
+    created: bool
+    lease: dict[str, Any] | None
+    hold: dict[str, Any] | None
+
+
+def build_pr_review_brief_graph(admission: Any, checkpointer: Any, *, deps: ReviewBriefDeps):
+    from langgraph.graph import END, START, StateGraph
+
+    async def write(state: ReviewBriefState) -> dict:
+        return await write_brief(state, deps)
+
+    async def finish(state: dict) -> dict:
+        released = await admission.release(dict(state), "completed")
+        return {**released, "status": "completed"}
+
+    async def failed(state: dict) -> dict:
+        released = await admission.release(dict(state), "failed")
+        return {**released, "status": "failed"}
+
+    def after_write(state: dict) -> str:
+        return "failed" if state.get("status") == "failed" else "finish"
+
+    g: StateGraph = StateGraph(ReviewBriefState)
+    g.add_node("write", write)
+    g.add_node("finish", finish)
+    g.add_node("failed", failed)
+    g.add_edge(START, "write")
+    g.add_conditional_edges("write", after_write)
+    g.add_edge("finish", END)
+    g.add_edge("failed", END)
+    return g.compile(checkpointer=checkpointer)

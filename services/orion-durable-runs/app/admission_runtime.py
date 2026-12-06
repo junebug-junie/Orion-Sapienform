@@ -52,6 +52,10 @@ from orion.schemas.harness_step_run import HARNESS_ECHO_SMOKE_STEP_KEY, HARNESS_
 from app.pr_field_note_graph import build_pr_field_note_graph, finish_detail as pr_field_note_finish_detail
 from app.pr_field_note_ledger import FieldNoteLedger
 from orion.schemas.pr_field_note_run import PR_FIELD_NOTE_STEP_KEY, PR_FIELD_NOTE_WORKFLOW
+from app.pr_review_brief_graph import (
+    build_pr_review_brief_graph, finish_detail as pr_review_brief_finish_detail, runtime_deps as pr_review_brief_deps,
+)
+from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW
 from app.reminiscence_graph import build_reminiscence_graph, finish_detail as reminiscence_finish_detail, pending_step
 from app.reminiscence_ledger import ReminiscenceLedger
 from app.reminiscence_now import ReminiscenceNow
@@ -307,6 +311,10 @@ class AdmissionRuntime:
             PR_FIELD_NOTE_WORKFLOW: build_pr_field_note_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
                 ledger=FieldNoteLedger(getattr(settings, "field_note_ledger_dir", "/mnt/orion-fcc/self"))),
+            # Code-review briefs: no harness turn and no pool hold. The node writes the dig line
+            # and the SQL mirror. Admission is stored because POST /runs requires it.
+            PR_REVIEW_BRIEF_WORKFLOW: build_pr_review_brief_graph(
+                admission_deps, runner._checkpointer, deps=pr_review_brief_deps(settings, self.pool)),
             # Daily reminiscence Patch 2: six steps on the same seam, each checked against Orion's ledger.
             REMINISCENCE_WORKFLOW: build_reminiscence_graph(
                 lambda request: runner._run_turn(request), admission_deps, runner._checkpointer,
@@ -420,6 +428,8 @@ class AdmissionRuntime:
             return session_roundup_finish_detail(state)
         if workflow == PR_FIELD_NOTE_WORKFLOW:
             return pr_field_note_finish_detail(state)
+        if workflow == PR_REVIEW_BRIEF_WORKFLOW:
+            return pr_review_brief_finish_detail(state)
         if workflow == REMINISCENCE_WORKFLOW:
             return reminiscence_finish_detail(state)
         if workflow == DREAM_DAY_WORKFLOW:
@@ -1805,6 +1815,10 @@ class AdmissionRuntime:
                 **({"pr_field_note": {"pr_number": (values.get("brief") or {}).get("pr_number"),
                                       "outcome": values.get("outcome"), "note_id": values.get("note_id")}}
                    if workflow == PR_FIELD_NOTE_WORKFLOW else {}),
+                **({"pr_review_brief": {"pr_number": (values.get("brief") or {}).get("pr_number"),
+                                        "turn_id": (values.get("brief") or {}).get("turn_id"),
+                                        "outcome": values.get("outcome"), "brief_id": values.get("brief_id")}}
+                   if workflow == PR_REVIEW_BRIEF_WORKFLOW else {}),
                 **({"reminiscence": {k: (values.get("brief") or {}).get(k) for k in ("episode", "period_start", "period_end")}
                     | {"outcome": values.get("outcome"), "hop_ids": values.get("hop_ids"),
                        "next_step": pending_step(values)}}

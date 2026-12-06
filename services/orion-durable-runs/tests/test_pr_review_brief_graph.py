@@ -1,0 +1,208 @@
+"""pr.review_brief is a code-only graph: load the pending row, write the dig line, mirror SQL.
+
+No harness turn. Fence organs are judged against the prompt-time map on the row. The write-time
+map is stored beside it. A second run of the same turn does not append a second brief.
+"""
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timezone
+
+import pytest
+
+pytest.importorskip("langgraph")
+
+from langgraph.checkpoint.memory import InMemorySaver
+
+from app.pr_review_brief_graph import ReviewBriefDeps, build_pr_review_brief_graph, finish_detail, runtime_deps
+from app.pr_review_brief_ledger import ReviewBriefLedger
+from orion.schemas.durable_run import DurableRunRequestV1
+from orion.schemas.pr_review_brief_run import PR_REVIEW_BRIEF_WORKFLOW, run_id_for
+
+PROMPT = [{"prefix": "services/hub/", "files": 1, "organ_id": "organ:0123456789", "atlas_gap": False}]
+WRITE = [{"prefix": "services/hub/", "files": 2, "organ_id": "organ:abcdef0123", "atlas_gap": True}]
+CUTOFF = datetime(2026, 12, 6, tzinfo=timezone.utc)
+
+
+class Admission:
+    def __init__(self):
+        self.reasons: list[str] = []
+
+    async def release(self, state, reason):
+        self.reasons.append(reason)
+        return {}
+
+
+class LedgerBoom:
+    def write(self, **_kw):
+        raise AssertionError("the ledger was written")
+
+
+def _row(**over):
+    row = {
+        "turn_id": "turn-1",
+        "pr_number": 12,
+        "thread_id": "thread-1",
+        "roundup_id": "round-1",
+        "round_index": 0,
+        "status": "pending",
+        "correlation_id": "corr-1",
+        "mapped_head_sha": "promptsha",
+        "prompt_body_map": PROMPT,
+        "fence_json": {"organs": ["organ:0123456789"], "impact": "[review_answer] The hub route changed."},
+        "occurred_at": "2026-12-06T01:00:00+00:00",
+    }
+    row.update(over)
+    return row
+
+
+def _deps(tmp_path, *, enabled=True, row=None, mark=None, ledger=None):
+    fetched = {"n": 0}
+
+    async def load(turn_id):
+        if row is None:
+            return None
+        return row if turn_id == row["turn_id"] else None
+
+    def fetch(_pr):
+        fetched["n"] += 1
+        return (["services/hub/app/main.py", "services/hub/app/extra.py"], "writesha")
+
+    return ReviewBriefDeps(
+        ledger=ledger if ledger is not None else ReviewBriefLedger(tmp_path),
+        enabled=lambda: enabled,
+        not_before=lambda: CUTOFF,
+        load_pending=load,
+        mark_written=mark,
+        fetch_files=fetch,
+        map_paths=lambda files: WRITE,
+        denylist=lambda: set(),
+    ), fetched
+
+
+def _brief():
+    return {
+        "review_brief": "pr.review_brief",
+        "turn_id": "turn-1",
+        "pr_number": 12,
+        "thread_id": "thread-1",
+        "roundup_id": "round-1",
+        "round_index": 0,
+        "timeout_sec": 120.0,
+        "no_questions": False,
+    }
+
+
+def _run(tmp_path, deps, *, thread="run-1"):
+    admission = Admission()
+    graph = build_pr_review_brief_graph(admission, InMemorySaver(), deps=deps)
+    state = {
+        "run_id": thread,
+        "correlation_id": "corr-1",
+        "workflow": PR_REVIEW_BRIEF_WORKFLOW,
+        "brief": _brief(),
+    }
+    result = asyncio.run(graph.ainvoke(state, {"configurable": {"thread_id": thread}}))
+    return result, admission
+
+
+def test_the_request_round_trips_and_a_later_attempt_gets_a_new_run_id():
+    run_id = run_id_for("turn 1")
+    req = DurableRunRequestV1.model_validate({
+        "run_id": run_id,
+        "workflow": "pr.review_brief",
+        "correlation_id": "corr-1",
+        "brief": {
+            "review_brief": "pr.review_brief",
+            "turn_id": "turn 1",
+            "pr_number": 12,
+            "thread_id": "thread-1",
+        },
+        "admission": {"resource": "llm.route.agent", "preferred_lane": "agent"},
+    })
+    again = DurableRunRequestV1.model_validate(req.model_dump(mode="json"))
+    assert again.workflow == "pr.review_brief" and again.run_id == "pr-review-brief-turn-1"
+    assert run_id_for("turn 1", 1) == "pr-review-brief-turn-1-a1"
+    assert again.brief.review_brief == "pr.review_brief"
+
+
+def test_a_run_writes_one_brief_and_a_second_run_does_not(tmp_path):
+    mirrored = []
+
+    async def mark(turn_id, brief_id, payload, written_at):
+        mirrored.append((turn_id, brief_id, payload, written_at))
+
+    deps, fetched = _deps(tmp_path, row=_row(), mark=mark)
+    first, admission = _run(tmp_path, deps, thread="run-a")
+    second, admission2 = _run(tmp_path, deps, thread="run-b")
+    assert first["status"] == "completed" and first["outcome"] == "written" and first["created"] is True
+    assert second["outcome"] == "already_live" and second["created"] is False
+    assert first["brief_id"] == second["brief_id"] and first["brief_id"].startswith("rb:12:")
+    assert deps.ledger.live_count("turn-1") == 1
+    assert fetched["n"] == 2
+    assert admission.reasons == ["completed"] and admission2.reasons == ["completed"]
+    detail = finish_detail(first)
+    assert detail["line"] == "pr_review_brief" and detail["brief_id"] == first["brief_id"]
+    assert "impact" not in detail and "impact" not in first
+    payload = mirrored[0][2]
+    assert payload["mapped_head_sha"] == "promptsha"
+    assert payload["body_map"][0]["organ_id"] == "organ:0123456789"
+    assert payload["write_body_map"][0]["organ_id"] == "organ:abcdef0123"
+    assert mirrored[1][1] == first["brief_id"]
+
+
+def test_the_kill_switch_and_the_cutoff_write_nothing(tmp_path):
+    off, fetched = _deps(tmp_path, enabled=False, row=_row(), ledger=LedgerBoom())
+    result, admission = _run(tmp_path, off)
+    assert result["status"] == "completed" and result["outcome"] == "disabled"
+    assert fetched["n"] == 0 and admission.reasons == ["completed"]
+
+    early, fetched2 = _deps(
+        tmp_path, row=_row(occurred_at="2026-12-05T23:00:00+00:00"), ledger=LedgerBoom())
+    result2, admission2 = _run(tmp_path, early, thread="run-early")
+    assert result2["outcome"] == "before_cutoff" and result2["status"] == "completed"
+    assert fetched2["n"] == 0 and admission2.reasons == ["completed"]
+
+
+def test_a_mirror_failure_keeps_the_one_brief_and_the_next_run_fills_sql(tmp_path):
+    calls: list[str] = []
+
+    class Mark:
+        fail = True
+
+        async def __call__(self, turn_id, brief_id, payload, written_at):
+            calls.append(brief_id)
+            if self.fail:
+                raise RuntimeError("sql down")
+
+    mark = Mark()
+    deps, _fetched = _deps(tmp_path, row=_row(), mark=mark)
+    first, admission = _run(tmp_path, deps, thread="run-a")
+    assert first["status"] == "failed" and first["last_error"].startswith("review_brief_mirror_failed")
+    assert deps.ledger.live_count("turn-1") == 1 and admission.reasons == ["failed"]
+    mark.fail = False
+    second, admission2 = _run(tmp_path, deps, thread="run-b")
+    assert second["status"] == "completed" and second["outcome"] == "already_live"
+    assert second["created"] is False and calls == [second["brief_id"], second["brief_id"]]
+    assert admission2.reasons == ["completed"]
+
+
+def test_a_missing_pending_row_fails_without_a_brief(tmp_path):
+    deps, _fetched = _deps(tmp_path, row=None, ledger=LedgerBoom())
+    result, admission = _run(tmp_path, deps)
+    assert result["status"] == "failed" and result["last_error"] == "pending_row_missing"
+    assert admission.reasons == ["failed"]
+
+
+def test_runtime_deps_uses_the_self_dir_and_the_switch(tmp_path):
+    class Settings:
+        review_brief_now_root = str(tmp_path)
+        review_brief_ledger_dir = str(tmp_path)
+        review_brief_enabled = False
+        review_brief_not_before = CUTOFF
+        field_note_github_repo = "junebug-junie/Orion-Sapienform"
+
+    deps = runtime_deps(Settings(), pool=object())
+    assert deps.enabled() is False
+    assert deps.not_before() == CUTOFF
+    assert deps.ledger.readable() is True

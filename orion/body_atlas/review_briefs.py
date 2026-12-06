@@ -229,6 +229,17 @@ def _is_doc(path: str) -> bool:
     return path.startswith("docs/") or path.endswith((".md", ".rst"))
 
 
+def coerce_body_map(raw: list | None) -> list[BodyMapEntryV1]:
+    """Dicts or entries, as the map model. Callers outside the atlas use this and do not import the field-note module."""
+    out: list[BodyMapEntryV1] = []
+    for item in raw or []:
+        if isinstance(item, BodyMapEntryV1):
+            out.append(item)
+        else:
+            out.append(BodyMapEntryV1.model_validate(item))
+    return out
+
+
 def flags_for_paths(paths: list[str]) -> BriefFlagsV1:
     """``docs_only`` when every path is a doc. ``design_only`` when every path is under ``docs/superpowers/``."""
     docs_only = bool(paths) and all(_is_doc(p) for p in paths)

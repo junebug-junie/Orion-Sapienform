@@ -1801,6 +1801,24 @@ def _admission():
     return admission
 
 
+@app.get("/body-map-preview/{pr_number}")
+async def body_map_preview(pr_number: int):
+    """Hub's sync preview: full file list, head SHA, body map, organ ids. Empty organ ids on failure.
+
+    ``BODY_CHANGE_REVIEW_BRIEF_ENABLED=false`` answers empty and does not call GitHub.
+    """
+    if pr_number < 1:
+        raise HTTPException(400, "pr_number must be >= 1")
+    from app.pr_review_brief_preview import preview_pr
+
+    result = await asyncio.to_thread(
+        preview_pr, pr_number, repo=_settings.field_note_github_repo, root=_settings.review_brief_now_root,
+        enabled=_settings.review_brief_enabled)
+    if result.get("error"):
+        logger.warning("body_map_preview_failed pr=%s error=%s", pr_number, result["error"])
+    return result
+
+
 @app.post("/runs", status_code=202)
 async def submit(request: DurableRunRequestV1):
     try:

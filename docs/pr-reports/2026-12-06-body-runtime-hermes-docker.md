@@ -102,7 +102,8 @@ Then confirm container logs show telemetry lines (mode=…). Host CLI still used
 - Severity: medium (host device in container)
 - Concern: live container listen on Hermes is UNVERIFIED until post-merge deploy; CH340 path must exist or compose refuses to start
 - Mitigation: Hermes-only deploy; athena/circe excluded; attended-only nudge; E_STOP still open (#4449)
-- Issues: uses #4485 (decision); does not close #4449 / #4448
+- Issues: closes #4485 (decision); opened #4497 (listener liveness), #4498 (refuse up off Hermes); does not close #4449 / #4448
+- Orion round-1: exclusive serial lock + literal devices path; answered on thread f7b465016fbe
 
 ## PR link
 

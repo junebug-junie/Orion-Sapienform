@@ -102,8 +102,8 @@ scripts/safe_docker_build.sh orion-topic-foundry up -d --build topic-foundry
 - Mitigation: already on main via #4452; this branch no longer reintroduces `aitown_catchup_attempt = 1` (issue #4493).
 
 - Severity: low
-- Concern: the lock-plus-insert race is proven only with a fake connection, one call after another. The SQL is `pg_advisory_xact_lock` on the same connection as the read and the insert, and `pg_conn` commits that transaction before the function returns.
-- Mitigation: live two-session / HTTP 409 check after deploy — issue #4481. Until then, live HTTP 409 is UNVERIFIED.
+- Concern: unit tests still stub the connection. Live two-connection race against athena `conjourney` (Orion R3) showed one insert and one refuse; HTTP 409 from the running container is still UNVERIFIED until redeploy.
+- Mitigation: issue #4481 after Juniper redeploys topic-foundry.
 
 - Severity: low
 - Concern: scope is foundry-versus-foundry. Other `:8320` traffic can still load the host.

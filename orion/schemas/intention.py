@@ -146,12 +146,17 @@ class IntentionCarryBriefV1(_Model):
     # path is additive: deploy orion-durable-runs before orion-hub sends one. The governor must be deployed
     # before Hub copies it onto HarnessRunRequestV1.workspace (an older governor ignores that key).
     workdir: Optional[str] = Field(default=None, max_length=500)
+    # git HEAD in ``workdir`` at order time, so the step close can tell a new commit from the one already
+    # there. Omitted when unset (same deploy rule as ``workdir``: an older durable-runs 422s on an unknown key).
+    head_before: Optional[str] = Field(default=None, max_length=64)
 
     @model_serializer(mode="wrap")
     def _omit_unset_workdir(self, handler):
         data = handler(self)
-        if isinstance(data, dict) and data.get("workdir") is None:
-            data.pop("workdir", None)
+        if isinstance(data, dict):
+            for key in ("workdir", "head_before"):
+                if data.get(key) is None:
+                    data.pop(key, None)
         return data
 
 
@@ -186,6 +191,16 @@ class IntentionDeliverResultV1(_Model):
     ping_reason: Optional[str] = Field(default=None, max_length=200)
     detail: Optional[str] = Field(default=None, max_length=500)
     reply_chars: int = 0
+    # ``notes_only`` project_step only: the step row's produced (a commit landed). None on a chat delivery,
+    # and left off the wire then so an older Prime still reads the result.
+    step_produced: Optional[bool] = None
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_step_produced(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("step_produced") is None:
+            data.pop("step_produced", None)
+        return data
 
 
 def aware(value: Optional[datetime]) -> Optional[datetime]:

@@ -8,3 +8,8 @@
 --     < scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql
 
 GRANT SELECT ON public.orion_project TO orion_readonly;
+-- Slice 2: Hub's notes_only close inserts orion_project_step, reads it back, and stamps
+-- last_step_corr. Open and close of the project row still go bus → sql-writer, so this
+-- role does not get INSERT or a full-row UPDATE on orion_project.
+GRANT UPDATE (last_step_corr) ON public.orion_project TO orion_readonly;
+GRANT SELECT, INSERT ON public.orion_project_step TO orion_readonly;

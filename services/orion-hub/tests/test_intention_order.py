@@ -268,3 +268,92 @@ def test_build_carry_request_copies_the_project_workdir_and_omits_it_when_unset(
         pass
     else:
         raise AssertionError("workdir longer than 500 must be refused")
+    assert "head_before" not in plain.model_dump(mode="json")["brief"]
+
+
+PID = "proj_aaaaaaaaaaaa"
+FOLDER = f"/mnt/orion-fcc/projects/{PID}"
+
+
+def _project_store():
+    from orion.dig.project import MemoryStore, ProjectRow
+
+    store = MemoryStore()
+    store.insert(ProjectRow(
+        project_id=PID, title="Ridge", why="map the ridge well", status="active",
+        workdir=FOLDER, opened_at="2026-12-01T00:00:00+00:00"))
+    return store
+
+
+def _notes_req():
+    return IntentionDeliverV1(
+        concern_id=CID, run_id=intention_run_id(CID), correlation_id=CORR, route="notes_only")
+
+
+def _carry(**kw):
+    facts = {
+        "source": "project_step", "route": "notes_only", "workdir": FOLDER,
+        "quote_ref": f"orion_project:{PID}", "head_before": "aaa1111", "concern_id": CID,
+    }
+    facts.update(kw)
+    return {"status": "completed", "carry": facts}
+
+
+def test_notes_only_project_step_closes_from_heads_and_does_not_ping():
+    store = _project_store()
+    calls = []
+    out = Outreach()
+    d = desk(run=_carry(), outreach=out)
+    d._project_store = store
+    d._head_reader = lambda path: calls.append(path) or "bbb2222"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "already_delivered" and res.stored and res.pinged is False and res.step_produced is True
+    assert "no chat ping" in (res.detail or "")
+    assert store.steps[0].artifact == "bbb2222" and store.steps[0].produced == 1
+    assert store.steps[0].correlation_id == CORR
+    assert calls == [FOLDER] and out.offers == [] and out.recorded == []
+    res2 = asyncio.run(d.deliver(_notes_req()))
+    assert res2.stored and res2.step_produced is True and len(store.steps) == 1 and calls == [FOLDER]
+
+
+def test_notes_only_with_no_captured_head_uses_the_last_artifact():
+    store = _project_store()
+    from orion.dig.project import close_project_step
+
+    close_project_step(store, PID, "older", "aaa1111", "ccc3333")
+    out = Outreach()
+    d = desk(run=_carry(head_before=None), outreach=out)
+    d._project_store = store
+    d._head_reader = lambda path: "ccc3333"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is False and res.pinged is False
+    assert store.steps[-1].note == "no lasting trace"
+    assert out.offers == []
+
+
+def test_notes_only_without_a_project_step_source_is_still_refused():
+    out = Outreach()
+    d = desk(run={"status": "completed", "carry": {"source": "turn_promise"}}, outreach=out)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "refused" and "project_step" in (res.detail or "")
+    assert out.offers == []
+    nxt = IntentionDeliverV1(
+        concern_id=CID, run_id=intention_run_id(CID), correlation_id=CORR, route="next_letter")
+    assert asyncio.run(d.deliver(nxt)).status == "refused"
+
+
+def test_order_captures_head_before_the_project_step_is_spawned(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+    d = desk(row=row)
+    d._head_reader = lambda path: "abc1234"
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted" and res.route == "notes_only" and res.source == "project_step"
+    brief = d.durable.submitted[0]["brief"]
+    assert brief["head_before"] == "abc1234" and brief["workdir"] == str(folder)
+    assert brief["route"] == "notes_only"

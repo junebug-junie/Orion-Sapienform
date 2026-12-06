@@ -161,6 +161,22 @@ def intention_carry_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     return out
 
 
+# Slim facts Hub needs to close a project_step without the carry prompt (GET /runs ``carry``).
+_CARRY_VIEW_KEYS = ("source", "route", "workdir", "quote_ref", "head_before", "concern_id")
+
+
+def intention_carry_view(brief: Any) -> dict[str, Any]:
+    """The carry brief fields Hub's notes_only close reads. The prompt stays off this view."""
+    if not isinstance(brief, dict):
+        return {}
+    out: dict[str, Any] = {}
+    for key in _CARRY_VIEW_KEYS:
+        value = brief.get(key)
+        if value not in (None, ""):
+            out[key] = value
+    return out
+
+
 def session_roundup_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     """session_roundup.orion_turn's finish detail. Hub reads the full text from ``GET /runs/{run_id}``."""
     out = _finish_detail(state, line="session_roundup", step_key=SESSION_ROUNDUP_STEP_KEY)

@@ -25,7 +25,9 @@ Delivery (route ``chat_thread``). Hub reads the completed run's reply (``GET /ru
 Either way the answer is ``published``, not proof: Prime asks again, and only a ``chat_history_log`` row with this
 intention's correlation id in that session (``already_delivered``) closes its act 1. A repeat call after a publish
 never sends or writes again (in-process memo; after a restart the row, or ``already_told`` for the ping, stops it).
-Other routes (``next_letter``, ``notes_only``) are refused until their delivery ships.
+``notes_only`` is delivered only when the carry brief's source is ``project_step``: Hub writes ``orion_project_step``
+(git HEAD before the order, HEAD after the run) and answers ``already_delivered`` with no chat ping. The step row
+is the proof. ``next_letter`` is still refused.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter
 
+from orion.dig.project import ProjectError, close_project_step, git_head, resolve_before_head
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
@@ -62,6 +65,21 @@ FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
 # thread. Every other reason (quiet hours, the cap, recent chat, the economy, strain ...) only means "not now".
 CONTENT_REFUSALS = frozenset({"orion_passed", "named_ungrounded_signal", "empty_generation", "no_why_juniper"})
+_QUOTE_PREFIX = "orion_project:"
+
+
+def _project_id_from_quote(quote_ref: Any) -> str:
+    ref = str(quote_ref or "")
+    return ref[len(_QUOTE_PREFIX):].strip() if ref.startswith(_QUOTE_PREFIX) else ""
+
+
+def _merge_carry(remembered: Optional[dict[str, Any]], live: Any) -> dict[str, Any]:
+    facts = dict(remembered or {})
+    if isinstance(live, dict):
+        for key, value in live.items():
+            if value not in (None, ""):
+                facts[key] = value
+    return facts
 
 
 def _clip(text: Any) -> str:
@@ -70,7 +88,8 @@ def _clip(text: Any) -> str:
 
 class IntentionDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], durable: Any,
-                 outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None) -> None:
+                 outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None,
+                 project_store: Any = None, head_reader: Callable[[str], Optional[str]] | None = None) -> None:
         self._pool_provider = pool_provider
         self.durable = durable
         self._outreach_provider = outreach_provider
@@ -78,6 +97,12 @@ class IntentionDesk:
         self._locks: dict[str, asyncio.Lock] = {}
         # run_id -> the ``published`` answer already given (no second send or write in this process).
         self._published: dict[str, IntentionDeliverResultV1] = {}
+        # run_id -> project_step facts captured at order (source, workdir, quote_ref, head_before).
+        # The durable copy is the carry brief, returned on GET /runs as ``carry``. This map covers the
+        # same process if that view is missing.
+        self._carry_facts: dict[str, dict[str, Any]] = {}
+        self._project_store = project_store
+        self._head_reader = head_reader or git_head
 
     def _lock_for(self, concern_id: str) -> asyncio.Lock:
         lock = self._locks.get(concern_id)
@@ -126,7 +151,8 @@ class IntentionDesk:
         if self._clock() >= src.horizon_at - timedelta(seconds=MIN_RUN_ROOM_SEC):
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")
-        request = build_carry_request(order, src)
+        head_before = self._remember_project_step(order, src)
+        request = build_carry_request(order, src, head_before=head_before)
         try:
             status, body = await self.durable.submit(request.model_dump(mode="json"))
         except DurableUnavailable as exc:
@@ -157,7 +183,32 @@ class IntentionDesk:
             kw["detail"] = _clip(kw["detail"])
         return IntentionDeliverResultV1(concern_id=req.concern_id, status=status, **kw)
 
+    def _remember_project_step(self, order: IntentionOrderV1, src: IntentionSourceV1) -> Optional[str]:
+        """HEAD before the carry is spawned. None for every source but project_step, and when git has no commit."""
+        if src.source != "project_step" or not src.workdir:
+            return None
+        try:
+            head = self._head_reader(src.workdir)
+        except Exception as exc:  # noqa: BLE001 -- a missing HEAD falls back at close
+            logger.warning("project_step_head_unread run=%s err=%s", order.run_id, exc)
+            head = None
+        head_s = (head or "").strip() or None
+        self._carry_facts[order.run_id] = {
+            "source": src.source, "workdir": src.workdir, "quote_ref": src.quote_ref, "head_before": head_s,
+        }
+        while len(self._carry_facts) > 500:
+            self._carry_facts.pop(next(iter(self._carry_facts)))
+        return head_s
+
+    def _projects(self) -> Any:
+        if self._project_store is None:
+            from orion.dig.project import PsqlStore
+            self._project_store = PsqlStore()
+        return self._project_store
+
     async def _deliver_locked(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        if req.route == "notes_only":
+            return await self._deliver_notes_only(req)
         if req.route != "chat_thread" or not req.route_target:
             return self._deliver_result(req, "refused", detail=f"route {req.route} is not delivered by Hub yet")
         try:
@@ -211,6 +262,49 @@ class IntentionDesk:
         return self._remember(req, self._deliver_result(req, "published", pinged=False, ping_reason=reason,
                                                         reply_chars=len(text)))
 
+    async def _deliver_notes_only(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """project_step only: the step row is the delivery. No outreach, no chat history."""
+        try:
+            run = await self.durable.get_run(req.run_id)
+        except DurableUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=f"durable_runs: {exc}")
+        if run is None:
+            return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
+        status = str(run.get("status") or "")
+        if status in FAILED_RUN:
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+        if status != "completed":
+            return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
+        facts = _merge_carry(self._carry_facts.get(req.run_id), run.get("carry"))
+        if facts.get("source") != "project_step":
+            return self._deliver_result(
+                req, "refused",
+                detail=f"route notes_only is delivered only for project_step (source {facts.get('source')!r})")
+        pid = _project_id_from_quote(facts.get("quote_ref"))
+        if not pid:
+            return self._deliver_result(req, "failed", detail="project step brief has no project id")
+        try:
+            store = self._projects()
+            existing = store.step_by_correlation(req.correlation_id)
+            if existing is None:
+                workdir = str(facts.get("workdir") or "").strip()
+                if not workdir:
+                    return self._deliver_result(req, "failed", detail="project step has no workdir")
+                before = resolve_before_head(facts.get("head_before"), store.last_artifact(pid))
+                after = self._head_reader(workdir)
+                existing = close_project_step(store, pid, req.correlation_id, before, after)
+        except ProjectError as exc:
+            return self._deliver_result(req, "failed", detail=str(exc))
+        except Exception as exc:  # noqa: BLE001 -- postgres or git down: Prime asks again
+            return self._deliver_result(req, "unavailable", detail=f"step close: {type(exc).__name__}: {exc}")
+        produced = int(existing.produced) == 1
+        if produced:
+            detail = f"project step closed produced=1 artifact={existing.artifact}; no chat ping"
+        else:
+            detail = "project step closed produced=0 (no lasting trace); no chat ping"
+        return self._deliver_result(req, "already_delivered", stored=True, pinged=False, step_produced=produced,
+                                    detail=detail)
+
     def _remember(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> IntentionDeliverResultV1:
         self._published[req.run_id] = result
         while len(self._published) > 500:
@@ -239,7 +333,8 @@ class IntentionDesk:
             await outreach.economy_done(door=DOOR, key=req.concern_id, sent=sent)
 
 
-def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1) -> Any:
+def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
+                        head_before: Optional[str] = None) -> Any:
     from orion.schemas.durable_run import DurableRunRequestV1
     from orion.schemas.resource_admission import ResourceRequirementV1
 
@@ -250,7 +345,7 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1) -> Any:
             prime_act_id=order.prime_act_id, prompt=carry_prompt(order.concern_id, src.prompt), route=src.route,
             route_target=src.route_target, quote_ref=src.quote_ref, horizon_at=src.horizon_at,
             retrieval_query=src.retrieval_query, timeout_sec=order.timeout_sec, promised_at=src.promised_at,
-            workdir=src.workdir),
+            workdir=src.workdir, head_before=(head_before or "").strip() or None),
         # The concern's horizon is the run's deadline: the binding family's window ``latest`` (hold end = it - 1800 s).
         admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="background",
                                         deadline_at=src.horizon_at),

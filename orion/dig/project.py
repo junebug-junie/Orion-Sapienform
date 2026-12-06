@@ -837,6 +837,5 @@ class PsqlStore:
         return self._run(_do)
 
 
-
 def default_store() -> ProjectStore:
     return PsqlStore()

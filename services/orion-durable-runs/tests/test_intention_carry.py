@@ -211,3 +211,16 @@ def test_admission_runtime_registers_the_carry_run():
     detail = runtime._finish_detail_for(INTENTION_CARRY_WORKFLOW, {
         "brief": _brief(), "steps": {INTENTION_CARRY_STEP_KEY: {"text": "ok", "turn_correlation_id": "t-1"}}})
     assert detail["line"] == "intention_carry" and detail["turn_correlation_id"] == "t-1"
+
+
+def test_the_carry_view_keeps_the_step_facts_and_drops_the_prompt():
+    from app.harness_smoke_graph import intention_carry_view
+
+    view = intention_carry_view({
+        "source": "project_step", "route": "notes_only", "prompt": "a long task",
+        "workdir": "/mnt/orion-fcc/projects/proj_aaaaaaaaaaaa", "head_before": "abc1234",
+        "quote_ref": "orion_project:proj_aaaaaaaaaaaa", "concern_id": CID,
+    })
+    assert "prompt" not in view
+    assert view["head_before"] == "abc1234" and view["source"] == "project_step"
+    assert intention_carry_view(None) == {}

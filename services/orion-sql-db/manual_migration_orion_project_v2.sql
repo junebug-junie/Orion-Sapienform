@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-harness-governor, orion-mind
+-- ORION-MIGRATION-REQUIRED-BY: orion-harness-governor, orion-mind, orion-hub
 -- Swing B slice 2: project steps and the active-slot cap (design 2026-12-06).
 -- Filename sorts after manual_migration_orion_project_v1.sql so a fresh replay
 -- creates orion_project before this file alters it.

@@ -63,7 +63,7 @@ PYTHONPATH="<worktree>:<worktree>/services/orion-topic-foundry:<repo>/.orion pat
 
 The host venv has no `joblib`. The run added the dev env's site-packages on `PYTHONPATH` so the train module could import. The 11 warnings are pre-existing pydantic and pytest-asyncio notices, not failures.
 
-The 409 path and the "second call sees the first insert" path use a fake connection. Two real Postgres sessions racing the lock were not run. UNVERIFIED live.
+The unit 409 path uses a fake connection. Orion R3: two real psycopg2 connections raced `create_run_if_mill_free` against live athena `conjourney` (worktree code) — one insert, one refuse of that holder; rows deleted. Live HTTP 409 from the deployed container is still UNVERIFIED until Juniper redeploys (issue #4481).
 
 ## Evals run
 

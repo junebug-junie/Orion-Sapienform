@@ -1758,6 +1758,15 @@ async def startup_event():
                                 aitown_trigger_summary.get("status"),
                                 aitown_trigger_summary.get("reason"),
                             )
+                            # Topic-foundry mill mutex 409 (PR #4455): preserve catch-up
+                            # instead of flattening into a failed trigger that waits 86400s.
+                            if (
+                                not aitown_trigger_summary.get("triggered")
+                                and str(aitown_trigger_summary.get("reason") or "")
+                                in _TF_AITOWN_CATCHUP_REASONS
+                            ):
+                                aitown_catchup_pending = True
+                                aitown_catchup_attempt = 1
                         except Exception as exc:  # advisory runtime loop; never crash service startup
                             logger.warning(
                                 "substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc

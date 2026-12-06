@@ -324,6 +324,13 @@ def _insert_run(cur, run: RunRecord) -> None:
 
 
 def create_run(run: RunRecord) -> None:
+    """Insert a run with **no** mill check.
+
+    Do **not** call this from a request path. ``POST /runs/train`` must use
+    ``create_run_if_mill_free`` so a second train cannot race onto the shared
+    vector-host mill. Kept for tests and internal recovery helpers that already
+    hold their own concurrency story.
+    """
     with pg_conn() as conn:
         with conn.cursor() as cur:
             _insert_run(cur, run)

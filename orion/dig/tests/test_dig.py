@@ -147,7 +147,11 @@ def test_printout_caps_keep_the_file_path():
 
 def dig_help_cap() -> int:
     """The one cap on `dig help` length; test_capacities_cmd.py reads it from here."""
+<<<<<<< HEAD
     return 5500
+=======
+    return 5250
+>>>>>>> 9427a230ce (fix(ci): wire dig project into help cap, abilities, route map, metric lock)
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -162,7 +166,11 @@ def test_help_fits_and_teaches_the_source_labels(capsys):
     # 4500 -> 4600 (2026-11-18): `watch` added one (game company patch 2, Orion's own switch; main was at 4463);
     # 4600 -> 4800 (2026-11-25): `gpt` added one line + the gpt_archive label (Juniper's ChatGPT archive; main was at 4580);
     # 4800 -> 5000 (2026-12-03): `record` added two (the Docker door's record, safe-sandbox spec A3; main was at 4795);
+<<<<<<< HEAD
     # 5000 -> 5500 (2026-12-06): `project` added two (safe-sandbox Swing B; main was at 5260);
+=======
+    # 5000 -> 5250 (2026-12-05): `project` added two (safe-sandbox Swing B slice 1; main was at 5180);
+>>>>>>> 9427a230ce (fix(ci): wire dig project into help cap, abilities, route map, metric lock)
     # help loads on demand only, so this guards growth, not every-turn context
     assert code == 0 and len(out) <= dig_help_cap()
     for label in ("code_then", "pr_text", "lived_record", "now", "reflection"):

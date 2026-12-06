@@ -50,6 +50,7 @@ from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
 from orion.harness.attachment_staging import describe_for_prompt
+from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
 from orion.harness.prefix import compile_harness_prefix, harness_motor_instruction
 from orion.harness.reading_receipts import (
     ReadingReceiptTracker,
@@ -155,6 +156,7 @@ class HarnessMotorResult:
     # point at the same route. None when discovery never fired (e.g. a
     # fast-fail before any assistant turn).
     fcc_served_model: str | None = None
+    lived_block: dict[str, Any] | None = None
     reading_receipts: list[ReadingRecommendationOutcomeV1] = field(default_factory=list)
     # Fetch tool calls that returned usable source content (tool-trace evidence,
     # see SourceFetchEvidenceV1). Empty on every path that never ran the motor.
@@ -549,6 +551,19 @@ class HarnessRunner:
             prime_block=getattr(request, "prime_block", None),
         )
 
+        lived_block: dict[str, Any] | None = None
+        try:
+            lived_block = lived_block_report(thought.grounding_capsule, prompt)
+            log_lived = logger.warning if lived_block["skew"] else logger.info
+            log_lived(
+                "lived_block_turn corr=%s sent_gists=%s capsule_gists=%s block=%s sent_full=%s full=%s skew=%s",
+                request.correlation_id, lived_block["sent_gists"], lived_block["capsule_gists"],
+                str(lived_block["block_in_prompt"]).lower(), str(lived_block["sent_full"]).lower(),
+                str(lived_block["full_in_prompt"]).lower(), str(lived_block["skew"]).lower(),
+            )
+        except Exception:  # noqa: BLE001 -- a report is never worth a failed turn
+            logger.warning("lived_block_report_failed corr=%s", request.correlation_id, exc_info=True)
+
         try:
             await publish_harness_run_step(
                 self.bus,
@@ -706,11 +721,16 @@ class HarnessRunner:
                     if not progress_frame:
                         collector.record_step_completed(order=step_count)
                     try:
+                        # Stamp summary the door/sql mirrors already look for (A2).
+                        step_for_record = dict(step) if isinstance(step, dict) else {"raw": step}
+                        step_for_record.setdefault("summary", summary)
+                        if tool_name and "type" not in step_for_record:
+                            step_for_record["type"] = tool_name
                         await publish_harness_run_step(
                             self.bus,
                             correlation_id=request.correlation_id,
                             step_index=step_count - 1,
-                            step=step,
+                            step=step_for_record,
                             channel=self.step_channel,
                         )
                     except Exception:
@@ -962,6 +982,7 @@ class HarnessRunner:
                 context_gathering_step_count=context_gathering_step_count,
                 execution_step_count=execution_step_count,
                 fcc_served_model=fcc_served_model,
+                lived_block=lived_block,
                 serving_role=serving_role,
                 fcc_route=fcc_route,
                 fcc_backend=fcc_backend,
@@ -1030,6 +1051,7 @@ class HarnessRunner:
             context_gathering_step_count=context_gathering_step_count,
             execution_step_count=execution_step_count,
             fcc_served_model=fcc_served_model,
+            lived_block=lived_block,
             serving_role=serving_role,
             fcc_route=fcc_route,
             fcc_backend=fcc_backend,

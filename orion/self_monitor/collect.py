@@ -93,11 +93,11 @@ def first_line(exc: BaseException) -> str:
 def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter,
                masked: Optional[dict[tuple[str, str, str], list[int]]] = None) -> tuple[list[SettledBetV1], Optional[str]]:
     """Adapt one source's rows. Returns the bets and an error line when any row failed. ``masked``, when
-    given, gathers (source, faculty, why) -> [rows masked, settled rows of that faculty] for the rows the adapter left
-    out on purpose. "Settled rows of that faculty" is its masked rows plus its bets, so a source that feeds many
+    given, gathers (source, faculty, why) -> [rows masked, settled rows of that faculty, receipt rows among the masked]
+    for the rows the adapter left out on purpose. "Settled rows of that faculty" is its masked rows plus its bets, so a source that feeds many
     faculties (grammar_acts) still reads "left out 13 of 157", not "of" every act in the window."""
     bets: list[SettledBetV1] = []
-    mine: dict[tuple[str, str], int] = {}
+    mine: dict[tuple[str, str], list[int]] = {}
     bad, total, example = 0, 0, ""
     for row in rows:
         total += 1
@@ -108,15 +108,18 @@ def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter,
             example = example or first_line(exc)
             continue
         if isinstance(bet, adapters.Masked):
-            mine[(bet.faculty, bet.why)] = mine.get((bet.faculty, bet.why), 0) + 1
+            got = mine.setdefault((bet.faculty, bet.why), [0, 0])
+            got[0] += 1
+            got[1] += int(bet.receipt)
         elif bet is not None:
             bets.append(bet)
     if masked is not None:
-        for (faculty, why), n in mine.items():
-            of = sum(m for (f, _), m in mine.items() if f == faculty) + sum(1 for b in bets if b.faculty == faculty)
-            got = masked.setdefault((name, faculty, why), [0, 0])
+        for (faculty, why), (n, receipts) in mine.items():
+            of = sum(m for (f, _), (m, _r) in mine.items() if f == faculty) + sum(1 for b in bets if b.faculty == faculty)
+            got = masked.setdefault((name, faculty, why), [0, 0, 0])
             got[0] += n
             got[1] += of
+            got[2] += receipts
     return bets, (f"{name}: adapter failed on {bad}/{total} rows, e.g. {example}" if bad else None)
 
 
@@ -147,22 +150,39 @@ def build_state(results: Mapping[str, SourceResult], *, now: datetime, window_da
     return SelfMonitorStateV1(computed_at=now, window_days=window_days, faculties=faculties, source_errors=errors)
 
 
-def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, str, str], list[int]], *,
+def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, str, str], list[int]], *,  # [n, total, receipts]
                   now: datetime, window_days: float) -> list[FacultyRecordV1]:
     """Put each masked count on its faculty's reasons (Orion's review of #4100: left-out rows are counted,
     never silent). A faculty with every row masked gets an empty record (status unknown) carrying the count:
     the source was read, so this is not a source error, and the held status drops as for any faculty with
     no graded bets instead of freezing. "of M" counts that faculty's settled rows (masked plus bets)."""
     notes: dict[str, list[tuple[str, str]]] = {}
-    for (source, faculty, why), (n, total) in sorted(masked.items()):
+    left_out: dict[str, int] = {}
+    for (source, faculty, why), (n, total, receipts) in sorted(masked.items()):
         notes.setdefault(faculty, []).append((source, f"left out {n} of {total} settled rows: {why}"))
-    out = [r.model_copy(update={"reasons": [*r.reasons, *(note for _, note in notes.pop(r.faculty))]})
+        if receipts:
+            left_out[faculty] = left_out.get(faculty, 0) + receipts
+    out = [r.model_copy(update={"reasons": [*r.reasons, *(note for _, note in notes.pop(r.faculty)),
+                                            *_dark(r.n_graded, left_out.get(r.faculty, 0))]})
            if r.faculty in notes else r for r in faculties]
     for faculty, lines in notes.items():
         empty = reduce_faculty(faculty, [], now=now, window_days=window_days)
         out.append(empty.model_copy(update={"sources": sorted({s for s, _ in lines}),
-                                            "reasons": [*empty.reasons, *(note for _, note in lines)]}))
+                                            "reasons": [*empty.reasons, *(note for _, note in lines),
+                                                        *_dark(0, left_out.get(faculty, 0))]}))
     return out
+
+
+def _dark(graded: int, left_out: int) -> list[str]:
+    """A split faculty whose acts moved from bets to receipts (Orion's review of #4137, round 2): when more rows are
+    receipts than graded bets, say so on the reasons. What it reads is a SHIFT, e.g. the step that tells the game
+    page who plays broke, so Juniper's lines are scored as receipts. It does not read a quiet lane: when no lines
+    are said, both counts fall together and nothing is written here; the faculty then reads too few graded bets
+    (Orion's review of #4218, round 3, Q4). Live 2026-12-02 the retro game line grades 142 and has 13 receipts, so
+    nothing is added today. No reader acts on this line yet (#4216)."""
+    if left_out <= graded:
+        return []
+    return [f"more receipts than graded bets: {graded} graded, {left_out} receipts"]
 
 
 def erred_sources(state: SelfMonitorStateV1) -> set[str]:

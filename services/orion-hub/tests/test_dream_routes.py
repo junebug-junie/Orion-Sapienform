@@ -84,7 +84,8 @@ def test_detail_reads_current_offer_state_without_claiming(client, monkeypatch):
 
 
 def test_scorecard_reuses_scoring_and_refuses_unavailable_graph(client, monkeypatch):
-    monkeypatch.setattr(routes, '_rows', lambda *args: [{'hypothesis_id': 'dh-a', 'arm': 'dream'}])
+    monkeypatch.setattr(routes, '_rows', lambda *args: [
+        {'hypothesis_id': 'dh-a', 'arm': 'dream', 'created_at': '2026-12-03T00:00:00+00:00'}])
     monkeypatch.setattr(routes, '_prior_rows', lambda: [
         {'formed_from': 'dream_hypothesis:dh-a', 'status': 'supported', 'times_tested': 1}])
     data = client.get('/api/dream/scorecard').json()

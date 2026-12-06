@@ -43,6 +43,8 @@ from .test_admission_runtime_postgres import DSN, legacy_tables, with_database
 pytestmark = pytest.mark.skipif(not DSN, reason="isolated ORION_ADMISSION_TEST_DSN required")
 ROOT = Path(__file__).resolve().parents[3]
 SEAT = "agent-gpu2"
+# A gateway route the pool lists with a class other than judge (config/gpu_pool.yaml routes).
+WRONG_JUDGE_ROUTE = "agent"
 
 
 def cortex_dispatch():
@@ -83,13 +85,33 @@ def install_gpu2_actuator(bus, gpu, actions):
     bus.handlers[GPU_POOL_ACTUATE_RESULT_CHANNEL] = result
 
 
-@pytest.mark.parametrize("placement", ["home", "gpu2"], ids=["home-agent-card", "gpu2-loaded-by-the-pool"])
+@pytest.mark.parametrize("placement", ["home", "gpu2", "gpu2-wrong-route"],
+                         ids=["home-agent-card", "gpu2-loaded-by-the-pool", "gpu2-judge-names-a-wrong-route"])
 @pytest.mark.parametrize("repair_required", [False, True], ids=["accepted-draft", "conditional-repair"])
 def test_curiosity_receipt_wait_restart_grant_dispatch_and_completion(monkeypatch, placement, repair_required):
+    # gpu2-wrong-route (PR #4355, Orion round 2, Q1): the same gpu2 turn, but the gateway names a route
+    # that exists in the pool's routes table with another class (agent) for the judge. The pool must not
+    # take the exemption on that: the judge is capped to the held turn's background and cannot get gpu1.
+    on_gpu2 = placement.startswith("gpu2")
+
     async def scenario(pool, saver, store):
         bus = TypedBus()
         # gpu2 runs the production mode (enforce: boot reconcile answered by the actuator fixture).
-        gpu = InProcessPool(can_load=placement == "gpu2", mode="enforce" if placement == "gpu2" else "observe")
+        gpu = InProcessPool(can_load=on_gpu2, mode="enforce" if on_gpu2 else "observe")
+        if placement == "gpu2-wrong-route":
+            assert CFG.routes[WRONG_JUDGE_ROUTE].work_class != "judge"   # a real route, of another class
+            real_stand_in = gpu.gateway_gpu_lease
+
+            def wrong_route_stand_in(grants, url_for_role=None):
+                inner = real_stand_in(grants, url_for_role=url_for_role)
+
+                def call(_bus, **kw):
+                    if kw.get("work_class") == "judge" and kw.get("hold") is None:
+                        kw = {**kw, "route": WRONG_JUDGE_ROUTE}
+                    return inner(_bus, **kw)
+                return call
+
+            gpu.gateway_gpu_lease = wrong_route_stand_in
         settings = Settings(_env_file=None, DURABLE_RUNS_GRAPH_HOST="", POSTGRES_URI=DSN, ORION_BUS_ENABLED=False,
             DURABLE_RUNS_ADMISSION_ENABLED=True, DURABLE_RUNS_TURN_RPC_TIMEOUT_SEC=0.05,
             DURABLE_RUNS_LEASE_HEARTBEAT_SEC=0.1)
@@ -116,7 +138,7 @@ def test_curiosity_receipt_wait_restart_grant_dispatch_and_completion(monkeypatc
             # never justify loading a seat that is not loaded yet (reported in the 4.5 PR; no live
             # producer sets minimum_context_tokens today).
             requirements = {"structured_output": True}
-            if placement == "home":
+            if not on_gpu2:
                 requirements["minimum_context_tokens"] = 32768
             request = DurableRunRequestV1(run_id=run_id, workflow="curiosity.investigate",
                 correlation_id=str(uuid4()), admission={"requirements": requirements},
@@ -159,7 +181,7 @@ def test_curiosity_receipt_wait_restart_grant_dispatch_and_completion(monkeypatc
             # A new runtime (restart) recovers the same thread from the real saver.
             restarted = AdmissionRuntime(settings, runner, pool, store=store)
             monkeypatch.setattr(main, "admission", restarted)
-            if placement == "gpu2":
+            if on_gpu2:
                 # The run waits past the seat's after_wait_sec (1200 s): the pool loads gpu2.
                 await gpu.later(1230, beat=[blocker.lease_id])
                 await bus.drain()
@@ -174,7 +196,7 @@ def test_curiosity_receipt_wait_restart_grant_dispatch_and_completion(monkeypatc
                 await gpu.dispatch(GpuLeaseRequestV1(verb="release", lease_id=blocker.lease_id, outcome="ok"))
                 await bus.drain()
             granted = await gpu.lease(hold["lease_id"])
-            expected_role = SEAT if placement == "gpu2" else "agent"
+            expected_role = SEAT if on_gpu2 else "agent"
             assert granted["status"] == "granted" and granted["role"] == expected_role
             # The pool's granted event reached durable-runs over the bus and woke the run.
             assert study.run_id in restarted._hints and restarted._wake.is_set()
@@ -185,13 +207,19 @@ def test_curiosity_receipt_wait_restart_grant_dispatch_and_completion(monkeypatc
             assert status["status"] == "completed", status
             snapshot = await restarted.graph.aget_state(restarted.config(study.run_id))
             assert not snapshot.next
-            assert snapshot.values["text"] == (REPAIRED if repair_required else DRAFT)
+            # gpu2-wrong-route: the starved judge never answers, so finalize falls back to its degraded
+            # reflection, which asks for a repair even when the draft would have been accepted -- the
+            # visible cost of a capped judge (the #4265 failure, reached through a wrong route).
+            repaired = repair_required or placement == "gpu2-wrong-route"
+            assert snapshot.values["text"] == (REPAIRED if repaired else DRAFT)
             expected_stages = ["stance_react", "fcc_primary", "harness_finalize_reflect"]
-            if repair_required:
+            if placement == "gpu2-wrong-route":
+                expected_stages.remove("harness_finalize_reflect")   # the judge's model call never ran
+            if repaired:
                 expected_stages.append("orion_response_repair")
             assert [row["stage"] for row in adapter.stages] == expected_stages
             for row in adapter.stages:
-                if placement == "gpu2" and row["stage"] == "harness_finalize_reflect":
+                if on_gpu2 and row["stage"] == "harness_finalize_reflect":
                     # 2026-11-12: the judge never runs on the gpu2 seat; it leaves the hold for
                     # one plain acquire on class judge (gpu1, in the idle background hold's gap).
                     assert row["hold_lease_id"] is None
@@ -204,11 +232,42 @@ def test_curiosity_receipt_wait_restart_grant_dispatch_and_completion(monkeypatc
             agent_calls = [g for g in adapter.pool_grants if g["work_class"] == "agent"]
             assert agent_calls and all(g["pool_verb"] == "attach" and g["pool_status"] == "granted"
                                        for g in agent_calls)
+            # An attach child carries no route: it sits in its hold's slot at the hold's priority (#4217),
+            # so there is no cap for a route to exempt it from (orion/gpu_pool/client.py build_lease_request).
+            assert all(g["pool_request"]["route"] is None for g in agent_calls)
             judge_calls = [g for g in adapter.pool_grants if g["work_class"] == "judge"]
             if placement == "gpu2":
                 assert judge_calls and all(g["pool_verb"] == "acquire" and g["pool_status"] == "granted"
                                            for g in judge_calls)
                 assert {r["role"] for r in gpu.leases(work_class="judge")} == {"agent"}
+                # PR #4355 (Orion Q1): the route reached the pool -- read from what the pool received,
+                # not from the gateway's kwargs -- and the pool kept the judge at system priority
+                # (its turn-cap exemption) instead of capping it to the held turn's background.
+                judge_wire = [r for r in gpu.requests if r.verb == "acquire" and r.work_class == "judge"]
+                assert judge_wire and {r.route for r in judge_wire} == {"judge"}
+                assert all(g["pool_request"]["route"] == "judge" for g in judge_calls)
+                assert {r["priority"] for r in gpu.leases(work_class="judge")} == {"system"}
+                # The pool's own decision, as its admitted event records it (round 2, Q2).
+                ids = {r["lease_id"] for r in gpu.leases(work_class="judge")}
+                admitted = [e for e in gpu.events("admitted") if e["lease_id"] in ids]
+                assert admitted and all(e["detail"].get("cap_exempt_route") == "judge" for e in admitted)
+            elif placement == "gpu2-wrong-route":
+                # PR #4355 (Orion round 2, Q1): the route arrived but names class agent. The pool refuses
+                # the exemption (its own routes table), caps the judge to the turn's background, and the
+                # judge cannot pass the background hold on gpu1's one agent slot: it is never granted.
+                judge_wire = [r for r in gpu.requests if r.verb == "acquire" and r.work_class == "judge"]
+                assert judge_wire and {r.route for r in judge_wire} == {WRONG_JUDGE_ROUTE}
+                assert judge_calls and all(g["pool_verb"] == "acquire" and g["pool_status"] != "granted"
+                                           for g in judge_calls)
+                judge_rows = gpu.leases(work_class="judge")
+                assert judge_rows and all(r["priority"] == "background" and r["granted_at"] is None
+                                          for r in judge_rows)
+                ids = {r["lease_id"] for r in judge_rows}
+                admitted = [e for e in gpu.events("admitted") if e["lease_id"] in ids]
+                assert admitted and all(e["detail"].get("cap_exempt_refused") == WRONG_JUDGE_ROUTE
+                                        and "cap_exempt_route" not in e["detail"]
+                                        and e["detail"]["turn_hold_lease_id"] == hold["lease_id"]
+                                        for e in admitted)
             else:
                 assert not judge_calls
             children = gpu.leases(hold_lease_id=hold["lease_id"])

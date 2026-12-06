@@ -4,7 +4,6 @@ import logging
 import os
 from datetime import datetime, timezone, tzinfo
 
-from orion.fcc.github_repo_context import append_github_mcp_harness_brief
 from orion.fcc.self_index_brief import append_self_index_harness_brief
 from orion.gpu_pool.placement import ServingPlacement
 from orion.harness.operator_brief import (
@@ -25,6 +24,7 @@ from orion.schemas.thought import (
     ThoughtEventV1,
 )
 from orion.introspect.binding import introspect_binding_for_turn
+from orion.substrate.relational.adapters.self_definition_ctx import lived_gist_lines
 from orion.introspect.brief import append_introspect_harness_brief
 from orion.world_pulse_read.tools import append_reading_mcp_harness_brief
 
@@ -139,20 +139,40 @@ def _relationship_policy_lines(bullets: list[str]) -> list[str]:
     return out + rest
 
 
+def _voice_note_lines(capsule: GroundingCapsuleV1) -> list[str]:
+    """Orion's voice note (voice mirror), cut at VOICE_NOTE_RENDER_CHARS by fit_to_budget (sentence end, else word + "…")."""
+    from orion.personality.voice_mirror import VOICE_NOTE_CONCEPT_ID, VOICE_NOTE_RENDER_CHARS, voice_note_header
+    from orion.text_fit import fit_to_budget
+
+    note = _core_page(capsule, VOICE_NOTE_CONCEPT_ID)
+    if note is None:
+        return []
+    text = fit_to_budget(note.text.strip(), VOICE_NOTE_RENDER_CHARS)
+    if not text:
+        return []
+    return [voice_note_header(note.version, note.written_at), text]
+
+
 def _who_you_are_lines(capsule: GroundingCapsuleV1) -> list[str]:
     """Identity bullets, with Orion's page:origin right after the leading self-definition lines
-    ("In my own words ..."), or first when there are none."""
+    ("In my own words ..."), or first when there are none. Then Orion's voice note, then the lived
+    block (Orion's short versions of the pinned lived answers, plus at most one full answer;
+    `lived_gist_lines`), then the authored bullets. Without any of them the bullets render as before."""
     identity = [f"- {item}" for item in capsule.identity_summary]
     origin = _core_page(capsule, CORE_PAGE_ORIGIN)
-    if origin is None:
+    voice = _voice_note_lines(capsule)
+    lived = lived_gist_lines(capsule.lived_gists, capsule.lived_full)
+    if origin is None and not voice and not lived:
         return identity
     at = 0
     while at < len(capsule.identity_summary) and str(capsule.identity_summary[at]).startswith(_OWN_WORDS_MARKER):
         at += 1
-    stamp = f", written {origin.written_at}" if origin.written_at else ""
-    page = [f"How I came to be, in my own words ({origin.concept_id} v{origin.version}{stamp}, "
-            f"from {origin.evidence_count} cited records):", origin.text.strip()]
-    return identity[:at] + page + identity[at:]
+    page: list[str] = []
+    if origin is not None:
+        stamp = f", written {origin.written_at}" if origin.written_at else ""
+        page = [f"How I came to be, in my own words ({origin.concept_id} v{origin.version}{stamp}, "
+                f"from {origin.evidence_count} cited records):", origin.text.strip()]
+    return identity[:at] + page + voice + lived + identity[at:]
 
 
 def _format_grounding_self_block(capsule: GroundingCapsuleV1) -> list[str]:
@@ -377,7 +397,8 @@ def compile_harness_prefix(
     _ = answer_contract  # deprecated on unified motor path; kept for signature compat
     parts: list[str] = [HARNESS_UNIFIED_OPERATOR_BRIEF.strip()]
 
-    if thought.grounding_capsule is not None and thought.grounding_capsule.identity_summary:
+    capsule = thought.grounding_capsule
+    if capsule is not None and (capsule.identity_summary or capsule.lived_gists or capsule.lived_full):
         parts.extend(_format_grounding_self_block(thought.grounding_capsule))
 
     serving_line = serving_placement.self_line() if serving_placement is not None else None
@@ -460,10 +481,6 @@ def compile_harness_prefix(
     if repair_overlay.rule_lines:
         trailing.append("Rules: " + "; ".join(repair_overlay.rule_lines))
 
-    append_github_mcp_harness_brief(
-        trailing,
-        workspace=workspace or os.environ.get("HARNESS_FCC_WORKSPACE"),
-    )
     append_self_index_harness_brief(trailing)
     append_reading_mcp_harness_brief(
         trailing, reading_binding=reading_binding, reading_only=reading_only

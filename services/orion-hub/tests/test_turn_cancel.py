@@ -9,23 +9,24 @@ from starlette.websockets import WebSocketState
 
 
 @pytest.mark.asyncio
-async def test_cancel_in_flight_turn_agent_claude(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_cancel_in_flight_turn_has_no_hub_claude_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    """agent-claude was removed 2026-12-03: even an old "agent-claude" kind goes to the governor."""
     import scripts.turn_cancel as turn_cancel
 
-    calls: list[str] = []
+    assert not hasattr(turn_cancel, "cancel_agent_claude_turn")
+    published: list[str] = []
 
-    async def fake_cancel(corr: str) -> bool:
-        calls.append(corr)
-        return True
+    async def fake_publish(bus: Any, *, correlation_id: str, reason: str = "client_disconnect") -> None:
+        published.append(correlation_id)
 
-    monkeypatch.setattr(turn_cancel, "cancel_agent_claude_turn", fake_cancel)
+    monkeypatch.setattr(turn_cancel, "publish_harness_run_cancel", fake_publish)
     await turn_cancel.cancel_in_flight_turn(
-        bus=None,
+        bus=object(),
         correlation_id="corr-ac",
         kind="agent-claude",
         reason="client_disconnect",
     )
-    assert calls == ["corr-ac"]
+    assert published == ["corr-ac"]
 
 
 @pytest.mark.asyncio

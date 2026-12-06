@@ -15,6 +15,8 @@ services:
     # (TEARDOWN) before SIGKILL. Harmless for webcam/folder sources.
     stop_grace_period: 30s
     environment:
+      # Code binds are :ro; stop CPython writing __pycache__ into /app/app.
+      - PYTHONDONTWRITEBYTECODE=1
       - ORION_BUS_URL=${ORION_BUS_URL:-redis://100.92.216.81:6379/0}
       - ORION_BUS_ENFORCE_CATALOG=${ORION_BUS_ENFORCE_CATALOG:-false}
       - ORION_BUS_VELOCITY_TRACKING_ENABLED=${ORION_BUS_VELOCITY_TRACKING_ENABLED:-false}
@@ -74,8 +76,8 @@ services:
       # on carbon).
       - PULSE_SERVER=unix:/run/user/${PULSE_SERVER_UID:-1000}/pulse/native
     volumes:
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-retina/app:/app/app
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-retina/app:/app/app:ro
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion:ro
       # Frame dirs are only used by RETINA_FRAME_MODE=local. In percept_store
       # mode nothing is written to disk, and these mounts are inert -- harmless
       # to keep so one compose file serves both deployments.
@@ -148,6 +150,8 @@ services:
     # camera holding a stale session. Room for that plus the bus close.
     stop_grace_period: 30s
     environment:
+      # Code binds are :ro; stop CPython writing __pycache__ into /app/app.
+      - PYTHONDONTWRITEBYTECODE=1
       - ORION_BUS_URL=${ORION_BUS_URL:-redis://100.92.216.81:6379/0}
       - ORION_BUS_ENFORCE_CATALOG=${ORION_BUS_ENFORCE_CATALOG:-false}
       - ORION_BUS_VELOCITY_TRACKING_ENABLED=${ORION_BUS_VELOCITY_TRACKING_ENABLED:-false}
@@ -189,8 +193,8 @@ services:
       # No clip capture on this instance: clip requests target carbon.
       - RETINA_CLIP_ENABLED=false
     volumes:
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-retina/app:/app/app
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-retina/app:/app/app:ro
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion:ro
       - /mnt/telemetry/vision/frames:/mnt/telemetry/vision/frames
       # RTSP last-session time, survives container recreate (deploys), so a
       # deploy restart waits the quiet period instead of corrupting the
@@ -231,6 +235,8 @@ services:
     # camera holding a stale session. Room for that plus the bus close.
     stop_grace_period: 30s
     environment:
+      # Code binds are :ro; stop CPython writing __pycache__ into /app/app.
+      - PYTHONDONTWRITEBYTECODE=1
       - ORION_BUS_URL=${ORION_BUS_URL:-redis://100.92.216.81:6379/0}
       - ORION_BUS_ENFORCE_CATALOG=${ORION_BUS_ENFORCE_CATALOG:-false}
       - ORION_BUS_VELOCITY_TRACKING_ENABLED=${ORION_BUS_VELOCITY_TRACKING_ENABLED:-false}
@@ -272,8 +278,8 @@ services:
       # No clip capture on this instance: clip requests target carbon.
       - RETINA_CLIP_ENABLED=false
     volumes:
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-retina/app:/app/app
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-retina/app:/app/app:ro
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion:ro
       - /mnt/telemetry/vision/frames:/mnt/telemetry/vision/frames
       # RTSP last-session time, survives container recreate (deploys), so a
       # deploy restart waits the quiet period instead of corrupting the
@@ -312,6 +318,8 @@ services:
     restart: unless-stopped
     stop_grace_period: 30s
     environment:
+      # Code binds are :ro; stop CPython writing __pycache__ into /app/app.
+      - PYTHONDONTWRITEBYTECODE=1
       - ORION_BUS_URL=${ORION_BUS_URL:-redis://100.92.216.81:6379/0}
       - ORION_BUS_ENFORCE_CATALOG=${ORION_BUS_ENFORCE_CATALOG:-false}
       - ORION_BUS_VELOCITY_TRACKING_ENABLED=${ORION_BUS_VELOCITY_TRACKING_ENABLED:-false}
@@ -348,8 +356,8 @@ services:
       - RETINA_RING_SELF_LOOK_MIN_SPACING_SECONDS=${DOORBELL_RING_SELF_LOOK_MIN_SPACING_SECONDS:-300}
       - RETINA_CLIP_ENABLED=false
     volumes:
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-retina/app:/app/app
-      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/services/orion-vision-retina/app:/app/app:ro
+      - ${ORION_HOST_REPO_ROOT:-/mnt/scripts/Orion-Sapienform}/orion:/app/orion:ro
       - /mnt/telemetry/vision/frames:/mnt/telemetry/vision/frames
       - /mnt/telemetry/vision/ring_state:/var/lib/orion-vision-ring
     ports:

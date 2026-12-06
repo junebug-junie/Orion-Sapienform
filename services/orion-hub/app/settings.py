@@ -134,19 +134,6 @@ class Settings(BaseSettings):
         default=10.0,
         alias="WORLD_PULSE_PROXY_TIMEOUT_SEC",
     )
-    # --- Field digester (mood-arc/field-anomaly operator status) ---
-    # Same-host service, same pattern as TOPIC_FOUNDRY_BASE_URL/
-    # WORLD_PULSE_BASE_URL above -- the container-DNS default here is a
-    # best-effort fallback, not the live value; .env_example sets the real
-    # 127.0.0.1 + published-port form for the host-network dev deployment.
-    FIELD_DIGESTER_BASE_URL: str = Field(
-        default="http://orion-field-digester:8116",
-        alias="FIELD_DIGESTER_BASE_URL",
-    )
-    FIELD_DIGESTER_CLIENT_TIMEOUT_SEC: float = Field(
-        default=5.0,
-        alias="FIELD_DIGESTER_CLIENT_TIMEOUT_SEC",
-    )
     # --- Exo Exploration (KSL classifieds tech/compute finds) tab ---
     HUB_EXO_EXPLORATION_BASE_URL: str = Field(
         default="http://orion-exo-exploration:8622",
@@ -217,7 +204,6 @@ class Settings(BaseSettings):
         alias="HUB_CHAT_ATTACHMENT_MAX_PER_TURN",
     )
 
-    # --- Hub Agent Claude (FCC harness in chat) ---
     # ── Room companion (Claude as a third social-room participant) ────
     # Hub publishes an invite and relays the reply; it never spawns `claude`
     # and never holds the Claude credential -- that lives in
@@ -284,14 +270,12 @@ class Settings(BaseSettings):
     # gpu2 agent-gpu2, hecate agent-deep when lent, circe gpu0 chat when lent; never gpu3). 3 = one per agent seat;
     # a round past the free seats waits in the GPU pool's queue. 1 = one round at a time (the old behavior).
     HUB_SESSION_ROUNDUP_MAX_CONCURRENT: int = Field(default=3, ge=1, le=8)
-    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt. Goes to 4320 (up to an hour
-    # of tool-loop time + ~6 min warm-up + the 330 s finalize reserve + 30 s grace; 2026-12-01, Juniper) in a
-    # follow-up, AFTER orion-durable-runs and Hub run the 7200 s brief cap: a Hub on older code refuses any brief
-    # above 3600 and every round would fail (consumer-first).
-    HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC: float = Field(default=1800.0)
+    # Orion's round-up turn budget per attempt (s). durable-runs retries a failed attempt. 4320 = up to an hour of
+    # tool-loop time (2026-12-01, Juniper) + ~6 min warm-up + the 330 s finalize reserve + 30 s grace. Max 7200.
+    HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC: float = Field(default=4320.0)
     # A round still waiting or retrying this long after its bucket started is failed by durable-runs
-    # (the run's admission deadline); its threads are held for the next round-up. Goes to 18000 with the above.
-    HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC: float = Field(default=10800.0)
+    # (the run's admission deadline); its threads are held for the next round-up. 18000 (5 h) fits three 72-min attempts.
+    HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC: float = Field(default=18000.0)
     # The most characters one round-up prompt holds (the brief allows 120000). Threads that do not
     # fit stay held for the next hour, oldest first.
     HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS: int = Field(default=100000)
@@ -315,63 +299,6 @@ class Settings(BaseSettings):
     # The Claude usage meter (orion-cocreation-signals). The budget gate reads it.
     CHANNEL_CLAUDE_LIMIT: str = Field(default="orion:substrate:claude_limit")
 
-    HUB_AGENT_CLAUDE_ENABLED: bool = Field(
-        default=True,
-        alias="HUB_AGENT_CLAUDE_ENABLED",
-    )
-    HUB_FCC_ENV_PATH: str = Field(
-        default="~/.fcc/.env",
-        alias="HUB_FCC_ENV_PATH",
-    )
-    HUB_FCC_SERVER_URL: str = Field(
-        default="http://127.0.0.1:8082",
-        alias="HUB_FCC_SERVER_URL",
-    )
-    HUB_FCC_AUTH_TOKEN: str = Field(
-        default="",
-        alias="HUB_FCC_AUTH_TOKEN",
-    )
-    HUB_AGENT_CLAUDE_BIN: str = Field(
-        default="claude",
-        alias="HUB_AGENT_CLAUDE_BIN",
-    )
-    HUB_AGENT_CLAUDE_WORKSPACE: str = Field(
-        default="/mnt/orion-fcc/repo",
-        alias="HUB_AGENT_CLAUDE_WORKSPACE",
-    )
-    HUB_AGENT_CLAUDE_CONFIG_DIR: str = Field(
-        default="~/.claude-fcc",
-        alias="HUB_AGENT_CLAUDE_CONFIG_DIR",
-        description=(
-            "CLAUDE_CONFIG_DIR for the FCC claude subprocess, read directly from "
-            "the environment by orion.fcc.context_budget.orion_fcc_claude_config_dir; "
-            "mirrored here so operators see the effective value."
-        ),
-    )
-    HUB_AGENT_CLAUDE_SETTING_SOURCES: str = Field(
-        default="user,local",
-        alias="HUB_AGENT_CLAUDE_SETTING_SOURCES",
-        description=(
-            "--setting-sources for the FCC claude subprocess, read directly from "
-            "the environment by orion.fcc.claude_spawn.setting_sources_argv; "
-            "mirrored here so operators see the effective value. Default skips "
-            "the repo's own project-level CLAUDE.md/hooks (not needed for a "
-            "headless cognition turn, not a safety regression since the repo "
-            "mount here is read-only)."
-        ),
-    )
-    HUB_AGENT_CLAUDE_TIMEOUT_SEC: float = Field(
-        default=900.0,
-        alias="HUB_AGENT_CLAUDE_TIMEOUT_SEC",
-    )
-    HUB_AGENT_CLAUDE_MAX_CONCURRENT: int = Field(
-        default=1,
-        alias="HUB_AGENT_CLAUDE_MAX_CONCURRENT",
-    )
-    HUB_AGENT_CLAUDE_MCP_ENABLED: bool = Field(
-        default=True,
-        alias="HUB_AGENT_CLAUDE_MCP_ENABLED",
-    )
     HUB_AITOWN_ENABLED: bool = Field(
         default=True,
         alias="HUB_AITOWN_ENABLED",
@@ -394,37 +321,6 @@ class Settings(BaseSettings):
         default="",
         alias="HUB_AITOWN_WORLD_ID",
         description="Optional AI Town world id (status display only; not a secret).",
-    )
-    HUB_AGENT_CLAUDE_STREAM_READ_LIMIT: int = Field(
-        default=8 * 1024 * 1024,
-        alias="HUB_AGENT_CLAUDE_STREAM_READ_LIMIT",
-        description="asyncio StreamReader limit for one claude stream-json line (bytes). Default 8MB.",
-    )
-    HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS: int = Field(
-        default=65536,
-        alias="HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS",
-        description="Passed to claude as CLAUDE_CODE_MAX_CONTEXT_TOKENS for llamacpp parity.",
-    )
-    HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS: int = Field(
-        default=8192,
-        alias="HUB_AGENT_CLAUDE_FILE_READ_MAX_TOKENS",
-        description="Passed to claude as CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS to cap single Read payloads.",
-    )
-    HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS: int = Field(
-        default=16384,
-        alias="HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS",
-        description=(
-            "Passed to claude as CLAUDE_CODE_MAX_OUTPUT_TOKENS. The CLI reserves "
-            "min(this, 20000) + 13000 tokens before auto-compacting."
-        ),
-    )
-    HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE: float = Field(
-        default=90.0,
-        alias="HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE",
-        description=(
-            "Passed to claude as CLAUDE_AUTOCOMPACT_PCT_OVERRIDE. "
-            "CLI compacts at min((window - output cap) * pct, window - output cap - 13000). Set 0 to omit."
-        ),
     )
 
     # --- Self-observability (hub presence) ---
@@ -1459,6 +1355,12 @@ class Settings(BaseSettings):
     HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS: float = Field(
         default=7.0, alias="HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS"
     )
+    # Voice mirror (docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md): a self-inquiry
+    # run on the pinned lived.voice question first shows Orion counts of their own reply habits.
+    # Off parks lived.voice (never picked) and builds no readout.
+    HUB_CURIOSITY_VOICE_MIRROR_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_VOICE_MIRROR_ENABLED"
+    )
     # Naming branch of the self-inquiry line: Orion is shown one personality disposition
     # (GET HUB_CURIOSITY_DURABLE_RUNS_URL/personality/naming/next) and names, rejects or merges
     # it. Uses an existing self-inquiry slot; never displaces an overdue pinned lived question.
@@ -1467,6 +1369,12 @@ class Settings(BaseSettings):
     )
     HUB_CURIOSITY_SELF_NAMING_DAILY_CAP: int = Field(
         default=1, alias="HUB_CURIOSITY_SELF_NAMING_DAILY_CAP"
+    )
+    # Lived gists (docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md):
+    # after a pinned lived answer, Orion writes a short version and checks it. Off stops every gist
+    # writer (own hop, catch-up, retire replacement, backfill script); a retire still hides a gist.
+    HUB_CURIOSITY_SELF_GIST_ENABLED: bool = Field(
+        default=True, alias="HUB_CURIOSITY_SELF_GIST_ENABLED"
     )
     # Where Orion's own repository is mounted INSIDE the FCC sandbox (the
     # harness governor's compose mounts it read-only at /repo). Rendered into
@@ -2386,8 +2294,11 @@ class Settings(BaseSettings):
     # Run one scheduler tick shortly after startup instead of waiting a full
     # interval. Default on: at the 86400s interval the loop's old sleep-first
     # shape required 24 unbroken hours of Hub uptime to fire even once, and it
-    # had never fired in production. Turn off only to deliberately suppress
-    # the startup tick without disabling the scheduler entirely.
+    # had never fired in production. Leave on -- turning this off to cut
+    # restart watts recreates that trap. Parallel Orion+AI Town trains are
+    # gated by active Orion status instead (see
+    # topic_foundry_scheduler_policy.should_trigger_aitown_train); do not
+    # blanket-skip AI Town on the startup tick for the same trap reason.
     SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP: bool = Field(
         default=True, alias="SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP"
     )

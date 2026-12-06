@@ -109,6 +109,35 @@ class CorePageV1(BaseModel):
     evidence_count: int = 0
 
 
+class LivedGistV1(BaseModel):
+    """Orion's own short version of one pinned lived answer, carried on the grounding capsule.
+
+    Written by Orion (the gist hop, orion/curiosity/self_inquiry.py), paired to the current answer
+    by the felt-state reader; code never writes or cuts one. Spec: docs/superpowers/specs/
+    2026-12-02-lived-answers-gist-and-relevance-design.md, section 4."""
+
+    question_id: str
+    gist: str
+    written_at: str | None = None   # date of the answer the gist belongs to
+    # True: not Orion's gist but code's sentence cut of the answer, because no current gist exists
+    # (missing or stale). Rendered with a note saying so. An older reader ignores the field.
+    code_cut: bool = False
+
+
+class LivedFullAnswerV1(BaseModel):
+    """The one full lived answer a Juniper turn touches (relevance pick, cortex-exec)."""
+
+    question_id: str
+    text: str
+    written_at: str | None = None
+    score: float                    # centered cosine of the message and the candidate text
+    threshold: float
+    full_cut: bool = False          # True when an unfitted row was cut at a sentence to fit
+    # Gap to the runner-up (Orion's PR #4348 round 2, Q1). Optional so older writers still validate.
+    margin: float | None = None
+    runner_up: str | None = None
+
+
 class GroundingCapsuleV1(BaseModel):
     """Bounded self-context for the unified turn: identity + relationship + policy + PCR digests."""
 
@@ -129,6 +158,11 @@ class GroundingCapsuleV1(BaseModel):
     # fields (no extra="forbid"), so an old reader drops it and an old producer sends none; the
     # harness prefix renders today's RELATIONSHIP bullets whenever this is empty.
     core_pages: list[CorePageV1] = Field(default_factory=list)
+    # Pinned lived answers (gists on every turn, at most one full answer on a Juniper turn). ADDITIVE
+    # like core_pages: an old reader drops them, an old producer sends none. provenance["lived"]
+    # says what was shown and why.
+    lived_gists: list[LivedGistV1] = Field(default_factory=list)
+    lived_full: LivedFullAnswerV1 | None = None
 
 
 class AutonomySliceV1(BaseModel):

@@ -38,39 +38,61 @@ families:
   # --- Tier 0: never bid, never deferred by the economy. Listed so a bid for them is refused. ---
   hub.chat_reply:
     tier: 0
+    priority: interactive
     note: Juniper's own turn (interactive). Never priced.
   vision.council:
     tier: 0
+    priority: perception
     note: perception (scene interpretation). Pipeline, not a verb; priority `perception` (Patch A0).
   perception:
     tier: 0
+    priority: perception
     note: retinas, vision-edge, frame-router, vision-host, window, scribe, percept-store.
   orion.look:
     tier: 0
+    priority: perception
     note: >-
       Orion opening a live camera frame from a turn (`dig look`, orion/dig/look.py, 2026-11-13). Perception
       chosen inside a chat turn or curiosity run, never bid for on its own: the turn already won its slot.
   orion.watch_choice:
     tier: 0
+    priority: perception
     note: >-
       Orion turning the watch on a person's game off, quiet or on from inside a turn (`dig watch`, orion/dig/watch.py,
       game company patch 2, 2026-11-18). A choice made inside a turn that already won its slot, like orion.look: never
       bids. The act row (verb regulate, Orion's own words as the note) is the record; Hub's Retro gateway reads it.
   orion.look_check:
     tier: 0
+    priority: perception
     note: >-
       Orion filing whether a vision record matched what a look showed (`dig look check`, #3347 part 2a,
       2026-11-15). Done inside the same turn as the look; never bids. A spot-check want that bids on its
       own (tier 2, Juniper's call) comes later, once hand-filed checks show the rate is not pinned.
 
+  turn:
+    tier: 0
+    priority: interactive
+    note: "Juniper's turn family for verbs (one-scale Q4 / design). Never bids."
+  autonomic:
+    tier: 0
+    priority: perception
+    note: "Autonomic verbs (one-scale Q4 default). Never bids; perception priority."
+  orion_day.letter:
+    tier: 0
+    priority: system
+    bids: never
+    note: "Day letter (one-scale Q2 default): system priority; bids never so it stays out of the market. Priority-only until durable_workflows lands in Step 3."
+
   # --- Tier 1: critical upkeep, a reserved share of each lane. ---
   actions.journal:
     tier: 1
+    priority: system
     deferrable_window_s: 3600
     lanes: [fast, agent, agent-gpu2]
     placement: one_of
   dream.cycle:
     tier: 1
+    priority: system
     deferrable_window_s: 21600
     lanes: [fast]
     placement: one_of
@@ -85,6 +107,7 @@ families:
     receptors: [slow]
   durable.journal_compose:
     tier: 1
+    priority: system
     deferrable_window_s: 86400
     lanes: [fast]
     placement: one_of
@@ -95,6 +118,7 @@ families:
     # lane 0 (Juniper 10-30), route `prime` at background priority. 1800 s: a thought deferred half an
     # hour is still about the same changes; longer and the changes it would read have moved on.
     tier: 1
+    priority: system
     deferrable_window_s: 1800
     lanes: [chat]
     placement: one_of
@@ -105,7 +129,8 @@ families:
     # ("yes to all 4", 2026-11-04): critical upkeep, she accepts 1-2 h/day of reserved agent-lane time.
     # Past the window a note is overdue, not dropped (the poller submits a later run inside its 72 h
     # lookback). Bids are shadow (not a binding family in app/run_bids.py). No receptors.
-    tier: 1
+    tier: 2
+    priority: background
     deferrable_window_s: 86400
     lanes: [agent, agent-gpu2]
     placement: one_of
@@ -124,6 +149,7 @@ families:
     # regulate signal to this family, and a slow charge on the body's own cooling is not wanted without
     # evidence; declare one when there is a reason.
     tier: 1
+    priority: system
     deferrable_window_s: 900
     lanes: []
   hub.retro_watch:
@@ -141,6 +167,7 @@ families:
     # market records what it did to each look bid (orion:prime:regulate:hub.retro_watch). A slow is never a stop:
     # Orion's own stop is `dig watch off`.
     tier: 1
+    priority: system
     deferrable_window_s: 60
     lanes: [chat]
     placement: one_of
@@ -161,6 +188,7 @@ families:
     # line is delivered or passed). Before, hunger counted from the family's last act close, which a Juniper-stated
     # line's act now reaches only at its engagement horizon (orion/grammar/line_engagement.py), 5 min after the line.
     tier: 1
+    priority: system
     deferrable_window_s: 300
     lanes: [chat]
     placement: one_of
@@ -176,6 +204,7 @@ families:
     # TIER 2 IS A PROPOSAL, like perception.office: Juniper signs off in PR review. No act-ledger actor.
     # 21600: a sitting is worth thinking about for the rest of that evening, not the next day.
     tier: 2
+    priority: background
     deferrable_window_s: 21600
     lanes: []
   durable.intention:
@@ -196,6 +225,7 @@ families:
     # after a fresh promise still ranks ~0; the 11-13 carry (promise 36.6 h old at bid) would have ranked 0.78,
     # not 0.00. The hold end still counts from the run's own request (run_bids.hold_end), not the promise.
     tier: 1
+    priority: system
     deferrable_window_s: 86400
     hunger_from: want_opened
     lanes: [agent, agent-gpu2, agent-deep]
@@ -210,11 +240,13 @@ families:
     # receptors: a planner that thinks under 2 times a day has nothing for a charge to bind on. Declared
     # in patch 2 (contracts); the instance that bids with it is services/orion-mind/app/replica_loop.py (patch 3).
     tier: 2
+    priority: background
     deferrable_window_s: 90
     lanes: [chat]
     placement: one_of
   durable.curiosity_investigate:
     tier: 2
+    priority: background
     deferrable_window_s: 21600
     lanes: [agent, agent-gpu2, agent-deep]
     placement: one_of
@@ -234,6 +266,7 @@ families:
     # is fed within the half hour. Agent lanes: the run asks for llm.route.agent with agent preferred (one
     # turn can hold it up to HUB_CONSULT_ORION_TIMEOUT_SEC = 3600 s an attempt). No receptors yet.
     tier: 2
+    priority: background
     deferrable_window_s: 1800
     lanes: [agent, agent-gpu2, agent-deep]
     placement: one_of
@@ -249,6 +282,7 @@ families:
     # gates PR flow and is no longer discretionary. The lease also asks for system priority (Hub
     # session_roundup_loop.py): the pool queue orders by priority, then age, and ignores tier.
     tier: 1
+    priority: system
     deferrable_window_s: 3600
     lanes: [agent, agent-gpu2, agent-deep]
     placement: one_of
@@ -265,11 +299,13 @@ families:
     # place it on agent-gpu2 (field-note acts land there too), so both lanes are listed. Bids are shadow (not
     # a binding family in app/run_bids.py). No receptors: a once-a-day act has nothing for a charge to bind on.
     tier: 2
+    priority: background
     deferrable_window_s: 21600
     lanes: [agent, agent-gpu2]
     placement: one_of
   durable.self_inquiry:
     tier: 2
+    priority: background
     deferrable_window_s: 21600
     # agent lanes only, on purpose: a self-inquiry is a long multi-step tool-using turn, which only the
     # agent models run. fast (gpu3; the metacog work class runs there too) serves small single
@@ -278,16 +314,19 @@ families:
     placement: one_of
   durable.self_sense_eval:
     tier: 2
+    priority: background
     deferrable_window_s: 21600
     lanes: [agent, agent-gpu2, agent-deep]
     placement: one_of
   topic_foundry.run:
     tier: 2
+    priority: background
     deferrable_window_s: 86400
     lanes: [fast]
     placement: one_of
   hub.world_pulse_read:
     tier: 2
+    priority: background
     deferrable_window_s: 10800
     # Reading runs its model calls in durable-run turns on the agent lanes. Measured 2026-11-10 over
     # 30 days of gpu_pool_events: 1,117 reads, 335 slot-hours over every turn they ran (agent-gpu2
@@ -314,26 +353,32 @@ families:
     # yesterday's findings crowd the menu. No lanes: the finding's model time is already spent (the want states
     # no_slot_cost) and the thought is Prime's, which bids for its own lane.
     tier: 2
+    priority: background
     deferrable_window_s: 43200
     lanes: []
   thought.painting:
     tier: 2
+    priority: background
     deferrable_window_s: 21600
     lanes: [diffusion]
     placement: one_of
   thought.dream_hop:
     tier: 2
+    priority: background
     deferrable_window_s: 21600
     lanes: [diffusion]
     placement: one_of
   hub.outreach:
     tier: 2
+    priority: background
     deferrable_window_s: 3600
     lanes: [agent, chat, fast]
     placement: fixed
     fixed_cost: {juniper_msgs: 1}
   hub.retro_coplay:
     tier: 2
+    priority: interactive
+    bids: open
     deferrable_window_s: 3600
     # Each planner decision is one metacog_turn call on the GPU pool (live 10-28: 83 metacog
     # leases held by orion-hub-retro in 2 h). The act is charged them from 2026-10-29 (the
@@ -344,6 +389,7 @@ families:
     placement: one_of
   hub.retro_leisure:
     tier: 2
+    priority: background
     deferrable_window_s: 3600
     lanes: []
   dream.compaction:
@@ -358,6 +404,7 @@ families:
     # its prior forever and lower every other Tier 2 family's weight. Out of the pool, it bids at its prior and
     # every other family's decision is unchanged.
     tier: 2
+    priority: background
     deferrable_window_s: 86400
     lanes: []
     weighted: false
@@ -387,6 +434,7 @@ families:
     # services/orion-sql-writer/app/ask_bind.py, ORION_CAMERA_ASK_RULE_FLOOR_ENABLED). The market's decision is unchanged.
     # 86400: asks are opened in a daily batch; the want's own window ends when the ask expires.
     tier: 2
+    priority: background
     deferrable_window_s: 86400
     lanes: []
   perception.office:
@@ -400,6 +448,7 @@ families:
     # TIER 2 IS A PROPOSAL: Juniper signs off in PR review. No act-ledger actor (the want opens no act).
     # 7200: a visit is minutes to an hour; past two hours "what are you up to" is stale.
     tier: 2
+    priority: background
     deferrable_window_s: 7200
     lanes: []
   aitown.session:
@@ -410,6 +459,8 @@ families:
     # day is the controller's, independent of bids. Since 2026-11-05 (ladder retirement PR 3) the bid
     # is placed by embodiment's own timer (app/town_self_start.py) before the caps, not after a dispatch.
     tier: 2
+    priority: interactive
+    bids: open
     deferrable_window_s: 7200
     lanes: [fast]
     placement: fixed
@@ -422,6 +473,7 @@ families:
     # the want's own opened_at (the previous decision). No receptors yet; Prime's slow charge needs one.
     # deferrable_window_s 2400: one 40-min block.
     tier: 2
+    priority: background
     deferrable_window_s: 2400
     lanes: []
 
@@ -431,36 +483,42 @@ families:
   # re-decided here; the window is the smallest any member verb declares. ---
   actions.daily_metacog:
     tier: 1
+    priority: system
     deferrable_window_s: 21600
     # verbs: daily_metacog_v1
     lanes: [fast]
     placement: one_of
   actions.daily_pulse:
     tier: 1
+    priority: system
     deferrable_window_s: 21600
     # verbs: daily_pulse_v1
     lanes: [fast]
     placement: one_of
   compactor.digest:
-    tier: 1
+    tier: 2
+    priority: background
     deferrable_window_s: 86400
     # verbs: chat_history_compactor_digest_v1, github_compactor_digest_v1
     lanes: [agent]
     placement: one_of
   curiosity.compaction:
-    tier: 1
+    tier: 2
+    priority: background
     deferrable_window_s: 86400
     # verbs: curiosity_compactor_digest_v1
     lanes: [agent]
     placement: one_of
   curiosity.supervisor:
     tier: 1
+    priority: system
     deferrable_window_s: 86400
     # verbs: curiosity_hop_reading
     lanes: [chat]
     placement: one_of
   execution_dispatch.maintain:
     tier: 1
+    priority: system
     deferrable_window_s: 21600
     # verbs: skills.runtime.builder_prune.v1, skills.runtime.docker_prune_stopped_containers.v1, skills.runtime.image_prune.v1
     # The name is historical. Since 2026-11-06 (ladder retirement PR 4) dispatch no longer sends these:
@@ -469,41 +527,48 @@ families:
     lanes: []
   memory.consolidation:
     tier: 1
+    priority: system
     deferrable_window_s: 3600
     # verbs: memory_graph_suggest
     lanes: [fast]
     placement: one_of
   metacog.log:
     tier: 1
+    priority: system
     deferrable_window_s: 3600
     # verbs: log_collapse_mirror, log_orion_metacognition
     lanes: [fast]
     placement: one_of
   spark.introspect:
     tier: 1
+    priority: system
     deferrable_window_s: 600
     # verbs: introspect_spark
     lanes: [fast]
     placement: one_of
   concept_induction:
     tier: 2
+    priority: background
     deferrable_window_s: 86400
     # verbs: concept_induction, concept_induction_journal_synthesize
     lanes: [fast, agent]
     placement: one_of
   execution_dispatch.inspect:
     tier: 2
+    priority: background
     deferrable_window_s: 300
     # verbs: skills.perception.look_at_camera.v1
     lanes: []
   execution_dispatch.substrate:
     tier: 2
+    priority: background
     deferrable_window_s: 1800
     # verbs: substrate.inspect, substrate.observe, substrate.summarize
     lanes: [fast]
     placement: one_of
   thought.reverie:
     tier: 2
+    priority: background
     deferrable_window_s: 900
     # verbs: reverie_question (reveries that ask, 2026-11-24; the agent lane, like curiosity)
     lanes: [agent]

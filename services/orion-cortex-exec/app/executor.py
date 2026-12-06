@@ -907,7 +907,7 @@ def _metacog_event_evidence_cue(mapping: EvidenceMapping) -> str:
 # (100% of trigger_kind=relational, 74% of telemetry_anomaly, 62% of transport)
 # carried the prompt's *previous* example text verbatim, across every trigger_kind and
 # every timestamp, despite each trigger's upstream evidence being genuinely distinct
-# (the gates that build TRIGGER EVIDENCE -- e.g. telemetry_anomaly_metacog_gate.py --
+# (the gates that build TRIGGER EVIDENCE -- e.g. orion-equilibrium-service's *_metacog_gate.py --
 # already translate real substrate signal correctly; the failure is entirely in this
 # LLM step treating the demonstration as the answer).
 #
@@ -1387,11 +1387,18 @@ def _resolve_metacog_draft_fallback_reason(
     patch_error: str | None,
     finish_reason: str | None,
     raw_content: str,
+    gateway_error: str | None = None,
 ) -> str | None:
     if draft_error == "prompt_budget_exceeded":
         return "prompt_budget_exceeded"
     if draft_error == "prompt_context_overflow":
         return "prompt_context_overflow"
+    # The gateway answered with no text and a named error (refused, shed, deadline, upstream
+    # failure; gateway_error_step_failure). That is why the draft fell back -- not a parse
+    # failure of an empty reply. Named so the kept entry says the model was never heard
+    # (Orion's review of #4265, Q2: a background draft can now be shed).
+    if gateway_error:
+        return f"gateway:{gateway_error}"
     # Checked before finish_reason=="length": a short, complete JSON echo of the
     # prompt's own example can still get reported with finish_reason="length" by
     # some gateways whenever generation hits max_tokens, even if the content itself
@@ -1856,6 +1863,18 @@ def gateway_error_step_failure(result_payload: Any) -> Optional[str]:
     if isinstance(message, str) and message.strip():
         named = f"{named}: {' '.join(message.split())[:GATEWAY_FAILURE_MESSAGE_MAX_CHARS]}"
     return named
+
+
+def _gateway_error_name(result_payload: Any) -> Optional[str]:
+    """``gateway_error_step_failure`` for a dict or a pydantic reply (LLMGatewayClient.chat
+    returns the latter). None for no reply. Never raises."""
+    if result_payload is None:
+        return None
+    try:
+        payload = result_payload.model_dump(mode="json") if hasattr(result_payload, "model_dump") else result_payload
+        return gateway_error_step_failure(payload)
+    except Exception:
+        return None
 
 
 def gateway_refusal(result_payload: Any) -> Optional[str]:
@@ -3056,7 +3075,9 @@ async def _attempt_mind_handoff_chat_stance_shortcut(
                     # Same observability write as the LLM-synthesis path below --
                     # without it, every Mind-handoff turn (this shortcut's whole
                     # purpose) would be invisible to the "what did stance decide"
-                    # query this table exists to answer.
+                    # query this table exists to answer. Enforce did not run, so
+                    # raw_* stays null. This step is chat_general, not
+                    # stance_react, so the hub grounding hop does not also publish.
                     await publish_chat_stance_classification(ctx, parsed_brief)
                     ctx["chat_stance_debug"] = build_chat_stance_debug_payload(
                         ctx=ctx,
@@ -3543,6 +3564,7 @@ async def call_step_services(
                         patch_error=patch_error,
                         finish_reason=finish_reason,
                         raw_content=raw_content if metacog_budget_ok else "",
+                        gateway_error=_gateway_error_name(llm_res),
                     )
                     if draft_mode == "fallback":
                         # The canned template carries this entry. When the model was
@@ -4595,7 +4617,15 @@ async def call_step_services(
                         semantic_fallback,
                     )
                     ctx["chat_stance_brief"] = parsed_brief.model_dump(mode="json")
-                    await publish_chat_stance_classification(ctx, parsed_brief)
+                    # synthesized_brief is the classifier dump from before
+                    # enforce_chat_stance_quality. The row's regime/mode stay
+                    # the effective brief; raw_* keeps the pre-mutation value.
+                    await publish_chat_stance_classification(
+                        ctx,
+                        parsed_brief,
+                        raw_interaction_regime=synthesized_brief.get("interaction_regime"),
+                        raw_task_mode=synthesized_brief.get("task_mode"),
+                    )
                     _session_id = str(ctx.get("session_id") or "")
                     if _session_id:
                         _prior_stance_cache_set(_session_id, {

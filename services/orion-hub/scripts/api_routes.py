@@ -25,7 +25,6 @@ from pydantic import BaseModel, ConfigDict, Field
 import requests
 
 from orion.hub.chat_route import (
-    CHAT_ROUTE_AGENT_CLAUDE,
     CHAT_ROUTE_CLASSIC_PLANRUNNER,
     CHAT_ROUTE_UNIFIED_TURN_HARNESS,
 )
@@ -59,10 +58,6 @@ from .cortex_request_builder import (
     validate_single_verb_override,
 )
 from .mutation_cognition_context import build_mutation_cognition_context
-from .agent_claude_input import prepare_agent_claude_input
-from .fcc_claude_bridge import build_harness_reasoning_trace, run_turn_from_settings
-from .fcc_env_catalog import catalog_from_settings
-from .fcc_model_mapping import DEFAULT_FCC_MODEL_LABEL
 from .substrate_effect_pipeline import run_substrate_effect_pipeline
 from .repair_pressure_wiring import attach_repair_pressure_contract
 from orion.substrate.appraisal.view_model import build_substrate_effect_view
@@ -185,7 +180,6 @@ from .substrate_observability_routes import router as substrate_observability_ro
 from .substrate_lattice_routes import router as substrate_lattice_router
 from .self_brain_routes import router as self_brain_router
 from .field_channel_glossary_routes import router as field_channel_glossary_router
-from .mood_arc_status_routes import router as mood_arc_status_router
 from .bus_synaptic_graph_routes import router as bus_synaptic_graph_router
 from .attention_organ_routes import router as attention_organ_router
 from .cocreation_signals_routes import router as cocreation_signals_router
@@ -214,7 +208,6 @@ router.include_router(substrate_observability_router)
 router.include_router(substrate_lattice_router)
 router.include_router(self_brain_router)
 router.include_router(field_channel_glossary_router)
-router.include_router(mood_arc_status_router)
 router.include_router(bus_synaptic_graph_router)
 router.include_router(attention_organ_router)
 router.include_router(cocreation_signals_router)
@@ -1219,7 +1212,7 @@ class ContainerBringupRequest(BaseModel):
 
 
 @router.post("/api/debug/container-bringup")
-async def api_debug_container_bringup(req: ContainerBringupRequest) -> Dict[str, Any]:
+async def api_debug_container_bringup(req: ContainerBringupRequest, request: Request) -> Dict[str, Any]:
     """Operator-triggered `docker compose build` + `up -d` for one services/<name> dir.
 
     Dispatches directly to cortex-exec's ``skills.docker.compose_service_bringup.v1`` verb via the
@@ -1230,8 +1223,12 @@ async def api_debug_container_bringup(req: ContainerBringupRequest) -> Dict[str,
     ``GET /api/service-logs/services`` endpoint (``collect_service_inventory`` -- same live discovery
     the skill itself uses server-side), not a hand-maintained list.
     """
+    from .docker_caller_guard import refuse_docker_network_caller
     from .main import cortex_client
 
+    # Changes containers: never for a caller inside a Docker network (Orion's governor reaches this
+    # host as host.docker.internal; spec 2026-12-03 A1).
+    refuse_docker_network_caller(request)
     if cortex_client is None:
         raise HTTPException(status_code=503, detail="Cortex client unavailable")
 
@@ -1796,48 +1793,27 @@ async def api_llm_routes():
     return await fetch_routes()
 
 
-@router.get("/api/fcc-model-labels")
-async def api_fcc_model_labels():
-    from scripts.fcc_env_catalog import catalog_from_settings
-    from scripts.fcc_claude_bridge import _preflight_fcc_server
-
-    payload = catalog_from_settings(
-        env_path=settings.HUB_FCC_ENV_PATH,
-        auth_override=settings.HUB_FCC_AUTH_TOKEN,
-    )
-    fcc_server_ok = False
-    try:
-        _preflight_fcc_server(settings.HUB_FCC_SERVER_URL, timeout_sec=2.0)
-        fcc_server_ok = True
-    except RuntimeError:
-        fcc_server_ok = False
-    payload["fcc_server_ok"] = fcc_server_ok
-    return payload
+# Where the governor's sandbox lands inside this container: docker-compose.yml mounts
+# HUB_ORION_FCC_SANDBOX_HOST at /mnt/orion-fcc read-only, and the clone is its repo/ folder.
+FCC_SANDBOX_WORKSPACE = "/mnt/orion-fcc/repo"
 
 
 @router.get("/api/fcc-sandbox-sync")
 def api_fcc_sandbox_sync():
-    """Orion capability: report whether Orion's FCC sandbox is current with main.
+    """Orion capability: say where the FCC sandbox sync lives now.
 
-    The sandbox (``HUB_AGENT_CLAUDE_WORKSPACE``, /mnt/orion-fcc/repo) is refreshed
-    to origin/main on every Hub WebSocket connect. When that refresh declines --
-    an FCC turn in flight, or dirty work the rescue stash could not capture --
-    Orion keeps reasoning from a stale checkout with no outward sign. This exposes
-    the last attempt's verdict so "the sync isn't happening" is answerable without
-    tailing container logs, which is how it went unnoticed for two days.
-
-    Runtime evidence: ``result`` is written by orion/fcc/sandbox_sync.py on every
-    attempt; ``behind_main`` is read from the sandbox's own git refs.
+    The Hub no longer runs git in the sandbox (issue #4358, spec 2026-12-03 A1): Orion can write
+    its ``.git/config``, so git here would run Orion's config next to the Hub's socket. The
+    harness governor syncs it and writes each verdict to ``/mnt/orion-fcc/.fcc-sandbox-sync.json``;
+    this route reads that file (a plain read, no git). The governor's ``GET /sandbox-sync`` (port
+    7156) shows the same.
     """
-    from orion.fcc.sandbox_sync import last_sync_state
+    from orion.fcc.sandbox_sync import read_sync_state_file
 
-    # `configured_workspace`, and spread last, deliberately: spreading the state over
-    # a leading "workspace" key let its own None override the configured value, so a
-    # freshly booted hub reported workspace=null -- precisely when an operator checks
-    # this route, and precisely when the sandbox is most likely stale.
     return {
-        **last_sync_state(),
-        "configured_workspace": settings.HUB_AGENT_CLAUDE_WORKSPACE,
+        "synced_by": "orion-harness-governor",
+        "state": read_sync_state_file(FCC_SANDBOX_WORKSPACE),
+        "configured_workspace": FCC_SANDBOX_WORKSPACE,
     }
 
 
@@ -2566,7 +2542,7 @@ async def _recent_room_transcript(session_id: Optional[str], limit: int) -> list
 @router.post("/api/chat/turn/cancel")
 async def api_chat_turn_cancel(payload: ChatTurnCancelRequest):
     """Stop/kill whichever turn the caller's WS connection currently has in flight
-    (Orion unified-harness turn or agent-claude turn). No-ops if nothing is active
+    (Orion unified-harness turn). No-ops if nothing is active
     for that connection — this is a general "stop chat" control, not an error path.
 
     Keyed by connection_id (from the WS "connection_ready" frame), not session_id:
@@ -3100,66 +3076,6 @@ def _chat_turn_trace_linkage(
     }
 
 
-async def _run_agent_claude_http(
-    *,
-    prompt: str,
-    fcc_model_label: str,
-    correlation_id: str,
-) -> dict:
-    if not bool(settings.HUB_AGENT_CLAUDE_ENABLED):
-        return {
-            "error": "Agent Claude mode is disabled",
-            "error_code": "agent_claude_disabled",
-            "mode": "agent-claude",
-            "correlation_id": correlation_id,
-        }
-
-    turn = prepare_agent_claude_input(prompt)
-    steps = []
-    async for event in run_turn_from_settings(
-        prompt=turn.prompt,
-        fcc_model_label=fcc_model_label,
-        correlation_id=correlation_id,
-    ):
-        etype = str(event.get("type") or "")
-        if etype == "step":
-            steps.append(event.get("step"))
-        elif etype == "error":
-            return {
-                "error": str(event.get("error") or "agent-claude failed"),
-                "error_code": str(event.get("error_code") or "fcc_claude_nonzero_exit"),
-                "mode": "agent-claude",
-                "correlation_id": correlation_id,
-                "claude_steps": steps,
-                "llm_response": str(event.get("llm_response") or ""),
-                "metadata": event.get("metadata"),
-            }
-        elif etype == "final":
-            harness_trace = build_harness_reasoning_trace(
-                steps=[s for s in steps if isinstance(s, dict)],
-                correlation_id=correlation_id,
-                model_label=fcc_model_label,
-            )
-            return {
-                "mode": "agent-claude",
-                "correlation_id": correlation_id,
-                "llm_response": str(event.get("llm_response") or ""),
-                "text": str(event.get("llm_response") or ""),
-                "claude_steps": steps,
-                "metadata": event.get("metadata"),
-                "fcc_model_label": fcc_model_label,
-                "reasoning_trace": harness_trace,
-                "thinking_source": "agent_claude_harness" if harness_trace else "none",
-            }
-    return {
-        "error": "agent-claude produced no final frame",
-        "error_code": "fcc_claude_nonzero_exit",
-        "mode": "agent-claude",
-        "correlation_id": correlation_id,
-        "claude_steps": steps,
-    }
-
-
 async def _augment_thin_history_from_persisted(
     *,
     session_id: str,
@@ -3275,24 +3191,6 @@ async def handle_chat_request(
         return inactive
 
     corr_id = str(uuid4())
-
-    if str(payload.get("mode") or "").strip().lower() == "agent-claude":
-        catalog = catalog_from_settings(
-            env_path=settings.HUB_FCC_ENV_PATH,
-            auth_override=settings.HUB_FCC_AUTH_TOKEN,
-        )
-        fcc_label = str(
-            payload.get("fcc_model_label")
-            or catalog.get("default_label")
-            or DEFAULT_FCC_MODEL_LABEL
-        )
-        agent_claude_result = await _run_agent_claude_http(
-            prompt=user_prompt,
-            fcc_model_label=fcc_label,
-            correlation_id=corr_id,
-        )
-        agent_claude_result["chat_route"] = CHAT_ROUTE_AGENT_CLAUDE
-        return agent_claude_result
 
     # "agent" joined this branch 2026-09-02, same reasoning and same
     # widened condition as websocket_handler.py's "orion"/"agent" FCC
@@ -3779,7 +3677,13 @@ async def api_chat(
     Main LLM chat endpoint.
     Delegates to Cortex Gateway via Bus RPC.
     """
+    from .docker_caller_guard import refuse_docker_network_caller
     from .main import bus, cortex_client
+
+    # Direct skill dispatch (Skill Runner or a single verb) can change containers (prune, bring-up).
+    # Never for a caller inside a Docker network (spec 2026-12-03 A1). Ordinary chat stays open.
+    if _normalize_bool(payload.get("skill_runner_origin"), default=False) or payload.get("verbs"):
+        refuse_docker_network_caller(request)
     if not bus or not cortex_client:
         raise RuntimeError("OrionBus/Client not initialized.")
 

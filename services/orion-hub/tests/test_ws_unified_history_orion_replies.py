@@ -96,13 +96,9 @@ def unified_ws(monkeypatch):
     monkeypatch.setattr(ws_handler.settings, "ORION_HARNESS_GOVERNOR_ENABLED", True, raising=False)
     monkeypatch.setattr(ws_handler.settings, "HUB_CONTEXT_TURNS", 10, raising=False)
 
-    async def _no_sync(*_a, **_k):
-        return None
-
     async def _passthrough(_ws, awaitable, **_k):
         return await awaitable
 
-    monkeypatch.setattr(ws_handler, "_sync_fcc_sandbox_background", _no_sync)
     monkeypatch.setattr(ws_handler, "run_awaitable_cancel_on_ws_disconnect", _passthrough)
     monkeypatch.setattr(ws_handler.chat_turn_affect, "fire", lambda **_k: None)
 
@@ -313,10 +309,6 @@ def test_legacy_lane_appends_reply_and_stays_bounded(monkeypatch):
     }.items():
         monkeypatch.setattr(hub_main, name, value, raising=False)
 
-    async def _no_sync(*_a, **_k):
-        return None
-
-    monkeypatch.setattr(ws_handler, "_sync_fcc_sandbox_background", _no_sync)
 
     lens: list[int] = []
     real_build = ws_handler.build_continuity_messages

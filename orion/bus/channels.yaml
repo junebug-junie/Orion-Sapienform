@@ -287,25 +287,12 @@ channels:
     stability: "experimental"
     since: "2026-07-18"
 
-  - name: "orion:field_channel:anomaly_score"
-    kind: "event"
-    # Published by orion-field-digester's periodic anomaly-scoring loop
-    # (app/anomaly_scorer.py) -- reconstruction loss from the trained
-    # field_channel_anomaly.v1 encoder (orion/mood_arc/fit_encoder.py) against
-    # the most recent rolling window of live field-channel pressures. Raw
-    # recon_loss + the encoder's own train-time recon_error_p95 are both
-    # carried so orion-equilibrium-service's telemetry_anomaly_metacog_gate
-    # can apply its own configurable threshold multiplier, same pattern as
-    # orion:repair_pressure:appraisal above (producer publishes the
-    # measurement, consumer owns the trigger-sensitivity knob).
-    # orion-sql-writer (2026-10-13) persists EVERY score, flagged or not, to
-    # field_channel_anomaly_score -- the calibration data for the trigger
-    # threshold multiplier.
-    schema_id: "FieldChannelAnomalyScoreV1"
-    producer_services: ["orion-field-digester"]
-    consumer_services: ["orion-equilibrium-service", "orion-substrate-runtime", "orion-sql-writer"]
-    stability: "experimental"
-    since: "2026-07-21"
+  # orion:field_channel:anomaly_score (FieldChannelAnomalyScoreV1, producer
+  # orion-field-digester's mood-arc anomaly scorer; consumers equilibrium,
+  # substrate-runtime, sql-writer) removed 2026-12-02 (#4310): the v4 scorer
+  # flagged 100% of windows every day. Producer, schema and every consumer were
+  # deleted in the same change; the field_channel_anomaly_score table and its
+  # rows stay as a historical baseline.
 
   - name: "orion:exec:request:LLMGatewayService"
     kind: "request"
@@ -2375,7 +2362,7 @@ channels:
     consumer_services: ["orion-sql-writer"]
     stability: "experimental"
     since: "2026-09-05"
-    description: "Durable per-turn log of chat_stance.py's real belief computation (anchors/shift-kind/lineage), previously discarded after every turn. Read by curiosity self-inquiry (orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES, read-only). The self_study Layer 1 scan that copied it into Self Atlas was retired 2026-11 -- part of the self-model rebuild arc."
+    description: "Durable per-turn log of chat_stance.py's real belief computation (anchors/shift-kind/lineage), previously discarded after every turn. Read by curiosity self-inquiry (orion/curiosity/self_inquiry.py SELF_INQUIRY_PG_TABLES, read-only). The self_study Layer 1 scan that copied it into Self Atlas was retired 2026-11 -- part of the self-model rebuild arc. 2026-12-04: classification rows also carry interaction_regime/task_mode. raw_interaction_regime/raw_task_mode/classification_mutated are set only when enforce ran: null raw means enforce did not run, false means enforce ran and regime and mode did not change. Belief rows leave those three unset. A classification row is regime or mode set. A null anchor is not that mark."
 
   - name: "orion:self_concept:history:write"
     kind: "event"
@@ -3788,7 +3775,7 @@ channels:
     schema_id: "HarnessRunStepV1"
     message_kind: "harness.run.step.v1"
     producer_services: ["orion-harness-governor"]
-    consumer_services: ["orion-hub"]
+    consumer_services: ["orion-hub", "orion-docker-door", "orion-sql-writer"]
     stability: "experimental"
     since: "2026-07-05"
 
@@ -4173,3 +4160,37 @@ channels:
     stability: "experimental"
     since: "2026-11-25"
     description: "One scored walkway rhythm expectation: how surprised the rhythm forecast (orion-sql-writer vision_rhythm.py, vision_percept_expectation) was by who did or didn't appear. Scores the RAW stated p clamped to [0.02, 0.98]: surprisal = -ln p(outcome), excess = surprisal - binary entropy of p (0 under calibration), calm_var its calm variance. Unscorable windows and individuals unseen for 7+ days are refused, never published. Published only while scored_at <= 30 min old. substrate-runtime folds it into node:prediction.street_rhythm (world node; shadow: fenced from attention and curiosity until the 7-day calm check passes). Kill switch PREDICTION_STREET_RHYTHM_EVENTS_ENABLED. Carries no names. services/orion-prediction/app/street_rhythm.py"
+
+  # Docker door record mirror (safe-sandbox A2). Host JSONL is the copy of record;
+  # sql-writer mirrors for queries. Pub/sub (not a durable stream): a sql-writer
+  # restart can miss rows; diff host JSONL vs Postgres to see the gap. Audit, not
+  # experience (organs.yaml exempt). Durable stream + :dlq is a follow-up.
+  - name: "orion:record:docker_call"
+    kind: "event"
+    schema_id: "DockerDoorCallV1"
+    message_kind: "docker.door.call.v1"
+    producer_services: ["orion-docker-door"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-04"
+    description: "One Docker API call through the door (allow or refuse), with claimed_turn from X-Orion-Turn. Best-effort Postgres mirror; host JSONL is the copy of record."
+
+  - name: "orion:record:door_fault"
+    kind: "event"
+    schema_id: "DoorFaultV1"
+    message_kind: "docker.door.fault.v1"
+    producer_services: ["orion-docker-door"]
+    consumer_services: ["*"]
+    stability: "experimental"
+    since: "2026-12-04"
+    description: "Door failed to append a record row; published at most once per minute while the counter is above zero."
+
+  - name: "orion:record:host_reach_census"
+    kind: "event"
+    schema_id: "HostReachCensusV1"
+    message_kind: "host.reach.census.v1"
+    producer_services: ["orion-docker-door"]
+    consumer_services: ["orion-sql-writer"]
+    stability: "experimental"
+    since: "2026-12-04"
+    description: "One row from the door's hourly live host_reach census (D3). Host census-YYYY-MM-DD.jsonl is the copy of record; Postgres is the query mirror. A census_failed row means the daemon or an inspect failed — Hub must not read that as calm."

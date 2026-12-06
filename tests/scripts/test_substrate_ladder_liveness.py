@@ -12,6 +12,7 @@ import json
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -152,6 +153,93 @@ def test_camera_rungs_read_scene_change_rows_not_receipts():
         rung = names[f"signal:{node.removeprefix('node:')}"]
         assert (rung.table, rung.ts_column, rung.lane_column, rung.lane_value) == (
             "substrate_node_signal_history", "observed_at", "node_id", node)
+
+
+def test_alarm_rungs_read_the_signal_table_only():
+    """#4234: the three alarms write only substrate_node_signal_history since #4187. One rung each,
+    on that table alone, so the read works as orion_readonly (no grant on the PE table)."""
+    from orion.prediction.alarm_nodes import ALARM_NODE_IDS
+
+    names = {r.name: r for r in ll.RUNGS}
+    for node in sorted(ALARM_NODE_IDS):
+        rung = names[f"signal:{node.removeprefix('node:')}"]
+        assert (rung.table, rung.ts_column, rung.lane_column, rung.lane_value) == (
+            "substrate_node_signal_history", "observed_at", "node_id", node)
+        assert rung.max_age == ll.ALARM_SIGNAL_MAX_AGE == timedelta(minutes=30)
+        sql = ll.freshness_sql(rung)
+        assert "substrate_node_signal_history" in sql and "prediction_error" not in sql
+    alarm_rungs = {n for n, r in names.items() if r.lane_value in ALARM_NODE_IDS}
+    assert len(alarm_rungs) == len(ALARM_NODE_IDS) == 3
+
+
+def test_an_alarm_quiet_past_its_limit_is_red_and_a_worst_seen_gap_is_not():
+    now = datetime(2026, 12, 2, 22, 0, tzinfo=timezone.utc)
+    strain = next(r for r in ll.RUNGS if r.name == "signal:substrate.strain")
+    assert not ll.evaluate_rung(strain, now - timedelta(minutes=16.4), now).red  # worst live gap, 7 d
+    assert ll.evaluate_rung(strain, now - timedelta(minutes=31), now).red
+
+
+def test_alarm_pe_absence_is_red_on_any_row_and_green_on_none():
+    newest = datetime(2026, 12, 2, 21, 55, tzinfo=timezone.utc)
+    clean = ll.evaluate_alarm_pe_absence([])
+    assert not clean.red and clean.rows == 0
+    back = ll.evaluate_alarm_pe_absence([("node:substrate.strain", 3, newest), ("node:substrate.cabinet", 1, None)])
+    assert back.red and back.rows == 4
+    assert back.rows_by_node == (("node:substrate.cabinet", 1), ("node:substrate.strain", 3))
+    assert back.newest == newest and "node:substrate.strain=3" in back.summary()
+
+    rep = ll.LadderReport(alarm_pe_absence=back)
+    assert rep.red and rep.red_keys() == [ll.ALARM_PE_ABSENCE_KEY]
+    assert ll.ALARM_PE_ABSENCE_KEY not in rep.green_keys()
+    assert "prediction-error table again" in rep.alert_message()
+    assert rep.to_dict()["alarm_pe_absence"]["rows"] == 4
+
+    ok = ll.LadderReport(alarm_pe_absence=clean)
+    assert not ok.red and ll.ALARM_PE_ABSENCE_KEY in ok.green_keys()
+    # Not run this tick (DB error): neither red nor green, so a delivered card is not re-armed.
+    unknown = ll.LadderReport()
+    assert not unknown.red and ll.ALARM_PE_ABSENCE_KEY not in unknown.green_keys()
+
+
+def test_alarm_pe_absence_sql_reads_the_pe_table_for_the_three_alarms():
+    from orion.prediction.alarm_nodes import ALARM_NODE_IDS
+
+    assert set(ll.ALARM_PE_ABSENCE_NODE_IDS) == ALARM_NODE_IDS
+    assert "FROM substrate_node_prediction_error_history" in ll.ALARM_PE_ABSENCE_SQL
+    assert ll.ALARM_PE_ABSENCE_SQL.count("%s") == 2 and ll.ALARM_PE_ABSENCE_WINDOW == timedelta(hours=1)
+
+
+class _AbsenceCursor:
+    def __init__(self, rows=None, fail=False):
+        self.rows, self.fail, self.executed = rows or [], fail, []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def execute(self, sql, params=None):
+        self.executed.append((sql, params))
+        if self.fail and "prediction_error" in sql:
+            raise RuntimeError("permission denied for table substrate_node_prediction_error_history")
+
+    def fetchall(self):
+        return self.rows
+
+
+def test_cli_alarm_pe_absence_read_passes_window_and_ids_and_a_failure_is_cannot_check():
+    cli = _load_cli()
+    cur = _AbsenceCursor(rows=[("node:substrate.street", 2, datetime(2026, 12, 2, tzinfo=timezone.utc))])
+    result, errors = cli.read_alarm_pe_absence(SimpleNamespace(cursor=lambda: cur))
+    assert errors == [] and result.red and result.rows == 2
+    sql, params = cur.executed[-1]
+    assert sql == ll.ALARM_PE_ABSENCE_SQL
+    assert params == (3600.0, sorted(ll.ALARM_PE_ABSENCE_NODE_IDS))
+
+    failing = _AbsenceCursor(fail=True)
+    result, errors = cli.read_alarm_pe_absence(SimpleNamespace(cursor=lambda: failing))
+    assert result is None and len(errors) == 1 and errors[0].startswith(ll.ALARM_PE_ABSENCE_KEY)
 
 
 # ----------------------------------------------------------------- freshness

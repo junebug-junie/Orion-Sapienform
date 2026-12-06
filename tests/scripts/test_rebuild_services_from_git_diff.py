@@ -82,7 +82,9 @@ def _run(
     services: tuple[str, ...] = (),
     sandbox_helper: str | None = None,
     chat_drain_helper: str | None = None,
+    readonly_view_helper: str | None = None,
     env_extra: dict[str, str] | None = None,
+    gh_shim: bool = False,
 ):
     fake_root = tmp_path / "repo"
     fake_scripts = fake_root / "scripts"
@@ -105,6 +107,11 @@ def _run(
         helper.chmod(0o755)
     if chat_drain_helper is not None:
         (fake_scripts / "wait_for_chat_turns_idle.py").write_text(chat_drain_helper)
+    if readonly_view_helper is not None:
+        (fake_scripts / "check_orion_readonly_view_live.py").write_text(readonly_view_helper)
+    if gh_shim:
+        for name in ("install_gh_shim.sh", "gh_shim.sh", "github_app_bot.py"):
+            shutil.copy2(ROOT / "scripts" / name, fake_scripts / name)
 
     capture = tmp_path / "safe-build-args.txt"
     safe_build = fake_scripts / "safe_docker_build.sh"
@@ -160,6 +167,9 @@ def _run(
     env["ORION_REBUILD_LOG"] = str(tmp_path / "post_pull_rebuild.log")
     env.pop("ORION_POST_MERGE_REBUILD", None)
     env.pop("ORION_POST_PULL_SANDBOX_SYNC", None)
+    env.pop("ORION_POST_PULL_READONLY_VIEW", None)
+    # The GH_SHIM step installs into ~/.local/bin by default: off unless a test points it at tmp paths.
+    env["ORION_POST_PULL_GH_SHIM"] = "0"
     # Many tests use orion-hub / orion-harness-governor as stand-in stacks: the chat
     # drain (build, wait, up --no-build) is on only where a test asks for it.
     env["ORION_REBUILD_CHAT_DRAIN"] = "1" if chat_drain_helper is not None else "0"
@@ -1091,3 +1101,177 @@ def test_drain_is_logged_as_its_own_step(tmp_path: Path) -> None:
     starts = [i for i, l in enumerate(log) if l.endswith("START orion-hub chat-drain")]
     ends = [i for i, l in enumerate(log) if l.endswith("orion-hub chat-drain") and " END rc=0 " in l]
     assert len(starts) == 1 and len(ends) == 1 and starts[0] < ends[0]
+
+
+# --- Orion's read-only view after a deploy (Orion's review of #4103, round 3, q1) ---
+# The grant file is not a migration; on 2026-12-02 the view stayed blind to a new
+# column after the deploy because re-applying it was a step nobody took.
+
+def _view_helper(stdout: str, rc: int = 0) -> str:
+    return (
+        "import os, sys\n"
+        "open(os.environ['REBUILD_TEST_CAPTURE'], 'a').write('view-helper ' + ' '.join(sys.argv[1:]) + '\\n')\n"
+        + (f"print({stdout!r})\n" if stdout else "")
+        + (f"sys.stderr.write('Traceback\\nModuleNotFoundError: No module named x\\n')\n" if rc else "")
+        + f"raise SystemExit({rc})\n"
+    )
+
+
+def _view_lines(tmp_path: Path) -> list[str]:
+    return [ln.split(" ", 3)[3] for ln in _log_lines(tmp_path) if " READONLY_VIEW " in ln]
+
+
+def test_readonly_view_step_runs_after_a_successful_deploy_run(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-a,build", init_git=True,
+                            readonly_view_helper=_view_helper("applied missing_before=surprise_kind columns=26"))
+    assert completed.returncode == 0, completed.stderr
+    assert calls == ["orion-a up -d --build", "view-helper --deploy"]
+    assert _view_lines(tmp_path) == ["READONLY_VIEW applied missing_before=surprise_kind columns=26"]
+    assert "READONLY_VIEW applied" in completed.stdout
+
+
+def test_readonly_view_step_runs_when_nothing_needed_a_rebuild(tmp_path: Path) -> None:
+    """A migration-only pull rebuilds nothing, and is exactly when the view can fall behind."""
+    completed, calls = _run(tmp_path, plan="", init_git=True, readonly_view_helper=_view_helper("ok columns=26"))
+    assert completed.returncode == 0, completed.stderr
+    assert calls == ["view-helper --deploy"]
+    assert _view_lines(tmp_path) == ["READONLY_VIEW ok columns=26"]
+
+
+def test_readonly_view_step_runs_when_a_stack_failed_and_keeps_the_exit_code(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-a,build", init_git=True, safe_build_rc=1,
+                            readonly_view_helper=_view_helper("ok columns=26"))
+    assert completed.returncode == 1
+    assert "view-helper --deploy" in calls
+    assert _view_lines(tmp_path) == ["READONLY_VIEW ok columns=26"]
+
+
+def test_crashing_readonly_view_helper_never_changes_the_exit_code(tmp_path: Path) -> None:
+    completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True, readonly_view_helper=_view_helper("", rc=2))
+    assert completed.returncode == 0, completed.stderr
+    # Orion's review of #4236, q3: the cause goes into the line, not to /dev/null.
+    assert _view_lines(tmp_path) == [
+        "READONLY_VIEW failed reason=helper_printed_nothing stderr=ModuleNotFoundError: No module named x"]
+
+
+def test_readonly_view_kill_switch_skips_the_helper(tmp_path: Path) -> None:
+    completed, calls = _run(tmp_path, plan="orion-a,build", init_git=True,
+                            readonly_view_helper=_view_helper("ok columns=26"),
+                            env_extra={"ORION_POST_PULL_READONLY_VIEW": "0"})
+    assert completed.returncode == 0, completed.stderr
+    assert "view-helper --deploy" not in calls
+    assert _view_lines(tmp_path) == ["READONLY_VIEW skipped reason=disabled (ORION_POST_PULL_READONLY_VIEW=0)"]
+
+
+def test_readonly_view_step_not_attempted_on_dry_run_or_stale_main(tmp_path: Path) -> None:
+    dry, dry_calls = _run(tmp_path / "dry", plan="orion-a,build", init_git=True, extra_args=["--dry-run"],
+                          readonly_view_helper=_view_helper("ok columns=26"))
+    assert dry.returncode == 0, dry.stderr
+    assert "view-helper --deploy" not in dry_calls
+    _, stale_calls = _run(tmp_path / "stale", plan="orion-a,build", init_git="stale",
+                          readonly_view_helper=_view_helper("ok columns=26"))
+    assert "view-helper --deploy" not in stale_calls
+    assert _view_lines(tmp_path / "stale") == []
+    listed, list_calls = _run(tmp_path / "list", plan="orion-a,build", init_git=True, extra_args=["--list-only"],
+                              readonly_view_helper=_view_helper("ok columns=26"))
+    assert listed.returncode == 0, listed.stderr
+    assert "view-helper --deploy" not in list_calls
+
+
+def test_readonly_view_step_runs_after_the_deferred_migration_pass(tmp_path: Path) -> None:
+    """The view can only take a new column once its migration landed, and a backup can defer that to the end."""
+    completed, calls = _run(
+        tmp_path, plan="orion-hub,build;orion-planner,build", migrations=_MIG, init_git=True,
+        checker=_CHECKER_REPORT, applier=_DEFERRING_APPLIER, safe_build_body=_GATE,
+        readonly_view_helper=_view_helper("applied missing_before=surprise_kind columns=26"),
+    )
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+    assert calls.index("view-helper --deploy") > calls.index(f"APPLY {_MIG}"), calls
+    assert calls[-1] == "view-helper --deploy", calls
+    events = [ln.split(" ", 4)[3] for ln in _log_lines(tmp_path)]
+    assert events.index("READONLY_VIEW") > max(i for i, e in enumerate(events) if e == "DEFERRED-APPLY")
+
+
+def test_readonly_view_helper_reads_the_run_log_and_a_missing_helper_fails(tmp_path: Path) -> None:
+    """Orion's review of #4236 round 2: the helper gets the run's log path (q4: it holds a second apply after a
+    still_wrong), and a missing helper is a failure the stuck-step report can escalate, not a quiet skip (q1)."""
+    helper = ("import os\nprint('ok log=' + os.environ.get('ORION_REBUILD_LOG', 'unset'))\n")
+    completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True, readonly_view_helper=helper)
+    assert completed.returncode == 0, completed.stderr
+    assert _view_lines(tmp_path) == [f"READONLY_VIEW ok log={tmp_path / 'post_pull_rebuild.log'}"]
+    other = tmp_path / "no-helper"
+    other.mkdir()
+    completed, _ = _run(other, plan="orion-a,build", init_git=True)
+    assert completed.returncode == 0, completed.stderr
+    assert _view_lines(other) == ["READONLY_VIEW failed reason=helper_missing"]
+
+
+# --- GH_SHIM: the deploy run syncs the host's gh shim (Orion's review of PR #4366, round 2, Q4) -----------------
+
+
+def _gh_shim_env(tmp_path: Path, *, real: bool = True, old: bytes = b"#!/bin/sh\nold shim\n",
+                 containers: str = "") -> dict[str, str]:
+    binp = tmp_path / "ghbin"; binp.mkdir()
+    # A fake docker: `docker ps` names the containers this "host" runs.
+    fake = tmp_path / "fakebin"; fake.mkdir()
+    (fake / "docker").write_text("#!/bin/sh\ncat <<'EOF'\n" + containers + "EOF\n"); (fake / "docker").chmod(0o755)
+    if real:
+        (binp / "gh.real").write_text("real")
+        (binp / "gh").write_bytes(old)
+    return {"ORION_POST_PULL_GH_SHIM": "1", "ORION_GH_SHIM_BIN": str(binp),
+            "ORION_GITHUB_APP_DIR": str(tmp_path / "ghapp"), "ORION_GH_SHIM_INSTALL_LOG": str(tmp_path / "installs.log"),
+            "PATH": f"{fake}{os.pathsep}{os.environ['PATH']}"}
+
+
+def _gh_shim_lines(tmp_path: Path) -> list[str]:
+    log = tmp_path / "post_pull_rebuild.log"
+    lines = log.read_text().splitlines() if log.exists() else []
+    return [ln.split(" ", 3)[3] for ln in lines if " GH_SHIM " in ln]
+
+
+def test_deploy_run_installs_a_drifted_gh_shim_and_logs_it(tmp_path: Path) -> None:
+    env = _gh_shim_env(tmp_path)
+    completed, _ = _run(tmp_path, plan="", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    shim = (ROOT / "scripts" / "gh_shim.sh").read_bytes()
+    marker = shim.decode().splitlines()[1].split(": ")[1]
+    assert _gh_shim_lines(tmp_path) == [f"GH_SHIM installed marker={marker}"]
+    assert (Path(env["ORION_GH_SHIM_BIN"]) / "gh").read_bytes() == shim
+    install = (tmp_path / "installs.log").read_text()
+    assert " mode=main " in install and f"orion-gh-shim: {marker}" in install
+
+
+def test_deploy_run_leaves_an_in_sync_gh_shim_alone(tmp_path: Path) -> None:
+    env = _gh_shim_env(tmp_path, old=(ROOT / "scripts" / "gh_shim.sh").read_bytes())
+    app = Path(env["ORION_GITHUB_APP_DIR"]); app.mkdir()
+    (app / "github_app_bot.py").write_bytes((ROOT / "scripts" / "github_app_bot.py").read_bytes())
+    completed, _ = _run(tmp_path, plan="", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    assert _gh_shim_lines(tmp_path) == ["GH_SHIM ok"]
+    assert not (tmp_path / "installs.log").exists()
+
+
+def test_deploy_run_skips_a_host_with_no_gh_shim(tmp_path: Path) -> None:
+    env = _gh_shim_env(tmp_path, real=False)
+    completed, _ = _run(tmp_path, plan="orion-a,build", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    assert _gh_shim_lines(tmp_path) == ["GH_SHIM skipped reason=no_shim_on_this_host"]
+    assert not (Path(env["ORION_GH_SHIM_BIN"]) / "gh").exists()
+
+
+def test_no_gh_real_where_hub_runs_is_a_failure_not_a_skip(tmp_path: Path) -> None:
+    # Code review: an expected skip on athena would hide a lost gh.real (Hub and harness-governor need it).
+    env = _gh_shim_env(tmp_path, real=False, containers="orion-athena-hub\norion-athena-sql-db\n")
+    completed, _ = _run(tmp_path, plan="", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    assert _gh_shim_lines(tmp_path) == ["GH_SHIM failed reason=no_gh_real_but_hub_or_governor_runs_here"]
+
+
+def test_a_failed_gh_shim_install_never_fails_the_run(tmp_path: Path) -> None:
+    env = _gh_shim_env(tmp_path)
+    # gh.real is a directory (docker made it): the installer refuses, the run still succeeds.
+    gh_real = Path(env["ORION_GH_SHIM_BIN"]) / "gh.real"; gh_real.unlink(); gh_real.mkdir()
+    completed, _ = _run(tmp_path, plan="", init_git=True, gh_shim=True, env_extra=env)
+    assert completed.returncode == 0, completed.stderr
+    (line,) = _gh_shim_lines(tmp_path)
+    assert line.startswith("GH_SHIM failed reason=install_failed err=refused:"), line

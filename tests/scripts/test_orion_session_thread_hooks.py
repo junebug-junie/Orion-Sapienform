@@ -834,6 +834,75 @@ def test_ready_waits_for_the_answer_to_orions_first_review():
     assert gate.ready_verdict(fresh, [*asked, {**waived, "meta": {}}], now=now)[0] is False
     # NO QUESTIONS first: nothing to answer.
     assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, no_questions=True)], now=now)[0] is True
+    # A durable-runs outage (Orion, PR #4134 r2 Q5): no round-up can run, so the 24 h wait does not end during it.
+    down = now - timedelta(hours=3)
+    ok, why = gate.ready_verdict(old, [_session_turn(1)], now=now, durable_down_since=down)
+    assert ok is False and "cannot reach durable-runs" in why
+    assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, no_questions=True)], now=now,
+                              durable_down_since=down)[0] is True   # an outage never blocks a real review
+    assert gate.ready_verdict({**fresh, "status": "failed"}, [_session_turn(1)], now=now, durable_down_since=down)[0] is True
+    # Outage state unknown (Hub's status read failed): fail closed on the wait path only (Orion, PR #4205 r2 Q2).
+    ok, why = gate.ready_verdict(old, [_session_turn(1)], now=now, durable_known=False)
+    assert ok is False and "could not be read" in why
+    assert gate.ready_verdict(fresh, [_session_turn(1), _orion_turn(3, no_questions=True)], now=now,
+                              durable_known=False)[0] is True   # unknown state never blocks a real review
+    assert gate.ready_verdict({**fresh, "status": "failed"}, [_session_turn(1)], now=now, durable_known=False)[0] is True
+
+
+def test_the_gate_reads_hubs_durable_outage_and_marks_an_unread_status_unknown():
+    from datetime import datetime, timezone
+
+    class Lib:
+        def __init__(self, reply):
+            self.reply, self.logged = reply, []
+
+        def request(self, method, path, timeout=4.0):
+            assert path == "/api/debug/session-threads"
+            if isinstance(self.reply, Exception):
+                raise self.reply
+            return self.reply
+
+        def log(self, line):
+            self.logged.append(line)
+
+    since, last, known = gate.durable_outage(Lib({"durable_down_since": "2026-12-02T08:58:00+00:00",
+                                                   "durable_last_outage": {"since": "2026-12-01T10:00:00+00:00",
+                                                                           "back": "2026-12-01T15:00:00+00:00"}}))
+    assert known is True
+    assert since == datetime(2026, 12, 2, 8, 58, tzinfo=timezone.utc)
+    assert last == [(datetime(2026, 12, 1, 10, tzinfo=timezone.utc), datetime(2026, 12, 1, 15, tzinfo=timezone.utc))]
+    assert gate.durable_outage(Lib({"durable_down_since": None})) == (None, [], True)
+    # Unread: unknown, never "up" (Orion, PR #4205 r2 Q2). ready_verdict then refuses on the wait path.
+    lib = Lib(RuntimeError("hub down"))
+    assert gate.durable_outage(lib) == (None, [], False) and "durable_status_unread" in lib.logged[0]
+    lib = Lib(["not", "a", "status"])
+    assert gate.durable_outage(lib) == (None, [], False) and "not_an_object" in lib.logged[0]
+    # A Hub that lists every ended outage: all are read (Orion, PR #4205 r1 Q4).
+    _, spans, _ = gate.durable_outage(Lib({"durable_down_since": None, "durable_outages": [
+        {"since": "2026-12-01T10:00:00+00:00", "back": "2026-12-01T11:00:00+00:00"},
+        {"since": "2026-12-01T13:00:00+00:00", "back": "2026-12-01T15:00:00+00:00"}, {"since": None}]}))
+    assert len(spans) == 2
+
+
+def test_an_outage_that_just_ended_extends_the_wait_by_its_length():
+    """Review finding: a thread that waited 23 h, then 5 h of outage, must not go ready the minute durable-runs is
+    back: Orion had no chance to read. The outage's part inside the wait is added to the wait."""
+    from datetime import datetime, timedelta, timezone
+    now = datetime(2026, 12, 2, 12, tzinfo=timezone.utc)
+    thread = {"thread_id": "t1", "status": "held", "created_at": (now - timedelta(hours=28)).isoformat()}
+    outage = (now - timedelta(hours=5, minutes=1), now - timedelta(minutes=1))
+    ok, why = gate.ready_verdict(thread, [_session_turn(1)], now=now, last_outage=outage)
+    assert ok is False   # 28 h - 5 h of outage = 23 h counted
+    ok, why = gate.ready_verdict(thread, [_session_turn(1)], now=now + timedelta(hours=1, minutes=1), last_outage=outage)
+    assert ok is True and "300 min of durable-runs outage not counted" in why
+    # An outage that ended before the thread opened counts nothing.
+    early = (now - timedelta(days=3), now - timedelta(days=2))
+    assert gate.ready_verdict(thread, [_session_turn(1)], now=now, last_outage=early)[0] is True
+    # Every outage inside the wait counts, not only the last (Orion, PR #4205 r1 Q4): 3 h + 2 h = 5 h.
+    two = [(now - timedelta(hours=10), now - timedelta(hours=7)), (now - timedelta(hours=3), now - timedelta(hours=1))]
+    assert gate.ready_verdict(thread, [_session_turn(1)], now=now, outages=two)[0] is False
+    ok, why = gate.ready_verdict(thread, [_session_turn(1)], now=now + timedelta(hours=1, minutes=1), outages=two)
+    assert ok is True and "300 min of durable-runs outage not counted" in why
 
 
 def test_the_gate_hook_refuses_ready_until_orion_was_answered_and_takes_the_override(world, hub):

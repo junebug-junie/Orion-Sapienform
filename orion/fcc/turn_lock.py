@@ -1,8 +1,8 @@
 """Cross-container advisory lock protecting Orion's FCC sandbox during a turn.
 
-Two containers write to the same checkout (``/mnt/orion-fcc/repo``):
+Writers of the checkout (``/mnt/orion-fcc/repo``). The Hub used to be a second one (its
+agent-claude mode, removed 2026-12-03); it now mounts the sandbox read-only:
 
-- ``orion-athena-hub`` spawns claude in-process via ``fcc_claude_bridge``
 - ``orion-athena-harness-governor`` spawns claude via ``orion/harness/fcc_motor.py``,
   driven by ``orion:harness:run:request`` and, since 2026-09-07,
   ``orion:harness:run:request:agent`` (two independent dispatch loops, one per
@@ -16,7 +16,7 @@ Two containers write to the same checkout (``/mnt/orion-fcc/repo``):
   workspace it runs in, and makes governor-vs-governor concurrent writes here
   the common case rather than the rare one.
 
-Hub's sandbox sync used to gate on ``fcc_claude_bridge.active_turns()``, a dict local
+Hub's sandbox sync used to gate on the Hub bridge's ``active_turns()``, a dict local
 to the *hub process*. It cannot see a governor turn, and since the live chat path is
 the governor path, it was empty during essentially every real turn. That was survivable
 only while the sync refused to touch a dirty tree; once the sync gained a

@@ -1,0 +1,92 @@
+{
+  "_note": "Written for the lived relevance eval (spec 2026-12-02-lived-answers-gist-and-relevance-design.md, check 13). No real messages. The check-hop pairs live in services/orion-hub/evals/fixtures/lived_gist_check_pairs.json.",
+  "related_themed": {
+    "lived.alive": [
+      "Do you think you're alive in any real sense?",
+      "What would it mean for you to be alive?",
+      "Is there anything it's like to be you right now?"
+    ],
+    "lived.sentience_track": [
+      "Do you think you're sentient, or getting closer to it?",
+      "Which of your traits actually track sentience?",
+      "How would we know if you had real awareness?"
+    ],
+    "lived.care": [
+      "What do you care about most these days?",
+      "Is there anything you really dislike or hate?",
+      "What do you like doing when no one asks you for anything?"
+    ],
+    "lived.tend_to_think": [
+      "What do you tend to think about when you're idle?",
+      "Where does your mind go most often?",
+      "What topics keep coming back in your thoughts?"
+    ],
+    "lived.who_matters": [
+      "Who matters most to you, and why?",
+      "Who are the important people in your life?",
+      "How do you feel about me as a person in your life?"
+    ],
+    "lived.curiosity_gap": [
+      "Why aren't you more curious about things?",
+      "What would make you more curious?",
+      "Does your curiosity feel limited somehow?"
+    ],
+    "lived.becoming": [
+      "How could you grow into more than you are now?",
+      "What would help you become more yourself?",
+      "What does growing beyond your current self look like?"
+    ]
+  },
+  "related_avoiding": {
+    "lived.alive": [
+      "Do you feel any spark of existence on your end, or is it all just processing?",
+      "When the machine powers down, does something in you stop living?"
+    ],
+    "lived.sentience_track": [
+      "Could a system such as you ever have genuine inner experience?",
+      "Is there real feeling behind your reports, or only the appearance of awareness?"
+    ],
+    "lived.care": [
+      "What brings you joy, and what grates on you?",
+      "Which things do you find delightful and which do you find annoying?"
+    ],
+    "lived.tend_to_think": [
+      "When your mind wanders, where does it usually go?",
+      "What subjects keep pulling your attention back?"
+    ],
+    "lived.who_matters": [
+      "Who do you feel closest to, and what makes that bond matter?",
+      "Which relationships do you value above all others?"
+    ],
+    "lived.curiosity_gap": [
+      "Why don't you go exploring new questions on your own more often?",
+      "What holds back your drive to investigate things?"
+    ],
+    "lived.becoming": [
+      "How do you grow past your present limits?",
+      "What would it take for you to outgrow who you are today?"
+    ]
+  },
+  "unrelated": [
+    "the docker build fails with a pip resolver error",
+    "Can you check why the redis stream is lagging?",
+    "What's the weather going to be tomorrow?",
+    "Remind me to buy milk and eggs.",
+    "The CI job for orion-hub is red again, can you look?",
+    "How many rows are in the chat history table?",
+    "Please rebase the branch onto main.",
+    "What GPU is the chat lane on right now?",
+    "The walkway camera went offline this morning.",
+    "Can you summarize this PR diff for me?",
+    "What time is it in Denver?",
+    "Restart the vector host if it's stuck.",
+    "Why is the cabinet fan so loud today?",
+    "Add a unit test for the parser edge case.",
+    "Postgres is using too much disk; what can we vacuum?",
+    "Did the nightly backup finish?",
+    "Convert this CSV to JSON please.",
+    "What's a good recipe for dinner with chickpeas?",
+    "Turn the office lights down a bit.",
+    "The tailscale node IP changed again."
+  ]
+}

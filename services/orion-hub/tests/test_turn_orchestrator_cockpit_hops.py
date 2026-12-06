@@ -818,6 +818,12 @@ async def test_execute_unified_turn_streams_progress_before_thought_returns():
 async def _run_turn_capturing_prime(*, enabled: bool, redis):
     """Run the real execute_unified_turn with a fake Redis behind bus.redis; return
     (harness request, motor_boot hop prompt)."""
+    req, boot = await _run_turn_capturing_boot(enabled=enabled, redis=redis)
+    return req, boot["raw"]["prompt"]
+
+
+async def _run_turn_capturing_boot(*, enabled: bool, redis, thought=None):
+    """The real execute_unified_turn; returns (harness request, motor_boot hop)."""
     _ensure_hub_paths()
     from types import SimpleNamespace
 
@@ -835,7 +841,7 @@ async def _run_turn_capturing_prime(*, enabled: bool, redis):
         collected.extend(frames)
 
     async def react(*_a, **_k):
-        return thought_client.ThoughtReactResult(thought=_live_thought())
+        return thought_client.ThoughtReactResult(thought=thought or _live_thought())
 
     async def harness_run(_self, req, *_a, **_k):
         seen["req"] = req
@@ -860,7 +866,7 @@ async def _run_turn_capturing_prime(*, enabled: bool, redis):
         await execute_unified_turn(bus=bus, correlation_id=corr, session_id="sess-1", user_message="hello",
                                    settings=settings, cockpit_sink=sink)
     boot = [f["hop"] for f in collected if f.get("kind") == "cockpit_hop" and f["hop"].get("stage") == "motor_boot"]
-    return seen["req"], boot[0]["raw"]["prompt"]
+    return seen["req"], boot[0]
 
 
 class _PrimeRedis:
@@ -997,3 +1003,38 @@ async def test_read_prime_tending_is_fail_open():
     with patch("httpx.AsyncClient", _Slow), patch.object(to, "PRIME_TENDING_TIMEOUT_SEC", 0.1):
         tends, why = await to._read_prime_tending(cfg)
     assert tends == [] and why == "fetch_failed:TimeoutError" and time.monotonic() - t0 < 1.0
+
+
+# --- Lived gists: summary["lived"] on the motor_boot hop (spec 2026-12-02, section 7; check 12) ---
+
+
+@pytest.mark.asyncio
+async def test_motor_boot_hop_records_the_capsule_lived_trace():
+    from orion.schemas.thought import GroundingCapsuleV1, LivedGistV1
+
+    lived = {"carrier": "capsule", "hydrated": 7, "gists": ["lived.alive"], "gist_missing": ["lived.care"],
+             "gist_stale": [], "gist_retired": [], "reason": "disabled", "full": None, "full_cut": False}
+    capsule = GroundingCapsuleV1(
+        identity_summary=["I am Orion."],
+        lived_gists=[LivedGistV1(question_id="lived.alive", gist="Alive, narrowly, in loops.", written_at="2026-11-29")],
+        provenance={"identity_source": "configured_yaml", "pcr_ran": False, "lived": lived},
+    )
+    thought = _live_thought().model_copy(update={"grounding_capsule": capsule})
+    _req, boot = await _run_turn_capturing_boot(enabled=False, redis=_PrimeRedis({}), thought=thought)
+    assert boot["summary"]["lived"] == lived
+    assert "- alive (2026-11-29): Alive, narrowly, in loops." in boot["raw"]["prompt"]
+
+
+@pytest.mark.asyncio
+async def test_motor_boot_hop_without_a_capsule_says_carrier_none():
+    _req, boot = await _run_turn_capturing_boot(enabled=False, redis=_PrimeRedis({}))
+    assert boot["summary"]["lived"] == {"carrier": "none"}
+
+
+def test_motor_boot_lived_summary_for_an_old_capsule_without_the_trace():
+    from orion.hub.cockpit_emit import motor_boot_lived_summary
+    from orion.schemas.thought import GroundingCapsuleV1
+
+    thought = _live_thought().model_copy(update={"grounding_capsule": GroundingCapsuleV1(identity_summary=["x"])})
+    assert motor_boot_lived_summary(thought) == {"carrier": "capsule", "reason": "trace_absent"}
+    assert motor_boot_lived_summary(None) == {"carrier": "none"}

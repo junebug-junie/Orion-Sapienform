@@ -69,7 +69,8 @@ async def test_assemble_hydrates_only_the_page_lane_when_enabled(monkeypatch, en
 
     calls: list = []
     monkeypatch.setattr(reader, "hydrate_felt_state_ctx", _hydrator(calls, PAYLOAD))
-    cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=True, CHAT_PCR_ENABLED=False, ORION_CORE_PAGES_ENABLED=enabled)
+    cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=True, CHAT_PCR_ENABLED=False, ORION_CORE_PAGES_ENABLED=enabled,
+                   VOICE_NOTE_RENDER_ENABLED=False)
     ctx = dict(BASE)
     # A provenance map cached earlier in the turn must not hide the page's key.
     gc.context_provenance_for_ctx(ctx)
@@ -85,6 +86,23 @@ async def test_assemble_hydrates_only_the_page_lane_when_enabled(monkeypatch, en
     else:
         assert calls == []
         assert capsule.core_pages == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pages", [True, False])
+async def test_voice_note_lane_rides_the_same_hydrate_call(monkeypatch, pages):
+    """Voice mirror: VOICE_NOTE_RENDER_ENABLED adds the voice-note lane to the one page hydrate."""
+    import app.substrate_felt_state_reader as reader
+
+    calls: list = []
+    monkeypatch.setattr(reader, "hydrate_felt_state_ctx", _hydrator(calls, None))
+    cfg = Settings(ORION_UNIFIED_GROUNDING_ENABLED=True, CHAT_PCR_ENABLED=False, ORION_CORE_PAGES_ENABLED=pages,
+                   VOICE_NOTE_RENDER_ENABLED=True)
+    await assemble_stance_grounding(
+        bus=None, source=None, ctx=dict(BASE), correlation_id="c-1", recall_cfg={}, stance_step_text="{}",
+        exec_settings=cfg)
+    assert len(calls) == 1 and calls[0][-1] == "orion_voice_note"
+    assert ("orion_core_page_origin" in calls[0]) is pages
 
 
 @pytest.mark.asyncio

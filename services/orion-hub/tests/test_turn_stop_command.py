@@ -107,7 +107,7 @@ async def test_cancel_active_turn_reflects_live_mutation_no_manual_sync(monkeypa
 
     # Simulate a turn starting: mutate in place, exactly as the WS loop does.
     active_turn["correlation_id"] = "corr-3"
-    active_turn["kind"] = "agent-claude"
+    active_turn["kind"] = "agent"
 
     result = await wh.cancel_active_turn_for_connection("conn-3", bus=object())
 

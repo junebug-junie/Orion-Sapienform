@@ -235,7 +235,7 @@ The unified-turn introspection experiment for these flags lives at `scripts/run_
 
 `HARNESS_FCC_SKIP_PERMISSIONS=true` (default in compose) makes `orion/fcc/claude_spawn.py::claude_permission_argv()` pass full-auto-approve permissions to `claude -p` — `--dangerously-skip-permissions` on the host, `--permission-mode bypassPermissions` when running as root (this container always does; no `USER` directive), requiring the Dockerfile's `ENV IS_SANDBOX=1`. See that function's docstring for why (Claude Code's own root-sandbox gate, and why the previous `dontAsk` mode was silently deny-by-default rather than auto-approve — confirmed live 2026-08-13). Otherwise Bash/MCP steps stall or get silently denied with no operator in Orion mode.
 
-**This is genuinely full, unprompted Bash/tool access, not a narrowed grant** — know what the container can reach before relying on it. This container mounts `/var/run/docker.sock` (host Docker daemon) and `${HOME}/.ssh:/root/.ssh:ro` (the operator's real SSH key, for `git push`) — both real capabilities, not repo-write-only. The two things standing between a bad turn and real damage are (1) `HARNESS_FCC_WORKSPACE`'s disposable sandbox checkout, whose only path back to this repo is `git push` to a non-main branch gated by GitHub branch protection (`orion/fcc/sandbox_sync.py`), and (2) `--setting-sources user,local`, which drops this repo's own project-level hooks (including `destructive_git_guard`) for FCC turns — deliberately, since the read-only repo mount already covers what that hook protects, but it means no repo-committed hook gates a root FCC Bash call; whatever gates it must live in the operator-managed `harness-claude-config` volume instead (not checked by this repo or its tests).
+**This is genuinely full, unprompted Bash/tool access, not a narrowed grant** — know what the container can reach before relying on it. Since 2026-12-03 (safe-sandbox spec A1, "the wall") this container has **no Docker socket**: `DOCKER_HOST=tcp://orion-athena-docker-door:2375`, so every docker call goes through Orion's Docker door (looks and exec into organs pass; changing containers and any exec into `orion-athena-sql-db` are refused; every call is recorded, and `python -P -m orion.dig record` reads the record from `/mnt/orion-record`, read-only). `~/.fcc` is mounted read-only. No `~/.ssh`: Orion pushes over HTTPS as its own GitHub user. The two things standing between a bad turn and real damage are (1) `HARNESS_FCC_WORKSPACE`'s disposable sandbox checkout, whose only path back to this repo is `git push` to a non-main branch gated by GitHub branch protection (`orion/fcc/sandbox_sync.py`), and (2) `--setting-sources user,local`, which drops this repo's own project-level hooks (including `destructive_git_guard`) for FCC turns — deliberately, since the read-only repo mount already covers what that hook protects, but it means no repo-committed hook gates a root FCC Bash call; whatever gates it must live in the operator-managed `harness-claude-config` volume instead (not checked by this repo or its tests).
 
 ### Orion's repo sub-agent (`orion-repo-agent`, #3650)
 
@@ -326,14 +326,21 @@ Mount host `~/.fcc` (already wired in compose). In `~/.fcc/.env` (or path from `
 
 | Key | Used by |
 |-----|---------|
-| `GITHUB_PAT` | GitHub MCP (`docker run ghcr.io/github/github-mcp-server`) |
-| `FIRECRAWL_API_KEY` | Firecrawl MCP (`npx firecrawl-mcp`) |
+| `FIRECRAWL_API_KEY` | Firecrawl MCP (`npx firecrawl-mcp`); the container env is read too |
+
+No GitHub MCP server since 2026-12-03: it started a container per turn with `docker run`, which the
+Docker door refuses. Orion uses the `gh` CLI with `GH_TOKEN` (from `ORION_GITHUB_TOKEN`), and the
+sandbox push auth reads `ORION_GITHUB_TOKEN` from the env. Nothing here writes `~/.fcc` (read-only).
 
 When `HARNESS_AITOWN_ENABLED=true`, also set `AITOWN_CONVEX_URL`, `AITOWN_ADMIN_KEY`, and `AITOWN_WORLD_ID` (optional: `AITOWN_ORION_AGENT_ID`, `AITOWN_ORION_PLAYER_ID`).
 
-### Docker socket
+### Docker: the door, not the socket
 
-GitHub MCP runs sibling containers via the host Docker daemon. Compose mounts `/var/run/docker.sock:/var/run/docker.sock` (same pattern as orion-hub).
+No `/var/run/docker.sock` here (spec `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`, A1).
+The docker CLI talks to `orion-athena-docker-door:2375` on the `orion-door-net` network, which
+`services/orion-docker-door` creates; deploy the door first (the rebuild planner's `start_before`
+does). `tests/test_governor_docker_wall.py` fails if a socket, a writable `~/.fcc`, the canary or a
+`docker run` MCP server comes back.
 
 ### Enable and restart
 
@@ -572,8 +579,10 @@ no responder would read as "unknown" on every call.
 ## Dig kit: `dig body-economy` (skills.physiology.state.v1 from Bash, 2026-10-29)
 
 Turns import the sandbox's `orion/` before `/app` (`PYTHONPATH`, `orion/fcc/context_budget.py`), so a
-dig change is live for Orion only once the sandbox is at that commit. The post-pull rebuild resets it
-after each deploy (`SANDBOX_SYNC` line in `~/.orion/post_pull_rebuild.log`). Check it:
+dig change is live for Orion only once the sandbox is at that commit. This service resets it
+every `HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC` (`app/sandbox_sync_loop.py`; last verdict on `GET /sandbox-sync`), and
+the post-pull rebuild resets it after each deploy (`SANDBOX_SYNC` line in `~/.orion/post_pull_rebuild.log`).
+The Hub no longer runs git there and mounts it read-only (issue #4358). Check it:
 `git -C /mnt/orion-fcc/repo log -1 --oneline`.
 
 Chat and curiosity turns both run here with Bash and the dig brief line (`orion/dig/brief.py`). Orion reads

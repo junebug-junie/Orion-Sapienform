@@ -86,6 +86,11 @@ UNVERIFIED live: the keys are not in Redis yet.
 
 ## Review findings fixed
 
+- Finding (Orion R1): missing await pin; silent success; dead catchup on ok; mixed reason vocab; no write on trigger error; ok semantics
+  - Fix: await pin; ledger_wrote log; catchup snapshot; reason_kind; trigger_error write; ok_means; scheduler_boot_ts
+  - Evidence: ledger + wiring tests (38 passed)
+
+
 - Finding: `OrionBusAsync.redis` is async (`aioredis`). `asyncio.to_thread` around `set` would create a coroutine off the loop and the key would never be stored.
   - Fix: sync `set` finishes in the call. When `set` returns an awaitable, the helper returns a finisher and the scheduler awaits it on the Hub loop.
   - Evidence: `test_async_set_writes_both_keys_when_awaited`, `test_async_set_raising_does_not_raise`
@@ -108,7 +113,7 @@ scripts/safe_docker_build.sh orion-hub up
 - Severity: low until Hub is redeployed
 - Concern: the running Hub still only has logs. The keys appear after the next AI Town train tick on the new process. A trigger that raises still does not write a key (same as before: only the error log).
 - Mitigation: skip and returned-trigger paths both write; Redis failure cannot kill the loop; keys are documented for redis-cli.
-- Issues opened: none
+- Issues opened: issue #4466, issue #4467, issue #4468
 - Issues closed: issue #4425 when this merges (`Fixes #4425`)
 
 ## PR link

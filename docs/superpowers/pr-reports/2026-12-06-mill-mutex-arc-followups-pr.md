@@ -99,9 +99,9 @@ scripts/safe_docker_build.sh orion-hub up -d --build --force-recreate
 ## Risks / concerns
 
 - Severity: low
-- Concern: a live train longer than 4 h frees the mill for a second train while the first worker may still embed (age bound intentional; rare vs 3.6 h peak)
-- Mitigation: raise `TOPIC_FOUNDRY_MILL_HOLDER_MAX_AGE_SEC` if live spans grow; do not add an unguarded reaper
-- Issues opened: none
+- Concern: a live train longer than 4 h frees the mill for a second train while the first worker may still embed (age bound intentional; embed peak observed 1.73 h, full-span max 3.65 h). Dual-embed after the mutex is UNVERIFIED from full-span overlap (enrichment + pre-mutex history); a worker heartbeat is the real control.
+- Mitigation: raise `TOPIC_FOUNDRY_MILL_HOLDER_MAX_AGE_SEC` if embed spans grow; do not add an unguarded reaper
+- Issues opened / cited: #4349 (orion_readonly grant), #4535 (multi-model drift mill budget)
 - Issues closed by this PR: #4479 #4480 #4483 #4517 #4467 #4468; #4426 closed as superseded (comment)
 
 ## PR link

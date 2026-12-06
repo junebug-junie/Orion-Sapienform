@@ -266,6 +266,61 @@ def test_overlay_path_with_answered_ask_and_expired_open_ignored(monkeypatch) ->
     assert "contrast_not" in shown
 
 
+def test_newest_definition_rejected_blocks_older_agreed_clear(monkeypatch) -> None:
+    """Orion round 3 Q1: rejection must not stay invisible behind agreed filter."""
+    import asyncio
+
+    from scripts.curiosity_investigation import CuriosityInvestigation
+
+    sample, list_sha = "a" * 64, "1" * 64
+    q = _quality(sample)
+    rejected = elr.build_answer_detail(
+        producer="voice_mirror",
+        sample_sha256=sample,
+        habit="contrast_not",
+        list_sha256=list_sha,
+        verdict="definition_rejected",
+        reviewed_indexes=list(range(1, 11)),
+        disagreed=[],
+        reason="wrong habit",
+        ask_id="ask-reject",
+        items_fetched_at=None,
+    )
+
+    class _Conn:
+        async def fetch(self, sql, *args):
+            if "status = 'open'" in sql or "a.status = 'open'" in sql:
+                return []
+            # Newest answered row is the rejection (DISTINCT ON habit).
+            return [
+                {
+                    "ask_id": "ask-reject",
+                    "answer": "definition_rejected",
+                    "answer_detail": rejected,
+                    "list_sha256": list_sha,
+                    "sample_sha256": sample,
+                    "habit": "contrast_not",
+                }
+            ]
+
+    class _Pool:
+        def acquire(self):
+            class _Ctx:
+                async def __aenter__(self_inner):
+                    return _Conn()
+
+                async def __aexit__(self_inner, *a):
+                    return False
+
+            return _Ctx()
+
+    loop = CuriosityInvestigation.__new__(CuriosityInvestigation)
+    loop._pool_provider = lambda: _Pool()
+    monkeypatch.setattr("orion.personality.voice_habits.load_quality", lambda: q)
+    shown = asyncio.run(loop._cleared_habits_with_ask_overlay())
+    assert "contrast_not" not in shown
+
+
 def test_overlay_path_missing_quality_fails_closed(monkeypatch) -> None:
     import asyncio
 

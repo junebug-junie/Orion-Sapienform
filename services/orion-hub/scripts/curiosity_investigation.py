@@ -3998,10 +3998,13 @@ class CuriosityInvestigation:
                     """,
                     EVAL_LABEL_REVIEW_KIND,
                 )
+                # Newest answered row per habit — including definition_rejected — so a
+                # later rejection cannot be hidden behind an older agreed clear.
                 answered_rows = await conn.fetch(
                     """
                     SELECT DISTINCT ON (s.habit)
-                        a.answer_detail, s.list_sha256, s.sample_sha256, s.habit
+                        a.ask_id, a.answer, a.answer_detail,
+                        s.list_sha256, s.sample_sha256, s.habit
                     FROM orion_ask a
                     JOIN eval_label_review_state s ON s.ask_id = a.ask_id
                     WHERE a.source_kind = $1
@@ -4010,7 +4013,7 @@ class CuriosityInvestigation:
                     ORDER BY s.habit, a.answered_at DESC NULLS LAST
                     """,
                     EVAL_LABEL_REVIEW_KIND,
-                    ["agreed", "corrected"],
+                    ["agreed", "corrected", "definition_rejected"],
                 )
         except Exception as exc:  # noqa: BLE001 -- fail open to committed quality only
             logger.warning("voice_ask_overlay_unavailable error=%s", exc)
@@ -4037,10 +4040,23 @@ class CuriosityInvestigation:
                 answered_list=str(overlay.get("list_sha256") or ""),
                 open_sample=str(open_freeze["sample_sha256"]) if open_freeze else None,
                 open_list=str(open_freeze["list_sha256"]) if open_freeze else None,
+                answered_verdict=str(overlay.get("verdict") or ""),
             )
             if current_list is None:
                 continue
+            before = cleared_habit_names(merged if isinstance(merged, dict) else quality)
             merged = apply_spot_overlay(merged, overlay, current_list_sha256=current_list)
+            after = cleared_habit_names(merged)
+            logger.info(
+                "voice_ask_overlay_applied ask_id=%s habit=%s verdict=%s list_sha=%s "
+                "cleared_before=%s cleared_after=%s",
+                row.get("ask_id"),
+                habit,
+                overlay.get("verdict"),
+                (overlay.get("list_sha256") or "")[:16],
+                before,
+                after,
+            )
         return cleared_habit_names(merged)
 
     async def _self_inquire(

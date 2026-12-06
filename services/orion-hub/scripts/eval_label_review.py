@@ -200,13 +200,15 @@ def resolve_overlay_freeze(
     answered_list: str,
     open_sample: str | None,
     open_list: str | None,
+    answered_verdict: str | None = None,
 ) -> Optional[str]:
-    """Return the list sha to pass as current freeze, or None if the overlay must not clear.
+    """Return the list sha to pass as current freeze, or None if the overlay must not apply.
 
-    Fail closed when the committed quality record lacks a sample anchor or the habit is not
-    ``pending``. Open ask (same habit's freeze) must match answered sample+list. With no open
-    ask: answered sample must equal committed sample; freeze is committed ``spot_list_sha256``
-    when set (must equal answered list), else answered list for a first clear of ``pending``.
+    Fail closed when the committed quality record lacks a sample anchor. A newest
+    ``definition_rejected`` ask for the matching sample always applies (so an older
+    ``agreed`` cannot keep rates cleared after she rejected a later round). Otherwise
+    the habit must be ``pending`` (or already-cleared with the same list). Open ask
+    (same habit) must match answered sample+list when present.
     """
     if not answered_list or len(answered_list) != 64:
         return None
@@ -224,6 +226,13 @@ def resolve_overlay_freeze(
         return None
     if answered_sample != committed_sample:
         return None
+    if answered_verdict == "definition_rejected":
+        # Newest rejection wins over any older agreed clear still only on the ask rail.
+        if open_list is not None and (
+            not open_sample or open_sample != answered_sample or open_list != answered_list
+        ):
+            return None
+        return answered_list
     labels = rec.get("labels") if isinstance(rec.get("labels"), Mapping) else {}
     status = (labels or {}).get("spot_check_status")
     committed_list = str((labels or {}).get("spot_list_sha256") or "")

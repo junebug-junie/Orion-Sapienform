@@ -70,10 +70,21 @@ BLACKLIST_DST = Path("/etc/apt/apt.conf.d") / BLACKLIST_NAME
 STATE_DIR = Path("/var/lib/orion-gpu-driver-apt-hold")
 HELD_FILE = STATE_DIR / "held.txt"
 HELD_META_FILE = STATE_DIR / "held_meta.json"
+LAST_CHECK_FILE = STATE_DIR / "last_check.json"
 REBOOT_REQUIRED = Path("/var/run/reboot-required")
 REBOOT_PKGS = Path("/var/run/reboot-required.pkgs")
 NVIDIA_VERSION = Path("/proc/driver/nvidia/version")
 SMI_TIMEOUT_S = 30
+# Canonical install entrypoint when the sbin copy has no sibling blacklist template.
+REPO_INSTALL_PATH = (
+    "/mnt/scripts/Orion-Sapienform/scripts/ops/gpu_driver_apt_hold.py install"
+)
+
+
+def _utc_now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
 def _paths() -> dict[str, Path]:
@@ -81,6 +92,7 @@ def _paths() -> dict[str, Path]:
     root = os.environ.get("ORION_GPU_DRIVER_APT_HOLD_ROOT")
     if root:
         base = Path(root)
+        state = base / "var" / "lib" / "orion-gpu-driver-apt-hold"
         return {
             "blacklist": Path(
                 os.environ.get(
@@ -88,9 +100,10 @@ def _paths() -> dict[str, Path]:
                     str(base / "etc" / "apt" / "apt.conf.d" / BLACKLIST_NAME),
                 )
             ),
-            "state_dir": base / "var" / "lib" / "orion-gpu-driver-apt-hold",
-            "held_file": base / "var" / "lib" / "orion-gpu-driver-apt-hold" / "held.txt",
-            "held_meta": base / "var" / "lib" / "orion-gpu-driver-apt-hold" / "held_meta.json",
+            "state_dir": state,
+            "held_file": state / "held.txt",
+            "held_meta": state / "held_meta.json",
+            "last_check": state / "last_check.json",
             "unit_dir": base / "etc" / "systemd" / "system",
             "sbin": base / "usr" / "local" / "sbin" / "orion-gpu-driver-apt-hold",
             "reboot_required": Path(
@@ -119,6 +132,7 @@ def _paths() -> dict[str, Path]:
         "state_dir": STATE_DIR,
         "held_file": HELD_FILE,
         "held_meta": HELD_META_FILE,
+        "last_check": LAST_CHECK_FILE,
         "unit_dir": Path(UNIT_DIR),
         "sbin": Path(SBIN),
         "reboot_required": Path(
@@ -249,15 +263,25 @@ def write_held_file(path: Path, packages: list[str]) -> None:
     path.write_text("".join(f"{p}\n" for p in packages))
 
 
-def write_held_meta(path: Path, *, packages: list[str], held_at: str | None = None) -> None:
-    """Record when this tool last wrote holds (ISO UTC). Bare held.txt has no age."""
-    from datetime import datetime, timezone
-
+def write_held_meta(
+    path: Path,
+    *,
+    packages: list[str],
+    held_at: str,
+    last_install_at: str,
+) -> None:
+    """Record hold-in-force age (held_at) and last install time (last_install_at)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    when = held_at or datetime.now(timezone.utc).replace(microsecond=0).isoformat()
     path.write_text(
-        json.dumps({"held_at": when, "packages": list(packages), "tool": "gpu_driver_apt_hold"},
-                   sort_keys=True)
+        json.dumps(
+            {
+                "held_at": held_at,
+                "last_install_at": last_install_at,
+                "packages": list(packages),
+                "tool": "gpu_driver_apt_hold",
+            },
+            sort_keys=True,
+        )
         + "\n"
     )
 
@@ -269,6 +293,32 @@ def read_held_meta(path: Path) -> dict:
         return json.loads(path.read_text())
     except (OSError, ValueError, TypeError):
         return {}
+
+
+def write_last_check(path: Path, *, ok: bool, reason: str | None) -> None:
+    """Persist the latest check outcome so silence is inspectable without journald."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        json.dumps(
+            {
+                "checked_at": _utc_now_iso(),
+                "ok": bool(ok),
+                "reason": reason,
+            },
+            sort_keys=True,
+        )
+        + "\n"
+    )
+
+
+def read_last_check(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError, TypeError):
+        return {}
+    return data if isinstance(data, dict) else {}
 
 
 def live_prefix_holds() -> list[str]:
@@ -287,7 +337,10 @@ def held_file_vs_live(held_file: Path) -> dict[str, list[str]]:
 
 
 def nvidia_smi_ok() -> tuple[bool, str | None]:
-    """(ok, driver_version_or_None). ok means nvidia-smi returned 0."""
+    """(ok, driver_version). ok only when exit 0 and stdout has a parseable version.
+
+    Exit 0 with empty/garbage stdout is not ok. Hang/TimeoutExpired → False.
+    """
     if shutil.which("nvidia-smi") is None:
         return False, None
     try:
@@ -303,7 +356,10 @@ def nvidia_smi_ok() -> tuple[bool, str | None]:
         return False, None
     if cp.returncode != 0:
         return False, None
-    return True, parse_smi_driver_version(cp.stdout or "")
+    ver = parse_smi_driver_version(cp.stdout or "")
+    if not ver:
+        return False, None
+    return True, ver
 
 
 def nvrm_userspace_mismatch(nvidia_version_path: Path, smi_version: str | None) -> bool:
@@ -360,8 +416,14 @@ def check_critical_reason(paths: dict[str, Path] | None = None) -> str | None:
 
 
 def cmd_check() -> int:
-    reason = check_critical_reason()
-    if reason is None:
+    paths = _paths()
+    reason = check_critical_reason(paths)
+    ok = reason is None
+    try:
+        write_last_check(paths["last_check"], ok=ok, reason=reason)
+    except OSError as exc:
+        print(f"failed to write last_check.json: {exc}", file=sys.stderr)
+    if ok:
         return 0
     print(reason, flush=True)
     print(reason, file=sys.stderr, flush=True)
@@ -376,6 +438,7 @@ def cmd_status() -> int:
     holds = live_holds if live_holds or not held else held
     drift = held_file_vs_live(paths["held_file"])
     meta = read_held_meta(paths["held_meta"])
+    last_check = read_last_check(paths["last_check"])
     pkgs_snippet = ""
     if paths["reboot_pkgs"].is_file():
         try:
@@ -386,11 +449,15 @@ def cmd_status() -> int:
     row = {
         "holds": holds,
         "held_at": meta.get("held_at"),
+        "last_install_at": meta.get("last_install_at"),
         "held_file_vs_live": drift,
         "blacklist_path_present": paths["blacklist"].is_file(),
         "reboot_required": paths["reboot_required"].exists(),
         "reboot_pkgs_snippet": pkgs_snippet,
         "nvidia_smi_ok": smi_ok,
+        "last_check_at": last_check.get("checked_at"),
+        "last_check_ok": last_check.get("ok"),
+        "last_check_reason": last_check.get("reason"),
     }
     print(json.dumps(row), flush=True)
     return 0
@@ -401,7 +468,13 @@ def install() -> int:
     here = Path(__file__).resolve().parent
     template = template_path()
     if not template.is_file():
-        print(f"missing blacklist template: {template}", file=sys.stderr)
+        print(
+            "blacklist template not found next to this script "
+            f"({template}). The copy under /usr/local/sbin does not stage the "
+            "template. Re-run install from the repo checkout:\n"
+            f"  {REPO_INSTALL_PATH}",
+            file=sys.stderr,
+        )
         return 1
 
     # Validate template covers required patterns before writing.
@@ -455,7 +528,28 @@ def install() -> int:
         apt_mark_hold(to_hold)
     tracked = sorted(previously_held_by_us | set(to_hold))
     write_held_file(paths["held_file"], tracked)
-    write_held_meta(paths["held_meta"], packages=tracked)
+    prior_meta = read_held_meta(paths["held_meta"])
+    prior_held_at = prior_meta.get("held_at")
+    now = _utc_now_iso()
+    # held_at = hold-in-force age: keep prior stamp when holds remain and we already
+    # recorded one. last_install_at always moves on every install.
+    if isinstance(prior_held_at, str) and prior_held_at and tracked:
+        held_at = prior_held_at
+    else:
+        held_at = now
+    write_held_meta(
+        paths["held_meta"],
+        packages=tracked,
+        held_at=held_at,
+        last_install_at=now,
+    )
+    # Optional inspection copy of the blacklist template in the state dir (not used
+    # as the install source — re-install from sbin still needs the repo path).
+    try:
+        staged = paths["state_dir"] / BLACKLIST_NAME
+        staged.write_text(template.read_text())
+    except OSError as exc:
+        print(f"warning: could not stage blacklist copy under state dir: {exc}", file=sys.stderr)
 
     # Only touch systemd when installing to the live host paths (not a test root tree).
     if not os.environ.get("ORION_GPU_DRIVER_APT_HOLD_ROOT"):
@@ -502,7 +596,10 @@ def uninstall() -> int:
     if os.environ.get("DRY_RUN"):
         print(f"rm -f {paths['blacklist']} {paths['sbin']} "
               f"{' '.join(str(paths['unit_dir'] / u) for u in UNITS)}")
-        print(f"rm -f {paths['held_file']} {paths['held_meta']}")
+        print(
+            f"rm -f {paths['held_file']} {paths['held_meta']} {paths['last_check']} "
+            f"{paths['state_dir'] / BLACKLIST_NAME}"
+        )
         print("systemctl daemon-reload")
         return 0
 
@@ -513,7 +610,12 @@ def uninstall() -> int:
             failed = True
             print(f"rm {path}: {exc}", file=sys.stderr)
 
-    for path in (paths["held_file"], paths["held_meta"]):
+    for path in (
+        paths["held_file"],
+        paths["held_meta"],
+        paths["last_check"],
+        paths["state_dir"] / BLACKLIST_NAME,
+    ):
         try:
             if path.is_file():
                 path.unlink()

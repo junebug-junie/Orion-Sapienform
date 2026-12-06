@@ -21,8 +21,10 @@ This job stops that:
   NVRM vs userspace versions mismatch (always — the 2026-12-04 incident did not reliably set
   reboot-required), or when `/var/run/reboot-required` lists NVIDIA/kernel packages. It never
   reboots and never turns on Automatic-Reboot.
-- `held_meta.json` records `held_at` (UTC) when install last wrote holds. `status` prints
-  `held_file_vs_live` so a wiped state dir cannot hide drift.
+- `held_meta.json` records `held_at` (UTC hold-in-force age; preserved across reinstalls
+  while holds remain) and `last_install_at` (always updates on install). Every `check`
+  writes `/var/lib/orion-gpu-driver-apt-hold/last_check.json`; `status` exposes
+  `last_check_at` / `last_check_ok` / `last_check_reason` plus `held_file_vs_live`.
 
 ## Install (circe first)
 
@@ -57,8 +59,16 @@ ssh circe@circe journalctl -u orion-gpu-driver-apt-hold-check --since today --no
 
 Expected after a fresh install with no pending reboot:
 - `status` JSON has `"blacklist_path_present": true`, a non-empty `"holds"` list, `"reboot_required": false`,
-  `"nvidia_smi_ok": true`.
+  `"nvidia_smi_ok": true`, and (after the timer has fired once) a fresh `"last_check_at"` with
+  `"last_check_ok": true`.
 - Timer is active.
+
+Re-install after script/unit changes must use the **repo** path (the sbin copy does not
+stage the blacklist template beside itself):
+
+```bash
+ssh -t circe@circe sudo /mnt/scripts/Orion-Sapienform/scripts/ops/gpu_driver_apt_hold.py install
+```
 
 ## Intentionally upgrade later (planned reboot)
 
@@ -84,12 +94,19 @@ driver/kernel set stays held until you intentionally unhold.
 
 ## Alerting
 
-v1 is **manual**: nothing in Orion tails this journal unit or pages Juniper. Watch by hand:
+v1 is still **manual**: nothing in Orion tails this journal unit or pages Juniper
+(issue #4458). Operator cadence until that lands:
+
+1. Whenever Hub / gpu-pool faults a circe card, run `status` and read `last_check_at`,
+   `last_check_ok`, `last_check_reason`, plus CRITICAL lines in the unit journal.
+2. At least weekly, glance at `held_at` age and `last_check_at` freshness (proof the
+   timer is not silent). Cadence and any max held-kernel age are owned by Juniper via
+   issue #4459 — **none is coded** in this tool.
 
 ```bash
+ssh circe@circe /usr/local/sbin/orion-gpu-driver-apt-hold status
 ssh circe@circe journalctl -u orion-gpu-driver-apt-hold-check -p crit --since today --no-pager
 ```
 
-A bus/pool event or notify path for the cause next to a gpu-pool fault is a follow-up (not this
-patch). No Automatic-Reboot. A human plans the reboot. Kernel/NVIDIA security fixes stay held
-until that planned window — there is no agreed reboot cadence yet (needs Juniper).
+No Automatic-Reboot. A human plans the reboot. Kernel/NVIDIA security fixes stay held
+until that planned window.

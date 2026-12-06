@@ -271,32 +271,92 @@ def fetch_active_model_by_name(name: str) -> Optional[Dict[str, Any]]:
             return cur.fetchone()
 
 
+# zlib.crc32(b"topic_foundry_vector_host_mill") & 0x7FFFFFFF.
+# The mask keeps the key in the positive signed-32 range. Postgres takes a bigint.
+VECTOR_HOST_MILL_ADVISORY_LOCK_KEY = 1315557284
+
+_RUN_INSERT_SQL = """
+INSERT INTO topic_foundry_runs (
+    run_id, model_id, dataset_id, specs, spec_hash, status, stage, stats, artifact_paths,
+    created_at, started_at, completed_at, error
+) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+"""
+
+# A queued run has not started, so its stage may still be empty. A running run holds
+# the shared vector-host mill only while it is embedding (stage missing or "training").
+# Enriching reads segments that are already written; it does not embed.
+_MILL_HOLDER_SQL = """
+SELECT * FROM topic_foundry_runs
+WHERE status = 'queued'
+   OR (
+     status = 'running'
+     AND (
+       stage IS NULL
+       OR btrim(stage) = ''
+       OR lower(stage) = 'training'
+     )
+   )
+ORDER BY created_at ASC
+LIMIT 1
+"""
+
+
+def _run_insert_params(run: RunRecord) -> tuple:
+    return (
+        str(run.run_id),
+        str(run.model_id),
+        str(run.dataset_id),
+        Json(run.specs.model_dump(mode="json")),
+        run.spec_hash,
+        run.status,
+        run.stage,
+        Json(run.stats),
+        Json(run.artifact_paths),
+        run.created_at,
+        run.started_at,
+        run.completed_at,
+        run.error,
+    )
+
+
+def _insert_run(cur, run: RunRecord) -> None:
+    cur.execute(_RUN_INSERT_SQL, _run_insert_params(run))
+
+
 def create_run(run: RunRecord) -> None:
     with pg_conn() as conn:
         with conn.cursor() as cur:
+            _insert_run(cur, run)
+
+
+def fetch_vector_host_mill_holder() -> Optional[Dict[str, Any]]:
+    """Oldest run that still needs the shared vector-host embedder, if any."""
+    with pg_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
+            cur.execute(_MILL_HOLDER_SQL)
+            row = cur.fetchone()
+            return dict(row) if row else None
+
+
+def create_run_if_mill_free(run: RunRecord) -> Optional[Dict[str, Any]]:
+    """Insert ``run`` unless another run already holds the vector-host mill.
+
+    The advisory lock and the holder read share one transaction, so two train
+    requests cannot both observe an empty mill and both insert. Returns the
+    holding row when the mill is busy, otherwise None after the insert.
+    """
+    with pg_conn() as conn:
+        with conn.cursor(cursor_factory=RealDictCursor) as cur:
             cur.execute(
-                """
-                INSERT INTO topic_foundry_runs (
-                    run_id, model_id, dataset_id, specs, spec_hash, status, stage, stats, artifact_paths,
-                    created_at, started_at, completed_at, error
-                ) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
-                """,
-                (
-                    str(run.run_id),
-                    str(run.model_id),
-                    str(run.dataset_id),
-                    Json(run.specs.model_dump(mode="json")),
-                    run.spec_hash,
-                    run.status,
-                    run.stage,
-                    Json(run.stats),
-                    Json(run.artifact_paths),
-                    run.created_at,
-                    run.started_at,
-                    run.completed_at,
-                    run.error,
-                ),
+                "SELECT pg_advisory_xact_lock(%s)",
+                (VECTOR_HOST_MILL_ADVISORY_LOCK_KEY,),
             )
+            cur.execute(_MILL_HOLDER_SQL)
+            holder = cur.fetchone()
+            if holder:
+                return dict(holder)
+            _insert_run(cur, run)
+            return None
 
 
 def update_run(run: RunRecord) -> None:

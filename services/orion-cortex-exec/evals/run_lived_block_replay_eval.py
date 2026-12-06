@@ -635,11 +635,19 @@ async def generate(args) -> dict[str, Any]:
         )
 
     data = await _load_arms(args)
-    if data["meta"]["min_possible_sign_test_p"] >= 0.05:
+    small_n = data["meta"]["min_possible_sign_test_p"] >= 0.05
+    if small_n and not getattr(args, "allow_small_n", False):
         raise SystemExit(
-            f"picked_set={data['meta']['picked_set']} over --days {args.days} cannot reach "
-            f"sign-test p < 0.05 (floor={data['meta']['min_possible_sign_test_p']}). "
-            "Use --days 180 (issue #4341), or --dry-run."
+            f"picked_set={data['meta']['picked_set']} since={data['meta'].get('since')} "
+            f"cannot reach sign-test p < 0.05 (floor={data['meta']['min_possible_sign_test_p']}). "
+            "Post-#4138 window is still short. Pass --allow-small-n for descriptive numbers "
+            "(still NOT_MEASURED), or --dry-run."
+        )
+    if small_n:
+        print(
+            f"[lived-replay] WARN picked_set={data['meta']['picked_set']} "
+            f"sign-test floor={data['meta']['min_possible_sign_test_p']} — descriptive only",
+            file=sys.stderr, flush=True,
         )
     embed = data["embed"]
     mean = data["mean"]
@@ -879,6 +887,7 @@ async def generate(args) -> dict[str, Any]:
         and send_errors == 0
         and len(use_diffs) == data["meta"]["picked_set"]
         and len(drift) == data["meta"]["below_set"]
+        and not small_n  # sign-test pass bar unreachable → never MEASURED
     )
     if transport == "motor":
         path_note = (
@@ -959,6 +968,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="max_tokens for --transport motor completions")
     ap.add_argument("--since", default=LIVED_BLOCK_SINCE_DEFAULT,
                     help="only Juniper turns at/after this timestamptz (default: PR #4138 merge)")
+    ap.add_argument("--allow-small-n", action="store_true",
+                    help="run anyway when picked_set cannot reach sign-test p<0.05 (still NOT_MEASURED)")
     ap.add_argument("--out-dir", default="",
                     help="write progress.jsonl + copy result.json here (and under docs/superpowers/evidence)")
     ap.add_argument("--skip-preflight", action="store_true",

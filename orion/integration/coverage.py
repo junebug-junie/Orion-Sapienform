@@ -14,7 +14,7 @@ from orion.schemas.temporal_self import ARC_CITE_MARK, SEED_CITE_MARK, sql_model
 
 # Headline integration rate excludes code-expanded |arc:| cites (issue #4186, PR #4456). Days before this use the
 # old headline (arc counted in the rate); dig/report footnote this from the roundup day forward.
-INTEGRATION_HEADLINE_MODEL_ONLY_SINCE = date(2026, 12, 7)
+INTEGRATION_HEADLINE_MODEL_ONLY_SINCE = date(2026, 12, 6)
 
 
 def integration_rate_footnote(*, as_of: date) -> str | None:

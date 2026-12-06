@@ -9,9 +9,9 @@
 -- Usage (set deploy_at to hub+durable-runs+sql-writer rebuild time, UTC):
 --   psql "$ORION_LIVE_DSN" -v deploy_at="'2026-12-07 00:00:00+00'" -f scripts/sql/pr4456_output_used_arc_path_morning_after.sql
 --
--- Expect 0 rows until issue #4317 stamps correlation_id on visual_run / dream_* experiences
--- (or until a listed actor whose kinds already stamp correlation_id is added — gated by issue #4490
--- and tests/test_output_used_families.py). Path (b) arc noise never matches USED_NOTE.
+-- After issues #4317 + #4490 deploy: expect ≥1 row with USED_ARC_NOTE stem
+-- ("used: another organ cited this act's experience via arc-spread"). Path (b) arc noise never
+-- matches that stem (or the pre-#4490 USED_NOTE stem).
 
 WITH org AS (
     SELECT * FROM unnest(
@@ -49,6 +49,9 @@ SELECT a.act_id,
    AND position('|arc:' IN COALESCE(eu.citing_ref, '')) > 0
    AND position('|seed:' IN COALESCE(eu.citing_ref, '')) = 0
    AND eu.citing_organ IS DISTINCT FROM o.organ
-   AND split_part(a.outcome_note, ' (', 1) = 'used: another organ cited this act''s experience'
+   AND split_part(a.outcome_note, ' (', 1) IN (
+         'used: another organ cited this act''s experience via arc-spread',
+         'used: another organ cited this act''s experience'
+       )
  ORDER BY a.closed_at
  LIMIT 20;

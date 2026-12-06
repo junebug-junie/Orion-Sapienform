@@ -37,8 +37,9 @@ import contextvars
 import logging
 from datetime import datetime, timezone
 from typing import Any, Optional
-from uuid import NAMESPACE_URL, uuid4, uuid5
+from uuid import uuid4
 
+from orion.dream.correlation import cycle_correlation_id
 from orion.schemas.grammar import ActCostV1, ActOutcomeV1, ActV1, GrammarEventV1, GrammarProvenanceV1
 
 logger = logging.getLogger("orion-dream.act_emit")
@@ -71,11 +72,6 @@ def set_lease_correlation(value: Optional[str]) -> contextvars.Token:
 
 def reset_lease_correlation(token: contextvars.Token) -> None:
     _LEASE_CORRELATION.reset(token)
-
-
-def cycle_correlation_id(cycle_id: str) -> str:
-    """A UUID (bus envelopes need one) derived only from the cycle id."""
-    return str(uuid5(NAMESPACE_URL, f"orion:dream.cycle:{cycle_id}"))
 
 
 def horizon_sec(*, hypotheses_per_cycle: int, control_per_cycle: int, llm_timeout_sec: float) -> float:

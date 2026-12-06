@@ -252,22 +252,32 @@ def _experience_kinds_read_from_act_closes() -> dict[str, bool]:
     return out
 
 
-def test_listed_actor_with_correlation_id_kinds_waits_on_4490_before_new_yaml_entries():
-    """Orion PR #4456 r3 Q1: a chat/metacog actor listed in this file would grade arc cites on path (a) immediately
-    (its kinds already carry correlation_id), before issue #4490 names arc-spread in USED_NOTE. Day-one actors only
-    use kinds whose adapters omit correlation_id (#4317), so arc path (a) stays UNVERIFIED live anyway."""
-    from orion.grammar.output_used import act_output_kinds
-    from orion.integration.organs import load_organs
+def test_arc_spread_provenance_ships_before_trusting_path_a_grades():
+    """issue #4490: USED_ARC_NOTE / experience_arc must exist before path (a) arc grades are trusted.
+    Day-one actors may stamp correlation_id (#4317) once this provenance is present."""
+    from orion.grammar import output_used as ou
 
-    reg = load_organs()
-    kinds = act_output_kinds(reg.raw, reg.organ_of)
-    by_actor: dict[str, list[str]] = {}
-    for actor, kind in zip(kinds.kind_actors, kinds.kinds):
-        by_actor.setdefault(actor, []).append(kind)
-    for actor in fam.load_output_used_actors():
-        arc_ready = [k for k in by_actor.get(actor, []) if _kind_adapter_sets_correlation_id(k)]
-        assert not arc_ready, (f"{actor} output_used join kinds {arc_ready} already stamp correlation_id; "
-                                "wait for issue #4490 before adding this actor to output_used_families.yaml")
+    assert ou.USED_ARC_NOTE != ou.USED_NOTE
+    assert "via arc-spread" in ou.USED_ARC_NOTE
+    assert ou.USE_PATH_EXPERIENCE_ARC == "experience_arc"
+    assert "experience_arc" in ou.DUE_OUTPUT_USED_SQL.text
+
+
+# Kinds whose adapters must pass correlation_id into _event (issue #4508 / #4317).
+# memory_episode has no act-matching id on the row yet — deferred, not in this gate.
+_CORR_STAMP_KINDS = (
+    "visual_run",
+    "dream_cycle",
+    "dream_day",
+    "dream_hypothesis",
+    "retro_look",
+)
+
+
+def test_painting_dream_retro_adapters_stamp_correlation_id():
+    """issue #4508: deleting correlation_id= from these adapters must turn this red."""
+    missing = [k for k in _CORR_STAMP_KINDS if not _kind_adapter_sets_correlation_id(k)]
+    assert not missing, f"adapters omit correlation_id kwarg (issue #4317/#4508): {missing}"
 
 
 def test_every_listed_actor_has_an_experience_that_exists_before_its_act_closes():

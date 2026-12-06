@@ -190,16 +190,20 @@ instruments:
     unlock: >-
       Makes O3's blind-rater test a real discrimination test. The AST/HOT
       reducer above could only be rated against a straw man (its own output
-      vs noise); with substrate attention, reverie, curiosity, and the cortex
-      chat turn all projecting the same four facts -- what won, why, how
-      confident, what next -- the question becomes "which of these is
-      deliberating, drifting, reacting?", with real alternatives. Shipped
-      2026-09-06 as four write-only adapters and one bus channel; nothing
-      routes or gates off it. The curiosity lane's WHY is still not captured
-      (only the WHAT -- which prior was tested, from Orion's own graph
-      stamps); asking Orion to record it is a kickoff-prompt change and a
-      separate proposal.
-    last_reviewed: 2026-09-06
+      vs noise); with multiple attending processes projecting the same four
+      facts -- what won, why, how confident, what next -- the question becomes
+      "which of these is deliberating, drifting, reacting?", with real
+      alternatives. Shipped 2026-09-06 as write-only adapters on one bus
+      channel; nothing routes or gates off it. Re-read 2026-12-06: live
+      adapters still present for substrate (`attention_self_model`), cortex
+      (`attention_frame` via cortex-exec), and curiosity (via durable-runs /
+      hub). The original `orion/reverie/attention_schema.py` adapter was
+      deleted in the reverie_question migration; `process=reverie` is no
+      longer a current producer (history rows may remain). A fifth lane,
+      `durable_run`, was added with durable cognition runs. The curiosity
+      lane's WHY is still not captured (only the WHAT -- which prior was
+      tested); asking Orion to record it remains a separate proposal.
+    last_reviewed: 2026-12-06
     claims:
       - id: producers_live
         question: "How many distinct processes have emitted a row in the retained window? (Acceptance Check 1: all four, or it is a failure -- a lane that emits zero rows is reported, not omitted.)"
@@ -274,8 +278,13 @@ instruments:
       memory dies with the process and leaves nothing to resume. This
       instrument reads the runner's state rows: which runs resumed, from
       which node, how many were abandoned. It says nothing about what Orion
-      thought -- only whether the thinking survived.
-    last_reviewed: 2026-09-06
+      thought -- only whether the thinking survived. Re-read 2026-12-06:
+      `orion/schemas/durable_run.py` and `orion:durable:run:state` still
+      exist; durable-runs still emits `process=durable_run` onto the
+      attention schema surface. SQL claims (`runs_resumed` /
+      `runs_abandoned`) stay database-backed and are skipped in the static
+      CI lane -- refresh their `recorded` values on the next live read.
+    last_reviewed: 2026-12-06
     claims:
       - id: runs_resumed
         question: "How many durable runs have resumed after a restart (a state row with resumed_from_node set) in the retained window?"

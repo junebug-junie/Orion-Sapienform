@@ -8,7 +8,6 @@ COPY services/orion-body-runtime/app /app/app
 ENV PYTHONUNBUFFERED=1
 ENV PYTHONPATH=/app
 
-# Idle by default. Do not listen without a decided host_reach + devices mount.
-# Compose also overrides to idle; keep Dockerfile aligned so a bare image run
-# cannot become a silent serial listener.
+# Idle CMD on purpose for bare `docker run` (no devices). Compose on Hermes
+# overrides to `app.cli listen` after decided host_reach (#4485) + devices:.
 CMD ["python", "-c", "import time; print('orion-body-runtime idle: no serial without host_reach'); time.sleep(86400)"]

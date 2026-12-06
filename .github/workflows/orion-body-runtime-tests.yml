@@ -58,6 +58,5 @@ jobs:
           test -f docs/hardware/orion-body-wiring.md
           ! grep -E 'listen --seconds' services/orion-body-runtime/Dockerfile
           grep -F 'orion-body-runtime idle' services/orion-body-runtime/Dockerfile
-          grep -F 'devices:/dev/ttyUSB0' config/integration/host_reach.yaml
-          grep -A2 'orion-body-runtime/docker-compose.yml:orion-body-runtime' config/integration/host_reach.yaml \
-            | grep -F "status: decided"
+          pip install -q PyYAML
+          python3 -c "import yaml; from pathlib import Path; e=yaml.safe_load(Path('config/integration/host_reach.yaml').read_text())['services']['services/orion-body-runtime/docker-compose.yml:orion-body-runtime']['devices:/dev/ttyUSB0']; assert e['status']=='decided' and e['ref']=='#4485', e; print('host_reach body-runtime decided ok')"

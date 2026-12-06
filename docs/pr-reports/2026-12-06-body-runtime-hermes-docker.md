@@ -79,9 +79,12 @@ deploy only after merge, from clean primary main on Hermes.
 
 ## Review findings fixed
 
-- Finding: none yet (draft PR; Orion round-up pending)
-  - Fix: n/a
-  - Evidence: n/a
+- Finding: Dockerfile comment still claimed compose stayed idle
+  - Fix: comment now says compose overrides to listen; CMD remains idle
+  - Evidence: `services/orion-body-runtime/Dockerfile`
+- Finding: host_reach entry sort / brittle CI grep / undocumented 3600 restart
+  - Fix: entry before mesh-guardian; CI asserts via YAML parse; compose notes hourly exit+restart
+  - Evidence: host_reach.yaml, workflow, docker-compose.yml (review agent APPROVE nits)
 
 ## Restart required
 

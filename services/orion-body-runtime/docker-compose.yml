@@ -26,6 +26,7 @@ services:
     devices:
       - ${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}:${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}
     # Real listen. Bare Dockerfile stays idle so `docker run` without devices is not a lie.
+    # --seconds 3600: process exits hourly; restart: unless-stopped brings it back (intentional).
     command:
       [
         "python",

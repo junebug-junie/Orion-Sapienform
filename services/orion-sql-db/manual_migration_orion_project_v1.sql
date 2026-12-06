@@ -14,12 +14,8 @@ CREATE TABLE IF NOT EXISTS orion_project (
     opened_at       timestamptz NOT NULL,
     closed_at       timestamptz,
     last_step_corr  text NOT NULL DEFAULT '',
-<<<<<<< HEAD
     opened_corr     text NOT NULL DEFAULT '',
     CONSTRAINT orion_project_status_ck CHECK (status IN ('active', 'paused', 'closed'))
-=======
-    opened_corr     text NOT NULL DEFAULT ''
->>>>>>> 939860f445 (fix(dig): Orion round-2 — closed folders don't cap, opened_corr, retries)
 );
 CREATE INDEX IF NOT EXISTS idx_orion_project_status ON orion_project (status);
 CREATE INDEX IF NOT EXISTS idx_orion_project_opened ON orion_project (opened_at);

@@ -287,25 +287,70 @@ fi
 # shell process so the wrapper's exit code is exactly docker compose's.
 #
 # Shell environment wins over --env-file for ${VAR} interpolation in the
-# compose YAML. A Hub session often exports POSTGRES_URI=127.0.0.1:55432; that
-# poisons app-net services whose .env says orion-athena-sql-db:5432 (live
-# 2026-12-06: durable-runs crash-looped on localhost after a clean rebuild).
-# Drop every key named in the service .env from this process so --env-file
-# supplies the values. Override (rare, conscious): ORION_ALLOW_SHELL_COMPOSE_ENV=1.
-if [ "${ORION_ALLOW_SHELL_COMPOSE_ENV:-}" != "1" ] && [ -f "services/$SERVICE/.env" ]; then
+# compose YAML. A Hub session that sourced services/orion-hub/.env (localhost
+# POSTGRES_URI on 127.0.0.1:55432) into the deploy shell poisoned app-net
+# rebuilds whose .env says orion-athena-sql-db:5432 (live 2026-12-06:
+# durable-runs crash-looped). Drop keys named in root .env and the service
+# .env from this process so --env-file supplies the values. Named-but-empty
+# keys are unset too: the empty file value wins (same as a clean shell).
+# Never drop PATH/HOME/compose/docker process keys even if a .env names them.
+# Migration gate uses ORION_PG_* defaults (localhost:55432), not POSTGRES_URI,
+# so host DB checks stay reachable. Override: ORION_ALLOW_SHELL_COMPOSE_ENV=1.
+_orion_shell_compose_denylist() {
+    case "$1" in
+        PATH|HOME|USER|LOGNAME|SHELL|PWD|OLDPWD|TMPDIR|TERM|LANG|LC_ALL| \
+        COMPOSE_PROJECT_NAME|COMPOSE_FILE|COMPOSE_PROFILES|DOCKER_HOST| \
+        DOCKER_CONTEXT|DOCKER_CERT_PATH|DOCKER_TLS_VERIFY) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+_orion_collect_env_keys() {
+    # stdin: env file. stdout: KEY per line (including KEY= empty values).
     while IFS= read -r _orion_env_line || [ -n "$_orion_env_line" ]; do
         case "$_orion_env_line" in
-            ''|\#*|export\ \#*) continue ;;
+            ''|\#*) continue ;;
         esac
-        # Strip optional "export " and take KEY from KEY=...
-        _orion_env_line="${_orion_env_line#export }"
+        # optional leading whitespace / export
+        _orion_env_line=$(printf '%s' "$_orion_env_line" | sed 's/^[[:space:]]*//;s/^export[[:space:]]\{1,\}//')
+        case "$_orion_env_line" in
+            ''|\#*) continue ;;
+        esac
         _orion_env_key="${_orion_env_line%%=*}"
         case "$_orion_env_key" in
             ''|*[!A-Za-z0-9_]*) continue ;;
         esac
-        unset "$_orion_env_key" 2>/dev/null || true
-    done < "services/$SERVICE/.env"
-    unset _orion_env_line _orion_env_key
+        if _orion_shell_compose_denylist "$_orion_env_key"; then
+            continue
+        fi
+        printf '%s\n' "$_orion_env_key"
+    done
+}
+
+if [ "${ORION_ALLOW_SHELL_COMPOSE_ENV:-}" = "1" ]; then
+    echo "safe_docker_build.sh: ORION_ALLOW_SHELL_COMPOSE_ENV=1 -- keeping shell env for compose interpolation ($SERVICE)." >&2
+else
+    _orion_dropped=""
+    for _orion_env_file in .env "services/$SERVICE/.env"; do
+        [ -f "$_orion_env_file" ] || continue
+        while IFS= read -r _orion_env_key || [ -n "$_orion_env_key" ]; do
+            [ -n "$_orion_env_key" ] || continue
+            # Set (even empty) in this shell? ${VAR+x} is x when set.
+            eval "[ \"\${$_orion_env_key+x}\" = x ]" || continue
+            case " $_orion_dropped " in
+                *" $_orion_env_key "*) continue ;;
+            esac
+            unset "$_orion_env_key" 2>/dev/null || true
+            _orion_dropped="${_orion_dropped} ${_orion_env_key}"
+        done <<EOF
+$(_orion_collect_env_keys < "$_orion_env_file")
+EOF
+    done
+    if [ -n "$_orion_dropped" ]; then
+        _orion_dropped_n=$(printf '%s' "$_orion_dropped" | wc -w | tr -d ' ')
+        echo "safe_docker_build.sh: dropped ${_orion_dropped_n} shell key(s) so --env-file wins for $SERVICE:${_orion_dropped}" >&2
+    fi
+    unset _orion_dropped _orion_dropped_n _orion_env_file _orion_env_key _orion_env_line
 fi
 
 exec docker compose \

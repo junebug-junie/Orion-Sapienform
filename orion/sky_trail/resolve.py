@@ -170,9 +170,8 @@ def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
     u = rows[0]
     at = _epoch(u.get("at"))
     event_id, organ, raw_citing = str(u["event_id"]), str(u["citing_organ"]), str(u.get("citing_ref") or "")
-    # A cite code wrote (citing_ref "<run ref>|seed:<seed ref>", reverie #4090) is not the organ's own cite: the run
-    # ref is the work, the seed ref is what code matched, and the dossier says who wrote it.
-    citing, seed_ref = split_citing_ref(raw_citing)
+    # A cite code wrote (|seed: reverie #4090, |arc: stance #4097) is not the organ's own model cite (#4241).
+    citing, mark, via_ref = split_citing_ref(raw_citing)
     trail = [SkyHopV1(ref=f"experience:{event_id}", relation="cited experience", label=event_id,
                       source="experience_use.event_id")]
     gaps: list[str] = []
@@ -189,13 +188,23 @@ def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
              SkyFactV1(name="cited at", value=clock(at), source=f"{src}.cited_at"),
              SkyFactV1(name="citing ref", value=raw_citing, source=f"{src}.citing_ref"),
              SkyFactV1(name="shown id", value=u.get("shown_id"), source=f"{src}.shown_id")]
-    if seed_ref is not None:
-        facts.append(SkyFactV1(name="cite written by", value=f"code, via seed {seed_ref} (not {organ}'s model)",
+    if mark == "seed":
+        facts.append(SkyFactV1(name="cite written by", value=f"code, via seed {via_ref} (not {organ}'s model)",
                                source=f"{src}.citing_ref"))
         return _dossier(ref, ctx, title=f"Code linked an experience to {organ}'s work (via seed)", at=at,
                         plain=f"Code, not {organ}'s model, linked the experience {event_id} to {citing} at {clock(at)}: "
-                              f"that work grew from {seed_ref}, and this experience is about {seed_ref} (exact id "
+                              f"that work grew from {via_ref}, and this experience is about {via_ref} (exact id "
                               f"match). {organ.capitalize()} did not cite it itself.",
+                        status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
+                        trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
+                                                  fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)
+    if mark == "arc":
+        facts.append(SkyFactV1(name="cite written by", value=f"code, via arc {via_ref} (not {organ}'s model)",
+                               source=f"{src}.citing_ref"))
+        return _dossier(ref, ctx, title=f"Code linked an experience to {organ}'s work (via arc)", at=at,
+                        plain=f"Code, not {organ}'s model, linked the experience {event_id} to {citing} at {clock(at)}: "
+                              f"the stance named arc {via_ref}, and this experience sits behind that arc. "
+                              f"{organ.capitalize()} did not cite this experience one by one.",
                         status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
                         trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
                                                   fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)

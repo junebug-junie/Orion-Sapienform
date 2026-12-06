@@ -10,8 +10,8 @@ report". For every organ in ``config/integration/organs.yaml``, over the last ``
 * valid cites it made (``experience_use`` by ``citing_organ``);
 * valid cites it received from OTHER organs (distinct experiences, within 24 h of each);
 * closed: yes when another organ used at least one of its experiences.
-* via arc (integration patch 7d): the uses that came through an arc cite (the stance of any turn), as uses, decisions
-  and arcs, so one cited arc reads as one decision and not as up to 12 cites.
+* via arc / via seed (integration patch 7d / #4090): code-expanded cites, shown apart from the headline rate (#4186),
+  with uses, decisions/runs, arcs, and distinct experiences (#4242).
 
 Then the experience use rate and the closed organs, by the same SQL as orion-durable-runs
 ``GET /temporal-self/integration`` (``orion/integration/coverage.py``) and the same arithmetic
@@ -54,18 +54,17 @@ from orion.temporal_self.now import OrganRegistry, stance_reader_organ, use_rate
 def build_report(*, kind_counts: Mapping[str, int], uses: list[tuple[str, str, str]], cites_made: Mapping[str, int],
                  reads: Mapping[str, tuple[int, ...]], lo: datetime, hi: datetime, registry: OrganRegistry,
                  missing_tables: list[str],
-                 via_arc: Optional[Mapping[str, tuple[int, int, int]]] = None,
+                 via_arc: Optional[Mapping[str, tuple[int, ...]]] = None,
                  arc_reads: Optional[Mapping[str, tuple[int, ...]]] = None,
                  stance: Optional[list[tuple[Optional[str], bool, bool, int]]] = None,
-                 via_seed: Optional[Mapping[str, tuple[int, int]]] = None) -> dict[str, Any]:
+                 via_seed: Optional[Mapping[str, tuple[int, ...]]] = None) -> dict[str, Any]:
     """Pure: the report from the reads. ``reads``: organ -> (now reads, closed reads with no cite, reads never
-    closed, reads that showed nothing (#4191)); a missing count reads as 0. ``via_arc``: citing organ -> (uses, decisions, arcs) through arc cites.
-    ``arc_reads``: organ -> (arc reads, arc reads with no use, arc reads that hit the 12-use cap): stance arc reads,
-    never counted as now reads. ``via_seed``: citing organ -> (uses, runs) code wrote via a seed ref (#4090), never in
-    the rate or the cites column. ``stance``: rows (turn workflow label or None, cited an arc, arc read stored, count) for
-    stance decisions whose day cue showed arcs, or None when thought_decision could not be read (old shape: (stance
-    decisions whose day cue showed arcs, of those the ones citing an
-    arc), or None when thought_decision could not be read: next to the arc reads, broken vs quiet."""
+    closed, reads that showed nothing (#4191)); a missing count reads as 0. ``via_arc``: citing organ ->
+    (uses, decisions, arcs, experiences) through arc cites. ``arc_reads``: organ -> (arc reads, arc reads with no
+    use, arc reads that hit the 12-use cap): stance arc reads, never counted as now reads. ``via_seed``: citing
+    organ -> (uses, runs, experiences) code wrote via a seed ref (#4090), never in the rate or the cites column.
+    ``stance``: rows (turn workflow label or None, cited an arc, arc read stored, count) for stance decisions whose
+    day cue showed arcs, or None when thought_decision could not be read."""
     rate = use_rate(kind_counts, uses, window_start=lo, window_end=hi, registry=registry, cites_made=cites_made)
     organs = []
     for o in rate.organs:
@@ -116,12 +115,12 @@ def _stance_cue(rows: list[tuple[Optional[str], bool, bool, int]], registry: Org
             "missing_organs": sorted(k for k, v in per.items() if v["citing"] > 0 and v["citing_stored"] == 0)}
 
 
-def _via_arc_row(organ: str, via_arc: Optional[Mapping[str, tuple[int, int, int]]],
+def _via_arc_row(organ: str, via_arc: Optional[Mapping[str, tuple[int, ...]]],
                  arc_reads: Optional[Mapping[str, tuple[int, ...]]]) -> dict[str, Any]:
-    u, d, a = (tuple((via_arc or {}).get(organ, ())) + (0, 0, 0))[:3]
+    u, d, a, e = (tuple((via_arc or {}).get(organ, ())) + (0, 0, 0, 0))[:4]
     r, r0, rc = (tuple((arc_reads or {}).get(organ, ())) + (0, 0, 0))[:3]
-    return {"organ": organ, "uses": int(u), "decisions": int(d), "arcs": int(a), "arc_reads": int(r),
-            "arc_reads_no_use": int(r0), "arc_reads_capped": int(rc)}
+    return {"organ": organ, "uses": int(u), "decisions": int(d), "arcs": int(a), "experiences": int(e),
+            "arc_reads": int(r), "arc_reads_no_use": int(r0), "arc_reads_capped": int(rc)}
 
 
 def render(rep: Mapping[str, Any]) -> str:
@@ -135,11 +134,14 @@ def render(rep: Mapping[str, Any]) -> str:
     lines.append(f"experience use rate: {rep['used_by_other']} / {rep['experiences']} = "
                  f"{'n/a' if rate is None else f'{rate:.2%}'}; closed organs: {rep['closed_count']} of "
                  f"{rep['registered_organs']} ({', '.join(rep['closed_organs']) or 'none'})")
-    for organ, (uses, runs) in sorted((rep.get("via_seed") or {}).items()):
-        lines.append(f"via seed (code-written, not in the rate or the cites column): {organ} {uses} cites in {runs} runs")
+    for organ, vals in sorted((rep.get("via_seed") or {}).items()):
+        uses, runs, exps = (tuple(vals) + (0, 0, 0))[:3]
+        lines.append(f"via seed (code-written, not in the rate or the cites column): {organ} {uses} cites of "
+                     f"{exps} experiences in {runs} runs")
     for v in rep.get("via_arc") or []:
-        lines.append(f"via arc: {v['organ']} {v['uses']} uses from {v['decisions']} decisions citing {v['arcs']} arcs "
-                     f"(included in its cites above); {v['arc_reads']} arc reads, {v['arc_reads_no_use']} with no use, "
+        lines.append(f"via arc (code-written, not in the rate or the cites column): {v['organ']} {v['uses']} uses of "
+                     f"{v.get('experiences', 0)} experiences from {v['decisions']} decisions citing {v['arcs']} arcs; "
+                     f"{v['arc_reads']} arc reads, {v['arc_reads_no_use']} with no use, "
                      f"{v['arc_reads_capped']} reached the 12-use cap (not now reads). An arc use means the stance named the "
                      f"arc, not that the reply used each experience in it")
     sc = rep.get("stance_cue")
@@ -189,9 +191,10 @@ def read_live(dsn: str, hours: float, now: Optional[datetime] = None) -> dict[st
                 uses = [(r["event_id"], r["source_kind"], r["citing_organ"])
                         for r in conn.execute(RATE_USES_SQL, params).fetchall()]
                 made = {r["citing_organ"]: int(r["n"]) for r in conn.execute(RATE_CITES_MADE_SQL, params).fetchall()}
-                via = {r["citing_organ"]: (int(r["uses"]), int(r["decisions"]), int(r["arcs"]))
+                via = {r["citing_organ"]: (int(r["uses"]), int(r["decisions"]), int(r["arcs"]),
+                                           int(r["experiences"]))
                        for r in conn.execute(VIA_ARC_SQL, params).fetchall()}
-                seeded = {r["citing_organ"]: (int(r["uses"]), int(r["runs"]))
+                seeded = {r["citing_organ"]: (int(r["uses"]), int(r["runs"]), int(r["experiences"]))
                           for r in conn.execute(VIA_SEED_SQL, params).fetchall()}
             if not missing:
                 arc_reads = {r["reader_organ"]: (int(r["reads"]), int(r["reads_no_use"]), int(r["reads_capped"]))

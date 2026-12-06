@@ -241,15 +241,15 @@ def test_a_code_written_reverie_seed_cite_is_not_a_use(session):
     assert resolve_due_acts(session).closed_output_used == 1
 
 
-def test_an_arc_spread_cite_is_not_a_use(session):
-    """Integration patch 7d: a stance arc cite credits every event behind the cited arc, not this output (#4120)."""
+def test_an_arc_spread_cite_is_a_use(session):
+    """#4120: a stance arc cite grades the act used (seed still does not; painting/dream/retro can grade without chat)."""
     t0 = datetime.now(timezone.utc) - timedelta(minutes=10)
     act = _open(session, "arc", at=t0, corr="c-arc")
     _producer_close(session, act, produced=True, at=t0 + timedelta(seconds=30), corr="c-arc")
     _cite(session, _experience(session, "c-arc"), at=t0 + timedelta(minutes=1), organ="curiosity",
           ref="thought_decision:corr-1|arc:aaaaaaaaaaaaaaaa")
-    assert resolve_due_acts(session).closed_output_used == 0
-    assert _row(session, act.act_id)["closed_at"] is None
+    assert resolve_due_acts(session).closed_output_used == 1
+    assert _row(session, act.act_id)["closed_at"] is not None
 
 
 def test_failed_producer_close_keeps_its_failure_note(session):

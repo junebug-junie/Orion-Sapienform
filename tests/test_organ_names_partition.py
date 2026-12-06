@@ -3,6 +3,7 @@ organ names (rung 3), the capacity claims and capacity sentences (rung 4, design
 ``docs/superpowers/specs/2026-10-30-self-now-capacities-vsm-design.md``, section 6), and the PR
 field notes (``docs/superpowers/specs/2026-11-04-pr-field-notes-design.md``, "Storage and partition"),
 and the portrait lines (rung 5, ``docs/superpowers/specs/2026-11-06-self-portrait-design.md``), and the
+PR review briefs (``docs/superpowers/specs/2026-12-05-code-review-body-change-awareness-design.md``), and the
 daily reminiscence hops and body snapshots (``docs/superpowers/specs/2026-11-07-daily-reminiscence-design.md``:
 this test IS the gate Juniper opens, in a reviewed PR; it is not a config flag).
 
@@ -84,7 +85,16 @@ def test_only_the_atlas_and_dig_read_the_reminiscence_ledgers():
     assert [h for h in hits if not h.startswith(ALLOWED) and h not in (REMINISCENCE_READER, DREAM_JUDGE_READER)] == []
 
 
-LEDGER_MODULES = ("names", "claims", "field_notes", "portrait", "reminiscence", "organ_ids")  # orion.body_atlas.<module> reads a self ledger
+def test_only_the_atlas_and_dig_read_the_pr_review_briefs_ledger():
+    """Body atlas holds the ledger. Dig may read it. The durable-runs writer exception
+    lands with that writer, not before it exists."""
+    hits = _readers("pr_review_briefs", "body_atlas.review_briefs", "body_atlas import review_briefs",
+                    "review_briefs_path")
+    assert "orion/body_atlas/review_briefs.py" in hits  # the grep really ran
+    assert [h for h in hits if not h.startswith(ALLOWED)] == []
+
+
+LEDGER_MODULES = ("names", "claims", "field_notes", "portrait", "reminiscence", "organ_ids", "review_briefs")  # orion.body_atlas.<module> reads a self ledger
 
 
 def _ledger_imports(tree) -> list[str]:

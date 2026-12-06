@@ -99,32 +99,48 @@ that import orion.harness / orion.schemas.reading are redeployed
 ## Review findings fixed
 
 - Finding: self-model Bash matched any command containing `ORION_CURIOSITY_PG_DSN`
-  (e.g. `echo $ORION_CURIOSITY_PG_DSN` would mint a fake receipt)
-  - Fix: require a `psql` token as well as the DSN env name
-  - Evidence: `test_source_fetches_ignores_echo_of_curiosity_dsn`
+  - Fix: require `psql` in command position (shlex + heredoc strip) and the DSN env name
+  - Evidence: `test_source_fetches_ignores_echo_of_curiosity_dsn`,
+    `test_source_fetches_ignores_heredoc_that_only_mentions_dsn`
+- Finding (Orion round-1): internal reads could retain `content_text` / literal DSNs
+  - Fix: never set `content_text` for dig/self_model; scrub `postgresql://…` from `url`
+  - Evidence: `test_internal_reads_never_retain_content_text_even_when_retain_flag_on`,
+    `test_self_model_url_scrubs_literal_dsn`
+- Finding (Orion round-1): digs live eval carried a second dig-word regex
+  - Fix: `explained` uses `orion.dig.invocation.DIG_RE`; PG prefilter is SQL dialect only.
+    Epic 1 fill-rate uses `source_fetches` / `dig_invocation`.
+
+## Consumers (Orion Q6 — explicit)
+
+Epic 0b adds **no new consumer**. Dig/self_model rows are observability for Epic 1.
+World-pulse Stage 1 still matches HTTP hosts only; `fetches_outside` ignores non-web kinds.
+A rising dig receipt count is not “I read more of the outside world.”
 
 ## Restart required
 
 ```bash
-# After merge to main, from primary checkout synced with origin/main:
-# redeploy consumers of orion.harness / reading schema so dig rows persist.
-# Exact safe_docker_build / up commands: print for Juniper; do not run from
-# a worktree.
+# From primary checkout synced with origin/main after merge:
+# 1) orion-prediction FIRST (or same wave) — settle rule outside_web_fetch.v1
+# 2) orion-harness-governor + orion-hub — emit dig/self_model source_fetches
+# Exact safe_docker_build / up: print for Juniper; do not run from a worktree.
 ```
 
-Library-only until those images rebuild. Prediction settle change matters
-once dig rows exist in `run_artifact`.
+If governor ships dig rows before prediction understands `kind`, dig-only turns
+falsely settle as outside fetches and poison calibration history.
 
 ## Risks / concerns
 
 - Severity: low
-- Concern: live dig fill not proven until a post-deploy hub turn digs
-- Mitigation: fixture + runner path proof; call live check UNVERIFIED in
-  evidence board after deploy
+- Concern: live dig fill not proven until post-deploy
+- Mitigation: next turn with `python -m orion.dig …` must show
+  `run_artifact->source_fetches` element with `kind="dig"` (Orion's check;
+  7d baseline: 46 digs / 0 kind)
 - Severity: low
 - Concern: Epic 1 still blocked on Juniper go for Patch B + allowlist
-- Mitigation: this PR ships observability only; does not change tool
-  discipline prose or allowlists
+- Mitigation: observability only this PR
+- Severity: low
+- Concern: introspect MCP may be rare on hub turns vs Bash dig
+- Mitigation: live fill focuses on dig Bash first
 
 ## Acceptance sketch (Epic 0b)
 

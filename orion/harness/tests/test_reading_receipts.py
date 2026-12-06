@@ -603,6 +603,52 @@ def test_source_fetches_ignores_echo_of_curiosity_dsn():
     assert tracker.source_fetches() == []
 
 
+def test_source_fetches_ignores_heredoc_that_only_mentions_dsn():
+    tracker = ReadingReceiptTracker(None)
+    cmd = (
+        "cat <<'EOF'\n"
+        'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"\n'
+        "EOF"
+    )
+    tracker.observe(_bash_use("note-dsn", cmd))
+    tracker.observe(_tool_result("note-dsn", "wrote note"))
+    assert tracker.source_fetches() == []
+
+
+def test_internal_reads_never_retain_content_text_even_when_retain_flag_on():
+    tracker = ReadingReceiptTracker(None, retain_text=True)
+    tracker.observe(_bash_use("d-1", "python -P -m orion.dig know arturo"))
+    tracker.observe(_tool_result("d-1", "know: no matches for arturo\n"))
+    (fetch,) = tracker.source_fetches()
+    assert fetch.kind == "dig"
+    assert fetch.content_text is None
+    assert fetch.content_chars > 0  # dig-with-no-matches still counts as invocation
+
+
+def test_self_model_url_scrubs_literal_dsn():
+    tracker = ReadingReceiptTracker(None)
+    cmd = (
+        'psql "postgresql://orion_readonly:secret@db:5432/orion" -c '
+        '"SELECT 1 FROM self_concept_history"'
+    )
+    # Without the env token this is not Patch A's door — require the token.
+    cmd_token = (
+        'psql "$ORION_CURIOSITY_PG_DSN" -c '
+        "\"SELECT 'postgresql://orion_readonly:secret@db:5432/orion'\" "
+    )
+    tracker.observe(_bash_use("sm-scrub", cmd_token))
+    tracker.observe(_tool_result("sm-scrub", " ?column?\n----------\n"))
+    (fetch,) = tracker.source_fetches()
+    assert fetch.kind == "self_model"
+    assert "secret" not in fetch.url
+    assert "postgresql://***" in fetch.url or "ORION_CURIOSITY_PG_DSN" in fetch.url
+    # Bare literal DSN without the env token is not Patch A self-model.
+    dead = ReadingReceiptTracker(None)
+    dead.observe(_bash_use("sm-lit", cmd))
+    dead.observe(_tool_result("sm-lit", "ok"))
+    assert dead.source_fetches() == []
+
+
 @pytest.mark.asyncio
 async def test_harness_runner_reports_dig_in_source_fetches_on_motor_result():
     """Path proof: ReadingReceiptTracker → HarnessMotorResult.source_fetches."""

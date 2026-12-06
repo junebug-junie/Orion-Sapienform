@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
@@ -104,6 +105,26 @@ def _fetch_url(name: str, arguments: Any) -> str | None:
     return str(raw).strip() if isinstance(raw, str) and raw.strip() else None
 
 
+# Literal DSNs must not ride in harness_turn_trace as query identity.
+_DSN_LITERAL_RE = re.compile(r"postgres(?:ql)?://\S+", re.I)
+# Heredoc body (same shape as dig/invocation.py): dig words / DSN talk inside
+# a note must not mint a self_model receipt.
+_HEREDOC_RE = re.compile(
+    r"<<-?\s*(['\"]?)([A-Za-z_][A-Za-z0-9_]*)\1[^\n]*\n.*?\n\s*\2[ \t]*(?:\n|$)",
+    re.S,
+)
+_PSQL_RE = re.compile(r"(?:.*/)?psql(?:\d+(?:\.\d+)*)?")
+_SHELL_OPS = frozenset(
+    {";", "&", "&&", "|", "||", "|&", "(", ")", ";;", "!", "{", "do", "then", "else", "elif", "if",
+     "while", "until", "time"}
+)
+_SHELL_WRAPPERS = frozenset(
+    {"env", "timeout", "nice", "nohup", "exec", "sudo", "command", "stdbuf", "ionice"}
+)
+_ASSIGN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=.*", re.S)
+_WRAPPER_ARG_RE = re.compile(r"-.*|\d+(?:\.\d+)?[smhd]?|[A-Z]+", re.S)
+
+
 def _clip_query(raw: str) -> str:
     text = " ".join(raw.split())
     if len(text) <= _INTERNAL_QUERY_CHARS:
@@ -111,20 +132,53 @@ def _clip_query(raw: str) -> str:
     return text[: _INTERNAL_QUERY_CHARS - 1] + "…"
 
 
+def _scrub_query_identity(raw: str) -> str:
+    """Keep the query shape; never persist a literal Postgres URL."""
+    return _clip_query(_DSN_LITERAL_RE.sub("postgresql://***", raw))
+
+
+def _psql_in_command_position(command: str) -> bool:
+    """True when ``psql`` is a shell command word (not quoted prose / heredoc body)."""
+    text = _HEREDOC_RE.sub("\n", command).replace("\n", "\n;")
+    try:
+        lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
+        lex.whitespace_split = True
+        lex.commenters = "#"
+        tokens = list(lex)
+    except ValueError:
+        return False
+    for i, tok in enumerate(tokens):
+        j = i - 1
+        while j >= 0:
+            prev = tokens[j]
+            if _ASSIGN_RE.fullmatch(prev) or prev in _SHELL_WRAPPERS:
+                j -= 1
+            elif _WRAPPER_ARG_RE.fullmatch(prev) and any(
+                t in _SHELL_WRAPPERS for t in tokens[max(0, j - 4) : j]
+            ):
+                j -= 1
+            else:
+                break
+        if not (j < 0 or tokens[j] in _SHELL_OPS or set(tokens[j]) <= set(";&|()")):
+            continue
+        if _PSQL_RE.fullmatch(tok):
+            return True
+    return False
+
+
 def _self_model_bash_query(command: Any) -> str | None:
     """Bash that opens the Patch A self-model Postgres door (not dig).
 
-    Requires both ``psql`` and the DSN env token so ``echo $ORION_CURIOSITY_PG_DSN``
-    (a documented harness habit) does not mint a fake self_model receipt.
-    Dig invocations that also mention the DSN stay dig (dig_invocation wins
-    upstream).
+    Requires ``psql`` in command position (shlex, heredoc-stripped) and the
+    DSN env token so ``echo $ORION_CURIOSITY_PG_DSN`` and notes that only
+    *mention* the door do not mint a self_model receipt. Dig invocations that
+    also mention the DSN stay dig (dig_invocation wins upstream).
     """
     if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
         return None
-    # Token boundary: avoid matching a longer word that merely contains "psql".
-    if not re.search(r"(?<![\w.-])psql(?![\w.-])", command):
+    if not _psql_in_command_position(command):
         return None
-    return _clip_query(command)
+    return _scrub_query_identity(command)
 
 
 def _introspect_query(name: str, arguments: Any) -> str:
@@ -277,7 +331,7 @@ class ReadingReceiptTracker:
                 self._pending[tool_use_id] = _PendingCall(
                     "internal_read",
                     tool_use_id,
-                    _clip_query(invocation),
+                    _scrub_query_identity(invocation),
                     tool_name=name,
                     fetch_kind="dig",
                 )
@@ -296,7 +350,7 @@ class ReadingReceiptTracker:
             self._pending[tool_use_id] = _PendingCall(
                 "internal_read",
                 tool_use_id,
-                _introspect_query(name, arguments),
+                _scrub_query_identity(_introspect_query(name, arguments)),
                 tool_name=name,
                 fetch_kind="self_model",
             )
@@ -329,7 +383,11 @@ class ReadingReceiptTracker:
                 )
             return
         if pending.kind == "internal_read":
-            # Dig / self-model: any non-error body is a queryable read receipt.
+            # Epic 0b: a successful *invocation* receipt — tool ran (not
+            # is_error) and returned a body. Dig "no matches" / zero-row psql
+            # still count: Epic 1 asks whether a named dig/query appeared, not
+            # whether rows were rich. Never retain content_text (result rows
+            # can name people; command identity is scrubbed separately).
             # Do not put these in _successful_fetch_urls (reading source_read).
             if not block.get("is_error") and body.strip():
                 self._successful_fetches.append(
@@ -338,7 +396,7 @@ class ReadingReceiptTracker:
                         tool_name=pending.tool_name,
                         content_chars=len(body.strip()),
                         kind=pending.fetch_kind,
-                        content_text=retained_fetch_text(body) if self.retain_text else None,
+                        content_text=None,
                     )
                 )
             return

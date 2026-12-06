@@ -12,7 +12,10 @@ Six faculties per turn, one row each (bet_id ``<correlation_id>:<faculty>``):
 
     turn.self.asks_question            p      hit when the reply's last 300 characters contain "?"
     turn.self.fetches_outside          p      hit when source_fetches has an outside web fetch
-                                              (kind web_fetch / missing; dig/self_model do not count)
+                                              (kind web_fetch / missing; dig/self_model do not count).
+                                              Settle rule label: outside_web_fetch.v1 (Epic 0b).
+                                              Deploy orion-prediction at/before harness-governor so
+                                              dig-only turns are not graded as outside lookups.
     turn.self.steps                    range  hit when steps_lo <= step_count <= steps_hi        (bet v1)
     turn.self.reply_length             range  hit when reply_chars_lo <= len(final_text) <= reply_chars_hi (v1)
     turn.self.more_steps_than_usual    p      hit when step_count > reference                    (bet v2)
@@ -138,7 +141,7 @@ def observe(artifact: dict | None) -> tuple[str | None, dict]:
     fetches = artifact.get("source_fetches")
     steps = _num(artifact.get("step_count"))
     if isinstance(fetches, list):
-        # Dig / self-model rows (Epic 0b) are internal reads, not outside fetches.
+        # outside_web_fetch.v1 (Epic 0b): dig/self_model rows are internal reads.
         fetches_outside = any(is_outside_source_fetch(item) for item in fetches)
     else:
         fetches_outside = None

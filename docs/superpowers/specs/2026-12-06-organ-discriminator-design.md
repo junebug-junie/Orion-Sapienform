@@ -67,16 +67,17 @@ No live bus schema in the first patch. Offline first.
 
 ### Organ gate (four checks)
 
-A mode at rank `r` is an **organ** only when **all** hold on the same labelled window:
+A mode at rank `r` (on the unresidualized fit used for naming) is an **organ** only when
+**all four** hold on the same labelled window. Locked answers after Orion review on PR #4519:
 
 | # | Check | Plain meaning | Pass rule |
 |---|---|---|---|
 | A | **Stability with min clause** | Day-to-day the mode is the same thing | Existing `stable_ranks` after min clause; need pairs ≥ 5; 2d block preferred |
-| B | **Half-span name lock** | First and second half of the window agree on who the mode is | Non-empty intersection of top-loading channel **names** for that rank (not empty as in r3) |
-| C | **Cadence residual** | Not just the 5-minute clock | After `cadence_residualize`, rank-`r` stability still passes A, **or** the mode’s top loadings’ cadence residual energy is not dominated by the global tick (report both; prefer stability-after-residual as the hard gate) |
-| D | **Leave-one-out / block merge** | Not a single channel or one publisher family | Leave-one-out: dropping any one top-loading channel still leaves rank `r` stable under A; optional: merge adjacent 5-min buckets to 15-min and require the matched mode to survive |
+| B | **Half-span name lock** | First and second half of the window agree on who the mode is | Intersection of **top-4** loading channel names (`mode_names` default, not `TOP_MODES=8`) has size **≥ 2**. One shared name is not enough. Empty intersection (r3) fails. |
+| C | **Cadence residual** | Not just the 5-minute clock | **Hard gate = A′ only:** after `cadence_residualize`, the matched mode must still pass A. Cadence-residual energy vs the global tick is **reported only** — it never grants a pass by itself. (The earlier “A′ or energy” wording was wrong; a cadence clone that is not tick-dominated must not slip through.) |
+| D | **Leave-one-out / block merge** | Not a single channel or one publisher family | Drop each of the mode’s top-4 channels in turn; the **same mode by loading match** (cosine / name overlap with the reference vector), not the same numerical rank index, must still pass A. A rank shuffle that keeps the mode is OK. Optional: also merge adjacent 5-min buckets to 15-min and require the matched mode to survive. |
 
-Report effect, null spread, and P(real) for A and C. No BH alpha cutoff for the published
+Report effect, null spread, and P(real) for A and A′. No BH alpha cutoff for the published
 verdict list.
 
 ### Metric quality gate (before wiring)
@@ -115,8 +116,10 @@ verdict list.
 ## Acceptance checks
 
 1. Design approved (or defaults accepted) by Juniper on the four missing questions.
-2. Synthetic test: five co-ticking constant-cadence series → organ gate returns **no organs**;
-   after injecting one stable cross-channel pattern orthogonal to the tick → that mode can pass.
+2. Synthetic test (hard assertions): five co-ticking constant-cadence series → organ gate
+   returns **no organs** (`organ=False` for every rank); after injecting one stable
+   cross-channel pattern orthogonal to the tick → that mode asserts **`organ=True`**.
+   A gate that never returns organ for anything must fail this test.
 3. Re-run on the r3 window (`--until 2026-12-06T09:00:00Z`, seed 3290): rank 1 still fails
    (regression); report prints which of A–D failed.
 4. Re-run when channel matrix ≥ 14 days: publish gate table on #3296; only then consider

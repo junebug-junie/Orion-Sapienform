@@ -48,7 +48,10 @@ none
 
 ## Review findings fixed
 
-- none yet
+- Finding: Check C said A′ **or** energy, while calling A′ the hard gate. Fix: A′ only; energy report-only.
+- Finding: Acceptance 2 “can pass” was vacuous. Fix: hard assert `organ=True` on injected mode.
+- Finding: Check D “rank r” ambiguous. Fix: same mode by loading match, not numerical rank.
+- Finding: Check B k and intersection strength unset. Fix: top-4 names, intersection size ≥ 2.
 
 ## Restart required
 

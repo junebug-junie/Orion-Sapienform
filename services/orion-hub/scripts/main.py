@@ -1505,6 +1505,9 @@ async def startup_event():
         logger.info("substrate_review_scheduler_disabled reason=env_disabled")
 
     if settings.SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_ENABLED:
+        import inspect
+
+        from scripts.topic_foundry_aitown_ledger import record_aitown_train_decision
         from scripts.topic_foundry_client import (
             TopicFoundryClientError as _TopicFoundryClientError,
             list_active_runs as _tf_list_active_runs,
@@ -1584,6 +1587,22 @@ async def startup_event():
                         "substrate_topic_foundry_scheduler_startup_tick_stores_not_ready stores=%s",
                         ",".join(not_ready),
                     )
+
+            def _aitown_ledger_redis():
+                # OrionBusAsync.redis is aioredis. record_aitown_train_decision
+                # returns a finisher when set() is async; the tick awaits it.
+                # A missing bus must not stop the scheduler.
+                try:
+                    if bus is None:
+                        return None
+                    return bus.redis
+                except Exception as exc:
+                    logger.warning(
+                        "substrate_topic_foundry_aitown_train_ledger_redis_unavailable error=%s",
+                        exc,
+                    )
+                    return None
+
             while True:
                 # Timing/retry policy is pure and lives in
                 # scripts/topic_foundry_scheduler_policy.py so it is testable
@@ -1720,20 +1739,20 @@ async def startup_event():
                         orion_train_summary=trigger_summary,
                         active_runs=active_runs,
                     )
+                    busy = [
+                        {
+                            "run_id": r.get("run_id"),
+                            "status": r.get("status"),
+                            "stage": r.get("stage"),
+                        }
+                        for r in (active_runs or [])
+                    ]
                     if not aitown_train_ok:
                         if aitown_train_skip_reason in _TF_AITOWN_CATCHUP_REASONS:
                             aitown_catchup_pending = True
                             aitown_catchup_attempt += 1
                         else:
                             aitown_catchup_attempt = 0
-                        busy = [
-                            {
-                                "run_id": r.get("run_id"),
-                                "status": r.get("status"),
-                                "stage": r.get("stage"),
-                            }
-                            for r in (active_runs or [])
-                        ]
                         logger.info(
                             "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=False "
                             "run_id=None status=None reason=%s orion_run_id=%s orion_status=%s "
@@ -1745,6 +1764,27 @@ async def startup_event():
                             aitown_catchup_pending,
                             aitown_catchup_attempt,
                         )
+                        # Durable copy of this skip. Logs die when Hub is recreated.
+                        try:
+                            _ledger_pending = record_aitown_train_decision(
+                                _aitown_ledger_redis(),
+                                triggered=False,
+                                run_id=None,
+                                status=None,
+                                reason=aitown_train_skip_reason,
+                                orion_run_id=(trigger_summary or {}).get("run_id"),
+                                orion_status=(trigger_summary or {}).get("status"),
+                                active_runs=busy,
+                                catchup_pending=aitown_catchup_pending,
+                                catchup_attempt=aitown_catchup_attempt,
+                            )
+                            if inspect.isawaitable(_ledger_pending):
+                                await _ledger_pending
+                        except Exception as exc:  # ledger must not stop the scheduler
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                exc,
+                            )
                     else:
                         aitown_catchup_attempt = 0
                         try:
@@ -1762,6 +1802,27 @@ async def startup_event():
                             logger.warning(
                                 "substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc
                             )
+                        else:
+                            try:
+                                _ledger_pending = record_aitown_train_decision(
+                                    _aitown_ledger_redis(),
+                                    triggered=aitown_trigger_summary.get("triggered"),
+                                    run_id=aitown_trigger_summary.get("run_id"),
+                                    status=aitown_trigger_summary.get("status"),
+                                    reason=aitown_trigger_summary.get("reason"),
+                                    orion_run_id=(trigger_summary or {}).get("run_id"),
+                                    orion_status=(trigger_summary or {}).get("status"),
+                                    active_runs=busy,
+                                    catchup_pending=aitown_catchup_pending,
+                                    catchup_attempt=aitown_catchup_attempt,
+                                )
+                                if inspect.isawaitable(_ledger_pending):
+                                    await _ledger_pending
+                            except Exception as exc:  # ledger must not stop the scheduler
+                                logger.warning(
+                                    "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                    exc,
+                                )
 
                     try:
                         aitown_enrich_summary = await asyncio.to_thread(

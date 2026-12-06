@@ -419,7 +419,8 @@ def build_admitted_graph(deps: Deps, admission: AdmissionDeps, checkpointer: Any
         except RunControlPending:
             raise
         except HoldRecalled:
-            # Released by the runtime before the turn started: straight back to resource_request.
+            # Released by the runtime (before start, or mid-node on H6 ``background_max_hold``):
+            # straight back to resource_request for a fresh acquire.
             return {"status": "retrying", "lease": None, "hold": None, "retry_node": None,
                     "retry_at": admission.now().isoformat()}
         except HoldLost as exc:

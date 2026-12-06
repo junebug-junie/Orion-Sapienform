@@ -520,6 +520,33 @@ def test_an_other_recall_keeps_the_normal_heartbeat(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_mid_node_background_max_hold_cancels_and_releases_inside_clawback(monkeypatch):
+    """Issue #4491: H6 mid-node must not burn hold_clawback_grace until recall_grace_exceeded."""
+    import app.admission_runtime as runtime_module
+    from orion.gpu_pool.scheduler import BACKGROUND_MAX_HOLD
+    monkeypatch.setattr(runtime_module, "PREEMPT_POLL_SEC", 0.01)
+
+    async def scenario():
+        holds = Holds([_reply("granted"), _reply("recall", reason=BACKGROUND_MAX_HOLD)])
+        rt = bare_runtime(holds)
+        rt.settings.lease_heartbeat_sec = 0.05
+        cancelled = []
+
+        async def node(state):
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.append(True)
+                raise
+
+        with pytest.raises(HoldRecalled, match="gpu_hold_recalled_max_hold"):
+            await asyncio.wait_for(rt.execute(_held_state("curiosity.investigate"), node), 5)
+        assert cancelled == [True]
+        assert holds.released == ["recalled"]
+        assert rt.runner._publish.await_args.args[2].reason == "durable_hold_recalled_max_hold"
+    asyncio.run(scenario())
+
+
 def test_release_keeps_a_preempted_hold_and_records_the_preemption_not_an_expiry():
     async def scenario():
         holds = Holds(status=_reply("queued", reason=URGENT_PREEMPT))

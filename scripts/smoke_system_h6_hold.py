@@ -36,8 +36,10 @@ PROCEDURE (short-cap smoke; operator only, outside sitting windows):
   5. Run this script with ``--cap-hint-sec`` equal to the temporary cap.
   6. Restore the Field default to 9000, set ``GPU_POOL_SHORT_SYSTEM_CAP_ARMED=false``,
      restart, capture ``/health`` again.
-  7. Do not open another short-cap window until issue #4491 (durable-run H6
-     under short system cap) has live proof.
+  7. For issue #4491 durable-run proof: after durable-runs mid-node H6 release
+     is deployed, open the armed window only with no live system durable
+     sittings; capture that sitting's lease_id ``recalled``/``released`` pair
+     (release inside clawback), then restore. Close #4491 only with those rows.
 """
 from __future__ import annotations
 

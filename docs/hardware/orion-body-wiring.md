@@ -79,7 +79,7 @@ steer=<n> throttle=<n> left=<n> right=<n>
 | RC reaches motors with Pi / Uno-USB unplugged | **PASS** | Operator 2026-12-05: unplugged Hermes path; sticks still drove the car |
 | Uno/RC share Pi USB 5 V as sole power? | **No** (for drive) | Same test: drive survived Pi disconnect → drivetrain + RC stay on car-side power |
 | Pi and drivetrain share one battery/rail? | **No for drive** | Separate Pi supply vs car pack (exact pack voltages **UNVERIFIED** with a meter) |
-| Exact pack voltage / Pi battery Wh | **UNVERIFIED** | Not metered this session |
+| Exact pack voltage / Pi battery Wh | **UNVERIFIED — no meter on hand** | Operator 2026-12-05: no voltmeter available; do not invent numbers. Revisit when a meter or battery-sense hardware exists. |
 | Common ground Pi↔Uno beyond USB | USB ground only while plugged; **UNVERIFIED** whether any extra ground strap exists |
 
 Locked electrical requirement from the embodiment spec is satisfied for RC: **RC + motor-drive path remain usable when the Pi is unpowered.**
@@ -125,12 +125,12 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 
 ## 8. Still open (do not pretend closed)
 
-1. Meter car pack voltage and Pi supply voltage; name connector types.
+1. ~~Meter pack/Pi voltages~~ — **deferred** (no meter). Stay UNVERIFIED; do not block other Phase 0/2 work on invented voltages.
 2. Fit or formally waive physical E_STOP latch + clear procedure (issue #4449).
-3. Juniper battery-telemetry allowance **or** fit sense hardware (issue #4448).
+3. Juniper battery-telemetry allowance **or** fit sense hardware (issue #4448). Without a meter, sensing hardware or an explicit allowance is required before battery-gated autonomy claims.
 4. Confirm shield silk (TB6612 vs DRV8835; gyro present/absent) with a photo; firmware assumes TB6612.
-5. Decide when to extend `sketch_may27a` with a versioned serial command path (Pi may command only after watchdog/ack exist — Phase 2).
-6. Ignore CH340 in ModemManager via udev on Hermes.
+5. Flash/test `firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino` (serial command path + RC priority + watchdog) when ready — **not flashed yet** as of this doc.
+6. Apply ModemManager ignore udev rule on Hermes (repo copy under `docs/hardware/udev/`; needs `sudo` on the Pi).
 7. Mic/speaker inventory if voice-on-body is in scope for early phases.
 
 ## 9. Session evidence log (2026-12-05)

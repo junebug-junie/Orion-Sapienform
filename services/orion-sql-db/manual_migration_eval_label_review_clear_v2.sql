@@ -1,10 +1,12 @@
 -- ORION-MIGRATION-REQUIRED-BY: orion-hub
 -- Widen eval_label_review_clear: reviewed_indexes/n + clear_ok/clear_block_reason stubs.
--- Idempotent: CREATE OR REPLACE VIEW only (no table rewrite).
+-- DROP+CREATE: CREATE OR REPLACE cannot insert columns mid-list.
 -- Apply:
 --   psql "$POSTGRES_URI" -f services/orion-sql-db/manual_migration_eval_label_review_clear_v2.sql
 
-CREATE OR REPLACE VIEW eval_label_review_clear AS
+DROP VIEW IF EXISTS eval_label_review_clear;
+
+CREATE VIEW eval_label_review_clear AS
 SELECT
     a.ask_id,
     a.status,

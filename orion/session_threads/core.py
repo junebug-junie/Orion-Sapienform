@@ -31,7 +31,9 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
-from orion.session_threads.body_change_fence import body_change_fence_note, peel_body_change_fence
+from orion.session_threads.body_change_fence import (
+    body_change_fence_note, peel_body_change_fence, strip_public_body_change_fences,
+)
 
 SPEAKER_SESSION = "session"
 SPEAKER_HUB = "hub"
@@ -860,7 +862,11 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
     out first (``strip_echoed_data``), and a heading inside a closed markdown code block is not a
     heading. Both apply only to headings for threads NOT in this round: a round thread's heading
     inside a quote makes every thread unparsed (Hub cannot tell a quoted copy from the real one). A
-    section with no words besides Hub's cut note is empty."""
+    section with no words besides Hub's cut note is empty.
+
+    A section whose only words were one parsed ``body_change`` fence is ``NO QUESTIONS``, and the
+    fence is kept. A section whose only words were a ``body_change`` fence that did not parse is
+    ``unparsed``: Hub does not post an empty comment, and it does not call that ``NO QUESTIONS``."""
     wanted = {tid.lower(): tid for tid in thread_ids}
     whole = strip_echoed_data(str(text or ""), list(wanted)).strip()
     if not _has_words(_HEADER_RE.sub("", whole)):
@@ -899,11 +905,17 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
             answer = ThreadAnswer(thread_id=tid, text=whole, unparsed=True, shared=len(thread_ids) > 1)
         else:
             # Peel before no_questions and before question-line counting. The fence is not public text.
-            body, fence = peel_body_change_fence(body)
+            section = body
+            body, fence = peel_body_change_fence(section)
             body = body.strip()
-            if is_no_questions(body):
+            if is_no_questions(body) or (fence is not None and not _has_words(body)):
+                # Fence-only, with a fence that parsed: Orion asked nothing. Keep the fence.
                 answer = ThreadAnswer(thread_id=tid, text=NO_QUESTIONS, no_questions=True,
                                        body_change_fence=fence)
+            elif not _has_words(body):
+                # A closed fence was cut and did not parse, and nothing else was said.
+                # Not NO QUESTIONS. Unparsed so Hub does not post an empty comment.
+                answer = ThreadAnswer(thread_id=tid, text=section.strip(), unparsed=True)
             else:
                 answer = ThreadAnswer(thread_id=tid, text=body, body_change_fence=fence)
         if tid in closing:
@@ -918,10 +930,18 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
 # --- the PR comment ----------------------------------------------------------------------------
 
 
+def comment_questions(text: str) -> str:
+    """Question text safe to post. Every ``body_change`` fence is removed, including a second
+    fence or one that never closed. Empty when no public words remain."""
+    cleaned = strip_public_body_change_fences(str(text or ""))
+    return cleaned if _has_words(cleaned) else ""
+
+
 def pr_comment_body(*, thread_id: str, questions: str) -> str:
     """The comment Hub posts on the PR for Orion. ``@name`` is broken so it notifies nobody: the
     text is a model's, written after reading untrusted session text."""
-    text = _ISSUE_REF_RE.sub("#\u200b", _MENTION_RE.sub("@\u200b", str(questions or "").strip()))
+    text = comment_questions(questions)
+    text = _ISSUE_REF_RE.sub("#\u200b", _MENTION_RE.sub("@\u200b", text))
     text, _ = cap_text(text, PR_COMMENT_MAX_CHARS, what="comment")
     return (
         f"### {PR_COMMENT_HEADING}\n\n{text}\n\n---\n"

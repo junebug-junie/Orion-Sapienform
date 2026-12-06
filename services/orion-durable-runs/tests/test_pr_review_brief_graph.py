@@ -56,7 +56,7 @@ def _row(**over):
     return row
 
 
-def _deps(tmp_path, *, enabled=True, row=None, mark=None, ledger=None):
+def _deps(tmp_path, *, enabled=True, row=None, mark=None, mark_failed=None, ledger=None):
     fetched = {"n": 0}
 
     async def load(turn_id):
@@ -74,6 +74,7 @@ def _deps(tmp_path, *, enabled=True, row=None, mark=None, ledger=None):
         not_before=lambda: CUTOFF,
         load_pending=load,
         mark_written=mark,
+        mark_failed=mark_failed,
         fetch_files=fetch,
         map_paths=lambda files: WRITE,
         denylist=lambda: set(),
@@ -166,6 +167,7 @@ def test_the_kill_switch_and_the_cutoff_write_nothing(tmp_path):
 
 def test_a_mirror_failure_keeps_the_one_brief_and_the_next_run_fills_sql(tmp_path):
     calls: list[str] = []
+    failed: list[tuple[str, str]] = []
 
     class Mark:
         fail = True
@@ -175,10 +177,14 @@ def test_a_mirror_failure_keeps_the_one_brief_and_the_next_run_fills_sql(tmp_pat
             if self.fail:
                 raise RuntimeError("sql down")
 
+    async def mark_failed(turn_id, reason):
+        failed.append((turn_id, reason))
+
     mark = Mark()
-    deps, _fetched = _deps(tmp_path, row=_row(), mark=mark)
+    deps, _fetched = _deps(tmp_path, row=_row(), mark=mark, mark_failed=mark_failed)
     first, admission = _run(tmp_path, deps, thread="run-a")
     assert first["status"] == "failed" and first["last_error"].startswith("review_brief_mirror_failed")
+    assert failed == [("turn-1", first["last_error"])]
     assert deps.ledger.live_count("turn-1") == 1 and admission.reasons == ["failed"]
     mark.fail = False
     second, admission2 = _run(tmp_path, deps, thread="run-b")
@@ -188,10 +194,58 @@ def test_a_mirror_failure_keeps_the_one_brief_and_the_next_run_fills_sql(tmp_pat
 
 
 def test_a_missing_pending_row_fails_without_a_brief(tmp_path):
-    deps, _fetched = _deps(tmp_path, row=None, ledger=LedgerBoom())
+    failed: list[tuple[str, str]] = []
+
+    async def mark_failed(turn_id, reason):
+        failed.append((turn_id, reason))
+
+    deps, _fetched = _deps(tmp_path, row=None, ledger=LedgerBoom(), mark_failed=mark_failed)
     result, admission = _run(tmp_path, deps)
     assert result["status"] == "failed" and result["last_error"] == "pending_row_missing"
-    assert admission.reasons == ["failed"]
+    assert failed == [] and admission.reasons == ["failed"]
+
+
+def test_a_denylist_miss_marks_the_pending_row_failed(tmp_path):
+    failed: list[tuple[str, str]] = []
+
+    async def mark_failed(turn_id, reason):
+        failed.append((turn_id, reason))
+
+    deps, _fetched = _deps(tmp_path, row=_row(), mark_failed=mark_failed)
+    deps.denylist = lambda: None
+    result, admission = _run(tmp_path, deps)
+    assert result["status"] == "failed" and result["last_error"].startswith("review_brief_refused")
+    assert "personal-terms" in result["last_error"]
+    assert failed == [("turn-1", result["last_error"])]
+    assert deps.ledger.live_count("turn-1") == 0 and admission.reasons == ["failed"]
+
+
+def test_a_skip_does_not_mark_the_row_failed(tmp_path):
+    failed: list[tuple[str, str]] = []
+
+    async def mark_failed(turn_id, reason):
+        failed.append((turn_id, reason))
+
+    off, fetched = _deps(
+        tmp_path, enabled=False, row=_row(), ledger=LedgerBoom(), mark_failed=mark_failed)
+    result, admission = _run(tmp_path, off)
+    assert result["outcome"] == "disabled" and fetched["n"] == 0 and failed == []
+    assert admission.reasons == ["completed"]
+
+    early, fetched2 = _deps(
+        tmp_path, row=_row(occurred_at="2026-12-05T23:00:00+00:00"), ledger=LedgerBoom(),
+        mark_failed=mark_failed)
+    result2, admission2 = _run(tmp_path, early, thread="run-early")
+    assert result2["outcome"] == "before_cutoff" and fetched2["n"] == 0 and failed == []
+    assert admission2.reasons == ["completed"]
+
+
+def test_mark_failed_sql_updates_only_a_pending_row():
+    from app.pr_review_brief_store import _FAIL
+
+    compact = " ".join(_FAIL.split())
+    assert "SET status = 'failed'" in compact
+    assert "status = 'pending'" in compact
 
 
 def test_runtime_deps_uses_the_self_dir_and_the_switch(tmp_path):
@@ -206,3 +260,4 @@ def test_runtime_deps_uses_the_self_dir_and_the_switch(tmp_path):
     assert deps.enabled() is False
     assert deps.not_before() == CUTOFF
     assert deps.ledger.readable() is True
+    assert deps.mark_failed is not None

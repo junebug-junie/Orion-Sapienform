@@ -823,6 +823,34 @@ def test_an_unparsed_reply_is_not_peeled():
     assert "body_change" in answer.text
 
 
+def test_a_body_change_fence_only_reply_is_no_questions_and_keeps_the_fence():
+    [answer] = core.parse_roundup_reply(f"### thread:t1\n\n{_FENCE}\n", ["t1"])
+    assert answer.no_questions and answer.text == "NO QUESTIONS" and not answer.unparsed
+    assert answer.body_change_fence["impact"] is None and answer.body_change_fence["organs"] == []
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "NO QUESTIONS" in comment
+    assert "body_change" not in comment and "impact:" not in comment
+
+
+def test_a_bad_body_change_fence_alone_is_not_no_questions():
+    bad = "```body_change\nnot the five keys\n```"
+    [answer] = core.parse_roundup_reply(f"### thread:t1\n{bad}\n", ["t1"])
+    assert not answer.no_questions and answer.body_change_fence is None and answer.unparsed
+    assert "not the five keys" in answer.text
+    assert core.comment_questions(answer.text) == ""
+
+
+def test_a_comment_drops_a_second_body_change_fence_and_an_unclosed_one():
+    two = f"1. Why hourly?\n\n{_FENCE}\n\n{_FENCE}\n"
+    [answer] = core.parse_roundup_reply(f"### thread:t1\n{two}", ["t1"])
+    assert answer.body_change_fence is None and "body_change" in answer.text
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "Why hourly" in comment and "body_change" not in comment and "impact:" not in comment
+    unclosed = "1. Why hourly?\n```body_change\nimpact: secret\n"
+    comment2 = core.pr_comment_body(thread_id="t1", questions=unclosed)
+    assert "Why hourly" in comment2 and "body_change" not in comment2 and "secret" not in comment2
+
+
 def test_a_bad_closed_fence_is_still_cut_so_no_questions_counts():
     bad = "```body_change\nnot the five keys\n```"
     [answer] = core.parse_roundup_reply(f"### thread:t1\nNO QUESTIONS\n\n{bad}\n", ["t1"])

@@ -119,7 +119,21 @@ Durable-runs organ ids from the live atlas / Falkor are UNVERIFIED.
   - Fix: the comment now says "the brief module" and does not contain that search string.
   - Evidence: `tests/test_organ_names_partition.py` passed (41 passed in that pytest run).
 
-No separate review subagent ran in this task.
+- Finding: a reply that was only a parsed `body_change` fence became an empty asked turn and could post an empty pull-request comment.
+  - Fix: after the peel, no public words and a parsed fence is `NO QUESTIONS`, and the fence is kept. A fence that did not parse, with no other words, is unparsed, so Hub does not post it and does not call it `NO QUESTIONS`.
+  - Evidence: `test_a_body_change_fence_only_reply_is_no_questions_and_keeps_the_fence` and `test_a_bad_body_change_fence_alone_is_not_no_questions`.
+
+- Finding: a closing note still submitted a review brief. Decision 12 allows at most one brief per question round, three at most. The closing note is after those rounds.
+  - Fix: when the answer is a closing note, Hub drops the pending row and does not submit `pr.review_brief`.
+  - Evidence: `test_a_closing_note_submits_no_review_brief`.
+
+- Finding: a write that refused after the pending SQL row was loaded left that row pending.
+  - Fix: `mark_failed` sets `status` to `failed` on a pending row. The graph calls it after a loaded row fails (denylist miss, validate refuse, and the other failures). `disabled` and `before_cutoff` do not.
+  - Evidence: `test_a_denylist_miss_marks_the_pending_row_failed` and `test_a_skip_does_not_mark_the_row_failed`.
+
+- Finding: two fences, or a fence that never closed, could leave fence text in the pull-request comment. Peel still treats that as no brief.
+  - Fix: the comment path strips every `body_change` fence, including an unclosed one. Peel is unchanged.
+  - Evidence: `test_a_comment_drops_a_second_body_change_fence_and_an_unclosed_one`.
 
 ## Restart required
 

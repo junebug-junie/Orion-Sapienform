@@ -2604,6 +2604,27 @@ def test_a_failed_preview_instructs_organs_none_and_names_no_id(monkeypatch):
     run("fake", monkeypatch, scenario, review_brief_enabled=True)
 
 
+def test_a_closing_note_submits_no_review_brief(monkeypatch):
+    one_round(monkeypatch)
+
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?\n\n" + _FENCE))]
+        first = await w.loop.tick()
+        assert first["asked"] == 1 and len(w.durable.brief_submits) == 1
+        await w.loop.intake(session_id="sess-brief", title="reply", body="The hour is the bucket.", thread_id=tid)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "Noted.\n\n" + _FENCE))]
+        second = await w.loop.tick()
+        assert second["closed"] == 1 and second["pr_comments"] == 0
+        assert len(w.commenter.posts) == 1 and len(w.durable.brief_submits) == 1
+        assert not any(r["roundup_id"] == second["applied"] for r in w.store.review_briefs)
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
 def test_the_flag_off_still_peels_and_submits_nothing(monkeypatch):
     async def scenario(w):
         tid = await _open_code_diff(w)

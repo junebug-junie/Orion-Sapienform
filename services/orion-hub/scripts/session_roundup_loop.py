@@ -1996,7 +1996,12 @@ class SessionRoundupLoop:
                 status = core.STATUS_NO_QUESTIONS if answer.no_questions else core.STATUS_ASKED
             brief_turn_id = None
             submit_brief = False
-            if self.review_brief_enabled and answer.thread_id in diff_ids and not answer.unparsed:
+            # Decision 12: at most one brief per question round (≤3). A closing note is the
+            # answer phase, after those rounds. It does not get a brief.
+            if answer.closing:
+                if answer.thread_id in diff_ids:
+                    await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
+            elif self.review_brief_enabled and answer.thread_id in diff_ids and not answer.unparsed:
                 try:
                     existing_brief = await load_review_brief(pool, roundup_id, answer.thread_id)
                 except Exception as exc:  # noqa: BLE001
@@ -2040,9 +2045,13 @@ class SessionRoundupLoop:
         if (not self.pr_comments or self._commenter is None or not thread.get("pr_number")
                 or answer.no_questions or answer.unparsed or answer.closing or turn.get("pr_comment_url")):
             return False
+        questions = core.comment_questions(answer.text)
+        if not questions:
+            return False
         try:
             url = await self._commenter.post(
-                int(thread["pr_number"]), core.pr_comment_body(thread_id=thread["thread_id"], questions=answer.text),
+                int(thread["pr_number"]),
+                core.pr_comment_body(thread_id=thread["thread_id"], questions=questions),
                 branch=thread.get("branch"))
             if not url:
                 return False

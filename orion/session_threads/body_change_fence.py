@@ -123,6 +123,32 @@ def peel_body_change_fence(text: str) -> tuple[str, dict | None]:
     return remainder, parsed
 
 
+def strip_public_body_change_fences(text: str) -> str:
+    """Remove every closed or unclosed fence whose info string is exactly ``body_change``.
+
+    This is for the public PR comment only. It does not parse the fence and it does not
+    change ``peel_body_change_fence``: zero fences or more than one still mean no brief.
+    An unclosed fence drops through the end of the text, the same way markdown would.
+    """
+    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+    out: list[str] = []
+    skipping = False
+    mark = ""
+    for line in raw.split("\n"):
+        matched = _FENCE_RE.match(line)
+        if not skipping:
+            if matched and matched.group(2).strip() == "body_change":
+                skipping = True
+                mark = matched.group(1)
+                continue
+            out.append(line)
+            continue
+        if (matched and matched.group(1)[0] == mark[0] and len(matched.group(1)) >= len(mark)
+                and not matched.group(2).strip()):
+            skipping = False
+    return "\n".join(out).strip()
+
+
 def body_change_fence_note(organ_ids: list[str] | None, *, no_questions: str = "NO QUESTIONS") -> str:
     """Hub's lines for a thread that carries a code diff.
 

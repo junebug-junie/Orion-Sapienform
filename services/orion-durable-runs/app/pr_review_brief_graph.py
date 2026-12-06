@@ -2,6 +2,8 @@
 
     write -> finish
     write (refused, or GitHub / the ledger unreadable) -> failed
+    A failed write after the pending row was loaded marks that row failed.
+    disabled and before_cutoff do not.
 
 Hub already parsed the fence and stored the pending SQL row. This graph loads that row, builds
 the write-time body map (dig / now_root stack, not the poll's empty map), judges organs against
@@ -32,6 +34,7 @@ class ReviewBriefDeps:
     not_before: Callable[[], datetime]
     load_pending: Callable[[str], Awaitable[dict | None]]
     mark_written: Callable[[str, str, dict, str], Awaitable[None]] | None
+    mark_failed: Callable[[str, str], Awaitable[None]] | None
     fetch_files: Callable[[int], tuple[list[str], str]]
     map_paths: Callable[[list[str]], list]
     denylist: Callable[[], set[str] | None]
@@ -75,6 +78,17 @@ def _failed(message: str) -> dict:
     return {"status": "failed", "last_error": message[:500], "outcome": None, "brief_id": None, "created": False}
 
 
+async def _fail_loaded(deps: ReviewBriefDeps, turn_id: str, message: str) -> dict:
+    """Fail the run and mark the pending row. A mark error does not hide the original failure."""
+    mark = deps.mark_failed
+    if mark is not None:
+        try:
+            await mark(turn_id, message[:500])
+        except Exception as exc:
+            logger.warning("review_brief_mark_failed_error turn_id=%s err=%s", turn_id, type(exc).__name__)
+    return _failed(message)
+
+
 def _skipped(outcome: str) -> dict:
     return {"status": "running", "outcome": outcome, "brief_id": None, "created": False, "last_error": None}
 
@@ -91,25 +105,25 @@ async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
     if not row:
         return _failed("pending_row_missing")
     if int(row.get("pr_number") or 0) != brief.pr_number:
-        return _failed("pending_pr_mismatch")
+        return await _fail_loaded(deps, brief.turn_id, "pending_pr_mismatch")
     try:
         cutoff = deps.not_before()
     except Exception as exc:
-        return _failed(f"not_before_unreadable: {type(exc).__name__}: {exc}")
+        return await _fail_loaded(deps, brief.turn_id, f"not_before_unreadable: {type(exc).__name__}: {exc}")
     if _before_cutoff(row.get("occurred_at"), cutoff):
         return _skipped("before_cutoff")
     try:
         files, _head = await asyncio.to_thread(deps.fetch_files, brief.pr_number)
     except Exception as exc:
-        return _failed(f"github_files_failed: {type(exc).__name__}: {exc}")
+        return await _fail_loaded(deps, brief.turn_id, f"github_files_failed: {type(exc).__name__}: {exc}")
     try:
         write_map = await asyncio.to_thread(deps.map_paths, files)
     except Exception as exc:
-        return _failed(f"body_map_failed: {type(exc).__name__}: {exc}")
+        return await _fail_loaded(deps, brief.turn_id, f"body_map_failed: {type(exc).__name__}: {exc}")
     try:
         denylist = deps.denylist()
     except Exception as exc:
-        return _failed(f"denylist_unreadable: {type(exc).__name__}: {exc}")
+        return await _fail_loaded(deps, brief.turn_id, f"denylist_unreadable: {type(exc).__name__}: {exc}")
     box: dict[str, Any] = {}
 
     def mirror(brief_id: str, payload: dict, written_at: str) -> None:
@@ -139,13 +153,13 @@ async def write_brief(state: dict, deps: ReviewBriefDeps) -> dict:
         from app.pr_review_brief_ledger import ReviewBriefWriteError
 
         if isinstance(exc, ReviewBriefWriteError):
-            return _failed(f"review_brief_refused: {exc}")
-        return _failed(f"review_brief_write_failed: {type(exc).__name__}: {exc}")
+            return await _fail_loaded(deps, brief.turn_id, f"review_brief_refused: {exc}")
+        return await _fail_loaded(deps, brief.turn_id, f"review_brief_write_failed: {type(exc).__name__}: {exc}")
     if deps.mark_written is not None and box:
         try:
             await deps.mark_written(brief.turn_id, box["brief_id"], box["payload"], box["written_at"])
         except Exception as exc:
-            return _failed(f"review_brief_mirror_failed: {type(exc).__name__}: {exc}")
+            return await _fail_loaded(deps, brief.turn_id, f"review_brief_mirror_failed: {type(exc).__name__}: {exc}")
     outcome = "written" if created else "already_live"
     logger.info("review_brief_%s pr=%s turn_id=%s brief_id=%s", outcome, brief.pr_number, brief.turn_id, brief_id)
     return {
@@ -158,7 +172,7 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
     from app.pr_field_note_poll import GitHubPublic
     from app.pr_review_brief_ledger import ReviewBriefLedger
     from app.pr_review_brief_preview import files_and_head
-    from app.pr_review_brief_store import load_pending, mark_written
+    from app.pr_review_brief_store import load_pending, mark_failed, mark_written
     from orion.dig.body_map import map_changed_paths, privacy_denylist
 
     root = getattr(settings, "review_brief_now_root", "/mnt/scripts/Orion-Sapienform")
@@ -174,6 +188,7 @@ def runtime_deps(settings: Any, pool: Any) -> ReviewBriefDeps:
         load_pending=lambda turn_id: load_pending(pool, turn_id),
         mark_written=lambda turn_id, brief_id, payload, written_at: mark_written(
             pool, turn_id, brief_id, payload, written_at),
+        mark_failed=lambda turn_id, reason: mark_failed(pool, turn_id, reason),
         fetch_files=fetch,
         map_paths=lambda files: map_changed_paths(files, root=root),
         denylist=lambda: privacy_denylist(root),

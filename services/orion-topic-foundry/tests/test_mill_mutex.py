@@ -6,6 +6,7 @@ missing or "training", holds the mill. A running enrich pass does not.
 
 from __future__ import annotations
 
+import pathlib
 import zlib
 from datetime import datetime, timezone
 from uuid import UUID, uuid4
@@ -77,12 +78,13 @@ def test_mill_holder_query_shape(monkeypatch):
     normalized = " ".join(sql.split())
     assert normalized == (
         "SELECT * FROM topic_foundry_runs "
-        "WHERE status = 'queued' "
+        "WHERE ( status = 'queued' "
         "OR ( status = 'running' AND ( stage IS NULL OR btrim(stage) = '' "
-        "OR lower(stage) = 'training' ) ) "
+        "OR lower(stage) = 'training' ) ) ) "
+        "AND coalesce(started_at, created_at) > (now() - make_interval(secs => %s)) "
         "ORDER BY created_at ASC LIMIT 1"
     )
-    assert params in (None, ())
+    assert params == (repository_module.DEFAULT_MILL_HOLDER_MAX_AGE_SEC,)
 
 
 def _stage_holds_mill(stage) -> bool:
@@ -121,7 +123,12 @@ class _MillCursor:
             holders.sort(key=lambda row: row["created_at"])
             self._pending = dict(holders[0]) if holders else None
             return
-        if lowered.lstrip().startswith("insert"):
+        if not lowered.lstrip().startswith("insert"):
+            return
+        if "topic_foundry_events" in lowered:
+            self.db.setdefault("events", []).append(params)
+            return
+        if "topic_foundry_runs" in lowered:
             self.db["inserts"].append(params)
             self.db["rows"].append(
                 {
@@ -245,7 +252,9 @@ def test_train_refuses_when_mill_is_held(monkeypatch, status, stage):
     assert calls["bare_create"] == []
     assert calls["enqueued"] == []
     assert db["inserts"] == []
-    assert _statement_kinds(db) == ["lock", "select"]
+    # lock + holder select, then mill.busy event insert (issue #4517)
+    assert _statement_kinds(db) == ["lock", "select", "insert"]
+    assert len(db.get("events", [])) == 1
     lock_params = [params for sql, params in db["statements"] if "pg_advisory_xact_lock" in sql]
     assert lock_params == [(repository_module.VECTOR_HOST_MILL_ADVISORY_LOCK_KEY,)]
 
@@ -260,6 +269,7 @@ def test_force_does_not_bypass_the_mill(monkeypatch):
     assert exc.value.detail["reason"] == "vector_host_busy"
     assert calls["enqueued"] == []
     assert db["inserts"] == []
+    assert len(db.get("events", [])) == 1
 
 
 def test_running_enriching_does_not_hold_the_mill(monkeypatch):
@@ -272,8 +282,12 @@ def test_running_enriching_does_not_hold_the_mill(monkeypatch):
     assert len(calls["enqueued"]) == 1
     assert len(db["inserts"]) == 1
     assert _statement_kinds(db) == ["lock", "select", "insert"]
-    insert_sql = next(sql for sql, _params in db["statements"] if sql.lstrip().lower().startswith("insert"))
-    assert "run_id, model_id, dataset_id, specs, spec_hash, status, stage, stats, artifact_paths" in insert_sql
+    run_insert_sql = next(
+        sql
+        for sql, _params in db["statements"]
+        if sql.lstrip().lower().startswith("insert") and "topic_foundry_runs" in sql.lower()
+    )
+    assert "run_id, model_id, dataset_id, specs, spec_hash, status, stage, stats, artifact_paths" in run_insert_sql
 
 
 def test_second_train_sees_the_first_insert_and_refuses(monkeypatch):
@@ -291,6 +305,7 @@ def test_second_train_sees_the_first_insert_and_refuses(monkeypatch):
     assert exc.value.detail["status"] == "queued"
     assert exc.value.detail["stage"] == "training"
     assert len(db["inserts"]) == 1
+    assert len(db.get("events", [])) == 1
     assert len(calls["enqueued"]) == 1
     assert calls["bare_create"] == []
 
@@ -317,3 +332,88 @@ def test_fetch_holder_skips_enriching_and_keeps_the_oldest_queued(monkeypatch):
     _install_db(monkeypatch, db)
     row = repository_module.fetch_vector_host_mill_holder()
     assert row["run_id"] == "older-queued"
+
+
+def test_train_route_records_mill_busy_event() -> None:
+    """Refused trains write topic_foundry_events kind=mill.busy (issue #4517)."""
+    source = pathlib.Path(__file__).resolve().parents[1].joinpath("app/routers/runs.py").read_text()
+    assert 'kind="mill.busy"' in source or "kind='mill.busy'" in source
+    assert "create_event(" in source
+
+
+def test_drift_endpoint_maps_mill_busy_to_409() -> None:
+    source = pathlib.Path(__file__).resolve().parents[1].joinpath("app/routers/drift.py").read_text()
+    assert "MillBusyError" in source
+    assert "vector_host_busy" in source
+
+
+def test_drift_mill_hold_is_released_on_success_and_error(monkeypatch):
+    """Ephemeral drift hold must delete_run in finally (issue #4480)."""
+    from app.services import drift as drift_module
+
+    deleted: list = []
+    created: list = []
+
+    model_id = uuid4()
+    dataset_id = uuid4()
+    run_row = {
+        "model_id": str(model_id),
+        "dataset_id": str(dataset_id),
+        # enrichment: null matches live completed-run JSON; drift must coerce it.
+        "specs": {
+            "dataset": SPECS["dataset"],
+            "windowing": {},
+            "model": {"embedding_source_url": "http://vector-host:8320/embedding"},
+            "enrichment": None,
+        },
+    }
+
+    monkeypatch.setattr(
+        drift_module,
+        "fetch_active_model_by_name",
+        lambda name: {"model_id": str(model_id), "version": "v1"},
+    )
+    monkeypatch.setattr(drift_module, "fetch_latest_completed_run", lambda mid: run_row)
+    monkeypatch.setattr(
+        drift_module,
+        "create_run_if_mill_free",
+        lambda run: created.append(run.run_id) or None,
+    )
+    monkeypatch.setattr(drift_module, "delete_run", lambda rid: deleted.append(rid))
+    monkeypatch.setattr(
+        drift_module,
+        "_load_baseline_distribution",
+        lambda *a, **k: ({}, 0.0, 0.0),
+    )
+
+    # Empty baseline → early return after hold; finally must still release.
+    drift_id, status = drift_module.run_drift_check(
+        model_name="orion",
+        window_days=None,
+        window_hours=24,
+        threshold_js=None,
+        threshold_outlier=None,
+        window_label="daily",
+    )
+    assert status == "skipped"
+    assert len(created) == 1
+    assert deleted == created
+
+    deleted.clear()
+    created.clear()
+
+    def boom(*a, **k):
+        raise RuntimeError("embed blew up")
+
+    monkeypatch.setattr(drift_module, "_load_baseline_distribution", boom)
+    with pytest.raises(RuntimeError, match="embed blew up"):
+        drift_module.run_drift_check(
+            model_name="orion",
+            window_days=None,
+            window_hours=24,
+            threshold_js=None,
+            threshold_outlier=None,
+            window_label="daily",
+        )
+    assert len(created) == 1
+    assert deleted == created

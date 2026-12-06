@@ -143,11 +143,15 @@ def terminal_status_for_enrichment(run: Dict[str, Any]) -> str:
 
 
 def recover_stranded_runs() -> int:
-    """Close out every non-terminal run found at process start.
+    """Close out stranded non-terminal runs after a process restart.
 
-    Called once from ``app/main.py``'s lifespan, before anything can read a
-    run. Best-effort: a failure here must never stop the service from
-    starting, since the service is what would let an operator diagnose it.
+    Safe only at startup: in-process BackgroundTasks trains are gone, so every
+    non-terminal row is restart residue. Do not call this from a live-process
+    timer — a still-embedding train past the mill age bound would be marked
+    failed while its worker is alive (issue #4479 uses the holder age filter
+    instead).
+
+    Best-effort: a failure here must never stop the service from starting.
 
     Returns the number of runs moved to a terminal status.
     """

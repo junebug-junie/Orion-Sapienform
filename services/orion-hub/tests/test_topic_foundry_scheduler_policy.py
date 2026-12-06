@@ -157,6 +157,11 @@ def test_aitown_train_allowed_when_census_clear_and_orion_complete() -> None:
     assert reason == "ok"
 
 
+def test_aitown_catchup_budget_covers_observed_max_mill_hold() -> None:
+    """900s × max attempts must cover ~3.6 h live max train spans (issue #4483)."""
+    assert AITOWN_CATCHUP_DELAY_SEC * AITOWN_CATCHUP_MAX_ATTEMPTS >= 3.6 * 3600
+
+
 def test_aitown_train_waits_on_live_vector_host_busy() -> None:
     ok, reason = should_trigger_aitown_train(
         orion_train_summary={"triggered": True, "status": "complete", "run_id": "r"},

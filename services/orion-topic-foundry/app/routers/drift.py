@@ -4,7 +4,7 @@ import logging
 from fastapi import APIRouter, HTTPException, Query
 
 from app.models import DriftListResponse, DriftRunRequest, DriftRunResponse
-from app.services.drift import fetch_drift_records, run_drift_check
+from app.services.drift import MillBusyError, fetch_drift_records, run_drift_check
 
 
 logger = logging.getLogger("topic-foundry.drift")
@@ -23,6 +23,17 @@ def run_drift_endpoint(payload: DriftRunRequest) -> DriftRunResponse:
             threshold_outlier=payload.threshold_outlier,
             window_label=payload.window_label if payload.window_label is not None else "custom",
         )
+    except MillBusyError as exc:
+        holder = exc.holder
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "reason": "vector_host_busy",
+                "holding_run_id": str(holder.get("run_id")),
+                "status": holder.get("status"),
+                "stage": holder.get("stage"),
+            },
+        ) from exc
     except ValueError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except Exception as exc:  # noqa: BLE001

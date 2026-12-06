@@ -43,10 +43,12 @@ RETRYABLE_TRIGGER_REASONS = frozenset(
 # done so AI Town still gets a same-day train without relying on Hub recreates.
 AITOWN_CATCHUP_DELAY_SEC = 900.0
 # Bound catch-up so a pinned running/missing-stage run cannot force a full
-# scheduler tick every 15 minutes forever (~96/day). After this many deferred
-# catch-ups, fall back to the normal interval (run_recovery should have
+# scheduler tick every 15 minutes forever. After this many deferred catch-ups,
+# fall back to the normal interval (run_recovery / mill reaper should have
 # reaped; if not, AI Town waits for the next daily tick).
-AITOWN_CATCHUP_MAX_ATTEMPTS = 8
+# 900s × 16 ≈ 4 h — covers observed max complete-run spans (~3.6 h) so a
+# long mill hold does not exhaust catch-up and skip the UTC day (issue #4483).
+AITOWN_CATCHUP_MAX_ATTEMPTS = 16
 
 # Skip reasons that should get the short catch-up wait instead of 86400s.
 AITOWN_CATCHUP_REASONS = frozenset(

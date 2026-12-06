@@ -408,3 +408,11 @@ def test_the_enrich_route_actually_calls_the_predicate() -> None:
     text = source.read_text()
     assert "enrich_refusal_reason(row)" in text
     assert "status_code=409" in text
+
+
+def test_main_does_not_start_a_live_mill_reaper() -> None:
+    """Issue #4479 is the holder age bound, not a live-process reaper."""
+    source = pathlib.Path(__file__).resolve().parents[1] / "app" / "main.py"
+    text = source.read_text()
+    assert "_mill_reaper_loop" not in text
+    assert "aged_only=True" not in text

@@ -15,13 +15,15 @@ try:
 except ImportError:  # pragma: no cover - exercised in minimal test envs
     approximate_predict = None
 
-from app.models import DriftRecord, DatasetSpec, ModelSpec, WindowingSpec
+from app.models import DriftRecord, DatasetSpec, ModelSpec, RunRecord, RunSpecSnapshot, WindowingSpec
 from app.services.conversation_overrides import OverrideRecord, apply_overrides, build_conversations
 from app.services.data_access import fetch_dataset_rows
 from app.services.embedding_client import VectorHostEmbeddingProvider
 from app.services.windowing import build_segments_with_stats
 from app.settings import settings
 from app.storage.repository import (
+    create_run_if_mill_free,
+    delete_run,
     fetch_active_model_by_name,
     fetch_latest_completed_run,
     list_conversation_overrides,
@@ -35,6 +37,17 @@ from orion.schemas.topic_foundry import TopicFoundryDriftAlertV1
 
 
 logger = logging.getLogger("topic-foundry.drift")
+
+
+class MillBusyError(RuntimeError):
+    """Drift refused because a topic-foundry train (or other hold) owns the mill."""
+
+    def __init__(self, holder: dict):
+        self.holder = holder
+        super().__init__(
+            f"vector_host_busy holding_run_id={holder.get('run_id')} "
+            f"status={holder.get('status')} stage={holder.get('stage')}"
+        )
 
 
 def _require_hdbscan_predict() -> None:
@@ -88,79 +101,113 @@ def run_drift_check(
     if not run_row:
         return uuid4(), "skipped"
 
-    window_end = utc_now()
-    window_start = _window_start(window_end, window_days, window_hours)
-
-    baseline_shares, baseline_outlier_pct, baseline_top_share = _load_baseline_distribution(run_row)
-    if not baseline_shares:
-        return uuid4(), "skipped"
-
-    current_shares, current_outlier_pct, current_top_share = _compute_current_distribution(
-        run_row,
-        window_start,
-        window_end,
-        model_name=model_name,
-        model_version=model_version,
-    )
-    if not current_shares:
-        return uuid4(), "skipped"
-
-    js_divergence = _js_divergence(baseline_shares, current_shares)
-    outlier_delta = current_outlier_pct - baseline_outlier_pct
-    top_share_delta = current_top_share - baseline_top_share
-
-    drift_id = uuid4()
-    topic_shares = {
-        "baseline": baseline_shares,
-        "current": current_shares,
-        "baseline_top_share": baseline_top_share,
-        "current_top_share": current_top_share,
-        "outlier_pct_delta": outlier_delta,
-        "top_topic_share_delta": top_share_delta,
-    }
-    insert_drift_record(
-        drift_id=drift_id,
+    # Drift embeds on the same vector-host mill as trains (issue #4480). Hold
+    # the mill with an ephemeral run row for the duration of the check so a
+    # concurrent POST /runs/train gets 409 instead of overlapping embeds.
+    hold_id = uuid4()
+    specs_raw = dict(run_row["specs"] or {})
+    # Completed-run JSON often stores enrichment: null; RunSpecSnapshot rejects
+    # explicit None and needs the field omitted so the default factory applies.
+    if specs_raw.get("enrichment") is None:
+        specs_raw.pop("enrichment", None)
+    hold_run = RunRecord(
+        run_id=hold_id,
         model_id=model_id,
-        window_start=window_start,
-        window_end=window_end,
-        js_divergence=js_divergence,
-        outlier_pct=current_outlier_pct,
-        threshold_js=threshold_js,
-        threshold_outlier=threshold_outlier,
-        topic_shares=topic_shares,
+        dataset_id=UUID(str(run_row["dataset_id"])),
+        specs=RunSpecSnapshot(**specs_raw),
+        spec_hash=f"mill-hold-drift-{hold_id.hex}",
+        status="running",
+        stage="training",
+        stats={"mill_hold_kind": "drift", "window_label": window_label},
+        artifact_paths={},
         created_at=utc_now(),
-        window_label=window_label,
+        started_at=utc_now(),
     )
+    holder = create_run_if_mill_free(hold_run)
+    if holder:
+        raise MillBusyError(holder)
 
-    if _is_drift_alert(js_divergence, outlier_delta, threshold_js, threshold_outlier):
-        payload = TopicFoundryDriftAlertV1(
+    try:
+        window_end = utc_now()
+        window_start = _window_start(window_end, window_days, window_hours)
+
+        baseline_shares, baseline_outlier_pct, baseline_top_share = _load_baseline_distribution(
+            run_row
+        )
+        if not baseline_shares:
+            return uuid4(), "skipped"
+
+        current_shares, current_outlier_pct, current_top_share = _compute_current_distribution(
+            run_row,
+            window_start,
+            window_end,
+            model_name=model_name,
+            model_version=model_version,
+        )
+        if not current_shares:
+            return uuid4(), "skipped"
+
+        js_divergence = _js_divergence(baseline_shares, current_shares)
+        outlier_delta = current_outlier_pct - baseline_outlier_pct
+        top_share_delta = current_top_share - baseline_top_share
+
+        drift_id = uuid4()
+        topic_shares = {
+            "baseline": baseline_shares,
+            "current": current_shares,
+            "baseline_top_share": baseline_top_share,
+            "current_top_share": current_top_share,
+            "outlier_pct_delta": outlier_delta,
+            "top_topic_share_delta": top_share_delta,
+        }
+        insert_drift_record(
             drift_id=drift_id,
             model_id=model_id,
-            model_name=model_name,
             window_start=window_start,
             window_end=window_end,
             js_divergence=js_divergence,
-            outlier_pct_delta=outlier_delta,
-            top_topic_share_delta=top_share_delta,
+            outlier_pct=current_outlier_pct,
             threshold_js=threshold_js,
             threshold_outlier=threshold_outlier,
+            topic_shares=topic_shares,
             created_at=utc_now(),
             window_label=window_label,
         )
-        get_bus_publisher().publish_drift_alert(payload)
-        create_event(
-            event_id=uuid4(),
-            kind="drift.alert",
-            run_id=None,
-            model_id=model_id,
-            drift_id=drift_id,
-            payload=payload.model_dump(mode="json"),
-            bus_status="queued" if settings.orion_bus_enabled else "disabled",
-            bus_error=None,
-            created_at=utc_now(),
-        )
 
-    return drift_id, "complete"
+        if _is_drift_alert(js_divergence, outlier_delta, threshold_js, threshold_outlier):
+            payload = TopicFoundryDriftAlertV1(
+                drift_id=drift_id,
+                model_id=model_id,
+                model_name=model_name,
+                window_start=window_start,
+                window_end=window_end,
+                js_divergence=js_divergence,
+                outlier_pct_delta=outlier_delta,
+                top_topic_share_delta=top_share_delta,
+                threshold_js=threshold_js,
+                threshold_outlier=threshold_outlier,
+                created_at=utc_now(),
+                window_label=window_label,
+            )
+            get_bus_publisher().publish_drift_alert(payload)
+            create_event(
+                event_id=uuid4(),
+                kind="drift.alert",
+                run_id=None,
+                model_id=model_id,
+                drift_id=drift_id,
+                payload=payload.model_dump(mode="json"),
+                bus_status="queued" if settings.orion_bus_enabled else "disabled",
+                bus_error=None,
+                created_at=utc_now(),
+            )
+
+        return drift_id, "complete"
+    finally:
+        try:
+            delete_run(hold_id)
+        except Exception as exc:  # noqa: BLE001 — never leave a permanent hold silently
+            logger.warning("drift_mill_hold_release_failed run_id=%s error=%s", hold_id, exc)
 
 
 def fetch_drift_records(model_name: str, *, limit: int) -> List[DriftRecord]:

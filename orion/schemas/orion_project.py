@@ -26,3 +26,4 @@ class OrionProjectV1(BaseModel):
     opened_at: datetime
     closed_at: Optional[datetime] = None
     last_step_corr: str = ""
+    opened_corr: str = ""  # turn correlation id that opened the project (slice 1)

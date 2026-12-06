@@ -53,18 +53,14 @@ def wall_up(socket_paths: Optional[Iterable[str]] = None, docker_host: Optional[
     return host == DOCKER_DOOR_HOST
 
 
-def active_count_sql() -> str:
-    return "SELECT count(*)::text AS n FROM orion_project WHERE status = 'active'"
-
-
 def list_sql() -> str:
-    return ("SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr "
+    return ("SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr, opened_corr "
             "FROM orion_project ORDER BY opened_at DESC")
 
 
 def fetch_sql(project_id: str) -> str:
     pid = check_project_id(project_id)
-    return (f"SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr "
+    return (f"SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr, opened_corr "
             f"FROM orion_project WHERE project_id = '{pid}'")
 
 
@@ -115,22 +111,9 @@ def _psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, str]]:
     return psql_rows(runner, sql)
 
 
-def _active_count(runner: PsqlRunner) -> int:
-    try:
-        rows = _psql_rows(runner, active_count_sql())
-    except RuntimeError as exc:
-        raise ProjectError(_readonly_hint(exc)) from exc
-    if not rows:
-        return 0
-    try:
-        return int(rows[0].get("n") or 0)
-    except ValueError:
-        return 0
-
 
 def on_disk_project_ids(dig_home: Path) -> set[str]:
-    """Project folders that look real (id shape + .git). Used so the max-3 cap
-    still holds when the Postgres mirror lags the bus."""
+    """Project folders that look real (id shape + .git)."""
     root = projects_root(dig_home)
     if not root.is_dir():
         return set()
@@ -141,16 +124,47 @@ def on_disk_project_ids(dig_home: Path) -> set[str]:
     return found
 
 
-def effective_active_count(runner: PsqlRunner, dig_home: Path) -> int:
-    """Union of active DB rows and on-disk project folders (mirror-lag safe)."""
+def stray_project_dirs(dig_home: Path) -> list[str]:
+    """Dirs under projects/ that are not a real proj_*+.git sandbox (git-init debris)."""
+    root = projects_root(dig_home)
+    if not root.is_dir():
+        return []
+    stray: list[str] = []
+    for child in sorted(root.iterdir()):
+        if not child.is_dir():
+            continue
+        if PROJECT_ID_RE.fullmatch(child.name) and (child / ".git").exists():
+            continue
+        stray.append(child.name)
+    return stray
+
+
+def effective_active_count(runner: PsqlRunner, dig_home: Path) -> tuple[int, set[str]]:
+    """Active DB rows union folders with no row or an active row (closed folders do not count).
+
+    Returns (count, contributing_ids) so refusal messages can name the real set.
+    """
     disk = on_disk_project_ids(dig_home)
     try:
         rows = _psql_rows(runner, list_sql())
     except RuntimeError as exc:
         raise ProjectError(_readonly_hint(exc)) from exc
-    active_ids = {str(r.get("project_id") or "") for r in rows if r.get("status") == "active"}
-    active_ids.discard("")
-    return len(active_ids | disk)
+    by_id = {str(r.get("project_id") or ""): r for r in rows}
+    by_id.pop("", None)
+    active_ids = {pid for pid, r in by_id.items() if r.get("status") == "active"}
+    # Disk counts only when missing from DB (mirror lag / orphan) or still active.
+    disk_counting = {pid for pid in disk if pid not in by_id or by_id[pid].get("status") == "active"}
+    contributing = active_ids | disk_counting
+    return len(contributing), contributing
+
+
+def turn_correlation_id() -> str:
+    """Best-effort turn id from the governor environment (same key dig look uses)."""
+    for key in ("ORION_TURN_CORRELATION_ID", "ORION_CORRELATION_ID", "CORRELATION_ID"):
+        raw = (os.environ.get(key) or "").strip()
+        if raw:
+            return raw[:128]
+    return ""
 
 
 def _readonly_hint(exc: RuntimeError) -> str:
@@ -206,12 +220,19 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
     if not wall_up(socket_paths):
         raise ProjectError("wall is not up: refuse project open while a Docker socket exists here "
                            f"or DOCKER_HOST is not {DOCKER_DOOR_HOST}")
-    if effective_active_count(runner, dig_home) >= MAX_ACTIVE:
-        raise ProjectError(f"refuse: already {MAX_ACTIVE} active projects (Part C Q10)")
+    n_active, contributing = effective_active_count(runner, dig_home)
+    if n_active >= MAX_ACTIVE:
+        ids = ", ".join(sorted(contributing)[:MAX_ACTIVE]) or "?"
+        raise ProjectError(
+            f"refuse: {n_active} active project(s) (max {MAX_ACTIVE}): {ids}"
+        )
     opened_at = now or datetime.now(timezone.utc)
     root = projects_root(dig_home)
     root.mkdir(parents=True, exist_ok=True)
-    project = OrionProjectV1(title=title, why=why, workdir="", opened_at=opened_at)
+    opened_corr = turn_correlation_id()
+    project = OrionProjectV1(
+        title=title, why=why, workdir="", opened_at=opened_at, opened_corr=opened_corr,
+    )
     workdir = root / project.project_id
     if workdir.exists():
         raise ProjectError(f"refuse: workdir already exists: {workdir}")
@@ -219,6 +240,8 @@ def cmd_open(title: str, why: str, runner: PsqlRunner, dig_home: Path, *,
     try:
         _git_init(workdir)
     except subprocess.CalledProcessError as exc:
+        import shutil
+        shutil.rmtree(workdir, ignore_errors=True)
         raise ProjectError(f"git init failed in {workdir}: {exc.stderr or exc}") from exc
     project = project.model_copy(update={"workdir": str(workdir)})
     try:
@@ -248,8 +271,11 @@ def cmd_list(runner: PsqlRunner, dig_home: Optional[Path] = None) -> tuple[list[
         pid for pid in (row_ids - disk)
         if any(r.get("project_id") == pid and r.get("status") == "active" for r in rows)
     )
-    if not rows and not orphans_disk:
-        return ["no projects yet"], {"rows": [], "folders_without_rows": [], "rows_without_folders": []}
+    stray = stray_project_dirs(dig_home) if dig_home is not None else []
+    if not rows and not orphans_disk and not stray:
+        return ["no projects yet"], {
+            "rows": [], "folders_without_rows": [], "rows_without_folders": [], "stray_folders": [],
+        }
     lines = [f"{len(rows)} project(s)"] if rows else ["0 project row(s)"]
     for row in rows:
         lines.append(f"{row.get('status') or '?'} {row.get('project_id')}: {row.get('title') or '?'}")
@@ -257,10 +283,13 @@ def cmd_list(runner: PsqlRunner, dig_home: Optional[Path] = None) -> tuple[list[
         lines.append(f"folder-without-row {pid}")
     for pid in orphans_row:
         lines.append(f"row-without-folder {pid}")
+    for name in stray:
+        lines.append(f"stray-folder {name}")
     return lines, {
         "rows": rows,
         "folders_without_rows": orphans_disk,
         "rows_without_folders": orphans_row,
+        "stray_folders": stray,
     }
 
 
@@ -288,16 +317,26 @@ def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishF
         opened_at=datetime.fromisoformat(str(row.get("opened_at") or closed_at.isoformat()).replace("Z", "+00:00")),
         closed_at=closed_at,
         last_step_corr=row.get("last_step_corr") or "",
+        opened_corr=row.get("opened_corr") or "",
     )
     _publish(project, publish)
     body = project.model_dump(mode="json")
     lines = [f"closed {pid}: {project.title}"]
-    # Bus publish is not the same as the Postgres mirror landing.
-    try:
-        after = _psql_rows(runner, fetch_sql(pid))
-    except RuntimeError:
-        after = []
-    if not after or after[0].get("status") != "closed":
+    # Bus publish is not the same as the Postgres mirror landing. Live docker_call
+    # mirror lag was p95 ~0.05s / max ~1.5s — retry briefly before UNCONFIRMED.
+    confirmed = False
+    for delay in (0.0, 0.4, 0.8):
+        if delay:
+            import time
+            time.sleep(delay)
+        try:
+            after = _psql_rows(runner, fetch_sql(pid))
+        except RuntimeError:
+            after = []
+        if after and after[0].get("status") == "closed":
+            confirmed = True
+            break
+    if not confirmed:
         lines.append("UNCONFIRMED: Postgres mirror still shows active (or missing); sql-writer may lag")
         body["mirror_confirmed"] = False
     else:

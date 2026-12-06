@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import socket
+import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -32,10 +33,11 @@ class FakePsql:
             rows = hit
         else:
             rows = list(self.rows)
-        lines = ["project_id,title,why,status,workdir,opened_at,closed_at,last_step_corr"]
+        cols = ("project_id", "title", "why", "status", "workdir", "opened_at",
+                "closed_at", "last_step_corr", "opened_corr")
+        lines = [",".join(cols)]
         for row in rows:
-            lines.append(",".join(f'"{row.get(c) or ""}"' for c in (
-                "project_id", "title", "why", "status", "workdir", "opened_at", "closed_at", "last_step_corr")))
+            lines.append(",".join(f'"{row.get(c) or ""}"' for c in cols))
         return "\n".join(lines) + "\n", 0
 
 
@@ -83,7 +85,8 @@ def test_open_refuses_when_wall_down(dig_home: Path, monkeypatch: pytest.MonkeyP
 def test_open_refuses_a_fourth_active_project(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _wall_ok(monkeypatch)
     active = [{"project_id": f"proj_{i:012x}", "status": "active", "title": "t", "why": "w",
-               "workdir": "", "opened_at": NOW.isoformat(), "closed_at": "", "last_step_corr": ""}
+               "workdir": "", "opened_at": NOW.isoformat(), "closed_at": "", "last_step_corr": "",
+               "opened_corr": ""}
               for i in range(3)]
     with pytest.raises(pr.ProjectError, match="3 active"):
         pr.cmd_open("Fourth", "why", FakePsql(active), dig_home, publish=lambda _e: None, now=NOW)
@@ -97,10 +100,46 @@ def test_open_refuses_when_disk_and_db_together_hit_cap(dig_home: Path, monkeypa
     folder.mkdir(parents=True)
     (folder / ".git").mkdir()
     active = [{"project_id": f"proj_{i:012x}", "status": "active", "title": "t", "why": "w",
-               "workdir": "", "opened_at": NOW.isoformat(), "closed_at": "", "last_step_corr": ""}
+               "workdir": "", "opened_at": NOW.isoformat(), "closed_at": "", "last_step_corr": "",
+               "opened_corr": ""}
               for i in (1, 2)]
     with pytest.raises(pr.ProjectError, match="3 active"):
         pr.cmd_open("Third", "why", FakePsql(active), dig_home, publish=lambda _e: None, now=NOW)
+
+
+def test_closed_project_folders_do_not_block_new_opens(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Orion round 2: close keeps folders; those must not count as active."""
+    _wall_ok(monkeypatch)
+    store = FakePsql([])
+
+    def capture(ev: OrionProjectV1) -> None:
+        payload = ev.model_dump(mode="json")
+        for i, row in enumerate(store.rows):
+            if row.get("project_id") == ev.project_id:
+                store.rows[i] = payload
+                return
+        store.rows.append(payload)
+
+    for i in range(3):
+        pr.cmd_open(f"P{i}", "why", store, dig_home, publish=capture, now=NOW)
+    assert len(store.rows) == 3
+    for row in list(store.rows):
+        pr.cmd_close(row["project_id"], store, publish=capture, now=NOW)
+    assert all(r["status"] == "closed" for r in store.rows)
+    # Folders still on disk with .git
+    assert len(list((dig_home / "projects").iterdir())) == 3
+    lines, body = pr.cmd_open("Fourth", "why", store, dig_home, publish=capture, now=NOW)
+    assert "opened" in lines[0].lower()
+    assert sum(1 for r in store.rows if r["status"] == "active") == 1
+    assert body["status"] == "active"
+
+
+def test_open_records_opened_corr_from_turn_env(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    monkeypatch.setenv("ORION_TURN_CORRELATION_ID", "turn-abc-123")
+    sent: list[OrionProjectV1] = []
+    pr.cmd_open("T", "why", FakePsql(), dig_home, publish=sent.append, now=NOW)
+    assert sent[0].opened_corr == "turn-abc-123"
 
 
 def test_open_creates_workdir_git_init_and_publishes(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -184,6 +223,27 @@ def test_list_reports_folder_without_row(dig_home: Path) -> None:
     lines, body = pr.cmd_list(FakePsql([]), dig_home)
     assert "folder-without-row proj_bbbbbbbbbbbb" in lines
     assert body["folders_without_rows"] == ["proj_bbbbbbbbbbbb"]
+
+
+def test_list_reports_stray_folder_without_git(dig_home: Path) -> None:
+    debris = dig_home / "projects" / "proj_cccccccccccc"
+    debris.mkdir(parents=True)
+    lines, body = pr.cmd_list(FakePsql([]), dig_home)
+    assert "stray-folder proj_cccccccccccc" in lines
+    assert body["stray_folders"] == ["proj_cccccccccccc"]
+
+
+def test_git_init_failure_removes_workdir(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+
+    def boom(workdir: Path) -> None:
+        raise subprocess.CalledProcessError(1, ["git", "init"], stderr="nope")
+
+    monkeypatch.setattr(pr, "_git_init", boom)
+    with pytest.raises(pr.ProjectError, match="git init failed"):
+        pr.cmd_open("X", "why", FakePsql(), dig_home, publish=lambda _e: None, now=NOW)
+    root = dig_home / "projects"
+    assert not root.exists() or not any(root.iterdir())
 
 
 def test_socket_paths_match_door_and_governor_names() -> None:

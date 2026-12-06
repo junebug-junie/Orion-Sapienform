@@ -17,6 +17,7 @@ class OrionProjectSQL(Base):
     opened_at = Column(DateTime(timezone=True), nullable=False)
     closed_at = Column(DateTime(timezone=True), nullable=True)
     last_step_corr = Column(String, nullable=False, default="")
+    opened_corr = Column(String, nullable=False, default="")
 
     __table_args__ = (
         Index("idx_orion_project_status", "status"),
@@ -35,4 +36,5 @@ def orion_project_row(project) -> dict:
         opened_at=project.opened_at if hasattr(project, "opened_at") else as_json.get("opened_at"),
         closed_at=project.closed_at if hasattr(project, "closed_at") else as_json.get("closed_at"),
         last_step_corr=as_json.get("last_step_corr") or "",
+        opened_corr=as_json.get("opened_corr") or "",
     )

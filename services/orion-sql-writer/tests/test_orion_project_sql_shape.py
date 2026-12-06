@@ -39,13 +39,18 @@ def test_migration_and_grant() -> None:
     sql = MIGRATION.read_text(encoding="utf-8")
     assert sql.splitlines()[0] == "-- ORION-MIGRATION-REQUIRED-BY: orion-sql-writer"
     assert "CREATE TABLE IF NOT EXISTS orion_project" in sql
+    assert "opened_corr" in sql
     grant = GRANT.read_text(encoding="utf-8")
     assert "GRANT SELECT ON public.orion_project TO orion_readonly" in grant
 
 
 def test_row_builder() -> None:
     opened = datetime(2026, 12, 5, tzinfo=timezone.utc)
-    project = OrionProjectV1(title="Alpha", why="ship it", workdir="/mnt/orion-fcc/projects/p1", opened_at=opened)
+    project = OrionProjectV1(
+        title="Alpha", why="ship it", workdir="/mnt/orion-fcc/projects/p1",
+        opened_at=opened, opened_corr="turn-1",
+    )
     row = orion_project_row(project)
     assert row["project_id"].startswith("proj_") and row["status"] == "active"
+    assert row["opened_corr"] == "turn-1"
     assert OrionProjectSQL.__tablename__ == "orion_project"

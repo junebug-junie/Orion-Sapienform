@@ -4,6 +4,8 @@
 -- The measure table grant is scripts/sql/2026-12-05_grant_orion_readonly_rhythm.sql.
 -- These tables have no experiment-arm column. gpu_pool_events is included because
 -- the pass counts agent-card holds from it.
+-- Do not GRANT public.temporal_self_event: a 2026-11-18 revoke left only the
+-- arm-free view orion_scope.temporal_self_event for orion_readonly.
 --
 -- Not a migration: GRANT is not on the post-pull auto-apply allowlist. Idempotent; safe to re-run.
 -- Apply (from the host):
@@ -22,7 +24,6 @@ GRANT SELECT ON public.substrate_attention_broadcast_log TO orion_readonly;
 GRANT SELECT ON public.substrate_attention_frames TO orion_readonly;
 GRANT SELECT ON public.substrate_endogenous_curiosity_candidates TO orion_readonly;
 GRANT SELECT ON public.substrate_self_monitor_history TO orion_readonly;
-GRANT SELECT ON public.temporal_self_event TO orion_readonly;
 GRANT SELECT ON public.vision_scene_inventory TO orion_readonly;
 
 COMMIT;
@@ -32,7 +33,7 @@ COMMIT;
 --     public.gpu_pool_events, public.memory_crystallizations, public.memory_page_fold_guard,
 --     public.substrate_attention_broadcast_log, public.substrate_attention_frames,
 --     public.substrate_endogenous_curiosity_candidates, public.substrate_self_monitor_history,
---     public.temporal_self_event, public.vision_scene_inventory
+--     public.vision_scene_inventory
 --   FROM orion_readonly;
 --
 -- Verify (every row must read t):
@@ -43,6 +44,6 @@ COMMIT;
 --     'memory_crystallizations', 'memory_page_fold_guard',
 --     'substrate_attention_broadcast_log', 'substrate_attention_frames',
 --     'substrate_endogenous_curiosity_candidates', 'substrate_self_monitor_history',
---     'temporal_self_event', 'vision_scene_inventory'
+--     'vision_scene_inventory'
 --   )
 --   ORDER BY 1;

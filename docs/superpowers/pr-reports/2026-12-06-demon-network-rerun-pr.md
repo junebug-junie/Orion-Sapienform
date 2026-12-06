@@ -61,6 +61,7 @@ None; docs only.
 - Finding: holes vs scored span / 11d wording. Fix: scored 1790 is all rollup; dirty buckets outside; ~6.2d continuous inside ~11d table.
 - Finding (r2): per-organ / k=12 claims not in results.json. Fix: add `per_organ_bits` for all four lags (+ `per_organ_bits.json`).
 - Finding (r2): tangling in results but missing from report. Fix: report Tangling section summarizing `results.json.tangling`.
+- Finding (r3): count_cv column mismatched load vs per_organ vs report. Fix: canonical = `load.count_cv` (full load span); regenerate report + per_organ from it.
 
 ## Restart required
 

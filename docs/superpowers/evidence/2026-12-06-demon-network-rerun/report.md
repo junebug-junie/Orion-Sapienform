@@ -71,16 +71,21 @@ skill section (**585** origins, lags 1/3/6/12). Values are mean −log2 p(observ
 organ; positive `net−lin` means the network beats linear on that organ.
 
 The +0.395 bits/row at k=1 is **not** a uniform win: almost all of it is **bus**. Biometrics
-and cortex-exec lose slightly to linear at k=1. Low raw `count_cv` on biometrics (~0.05) does
+and cortex-exec lose slightly to linear at k=1. Low raw `count_cv` on biometrics (0.037) does
 not collapse the 3-level residual bins (k=1 biometrics `p_mode`=0.446).
 
-| organ | k=1 net−lin | k=3 | k=6 | k=12 | count_cv |
+`count_cv` = coefficient of variation of per-bucket atom counts over the **full load span**
+(`results.json.load.count_cv`), not over the 585 held-out skill origins. An earlier
+`per_organ_bits` rewrite had recomputed CV on a later load and drifted; artifacts now copy
+`load.count_cv` so report and JSON agree.
+
+| organ | k=1 net−lin | k=3 | k=6 | k=12 | count_cv (full load) |
 |---|---|---|---|---|---|
 | hub | +0.013 | +0.045 | +0.017 | **−0.032** | 1.003 |
-| biometrics | **−0.008** | +0.015 | **−0.021** | **−0.025** | 0.047 |
-| cortex-exec | **−0.060** | **−0.013** | +0.004 | **−0.017** | 1.227 |
-| bus | **+0.427** | **+0.443** | **+0.458** | **+0.443** | 0.206 |
-| harness-governor | +0.022 | +0.038 | −0.003 | +0.005 | 1.132 |
+| biometrics | **−0.008** | +0.015 | **−0.021** | **−0.025** | 0.037 |
+| cortex-exec | **−0.060** | **−0.013** | +0.004 | **−0.017** | 1.094 |
+| bus | **+0.427** | **+0.443** | **+0.458** | **+0.443** | 0.200 |
+| harness-governor | +0.022 | +0.038 | −0.003 | +0.005 | 1.137 |
 
 At k=12 the network is within +0.011 bits of persistence overall; bus still carries a large
 linear miss (+0.443), while hub/biometrics/cortex lose to linear (see `per_organ_bits.by_k["12"]`).

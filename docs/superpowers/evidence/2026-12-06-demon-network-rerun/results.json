@@ -3192,11 +3192,11 @@
       "harness-governor"
     ],
     "count_cv": {
-      "hub": 1.004,
-      "biometrics": 0.047,
-      "cortex-exec": 1.234,
-      "bus": 0.205,
-      "harness-governor": 1.128
+      "hub": 1.003,
+      "biometrics": 0.037,
+      "cortex-exec": 1.094,
+      "bus": 0.2,
+      "harness-governor": 1.137
     },
     "by_k": {
       "1": {
@@ -3531,6 +3531,7 @@
           }
         ]
       }
-    }
+    },
+    "count_cv_note": "Coefficient of variation of per-bucket atom counts over the FULL load span (results.load.source_buckets / all seats), not the 585 held-out skill origins. Copied from results.load.count_cv so report and artifacts agree."
   }
 }

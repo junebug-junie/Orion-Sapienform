@@ -452,6 +452,7 @@ SELECT window_end,
 FROM rhythm_clock_measure
 WHERE window_end >= %(lo)s AND window_end < %(hi)s
 GROUP BY window_end
+HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0
 """, optional_table="rhythm_clock_measure"),
 )
 

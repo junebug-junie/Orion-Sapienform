@@ -4,6 +4,10 @@
 # Prefer temporal_self_event plus temporal_source_kind when that kind exists.
 # A temporal_self_event source names tick_key correlation_id or source_ref (#4501).
 # Rows that share that id are one tick.
+# The 19 temporal_self_event clocks filter on source_kind only. None read
+# payload_json->>'arm'. orion_readonly audits those rows through
+# orion_scope.temporal_self_event (the arm is stripped). The measure pass
+# still reads public.temporal_self_event as the postgres writer.
 # A source whose table or time column is UNVERIFIED is not a confirmed measure yet.
 # Spec: docs/superpowers/specs/2026-12-02-mind-rhythm-topology-and-ignition-design.md
 

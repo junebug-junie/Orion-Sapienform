@@ -313,6 +313,12 @@ def test_rhythm_measure_is_one_census_per_window():
     assert event.payload["regular_count"] == 1
     assert event.payload["load_holds_ge_10m"] == 4
     assert S.rhythm_measure({"window_end": None}) is None
+    empty = S.rhythm_measure({
+        "window_end": at, "clock_count": 19, "measured_count": 0,
+        "burst_count": 0, "skipped_count": 19, "clocks": [],
+    })
+    assert empty is None
+    assert S.rhythm_measure({**event.payload, "window_end": at, "measured_count": "nope"}) is None
     from orion.integration.organs import load_organs
 
     organs = load_organs()
@@ -323,6 +329,7 @@ def test_rhythm_measure_is_one_census_per_window():
     assert 'SourceQuery("rhythm_measure"' in chronicle
     assert 'optional_table="rhythm_clock_measure"' in chronicle
     assert "burst AND skip_reason IS NULL" in chronicle
+    assert "HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0" in chronicle
 
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():

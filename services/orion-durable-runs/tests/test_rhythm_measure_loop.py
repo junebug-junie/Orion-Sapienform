@@ -797,6 +797,15 @@ def test_retention_deletes_windows_older_than_the_setting():
     asyncio.run(run_rhythm_measure_once(pruned, _registry(), now=NOW, retention_days=30))
     delete = next(params for sql, params in pruned.calls if "DELETE FROM rhythm_clock_measure" in sql)
     assert delete["cutoff"] == NOW - timedelta(days=30)
+    kinds = [
+        "insert" if "INSERT INTO rhythm_clock_measure" in sql
+        else "delete" if "DELETE FROM rhythm_clock_measure" in sql
+        else ""
+        for sql, _params in pruned.calls
+    ]
+    kinds = [kind for kind in kinds if kind]
+    assert "insert" in kinds and kinds[-1] == "delete"
+    assert kinds.index("delete") > kinds.index("insert")
 
 
 def test_each_statement_checks_out_its_own_pool_connection():

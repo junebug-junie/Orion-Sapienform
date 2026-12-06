@@ -5,15 +5,15 @@ Fixes #4499 Fixes #4500 Fixes #4501 Fixes #4502 Fixes #4503 Fixes #4504
 ## Summary
 
 - The daily clock census now collapses ticks in SQL and checks the checkpointer pool out one statement at a time.
-- Measure rows older than 30 days are deleted. The kill switch stays off in the example file.
-- Phase is counted from the Unix epoch, so two Denver days of the same rhythm share a phase.
+- Measure rows older than 30 days are deleted after the pass writes. The kill switch stays off in the example file.
+- Phase is counted from the Unix epoch using the median tick gap, so a missed tick does not move it, and two Denver days of the same rhythm share a phase.
 - Every `temporal_self_event` clock names `correlation_id` as its tick id.
-- One census experience per Denver day is written into the now. The read-back is an exemption: the census does not choose from other organs' experiences.
-- `orion_readonly` is granted SELECT on the tables the clocks measure. The grant file is not applied yet.
+- One census experience per Denver day is written into the now when at least one clock was measured. A pass that only skipped writes nothing. The read-back is an exemption: the census does not choose from other organs' experiences.
+- `orion_readonly` can SELECT the source tables. Checked live 2026-12-06 21:38 UTC: every grant row is true, including `vision_scene_inventory`. `public.temporal_self_event` stays false. `orion_scope.temporal_self_event` is true.
 
 ## Outcome moved
 
-A full pass no longer pulls every source row into Python. A regular clock's phase no longer slides when the window moves one Denver day. Orion can perceive that a census happened, once this build is deployed and the chronicle runs. Orion can check the source rows only after the new grant file is applied.
+A full pass no longer pulls every source row into Python. A regular clock's phase no longer slides when the window moves one Denver day, and a missed tick does not move it either. Orion can SELECT the source tables. Privileges were checked live on 2026-12-06 21:38 UTC. Perception of the census in the now is UNVERIFIED until the chronicle writes a measured row and the now readers are rebuilt.
 
 ## Current architecture
 
@@ -46,7 +46,7 @@ No bus channel. No A2 graph.
 - Added: `TemporalSourceKind` value `rhythm_measure`. One event per Denver day, id `rhythm_measure:<window end>`.
 - Removed: none
 - Renamed: none
-- Behavior changed: `last_event_phase` is counted from 1970-01-01 UTC, not from `window_start`. The measure query returns one aggregate row, not the source rows.
+- Behavior changed: `last_event_phase` is counted from 1970-01-01 UTC using the median tick gap, not the mean rate and not `window_start`. A window with `measured_count` 0 writes no census event. The measure query returns one aggregate row, not the source rows. Prune runs after the writes.
 - Compatibility notes: an old reader that validates the kind list will reject a now that contains `rhythm_measure`. Deploy the now's readers with this commit before the chronicle writes the first census event.
 
 ## Env/config changes

@@ -1,9 +1,13 @@
 """Collapse clock rows to ticks and measure one window (R10, R11, R24).
 
-Rows that share an ``occurred_at`` or a tick id are one tick. The rate period is the
-window length divided by the tick count. The spread is the population coefficient of
-variation of the gaps between ticks (``pstdev / mean``), so a Poisson clock sits at 1.
-Fewer than two ticks, or a median gap of 0, stores null periods and ``burst`` — never 0.
+Rows that share an ``occurred_at`` or a tick id are one tick. ``rate_period_sec`` is
+the window length divided by the tick count (the mean rate). ``last_event_phase``
+uses the median tick gap as its period, so a missed tick does not move the phase.
+The spread is the population coefficient of variation of the gaps between ticks
+(``pstdev / mean``), so a Poisson clock sits at 1. Fewer than two ticks, or a
+median gap of 0, stores null periods and ``burst`` — never 0. A clock whose
+spread is at least 1 (event-driven, not a steady period) stores a null phase
+on purpose (R11).
 """
 
 from __future__ import annotations
@@ -42,7 +46,13 @@ def collapse_to_ticks(
     timestamps: list[datetime | str] | tuple[datetime | str, ...],
     tick_key_values: list[str | None] | tuple[str | None, ...] | None = None,
 ) -> list[datetime]:
-    """One tick per shared time or shared tick id. The tick's time is the earliest row."""
+    """One tick per shared time or shared tick id. The tick's time is the earliest row.
+
+    Union-find also joins two tick keys that meet only at a timestamp that is not
+    either key's earliest row. The measure SQL does not. It groups by tick key,
+    then by time, so that rarer join stays here. Ticks that do not need it match
+    ``measure_from_aggregate(aggregate_fields(...))``.
+    """
 
     stamps: list[datetime | str] = list(timestamps)
     keys: list[str | None]
@@ -99,9 +109,13 @@ def measure_ticks(
 
     ``active_day_share`` is how many of the 24 Denver hours of the day contain a tick,
     divided by 24. ``hourly_tick_shares`` is the fraction of ticks in each Denver hour.
-    ``last_event_phase`` is how far the last tick sits into the rate period, counted from
-    ``PHASE_EPOCH`` (Unix epoch), and only when the spread is below 1 (R11). A sliding
-    window start is not the origin: that origin moves every Denver day (#4502).
+    ``last_event_phase`` is how far the last tick sits into the median tick gap,
+    counted from ``PHASE_EPOCH`` (Unix epoch). The mean rate (window length over
+    tick count) stays on ``rate_period_sec`` and is not the phase period: that
+    mean jumps when one tick is missed. Phase is stored only when the clock is
+    not a burst and the spread is below 1. Event-driven clocks (spread at least
+    1) get a null phase on purpose (R11). A sliding window start is not the
+    origin: that origin moves every Denver day (#4502).
     """
 
     start = _utc(window_start)
@@ -124,8 +138,8 @@ def measure_ticks(
         gap_out = float(gap_median)
         gap_mean = mean(gaps)
         spread = pstdev(gaps) / gap_mean
-        if spread < 1 and rate > 0:
-            phase = phase_of_last(inside[-1], rate)
+        if spread < 1 and gap_out > 0:
+            phase = phase_of_last(inside[-1], gap_out)
         else:
             phase = None
     shares = _hourly_shares(inside)
@@ -145,17 +159,20 @@ def measure_ticks(
     )
 
 
-def phase_of_last(last_tick: datetime | str, rate_period_sec: float) -> float:
-    """Fraction of ``rate_period_sec`` the last tick sits at, from ``PHASE_EPOCH``.
+def phase_of_last(last_tick: datetime | str, period_sec: float) -> float:
+    """Fraction of ``period_sec`` the last tick sits at, from ``PHASE_EPOCH``.
 
-    The result is in ``[0, 1)``. The rate period is the measured one (window length
-    over tick count), the same period ``measure_ticks`` stores.
+    The result is in ``[0, 1)``. Callers pass the median tick gap. The mean rate
+    (window length over tick count) is stored on ``rate_period_sec`` and is not
+    this period: it jumps when one tick is missed. A burst, or a clock whose
+    spread is at least 1, does not call this. Those store a null phase on
+    purpose (R11).
     """
 
-    if rate_period_sec <= 0:
-        raise ValueError("rate period must be positive")
+    if period_sec <= 0:
+        raise ValueError("phase period must be positive")
     elapsed = (_utc(last_tick) - PHASE_EPOCH).total_seconds()
-    return (elapsed % rate_period_sec) / rate_period_sec
+    return (elapsed % period_sec) / period_sec
 
 
 def aggregate_fields(ticks: list[datetime | str] | tuple[datetime | str, ...]) -> dict[str, object]:
@@ -222,8 +239,8 @@ def measure_from_aggregate(
             phase = None
         else:
             spread = gap_sd / gap_mean
-            if spread < 1 and rate > 0 and isinstance(last, (datetime, str)):
-                phase = phase_of_last(last, rate)
+            if spread < 1 and median_gap > 0 and isinstance(last, (datetime, str)):
+                phase = phase_of_last(last, median_gap)
             else:
                 phase = None
     return MeasureResult(

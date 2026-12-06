@@ -1369,12 +1369,25 @@ def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     )
 
 
+def _census_count(value: object) -> int | None:
+    if value is None or value == "":
+        return 0
+    try:
+        return int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return None
+
+
 def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """One daily clock census (Layer A1, #4503).
 
     The chronicle groups ``rhythm_clock_measure`` by ``window_end``. Time is that
     instant. The label is the census counts. The payload lists each clock's rate,
     spread, and phase. No magnitude: salience NULL. No arc folds it.
+
+    A window with nothing measured (``measured_count`` 0, or only skip rows, or
+    a count that will not parse) writes no event. A label that says "0 measured"
+    would look like a healthy census.
     """
 
     at = row.get("window_end")
@@ -1385,9 +1398,14 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     clocks = _json(row.get("clocks")) or []
     if not isinstance(clocks, list):
         clocks = []
-    measured = int(row.get("measured_count") or 0)
-    burst = int(row.get("burst_count") or 0)
-    skipped = int(row.get("skipped_count") or 0)
+    measured = _census_count(row.get("measured_count"))
+    burst = _census_count(row.get("burst_count"))
+    skipped = _census_count(row.get("skipped_count"))
+    clock_count = _census_count(row.get("clock_count"))
+    if None in (measured, burst, skipped, clock_count) or measured <= 0:
+        return None
+    assert measured is not None and burst is not None and skipped is not None
+    assert clock_count is not None
     regular = sum(
         1 for item in clocks
         if isinstance(item, Mapping) and item.get("last_event_phase") is not None
@@ -1397,7 +1415,7 @@ def rhythm_measure(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
     )
     load = row.get("load_holds_ge_10m")
     payload: dict[str, Any] = {
-        "clock_count": int(row.get("clock_count") or 0),
+        "clock_count": clock_count,
         "measured_count": measured,
         "burst_count": burst,
         "skipped_count": skipped,

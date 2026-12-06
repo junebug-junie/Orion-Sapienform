@@ -288,7 +288,7 @@ organs:
     # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
     temporal_sources: [rhythm_measure]
     reads_now: null
-    exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake (#4503)"
+    exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake. Day-over-day rates wait until measure rows exist and the grants and now readers are live (#4503)"
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

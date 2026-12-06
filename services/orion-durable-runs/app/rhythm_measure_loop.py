@@ -13,7 +13,16 @@ poison the next clock or leave a short timeout on a checkpoint connection
 (#4499). Collapse runs in SQL (``GROUP BY`` tick key and time). Python receives
 one aggregate row. The pass logs wall time and the biggest raw row count.
 Rows older than ``RHYTHM_MEASURE_RETENTION_DAYS`` (default 30, same horizon as
-``gpu_pool_events``) are deleted at the start of the pass. 0 keeps every row.
+``gpu_pool_events``) are deleted after the pass writes. 0 keeps every row.
+Thirty days is the table-size horizon. A longer drift history is a follow-up
+if Orion needs one.
+
+The 19 ``temporal_self_event`` clocks filter on ``source_kind`` only. None
+read ``payload_json->>'arm'``. ``orion_readonly`` audits those rows through
+``orion_scope.temporal_self_event``, where the arm is stripped.
+``has_table_privilege`` on ``public.temporal_self_event`` is false for that
+role. This pass still measures ``public.temporal_self_event``. It runs as the
+postgres writer, not as ``orion_readonly``.
 
 ``run_rhythm_measure_once(conn, registry=None, *, now=None)`` is one pass. The
 window ends at America/Denver midnight on the day of ``now`` (or of the call,
@@ -186,8 +195,9 @@ def _source_sql(source: MeasureSource) -> str:
 
     A shared tick key is one tick (its earliest time). Rows with no key collapse
     by time. Two keys that share only a non-minimal timestamp stay two ticks.
-    The union-find in ``collapse_to_ticks`` still describes that rarer join.
-    Gap stats match ``aggregate_fields``: median, population stdev, mean.
+    ``collapse_to_ticks`` still does that rarer join. This SQL does not.
+    There is no ``union_find`` import here. Gap stats match ``aggregate_fields``:
+    median, population stdev, mean.
     """
 
     table = _ident(source.table)
@@ -498,14 +508,6 @@ async def run_rhythm_measure_once(
         raise ValueError("now must be timezone-aware")
     end = denver_window_end(instant)
     start = end - timedelta(days=WINDOW_DAYS)
-    if retention_days > 0:
-        cutoff = instant - timedelta(days=retention_days)
-        await prune_measures(db, cutoff)
-        logger.info(
-            "rhythm_measure_prune retention_days=%s cutoff=%s",
-            retention_days,
-            cutoff.isoformat(),
-        )
     load, derivation = await _load_holds(db, start, end)
     written = 0
     skipped: list[str] = []
@@ -558,6 +560,14 @@ async def run_rhythm_measure_once(
         elif kind == "source_mismatch":
             source_mismatches.append(entry.id)
         written += 1
+    if retention_days > 0:
+        cutoff = instant - timedelta(days=retention_days)
+        await prune_measures(db, cutoff)
+        logger.info(
+            "rhythm_measure_prune retention_days=%s cutoff=%s",
+            retention_days,
+            cutoff.isoformat(),
+        )
     elapsed = time.perf_counter() - started
     logger.info(
         "rhythm_measure_pass written=%s skipped=%s load_holds_ge_10m=%s load_derivation=%s "

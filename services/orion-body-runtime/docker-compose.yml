@@ -1,0 +1,26 @@
+# Hermes-only. Do not deploy from athena or circe.
+# Post-pull rebuild / bring-up: mesh-utilities/common/exclude_services.txt
+# (athena) and include_services_circe.txt (circe allowlist) keep this off those hosts.
+services:
+  orion-body-runtime:
+    logging:
+      driver: journald
+      options:
+        tag: "{{.Name}}"
+    container_name: ${PROJECT:-orion}-orion-body-runtime
+    build:
+      context: ../..
+      dockerfile: services/orion-body-runtime/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      SERVICE_NAME: ${SERVICE_NAME:-orion-body-runtime}
+      ORION_BODY_SERIAL_PORT: ${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}
+      ORION_BODY_SERIAL_BAUD: ${ORION_BODY_SERIAL_BAUD:-115200}
+      ORION_BUS_URL: ${ORION_BUS_URL:-}
+    devices:
+      - "${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}:${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}"
+    group_add:
+      - dialout
+    command: ["python", "-m", "app.cli", "listen", "--seconds", "3600"]

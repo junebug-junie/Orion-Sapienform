@@ -165,7 +165,7 @@ contracts `orion/schemas/memory_episode.py`, spec `docs/superpowers/specs/2026-0
   Rule 3 shadow tracker) and submits the run itself through admission. `run_id = memdistill-<episode_id>`,
   so a re-delivered event is a duplicate the store refuses. Command-only and non-direct episodes get no run.
 - **Hold:** route `memory_distill` (`config/gpu_pool.yaml`: its own class `memory_distill`, roles `[agent]`,
-  i.e. the 27B on gpu1 only -- never the gpu2 seat or the lent chat card) at `priority: system`. System runs have their own driver slot (`MAX_CONCURRENT_SYSTEM_DRIVERS=1`), so a
+  i.e. the 27B on gpu1 only -- never the gpu2 seat or the lent chat card) at `priority: system`. System runs share a small driver pool (`MAX_CONCURRENT_SYSTEM_DRIVERS=3`, sized for Hub's parallel session round-ups), so a
   distill run is not stuck behind four background turns, and the pool ranks it above background holds.
 - **distill:** ONE direct LLM gateway call (`orion:exec:request:LLMGatewayService`) with `options.gpu_lease`;
   not through cortex-orch (its recall step would mix retrieved memories into the evidence). JSON-object output,

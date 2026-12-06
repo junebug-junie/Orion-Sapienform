@@ -154,3 +154,36 @@ def test_denylist_keeps_path_and_compose_project_name(tmp_path: Path) -> None:
     assert "ENV_PATH=" in proc.stdout
     assert "/should-not-drop" not in proc.stdout.split("ENV_PATH=", 1)[1].split("\n", 1)[0]
     assert "fake-bin" in proc.stdout
+
+
+def test_refuses_wrapper_owned_service_assignment(tmp_path: Path) -> None:
+    proc = _run(
+        tmp_path,
+        service_env=f"SERVICE=evil\nPOSTGRES_URI={SERVICE_URI}\n",
+        shell_env={"POSTGRES_URI": HOST_URI},
+    )
+    assert proc.returncode == 1
+    assert "wrapper-owned SERVICE=" in proc.stderr
+    assert "fake-docker" not in proc.stdout
+
+
+def test_refuses_wrapper_owned_compose_file_name(tmp_path: Path) -> None:
+    proc = _run(
+        tmp_path,
+        root_env="COMPOSE_FILE_NAME=evil.yml\n",
+        shell_env={"POSTGRES_URI": HOST_URI},
+    )
+    assert proc.returncode == 1
+    assert "wrapper-owned COMPOSE_FILE_NAME=" in proc.stderr
+
+
+def test_bareword_line_does_not_unset_shell_key(tmp_path: Path) -> None:
+    proc = _run(
+        tmp_path,
+        service_env=f"BAREWORD\nPOSTGRES_URI={SERVICE_URI}\n",
+        shell_env={"POSTGRES_URI": HOST_URI, "BAREWORD": "keep-me"},
+        echo_keys=("POSTGRES_URI", "BAREWORD"),
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert "ENV_POSTGRES_URI=<unset>" in proc.stdout
+    assert "ENV_BAREWORD=keep-me" in proc.stdout

@@ -293,39 +293,74 @@ fi
 # durable-runs crash-looped). Drop keys named in root .env and the service
 # .env from this process so --env-file supplies the values. Named-but-empty
 # keys are unset too: the empty file value wins (same as a clean shell).
-# Never drop PATH/HOME/compose/docker process keys even if a .env names them.
-# Migration gate uses ORION_PG_* defaults (localhost:55432), not POSTGRES_URI,
-# so host DB checks stay reachable. Override: ORION_ALLOW_SHELL_COMPOSE_ENV=1.
+# Never drop PATH/HOME/compose/docker process keys, or this wrapper's own
+# names (SERVICE, COMPOSE_FILE_NAME, …): an env file that assigned those
+# used to unset the wrapper mid-flight and expand empty compose paths
+# (Orion probe on PR #4482 head 6da933c9d715). Migration gate uses
+# ORION_PG_* defaults (localhost:55432), not POSTGRES_URI, so host DB
+# checks stay reachable. Override: ORION_ALLOW_SHELL_COMPOSE_ENV=1.
 _orion_shell_compose_denylist() {
     case "$1" in
         PATH|HOME|USER|LOGNAME|SHELL|PWD|OLDPWD|TMPDIR|TERM|LANG|LC_ALL| \
         COMPOSE_PROJECT_NAME|COMPOSE_FILE|COMPOSE_PROFILES|DOCKER_HOST| \
-        DOCKER_CONTEXT|DOCKER_CERT_PATH|DOCKER_TLS_VERIFY) return 0 ;;
+        DOCKER_CONTEXT|DOCKER_CERT_PATH|DOCKER_TLS_VERIFY| \
+        SERVICE|COMPOSE_FILE_NAME|IS_SHARED_CHECKOUT|IS_DEPLOY| \
+        CURRENT_BRANCH|PRIMARY_ROOT) return 0 ;;
         *) return 1 ;;
+    esac
+}
+
+_orion_parse_env_assignment_key() {
+    # stdin line already stripped of leading whitespace/export by caller.
+    # stdout: KEY when line is KEY=... (incl. empty value); else nothing.
+    _orion_env_line=$1
+    case "$_orion_env_line" in
+        ''|\#*) return 0 ;;
+        *=*) ;;
+        *) return 0 ;;
+    esac
+    _orion_env_key="${_orion_env_line%%=*}"
+    case "$_orion_env_key" in
+        ''|*[!A-Za-z0-9_]*) return 0 ;;
+    esac
+    case "$_orion_env_line" in
+        "$_orion_env_key"=*) printf '%s\n' "$_orion_env_key" ;;
     esac
 }
 
 _orion_collect_env_keys() {
     # stdin: env file. stdout: KEY per line (including KEY= empty values).
+    # Only real assignments (must contain '='). Bare words are ignored.
     while IFS= read -r _orion_env_line || [ -n "$_orion_env_line" ]; do
         case "$_orion_env_line" in
             ''|\#*) continue ;;
         esac
-        # optional leading whitespace / export
         _orion_env_line=$(printf '%s' "$_orion_env_line" | sed 's/^[[:space:]]*//;s/^export[[:space:]]\{1,\}//')
-        case "$_orion_env_line" in
-            ''|\#*) continue ;;
-        esac
-        _orion_env_key="${_orion_env_line%%=*}"
-        case "$_orion_env_key" in
-            ''|*[!A-Za-z0-9_]*) continue ;;
-        esac
+        _orion_env_key=$(_orion_parse_env_assignment_key "$_orion_env_line")
+        [ -n "$_orion_env_key" ] || continue
         if _orion_shell_compose_denylist "$_orion_env_key"; then
             continue
         fi
         printf '%s\n' "$_orion_env_key"
     done
 }
+
+# Refuse env files that assign wrapper-owned names: denylist alone would
+# keep the wrapper alive, but the line is still a footgun for operators.
+for _orion_env_file in .env "services/$SERVICE/.env"; do
+    [ -f "$_orion_env_file" ] || continue
+    while IFS= read -r _orion_env_line || [ -n "$_orion_env_line" ]; do
+        case "$_orion_env_line" in ''|\#*) continue ;; esac
+        _orion_env_line=$(printf '%s' "$_orion_env_line" | sed 's/^[[:space:]]*//;s/^export[[:space:]]\{1,\}//')
+        _orion_env_key=$(_orion_parse_env_assignment_key "$_orion_env_line")
+        case "$_orion_env_key" in
+            SERVICE|COMPOSE_FILE_NAME)
+                echo "safe_docker_build.sh: REFUSING $SERVICE: $_orion_env_file assigns wrapper-owned ${_orion_env_key}= (would self-clobber compose paths)." >&2
+                exit 1 ;;
+        esac
+    done < "$_orion_env_file"
+done
+unset _orion_env_file _orion_env_key _orion_env_line
 
 if [ "${ORION_ALLOW_SHELL_COMPOSE_ENV:-}" = "1" ]; then
     echo "safe_docker_build.sh: ORION_ALLOW_SHELL_COMPOSE_ENV=1 -- keeping shell env for compose interpolation ($SERVICE)." >&2

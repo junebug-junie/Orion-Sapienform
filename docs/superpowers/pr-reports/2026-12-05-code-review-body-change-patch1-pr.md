@@ -159,7 +159,9 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 
 - Severity: high
 - Concern: Hub SQL upsert and the live durable-runs submit are UNVERIFIED. Tests use fakes.
-- Mitigation: after deploy, one real round-up on a diff PR should show one pending row, then one live dig brief. Until that happens, say UNVERIFIED.
+- Mitigation: after deploy, one real round-up on a diff PR should show one pending row, then one live dig brief. Tracked in verify-live issue #4494. Until that happens, say UNVERIFIED.
+
+Issues opened: epic #4463, attention follow-up #4464, verify-live #4494.
 
 - Severity: high
 - Concern: durable-runs organ ids from the live atlas and Falkor are UNVERIFIED. The preview and the write-time map were not run against the live body.
@@ -171,4 +173,4 @@ scripts/safe_docker_build.sh orion-durable-runs up -d --build
 
 ## PR link
 
-Not opened. The parent task opens the draft.
+(filled after create)

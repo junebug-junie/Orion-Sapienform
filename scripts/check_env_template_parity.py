@@ -89,6 +89,12 @@ def check_service(service_dir: Path) -> tuple[list[str], list[str]]:
         warnings.append(f"{len(missing)} key(s) missing from .env: {shown}{more}")
 
     for key in sorted(set(ex_kv) & set(lo_kv)):
+        want = _structured(ex_kv[key])
+        # A list <-> object swap stays a redefinition (not blocked); plain or broken text does not.
+        if want is not None and _structured(lo_kv[key]) is None:
+            kind = "list" if isinstance(want, list) else "object"
+            blocking.append(f"{key} is not a JSON {kind} like the contract's value")
+            continue
         gone = _missing_members(ex_kv[key], lo_kv[key])
         if gone:
             shown = ", ".join(gone[:MAX_REPORTED])

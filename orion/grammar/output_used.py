@@ -169,7 +169,10 @@ DUE_OUTPUT_USED_SQL = text(
       FROM due a
       LEFT JOIN LATERAL (
             SELECT x.t AS first_use_at, x.site AS use_site, x.path AS use_path FROM (
-                SELECT eu.cited_at AS t, eu.citing_organ AS site,
+                SELECT eu.cited_at AS t,
+                       CASE WHEN position('{arc_mark}' IN COALESCE(eu.citing_ref, '')) > 0
+                            THEN eu.citing_organ || '; arc:' || split_part(eu.citing_ref, '{arc_mark}', 2)
+                            ELSE eu.citing_organ END AS site,
                        CASE WHEN position('{arc_mark}' IN COALESCE(eu.citing_ref, '')) > 0
                             THEN 'experience_arc' ELSE 'experience' END AS path
                   FROM temporal_self_event e
@@ -180,7 +183,7 @@ DUE_OUTPUT_USED_SQL = text(
                    -- A reverie seed cite (#4090, '...|seed:<ref>') was written by code, not a model: not a use.
                    -- An arc-spread cite (#4097 / #4120, '...|arc:<id>') DOES count: the stance named the arc that
                    -- holds this act's experience, so painting/dream/retro bets can grade used without Juniper chat.
-                   -- Path label experience_arc (#4490) makes that visible on the outcome note.
+                   -- Path label experience_arc (#4490) makes that visible on the outcome note; site carries arc id.
                    AND __NOT_SEED_CITE__
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL

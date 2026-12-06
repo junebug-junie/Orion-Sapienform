@@ -261,10 +261,39 @@ def test_arc_spread_provenance_ships_before_trusting_path_a_grades():
     assert "via arc-spread" in ou.USED_ARC_NOTE
     assert ou.USE_PATH_EXPERIENCE_ARC == "experience_arc"
     assert "experience_arc" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "arc:" in ou.DUE_OUTPUT_USED_SQL.text  # site carries arc id for arc-spread credits
+
+
+# Actors whose listed path-(a) stamp was reviewed with #4490 provenance in the same slice.
+# Expanding this set (chat/metacog, hub.retro_watch, …) is a deliberate listing decision — not silent.
+PATH_A_REVIEWED_ACTORS = frozenset(DAY_ONE)
+
+
+def test_listed_actor_with_correlation_id_kinds_must_be_path_a_reviewed():
+    """Orion PR #4516 r1 Q2: restore the listing guard. Day-one may stamp after #4490; anyone else with
+    corr-id-ready join kinds stays blocked until explicitly added to PATH_A_REVIEWED_ACTORS."""
+    from orion.grammar.output_used import act_output_kinds
+    from orion.integration.organs import load_organs
+
+    reg = load_organs()
+    kinds = act_output_kinds(reg.raw, reg.organ_of)
+    by_actor: dict[str, list[str]] = {}
+    for actor, kind in zip(kinds.kind_actors, kinds.kinds):
+        by_actor.setdefault(actor, []).append(kind)
+    for actor in fam.load_output_used_actors():
+        arc_ready = [k for k in by_actor.get(actor, []) if _kind_adapter_sets_correlation_id(k)]
+        if not arc_ready:
+            continue
+        assert actor in PATH_A_REVIEWED_ACTORS, (
+            f"{actor} output_used join kinds {arc_ready} stamp correlation_id; "
+            "add to PATH_A_REVIEWED_ACTORS only after reviewing arc-spread grade impact "
+            "(do not list chat/metacog here by accident)"
+        )
 
 
 # Kinds whose adapters must pass correlation_id into _event (issue #4508 / #4317).
 # memory_episode has no act-matching id on the row yet — deferred, not in this gate.
+# retro_look is included so hub.retro_watch re-list cannot land with a silent NULL stamp.
 _CORR_STAMP_KINDS = (
     "visual_run",
     "dream_cycle",

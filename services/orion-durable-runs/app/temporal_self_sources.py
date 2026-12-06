@@ -340,10 +340,15 @@ WHERE claim_kind = 'experimental_effect' AND details->>'estimator' = 'family_c_p
     SourceQuery("dream_day", """
 SELECT d.day, d.run_id, d.produced, d.note, d.memories_written, d.memory_ids, d.kept, d.dropped, d.new,
   d.items_dropped, d.refs_dropped, d.day_text, d.created_at,
-  a.correlation_id AS act_correlation_id
+  a.act_correlation_id
 FROM dream_day d
-LEFT JOIN grammar_acts a ON a.actor = 'dream.cycle'
-  AND a.object_ref = 'durable_run:' || d.run_id
+LEFT JOIN LATERAL (
+  -- One act per run_id: retries/backfills can share object_ref; first open wins (deterministic).
+  SELECT correlation_id AS act_correlation_id FROM grammar_acts
+  WHERE actor = 'dream.cycle' AND object_ref = 'durable_run:' || d.run_id
+  ORDER BY created_at ASC NULLS LAST, act_id ASC
+  LIMIT 1
+) a ON true
 WHERE d.created_at >= %(lo)s AND d.created_at < %(hi)s
 """, optional_table="dream_day"),
     # A Prime thought: a closed prime/infer act, available at closed_at. Most close in seconds; one

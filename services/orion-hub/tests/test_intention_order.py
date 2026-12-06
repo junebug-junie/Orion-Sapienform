@@ -237,3 +237,34 @@ def test_the_submitted_brief_carries_the_promise_time_for_the_bid_3640():
     assert body["brief"]["promised_at"].startswith("2026-11-12T07:08:40")
     req = DurableRunRequestV1.model_validate(body)
     assert req.brief.promised_at == PROMISED.replace(tzinfo=timezone.utc)
+
+
+def test_build_carry_request_copies_the_project_workdir_and_omits_it_when_unset():
+    """A project step's folder rides the brief. A promise carry leaves the key off the wire."""
+    from pydantic import ValidationError
+
+    from orion.prime.intention_sources import turn_promise
+    from orion.schemas.intention import IntentionSourceV1
+
+    src = turn_promise.adapt(f"turn:{CORR}", ROW, why="w")
+    plain = build_carry_request(order(), src)
+    assert plain.brief.workdir is None
+    assert "workdir" not in plain.model_dump(mode="json")["brief"]
+
+    folder = "/mnt/orion-fcc/projects/proj_abc"
+    project = IntentionSourceV1(
+        source="project_step", horizon_at=src.horizon_at, prompt="take the next step",
+        route="notes_only", workdir=folder,
+    )
+    carried = build_carry_request(order(), project)
+    assert carried.brief.workdir == folder
+    assert carried.model_dump(mode="json")["brief"]["workdir"] == folder
+    try:
+        IntentionSourceV1(
+            source="project_step", horizon_at=src.horizon_at, prompt="take the next step",
+            route="notes_only", workdir="x" * 501,
+        )
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("workdir longer than 500 must be refused")

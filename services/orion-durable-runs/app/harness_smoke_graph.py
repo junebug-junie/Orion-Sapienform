@@ -185,7 +185,8 @@ def _intention_step(brief: IntentionCarryBriefV1) -> dict[str, Any]:
     # guard). require_lookup=False: a promise may be kept by writing alone. The prompt already starts with
     # prime_concern:<id> (Hub builds it), so the hand-back settles the concern when the turn completes.
     return {"prompt": brief.prompt, "source_tag": f"{INTENTION_CARRY_TAG}:{brief.concern_id}",
-            "session_id": INTENTION_SESSION_ID, "retrieval_query": brief.retrieval_query, "require_lookup": False}
+            "session_id": INTENTION_SESSION_ID, "retrieval_query": brief.retrieval_query, "require_lookup": False,
+            "workdir": brief.workdir}
 
 
 def _session_roundup_step(brief: SessionRoundupBriefV1) -> dict[str, Any]:
@@ -234,7 +235,7 @@ def build_single_step_harness_graph(run_turn: RunTurn, admission: AdmissionDeps,
                                     carry_drafts: bool = False):
     """One admitted run, one harness turn: the graph harness.echo_smoke and consult.orion_turn share.
     ``step_args(brief)`` gives the turn's prompt, source_tag, session_id and optional
-    retrieval_query / require_lookup. ``retry_cut_short``: see the module docstring.
+    retrieval_query / require_lookup / workdir. ``retry_cut_short``: see the module docstring.
     ``in_flight_resends`` > 0: the step is duplicate-safe, so a turn whose listener vanished mid-reply is
     re-sent that many times per run without spending an attempt (``admitted_graph.listener_wait``).
     ``carry_prompt(carried, prompt)``: how a retry's prompt carries the earlier attempts' findings.

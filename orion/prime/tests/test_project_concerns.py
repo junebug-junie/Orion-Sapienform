@@ -3,7 +3,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from orion.prime.project_concerns import concern_id_for, event_ref_for, open_missing_project_concerns
+from orion.prime.intention import PrimeIntentionDoneV1, PrimeIntentionsStateV1
+from orion.prime.project_concerns import (
+    concern_id_for, event_ref_for, open_missing_project_concerns, project_ids_attempted_today,
+)
 from orion.prime.state import MAX_CONCERNS, PrimeConcernV1, PrimeStateV1, close_concern
 
 NOW = datetime(2026, 12, 6, 12, 0, tzinfo=timezone.utc)
@@ -112,3 +115,37 @@ def test_a_step_closed_today_utc_does_not_reopen_the_concern():
     late = {**_row(), "last_step_closed_at": datetime(2026, 12, 6, 23, 0, tzinfo=timezone.utc)}
     day2, added2 = open_missing_project_concerns(PrimeStateV1(), [late], next_morning)
     assert added2 and day2.concerns[0].event_ref == f"project:{PID}"
+
+
+def test_a_failed_intention_today_blocks_reopen_without_a_step_row():
+    """An empty harness reply writes no step. The settled intention still caps the UTC day."""
+    today = datetime(2026, 12, 6, 18, 0, tzinfo=timezone.utc)
+    cid = concern_id_for(PID, set())
+    done = PrimeIntentionDoneV1(
+        concern_id=cid, source="project_step", outcome="not_carried",
+        taken_at=today, closed_at=today, act_id="act-1",
+    )
+    intentions = PrimeIntentionsStateV1(done=[done])
+    attempted = project_ids_attempted_today(intentions, [_row()], today)
+    assert attempted == {PID}
+    state, added = open_missing_project_concerns(
+        PrimeStateV1(), [_row()], today, attempted_today=attempted)
+    assert added == [] and state.concerns == []
+    # A later concern id for the same project (the first id already ended) still matches.
+    later = concern_id_for(PID, {cid})
+    again = project_ids_attempted_today(
+        PrimeIntentionsStateV1(done=[done.model_copy(update={"concern_id": later})]),
+        [_row()], today)
+    assert again == {PID}
+    # Yesterday's failure, and a different source closed today, do not block.
+    yesterday = today.replace(day=5)
+    old = project_ids_attempted_today(
+        PrimeIntentionsStateV1(done=[done.model_copy(update={"closed_at": yesterday})]),
+        [_row()], today)
+    assert old == set()
+    other = project_ids_attempted_today(
+        PrimeIntentionsStateV1(done=[done.model_copy(update={"source": "turn_promise"})]),
+        [_row()], today)
+    assert other == set()
+    free, opened = open_missing_project_concerns(PrimeStateV1(), [_row()], today, attempted_today=old)
+    assert opened and free.concerns[0].event_ref == f"project:{PID}"

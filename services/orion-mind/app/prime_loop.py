@@ -355,13 +355,18 @@ def _attention_schema_row(dsn: str) -> Optional[dict[str, Any]]:
         conn.close()
 
 
+# Bare fallback for orion_project without orion_project_step. v2 adds that table and
+# active_slot together, so this SQL must not name active_slot: on the schema it
+# exists to survive, that column is missing and the read would fail closed.
 _ACTIVE_PROJECTS_SQL_BARE = (
     "SELECT project_id, title, why, status FROM orion_project "
-    "WHERE status = 'active' ORDER BY active_slot NULLS LAST, opened_at ASC "
+    "WHERE status = 'active' ORDER BY opened_at ASC "
     "LIMIT 3"
 )
-# last_step_closed_at is the daily cap (one completed step per project per UTC day, until issue #4524).
-# The step table arrives with manual_migration_orion_project_v2.sql. Until then, fall back to the bare read.
+# last_step_closed_at is the completed-step half of the daily cap (one attempt per
+# project per UTC day, until issue #4524). A failed intention with no step row is
+# the other half: project_ids_attempted_today. The step table arrives with
+# manual_migration_orion_project_v2.sql. Until then, fall back to the bare read.
 _ACTIVE_PROJECTS_SQL = (
     "SELECT p.project_id, p.title, p.why, p.status, "
     "(SELECT MAX(s.closed_at) FROM orion_project_step s WHERE s.project_id = p.project_id) "
@@ -703,12 +708,14 @@ class PrimeRuntime(MindLoopRuntime):
         except Exception as exc:  # noqa: BLE001 -- a project read never fails the tick
             logger.warning("prime_project_concerns_unread err=%s", f"{type(exc).__name__}: {str(exc)[:160]}")
             return
-        open_refs = (
-            project_concerns.open_intention_project_refs(self.intentions, self.state)
-            if self._intentions_on() else set()
-        )
+        open_refs: set[str] = set()
+        attempted: set[str] = set()
+        if self._intentions_on():
+            open_refs = project_concerns.open_intention_project_refs(self.intentions, self.state)
+            # intentions.done, source project_step, closed today. No new column.
+            attempted = project_concerns.project_ids_attempted_today(self.intentions, rows or [], now)
         self.state, added = project_concerns.open_missing_project_concerns(
-            self.state, rows or [], now, open_event_refs=open_refs)
+            self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted)
         if added:
             logger.info("prime_project_concerns_opened n=%d ids=%s", len(added), ",".join(added))
 

@@ -43,7 +43,7 @@ Slice 1: dig open/list/close, `orion_project`, wall gate, Python max-3, stub ada
 
 - Added keys: none
 - `.env_example` updated: no
-- Operator: re-apply `scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql` after v2 migration (SELECT/INSERT on `orion_project_step`)
+- Operator: re-apply `scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql` after v2 (revoke insert/update from `orion_readonly`; Hub writes as the `RECALL_PG_DSN` user, `postgres` in `.env_example`)
 
 ## Tests run
 
@@ -81,8 +81,9 @@ Not deployed (worktree). Live project step: UNVERIFIED until migrate v2 + grant 
 
 ```bash
 # From clean primary main after merge:
-# 1) auto-apply manual_migration_orion_project_v2.sql (post-pull)
+# 1) auto-apply manual_migration_orion_project_v2.sql, v3 (workdir), v4 (unique index)
 # 2) hand-apply scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql
+#    (orion_readonly SELECT only; the close uses RECALL_PG_DSN / postgres)
 # 3) deploy governor FIRST (workspace field), then durable-runs, Hub, mind
 ```
 
@@ -91,7 +92,7 @@ Not deployed (worktree). Live project step: UNVERIFIED until migrate v2 + grant 
 - Live path UNVERIFIED until one take-on writes `orion_project_step` and temporal-self shows it.
 - Deploy order: governor before Hub or cwd stays the shared sandbox.
 - Issues open / not closed here: issue #4462 (closes on merge), issue #4441, issue #4475, issue #4476, issue #4477; D1 / Swing C still open.
-- Empty harness reply: no step row (failed run); known.
+- Empty harness reply: no step row. The daily cap still counts that settled intention (`intentions.done`).
 
 ## Follow-ups
 

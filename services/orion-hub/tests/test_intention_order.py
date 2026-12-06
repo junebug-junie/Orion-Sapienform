@@ -297,8 +297,21 @@ def test_build_carry_request_copies_the_project_workdir_and_omits_it_when_unset(
     lived = build_carry_request(order(), project, lived={"lived": ["I committed the map"]})
     assert "Already lived (projects now):" in lived.brief.prompt
     assert "I committed the map" in lived.brief.prompt
+    assert lived.brief.lived_source == "now_cites"
+    assert lived.model_dump(mode="json")["brief"]["lived_source"] == "now_cites"
     empty = build_carry_request(order(), project, lived={"lived": []})
     assert "Already lived (projects now): none." in empty.brief.prompt
+    assert empty.brief.lived_source is None
+    assert "lived_source" not in empty.model_dump(mode="json")["brief"]
+    ledger = build_carry_request(order(), project, lived={
+        "lived": [], "cites": [],
+        "ledger": {"lines": ["Ridge — map the ridge; produced 1"], "unread": False},
+    })
+    assert ledger.brief.lived_source == "ledger"
+    cited = build_carry_request(order(), project, lived={
+        "cites": ["project_step:step_old"], "lived": ["Ridge: commit abc"],
+    })
+    assert cited.brief.lived_source == "now_cites"
 
 
 PID = "proj_aaaaaaaaaaaa"
@@ -469,6 +482,7 @@ def test_order_appends_the_step_ledger_when_the_now_cites_nothing(monkeypatch, t
     assert "Already lived (project ledger):" in prompt
     assert "Ridge — map the ridge" in prompt and "produced 1" in prompt
     assert "artifact abc1234" in prompt and "left a map" in prompt
+    assert d.durable.submitted[0]["brief"]["lived_source"] == "ledger"
 
 
 def test_order_skips_the_ledger_when_the_now_already_cited_the_project(monkeypatch, tmp_path):
@@ -491,6 +505,7 @@ def test_order_skips_the_ledger_when_the_now_already_cited_the_project(monkeypat
     prompt = d.durable.submitted[0]["brief"]["prompt"]
     assert "Ridge: commit abc" in prompt
     assert "Already lived (project ledger):" not in prompt
+    assert d.durable.submitted[0]["brief"]["lived_source"] == "now_cites"
     assert not any(call[0] == "fetch" for call in d.conn.calls)
 
 

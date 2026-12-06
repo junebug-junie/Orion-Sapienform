@@ -580,18 +580,175 @@ def step_close_from_heads(before_head: Optional[str], after_head: Optional[str],
 
 
 _HEAD_RE = re.compile(r"^[0-9a-f]{7,64}$")
+# A project folder is one Orion can rewrite. Reading HEAD from files never loads
+# repo-local core.hooksPath, core.fsmonitor, include.path, or protocol helpers.
+# Git runs only when the folder has no .git metadata (not a repo). Command-line
+# -c still overrides those keys, and GIT_CONFIG_COUNT=0 drops injected config.
+_GIT_HARDEN = (
+    "-c", "core.fsmonitor=",
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "protocol.ext.allow=never",
+    "-c", "core.sshCommand=",
+    "-c", "core.askPass=",
+    "-c", "credential.helper=",
+)
+_PACKED_REFS_MAX = 2_000_000
 
 
-def git_head_status(workdir: str, *, run: Callable[..., Any] = subprocess.run,
-                    ) -> tuple[str, Optional[str]]:
-    """(status, head). status is ``ok`` (hash), ``empty`` (no commit yet), or ``error`` (unread)."""
-    folder = (workdir or "").strip()
-    if not folder:
+def _git_hardened_env() -> dict[str, str]:
+    env = os.environ.copy()
+    env["GIT_TERMINAL_PROMPT"] = "0"
+    env["GIT_CONFIG_COUNT"] = "0"
+    env.pop("GIT_CONFIG_PARAMETERS", None)
+    return env
+
+
+def _read_text_capped(path: Path, limit: int) -> Optional[str]:
+    try:
+        if path.stat().st_size > limit:
+            return None
+        with path.open("r", encoding="utf-8", errors="replace") as fh:
+            return fh.read(limit)
+    except OSError:
+        return None
+
+
+def _git_dir_of(workdir: Path) -> Optional[Path]:
+    """The git directory for ``workdir``, or None when this folder is not a checkout.
+
+    ``.git`` may be a directory or a ``gitdir:`` file (a linked worktree).
+    """
+    pointer = workdir / ".git"
+    try:
+        is_dir = pointer.is_dir()
+        is_file = pointer.is_file()
+    except OSError:
+        return None
+    if is_dir:
+        return pointer
+    if not is_file:
+        return None
+    text = _read_text_capped(pointer, 4096)
+    if not text:
+        return None
+    line = text.strip()
+    if not line.lower().startswith("gitdir:"):
+        return None
+    raw = line.split(":", 1)[1].strip()
+    if not raw:
+        return None
+    target = Path(raw)
+    if not target.is_absolute():
+        target = pointer.parent / target
+    try:
+        target = target.resolve()
+    except OSError:
+        return None
+    try:
+        return target if target.is_dir() else None
+    except OSError:
+        return None
+
+
+def _ref_is_safe(ref: str) -> bool:
+    if not ref.startswith("refs/") or "//" in ref:
+        return False
+    return ".." not in Path(ref).parts
+
+
+class _HeadUnread(Exception):
+    """HEAD files exist but cannot be trusted. Do not treat that as an empty repo."""
+
+
+def _resolve_git_ref(git_dir: Path, ref: str, depth: int = 0) -> Optional[str]:
+    """The commit hash a ref names.
+
+    None means the ref is absent (an unborn branch). ``_HeadUnread`` means the
+    files are present but unreadable, too large, or not a hash — not an empty repo.
+    """
+    if depth > 4 or not _ref_is_safe(ref):
+        raise _HeadUnread()
+    loose = git_dir / ref
+    try:
+        loose_exists = loose.is_file()
+    except OSError as exc:
+        raise _HeadUnread() from exc
+    if loose_exists:
+        text = _read_text_capped(loose, 256)
+        if not text:
+            raise _HeadUnread()
+        body = text.strip()
+        if body.lower().startswith("ref:"):
+            return _resolve_git_ref(git_dir, body.split(":", 1)[1].strip(), depth + 1)
+        token = body.split()[0] if body else ""
+        if _HEAD_RE.fullmatch(token):
+            return token
+        raise _HeadUnread()
+    packed = git_dir / "packed-refs"
+    try:
+        if not packed.is_file():
+            return None
+        if packed.stat().st_size > _PACKED_REFS_MAX:
+            raise _HeadUnread()
+    except _HeadUnread:
+        raise
+    except OSError as exc:
+        raise _HeadUnread() from exc
+    text = _read_text_capped(packed, _PACKED_REFS_MAX)
+    if text is None:
+        raise _HeadUnread()
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or line.startswith("^"):
+            continue
+        parts = line.split()
+        if len(parts) >= 2 and parts[1] == ref and _HEAD_RE.fullmatch(parts[0]):
+            return parts[0]
+    return None
+
+
+def _head_from_files(folder: str) -> tuple[str, Optional[str]]:
+    """HEAD from ``.git`` files. ``defer`` means there is no checkout to read."""
+    try:
+        workdir = Path(folder)
+        git_dir = _git_dir_of(workdir)
+    except OSError:
         return "error", None
+    if git_dir is None:
+        return "defer", None
+    head_path = git_dir / "HEAD"
+    try:
+        if not head_path.is_file():
+            return "error", None
+    except OSError:
+        return "error", None
+    text = _read_text_capped(head_path, 256)
+    if text is None:
+        return "error", None
+    body = text.strip()
+    if _HEAD_RE.fullmatch(body.split()[0] if body else ""):
+        return "ok", body.split()[0]
+    if body.lower().startswith("ref:"):
+        ref = body.split(":", 1)[1].strip()
+        if not _ref_is_safe(ref):
+            return "error", None
+        try:
+            resolved = _resolve_git_ref(git_dir, ref)
+        except _HeadUnread:
+            return "error", None
+        if resolved:
+            return "ok", resolved
+        # Named branch, no loose ref and no packed-refs line: the repo has no commit yet.
+        return "empty", None
+    return "error", None
+
+
+def _head_from_git(folder: str, run: Callable[..., Any]) -> tuple[str, Optional[str]]:
     try:
         proc = run(
-            ["git", "-C", folder, "rev-parse", "--verify", "--quiet", "HEAD"],
+            ["git", *_GIT_HARDEN, "-C", folder, "rev-parse", "--verify", "--quiet", "HEAD"],
             capture_output=True, text=True, timeout=5, check=False,
+            env=_git_hardened_env(),
         )
     except (OSError, subprocess.TimeoutExpired):
         return "error", None
@@ -607,6 +764,23 @@ def git_head_status(workdir: str, *, run: Callable[..., Any] = subprocess.run,
     if code == 1:
         return "empty", None
     return "error", None
+
+
+def git_head_status(workdir: str, *, run: Callable[..., Any] = subprocess.run,
+                    ) -> tuple[str, Optional[str]]:
+    """(status, head). status is ``ok`` (hash), ``empty`` (no commit yet), or ``error`` (unread).
+
+    A checkout is read from ``.git/HEAD`` and ``.git/refs`` (or ``packed-refs``) so repo-local
+    hooks and fsmonitor never run. Git is invoked only when the folder has no ``.git``, and
+    then with hooks, fsmonitor, and external protocol helpers turned off.
+    """
+    folder = (workdir or "").strip()
+    if not folder:
+        return "error", None
+    status, head = _head_from_files(folder)
+    if status != "defer":
+        return status, head
+    return _head_from_git(folder, run)
 
 
 def git_head(workdir: str, *, run: Callable[..., Any] = subprocess.run) -> Optional[str]:
@@ -921,7 +1095,9 @@ class AsyncpgProjectStore:
 
     That pool is ``app.state.memory_pg_pool`` (``RECALL_PG_DSN``), the same pool
     the project-step adapter uses to fetch ``orion_project``. Hub does not open a
-    second DSN for the close.
+    second DSN for the close. The example DSN user is ``postgres``
+    (``services/orion-hub/.env_example``), who already owns these tables.
+    ``orion_readonly`` is select-only and does not authorize this write.
     """
 
     def __init__(self, pool: Any) -> None:

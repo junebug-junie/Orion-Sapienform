@@ -12,9 +12,11 @@ When that concern has left both lists and no intention is open for it, the next 
 projects are considered. Seating uses ``seat_or_wait``, so a full concern list waits instead of
 growing past ``MAX_CONCERNS``.
 
-Until issue #4524, a project that already closed a step today (UTC calendar day) is skipped.
-That is one completed step per project per day. The caller passes ``last_step_closed_at`` on the
-row (the latest ``orion_project_step.closed_at``). A row without that time can still open.
+Until issue #4524, a project is skipped for the rest of the UTC day after one attempt.
+A completed step counts (``last_step_closed_at``, the latest ``orion_project_step.closed_at``).
+A settled or failed ``project_step`` intention counts too, even when no step row was written
+(an empty harness reply). The caller passes those project ids as ``attempted_today``, from
+``intentions.done``. A row with neither can still open.
 """
 from __future__ import annotations
 
@@ -98,25 +100,74 @@ def _as_utc(raw: Any) -> Optional[datetime]:
     return closed.astimezone(timezone.utc)
 
 
+def _utc_day(now: datetime):
+    return now.astimezone(timezone.utc).date() if now.tzinfo else now.date()
+
+
 def _step_closed_today(row: Any, now: datetime) -> bool:
     """True when the latest step closed on ``now``'s UTC calendar day."""
     closed = _as_utc(_field(row, "last_step_closed_at"))
     if closed is None:
         return False
-    day = now.astimezone(timezone.utc).date() if now.tzinfo else now.date()
-    return closed.date() == day
+    return closed.date() == _utc_day(now)
+
+
+def concern_ids_for(project_id: str) -> set[str]:
+    """Every concern id ``concern_id_for`` can mint for this project.
+
+    ``intentions.done`` stores ``concern_id``, not ``project_id``. The id is
+    ``sha256("project:<id>")`` or ``sha256("project:<id>#n")``, so a closed
+    intention still names its project.
+    """
+    ref = event_ref_for(project_id)
+    ids = {
+        hashlib.sha256((ref if n == 0 else f"{ref}#{n}").encode()).hexdigest()[:16]
+        for n in range(64)
+    }
+    ids.add(hashlib.sha256(f"{ref}#overflow".encode()).hexdigest()[:16])
+    return ids
+
+
+def project_ids_attempted_today(intentions: Any, projects: Any, now: datetime) -> set[str]:
+    """Project ids whose ``project_step`` intention closed on ``now``'s UTC day.
+
+    Counts every outcome (carried, failed, let go, expired). A failed deliver writes
+    no step row; this set is what still blocks a reopen that day. ``done`` keeps the
+    last 30 intentions, so an attempt older than that window is not seen here.
+    """
+    done = getattr(intentions, "done", None) or []
+    day = _utc_day(now)
+    closed_ids: set[str] = set()
+    for item in done:
+        if str(_field(item, "source") or "") != "project_step":
+            continue
+        closed = _as_utc(_field(item, "closed_at"))
+        if closed is None or closed.date() != day:
+            continue
+        cid = str(_field(item, "concern_id") or "").strip()
+        if cid:
+            closed_ids.add(cid)
+    if not closed_ids:
+        return set()
+    out: set[str] = set()
+    for row in projects or []:
+        pid = str(_field(row, "project_id") or "").strip()
+        if pid and concern_ids_for(pid) & closed_ids:
+            out.add(pid)
+    return out
 
 
 def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datetime,
                                   *, open_event_refs: Optional[set[str]] = None,
+                                  attempted_today: Optional[set[str]] = None,
                                   ) -> tuple[PrimeStateV1, list[str]]:
     """(state, concern ids newly held or waiting).
 
     ``projects`` is active rows (dicts or objects with project_id, title, why, status). Non-active
     rows are skipped. One concern per project id. A project that already has a held or waiting
     concern on ``project:<id>``, or an open intention for that ref, is skipped. A project whose
-    latest step closed today (UTC) is also skipped (one completed step per project per day,
-    until issue #4524).
+    latest step closed today (UTC), or whose id is in ``attempted_today``, is also skipped
+    (one attempt per project per day, until issue #4524).
     """
     seen: set[str] = set()
     chosen: list[tuple[str, str, str, Any]] = []
@@ -136,7 +187,7 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
         ref = event_ref_for(pid)
         if ref in blocking:
             continue
-        if _step_closed_today(row, now):
+        if _step_closed_today(row, now) or pid in (attempted_today or set()):
             continue
         cid = concern_id_for(pid, known_ids(state))
         text = concern_text(pid, title, why)
@@ -152,6 +203,6 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
 
 
 __all__ = [
-    "PREFIX", "concern_id_for", "concern_text", "event_ref_for", "open_intention_project_refs",
-    "open_missing_project_concerns",
+    "PREFIX", "concern_id_for", "concern_ids_for", "concern_text", "event_ref_for",
+    "open_intention_project_refs", "open_missing_project_concerns", "project_ids_attempted_today",
 ]

@@ -88,6 +88,8 @@ CONTENT_REFUSALS = frozenset({"orion_passed", "named_ungrounded_signal", "empty_
 _QUOTE_PREFIX = "orion_project:"
 # Last closed steps for one project, when the now cited nothing about it. Title and why come from
 # orion_project; produced, artifact, and note come from the step row.
+# ORDER BY closed_at DESC LIMIT 3: the newest step is always first. salience is null and
+# is not a rank, so anything older than the third row is left out. That is the ledger fallback.
 _LEDGER_SQL = """
 SELECT p.title, p.why, s.produced, s.artifact, s.note
 FROM orion_project_step s
@@ -145,6 +147,26 @@ def _ledger_line(row: Any) -> str:
     if note:
         bits.append(note)
     return "; ".join(bits)
+
+
+def lived_source_name(summary: Optional[dict]) -> Optional[str]:
+    """``now_cites`` when the now cited this project, ``ledger`` when the prompt used the
+    step table instead, or None (``none``) when neither was handed. None is omitted on the brief.
+    """
+    if not isinstance(summary, dict):
+        return None
+    cites = [c for c in (summary.get("cites") or []) if str(c).strip()]
+    if cites:
+        return "now_cites"
+    ledger = summary.get("ledger")
+    if isinstance(ledger, dict) and not ledger.get("unread"):
+        lines = [x for x in (ledger.get("lines") or []) if str(x).strip()]
+        if lines:
+            return "ledger"
+    lived = [x for x in (summary.get("lived") or []) if str(x).strip()]
+    if lived:
+        return "now_cites"
+    return None
 
 
 def already_lived_block(summary: Optional[dict]) -> str:
@@ -580,6 +602,12 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
     from orion.schemas.durable_run import DurableRunRequestV1
     from orion.schemas.resource_admission import ResourceRequirementV1
 
+    lived_name = lived_source_name(lived) if src.source == "project_step" else None
+    if src.source == "project_step":
+        logger.info(
+            "project_step_lived_source run=%s lived_source=%s",
+            order.run_id, lived_name or "none",
+        )
     return DurableRunRequestV1(
         run_id=order.run_id, workflow=INTENTION_CARRY_WORKFLOW, correlation_id=order.correlation_id,
         brief=IntentionCarryBriefV1(
@@ -590,7 +618,8 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
             route_target=src.route_target, quote_ref=src.quote_ref, horizon_at=src.horizon_at,
             retrieval_query=src.retrieval_query, timeout_sec=order.timeout_sec, promised_at=src.promised_at,
             workdir=src.workdir, head_before=(head_before or "").strip() or None,
-            head_before_ok=head_before_ok if src.source == "project_step" else None),
+            head_before_ok=head_before_ok if src.source == "project_step" else None,
+            lived_source=lived_name),
         # The concern's horizon is the run's deadline: the binding family's window ``latest`` (hold end = it - 1800 s).
         admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="background",
                                         deadline_at=src.horizon_at),
@@ -622,5 +651,6 @@ def build_intention_router(desk_provider: Callable[[], Optional[IntentionDesk]])
 
 __all__ = [
     "DELIVERED_SQL", "DOOR", "IntentionDesk", "already_lived_block", "build_carry_request",
+    "lived_source_name",
     "build_intention_router", "captured_before_ok", "warn_projects_root_mismatch",
 ]

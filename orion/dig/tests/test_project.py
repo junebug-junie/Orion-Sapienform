@@ -524,6 +524,90 @@ def test_git_head_and_before_head_fallback() -> None:
     assert pr.git_head("/tmp/missing", run=lambda *a, **k: _Proc(128, "")) is None
 
 
+def test_git_head_status_reads_files_and_does_not_run_repo_hooks(tmp_path: Path) -> None:
+    """A checkout Orion can rewrite must not invoke git (hooks, fsmonitor, protocol helpers)."""
+    head = "abcdef1234567890"
+
+    def refuse(*_a, **_k):
+        raise AssertionError("git must not run inside a checkout")
+
+    repo = tmp_path / "proj"
+    git = repo / ".git"
+    (git / "refs" / "heads").mkdir(parents=True)
+    (git / "hooks").mkdir()
+    (git / "hooks" / "post-checkout").write_text("#!/bin/sh\necho ran\n")
+    (git / "HEAD").write_text("ref: refs/heads/main\n")
+    (git / "refs" / "heads" / "main").write_text(head + "\n")
+    assert pr.git_head_status(str(repo), run=refuse) == ("ok", head)
+
+    detached = tmp_path / "detached"
+    (detached / ".git").mkdir(parents=True)
+    (detached / ".git" / "HEAD").write_text(head + "\n")
+    assert pr.git_head_status(str(detached), run=refuse) == ("ok", head)
+
+    unborn = tmp_path / "unborn"
+    (unborn / ".git").mkdir(parents=True)
+    (unborn / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    assert pr.git_head_status(str(unborn), run=refuse) == ("empty", None)
+
+    packed = tmp_path / "packed"
+    (packed / ".git").mkdir(parents=True)
+    (packed / ".git" / "HEAD").write_text("ref: refs/heads/main\n")
+    (packed / ".git" / "packed-refs").write_text(
+        "# pack-refs with: peeled fully-peeled sorted\n"
+        f"{head} refs/heads/main\n"
+        "^1234567890abcdef\n"
+    )
+    assert pr.git_head_status(str(packed), run=refuse) == ("ok", head)
+
+    real = tmp_path / "gitdir"
+    real.mkdir()
+    (real / "HEAD").write_text(head + "\n")
+    linked = tmp_path / "linked"
+    linked.mkdir()
+    (linked / ".git").write_text(f"gitdir: {real}\n")
+    assert pr.git_head_status(str(linked), run=refuse) == ("ok", head)
+
+    bad = tmp_path / "bad"
+    (bad / ".git").mkdir(parents=True)
+    (bad / ".git" / "HEAD").write_text("ref: refs/../../etc/passwd\n")
+    assert pr.git_head_status(str(bad), run=refuse) == ("error", None)
+
+    bare = tmp_path / "not-a-repo"
+    bare.mkdir()
+    seen: dict = {}
+
+    def capture(cmd, **kw):
+        seen["cmd"] = list(cmd)
+        seen["env"] = kw.get("env") or {}
+        return type("P", (), {"returncode": 128, "stdout": ""})()
+
+    assert pr.git_head_status(str(bare), run=capture) == ("error", None)
+    cmd = seen["cmd"]
+    assert cmd[0] == "git"
+    assert "core.fsmonitor=" in cmd
+    assert "core.hooksPath=/dev/null" in cmd
+    assert "protocol.ext.allow=never" in cmd
+    assert "-C" in cmd and "rev-parse" in cmd
+    assert seen["env"].get("GIT_CONFIG_COUNT") == "0"
+
+
+def test_readonly_grant_does_not_authorize_the_step_close() -> None:
+    """Hub writes on RECALL_PG_DSN (postgres in .env_example). orion_readonly is select-only."""
+    repo = Path(__file__).resolve().parents[3]
+    grant = (repo / "scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql").read_text()
+    example = (repo / "services/orion-hub/.env_example").read_text()
+    assert "RECALL_PG_DSN=postgresql://postgres:" in example
+    assert "RECALL_PG_DSN" in grant and "postgres" in grant
+    assert "REVOKE INSERT, UPDATE ON public.orion_project FROM orion_readonly" in grant
+    assert "REVOKE UPDATE (last_step_corr) ON public.orion_project FROM orion_readonly" in grant
+    assert "REVOKE INSERT ON public.orion_project_step FROM orion_readonly" in grant
+    assert "GRANT SELECT ON public.orion_project TO orion_readonly" in grant
+    assert "GRANT SELECT ON public.orion_project_step TO orion_readonly" in grant
+    assert "GRANT INSERT" not in grant
+    assert "GRANT UPDATE" not in grant
+
+
 def test_psql_insert_locks_counts_and_refuses_full_slots() -> None:
     cur = _FakeCursor(fetchone_rows=[(1,), (2,)], fetchall_rows=[(1,), (2,), (3,)])
     conn = _FakeConn(cur)

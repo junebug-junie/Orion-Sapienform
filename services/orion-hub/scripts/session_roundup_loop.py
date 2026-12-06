@@ -379,9 +379,13 @@ def _run_correlation_id(roundup_id: str) -> str:
 
 
 async def store_answer(pool, *, thread_id: str, roundup_id: str, body: str, meta: Dict[str, Any],
-                       status: str) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
+                       status: str, turn_id: Optional[str] = None) -> Tuple[Dict[str, Any], Dict[str, Any], bool]:
     """Orion's turn for one thread of a round, once. Returns (thread, turn, created). The thread
-    ends ``status``, or ``held`` when a session message arrived while Orion was reading."""
+    ends ``status``, or ``held`` when a session message arrived while Orion was reading.
+
+    ``turn_id``: when this answer also owns a ``body_change_review_event`` row, that row's primary key.
+    A second apply of the same round keeps the turn already stored.
+    """
     async with pool.acquire() as conn:
         async with conn.transaction():
             rec = await conn.fetchrow(
@@ -392,7 +396,7 @@ async def store_answer(pool, *, thread_id: str, roundup_id: str, body: str, meta
                 rec = await conn.fetchrow(
                     "INSERT INTO orion_session_turn (turn_id, thread_id, speaker, body, roundup_id, meta, created_at) "
                     f"VALUES ($1, $2, 'orion', $3, $4, $5::jsonb, clock_timestamp()) RETURNING {_TURN_COLUMNS}",
-                    _new_id(), thread_id, body, roundup_id, json.dumps(meta))
+                    turn_id or _new_id(), thread_id, body, roundup_id, json.dumps(meta))
             thread = await conn.fetchrow(
                 "UPDATE orion_session_thread SET status = CASE WHEN EXISTS (SELECT 1 FROM orion_session_turn t "
                 "WHERE t.thread_id = $1 AND t.speaker = 'session' AND t.roundup_id IS NULL) THEN 'held' ELSE $2 END, "
@@ -403,6 +407,98 @@ async def store_answer(pool, *, thread_id: str, roundup_id: str, body: str, meta
                 thread = await conn.fetchrow(
                     f"SELECT {_THREAD_COLUMNS} FROM orion_session_thread WHERE thread_id = $1", thread_id)
     return _thread(thread), _turn(rec), created
+
+
+def _jsonb_param(value: Any) -> Optional[str]:
+    """A jsonb parameter. None stays SQL NULL (a preview that failed). A list or dict is JSON text."""
+    if value is None:
+        return None
+    return json.dumps(value)
+
+
+_LOAD_REVIEW_BRIEF = """
+SELECT turn_id, pr_number, thread_id, roundup_id, status, mapped_head_sha,
+       prompt_body_map, prompt_organ_ids, fence_json
+FROM body_change_review_event
+WHERE roundup_id = $1 AND thread_id = $2
+ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
+LIMIT 1
+"""
+
+_UPSERT_REVIEW_BRIEF = """
+INSERT INTO body_change_review_event (
+    turn_id, pr_number, thread_id, roundup_id, status,
+    mapped_head_sha, prompt_body_map, prompt_organ_ids, fence_json,
+    round_index, correlation_id, occurred_at
+) VALUES (
+    $1, $2, $3, $4, 'pending',
+    $5, $6::jsonb, $7::jsonb, $8::jsonb,
+    $9, $10, $11
+)
+ON CONFLICT (turn_id) DO UPDATE SET
+    pr_number = EXCLUDED.pr_number,
+    thread_id = EXCLUDED.thread_id,
+    roundup_id = EXCLUDED.roundup_id,
+    mapped_head_sha = EXCLUDED.mapped_head_sha,
+    prompt_body_map = EXCLUDED.prompt_body_map,
+    prompt_organ_ids = EXCLUDED.prompt_organ_ids,
+    fence_json = CASE WHEN $12::boolean THEN EXCLUDED.fence_json
+                      ELSE body_change_review_event.fence_json END,
+    round_index = CASE WHEN $12::boolean THEN EXCLUDED.round_index
+                       ELSE body_change_review_event.round_index END,
+    correlation_id = CASE WHEN $12::boolean THEN EXCLUDED.correlation_id
+                          ELSE body_change_review_event.correlation_id END,
+    occurred_at = CASE WHEN $12::boolean THEN EXCLUDED.occurred_at
+                       ELSE body_change_review_event.occurred_at END,
+    updated_at = now()
+WHERE body_change_review_event.status = 'pending'
+"""
+
+
+async def load_review_brief(pool, roundup_id: str, thread_id: str) -> Optional[Dict[str, Any]]:
+    """The brief row for this round and thread, pending first. None when Hub has not stored one."""
+    async with pool.acquire() as conn:
+        rec = await conn.fetchrow(_LOAD_REVIEW_BRIEF, roundup_id, thread_id)
+    if rec is None:
+        return None
+    row = dict(rec)
+    for key in ("prompt_body_map", "prompt_organ_ids", "fence_json"):
+        _json_field(row, key)
+    return row
+
+
+async def upsert_review_brief_pending(
+    pool, *, turn_id: str, pr_number: int, thread_id: str, roundup_id: str,
+    mapped_head_sha: Optional[str], prompt_body_map: Any, prompt_organ_ids: Any,
+    fence_json: Any = None, round_index: Optional[int] = None, correlation_id: Optional[str] = None,
+    occurred_at: Optional[datetime] = None, update_fence: bool = False,
+) -> None:
+    """Insert the pending row, or refresh it while it is still pending.
+
+    ``update_fence`` false (prompt time): the map columns move, the fence stays as it was.
+    ``update_fence`` true (after a parsed answer): ``fence_json`` is stored, including SQL NULL when
+    the turn had no valid fence (a code-only brief). A row already ``written`` is left alone.
+    """
+    async with pool.acquire() as conn:
+        await conn.execute(
+            _UPSERT_REVIEW_BRIEF, turn_id, int(pr_number), thread_id, roundup_id,
+            mapped_head_sha, _jsonb_param(prompt_body_map), _jsonb_param(prompt_organ_ids),
+            _jsonb_param(fence_json), round_index, correlation_id, occurred_at, bool(update_fence),
+        )
+
+
+async def drop_pending_review_brief(pool, roundup_id: str, thread_id: Optional[str] = None) -> None:
+    """Delete pending rows for a round that will not become a brief (unparsed, failed, or not in the prompt)."""
+    async with pool.acquire() as conn:
+        if thread_id is None:
+            await conn.execute(
+                "DELETE FROM body_change_review_event WHERE roundup_id = $1 AND status = 'pending'",
+                roundup_id)
+        else:
+            await conn.execute(
+                "DELETE FROM body_change_review_event WHERE roundup_id = $1 AND thread_id = $2 "
+                "AND status = 'pending'",
+                roundup_id, thread_id)
 
 
 async def fail_round(pool, roundup_id: str, *, reason: str, text_for: Callable[[int], str],
@@ -766,6 +862,7 @@ class SessionRoundupLoop:
         max_concurrent: int = 3,
         diff_reader: Any = None,
         finalize_reserve_sec: float = 330.0,
+        review_brief_enabled: bool = True,
     ) -> None:
         self.enabled = enabled
         # The most rounds in flight at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT). Each round holds one agent-class
@@ -788,6 +885,9 @@ class SessionRoundupLoop:
         self._connections_provider = connections_provider
         self._commenter = commenter
         self.pr_comments = pr_comments
+        # Code-review body-change briefs (BODY_CHANGE_REVIEW_BRIEF_ENABLED). Off: the round-up still runs,
+        # and a fence is still peeled, but Hub stores no pending row and submits no pr.review_brief run.
+        self.review_brief_enabled = bool(review_brief_enabled)
         self.interval_sec = max(60.0, float(interval_sec))
         self.tick_sec = tick_sec
         self.orion_timeout_sec = orion_timeout_sec
@@ -1378,6 +1478,160 @@ class SessionRoundupLoop:
         cands.sort(key=lambda c: (c[1][0]["created_at"], c[0]["thread_id"]))
         return threads, cands
 
+    async def _with_body_change_previews(self, pool, roundup_id: str, cands):
+        """Stamp ``body_change_organs`` on each diff thread and store the prompt-time map.
+
+        The value is a list of organ ids, or None when the preview failed (the prompt then says
+        ``organs: NONE`` and names no id). A row already stored for this round is reused, so a
+        restart does not show Orion a different map than the one already sent.
+        """
+        if not self.review_brief_enabled:
+            return cands
+        out = []
+        for thread, new, earlier in cands:
+            turns = list(new) + list(earlier)
+            if not thread.get("pr_number") or not core.turns_have_code_diff(turns):
+                out.append((thread, new, earlier))
+                continue
+            organs = await self._ensure_brief_preview(pool, roundup_id, thread)
+            out.append(({**thread, "body_change_organs": organs}, new, earlier))
+        return out
+
+    async def _fetch_body_map_preview(self, pr_number: int) -> Optional[Dict[str, Any]]:
+        """The preview payload, or None when it failed. None is not an empty map."""
+        fn = getattr(self._durable, "body_map_preview", None)
+        if fn is None:
+            logger.warning("session_roundup_body_map_preview_failed pr=%s err=no_client", pr_number)
+            return None
+        try:
+            data = await fn(int(pr_number))
+        except Exception as exc:  # noqa: BLE001 -- a failed preview still lets the round-up run
+            logger.warning("session_roundup_body_map_preview_failed pr=%s err=%s", pr_number, type(exc).__name__)
+            return None
+        if not isinstance(data, dict) or data.get("error"):
+            err = data.get("error") if isinstance(data, dict) else "bad_payload"
+            logger.warning("session_roundup_body_map_preview_failed pr=%s err=%s", pr_number, core.one_line(err, 200))
+            return None
+        return data
+
+    async def _ensure_brief_preview(self, pool, roundup_id: str, thread: Dict[str, Any]) -> Optional[List[str]]:
+        """Organ ids to print, or None when the preview failed. Stores the pending row on the way."""
+        tid = thread["thread_id"]
+        pr = int(thread["pr_number"])
+        try:
+            row = await load_review_brief(pool, roundup_id, tid)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_load_failed roundup=%s thread=%s err=%s",
+                           roundup_id, tid, type(exc).__name__)
+            row = None
+        if row is not None:
+            organs = row.get("prompt_organ_ids")
+            return list(organs) if isinstance(organs, list) else None
+        preview = await self._fetch_body_map_preview(pr)
+        if preview is None:
+            organs = None
+            body_map: Any = []
+            sha = None
+        else:
+            organs = [str(item) for item in (preview.get("organ_ids") or []) if item]
+            body_map = preview.get("body_map") or []
+            sha = str(preview.get("mapped_head_sha") or "") or None
+        try:
+            await upsert_review_brief_pending(
+                pool, turn_id=_new_id(), pr_number=pr, thread_id=tid, roundup_id=roundup_id,
+                mapped_head_sha=sha, prompt_body_map=body_map, prompt_organ_ids=organs,
+            )
+        except Exception as exc:  # noqa: BLE001 -- the prompt still goes out; the answer path inserts again
+            logger.warning("session_roundup_review_brief_upsert_failed roundup=%s thread=%s err=%s",
+                           roundup_id, tid, type(exc).__name__)
+        shown = "failed" if organs is None else str(len(organs))
+        logger.info("session_roundup_body_map_preview roundup=%s pr=%s organs=%s", roundup_id, pr, shown)
+        return organs
+
+    async def _abandon_review_brief(self, pool, roundup_id: str, thread_id: Optional[str] = None) -> None:
+        """No brief for this round (or this thread): drop the pending row. Never raises."""
+        if not self.review_brief_enabled:
+            return
+        try:
+            await drop_pending_review_brief(pool, roundup_id, thread_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_drop_failed roundup=%s thread=%s err=%s",
+                           roundup_id, thread_id or "-", type(exc).__name__)
+
+    async def _submit_review_brief(self, pool, *, roundup_id: str, thread: Dict[str, Any],
+                                   answer: core.ThreadAnswer, turn: Dict[str, Any],
+                                   round_index: int, turn_correlation_id: Optional[str]) -> None:
+        """Store the peeled fence on the pending row and submit ``pr.review_brief``. Never fails the round."""
+        if not self.review_brief_enabled or answer.unparsed or not thread.get("pr_number"):
+            return
+        turn_id = str(turn.get("turn_id") or "")
+        if not turn_id:
+            return
+        try:
+            row = await load_review_brief(pool, roundup_id, answer.thread_id)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_load_failed roundup=%s thread=%s err=%s",
+                           roundup_id, answer.thread_id, type(exc).__name__)
+            row = None
+        if row and row.get("status") == "written":
+            return
+        body_map = (row or {}).get("prompt_body_map")
+        if body_map is None:
+            body_map = []
+        organs = (row or {}).get("prompt_organ_ids") if row else None
+        sha = (row or {}).get("mapped_head_sha") if row else None
+        correlation_id = str(turn_correlation_id or _run_correlation_id(roundup_id))
+        try:
+            await upsert_review_brief_pending(
+                pool, turn_id=turn_id, pr_number=int(thread["pr_number"]), thread_id=answer.thread_id,
+                roundup_id=roundup_id, mapped_head_sha=sha, prompt_body_map=body_map,
+                prompt_organ_ids=organs if isinstance(organs, list) else None,
+                fence_json=answer.body_change_fence, round_index=int(round_index),
+                correlation_id=correlation_id, occurred_at=self._clock(), update_fence=True,
+            )
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_upsert_failed roundup=%s thread=%s err=%s",
+                           roundup_id, answer.thread_id, type(exc).__name__)
+            return
+        from orion.schemas.durable_run import DurableRunRequestV1
+        from orion.schemas.pr_review_brief_run import (
+            PR_REVIEW_BRIEF_WORKFLOW, PrReviewBriefRunBriefV1, run_id_for,
+        )
+        from orion.schemas.resource_admission import ResourceRequirementV1
+
+        no_questions = bool(answer.no_questions or str(answer.text or "").strip() == core.NO_QUESTIONS)
+        try:
+            request = DurableRunRequestV1(
+                run_id=run_id_for(turn_id),
+                workflow=PR_REVIEW_BRIEF_WORKFLOW,
+                correlation_id=correlation_id,
+                brief=PrReviewBriefRunBriefV1(
+                    review_brief=PR_REVIEW_BRIEF_WORKFLOW,
+                    turn_id=turn_id,
+                    pr_number=int(thread["pr_number"]),
+                    thread_id=answer.thread_id,
+                    roundup_id=roundup_id,
+                    round_index=int(round_index),
+                    timeout_sec=120.0,
+                    no_questions=no_questions,
+                ),
+                admission=ResourceRequirementV1(
+                    resource="llm.route.agent", preferred_lane="agent", priority="background",
+                    deadline_at=self._clock() + timedelta(seconds=600),
+                ),
+            )
+            code, body = await self._durable.submit(request.model_dump(mode="json"))
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("session_roundup_review_brief_submit_failed roundup=%s thread=%s err=%s",
+                           roundup_id, answer.thread_id, type(exc).__name__)
+            return
+        if code == 409 or code < 300:
+            logger.info("session_roundup_review_brief_submitted roundup=%s thread=%s pr=%s turn=%s http=%s",
+                        roundup_id, answer.thread_id, thread.get("pr_number"), turn_id, code)
+            return
+        logger.warning("session_roundup_review_brief_submit_failed roundup=%s thread=%s http=%s body=%s",
+                       roundup_id, answer.thread_id, code, core.one_line(body, 200))
+
     async def _submit(self, pool, roundup_id: str) -> Dict[str, Any]:
         """Submit the round's one durable run. The prompt is built from what ``mark_round`` stored, plus
         the threads' PR states and this process's budget, so a resubmit after a restart may differ; a 409
@@ -1395,7 +1649,8 @@ class SessionRoundupLoop:
                 await release_threads(pool, roundup_id, [t["thread_id"] for t in threads])
             return {"skipped": "round_has_no_turns", "roundup_id": roundup_id}
         nonce = fence_nonce(roundup_id)
-        cands = await self._with_current_diffs(await self._with_pr_states(cands))
+        cands = await self._with_body_change_previews(
+            pool, roundup_id, await self._with_current_diffs(await self._with_pr_states(cands)))
         # Earlier cut-short rounds these threads continue from: the pointer is on the threads' Hub lines, the work
         # on that round's durable run (GET /runs/<id>). Its text comes out of this round's budget.
         # Capped so the threads always keep at least MIN_PROMPT_CHARS (the carry shrinks, never the floor rises).
@@ -1431,6 +1686,8 @@ class SessionRoundupLoop:
                             ",".join(sorted(tids & chosen_ids)), len(t))
         if selection.left_held:
             await release_threads(pool, roundup_id, selection.left_held)
+            for tid in selection.left_held:
+                await self._abandon_review_brief(pool, roundup_id, tid)
         if not selection.sections:
             return {"skipped": "nothing_fits", "roundup_id": roundup_id}
         heads = _diff_heads(cands)
@@ -1676,6 +1933,9 @@ class SessionRoundupLoop:
         # The issue's area label, from the PR's diff file list (simple: Hub code -> area:hub, else area:infra).
         areas = {c[0]["thread_id"]: core.post_merge_area(list(c[1]) + list(c[2])) for c in cands
                  if c[0]["thread_id"] in post_merge}
+        diff_ids = {c[0]["thread_id"] for c in cands
+                    if c[0].get("pr_number") and core.turns_have_code_diff(list(c[1]) + list(c[2]))}
+        rounds_used = {c[0]["thread_id"]: int(c[0].get("question_rounds_used") or 0) for c in cands}
         counts = {"asked": 0, "no_questions": 0, "unparsed": 0, "closed": 0, "dropped_question_lines": 0,
                   "pr_comments": 0, "post_merge_issues": 0}
         # Which earlier cut-short round each thread's answer continued from (the recon reads it as resumed).
@@ -1699,6 +1959,9 @@ class SessionRoundupLoop:
                 # A parse accident is not Orion asking: keep the words, send them nowhere, read again. A
                 # reply shared by several threads holds the others' sections (and session text Orion quoted
                 # in them): it is NOT stored on this thread, only on the round's durable run.
+                # An unparsed turn writes no brief.
+                if answer.thread_id in diff_ids:
+                    await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
                 kept = not answer.shared
                 thread, turn, hub, created = await requeue_unparsed(
                     pool, thread_id=answer.thread_id, roundup_id=roundup_id, body=answer.text if kept else None,
@@ -1715,6 +1978,8 @@ class SessionRoundupLoop:
                 continue
             if answer.unparsed:
                 meta["unparsed"] = True
+                if answer.thread_id in diff_ids:
+                    await self._abandon_review_brief(pool, roundup_id, answer.thread_id)
             if answer.no_questions:
                 meta["no_questions"] = True
             findings = (answer.thread_id in post_merge and not answer.closing and not answer.no_questions
@@ -1729,8 +1994,21 @@ class SessionRoundupLoop:
                 status = core.STATUS_CLOSED
             else:
                 status = core.STATUS_NO_QUESTIONS if answer.no_questions else core.STATUS_ASKED
+            brief_turn_id = None
+            submit_brief = False
+            if self.review_brief_enabled and answer.thread_id in diff_ids and not answer.unparsed:
+                try:
+                    existing_brief = await load_review_brief(pool, roundup_id, answer.thread_id)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning("session_roundup_review_brief_load_failed roundup=%s thread=%s err=%s",
+                                   roundup_id, answer.thread_id, type(exc).__name__)
+                    existing_brief = None
+                if not (existing_brief and existing_brief.get("status") == "written"):
+                    submit_brief = True
+                    brief_turn_id = (existing_brief or {}).get("turn_id") or _new_id()
             thread, turn, created = await store_answer(pool, thread_id=answer.thread_id, roundup_id=roundup_id,
-                                                       body=answer.text, meta=meta, status=status)
+                                                       body=answer.text, meta=meta, status=status,
+                                                       turn_id=brief_turn_id)
             if answer.closing:
                 counts["closed"] += 1
                 counts["dropped_question_lines"] += answer.dropped_question_lines
@@ -1741,6 +2019,12 @@ class SessionRoundupLoop:
                 counts["unparsed" if answer.unparsed else status] += 1
             if created:
                 self._push_turn(thread, turn)
+            if submit_brief:
+                used = rounds_used.get(answer.thread_id, 0)
+                round_index = used if (answer.no_questions or answer.closing) else used + 1
+                await self._submit_review_brief(
+                    pool, roundup_id=roundup_id, thread=thread, answer=answer, turn=turn,
+                    round_index=round_index, turn_correlation_id=turn_correlation_id)
             if findings:
                 if await self._file_findings(pool, by_id[answer.thread_id], turn, answer, area=areas.get(answer.thread_id, "area:infra")):
                     counts["post_merge_issues"] += 1
@@ -1831,6 +2115,7 @@ class SessionRoundupLoop:
             meta_extra={"carry_run_id": carry_run_id, "carry_heads": heads} if carry_run_id else None)
         for thread, turn in failed:
             self._push_turn(thread, turn)
+        await self._abandon_review_brief(pool, roundup_id)
         logger.warning("session_roundup_failed roundup=%s reason=%s strike=%s lines=%s carry=%s", roundup_id, reason,
                        strike, len(failed), carry_run_id or "-")
         return {"failed": roundup_id, "why": reason, "strike": strike, "threads": len(failed)}

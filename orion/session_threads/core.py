@@ -31,6 +31,8 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Set, Tuple
 from zoneinfo import ZoneInfo
 
+from orion.session_threads.body_change_fence import body_change_fence_note, peel_body_change_fence
+
 SPEAKER_SESSION = "session"
 SPEAKER_HUB = "hub"
 SPEAKER_ORION = "orion"
@@ -359,7 +361,20 @@ def thread_section(thread: Dict[str, Any], new_turns: Sequence[Dict[str, Any]],
             out.append(f"--- spec file: {_quote(one_line(spec.get('path'), 500))} ---")
         out.append(_quote(text))
     out.append(data_close)
+    # Hub's words, outside the session fence. Set only for a thread whose prompt carries a code diff.
+    # None: the body-map preview failed (tell Orion organs: NONE, and name no organ id).
+    if "body_change_organs" in thread:
+        out.append(body_change_fence_note(thread.get("body_change_organs"), no_questions=NO_QUESTIONS))
     return "\n".join(out)
+
+
+def turns_have_code_diff(turns: Sequence[Dict[str, Any]]) -> bool:
+    """True when a turn carries a pull-request code diff attachment with text."""
+    for turn in turns:
+        for spec in (turn.get("meta") or {}).get("spec") or []:
+            if spec.get("kind") == ATTACHMENT_DIFF and str(spec.get("text") or "").strip():
+                return True
+    return False
 
 
 # A session turn the draft gate wrote when Orion's review was waived (ORION_ALLOW_PR_READY=1). Never an answer.
@@ -761,6 +776,9 @@ class ThreadAnswer:
     # The thread is in its answer phase: ``text`` is Orion's closing note. Never posted, never sent as questions.
     closing: bool = False
     dropped_question_lines: int = 0   # question-like lines in a closing note (not sent anywhere)
+    # Parsed ``body_change`` fence cut out of ``text`` before no_questions and the PR comment.
+    # None: no single valid fence (missing, unclosed, or more than one). The public words are ``text``.
+    body_change_fence: Optional[Dict[str, Any]] = None
 
 
 def is_no_questions(text: str) -> bool:
@@ -876,12 +894,18 @@ def parse_roundup_reply(text: str, thread_ids: Sequence[str],
     out: List[ThreadAnswer] = []
     for tid in thread_ids:
         body = found.get(tid)
+        fence = None
         if body is None:
             answer = ThreadAnswer(thread_id=tid, text=whole, unparsed=True, shared=len(thread_ids) > 1)
-        elif is_no_questions(body):
-            answer = ThreadAnswer(thread_id=tid, text=NO_QUESTIONS, no_questions=True)
         else:
-            answer = ThreadAnswer(thread_id=tid, text=body)
+            # Peel before no_questions and before question-line counting. The fence is not public text.
+            body, fence = peel_body_change_fence(body)
+            body = body.strip()
+            if is_no_questions(body):
+                answer = ThreadAnswer(thread_id=tid, text=NO_QUESTIONS, no_questions=True,
+                                       body_change_fence=fence)
+            else:
+                answer = ThreadAnswer(thread_id=tid, text=body, body_change_fence=fence)
         if tid in closing:
             answer.closing = True
             answer.no_questions = False

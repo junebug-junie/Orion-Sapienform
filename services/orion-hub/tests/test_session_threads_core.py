@@ -778,3 +778,66 @@ def test_carry_covers_reads_the_heads_off_the_newest_failure_line():
         {"thread_id": "t2", "seq": 1, "speaker": "hub", "meta": {"carry_run_id": "r1"}},   # an older line: no heads
     ]
     assert core.carry_covers(turns, "r1", ["t1", "t2"]) == {"t1": {"pr": 1, "head": "new"}, "t2": {}}
+
+
+_FENCE = (
+    "```body_change\n"
+    "impact: NONE\n"
+    "organs: NONE\n"
+    "unverifiable: no\n"
+    "empty_shell_risk: no\n"
+    "live_checks: NONE\n"
+    "```"
+)
+
+
+def test_no_questions_plus_a_fence_is_no_questions_and_the_comment_has_no_fence():
+    [answer] = core.parse_roundup_reply(f"### thread:t1\nNO QUESTIONS\n\n{_FENCE}\n", ["t1"])
+    assert answer.no_questions and answer.text == "NO QUESTIONS" and not answer.unparsed
+    assert answer.body_change_fence["impact"] is None and answer.body_change_fence["organs"] == []
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "NO QUESTIONS" in comment
+    assert "body_change" not in comment and "impact:" not in comment
+
+
+def test_a_question_plus_a_fence_keeps_the_question_and_drops_the_fence():
+    [answer] = core.parse_roundup_reply(f"### thread:t1\n1. Why hourly?\n\n{_FENCE}\n", ["t1"])
+    assert not answer.no_questions and answer.text == "1. Why hourly?"
+    assert answer.body_change_fence["unverifiable"] is False
+    assert core.question_lines(answer.text) == 1
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "Why hourly" in comment and "body_change" not in comment and "impact:" not in comment
+
+
+def test_each_thread_section_peels_its_own_fence():
+    reply = f"### thread:t1\nNO QUESTIONS\n\n{_FENCE}\n\n### thread:t2\n1. Why?\n\n{_FENCE}\n"
+    a1, a2 = core.parse_roundup_reply(reply, ["t1", "t2"])
+    assert a1.no_questions and a1.text == "NO QUESTIONS" and a1.body_change_fence["organs"] == []
+    assert a2.text == "1. Why?" and a2.body_change_fence["organs"] == []
+    assert "body_change" not in a1.text and "body_change" not in a2.text
+
+
+def test_an_unparsed_reply_is_not_peeled():
+    [answer] = core.parse_roundup_reply(f"no heading here\n\n{_FENCE}", ["t1"])
+    assert answer.unparsed and answer.body_change_fence is None
+    assert "body_change" in answer.text
+
+
+def test_a_bad_closed_fence_is_still_cut_so_no_questions_counts():
+    bad = "```body_change\nnot the five keys\n```"
+    [answer] = core.parse_roundup_reply(f"### thread:t1\nNO QUESTIONS\n\n{bad}\n", ["t1"])
+    assert answer.no_questions and answer.text == "NO QUESTIONS" and answer.body_change_fence is None
+    comment = core.pr_comment_body(thread_id="t1", questions=answer.text)
+    assert "body_change" not in comment
+
+
+def test_a_failed_preview_tells_orion_to_write_organs_none():
+    text = core.thread_section(_thread(body_change_organs=None), [_turn()])
+    assert "organs: NONE" in text and "Do not invent organ ids" in text
+    assert "organ:" not in text
+
+
+def test_a_preview_prints_only_the_organ_ids_it_was_given():
+    text = core.thread_section(_thread(body_change_organs=["organ:aabbccddee"]), [_turn()])
+    assert "organ:aabbccddee" in text
+    assert "Do not invent organ ids" not in text

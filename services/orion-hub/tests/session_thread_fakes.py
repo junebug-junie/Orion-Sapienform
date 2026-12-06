@@ -15,7 +15,8 @@ from scripts import session_roundup_loop as srl
 
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
-                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered", "add_hub_line")
+                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered", "add_hub_line",
+                   "load_review_brief", "upsert_review_brief_pending", "drop_pending_review_brief")
 
 
 class Clock:
@@ -44,6 +45,7 @@ class FakeStore:
         self.clock = clock
         self.threads: Dict[str, Dict[str, Any]] = {}
         self.turns: List[Dict[str, Any]] = []
+        self.review_briefs: List[Dict[str, Any]] = []
         self.n = 0
         self.on_read: Callable[[], None] = lambda: None   # runs inside thread_turns (a slow read)
 
@@ -55,8 +57,8 @@ class FakeStore:
         self.n += 1
         return f"{prefix}{self.n}"
 
-    def _add_turn(self, thread_id, speaker, body, *, session_id=None, roundup_id=None, meta=None):
-        turn = dict(turn_id=self._id("u"), seq=len(self.turns) + 1, thread_id=thread_id, speaker=speaker, body=body,
+    def _add_turn(self, thread_id, speaker, body, *, session_id=None, roundup_id=None, meta=None, turn_id=None):
+        turn = dict(turn_id=turn_id or self._id("u"), seq=len(self.turns) + 1, thread_id=thread_id, speaker=speaker, body=body,
                     session_id=session_id, roundup_id=roundup_id, delivered_at=None, pr_comment_url=None,
                     meta=copy.deepcopy(meta or {}), created_at=self.clock.now)
         self.turns.append(turn)
@@ -149,11 +151,11 @@ class FakeStore:
             if t["last_roundup_id"] == roundup_id and t["status"] == "reading":
                 t.update(status="held", last_roundup_id=None, updated_at=self.clock.now)
 
-    async def store_answer(self, pool, *, thread_id, roundup_id, body, meta, status):
+    async def store_answer(self, pool, *, thread_id, roundup_id, body, meta, status, turn_id=None):
         existing = next((u for u in self.turns if u["thread_id"] == thread_id and u["roundup_id"] == roundup_id
                          and u["speaker"] == "orion"), None)
         created = existing is None
-        turn = existing or self._add_turn(thread_id, "orion", body, roundup_id=roundup_id, meta=meta)
+        turn = existing or self._add_turn(thread_id, "orion", body, roundup_id=roundup_id, meta=meta, turn_id=turn_id)
         thread = self.threads[thread_id]
         if thread["status"] == "reading" and thread["last_roundup_id"] == roundup_id:
             unread = any(u["thread_id"] == thread_id and u["speaker"] == "session" and u["roundup_id"] is None
@@ -261,6 +263,37 @@ class FakeStore:
     def _order(self, rows):
         return sorted(rows, key=lambda r: (r["delivered_at"] is not None, r["seq"]))
 
+    async def load_review_brief(self, pool, roundup_id, thread_id):
+        rows = [r for r in self.review_briefs if r["roundup_id"] == roundup_id and r["thread_id"] == thread_id]
+        if not rows:
+            return None
+        pending = [r for r in rows if r.get("status") == "pending"]
+        return copy.deepcopy(pending[-1] if pending else rows[-1])
+
+    async def upsert_review_brief_pending(self, pool, *, turn_id, pr_number, thread_id, roundup_id,
+                                          mapped_head_sha, prompt_body_map, prompt_organ_ids,
+                                          fence_json=None, round_index=None, correlation_id=None,
+                                          occurred_at=None, update_fence=False):
+        row = next((r for r in self.review_briefs if r["turn_id"] == turn_id), None)
+        if row is None:
+            row = {"turn_id": turn_id, "status": "pending", "fence_json": None, "created_at": self.clock.now}
+            self.review_briefs.append(row)
+        if row.get("status") != "pending":
+            return
+        row.update(pr_number=pr_number, thread_id=thread_id, roundup_id=roundup_id,
+                   mapped_head_sha=mapped_head_sha, prompt_body_map=copy.deepcopy(prompt_body_map),
+                   prompt_organ_ids=copy.deepcopy(prompt_organ_ids))
+        if update_fence:
+            row.update(fence_json=copy.deepcopy(fence_json), round_index=round_index,
+                       correlation_id=correlation_id, occurred_at=occurred_at)
+
+    async def drop_pending_review_brief(self, pool, roundup_id, thread_id=None):
+        self.review_briefs[:] = [
+            r for r in self.review_briefs
+            if not (r["roundup_id"] == roundup_id and r.get("status") == "pending"
+                    and (thread_id is None or r["thread_id"] == thread_id))
+        ]
+
 
 class FakeDurable:
     """orion-durable-runs' HTTP API. Each NEW run id takes the next reply: text completes the run,
@@ -278,6 +311,19 @@ class FakeDurable:
         self.cancels: List[str] = []
         # durable-runs' /health boot (PR #4268 r3 Q2): what the next boot() returns.
         self.boot_info: Optional[Dict[str, Any]] = None
+        self.preview_calls: List[int] = []
+        self.previews: Dict[int, Any] = {}
+        self.preview_exc: Optional[BaseException] = None
+        self.brief_submits: List[Dict[str, Any]] = []
+
+    async def body_map_preview(self, pr_number: int):
+        self.preview_calls.append(int(pr_number))
+        if self.preview_exc is not None:
+            raise self.preview_exc
+        data = self.previews.get(int(pr_number))
+        if data is None:
+            return {"files": [], "mapped_head_sha": "", "body_map": [], "organ_ids": [], "error": "preview_unavailable"}
+        return data
 
     async def boot(self):
         if self.down:
@@ -290,6 +336,11 @@ class FakeDurable:
         if self.down:
             raise RuntimeError("durable runs unreachable")
         req = DurableRunRequestV1.model_validate(request_json)
+        if req.workflow == "pr.review_brief":
+            self.brief_submits.append(req.model_dump(mode="json"))
+            if self.refuse_with:
+                return self.refuse_with, "refused"
+            return 202, "{}"
         assert req.workflow == "session_roundup.orion_turn" and req.admission is not None
         self.submits.append(dict(run_id=req.run_id, prompt=req.brief.prompt, thread_ids=list(req.brief.thread_ids),
                                  session_id=req.brief.session_id, deadline_at=req.admission.deadline_at,

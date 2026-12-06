@@ -63,7 +63,8 @@ def run(mode, monkeypatch, scenario, **loop_kw):
 
         def make_loop(**kw):
             args = dict(enabled=True, pool_provider=lambda: pool, durable_client=w.durable,
-                        connections_provider=lambda: {"c1": {"queue": queue}}, commenter=w.commenter, clock=clock)
+                        connections_provider=lambda: {"c1": {"queue": queue}}, commenter=w.commenter, clock=clock,
+                        review_brief_enabled=False)
             args.update(loop_kw)
             args.update(kw)
             return srl.SessionRoundupLoop(**args)
@@ -2460,3 +2461,171 @@ def test_the_recorded_head_is_the_one_orion_read_when_the_refresh_failed(mode, m
         _, turns = await state(w, tid)
         assert [t for t in turns if t["speaker"] == "orion"][-1]["meta"]["head_sha"] == "aaaaaaaaaaaa"
     run(mode, monkeypatch, scenario)
+
+
+# --- body-change review briefs (Task 5) --------------------------------------------------------
+
+_BRIEF_DIFF = "diff --git a/services/orion-hub/app/x.py b/services/orion-hub/app/x.py\n+x = 1\n"
+_ORGAN = "organ:aabbccddee"
+_FENCE = (
+    "```body_change\n"
+    "impact: NONE\n"
+    "organs: NONE\n"
+    "unverifiable: no\n"
+    "empty_shell_risk: no\n"
+    "live_checks: NONE\n"
+    "```"
+)
+
+
+def _preview(organ=_ORGAN, sha="deadbeefcaf0"):
+    return {
+        "files": ["services/orion-hub/app/x.py"],
+        "mapped_head_sha": sha,
+        "body_map": [{"organ_id": organ, "service": "orion-hub"}],
+        "organ_ids": [organ],
+        "error": None,
+    }
+
+
+async def _open_code_diff(w, pr=77):
+    got = await w.loop.intake(
+        session_id="sess-brief", session_name="wt-a", worktree="/wt/a", branch="feat/brief",
+        pr_number=pr, pr_url=f"https://github.com/o/r/pull/{pr}", title=f"feat: brief {pr}",
+        body="Please read the diff.",
+        spec=[{"path": "1 file(s)", "text": _BRIEF_DIFF, "kind": "diff"}])
+    return got["thread"]["thread_id"]
+
+
+def test_no_questions_and_a_fence_submits_a_brief_the_comment_never_sees(monkeypatch):
+    from orion.schemas.pr_review_brief_run import run_id_for
+
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        tick = await w.loop.tick()
+        assert tick["no_questions"] == 1 and tick["pr_comments"] == 0
+        prompt = w.durable.submits[-1]["prompt"]
+        assert _ORGAN in prompt and "use only these, or NONE" in prompt
+        _, turns = await state(w, tid)
+        orion = [t for t in turns if t["speaker"] == "orion"][-1]
+        assert orion["body"] == "NO QUESTIONS" and "body_change" not in orion["body"]
+        comment = core.pr_comment_body(thread_id=tid, questions=orion["body"])
+        assert "body_change" not in comment and "impact:" not in comment
+        assert w.commenter.posts == []
+        [brief] = w.durable.brief_submits
+        assert brief["workflow"] == "pr.review_brief"
+        assert brief["run_id"] == run_id_for(orion["turn_id"])
+        assert brief["brief"]["no_questions"] is True
+        assert brief["brief"]["turn_id"] == orion["turn_id"]
+        assert brief["brief"]["pr_number"] == 77 and brief["brief"]["thread_id"] == tid
+        assert brief["brief"]["timeout_sec"] == 120.0
+        assert brief["admission"]["resource"] == "llm.route.agent"
+        assert "fence" not in brief["brief"]
+        row = next(r for r in w.store.review_briefs if r["turn_id"] == orion["turn_id"])
+        assert row["status"] == "pending"
+        assert row["fence_json"]["impact"] is None and row["fence_json"]["organs"] == []
+        assert row["mapped_head_sha"] == "deadbeefcaf0"
+        assert row["prompt_organ_ids"] == [_ORGAN]
+        assert row["round_index"] == 0 and row["occurred_at"] is not None
+        # A later prompt for the same round reuses the stored map. It does not preview again.
+        again = await w.loop._ensure_brief_preview(
+            w.pool, row["roundup_id"], {"thread_id": tid, "pr_number": 77})
+        assert again == [_ORGAN] and w.durable.preview_calls == [77]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_question_and_a_fence_is_posted_without_the_fence(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?\n\n" + _FENCE))]
+        tick = await w.loop.tick()
+        assert tick["asked"] == 1 and tick["pr_comments"] == 1
+        body = w.commenter.posts[0][1]
+        assert "Why hourly" in body and "body_change" not in body and "impact:" not in body
+        [brief] = w.durable.brief_submits
+        assert brief["brief"]["no_questions"] is False and brief["brief"]["round_index"] == 1
+        assert w.store.review_briefs[-1]["fence_json"]["empty_shell_risk"] is False
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_parsed_answer_with_no_fence_still_submits_a_code_only_brief(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "1. Why hourly?"))]
+        tick = await w.loop.tick()
+        assert tick["pr_comments"] == 1
+        assert "body_change" not in w.commenter.posts[0][1]
+        assert len(w.durable.brief_submits) == 1
+        assert w.store.review_briefs[-1]["fence_json"] is None
+        assert w.store.review_briefs[-1]["prompt_organ_ids"] == [_ORGAN]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_an_unparsed_reply_writes_no_brief(monkeypatch):
+    async def scenario(w):
+        w.durable.previews[77] = _preview()
+        await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = ["I forgot the heading\n\n" + _FENCE]
+        tick = await w.loop.tick()
+        assert tick["unparsed"] == 1
+        assert w.durable.brief_submits == []
+        assert w.store.review_briefs == []
+        assert w.durable.preview_calls == [77]
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_a_failed_preview_instructs_organs_none_and_names_no_id(monkeypatch):
+    async def scenario(w):
+        w.durable.preview_exc = RuntimeError("preview down")
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        prompt = w.durable.submits[-1]["prompt"]
+        assert "organs: NONE" in prompt and "Do not invent organ ids" in prompt
+        assert "organ:" not in prompt
+        row = w.store.review_briefs[-1]
+        assert row["prompt_organ_ids"] is None
+        assert row["mapped_head_sha"] is None
+        assert len(w.durable.brief_submits) == 1
+
+    run("fake", monkeypatch, scenario, review_brief_enabled=True)
+
+
+def test_the_flag_off_still_peels_and_submits_nothing(monkeypatch):
+    async def scenario(w):
+        tid = await _open_code_diff(w)
+        w.clock.to_next_hour()
+        w.durable.replies = [answer((tid, "NO QUESTIONS\n\n" + _FENCE))]
+        await w.loop.tick()
+        assert "body_change" not in w.durable.submits[-1]["prompt"]
+        _, turns = await state(w, tid)
+        assert [t for t in turns if t["speaker"] == "orion"][-1]["body"] == "NO QUESTIONS"
+        assert w.durable.brief_submits == [] and w.store.review_briefs == []
+        assert w.durable.preview_calls == []
+
+    run("fake", monkeypatch, scenario)
+
+
+def test_review_brief_flag_is_on_in_hub_config_and_hub_does_not_import_body_atlas():
+    example = (HUB_ROOT / ".env_example").read_text(encoding="utf-8")
+    compose = (HUB_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    main = (HUB_ROOT / "scripts" / "main.py").read_text(encoding="utf-8")
+    loop = (HUB_ROOT / "scripts" / "session_roundup_loop.py").read_text(encoding="utf-8")
+    client = (HUB_ROOT / "scripts" / "orion_day_order.py").read_text(encoding="utf-8")
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=true" in example
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=" in compose
+    assert "review_brief_enabled=settings.BODY_CHANGE_REVIEW_BRIEF_ENABLED" in main
+    assert "body_atlas" not in loop and "body_atlas" not in client

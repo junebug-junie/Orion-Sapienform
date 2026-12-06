@@ -24,6 +24,11 @@ from typing import Literal, cast
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from orion.body_atlas.field_notes import BodyMapEntryV1
+from orion.session_threads.body_change_fence import (
+    FENCE_KEYS as FENCE_KEYS,
+    parse_fence_body as _parse_fence_body,
+    peel_body_change_fence as peel_body_change_fence,
+)
 
 log = logging.getLogger(__name__)
 
@@ -38,15 +43,21 @@ LOCK_FILE = ".pr_review_briefs.lock"
 DESIGN_PREFIX = "docs/superpowers/"
 LABELS = ("pr_diff", "review_answer", "reflection")
 FACTUAL_LABELS = ("pr_diff", "review_answer")
-FENCE_KEYS = ("impact", "organs", "unverifiable", "empty_shell_risk", "live_checks")
 # organ: + 10 hex, the atlas id shape (field notes uses the same).
 _ORGAN_ID = re.compile(r"\borgan:[0-9a-f]{10}\b")
 _TAG = re.compile(r"\[\s*(" + "|".join(LABELS) + r")\b([^\]]*)\]")
-_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
 
 
 class ReviewBriefError(ValueError):
     pass
+
+
+def parse_fence_body(inner: str) -> dict:
+    """The five ``key: value`` lines. Same parser Hub peels with. Raises ``ReviewBriefError``."""
+    try:
+        return _parse_fence_body(inner)
+    except ValueError as exc:
+        raise ReviewBriefError(str(exc)) from exc
 
 
 class BriefFlagsV1(BaseModel):
@@ -111,115 +122,6 @@ def ledger_path(self_dir: Path | str) -> Path:
 
 def _now() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
-
-
-# --- fence ---------------------------------------------------------------------------------------
-
-class _Fence:
-    def __init__(self, start: int, end: int, info: str, inner: str):
-        self.start = start
-        self.end = end
-        self.info = info
-        self.inner = inner
-
-
-def _closed_fences(text: str) -> list[_Fence]:
-    """Closed markdown fences. Same pairing as Hub: the close line is only the fence marks.
-
-    An opening line that never gets that close is left out (an unclosed fence is missing).
-    """
-    lines = text.split("\n")
-    out: list[_Fence] = []
-    start: int | None = None
-    mark = ""
-    info = ""
-    for i, line in enumerate(lines):
-        m = _FENCE_RE.match(line)
-        if m and start is None:
-            start, mark, info = i, m.group(1), m.group(2).strip()
-        elif (m and start is not None and m.group(1)[0] == mark[0] and len(m.group(1)) >= len(mark)
-              and not m.group(2).strip()):
-            inner = "\n".join(lines[start + 1:i])
-            out.append(_Fence(start, i, info, inner))
-            start = None
-    return out
-
-
-def peel_body_change_fence(text: str) -> tuple[str, dict | None]:
-    """Cut the one closed fence whose info string is exactly ``body_change``.
-
-    Returns ``(remainder, parsed)``. Other fences stay in the remainder as prose. Zero closed
-    ``body_change`` fences, or more than one, leaves the text unchanged and returns None (an
-    unclosed fence counts as none). A closed fence whose inside is not the five keys is still
-    cut, and parsed is None: the fence must not leak into the no-questions check or the PR comment.
-    """
-    raw = str(text or "")
-    norm = raw.replace("\r\n", "\n").replace("\r", "\n")
-    chosen = [f for f in _closed_fences(norm) if f.info == "body_change"]
-    if len(chosen) != 1:
-        return raw, None
-    fence = chosen[0]
-    try:
-        parsed: dict | None = parse_fence_body(fence.inner)
-    except ReviewBriefError:
-        parsed = None
-    lines = norm.split("\n")
-    remainder = "\n".join(lines[:fence.start] + lines[fence.end + 1:])
-    return remainder, parsed
-
-
-def _yes_no(value: str, key: str) -> bool:
-    low = value.strip().lower()
-    if low == "yes":
-        return True
-    if low == "no":
-        return False
-    raise ReviewBriefError(f"{key} must be yes or no")
-
-
-def _none_or_text(value: str) -> str | None:
-    if value.strip().upper() == "NONE":
-        return None
-    if not value.strip():
-        raise ReviewBriefError("impact is empty")
-    return value.strip()
-
-
-def _none_or_list(value: str, *, sep: str, key: str) -> list[str]:
-    if value.strip().upper() == "NONE":
-        return []
-    parts = [p.strip() for p in value.split(sep) if p.strip()]
-    if not parts:
-        raise ReviewBriefError(f"{key} is empty")
-    return parts
-
-
-def parse_fence_body(inner: str) -> dict:
-    """The five ``key: value`` lines. ``NONE`` becomes None or an empty list. yes/no become bools."""
-    found: dict[str, str] = {}
-    for raw in inner.splitlines():
-        line = raw.strip()
-        if not line:
-            continue
-        if ":" not in line:
-            raise ReviewBriefError("a fence line must be key: value")
-        key, _, value = line.partition(":")
-        key = key.strip()
-        if key not in FENCE_KEYS:
-            raise ReviewBriefError(f"unknown fence key {key}")
-        if key in found:
-            raise ReviewBriefError(f"duplicate fence key {key}")
-        found[key] = value.strip()
-    missing = [k for k in FENCE_KEYS if k not in found]
-    if missing:
-        raise ReviewBriefError("fence is missing " + ", ".join(missing))
-    return {
-        "impact": _none_or_text(found["impact"]),
-        "organs": _none_or_list(found["organs"], sep=",", key="organs"),
-        "unverifiable": _yes_no(found["unverifiable"], "unverifiable"),
-        "empty_shell_risk": _yes_no(found["empty_shell_risk"], "empty_shell_risk"),
-        "live_checks": _none_or_list(found["live_checks"], sep=";", key="live_checks"),
-    }
 
 
 # --- flags ---------------------------------------------------------------------------------------

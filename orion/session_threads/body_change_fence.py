@@ -1,0 +1,152 @@
+"""Pure text of a ``body_change`` fence. No body atlas, no database.
+
+Hub peels this before it decides ``NO QUESTIONS``, counts question lines, or posts a PR comment.
+``orion.body_atlas.review_briefs`` imports the same functions so the two sides cannot drift.
+A fence is one closed markdown block whose info string is exactly ``body_change``.
+"""
+from __future__ import annotations
+
+import re
+
+FENCE_KEYS = ("impact", "organs", "unverifiable", "empty_shell_risk", "live_checks")
+_FENCE_RE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+class _Fence:
+    def __init__(self, start: int, end: int, info: str, inner: str):
+        self.start = start
+        self.end = end
+        self.info = info
+        self.inner = inner
+
+
+def _closed_fences(text: str) -> list[_Fence]:
+    """Closed markdown fences. The close line is only the fence marks.
+
+    An opening line that never gets that close is left out (an unclosed fence is missing).
+    """
+    lines = text.split("\n")
+    out: list[_Fence] = []
+    start: int | None = None
+    mark = ""
+    info = ""
+    for i, line in enumerate(lines):
+        matched = _FENCE_RE.match(line)
+        if matched and start is None:
+            start, mark, info = i, matched.group(1), matched.group(2).strip()
+        elif (matched and start is not None and matched.group(1)[0] == mark[0]
+              and len(matched.group(1)) >= len(mark) and not matched.group(2).strip()):
+            inner = "\n".join(lines[start + 1:i])
+            out.append(_Fence(start, i, info, inner))
+            start = None
+    return out
+
+
+def _yes_no(value: str, key: str) -> bool:
+    low = value.strip().lower()
+    if low == "yes":
+        return True
+    if low == "no":
+        return False
+    raise ValueError(f"{key} must be yes or no")
+
+
+def _none_or_text(value: str) -> str | None:
+    if value.strip().upper() == "NONE":
+        return None
+    if not value.strip():
+        raise ValueError("impact is empty")
+    return value.strip()
+
+
+def _none_or_list(value: str, *, sep: str, key: str) -> list[str]:
+    if value.strip().upper() == "NONE":
+        return []
+    parts = [part.strip() for part in value.split(sep) if part.strip()]
+    if not parts:
+        raise ValueError(f"{key} is empty")
+    return parts
+
+
+def parse_fence_body(inner: str) -> dict:
+    """The five ``key: value`` lines. ``NONE`` becomes None or an empty list. yes/no become bools.
+
+    Raises ``ValueError`` when the block is not that shape. Callers that want a typed brief error
+    wrap this.
+    """
+    found: dict[str, str] = {}
+    for raw in inner.splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        if ":" not in line:
+            raise ValueError("a fence line must be key: value")
+        key, _, value = line.partition(":")
+        key = key.strip()
+        if key not in FENCE_KEYS:
+            raise ValueError(f"unknown fence key {key}")
+        if key in found:
+            raise ValueError(f"duplicate fence key {key}")
+        found[key] = value.strip()
+    missing = [key for key in FENCE_KEYS if key not in found]
+    if missing:
+        raise ValueError("fence is missing " + ", ".join(missing))
+    return {
+        "impact": _none_or_text(found["impact"]),
+        "organs": _none_or_list(found["organs"], sep=",", key="organs"),
+        "unverifiable": _yes_no(found["unverifiable"], "unverifiable"),
+        "empty_shell_risk": _yes_no(found["empty_shell_risk"], "empty_shell_risk"),
+        "live_checks": _none_or_list(found["live_checks"], sep=";", key="live_checks"),
+    }
+
+
+def peel_body_change_fence(text: str) -> tuple[str, dict | None]:
+    """Cut the one closed fence whose info string is exactly ``body_change``.
+
+    Returns ``(remainder, parsed)``. Other fences stay in the remainder as prose. Zero closed
+    ``body_change`` fences, or more than one, leaves the text unchanged and returns None (an
+    unclosed fence counts as none). A closed fence whose inside is not the five keys is still
+    cut, and parsed is None: the fence must not leak into the no-questions check or the PR comment.
+    """
+    raw = str(text or "")
+    norm = raw.replace("\r\n", "\n").replace("\r", "\n")
+    chosen = [fence for fence in _closed_fences(norm) if fence.info == "body_change"]
+    if len(chosen) != 1:
+        return raw, None
+    fence = chosen[0]
+    try:
+        parsed: dict | None = parse_fence_body(fence.inner)
+    except ValueError:
+        parsed = None
+    lines = norm.split("\n")
+    remainder = "\n".join(lines[:fence.start] + lines[fence.end + 1:])
+    return remainder, parsed
+
+
+def body_change_fence_note(organ_ids: list[str] | None, *, no_questions: str = "NO QUESTIONS") -> str:
+    """Hub's lines for a thread that carries a code diff.
+
+    ``organ_ids`` None: the preview failed. The note names no organ id and tells Orion to write
+    ``organs: NONE``. A list, even an empty one, is a preview that worked.
+    """
+    lines = [
+        "[Hub] This thread has a pull request code diff. After your questions "
+        f"(or the single line `{no_questions}`), end this thread's section with one markdown fence. "
+        "The opening line's info string is exactly body_change and nothing else. The closing line is "
+        "only the fence marks. Inside, only these five lines:",
+        "impact: one to three sentences, or NONE",
+        "organs: comma-separated organ ids from the list below, or NONE",
+        "unverifiable: yes or no",
+        "empty_shell_risk: yes or no",
+        "live_checks: semicolon-separated checks, or NONE",
+    ]
+    if organ_ids is None:
+        lines.append(
+            "Hub could not read a body map for this pull request. "
+            "Write `organs: NONE`. Do not invent organ ids."
+        )
+    elif not organ_ids:
+        lines.append("Body map organ ids: (none). Write `organs: NONE`.")
+    else:
+        lines.append("Body map organ ids (use only these, or NONE): " + ", ".join(organ_ids))
+    return "\n".join(lines)

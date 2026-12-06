@@ -194,15 +194,17 @@ instruments:
       facts -- what won, why, how confident, what next -- the question becomes
       "which of these is deliberating, drifting, reacting?", with real
       alternatives. Shipped 2026-09-06 as write-only adapters on one bus
-      channel; nothing routes or gates off it. Re-read 2026-12-06: live
-      adapters still present for substrate (`attention_self_model`), cortex
-      (`attention_frame` via cortex-exec), and curiosity (via durable-runs /
-      hub). The original `orion/reverie/attention_schema.py` adapter was
-      deleted in the reverie_question migration; `process=reverie` is no
-      longer a current producer (history rows may remain). A fifth lane,
-      `durable_run`, was added with durable cognition runs. The curiosity
-      lane's WHY is still not captured (only the WHAT -- which prior was
-      tested); asking Orion to record it remains a separate proposal.
+      channel; nothing routes or gates off it. Re-read 2026-12-06 against
+      live `substrate_attention_schema` rows: three processes emitted in
+      the last 7 days (`substrate_attention`, `cortex_turn`, `curiosity`).
+      `process=reverie` last row ~2026-11-24 (adapter deleted in the
+      reverie_question migration). `process=durable_run` last row
+      ~2026-09-13 — dark for ~3 months; do not read "schema present" as
+      "lane live". The curiosity lane's WHY is still not captured (only
+      the WHAT); asking Orion to record it remains a separate proposal.
+      Acceptance Check 1's "all four" wording is stale relative to today's
+      producer set — refresh `producers_live.recorded` on a live instrument
+      run (follow-up), not in this GPU-hold ops PR.
     last_reviewed: 2026-12-06
     claims:
       - id: producers_live
@@ -278,12 +280,15 @@ instruments:
       memory dies with the process and leaves nothing to resume. This
       instrument reads the runner's state rows: which runs resumed, from
       which node, how many were abandoned. It says nothing about what Orion
-      thought -- only whether the thinking survived. Re-read 2026-12-06:
-      `orion/schemas/durable_run.py` and `orion:durable:run:state` still
-      exist; durable-runs still emits `process=durable_run` onto the
-      attention schema surface. SQL claims (`runs_resumed` /
-      `runs_abandoned`) stay database-backed and are skipped in the static
-      CI lane -- refresh their `recorded` values on the next live read.
+      thought -- only whether the thinking survived. Re-read 2026-12-06
+      (code + live rows): schemas and the durable-runs service still exist,
+      but `process=durable_run` on the attention schema surface has been
+      dark since ~2026-09-13 (619 historical rows; none in the last ~3
+      months). Treat "code present" as not equal to "lane live". SQL claims
+      (`runs_resumed` / `runs_abandoned`) stay database-backed and are
+      skipped in the static CI lane -- refresh their `recorded` values on
+      the next live read; ownership of that refresh is a follow-up, not
+      this ops PR.
     last_reviewed: 2026-12-06
     claims:
       - id: runs_resumed

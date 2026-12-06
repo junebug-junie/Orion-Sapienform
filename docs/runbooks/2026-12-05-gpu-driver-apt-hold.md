@@ -17,9 +17,12 @@ This job stops that:
   `linux-signatures-nvidia-*`, `linux-image-*`, `linux-headers-*`, `linux-modules-*`).
 - `apt-mark hold`s the matching packages already installed (list tracked under
   `/var/lib/orion-gpu-driver-apt-hold/held.txt`).
-- Every 20 minutes, a oneshot check looks for `/var/run/reboot-required` plus NVIDIA/kernel pkgs
-  (or a dead `nvidia-smi` / NVRM vs userspace mismatch). It prints one CRITICAL line to the journal.
-  It never reboots and never turns on Automatic-Reboot.
+- Every 20 minutes, a oneshot check prints one CRITICAL journal line when `nvidia-smi` is dead or
+  NVRM vs userspace versions mismatch (always — the 2026-12-04 incident did not reliably set
+  reboot-required), or when `/var/run/reboot-required` lists NVIDIA/kernel packages. It never
+  reboots and never turns on Automatic-Reboot.
+- `held_meta.json` records `held_at` (UTC) when install last wrote holds. `status` prints
+  `held_file_vs_live` so a wiped state dir cannot hide drift.
 
 ## Install (circe first)
 
@@ -81,10 +84,12 @@ driver/kernel set stays held until you intentionally unhold.
 
 ## Alerting
 
-v1: journal CRITICAL from the timer unit is enough. Watch:
+v1 is **manual**: nothing in Orion tails this journal unit or pages Juniper. Watch by hand:
 
 ```bash
 ssh circe@circe journalctl -u orion-gpu-driver-apt-hold-check -p crit --since today --no-pager
 ```
 
-No Automatic-Reboot. A human plans the reboot.
+A bus/pool event or notify path for the cause next to a gpu-pool fault is a follow-up (not this
+patch). No Automatic-Reboot. A human plans the reboot. Kernel/NVIDIA security fixes stay held
+until that planned window — there is no agreed reboot cadence yet (needs Juniper).

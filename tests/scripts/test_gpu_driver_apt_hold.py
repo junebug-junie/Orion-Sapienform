@@ -127,10 +127,31 @@ def test_parse_nvrm_and_smi_versions():
     assert mod.parse_smi_driver_version("driver_version\n580.178.04\n") == "580.178.04"
 
 
-def test_check_passes_without_reboot_required(root, monkeypatch, capsys):
-    _fake_smi(root, monkeypatch, FAKE_SMI_FAIL)  # even a dead smi is ignored without the flag
+def test_check_passes_when_healthy_without_reboot_required(root, monkeypatch, capsys):
+    _fake_smi(root, monkeypatch, FAKE_SMI_OK)
+    paths = mod._paths()
+    paths["nvidia_version"].write_text(
+        "NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.178.04  Release Build\n"
+    )
     assert _main("check") == 0
     assert capsys.readouterr().out == ""
+
+
+def test_check_critical_when_smi_fails_without_reboot_flag(root, monkeypatch, capsys):
+    """2026-12-04-style: userspace broke under a live module; reboot-required may be absent."""
+    _fake_smi(root, monkeypatch, FAKE_SMI_FAIL)
+    assert _main("check") == 1
+    assert "nvidia-smi failed" in capsys.readouterr().out
+
+
+def test_check_critical_on_mismatch_without_reboot_flag(root, monkeypatch, capsys):
+    _fake_smi(root, monkeypatch, FAKE_SMI_MISMATCH)
+    paths = mod._paths()
+    paths["nvidia_version"].write_text(
+        "NVRM version: NVIDIA UNIX x86_64 Kernel Module  580.178.04  Release Build\n"
+    )
+    assert _main("check") == 1
+    assert "mismatch" in capsys.readouterr().out.lower()
 
 
 def test_check_passes_when_reboot_pkgs_unrelated(root, monkeypatch, capsys):
@@ -186,6 +207,7 @@ def test_status_json_shape(root, monkeypatch, capsys):
     paths = mod._paths()
     paths["blacklist"].write_text('Unattended-Upgrade::Package-Blacklist { "nvidia-"; };\n')
     paths["held_file"].write_text("nvidia-driver-580-server\nlinux-image-6.8.0-101-generic\n")
+    paths["held_meta"].write_text('{"held_at":"2026-12-06T00:00:00+00:00","packages":[],"tool":"gpu_driver_apt_hold"}\n')
     paths["reboot_required"].write_text("need reboot\n")
     paths["reboot_pkgs"].write_text("linux-image-6.8.0-101-generic\n")
     # Avoid calling real apt-mark: stub showhold empty so status falls back to held.txt
@@ -197,6 +219,27 @@ def test_status_json_shape(root, monkeypatch, capsys):
     assert "linux-image" in row["reboot_pkgs_snippet"]
     assert row["nvidia_smi_ok"] is True
     assert "nvidia-driver-580-server" in row["holds"]
+    assert row["held_at"] == "2026-12-06T00:00:00+00:00"
+    assert row["held_file_vs_live"]["only_in_file"] == [
+        "linux-image-6.8.0-101-generic",
+        "nvidia-driver-580-server",
+    ]
+    assert row["held_file_vs_live"]["only_live"] == []
+
+
+def test_status_reports_live_vs_file_drift(root, monkeypatch, capsys):
+    _fake_smi(root, monkeypatch, FAKE_SMI_OK)
+    paths = mod._paths()
+    paths["held_file"].write_text("nvidia-driver-580-server\n")
+    monkeypatch.setattr(
+        mod, "apt_mark_showhold",
+        lambda: ["nvidia-driver-580-server", "linux-image-6.8.0-101-generic", "curl"],
+    )
+    assert _main("status") == 0
+    row = json.loads(capsys.readouterr().out)
+    assert row["held_file_vs_live"]["only_live"] == ["linux-image-6.8.0-101-generic"]
+    assert row["held_file_vs_live"]["only_in_file"] == []
+    assert "curl" not in row["holds"]
 
 
 def test_install_dry_run_prints_commands(root, monkeypatch, capsys):
@@ -241,6 +284,9 @@ def test_install_writes_blacklist_and_held_file(root, monkeypatch, capsys):
         "libnvidia-compute-580",
         "linux-image-6.8.0-101-generic",
     }
+    meta = json.loads(paths["held_meta"].read_text())
+    assert "held_at" in meta
+    assert set(meta["packages"]) == set(tracked)
     assert paths["sbin"].is_file()
     assert (paths["unit_dir"] / "orion-gpu-driver-apt-hold-check.timer").is_file()
     assert (paths["unit_dir"] / "orion-gpu-driver-apt-hold-check.service").is_file()
@@ -253,6 +299,7 @@ def test_uninstall_removes_dropin_and_unholds(root, monkeypatch):
     for unit in mod.UNITS:
         (paths["unit_dir"] / unit).write_text("[Unit]\n")
     paths["held_file"].write_text("nvidia-driver-580-server\nlinux-image-6.8.0-101-generic\n")
+    paths["held_meta"].write_text("{}\n")
     unheld: list[str] = []
 
     def fake_unhold(pkgs: list[str]) -> None:
@@ -263,7 +310,27 @@ def test_uninstall_removes_dropin_and_unholds(root, monkeypatch):
     assert not paths["blacklist"].exists()
     assert not paths["sbin"].exists()
     assert not paths["held_file"].exists()
+    assert not paths["held_meta"].exists()
     assert unheld == ["nvidia-driver-580-server", "linux-image-6.8.0-101-generic"]
+
+
+def test_uninstall_falls_back_to_live_holds_when_held_file_missing(root, monkeypatch):
+    paths = mod._paths()
+    paths["blacklist"].write_text("x\n")
+    paths["sbin"].write_text("#!/bin/sh\n")
+    unheld: list[str] = []
+
+    def fake_unhold(pkgs: list[str]) -> None:
+        unheld.extend(pkgs)
+
+    monkeypatch.setattr(mod, "apt_mark_unhold", fake_unhold)
+    monkeypatch.setattr(
+        mod, "apt_mark_showhold",
+        lambda: ["nvidia-driver-580-server", "curl", "linux-image-6.8.0-101-generic"],
+    )
+    assert not paths["held_file"].exists()
+    assert _main("uninstall") == 0
+    assert set(unheld) == {"nvidia-driver-580-server", "linux-image-6.8.0-101-generic"}
 
 
 def test_usage_unknown_verb():

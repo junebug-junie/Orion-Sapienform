@@ -11,8 +11,9 @@ This job (root, stdlib only):
              install a 20-minute systemd timer that runs `check`
   uninstall  remove drop-in, unhold only packages this tool held, remove units
   status     one JSON object: holds, blacklist present, reboot_required, pkgs snippet, nvidia-smi ok
-  check      CRITICAL + exit 1 when /var/run/reboot-required is set AND the pending packages
-             look GPU/kernel related (or nvidia-smi is broken / NVRM vs userspace mismatch).
+  check      CRITICAL + exit 1 when nvidia-smi is broken or NVRM vs userspace mismatch
+             (always — the 2026-12-04 incident did not reliably set reboot-required), OR when
+             /var/run/reboot-required is set AND reboot-required.pkgs looks GPU/kernel related.
              Never auto-reboots. Does not enable Automatic-Reboot.
 
 Runbook: docs/runbooks/2026-12-05-gpu-driver-apt-hold.md
@@ -68,6 +69,7 @@ BLACKLIST_NAME = "51orion-gpu-driver-hold"
 BLACKLIST_DST = Path("/etc/apt/apt.conf.d") / BLACKLIST_NAME
 STATE_DIR = Path("/var/lib/orion-gpu-driver-apt-hold")
 HELD_FILE = STATE_DIR / "held.txt"
+HELD_META_FILE = STATE_DIR / "held_meta.json"
 REBOOT_REQUIRED = Path("/var/run/reboot-required")
 REBOOT_PKGS = Path("/var/run/reboot-required.pkgs")
 NVIDIA_VERSION = Path("/proc/driver/nvidia/version")
@@ -88,6 +90,7 @@ def _paths() -> dict[str, Path]:
             ),
             "state_dir": base / "var" / "lib" / "orion-gpu-driver-apt-hold",
             "held_file": base / "var" / "lib" / "orion-gpu-driver-apt-hold" / "held.txt",
+            "held_meta": base / "var" / "lib" / "orion-gpu-driver-apt-hold" / "held_meta.json",
             "unit_dir": base / "etc" / "systemd" / "system",
             "sbin": base / "usr" / "local" / "sbin" / "orion-gpu-driver-apt-hold",
             "reboot_required": Path(
@@ -115,6 +118,7 @@ def _paths() -> dict[str, Path]:
         ),
         "state_dir": STATE_DIR,
         "held_file": HELD_FILE,
+        "held_meta": HELD_META_FILE,
         "unit_dir": Path(UNIT_DIR),
         "sbin": Path(SBIN),
         "reboot_required": Path(
@@ -245,6 +249,43 @@ def write_held_file(path: Path, packages: list[str]) -> None:
     path.write_text("".join(f"{p}\n" for p in packages))
 
 
+def write_held_meta(path: Path, *, packages: list[str], held_at: str | None = None) -> None:
+    """Record when this tool last wrote holds (ISO UTC). Bare held.txt has no age."""
+    from datetime import datetime, timezone
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    when = held_at or datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+    path.write_text(
+        json.dumps({"held_at": when, "packages": list(packages), "tool": "gpu_driver_apt_hold"},
+                   sort_keys=True)
+        + "\n"
+    )
+
+
+def read_held_meta(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        return json.loads(path.read_text())
+    except (OSError, ValueError, TypeError):
+        return {}
+
+
+def live_prefix_holds() -> list[str]:
+    """apt-mark showhold filtered to our NVIDIA/kernel prefixes."""
+    return [p for p in apt_mark_showhold() if package_matches_hold(p)]
+
+
+def held_file_vs_live(held_file: Path) -> dict[str, list[str]]:
+    """Diff state file vs live apt-mark holds (prefix-filtered)."""
+    file_set = set(read_held_file(held_file))
+    live_set = set(live_prefix_holds())
+    return {
+        "only_in_file": sorted(file_set - live_set),
+        "only_live": sorted(live_set - file_set),
+    }
+
+
 def nvidia_smi_ok() -> tuple[bool, str | None]:
     """(ok, driver_version_or_None). ok means nvidia-smi returned 0."""
     if shutil.which("nvidia-smi") is None:
@@ -279,21 +320,28 @@ def nvrm_userspace_mismatch(nvidia_version_path: Path, smi_version: str | None) 
 
 
 def check_critical_reason(paths: dict[str, Path] | None = None) -> str | None:
-    """Return a CRITICAL reason string, or None when check should pass."""
-    paths = paths or _paths()
-    if not paths["reboot_required"].exists():
-        return None
+    """Return a CRITICAL reason string, or None when check should pass.
 
-    pkgs_text = ""
-    if paths["reboot_pkgs"].is_file():
-        try:
-            pkgs_text = paths["reboot_pkgs"].read_text(errors="replace")
-        except OSError:
-            pkgs_text = ""
+    ``nvidia-smi`` failure and NVRM/userspace mismatch always count — the 2026-12-04
+    circe incident was a userspace/firmware change under a live module, which does
+    not reliably set ``/var/run/reboot-required``. Pending GPU/kernel packages in
+    ``reboot-required.pkgs`` still require the reboot flag (that is what the flag
+    means).
+    """
+    paths = paths or _paths()
 
     smi_ok, smi_ver = nvidia_smi_ok()
     mismatch = nvrm_userspace_mismatch(paths["nvidia_version"], smi_ver)
-    pkgs_hit = reboot_pkgs_gpu_related(pkgs_text)
+
+    pkgs_hit = False
+    if paths["reboot_required"].exists():
+        pkgs_text = ""
+        if paths["reboot_pkgs"].is_file():
+            try:
+                pkgs_text = paths["reboot_pkgs"].read_text(errors="replace")
+            except OSError:
+                pkgs_text = ""
+        pkgs_hit = reboot_pkgs_gpu_related(pkgs_text)
 
     if not (pkgs_hit or (not smi_ok) or mismatch):
         return None
@@ -323,9 +371,11 @@ def cmd_check() -> int:
 def cmd_status() -> int:
     paths = _paths()
     held = read_held_file(paths["held_file"])
+    live_holds = live_prefix_holds()
     # Prefer live apt-mark when available; fall back to our state file.
-    live = apt_mark_showhold()
-    holds = [p for p in live if package_matches_hold(p)] if live else held
+    holds = live_holds if live_holds or not held else held
+    drift = held_file_vs_live(paths["held_file"])
+    meta = read_held_meta(paths["held_meta"])
     pkgs_snippet = ""
     if paths["reboot_pkgs"].is_file():
         try:
@@ -335,6 +385,8 @@ def cmd_status() -> int:
     smi_ok, _ = nvidia_smi_ok()
     row = {
         "holds": holds,
+        "held_at": meta.get("held_at"),
+        "held_file_vs_live": drift,
         "blacklist_path_present": paths["blacklist"].is_file(),
         "reboot_required": paths["reboot_required"].exists(),
         "reboot_pkgs_snippet": pkgs_snippet,
@@ -403,6 +455,7 @@ def install() -> int:
         apt_mark_hold(to_hold)
     tracked = sorted(previously_held_by_us | set(to_hold))
     write_held_file(paths["held_file"], tracked)
+    write_held_meta(paths["held_meta"], packages=tracked)
 
     # Only touch systemd when installing to the live host paths (not a test root tree).
     if not os.environ.get("ORION_GPU_DRIVER_APT_HOLD_ROOT"):
@@ -429,6 +482,16 @@ def uninstall() -> int:
                 print(f"{' '.join(cmd)}: {exc}", file=sys.stderr)
 
     held = read_held_file(paths["held_file"])
+    # If the state file is missing/empty, still unhold our prefix set from live apt-mark
+    # so a wiped /var/lib/... cannot leave silent holds behind.
+    if not held:
+        held = live_prefix_holds()
+        if held:
+            print(
+                f"held.txt missing/empty; falling back to live apt-mark showhold "
+                f"({len(held)} prefix matches)",
+                file=sys.stderr,
+            )
     if held:
         try:
             apt_mark_unhold(held)
@@ -439,7 +502,7 @@ def uninstall() -> int:
     if os.environ.get("DRY_RUN"):
         print(f"rm -f {paths['blacklist']} {paths['sbin']} "
               f"{' '.join(str(paths['unit_dir'] / u) for u in UNITS)}")
-        print(f"rm -f {paths['held_file']}")
+        print(f"rm -f {paths['held_file']} {paths['held_meta']}")
         print("systemctl daemon-reload")
         return 0
 
@@ -450,11 +513,12 @@ def uninstall() -> int:
             failed = True
             print(f"rm {path}: {exc}", file=sys.stderr)
 
-    try:
-        if paths["held_file"].is_file():
-            paths["held_file"].unlink()
-    except OSError as exc:
-        print(f"rm {paths['held_file']}: {exc}", file=sys.stderr)
+    for path in (paths["held_file"], paths["held_meta"]):
+        try:
+            if path.is_file():
+                path.unlink()
+        except OSError as exc:
+            print(f"rm {path}: {exc}", file=sys.stderr)
 
     if not os.environ.get("ORION_GPU_DRIVER_APT_HOLD_ROOT"):
         try:

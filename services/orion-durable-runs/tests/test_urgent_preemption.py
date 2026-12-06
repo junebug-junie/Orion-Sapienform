@@ -547,6 +547,41 @@ def test_mid_node_background_max_hold_cancels_and_releases_inside_clawback(monke
     asyncio.run(scenario())
 
 
+def test_mid_node_h6_keeps_result_when_turn_finishes_during_recall_beat(monkeypatch):
+    """Orion r2 on PR #4509: deterministic keep-path — node completes during the recall beat."""
+    import app.admission_runtime as runtime_module
+    from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD
+    monkeypatch.setattr(runtime_module, "PREEMPT_POLL_SEC", 0.01)
+
+    async def scenario():
+        holds = Holds([_reply("granted"), _reply("recall", reason=BACKGROUND_MAX_HOLD)])
+        rt = bare_runtime(holds)
+        rt.settings.lease_heartbeat_sec = 0.05
+        recall_seen = asyncio.Event()
+        real_beat = rt._beat
+
+        async def beat(lease, admission=None):
+            reply = await real_beat(lease, admission)
+            if reply is not None and reply.status == "recall" and reply.reason == BACKGROUND_MAX_HOLD:
+                recall_seen.set()
+                # Let the node finish before execute breaks into finally.
+                await asyncio.sleep(0.02)
+            return reply
+
+        rt._beat = beat
+
+        async def node(state):
+            await recall_seen.wait()
+            return "kept"
+
+        assert await asyncio.wait_for(
+            rt.execute(_held_state("curiosity.investigate"), node), 5
+        ) == "kept"
+        assert holds.released == ["recalled"]
+        # No HoldRecalled: result kept after _end_hold.
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("reason", ["draining_background", "owner_waiting"])
 def test_common_recalls_still_finish_the_turn_mid_node(reason, monkeypatch):
     """Orion r1: H6 branch must not swallow the common mid-node recall reasons."""

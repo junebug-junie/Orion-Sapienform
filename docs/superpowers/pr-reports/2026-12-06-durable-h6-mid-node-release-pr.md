@@ -81,9 +81,10 @@ scripts/safe_docker_build.sh orion-durable-runs up
 ## Risks / concerns
 
 - Severity: medium
-- Concern: cancelling a mid-round-up turn on H6 means that sitting retries (fresh acquire); under an armed short-cap the pool recovery carve-out (PR #4454) must admit it. Live proof still required on issue #4491.
-- Mitigation: announce window; arm only with no live system durable grants; restore 9000 / armed=false; comment lease_id rows before closing #4491.
-- Issues: opens none; targets Fixes #4491 after live proof comment (verify-live close needs rows — do not close from this PR alone).
+- Concern: cancelling a mid-round-up turn on H6 means that sitting retries (fresh acquire); under an armed short-cap the pool recovery carve-out (PR #4454) must admit it.
+- Mitigation: announce window; the proof sitting itself must be live mid-node when the cap bites; restore 9000 / armed=false.
+- Live proof: lease `56f758a52d9a4bed8f644e143905df22` (2026-12-06 09:58Z) released inside clawback under a **hot-patched** durable-runs container (core mid-node fix from `fef7eefda7`, not byte-identical to tip `fd2025dac6`). That container has since been recreated without the patch. Issue #4491 reopened as verify-live until a **deployed image** from this PR repeats recalled→released inside clawback.
+- Issues: reopens #4491 (verify-live post-deploy); this PR does not `Fixes #4491` until that image proof lands.
 
 ## PR link
 

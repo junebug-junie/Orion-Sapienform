@@ -97,6 +97,10 @@ services:
     # Socket and writable ~/.fcc deleted by A1. Remaining: read-only dig record mount.
     data:/mnt/storage-warm/orion-record: {status: decided, why: A1 mounts the Docker-door record read-only so Orion can dig record. Read-only; the door alone writes it and seals it append-only., ref: '#4411',
       decided_by: Juniper, decided_on: '2026-12-04'}
+    # issue #4441: HOST_WRITE_PREFIXES now includes /mnt/orion-fcc, so the governor's writable sandbox
+    # mount newly flags. Left unreviewed (issue #4440: do not stamp decided_by Juniper from an agent).
+    # check_host_reach rule 5 / unreviewed_ceiling will fail until Juniper decides or the mount changes.
+    writable:/mnt/orion-fcc: {status: unreviewed, why: 'Governor writable FCC sandbox (projects + dig home + repo sync). Needed for Swing B project folders. Visible after HOST_WRITE_PREFIXES += /mnt/orion-fcc (issue #4441). Needs Juniper decide (issue #4440).'}
   services/orion-hub/docker-compose.yml:hub-retro-gateway:
     network_host: {status: decided, why: Hub's retro gateway runs on the host network with the Hub., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
     mount:/dev/null: {status: decided, why: 'A file masked with /dev/null (a compose default for an unset token file). Harmless, but the door counts any /dev bind; set the variable to a real file to clear
@@ -153,6 +157,9 @@ services:
     data:/home/athena/.claude/projects: {status: unreviewed, why: Read-only bind of Claude session files. Those sessions hold prompts and tool output.}
   services/orion-durable-runs/docker-compose.yml:durable-runs:
     data:/mnt/orion-fcc/repo: {status: unreviewed, why: 'Read-only bind of the FCC sandbox repo. A memory folder, so the registry names it.'}
+    # issue #4441: writable self ledger under /mnt/orion-fcc newly flags after HOST_WRITE_PREFIXES += /mnt/orion-fcc.
+    # Unreviewed pending Juniper (issue #4440); do not stamp decided_by from an agent.
+    writable:/mnt/orion-fcc/self: {status: unreviewed, why: 'Durable-runs writable field-notes / reminiscence ledger under /mnt/orion-fcc/self. Visible after HOST_WRITE_PREFIXES += /mnt/orion-fcc (issue #4441). Needs Juniper decide (issue #4440).'}
   services/orion-hardware-watch/docker-compose.yml:hardware-watch:
     docker_root:/mnt/docker: {status: decided, why: Read-only bind of the Docker data root (athena's daemon root is /mnt/docker). Container files., ref: '#4436', decided_by: Juniper, decided_on: '2026-12-05'}
   services/orion-prediction/docker-compose.yml:prediction:

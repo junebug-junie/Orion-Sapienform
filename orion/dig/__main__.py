@@ -86,6 +86,9 @@ path of a file with the full result; read only what you need from that file.
   sky <ref>              open a "> sky:" line.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
                          calls (UTC day; default today). Line 1: wall=on|off. You cannot change it.
+  project open "<title>" --why "<why>"   open a project folder under /mnt/orion-fcc/projects (git
+                         init + orion_project row). Refuses if the Docker wall is down or 3 are active.
+  project list|close <id>   list projects, or close one by id.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
   --dig <id>             before the command: group results under one dig (default: today).
@@ -2169,6 +2172,29 @@ def cmd_record(args: list[str], out: Out, folder: Path | None = None, socket_pat
     return capped(lines, tail=f"full: {path}")
 
 
+def cmd_project(args: list[str], out: Out, *, store=None, root: Path | None = None,
+                socket_paths=None, docker_host=None) -> str:
+    """`project`: open / list / close Orion's sandbox projects (safe-sandbox Swing B)."""
+    from orion.dig import project
+
+    kwargs: dict = {}
+    if store is not None:
+        kwargs["store"] = store
+    if root is not None:
+        kwargs["root"] = root
+    if socket_paths is not None:
+        kwargs["socket_paths"] = socket_paths
+    if docker_host is not None:
+        kwargs["docker_host"] = docker_host
+    try:
+        lines, full = project.run(args, **kwargs)
+    except project.ProjectError as exc:
+        raise DigError(f"project: {exc}") from exc
+    label = args[0] if args else "project"
+    path = out.write(f"project-{label}", full)
+    return capped(lines, tail=f"full: {path}")
+
+
 # One dig command per reference kind (orion/refs.py KINDS); orion/dig/tests/test_refs_contract.py checks the match.
 REF_COMMANDS = ("arc", "act")
 
@@ -2282,6 +2308,8 @@ def main(argv: list[str] | None = None) -> int:
             text = cmd_sky(a, out)
         elif ns.command == "record":
             text = cmd_record(a, out)
+        elif ns.command == "project":
+            text = cmd_project(a, out)
         elif ns.command in REF_COMMANDS and len(a) == 1:
             text = cmd_ref(ns.command, a[0], out)
         elif ns.command == "notes" and (not a or a[0] == "append"):

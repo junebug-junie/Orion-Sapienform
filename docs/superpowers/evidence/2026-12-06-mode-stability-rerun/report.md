@@ -1,7 +1,7 @@
 # Mode-stability re-run — Orion round-2 enrichment (2026-12-06)
 
-`git_rev` at run: `ef30febd78f319b75d855eb08fe78b4d41f3bf24`
-`command`: `scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r2 --seed 3290`
+`git_rev` at run: `9cb5fd32d8a7bd1f131e4b6f3f0a5d741e7afdc8`
+`command`: `scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r2b --seed 3290`
 
 ## Corrected headline (replaces 0.787/8 and 0.854/3)
 

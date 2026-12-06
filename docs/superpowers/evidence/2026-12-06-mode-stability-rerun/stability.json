@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-06T07:04:47.269413+00:00",
+  "generated_at": "2026-12-06T07:05:53.512333+00:00",
   "since": "2026-11-06T07:00:00+00:00",
   "source_rows": {
-    "orion_biometrics_summary": 82489,
-    "bus_traffic_rollup_5m": 6612,
+    "orion_biometrics_summary": 82491,
+    "bus_traffic_rollup_5m": 6613,
     "attention_salience_trace": 12963,
     "grammar_acts": 7291,
     "cockpit_turn_sighting": 7011,
@@ -11,11 +11,11 @@
     "chat_message(user)": 207,
     "vision_events": 39430,
     "hub_attention_minute": 2460,
-    "home_cooling_sample": 511192
+    "home_cooling_sample": 511205
   },
   "seed": 3290,
-  "git_rev": "ef30febd78f319b75d855eb08fe78b4d41f3bf24",
-  "command": "scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r2 --seed 3290",
+  "git_rev": "9cb5fd32d8a7bd1f131e4b6f3f0a5d741e7afdc8",
+  "command": "scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r2b --seed 3290",
   "channel_rule": "count channels active (nonzero) in >= 90% of buckets; levels present in >= 90%; near-exact copies (|r| >= 0.95) merged",
   "copy_threshold": 0.95,
   "merged_copies": {
@@ -188,7 +188,7 @@
     "modes": [
       {
         "rank": 1,
-        "share": 0.1434,
+        "share": 0.1433,
         "top_channels": [
           "bus:orion:spark:signal(+0.33)",
           "bus:orion:system:health(+0.33)",
@@ -258,10 +258,10 @@
       },
       {
         "rank": 8,
-        "share": 0.0248,
+        "share": 0.0249,
         "top_channels": [
           "bus:orion:gpu_pool:state(+0.45)",
-          "bus:orion:biometrics:induction(+3 copies)(+0.37)",
+          "bus:orion:biometrics:induction(+3 copies)(+0.38)",
           "body:mem(+0.30)",
           "body:disk(-0.29)"
         ]
@@ -269,22 +269,22 @@
     ],
     "rank1_channel_cadence": {
       "bus:orion:spark:signal": {
-        "active_buckets": 2843,
+        "active_buckets": 2844,
         "median_gap_minutes": 5,
         "autocorr_peak_lag_minutes": 5
       },
       "bus:orion:system:health": {
-        "active_buckets": 2843,
+        "active_buckets": 2844,
         "median_gap_minutes": 5,
         "autocorr_peak_lag_minutes": 5
       },
       "bus:orion:metacognition:tick": {
-        "active_buckets": 2826,
+        "active_buckets": 2827,
         "median_gap_minutes": 5,
         "autocorr_peak_lag_minutes": 5
       },
       "bus:orion:equilibrium:snapshot": {
-        "active_buckets": 2785,
+        "active_buckets": 2786,
         "median_gap_minutes": 5,
         "autocorr_peak_lag_minutes": 5
       }
@@ -645,12 +645,12 @@
           ]
         ],
         "chance_median_by_rank": [
-          0.295,
-          0.237,
+          0.288,
+          0.246,
           0.264,
-          0.25,
+          0.252,
           0.234,
-          0.228,
+          0.221,
           0.212,
           0.188
         ],
@@ -659,10 +659,10 @@
           0.335,
           0.328,
           0.322,
-          0.322,
+          0.324,
           0.3,
-          0.265,
-          0.239
+          0.264,
+          0.237
         ],
         "stable_ranks": [
           1
@@ -745,19 +745,19 @@
           ]
         ],
         "chance_median_by_rank": [
-          0.295,
-          0.28,
+          0.293,
+          0.281,
           0.237,
-          0.254,
+          0.255,
           0.214,
-          0.216,
-          0.243,
-          0.206
+          0.203,
+          0.239,
+          0.209
         ],
         "chance_max_by_rank": [
           0.464,
           0.394,
-          0.306,
+          0.311,
           0.318,
           0.363,
           0.32,
@@ -807,12 +807,12 @@
     "modes": [
       {
         "rank": 1,
-        "share": 0.1509,
+        "share": 0.1508,
         "top_channels": [
           "body:swap(+0.52)",
           "body:gpu_mem(+0.43)",
           "body:mem(+0.42)",
-          "body:thermal(-0.30)"
+          "body:thermal(-0.31)"
         ]
       },
       {
@@ -850,7 +850,7 @@
         "share": 0.0635,
         "top_channels": [
           "body:cabinet_vibration_activity(+0.50)",
-          "body:disk_capacity(+0.38)",
+          "body:disk_capacity(+0.37)",
           "body:cabinet_ambient_audio_activity(+0.37)",
           "body:cabinet_proximity_activity(-0.36)"
         ]
@@ -870,9 +870,9 @@
         "share": 0.0616,
         "top_channels": [
           "body:disk(+0.57)",
-          "body:cabinet_proximity_activity(+0.44)",
+          "body:cabinet_proximity_activity(+0.43)",
           "body:cabinet_ambient_audio_activity(-0.41)",
-          "body:cabinet_vibration_activity(+0.36)"
+          "body:cabinet_vibration_activity(+0.35)"
         ]
       },
       {
@@ -882,7 +882,7 @@
           "body:net(+0.65)",
           "body:cabinet_proximity_activity(-0.63)",
           "body:gpu_util(-0.25)",
-          "body:disk(+0.20)"
+          "body:disk(+0.18)"
         ]
       }
     ],
@@ -893,17 +893,17 @@
         "autocorr_peak_lag_minutes": 5
       },
       "body:gpu_mem": {
-        "active_buckets": 2874,
+        "active_buckets": 2875,
         "median_gap_minutes": 5,
         "autocorr_peak_lag_minutes": 5
       },
       "body:mem": {
-        "active_buckets": 2878,
+        "active_buckets": 2879,
         "median_gap_minutes": 5,
         "autocorr_peak_lag_minutes": 5
       },
       "body:thermal": {
-        "active_buckets": 2878,
+        "active_buckets": 2879,
         "median_gap_minutes": 5,
         "autocorr_peak_lag_minutes": 20
       }
@@ -1763,7 +1763,7 @@
       "rank1_share": 0.1588
     },
     "second_half": {
-      "rows": 2898,
+      "rows": 2899,
       "merged_copies": {
         "before": 69,
         "after": 55,
@@ -1841,7 +1841,7 @@
       },
       {
         "seed": 3292,
-        "2d_chance_max_rank1": 0.385,
+        "2d_chance_max_rank1": 0.384,
         "4d_chance_max_rank1": 0.469,
         "2d_stable_ranks": [
           1
@@ -1853,7 +1853,7 @@
       {
         "seed": 3293,
         "2d_chance_max_rank1": 0.416,
-        "4d_chance_max_rank1": 0.488,
+        "4d_chance_max_rank1": 0.486,
         "2d_stable_ranks": [
           1
         ],

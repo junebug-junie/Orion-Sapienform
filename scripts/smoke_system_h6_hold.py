@@ -5,27 +5,39 @@ Acquires a non-operator ``priority=system`` hold, heartbeats until the pool
 answers ``recall``, and **fails** unless ``reason == 'background_max_hold'``
 and the hold age is near ``--cap-hint-sec``. Evidence is the run's own
 ``lease_id`` (and its ``recalled`` / ``released`` event pair), not a generic
-census join.
+census join. ``SMOKE_OK`` prints ``measured_cap_sec`` from that age — the
+lease's own held time is the proven cap.
 
 This script does **not** change pool config. A short-cap live proof needs a
 separate, announced operator procedure (see PROCEDURE below). Do not run a
-short-cap window during Orion's sitting/round-up holds.
+short-cap window during Orion's sitting/round-up holds. After this PR deploys,
+the pool itself refuses new non-smoke system holds while a short cap is armed
+(``GPU_POOL_SHORT_SYSTEM_CAP_ARMED``); a below-floor cap without arming refuses
+every new system hold and sets ``hold_caps.short_system_cap_unarmed_alarm``.
 
     ORION_BUS_URL=redis://... PYTHONPATH=. .venv/bin/python \
       scripts/smoke_system_h6_hold.py --cap-hint-sec 90 --pool-url http://127.0.0.1:8127
 
 PROCEDURE (short-cap smoke; operator only, outside sitting windows):
   1. Announce the window (issue comment / Hub note) before touching the pool.
+     Name that the pool will restart twice and that clawback ``recall_by`` is
+     wall-clock (grace keeps elapsing while the pool is down).
   2. Confirm no live ``priority=system`` durable sitting holds you care about
      (this script refuses when ``--refuse-if-system-holds`` and /v1/pool shows any).
-  3. Temporarily set ``Defaults.system_max_hold_sec`` to the smoke value
-     (today: edit the Field default inside the running gpu-pool container's
-     ``/app/orion/gpu_pool/config.py``, then ``docker restart orion-athena-gpu-pool``).
-     Do **not** put the key in ``config/gpu_pool.yaml`` until every reader of
-     that file is on a build that knows the field. Background cap stays 9000.
-  4. Capture ``GET {pool}/health`` (config_digest + hold caps) before the run.
+     Prefer draining holders first so a restart does not abort mid-grace.
+  3. Set ``GPU_POOL_SHORT_SYSTEM_CAP_ARMED=true`` in the gpu-pool env, temporarily
+     set ``Defaults.system_max_hold_sec`` to the smoke value (today: edit the Field
+     default inside the running container's ``/app/orion/gpu_pool/config.py``), then
+     ``docker restart orion-athena-gpu-pool``. Do **not** put the key in
+     ``config/gpu_pool.yaml`` until every reader of that file is on a build that
+     knows the field. Background cap stays 9000.
+  4. Capture ``GET {pool}/health`` — require ``hold_caps.short_system_cap_armed``
+     and matching ``system_max_hold_sec`` (no ``unarmed_alarm``).
   5. Run this script with ``--cap-hint-sec`` equal to the temporary cap.
-  6. Restore the Field default to 9000, restart, capture ``/health`` again.
+  6. Restore the Field default to 9000, set ``GPU_POOL_SHORT_SYSTEM_CAP_ARMED=false``,
+     restart, capture ``/health`` again.
+  7. Do not open another short-cap window until issue #4491 (durable-run H6
+     under short system cap) has live proof.
 """
 from __future__ import annotations
 
@@ -88,7 +100,7 @@ def capture_pool(pool_url: str, label: str) -> dict:
                 }
                 for row in (pool.get("leases") or [])
                 if row.get("priority") == "system"
-                and row.get("status") in ("granted", "recalling", "recall")
+                and row.get("status") in ("granted", "recalling")
             ],
         }
     except (urllib.error.URLError, TimeoutError, json.JSONDecodeError, OSError) as exc:
@@ -122,14 +134,33 @@ async def run(
                 )
                 return 3
         caps = (before.get("health") or {}).get("hold_caps") or {}
-        live_cap = caps.get("system_max_hold_sec")
-        if live_cap is not None and abs(float(live_cap) - cap_hint_sec) > 1e-6:
-            print(
-                f"REFUSE: /health hold_caps.system_max_hold_sec={live_cap!r} "
-                f"!= --cap-hint-sec {cap_hint_sec}",
-                file=sys.stderr,
-            )
-            return 3
+        if caps:
+            if caps.get("short_system_cap_unarmed_alarm") or (
+                    caps.get("short_system_cap_below_floor")
+                    and not caps.get("short_system_cap_armed")
+            ):
+                print(
+                    "REFUSE: /health short-cap below floor without "
+                    "GPU_POOL_SHORT_SYSTEM_CAP_ARMED (unarmed_alarm)",
+                    file=sys.stderr,
+                )
+                return 3
+            live_cap = caps.get("system_max_hold_sec")
+            if live_cap is not None and abs(float(live_cap) - cap_hint_sec) > 1e-6:
+                print(
+                    f"REFUSE: /health hold_caps.system_max_hold_sec={live_cap!r} "
+                    f"!= --cap-hint-sec {cap_hint_sec}",
+                    file=sys.stderr,
+                )
+                return 3
+            floor = float(caps.get("system_max_hold_floor_sec") or 600)
+            if float(cap_hint_sec) < floor and not caps.get("short_system_cap_armed"):
+                print(
+                    "REFUSE: --cap-hint-sec is a short-cap window but "
+                    "hold_caps.short_system_cap_armed is false",
+                    file=sys.stderr,
+                )
+                return 3
 
     request_id = f"4418-smoke:{uuid.uuid4().hex[:12]}"
     bus = OrionBusAsync(url=bus_url)
@@ -182,14 +213,16 @@ async def run(
                         file=sys.stderr,
                     )
                     return 1
-                if abs(age - cap_hint_sec) > AGE_TOLERANCE_SEC:
+                measured_cap_sec = age
+                if abs(measured_cap_sec - cap_hint_sec) > AGE_TOLERANCE_SEC:
                     print(
-                        f"SMOKE_FAIL lease_id={lease_id}: age {age:.1f}s not within "
-                        f"{AGE_TOLERANCE_SEC}s of cap-hint {cap_hint_sec}",
+                        f"SMOKE_FAIL lease_id={lease_id}: measured_cap_sec "
+                        f"{measured_cap_sec:.1f}s not within {AGE_TOLERANCE_SEC}s "
+                        f"of cap-hint {cap_hint_sec}",
                         file=sys.stderr,
                     )
                     return 1
-                print(f"RECALL lease_id={lease_id} after {age:.1f}s reason={beat.reason}")
+                print(f"RECALL lease_id={lease_id} after {measured_cap_sec:.1f}s reason={beat.reason}")
                 rel = await release_lease(
                     bus, lease_id, source=SOURCE, outcome="ok",
                     detail="4418_smoke_after_recall",
@@ -198,11 +231,13 @@ async def run(
                 print(f"release status={rel.status} reason={rel.reason!r}")
                 print(
                     f"SMOKE_OK lease_id={lease_id} reason={EXPECTED_REASON} "
-                    f"age_sec={age:.1f} cap_hint_sec={cap_hint_sec}"
+                    f"measured_cap_sec={measured_cap_sec:.1f} "
+                    f"cap_hint_sec={cap_hint_sec}"
                 )
                 print(
                     "EVIDENCE: join gpu_pool_events on this lease_id "
-                    "(recalled + released pair), not a priority/reason census alone."
+                    "(recalled + released pair; released.held_ms ≈ measured_cap_sec), "
+                    "not a priority/reason census alone."
                 )
                 return 0
             if beat.status != "granted":
@@ -227,7 +262,7 @@ async def run(
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--cap-hint-sec", type=float, default=90.0,
-                   help="Expected system_max_hold_sec for this run; age must match within tolerance")
+                   help="Expected system_max_hold_sec for this run; measured age must match within tolerance")
     p.add_argument("--timeout-sec", type=float, default=300.0)
     p.add_argument("--pool-url", default=os.environ.get("GPU_POOL_URL", "http://127.0.0.1:8127"),
                    help="Pool HTTP base for /health and /v1/pool captures (empty to skip)")

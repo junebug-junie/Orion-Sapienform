@@ -374,9 +374,25 @@ async def lifespan(app: FastAPI):
                           if _settings.perception_alert_enabled else None),
         perception_alert_held_sec_per_hour=_settings.perception_alert_held_sec_per_hour,
         perception_realert_sec=_settings.perception_realert_sec,
-        event_stream=event_sink)
+        event_stream=event_sink,
+        short_system_cap_armed=_settings.short_system_cap_armed)
     # Stage 5.7: every swap seat with a launch block is actuated; pause_actuation is the only stop.
     logger.info("gpu_pool_actuation mode=%s seats=%s", _settings.mode, sorted(runtime.actuated) or "none")
+    from orion.gpu_pool.short_system_cap import below_system_hold_floor, SYSTEM_MAX_HOLD_FLOOR_SEC
+    if below_system_hold_floor(cfg.defaults.system_max_hold_sec):
+        if _settings.short_system_cap_armed:
+            logger.warning(
+                "gpu_pool_short_system_cap_armed system_max_hold_sec=%s floor=%s "
+                "(new system holds limited to verify-live: smoke holders)",
+                cfg.defaults.system_max_hold_sec, SYSTEM_MAX_HOLD_FLOOR_SEC,
+            )
+        else:
+            logger.error(
+                "gpu_pool_short_system_cap_unarmed_alarm system_max_hold_sec=%s floor=%s "
+                "armed=false — refusing ALL new system holds until restored or "
+                "GPU_POOL_SHORT_SYSTEM_CAP_ARMED=true",
+                cfg.defaults.system_max_hold_sec, SYSTEM_MAX_HOLD_FLOOR_SEC,
+            )
     # The actuator's replies are subscribed BEFORE start(): start() asks about a swap the previous
     # process left in flight, and the answer must not arrive to nobody. Lease RPCs start after it.
     results = Hunter(_cfg(), handler=_on_actuate_result, patterns=[GPU_POOL_ACTUATE_RESULT_CHANNEL])
@@ -447,15 +463,20 @@ app = FastAPI(title="orion-gpu-pool", lifespan=lifespan)
 
 @app.get("/health")
 async def health() -> dict[str, Any]:
-    # hold_caps: H6 clocks (#3391 / #4305). Exposed so a short-cap smoke (issue #4418) can
-    # capture the effective system/background caps before and after without reading image files.
+    # hold_caps: H6 clocks (#3391 / #4305) plus short-cap arm/floor (PR #4454 r2). Exposed so a
+    # short-cap smoke can capture the effective caps and so a forgotten below-floor edit alarms
+    # without reading image files. ok stays True while the pool serves; the unarmed_alarm flag is
+    # the checkable signal (docker healthcheck only probes HTTP reachability).
     hold_caps = None
     if runtime is not None:
+        from orion.gpu_pool.short_system_cap import hold_caps_view
+
         d = runtime.cfg.defaults
-        hold_caps = {
-            "background_max_hold_sec": d.background_max_hold_sec,
-            "system_max_hold_sec": d.system_max_hold_sec,
-        }
+        hold_caps = hold_caps_view(
+            background_max_hold_sec=d.background_max_hold_sec,
+            system_max_hold_sec=d.system_max_hold_sec,
+            armed=runtime.short_system_cap_armed,
+        )
     return {"ok": runtime is not None, "service": _settings.service_name, "mode": _settings.mode,
             "config_digest": runtime.cfg.digest if runtime else None,
             "hold_caps": hold_caps,

@@ -98,6 +98,10 @@ class Settings(BaseSettings):
     perception_realert_sec: float = Field(21600.0, gt=0, alias="GPU_POOL_PERCEPTION_REALERT_SEC")
     notify_base_url: str = Field("http://orion-athena-notify:7140", alias="NOTIFY_BASE_URL")
     notify_api_token: str | None = Field(None, alias="NOTIFY_API_TOKEN")
+    # Short system H6 window (issue #4418 / PR #4454). When system_max_hold_sec is below the code
+    # floor (600 s), the pool refuses new system holds unless this is true — then only verify-live:
+    # smoke holders may acquire. Default false so a forgotten short edit cannot admit sittings.
+    short_system_cap_armed: bool = Field(False, alias="GPU_POOL_SHORT_SYSTEM_CAP_ARMED")
 
 
 @lru_cache

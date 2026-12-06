@@ -40,6 +40,7 @@ from orion.gpu_pool.scheduler import (
     Reordered, Serialized, Shed, SwapBlocked, SwapLoad, SwapUnload, Unavailable, hold_cap, queue_position, schedule,
 )
 from orion.gpu_pool.value_order import ValueOrderConfig, is_operator_class
+from orion.gpu_pool.short_system_cap import refuse_system_hold
 from orion.gpu_pool.orion_shed import (
     SHED_DECISION_REASON as ORION_SHED_DECISION_REASON, MemoryOrionShedLedger, OrionShedCaps,
     OrionShedController, OrionShedLedger,
@@ -172,11 +173,17 @@ class PoolRuntime:
                  perception_alert_held_sec_per_hour: float = 3360.0,
                  perception_realert_sec: float = 21600.0,
                  value_order: ValueOrderConfig | None = None, operator_last: bool = True,
-                 event_stream: Callable[[BaseEnvelope], Awaitable[Any]] | None = None):
+                 event_stream: Callable[[BaseEnvelope], Awaitable[Any]] | None = None,
+                 short_system_cap_armed: bool = False):
         if mode not in POOL_MODES:
             raise ValueError(f"GPU_POOL_MODE must be one of {POOL_MODES}, got {mode!r}")
 
         self.cfg, self.profiles, self.store, self.graph, self.bus = cfg, profiles, store, graph, bus
+        # Orion r2 on PR #4454: when system_max_hold_sec is below the floor, refuse new system
+        # holds unless this arm flag is set (then only verify-live: smoke holders). See
+        # orion/gpu_pool/short_system_cap.py. Default off — a forgotten short cap without arming
+        # blocks every new system hold instead of silently recalling sittings.
+        self.short_system_cap_armed = bool(short_system_cap_armed)
         # #3920: every pool event is also XADDed to the durable stream (GPU_POOL_EVENT_STREAM) through
         # this sink. Pub/sub alone lost the events published while sql-writer restarted. None: off.
         self.event_stream = event_stream
@@ -448,6 +455,22 @@ class PoolRuntime:
             if req.replay_payload is not None and \
                     len(json.dumps(req.replay_payload)) > self.replay_payload_max_bytes:
                 return GpuLeaseReplyV1(status="unavailable", reason="replay_payload_too_large")
+            # Short system-cap window (PR #4454 r2): admit-time refuse so a sitting that starts
+            # *inside* the window cannot land. Idempotent re-asks above still return the live row.
+            if (req.priority or "system") == "system" and (
+                    why := refuse_system_hold(
+                        system_max_hold_sec=self.cfg.defaults.system_max_hold_sec,
+                        armed=self.short_system_cap_armed,
+                        holder=req.holder,
+                        kind=req.kind,
+                    )):
+                logger.warning(
+                    "gpu_pool_short_system_cap_refuse holder=%s class=%s kind=%s reason=%s "
+                    "system_max_hold_sec=%s armed=%s",
+                    req.holder, req.work_class, req.kind, why,
+                    self.cfg.defaults.system_max_hold_sec, self.short_system_cap_armed,
+                )
+                return GpuLeaseReplyV1(status="unavailable", reason=why)
             lease_id = uuid.uuid4().hex
             now = self.now()
             request = {**req.model_dump(mode="json", exclude={"verb", "lease_id", "outcome", "detail"}),

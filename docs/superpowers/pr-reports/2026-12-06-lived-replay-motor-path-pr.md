@@ -70,6 +70,14 @@ No service rebuild. Uses live GPU pool operator_chat + gateway.
 No restart required.
 ```
 
+## Orion round-1 fixes (this push)
+
+- Default pick window starts at PR #4138 merge (`--since`); turn_cards record capture date / header / sighting model.
+- Motor body omits temperature (Strata chat defaults); A and A2 both seeded (honor UNVERIFIED).
+- Preflight retries pool_unreach/503; finish_reason + echo_span_hit_rate; evidence JSON on MEASURED.
+- Rhythm exemption for `project_step` (CI static gate).
+- Follow-up issue #4534 for resume-after-recall.
+
 ## Risks / concerns
 
 - Severity: medium (eval measurement)

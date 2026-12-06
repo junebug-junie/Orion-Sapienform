@@ -116,20 +116,24 @@ def test_classify_cortex_reply_separates_error_from_empty() -> None:
 def test_classify_chat_completion_and_motor_send_uses_system_user() -> None:
     """Motor transport: gateway chat completion shape; arm prompt is system, not chat_quick."""
     ok = replay.classify_chat_completion({
-        "choices": [{"message": {"role": "assistant", "content": "  hello  "}}],
+        "choices": [{"message": {"role": "assistant", "content": "  hello  "}, "finish_reason": "stop"}],
     })
-    assert ok.kind == "ok" and ok.text == "hello"
+    assert ok.kind == "ok" and ok.text == "hello" and ok.finish_reason == "stop"
     err = replay.classify_chat_completion({"error": {"type": "gpu_pool_unavailable"}})
     assert err.kind == "error" and "gpu_pool" in err.detail
     empty = replay.classify_chat_completion({"choices": [{"message": {"content": ""}}]})
     assert empty.kind == "empty"
+    trunc = replay.classify_chat_completion({
+        "choices": [{"message": {"content": "cut"}, "finish_reason": "length"}],
+    })
+    assert trunc.finish_reason == "length"
 
     seen: list[dict] = []
 
     class _Lane:
         def chat(self, body, timeout_sec=0):
             seen.append(body)
-            return {"choices": [{"message": {"content": "arm-reply"}}]}
+            return {"choices": [{"message": {"content": "arm-reply"}, "finish_reason": "stop"}]}
 
     out = replay.send_motor_completion(_Lane(), "MOTOR PROMPT", "user hi", timeout_sec=12.0, seed=7)
     assert out.kind == "ok" and out.text == "arm-reply"
@@ -138,6 +142,46 @@ def test_classify_chat_completion_and_motor_send_uses_system_user() -> None:
     assert seen[0]["messages"][0]["content"] == "MOTOR PROMPT"
     assert seen[0]["messages"][1]["content"] == "user hi"
     assert seen[0]["seed"] == 7
+    assert "temperature" not in seen[0]  # Strata chat defaults apply (Orion PR #4525 Q4)
+
+
+def test_preflight_retries_pool_unreach_then_ok() -> None:
+    """A single 503 pool_unreach must not refuse the run (Orion PR #4525 Q2)."""
+    calls = {"n": 0}
+
+    class _Lane:
+        def chat(self, body, timeout_sec=0):
+            calls["n"] += 1
+            if calls["n"] < 3:
+                from orion.evals.leased_llm import LaneCallError
+                raise LaneCallError('http 503 {"error":{"type":"gpu_pool_unavailable","message":"pool_unreach"}}', 503, None)
+            return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+
+        def summary(self):
+            return {"lane": "chat"}
+
+    prepared = [{
+        "picked": True,
+        "arms": {
+            "A_none": "A", "B_gists": "B", "C_gists_full": "C", "D_force_fact": "D",
+        },
+    }]
+    # Shrink backoff for the unit test.
+    old = replay.PREFLIGHT_BACKOFF_SEC
+    replay.PREFLIGHT_BACKOFF_SEC = (0.0, 0.0, 0.0, 0.0)
+    try:
+        out = replay._preflight_motor(_Lane(), prepared, timeout_sec=1.0, max_tokens=16)
+    finally:
+        replay.PREFLIGHT_BACKOFF_SEC = old
+    assert out["ok"] is True
+    assert out["arms"]["A_none"]["attempts"] == 3
+    assert calls["n"] >= 3
+
+
+def test_echo_span_hit_detects_verbatim_leading_answer() -> None:
+    answer = "I care about continuity of memory across turns and nights."
+    assert replay.echo_span_hit("prefix " + answer[:60] + " more", answer) is True
+    assert replay.echo_span_hit("I feel differently about other topics entirely.", answer) is False
 
 
 def test_send_cortex_request_publishes_on_cortex_request_and_returns_text() -> None:

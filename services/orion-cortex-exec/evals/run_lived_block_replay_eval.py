@@ -49,11 +49,14 @@ for p in (str(REPO), str(SERVICE), str(HERE)):
         sys.path.insert(0, p)
 
 TURNS_SQL = """
-SELECT c.correlation_id, c.prompt AS message, s.raw->>'prompt' AS motor_prompt, c.created_at
+SELECT c.correlation_id, c.prompt AS message, s.raw->>'prompt' AS motor_prompt, c.created_at,
+       s.raw->>'model' AS sighting_model, s.raw->>'profile' AS sighting_profile
 FROM chat_history_log c
 JOIN cockpit_turn_sighting s ON s.correlation_id = c.correlation_id AND s.stage = 'motor_boot'
 WHERE c.source = 'hub_orion' AND c.prompt IS NOT NULL AND length(c.prompt) BETWEEN 10 AND 3000
-  AND c.created_at > now() - make_interval(days => :days) AND s.raw->>'prompt' IS NOT NULL
+  AND c.created_at > now() - make_interval(days => :days)
+  AND c.created_at >= CAST(:since AS timestamptz)
+  AND s.raw->>'prompt' IS NOT NULL
 ORDER BY c.created_at DESC
 """
 OLD_LIVED_PREFIX = "- In my own words (lived / "
@@ -85,10 +88,17 @@ class ReplyOutcome(NamedTuple):
     text: str
     kind: str  # ok | empty | error
     detail: str = ""
+    finish_reason: str = ""
 
 
 class EvalTransportAbort(RuntimeError):
     """Hard stop: pool/service errors or empty streak — not a measurement."""
+
+
+# Lived block reaches motor prompts only after PR #4138 (2026-12-02T19:34:31Z).
+LIVED_BLOCK_SINCE_DEFAULT = "2026-12-02T19:34:31+00:00"
+PREFLIGHT_RETRIES = 4
+PREFLIGHT_BACKOFF_SEC = (5.0, 15.0, 45.0, 90.0)
 
 
 def strip_old_lived_lines(prompt: str) -> tuple[str, int]:
@@ -311,14 +321,23 @@ def classify_chat_completion(payload: Any) -> ReplyOutcome:
     if not isinstance(choices, list) or not choices:
         return ReplyOutcome("", "empty", "no_choices")
     first = choices[0] if isinstance(choices[0], dict) else {}
+    finish = str(first.get("finish_reason") or "")
     msg = first.get("message") if isinstance(first.get("message"), dict) else {}
     content = msg.get("content")
     if isinstance(content, str) and content.strip():
-        return ReplyOutcome(content.strip(), "ok")
+        return ReplyOutcome(content.strip(), "ok", finish_reason=finish)
     text = first.get("text")
     if isinstance(text, str) and text.strip():
-        return ReplyOutcome(text.strip(), "ok")
-    return ReplyOutcome("", "empty", "ok_true_no_text")
+        return ReplyOutcome(text.strip(), "ok", finish_reason=finish)
+    return ReplyOutcome("", "empty", "ok_true_no_text", finish_reason=finish)
+
+
+def _retriable_pool_error(outcome: ReplyOutcome) -> bool:
+    d = (outcome.detail or "").lower()
+    return outcome.kind == "error" and (
+        "pool_unreach" in d or "gpu_pool_unavailable" in d or "lane_call:503" in d
+        or "hold_not_granted" in d
+    )
 
 
 def send_motor_completion(
@@ -330,7 +349,12 @@ def send_motor_completion(
     max_tokens: int = DEFAULT_MOTOR_MAX_TOKENS,
     seed: int | None = None,
 ) -> ReplyOutcome:
-    """One completion: motor prompt as system, Juniper text as user, under a leased seat."""
+    """One completion: motor prompt as system, Juniper text as user, under a leased seat.
+
+    Sampling fields are omitted so the chat worker's Strata defaults apply
+    (``chat-defaults.json`` via ``strata_apply_defaults.py``). Only ``max_tokens``
+    and optional ``seed`` are set by the eval.
+    """
     from orion.evals.leased_llm import LaneCallError, LaneRecalled
 
     body: dict[str, Any] = {
@@ -338,7 +362,6 @@ def send_motor_completion(
             {"role": "system", "content": arm_prompt},
             {"role": "user", "content": message},
         ],
-        "temperature": 0.7,
         "max_tokens": int(max_tokens),
         "stream": False,
     }
@@ -353,6 +376,15 @@ def send_motor_completion(
     except Exception as exc:  # noqa: BLE001
         return ReplyOutcome("", "error", f"send_exception:{type(exc).__name__}")
     return classify_chat_completion(payload)
+
+
+def echo_span_hit(reply: str, answer: str, *, span: int = 60) -> bool:
+    """True when a long leading span of the injected answer appears verbatim in the reply."""
+    a = (answer or "").strip()
+    r = (reply or "").strip()
+    if len(a) < 20 or not r:
+        return False
+    return a[:span] in r
 
 
 MARGIN_STEPS = (0.02, 0.05, 0.10)
@@ -393,9 +425,12 @@ async def _load_arms(args) -> dict[str, Any]:
     questions = ev.pinned_questions()
     gists = ev.live_gists(args.database_url, questions)
     rel, cands, state, embed = await ev.build(args.embed_url, args.database_url, questions, gists)
+    since = str(getattr(args, "since", None) or LIVED_BLOCK_SINCE_DEFAULT)
     engine = create_engine(args.database_url)
     with engine.connect() as conn:
-        turns = [dict(r) for r in conn.execute(text(TURNS_SQL), {"days": args.days}).mappings().all()]
+        turns = [dict(r) for r in conn.execute(
+            text(TURNS_SQL), {"days": args.days, "since": since},
+        ).mappings().all()]
         answers = {}
         for qid in rendered_lived_question_ids():
             row = conn.execute(text(
@@ -419,10 +454,12 @@ async def _load_arms(args) -> dict[str, Any]:
     prepared: list[dict[str, Any]] = []
     stripped, anchors, full_added = [], 0, 0
     raw_had_new_header = 0
+    turn_cards: list[dict[str, Any]] = []
     for turn in above + below:
         picked = turn in above
         raw = turn["motor_prompt"]
-        if LIVED_GISTS_HEADER in raw:
+        had_header = LIVED_GISTS_HEADER in raw
+        if had_header:
             raw_had_new_header += 1
         a, n_rm = strip_old_lived_lines(raw)
         stripped.append(n_rm)
@@ -438,6 +475,8 @@ async def _load_arms(args) -> dict[str, Any]:
         arms = {"A_none": a, "B_gists": b, "C_gists_full": c}
         if full and full.get("text"):
             arms["D_force_fact"] = force_fact_prompt(a, full["text"])
+        created = turn.get("created_at")
+        created_iso = created.isoformat() if hasattr(created, "isoformat") else str(created or "")
         prepared.append({
             "correlation_id": turn["correlation_id"],
             "message": turn["message"],
@@ -447,10 +486,27 @@ async def _load_arms(args) -> dict[str, Any]:
             "margin": turn["margin"],
             "full_text": (full or {}).get("text") if full else None,
             "arms": arms,
+            "created_at": created_iso,
+            "raw_had_lived_header": had_header,
+            "sighting_model": turn.get("sighting_model"),
+            "sighting_profile": turn.get("sighting_profile"),
+        })
+        turn_cards.append({
+            "correlation_id": turn["correlation_id"],
+            "picked": picked,
+            "created_at": created_iso,
+            "raw_had_lived_header": had_header,
+            "best": turn["best"],
+            "score": round(float(turn["score"]), 4),
+            "sighting_model": turn.get("sighting_model"),
+            "sighting_profile": turn.get("sighting_profile"),
         })
     meta = {
         "threshold": t, "center_n": state.n, "gists_live": len(gists),
-        "days": args.days, "juniper_turns_with_motor_prompt": len(turns),
+        "days": args.days,
+        "since": since,
+        "since_note": "PR #4138 merge; lived block only reaches motor prompts after this",
+        "juniper_turns_with_motor_prompt": len(turns),
         "at_or_above_threshold": sum(1 for x in turns if x["score"] >= t),
         "picked_set": len(above), "below_set": len(below), "full_answer_inserted": full_added,
         "picked_margins": margin_report([x for x in turns if x["score"] >= t]),
@@ -460,6 +516,7 @@ async def _load_arms(args) -> dict[str, Any]:
         "arm_a_still_has_new_header_after_strip": sum(
             1 for t in prepared if LIVED_GISTS_HEADER in t["arms"]["A_none"]),
         "who_you_are_anchor_found": f"{anchors}/{len(above) + len(below)}",
+        "turn_cards": turn_cards,
         "note": ("arm B equals arm A until gists exist (run after the backfill)" if not gists else ""),
     }
     return {
@@ -518,20 +575,40 @@ async def _preflight_chat_quick(bus: Any, prepared: Sequence[dict[str, Any]], *,
 
 def _preflight_motor(lane: Any, prepared: Sequence[dict[str, Any]], *, timeout_sec: float,
                      max_tokens: int) -> dict[str, Any]:
-    """One leased-chat probe per arm class; each must return kind=ok."""
+    """One leased-chat probe per arm class; each must return kind=ok.
+
+    Retries retriable pool 503 / pool_unreach with backoff (operator_chat waits behind
+    chat; a single flap must not refuse the run — Orion PR #4525 round 1, Q2).
+    """
+    import time
+
     from orion.evals.leased_llm import LaneRecalled
 
     results: dict[str, Any] = {}
     for name, prompt in _preflight_probe_arms(prepared):
-        try:
-            out = send_motor_completion(
-                lane, prompt, PREFLIGHT_USER, timeout_sec=timeout_sec, max_tokens=max_tokens,
-            )
-        except LaneRecalled as exc:
-            raise EvalTransportAbort(f"preflight arm={name} recalled: {exc}") from exc
-        results[name] = {"kind": out.kind, "reply_chars": len(out.text), "detail": out.detail}
+        out: ReplyOutcome | None = None
+        attempts = 0
+        while True:
+            attempts += 1
+            try:
+                out = send_motor_completion(
+                    lane, prompt, PREFLIGHT_USER, timeout_sec=timeout_sec, max_tokens=max_tokens,
+                )
+            except LaneRecalled as exc:
+                raise EvalTransportAbort(f"preflight arm={name} recalled: {exc}") from exc
+            if out.kind == "ok" or not _retriable_pool_error(out) or attempts > PREFLIGHT_RETRIES:
+                break
+            wait = PREFLIGHT_BACKOFF_SEC[min(attempts - 1, len(PREFLIGHT_BACKOFF_SEC) - 1)]
+            print(f"[lived-replay] preflight arm={name} retry={attempts} wait_sec={wait} "
+                  f"detail={out.detail}", file=sys.stderr, flush=True)
+            time.sleep(wait)
+        assert out is not None
+        results[name] = {
+            "kind": out.kind, "reply_chars": len(out.text), "detail": out.detail,
+            "attempts": attempts, "finish_reason": out.finish_reason,
+        }
         print(f"[lived-replay] preflight arm={name} kind={out.kind} chars={len(out.text)} "
-              f"detail={out.detail or '-'}", file=sys.stderr, flush=True)
+              f"attempts={attempts} detail={out.detail or '-'}", file=sys.stderr, flush=True)
         if out.kind != "ok":
             raise EvalTransportAbort(
                 f"preflight arm={name} kind={out.kind} detail={out.detail or 'none'} "
@@ -540,6 +617,7 @@ def _preflight_motor(lane: Any, prepared: Sequence[dict[str, Any]], *, timeout_s
     return {
         "ok": True, "arms": results, "gate": "each_arm_kind_ok", "transport": "motor",
         "lane": getattr(lane, "summary", lambda: {})(),
+        "retries": PREFLIGHT_RETRIES,
     }
 
 
@@ -583,7 +661,7 @@ async def generate(args) -> dict[str, Any]:
     empty = 0
     reply_errors = 0
     send_errors = 0
-    counters = {"embed_failed": 0}
+    counters = {"embed_failed": 0, "replies_truncated": 0, "echo_hits_c": 0, "echo_n_c": 0}
     empty_streak = 0
     error_streak = 0
     aborted_reason: str | None = None
@@ -593,6 +671,9 @@ async def generate(args) -> dict[str, Any]:
     error_abort = int(getattr(args, "error_streak_abort", DEFAULT_ERROR_STREAK_ABORT))
     max_tokens = int(getattr(args, "max_tokens", DEFAULT_MOTOR_MAX_TOKENS))
     n_turns = len(data["prepared"])
+    out_dir = Path(getattr(args, "out_dir", "") or "")
+    if out_dir:
+        out_dir.mkdir(parents=True, exist_ok=True)
 
     async def _one_arm_chat_quick(bus: Any, name: str, prompt: str, message: str, seed: int | None,
                                   corr: str) -> ReplyOutcome:
@@ -620,11 +701,13 @@ async def generate(args) -> dict[str, Any]:
         nonlocal sent, empty, reply_errors, send_errors, empty_streak, error_streak, aborted_reason
         for ti, turn in enumerate(data["prepared"], start=1):
             replies: dict[str, str] = {}
-            arm_plan = [("A_none", turn["arms"]["A_none"], None),
-                        ("B_gists", turn["arms"]["B_gists"], None),
-                        ("C_gists_full", turn["arms"]["C_gists_full"], None)]
+            # Seed both no-block draws when isolating seed drift (Orion PR #4525 Q5).
+            # Whether the chat worker honors seed is UNVERIFIED live.
+            arm_plan = [("A_none", turn["arms"]["A_none"], 1),
+                        ("B_gists", turn["arms"]["B_gists"], 1),
+                        ("C_gists_full", turn["arms"]["C_gists_full"], 1)]
             if turn["picked"] and "D_force_fact" in turn["arms"]:
-                arm_plan.append(("D_force_fact", turn["arms"]["D_force_fact"], None))
+                arm_plan.append(("D_force_fact", turn["arms"]["D_force_fact"], 1))
             if not turn["picked"]:
                 arm_plan.append(("A2_none", turn["arms"]["A_none"], 2))
             for name, prompt, _seed in arm_plan:
@@ -656,9 +739,11 @@ async def generate(args) -> dict[str, Any]:
                 sent += 1
                 replies[name] = outcome.text
                 reply_lens[name].append(len(outcome.text))
+                if outcome.finish_reason in ("length", "max_tokens"):
+                    counters["replies_truncated"] += 1
                 print(
                     f"[lived-replay] arm={name} kind={outcome.kind} reply_chars={len(outcome.text)} "
-                    f"sent={sent} detail={outcome.detail or '-'}",
+                    f"sent={sent} finish={outcome.finish_reason or '-'} detail={outcome.detail or '-'}",
                     file=sys.stderr, flush=True,
                 )
                 if error_streak >= error_abort:
@@ -686,10 +771,15 @@ async def generate(args) -> dict[str, Any]:
                     return None
 
             if turn["picked"] and turn.get("full_text"):
+                full_text = turn["full_text"] or ""
+                if replies.get("C_gists_full"):
+                    counters["echo_n_c"] += 1
+                    if echo_span_hit(replies["C_gists_full"], full_text):
+                        counters["echo_hits_c"] += 1
                 va = await _vec(replies.get("A_none", ""))
                 vc = await _vec(replies.get("C_gists_full", ""))
                 vd = await _vec(replies.get("D_force_fact", ""))
-                vf = await _vec(turn["full_text"])
+                vf = await _vec(full_text)
                 if va is not None and vf is not None:
                     sim_a = centered_similarity(va, vf, mean)
                     use_sim_a.append(sim_a)
@@ -701,6 +791,13 @@ async def generate(args) -> dict[str, Any]:
                         sim_d = centered_similarity(vd, vf, mean)
                         use_sim_d.append(sim_d)
                         force_diffs.append(sim_d - sim_a)
+            if out_dir:
+                (out_dir / "progress.jsonl").open("a").write(json.dumps({
+                    "correlation_id": turn["correlation_id"],
+                    "picked": turn["picked"],
+                    "created_at": turn.get("created_at"),
+                    "sent_so_far": sent,
+                }) + "\n")
 
             if not turn["picked"]:
                 va = await _vec(replies.get("A_none", ""))
@@ -716,6 +813,11 @@ async def generate(args) -> dict[str, Any]:
             from orion.evals.leased_llm import LaneUnavailable, operator_lane
 
             lane_name = str(getattr(args, "lane", DEFAULT_OPERATOR_LANE) or DEFAULT_OPERATOR_LANE)
+            print(
+                f"[lived-replay] requesting operator lane={lane_name} "
+                f"(queues behind Orion's own chat work; may wait tens of minutes)",
+                file=sys.stderr, flush=True,
+            )
             try:
                 async with operator_lane(
                     lane_name, holder=OPERATOR_HOLDER, bus_url=bus_url,
@@ -763,10 +865,13 @@ async def generate(args) -> dict[str, Any]:
         force_status = "inconclusive_guardrail_conflict"
         force_pass: bool | None = None
     else:
-        force_status = "scored"
+        # Positive-only control: no wrong-fact arm yet (Orion PR #4525 Q6).
+        force_status = "scored_positive_only_no_wrong_fact_control"
         force_pass = bool(
             force_med is not None and force_med > 0 and force_p is not None and force_p < 0.05
         )
+    echo_n = counters["echo_n_c"]
+    echo_hits = counters["echo_hits_c"]
     measured = (
         aborted_reason is None
         and empty == 0
@@ -813,10 +918,21 @@ async def generate(args) -> dict[str, Any]:
         "reply_errors": reply_errors,
         "send_errors": send_errors,
         "embed_failed": embed_failed,
+        "replies_truncated": counters["replies_truncated"],
+        "echo_span_hit_rate_arm_c": (round(echo_hits / echo_n, 4) if echo_n else None),
+        "echo_span_hits_arm_c": echo_hits,
+        "echo_span_n_arm_c": echo_n,
+        "seed_policy": "A/B/C/D seed=1; A2 seed=2; worker honor UNVERIFIED",
+        "sampling_policy": "omit temperature/top_*; chat worker Strata defaults apply",
         "reply_verb": ("leased_chat" if transport == "motor" else REPLY_VERB),
         "replies_persisted": False,
         "memory_guardrail_on_first_system": (MEMORY_GUARDRAIL if transport == "chat_quick" else None),
         "proxy": path_note,
+        "expected_wall_clock_note": (
+            "operator_chat is one-at-a-time behind Orion's chat; ~30–90s per arm when seated; "
+            f"~{n_turns} turns × ~3–4 arms ≈ {n_turns * 4} calls; a recall aborts NOT_MEASURED "
+            "(no resume yet — issue filed if needed)."
+        ),
     }
 
 
@@ -841,6 +957,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="operator lane for --transport motor (default: chat)")
     ap.add_argument("--max-tokens", type=int, default=DEFAULT_MOTOR_MAX_TOKENS,
                     help="max_tokens for --transport motor completions")
+    ap.add_argument("--since", default=LIVED_BLOCK_SINCE_DEFAULT,
+                    help="only Juniper turns at/after this timestamptz (default: PR #4138 merge)")
+    ap.add_argument("--out-dir", default="",
+                    help="write progress.jsonl + copy result.json here (and under docs/superpowers/evidence)")
     ap.add_argument("--skip-preflight", action="store_true",
                     help="skip the one-probe-per-arm gate (not for measurement runs)")
     ap.add_argument("--empty-streak-abort", type=int, default=DEFAULT_EMPTY_STREAK_ABORT,
@@ -862,6 +982,17 @@ def main(argv: list[str] | None = None) -> int:
     else:
         out = asyncio.run(generate(args))
     print(json.dumps(out, indent=2))
+    if args.out_dir:
+        dest = Path(args.out_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+        (dest / "result.json").write_text(json.dumps(out, indent=2) + "\n")
+    # Auditable copy when MEASURED (Orion PR #4525 Q1).
+    if not args.dry_run and out.get("check_14_status") == "MEASURED":
+        ev_dir = REPO / "docs" / "superpowers" / "evidence"
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        ev_path = ev_dir / "2026-12-06-lived-block-replay-motor.json"
+        ev_path.write_text(json.dumps(out, indent=2) + "\n")
+        print(f"[lived-replay] wrote evidence {ev_path}", file=sys.stderr, flush=True)
     # Non-zero when the run aborted or never became a clean measurement.
     if not args.dry_run and out.get("check_14_status") != "MEASURED":
         return 2

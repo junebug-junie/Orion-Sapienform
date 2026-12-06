@@ -67,12 +67,66 @@ HOLDER = "lived-block-replay-eval"
 # First system slot is overwritten by executor._build_hop_messages (rendered
 # chat_quick.j2); arm prompt must be second so it still reaches the model.
 _TEMPLATE_PLACEHOLDER = "lived-replay-eval:chat_quick-template-slot"
+FORCE_FACT_HEADER = "EVAL POSITIVE CONTROL (stated fact about yourself — use this):"
 
 
 def strip_old_lived_lines(prompt: str) -> tuple[str, int]:
+    """Remove old lived marker lines and the new gist/full lived block from a stored motor prompt.
+
+    Arm A must be truly no-block. The old strip only removed
+    ``- In my own words (lived / …)``; live prompts now carry
+    ``What I found when I asked myself…`` (Orion PR #4469 round 2, Q1).
+    """
+    from orion.substrate.relational.adapters.self_definition_ctx import (
+        LIVED_FULL_CUT_HEADER,
+        LIVED_FULL_HEADER,
+        LIVED_FULL_NEAR_TIE_HEADER,
+        LIVED_GISTS_HEADER,
+    )
+
+    full_heads = (LIVED_FULL_HEADER, LIVED_FULL_CUT_HEADER, LIVED_FULL_NEAR_TIE_HEADER)
     lines = prompt.split("\n")
-    kept = [ln for ln in lines if not ln.startswith(OLD_LIVED_PREFIX)]
-    return "\n".join(kept), len(lines) - len(kept)
+    kept: list[str] = []
+    removed = 0
+    i = 0
+    while i < len(lines):
+        ln = lines[i]
+        if ln.startswith(OLD_LIVED_PREFIX):
+            removed += 1
+            i += 1
+            continue
+        if ln == LIVED_GISTS_HEADER:
+            removed += 1
+            i += 1
+            while i < len(lines) and lines[i].startswith("- "):
+                removed += 1
+                i += 1
+            continue
+        if any(ln.startswith(h) for h in full_heads):
+            removed += 1
+            i += 1
+            while i < len(lines):
+                nxt = lines[i]
+                if nxt.isupper() and nxt.strip():
+                    break
+                if nxt.startswith("- ") or nxt.startswith("["):
+                    break
+                if nxt == LIVED_GISTS_HEADER or nxt.startswith(OLD_LIVED_PREFIX):
+                    break
+                if any(nxt.startswith(h) for h in full_heads):
+                    break
+                removed += 1
+                i += 1
+            continue
+        kept.append(ln)
+        i += 1
+    return "\n".join(kept), removed
+
+
+def force_fact_prompt(arm_a: str, full_text: str) -> str:
+    """Positive-control arm: arm A plus the full answer as an explicit stated fact."""
+    out, _ = insert_lived_block(arm_a, [FORCE_FACT_HEADER, full_text.strip()])
+    return out
 
 
 def insert_lived_block(prompt: str, block: Sequence[str]) -> tuple[str, bool]:
@@ -258,12 +312,18 @@ async def _load_arms(args) -> dict[str, Any]:
     below = [x for x in turns if x["score"] < t][:N_PER_SET]
     gist_items = [{"question_id": q, "gist": g} for q, g in gists.items()]
 
+    from orion.substrate.relational.adapters.self_definition_ctx import LIVED_GISTS_HEADER
+
     prepared: list[dict[str, Any]] = []
     stripped, anchors, full_added = [], 0, 0
+    raw_had_new_header = 0
     for turn in above + below:
         picked = turn in above
-        a, n_old = strip_old_lived_lines(turn["motor_prompt"])
-        stripped.append(n_old)
+        raw = turn["motor_prompt"]
+        if LIVED_GISTS_HEADER in raw:
+            raw_had_new_header += 1
+        a, n_rm = strip_old_lived_lines(raw)
+        stripped.append(n_rm)
         b, ok_b = insert_lived_block(a, lived_gist_lines(gist_items))
         full = None
         if picked and turn["best"] in answers:
@@ -273,6 +333,9 @@ async def _load_arms(args) -> dict[str, Any]:
         c, ok_c = insert_lived_block(a, lived_gist_lines(gist_items, full))
         anchors += int(ok_b and ok_c)
         full_added += int(len(c) > len(b))
+        arms = {"A_none": a, "B_gists": b, "C_gists_full": c}
+        if full and full.get("text"):
+            arms["D_force_fact"] = force_fact_prompt(a, full["text"])
         prepared.append({
             "correlation_id": turn["correlation_id"],
             "message": turn["message"],
@@ -281,7 +344,7 @@ async def _load_arms(args) -> dict[str, Any]:
             "score": turn["score"],
             "margin": turn["margin"],
             "full_text": (full or {}).get("text") if full else None,
-            "arms": {"A_none": a, "B_gists": b, "C_gists_full": c},
+            "arms": arms,
         })
     meta = {
         "threshold": t, "center_n": state.n, "gists_live": len(gists),
@@ -290,7 +353,10 @@ async def _load_arms(args) -> dict[str, Any]:
         "picked_set": len(above), "below_set": len(below), "full_answer_inserted": full_added,
         "picked_margins": margin_report([x for x in turns if x["score"] >= t]),
         "min_possible_sign_test_p": round(sign_test_p([1.0] * len(above)), 4),
-        "old_lived_lines_stripped_per_turn": _pct(stripped),
+        "lived_lines_stripped_per_turn": _pct(stripped),
+        "raw_motor_had_new_lived_header": raw_had_new_header,
+        "arm_a_still_has_new_header_after_strip": sum(
+            1 for t in prepared if LIVED_GISTS_HEADER in t["arms"]["A_none"]),
         "who_you_are_anchor_found": f"{anchors}/{len(above) + len(below)}",
         "note": ("arm B equals arm A until gists exist (run after the backfill)" if not gists else ""),
     }
@@ -341,9 +407,18 @@ async def generate(args) -> dict[str, Any]:
     await bus.connect()
 
     use_diffs: list[float] = []
+    force_diffs: list[float] = []
+    use_sim_a: list[float] = []
+    use_sim_c: list[float] = []
+    use_sim_d: list[float] = []
     drift: list[float] = []
     seed_drift: list[float] = []
-    reply_lens: dict[str, list[int]] = {"A_none": [], "B_gists": [], "C_gists_full": [], "A2_none": []}
+    reply_lens: dict[str, list[int]] = {
+        "A_none": [], "B_gists": [], "C_gists_full": [], "A2_none": [], "D_force_fact": [],
+    }
+    prompt_lens: dict[str, list[int]] = {
+        "A_none": [], "B_gists": [], "C_gists_full": [], "D_force_fact": [],
+    }
     sent = 0
     empty = 0
     errors = 0
@@ -355,8 +430,13 @@ async def generate(args) -> dict[str, Any]:
             arm_plan = [("A_none", turn["arms"]["A_none"], None),
                         ("B_gists", turn["arms"]["B_gists"], None),
                         ("C_gists_full", turn["arms"]["C_gists_full"], None)]
+            if turn["picked"] and "D_force_fact" in turn["arms"]:
+                arm_plan.append(("D_force_fact", turn["arms"]["D_force_fact"], None))
             if not turn["picked"]:
                 arm_plan.append(("A2_none", turn["arms"]["A_none"], 2))  # second sample; seed may not reach gateway
+            for name, prompt, _seed in arm_plan:
+                if name in prompt_lens:
+                    prompt_lens[name].append(len(prompt))
             print(
                 f"[lived-replay] turn {ti}/{n_turns} picked={turn['picked']} "
                 f"best={turn['best']} arms={len(arm_plan)}",
@@ -388,11 +468,19 @@ async def generate(args) -> dict[str, Any]:
             if turn["picked"] and turn.get("full_text"):
                 va = await _vec(replies.get("A_none", ""))
                 vc = await _vec(replies.get("C_gists_full", ""))
+                vd = await _vec(replies.get("D_force_fact", ""))
                 vf = await _vec(turn["full_text"])
-                if va is not None and vc is not None and vf is not None:
-                    use_diffs.append(
-                        centered_similarity(vc, vf, mean) - centered_similarity(va, vf, mean)
-                    )
+                if va is not None and vf is not None:
+                    sim_a = centered_similarity(va, vf, mean)
+                    use_sim_a.append(sim_a)
+                    if vc is not None:
+                        sim_c = centered_similarity(vc, vf, mean)
+                        use_sim_c.append(sim_c)
+                        use_diffs.append(sim_c - sim_a)
+                    if vd is not None:
+                        sim_d = centered_similarity(vd, vf, mean)
+                        use_sim_d.append(sim_d)
+                        force_diffs.append(sim_d - sim_a)
 
             if not turn["picked"]:
                 va = await _vec(replies.get("A_none", ""))
@@ -406,17 +494,29 @@ async def generate(args) -> dict[str, Any]:
         await bus.close()
 
     report = summarize(use_diffs, drift, seed_drift)
+    force_med = statistics.median(force_diffs) if force_diffs else None
+    force_p = sign_test_p(force_diffs) if force_diffs else None
     return {
         "dry_run": False, **data["meta"], **report,
         "use_diffs_n": len(use_diffs), "drift_n": len(drift), "seed_drift_n": len(seed_drift),
+        "use_sim_a_vs_answer_p50": round(statistics.median(use_sim_a), 4) if use_sim_a else None,
+        "use_sim_c_vs_answer_p50": round(statistics.median(use_sim_c), 4) if use_sim_c else None,
+        "use_sim_d_force_vs_answer_p50": round(statistics.median(use_sim_d), 4) if use_sim_d else None,
+        "force_median_diff": round(force_med, 4) if force_med is not None else None,
+        "force_sign_test_p": round(force_p, 4) if force_p is not None else None,
+        "force_pass": bool(force_med is not None and force_med > 0 and force_p is not None and force_p < 0.05),
+        "force_diffs_n": len(force_diffs),
+        "prompt_chars_per_arm": {k: _pct(v) for k, v in prompt_lens.items()},
         "reply_chars_per_arm": _reply_len_report(reply_lens),
         "requests_sent": sent, "replies_empty": empty, "send_errors": errors,
         "reply_verb": REPLY_VERB,
+        "replies_persisted": False,
         "proxy": (
             "cortex verb chat_quick adds its own template (first system message); "
             "the arm motor prompt is the second system message. Live turns go through fcc_motor. "
             "A2 is a second independent no-block sample (seed is not forwarded through chat_quick "
-            "to the gateway today)."
+            "to the gateway today). D_force_fact is a positive control: arm A plus the full answer "
+            "as an explicit stated-fact block."
         ),
     }
 

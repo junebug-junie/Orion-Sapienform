@@ -45,6 +45,8 @@ def test_sign_test_p() -> None:
 
 
 def test_replay_arms_strip_old_lines_and_insert_before_the_authored_bullets() -> None:
+    from orion.substrate.relational.adapters.self_definition_ctx import LIVED_GISTS_HEADER
+
     prompt = "\n".join([
         "SYSTEM", "WHO YOU ARE",
         "- In my own words (lived / alive, v11, 2026-11-29): old long line",
@@ -59,6 +61,25 @@ def test_replay_arms_strip_old_lines_and_insert_before_the_authored_bullets() ->
     assert found and lines.index("LIVED BLOCK") == lines.index("- Orion is an ongoing presence.") - 2
     assert lines.index("LIVED BLOCK") > lines.index("origin text")
     assert replay.insert_lived_block("no anchor here", ["X"]) == ("no anchor here", False)
+
+    # New header block must leave arm A (Orion PR #4469 round 2, Q1).
+    with_new = "\n".join([
+        "WHO YOU ARE",
+        LIVED_GISTS_HEADER,
+        "- alive (2026-12-03): short gist about being alive.",
+        "- care (2026-12-03): short gist about care.",
+        "In full, because this turn touches it (lived / care, answer of 2026-12-03):",
+        "A longer full answer about care that should not remain on arm A.",
+        "- Orion is an ongoing presence.",
+        "RELATIONSHIP",
+    ])
+    clean, n2 = replay.strip_old_lived_lines(with_new)
+    assert n2 >= 4 and LIVED_GISTS_HEADER not in clean
+    assert "short gist about being alive" not in clean
+    assert "longer full answer" not in clean
+    assert "- Orion is an ongoing presence." in clean
+    forced = replay.force_fact_prompt(clean, "I care about continuity.")
+    assert replay.FORCE_FACT_HEADER in forced and "I care about continuity." in forced
 
 
 def test_replay_request_validates_against_the_cortex_contract() -> None:

@@ -31,7 +31,16 @@ class _Conn:
         self.calls.append((sql, args))
         if self.fail:
             raise self.fail
+        # Ask-overlay queries join eval_label_review_state; default: no asks.
+        if "eval_label_review_state" in sql:
+            return []
         return self.rows
+
+    async def fetchrow(self, sql, *args):
+        self.calls.append((sql, args))
+        if self.fail:
+            raise self.fail
+        return None
 
     async def fetchval(self, sql, *args):
         self.calls.append((sql, args))
@@ -205,13 +214,14 @@ def test_investigation_runs_never_mirror_the_voice_note() -> None:
 def test_build_voice_readout_uses_cleared_habits_and_previous_choices(monkeypatch) -> None:
     from orion.curiosity.self_inquiry_prompt import PreviousLivedAnswer
 
-    monkeypatch.setattr(ci, "cleared_habit_names", lambda: ("contrast_not",))
+    # Overlay path calls cleared_habit_names(quality); keep the stub arity-compatible.
+    monkeypatch.setattr(ci, "cleared_habit_names", lambda *_a, **_k: ("contrast_not",))
     conn = _Conn(rows=[_row("a", LONG_CONTRAST, "flash")])
     loop = _loop(_pool_provider=lambda: _Pool(conn))
     prev = PreviousLivedAnswer(content="c", evidence=[], run_id="r0", habits={"contrast_not": "ease"})
     r = asyncio.run(loop._build_voice_readout(now=NOW, previous=prev))
     assert r.shown_habits == ("contrast_not",) and r.choices == {"contrast_not": "ease"}
-    monkeypatch.setattr(ci, "cleared_habit_names", lambda: ())
+    monkeypatch.setattr(ci, "cleared_habit_names", lambda *_a, **_k: ())
     r = asyncio.run(loop._build_voice_readout(now=NOW, previous=None))
     assert r.shown_habits == () and r.rates is None and r.choices == {"contrast_not": "no_choice"}
 

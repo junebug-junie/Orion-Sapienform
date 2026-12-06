@@ -1,6 +1,6 @@
 # Orion body wiring (Hermes + ELEGOO Uno R3 car)
 
-Status: Phase 0 measured inventory (2026-12-05), plus **operator-lab** Pi command smoke on firmware v1.1 (in-repo contract now **v1.2**, reflash pending).  
+Status: Phase 0 measured inventory (2026-12-05), plus **operator-lab** Pi command path on firmware **v1.2** (flashed Hermes 2026-12-06).  
 Host under test: `hermes` (Tailscale `100.124.50.72`).  
 Spec gate: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md` § Phase 0 / Phase 2.
 
@@ -16,7 +16,7 @@ This file records **measured** rails and devices. Anything not measured is marke
 | Pi OS | Ubuntu 24.04.5 LTS (`6.8.0-1064-raspi`, aarch64) |
 | Uno link | USB CH340 (`1a86:7523`) → `/dev/ttyUSB0` (`usb-1a86_USB_Serial-if00-port0`) |
 | Serial baud | **115200 8N1** (not stock ELEGOO 9600 JSON) |
-| Firmware **on car now** | `orion_body_uno_rc_pi_v1` **v1.1 flashed 2026-12-05**; in-repo head is **v1.2** (range reject + min TTL 100 — **needs reflash**). Observe-only snapshot kept as `orion_body_uno_rc_observe.ino` (historical). |
+| Firmware **on car now** | `orion_body_uno_rc_pi_v1` **v1.2** (flashed Hermes 2026-12-06; boot `orion-body-uno v1.2` confirmed). Observe-only snapshot kept as `orion_body_uno_rc_observe.ino` (historical). |
 | Prior source (Carbon X1) | `~/Arduino/sketch_may27a/sketch_may27a.ino` (“FlySky RC control…”) — pre-v1 baseline |
 | Motor driver | TB6612 (pins in firmware below) |
 | Chassis | ELEGOO Smart Robot Car V4.0 class (TB6612 shield path) |
@@ -26,7 +26,7 @@ This file records **measured** rails and devices. Anything not measured is marke
 | Battery telemetry | **not_fitted** (no voltage/current sense path measured on Pi; sketch has no battery channel) |
 | E_STOP latch | **not_fitted / UNVERIFIED** — issue #4449. Soft stops below are **not** a Phase 0 E_STOP exit. |
 
-## 2. Firmware pin map (v1.2 in-repo; v1.1 still on car until reflash)
+## 2. Firmware pin map (v1.2 live on Hermes)
 
 Source of truth for the contract: `firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino`.
 
@@ -114,7 +114,7 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 |---|---|---|
 | RC_CONTROL | FlySky / Uno firmware | Live and Pi-independent when sticks active |
 | Pi observe | Hermes reads USB serial | Works |
-| Pi lab command (`m` / `stop`) | Hermes host CLI → Uno v1.1 | **Attended operator only**; TTL-bounded; **not** Hub/`ORION_COMMAND` |
+| Pi lab command (`m` / `stop`) | Hermes host CLI → Uno v1.2 | **Attended operator only**; TTL-bounded; **not** Hub/`ORION_COMMAND` |
 | ORION_COMMAND / HUB_MANUAL | **not available** | No Hub lease, no act path, no bus body state |
 | E_STOP hardware latch | **not_fitted** | Soft stop = RC sticks win, or Pi TTL expiry, or `stop` |
 
@@ -146,11 +146,11 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 2. Fit or formally waive physical E_STOP latch + clear procedure (issue #4449). **Blocks unattended `m`.**
 3. Juniper battery-telemetry allowance **or** fit sense hardware (issue #4448).
 4. Confirm shield silk (TB6612 vs DRV8835; gyro present/absent) with a photo; firmware assumes TB6612.
-5. ~~Flash v1 Pi-command firmware~~ — **done** (lab smoke only; see Phase gate honesty above).
+5. ~~Flash Pi-command firmware~~ — **done** (v1.1 lab smoke 2026-12-05; **v1.2** reflash 2026-12-06 with range reject / min TTL 100).
 6. ~~ModemManager CH340 ignore udev~~ — **installed** on Hermes; add a check that host rule matches repo copy.
 7. Mic/speaker inventory if voice-on-body is in scope for early phases.
 8. Grow `services/orion-body-runtime` to bus state / `embodied_body_event` / Hub — Phase 2. Until then, “it works” for Orion’s body sense is **UNVERIFIED** (stdout on Hermes is not a readable body state).
-9. Re-run RC-without-Pi and **Pi-killed mid-TTL / TX off** on v1.1 with an operator present; record wheels-on-floor vs lifted.
+9. Re-run RC-without-Pi and **Pi-killed mid-TTL / TX off** on v1.2 with an operator present; record wheels-on-floor vs lifted.
 10. Juniper decides Hermes as a body host + any `/dev/ttyUSB0` `host_reach` entry before Docker serial bring-up.
 11. Cumulative motion budget beyond per-command TTL (if Phase 2 needs one).
 

@@ -31,6 +31,7 @@ from orion.schemas.resource_admission import RESOURCE_EVENT_CHANNEL, RESOURCE_EV
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 
+from app.rhythm_routes import router as rhythm_router
 from app.settings import get_settings
 
 _settings = get_settings()
@@ -57,6 +58,8 @@ reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REM
 _reminiscence_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
+rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
+_rhythm_measure_task: asyncio.Task | None = None
 situation: Any = None
 temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
@@ -647,6 +650,7 @@ async def lifespan(app: FastAPI):
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
+    global rhythm_measure, _rhythm_measure_task
     from app.runner import DurableRunner
 
     try:
@@ -681,6 +685,12 @@ async def lifespan(app: FastAPI):
                 logger.exception("durable_runs_resume_on_boot_failed")
         _stop.clear()
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
+        # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
+        from app.rhythm_measure_loop import RhythmMeasureLoop
+
+        rhythm_measure = RhythmMeasureLoop(pool=_checkpointer_cm)
+        _rhythm_measure_task = asyncio.create_task(
+            rhythm_measure.run_forever(_stop), name="rhythm-measure")
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 
@@ -809,6 +819,8 @@ async def lifespan(app: FastAPI):
             _reminiscence_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _rhythm_measure_task is not None:
+            _rhythm_measure_task.cancel()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
@@ -853,6 +865,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="orion-durable-runs", lifespan=lifespan)
+app.include_router(rhythm_router)
 
 
 @app.get("/health")
@@ -880,6 +893,8 @@ async def health() -> dict[str, Any]:
         "reminiscence_tick": reminiscence.health() if reminiscence is not None else None,
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
+        # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
+        "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
         # its own key so existing readers of /health see the same shape.
         "core_page_fold": core_pages["juniper"].health() if "juniper" in core_pages else None,

@@ -21,13 +21,17 @@ services:
       ORION_BODY_SERIAL_PORT: ${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}
       ORION_BODY_SERIAL_BAUD: ${ORION_BODY_SERIAL_BAUD:-115200}
       ORION_BUS_URL: ${ORION_BUS_URL:-}
-    # No devices: here yet. Live bring-up on Hermes uses the host CLI with dialout
-    # (host_reach would need a Juniper-decided entry for /dev/ttyUSB0). When Docker
-    # on Hermes needs the CH340, add devices + a decided host_reach.yaml entry.
-    # Idle on purpose: listen without a mounted tty is a lie CI would not catch.
+    # Hermes CH340 → Uno. Decided host_reach: issue #4485 (Juniper 2026-12-06).
+    # Gate reason key is devices:/dev/ttyUSB0 (from .env_example / default).
+    devices:
+      - ${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}:${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}
+    # Real listen. Bare Dockerfile stays idle so `docker run` without devices is not a lie.
     command:
       [
         "python",
-        "-c",
-        "import time; print('orion-body-runtime idle: no serial device mounted; use Hermes host CLI'); time.sleep(86400)",
+        "-m",
+        "app.cli",
+        "listen",
+        "--seconds",
+        "3600",
       ]

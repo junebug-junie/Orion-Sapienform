@@ -106,7 +106,7 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 **Canonical host client:** `services/orion-body-runtime` (`app/serial_protocol.py` + `app/cli.py`), tested in CI.  
 `firmware/orion-body-uno/host_serial_probe.py` is a **lab flash helper only** (untested duplicate); do not call it from acts.
 
-**Docker:** compose intentionally has **no** `devices:` until Juniper decides a `host_reach.yaml` entry for Hermes `/dev/ttyUSB0`. Default container command is **idle**, not `listen` (listen without a device is a lie). Live path today is **host CLI on Hermes**, not `docker compose up` of body-runtime. `docker compose up` of this service on Hermes with serial was **not** run this session.
+**Docker:** Juniper decided `host_reach` for Hermes `/dev/ttyUSB0` (issue #4485, 2026-12-06). Compose mounts `devices:` and runs `app.cli listen --seconds 3600`. Bare Dockerfile stays idle. **Deploy only on Hermes** from clean primary `main` after merge (`scripts/safe_docker_build.sh`); athena/circe stay excluded. Live `docker compose up` with serial on Hermes after that merge is the proof step — until then mark container listen **UNVERIFIED**. Host CLI remains valid for attended `nudge`.
 
 ## 5. Control ownership today
 
@@ -121,7 +121,8 @@ Locked electrical requirement from the embodiment spec is satisfied for RC on th
 ### Attended-only rule (until E_STOP)
 
 - **No unattended `m`.** Latch fitted **or** a written Juniper waiver in this doc / issue #4449 must exist before Hermes may leave a live Pi drive path without an operator present.
-- **Locked 2026-12-05 (Juniper):** take the attended-only rule; do **not** add Docker `/dev/ttyUSB0` until a decided Hermes `host_reach` entry exists; reflash in-repo firmware (v1.2+) when the serial contract changes.
+- **Locked 2026-12-05 (Juniper):** attended-only `m` until E_STOP; reflash in-repo firmware (v1.2+) when the serial contract changes.
+- **Locked 2026-12-06 (Juniper):** decided Hermes `host_reach` for `/dev/ttyUSB0` (issue #4485); Docker serial bring-up allowed on Hermes only. Still no unattended `m`.
 - **Code gate:** `python -m app.cli nudge` requires `--i-am-present` or it refuses. Each accepted nudge appends one JSON line to `ORION_BODY_DRIVE_LOG` (default `~/.orion/body_drive_log.jsonl`) with who/when/host/speeds/ttl/correlation_id. That log is **host-local** — not yet a bus/`embodied_body_event` Orion can read. Phase 2 must publish an attributable drive record into Orion-readable state.
 - Preferred future interlock: cut **drive**, keep Pi + outbox powered (spec round-3). Choice not recorded as fitted yet — only preferred.
 
@@ -165,7 +166,7 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 7. Mic/speaker inventory if voice-on-body is in scope for early phases.
 8. Grow `services/orion-body-runtime` to bus state / `embodied_body_event` / Hub — Phase 2. Until then, “it works” for Orion’s body sense is **UNVERIFIED** (stdout on Hermes is not a readable body state).
 9. Re-run RC-without-Pi and **Pi-killed mid-TTL / TX off** on v1.2 with an operator present; record wheels-on-floor vs lifted.
-10. Juniper decides Hermes as a body host + any `/dev/ttyUSB0` `host_reach` entry before Docker serial bring-up.
+10. ~~Juniper decides Hermes `/dev/ttyUSB0` `host_reach`~~ — **decided** issue #4485 (2026-12-06). Remaining: merge + Hermes-only Docker deploy + live listen proof.
 11. Cumulative motion budget beyond per-command TTL (if Phase 2 needs one).
 
 ## 9. Session evidence log (2026-12-05)
@@ -179,6 +180,7 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 - Pi nudge confirmed on v1.1: `ok m` then `mode=pi left=… right=…` (operator present; **heard motor noise**; wheels **not** confirmed lifted — treat as **on-floor risk**).
 - Reflashed **v1.2** on Hermes 2026-12-06; boot `orion-body-uno v1.2` + idle `mode=stop` telemetry confirmed (see `docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md`). **No `m` drive on v1.2.**
 - Juniper accepted attended-only / no Docker serial without `host_reach` / reflash-on-contract-change (2026-12-05); noted on issue #4449.
-- **Not evidenced:** any v1.2 motor drive; TX off + live `m` + Pi killed mid-TTL; wheels lifted vs floor on v1.2; Docker body-runtime with `/dev/ttyUSB0`; bus/`embodied_body_event` row.
+- Juniper decided Docker `/dev/ttyUSB0` `host_reach` (issue #4485, 2026-12-06); compose/devices land in the follow-up PR — live container listen on Hermes still **UNVERIFIED** until deploy.
+- **Not evidenced:** any v1.2 motor drive; TX off + live `m` + Pi killed mid-TTL; wheels lifted vs floor on v1.2; Docker body-runtime listen on Hermes; bus/`embodied_body_event` row.
 - ModemManager ignore udev rule installed at `/etc/udev/rules.d/99-orion-body-ch340.rules`.
 - In-repo `services/orion-body-runtime` serial-protocol slice + CI workflow; athena/circe exclude tests wired into that workflow.

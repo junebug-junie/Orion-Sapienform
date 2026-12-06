@@ -57,6 +57,9 @@ class OrionAskV1(BaseModel):
     # orion-sql-writer app/person_record.py): a question about a person ("Who is X to you?",
     # pronouns, gender, ...; orion/person_model/categories.yaml). Free-text answer, stored
     # verbatim as a person_fact row; dismiss = do not ask that category again.
+    # source_kind="eval_label_review", source_ref="<producer>:<batch_id>" (2026-12-06,
+    # voice_mirror:<sample_sha256>): Juniper spot-checks blind habit labels in Hub; answered
+    # only through POST /api/asks/{id}/eval-label-review (not /answer or /dismiss).
     source_kind: str
     source_ref: str
 

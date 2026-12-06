@@ -1,35 +1,34 @@
-# Mode-stability re-run — Orion round-2 enrichment (2026-12-06)
+# Mode-stability canonical run r3 (Orion PR #4470 round 3)
 
-`git_rev` at run: `9cb5fd32d8a7bd1f131e4b6f3f0a5d741e7afdc8`
-`command`: `scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r2b --seed 3290`
+**Claim in words: rank 1 is NOT an organ.**
 
-## Corrected headline (replaces 0.787/8 and 0.854/3)
+Canonical: `2026-12-06-mode-stability-r3`
+- `window.start`=2026-11-16T04:00:00+00:00
+- `window.end`=2026-12-06T08:55:00+00:00
+- `--until`=2026-12-06T09:00:00+00:00 `--days`=30 `--seed`=3290
+- `git_rev`=8774fbc0c5834a7be61f94d4b1bc451daeaf05be
+- `command`=scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r3 --seed 3290 --until 2026-12-06T09:00:00+00:00
 
-| Block | Pairs | Rank1 median | Rank1 min | Chance max r1 | Stable | Weak pairs |
+## Headline (min clause applied)
+
+| Block | Pairs | Rank1 median | Rank1 min | Chance max | stable_ranks | withdrawn |
 |---|---|---|---|---|---|---|
-| 2d | 9 | 0.837 | 0.015 | 0.401 | [1] | [{'rank': 1, 'min': 0.015, 'chance_max': 0.401, 'note': "weakest pair at or below this rank's chance ceiling"}] |
+| 2d | 9 | 0.838 | 0.016 | 0.36 | [] | [{'rank': 1, 'median': 0.838, 'min': 0.016, 'chance_max': 0.36, 'reason': 'min_clause_pairs_ge_5'}] |
 | 4d | 4 | 0.795 | 0.684 | 0.464 | [1] | [] |
 
-4d still below the ticket's 5+ pair ask.
+2d pass **withdrawn** by min clause (pairs≥5, min 0.016 ≤ chance_max 0.36).
+4d still prints stable=[1] but only 4 pairs (below ticket 5+); not treated as an organ given half-span/cadence.
 
-## Rank 1 composition + cadence
+Rank-1 pair partner ranks at 2d (which cur rank matched ref rank 1): [8, 1, 1, 2, 4, 1, 1, 1, 1]
 
-{'rank': 1, 'share': 0.1434, 'top_channels': ['bus:orion:spark:signal(+0.33)', 'bus:orion:system:health(+0.33)', 'bus:orion:metacognition:tick(+0.32)', 'bus:orion:equilibrium:snapshot(+0.31)']}
+## Cadence base rate
 
-Cadence (all four top channels): median gap 5 min, autocorr peak 5 min — same clock. Live check asked for: this JSON field `rank1_channel_cadence`. Reading: one cadence counted four times is still open; do not treat as coupled organs without a further gate.
+47/55 channels (0.855) have median_gap=5 min. So 5/5 on rank 1 is normal for survivors, not a rare discriminator.
 
-## Half-span merge re-fit
+## Leave-one-out
 
-Overlap of rank-1 top names: (empty)
-- first half: ['bus:orion:system:health(+0.32)', 'bus:orion:metacognition:tick(+0.32)', 'bus:orion:equilibrium:snapshot(+0.31)', 'bus:orion:biometrics:cluster(+1 copies)(+0.31)']
-- second half: ['bus:orion:gpu_pool:event(+1 copies)(+0.39)', 'bus:orion:embedding:generate(+2 copies)(+0.38)', 'bus:orion:spark:introspect:candidate(+0.36)', 'bus:orion:gpu_pool:lease:request(+1 copies)(+0.30)']
+See `leave_one_out_rank1` in JSON. Dropping any one rank-1 channel: 2d stays withdrawn; 4d still median-stable with 4 pairs.
 
-Full-span merge identity does **not** survive a half-span re-fit.
+## Organ claim
 
-## Merge provenance
-
-`merged_copies` / `channel_rule` / `copy_threshold=0.95` are in stability.json (10 merged groups).
-
-## Pass rule
-
-`stable_ranks` still uses median only. At 2d, rank 1 is stable=[1] while min=0.015 ≤ chance_max=0.401 (`stable_but_weak_pairs`). Recommendation: once pairs ≥ 5, add a minimum clause (e.g. min > chance_max, or min ≥ 0.5) before calling an organ settled. Not applied in this PR without Juniper.
+Rank 1 is NOT an organ. Median can clear 0.7, but with pairs>=5 the min clause withdraws the 2d pass; half-span merge re-fit has empty rank-1 name overlap; top loadings share a 5-minute cadence that is common across channels. Φ (#3296) keeps using the 5 heartbeat seats as preview organs, not this mode.

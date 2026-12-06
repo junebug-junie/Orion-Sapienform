@@ -74,6 +74,13 @@ No restart required.
 - Half-span merge re-fit for rank-1 tops; cadence (median gap + autocorr peak) per rank-1 channel.
 - `stable_but_weak_pairs` when min <= chance_max; rule text states min is not in the pass/fail.
 
+## Orion review follow-up (round 3)
+
+- Applied min>chance_max when pairs>=5; 2d rank-1 pass **withdrawn**.
+- Publish pair_partner_rank; pin window start/end + --until; body_only merged_copies.
+- Cadence base rate (85% of channels are 5/5); leave-one-out on rank-1 tops.
+- organ_claim.rank_1_is_organ=false in stability.json; tickets updated in words.
+
 ## Risks / concerns
 
 - **Severity:** low. **Concern:** run was ~2 days early vs the ticket's ~12-08 target. **Mitigation:** 4-day blocks have 4 pairs (ticket asked for 5+); re-run again if ranks 2+ matter.

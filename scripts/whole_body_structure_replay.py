@@ -298,32 +298,22 @@ def stability_by_timescale(x: np.ndarray, lengths_days: list[int], rng) -> dict:
             "pair_similarity_by_rank": [
                 [round(float(v), 3) for v in row] for row in st.pair_similarity_by_rank
             ],
+            "pair_partner_rank": [
+                [int(v) for v in row] for row in st.pair_partner_rank
+            ],
             "chance_median_by_rank": r3(st.chance_median_by_rank),
             "chance_max_by_rank": r3(st.chance_max_by_rank),
             "stable_ranks": st.stable_ranks,
+            "withdrawn_by_min_clause": st.withdrawn_by_min_clause,
             # One row = one 5-minute bucket (BUCKET=300s). Dataclass field is rows; JSON says so.
             "null_min_gap_buckets": gap,
             "null_min_gap_minutes": None if gap is None else int(gap) * (BUCKET // 60),
             "bucket_minutes": BUCKET // 60,
             "stable_ranks_rule": (
                 f"median >= {STABLE_SIMILARITY} and median > chance_max; "
-                "min_similarity_by_rank is published but does not enter the pass/fail"
+                f"when pairs >= {wbs.MIN_PAIRS_FOR_MIN_CLAUSE}, also require min > chance_max"
             ),
         }
-        if st.stable_ranks and st.pairs:
-            weak = []
-            for rank in st.stable_ranks:
-                i = rank - 1
-                mn = float(st.min_by_rank[i])
-                cm = None if st.chance_max_by_rank is None else float(st.chance_max_by_rank[i])
-                if cm is not None and mn <= cm:
-                    weak.append({
-                        "rank": rank,
-                        "min": round(mn, 3),
-                        "chance_max": round(cm, 3),
-                        "note": "weakest pair at or below this rank's chance ceiling",
-                    })
-            out[f"{L}d"]["stable_but_weak_pairs"] = weak
     return out
 
 
@@ -540,13 +530,58 @@ def _body_block(res: np.ndarray, idx: np.ndarray, names: list[str], group: dict,
     xb, nb, new_group, merge = _merge(res[blo:bhi][:, bsel], [names[j] for j in bsel], group)
     if full:
         return xb, nb, new_group, idx[blo:bhi], merge, blo, bhi
-    return xb, nb, idx[blo:bhi]
+    return xb, nb, idx[blo:bhi], merge
+
+
+def cadence_base_rate(x: np.ndarray, names: list[str]) -> dict:
+    """Share of channels whose median active gap is one 5-min bucket (cadence baseline)."""
+    rows = []
+    for j, n in enumerate(names):
+        c = channel_cadence(x[:, j])
+        rows.append({"channel": n, **c})
+    five = [r for r in rows if r.get("median_gap_minutes") == BUCKET // 60]
+    return {
+        "n_channels": len(names),
+        "n_median_gap_one_bucket": len(five),
+        "share_median_gap_one_bucket": round(len(five) / len(names), 3) if names else None,
+        "channels": rows,
+    }
+
+
+def leave_one_out_rank1(x: np.ndarray, names: list[str], drop_names: list[str], rng) -> list[dict]:
+    """Recompute 2d/4d rank-1 median/stable after dropping each named channel."""
+    out = []
+    name_to_i = {n: i for i, n in enumerate(names)}
+    for drop in drop_names:
+        base = drop.split("(")[0]
+        if base not in name_to_i:
+            out.append({"dropped": base, "error": "not_in_matrix"})
+            continue
+        keep = [i for i, n in enumerate(names) if n != base]
+        xx = x[:, keep]
+        by = stability_by_timescale(xx, [2, 4], rng)
+        row = {"dropped": base}
+        for L in ("2d", "4d"):
+            if L not in by:
+                continue
+            row[L] = {
+                "pairs": by[L]["pairs"],
+                "rank1_median": by[L]["median_similarity_by_rank"][0],
+                "rank1_min": by[L]["min_similarity_by_rank"][0],
+                "stable_ranks": by[L]["stable_ranks"],
+                "withdrawn_by_min_clause": by[L]["withdrawn_by_min_clause"],
+            }
+        out.append(row)
+    return out
+
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--postgres-uri", default=DEFAULT_POSTGRES_URI)
     ap.add_argument("--days", type=int, default=30)
+    ap.add_argument("--until", default=None,
+                    help="UTC end of window (ISO). With this set, --days counts back from until, not now.")
     ap.add_argument("--seed", type=int, default=3290)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--skip-layer1", action="store_true")
@@ -554,7 +589,14 @@ def main() -> int:
                     help="run only the slow test (mode stability by block length) and write stability.json")
     args = ap.parse_args()
     rng = np.random.default_rng(args.seed)
-    since = (datetime.now(timezone.utc) - timedelta(days=args.days)).replace(minute=0, second=0, microsecond=0)
+    if args.until:
+        until = datetime.fromisoformat(args.until.replace("Z", "+00:00"))
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
+        until = until.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    else:
+        until = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    since = (until - timedelta(days=args.days)).replace(minute=0, second=0, microsecond=0)
 
     raw, names, group, idx, rows_seen = load(args.postgres_uri, since)
     res = wbs.tod_residuals(raw, idx)
@@ -563,6 +605,7 @@ def main() -> int:
     report: dict = {
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "since": since.isoformat(),
+        "until": until.isoformat(),
         "source_rows": rows_seen,
         "seed": args.seed,
         "git_rev": _git_rev(),
@@ -585,7 +628,7 @@ def main() -> int:
     x_all, names_all, group, merge_info = _merge(x_pre, names_pre, group)
     idx_all = idx[lo:hi]
     if args.stability_only:
-        xb, nb, idx_b = _body_block(res, idx, names, group)
+        xb, nb, idx_b, body_merge = _body_block(res, idx, names, group)
         body_group = {n: "body" for n in nb}
 
         def block_info(xx: np.ndarray, ii: np.ndarray, nm: list[str], grp: dict,
@@ -617,8 +660,35 @@ def main() -> int:
         report["whole_body"] = block_info(
             x_all, idx_all, names_all, group, [1, 2, 4], local_rng=rng, merge=merge_info)
         report["body_only"] = block_info(
-            xb, idx_b, nb, body_group, [1, 2, 3, 5, 7], local_rng=rng)
+            xb, idx_b, nb, body_group, [1, 2, 3, 5, 7], local_rng=rng, merge=body_merge)
         report["half_span_merge_rank1"] = half_span_merge_rank1(x_pre, names_pre, group_pre)
+        # Absolute data window actually scored (not the sliding --days clock alone).
+        win_start = datetime.fromtimestamp(int(idx_all[0]) * BUCKET, timezone.utc)
+        win_end = datetime.fromtimestamp(int(idx_all[-1]) * BUCKET, timezone.utc)
+        report["window"] = {
+            "start": win_start.isoformat(),
+            "end": win_end.isoformat(),
+            "days_arg": args.days,
+            "until_arg": args.until,
+            "canonical_label": "2026-12-06-mode-stability-r3",
+        }
+        report["cadence_base_rate_whole_body"] = cadence_base_rate(x_all, names_all)
+        drop = [c.split("(")[0] for c in report["whole_body"]["modes"][0]["top_channels"]]
+        report["leave_one_out_rank1"] = leave_one_out_rank1(
+            x_all, names_all, drop, np.random.default_rng(args.seed + 17))
+        # Plain claim for tickets / Φ organ choice (Orion PR #4470 r3).
+        wb2 = report["whole_body"]["by_block_length"].get("2d", {})
+        report["organ_claim"] = {
+            "rank_1_is_organ": False,
+            "words": (
+                "Rank 1 is NOT an organ. Median can clear 0.7, but with pairs>=5 the min clause "
+                "withdraws the 2d pass; half-span merge re-fit has empty rank-1 name overlap; "
+                "top loadings share a 5-minute cadence that is common across channels. "
+                "Φ (#3296) keeps using the 5 heartbeat seats as preview organs, not this mode."
+            ),
+            "2d_stable_ranks": wb2.get("stable_ranks"),
+            "2d_withdrawn_by_min_clause": wb2.get("withdrawn_by_min_clause"),
+        }
         # Soft chance ceiling from one seed: also report rank-1 chance_max under two more seeds.
         seed_spread = []
         for extra in (args.seed + 1, args.seed + 2, args.seed + 3):

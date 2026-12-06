@@ -136,6 +136,7 @@ def test_queued_run_holds_vector_host() -> None:
 
 def test_training_run_holds_vector_host() -> None:
     assert run_holds_vector_host({"status": "running", "stage": "training"}) is True
+    assert run_holds_vector_host({"status": "running", "stage": "mill_hold"}) is True
     assert run_holds_vector_host({"status": "running", "stage": None}) is True
 
 
@@ -158,8 +159,8 @@ def test_aitown_train_allowed_when_census_clear_and_orion_complete() -> None:
 
 
 def test_aitown_catchup_budget_covers_observed_max_mill_hold() -> None:
-    """900s × max attempts must cover ~3.6 h live max train spans (issue #4483)."""
-    assert AITOWN_CATCHUP_DELAY_SEC * AITOWN_CATCHUP_MAX_ATTEMPTS >= 3.6 * 3600
+    """Last short catch-up wait is (MAX-1)×900s; must clear the 4 h mill age bound."""
+    assert AITOWN_CATCHUP_DELAY_SEC * (AITOWN_CATCHUP_MAX_ATTEMPTS - 1) >= 14400
 
 
 def test_aitown_train_waits_on_live_vector_host_busy() -> None:

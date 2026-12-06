@@ -117,7 +117,9 @@ def run_drift_check(
         specs=RunSpecSnapshot(**specs_raw),
         spec_hash=f"mill-hold-drift-{hold_id.hex}",
         status="running",
-        stage="training",
+        # Distinct from real trains so GET /runs / Hub census can tell a drift
+        # hold from embedding work (Orion R1 on PR #4527). Still holds the mill.
+        stage="mill_hold",
         stats={"mill_hold_kind": "drift", "window_label": window_label},
         artifact_paths={},
         created_at=utc_now(),

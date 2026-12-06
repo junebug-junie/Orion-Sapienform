@@ -44,11 +44,13 @@ RETRYABLE_TRIGGER_REASONS = frozenset(
 AITOWN_CATCHUP_DELAY_SEC = 900.0
 # Bound catch-up so a pinned running/missing-stage run cannot force a full
 # scheduler tick every 15 minutes forever. After this many deferred catch-ups,
-# fall back to the normal interval (run_recovery / mill reaper should have
-# reaped; if not, AI Town waits for the next daily tick).
-# 900s × 16 ≈ 4 h — covers observed max complete-run spans (~3.6 h) so a
-# long mill hold does not exhaust catch-up and skip the UTC day (issue #4483).
-AITOWN_CATCHUP_MAX_ATTEMPTS = 16
+# fall back to the normal interval (AI Town waits for the next daily tick).
+# Each deferral increments attempt, then the next wait is short while
+# attempt < MAX. Last short wait is therefore at (MAX-1)×900 s. MAX=18 →
+# 4.25 h, past the mill holder age bound (4 h) and the observed max full
+# train span (~3.65 h), so catch-up outlasts one aged-out mill hold
+# (issue #4483; Orion R1 on PR #4527).
+AITOWN_CATCHUP_MAX_ATTEMPTS = 18
 
 # Skip reasons that should get the short catch-up wait instead of 86400s.
 AITOWN_CATCHUP_REASONS = frozenset(
@@ -72,7 +74,8 @@ TERMINAL_TRAIN_STATUSES = frozenset({"complete", "failed"})
 # Stages that mean the run is still in (or about to enter) the embed/UMAP/
 # HDBSCAN path. Enrichment writes status=running/stage=enriching with no
 # embedding calls -- that must NOT block AI Town.
-VECTOR_HOST_BUSY_STAGES = frozenset({"", "training"})
+# mill_hold = ephemeral drift embed hold (topic-foundry drift.py).
+VECTOR_HOST_BUSY_STAGES = frozenset({"", "training", "mill_hold"})
 
 
 def next_wait_seconds(

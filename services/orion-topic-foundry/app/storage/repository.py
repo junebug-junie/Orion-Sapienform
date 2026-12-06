@@ -287,8 +287,9 @@ INSERT INTO topic_foundry_runs (
 """
 
 # A queued run has not started, so its stage may still be empty. A running run holds
-# the shared vector-host mill only while it is embedding (stage missing or "training").
-# Enriching reads segments that are already written; it does not embed.
+# the shared vector-host mill while it is embedding (stage missing or "training")
+# or while drift holds it (stage "mill_hold"). Enriching reads segments that are
+# already written; it does not embed.
 # Age bound: coalesce(started_at, created_at) must be newer than now() - max_age.
 _MILL_HOLDER_SQL = """
 SELECT * FROM topic_foundry_runs
@@ -300,6 +301,7 @@ WHERE (
        stage IS NULL
        OR btrim(stage) = ''
        OR lower(stage) = 'training'
+       OR lower(stage) = 'mill_hold'
      )
    )
 )

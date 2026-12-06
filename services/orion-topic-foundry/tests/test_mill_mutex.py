@@ -80,7 +80,8 @@ def test_mill_holder_query_shape(monkeypatch):
         "SELECT * FROM topic_foundry_runs "
         "WHERE ( status = 'queued' "
         "OR ( status = 'running' AND ( stage IS NULL OR btrim(stage) = '' "
-        "OR lower(stage) = 'training' ) ) ) "
+        "OR lower(stage) = 'training' "
+        "OR lower(stage) = 'mill_hold' ) ) ) "
         "AND coalesce(started_at, created_at) > (now() - make_interval(secs => %s)) "
         "ORDER BY created_at ASC LIMIT 1"
     )
@@ -91,7 +92,7 @@ def _stage_holds_mill(stage) -> bool:
     if stage is None:
         return True
     text = str(stage).strip()
-    return text == "" or text.lower() == "training"
+    return text == "" or text.lower() in {"training", "mill_hold"}
 
 
 def _row_holds_mill(row) -> bool:

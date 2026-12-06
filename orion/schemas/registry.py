@@ -125,6 +125,7 @@ from orion.schemas.docker_door import (
     DoorFaultV1,
     HostReachCensusV1,
 )
+from orion.schemas.orion_project import ORION_PROJECT_KIND, OrionProjectV1
 from orion.schemas.physiology_run_cap import RUN_CAP_OVERRIDE_KIND, RunCapOverrideV1
 from orion.schemas.llm_call_usage import LLM_CALL_USAGE_KIND, LlmCallUsageV1
 from orion.schemas.physiology_report import PHYSIOLOGY_REPORT_KIND, PhysiologyReportV1
@@ -1687,6 +1688,7 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "DockerDoorCallV1": DockerDoorCallV1,
     "DoorFaultV1": DoorFaultV1,
     "HostReachCensusV1": HostReachCensusV1,
+    "OrionProjectV1": OrionProjectV1,
     # Family C Experiment 1 (2026-11-16): a run-cap override on one family's start gate. Redis only
     # (orion:physiology:run_cap:<family>, always with a TTL); no channel. Also in SCHEMA_REGISTRY.
     "RunCapOverrideV1": RunCapOverrideV1,
@@ -2373,6 +2375,7 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "DockerDoorCallV1": SchemaRegistration(model=DockerDoorCallV1, kind=DOCKER_DOOR_CALL_KIND),
     "DoorFaultV1": SchemaRegistration(model=DoorFaultV1, kind=DOOR_FAULT_KIND),
     "HostReachCensusV1": SchemaRegistration(model=HostReachCensusV1, kind=HOST_REACH_CENSUS_KIND),
+    "OrionProjectV1": SchemaRegistration(model=OrionProjectV1, kind=ORION_PROJECT_KIND),
 }
 
 

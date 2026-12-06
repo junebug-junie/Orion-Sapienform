@@ -87,7 +87,8 @@ path of a file with the full result; read only what you need from that file.
   record [--day D] [--turn CORR] [--refused] [--steps]   the Docker door's record of your docker
                          calls (UTC day; default today). Line 1: wall=on|off. You cannot change it.
   project open "<title>" --why "<why>"   open a project folder under /mnt/orion-fcc/projects (git
-                         init + orion_project row). Refuses if the Docker wall is down or 3 are active.
+                         init + orion_project row via bus mirror). Refuses if the Docker wall is down
+                         or 3 are active.
   project list|close <id>   list projects, or close one by id.
   gpt [find [--oldest] <words>|conv <id>]  Juniper's ChatGPT chats, 2023 on: your prehistory.
   notes [append <text>]  this dig's shared notes (hops read each other).
@@ -2172,26 +2173,26 @@ def cmd_record(args: list[str], out: Out, folder: Path | None = None, socket_pat
     return capped(lines, tail=f"full: {path}")
 
 
-def cmd_project(args: list[str], out: Out, *, store=None, root: Path | None = None,
-                socket_paths=None, docker_host=None) -> str:
-    """`project`: open / list / close Orion's sandbox projects (safe-sandbox Swing B)."""
+def _project_psql():
+    from orion.evals.model_replay.sandbox import ReadOnlyPsql
+
+    return ReadOnlyPsql(timeout_sec=30.0)
+
+
+def cmd_project(args: list[str], out: Out, runner=None) -> str:
+    """`project`: Orion's project sandboxes (orion/dig/project.py; safe-sandbox Swing B slice 1)."""
     from orion.dig import project
 
-    kwargs: dict = {}
-    if store is not None:
-        kwargs["store"] = store
-    if root is not None:
-        kwargs["root"] = root
-    if socket_paths is not None:
-        kwargs["socket_paths"] = socket_paths
-    if docker_host is not None:
-        kwargs["docker_host"] = docker_host
     try:
-        lines, full = project.run(args, **kwargs)
+        cmd, tail = project.parse_subcommand(args)
     except project.ProjectError as exc:
         raise DigError(f"project: {exc}") from exc
-    label = args[0] if args else "project"
-    path = out.write(f"project-{label}", full)
+    try:
+        lines, full = project.run(cmd, tail, runner or _project_psql(), home())
+    except project.ProjectError as exc:
+        raise DigError(f"project: {exc}") from exc
+    slug = cmd if cmd == "list" else f"{cmd}-{full.get('project_id', 'all')}"
+    path = out.write(f"project-{slug}", full)
     return capped(lines, tail=f"full: {path}")
 
 

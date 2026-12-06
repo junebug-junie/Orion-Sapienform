@@ -63,6 +63,7 @@ from .gpu_pool_state import GpuPoolStateSQL
 from .physiology_state import PhysiologyStateSQL
 from .want_ledger import WantLedgerSQL
 from .orion_record import OrionDockerCallSQL, OrionHostReachCensusSQL, OrionTurnStepSQL
+from .orion_project import OrionProjectSQL
 from .claude_tool_call_log import ClaudeToolCallLogSQL
 from .llm_call_usage import LlmCallUsageSQL
 from .transport_baseline_hourly import TransportBaselineHourlySQL
@@ -181,6 +182,7 @@ __all__ = [
     "OrionDockerCallSQL",
     "OrionTurnStepSQL",
     "OrionHostReachCensusSQL",
+    "OrionProjectSQL",
     "ClaudeToolCallLogSQL",
     "LlmCallUsageSQL",
     "TransportBaselineHourlySQL",

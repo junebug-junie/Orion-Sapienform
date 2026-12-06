@@ -401,7 +401,7 @@
         {
           "id": "dig-project",
           "title": "Open and close your own project folders",
-          "description": "A project is a folder under /mnt/orion-fcc/projects with its own git repo and a row in orion_project. Open one with a title and why (max 3 active). Open refuses while the Docker wall is down. List and close by id.",
+          "description": "A project is a folder under /mnt/orion-fcc/projects with its own git repo and a row in orion_project (bus mirror). Open one with a title and why (max 3 active). Open refuses while the Docker wall is down. List and close by id.",
           "message": "Open a project for the work I want to keep going on for weeks, with a clear why.",
           "hint": "(dig: `python -P -m orion.dig project open \"<title>\" --why \"<why>\"` / `project list` / `project close <id>`)",
           "keywords": ["project", "sandbox", "orion_project", "wall", "git init"],

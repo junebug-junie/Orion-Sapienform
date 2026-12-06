@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import re
 import subprocess
@@ -19,6 +20,11 @@ ENABLED_ENV = "ORION_DIG_PROJECT_ENABLED"
 PROJECT_ID_RE = re.compile(r"proj_[0-9a-f]{12}")
 GRANT_HINT = "scripts/sql/2026-12-05_grant_orion_readonly_orion_project.sql"
 PUBLISH_TIMEOUT_SEC = 30.0
+MIRROR_RETRY_AT_SEC = (0.0, 0.4, 0.8, 1.6)
+_PROJECT_SELECT = (
+    "SELECT project_id, title, why, status, workdir, opened_at, closed_at, "
+    "last_step_corr, opened_corr FROM orion_project"
+)
 USAGE_OPEN = 'usage: project open "<title>" --why "<why>"'
 USAGE = f"{USAGE_OPEN}\n       project list\n       project close <project_id>"
 
@@ -54,14 +60,12 @@ def wall_up(socket_paths: Optional[Iterable[str]] = None, docker_host: Optional[
 
 
 def list_sql() -> str:
-    return ("SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr, opened_corr "
-            "FROM orion_project ORDER BY opened_at DESC")
+    return f"SELECT row_to_json(t) FROM ({_PROJECT_SELECT} ORDER BY opened_at DESC) t"
 
 
 def fetch_sql(project_id: str) -> str:
     pid = check_project_id(project_id)
-    return (f"SELECT project_id, title, why, status, workdir, opened_at, closed_at, last_step_corr, opened_corr "
-            f"FROM orion_project WHERE project_id = '{pid}'")
+    return f"SELECT row_to_json(t) FROM ({_PROJECT_SELECT} WHERE project_id = '{pid}') t"
 
 
 def check_project_id(project_id: str) -> str:
@@ -106,9 +110,26 @@ def parse_subcommand(args: list[str]) -> tuple[str, list[str]]:
 
 
 def _psql_rows(runner: PsqlRunner, sql: str) -> list[dict[str, str]]:
-    from orion.body_atlas.sources import psql_rows
+    """Newline-safe project reads: row_to_json lines, not CSV (psql_rows drops blank lines)."""
+    from orion.body_atlas.sources import _PSQL_STDERR
 
-    return psql_rows(runner, sql)
+    out, code = runner.run(sql, ["-q"])
+    if code != 0:
+        msg = " ".join(out.split())[:240] or f"psql exit {code}"
+        denied = re.search(r"permission denied for (?:table|relation) (\w+)", out)
+        if denied:
+            role = getattr(runner, "role", "orion_readonly")
+            msg = f"needs GRANT SELECT ON {denied.group(1)} TO {role}; {msg}"
+        raise RuntimeError(msg)
+    rows: list[dict[str, str]] = []
+    for ln in out.splitlines():
+        if not ln.strip() or _PSQL_STDERR.match(ln):
+            continue
+        if not ln.startswith("{"):
+            continue
+        obj = json.loads(ln)
+        rows.append({k: "" if v is None else str(v) for k, v in obj.items()})
+    return rows
 
 
 
@@ -267,10 +288,7 @@ def cmd_list(runner: PsqlRunner, dig_home: Optional[Path] = None) -> tuple[list[
     row_ids = {str(r.get("project_id") or "") for r in rows}
     row_ids.discard("")
     orphans_disk = sorted(disk - row_ids)
-    orphans_row = sorted(
-        pid for pid in (row_ids - disk)
-        if any(r.get("project_id") == pid and r.get("status") == "active" for r in rows)
-    )
+    orphans_row = sorted(row_ids - disk)
     stray = stray_project_dirs(dig_home) if dig_home is not None else []
     if not rows and not orphans_disk and not stray:
         return ["no projects yet"], {
@@ -307,11 +325,14 @@ def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishF
     row = rows[0]
     if row.get("status") == "closed":
         raise ProjectError(f"project {pid} is already closed")
+    # Preserve title/why from this read for publish; mirror upsert must not mangle multiline text.
+    safe_title = row.get("title") or ""
+    safe_why = row.get("why") or ""
     closed_at = now or datetime.now(timezone.utc)
     project = OrionProjectV1(
         project_id=pid,
-        title=row.get("title") or "",
-        why=row.get("why") or "",
+        title=safe_title,
+        why=safe_why,
         status="closed",
         workdir=row.get("workdir") or "",
         opened_at=datetime.fromisoformat(str(row.get("opened_at") or closed_at.isoformat()).replace("Z", "+00:00")),
@@ -324,11 +345,14 @@ def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishF
     lines = [f"closed {pid}: {project.title}"]
     # Bus publish is not the same as the Postgres mirror landing. Live docker_call
     # mirror lag was p95 ~0.05s / max ~1.5s — retry briefly before UNCONFIRMED.
+    import time
+
     confirmed = False
-    for delay in (0.0, 0.4, 0.8):
-        if delay:
-            import time
-            time.sleep(delay)
+    start = time.monotonic()
+    for at_sec in MIRROR_RETRY_AT_SEC:
+        wait = at_sec - (time.monotonic() - start)
+        if wait > 0:
+            time.sleep(wait)
         try:
             after = _psql_rows(runner, fetch_sql(pid))
         except RuntimeError:
@@ -336,8 +360,12 @@ def cmd_close(project_id: str, runner: PsqlRunner, *, publish: Optional[PublishF
         if after and after[0].get("status") == "closed":
             confirmed = True
             break
+    max_wait = MIRROR_RETRY_AT_SEC[-1]
     if not confirmed:
-        lines.append("UNCONFIRMED: Postgres mirror still shows active (or missing); sql-writer may lag")
+        lines.append(
+            "UNCONFIRMED: Postgres mirror still shows active (or missing); sql-writer may lag "
+            f"(waited {max_wait:.1f}s)"
+        )
         body["mirror_confirmed"] = False
     else:
         body["mirror_confirmed"] = True

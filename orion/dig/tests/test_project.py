@@ -27,6 +27,14 @@ class FakePsql:
         if "count(*)" in sql.lower():
             n = sum(1 for r in self.rows if r.get("status") == "active")
             return f"n\n{n}\n", 0
+        if "row_to_json" in sql:
+            if "WHERE project_id" in sql:
+                pid = sql.split("'", 2)[1]
+                hit = [r for r in self.rows if r.get("project_id") == pid]
+                rows = hit
+            else:
+                rows = list(self.rows)
+            return "".join(json.dumps(r) + "\n" for r in rows), 0
         if "WHERE project_id" in sql:
             pid = sql.split("'", 2)[1]
             hit = [r for r in self.rows if r.get("project_id") == pid]
@@ -212,8 +220,50 @@ def test_close_prints_unconfirmed_when_mirror_lags(dig_home: Path, monkeypatch: 
     }
     store = FakePsql([row])
     lines, body = pr.cmd_close("proj_abc123def456", store, publish=lambda _e: None, now=NOW)
-    assert any("UNCONFIRMED" in line for line in lines)
+    unconfirmed = [line for line in lines if "UNCONFIRMED" in line]
+    assert unconfirmed and "waited 1.6s" in unconfirmed[0]
     assert body.get("mirror_confirmed") is False
+
+
+def test_close_publish_preserves_multiline_why(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    why = "first paragraph\n\nsecond paragraph"
+    store = FakePsql([])
+
+    def capture(ev: OrionProjectV1) -> None:
+        payload = ev.model_dump(mode="json")
+        for i, row in enumerate(store.rows):
+            if row.get("project_id") == ev.project_id:
+                store.rows[i] = payload
+                return
+        store.rows.append(payload)
+
+    _lines, opened = pr.cmd_open("Multiline", why, store, dig_home, publish=capture, now=NOW)
+    close_sent: list[OrionProjectV1] = []
+
+    def on_close(ev: OrionProjectV1) -> None:
+        close_sent.append(ev)
+        capture(ev)
+
+    pr.cmd_close(opened["project_id"], store, publish=on_close, now=NOW)
+    assert close_sent and close_sent[0].why == why and close_sent[0].title == "Multiline"
+
+
+def test_list_reports_row_without_folder_when_closed(dig_home: Path) -> None:
+    row = {
+        "project_id": "proj_dddddddddddd",
+        "title": "gone",
+        "why": "w",
+        "status": "closed",
+        "workdir": "/tmp/missing",
+        "opened_at": NOW.isoformat(),
+        "closed_at": NOW.isoformat(),
+        "last_step_corr": "",
+        "opened_corr": "",
+    }
+    lines, body = pr.cmd_list(FakePsql([row]), dig_home)
+    assert "row-without-folder proj_dddddddddddd" in lines
+    assert body["rows_without_folders"] == ["proj_dddddddddddd"]
 
 
 def test_list_reports_folder_without_row(dig_home: Path) -> None:

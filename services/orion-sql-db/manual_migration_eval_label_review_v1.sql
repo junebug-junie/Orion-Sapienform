@@ -1,3 +1,4 @@
+-- ORION-MIGRATION-REQUIRED-BY: orion-hub
 -- Eval label review ask (Patch 1): Juniper spot-checks blind habit labels in Hub.
 -- Spec: docs/superpowers/specs/2026-12-06-eval-label-review-ask-design.md
 --

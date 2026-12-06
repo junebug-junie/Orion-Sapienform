@@ -20,10 +20,37 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[2]
+HUB = REPO / "services" / "orion-hub"
 sys.path.insert(0, str(REPO))
 
-from orion.personality.voice_habits import load_quality  # noqa: E402
-from scripts.analysis import check_voice_habit_labels as labels_cli  # noqa: E402
+import importlib.util
+
+from orion.personality.voice_habits import MIN_REPLY_CHARS, load_quality  # noqa: E402
+
+
+def _load_module(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    if spec is None or spec.loader is None:
+        raise SystemExit(f"cannot load {path}")
+    mod = importlib.util.module_from_spec(spec)
+    # Sibling imports inside check_voice_habit_labels need this dir on path.
+    parent = str(path.parent)
+    if parent not in sys.path:
+        sys.path.insert(0, parent)
+    spec.loader.exec_module(mod)
+    return mod
+
+
+labels_cli = _load_module(
+    "check_voice_habit_labels",
+    Path(__file__).resolve().parent / "check_voice_habit_labels.py",
+)
+_elr = _load_module("eval_label_review", HUB / "scripts" / "eval_label_review.py")
+EVAL_LABEL_REVIEW_KIND = _elr.EVAL_LABEL_REVIEW_KIND
+PRODUCER_VOICE_MIRROR = _elr.PRODUCER_VOICE_MIRROR
+expires_at_default = _elr.expires_at_default
+open_question_line = _elr.open_question_line
+source_ref = _elr.source_ref
 
 
 def _dsn() -> str:
@@ -84,25 +111,6 @@ def main() -> int:
 
     sample_obj = labels_cli.load_sample(sample)
     window_start, window_end = labels_cli._sample_window(sample_obj)
-    from orion.personality.voice_habits import MIN_REPLY_CHARS
-
-    try:
-        from scripts.eval_label_review import (
-            EVAL_LABEL_REVIEW_KIND,
-            PRODUCER_VOICE_MIRROR,
-            expires_at_default,
-            open_question_line,
-            source_ref,
-        )
-    except ImportError:
-        sys.path.insert(0, str(REPO / "services" / "orion-hub"))
-        from scripts.eval_label_review import (  # type: ignore
-            EVAL_LABEL_REVIEW_KIND,
-            PRODUCER_VOICE_MIRROR,
-            expires_at_default,
-            open_question_line,
-            source_ref,
-        )
 
     ref = source_ref(PRODUCER_VOICE_MIRROR, sample)
     ask_id = str(uuid.uuid5(uuid.NAMESPACE_URL, f"eval_label_review:{ref}:{list_sha}"))
@@ -192,8 +200,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    # Allow `from scripts.eval_label_review` when run as a script.
-    hub = REPO / "services" / "orion-hub"
-    if str(hub) not in sys.path:
-        sys.path.insert(0, str(hub))
     raise SystemExit(main())

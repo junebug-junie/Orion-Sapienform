@@ -78,7 +78,7 @@ def test_experience_only_tables_are_exactly_the_new_kinds_tables():
             "day": "2026-11-17", "question_id": "q1",
             "episode_id": "episode-artifact-1", "verdict": "failed", "verdict_at": T,
             "step_id": "step_1", "project_id": "proj_aaaaaaaaaaaa", "produced": 1,
-            "window_end": T}
+            "window_end": T, "measured_count": 1}
     tables = {S.ADAPTERS[k](base).source_table for k in S.EXPERIENCE_ONLY_KINDS}
     assert tables == S.EXPERIENCE_ONLY_TABLES
 

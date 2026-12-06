@@ -1017,12 +1017,19 @@ async def eval_label_review_submit(
 
     event = _event_from_row(row)
     published = await _publish_answered(event)
+    # Audit label only (#4486 accept-risk): UA/referer help tell browser modal from a script.
+    ua = (request.headers.get("user-agent") or "")[:160]
+    referer = (request.headers.get("referer") or "")[:200]
     logger.info(
-        "eval_label_review_closed ask_id=%s verdict=%s habit=%s disagreed=%d published=%s",
+        "eval_label_review_closed ask_id=%s verdict=%s habit=%s disagreed=%d "
+        "fetch_to_submit_sec=%s ua=%r referer=%r published=%s",
         ask_id,
         verdict,
         state["habit"],
         len(disagreed),
+        detail.get("fetch_to_submit_sec"),
+        ua,
+        referer,
         published,
     )
     return {"ok": True, "ask": event.model_dump(mode="json"), "published": published, "verdict": verdict}

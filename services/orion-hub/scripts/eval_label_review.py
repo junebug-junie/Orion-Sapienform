@@ -192,6 +192,43 @@ def merge_quality_with_ask(
     )
 
 
+def resolve_overlay_freeze(
+    *,
+    quality: Mapping[str, Any] | None,
+    habit: str,
+    answered_sample: str,
+    answered_list: str,
+    open_sample: str | None,
+    open_list: str | None,
+) -> Optional[str]:
+    """Return the list sha to pass as current freeze, or None if the overlay must not clear.
+
+    Open ask defines the freeze when present. With no open ask, the answered sample must
+    match the committed quality sample (when set); freeze is committed spot_list_sha256
+    when set, else the answered list (first clear while that field is still null).
+    """
+    if not answered_list or len(answered_list) != 64:
+        return None
+    if open_list is not None:
+        if not open_sample or open_sample != answered_sample or open_list != answered_list:
+            return None
+        return answered_list
+    rec = ((quality or {}).get("habits") or {}).get(habit) or {}
+    committed_sample = ""
+    committed_list = ""
+    if isinstance(rec, Mapping):
+        sample = rec.get("sample") if isinstance(rec.get("sample"), Mapping) else {}
+        committed_sample = str((sample or {}).get("sample_sha256") or "")
+        labels = rec.get("labels") if isinstance(rec.get("labels"), Mapping) else {}
+        committed_list = str((labels or {}).get("spot_list_sha256") or "")
+    if committed_sample and answered_sample != committed_sample:
+        return None
+    if committed_list and len(committed_list) == 64:
+        return committed_list
+    return answered_list
+
+
+
 def expires_at_default(now: Optional[datetime] = None) -> datetime:
     return (now or datetime.now(timezone.utc)) + timedelta(days=DEFAULT_EXPIRES_DAYS)
 
@@ -246,6 +283,7 @@ __all__ = [
     "open_question_line",
     "overlay_from_answer_detail",
     "parse_source_ref",
+    "resolve_overlay_freeze",
     "response_sha256",
     "source_ref",
     "validate_review_body",

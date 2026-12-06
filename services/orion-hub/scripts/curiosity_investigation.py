@@ -3976,7 +3976,11 @@ class CuriosityInvestigation:
         the answered row's own list. An answered L1 never overlays when an open L2 exists.
         """
         from orion.personality.voice_habits import apply_spot_overlay, load_quality
-        from scripts.eval_label_review import EVAL_LABEL_REVIEW_KIND, overlay_from_answer_detail
+        from scripts.eval_label_review import (
+            EVAL_LABEL_REVIEW_KIND,
+            overlay_from_answer_detail,
+            resolve_overlay_freeze,
+        )
 
         quality = load_quality()
         try:
@@ -3984,7 +3988,7 @@ class CuriosityInvestigation:
             async with pool.acquire() as conn:
                 open_freeze = await conn.fetchrow(
                     """
-                    SELECT s.sample_sha256, s.list_sha256
+                    SELECT s.sample_sha256, s.list_sha256, s.habit
                     FROM orion_ask a
                     JOIN eval_label_review_state s ON s.ask_id = a.ask_id
                     WHERE a.source_kind = $1 AND a.status = 'open'
@@ -3996,7 +4000,7 @@ class CuriosityInvestigation:
                 )
                 row = await conn.fetchrow(
                     """
-                    SELECT a.answer_detail, s.list_sha256, s.sample_sha256
+                    SELECT a.answer_detail, s.list_sha256, s.sample_sha256, s.habit
                     FROM orion_ask a
                     JOIN eval_label_review_state s ON s.ask_id = a.ask_id
                     WHERE a.source_kind = $1
@@ -4024,13 +4028,18 @@ class CuriosityInvestigation:
         if not overlay:
             return cleared_habit_names(quality)
         answered_list = str(overlay.get("list_sha256") or "")
-        if open_freeze is not None:
-            # A newer open round: only clear if the answered verdict is for that same list.
-            if str(open_freeze["list_sha256"]) != answered_list:
-                return cleared_habit_names(quality)
-            current_list = answered_list
-        else:
-            current_list = answered_list
+        answered_sample = str(row["sample_sha256"] or "")
+        habit = str(overlay.get("habit") or row["habit"] or "")
+        current_list = resolve_overlay_freeze(
+            quality=quality,
+            habit=habit,
+            answered_sample=answered_sample,
+            answered_list=answered_list,
+            open_sample=str(open_freeze["sample_sha256"]) if open_freeze else None,
+            open_list=str(open_freeze["list_sha256"]) if open_freeze else None,
+        )
+        if current_list is None:
+            return cleared_habit_names(quality)
         merged = apply_spot_overlay(quality, overlay, current_list_sha256=current_list)
         return cleared_habit_names(merged)
 

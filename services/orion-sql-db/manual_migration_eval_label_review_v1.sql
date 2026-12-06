@@ -56,6 +56,8 @@ SELECT
         '[]'::jsonb
     ) AS disagreed_correlation_ids,
     COALESCE(jsonb_array_length(COALESCE(a.answer_detail->'disagreed', '[]'::jsonb)), 0) AS disagreed_n,
+    COALESCE(a.answer_detail->'reviewed_indexes', '[]'::jsonb) AS reviewed_indexes,
+    COALESCE(jsonb_array_length(COALESCE(a.answer_detail->'reviewed_indexes', '[]'::jsonb)), 0) AS reviewed_n,
     NULLIF(TRIM(COALESCE(a.answer_detail->>'reason', '')), '') AS reason,
     s.items_fetched_at,
     CASE
@@ -71,7 +73,22 @@ SELECT
     a.answered_at,
     a.expires_at,
     a.created_at,
-    NULLIF(a.answer_detail->>'superseded_by_ask_id', '') AS superseded_by_ask_id
+    NULLIF(a.answer_detail->>'superseded_by_ask_id', '') AS superseded_by_ask_id,
+    -- SQL-computable stubs; Hub overlay may still refuse (sample/list mismatch).
+    CASE
+        WHEN a.status = 'answered' AND a.answer IN ('agreed', 'corrected') THEN true
+        WHEN a.status = 'answered' AND a.answer = 'definition_rejected' THEN false
+        WHEN a.status = 'open' THEN false
+        ELSE false
+    END AS clear_ok,
+    CASE
+        WHEN a.status = 'answered' AND a.answer = 'definition_rejected' THEN 'definition_rejected'
+        WHEN a.status = 'open' AND s.items_fetched_at IS NULL THEN 'items_never_fetched'
+        WHEN a.status = 'open' THEN 'pending_open'
+        WHEN a.status = 'expired' THEN 'expired_unanswered'
+        WHEN a.status = 'answered' AND a.answer IN ('agreed', 'corrected') THEN NULL
+        ELSE 'auth_or_missing'
+    END AS clear_block_reason
 FROM orion_ask a
 LEFT JOIN eval_label_review_state s ON s.ask_id = a.ask_id
 WHERE a.source_kind = 'eval_label_review';

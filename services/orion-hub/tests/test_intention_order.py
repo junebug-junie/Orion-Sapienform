@@ -270,7 +270,16 @@ def test_build_carry_request_copies_the_project_workdir_and_omits_it_when_unset(
         pass
     else:
         raise AssertionError("workdir longer than 500 must be refused")
-    assert "head_before" not in plain.model_dump(mode="json")["brief"]
+    dumped = plain.model_dump(mode="json")["brief"]
+    assert "head_before" not in dumped and "head_before_ok" not in dumped
+    marked = build_carry_request(order(), project, head_before="abc1234", head_before_ok=False)
+    marked_brief = marked.model_dump(mode="json")["brief"]
+    assert marked_brief["head_before"] == "abc1234" and marked_brief["head_before_ok"] is False
+    lived = build_carry_request(order(), project, lived={"lived": ["I committed the map"]})
+    assert "Already lived (projects now):" in lived.brief.prompt
+    assert "I committed the map" in lived.brief.prompt
+    empty = build_carry_request(order(), project, lived={"lived": []})
+    assert "Already lived (projects now): none." in empty.brief.prompt
 
 
 PID = "proj_aaaaaaaaaaaa"
@@ -313,6 +322,7 @@ def test_notes_only_project_step_closes_from_heads_and_does_not_ping():
     assert "no chat ping" in (res.detail or "")
     assert store.steps[0].artifact == "bbb2222" and store.steps[0].produced == 1
     assert store.steps[0].correlation_id == CORR
+    assert store.steps[0].workdir == FOLDER
     assert calls == [FOLDER] and out.offers == [] and out.recorded == []
     res2 = asyncio.run(d.deliver(_notes_req()))
     assert res2.stored and res2.step_produced is True and len(store.steps) == 1 and calls == [FOLDER]
@@ -358,7 +368,35 @@ def test_order_captures_head_before_the_project_step_is_spawned(monkeypatch, tmp
     assert res.status == "submitted" and res.route == "notes_only" and res.source == "project_step"
     brief = d.durable.submitted[0]["brief"]
     assert brief["head_before"] == "abc1234" and brief["workdir"] == str(folder)
+    assert brief["head_before_ok"] is True
     assert brief["route"] == "notes_only"
+    assert "Already lived (projects now): could not be read." in brief["prompt"]
+
+
+def test_order_marks_an_unreadable_before_head(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    monkeypatch.setattr("scripts.intention_order.git_head_status", lambda workdir: ("error", None))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+    d = desk(row=row)
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted"
+    brief = d.durable.submitted[0]["brief"]
+    assert "head_before" not in brief and brief["head_before_ok"] is False
+
+
+def test_notes_only_unread_before_head_is_not_credited():
+    store = _project_store()
+    d = desk(run=_carry(head_before=None, head_before_ok=False))
+    d._project_store = store
+    d._head_reader = lambda path: "fff9999"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is False
+    assert store.steps[-1].note == "before head unread"
 
 
 def test_order_reads_the_projects_now_before_a_project_step(monkeypatch, tmp_path):
@@ -380,3 +418,4 @@ def test_order_reads_the_projects_now_before_a_project_step(monkeypatch, tmp_pat
     res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
     assert res.status == "submitted"
     assert seen == [("http://durable.test:8124", PID, intention_correlation_id(CID))]
+    assert "Already lived (projects now): none." in d.durable.submitted[0]["brief"]["prompt"]

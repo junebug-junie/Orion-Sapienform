@@ -438,6 +438,7 @@ class StepRow:
     artifact: Optional[str] = None
     note: Optional[str] = None
     closed_at: Optional[str] = None
+    workdir: Optional[str] = None
 
 
 class ProjectStore(Protocol):
@@ -447,7 +448,8 @@ class ProjectStore(Protocol):
     def close(self, project_id: str, closed_at: str) -> bool: ...
     def set_last_step_corr(self, project_id: str, correlation_id: str) -> None: ...
     def record_step(self, project_id: str, correlation_id: str, produced: int,
-                    artifact: Optional[str] = None, note: Optional[str] = None) -> StepRow: ...
+                    artifact: Optional[str] = None, note: Optional[str] = None,
+                    workdir: Optional[str] = None) -> StepRow: ...
     def step_by_correlation(self, correlation_id: str) -> Optional[StepRow]: ...
     def last_artifact(self, project_id: str) -> Optional[str]: ...
 
@@ -491,10 +493,11 @@ class MemoryStore:
         raise ProjectError(f"no project {project_id}")
 
     def record_step(self, project_id: str, correlation_id: str, produced: int,
-                    artifact: Optional[str] = None, note: Optional[str] = None) -> StepRow:
+                    artifact: Optional[str] = None, note: Optional[str] = None,
+                    workdir: Optional[str] = None) -> StepRow:
         if not any(r.project_id == project_id for r in self.rows):
             raise ProjectError(f"no project {project_id}")
-        step = _new_step_row(project_id, correlation_id, produced, artifact, note)
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
         self.steps.append(step)
         self.set_last_step_corr(project_id, correlation_id)
         return step
@@ -525,7 +528,8 @@ def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:
 
 
 def _new_step_row(project_id: str, correlation_id: str, produced: int,
-                  artifact: Optional[str], note: Optional[str]) -> StepRow:
+                  artifact: Optional[str], note: Optional[str],
+                  workdir: Optional[str] = None) -> StepRow:
     if produced not in (0, 1):
         raise ProjectError(f"produced must be 0 or 1, got {produced!r}")
     artifact_s = (artifact or "").strip() or None
@@ -536,6 +540,7 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
         raise ProjectError("produced 0 does not carry an artifact")
     if produced == 0 and not note_s:
         note_s = NO_TRACE_NOTE
+    folder = (workdir or "").strip() or None
     return StepRow(
         step_id=f"step_{secrets.token_hex(8)}",
         project_id=project_id,
@@ -544,6 +549,7 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
         artifact=artifact_s if produced == 1 else None,
         note=note_s,
         closed_at=_now(),
+        workdir=folder,
     )
 
 
@@ -592,8 +598,10 @@ def git_head_status(workdir: str, *, run: Callable[..., Any] = subprocess.run,
         if _HEAD_RE.fullmatch(head):
             return "ok", head
         return "error", None
-    # git rev-parse exits 1 (or 128 without --quiet on older git) when HEAD is missing.
-    if code in (1, 128):
+    # Exit 1 with --quiet --verify: the repo exists and HEAD does not (no commit yet).
+    # Exit 128: fatal — the folder is missing, not a repo, or git cannot read it.
+    # Those are not the same: 128 must stay unread so a later hash is not credited.
+    if code == 1:
         return "empty", None
     return "error", None
 
@@ -627,15 +635,16 @@ def resolve_before_head(captured: Optional[str], last_artifact: Optional[str],
 
 def close_project_step(store: ProjectStore, project_id: str, correlation_id: str,
                        before_head: Optional[str], after_head: Optional[str],
-                       *, before_known: bool = True) -> StepRow:
+                       *, before_known: bool = True, workdir: Optional[str] = None) -> StepRow:
     """Write one ``orion_project_step`` from HEAD before the turn and HEAD after.
 
     Hub's deliver path calls this when an ``intention.carry`` whose source is ``project_step``
-    finishes (``notes_only``: no chat ping). The row is the close.
+    finishes (``notes_only``: no chat ping). The row is the close. ``workdir`` is the folder
+    whose HEAD was judged, so the experience row can say which folder the step ran in.
     """
     produced, artifact, note = step_close_from_heads(
         before_head, after_head, before_known=before_known)
-    return store.record_step(project_id, correlation_id, produced, artifact, note)
+    return store.record_step(project_id, correlation_id, produced, artifact, note, workdir=workdir)
 
 
 # --- Postgres store (live) -------------------------------------------------------------------
@@ -662,11 +671,11 @@ _CLOSE_SQL = (
 _LAST_STEP_SQL = "UPDATE orion_project SET last_step_corr = %s WHERE project_id = %s"
 _INSERT_STEP_SQL = (
     "INSERT INTO orion_project_step "
-    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at) "
-    "VALUES (%s, %s, %s, %s, %s, %s, %s::timestamptz)"
+    "(step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir) "
+    "VALUES (%s, %s, %s, %s, %s, %s, %s::timestamptz, %s)"
 )
 _STEP_BY_CORR_SQL = (
-    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at "
+    "SELECT step_id, project_id, correlation_id, produced, artifact, note, closed_at, workdir "
     "FROM orion_project_step WHERE correlation_id = %s ORDER BY closed_at DESC LIMIT 1"
 )
 _LAST_ARTIFACT_SQL = (
@@ -683,11 +692,15 @@ def _step_from_tuple(r: Any) -> StepRow:
         closed_at = closed.isoformat()
     else:
         closed_at = str(closed) if closed is not None else None
+    workdir = None
+    if len(r) > 7 and r[7] is not None:
+        workdir = str(r[7])
     return StepRow(
         step_id=str(r[0]), project_id=str(r[1]), correlation_id=str(r[2]), produced=int(r[3]),
         artifact=str(r[4]) if r[4] is not None else None,
         note=str(r[5]) if r[5] is not None else None,
         closed_at=closed_at,
+        workdir=workdir,
     )
 
 
@@ -803,8 +816,9 @@ class PsqlStore:
         self._run(_do)
 
     def record_step(self, project_id: str, correlation_id: str, produced: int,
-                    artifact: Optional[str] = None, note: Optional[str] = None) -> StepRow:
-        step = _new_step_row(project_id, correlation_id, produced, artifact, note)
+                    artifact: Optional[str] = None, note: Optional[str] = None,
+                    workdir: Optional[str] = None) -> StepRow:
+        step = _new_step_row(project_id, correlation_id, produced, artifact, note, workdir)
 
         def _do(conn: Any) -> StepRow:
             with conn.cursor() as cur:
@@ -814,7 +828,7 @@ class PsqlStore:
                 cur.execute(
                     _INSERT_STEP_SQL,
                     (step.step_id, step.project_id, step.correlation_id, step.produced,
-                     step.artifact, step.note, step.closed_at),
+                     step.artifact, step.note, step.closed_at, step.workdir),
                 )
                 cur.execute(_LAST_STEP_SQL, (correlation_id, project_id))
             return step

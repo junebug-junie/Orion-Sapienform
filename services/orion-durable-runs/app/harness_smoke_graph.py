@@ -162,7 +162,9 @@ def intention_carry_finish_detail(state: dict[str, Any]) -> dict[str, Any]:
 
 
 # Slim facts Hub needs to close a project_step without the carry prompt (GET /runs ``carry``).
-_CARRY_VIEW_KEYS = ("source", "route", "workdir", "quote_ref", "head_before", "concern_id")
+_CARRY_VIEW_KEYS = (
+    "source", "route", "workdir", "quote_ref", "head_before", "head_before_ok", "concern_id",
+)
 
 
 def intention_carry_view(brief: Any) -> dict[str, Any]:

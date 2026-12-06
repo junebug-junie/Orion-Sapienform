@@ -1305,14 +1305,20 @@ def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
         refs.append(f"correlation:{correlation_id}")
     if produced and artifact:
         refs.append(f"commit:{artifact}")
+    workdir = " ".join(str(row.get("workdir") or "").split())
+    payload: dict[str, Any] = {
+        "project_id": project_id or None, "correlation_id": correlation_id or None,
+        "produced": 1 if produced else 0,
+        "artifact": (artifact or None) if produced else None,
+    }
+    if workdir:
+        payload["workdir"] = workdir
     return _event(
         kind="project_step", table="orion_project_step", ref=row.get("step_id"),
         at=row.get("closed_at"), tz_name=tz_name, subject_ref=None,
         correlation_id=correlation_id or None, related_refs=refs[:8],
         label=label, verdict="produced" if produced else "not_produced",
-        payload={"project_id": project_id or None, "correlation_id": correlation_id or None,
-                 "produced": 1 if produced else 0,
-                 "artifact": (artifact or None) if produced else None},
+        payload=payload,
     )
 
 

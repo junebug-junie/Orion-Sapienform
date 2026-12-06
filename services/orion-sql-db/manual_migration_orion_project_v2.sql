@@ -1,4 +1,4 @@
--- ORION-MIGRATION-REQUIRED-BY: orion-harness-governor, orion-mind, orion-hub
+-- ORION-MIGRATION-REQUIRED-BY: orion-harness-governor, orion-mind, orion-hub, orion-sql-writer
 -- Swing B slice 2: project steps and the active-slot cap (design 2026-12-06).
 -- Filename sorts after manual_migration_orion_project_v1.sql so a fresh replay
 -- creates orion_project before this file alters it.
@@ -13,6 +13,12 @@
 
 ALTER TABLE orion_project ADD COLUMN IF NOT EXISTS active_slot smallint;
 
+-- NOT VALID: existing active rows are not scanned. A NULL active_slot on an
+-- active row escapes uq_orion_project_active_slot (the index ignores NULLs).
+-- sql-writer assigns a free slot 1..3 under pg_advisory_xact_lock on merge and
+-- clears it on close. After every active row has a slot, validate by hand
+-- (VALIDATE locks the table and is not auto-applied):
+--   ALTER TABLE orion_project VALIDATE CONSTRAINT orion_project_active_slot_ck;
 ALTER TABLE orion_project ADD CONSTRAINT orion_project_active_slot_ck
     CHECK ((status <> 'active') OR (active_slot >= 1 AND active_slot <= 3))
     NOT VALID;

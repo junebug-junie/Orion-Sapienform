@@ -34,14 +34,15 @@ def test_project_cites_keep_only_items_about_this_project():
 
 def test_the_read_asks_for_the_project_and_closes_with_its_cites():
     http = FakeHttp(ITEMS)
-    out = read_project_now("http://dr:8121/", project_id="proj_aaaaaaaaaaaa", step_ref="step_abc", http=http)
+    out = read_project_now("http://dr:8121/", project_id="proj_aaaaaaaaaaaa", step_ref="corr-1", http=http)
     assert http.got == ("http://dr:8121/temporal-self/now",
-                        {"organ": NOW_ORGAN, "run_ref": "project_step:step_abc",
+                        {"organ": NOW_ORGAN, "run_ref": "correlation:corr-1",
                          "held": "project:proj_aaaaaaaaaaaa"})
     assert http.posts == [("http://dr:8121/temporal-self/now/use",
-                           {"shown_id": "s1", "citing_ref": "project_step:step_abc",
+                           {"shown_id": "s1", "citing_ref": "correlation:corr-1",
                             "cites": ["chat_turn:1", "chat_turn:3"]})]
     assert out["cites"] == ["chat_turn:1", "chat_turn:3"] and out["items"] == 3
+    assert out["lived"] == ["chat_turn:1", "chat_turn:3"]
 
 
 def test_a_step_about_nothing_shown_still_closes_the_read():

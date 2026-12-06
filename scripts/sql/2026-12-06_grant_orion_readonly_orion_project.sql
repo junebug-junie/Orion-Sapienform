@@ -13,3 +13,8 @@ GRANT SELECT ON public.orion_project TO orion_readonly;
 -- role does not get INSERT or a full-row UPDATE on orion_project.
 GRANT UPDATE (last_step_corr) ON public.orion_project TO orion_readonly;
 GRANT SELECT, INSERT ON public.orion_project_step TO orion_readonly;
+
+-- After active rows have a slot in 1..3 (sql-writer assigns one on merge; a NULL
+-- slot on an existing active row escapes uq_orion_project_active_slot), validate
+-- by hand. VALIDATE takes a lock and is not on the auto-apply allowlist:
+--   ALTER TABLE orion_project VALIDATE CONSTRAINT orion_project_active_slot_ck;

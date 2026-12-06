@@ -236,6 +236,10 @@ def test_project_step_is_produced_or_not_from_the_step_row():
     assert e.occurred_at == T and e.label == "commit bbb222ccc333"
     assert e.related_refs == ["project:proj_aaaaaaaaaaaa", "correlation:corr-1", "commit:bbb222ccc333"]
     assert e.payload["produced"] == 1 and e.payload["artifact"] == "bbb222ccc333"
+    assert "workdir" not in e.payload
+    folder = "/mnt/orion-fcc/projects/proj_aaaaaaaaaaaa"
+    with_dir = S.project_step({**row, "workdir": folder})
+    assert with_dir.payload["workdir"] == folder
     quiet = S.project_step({**row, "produced": 0, "artifact": None, "note": "no lasting trace"})
     assert quiet.verdict == "not_produced" and quiet.label == "no lasting trace"
     assert quiet.payload["produced"] == 0 and quiet.payload["artifact"] is None

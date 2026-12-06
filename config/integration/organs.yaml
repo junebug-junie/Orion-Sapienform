@@ -273,8 +273,9 @@ organs:
   projects:
     # Swing B slice 2 (2026-12-06): one closed orion_project_step is one experience. Verdict produced when
     # the step left a commit (produced column 1), not_produced when HEAD did not move. No magnitude: salience
-    # NULL. The projects organ reads GET /temporal-self/now before a step and records cites
-    # (orion/dig/project_now.py). The step's produced bit comes from git HEAD, not from what the now shows.
+    # NULL. Before a step, Hub reads GET /temporal-self/now?organ=projects and puts a short "Already lived"
+    # line on the carry prompt (orion/dig/project_now.py). That read cites items about this project only.
+    # It does not choose the step and it does not set produced. Produced still comes from git HEAD.
     intention_sources: [project_step]
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
@@ -293,4 +294,4 @@ exempt_channels:
   "orion:record:docker_call": "audit, not experience: Docker door call mirror for Postgres queries (safe-sandbox A2); host JSONL is the copy of record; dig record and tripwires read the files"
   "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
   "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"
-  "orion:dig:project": "temporary until Swing B slice 2 (issue #4462): open/close lifecycle rows for dig project folders; experience-shaped (title/why) but TemporalSourceKind.project_step + organ projects are not wired yet. Expires when that organ lands — do not treat as permanent telemetry"
+  "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."

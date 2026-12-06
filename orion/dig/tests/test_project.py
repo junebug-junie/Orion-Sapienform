@@ -373,6 +373,10 @@ def test_step_migration_is_auto_apply_allowlisted() -> None:
     assert "ACTIVE_SLOT" in " ".join(statements)
     assert any("CONCURRENTLY" in s and "UQ_ORION_PROJECT_ACTIVE_SLOT" in s for s in statements)
     assert any("NOT VALID" in s and "ORION_PROJECT_ACTIVE_SLOT_CK" in s for s in statements)
+    v3 = (repo / "services/orion-sql-db/manual_migration_orion_project_v3.sql").read_text()
+    assert drift.auto_apply_refusals(v3, existing_tables={"orion_project", "orion_project_step"}) == []
+    assert "ADD COLUMN IF NOT EXISTS workdir" in v3
+    assert "VALIDATE CONSTRAINT" in v3
 
 
 class _FakeCursor:
@@ -511,6 +515,9 @@ def test_git_head_and_before_head_fallback() -> None:
     assert pr.resolve_before_head(None, None, captured_ok=False) == (None, False)
     assert pr.git_head_status("/tmp/p", run=lambda *a, **k: _Proc(0, "abc1234\n")) == ("ok", "abc1234")
     assert pr.git_head_status("/tmp/p", run=lambda *a, **k: _Proc(1, "")) == ("empty", None)
+    # 128 is fatal (missing folder), not an empty repo.
+    assert pr.git_head_status("/tmp/missing", run=lambda *a, **k: _Proc(128, "")) == ("error", None)
+    assert pr.git_head("/tmp/missing", run=lambda *a, **k: _Proc(128, "")) is None
 
 
 def test_psql_insert_locks_counts_and_refuses_full_slots() -> None:
@@ -531,10 +538,13 @@ def test_psql_record_step_writes_step_and_last_corr() -> None:
     cur = _FakeCursor(fetchone_rows=[(1,)])
     conn = _FakeConn(cur)
     store = pr.PsqlStore(dsn="postgresql://unused", runner=lambda: conn)
-    step = store.record_step("proj_111111111111", "corr-9", 1, artifact="deadbeef", note=None)
+    step = store.record_step(
+        "proj_111111111111", "corr-9", 1, artifact="deadbeef", note=None,
+        workdir="/mnt/orion-fcc/projects/proj_111111111111")
     assert step.produced == 1 and step.artifact == "deadbeef"
+    assert step.workdir == "/mnt/orion-fcc/projects/proj_111111111111"
     sqls = [sql for sql, _ in cur.executed]
-    assert any("INSERT INTO orion_project_step" in sql for sql in sqls)
+    assert any("INSERT INTO orion_project_step" in sql and "workdir" in sql for sql in sqls)
     assert any("last_step_corr" in sql for sql in sqls)
     assert conn.commits == 1 and conn.closed is True
 

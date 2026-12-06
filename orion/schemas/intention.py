@@ -149,12 +149,16 @@ class IntentionCarryBriefV1(_Model):
     # git HEAD in ``workdir`` at order time, so the step close can tell a new commit from the one already
     # there. Omitted when unset (same deploy rule as ``workdir``: an older durable-runs 422s on an unknown key).
     head_before: Optional[str] = Field(default=None, max_length=64)
+    # False: the before-HEAD read failed (missing folder, git exit 128). An empty repo is True with
+    # ``head_before`` omitted. Omitted when unset, same deploy rule as ``workdir``. Close must not
+    # treat a missing flag as a failed read: only an explicit False is unread.
+    head_before_ok: Optional[bool] = None
 
     @model_serializer(mode="wrap")
     def _omit_unset_workdir(self, handler):
         data = handler(self)
         if isinstance(data, dict):
-            for key in ("workdir", "head_before"):
+            for key in ("workdir", "head_before", "head_before_ok"):
                 if data.get(key) is None:
                     data.pop(key, None)
         return data

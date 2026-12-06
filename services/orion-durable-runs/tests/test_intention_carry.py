@@ -219,8 +219,10 @@ def test_the_carry_view_keeps_the_step_facts_and_drops_the_prompt():
     view = intention_carry_view({
         "source": "project_step", "route": "notes_only", "prompt": "a long task",
         "workdir": "/mnt/orion-fcc/projects/proj_aaaaaaaaaaaa", "head_before": "abc1234",
+        "head_before_ok": False,
         "quote_ref": "orion_project:proj_aaaaaaaaaaaa", "concern_id": CID,
     })
     assert "prompt" not in view
     assert view["head_before"] == "abc1234" and view["source"] == "project_step"
+    assert view["head_before_ok"] is False
     assert intention_carry_view(None) == {}

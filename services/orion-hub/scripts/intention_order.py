@@ -26,22 +26,32 @@ Either way the answer is ``published``, not proof: Prime asks again, and only a 
 intention's correlation id in that session (``already_delivered``) closes its act 1. A repeat call after a publish
 never sends or writes again (in-process memo; after a restart the row, or ``already_told`` for the ping, stops it).
 ``notes_only`` is delivered only when the carry brief's source is ``project_step``: Hub writes ``orion_project_step``
-(git HEAD before the order, HEAD after the run) and answers ``already_delivered`` with no chat ping. The step row
-is the proof. Before that order, Hub reads ``GET /temporal-self/now?organ=projects`` and records cites
-(``orion.dig.project_now.read_project_now``); a failed now read never refuses the order. ``next_letter`` is still
-refused.
+(git HEAD before the order, HEAD after the run, and the folder) and answers ``already_delivered`` with no chat ping.
+The step row is the proof. Before that order, Hub reads ``GET /temporal-self/now?organ=projects`` and puts a short
+"Already lived" line on the carry prompt (``orion.dig.project_now.read_project_now``). A failed now read never
+refuses the order. ``next_letter`` is still refused.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Callable, Optional
 
 from fastapi import APIRouter
 
-from orion.dig.project import ProjectError, close_project_step, git_head, git_head_status, resolve_before_head
+from orion.dig.project import (
+    PROJECTS_ROOT_ENV,
+    ProjectError,
+    close_project_step,
+    git_head,
+    git_head_status,
+    projects_root,
+    resolve_before_head,
+)
 from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
 from orion.prime.intention_sources import project_step as project_step_adapter
@@ -88,6 +98,48 @@ def _merge_carry(remembered: Optional[dict[str, Any]], live: Any) -> dict[str, A
 
 def _clip(text: Any) -> str:
     return str(text or "")[:DETAIL_MAX_CHARS]
+
+
+def already_lived_block(summary: Optional[dict]) -> str:
+    """Lines for the carry prompt from a projects-now read. Empty when the read was not done."""
+    if not isinstance(summary, dict):
+        return ""
+    if summary.get("unread"):
+        return "\n\nAlready lived (projects now): could not be read."
+    lines: list[str] = []
+    for raw in summary.get("lived") or []:
+        text = " ".join(str(raw).split())
+        if text:
+            lines.append(text[:180])
+    if not lines:
+        return "\n\nAlready lived (projects now): none."
+    body = "\n".join(f"- {line}" for line in lines[:3])
+    return f"\n\nAlready lived (projects now):\n{body}"
+
+
+def warn_projects_root_mismatch() -> None:
+    """Log when Hub's ORION_PROJECTS_ROOT is not the path the step adapter checks."""
+    raw = (os.environ.get(PROJECTS_ROOT_ENV) or "").strip()
+    used = projects_root()
+    if not raw:
+        logger.warning(
+            "ORION_PROJECTS_ROOT is unset in this process; the project step adapter uses %s",
+            used,
+        )
+        return
+    try:
+        got = Path(raw).resolve()
+    except OSError:
+        logger.warning(
+            "projects_root_mismatch env %s=%r is not a path; adapter uses %s",
+            PROJECTS_ROOT_ENV, raw, used,
+        )
+        return
+    if got != used:
+        logger.warning(
+            "projects_root_mismatch env %s=%s adapter projects_root=%s",
+            PROJECTS_ROOT_ENV, raw, used,
+        )
 
 
 class IntentionDesk:
@@ -158,9 +210,12 @@ class IntentionDesk:
         if self._clock() >= src.horizon_at - timedelta(seconds=MIN_RUN_ROOM_SEC):
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")
-        head_before = self._remember_project_step(order, src)
-        self._read_project_now(order, src)
-        request = build_carry_request(order, src, head_before=head_before)
+        head_before, head_ok = self._remember_project_step(order, src)
+        lived = self._read_project_now(order, src)
+        if src.source == "project_step":
+            warn_projects_root_mismatch()
+        request = build_carry_request(
+            order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
         try:
             status, body = await self.durable.submit(request.model_dump(mode="json"))
         except DurableUnavailable as exc:
@@ -191,10 +246,15 @@ class IntentionDesk:
             kw["detail"] = _clip(kw["detail"])
         return IntentionDeliverResultV1(concern_id=req.concern_id, status=status, **kw)
 
-    def _remember_project_step(self, order: IntentionOrderV1, src: IntentionSourceV1) -> Optional[str]:
-        """HEAD before the carry is spawned. None for non-project sources, empty repos, or unread errors."""
+    def _remember_project_step(self, order: IntentionOrderV1,
+                               src: IntentionSourceV1) -> tuple[Optional[str], Optional[bool]]:
+        """(HEAD, read_ok) before the carry is spawned.
+
+        Non-project sources return (None, None) so the brief omits both keys. An empty repo is
+        (None, True). A failed read is (None, False).
+        """
         if src.source != "project_step" or not src.workdir:
-            return None
+            return None, None
         head_s: Optional[str] = None
         head_ok = False
         try:
@@ -216,19 +276,28 @@ class IntentionDesk:
         }
         while len(self._carry_facts) > 500:
             self._carry_facts.pop(next(iter(self._carry_facts)))
-        return head_s
+        return head_s, head_ok
 
-    def _read_project_now(self, order: IntentionOrderV1, src: IntentionSourceV1) -> None:
-        """Organ projects reads the now before the step. Never refuses the order."""
+    def _read_project_now(self, order: IntentionOrderV1, src: IntentionSourceV1) -> Optional[dict]:
+        """Organ projects reads the now before the step. Never refuses the order.
+
+        Returns None when this order is not a project step (the prompt is unchanged).
+        Returns a summary dict otherwise, with ``unread`` set when the now could not be read.
+        """
         if src.source != "project_step":
-            return
+            return None
         pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
         if not pid or not self._durable_runs_url:
-            return
+            return {"lived": [], "unread": True}
         try:
-            self._now_reader(self._durable_runs_url, project_id=pid, step_ref=order.correlation_id)
+            summary = self._now_reader(
+                self._durable_runs_url, project_id=pid, step_ref=order.correlation_id)
         except Exception as exc:  # noqa: BLE001 -- now is observational; the step still runs
             logger.info("project_now_order_skipped run=%s err=%s", order.run_id, type(exc).__name__)
+            return {"lived": [], "unread": True}
+        if not isinstance(summary, dict):
+            return {"lived": [], "unread": True}
+        return summary
 
     def _projects(self) -> Any:
         if self._project_store is None:
@@ -325,7 +394,8 @@ class IntentionDesk:
                     captured_ok=bool(facts.get("head_before_ok", True)))
                 after = self._head_reader(workdir)
                 existing = close_project_step(
-                    store, pid, req.correlation_id, before, after, before_known=before_known)
+                    store, pid, req.correlation_id, before, after, before_known=before_known,
+                    workdir=workdir)
         except ProjectError as exc:
             return self._deliver_result(req, "failed", detail=str(exc))
         except Exception as exc:  # noqa: BLE001 -- postgres or git down: Prime asks again
@@ -367,7 +437,9 @@ class IntentionDesk:
 
 
 def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
-                        head_before: Optional[str] = None) -> Any:
+                        head_before: Optional[str] = None,
+                        head_before_ok: Optional[bool] = None,
+                        lived: Optional[dict] = None) -> Any:
     from orion.schemas.durable_run import DurableRunRequestV1
     from orion.schemas.resource_admission import ResourceRequirementV1
 
@@ -375,10 +447,13 @@ def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
         run_id=order.run_id, workflow=INTENTION_CARRY_WORKFLOW, correlation_id=order.correlation_id,
         brief=IntentionCarryBriefV1(
             intention="intention.carry", concern_id=order.concern_id, source=src.source,
-            prime_act_id=order.prime_act_id, prompt=carry_prompt(order.concern_id, src.prompt), route=src.route,
+            prime_act_id=order.prime_act_id,
+            prompt=carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}"),
+            route=src.route,
             route_target=src.route_target, quote_ref=src.quote_ref, horizon_at=src.horizon_at,
             retrieval_query=src.retrieval_query, timeout_sec=order.timeout_sec, promised_at=src.promised_at,
-            workdir=src.workdir, head_before=(head_before or "").strip() or None),
+            workdir=src.workdir, head_before=(head_before or "").strip() or None,
+            head_before_ok=head_before_ok if src.source == "project_step" else None),
         # The concern's horizon is the run's deadline: the binding family's window ``latest`` (hold end = it - 1800 s).
         admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="background",
                                         deadline_at=src.horizon_at),
@@ -408,4 +483,7 @@ def build_intention_router(desk_provider: Callable[[], Optional[IntentionDesk]])
     return router
 
 
-__all__ = ["DELIVERED_SQL", "DOOR", "IntentionDesk", "build_carry_request", "build_intention_router"]
+__all__ = [
+    "DELIVERED_SQL", "DOOR", "IntentionDesk", "already_lived_block", "build_carry_request",
+    "build_intention_router", "warn_projects_root_mismatch",
+]

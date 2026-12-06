@@ -52,6 +52,10 @@ LeaseKind = Literal["request", "hold"]
 # Recall/abort/queued reason for a hold paused for urgent work: aborted after
 # urgent_preempt_grace_sec and re-queued in place (orion/gpu_pool/scheduler.py U1/U2).
 URGENT_PREEMPT = "urgent_preempt"
+# H6 (#3391 / #4305): recall reason when a hold exceeds background_max_hold_sec (priority=background)
+# or system_max_hold_sec (otherwise). One string for both clocks — join on ``priority`` to tell
+# which cap fired (scheduler keeps the historical name).
+BACKGROUND_MAX_HOLD = "background_max_hold"
 LeaseStatus = Literal[
     "queued", "backlogged", "granted", "recalling", "retry_wait",
     "released", "unavailable", "aborted", "expired", "dead_letter",

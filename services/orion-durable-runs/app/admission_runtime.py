@@ -76,8 +76,8 @@ from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
 from app.graph import failed_turn_meta, finish_detail, recorded_turn_correlation_id, turn_correlation_id, urgent_detail
 from app.pool_hold import (
-    HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute, is_hold_ref, is_pool_trouble,
-    hold_placement, ref_dict, refusal_is_terminal,
+    BACKGROUND_MAX_HOLD, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
+    is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal,
 )
 from app.run_acts import RunActEmitter
 from app.run_bids import HOLD_EVENT, RELEASE_EVENT, RunBidder
@@ -907,6 +907,9 @@ class AdmissionRuntime:
         # an operator control or a worker shutdown stops the turn from outside; the attempt's own time
         # budget running out is the turn being too slow, so it gets its own reason and stays a failure.
         stop_reason = "durable_attempt_stopped"
+        # H6 (#4491): a mid-node ``background_max_hold`` recall must release inside clawback, not
+        # burn the full grace until ``recall_grace_exceeded`` (live 2026-12-06 sitting abort).
+        recalled_max_hold = False
         try:
             # Timeout starts only after the hold is confirmed. Each heartbeat re-reads the operator
             # control row and asks the pool whether the hold is still ours at this generation.
@@ -928,6 +931,10 @@ class AdmissionRuntime:
                         raise RuntimeError(f"run_control:{row['control']}")
                     beat = await self._beat(lease, state.get("admission"))
                     if beat is not None:
+                        if beat.status == "recall" and beat.reason == BACKGROUND_MAX_HOLD:
+                            stop_reason = "durable_hold_recalled_max_hold"
+                            recalled_max_hold = True
+                            break
                         wait = min(PREEMPT_POLL_SEC, steady) \
                             if beat.status == "recall" and beat.reason == URGENT_PREEMPT \
                             else steady
@@ -944,6 +951,18 @@ class AdmissionRuntime:
                 await self._cancel_harness(state, stop_reason)
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
+        if recalled_max_hold:
+            # Always release inside clawback. If the turn finished in the same wait window as the
+            # recall beat (urgent preempt keeps working for this race), keep that result.
+            await self._end_hold(state, lease["lease_id"], lease, "recalled")
+            if work.done() and not work.cancelled():
+                try:
+                    return await self._settled(work, lease, state.get("admission"))
+                except TimeoutError as exc:
+                    if deadline and self.now() >= datetime.fromisoformat(deadline):
+                        raise WorkflowDeadline("workflow_deadline") from exc
+                    raise
+            raise HoldRecalled("gpu_hold_recalled_max_hold")
         # Outside the turn's time budget: a slow preempt check must not replace the work's own error.
         try:
             return await self._settled(work, lease, state.get("admission"))

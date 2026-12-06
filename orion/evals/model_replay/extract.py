@@ -13,8 +13,8 @@ Task picks (2026-10-09, evidence: /tmp/bonsai-quality-2026-10-09/ runs_attributi
     messages (2 self-sense questions, 2 curiosity briefs, 2 reading prompts).
 
 The stance prompt is rendered with `orion/cognition/prompts/stance_react.j2` and the cortex-exec
-fallback identity lines (plus the snapshot's lived answers, as apply_lived_self_to_ctx puts them
-first). Live-only stance inputs (association, coalition, mind coloring, autonomy slice) are not
+fallback identity lines, plus the snapshot's lived gists as their own block (as
+build_chat_stance_inputs puts them; a snapshot from before gists existed has none). Live-only stance inputs (association, coalition, mind coloring, autonomy slice) are not
 persisted anywhere, so they are left empty -- identical for both models, and noted in the report.
 """
 
@@ -25,6 +25,10 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from orion.cognition.prompt_render import prompt_environment
+from orion.substrate.relational.adapters.self_definition_ctx import (
+    lived_gist_lines as _shared_lived_gist_lines,
+    lived_gists_from_answers,
+)
 
 
 from orion.evals.model_replay.fixture import (
@@ -100,40 +104,27 @@ def fallback_identity() -> tuple[list[str], list[str]]:
             _literal_list(src, "FALLBACK_JUNIPER_RELATIONSHIP_SUMMARY"))
 
 
-def lived_answer_lines(answers: Sequence[Mapping[str, Any]], cap: int = 800) -> list[str]:
-    """Same shape and cap as chat_stance._lived_answer_lines (LIVED_MARKER_PREFIX, 800 chars)."""
-    lines: list[str] = []
-    total = 0
-    for answer in sorted(answers, key=lambda row: str(row.get("question_id") or "")):
-        content = str(answer.get("content") or "").strip().replace("\n", " ")
-        if not content:
-            continue
-        qid = str(answer.get("question_id") or "")
-        slug = qid.split(".", 1)[1] if "." in qid else qid
-        prefix = f"In my own words (lived / {slug}): "
-        remaining = cap - total
-        if remaining <= len(prefix):
-            break
-        if len(prefix) + len(content) > remaining:
-            content = content[: max(0, remaining - len(prefix) - 1)].rstrip() + "…"
-        line = prefix + content
-        lines.append(line)
-        total += len(line)
-        if total >= cap:
-            break
-    return lines
+def lived_gist_lines_from_answers(answers: Sequence[Mapping[str, Any]]) -> list[str]:
+    """The production rule: cortex-exec's apply_lived_self_to_ctx turns the reader's answers into
+    gists with `lived_gists_from_answers`, and the stance inputs render them with the same shared
+    renderer. Only answers carrying a current gist render; code never makes a gist from an answer,
+    so a stored brief from before gists existed renders no lived block (as production would)."""
+    gists, _states = lived_gists_from_answers([dict(a) for a in answers])
+    return _shared_lived_gist_lines(gists)
 
 
 def render_stance_prompt(user_message: str, *, lived_answers: Sequence[Mapping[str, Any]] = ()) -> str:
     """The production stance template, rendered the way cortex-exec's _render_prompt does
-    (orion.cognition.prompt_render.prompt_environment: dicts and lists print as JSON), with the inputs that are reproducible offline."""
+    (orion.cognition.prompt_render.prompt_environment: dicts and lists print as JSON), with the inputs that are reproducible offline.
+    Lived gists ride on ``chat_stance_inputs["lived_gists"]``, as build_chat_stance_inputs puts them."""
     orion_lines, juniper_lines = fallback_identity()
     env = prompt_environment()
     tmpl = env.from_string(STANCE_TEMPLATE.read_text(encoding="utf-8"))
     return tmpl.render(
         user_message=user_message,
-        orion_identity_summary=lived_answer_lines(lived_answers) + orion_lines,
+        orion_identity_summary=orion_lines,
         juniper_relationship_summary=juniper_lines,
+        chat_stance_inputs={"lived_gists": lived_gist_lines_from_answers(lived_answers)},
         stance_inputs=None,
         association="",
     )

@@ -14,13 +14,13 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Callable, Iterable, Mapping, Optional, Sequence, Union
 
-from orion.schemas.self_monitor import SelfMonitorStateV1, SettledBetV1
+from orion.schemas.self_monitor import FacultyRecordV1, SelfMonitorStateV1, SettledBetV1
 from orion.self_monitor import adapters
 from orion.self_monitor.catalog import UNGRADEABLE
-from orion.self_monitor.record import BILL_WINDOW_DAYS, reduce_bets
+from orion.self_monitor.record import BILL_WINDOW_DAYS, reduce_bets, reduce_faculty
 from orion.grammar.promise_acts import SHADOW_ACT_SIGNALS_SQL
 
-Adapter = Callable[[dict], Optional[SettledBetV1]]
+Adapter = Callable[[dict], Union[SettledBetV1, adapters.Masked, None]]
 
 # A bill settles once a month: read its source back over its own window (record.SLOW_SOURCE_WINDOWS).
 _BILL_SQL = ("SELECT bet_id, usage_point_id, origin, as_of, settled_at, coverage, {col}, bill_period_start "
@@ -68,6 +68,10 @@ SOURCES: tuple[tuple[str, str, Adapter], ...] = (
      "FROM orion_ask WHERE answered_at >= :since AND status = 'answered' "
      "AND source_kind IN ('vision_person_confirm', 'vision_same_individual')",
      adapters.camera_ask),
+    ("prediction_reachable_forecast",
+     "SELECT forecast_id, issued_at, settled_at, served, p, p_state, p_baseline, happened "
+     "FROM prediction_reachable_forecast WHERE settled_at >= :since AND happened IS NOT NULL",
+     adapters.reachable),
     ("prediction_bill_forecast_kwh", _BILL_SQL.format(col="kwh_in_80"), adapters.bill_kwh),
     ("prediction_bill_forecast_usd", _BILL_SQL.format(col="usd_in_80"), adapters.bill_usd),
 )
@@ -86,9 +90,14 @@ def first_line(exc: BaseException) -> str:
     return f"{type(exc).__name__}: {(str(exc).splitlines() or [''])[0][:160]}"
 
 
-def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter) -> tuple[list[SettledBetV1], Optional[str]]:
-    """Adapt one source's rows. Returns the bets and an error line when any row failed."""
+def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter,
+               masked: Optional[dict[tuple[str, str, str], list[int]]] = None) -> tuple[list[SettledBetV1], Optional[str]]:
+    """Adapt one source's rows. Returns the bets and an error line when any row failed. ``masked``, when
+    given, gathers (source, faculty, why) -> [rows masked, settled rows of that faculty, receipt rows among the masked]
+    for the rows the adapter left out on purpose. "Settled rows of that faculty" is its masked rows plus its bets, so a source that feeds many
+    faculties (grammar_acts) still reads "left out 13 of 157", not "of" every act in the window."""
     bets: list[SettledBetV1] = []
+    mine: dict[tuple[str, str], list[int]] = {}
     bad, total, example = 0, 0, ""
     for row in rows:
         total += 1
@@ -98,8 +107,19 @@ def adapt_rows(name: str, rows: Iterable[Mapping], adapt: Adapter) -> tuple[list
             bad += 1
             example = example or first_line(exc)
             continue
-        if bet is not None:
+        if isinstance(bet, adapters.Masked):
+            got = mine.setdefault((bet.faculty, bet.why), [0, 0])
+            got[0] += 1
+            got[1] += int(bet.receipt)
+        elif bet is not None:
             bets.append(bet)
+    if masked is not None:
+        for (faculty, why), (n, receipts) in mine.items():
+            of = sum(m for (f, _), (m, _r) in mine.items() if f == faculty) + sum(1 for b in bets if b.faculty == faculty)
+            got = masked.setdefault((name, faculty, why), [0, 0, 0])
+            got[0] += n
+            got[1] += of
+            got[2] += receipts
     return bets, (f"{name}: adapter failed on {bad}/{total} rows, e.g. {example}" if bad else None)
 
 
@@ -112,6 +132,7 @@ def build_state(results: Mapping[str, SourceResult], *, now: datetime, window_da
     A source missing from ``results`` is named as unread."""
     bets: list[SettledBetV1] = []
     errors: list[str] = list(extra_errors)
+    masked: dict[tuple[str, str, str], list[int]] = {}
     for name, _, adapt in SOURCES:
         result = results.get(name)
         if result is None:
@@ -120,12 +141,48 @@ def build_state(results: Mapping[str, SourceResult], *, now: datetime, window_da
         if isinstance(result, BaseException):
             errors.append(f"{name}: {first_line(result)}")
             continue
-        got, err = adapt_rows(name, result, adapt)
+        got, err = adapt_rows(name, result, adapt, masked)
         bets.extend(got)
         if err:
             errors.append(err)
     faculties = reduce_bets(bets, now=now, window_days=window_days, ungradeable=UNGRADEABLE)
+    faculties = _count_masked(faculties, masked, now=now, window_days=window_days)
     return SelfMonitorStateV1(computed_at=now, window_days=window_days, faculties=faculties, source_errors=errors)
+
+
+def _count_masked(faculties: list[FacultyRecordV1], masked: Mapping[tuple[str, str, str], list[int]], *,  # [n, total, receipts]
+                  now: datetime, window_days: float) -> list[FacultyRecordV1]:
+    """Put each masked count on its faculty's reasons (Orion's review of #4100: left-out rows are counted,
+    never silent). A faculty with every row masked gets an empty record (status unknown) carrying the count:
+    the source was read, so this is not a source error, and the held status drops as for any faculty with
+    no graded bets instead of freezing. "of M" counts that faculty's settled rows (masked plus bets)."""
+    notes: dict[str, list[tuple[str, str]]] = {}
+    left_out: dict[str, int] = {}
+    for (source, faculty, why), (n, total, receipts) in sorted(masked.items()):
+        notes.setdefault(faculty, []).append((source, f"left out {n} of {total} settled rows: {why}"))
+        if receipts:
+            left_out[faculty] = left_out.get(faculty, 0) + receipts
+    out = [r.model_copy(update={"reasons": [*r.reasons, *(note for _, note in notes.pop(r.faculty)),
+                                            *_dark(r.n_graded, left_out.get(r.faculty, 0))]})
+           if r.faculty in notes else r for r in faculties]
+    for faculty, lines in notes.items():
+        empty = reduce_faculty(faculty, [], now=now, window_days=window_days)
+        out.append(empty.model_copy(update={"sources": sorted({s for s, _ in lines}),
+                                            "reasons": [*empty.reasons, *(note for _, note in lines),
+                                                        *_dark(0, left_out.get(faculty, 0))]}))
+    return out
+
+
+def _dark(graded: int, left_out: int) -> list[str]:
+    """A split faculty whose acts moved from bets to receipts (Orion's review of #4137, round 2): when more rows are
+    receipts than graded bets, say so on the reasons. What it reads is a SHIFT, e.g. the step that tells the game
+    page who plays broke, so Juniper's lines are scored as receipts. It does not read a quiet lane: when no lines
+    are said, both counts fall together and nothing is written here; the faculty then reads too few graded bets
+    (Orion's review of #4218, round 3, Q4). Live 2026-12-02 the retro game line grades 142 and has 13 receipts, so
+    nothing is added today. No reader acts on this line yet (#4216)."""
+    if left_out <= graded:
+        return []
+    return [f"more receipts than graded bets: {graded} graded, {left_out} receipts"]
 
 
 def erred_sources(state: SelfMonitorStateV1) -> set[str]:

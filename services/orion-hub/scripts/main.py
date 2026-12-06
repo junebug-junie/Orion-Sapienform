@@ -2,6 +2,7 @@
 
 import functools
 import html
+import inspect
 import json
 import logging
 import os
@@ -27,6 +28,7 @@ from scripts.session_thread_routes import router as session_thread_router
 from scripts.claude_tools_routes import router as claude_tools_router
 from scripts.motion_story_routes import router as motion_story_router
 from scripts.people_routes import router as people_router
+from scripts.memory_page_routes import router as memory_page_router
 from scripts.walkway_rollup_routes import router as walkway_rollup_router
 from scripts.memory_graph_routes import router as memory_graph_router
 from scripts.memory_consolidation_draft_routes import router as memory_consolidation_draft_router
@@ -45,6 +47,7 @@ from scripts.hub_surface_routes import _engine as hub_surface_engine
 from scripts.runtime_activity_routes import RuntimeActivityFeeds, router as runtime_activity_router
 from scripts.gpu_pool_routes import feed as gpu_pool_feed, page_router as gpu_pool_page_router, router as gpu_pool_router
 from scripts.temporal_self_routes import page_router as temporal_self_page_router, router as temporal_self_router
+from scripts.host_reach_census_routes import page_router as host_reach_page_router, router as host_reach_router
 from scripts.body_economy_routes import router as body_economy_router
 from scripts.personality_routes import page_router as personality_page_router, router as personality_router
 from orion.hub.runtime_activity import get_runtime_activity
@@ -257,7 +260,6 @@ def render_hub_index_html(*, memory_pool_ok: bool | None = None) -> str:
         "apiBaseOverride": settings.HUB_API_BASE_OVERRIDE or "",
         "wsBaseOverride": settings.HUB_WS_BASE_OVERRIDE or "",
         "autoDefaultEnabled": bool(settings.HUB_AUTO_DEFAULT_ENABLED),
-        "agentClaudeEnabled": bool(getattr(settings, "HUB_AGENT_CLAUDE_ENABLED", False)),
         "aitownEnabled": bool(getattr(settings, "HUB_AITOWN_ENABLED", False)),
         "worldPulseFixtureRunEnabled": bool(settings.WORLD_PULSE_UI_FIXTURE_RUN_ENABLED),
         "memoryGraphSuggestFetchTimeoutMs": hub_client_fetch_timeout_ms(
@@ -805,8 +807,10 @@ async def startup_event():
                 self_inquiry_min_cooldown_sec=settings.HUB_CURIOSITY_SELF_INQUIRY_MIN_COOLDOWN_SEC,
                 self_lived_weight=settings.HUB_CURIOSITY_SELF_LIVED_WEIGHT,
                 self_pinned_floor_days=settings.HUB_CURIOSITY_SELF_PINNED_FLOOR_DAYS,
+                voice_mirror_enabled=settings.HUB_CURIOSITY_VOICE_MIRROR_ENABLED,
                 self_naming_enabled=settings.HUB_CURIOSITY_SELF_NAMING_ENABLED,
                 self_naming_daily_cap=settings.HUB_CURIOSITY_SELF_NAMING_DAILY_CAP,
+                self_gist_enabled=settings.HUB_CURIOSITY_SELF_GIST_ENABLED,
                 sandbox_repo_root=settings.HUB_CURIOSITY_SANDBOX_REPO_ROOT,
                 # The self-sense eval line: own budget, same loop. See
                 # scripts/curiosity_investigation.py's own comment on
@@ -1235,10 +1239,15 @@ async def startup_event():
                     pr_comments=settings.HUB_SESSION_ROUNDUP_PR_COMMENTS,
                     interval_sec=settings.HUB_SESSION_ROUNDUP_INTERVAL_SEC,
                     tick_sec=settings.HUB_SESSION_ROUNDUP_TICK_SEC,
+                    max_concurrent=settings.HUB_SESSION_ROUNDUP_MAX_CONCURRENT,
                     orion_timeout_sec=settings.HUB_SESSION_ROUNDUP_ORION_TIMEOUT_SEC,
                     run_deadline_sec=settings.HUB_SESSION_ROUNDUP_RUN_DEADLINE_SEC,
                     prompt_max_chars=settings.HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS,
                     tz_name=settings.HUB_SESSION_ROUNDUP_TZ,
+                    # A PR thread's diff is refreshed to the PR's head at round time (issue #4021).
+                    diff_reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
+                    # Only for the prompt's "about N minutes of working time" line.
+                    finalize_reserve_sec=settings.HUB_CURIOSITY_HELD_TURN_FINALIZE_RESERVE_SEC,
                     # A PR whose hook never reached Hub still gets a thread (issue #4062).
                     backfill=PrBackfill(
                         reader=GitHubPrReader(settings.HUB_SESSION_ROUNDUP_GITHUB_REPO),
@@ -1497,9 +1506,16 @@ async def startup_event():
         logger.info("substrate_review_scheduler_disabled reason=env_disabled")
 
     if settings.SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_ENABLED:
+        from scripts.topic_foundry_aitown_ledger import record_aitown_train_decision
+        from scripts.topic_foundry_client import (
+            TopicFoundryClientError as _TopicFoundryClientError,
+            list_active_runs as _tf_list_active_runs,
+        )
         from scripts.topic_foundry_scheduler_policy import (
+            AITOWN_CATCHUP_REASONS as _TF_AITOWN_CATCHUP_REASONS,
             next_wait_seconds as _tf_next_wait_seconds,
             should_retry_startup_tick as _tf_should_retry_startup_tick,
+            should_trigger_aitown_train as _tf_should_trigger_aitown_train,
             STARTUP_TICK_MAX_ATTEMPTS as _TF_STARTUP_TICK_MAX_ATTEMPTS,
         )
 
@@ -1546,6 +1562,13 @@ async def startup_event():
                 getattr(settings, "SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_RUN_AT_STARTUP", True)
             )
             startup_attempt = 0
+            # Set when AI Town train is deferred; shortens the next wait so AI
+            # Town can still train the same UTC day without depending on Hub
+            # recreates (PR #4420). Bounded by AITOWN_CATCHUP_MAX_ATTEMPTS.
+            aitown_catchup_pending = False
+            aitown_catchup_attempt = 0
+            # Ages ledger rows across Hub recreates that skip a write (Orion R1 on PR #4452).
+            aitown_scheduler_boot_ts = datetime.now(timezone.utc).isoformat()
             if not startup_pending:
                 logger.info("substrate_topic_foundry_scheduler_startup_tick_disabled")
             else:
@@ -1565,6 +1588,22 @@ async def startup_event():
                         "substrate_topic_foundry_scheduler_startup_tick_stores_not_ready stores=%s",
                         ",".join(not_ready),
                     )
+
+            def _aitown_ledger_redis():
+                # OrionBusAsync.redis is aioredis. record_aitown_train_decision
+                # returns a finisher when set() is async; the tick awaits it.
+                # A missing bus must not stop the scheduler.
+                try:
+                    if bus is None:
+                        return None
+                    return bus.redis
+                except Exception as exc:
+                    logger.warning(
+                        "substrate_topic_foundry_aitown_train_ledger_redis_unavailable error=%s",
+                        exc,
+                    )
+                    return None
+
             while True:
                 # Timing/retry policy is pure and lives in
                 # scripts/topic_foundry_scheduler_policy.py so it is testable
@@ -1574,8 +1613,15 @@ async def startup_event():
                         startup_pending=startup_pending,
                         interval_sec=topic_foundry_interval_sec,
                         attempt=startup_attempt,
+                        aitown_catchup_pending=aitown_catchup_pending,
+                        aitown_catchup_attempt=aitown_catchup_attempt,
                     )
                 )
+                # Snapshot the catch-up wait that just finished for the ledger,
+                # then consume the flag. Re-set below if we defer AI Town again.
+                ledger_catchup_pending = bool(aitown_catchup_pending)
+                ledger_catchup_attempt = int(aitown_catchup_attempt)
+                aitown_catchup_pending = False
                 is_startup_tick = startup_pending
                 if is_startup_tick:
                     logger.info(
@@ -1677,19 +1723,188 @@ async def startup_event():
                 # (source_table=aitown_chat_history_log) -- interpretability-
                 # only, never feeds Orion's own cognition.
                 if settings.SUBSTRATE_TOPIC_FOUNDRY_AITOWN_SCHEDULER_ENABLED:
-                    try:
-                        aitown_trigger_summary = await asyncio.to_thread(
-                            concept_atlas_routes_runtime.trigger_topic_foundry_aitown_training_run
-                        )
+                    # Live census at decision time (after Orion enrich/ingest),
+                    # not the ~minutes-old Orion trigger snapshot -- see
+                    # should_trigger_aitown_train() and Orion's PR #4420 review.
+                    active_runs: Optional[list] = None
+                    tf_base = str(getattr(settings, "TOPIC_FOUNDRY_BASE_URL", "") or "").strip()
+                    if tf_base:
+                        try:
+                            active_runs = await asyncio.to_thread(_tf_list_active_runs, tf_base)
+                        except _TopicFoundryClientError as exc:
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_active_runs_census_failed error=%s",
+                                exc,
+                            )
+                            active_runs = None
+                    aitown_train_ok, aitown_train_skip_reason = _tf_should_trigger_aitown_train(
+                        orion_train_summary=trigger_summary,
+                        active_runs=active_runs,
+                    )
+                    busy = [
+                        {
+                            "run_id": r.get("run_id"),
+                            "status": r.get("status"),
+                            "stage": r.get("stage"),
+                        }
+                        for r in (active_runs or [])
+                    ]
+                    if not aitown_train_ok:
+                        if aitown_train_skip_reason in _TF_AITOWN_CATCHUP_REASONS:
+                            aitown_catchup_pending = True
+                            aitown_catchup_attempt += 1
+                        else:
+                            aitown_catchup_attempt = 0
                         logger.info(
-                            "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=%s run_id=%s status=%s reason=%s",
-                            aitown_trigger_summary.get("triggered"),
-                            aitown_trigger_summary.get("run_id"),
-                            aitown_trigger_summary.get("status"),
-                            aitown_trigger_summary.get("reason"),
+                            "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=False "
+                            "run_id=None status=None reason=%s orion_run_id=%s orion_status=%s "
+                            "active_runs=%s catchup_pending=%s catchup_attempt=%s",
+                            aitown_train_skip_reason,
+                            (trigger_summary or {}).get("run_id"),
+                            (trigger_summary or {}).get("status"),
+                            busy,
+                            aitown_catchup_pending,
+                            aitown_catchup_attempt,
                         )
-                    except Exception as exc:  # advisory runtime loop; never crash service startup
-                        logger.warning("substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc)
+                        # Durable copy of this skip. Logs die when Hub is recreated.
+                        try:
+                            _ledger_pending = record_aitown_train_decision(
+                                _aitown_ledger_redis(),
+                                triggered=False,
+                                run_id=None,
+                                status=None,
+                                reason=aitown_train_skip_reason,
+                                reason_kind="gate",
+                                orion_run_id=(trigger_summary or {}).get("run_id"),
+                                orion_status=(trigger_summary or {}).get("status"),
+                                active_runs=busy,
+                                catchup_pending=ledger_catchup_pending,
+                                catchup_attempt=ledger_catchup_attempt,
+                                scheduler_boot_ts=aitown_scheduler_boot_ts,
+                            )
+                            if inspect.isawaitable(_ledger_pending):
+                                await _ledger_pending
+                        except Exception as exc:  # ledger must not stop the scheduler
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                exc,
+                            )
+                    else:
+                        # Gate said go. Do not zero catch-up until the trigger
+                        # outcome is known: a mill-busy 409 must count toward
+                        # AITOWN_CATCHUP_MAX_ATTEMPTS the same way a census skip
+                        # does. Zeroing here then assigning 1 pinned every 409
+                        # at attempt 1 and never hit the 86400s fallback.
+                        aitown_trigger_summary = None
+                        aitown_trigger_error = None
+                        try:
+                            aitown_trigger_summary = await asyncio.to_thread(
+                                concept_atlas_routes_runtime.trigger_topic_foundry_aitown_training_run
+                            )
+                        except Exception as exc:  # advisory runtime loop; never crash service startup
+                            aitown_trigger_error = exc
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc
+                            )
+                        if aitown_trigger_error is not None:
+                            # Transport/raise path is not a catch-up reason.
+                            aitown_catchup_attempt = 0
+                            try:
+                                _ledger_pending = record_aitown_train_decision(
+                                    _aitown_ledger_redis(),
+                                    triggered=False,
+                                    run_id=None,
+                                    status=None,
+                                    reason="train_trigger_failed",
+                                    reason_kind="trigger_error",
+                                    orion_run_id=(trigger_summary or {}).get("run_id"),
+                                    orion_status=(trigger_summary or {}).get("status"),
+                                    active_runs=busy,
+                                    catchup_pending=ledger_catchup_pending,
+                                    catchup_attempt=ledger_catchup_attempt,
+                                    scheduler_boot_ts=aitown_scheduler_boot_ts,
+                                    error=str(aitown_trigger_error),
+                                )
+                                if inspect.isawaitable(_ledger_pending):
+                                    await _ledger_pending
+                            except Exception as exc:  # ledger must not stop the scheduler
+                                logger.warning(
+                                    "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                    exc,
+                                )
+                        elif isinstance(aitown_trigger_summary, dict):
+                            logger.info(
+                                "substrate_topic_foundry_aitown_scheduler_trigger_tick triggered=%s run_id=%s status=%s reason=%s",
+                                aitown_trigger_summary.get("triggered"),
+                                aitown_trigger_summary.get("run_id"),
+                                aitown_trigger_summary.get("status"),
+                                aitown_trigger_summary.get("reason"),
+                            )
+                            # Mill mutex 409 (PR #4455): same increment as census gate.
+                            _trig_reason = str(aitown_trigger_summary.get("reason") or "")
+                            if aitown_trigger_summary.get("triggered"):
+                                aitown_catchup_attempt = 0
+                            elif _trig_reason in _TF_AITOWN_CATCHUP_REASONS:
+                                aitown_catchup_pending = True
+                                aitown_catchup_attempt += 1
+                            else:
+                                aitown_catchup_attempt = 0
+                            # vector_host_busy is mill semantics (same as census gate), not a
+                            # transport failure — stamp reason_kind=gate + holding_run_id.
+                            _ledger_reason_kind = (
+                                "gate" if _trig_reason == "vector_host_busy" else "trigger"
+                            )
+                            try:
+                                _ledger_pending = record_aitown_train_decision(
+                                    _aitown_ledger_redis(),
+                                    triggered=aitown_trigger_summary.get("triggered"),
+                                    run_id=aitown_trigger_summary.get("run_id"),
+                                    status=aitown_trigger_summary.get("status"),
+                                    reason=aitown_trigger_summary.get("reason"),
+                                    reason_kind=_ledger_reason_kind,
+                                    orion_run_id=(trigger_summary or {}).get("run_id"),
+                                    orion_status=(trigger_summary or {}).get("status"),
+                                    active_runs=busy,
+                                    catchup_pending=ledger_catchup_pending,
+                                    catchup_attempt=ledger_catchup_attempt,
+                                    scheduler_boot_ts=aitown_scheduler_boot_ts,
+                                    holding_run_id=aitown_trigger_summary.get("holding_run_id"),
+                                    error=aitown_trigger_summary.get("error"),
+                                )
+                                if inspect.isawaitable(_ledger_pending):
+                                    await _ledger_pending
+                            except Exception as exc:  # ledger must not stop the scheduler
+                                logger.warning(
+                                    "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                    exc,
+                                )
+                        else:
+                            logger.warning(
+                                "substrate_topic_foundry_aitown_scheduler_trigger_bad_response type=%s",
+                                type(aitown_trigger_summary).__name__,
+                            )
+                            try:
+                                _ledger_pending = record_aitown_train_decision(
+                                    _aitown_ledger_redis(),
+                                    triggered=False,
+                                    run_id=None,
+                                    status=None,
+                                    reason="train_trigger_bad_response",
+                                    reason_kind="trigger_error",
+                                    orion_run_id=(trigger_summary or {}).get("run_id"),
+                                    orion_status=(trigger_summary or {}).get("status"),
+                                    active_runs=busy,
+                                    catchup_pending=ledger_catchup_pending,
+                                    catchup_attempt=ledger_catchup_attempt,
+                                    scheduler_boot_ts=aitown_scheduler_boot_ts,
+                                )
+                                if inspect.isawaitable(_ledger_pending):
+                                    await _ledger_pending
+                            except Exception as exc:  # ledger must not stop the scheduler
+                                logger.warning(
+                                    "substrate_topic_foundry_aitown_train_ledger_error error=%s",
+                                    exc,
+                                )
 
                     try:
                         aitown_enrich_summary = await asyncio.to_thread(
@@ -2134,10 +2349,12 @@ intention_desk = IntentionDesk(
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
     outreach_provider=lambda: endogenous_outreach,
+    durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
 )
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)
 app.include_router(people_router)
+app.include_router(memory_page_router)
 app.include_router(walkway_rollup_router)
 app.include_router(memory_graph_router)
 app.include_router(memory_consolidation_draft_router)
@@ -2157,6 +2374,8 @@ app.include_router(gpu_pool_router)
 app.include_router(gpu_pool_page_router)
 app.include_router(temporal_self_router)
 app.include_router(temporal_self_page_router)
+app.include_router(host_reach_router)
+app.include_router(host_reach_page_router)
 app.include_router(body_economy_router)
 app.include_router(personality_router)
 app.include_router(personality_page_router)

@@ -27,10 +27,18 @@ _EXACT: dict[str, str] = {
     "vision.same_person": "guesses that two camera faces are the same person",
     "vision.same_person.handoff": "guesses that a person crossed from one camera to the next",
     "act.hub.world_pulse_read.look": "world-pulse reads",
+    # Only lines said while the page was told "Juniper" are graded (adapters.SIGNAL_FACULTY_NAMES, #4098). The grade is
+    # her thumb up or her reply inside 5 minutes (orion/grammar/line_engagement.py), so the name says that: it
+    # measures whether she reacted, which needs her watching, not only how good the line was.
+    "act.hub.retro_commentary.say": "tries to get a thumbs-up or a reply from Juniper to a game line",
     "act.topic_foundry.run.maintain": "topic-foundry maintenance runs",
     "act.aitown.session.play": "AI Town sessions",
     "forecast.energy.bill_kwh": "power-bill kWh forecast ranges",
     "forecast.energy.bill_usd": "power-bill dollar forecast ranges",
+    # The settle is any chat_message with role 'user' outside an orion_* session (orion-prediction reachable.py
+    # JUNIPER_MESSAGE_SQL); nothing in the row says who wrote it. Live 7 days (2026-12-02) every such row was one
+    # session, but the name says only what the record shows until #4130 adds a real author field.
+    "juniper.reachable": "guesses that a non-Orion chat message arrives within the hour",
 }
 # Act verbs -> the plural noun for one try of that act.
 _VERB_NOUNS: dict[str, str] = {

@@ -34,7 +34,14 @@ from datetime import date, datetime, time as dtime, timedelta, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional
 from zoneinfo import ZoneInfo
 
-from orion.integration.coverage import NOW_READS_SQL, RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
+from orion.integration.coverage import (
+    NOW_READS_SQL,
+    RATE_CITES_MADE_SQL,
+    RATE_KINDS_SQL,
+    RATE_USES_SQL,
+    integration_rate_footnote,
+)
+from orion.schemas.temporal_self import split_citing_ref
 from orion.temporal_self.now import OrganRegistry, now_label, use_rate
 
 ZONE = ZoneInfo("America/Denver")
@@ -260,7 +267,8 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
     kinds = {str(r["source_kind"]): _int(r["n"]) for r in rows.get("kinds", [])}
     uses = [(str(r["event_id"]), str(r["source_kind"]), str(r["citing_organ"])) for r in rows.get("uses", [])]
     made = {str(r["citing_organ"]): _int(r["n"]) for r in rows.get("cites_made", [])}
-    reads = {str(r["reader_organ"]): (_int(r["reads"]), _int(r["reads_no_cite"]), _int(r.get("reads_unclosed")))
+    reads = {str(r["reader_organ"]): (_int(r["reads"]), _int(r["reads_no_cite"]), _int(r.get("reads_unclosed")),
+                                      _int(r.get("reads_empty")))
              for r in rows.get("reads", [])}
     rate = use_rate(kinds, uses, window_start=lo, window_end=hi, registry=registry, cites_made=made)
     per_organ = {o.organ: o for o in rate.organs}
@@ -290,9 +298,25 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             acts.setdefault(organ, []).append((f"{actor} {verb}", _int(r["opened"]), _int(r["closed"])))
 
     cited_by_organ: dict[str, list[Mapping[str, Any]]] = {}  # citing organ -> its valid cites today
+    seeded_by_organ: dict[str, list[tuple[Mapping[str, Any], str]]] = {}  # citing organ -> code-written seed cites
+    arced_by_organ: dict[str, list[tuple[Mapping[str, Any], str]]] = {}  # citing organ -> code-written arc cites
     cited_of: dict[str, dict[str, int]] = {}  # cited organ -> citing organ -> cites today
     for r in rows.get("cited", []):
         citing = str(r["citing_organ"])
+        _run_ref, mark, via_ref = split_citing_ref(str(r.get("citing_ref") or ""))
+        if mark == "seed":
+            # Code wrote this cite (reverie #4090: an exact id match to the question's seed), not the organ's model:
+            # listed on its own line, never as the organ's cite and never as a use of the cited organ.
+            seeded_by_organ.setdefault(citing, []).append((r, via_ref or ""))
+            continue
+        if mark == "arc":
+            # Stance arc-spread cite (#4097 / #4241): listed on its own via-arc line, not as a model cite.
+            arced_by_organ.setdefault(citing, []).append((r, via_ref or ""))
+            continue
+        if mark is not None:
+            # Any other CODE_CITE_MARKS kind: never count as the organ's model cite (Orion PR #4456 Q8).
+            arced_by_organ.setdefault(citing, []).append((r, f"{mark}:{via_ref or ''}"))
+            continue
         cited_by_organ.setdefault(citing, []).append(r)
         owner = registry.organ_of.get(str(r["source_kind"]))
         if owner and owner != citing:
@@ -315,9 +339,11 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
         o = per_organ[organ]
         organ_kinds = registry.kinds_of(organ)
         organ_acts = acts.get(organ, [])
-        r_n, r_none, r_open = reads.get(organ, (0, 0, 0))
+        r_n, r_none, r_open, r_empty = (tuple(reads.get(organ, ())) + (0, 0, 0, 0))[:4]
         mine = cited_by_organ.get(organ, [])
-        if not (o.experiences or organ_acts or r_n or mine or o.used_by_other):
+        seeded_here = seeded_by_organ.get(organ, [])
+        arced_here = arced_by_organ.get(organ, [])
+        if not (o.experiences or organ_acts or r_n or mine or o.used_by_other or seeded_here or arced_here):
             quiet.append(organ)
             continue
         head = f"{organ}: {o.experiences} experiences"
@@ -346,6 +372,8 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             # #3498: a read the organ never closed is one its model never saw (a refusal, a timeout), not a choice
             L.append(f"  read the now {r_n} times; {r_none} of those reads cited nothing; {r_open} never closed "
                      f"(no model call used them); {o.cites_made} valid cites")
+            if r_empty:  # #4191: a read that showed nothing is neither "cited nothing" nor "never closed"
+                L.append(f"  {r_empty} of those reads showed nothing (no experience to cite)")
         else:
             L.append(f"  did not read the now (registry: {_q(spec.get('exempt_read') or 'no reason given')})")
         for r in mine[:CITED_SHOWN]:
@@ -353,6 +381,23 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             L.append(f"  cited from {owner}: {_q(_label(r))} {_ref(r)}")
         if len(mine) > CITED_SHOWN:
             L.append(f"  {len(mine) - CITED_SHOWN} more cites today")
+        seeded = seeded_by_organ.get(organ, [])
+        if seeded:
+            # Distinct experiences (#4242): one experience cited twice is still one experience.
+            n_exp = len({str(r.get("event_id")) for r, _ in seeded})
+            L.append(f"  via seed (code-written, not {organ}'s own cite): {len(seeded)} uses of "
+                     f"{n_exp} experience{'s' if n_exp != 1 else ''} today")
+            for r, seed_ref in seeded[:CITED_SHOWN]:
+                owner = registry.organ_of.get(str(r["source_kind"]), "?")
+                L.append(f"    via seed from {owner}: {_q(_label(r))} {_ref(r)} (code matched {seed_ref})")
+        arced = arced_by_organ.get(organ, [])
+        if arced:
+            n_exp = len({str(r.get("event_id")) for r, _ in arced})
+            L.append(f"  via arc (code-written, not {organ}'s own cite): {len(arced)} uses of "
+                     f"{n_exp} experience{'s' if n_exp != 1 else ''} today")
+            for r, arc_ref in arced[:CITED_SHOWN]:
+                owner = registry.organ_of.get(str(r["source_kind"]), "?")
+                L.append(f"    via arc from {owner}: {_q(_label(r))} {_ref(r)} (arc {arc_ref})")
         by = cited_of.get(organ, {})
         if o.used_by_other:
             L.append(f"  closed: {o.used_by_other} of its {o.experiences} experiences cited by another organ"
@@ -368,6 +413,9 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
     L.append(f"experience use rate: {rate.used_by_other} / {rate.experiences} = {rate_txt} (cited by another organ "
              f"within 24 h); closed organs: {len(rate.closed_organs)} of {rate.registered_organs}"
              + (f" ({', '.join(rate.closed_organs)})" if rate.closed_organs else ""))
+    note = integration_rate_footnote(as_of=day)
+    if note:
+        L.append(f"  {note}")
     if rate.unregistered_kinds:
         L.append(f"unregistered kinds (no organ claims them): {_counts(rate.unregistered_kinds.items())}")
     if unclaimed:

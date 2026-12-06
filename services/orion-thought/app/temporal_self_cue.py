@@ -20,12 +20,12 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterable, Optional
+from typing import Any, Iterable, Optional, Sequence
 
 import httpx
 from pydantic import ValidationError
 
-from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1, TemporalSelfStanceCueV1
+from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_HELD_REFS, TemporalNowV1, TemporalSelfStanceCueV1
 from orion.temporal_self.stance_cue import project_stance_cue
 
 from .settings import settings
@@ -118,10 +118,15 @@ class NowRead:
         return self.now is not None
 
 
-async def _get_now(base_url: str, timeout_sec: float, organ: str, run_ref: Optional[str]) -> NowRead:
-    params = {"organ": organ}
+async def _get_now(base_url: str, timeout_sec: float, organ: str, run_ref: Optional[str],
+                   held: Sequence[str] = ()) -> NowRead:
+    params: dict[str, Any] = {"organ": organ}
     if run_ref:
         params["run_ref"] = run_ref[:300]
+    held_refs = [h for h in (str(x or "").strip() for x in held) if h][:NOW_MAX_HELD_REFS]
+    if held_refs:
+        # Repeatable ``held`` (#3783): rows whose own ids equal one rank first and name it in ``held_refs``.
+        params["held"] = held_refs
     try:
         async with httpx.AsyncClient(
             base_url=base_url.rstrip("/"), timeout=httpx.Timeout(timeout_sec), transport=_transport(),
@@ -143,16 +148,21 @@ async def _get_now(base_url: str, timeout_sec: float, organ: str, run_ref: Optio
 
 async def fetch_now_bounded(
     timeout_sec: float, *, organ: str = REVERIE_ORGAN, run_ref: Optional[str] = None, correlation_id: str = "",
+    held: Sequence[str] = (),
 ) -> NowRead:
-    """Orion's now for ``organ``, or a reason it is not available. Never raises, never takes longer
-    than ``timeout_sec``."""
+    """Orion's now for ``organ``, or a reason it is not available. ``held``: refs the reader holds (exact id
+    match on the server). Never raises, never takes longer than ``timeout_sec``."""
     try:
         return await asyncio.wait_for(
-            _get_now(settings.temporal_self_frame_url, timeout_sec, organ, run_ref), timeout_sec)
+            _get_now(settings.temporal_self_frame_url, timeout_sec, organ, run_ref, held), timeout_sec)
     except asyncio.TimeoutError:
         return NowRead(reason="timeout")
+    except ImportError as exc:  # this image cannot import a module the read needs: a build fault, not the server
+        logger.warning("temporal_self_now_import_failed corr=%s module=%s err=%s", correlation_id,
+                       getattr(exc, "name", None) or "?", exc)
+        return NowRead(reason=f"import_error:{getattr(exc, 'name', None) or type(exc).__name__}")
     except Exception as exc:  # noqa: BLE001 -- a reader must never fail its caller
-        logger.debug("temporal_self_now_fetch_failed corr=%s err=%s", correlation_id, type(exc).__name__)
+        logger.info("temporal_self_now_fetch_failed corr=%s err=%s: %s", correlation_id, type(exc).__name__, exc)
         return NowRead(reason=f"error:{type(exc).__name__}")
 
 
@@ -166,11 +176,13 @@ def _age(occurred_at: datetime, as_of: datetime) -> str:
 
 def render_now_block(now: TemporalNowV1, *, as_of: Optional[datetime] = None) -> str:
     """One line per experience, in the server's order (one per organ before any organ's second): the cite token, the
-    code-written label, the organ, how long ago. "" when the now holds nothing. No LLM."""
+    code-written label, the organ, how long ago. A row the server matched to a held ref (``held_refs``, exact id) is
+    marked ``(about: <ref>)`` after its token. "" when the now holds nothing. No LLM."""
     as_of = as_of or datetime.now(timezone.utc)
     lines = []
     for item in now.items:
-        line = f"- [experience:{item.event_id}] {item.label} ({item.organ}, {_age(item.occurred_at, as_of)})"
+        about = f" (about: {', '.join(item.held_refs)})" if item.held_refs else ""
+        line = f"- [experience:{item.event_id}]{about} {item.label} ({item.organ}, {_age(item.occurred_at, as_of)})"
         lines.append(line if len(line) <= NOW_LINE_MAX else line[: NOW_LINE_MAX - 1] + "…")
     return "\n".join(lines)
 
@@ -274,3 +286,86 @@ async def close_painting_now(shown_id: str, cites: list[str], chain_id: str, *, 
     if result is not None:
         logger.info("painting_now_use chain=%s shown_id=%s cited=%d stored=%d not_shown=%d", chain_id, shown_id,
                     len(cites), len(result.get("uses") or []), len(result.get("rejected_not_shown") or []))
+
+
+# --- Chat stance arc cites -> experience_use (integration patch 7d) -----------------------------------------------
+# Spec: docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md. The stance is chat's decision
+# step. When its day cue showed arcs, the shown arc ids and the arc ids gate_day_citations kept (cited_valid) go to
+# POST /temporal-self/arcs/use; durable-runs stores the experiences behind the cited arcs as chat's uses. Posted after
+# the decision, in a background task, bounded by ARC_USE_TIMEOUT_SEC; any failure is logged and never reaches the turn.
+
+ARC_USE_ROUTE = "/temporal-self/arcs/use"
+ARC_USE_TIMEOUT_SEC = 3.0
+_ARC_USE_TASKS: set[asyncio.Task] = set()  # held so a background post is not garbage-collected mid-flight
+
+
+def _bare_arc(ref: Any) -> str:
+    s = str(ref or "").strip()
+    return s[4:] if s.startswith("arc:") else s
+
+
+async def post_arc_use(
+    correlation_id: str, shown_arc_ids: Iterable[str], cited_arc_refs: Iterable[str], turn_workflow: Optional[str],
+    *, timeout_sec: float = ARC_USE_TIMEOUT_SEC,
+) -> Optional[dict[str, Any]]:
+    """POST one stance decision's arc read and arc cites. Returns the server's ``ArcUseResultV1`` as a dict, or None
+    (disabled, nothing shown, no turn workflow, or any failure, logged). Never raises, never takes longer than
+    ``timeout_sec``. ``turn_workflow`` is Hub's label for the turn (StanceReactRequestV1.turn_workflow); the server
+    files the cites under that turn's organ. A turn without one (an older Hub, a relayed external-room turn) posts
+    nothing rather than letting its cites land under a guessed organ."""
+    if not settings.temporal_self_arc_use_enabled:
+        return None
+    shown = [a for a in dict.fromkeys(_bare_arc(x) for x in shown_arc_ids) if a]
+    if not shown or not correlation_id:
+        return None
+    workflow = str(turn_workflow or "").strip()[:120]
+    if not workflow:
+        logger.info("arc_use_skipped corr=%s reason=no_turn_workflow shown_arcs=%d", correlation_id, len(shown))
+        return None
+    cited = [a for a in dict.fromkeys(_bare_arc(x) for x in cited_arc_refs) if a and a in shown]
+    body = {"turn_workflow": workflow, "reader_run_ref": f"thought_decision:{correlation_id}"[:200],
+            "shown_arc_ids": shown, "cited_arc_ids": cited}
+
+    async def _post() -> Optional[dict[str, Any]]:
+        async with httpx.AsyncClient(
+            base_url=settings.temporal_self_frame_url.rstrip("/"), timeout=httpx.Timeout(timeout_sec),
+            transport=_transport(),
+        ) as client:
+            resp = await client.post(ARC_USE_ROUTE, json=body)
+        if resp.status_code != 200:
+            logger.warning("arc_use_failed corr=%s status=%s", correlation_id, resp.status_code)
+            return None
+        out = resp.json()
+        return out if isinstance(out, dict) else None
+
+    try:
+        result = await asyncio.wait_for(_post(), timeout_sec)
+    except Exception as exc:  # noqa: BLE001 -- recording a use must never fail the stance
+        logger.warning("arc_use_failed corr=%s err=%s", correlation_id, type(exc).__name__)
+        return None
+    if result is not None:
+        logger.info("arc_use corr=%s workflow=%s organ=%s stored=%s shown_arcs=%d cited_arcs=%d uses=%d over_cap=%d "
+                    "arcs_without_events=%d", correlation_id, workflow, result.get("citing_organ"),
+                    result.get("stored"), len(shown), len(cited), len(result.get("uses") or []),
+                    len(result.get("rejected_over_cap") or []), len(result.get("arcs_without_events") or []))
+    return result
+
+
+def schedule_arc_use(correlation_id: str, day_cue: Any, day_citations: Any,
+                     turn_workflow: Optional[str] = None) -> Optional[asyncio.Task]:
+    """Start post_arc_use in the background when the cue showed arcs (else None). Never raises."""
+    try:
+        if not settings.temporal_self_arc_use_enabled or day_cue is None or not getattr(day_cue, "text", ""):
+            return None
+        shown = list(getattr(day_cue, "arc_ids", None) or [])
+        if not shown:
+            return None
+        cited = list(getattr(day_citations, "cited_valid", None) or []) if day_citations is not None else []
+        task = asyncio.create_task(post_arc_use(correlation_id, shown, cited, turn_workflow),
+                                   name=f"arc-use-{correlation_id}")
+        _ARC_USE_TASKS.add(task)
+        task.add_done_callback(_ARC_USE_TASKS.discard)
+        return task
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("arc_use_schedule_failed corr=%s err=%s", correlation_id, type(exc).__name__)
+        return None

@@ -35,7 +35,8 @@ def _client() -> TestClient:
     return TestClient(app)
 
 
-def test_region_provenance_covers_all_five_dimensions() -> None:
+def test_region_provenance_covers_all_four_dimensions() -> None:
+    """field_anomaly retired 2026-12-02 with the mood-arc anomaly scorer (#4310)."""
     resp = _client().get("/api/self-brain/region-provenance")
     assert resp.status_code == 200
     body = resp.json()
@@ -44,19 +45,7 @@ def test_region_provenance_covers_all_five_dimensions() -> None:
         "lane",
         "lattice_layer",
         "honesty_metrics",
-        "field_anomaly",
     }
-
-
-def test_field_anomaly_provenance_names_field_digester() -> None:
-    """The one dimension whose true producer differs from the other four --
-    regression guard for that distinction actually reaching the frontend."""
-    resp = _client().get("/api/self-brain/region-provenance")
-    entry = resp.json()["field_anomaly"]
-    assert entry["producer_service"] == "orion-field-digester"
-    assert entry["upstream"] == [
-        "metric://bus_channel/orion-field-digester/orion:field_channel:anomaly_score"
-    ]
 
 
 def test_other_dimensions_name_substrate_runtime() -> None:

@@ -78,12 +78,15 @@ from app.models import (
     GpuPoolStateSQL,
     PhysiologyStateSQL,
     WantLedgerSQL,
+    OrionDockerCallSQL,
+    OrionHostReachCensusSQL,
+    OrionProjectSQL,
+    OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
     TransportBaselineHourlySQL,
     SelfSignalHourSQL,
     SelfSignalOutcomeAssociationSQL,
-    FieldChannelAnomalyScoreSQL,
     ChatStanceBeliefLogSQL,
     SelfConceptHistorySQL,
     DispositionNamingSQL,
@@ -138,11 +141,19 @@ from app.models.gpu_pool_state import state_history_row
 from app.models.physiology_state import physiology_state_row
 from orion.schemas.physiology import PhysiologyStateV1
 from app.models.want_ledger import want_ledger_row
+from app.models.orion_record import (
+    orion_docker_call_row,
+    orion_host_reach_census_row,
+    orion_turn_step_row,
+)
+from app.models.orion_project import orion_project_row, prepare_project_write
+from orion.schemas.docker_door import DockerDoorCallV1, HostReachCensusV1
+from orion.schemas.orion_project import OrionProjectV1
+from orion.schemas.harness_finalize import HarnessRunStepV1
 from orion.schemas.physiology_want import WantDecisionV1
 from orion.schemas.llm_call_usage import LlmCallUsageV1
 from orion.schemas.telemetry.transport_baseline_hourly import TransportBaselineHourlyV1
 from orion.schemas.self_signal_outcome import SelfSignalHourV1, SelfSignalOutcomeAssociationV1
-from orion.schemas.telemetry.field_channel_anomaly_score import FieldChannelAnomalyScoreV1
 from orion.schemas.chat_stance_belief import ChatStanceBeliefLogV1
 from orion.schemas.self_concept_history import SelfConceptHistoryV1
 from orion.schemas.claude_tools import ClaudeToolCallV1
@@ -285,11 +296,13 @@ INSERT_ONLY_MODELS = {
     GpuPoolStateSQL,
     PhysiologyStateSQL,
     WantLedgerSQL,
+    OrionDockerCallSQL,
+    OrionHostReachCensusSQL,
+    OrionTurnStepSQL,
     ClaudeToolCallLogSQL,
     LlmCallUsageSQL,
     TransportBaselineHourlySQL,
     SelfSignalOutcomeAssociationSQL,
-    FieldChannelAnomalyScoreSQL,
     DurableRunStateSQL,
     AttentionSchemaSQL,
     CuriosityPeerBriefSQL,
@@ -580,12 +593,15 @@ MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
     "GpuPoolStateSQL": (GpuPoolStateSQL, GpuPoolStateV1),
     "PhysiologyStateSQL": (PhysiologyStateSQL, PhysiologyStateV1),
     "WantLedgerSQL": (WantLedgerSQL, WantDecisionV1),
+    "OrionDockerCallSQL": (OrionDockerCallSQL, DockerDoorCallV1),
+    "OrionTurnStepSQL": (OrionTurnStepSQL, HarnessRunStepV1),
+    "OrionHostReachCensusSQL": (OrionHostReachCensusSQL, HostReachCensusV1),
+    "OrionProjectSQL": (OrionProjectSQL, OrionProjectV1),
     "ClaudeToolCallLogSQL": (ClaudeToolCallLogSQL, ClaudeToolCallV1),
     "LlmCallUsageSQL": (LlmCallUsageSQL, LlmCallUsageV1),
     "TransportBaselineHourlySQL": (TransportBaselineHourlySQL, TransportBaselineHourlyV1),
     "SelfSignalHourSQL": (SelfSignalHourSQL, SelfSignalHourV1),
     "SelfSignalOutcomeAssociationSQL": (SelfSignalOutcomeAssociationSQL, SelfSignalOutcomeAssociationV1),
-    "FieldChannelAnomalyScoreSQL": (FieldChannelAnomalyScoreSQL, FieldChannelAnomalyScoreV1),
     "ChatStanceBeliefLogSQL": (ChatStanceBeliefLogSQL, ChatStanceBeliefLogV1),
     "SelfConceptHistorySQL": (SelfConceptHistorySQL, SelfConceptHistoryV1),
     "DispositionNamingSQL": (DispositionNamingSQL, DispositionNamingV1),
@@ -2046,6 +2062,11 @@ def _write_row(sql_model_cls, data: dict) -> bool:
                     return False
                 raise
 
+        if sql_model_cls is OrionProjectSQL:
+            # Live open is the bus event, not PsqlStore.insert. Assign the slot here,
+            # under the same advisory lock, before the merge writes the row.
+            filtered_data = prepare_project_write(sess, filtered_data)
+
         try:
             if sql_model_cls is ChatHistoryLogSQL:
                 # Atomic merge, no SELECT first. The previous SELECT-then-merge
@@ -2298,7 +2319,14 @@ async def _write(
         data = (state_history_row(obj) if sql_model_cls is GpuPoolStateSQL else
                 physiology_state_row(obj) if sql_model_cls is PhysiologyStateSQL else
                 want_ledger_row(obj) if sql_model_cls is WantLedgerSQL else
+                orion_docker_call_row(obj) if sql_model_cls is OrionDockerCallSQL else
+                orion_turn_step_row(obj) if sql_model_cls is OrionTurnStepSQL else
+                orion_host_reach_census_row(obj) if sql_model_cls is OrionHostReachCensusSQL else
+                orion_project_row(obj) if sql_model_cls is OrionProjectSQL else
                 obj.model_dump() if hasattr(obj, "model_dump") else obj.dict())
+        # Cockpit markers (step_index < 0) are not durable audit rows.
+        if sql_model_cls is OrionTurnStepSQL and data is None:
+            return False
         if sql_model_cls is DispositionNamingSQL:
             # jsonb columns hold the nested packet (datetimes inside); the engine's serializer is
             # plain json.dumps. Top-level written_at stays a datetime for its timestamptz column.

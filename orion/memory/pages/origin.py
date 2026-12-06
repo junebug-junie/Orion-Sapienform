@@ -29,7 +29,7 @@ from orion.memory import lived_memory
 from orion.memory.pages import fold as _fold
 from orion.memory.pages.fold import (
     CORRECTION_RE, EPISODE_MEMORY_KIND, SELF_CONCEPT_KIND, STANCE_KIND, CurrentPage, FoldSpec,
-    PageCheck, PageSource, _as_date, check_page, handle_map, length_rule, render_text, source_lines,
+    PageCheck, PageSource, _as_date, check_page, handle_map, juniper_words, length_rule, render_text, source_lines,
 )
 
 PAGE_ORIGIN = "page:origin"
@@ -117,7 +117,8 @@ def sources_from_rows(stance_rows: Iterable[Mapping[str, Any]],
             continue
         out.append(PageSource(
             ref=f"{STANCE_KIND}:{row['record_id']}", kind=STANCE_KIND, text=text,
-            label="Juniper's message to me, her own words", when=_as_date(row.get("occurred_at"))))
+            label="Juniper's message to me, her own words", when=_as_date(row.get("occurred_at")),
+            juniper_words=juniper_words(STANCE_KIND, text)))
     episodes = [dict(r) for r in episode_rows if str(r.get("text") or "").strip()]
     happened = [r for r in episodes if r.get("purpose") == "happened"]
     drop = {id(r) for r in happened[:-max_happened]} if max_happened >= 0 and len(happened) > max_happened else set()

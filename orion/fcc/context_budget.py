@@ -73,13 +73,9 @@ def max_context_tokens(n_ctx: int | None = None) -> int:
     """
     if isinstance(n_ctx, int) and not isinstance(n_ctx, bool) and n_ctx > 0:
         return n_ctx
-    for key in (
-        "HARNESS_FCC_MAX_CONTEXT_TOKENS",
-        "HUB_AGENT_CLAUDE_MAX_CONTEXT_TOKENS",
-    ):
-        val = _env_int(key, 0)
-        if val > 0:
-            return val
+    val = _env_int("HARNESS_FCC_MAX_CONTEXT_TOKENS", 0)
+    if val > 0:
+        return val
     return DEFAULT_MAX_CONTEXT_TOKENS
 
 
@@ -92,10 +88,9 @@ def max_context_chars(n_ctx: int | None = None) -> int:
 
 
 def fcc_max_output_tokens() -> int:
-    for key in ("HARNESS_FCC_MAX_OUTPUT_TOKENS", "HUB_AGENT_CLAUDE_MAX_OUTPUT_TOKENS"):
-        val = _env_int(key, 0)
-        if val > 0:
-            return val
+    val = _env_int("HARNESS_FCC_MAX_OUTPUT_TOKENS", 0)
+    if val > 0:
+        return val
     return DEFAULT_FCC_MAX_OUTPUT_TOKENS
 
 
@@ -105,10 +100,9 @@ def autocompact_trigger_chars(n_ctx: int | None = None) -> int | None:
 
 
 def autocompact_pct_override() -> float:
-    for key in ("HARNESS_FCC_AUTOCOMPACT_PCT_OVERRIDE", "HUB_AGENT_CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"):
-        val = _env_float(key, 0.0)
-        if 0 < val <= 100:
-            return val
+    val = _env_float("HARNESS_FCC_AUTOCOMPACT_PCT_OVERRIDE", 0.0)
+    if 0 < val <= 100:
+        return val
     return 100.0
 
 
@@ -131,13 +125,9 @@ def autocompact_trigger_tokens(n_ctx: int | None = None) -> int | None:
 
 
 def context_pressure_threshold_pct() -> float:
-    for key in (
-        "HARNESS_FCC_CONTEXT_PRESSURE_PCT",
-        "HUB_AGENT_CLAUDE_CONTEXT_PRESSURE_PCT",
-    ):
-        val = _env_float(key, 0.0)
-        if 0 < val <= 100:
-            return val
+    val = _env_float("HARNESS_FCC_CONTEXT_PRESSURE_PCT", 0.0)
+    if 0 < val <= 100:
+        return val
     return DEFAULT_PRESSURE_THRESHOLD_PCT
 
 
@@ -167,20 +157,14 @@ def orion_fcc_claude_config_dir() -> str | None:
     default) means "inherit, don't override" -> None. Set to a real path
     means override.
 
-    orion-hub has no equivalent volume, so HUB_AGENT_CLAUDE_CONFIG_DIR
-    always carries a real default in its own .env_example/settings.py --
-    there is no "inherit" case for hub.
-
-    Do NOT point either override at ~/.fcc: both orion-hub and
-    orion-harness-governor bind-mount ${HOME}/.fcc:/root/.fcc:ro (operator
-    secrets, read-only by design), so `claude` couldn't write its own
-    session state there from inside either container -- confirmed live
-    (mkdir/touch both fail with "Read-only file system").
+    Do NOT point the override at ~/.fcc: orion-harness-governor bind-mounts
+    ${HOME}/.fcc:/root/.fcc:ro (operator secrets, read-only by design), so
+    `claude` couldn't write its own session state there from inside the
+    container -- confirmed live (mkdir/touch both fail with "Read-only file
+    system"). (The Hub's HUB_AGENT_CLAUDE_CONFIG_DIR went away with its
+    agent-claude mode, 2026-12-03.)
     """
-    if "HARNESS_FCC_CLAUDE_CONFIG_DIR" in os.environ:
-        raw = os.environ["HARNESS_FCC_CLAUDE_CONFIG_DIR"].strip()
-        return str(Path(raw).expanduser()) if raw else None
-    raw = str(os.environ.get("HUB_AGENT_CLAUDE_CONFIG_DIR") or "").strip()
+    raw = str(os.environ.get("HARNESS_FCC_CLAUDE_CONFIG_DIR") or "").strip()
     return str(Path(raw).expanduser()) if raw else None
 
 
@@ -192,7 +176,6 @@ def extend_fcc_subprocess_env(
     for candidate in (
         workspace,
         os.environ.get("HARNESS_FCC_WORKSPACE"),
-        os.environ.get("HUB_AGENT_CLAUDE_WORKSPACE"),
         "/app",
         os.getcwd(),
     ):

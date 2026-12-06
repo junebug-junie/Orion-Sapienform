@@ -1,4 +1,4 @@
-"""FCC subprocess motor — patterns adapted from services/orion-hub/scripts/fcc_claude_bridge.py."""
+"""FCC subprocess motor (first adapted from the Hub's agent-claude bridge, removed 2026-12-03)."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ import logging
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.request
@@ -45,7 +46,6 @@ from orion.fcc.context_budget import (
 
 from orion.harness.cut_short import FCC_CONTEXT_CEILING_ERROR_CODE, LEGACY_FCC_CONTEXT_CEILING_ERROR_CODE
 from orion.harness.structured_output import is_structured_output
-from orion.harness.docker_door_canary import door_docker_host
 
 logger = logging.getLogger("orion.harness.fcc_motor")
 
@@ -746,7 +746,9 @@ def _maybe_render_mcp_config(
     warm_binding_files: Optional[Tuple[Path, Path]] = None,
 ) -> Optional[Path]:
     """``warm_binding_files`` = (reading, introspect) files a warm slot rewrites per
-    turn; the reading/introspect servers then follow whichever turn is bound."""
+    turn; the reading/introspect servers then follow whichever turn is bound.
+    No GitHub MCP server any more (spec 2026-12-03, A1); read-only gh is ``gh_read_only`` in the
+    subprocess env."""
     from orion.fcc.mcp_config import render_mcp_config
     from orion.introspect.binding import introspect_binding_for_turn, introspect_enabled, outward_tools_attached
 
@@ -805,7 +807,7 @@ def _skills_disabled() -> bool:
 
 
 def _fcc_context_env(env: dict[str, str], *, n_ctx: Optional[int] = None) -> None:
-    """Align llamacpp context ceiling + auto-compact with hub agent-claude.
+    """Align llamacpp context ceiling + auto-compact with the served window.
 
     `n_ctx`, when known, is the window the route's worker is actually serving
     and overrides the container-wide env default -- see
@@ -834,6 +836,10 @@ def _fcc_context_env(env: dict[str, str], *, n_ctx: Optional[int] = None) -> Non
     )
 
 
+# The gh shim's read-only switch (scripts/gh_shim.sh).
+GH_READ_ONLY_ENV = "ORION_GH_READ_ONLY"
+
+
 def _build_subprocess_env(
     *,
     fcc_server_url: str,
@@ -846,7 +852,7 @@ def _build_subprocess_env(
     gpu_lease: dict | None = None,
     chat_reply: bool = False,
     correlation_id: Optional[str] = None,
-    docker_host: Optional[str] = None,
+    gh_read_only: bool = False,
 ) -> Dict[str, str]:
     env = os.environ.copy()
     from orion.harness.fcc_warm_relay import CORRELATION_HEADER
@@ -896,6 +902,13 @@ def _build_subprocess_env(
     # shared checkout. See scripts/hooks/session_start_agent_board.py and
     # session_stop_agent_board.py, which no-op when this is set.
     env["ORION_FCC_SUBPROCESS"] = "1"
+    if gh_read_only:
+        # Session round-up turns: Orion's gh shim (scripts/gh_shim.sh, mounted as the container's gh) refuses
+        # every gh call that is not a known read. Second layer under the Bash hook, which reads only the command
+        # text and so misses a gh call made from a script or through a variable (Orion, #4141 r2 Q4).
+        env[GH_READ_ONLY_ENV] = "1"
+    else:
+        env.pop(GH_READ_ONLY_ENV, None)
     if _skills_disabled():
         # Warm pool (chat replies) cannot take --disable-slash-commands (it breaks /clear), so it
         # drops the CLI's built-in coding skills here instead: 26 -> 11 listed, /clear still
@@ -981,11 +994,16 @@ def _build_subprocess_env(
         env["CLAUDE_CODE_DISABLE_AUTO_MEMORY"] = "1"
     else:
         env.pop("CLAUDE_CODE_DISABLE_AUTO_MEMORY", None)
-    # Docker-door canary (orion/harness/docker_door_canary.py): inside a scheduled window the
-    # caller passes the door URL (probed off the event loop), and this turn's docker CLI talks to
-    # the door instead of the socket. Warm slots get it per turn through their env file instead.
-    if docker_host:
-        env["DOCKER_HOST"] = docker_host
+    # DOCKER_HOST is not set per turn: the governor container's own env points every docker
+    # call at Orion's Docker door, and the container has no socket (spec 2026-12-03, A1).
+    # A2: cold/spawn path stamps X-Orion-Turn via DOCKER_CONFIG (warm path does this in
+    # fcc_warm_pool via CLAUDE_ENV_FILE).
+    if corr:
+        from orion.harness.turn_docker_config import docker_config_env
+
+        env.update(docker_config_env(corr, Path(tempfile.gettempdir()) / "orion-fcc-docker-config"))
+    else:
+        env.pop("DOCKER_CONFIG", None)
     return env
 
 
@@ -1059,7 +1077,9 @@ def reading_tool_window_fraction() -> float:
     return float(_reading_env_number("HARNESS_FCC_READING_TOOL_WINDOW_FRACTION", DEFAULT_READING_TOOL_WINDOW_FRACTION))
 
 
-def repeat_failure_breaker_argv(*, correlation_id: str, reading_only: bool = False) -> List[str]:
+def repeat_failure_breaker_argv(
+    *, correlation_id: str, reading_only: bool = False, gh_read_only: bool = False
+) -> List[str]:
     """``--settings`` installing the repeat-failing-call PreToolUse hook (all tools).
 
     Passed as flag settings so it applies regardless of --setting-sources
@@ -1069,7 +1089,8 @@ def repeat_failure_breaker_argv(*, correlation_id: str, reading_only: bool = Fal
     c31227dc, 2026-10-14). Every turn also gets the mesh-edge hook
     (orion/fcc/mesh_edge_hook.py, issue #3409) on Bash, even when the breaker
     is off: it refuses a GitHub write that quotes a core-page or lived-memory
-    sentence verbatim.
+    sentence verbatim. ``gh_read_only`` (session round-up turns) makes that hook refuse
+    every GitHub write.
     """
     from orion.fcc.mesh_edge_hook import hook_entry as mesh_edge_hook_entry
     from orion.fcc.repeat_failure_breaker import hook_settings_json
@@ -1088,9 +1109,28 @@ def repeat_failure_breaker_argv(*, correlation_id: str, reading_only: bool = Fal
         pre_tool_use.extend(breaker["hooks"]["PreToolUse"])
     # Mesh-edge check (issue #3409): every Bash GitHub write is checked for verbatim core-page /
     # lived-memory sentences. Always on: GitHub is public and Orion's gh is authenticated.
-    pre_tool_use.append(mesh_edge_hook_entry(sys.executable))
+    pre_tool_use.append(mesh_edge_hook_entry(sys.executable, gh_read_only=gh_read_only))
     # One --settings flag only: also blanks Claude Code's "Generated with Claude Code" signature.
     return ["--settings", json.dumps({"hooks": {"PreToolUse": pre_tool_use}, **ATTRIBUTION_BLANK})]
+
+
+_MESH_EDGE_RULE = re.compile(r"Rule: (.+?)(?::|\.\s*$|\. |$)")
+
+
+def _log_mesh_edge_refusals(parsed: Dict[str, Any], *, correlation_id: str) -> None:
+    """Trace: one log line per tool_result the mesh-edge Bash hook refused, with the rule that matched (Orion, PR
+    #4364 r2 Q5: the hook writes its refusal only to stderr, which Claude Code hands back to the model as the
+    tool_result; nothing on the harness side recorded it). Query: docker logs orion-athena-harness-governor |
+    grep fcc_mesh_edge_refused."""
+    from orion.fcc.mesh_edge_hook import BLOCK_MARKER as MESH_EDGE_MARKER
+
+    for err in _extract_tool_result_errors(parsed):
+        if MESH_EDGE_MARKER not in err:
+            continue
+        flat = " ".join(err.split())
+        found = _MESH_EDGE_RULE.search(flat)
+        rule = found.group(1).strip() if found else ("read-only" if "read-only on GitHub" in flat else "mesh-edge")
+        logger.warning("fcc_mesh_edge_refused corr=%s rule=%s detail=%s", correlation_id, rule, flat[:400])
 
 
 def _log_repeat_failure_blocks(parsed: Dict[str, Any], *, correlation_id: str) -> None:
@@ -1155,8 +1195,12 @@ async def run_fcc_turn(
     chat_reply: bool = False,
     resume_key: str | None = None,
     task_anchor: str | None = None,
+    gh_read_only: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Orion capability: the actual FCC-Claude process.
+
+    ``gh_read_only``: the turn's Bash hook refuses every GitHub write (session round-up turns:
+    durable-runs may re-send them, and Hub posts their answer itself).
 
     Spawns `claude -p` against the FCC server and yields step/final/error
     frames from its stream-json output, annotated with context pressure, with
@@ -1258,6 +1302,9 @@ async def run_fcc_turn(
         warm_decision = "spawn:not_chat_reply"
     elif reading_only:
         warm_decision = "spawn:reading_only"
+    elif gh_read_only:
+        # A warm slot's hooks are fixed when it spawns, without the read-only flag.
+        warm_decision = "spawn:gh_read_only"
     elif get_warm_pool() is None:
         warm_decision = "spawn:no_pool_running"
     else:
@@ -1311,7 +1358,7 @@ async def run_fcc_turn(
                             n_ctx=lane_n_ctx, fcc_server_url=fcc_server_url, auth_token=auth_token,
                             fcc_env=None if reading_only else env, turn_budget_sec=float(timeout_sec),
                             turn_deadline_epoch=deadline_epoch, turn_step_stall_sec=stall_timeout_sec,
-                            docker_host=await door_docker_host(correlation_id=correlation_id),
+                            gh_read_only=gh_read_only,
                         )
                     except Exception:  # noqa: BLE001 -- never lose the held final
                         logger.warning("fcc_warm_resume_env_failed corr=%s", correlation_id, exc_info=True)
@@ -1322,6 +1369,7 @@ async def run_fcc_turn(
                         correlation_id=correlation_id, reading_only=reading_only,
                         reading_binding=reading_binding, deadline=deadline, started=started,
                         stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin, model_id=model_id,
+                        gh_read_only=gh_read_only,
                         # The warm process never carried the anchor; the resume adds nothing new.
                         task_anchor=None, workspace=workspace, stream_read_limit=stream_read_limit,
                         drive_kwargs=drive_kwargs, spawn_env=resume_env,
@@ -1379,6 +1427,7 @@ async def run_fcc_turn(
         mcp_config_path=mcp_config_path,
         session_plan=session_plan,
         task_anchor=task_anchor,
+        gh_read_only=gh_read_only,
     )
     if task_anchor:
         logger.info("fcc_task_anchor corr=%s chars=%s", correlation_id, len(task_anchor))
@@ -1396,7 +1445,7 @@ async def run_fcc_turn(
         turn_budget_sec=float(timeout_sec),
         turn_deadline_epoch=deadline_epoch,
         turn_step_stall_sec=stall_timeout_sec,
-        docker_host=await door_docker_host(correlation_id=correlation_id),
+        gh_read_only=gh_read_only,
     )
     io = _SpawnTurnIO(argv, cwd=workspace, env=spawn_env, limit=stream_read_limit, claude_bin=claude_bin)
     held_final: Optional[Dict[str, object]] = None
@@ -1418,7 +1467,7 @@ async def run_fcc_turn(
         correlation_id=correlation_id, reading_only=reading_only, reading_binding=reading_binding,
         deadline=deadline, started=started, stall_timeout_sec=stall_timeout_sec, claude_bin=claude_bin,
         model_id=model_id, task_anchor=task_anchor, workspace=workspace, stream_read_limit=stream_read_limit,
-        drive_kwargs=drive_kwargs, spawn_env=spawn_env,
+        drive_kwargs=drive_kwargs, spawn_env=spawn_env, gh_read_only=gh_read_only,
     ):
         if session_plan is not None and frame.get("type") in ("final", "error"):
             frame = _record_session_end(frame, resume_key=str(resume_key), plan=session_plan)
@@ -1463,6 +1512,7 @@ async def _resume_held_final(
     stream_read_limit: int,
     drive_kwargs: Dict[str, Any],
     spawn_env: Dict[str, str],
+    gh_read_only: bool = False,
 ) -> AsyncIterator[Dict[str, object]]:
     """Resume, once, the CLI session behind a held final; yield the frames that replace it.
 
@@ -1531,7 +1581,7 @@ async def _resume_held_final(
     resume_argv = build_claude_argv(
         claude_bin=claude_bin, model_id=model_id, prompt=note, correlation_id=correlation_id,
         reading_only=reading_only, mcp_config_path=resume_mcp, task_anchor=task_anchor,
-        resume_session_id=session_id,
+        resume_session_id=session_id, gh_read_only=gh_read_only,
     )
     # Own start time, so the resumed final's spawn/first-event timings are its own process's.
     resume_kwargs = {**drive_kwargs, "prompt": note, "context_seed_chars": seed_chars,
@@ -1717,6 +1767,7 @@ def build_claude_argv(
     session_plan: Any = None,
     task_anchor: Optional[str] = None,
     resume_session_id: Optional[str] = None,
+    gh_read_only: bool = False,
 ) -> List[str]:
     """The ``claude`` argv for one FCC turn.
 
@@ -1760,7 +1811,8 @@ def build_claude_argv(
         argv.extend(setting_sources_argv("HARNESS_FCC_SETTING_SOURCES"))
         # Orion's repo sub-agent (#3650): project scope stays off, so pass the agent itself.
         argv.extend(fcc_agents_argv("HARNESS_FCC_REPO_AGENT_ENABLED"))
-    argv.extend(repeat_failure_breaker_argv(correlation_id=correlation_id, reading_only=reading_only))
+    argv.extend(repeat_failure_breaker_argv(
+        correlation_id=correlation_id, reading_only=reading_only, gh_read_only=gh_read_only))
     if mcp_config_path is not None:
         extra_allowed_tools: Optional[List[str]] = None
         if not reading_only and _env_truthy("HARNESS_FCC_CONTEXT_MODE_HOOKS_ENABLED"):
@@ -2050,7 +2102,7 @@ async def _drive_fcc_turn(
 
     # Hold the shared sandbox lock for the whole turn. Hub refreshes the sandbox to
     # origin/main on every browser refresh (hard reset + clean), and its only prior
-    # interlock was fcc_claude_bridge.active_turns() -- a dict local to the *hub*
+    # interlock was the Hub bridge's active_turns() -- a dict local to the *hub*
     # process, blind to this one. Since live chat turns dispatch here via the
     # governor's bus RPC path, that dict is empty during essentially every real turn,
     # so a refresh mid-turn could reset the tree out from under this subprocess.
@@ -2134,6 +2186,7 @@ async def _drive_fcc_turn(
                     await _run_write_stamp(stamper, correlation_id=correlation_id, phase="tool_result")
 
             _log_repeat_failure_blocks(parsed, correlation_id=correlation_id)
+            _log_mesh_edge_refusals(parsed, correlation_id=correlation_id)
             step = build_step_frame(parsed)
             if is_compact_boundary_event(parsed):
                 # The CLI just dropped the old transcript for a summary; what the

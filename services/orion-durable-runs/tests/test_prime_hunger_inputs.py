@@ -75,8 +75,8 @@ def test_hunger_inputs_are_a_registered_contract_and_read_only(routes):
     # An unregistered kind is never passed on; the organ comes from the registry. The cap (10) is filled two-pass:
     # the forecast kind's one row gets a place although 12 act rows are larger, and the acts fill the rest by s.
     assert len(body.surprises) == 10
-    # Deploy bridge for one release: the pre-B0 mind requires these; n = 0 never wakes it.
-    assert all(s.source_p90 == pytest.approx(math.log(10)) and s.source_n == 0 for s in body.surprises)
+    # Patch B removes B0's one-release bridge fields (deploy durable-runs first: a B mind rejects them).
+    assert all("source_p90" not in s and "source_n" not in s for s in r.json()["surprises"])
     assert "mystery:b" not in {s.event_id for s in body.surprises}
     assert [(s.event_id, s.organ) for s in body.surprises if s.source_kind == "prediction_surprise"] == [
         ("prediction_surprise:a", "prediction")]
@@ -107,6 +107,19 @@ def test_every_act_source_reads_surprise_kind_as_null_without_the_column():
             sql = without_surprise_kind(q.sql)
             assert sql.count("NULL::text AS surprise_kind") == q.sql.count("surprise_kind")
             assert "a.surprise_kind" not in sql
+
+
+def test_project_step_reads_workdir_as_null_when_the_column_is_missing():
+    """v3 adds workdir. A step table without that column must not fail the chronicle window."""
+    from app.temporal_self_sources import QUERIES, without_optional_column
+
+    q = next(item for item in QUERIES if item.kind == "project_step")
+    assert q.optional_column == ("orion_project_step", "workdir")
+    assert "s.workdir" in q.sql
+    sql = without_optional_column(q.sql, "workdir")
+    assert "s.workdir" not in sql
+    assert "NULL::text AS workdir" in sql
+    assert "s.closed_at" in sql and "s.project_id" in sql
 
 
 def test_hunger_refuses_an_unknown_organ_and_obeys_the_now_flag(routes, monkeypatch):

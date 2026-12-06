@@ -1,9 +1,10 @@
 """session_roundup.orion_turn: Orion's periodic read (every 15 min) of the messages coding sessions sent, as one durable run.
 
 Hub's round-up loop (services/orion-hub/scripts/session_roundup_loop.py) holds every message a coding
-session sends for the bucket. Once a bucket (15 min), when at least one thread is held, it submits ONE run of this
-workflow: one harness turn whose prompt holds every held thread, and whose reply is Orion's questions
-per thread. Run id ``session-roundup-<utc bucket start, YYYYmmddTHHMM>``: one per bucket, so a Hub restart cannot submit twice.
+session sends for the bucket. Once a bucket (15 min), when at least one thread is held, it submits runs of this
+workflow (at most HUB_SESSION_ROUNDUP_MAX_CONCURRENT in flight): each is one harness turn whose prompt holds as many
+held threads as fit, and whose reply is Orion's questions per thread. No thread is in two rounds at once. Run id ``session-roundup-<utc bucket start, YYYYmmddTHHMM>`` (``-r<k>`` for the bucket's k-th round when
+Hub runs several at once): fixed before submit, so a Hub restart cannot submit twice.
 
 The graph is the single-step harness graph consult.orion_turn uses
 (services/orion-durable-runs/app/harness_smoke_graph.py); Hub reads the step's full text back from
@@ -19,6 +20,7 @@ Design: docs/superpowers/specs/2026-11-15-session-threads-design.md.
 
 from __future__ import annotations
 
+import re
 from datetime import datetime, timezone
 from typing import Literal, Optional
 
@@ -32,10 +34,27 @@ SESSION_ROUNDUP_TAG = "session_roundup"
 SESSION_ROUNDUP_PROMPT_MAX_CHARS = 120000
 
 
-def session_roundup_run_id(bucket_start: datetime) -> str:
-    """Deterministic: one durable run per round-up bucket (15 minutes by default). ``bucket_start`` is the
-    UTC start of the bucket the round belongs to."""
-    return "session-roundup-" + bucket_start.astimezone(timezone.utc).strftime("%Y%m%dT%H%M")
+_RUN_ID_RE = re.compile(r"^session-roundup-(\d{8}T\d{4})(?:-r([2-9]|[1-9]\d+))?$")
+
+
+def session_roundup_run_id(bucket_start: datetime, slot: int = 1) -> str:
+    """Deterministic: one durable run per round-up bucket and slot. ``bucket_start`` is the UTC start of the
+    bucket (15 minutes by default) the round belongs to. Slot 1 is the bucket's first round and keeps the old id
+    (``session-roundup-<bucket>``); Hub runs several rounds at once (HUB_SESSION_ROUNDUP_MAX_CONCURRENT), and
+    slot k > 1 is ``session-roundup-<bucket>-r<k>``. Hub writes the id on the round's threads before it submits,
+    so a restart resubmits the same id and durable-runs keeps the run it has."""
+    if int(slot) < 1:
+        raise ValueError(f"slot must be >= 1, got {slot}")
+    base = "session-roundup-" + bucket_start.astimezone(timezone.utc).strftime("%Y%m%dT%H%M")
+    return base if int(slot) == 1 else f"{base}-r{int(slot)}"
+
+
+def session_roundup_bucket(run_id: str) -> Optional[datetime]:
+    """The UTC bucket start a round-up run id belongs to (any slot), or None when it is not a round-up id."""
+    m = _RUN_ID_RE.match(str(run_id or ""))
+    if not m:
+        return None
+    return datetime.strptime(m.group(1), "%Y%m%dT%H%M").replace(tzinfo=timezone.utc)
 
 
 def session_roundup_session_id(roundup_id: str) -> str:
@@ -56,5 +75,7 @@ class SessionRoundupBriefV1(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
     # What recall searches for: the threads' titles, not the whole prompt.
     retrieval_query: Optional[str] = Field(default=None, max_length=1000)
-    # The step's budget per attempt (the attempt timer and Hub's turn limit derive from it).
-    timeout_sec: float = Field(ge=60.0, le=3600.0)
+    # The step's budget per attempt (the attempt timer and Hub's turn limit derive from it). Up to 2 h: Hub
+    # gives Orion up to an hour of tool-loop time per review, plus warm-up and the finalize reserve (4320 s).
+    # Raising this cap is consumer-first: deploy orion-durable-runs before Hub sends a brief above 3600.
+    timeout_sec: float = Field(ge=60.0, le=7200.0)

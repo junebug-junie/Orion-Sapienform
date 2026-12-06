@@ -159,7 +159,19 @@
     return best;
   }
 
+  // One cite line for the feed (plain text; the caller escapes). A cite code wrote (via "seed"/"arc") is never shown
+  // as the citing organ's own use (#4090 / #4241): it says code linked the experience to that organ's work.
+  function citeText(c) {
+    var nice = function (s) { return String(s).replace(/_/g, ' '); };
+    var label = c.label ? ': ' + String(c.label).slice(0, 90) : '';
+    if (c.via && c.via !== 'model') {
+      return 'code linked a ' + nice(c.from) + ' experience to ' + nice(c.by) + "'s work (via " + c.via + ")" + label;
+    }
+    return nice(c.by) + ' used a ' + nice(c.from) + ' experience' + label;
+  }
+
   var api = {
+    citeText: citeText,
     insertSorted: insertSorted, countRates: countRates, countDeltas: countDeltas, binCounts: binCounts, isLive: isLive,
     POCKET_KEY: POCKET_KEY, POCKET_MAX: POCKET_MAX, POCKET_TTL_SEC: POCKET_TTL_SEC,
     pocketAdd: pocketAdd, pocketPrune: pocketPrune, pocketRemove: pocketRemove, pocketSerialize: pocketSerialize, pocketParse: pocketParse,

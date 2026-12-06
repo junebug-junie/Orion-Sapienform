@@ -8,14 +8,14 @@ from __future__ import annotations
 
 import copy
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Dict, List
+from typing import Any, Callable, Dict, List, Optional
 
 from orion.session_threads import core
 from scripts import session_roundup_loop as srl
 
 STORE_FUNCTIONS = ("intake_precheck", "add_message", "recent_threads", "threads_for_pr", "pr_numbers_with_threads", "get_thread", "thread_turns", "threads_with_status",
                    "roundup_exists", "mark_round", "release_threads", "store_answer", "fail_round", "requeue_unparsed",
-                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered")
+                   "set_pr_comment_url", "set_post_merge_issue_url", "pending_for", "mark_delivered", "add_hub_line")
 
 
 class Clock:
@@ -61,6 +61,9 @@ class FakeStore:
                     meta=copy.deepcopy(meta or {}), created_at=self.clock.now)
         self.turns.append(turn)
         return dict(turn)
+
+    async def add_hub_line(self, pool, *, thread_id, body, meta):
+        return dict(self.threads[thread_id]), self._add_turn(thread_id, "hub", body, meta=meta)
 
     async def intake_precheck(self, pool, *, thread_id, source_ref):
         thread = self.threads.get(thread_id) if thread_id else next(
@@ -126,7 +129,8 @@ class FakeStore:
         return sorted(rows, key=lambda t: (t["updated_at"], t["thread_id"]))
 
     async def roundup_exists(self, pool, roundup_id):
-        return any(t["last_roundup_id"] == roundup_id for t in self.threads.values())
+        return (any(t["last_roundup_id"] == roundup_id for t in self.threads.values())
+                or any(u["roundup_id"] == roundup_id for u in self.turns))
 
     async def mark_round(self, pool, roundup_id, thread_ids, turn_ids):
         for tid in thread_ids:
@@ -158,7 +162,8 @@ class FakeStore:
                           updated_at=self.clock.now)
         return dict(thread), dict(turn), created
 
-    async def fail_round(self, pool, roundup_id, *, reason, text_for, strike=True, refusal_text_for=None):
+    async def fail_round(self, pool, roundup_id, *, reason, text_for, strike=True, refusal_text_for=None,
+                         meta_extra=None):
         out = []
         newest = {}
         for u in self.turns:
@@ -174,11 +179,12 @@ class FakeStore:
                 n = thread["roundup_failures"] + (1 if struck else 0)
                 thread.update(roundup_failures=n, status="failed" if n >= core.MAX_CONSECUTIVE_FAILURES else "held",
                               status_reason=reason[:300], updated_at=self.clock.now)
-                if not struck and core.is_body_refusal(prior or ""):
+                if not struck and core.is_quiet_retry(prior or "") and not meta_extra:
                     continue
                 turn = self._add_turn(thread["thread_id"], "hub", (text_for if struck else (refusal_text_for or text_for))(n),
                                       roundup_id=roundup_id, meta={"roundup_failed": True, "reason": reason[:300],
-                                                                   **({} if struck else {"body_refusal": True})})
+                                                                   **(meta_extra or {}),
+                                                                   **({} if struck or meta_extra else {"body_refusal": True})})
                 out.append((dict(thread), turn))
         return out
 
@@ -269,6 +275,14 @@ class FakeDurable:
         self.runs: Dict[str, Dict[str, Any]] = {}
         self.down = False
         self.refuse_with: int = 0
+        self.cancels: List[str] = []
+        # durable-runs' /health boot (PR #4268 r3 Q2): what the next boot() returns.
+        self.boot_info: Optional[Dict[str, Any]] = None
+
+    async def boot(self):
+        if self.down:
+            raise RuntimeError("durable runs unreachable")
+        return self.boot_info
 
     async def submit(self, request_json):
         from orion.schemas.durable_run import DurableRunRequestV1
@@ -293,8 +307,19 @@ class FakeDurable:
         elif isinstance(reply, dict):
             self.runs[req.run_id] = reply
         else:
-            self.runs[req.run_id] = {"status": "completed", "harness_steps": {"turn": {"text": reply}}}
+            # The step record carries the turn's own id, as durable-runs' harness_step does.
+            self.runs[req.run_id] = {"status": "completed", "harness_steps": {"turn": {
+                "text": reply, "turn_correlation_id": f"turn-{req.run_id}"}}}
         return 202, "{}"
+
+    async def cancel(self, run_id):
+        if self.down:
+            raise RuntimeError("durable runs unreachable")
+        self.cancels.append(run_id)
+        if run_id not in self.runs:
+            return False
+        self.runs[run_id] = {"status": "cancelled", "error": "cancelled"}
+        return True
 
     def finish(self, run_id, text):
         self.runs[run_id] = {"status": "completed", "harness_steps": {"turn": {"text": text}}}

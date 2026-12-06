@@ -38,7 +38,6 @@ def _no_real_fcc_env(tmp_path, monkeypatch):
     genuinely exercise push auth override this with their own fixture file.
     """
     monkeypatch.setenv("HARNESS_FCC_ENV_PATH", str(tmp_path / "no-such-fcc.env"))
-    monkeypatch.delenv("HUB_FCC_ENV_PATH", raising=False)
 
 
 @pytest.fixture
@@ -366,15 +365,17 @@ def test_sync_resets_a_pushed_branch_back_to_main(origin_and_clone):
     assert _git(clone, "branch", "--show-current").stdout.strip() == "main"
 
 
-def test_sync_configures_push_auth_from_github_pat(origin_and_clone, tmp_path, monkeypatch):
-    """Regression: GITHUB_PAT only ever reached the GitHub MCP server's own
+def test_sync_configures_push_auth_from_orion_github_token(origin_and_clone, tmp_path, monkeypatch):
+    """Regression: the operator PAT only ever reached the GitHub MCP server's own
     subprocess env, never the outer claude shell or git's credential store --
     `git push`/`gh` had no credentials at all. sync_fcc_sandbox must rewrite the
-    SSH-style remote to a token-authenticated HTTPS one, repo-local only."""
+    SSH-style remote to a token-authenticated HTTPS one, repo-local only.
+    The token comes from ORION_GITHUB_TOKEN. A GITHUB_PAT in ~/.fcc/.env is ignored."""
     _, clone = origin_and_clone
     fcc_env_path = tmp_path / "fcc.env"
-    fcc_env_path.write_text("GITHUB_PAT=ghp_test_token_123\nOTHER_KEY=ignored\n")
+    fcc_env_path.write_text("GITHUB_PAT=ghp_operator_must_not_be_used\nOTHER_KEY=ignored\n")
     monkeypatch.setenv("HARNESS_FCC_ENV_PATH", str(fcc_env_path))
+    monkeypatch.setenv("ORION_GITHUB_TOKEN", "ghp_test_token_123")
 
     sync_fcc_sandbox(str(clone))
 
@@ -396,11 +397,14 @@ def test_sync_configures_push_auth_from_github_pat(origin_and_clone, tmp_path, m
         check=False,
     )
     assert "x-access-token:ghp_test_token_123" not in global_check.stdout
+    everything = _git(clone, "config", "--local", "--list").stdout
+    assert "ghp_operator_must_not_be_used" not in everything
 
 
 def test_sync_skips_push_auth_when_no_token(origin_and_clone, tmp_path, monkeypatch):
     _, clone = origin_and_clone
     monkeypatch.setenv("HARNESS_FCC_ENV_PATH", str(tmp_path / "does_not_exist.env"))
+    monkeypatch.delenv("ORION_GITHUB_TOKEN", raising=False)
 
     result = sync_fcc_sandbox(str(clone))
     assert result == "synced"
@@ -447,7 +451,6 @@ def test_cli_waits_for_a_turn_then_reports_the_skip_nonzero(origin_and_clone, ca
 def test_cli_without_workspace_is_a_nonzero_skip(monkeypatch, capsys):
     from orion.fcc.sandbox_sync import main
 
-    monkeypatch.delenv("HUB_AGENT_CLAUDE_WORKSPACE", raising=False)
     monkeypatch.delenv("HARNESS_FCC_WORKSPACE", raising=False)
     assert main([]) == 1
     assert capsys.readouterr().out.strip().startswith("result=skipped_no_workspace")
@@ -463,8 +466,9 @@ def test_sync_replaces_previous_identitys_token_everywhere(origin_and_clone, tmp
     _git(clone, "config", "--local", "--add", f"url.https://x-access-token:{old}@github.com/.insteadOf", "git@github.com:")
     _git(clone, "config", "--local", "remote.origin.url", "https://junebug-junie:" + old + "@github.com/o/r.git")
     fcc_env_path = tmp_path / "fcc.env"
-    fcc_env_path.write_text("GITHUB_PAT=ghp_orion_own\n")
+    fcc_env_path.write_text("GITHUB_PAT=ghp_operator_must_not_be_used\n")
     monkeypatch.setenv("HARNESS_FCC_ENV_PATH", str(fcc_env_path))
+    monkeypatch.setenv("ORION_GITHUB_TOKEN", "ghp_orion_own")
 
     from orion.fcc.sandbox_sync import _configure_push_auth
 
@@ -488,8 +492,9 @@ def test_sync_with_no_token_still_scrubs_the_old_one(origin_and_clone, tmp_path,
     _git(clone, "config", "--local", "remote.origin.pushurl", "https://junebug-junie:" + old + "@github.com/o/r.git")
     _git(clone, "config", "--local", "--add", f"url.https://x-access-token:{old}@github.com/.insteadOf", "git@github.com:")
     fcc_env_path = tmp_path / "fcc.env"
-    fcc_env_path.write_text("OTHER=1\n")
+    fcc_env_path.write_text("GITHUB_PAT=ghp_operator_must_not_be_used\n")
     monkeypatch.setenv("HARNESS_FCC_ENV_PATH", str(fcc_env_path))
+    monkeypatch.delenv("ORION_GITHUB_TOKEN", raising=False)
 
     from orion.fcc.sandbox_sync import _configure_push_auth
 
@@ -497,4 +502,24 @@ def test_sync_with_no_token_still_scrubs_the_old_one(origin_and_clone, tmp_path,
 
     everything = _git(clone, "config", "--local", "--list").stdout
     assert old not in everything
+    assert "ghp_operator_must_not_be_used" not in everything
     assert "x-access-token" not in everything
+
+
+def test_sync_git_does_not_run_a_planted_fsmonitor(tmp_path):
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q")
+    marker = tmp_path / "fsmonitor-ran"
+    hook = tmp_path / "hook.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\nexit 1\n")
+    hook.chmod(0o755)
+    _git(repo, "config", "core.fsmonitor", str(hook))
+    subprocess.run(["git", "-C", str(repo), "status", "--porcelain"], capture_output=True)
+    assert marker.exists(), "the planted fsmonitor must fire for plain git, or this test proves nothing"
+    marker.unlink()
+
+    from orion.fcc.sandbox_sync import _run_git
+
+    _run_git(repo, "status", "--porcelain")
+    assert not marker.exists()

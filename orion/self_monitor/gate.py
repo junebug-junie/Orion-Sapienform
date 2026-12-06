@@ -41,7 +41,13 @@ The dispatch-runtime seam passes no ``job_key``: a sent dispatch leaves the pend
 dispatch" to admit there.
 
 Faculty names come from ``adapters.act_faculty(actor, verb, object_ref)``, the same function the
-organ grades with, so the gate and the organ always agree on what a faculty is called.
+organ grades with, so the gate and the organ agree on what a faculty is called. A doer split by signal
+(``adapters.SIGNAL_FACULTY_NAMES``, #4098) is graded per signal, so the ledger read selects each act's
+``signal_id`` and maps every row with it: the attempts the gate counts for a faculty are the acts the grade read
+for that faculty, never the other family's (Orion's review of #4137). A caller that knows the signal of the act it
+is about to open passes it to ``decide(signal_id=...)``, or hands the act itself to ``decide_act``. A split doer
+asked with no signal is admitted as unknown (logged ``self_monitor_gate_split_doer_without_signal``): the gate
+cannot tell which record the act belongs to, and a guest line must never be refused on the Juniper record.
 """
 
 from __future__ import annotations
@@ -52,7 +58,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from orion.self_monitor.adapters import act_faculty
+from orion.self_monitor.adapters import act_faculty, is_split_doer
 from orion.self_monitor.view import (
     DEFAULT_MAX_AGE_SEC,
     SELF_MONITOR_REDIS_KEY,
@@ -64,6 +70,7 @@ from orion.self_monitor.view import (
 logger = logging.getLogger("orion.self_monitor.gate")
 
 FAILING_STATUSES = frozenset({"broken", "unreliable"})
+SPLIT_WITHOUT_SIGNAL_REASON = "split_doer_without_signal"
 DEFAULT_PROBE_INTERVAL_SEC = 6 * 3600.0
 SAME_JOB_RETRY_REASON = "same_job_retry"
 # A job with this many attempts inside the window gets no more same-job admits: a stable key (or a
@@ -74,7 +81,7 @@ MAX_SAME_JOB_ATTEMPTS = 24
 # The act ledger read every caller runs to find the last real attempt (both drivers name params the
 # same way through the caller's own placeholder style; see last_attempt_sql).
 _LAST_ATTEMPT_SQL = (
-    "SELECT object_ref, test_before, opened_at FROM grammar_acts "
+    "SELECT object_ref, test_before, opened_at, signal_id FROM grammar_acts "
     "WHERE actor = {actor} AND verb = {verb} AND opened_at IS NOT NULL "
     "AND opened_at > now() - make_interval(secs => {secs}) "
     "ORDER BY opened_at DESC LIMIT 500"
@@ -84,7 +91,7 @@ _LAST_ATTEMPT_SQL = (
 def last_attempt_sql(style: str = "sqlalchemy") -> str:
     """The ledger read, in the caller's placeholder style: ``sqlalchemy`` (:name), ``pyformat``
     (psycopg2's %(name)s) or ``asyncpg`` ($1 actor, $2 verb, $3 secs as float). Columns: object_ref,
-    test_before, opened_at."""
+    test_before, opened_at, signal_id."""
     if style == "asyncpg":
         return _LAST_ATTEMPT_SQL.format(actor="$1", verb="$2", secs="$3::float8")
     if style == "pyformat":
@@ -99,16 +106,21 @@ def utc(dt: datetime) -> datetime:
 _utc = utc
 
 
+def _row_faculty(row: Mapping[str, Any], actor: str, verb: str) -> str:
+    """The faculty one ledger row belongs to, as the organ grades it (its own signal included)."""
+    return act_faculty(actor, verb, str(row.get("object_ref") or ""), row.get("signal_id"))
+
+
 def latest_attempt_at(rows: Iterable[Mapping[str, Any]], *, actor: str, verb: str, faculty: str) -> Optional[datetime]:
     """The newest ``opened_at`` among ledger rows whose faculty is ``faculty``. ``object_ref`` is
-    re-mapped with ``act_faculty`` so ``journal_trigger:walkway_grade`` never counts as an attempt
-    of ``journal_trigger:town_episode``."""
+    re-mapped with ``act_faculty`` (with the row's own ``signal_id``) so ``journal_trigger:walkway_grade`` never
+    counts as an attempt of ``journal_trigger:town_episode``, nor a guest's game line as one to Juniper."""
     best: Optional[datetime] = None
     for row in rows:
         opened = row.get("opened_at")
         if opened is None:
             continue
-        if act_faculty(actor, verb, str(row.get("object_ref") or "")) != faculty:
+        if _row_faculty(row, actor, verb) != faculty:
             continue
         opened = _utc(opened)
         if best is None or opened > best:
@@ -127,7 +139,7 @@ def job_attempts(rows: Iterable[Mapping[str, Any]], *, actor: str, verb: str, fa
     for row in rows:
         if row.get("opened_at") is None:
             continue
-        if act_faculty(actor, verb, str(row.get("object_ref") or "")) != faculty:
+        if _row_faculty(row, actor, verb) != faculty:
             continue
         if job_key_of(row) == job_key:
             n += 1
@@ -279,13 +291,24 @@ class ActGate:
         return self._view
 
     def decide(self, actor: str, verb: str, object_ref: str, *, now: datetime,
-               job_key: Optional[str] = None) -> GateDecision:
-        faculty = act_faculty(actor, verb, object_ref)
+               job_key: Optional[str] = None, signal_id: Optional[str] = None) -> GateDecision:
+        # A receipt signal (adapters.RECEIPT_SPLITS) names a faculty the organ never grades, so it reads unknown and is
+        # admitted: the gate can only refuse a faculty with a failing record.
+        faculty = act_faculty(actor, verb, object_ref, signal_id)
         if self._job_key_of is None:
             job_key = None
         if not self.enabled:
             return act_gate(SelfMonitorView(known=False, reason="disabled"), faculty, last_attempt_at=None,
                             now=now, enabled=False)
+        if not signal_id and is_split_doer(actor, verb):
+            # A doer graded per signal, asked without one: the gate cannot tell which record this act belongs to
+            # (a guest line would be judged on the Juniper record). Unknown admits. This is fail-open: ActV1.expect
+            # is optional (required only above metabolic level, orion/schemas/grammar.py), so a metabolic or
+            # hand-built act with no expect lands here even when the Juniper record reads unreliable (Orion's
+            # review of #4218, round 2). The only producer today, act_emit._line_act, always sets a signal.
+            logger.info("self_monitor_gate_split_doer_without_signal actor=%s verb=%s", actor, verb)
+            return act_gate(SelfMonitorView(known=False, reason=SPLIT_WITHOUT_SIGNAL_REASON), faculty,
+                            last_attempt_at=None, now=now, probe_interval_sec=self.probe_interval_sec)
         view = self._view if self._view is not None else self.begin(now)
         if not view.known or view.status(faculty) not in FAILING_STATUSES:
             # The common case: no ledger read at all.
@@ -325,6 +348,17 @@ class ActGate:
             logger.info("self_monitor_refused reason=%s faculty=%s status=%s last_attempt=%s",
                         decision.reason, faculty, decision.status, decision.last_attempt_at)
         return decision
+
+    def decide_act(self, act: Any, *, now: datetime, job_key: Optional[str] = None) -> GateDecision:
+        """``decide`` for the act the caller is about to open (an ``ActV1``): actor, verb, object and signal all
+        come from the act itself, so a split doer is gated on the record its act will be graded on.
+
+        Callers must pass a built, non-metabolic act (``orion.grammar.acts.build_act``), which always carries
+        ``expect.signal_id``. An act with no ``expect`` (legal at metabolic level, or built by hand) on a split doer
+        is admitted as unknown, whatever the Juniper record says: the fail-open of ``decide`` with no signal."""
+        expect = getattr(act, "expect", None)
+        return self.decide(str(act.actor), str(act.verb), str(getattr(act, "object_ref", None) or ""), now=now,
+                           job_key=job_key, signal_id=getattr(expect, "signal_id", None) or None)
 
     def claim_probe(self, faculty: str, *, now: datetime, job_key: Optional[str] = None) -> bool:
         """Spend the window's probe at the moment the attempt really starts. False: another caller

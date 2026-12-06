@@ -84,6 +84,19 @@ def bet_terms(q: float, happened: bool, clip: float) -> BetTerms:
                     calm_var=q * (1.0 - q) * lg * lg)
 
 
+# The floor on a stated outcome chance q(y) for an act close (Patch B): one miss costs at most -ln 0.01 = 4.6 nats.
+OUTCOME_Q_FLOOR = 0.01
+
+
+def outcome_surprisal(p: float, happened: bool, floor: float = OUTCOME_Q_FLOOR) -> float:
+    """-ln q(y) of one stated yes/no chance: q(y) = p if the thing happened, 1 - p if not. p is clamped to
+    [0, 1], then q(y) is floored at ``floor`` (only below: a sure hit costs exactly 0). Act closes use this
+    (orion/grammar/act_ledger.py, ACT_SURPRISE = "surprisal")."""
+    p = min(1.0, max(0.0, float(p)))
+    q = p if happened else 1.0 - p
+    return -math.log(max(q, float(floor)))
+
+
 # --- conformal p ---------------------------------------------------------------------------------------
 
 

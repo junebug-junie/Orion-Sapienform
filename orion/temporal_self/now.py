@@ -32,12 +32,16 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_arg
 from orion.curiosity.value import ARM_SELF_INQUIRY
 from orion.physiology.event_wants import MIN_SOURCE_HISTORY, SOURCE_HISTORY, source_salience
 from orion.schemas.temporal_self import (
+    ARC_CITE_MARK,
+    ARC_USE_MAX_EVENTS,
     NOW_HELD_REFS_CAP,
     NOW_LABEL_MAX,
     NOW_MAX_CITES,
+    NOW_MAX_HELD_REFS,
     NOW_MAX_ITEMS,
     NOW_MAX_PER_ORGAN,
     NOW_RELATED_REFS_CAP,
+    ArcUseResultV1,
     ExperienceUseRateV1,
     ExperienceUseResultV1,
     ExperienceUseRowV1,
@@ -58,7 +62,11 @@ __all__ = [
     "NOW_MAX_PINNED",
     "MIN_SOURCE_HISTORY",
     "SOURCE_HISTORY",
+    "ArcEvents",
     "OrganRegistry",
+    "arc_events",
+    "arc_shown_id",
+    "stance_reader_organ",
     "build_now",
     "held_lookup",
     "held_ref_keys",
@@ -66,6 +74,7 @@ __all__ = [
     "magnitude",
     "now_label",
     "parse_organs",
+    "record_arc_use",
     "record_use",
     "salience_of",
     "stored_payload_surprise",
@@ -84,6 +93,8 @@ class OrganRegistry:
     organ_of: Mapping[str, str]
     magnitude_rule: Mapping[str, str]  # source kind -> MAGNITUDE_RULES key
     raw: Mapping[str, Any] = field(default_factory=dict)
+    # Hub turn workflow label key -> organ (each organ's stance_workflows; integration patch 7d, stance_reader_organ)
+    stance_workflow_organ: Mapping[str, str] = field(default_factory=dict)
 
     def kinds_of(self, organ: str) -> list[str]:
         return sorted(k for k, o in self.organ_of.items() if o == organ)
@@ -98,6 +109,7 @@ def parse_organs(doc: Mapping[str, Any]) -> OrganRegistry:
     known_kinds = set(get_args(TemporalSourceKind))
     organ_of: dict[str, str] = {}
     rule_of: dict[str, str] = {}
+    stance_of: dict[str, str] = {}
     for name, spec in organs.items():
         spec = spec or {}
         kinds = spec.get("temporal_sources") or []
@@ -115,8 +127,15 @@ def parse_organs(doc: Mapping[str, Any]) -> OrganRegistry:
             if rule not in MAGNITUDE_RULES:
                 raise ValueError(f"organs.yaml: {name}.salience_magnitude.{k} = {rule!r} is not a rule in now.MAGNITUDE_RULES")
             rule_of[k] = str(rule)
+        keys = spec.get("stance_workflows") or []
+        if not isinstance(keys, list) or not all(isinstance(k, str) and k.strip() for k in keys):
+            raise ValueError(f"organs.yaml: {name}.stance_workflows must be a list of workflow labels")
+        for k in keys:
+            if k in stance_of:
+                raise ValueError(f"organs.yaml: stance workflow {k!r} is claimed by both {stance_of[k]} and {name}")
+            stance_of[k] = str(name)
     return OrganRegistry(organs=tuple(str(o) for o in organs), organ_of=organ_of, magnitude_rule=rule_of,
-                         raw=dict(organs))
+                         raw=dict(organs), stance_workflow_organ=stance_of)
 
 
 # --------------------------------------------------------------------------- magnitude and salience
@@ -220,7 +239,9 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
                               f"{p.get('replay_count')} replayed items"),
     "dream_hypothesis": lambda p: "dream hypothesis",
     "gpu_wait": lambda p: f"{p.get('holder') or 'a background lease'} waited {_num(p.get('waited_ms')) or 0:.0f} ms for a GPU",
-    "action_outcome": lambda p: f"act outcome {p.get('target_id')} ({p.get('dispatch_kind')})",
+    "action_outcome": lambda p: (f"act outcome {p.get('target_id')} ({p.get('dispatch_kind')})"
+                                 + (f", act_id {p['act_id']}" if p.get("act_id") else "")
+                                 + _act_surprise_unit(p)),
     "vision_percept": lambda p: "saw " + ", ".join(str(x) for x in (p.get("entities") or [])[:6]),
     "metacog_observation": lambda p: f"metacog trigger {p.get('trigger_kind')}",
     "presence_transition": lambda p: f"room presence {p.get('from_state')} -> {p.get('to_state')}",
@@ -237,7 +258,31 @@ _TEMPLATES: dict[str, Callable[[Mapping[str, Any]], str]] = {
     "personality_choice": lambda p: ("Prime declined every option" if p.get("declined_all")
                                      else f"Prime chose one of {p['alternatives']} options"
                                      if isinstance(p.get("alternatives"), int) else "Prime made a choice"),
+    # Swing B slice 2: used only when a stored project step carries no label of its own.
+    "project_step": lambda p: f"project {p['project_id']} step" if p.get("project_id") else "a project step",
 }
+
+
+def _act_surprise_unit(p: Mapping[str, Any]) -> str:
+    """What an act outcome's surprise number is (Orion's review of #4103, questions 5 and 7), so a reader of the now
+    never sees KL rows and surprisal rows side by side unlabeled. 'surprisal': -ln of the chance the act ledger stamped
+    at open, not a chance Orion chose. Its basis: Juniper's usual reply rate for that hour when the row carries
+    ``base_rate`` (outreach, orion/grammar/reply_base_rate.py), else the pooled estimate for that kind of act
+    (``posterior_n``: its count after this close; 1 or less is a cold start). Anything else with a number (absent kind =
+    a row written before the switch, or the cooling act) is the KL of a belief update. No number: no clause. Kept
+    short: the label is cut at NOW_LABEL_MAX and the verdict is appended after it."""
+    if p.get("surprise_nats") is None:
+        return ""
+    if p.get("surprise_kind") != "surprisal":
+        return "; surprise = KL of a belief update"
+    n = p.get("posterior_n")
+    if p.get("base_rate") is not None:
+        basis = " (her usual reply rate this hour)"
+    elif isinstance(n, int) and not isinstance(n, bool):
+        basis = " (cold start)" if n <= 1 else f" (pooled, n={n})"
+    else:
+        basis = ""
+    return f"; surprise = -ln chance{basis}"
 
 
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:
@@ -265,7 +310,6 @@ def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], pa
 # ``arc:<arc_id>`` and ``prime_concern:<concern_id>``). A row is about a held ref when one of its own ids equals one
 # of the ref's keys. Exact id equality only: no text, no word list.
 NOW_MAX_HELD = 3  # held-concern rows that rank first (more of them compete as ordinary rows)
-NOW_MAX_HELD_REFS = 12  # refs a reader may pass (Prime: 3 slots x event_ref, arc, concern id; with room)
 HELD_TAIL_MIN = 12  # a ref's last ":" segment is a key only when at least this long (no "2026-11-23"-size ids)
 ARC_REF_PREFIX = "arc:"
 
@@ -520,11 +564,21 @@ def record_use(
 
     The cap is per shown row, not per call: ``already_used`` (event ids already stored for this shown
     row) count against it, and re-sending one of them stores nothing new."""
+    kept, not_shown, over_cap = _check_cites(shown_event_ids, cites, max_cites, already_used)
+    uses = [ExperienceUseRowV1(use_id=use_id(shown_id, eid), event_id=eid, citing_organ=reader_organ,
+                               citing_ref=citing_ref, shown_id=shown_id, cited_at=cited_at) for eid in kept]
+    return ExperienceUseResultV1(shown_id=shown_id, citing_organ=reader_organ, uses=uses,
+                                 rejected_not_shown=not_shown, rejected_over_cap=over_cap)
+
+
+def _check_cites(shown_event_ids: Iterable[str], cites: Iterable[Any], max_cites: int,
+                 already_used: Iterable[str]) -> tuple[list[str], list[str], list[str]]:
+    """record_use's rule, shared with record_arc_use: (kept ids in order, not shown, over the cap)."""
     shown = set(shown_event_ids)
     stored = set(already_used)
     max_cites = max(0, max_cites - len(stored))
     seen: set[str] = set(stored)
-    uses: list[ExperienceUseRowV1] = []
+    kept: list[str] = []
     not_shown: list[str] = []
     over_cap: list[str] = []
     for raw in cites:
@@ -534,13 +588,127 @@ def record_use(
         seen.add(eid)
         if eid not in shown:
             not_shown.append(eid)
-        elif len(uses) >= max_cites:
+        elif len(kept) >= max_cites:
             over_cap.append(eid)
         else:
-            uses.append(ExperienceUseRowV1(use_id=use_id(shown_id, eid), event_id=eid, citing_organ=reader_organ,
-                                           citing_ref=citing_ref, shown_id=shown_id, cited_at=cited_at))
-    return ExperienceUseResultV1(shown_id=shown_id, citing_organ=reader_organ, uses=uses,
-                                 rejected_not_shown=not_shown, rejected_over_cap=over_cap)
+            kept.append(eid)
+    return kept, not_shown, over_cap
+
+
+# --------------------------------------------------------------------------- arc cites (integration patch 7d)
+# Spec: docs/superpowers/specs/2026-11-25-chat-stance-cites-into-experience-use-design.md. An arc of Orion's day is
+# not an experience; the experiences behind it are the temporal_self_event rows whose
+# ``source_table || ':' || source_ref`` equals one of the arc's ``evidence_refs`` exactly. Other refs (a binding arc's
+# physiology keepalive refs, an attention arc's broadcast log refs) name no experience and are ignored.
+
+
+@dataclass(frozen=True)
+class ArcEvents:
+    """``order``: (event_id, arc_id), round robin across arcs in the order given, newest first inside each arc; an
+    event behind two arcs is listed once, under the first arc that reaches it. ``event_ids``: the same ids in that
+    order. ``without_events``: arcs with no matching event (or unknown arcs), in the order given."""
+
+    order: list[tuple[str, str]]
+    without_events: list[str]
+
+    @property
+    def event_ids(self) -> list[str]:
+        return [e for e, _ in self.order]
+
+
+def arc_events(arcs: Sequence[tuple[str, Sequence[str]]],
+               events: Mapping[str, tuple[str, datetime]]) -> ArcEvents:
+    """``arcs``: (arc_id, evidence_refs) in cite order. ``events``: ``"<source_table>:<source_ref>"`` -> (event_id,
+    occurred_at) for every event row that matched. Pure: exact match only, no cap (the caller's record step caps)."""
+    per_arc: list[tuple[str, list[str]]] = []
+    without: list[str] = []
+    seen_arcs: set[str] = set()
+    for arc_id, refs in arcs:
+        if arc_id in seen_arcs:
+            continue
+        seen_arcs.add(arc_id)
+        hits: dict[str, datetime] = {}
+        for ref in refs or ():
+            hit = events.get(str(ref))
+            if hit is not None:
+                hits[hit[0]] = hit[1]
+        if not hits:
+            without.append(arc_id)
+            continue
+        ranked = sorted(hits, key=lambda e: (-hits[e].timestamp(), e))
+        per_arc.append((arc_id, ranked))
+    # Each round, every arc gives its newest event not taken yet (an event an earlier arc already gave is skipped,
+    # so a shared event never costs an arc its turn).
+    order: list[tuple[str, str]] = []
+    taken: set[str] = set()
+    pos = [0] * len(per_arc)
+    while True:
+        moved = False
+        for i, (arc_id, ids) in enumerate(per_arc):
+            while pos[i] < len(ids) and ids[pos[i]] in taken:
+                pos[i] += 1
+            if pos[i] < len(ids):
+                taken.add(ids[pos[i]])
+                order.append((ids[pos[i]], arc_id))
+                pos[i] += 1
+                moved = True
+        if not moved:
+            break
+    return ArcEvents(order=order, without_events=without)
+
+
+# Which organ cites when a stance decision cites an arc: the turn's own organ. The stance runs on every unified turn
+# (live week of 2026-11-24: 1,677 decisions; 263 Hub chat turns, the rest readings, curiosity runs, field notes,
+# reminiscences, day letters, roundups), so labelling every arc cite "chat" would credit chat with other organs'
+# reading. The map lives in config/integration/organs.yaml (each organ's stance_workflows), parsed into
+# OrganRegistry.stance_workflow_organ, so the file that says what each organ does also says which turns' cites are its.
+
+
+def stance_reader_organ(turn_workflow: Optional[str], workflow_organ: Mapping[str, str]) -> Optional[str]:
+    """The organ a stance decision belongs to, from its turn's workflow label and the registry's
+    ``stance_workflow_organ``; None when no key matches (the caller refuses rather than guessing "chat"). A key matches
+    the whole label, the part before ":" (consult_orion_turn:t3), or a prefix followed by "_"
+    (world_pulse_read_stage2); the longest matching key wins, so curiosity_self_sense_eval beats curiosity."""
+    label = str(turn_workflow or "").strip()
+    if not label:
+        return None
+    head = label.split(":", 1)[0]
+    best: Optional[tuple[int, str]] = None
+    for key, organ in workflow_organ.items():
+        if label == key or head == key or head.startswith(key + "_"):
+            if best is None or len(key) > best[0]:
+                best = (len(key), organ)
+    return best[1] if best else None
+
+
+def arc_shown_id(reader_run_ref: str) -> str:
+    """One shown row per decision, keyed on the decision alone: a retried post lands on the same row even if the turn's
+    workflow was re-attributed to another organ in between (the first organ written stays; no second set of uses)."""
+    return hashlib.sha256(f"arc|{reader_run_ref}".encode()).hexdigest()[:32]
+
+
+def record_arc_use(
+    *,
+    shown_id: str,
+    reader_organ: str,
+    shown_event_ids: Iterable[str],
+    cited: ArcEvents,
+    decision_ref: str,
+    cited_at: datetime,
+    already_used: Iterable[str] = (),
+    max_events: int = ARC_USE_MAX_EVENTS,
+) -> ArcUseResultV1:
+    """record_use's rule over the events behind the cited arcs: only an id of the shown row counts, duplicates once, at
+    most ``max_events`` per shown row (across calls). Each use's ``citing_ref`` is ``<decision_ref>|arc:<arc_id>``."""
+    shown = list(shown_event_ids)
+    via = dict((e, a) for e, a in reversed(cited.order))  # first arc wins
+    kept, not_shown, over_cap = _check_cites(shown, cited.event_ids, max_events, already_used)
+    uses = [ExperienceUseRowV1(use_id=use_id(shown_id, eid), event_id=eid, citing_organ=reader_organ,
+                               citing_ref=f"{decision_ref}{ARC_CITE_MARK}{via[eid]}"[:300], shown_id=shown_id,
+                               cited_at=cited_at) for eid in kept]
+    return ArcUseResultV1(shown_id=shown_id, citing_organ=reader_organ, shown_events=len(set(shown)), uses=uses,
+                          arcs_without_events=list(cited.without_events), rejected_not_shown=not_shown,
+                          rejected_over_cap=over_cap)
 
 
 # --------------------------------------------------------------------------- the integration metric

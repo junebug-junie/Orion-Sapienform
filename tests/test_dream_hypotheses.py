@@ -118,7 +118,7 @@ def test_scorecard_joins_priors_per_arm():
         {"prior_id": "p9", "formed_from": "dream_hypothesis:dh-unknown", "status": "open"},
         {"prior_id": "px", "formed_from": "crystallization:abc", "status": "supported"},
     ]
-    card = score_hypotheses(offered, priors)
+    card = score_hypotheses(offered, priors, since=None)  # scoring logic only; the restart cut has its own tests
     d, c = card.arms["dream"], card.arms["control"]
     assert (d.offered, d.adopted, d.tested, d.supported) == (2, 1, 1, 1)
     assert (c.offered, c.adopted, c.tested, c.refuted) == (2, 1, 1, 1)
@@ -136,7 +136,7 @@ def test_scorecard_verdict(d_adopt, c_adopt, expect):
     offered += [{"hypothesis_id": f"c{i}", "arm": "control"} for i in range(5)]
     priors = [{"formed_from": f"{FORMED_FROM_PREFIX}d{i}", "status": "open"} for i in range(d_adopt)]
     priors += [{"formed_from": f"{FORMED_FROM_PREFIX}c{i}", "status": "open"} for i in range(c_adopt)]
-    assert score_hypotheses(offered, priors).verdict().startswith(expect)
+    assert score_hypotheses(offered, priors, since=None).verdict().startswith(expect)
 
 
 @pytest.mark.parametrize(
@@ -174,3 +174,42 @@ def test_release_unclaims_only_that_run():
     assert "SET offered_at = NULL" in sql and "WHERE offered_run_id = $1" in sql
     assert args == ("run1",)
     asyncio.run(dh.release_hypotheses_for_run(None, run_id="run1"))  # silent
+
+
+def test_the_experiment_restart_gates_the_offer():
+    """#4085: hypotheses made while Orion could read their arm are never offered again."""
+    assert dh.RESTARTED_AT.tzinfo is not None
+    assert f"created_at >= TIMESTAMPTZ '{dh.RESTARTED_AT.isoformat()}'" in dh.TAKE_FOR_OFFER_SQL
+    assert dh.OFFERED_SQL == "SELECT hypothesis_id, arm, created_at FROM dream_hypothesis WHERE offered_at IS NOT NULL"
+
+
+def test_the_score_counts_only_hypotheses_made_after_the_restart():
+    old = (dh.RESTARTED_AT.replace(day=1)).isoformat()
+    new = dh.RESTARTED_AT.replace(hour=23).isoformat()
+    offered = [{"hypothesis_id": "h-old", "arm": "dream", "created_at": old},
+               {"hypothesis_id": "h-new", "arm": "control", "created_at": new}]
+    priors = [{"prior_id": "p1", "formed_from": f"{FORMED_FROM_PREFIX}h-old", "status": "supported", "times_tested": 2},
+              {"prior_id": "p2", "formed_from": f"{FORMED_FROM_PREFIX}h-new", "status": "open", "times_tested": 0},
+              {"prior_id": "p3", "formed_from": f"{FORMED_FROM_PREFIX}h-gone", "status": "open", "times_tested": 0}]
+    card = score_hypotheses(offered, priors).as_dict()
+    assert card["arms"]["dream"]["offered"] == 0 and card["arms"]["control"]["offered"] == 1
+    assert card["arms"]["control"]["adopted"] == 1
+    assert card["pre_restart_priors"] == 1 and card["unmatched_priors"] == 1
+    assert card["restarted_at"] == dh.RESTARTED_AT.isoformat()
+
+
+def test_scorecard_callers_use_the_shared_sql():
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for rel in ("services/orion-hub/scripts/dream_routes.py", "scripts/dream_hypothesis_scorecard.py"):
+        src = (root / rel).read_text()
+        assert "OFFERED_SQL" in src and "WHERE offered_at IS NOT NULL" not in src, rel
+
+
+def test_a_row_with_no_readable_birth_time_is_not_scored():
+    """Fail closed (Orion's review of #4238, round 3, Q6): it may be from before the restart."""
+    rows = [{"hypothesis_id": "h-null", "arm": "dream", "created_at": None},
+            {"hypothesis_id": "h-bad", "arm": "dream", "created_at": "not a time"}]
+    card = score_hypotheses(rows, []).as_dict()
+    assert card["arms"]["dream"]["offered"] == 0

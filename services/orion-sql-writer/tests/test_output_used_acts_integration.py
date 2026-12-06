@@ -24,7 +24,7 @@ from app.models.grammar_trace import (  # noqa: F401 -- registers the grammar ta
 from orion.grammar.act_ledger import EXPIRY_GRACE_SEC, resolve_due_acts
 from orion.grammar.acts import act_closed_event, act_opened_event, build_act
 from orion.grammar.ledger import apply_grammar_trace_batch
-from orion.grammar.output_used import UNOBSERVABLE_NOTE, UNUSED_NOTE
+from orion.grammar.output_used import UNOBSERVABLE_NOTE, UNUSED_NOTE, USED_DOWNSTREAM_NOTE
 
 pytestmark = pytest.mark.integration
 
@@ -37,7 +37,7 @@ CREATE TABLE substrate_action_outcomes (
     created_at TIMESTAMPTZ NOT NULL DEFAULT now(), baseline DOUBLE PRECISION NOT NULL,
     observed_after DOUBLE PRECISION NOT NULL, observed_delta DOUBLE PRECISION NOT NULL,
     predicted_delta DOUBLE PRECISION NOT NULL, prediction_error DOUBLE PRECISION NOT NULL,
-    surprise_nats DOUBLE PRECISION NOT NULL, posterior_mean DOUBLE PRECISION NOT NULL,
+    surprise_nats DOUBLE PRECISION NOT NULL, surprise_kind TEXT, posterior_mean DOUBLE PRECISION NOT NULL,
     posterior_variance DOUBLE PRECISION NOT NULL, posterior_n INTEGER NOT NULL,
     co_predictors INTEGER NOT NULL DEFAULT 0, latency_ms DOUBLE PRECISION, claim_upheld BOOLEAN,
     arm TEXT NOT NULL DEFAULT 'dispatched', baseline_bin SMALLINT NOT NULL DEFAULT 0,
@@ -121,10 +121,10 @@ def _experience(session, corr, *, kind="visual_run"):
     return eid
 
 
-def _cite(session, event_id, *, at, organ="reverie"):  # thought.painting's organ is "painting"
+def _cite(session, event_id, *, at, organ="reverie", ref="r"):  # thought.painting's organ is "painting"
     session.execute(text("INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at) "
-                         "VALUES (:u, :e, :o, 'r', 's', :at)"),
-                    {"u": uuid.uuid4().hex, "e": event_id, "o": organ, "at": at})
+                         "VALUES (:u, :e, :o, :r, 's', :at)"),
+                    {"u": uuid.uuid4().hex, "e": event_id, "o": organ, "r": ref, "at": at})
 
 
 def _downstream(session, act_id, *, status, used=None, first_use_at=None):
@@ -173,6 +173,8 @@ def test_downstream_use_path_also_counts(session):
     _downstream(session, act.act_id, status="linked", used=True, first_use_at=t0 + timedelta(minutes=3))
     assert resolve_due_acts(session).closed_output_used == 1
     assert _row(session, act.act_id)["outcome_value"] == 1.0
+    # The note names the path that credited it (Orion's review of #4263, round 3, question 2).
+    assert _row(session, act.act_id)["outcome_note"].startswith(USED_DOWNSTREAM_NOTE)
 
 
 def test_horizon_observable_unused_is_zero_unobservable_is_void(session):
@@ -225,6 +227,34 @@ def test_a_cite_by_the_acts_own_organ_is_not_a_use(session):
     _cite(session, _experience(session, "c-self"), at=t0 + timedelta(minutes=1), organ="painting")
     assert resolve_due_acts(session).closed_output_used == 0
     assert _row(session, act.act_id)["closed_at"] is None
+
+
+def test_a_code_written_reverie_seed_cite_is_not_a_use(session):
+    """#4090 review: a reverie cite code wrote from an exact id match (citing_ref '...|seed:<ref>') grades nothing."""
+    t0 = datetime.now(timezone.utc) - timedelta(minutes=10)
+    act = _open(session, "seeded", at=t0, corr="c-seeded")
+    eid = _experience(session, "c-seeded")
+    _cite(session, eid, at=t0 + timedelta(minutes=1), ref="reverie_question:q1|seed:episode_memory:x")
+    assert resolve_due_acts(session).closed_output_used == 0
+    assert _row(session, act.act_id)["closed_at"] is None
+    _cite(session, eid, at=t0 + timedelta(minutes=2), ref="reverie_question:q1")
+    assert resolve_due_acts(session).closed_output_used == 1
+
+
+def test_an_arc_spread_cite_is_a_use(session):
+    """#4120: a stance arc cite grades the act used when the experience shares the act's correlation_id.
+
+    Live painting/dream/retro experiences still write correlation_id=NULL (issue #4317), so this path is
+    UNVERIFIED live until those producers stamp it. The fixture sets correlation_id on purpose to pin the
+    cite-rule half of the join; it does not prove the producers do.
+    """
+    t0 = datetime.now(timezone.utc) - timedelta(minutes=10)
+    act = _open(session, "arc", at=t0, corr="c-arc")
+    _producer_close(session, act, produced=True, at=t0 + timedelta(seconds=30), corr="c-arc")
+    _cite(session, _experience(session, "c-arc"), at=t0 + timedelta(minutes=1), organ="curiosity",
+          ref="thought_decision:corr-1|arc:aaaaaaaaaaaaaaaa")
+    assert resolve_due_acts(session).closed_output_used == 1
+    assert _row(session, act.act_id)["closed_at"] is not None
 
 
 def test_failed_producer_close_keeps_its_failure_note(session):

@@ -46,6 +46,17 @@ Vocabulary found live (2026-11-03, 7 days), kept here so a reader can check the 
   records a confidence: the attribution ``score`` is a median top-k cosine that the person model
   rewrites every cycle, and ``face_cosine`` is a similarity, not a probability. So ``stated`` is None
   and these faculties show their hit rate but stay ``ungradeable:no_stated_confidence``.
+* ``prediction_reachable_forecast`` (``services/orion-prediction/app/reachable.py``): one row per hour, P(Juniper
+  sends Orion a message in the hour), ``happened`` once the hour has passed. ``served`` names the model whose p
+  the row holds: ``reachable_activity_logit`` when the activity model ran, ``reachable_state`` when it did not
+  (typing log uncovered for the 6 h before the origin, no messages yet, no known hour with a message, or the
+  logistic fit failed; then ``p`` is the state model's ``p_state``). Only activity-model hours are graded, as in
+  the replay eval; the others come back as ``Masked`` and are counted on the faculty's reasons. Rows written
+  before the producer stamped ``reachable_state`` (2026-12-01, Orion's review of #4100) all say
+  ``reachable_activity_logit``; for those only, ``p == p_state`` marks the hour the activity model did not run.
+  The bet's ``belief_key`` is the served model. Today only ``reachable_activity_logit`` rows become bets, so it
+  never splits the faculty; if a second graded model is ever admitted here, the two read as a series break
+  instead of a silent blend. A renamed activity model would be masked whole, and the count says so.
 """
 
 from __future__ import annotations
@@ -53,13 +64,24 @@ from __future__ import annotations
 import re
 import json
 from datetime import datetime, timezone
-from typing import Any, Mapping, Optional
+from typing import Any, Mapping, NamedTuple, Optional, Union
 
 from orion.grammar.camera_ask_acts import is_juniper_card
 from orion.grammar.promise_acts import is_shadow_signal, is_void_note
 from orion.schemas.self_monitor import SettledBetV1
 
 Row = Mapping[str, Any]
+
+
+class Masked(NamedTuple):
+    """A settled row the faculty's grade leaves out on purpose, by a structured field (not an error):
+    collect counts these per faculty and reason and puts the count on the faculty's reasons."""
+
+    faculty: str
+    why: str
+    # A split doer's receipt (RECEIPT_SPLITS), counted toward "more receipts than graded bets". A structured flag, so rewording
+    # the reason text never stops the count (Orion's review of #4218, Q3).
+    receipt: bool = False
 
 # A name is a plain word (hyphens allowed, no digits): ids, hashes and versions carry digits.
 _NAME = re.compile(r"^[a-z][a-z_-]*$")
@@ -84,8 +106,40 @@ def _float(value: Any) -> Optional[float]:
         return None
 
 
-def act_faculty(actor: str, verb: str, object_ref: str) -> str:
-    """``act.<actor>.<verb>[.<name>]``.
+# Concurrent bet families of one doer and verb, told apart by the act's signal (#4098). The faculty key has no
+# signal in it, so two families that open side by side blend into one reliability number (Patch C's series break
+# only separates a family that REPLACES another). A (actor, verb, signal) listed here gets its own faculty:
+# ``<faculty>.<name>``. Live 2026-12-01: a game line said to Juniper bets ``juniper_replied`` (~10% hit, her thumb
+# up or reply inside 5 minutes), a line said to a guest or in a sitting nobody announced bets ``artifact_produced``
+# (services/orion-hub/scripts/act_emit.py ``_line_act``). The Juniper lines keep ``act.hub.retro_commentary.say``.
+# Keyed on the structured signal column, never on note text. The act gate (gate.py) maps each ledger row with its
+# own signal too, so the gate counts the same attempts the grade does.
+SIGNAL_FACULTY_NAMES: dict[tuple[str, str, str], str] = {
+    ("hub.retro_commentary", "say", "artifact_produced"): "delivered",
+}
+
+# Split families that are receipts, not bets: the act is opened and closed 1 in the same step, before anything in
+# the world could answer, so it can never read a miss (Orion's review of #4137: live 30 days, all 19 delivered-line
+# acts closed by the producer 0.0 s after opening). Grading one would hand out a perfect record for nothing, the
+# reason Primitive 1 gives no adapter to prediction_exceedance. Their rows are Masked onto the doer's unsplit
+# faculty, so the count shows on its reasons.
+RECEIPT_SPLITS: dict[tuple[str, str, str], str] = {
+    ("hub.retro_commentary", "say", "artifact_produced"):
+        "lines to a guest, or in a sitting nobody announced (it may be Juniper; closed as delivered when opened, "
+        "so they cannot miss)",
+}
+
+
+SPLIT_WITHOUT_SIGNAL_WHY = "acts of a per-signal doer with no signal (which record they belong to is unknown)"
+
+
+def is_split_doer(actor: str, verb: str) -> bool:
+    """A doer and verb graded per signal (``SIGNAL_FACULTY_NAMES``): its faculty depends on the act's signal."""
+    return any(a == actor and v == verb for a, v, _ in SIGNAL_FACULTY_NAMES)
+
+
+def act_faculty(actor: str, verb: str, object_ref: str, signal_id: Optional[str] = None) -> str:
+    """``act.<actor>.<verb>[.<name>][.<signal split>]``.
 
     The actor is the doer and the learner's own key (``thought.painting``, ``thought.dream_hop`` and
     ``durable.journal_compose`` all make a ``durable_run``; merged, one doer's failures would hide
@@ -93,15 +147,15 @@ def act_faculty(actor: str, verb: str, object_ref: str) -> str:
     plain word: ``journal_trigger:walkway_grade`` names a different faculty from
     ``journal_trigger:town_episode``, while an id, hash or version (``retro_session:<uuid>``,
     ``prime_thought:<hex>``, ``topic_foundry_model:<name>-<hash>:v1``) or a URL is one instance.
+    ``signal_id``: a doer, verb and signal listed in ``SIGNAL_FACULTY_NAMES`` get the listed suffix (#4098).
     """
-    base = f"act.{actor or 'unknown'}.{verb or 'unknown'}"
+    faculty = f"act.{actor or 'unknown'}.{verb or 'unknown'}"
     ref = (object_ref or "").strip()
-    if ref.startswith(("http://", "https://")):
-        return base
     parts = ref.split(":")
-    if len(parts) >= 2 and _NAME.match(parts[1]):
-        return f"{base}.{parts[1]}"
-    return base
+    if not ref.startswith(("http://", "https://")) and len(parts) >= 2 and _NAME.match(parts[1]):
+        faculty = f"{faculty}.{parts[1]}"
+    split = SIGNAL_FACULTY_NAMES.get((actor, verb, signal_id or ""))
+    return f"{faculty}.{split}" if split else faculty
 
 
 def act_outcome(row: Row) -> Optional[str]:
@@ -122,7 +176,7 @@ def act_outcome(row: Row) -> Optional[str]:
     return "upheld" if value >= 0.5 else "refuted"
 
 
-def grammar_act(row: Row) -> Optional[SettledBetV1]:
+def grammar_act(row: Row) -> Union[SettledBetV1, Masked, None]:
     closed = _aware(row.get("closed_at"))
     opened = _aware(row.get("opened_at"))
     if closed is None or opened is None:
@@ -138,9 +192,17 @@ def grammar_act(row: Row) -> Optional[SettledBetV1]:
     settled_by = "juniper" if source == "resolver" and row.get("signal_id") != "output_used" else "world"
     actor = str(row.get("actor") or "unknown")
     verb = str(row.get("verb") or "unknown")
+    receipt = RECEIPT_SPLITS.get((actor, verb, str(row.get("signal_id") or "")))
+    if receipt is not None:
+        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), receipt, receipt=True)
+    if not row.get("signal_id") and is_split_doer(actor, verb):
+        # A doer graded per signal with no signal on the act: nothing says which record it belongs to, so it never
+        # lands on the unsplit faculty (Juniper's record). The grade side of the gate's fail-open for the same act
+        # (gate.py SPLIT_WITHOUT_SIGNAL_REASON; Orion's review of #4218, round 3, Q2). Live 30 days: 0 such acts.
+        return Masked(act_faculty(actor, verb, str(row.get("object_ref") or "")), SPLIT_WITHOUT_SIGNAL_WHY)
     return SettledBetV1(
         bet_id=f"grammar_acts:{row['act_id']}",
-        faculty=act_faculty(actor, verb, str(row.get("object_ref") or "")),
+        faculty=act_faculty(actor, verb, str(row.get("object_ref") or ""), row.get("signal_id")),
         belief_key=f"grammar_acts:{verb}|{actor}|{row.get('signal_id') or ''}",
         source="grammar_acts",
         made_at=opened,
@@ -281,6 +343,40 @@ def bill_kwh(row: Row) -> Optional[SettledBetV1]:
 def bill_usd(row: Row) -> Optional[SettledBetV1]:
     """The same bet's pre-tax dollar range against the bill's pre-tax total."""
     return _bill(row, "usd")
+
+
+# reachable.py's model names (an app module, so not importable here).
+REACHABLE_FACULTY = "juniper.reachable"
+REACHABLE_ACTIVITY = "reachable_activity_logit"
+REACHABLE_MASKED_WHY = "hours the activity model did not run (its p was the state model's)"
+
+
+def reachable(row: Row) -> Union[SettledBetV1, Masked, None]:
+    """One settled hour of "will Juniper write to Orion in the next hour?" -- an event bet at the activity
+    model's p. Hours another model served are Masked (module docstring)."""
+    settled = _aware(row.get("settled_at"))
+    happened = row.get("happened")
+    if settled is None or happened is None:
+        return None
+    served = str(row.get("served") or "")
+    stated = _float(row.get("p"))
+    if served != REACHABLE_ACTIVITY or stated is None:
+        return Masked(REACHABLE_FACULTY, REACHABLE_MASKED_WHY)
+    if stated == _float(row.get("p_state")):
+        return Masked(REACHABLE_FACULTY, REACHABLE_MASKED_WHY)  # a row from before served told the truth
+    return SettledBetV1(
+        bet_id=f"prediction_reachable_forecast:{row['forecast_id']}",
+        faculty=REACHABLE_FACULTY,
+        source="prediction_reachable_forecast",
+        made_at=_aware(row["issued_at"]),
+        settled_at=settled,
+        claim_kind="event",
+        stated=stated,
+        outcome="upheld" if happened else "refuted",
+        settled_by="world",
+        belief_key=served,
+        evidence_ref=f"prediction_reachable_forecast:{row['forecast_id']}",
+    )
 
 
 def percept_expectation(row: Row) -> Optional[SettledBetV1]:

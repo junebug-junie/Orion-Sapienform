@@ -7,10 +7,20 @@ name: Self-monitor organ
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/self_monitor/**"
       - "orion/schemas/self_monitor.py"
+      - "config/grammar/**"
       - "orion/prediction/**"
       - "orion/temporal_self/**"
+      # test_stated_p_tables_have_adapters.py scans every DDL for a new stated-chance table
+      - "services/**/*.sql"
+      - "scripts/**/*.sql"
+      - "orion/**/*.sql"
+      - "services/*/app/storage/**"
+      - "services/*/app/**/models*.py"
+      - "services/*/app/models/**"
       - "services/orion-thought/app/self_track_record_cue.py"
       - "services/orion-thought/app/bus_listener.py"
       - "services/orion-thought/app/reverie.py"
@@ -27,10 +37,19 @@ on:
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "orion/self_monitor/**"
       - "orion/temporal_self/**"
+      - "config/grammar/**"
       - "orion/schemas/self_monitor.py"
       - "orion/prediction/**"
+      - "services/**/*.sql"
+      - "scripts/**/*.sql"
+      - "orion/**/*.sql"
+      - "services/*/app/storage/**"
+      - "services/*/app/**/models*.py"
+      - "services/*/app/models/**"
       - "services/orion-thought/app/self_track_record_cue.py"
       - "services/orion-thought/app/bus_listener.py"
       - "services/orion-thought/app/reverie.py"

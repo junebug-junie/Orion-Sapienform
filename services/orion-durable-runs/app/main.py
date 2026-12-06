@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import uuid
 from contextlib import asynccontextmanager
+from datetime import datetime, timezone
 from typing import Annotated, Any, Literal, Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -29,6 +31,7 @@ from orion.schemas.resource_admission import RESOURCE_EVENT_CHANNEL, RESOURCE_EV
 from orion.schemas.memory_episode import MEMORY_EPISODE_CLOSED_KIND
 from orion.schemas.personality import PERSONALITY_CHOICE_CHANNEL, PERSONALITY_CHOICE_KIND
 
+from app.rhythm_routes import router as rhythm_router
 from app.settings import get_settings
 
 _settings = get_settings()
@@ -55,6 +58,8 @@ reminiscence: Any = None    # app.reminiscence_poll.ReminiscenceTicker while REM
 _reminiscence_task: asyncio.Task | None = None
 dream_day: Any = None       # app.dream_day_poll.DreamDayTicker while DREAM_DAY_ENABLED (day dream Patch 2)
 _dream_day_task: asyncio.Task | None = None
+rhythm_measure: Any = None  # app.rhythm_measure_loop.RhythmMeasureLoop while the service is enabled
+_rhythm_measure_task: asyncio.Task | None = None
 situation: Any = None
 temporal_self: Any = None
 claude_limits: Any = None   # app.physiology_store.ClaudeLimitCache while the physiology node runs
@@ -231,6 +236,20 @@ async def _open_checkpointer():
     saver = AsyncPostgresSaver(_checkpointer_cm)
     await saver.setup()
     return saver
+
+
+def _sweep_saver(saver: Any) -> Any:
+    """A second saver over the SAME connection pool, for the resume sweep's full listing only.
+
+    LangGraph's AsyncPostgresSaver (3.1.2, aio.py `_cursor`) takes one asyncio.Lock per saver for every call,
+    and `alist` keeps it until the listing ends. Live 2026-12-02: the sweep's `alist(None)` over 84.5k
+    checkpoints ran 3-5 min every 120 s, and every run-status read and checkpoint write waited for it. A
+    separate saver has its own lock; the pool gives each its own connection. Same tables, same serde.
+    None for a saver with no connection (a test double): the runner then lists on the shared saver."""
+    conn = getattr(saver, "conn", None)
+    if conn is None:
+        return None
+    return type(saver)(conn, serde=saver.serde)
 
 
 def _build_situation(saver: Any):
@@ -631,6 +650,7 @@ async def lifespan(app: FastAPI):
     global rpc_health_publisher, situation, temporal_self, personality, market, cooling_act, _cooling_act_task
     global checkpoint_prune, _checkpoint_prune_task
     global core_pages, _core_pages_task, _market_refresh_task
+    global rhythm_measure, _rhythm_measure_task
     from app.runner import DurableRunner
 
     try:
@@ -647,7 +667,8 @@ async def lifespan(app: FastAPI):
             await rpc_bus.connect()
             rpc_health_publisher = build_rpc_health_publisher()
             rpc_health_publisher.start()
-        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver)
+        runner = DurableRunner(_settings, bus=rpc_bus, checkpointer=saver, sweep_checkpointer=_sweep_saver(saver),
+                               pool_stats=_checkpoint_pool_stats)
         if _settings.admission_enabled:
             from app.admission_runtime import AdmissionRuntime
             # market is built below; the bidder reads the module global at call time.
@@ -664,6 +685,16 @@ async def lifespan(app: FastAPI):
                 logger.exception("durable_runs_resume_on_boot_failed")
         _stop.clear()
         _sweep_task = asyncio.create_task(runner.sweep_forever(_stop))
+        # Layer A1: one trailing-14-day measure per clock, at boot and then every 24 hours.
+        # Off by default (RHYTHM_MEASURE_ENABLED). GET /rhythm/clocks does not use this loop.
+        if _settings.rhythm_measure_enabled:
+            from app.rhythm_measure_loop import RhythmMeasureLoop
+
+            rhythm_measure = RhythmMeasureLoop(pool=_checkpointer_cm)
+            _rhythm_measure_task = asyncio.create_task(
+                rhythm_measure.run_forever(_stop), name="rhythm-measure")
+        else:
+            logger.info("rhythm_measure_not_started reason=RHYTHM_MEASURE_ENABLED=false")
         if _settings.checkpoint_prune_mode != "off":
             from app.checkpoint_prune import PrunePoller
 
@@ -696,8 +727,17 @@ async def lifespan(app: FastAPI):
                                          market_getter=lambda: market, bus_getter=lambda: rpc_bus)
                 _cooling_act_task = asyncio.create_task(cooling_act.run(_stop))
         if _settings.orion_core_pages_enabled:
-            if rpc_bus is None:
+            if rpc_bus is None and _checkpointer_cm is None:
+                logger.warning("core_page_fold_not_started reason=no_bus_no_db (nothing can record it)")
+            elif rpc_bus is None:
                 logger.warning("core_page_fold_not_started reason=no_bus")
+                # Leave a readable trace per page per Denver day (memory_page_fold_tick, decision not_started),
+                # so "no tick rows" means the database or the container is down, not only the bus.
+                from app.core_page_fold import run_not_started_forever, selected_specs
+
+                _core_pages_task = asyncio.create_task(run_not_started_forever(
+                    _checkpointer_cm, [s.concept_id for s in selected_specs(_settings.core_page_fold_pages)],
+                    "no_bus", _stop))
             else:
                 # Core memory pages: Orion's page:juniper, page:origin and page:lately, folded overnight one
                 # after the other (app/core_page_fold.py; CORE_PAGE_FOLD_PAGES picks which).
@@ -783,6 +823,8 @@ async def lifespan(app: FastAPI):
             _reminiscence_task.cancel()
         if _dream_day_task is not None:
             _dream_day_task.cancel()
+        if _rhythm_measure_task is not None:
+            _rhythm_measure_task.cancel()
         if _core_pages_task is not None:
             _core_pages_task.cancel()
         if _cooling_act_task is not None:
@@ -827,6 +869,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="orion-durable-runs", lifespan=lifespan)
+app.include_router(rhythm_router)
 
 
 @app.get("/health")
@@ -834,6 +877,9 @@ async def health() -> dict[str, Any]:
     return {
         "ok": True,
         "service": _settings.service_name,
+        # This process's boot: Hub logs it on each durable_back line, so an outage can be matched to a restart
+        # after this container and its log are gone (Orion, PR #4268 r3 Q2).
+        "boot": _BOOT,
         "enabled": _settings.enabled,
         "active_runs": runner.active_run_ids if runner is not None else [],
         "admission_enabled": admission is not None,
@@ -851,6 +897,8 @@ async def health() -> dict[str, Any]:
         "reminiscence_tick": reminiscence.health() if reminiscence is not None else None,
         # The day dream Patch 2: the last night tick's decision (day, run submitted or why not).
         "dream_day_tick": dream_day.health() if dream_day is not None else None,
+        # Layer A1: last daily clock measure (windows written, clocks skipped, agent-card load).
+        "rhythm_measure": rhythm_measure.health() if rhythm_measure is not None else None,
         # Core memory pages: the last page:juniper fold tick (decision, version, check; no text). Kept as
         # its own key so existing readers of /health see the same shape.
         "core_page_fold": core_pages["juniper"].health() if "juniper" in core_pages else None,
@@ -859,7 +907,30 @@ async def health() -> dict[str, Any]:
         # LangGraph checkpoint pruning: mode (dry_run ships), last pass's totals / deletions.
         "checkpoint_prune": (checkpoint_prune.health() if checkpoint_prune is not None
                              else {"mode": _settings.checkpoint_prune_mode}),
+        # The checkpointer's connection pool (max 8): the resume sweep's listing keeps one connection for minutes
+        # on its own saver, so a read waiting for a connection shows here (requests_waiting, requests_wait_ms).
+        "checkpoint_pool": _checkpoint_pool_stats(),
     }
+
+
+_BOOT: dict[str, str] = {"boot_id": uuid.uuid4().hex[:12], "started_at": datetime.now(timezone.utc).isoformat()}
+
+
+_POOL_STAT_KEYS = ("pool_min", "pool_max", "pool_size", "pool_available", "requests_waiting", "requests_num",
+                   "requests_queued", "requests_wait_ms", "requests_errors", "usage_ms")
+
+
+def _checkpoint_pool_stats() -> dict[str, Any] | None:
+    """psycopg_pool's counters for the checkpointer pool (None before it opens). get_stats() counts since start."""
+    pool = _checkpointer_cm
+    get_stats = getattr(pool, "get_stats", None)
+    if get_stats is None:
+        return None
+    try:
+        stats = get_stats()
+    except Exception:  # noqa: BLE001 -- health never fails on a counter
+        return None
+    return {k: stats[k] for k in _POOL_STAT_KEYS if k in stats}
 
 
 @app.post("/core-pages/{slug}/fold")
@@ -1370,8 +1441,9 @@ async def temporal_self_hunger(organ: str):
     rows = [r for r in rows if r["source_kind"] in registry.organ_of]
     surprises = pick_surprises(rows, HUNGER_SURPRISES_CAP)
     logger.info("temporal_self_hunger organ=%s surprise_candidates=%d picked=%d cap_full=%s scan_truncated=%s "
-                "skipped_not_surprisal=%d skipped_own_thought=%d", organ, len(rows), len(surprises),
-                len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"])
+                "skipped_not_surprisal=%d skipped_own_thought=%d skipped_output_used=%d", organ, len(rows), len(surprises),
+                len(rows) > HUNGER_SURPRISES_CAP, scan_truncated, skipped["not_surprisal"], skipped["own_thought"],
+                skipped.get("output_used", 0))
     msgs = msgs[-HUNGER_JUNIPER_TIMES_CAP:]
     last = msgs[-1] if msgs else None
     body = TemporalHungerInputsV1(
@@ -1380,10 +1452,7 @@ async def temporal_self_hunger(organ: str):
             "event_id": r["event_id"], "organ": registry.organ_of.get(r["source_kind"], "?"),
             "source_kind": r["source_kind"],
             "label": now_label(r["source_kind"], r.get("label"), r.get("verdict"), r.get("payload_json") or {}),
-            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"]),
-            # One release only (removed in Patch B, #4103): the orion-mind before B0 requires both fields. n = 0
-            # reads there as "too little history", so an old mind never wakes on a B0 row and never rejects the read.
-            "source_p90": SURPRISE_BAR_NATS, "source_n": 0}
+            "occurred_at": r["occurred_at"], "surprise_nats": float(r["surprise_nats"])}
             for r in surprises],
         juniper={"message_times": [m["at"] for m in msgs],
                  "last_chat_id": str(last["id"]) if last else None,
@@ -1428,6 +1497,62 @@ async def temporal_self_now_use(body: dict):
     return result.model_dump(mode="json")
 
 
+@app.post("/temporal-self/arcs/use")
+async def temporal_self_arcs_use(body: dict):
+    """Integration patch 7d: one stance decision's arc read and its arc cites (``ArcCitesV1``) become Orion's experience
+    use. The citing organ is the turn's own organ, from ``turn_workflow`` (orion.temporal_self.now.stance_reader_organ:
+    a reading turn's cites are reading's, a curiosity run's are curiosity's, Juniper's chat is chat's); an unmapped
+    label is a 422, never guessed. The shown row (``experience_shown``, run ref ``thought_decision:<corr>``) holds the
+    experiences behind the SHOWN arcs, resolved now, written closed with ``advances_cursor=false``; the experiences
+    behind the CITED arcs become ``experience_use`` rows (at most ARC_USE_MAX_EVENTS, round robin across cited arcs,
+    newest first; citing_ref ``<run ref>|arc:<id>``). Shown arcs that hold no experience write nothing
+    (``stored=false``). A cited arc that was not shown is a 422. Idempotent per decision and per (shown_id, event_id).
+    Off with the now (TEMPORAL_SELF_NOW_ENABLED=false: 404)."""
+    from datetime import datetime, timezone
+
+    from pydantic import ValidationError
+
+    from orion.integration.organs import load_organs
+    from orion.schemas.temporal_self import ArcCitesV1, ArcUseResultV1
+    from orion.temporal_self.now import arc_events, arc_shown_id, record_arc_use, stance_reader_organ
+
+    store = _now_store()
+    try:
+        req = ArcCitesV1.model_validate(body)
+    except ValidationError as exc:  # no context: a model validator's ValueError is not JSON
+        raise HTTPException(422, exc.errors(include_url=False, include_context=False)) from exc
+    registry = load_organs()
+    organ = stance_reader_organ(req.turn_workflow, registry.stance_workflow_organ)
+    if organ is None or organ not in registry.organs:
+        raise HTTPException(422, f"turn workflow {req.turn_workflow!r} maps to no organ "
+                                 "(config/integration/organs.yaml stance_workflows)")
+    arcs, events = await _now_read(store.arc_evidence(req.shown_arc_ids))
+    shown = arc_events([(a, arcs.get(a, [])) for a in req.shown_arc_ids], events)
+    cited = arc_events([(a, arcs.get(a, [])) for a in req.cited_arc_ids], events)
+    at = datetime.now(timezone.utc)
+    shown_id = arc_shown_id(req.reader_run_ref)
+    if not shown.event_ids:
+        # No experience behind any shown arc (binding keepalive refs, broadcast log refs): nothing was read, so no
+        # "read and cited nothing" row.
+        result = ArcUseResultV1(shown_id=shown_id, citing_organ=organ, stored=False,
+                                arcs_without_events=list(cited.without_events))
+    else:
+        def decide(row: dict, already_used: list[str]):
+            return record_arc_use(shown_id=shown_id, reader_organ=row["reader_organ"],
+                                  shown_event_ids=list(row["event_ids"] or []), cited=cited,
+                                  decision_ref=req.reader_run_ref, cited_at=at, already_used=already_used)
+
+        result = await _now_read(store.record_arc_use(shown_id=shown_id, reader_organ=organ,
+                                                      reader_run_ref=req.reader_run_ref, event_ids=shown.event_ids,
+                                                      shown_at=at, decide=decide))
+    logger.info("arc_use_recorded run_ref=%s workflow=%s organ=%s shown_id=%s stored=%s shown_arcs=%d cited_arcs=%d "
+                "shown_events=%d uses=%d arcs_without_events=%d not_shown=%d over_cap=%d", req.reader_run_ref,
+                req.turn_workflow, organ, shown_id, result.stored, len(req.shown_arc_ids), len(req.cited_arc_ids),
+                result.shown_events, len(result.uses), len(result.arcs_without_events),
+                len(result.rejected_not_shown), len(result.rejected_over_cap))
+    return result.model_dump(mode="json")
+
+
 @app.get("/temporal-self/integration")
 async def temporal_self_integration(hours: float = 24.0):
     """The integration metric (experience use rate) over the last ``hours`` (max 30 days): the share of
@@ -1453,7 +1578,7 @@ async def temporal_self_integration(hours: float = 24.0):
 ACT_BY_ID_SQL = """
 SELECT act_id, parent_act_id, level, actor, verb, object_ref, test_before, signal_id, direction,
        horizon_sec, expect_basis, predicted, goal_ref, opened_at, horizon_at, closed_at,
-       outcome_value, outcome_source, outcome_note, error, surprise_nats
+       outcome_value, outcome_source, outcome_note, error, surprise_nats, surprise_kind
   FROM grammar_acts WHERE act_id = %(a)s
 """
 
@@ -1676,6 +1801,10 @@ async def personality_arms(days: int = PERSONALITY_ARM_WINDOW_DAYS):
 async def unfinished() -> dict[str, Any]:
     if runner is None:
         return {"threads": []}
+    if runner.sweep_listing:
+        # The listing shares the sweep's saver lock: queueing here waits minutes and then delays the next sweep.
+        # Fail fast instead (Orion, PR #4268 r3 Q6).
+        raise HTTPException(status_code=503, detail="resume sweep is listing checkpoints; try again in a few minutes")
     threads = await runner.unfinished_threads()
     return {
         "threads": [

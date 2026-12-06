@@ -190,11 +190,13 @@ from orion.prime.acts import (
     thought_act,
     treated_focus_gone,
 )
+from orion.dig import project as dig_project
 from orion.prime import attention_line as al
 from orion.prime import day_dream as dd
 from orion.prime import day_letter as dl
 from orion.prime import hunger as hg
 from orion.prime import intention as it
+from orion.prime import project_concerns as project_concerns
 from orion.prime import sitting as sw
 from orion.prime.choice import (
     body_situation,
@@ -353,6 +355,63 @@ def _attention_schema_row(dsn: str) -> Optional[dict[str, Any]]:
         conn.close()
 
 
+# Bare fallback for orion_project without orion_project_step. v2 adds that table and
+# active_slot together, so this SQL must not name active_slot: on the schema it
+# exists to survive, that column is missing and the read would fail closed.
+_ACTIVE_PROJECTS_SQL_BARE = (
+    "SELECT project_id, title, why, status FROM orion_project "
+    "WHERE status = 'active' ORDER BY opened_at ASC "
+    "LIMIT 3"
+)
+# last_step_closed_at is the completed-step half of the daily cap (one attempt per
+# project per UTC day, until issue #4524). A failed intention with no step row is
+# the other half: project_ids_attempted_today. The step table arrives with
+# manual_migration_orion_project_v2.sql. Until then, fall back to the bare read.
+_ACTIVE_PROJECTS_SQL = (
+    "SELECT p.project_id, p.title, p.why, p.status, "
+    "(SELECT MAX(s.closed_at) FROM orion_project_step s WHERE s.project_id = p.project_id) "
+    "AS last_step_closed_at "
+    "FROM orion_project p "
+    "WHERE p.status = 'active' ORDER BY p.active_slot NULLS LAST, p.opened_at ASC "
+    "LIMIT 3"
+)
+
+
+def _step_table_missing(exc: BaseException) -> bool:
+    return "orion_project_step" in str(exc).lower() and "does not exist" in str(exc).lower()
+
+
+def _fetch_active_projects(cur: Any) -> list[dict[str, Any]]:
+    try:
+        cur.execute(_ACTIVE_PROJECTS_SQL)
+    except Exception as exc:
+        if not _step_table_missing(exc):
+            raise
+        cur.execute(_ACTIVE_PROJECTS_SQL_BARE)
+    return [dict(row) for row in cur.fetchall()]
+
+
+def _active_project_rows(dsn: str) -> list[dict[str, Any]]:
+    """Active orion_project rows, read-only, or [] when no DSN. Raises on a failed read.
+
+    Same connect pattern as the attention-schema read. The DSN is PRIME_ATTENTION_SCHEMA_PG_DSN:
+    that database is conjourney, which holds orion_project.
+    """
+    if not (dsn or "").strip():
+        return []
+    import psycopg2  # inside: a missing driver skips the opener, it does not kill the tick
+    import psycopg2.extras
+
+    conn = psycopg2.connect(dsn, connect_timeout=_PG_CONNECT_TIMEOUT_SEC,
+                            options=f"-c statement_timeout={_PG_STATEMENT_TIMEOUT_MS}")
+    try:
+        conn.set_session(readonly=True, autocommit=True)
+        with conn.cursor(cursor_factory=psycopg2.extras.RealDictCursor) as cur:
+            return _fetch_active_projects(cur)
+    finally:
+        conn.close()
+
+
 def _timed_out(exc: BaseException) -> bool:
     """A client timeout (read or connect), as urllib raises it."""
     return isinstance(exc, TimeoutError) or (
@@ -443,6 +502,10 @@ class PrimeRuntime(MindLoopRuntime):
         _schema_dsn = str(getattr(settings, "PRIME_ATTENTION_SCHEMA_PG_DSN", "") or "").strip()
         self.read_attention_schema_row: Callable[[], Optional[dict[str, Any]]] = (
             lambda: _attention_schema_row(_schema_dsn))
+        # Active projects for the concern opener. Same DSN as the attention schema (conjourney).
+        # Injectable so a test never opens a socket. Empty DSN reads as no projects.
+        self.read_active_projects: Callable[[], list[dict[str, Any]]] = (
+            lambda: _active_project_rows(_schema_dsn))
         self._hunger_read_at: Optional[datetime] = None
         self._needs: list[hg.NeedV1] = []
         self._wake_need: Optional[hg.NeedV1] = None
@@ -626,6 +689,8 @@ class PrimeRuntime(MindLoopRuntime):
             await self._dream_day_upkeep(now)
         if self._intentions_on():
             await self._intention_upkeep(now)
+        if dig_project.enabled():
+            await self._open_project_concerns(now)
         # The concern contest (orion/prime/slots.py): after every path that opens, ends or queues a concern this tick,
         # before the concern acts are flushed, so a seated concern opens its act and a displaced one closes on this tick.
         self._run_contest(now)
@@ -635,6 +700,24 @@ class PrimeRuntime(MindLoopRuntime):
         if self._hunger_on():
             await self._hunger_upkeep(now, inputs)
         return inputs, now
+
+    async def _open_project_concerns(self, now: datetime) -> None:
+        """One concern per active project that has none held or waiting. A failed read skips the tick."""
+        try:
+            rows = await asyncio.to_thread(self.read_active_projects)
+        except Exception as exc:  # noqa: BLE001 -- a project read never fails the tick
+            logger.warning("prime_project_concerns_unread err=%s", f"{type(exc).__name__}: {str(exc)[:160]}")
+            return
+        open_refs: set[str] = set()
+        attempted: set[str] = set()
+        if self._intentions_on():
+            open_refs = project_concerns.open_intention_project_refs(self.intentions, self.state)
+            # intentions.done, source project_step, closed today. No new column.
+            attempted = project_concerns.project_ids_attempted_today(self.intentions, rows or [], now)
+        self.state, added = project_concerns.open_missing_project_concerns(
+            self.state, rows or [], now, open_event_refs=open_refs, attempted_today=attempted)
+        if added:
+            logger.info("prime_project_concerns_opened n=%d ids=%s", len(added), ",".join(added))
 
     def _wants_to_think(self, now: datetime) -> bool:
         return wants_to_think(self.state, now, refractory=timedelta(seconds=float(self.s.PRIME_REFRACTORY_SEC)),
@@ -1190,6 +1273,9 @@ class PrimeRuntime(MindLoopRuntime):
                 result = IntentionDeliverResultV1.model_validate(data)
             except Exception as exc:  # noqa: BLE001
                 err = f"unreadable answer: {str(exc)[:120]}"
+        if op.source == "project_step" and (op.route or "") == "notes_only":
+            await self._close_project_step_delivery(op, now, result, err)
+            return
         if result is None or result.status in ("unavailable", "not_ready", "published"):
             # "published": the reply is on the bus; only the chat_history_log row closes the act 1 (review M3).
             # Keep the first answer's ping facts: a later "already_delivered" does not repeat them.
@@ -1215,6 +1301,29 @@ class PrimeRuntime(MindLoopRuntime):
         pinged = bool(op.deliver_detail and "Juniper was told" in op.deliver_detail) if stored else None
         await self._close_intention(op, now, outcome="carried" if stored else "not_carried", produced=stored,
                                     note=note, pinged=pinged)
+
+    async def _close_project_step_delivery(self, op: it.PrimeIntentionOpenV1, now: datetime,
+                                          result: Optional[IntentionDeliverResultV1], err: Optional[str]) -> None:
+        """A project step closes from its step row, not from a chat ping. ``step_produced`` is the act's produced."""
+        if result is None or result.status in ("unavailable", "not_ready"):
+            detail = (err if result is None else (result.detail or result.status)) or "unavailable"
+            if it.past_horizon(op, now):
+                await self._close_intention(op, now, outcome="not_carried", produced=False,
+                                            note=f"the project step was not closed before the horizon: {detail}")
+                return
+            self.intentions = it.update_open(self.intentions, op.model_copy(update={
+                "deliver_status": "unavailable" if result is None else result.status,
+                "deliver_detail": detail[:500]}))
+            return
+        if result.status == "already_delivered" and result.stored:
+            produced = bool(result.step_produced)
+            note = result.detail or ("project step closed with a commit" if produced
+                                     else "project step closed with no lasting trace")
+            await self._close_intention(op, now, outcome="carried", produced=produced, note=note, pinged=False)
+            return
+        await self._close_intention(
+            op, now, outcome="not_carried", produced=False,
+            note=f"the project step was not closed: {result.status} ({result.detail or 'no detail'})")
 
     async def _close_intention(self, op: it.PrimeIntentionOpenV1, now: datetime, *, outcome: it.IntentionOutcome,
                                produced: bool, note: str, pinged: Optional[bool] = None) -> None:

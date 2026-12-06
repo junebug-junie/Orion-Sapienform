@@ -48,8 +48,8 @@ def summarize(entries: Iterable[dict[str, Any]]) -> str:
     refused = [e for e in entries if e.get("decision") != "allow"]
     lines = [f"Calls through the door: {len(entries)} ({len(allowed)} passed, {len(refused)} refused)"]
     if not entries:
-        lines.append("Nothing used the door in this window. Check that the canary window was set "
-                     "(ORION_DOCKER_DOOR_CANARY_WINDOWS in the governor) and that turns ran.")
+        lines.append("Nothing used the door in this window. Check that the door was up "
+                     "(docker ps --filter name=docker-door) and that turns ran.")
         return "\n".join(lines)
     lines.append("")
     lines.append("Passed, by kind:")

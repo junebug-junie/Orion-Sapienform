@@ -14,6 +14,11 @@
 # re-runnable queries so `scripts/check_sentience_instruments.py` can go red the
 # day one drifts, per CLAUDE.md's "deterministic gates over repeated yelling."
 #
+# Integration headline rate (not an instrument here): PR #4456 / issue #4186 changes the
+# definition on deploy (model-named cites only; |arc:| moves to via-arc). Pre-deploy
+# 14 d figures: docs/superpowers/evidence/2026-12-06-pr4456-integration-rate-baseline.json;
+# footnote date INTEGRATION_HEADLINE_MODEL_ONLY_SINCE in orion/integration/coverage.py.
+#
 # WHAT THIS FILE IS NOT
 # ---------------------
 # Not a taxonomy, and not a second metric registry. Every mechanical fact about
@@ -93,34 +98,75 @@ instruments:
     unlock: >-
       The only instrument in this program whose selection logic is actually
       proven correct (unit-tested branch-for-branch). O3 is therefore gated not
-      on whether it works but on whether its OUTPUT is legible -- its narrative
-      layer is a fixed template with one substituted slot, so a blind-rater trial
-      would trivially pass without testing what O3 asks. Objective 7 was closed
-      partly on this. Enriching the narrative is named path-back-open (b).
-    last_reviewed: 2026-09-02
+      on whether it works but on whether its OUTPUT is legible. Objective 7 was
+      closed partly because the narrative was a fixed template with one
+      substituted slot. That is no longer true: since 2026-09-04 the bottom-up
+      tail names one of about a dozen real causes for "no override"
+      (describe_override_absence), since 2026-10-10 a no-winner tick has its own
+      sentence, and top_down_override has fired live (141 of 2,851 retained
+      rows, 2026-12-02). The narrative is still computed from templates, not
+      authored, so path-back-open (b) is narrowed, not closed: a blind rater
+      would now see real causes, but no deliberation. Since 2026-11-24 every
+      prediction-error domain is retired (ACTIVE_INFERENCE_DOMAINS is empty), so
+      predicted_shift and prediction_error_confidence read None on every tick by
+      design; field_salience_only has still never fired.
+    last_reviewed: 2026-12-02
     claims:
       - id: narrative_diversity
-        question: "How many distinct reason_narrative strings has the reducer ever emitted?"
+        question: >-
+          Has the reducer emitted between 4 and 20 distinct reason_narrative SHAPES
+          in the last 7 days? A shape is the narrative with quoted ids, numbers and the
+          unread-source list masked, so a new loop id, a new bias value or a
+          different set of unread sources is not a new kind of explanation.
+          Retention is 168 h (SUBSTRATE_ATTENTION_SELF_MODEL_LOG_RETENTION_HOURS),
+          so the WHERE and retention agree today; the WHERE keeps the window fixed
+          if retention grows.
         sql: >-
-          SELECT count(DISTINCT self_model_json->>'reason_narrative')
+          SELECT n BETWEEN 4 AND 20, n FROM (
+          SELECT count(DISTINCT regexp_replace(regexp_replace(regexp_replace(
+          self_model_json->>'reason_narrative',
+          'could not be read: [^)]*', 'could not be read: <sources>', 'g'),
+          '''[^'']*''', '<id>', 'g'),
+          '[-+]?[0-9]+(\.[0-9]+)?', '#', 'g')) AS n
           FROM substrate_attention_self_model
-        recorded: 16
-        recorded_at: 2026-09-02
+          WHERE created_at > now() - interval '7 days') shapes
+        recorded: true
+        recorded_at: 2026-12-02
         blocks: O3
         note: >-
+          Changed 2026-12-02 from a raw distinct count. The raw count read 783 of
+          2,851 rows and rose by about one a tick, because loop ids and
+          bias/effort numbers sit inside the templates -- a claim that drifts
+          every tick catches nothing. The 9 shapes: no-winner x 4 causes (two
+          with unread sources), bottom-up x 4 causes, top-down override. Per
+          day it is 4-7 (2026-11-25..12-02): rare causes (bias_did_not_flip_winner,
+          unread sources) set the 7-day union; three of the 9 shapes appear on
+          2026-11-26 only, so an equality claim on 9 would read DRIFT the day that
+          date leaves the window. Orion's #4196 review caught this. So the claim is
+          a band, not a value: the masked 7-day count was 9 on 2026-12-02 and
+          the per-day count never fell below 4. Falling under 4 means the reducer is
+          back toward one fixed sentence (the 2026-08-20 failure); rising over 20
+          means the mask has leaked ids or numbers again (the raw count read 783).
+          Inside the band it holds. Raw-count history follows (not comparable).
           Was 5 when Objective 7 was closed on 2026-08-20 ("too template-thin for
           the legibility bar"). It moved to 16 and nothing noticed for 13 days.
           This claim is the reason this file exists.
       - id: branch_coverage
-        question: "How many distinct attention_reason branches has the reducer ever taken?"
+        question: "How many distinct attention_reason branches has the reducer taken in the last 7 days?"
         sql: >-
           SELECT count(DISTINCT self_model_json->>'attention_reason')
           FROM substrate_attention_self_model
-        recorded: 1
-        recorded_at: 2026-09-02
+          WHERE created_at > now() - interval '7 days'
+        recorded: 2
+        recorded_at: 2026-12-02
         blocks: O3
         note: >-
-          100% bottom_up_salience across all rows. Zero top_down_override, zero
+          2026-12-02: bottom_up_salience 2,710, top_down_override 141 -- the
+          override branch now fires live, 10-29 rows every day 2026-11-25..12-02,
+          so a 7-day window without it would be a real change, not retention luck. field_salience_only still 0; it fires
+          only when the broadcast lane is stale or absent (unchanged). History
+          follows.
+          2026-09-02: 100% bottom_up_salience across all rows. Zero top_down_override, zero
           field_salience_only -- the two branches whose why-logic is unit-tested
           but has never once fired in production. Unmoved since 2026-08-20.
 
@@ -149,41 +195,44 @@ instruments:
     unlock: >-
       Makes O3's blind-rater test a real discrimination test. The AST/HOT
       reducer above could only be rated against a straw man (its own output
-      vs noise); with substrate attention, reverie, curiosity, and the cortex
-      chat turn all projecting the same four facts -- what won, why, how
-      confident, what next -- the question becomes "which of these is
-      deliberating, drifting, reacting?", with real alternatives. Shipped
-      2026-09-06 as four write-only adapters and one bus channel; nothing
-      routes or gates off it. The curiosity lane's WHY is still not captured
-      (only the WHAT -- which prior was tested, from Orion's own graph
-      stamps); asking Orion to record it is a kickoff-prompt change and a
-      separate proposal.
-    last_reviewed: 2026-09-06
+      vs noise); with multiple attending processes projecting the same four
+      facts -- what won, why, how confident, what next -- the question becomes
+      "which of these is deliberating, drifting, reacting?", with real
+      alternatives. Shipped 2026-09-06 as write-only adapters on one bus
+      channel; nothing routes or gates off it. Re-read 2026-12-06 against
+      live `substrate_attention_schema` rows: three processes emitted in
+      the last 7 days (`substrate_attention`, `cortex_turn`, `curiosity`).
+      `process=reverie` last row ~2026-11-24 (adapter deleted in the
+      reverie_question migration). `process=durable_run` last row
+      ~2026-09-13 — dark for ~3 months; do not read "schema present" as
+      "lane live". The curiosity lane's WHY is still not captured (only
+      the WHAT); asking Orion to record it remains a separate proposal.
+      Re-read 2026-12-06 also refreshed `producers_live.recorded` to 3
+      (distinct processes in the recent window); durable_run/reverie stay
+      dark as stated above. Old Acceptance Check 1 "all four" is historical,
+      not the current acceptance bar.
+    last_reviewed: 2026-12-06
     claims:
       - id: producers_live
-        question: "How many distinct processes have emitted a row in the retained window? (Acceptance Check 1: all four, or it is a failure -- a lane that emits zero rows is reported, not omitted.)"
+        question: "How many distinct processes have emitted a row in the last 7 days? (Windowed on purpose — matches the unlock re-read. A lane that emits zero rows in-window is reported, not omitted. Retention can shrink older historical totals; do not confuse unscoped all-time counts with this claim.)"
         sql: >-
           SELECT count(DISTINCT process) FROM substrate_attention_schema
-        recorded: 5
-        recorded_at: 2026-09-07
+          WHERE created_at >= now() - interval '7 days'
+        recorded: 3
+        recorded_at: 2026-12-06
         blocks: O3
         note: >-
-          Curiosity lane FAILURE resolved: PR #2128 (durable cognition runs
-          via orion-durable-runs, kicked off from cortex) merged 05:31Z.
-          24h read (2026-09-07 05:40Z, since HUB_CURIOSITY_KICKOFF_VIA_CORTEX
-          was flipped true): substrate_attention 2718, cortex_turn 1497,
-          reverie 215, curiosity 3 (was 0), plus a new fifth lane durable_run
-          12 (the sequencing itself, one row per node transition). Two
-          distinct runs both reached finish/completed today, one of them
-          after surviving a real container restart (Acceptance Check 1 of
-          the durable-runs design, docs/superpowers/specs/2026-09-06-durable-
-          cognition-runs-from-cortex-design.md, PASSED live). This is the
-          FIRST read since the flag went live in normal (not manually
-          triggered) operation -- acceptance checks 2-6 of that design
-          (cortex sees every kickoff, cap not burned by a restart, nothing
-          else moved, kill switch still works) need a proper 24h read once a
-          full day of organic tick-driven runs has accumulated, not just
-          today's two manually-triggered test runs.
+          2026-12-06 re-read: three distinct processes in the last 7 days
+          (`substrate_attention`, `cortex_turn`, `curiosity`). Unscoped
+          all-time DISTINCT still returns 5 (includes dark/historical
+          lanes); this claim is intentionally windowed so the next read
+          does not "correct" back to 5. Retention can shrink row totals
+          (e.g. 619→611) without changing the 7-day distinct-process
+          count. `reverie` last row ~2026-11-24 (adapter deleted).
+          `durable_run` last row ~2026-09-13 — dark for ~3 months.
+          Historical 2026-09-07 read had recorded: 5 (including reverie
+          + durable_run while those lanes were live); do not treat that
+          five as current.
       - id: cortex_lane_is_constant
         question: "How many distinct reason_narrative strings has the cortex_turn lane emitted? (Acceptance Check 4, per lane: 2 means the lane is a constant, not an instrument.)"
         sql: >-
@@ -233,8 +282,16 @@ instruments:
       memory dies with the process and leaves nothing to resume. This
       instrument reads the runner's state rows: which runs resumed, from
       which node, how many were abandoned. It says nothing about what Orion
-      thought -- only whether the thinking survived.
-    last_reviewed: 2026-09-06
+      thought -- only whether the thinking survived. Re-read 2026-12-06
+      (code + live rows): schemas and the durable-runs service still exist,
+      but `process=durable_run` on the attention schema surface has been
+      dark since ~2026-09-13 (619 historical rows; none in the last ~3
+      months). Treat "code present" as not equal to "lane live". SQL claims
+      (`runs_resumed` / `runs_abandoned`) stay database-backed and are
+      skipped in the static CI lane -- refresh their `recorded` values on
+      the next live read; ownership of that refresh is a follow-up, not
+      this ops PR.
+    last_reviewed: 2026-12-06
     claims:
       - id: runs_resumed
         question: "How many durable runs have resumed after a restart (a state row with resumed_from_node set) in the retained window?"
@@ -294,7 +351,15 @@ instruments:
       "more steps than usual" turn self-bet in node:prediction.chat_turn and
       node:prediction.body_joint): no field-native domain remains. O2's evidence
       now rests on the scored forecasts (chat_turn, family A), not this table.
-    last_reviewed: 2026-09-02
+      What the module still holds is not a prediction error: codebase churn
+      (its node retired 2026-11-13; the score lives on in
+      substrate_codebase_delta_log), the camera's raw picture-change size,
+      which feeds camera scene change (#3827, a rank, not a forecast), and
+      vision channel staleness pressure (an age, not a forecast). The
+      cabinet, strain and street alarms left the prediction-error slot
+      2026-11-24 (signal_value). Kept as an instrument only so the retired
+      domains stay dead.
+    last_reviewed: 2026-12-02
     claims:
       - id: transport_retired
         question: "Is the retired transport domain really gone, not just excluded?"
@@ -391,8 +456,15 @@ instruments:
       FieldGoalProvenanceV1 carries no taxonomy field -- only which real field
       target won, and for how many consecutive ticks. This is the O4-compliant
       shape (a report on what won, not an asserted category) applied to O2's
-      attributability question.
-    last_reviewed: 2026-09-02
+      attributability question. What may win has changed: since 2026-11-24
+      PREDICTION_ERROR_NATIVE_TARGETS is empty, so no body signal can name a
+      goal, and every goal comes from an attended world source (rule since
+      2026-11-10). Live 24 h log read 2026-12-02: world:chat, room camera scene
+      change (node:substrate.perception) and node:prediction.room_joint only;
+      zero body goals (was 6,005 of 6,005 body goals on 2026-11-10). Since
+      2026-09-06 the producer also prefers a target the substrate competition
+      holds, so the winner is not always the raw salience top-1.
+    last_reviewed: 2026-12-02
     claims:
       - id: dominant_target_not_route
         question: >-
@@ -426,8 +498,18 @@ instruments:
       The instrument that would answer O4 if it ever cleared its own bar. Run
       twice (2026-07-21, 2026-08-20); AMBIGUOUS both times. The second run over a
       richer 18-target universe found structure LESS stable, not more
-      (correlation-of-correlations 0.9940 -> 0.3948).
-    last_reviewed: 2026-09-02
+      (correlation-of-correlations 0.9940 -> 0.3948). Not run since; the script
+      is unchanged since 2026-07-21. Both runs were dominated by
+      node:substrate.* prediction-error nodes that are all retired now. A live
+      72 h read of substrate_attention_frames (2026-12-02, 122,302 frames)
+      shows a different universe: 12 targets, none of them a retired node --
+      node:prediction.{room_joint, body_joint, room, body, chat_turn},
+      world:{reading, chat, play}, the room and walkway camera scene-change
+      nodes, and the strain and street alarms -- and 51% of frames with no
+      dominant target (8-87% per hour, so a short window's share is noise). A
+      re-run would be a new baseline, not a third point on the old line, and
+      must treat empty frames explicitly.
+    last_reviewed: 2026-12-02
     claims:
       - id: top1_concentration_root_caused
         question: >-
@@ -465,9 +547,12 @@ instruments:
       persistent claim about its own world that carries a falsifiable status. Not
       an answer to O4 -- a structural precedent for the shape any surviving
       category must have: held with a confidence, testable, closable.
-      Contributes nothing to O1 or O3; said plainly so it is not later cited as
-      having moved either.
-    last_reviewed: 2026-09-02
+      Contributes nothing to O1; said plainly so it is not later cited as
+      having moved it. Its only O3 role is as content: since 2026-09-06 the
+      curiosity lane of attention_schema_surface reports which prior a run
+      tested (the WHAT, not the WHY). Since 2026-11-04 the curiosity replica
+      also reads live priors to order the offer menu.
+    last_reviewed: 2026-12-02
     claims:
       - id: not_self_grading
         question: >-
@@ -476,16 +561,25 @@ instruments:
           If confidence is monotonic, the loop is accumulating agreement with
           itself rather than learning.
         kind: manual
-        recorded: "PASS"
-        recorded_at: 2026-09-02
+        recorded: "PASS (2026-12-02: 330 runs with a PriorRevision, 511 revisions, 129 downward; 51 priors refuted)"
+        recorded_at: 2026-12-02
         note: >-
+          Re-read 2026-12-02 against orion_worldview (read-only Cypher). Status
+          values are Orion-written and open-ended (open 516, revised 172,
+          supported 121, refuted 51, plus a tail: active 13, tested 8, empty 6,
+          confirmed 2, proposed 2, held, confirmed_mechanism,
+          retired_unresolvable, formed). No variant of "refuted" (refut / falsif /
+          reject, any case) exists besides the exact word. The downward-revision
+          leg reads PriorRevision from/to confidence, not status words, so a new
+          status word cannot zero it. 3 priors sit at confidence 0 with status
+          "open". Still manual: nothing re-runs this Cypher read between reviews.
+          Original note follows.
           Run live 2026-09-02 -- the first time since the loop was deployed.
           26 distinct run_ids; 9 priors (4 refuted, 4 supported, 1 open); and real
           downward revisions recorded as PriorRevision nodes, e.g.
           editorial_bias_concrete_over_atmospheric walking 0.85 -> 0.6 -> 0.35 ->
-          0.15 -> 0 across four separate runs, ending refuted. README.md section
-          15d still says this loop is unmerged, undeployed and at zero runs; all
-          three are wrong. Not automated here because the read is a FalkorDB
+          0.15 -> 0 across four separate runs, ending refuted. (README.md section
+          15d has since been corrected.) Not automated here because the read is a FalkorDB
           Cypher query, not SQL -- see the commands in section 15b.
 
   - id: capability_policy_salience

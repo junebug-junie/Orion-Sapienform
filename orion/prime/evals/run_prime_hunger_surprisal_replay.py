@@ -10,6 +10,8 @@ Inputs (live pull, read-only SQL through ``docker exec orion-athena-sql-db``):
   none). Simulated surprise: s = -ln max(q(y), 0.01), q(1) = predicted, q(0) = 1 - predicted (Patch B's rule).
   Each close is the experience kinds it becomes in the now: always ``action_outcome`` (substrate_action_outcomes,
   act:<verb>), plus ``reading_turn`` (hub.world_pulse_read look) or ``intention_close`` (prime make intention:*).
+  A close whose act could not run (ActOutcomeV1.ran False, #4125; old closes via the eval-only replay_ran) keeps its
+  KL and is skipped, counted in ``not_run_kept_kl``.
   Prime's own kinds (prime_thought) are skipped, as the endpoint does (config/integration/organs.yaml), and so is
   Prime's own thought act's action_outcome row (orion.prime.hunger.is_own_thought_act).
 * every ``prediction_surprise`` event with its stored surprise_nats (already an outcome surprisal).
@@ -35,27 +37,38 @@ from __future__ import annotations
 import argparse
 import bisect
 import json
-import math
 import subprocess
 import sys
 from collections import Counter, defaultdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
-from orion.prime.hunger import DAILY_BUDGET, SURPRISE_BAR_NATS, is_own_thought_act, pick_surprises
+from orion.grammar.evals.act_replay_ran import RAN_JSON_SQL, replay_ran
+from orion.prediction.surprisal import OUTCOME_Q_FLOOR, outcome_surprisal
+from orion.prime.hunger import (
+    DAILY_BUDGET,
+    SURPRISE_BAR_NATS,
+    is_held_output_used_act,
+    is_own_thought_act,
+    pick_surprises,
+)
 from orion.schemas.temporal_self import HUNGER_SURPRISES_CAP
 
-Q_FLOOR = 0.01  # Patch B: q floored at 0.01, so one miss is at most 4.6 nats
+Q_FLOOR = OUTCOME_Q_FLOOR  # Patch B: q floored at 0.01, so one miss is at most 4.6 nats
 LOOKBACK = timedelta(hours=24)  # services/orion-durable-runs/app/main.py HUNGER_SURPRISE_LOOKBACK_HOURS
 READ_EVERY = timedelta(minutes=5)
 OWN_KINDS = frozenset({"prime_thought"})  # organs.yaml: prime's temporal_sources
 
 ACTS_SQL = """
 SELECT coalesce(json_agg(json_build_object('act_id', act_id, 'actor', actor, 'verb', verb, 'object_ref', object_ref,
-  'at', closed_at, 'predicted', predicted, 'value', outcome_value) ORDER BY closed_at), '[]')
+  'at', closed_at, 'predicted', predicted, 'value', outcome_value, 'source', outcome_source, 'signal', signal_id,
+  'note', outcome_note, %(ran_json)s) ORDER BY closed_at), '[]')
 FROM grammar_acts
 WHERE closed_at > %(lo)s AND closed_at <= %(hi)s AND predicted IS NOT NULL AND outcome_row_id IS NOT NULL
-  AND outcome_value IN (0, 1)"""
+  AND outcome_value IN (0, 1)
+  -- Patch B (Orion's review of #4103, question 6): an unreported close keeps its KL, so hunger never reads it
+  -- (orion.grammar.act_ledger.outcome_unreported: expired on any signal but output_used).
+  AND NOT (outcome_source = 'expired' AND signal_id IS DISTINCT FROM 'output_used')"""
 FORECASTS_SQL = """
 SELECT coalesce(json_agg(json_build_object('event_id', event_id, 'at', occurred_at, 's', surprise_nats)
   ORDER BY occurred_at), '[]')
@@ -66,8 +79,7 @@ WHERE source_kind = 'prediction_surprise' AND surprise_nats IS NOT NULL
 
 def act_surprisal(predicted: float, value: float) -> float:
     """Patch B's act surprise: -ln q(y), q = the p the act stated at open, floored at Q_FLOOR."""
-    q = float(predicted) if float(value) >= 1.0 else 1.0 - float(predicted)
-    return -math.log(max(q, Q_FLOOR))
+    return outcome_surprisal(predicted, float(value) >= 1.0, Q_FLOOR)
 
 
 def act_kinds(actor: str, verb: str, object_ref: str) -> list[str]:
@@ -87,15 +99,26 @@ def _t(s: Any) -> datetime:
     return t if t.tzinfo else t.replace(tzinfo=timezone.utc)
 
 
+def could_not_run(a: dict) -> bool:
+    """Patch B (#4125): a close whose act could not run keeps its KL, so hunger never reads it. Old closes get the
+    value their producer would send today (orion.grammar.evals.act_replay_ran.replay_ran, eval-only). Orion's review
+    of #4103, round 2, question 2: without this the replay counted the seat-burst rows hunger will skip."""
+    return replay_ran(a) is False
+
+
 def rows_from(acts: Iterable[dict], forecasts: Iterable[dict]) -> list[dict]:
-    """Every experience row hunger could read, with s; own kinds dropped."""
+    """Every experience row hunger could read, with s; own kinds and could-not-run closes dropped."""
     out = []
     for a in acts:
+        if could_not_run(a):
+            continue
         s = act_surprisal(a["predicted"], a["value"])
         for kind in act_kinds(a["actor"], a["verb"], a.get("object_ref") or ""):
             if kind in OWN_KINDS or is_own_thought_act(kind, {"dispatch_kind": f"act:{a['verb']}",
                                                                "target_id": a["actor"]}):
                 continue
+            if is_held_output_used_act(kind, {"signal_id": a.get("signal")}):
+                continue  # held out until Patch 3's citing-organ gate (temporal_self_store _HUNGER_HELD_OUTPUT_USED)
             out.append({"event_id": f"{kind}:{a['act_id']}", "source_kind": kind, "occurred_at": _t(a["at"]),
                         "surprise_nats": s, "family": f"{a['actor']}.{a['verb']}"})
     for f in forecasts:
@@ -112,6 +135,8 @@ def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUN
     first_pick: dict[str, datetime] = {}
     seen_full_only: dict[str, bool] = {}
     full_reads = reads = 0
+    # Orion's review of #4103, question 2: full-cap reads where one act family holds every place.
+    one_family_full: Counter = Counter()
     now = start
     while now <= end:
         lo_i, hi_i = bisect.bisect_right(times, now - LOOKBACK), bisect.bisect_right(times, now)
@@ -120,6 +145,9 @@ def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUN
         full = len(window) > cap
         reads += 1
         full_reads += full
+        fams = {r.get("family") for r in picked}
+        if full and len(fams) == 1:
+            one_family_full[next(iter(fams))] += 1
         ids = {r["event_id"] for r in picked}
         for r in window:
             if r["occurred_at"] <= start:
@@ -134,7 +162,7 @@ def simulate(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUN
     # 24 h lookback, or died unseen (every read that saw it had a full cap and picked others).
     died_unseen = [r["event_id"] for r in in_range if r["event_id"] not in first_pick]
     return {"over": in_range, "first_pick": first_pick, "reads": reads, "full_reads": full_reads, "missed": missed,
-            "died_unseen": died_unseen}
+            "died_unseen": died_unseen, "one_family_full": dict(one_family_full.most_common())}
 
 
 def simulate_wakes(rows: list[dict], start: datetime, end: datetime, *, cap: int = HUNGER_SURPRISES_CAP,
@@ -207,7 +235,8 @@ def _psql(sql: str) -> Any:
 
 
 def pull(lo: datetime, hi: datetime) -> tuple[list[dict], list[dict]]:
-    sub = lambda sql: sql.replace("%(lo)s", f"'{lo.isoformat()}'").replace("%(hi)s", f"'{hi.isoformat()}'")
+    sub = lambda sql: (sql.replace("%(lo)s", f"'{lo.isoformat()}'").replace("%(hi)s", f"'{hi.isoformat()}'")
+                       .replace("%(ran_json)s", RAN_JSON_SQL))
     return _psql(sub(ACTS_SQL)), _psql(sub(FORECASTS_SQL))
 
 
@@ -222,14 +251,23 @@ def main(argv: list[str]) -> int:
     rows = rows_from(acts, forecasts)
     result = simulate(rows, start, end)
     weeks = report(rows, result)
+    by_fam = {r["event_id"]: r["family"] for r in rows}
     wakes = wake_report(simulate_wakes(rows, start, end), start, end)
     counts = [w["candidates"] for w in weeks.values()]
+    # Orion's review of #4103, question 9: act volume moves week to week (retro play alone went 5 -> 494 graded closes
+    # between the weeks of 11-16 and 11-23), so the count is also given per 1,000 graded closes that week.
+    closes = Counter(week_of(_t(a["at"])) for a in acts if start < _t(a["at"]) <= end)
+    per_1000 = {k: round(1000.0 * w["candidates"] / closes[k], 2) if closes.get(k) else None for k, w in weeks.items()}
     print(json.dumps({"window": [start.isoformat(), end.isoformat()], "bar_nats": round(SURPRISE_BAR_NATS, 4),
                       "cap": HUNGER_SURPRISES_CAP, "graded_act_closes": len(acts),
+                      "not_run_kept_kl": sum(1 for a in acts if start < _t(a["at"]) <= end and could_not_run(a)),
                       "forecast_rows": len(forecasts), "reads": result["reads"], "reads_cap_full": result["full_reads"],
                       "over_bar_rows": len(result["over"]), "reached_hunger_once": len(result["first_pick"]),
                       "died_unseen": len(result["died_unseen"]),
-                      "candidates_per_week": counts, "weeks": weeks, "wakes": wakes}, indent=1))
+                      "died_unseen_by_family": dict(Counter(by_fam[e] for e in result["died_unseen"]).most_common()),
+                      "reads_cap_full_one_family": result["one_family_full"],
+                      "candidates_per_week": counts, "graded_closes_per_week": dict(sorted(closes.items())),
+                      "candidates_per_1000_closes": per_1000, "weeks": weeks, "wakes": wakes}, indent=1))
     ok = not result["missed"]
     print(f"{'PASS' if ok else 'FAIL'} every_over_bar_row_reaches_hunger: missed={len(result['missed'])} "
           f"(reads with a full cap: {result['full_reads']} of {result['reads']}; lifetime: "

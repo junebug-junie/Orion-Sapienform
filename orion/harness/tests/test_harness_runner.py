@@ -1074,3 +1074,123 @@ async def test_default_pool_state_probe_asks_for_the_pool_config() -> None:
     with patch("orion.harness.runner.fetch_pool_state", _fetch):
         await HarnessRunner(AsyncMock())._read_pool_state()
     assert seen["include_config"] is True
+
+
+
+# --- round-up turns are read-only on GitHub (#4141) -------------------------------------------
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("workflow,expected", [
+    ("session_roundup:roundup-20261202T1015", True),
+    ("session_roundup", True),
+    ("session_roundup_other", False),
+    ("chat", False),
+    (None, False),
+])
+async def test_runner_forwards_gh_read_only_for_roundup_workflows(workflow, expected) -> None:
+    seen: dict[str, Any] = {}
+
+    async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        async for event in _mock_fcc_runner():
+            yield event
+
+    request = HarnessRunRequestV1(
+        correlation_id="c-roundup", thought_event=make_thought(), user_message="hello",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workflow=workflow,
+    )
+    await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+    # Passed only when true, so older custom fcc_runner callables keep working.
+    assert seen.get("gh_read_only", False) is expected
+    assert ("gh_read_only" in seen) is expected
+
+
+@pytest.mark.asyncio
+async def test_default_fcc_runner_passes_gh_read_only_to_run_fcc_turn(monkeypatch) -> None:
+    from orion.harness import runner as runner_mod
+
+    seen: dict[str, Any] = {}
+
+    async def _fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        yield {"type": "final", "llm_response": "ok", "metadata": {}}
+
+    monkeypatch.setattr(runner_mod, "run_fcc_turn", _fake_turn)
+    monkeypatch.setattr(runner_mod, "load_fcc_env", lambda *_a, **_k: {})
+    monkeypatch.setattr(runner_mod, "resolve_auth_token", lambda *_a, **_k: "tok")
+    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c", gh_read_only=True):
+        pass
+    assert seen["gh_read_only"] is True
+
+
+@pytest.mark.asyncio
+async def test_default_fcc_runner_uses_a_project_workspace_and_refuses_outside_the_root(monkeypatch, tmp_path) -> None:
+    from orion.dig.project import ProjectError
+    from orion.harness import runner as runner_mod
+
+    root = tmp_path / "projects"
+    project = root / "proj_abc"
+    project.mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(root))
+    monkeypatch.setenv("HARNESS_FCC_WORKSPACE", "/mnt/orion-fcc/shared")
+    seen: dict[str, Any] = {}
+    called = {"n": 0}
+
+    async def _fake_turn(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        called["n"] += 1
+        seen.update(kwargs)
+        yield {"type": "final", "llm_response": "ok", "metadata": {}}
+
+    monkeypatch.setattr(runner_mod, "run_fcc_turn", _fake_turn)
+    monkeypatch.setattr(runner_mod, "load_fcc_env", lambda *_a, **_k: {})
+    monkeypatch.setattr(runner_mod, "resolve_auth_token", lambda *_a, **_k: "tok")
+
+    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c", workspace=str(project)):
+        pass
+    assert seen["workspace"] == str(project)
+
+    seen.clear()
+    async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c-env"):
+        pass
+    assert seen["workspace"] == "/mnt/orion-fcc/shared"
+
+    with pytest.raises(ProjectError, match="not under projects root"):
+        async for _ in runner_mod.default_fcc_runner(prompt="p", correlation_id="c-bad", workspace=str(outside)):
+            pass
+    assert called["n"] == 2
+
+
+@pytest.mark.asyncio
+async def test_harness_runner_forwards_project_workspace_and_refuses_outside_the_root(monkeypatch, tmp_path) -> None:
+    from orion.dig.project import ProjectError
+
+    root = tmp_path / "projects"
+    project = root / "proj_abc"
+    project.mkdir(parents=True)
+    outside = tmp_path / "elsewhere"
+    outside.mkdir()
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(root))
+    seen: dict[str, Any] = {}
+
+    async def _capture(**kwargs: Any) -> AsyncIterator[dict[str, Any]]:
+        seen.update(kwargs)
+        async for event in _mock_fcc_runner():
+            yield event
+
+    request = HarnessRunRequestV1(
+        correlation_id="c-project", thought_event=make_thought(), user_message="take the step",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workspace=str(project),
+    )
+    await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(request)
+    assert seen["workspace"] == str(project)
+
+    seen.clear()
+    bad = HarnessRunRequestV1(
+        correlation_id="c-outside", thought_event=make_thought(), user_message="take the step",
+        permissions=ContextExecPermissionV1(), answer_contract=AnswerContract(), workspace=str(outside),
+    )
+    with pytest.raises(ProjectError, match="not under projects root"):
+        await HarnessRunner(AsyncMock(), fcc_runner=_capture).run(bad)
+    assert seen == {}

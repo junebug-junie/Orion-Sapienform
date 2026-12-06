@@ -17,8 +17,44 @@ H = datetime(2026, 11, 25, 12, 0, tzinfo=timezone.utc)
 GRACE = 120.0
 
 
-def _ev(first=None, observable=True, site="reverie"):
-    return UseEvidence(first_use_at=first, use_site=site, observable=observable)
+def _ev(first=None, observable=True, site="reverie", path=None):
+    return UseEvidence(first_use_at=first, use_site=site, observable=observable, use_path=path)
+
+
+def test_the_used_note_names_the_path_that_credited_the_use():
+    """Orion's review of #4263, round 3, question 2: the note reaches Orion verbatim, so a day-letter citation
+    (the downstream path) must not read as another organ citing the act's experience. The verdict word stays "used"."""
+    import orion.grammar.output_used as ou
+
+    at = H - timedelta(hours=1)
+    by_organ = output_used_grade(_ev(first=at, site="reverie", path="experience"), horizon_at=H, now=H, grace_sec=GRACE)
+    later = output_used_grade(_ev(first=at, site="thought_decision.day_citations", path="downstream"),
+                              horizon_at=H, now=H, grace_sec=GRACE)
+    assert by_organ.note == f"{ou.USED_NOTE} (reverie)"
+    assert later.note == f"{ou.USED_DOWNSTREAM_NOTE} (thought_decision.day_citations)"
+    assert "another organ" not in later.note
+    assert by_organ.note.split(":")[0] == later.note.split(":")[0] == "used"
+
+
+def test_arc_spread_experience_use_names_arc_in_the_note():
+    """issue #4490: path (a) via |arc: must not look like a model-named organ cite.
+    Orion PR #4516 r1 Q6: site carries the arc id so the note is inspectable."""
+    import orion.grammar.output_used as ou
+
+    at = H - timedelta(hours=1)
+    out = output_used_grade(
+        _ev(first=at, site="stance; arc:abcd1234", path=ou.USE_PATH_EXPERIENCE_ARC),
+        horizon_at=H, now=H, grace_sec=GRACE,
+    )
+    assert out is not None
+    assert out.note == f"{ou.USED_ARC_NOTE} (stance; arc:abcd1234)"
+    assert "via arc-spread" in out.note
+    assert "arc:abcd1234" in out.note
+    assert out.note.startswith("used:")
+    assert ou.USED_ARC_NOTE != ou.USED_NOTE
+    assert "experience_arc" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "|arc:" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "split_part" in ou.DUE_OUTPUT_USED_SQL.text
 
 
 def test_use_before_horizon_closes_used_at_first_use_even_before_horizon():

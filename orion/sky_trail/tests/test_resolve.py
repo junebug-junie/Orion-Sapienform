@@ -1,6 +1,8 @@
 """Acceptance checks 1, 2, 4a, 4c, 4d of the spec (fake db; the live eval covers real rows)."""
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from orion.sky_trail import blind, resolve
@@ -125,6 +127,38 @@ def test_check4c_curiosity_run_arm_is_hidden_except_self_inquiry(arm, kept):
     assert (f"'{arm}'" in str(d.model_dump())) is kept  # the arm's value, anywhere in the dossier
 
 
+def test_a_code_written_seed_cite_is_not_shown_as_the_organs_own_cite():
+    """#4090 review round 2: citing_ref "<run>|seed:<ref>" is a cite code wrote; the dossier says so."""
+    db = FakeDb([
+        ("FROM public.experience_use WHERE use_id", rows({"use_id": "u2", "event_id": "memory_episode:m1",
+                                                          "citing_organ": "reverie",
+                                                          "citing_ref": "reverie_question:q1|seed:episode_memory:m1",
+                                                          "shown_id": "s", "at": NOW})),
+        ("SELECT 1 AS ok", rows()),
+    ])
+    d = _go("cite:u2", db)
+    assert "via seed" in d.title and "did not cite it itself" in d.plain and "Reverie cited" not in d.plain
+    assert "reverie_question:q1" in d.plain and "episode_memory:m1" in d.plain
+    assert any(f.name == "cite written by" and "code" in str(f.value) for f in d.facts)
+    assert d.trail[-1].label == "reverie: reverie_question:q1"
+
+
+def test_a_code_written_arc_cite_is_not_shown_as_the_organs_own_cite():
+    """#4241: citing_ref "<run>|arc:<id>" is a cite code wrote; the dossier says so (not the organ's model)."""
+    db = FakeDb([
+        ("FROM public.experience_use WHERE use_id", rows({"use_id": "u3", "event_id": "memory_episode:m2",
+                                                          "citing_organ": "chat",
+                                                          "citing_ref": "thought_decision:c1|arc:aaaaaaaaaaaaaaaa",
+                                                          "shown_id": "s", "at": NOW})),
+        ("SELECT 1 AS ok", rows()),
+    ])
+    d = _go("cite:u3", db)
+    assert "via arc" in d.title and "one by one" in d.plain and "Chat used" not in d.plain
+    assert "thought_decision:c1" in d.plain and "aaaaaaaaaaaaaaaa" in d.plain
+    assert any(f.name == "cite written by" and "via arc" in str(f.value) for f in d.facts)
+    assert d.trail[-1].label == "chat: thought_decision:c1"
+
+
 def test_cite_corr_organ_link_service_resolve_without_a_graph():
     db = FakeDb([
         ("FROM public.experience_use WHERE use_id", rows({"use_id": "u1", "event_id": "gpu_wait:1", "citing_organ": "prime",
@@ -230,7 +264,7 @@ def test_gpu_holder_line_counts_its_leases():
         {"holder": "http:anthropic", "priority": "system", "t": 1764459000.0, "held_ms": 60000.0},
         {"holder": "http:anthropic", "priority": "system", "t": 1764459040.0, "held_ms": 30000.0}))
     labels = [h.label for h in _go("experience:gpu_wait:006ff733", db).trail]
-    assert "http:anthropic (system) held it 1 min 30 s of the wait, over 2 leases" in labels
+    assert "http:anthropic (system) held it 1 min 30 s of the wait, in total over 2 leases" in labels
 
 
 class _RefusingRunner:
@@ -264,3 +298,258 @@ def test_row_values_with_a_quote_and_a_backslash_cost_one_hop_not_the_dossier():
     assert runner.refused and all("\\" in s for s in runner.refused)  # only the backslash hops were refused
     assert any(g.startswith("a hop read failed (psql: psql backslash commands") for g in d.gaps)
     assert not any("is on no other experience" in g for g in d.gaps)  # a refused count is not a zero
+
+
+def test_overlapping_holders_say_their_times_are_not_shares_of_the_wait():
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "http:anthropic", "priority": "system", "t": 1764459053.0, "held_ms": 600000.0},
+        {"holder": "durable-runs:reading-x", "priority": "background", "t": 1764459053.0, "held_ms": 600000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "http:anthropic and durable-runs:reading-x held gpu1 at the same time" in d.plain
+
+
+def test_holders_one_after_another_get_no_overlap_line():
+    start = GPU_EVENT["at"] - GPU_EVENT["payload_json"]["waited_ms"] / 1000.0
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "http:anthropic", "priority": "system", "t": start + 250, "held_ms": 200000.0},
+        {"holder": "cortex-exec", "priority": "system", "t": start + 500, "held_ms": 200000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert len([h for h in d.trail if h.relation == "held the card"]) == 2
+    assert "overlap" not in d.plain
+
+
+def test_a_link_count_says_it_counts_since_the_graph_began():
+    graph = {"services": [], "links": [{"a": "vision-retina-office", "b": "vision-frame-router", "n": 361541,
+                                        "last": NOW - 60, "slow": False}]}
+    d = resolve("link:vision-retina-office->vision-frame-router", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS,
+                graph=lambda: graph, now=NOW)
+    assert ("361541 times since the count began (a running total since the bus graph began counting, which it stores "
+            "no date for; not all time") in d.plain
+
+
+def test_the_overlap_line_names_two_shown_holders_that_really_overlapped():
+    # a's two leases run back to back (never with each other); d's one lease spans the wait, so d and a overlap.
+    # The sum and the named pair use only the three shown lines.
+    start = GPU_EVENT["at"] - GPU_EVENT["payload_json"]["waited_ms"] / 1000.0
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"holder": "a", "priority": "system", "t": start + 300, "held_ms": 300000.0},
+        {"holder": "a", "priority": "system", "t": start + 600, "held_ms": 300000.0},
+        {"holder": "b", "priority": "system", "t": start + 669, "held_ms": 69000.0},
+        {"holder": "c", "priority": "system", "t": start + 50, "held_ms": 40000.0},
+        {"holder": "d", "priority": "system", "t": start + 669, "held_ms": 669000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert [h.label.split(" ")[0] for h in d.trail if h.relation == "held the card"] == ["d", "a", "b"]
+    assert "d and a held gpu1 at the same time" in d.plain
+
+
+def test_holders_are_read_by_the_card_each_release_names_not_by_role():
+    # One role spanning two cards: the gpu2 lease of the same role never held gpu1, so it is not a holder here.
+    db = gpu_db()
+    released = [
+        {"holder": "on-gpu1", "priority": "system", "t": GPU_EVENT["at"] - 10, "held_ms": 60000.0, "cards": ["gpu1"]},
+        {"holder": "on-gpu2", "priority": "system", "t": GPU_EVENT["at"] - 10, "held_ms": 60000.0, "cards": ["gpu2"]},
+    ]
+
+    def by_card(p):
+        want = {json.loads(v)[0] for k, v in p.items() if k.startswith("c")}
+        return [dict(r) for r in released if want & set(r["cards"])] if want else [dict(r) for r in released]
+
+    db.rules[-1] = ("event = 'released'", by_card)
+    d = _go("experience:gpu_wait:006ff733", db)
+    held = [h.label.split(" ")[0] for h in d.trail if h.relation == "held the card"]
+    assert held == ["on-gpu1"]
+    assert any("cards::jsonb @> CAST(:c0 AS jsonb)" in s and "role = :role" not in s for s in db.sql)
+
+
+def test_a_sum_past_the_wait_says_why_even_with_no_shown_pair():
+    # One holder's two leases overlap each other: no two shown holders overlap, yet the line still explains the sum.
+    start = GPU_EVENT["at"] - GPU_EVENT["payload_json"]["waited_ms"] / 1000.0
+    wait = GPU_EVENT["payload_json"]["waited_ms"]
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"lease_id": "L1", "holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait},
+        {"lease_id": "L2", "holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": wait}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "Each holder's time below is its total over all its leases. some leases ran at the same time" in d.plain
+
+
+def test_a_service_count_says_it_is_only_what_the_graph_still_holds():
+    graph = {"services": [{"id": "whisper-tts", "n": 555220, "last": NOW - 60}], "links": []}
+    d = resolve("service:whisper-tts", FakeDb([]), organ_of=ORGAN_OF, organs=ORGANS, graph=lambda: graph, now=NOW)
+    assert "555220 messages on the channels the bus graph still holds, since the graph began counting" in d.plain
+
+
+def test_a_lease_released_twice_counts_once():
+    # Same lease_id twice: one hold, not two; no fake overlap and no "over 2 leases".
+    db = gpu_db()
+    db.rules[-1] = ("event = 'released'", rows(
+        {"lease_id": "L1", "holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": 600000.0},
+        {"lease_id": "L1", "holder": "a", "priority": "system", "t": GPU_EVENT["at"], "held_ms": 600000.0}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert [h.label for h in d.trail if h.relation == "held the card"] == ["a (system) held it 10 min of the wait"]
+    assert "at the same time" not in d.plain
+    assert any(g.startswith("1 release row(s) in the wait repeat a lease_id") for g in d.gaps)  # skipped, not hidden
+
+
+def test_no_named_holder_says_the_card_cannot_tell_and_counts_unnamed_releases():
+    db = gpu_db()
+    db.rules[-1:] = [("count(*) AS n", rows({"n": 3})), ("event = 'released'", rows())]
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert not [h for h in d.trail if h.relation == "held the card"]
+    assert ("No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it; "
+            "3 release rows in the wait name no usable card, and one of them may have.") in d.plain
+    assert any(f.name == "release rows in the wait that name no usable card" and f.value == "3" for f in d.facts)
+    count_sql = next(q for q in db.sql if "count(*) AS n" in q and "jsonb_typeof(cards::jsonb) <> 'array'" in q)
+    assert "coalesce(role" not in count_sql  # a row with a role but no card is counted too
+
+
+def test_no_named_holder_and_no_unnamed_rows_still_says_it_cannot_tell():
+    db = gpu_db()
+    db.rules[-1:] = [("count(*) AS n", rows({"n": 0})), ("event = 'released'", rows())]
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it." in d.plain
+    assert not any(f.name.startswith("release rows in the wait that name no usable card") for f in d.facts)
+
+
+def test_a_failed_holder_read_is_a_gap_not_a_claim_about_holders():
+    db = gpu_db()
+    db.rules[-1:] = [("count(*) AS n", rows({"n": 0})), ("event = 'released'", denied("gpu_pool_events"))]
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "cannot say who held it" not in d.plain
+    assert any("gpu_pool_events" in g for g in d.gaps)
+
+
+def test_unnamed_count_shows_beside_named_holders_and_one_row_is_singular():
+    db = gpu_db()
+    db.rules.insert(-1, ("count(*) AS n", rows({"n": 1})))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert any(h.label.startswith("http:anthropic (system) held it") for h in d.trail if h.relation == "held the card")
+    assert any(f.name == "release rows in the wait that name no usable card" and f.value == "1" for f in d.facts)
+    assert "cannot say who held it" not in d.plain
+
+
+def test_only_the_waiting_holders_own_release_still_says_the_card_cannot_tell():
+    db = gpu_db()
+    db.rules[-1:] = [("count(*) AS n", rows({"n": 1})), ("event = 'released'", rows(
+        {"lease_id": "own", "holder": GPU_ROW["holder"], "priority": "background", "t": GPU_EVENT["at"], "held_ms": 60000.0}))]
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert ("No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it; "
+            "1 release row in the wait names no usable card, and one of them may have.") in d.plain
+
+
+def test_a_wait_row_with_no_cards_says_so_and_reads_no_role_holders():
+    # No live grant has this shape (every role has a card); if one appears the card says it, never infers by role.
+    db = gpu_db()
+    db.rules[2] = ("FROM public.gpu_pool_events WHERE \"event_id\"", rows({**GPU_ROW, "cards": []}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "This wait row names no usable card, so this card cannot say who held the GPU." in d.plain
+    assert not any("event = 'released'" in q for q in db.sql)
+    assert not [h for h in d.trail if h.relation == "held the card"]
+
+
+def test_a_wait_under_one_second_is_still_read():
+    # gpu_wait cards start at 500 ms; a short wait names its holders or says it cannot, never stays silent.
+    short = {**GPU_EVENT, "payload_json": {**GPU_EVENT["payload_json"], "waited_ms": 600.0}}
+    db = gpu_db()
+    db.rules[0] = ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows(short))
+    db.rules[2] = ("FROM public.gpu_pool_events WHERE \"event_id\"", rows({**GPU_ROW, "waited_ms": 600.0}))
+    db.rules[-1:] = [("count(*) AS n", rows({"n": 0})), ("event = 'released'", rows())]
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "No other holder's release row on gpu1 covers part of the wait, so this card cannot say who held it." in d.plain
+
+
+def test_the_unplaced_predicate_counts_every_shape_with_no_card_name():
+    from orion.sky_trail.hops import _UNPLACED_CARDS
+    for shape in ("IS NULL", "jsonb_typeof(cards::jsonb) <> 'array'", "jsonb_array_length(cards::jsonb) = 0",
+                  "NOT EXISTS (SELECT 1 FROM pg_catalog.jsonb_array_elements(cards::jsonb) AS e WHERE jsonb_typeof(e) = 'string')"):
+        assert shape in _UNPLACED_CARDS
+
+
+def test_a_wait_with_no_time_is_a_gap_not_a_1970_window():
+    db = gpu_db()
+    db.rules[0] = ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows({**GPU_EVENT, "at": None}))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert "the wait has no time, so its window is unknown and no holder was read" in d.gaps
+    assert "cannot say who held it" not in d.plain
+    assert not any("event = 'released'" in q for q in db.sql)
+
+
+def _wait_db(released, granted=0, swaps=0):
+    return FakeDb([
+        ("FROM orion_scope.temporal_self_event WHERE event_id = :id", rows(GPU_EVENT)),
+        pk("event_id"),
+        ("FROM public.gpu_pool_events WHERE \"event_id\"", rows(GPU_ROW)),
+        ("count(*) FROM orion_scope.temporal_self_event WHERE correlation_id", rows({"n": 0})),
+        ("FROM public.cockpit_turn_sighting", rows({"m": 0})),
+        ("FROM public.durable_run_workflow", rows({"workflow": "reading.turn", "terminal": "completed"})),
+        ("FROM public.reading_durable_turn", rows({"request_json": {}})),
+        ("event = 'granted' AND", rows({"n": granted})),
+        ("'swap_started', 'swapped'", rows({"n": swaps})),
+        ("count(*) AS n FROM public.gpu_pool_events WHERE event = 'released'", rows({"n": 0})),
+        ("event = 'released'", rows(*released)),
+    ])
+
+
+def test_a_lease_released_after_the_wait_still_names_the_holder():
+    """Orion r3 on #4240: a lease granted before the wait and released after it held the card the whole time."""
+    from orion.sky_trail import hops
+    assert "generated_at > to_timestamp(:start)" in hops._OVERLAPS_WAIT
+    assert "generated_at - coalesce(held_ms, 0) * interval '1 millisecond' < to_timestamp(:end)" in hops._OVERLAPS_WAIT
+    end = GPU_EVENT["at"]
+    d = _go("experience:gpu_wait:006ff733", _wait_db([
+        {"holder": "cortex-exec", "priority": "system", "t": end + 600, "held_ms": 1_400_000.0}]))
+    assert any(h.label.startswith("cortex-exec (system) held it 11 min 10 s") for h in d.trail if h.relation == "held the card")
+
+
+def test_a_very_long_hold_is_kept_but_flagged():
+    end = GPU_EVENT["at"]
+    d = _go("experience:gpu_wait:006ff733", _wait_db([
+        {"holder": "stuck", "priority": "background", "t": end, "held_ms": 20_000_000.0}]))
+    assert [h for h in d.trail if h.relation == "held the card"]
+    assert any("claim a hold over 9600 s" in g and "#4239" in g for g in d.gaps)
+
+
+def test_a_lease_of_the_same_service_is_a_holder_and_the_waiting_lease_is_not():
+    end = GPU_EVENT["at"]
+    ev_row = {**GPU_ROW, "lease_id": "L-wait"}
+    db = _wait_db([{"lease_id": "L-wait", "holder": GPU_ROW["holder"], "priority": "background", "t": end,
+                    "held_ms": 1000.0},
+                   {"lease_id": "L-other", "holder": GPU_ROW["holder"], "priority": "background", "t": end,
+                    "held_ms": 60000.0}])
+    db.rules.insert(0, ("FROM public.gpu_pool_events WHERE \"event_id\"", rows(ev_row)))
+    d = _go("experience:gpu_wait:006ff733", db)
+    held = [h for h in d.trail if h.relation == "held the card"]
+    assert len(held) == 1 and "held it 1 min of the wait" in held[0].label
+
+
+def test_a_failed_grant_read_claims_no_absence():
+    db = _wait_db([], granted=0)
+    db.rules.insert(0, ("event = 'granted' AND", denied("gpu_pool_events")))
+    d = _go("experience:gpu_wait:006ff733", db)
+    assert not any("No other lease was granted" in p for p in d.plain)
+
+
+def test_an_empty_read_says_whether_a_grant_shows_the_card_was_taken():
+    d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=2))
+    assert ("2 other leases were granted gpu1 during the wait, so the card was taken; no release row this card "
+            "could count covers the wait (the lease may still be held).") in d.plain
+    d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0))
+    assert "No other lease was granted gpu1 during the wait either." in d.plain
+
+
+def test_the_long_hold_line_is_the_background_cap_plus_the_recall_grace():
+    from orion.gpu_pool.config import load_pool_config
+    from orion.sky_trail import hops
+    d = load_pool_config().defaults
+    assert hops.LONG_HOLD_S == d.background_max_hold_sec + d.hold_clawback_grace_sec
+
+
+def test_an_empty_wait_during_a_model_swap_says_the_model_was_loading():
+    d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0, swaps=2))
+    assert ("gpu1 was swapping models during the wait, so the wait was the model loading, not another lease "
+            "holding the card.") in d.plain
+    d = _go("experience:gpu_wait:006ff733", _wait_db([], granted=0, swaps=0))
+    assert not any("swapping models" in p for p in d.plain)

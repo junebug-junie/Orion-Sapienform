@@ -110,17 +110,17 @@ from typing import Collection, Iterable, Mapping, Union
 
 from orion.gpu_pool.config import PoolConfig, RoleSpec
 from orion.gpu_pool.value_order import VALUE_PRIORITY, ValueOrderConfig, is_operator_class, sequence
+from orion.physiology.scale import H6_HOLD_CAP_PRIORITIES, SHEDDABLE as PREEMPTIBLE
+from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD as BACKGROUND_MAX_HOLD
 from orion.schemas.gpu_pool import URGENT_PREEMPT as PREEMPT
 
 ACTIVE = ("granted", "recalling")
 URGENT = "urgent"
-PREEMPTIBLE = ("background", "system", "starved")
 # H5 recall reason: a hold recalled from a seat that drains only for background owner demand.
 BACKGROUND_DRAIN = "draining_background"
 # H5 abort reason: that long grace cut back because the seat now drains for something else.
 BACKGROUND_DRAIN_CUT = "background_drain_cut"
-# H6: recall reason of a background hold that reached defaults.background_max_hold_sec (#3391).
-BACKGROUND_MAX_HOLD = "background_max_hold"
+# H6 reason: BACKGROUND_MAX_HOLD imported from orion.schemas.gpu_pool (re-exported above).
 
 
 @dataclass(frozen=True)
@@ -986,11 +986,14 @@ def schedule(
         if lease.kind == "hold" and not lease.operator and spec.swap is None and spec.max_hold_sec \
                 and lease.granted_at and (now - lease.granted_at).total_seconds() >= spec.max_hold_sec:
             recall(lease, "max_hold")
-        # H6: no background hold keeps a seat past defaults.background_max_hold_sec (#3391).
-        if lease.kind == "hold" and not lease.operator and lease.priority == "background" \
-                and d.background_max_hold_sec and lease.granted_at \
-                and (now - lease.granted_at).total_seconds() >= d.background_max_hold_sec:
-            recall(lease, BACKGROUND_MAX_HOLD)
+        # H6: background uses background_max_hold_sec (#3391); system uses system_max_hold_sec
+        # (#4305 / PR #4415). Separate knobs so system can be rolled back without reopening the
+        # background hole. Reason string stays background_max_hold (historical); join on priority.
+        if lease.kind == "hold" and not lease.operator and lease.priority in H6_HOLD_CAP_PRIORITIES \
+                and lease.granted_at:
+            cap = d.background_max_hold_sec if lease.priority == "background" else d.system_max_hold_sec
+            if cap and (now - lease.granted_at).total_seconds() >= cap:
+                recall(lease, BACKGROUND_MAX_HOLD)
 
     # U1: each urgent lease still owed a pause pauses one preemptible hold it could replace:
     # background before system, most recently granted first.

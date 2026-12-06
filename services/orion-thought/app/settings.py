@@ -550,6 +550,11 @@ class ThoughtSettings(BaseSettings):
     temporal_self_cue_fetch_timeout_sec: float = Field(
         0.5, gt=0.0, le=5.0, alias="TEMPORAL_SELF_CUE_FETCH_TIMEOUT_SEC"
     )
+    # Integration patch 7d (app/temporal_self_cue.py post_arc_use): after a stance decision whose day cue showed arcs,
+    # post the shown arcs and the gated arc cites to POST /temporal-self/arcs/use on TEMPORAL_SELF_FRAME_URL, so the
+    # experiences behind the cited arcs count as used by chat (experience_use). Runs after the decision, in the
+    # background, bounded; a failure is logged and never touches the turn. Kill switch: false = no post, no rows.
+    temporal_self_arc_use_enabled: bool = Field(True, alias="TEMPORAL_SELF_ARC_USE_ENABLED")
 
     # --- Personality graph read-back (app/personality_cue.py; spec 2026-10-16 rev 2) ---
     # What Orion keeps coming back to, in Orion's own words, rendered by a fixed template
@@ -624,6 +629,11 @@ class ThoughtSettings(BaseSettings):
     reverie_now_fetch_timeout_sec: float = Field(
         2.0, gt=0.0, le=5.0, alias="ORION_REVERIE_NOW_FETCH_TIMEOUT_SEC"
     )
+    # The now read holds the seed's refs (GET ...&held=<ref>, #3783; app/reverie.py seed_held_refs). Rows whose own
+    # ids equal one rank first and are marked; a question that names that ref cites them (check_question), so a
+    # reverie question cites the experience it grew from. Kill switch: false = the read holds nothing and only ids
+    # the model named are cited (the old behaviour).
+    reverie_now_held_enabled: bool = Field(True, alias="ORION_REVERIE_NOW_HELD_ENABLED")
 
     # --- Integration patch 7b: the painting reads Orion's now (app/visual_chain.py compute_visual_plan) ---
     # Before the interpret call (visual_context_interpret, the painting's one model step) a waking painting

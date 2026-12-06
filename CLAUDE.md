@@ -14,6 +14,8 @@ Juniper has said twice that dense technical answers lose her. This is the defaul
 
 **Use ordinary words.** Assume she is smart and does not know the jargon. Define a necessary technical term in plain words the first time it appears. Say what a thing does first. Put the identifier, file path, or line number after it, never first.
 
+**Name the kind of every GitHub number in prose a person reads.** Write `PR #4192` or `issue #4193`, never a bare `#4192`: in replies, PR reports, issue text and PR comments. PRs and issues share one number series, and Juniper can't tell them apart. Keep GitHub's own syntax where GitHub parses it: `Fixes #4193` in a PR body or commit message stays as it is. A Stop hook, `scripts/hooks/stop_label_github_refs.py`, checks the final reply of interactive coding sessions only. It skips headless runs (`claude -p`) and Orion's harness turns, which load no project hooks.
+
 **Explain mechanisms in causal order.** What happens first, what happens next, why. Use a concrete example or a physical analogy when the idea is abstract. Explain a number by what changes when it moves.
 
 **Write short.** One idea per sentence. One idea per paragraph. One action per procedural step. Use one word for one concept; do not swap synonyms. Simplified Technical English (ASD STE100) is the model.
@@ -128,6 +130,10 @@ Register the organ in `config/integration/organs.yaml`. If an organ cannot do on
 A new producer of experience is any of: a new family in `config/physiology/families.yaml`, a new `DurableWorkflowV1` value, a new intention source adapter, a new Prime concern source, or a new bus channel that carries an organ's output.
 
 `scripts/check_integration_seam.py` enforces this in CI. Do not argue with it in prose; fix the registry or write the exemption.
+
+### Cortex routing gate
+
+Code that asks a model for text goes through cortex: a `CortexClientRequest` on `orion:cortex:request`, or a `CortexExecRequestPayload` on `orion:cortex:exec:request*`. Then the call is a traced verb on the bus. A direct call to orion-llm-gateway, a model server, or Claude needs an entry in `config/integration/cortex_routing.yaml` with a reason. A new entry must be `decided`, never `unreviewed`. A reviewer reads every new `decided` entry. A `decided` entry also names where it was decided (`ref`: an issue or PR number, or a doc path). Cortex does not carry a caller's GPU pool hold today, and its image pass-through is UNVERIFIED live (#4162); a caller that needs either writes a `decided` entry that says so. `scripts/check_cortex_routing.py` enforces this in CI; `--report` prints who uses cortex and who does not.
 
 ### Runtime truth beats config truth
 
@@ -642,6 +648,7 @@ Every pull request goes to Orion: its design spec files and its code diff (`scri
 - Open every PR as a draft. `scripts/hooks/pr_draft_gate.py` refuses `gh pr create` without `--draft`.
 - Mark it ready only after you answered Orion's first review. The same hook refuses `gh pr ready` until a session replied after Orion's first questions, Orion said `NO QUESTIONS`, Hub gave up on the thread, or 24 h passed with no Orion answer (heat can hold Orion's turns).
 - Override, Juniper's call only: `ORION_ALLOW_PR_READY=1 gh pr ready N`.
+- Nobody needs to watch: `scripts/orion_review_keepup.py` (cron, every 5 min) starts a headless Claude run on any PR whose Orion questions sit unanswered more than 10 min and whose own session is not working on them.
 
 Before final handoff:
 

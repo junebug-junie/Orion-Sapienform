@@ -385,15 +385,21 @@ def test_eval_gate_reads_the_latest_finished_run_for_this_check_version():
 
         now = datetime.now(timezone.utc)
 
-        async def add(run_id, passed, finished, version=s.CHECK_VERSION, votes=s.VOTES, route=s.EVAL_ROUTE):
+        async def add(run_id, passed, finished, version=s.CHECK_VERSION, votes=s.VOTES, route=s.EVAL_ROUTE,
+                      summary=None):
+            from psycopg.types.json import Jsonb
+
+            summary = {"max_tokens": s.CHECK_MAX_TOKENS} if summary is None else summary
             async with pool.connection() as conn:
                 await conn.execute(
                     "INSERT INTO memory_supersede_eval_run (run_id, check_version, started_at, finished_at, passed, "
-                    "n_items, n_real, false_acts, hard_negative_false_acts, errors, votes, route) "
-                    "VALUES (%s, %s, %s, %s, %s, 1, 1, 0, 0, 0, %s, %s)",
-                    (run_id, version, now, finished, passed, votes, route))
+                    "n_items, n_real, false_acts, hard_negative_false_acts, errors, votes, route, summary) "
+                    "VALUES (%s, %s, %s, %s, %s, 1, 1, 0, 0, 0, %s, %s, %s)",
+                    (run_id, version, now, finished, passed, votes, route, Jsonb(summary)))
 
         assert await gate() == (False, "eval_missing")
+        await add("pre", True, now - timedelta(hours=6), summary={})   # recorded before config was stored
+        assert await gate() == (False, "eval_config_mismatch")
         await add("old", True, now - timedelta(days=s.EVAL_MAX_AGE_DAYS + 2))
         assert await gate() == (False, "eval_stale")
         await add("a", True, now - timedelta(hours=5))
@@ -402,6 +408,8 @@ def test_eval_gate_reads_the_latest_finished_run_for_this_check_version():
         await add("c", False, now - timedelta(hours=1), version="supersede_check.v2")   # other version
         await add("v", False, now - timedelta(hours=1), votes=5)     # other vote count
         await add("r", False, now - timedelta(hours=1), route="agent")   # other route
+        await add("t", False, now - timedelta(hours=1), summary={"max_tokens": 200})   # other answer limit
+        await add("u", False, now - timedelta(minutes=30), summary={})   # recorded before config was stored
         assert await gate() == (True, "eval_passed")
         await add("d", False, now - timedelta(hours=2))
         assert await gate() == (False, "eval_failed")
@@ -507,5 +515,60 @@ def test_pass_undo_stores_the_note_and_rewrites_the_manifest(tmp_path):
         written = manifest.read_text()
         assert await mod.cmd_undo(args) == 1
         assert manifest.read_text() == written
+
+    asyncio.run(_with_db(body))
+
+
+def test_rename_apply_stages_the_rename_then_restores_the_event_time():
+    """The Arturo apply's stage → apply_link → restore, against Postgres.
+
+    An update's invalid_at is the successor's occurred_at. The script puts the
+    rename moment there only for that call, then puts the event time back.
+    Until this test, that sequence had no database run except the live apply.
+    """
+    async def body(pool, _dsn):
+        from orion.memory.episode.rename_alias import ArturoPlan, RenamePair
+        from scripts.arturo_rename_supersede import apply_one
+
+        event = datetime(2026, 11, 8, 3, 57, tzinfo=timezone.utc)
+        due = datetime(2026, 11, 8, 16, 0, tzinfo=timezone.utc)
+        rename_at = datetime(2026, 11, 26, 21, 33, tzinfo=timezone.utc)
+        now = datetime(2026, 12, 4, 16, 21, tzinfo=timezone.utc)
+        old_id = await _old_row(pool, "I want to ask Juniper if Arturo slept his first night.",
+                                purpose="follow_up")
+        async with pool.connection() as conn:
+            # The script copies referent.node_id. The episode migrations this harness applies
+            # stop before that column (manual_migration_referent_alias_v1.sql).
+            await conn.execute(
+                "ALTER TABLE episode_memory_referent ADD COLUMN IF NOT EXISTS node_id TEXT")
+            await conn.execute(
+                "UPDATE episode_memory SET occurred_at = %s, due_after = %s WHERE memory_id = %s",
+                (event, due, old_id))
+        new_id = str(uuid.uuid4())
+        pair = RenamePair(
+            old_id=old_id, new_id=new_id, label="follow_up", purpose="follow_up",
+            before="I want to ask Juniper if Arturo slept his first night.",
+            after="I want to ask Juniper if el Coco (formerly Arturo) slept his first night.",
+            allow_purpose=True)
+        plan = ArturoPlan(pending=(pair,), done=(), rename_id="rename",
+                          rename_statement="same dog", rename_at=rename_at)
+        async with pool.connection() as conn:
+            async with conn.transaction():
+                written = await apply_one(conn, pair, plan=plan, run_id="arturo-test", now=now)
+        assert written and written["invalid_at"] == rename_at.isoformat()
+        old = await _one(pool, "SELECT status, invalid_at, invalid_reason FROM episode_memory "
+                               "WHERE memory_id = %s", (old_id,))
+        new = await _one(pool, "SELECT status, occurred_at, due_after, supersedes_memory_id::text AS sup "
+                               "FROM episode_memory WHERE memory_id = %s", (new_id,))
+        assert old["status"] == "superseded" and old["invalid_reason"] == "update"
+        assert old["invalid_at"] == rename_at
+        assert new["status"] == "active" and new["sup"] == old_id
+        assert new["occurred_at"] == event and new["occurred_at"] != rename_at
+        assert new["due_after"] == due
+        created = await _one(pool, "SELECT count(*) AS n FROM episode_memory_event "
+                                   "WHERE memory_id = %s AND op = 'created'", (new_id,))
+        superseded = await _one(pool, "SELECT count(*) AS n FROM episode_memory_event "
+                                      "WHERE memory_id = %s AND op = 'superseded'", (old_id,))
+        assert created["n"] == 1 and superseded["n"] == 1
 
     asyncio.run(_with_db(body))

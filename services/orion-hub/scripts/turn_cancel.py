@@ -35,20 +35,6 @@ async def publish_harness_run_cancel(
         )
 
 
-async def cancel_agent_claude_turn(correlation_id: str) -> bool:
-    try:
-        from scripts.fcc_claude_bridge import cancel_turn
-
-        return bool(await cancel_turn(str(correlation_id)))
-    except Exception:
-        logger.warning(
-            "cancel_agent_claude_turn failed corr=%s",
-            correlation_id,
-            exc_info=True,
-        )
-        return False
-
-
 async def cancel_in_flight_turn(
     *,
     bus: Any,
@@ -56,15 +42,14 @@ async def cancel_in_flight_turn(
     kind: str,
     reason: str = "client_disconnect",
 ) -> None:
-    """Cancel whichever motor owns this correlation_id."""
+    """Cancel the harness governor run that owns this correlation_id.
+
+    Every Hub chat turn that can be cancelled runs in the governor. The Hub
+    never spawns `claude` itself (agent-claude mode was removed 2026-12-03).
+    """
     corr = str(correlation_id or "").strip()
     if not corr:
         return
-    mode = str(kind or "").strip().lower()
-    if mode in {"agent-claude", "agent_claude"}:
-        await cancel_agent_claude_turn(corr)
-        return
-    # Default: Orion unified harness motor (and any other FCC-via-governor path).
     await publish_harness_run_cancel(bus, correlation_id=corr, reason=reason)
 
 

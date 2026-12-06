@@ -14,6 +14,7 @@ from orion.attention.field_attention.candidate_precision_weighted import (
     advance_precision_baseline,
 )
 from orion.attention.field_attention.goal_provenance import DominanceStreak
+from orion.attention.field_attention.goal_verdict import GOAL_VERDICT_RULE
 from orion.attention.frame_rollup import ROLLUP_UPSERT_SQL, upsert_params
 from orion.schemas.field_attention_frame import FieldAttentionFrameV1
 from orion.schemas.field_state import FieldStateV1
@@ -266,7 +267,7 @@ class AttentionRuntimeStore:
         """World-first (spec 2026-10-07 section A): every node's stored
         readings with observed_at >= since, written by orion-substrate-runtime
         (substrate_node_prediction_error_history; the alarms from
-        substrate_node_signal_history read-both since PE retire Patch 2,
+        substrate_node_signal_history since PE retire Patch 2,
         orion.substrate.signal_history.HISTORY_WITH_MOVED_SOURCE_SQL).
         Read-only here. Feeds orion.attention.pe_history_cache."""
         from orion.prediction.signal_history_sql import HISTORY_WITH_MOVED_SOURCE_SQL
@@ -661,6 +662,58 @@ class AttentionRuntimeStore:
                 "node_prediction_error_baseline_advance_failed target_id=%s", target_id
             )
             return PrecisionEwmaBaseline()
+
+    # Act consequence bets Patch 2 (#3953): per target, the latest-ENDING non-void goal episode with a verdict
+    # (orion-sql-writer app/field_goal_verdict.py replays the state in episode-end order, so that row holds the
+    # current state; index ix_field_goal_episode_target_last_ts). Void verdicts carry the state but do not restart
+    # its 72 h halving clock, so they are not read here. The clock is the episode's end (last_ts).
+    _GOAL_FAILURE_DISCOUNTS_SQL = text(
+        """
+        SELECT DISTINCT ON (field_target_id) field_target_id, failure_discount_after, last_ts
+          FROM field_goal_episode
+         WHERE verdict IN ('completed', 'failed') AND verdict_rule = :rule
+         ORDER BY field_target_id, last_ts DESC, episode_id DESC
+        """
+    )
+
+    # Orion r4 on #4106: per target, its latest-ending non-void verdict under ANY rule. A target whose latest row is
+    # of an older rule and that has no current-rule row lost its discount to a GOAL_VERDICT_RULE bump.
+    _GOAL_RULE_RESET_SQL = text(
+        """
+        SELECT DISTINCT ON (field_target_id) field_target_id, verdict_rule, failure_discount_after, last_ts
+          FROM field_goal_episode
+         WHERE verdict IN ('completed', 'failed')
+         ORDER BY field_target_id, last_ts DESC, episode_id DESC
+        """
+    )
+
+    def load_goal_rule_reset_targets(self) -> list[tuple[str, str, float, datetime]] | None:
+        """(target, its old rule, stored discount, last_ts) for each target whose latest non-void verdict is under an
+        older rule than GOAL_VERDICT_RULE. The caller keeps the ones with no current-rule row and a positive decayed
+        discount: discounts a rule bump released. None on any DB error."""
+        try:
+            with self._engine.connect() as conn:
+                rows = conn.execute(self._GOAL_RULE_RESET_SQL).mappings().all()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("goal_rule_reset_load_failed error=%s", type(exc).__name__)
+            return None
+        return [(str(r["field_target_id"]), str(r["verdict_rule"]), float(r["failure_discount_after"] or 0.0),
+                 r["last_ts"]) for r in rows if r["verdict_rule"] != GOAL_VERDICT_RULE and r["last_ts"] is not None]
+
+    def load_goal_failure_discounts(self) -> dict[str, tuple[float, datetime]] | None:
+        """target -> (stored failure_discount_after, last_ts) of its latest-ending non-void episode. The caller decays it
+        (orion/attention/field_attention/goal_verdict.py effective_discount). None on any DB error (before
+        manual_migration_field_goal_episode_verdict_v1.sql the columns are missing), never a crash: the caller tells
+        "could not read" (None) from "read, no verdict rows" ({}) and logs them differently (Orion's review of #4106)."""
+        try:
+            with self._engine.connect() as conn:
+                rows = conn.execute(self._GOAL_FAILURE_DISCOUNTS_SQL,
+                                    {"rule": GOAL_VERDICT_RULE}).mappings().all()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("goal_failure_discounts_load_failed error=%s", type(exc).__name__)
+            return None
+        return {str(r["field_target_id"]): (float(r["failure_discount_after"] or 0.0), r["last_ts"])
+                for r in rows if r["last_ts"] is not None}
 
     def load_node_dominance_streak(self) -> DominanceStreak:
         """Real, persisted node-target goal-provenance dominance streak

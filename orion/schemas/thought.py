@@ -109,6 +109,35 @@ class CorePageV1(BaseModel):
     evidence_count: int = 0
 
 
+class LivedGistV1(BaseModel):
+    """Orion's own short version of one pinned lived answer, carried on the grounding capsule.
+
+    Written by Orion (the gist hop, orion/curiosity/self_inquiry.py), paired to the current answer
+    by the felt-state reader; code never writes or cuts one. Spec: docs/superpowers/specs/
+    2026-12-02-lived-answers-gist-and-relevance-design.md, section 4."""
+
+    question_id: str
+    gist: str
+    written_at: str | None = None   # date of the answer the gist belongs to
+    # True: not Orion's gist but code's sentence cut of the answer, because no current gist exists
+    # (missing or stale). Rendered with a note saying so. An older reader ignores the field.
+    code_cut: bool = False
+
+
+class LivedFullAnswerV1(BaseModel):
+    """The one full lived answer a Juniper turn touches (relevance pick, cortex-exec)."""
+
+    question_id: str
+    text: str
+    written_at: str | None = None
+    score: float                    # centered cosine of the message and the candidate text
+    threshold: float
+    full_cut: bool = False          # True when an unfitted row was cut at a sentence to fit
+    # Gap to the runner-up (Orion's PR #4348 round 2, Q1). Optional so older writers still validate.
+    margin: float | None = None
+    runner_up: str | None = None
+
+
 class GroundingCapsuleV1(BaseModel):
     """Bounded self-context for the unified turn: identity + relationship + policy + PCR digests."""
 
@@ -129,6 +158,11 @@ class GroundingCapsuleV1(BaseModel):
     # fields (no extra="forbid"), so an old reader drops it and an old producer sends none; the
     # harness prefix renders today's RELATIONSHIP bullets whenever this is empty.
     core_pages: list[CorePageV1] = Field(default_factory=list)
+    # Pinned lived answers (gists on every turn, at most one full answer on a Juniper turn). ADDITIVE
+    # like core_pages: an old reader drops them, an old producer sends none. provenance["lived"]
+    # says what was shown and why.
+    lived_gists: list[LivedGistV1] = Field(default_factory=list)
+    lived_full: LivedFullAnswerV1 | None = None
 
 
 class AutonomySliceV1(BaseModel):
@@ -278,6 +312,17 @@ class StanceReactRequestV1(BaseModel):
     # an old orion-thought silently ignores it: deploy orion-thought (and
     # orion-recall, PR #2416) before orion-hub starts sending it.
     retrieval_query: str | None = Field(default=None, max_length=1000)
+    # What kind of turn this stance belongs to: Hub's turn_workflow_label (the value written to
+    # harness_turn_trace.workflow: "chat", "world_pulse_read", "curiosity_investigation", ...). orion-thought
+    # forwards it with the stance's arc cites (integration patch 7d) so they are filed under the turn's own organ,
+    # not all under chat. None = the caller did not say; the arc cites are then not recorded. Additive on a
+    # non-forbid model.
+    turn_workflow: str | None = Field(default=None, max_length=120)
+    # False = this turn never spawns Mind's unheld background metacog trigger, which runs on circe gpu3.
+    # Set by the producer (Hub sets False on a session round-up, issue #4131). orion-thought copies it to
+    # MindRunRequestV1. Not in stance_inputs, because every stance_inputs key is rendered into the prompt.
+    # Additive on a non-forbid model: deploy orion-mind, then orion-thought, then orion-hub.
+    background_metacog: bool = True
 
 
 def __getattr__(name: str) -> object:

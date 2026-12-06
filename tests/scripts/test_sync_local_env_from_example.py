@@ -860,3 +860,153 @@ def test_ok_line_names_host_and_env_root_and_a_scratch_root_does_not_certify(tmp
     assert " host=" in line and line.endswith(f"env_root={scratch.resolve()}")
     assert sync_mod.check_log_has_ok(head, log, env_root=scratch)
     assert not sync_mod.check_log_has_ok(head, log, env_root=work)   # the gate asks for the primary checkout
+
+
+# --- issue #4361: an unmerged removal must not leave the live .env short of main -------------
+
+MAIN_LIST = 'ZZ_CHANNELS=["a","gone","b"]\nZZ_ROUTES={"a":"A","gone":"G"}\n'
+
+
+def _removal_branch(tmp_path: Path, template: str) -> tuple[Path, Path]:
+    """main lists MAIN_LIST; feat/x commits `template`."""
+    up, work = _repo(tmp_path, {"svc": MAIN_LIST})
+    (work / "services" / "svc" / ".env_example").write_text(template, encoding="utf-8")
+    _g(work, "commit", "-qam", "change")
+    return up, work
+
+
+def _parity_blocks(up: Path, live: Path) -> list[str]:
+    import check_env_template_parity as parity
+
+    d = live / "services" / "svc"
+    (d / ".env_example").write_text((up / "services" / "svc" / ".env_example").read_text(), encoding="utf-8")
+    return parity.check_service(d)[0]
+
+
+def test_unmerged_removal_keeps_entries_main_lists(tmp_path, monkeypatch, capsys):
+    up, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == MAIN_LIST   # nothing to add, so not even reordered
+    assert "Held until merge" in out and "--force-keys ZZ_ROUTES --allow-untouched svc" in out
+    assert _parity_blocks(up, live) == []
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+    assert "Held until merge" in out
+
+
+def test_add_and_remove_writes_the_addition_and_holds_the_removal(tmp_path, monkeypatch, capsys):
+    up, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b","new"]\nZZ_ROUTES={"a":"A2"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 1, out   # the addition and the changed value are still required
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == 'ZZ_CHANNELS=["a","b","new","gone"]\nZZ_ROUTES={"a":"A2","gone":"G"}\n'
+    assert _parity_blocks(up, live) == []
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+
+
+def test_after_merge_the_printed_command_removes_the_entry(tmp_path, monkeypatch, capsys):
+    after = 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n'
+    _, work = _repo(tmp_path, {"svc": after})   # main already holds the removal
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path,
+                     "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "--allow-untouched", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == after
+    assert "Held until merge" not in out
+
+
+def test_host_only_entry_is_not_held() -> None:
+    assert sync_mod.hold_main_entries('["a"]', '["a","host-only"]', '["a"]') == ('["a"]', [])
+
+
+def test_held_value_keeps_shell_quotes() -> None:
+    value, held = sync_mod.hold_main_entries("'[\"new\"]'", "'[\"gone\"]'", "'[\"gone\"]'")
+    assert (value, held) == ("'[\"new\",\"gone\"]'", ["gone"])
+
+
+@pytest.mark.parametrize("live_text", ["ZZ_OTHER=1\n", "ZZ_CHANNELS=\n", "ZZ_CHANNELS=[broken\n"])
+def test_missing_or_unreadable_live_value_is_not_written_short(tmp_path, monkeypatch, capsys, live_text):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": live_text})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path,
+                     "--force-keys", "ZZ_CHANNELS,ZZ_ROUTES", "svc")
+    assert code == 0, out
+    values = sync_mod.parse_kv(_env(live, "svc"))
+    assert values["ZZ_CHANNELS"] == '["a","b","gone"]'
+    assert values["ZZ_ROUTES"] == '{"a":"A","gone":"G"}'
+
+
+def test_plain_sync_adding_a_missing_key_holds_main_entries(tmp_path, monkeypatch, capsys):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": "ZZ_OTHER=1\n"})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--all-keys", "svc")
+    assert code == 0, out
+    assert sync_mod.parse_kv(_env(live, "svc"))["ZZ_CHANNELS"] == '["a","b","gone"]'
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "--all-keys", "svc")
+    assert code == 0, out
+
+
+def test_entry_main_added_after_the_clone_is_seen_before_planning(tmp_path, monkeypatch, capsys):
+    up, work = _repo(tmp_path, {"svc": 'ZZ_CHANNELS=["a"]\n'})
+    (up / "services" / "svc" / ".env_example").write_text('ZZ_CHANNELS=["a","late"]\n', encoding="utf-8")
+    _g(up, "commit", "-qam", "main adds an entry")
+    live = _live(tmp_path, {"svc": 'ZZ_CHANNELS=["late"]\n'})
+    monkeypatch.setenv("ORION_ALLOW_STALE_ENV_OVERWRITE", "1")
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path,
+                     "--force-keys", "ZZ_CHANNELS", "--allow-untouched", "svc")
+    assert code == 0, out
+    assert sync_mod.parse_kv(_env(live, "svc"))["ZZ_CHANNELS"] == '["a","late"]'
+
+
+def test_unreadable_main_template_refuses_a_structured_overwrite(tmp_path, monkeypatch, capsys):
+    _, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=["a","b"]\nZZ_ROUTES={"a":"A"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+
+    def broken(*_a):
+        raise sync_mod.EnvCheckError("git show origin/main failed")
+
+    monkeypatch.setattr(sync_mod, "main_template", broken)
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS", "svc")
+    assert code == 1, out
+    assert "could not be read" in out
+    assert _env(live, "svc").read_text() == MAIN_LIST
+
+
+# --- Orion's review of PR #4365 ----------------------------------------------
+
+
+def test_gate_blocks_a_live_value_that_lost_its_shape(tmp_path) -> None:
+    for broken in ('ZZ_CHANNELS=a,b\nZZ_ROUTES={"a":"A","gone":"G"}\n', 'ZZ_CHANNELS=[broken\n'):
+        up, _ = _repo(tmp_path / str(len(broken)), {"svc": MAIN_LIST})
+        live = _live(tmp_path / str(len(broken)), {"svc": broken})
+        assert any("ZZ_CHANNELS is not a JSON list" in b for b in _parity_blocks(up, live))
+
+
+def test_shape_change_is_held_until_merge(tmp_path, monkeypatch, capsys):
+    up, work = _removal_branch(tmp_path, 'ZZ_CHANNELS=a,b\nZZ_ROUTES={"a":"A","gone":"G"}\n')
+    live = _live(tmp_path, {"svc": MAIN_LIST})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--force-keys", "ZZ_CHANNELS", "svc")
+    assert code == 0, out
+    assert _env(live, "svc").read_text() == MAIN_LIST
+    assert sync_mod.SHAPE_HELD in out
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "svc")
+    assert code == 0, out
+
+
+def test_host_only_entry_survives_while_an_entry_is_held() -> None:
+    assert sync_mod.hold_main_entries('["a"]', '["a","gone","host"]', '["a","gone"]') == (
+        '["a","gone","host"]', ["gone"])
+    live = '{"a":"A","gone":"mine","host":"H"}'
+    assert sync_mod.hold_main_entries('{"a":"A"}', live, '{"a":"A","gone":"G"}') == (live, ["gone"])
+
+
+def test_shape_hold_never_reverts_an_applied_value_or_leaves_it_short() -> None:
+    h = sync_mod.hold_main_entries
+    assert h('{"a":"A"}', '{"a":"A"}', '["a"]') == ('{"a":"A"}', [])
+    assert h("a,b", "a,b", '["a","b"]') == ("a,b", [])
+    assert h('{"a":"A"}', '["a"]', '["a","b"]') == ('["a","b"]', [sync_mod.SHAPE_HELD])

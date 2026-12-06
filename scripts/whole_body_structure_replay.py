@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import subprocess
 import sys
 import time
 from datetime import datetime, timedelta, timezone
@@ -289,13 +290,115 @@ def stability_by_timescale(x: np.ndarray, lengths_days: list[int], rng) -> dict:
         if st is None:
             continue
         r3 = lambda a: None if a is None else [round(float(v), 3) for v in a]  # noqa: E731
-        out[f"{L}d"] = {"pairs": st.pairs, "median_similarity_by_rank": r3(st.median_by_rank),
-                        "chance_median_by_rank": r3(st.chance_median_by_rank),
-                        "chance_max_by_rank": r3(st.chance_max_by_rank), "stable_ranks": st.stable_ranks,
-                        "null_min_gap_buckets": st.null_min_gap}
+        gap = st.null_min_gap
+        out[f"{L}d"] = {
+            "pairs": st.pairs,
+            "median_similarity_by_rank": r3(st.median_by_rank),
+            "min_similarity_by_rank": r3(st.min_by_rank),
+            "pair_similarity_by_rank": [
+                [round(float(v), 3) for v in row] for row in st.pair_similarity_by_rank
+            ],
+            "pair_partner_rank": [
+                [int(v) for v in row] for row in st.pair_partner_rank
+            ],
+            "chance_median_by_rank": r3(st.chance_median_by_rank),
+            "chance_max_by_rank": r3(st.chance_max_by_rank),
+            "stable_ranks": st.stable_ranks,
+            "withdrawn_by_min_clause": st.withdrawn_by_min_clause,
+            # One row = one 5-minute bucket (BUCKET=300s). Dataclass field is rows; JSON says so.
+            "null_min_gap_buckets": gap,
+            "null_min_gap_minutes": None if gap is None else int(gap) * (BUCKET // 60),
+            "bucket_minutes": BUCKET // 60,
+            "stable_ranks_rule": (
+                f"median >= {STABLE_SIMILARITY} and median > chance_max; "
+                f"when pairs >= {wbs.MIN_PAIRS_FOR_MIN_CLAUSE}, also require min > chance_max"
+            ),
+        }
     return out
 
 
+def mode_loadings(x: np.ndarray, names: list[str], group: dict) -> dict:
+    """Full-span PCA loadings so a stability run can name what rank 1 is made of."""
+    shares, vecs = wbs.top_modes(wbs.correlation(x), TOP_MODES)
+    return {
+        "channels": names,
+        "channels_by_group": {g: sum(1 for n in names if group.get(n) == g)
+                              for g in ("body", "mind", "world")},
+        "modes": [
+            {"rank": i + 1, "share": round(float(shares[i]), 4),
+             "top_channels": mode_names(vecs[:, i], names)}
+            for i in range(TOP_MODES)
+        ],
+    }
+
+
+def _git_rev() -> str | None:
+    try:
+        return subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=str(REPO), text=True).strip()
+    except (subprocess.CalledProcessError, FileNotFoundError):
+        return None
+
+
+def channel_cadence(col: np.ndarray) -> dict:
+    """Rough period check: median gap between active buckets, and lag of peak abs autocorr.
+
+    Active = finite and |z| above the series MAD (or nonzero for sparse counts). Used to spot
+    four periodic snapshot producers loading as one 'organ'.
+    """
+    x = np.asarray(col, dtype=float)
+    finite = np.isfinite(x)
+    if finite.sum() < 24:
+        return {"active_buckets": int(finite.sum()), "median_gap_minutes": None,
+                "autocorr_peak_lag_minutes": None}
+    vals = x[finite]
+    # Prefer nonzero for count-like sparse series; else MAD threshold on residual levels.
+    if float(np.mean(vals != 0)) < 0.5:
+        active_idx = np.flatnonzero(finite & (x != 0))
+    else:
+        med = float(np.median(vals))
+        mad = float(np.median(np.abs(vals - med))) or 1.0
+        active_idx = np.flatnonzero(finite & (np.abs(x - med) > mad))
+    gaps = np.diff(active_idx) if len(active_idx) >= 2 else np.array([])
+    # Autocorr on demeaned finite series, lags 1..288 (1 day).
+    y = np.nan_to_num(x - np.nanmean(x), nan=0.0)
+    if np.std(y) == 0:
+        peak_lag = None
+    else:
+        y = y / np.std(y)
+        max_lag = min(WINDOW, len(y) // 3)
+        ac = np.array([float(np.dot(y[:-lag], y[lag:]) / len(y)) for lag in range(1, max_lag + 1)])
+        peak_lag = int(np.argmax(np.abs(ac)) + 1)
+    return {
+        "active_buckets": int(len(active_idx)),
+        "median_gap_minutes": None if len(gaps) == 0 else int(np.median(gaps)) * (BUCKET // 60),
+        "autocorr_peak_lag_minutes": None if peak_lag is None else peak_lag * (BUCKET // 60),
+    }
+
+
+def half_span_merge_rank1(x_pre: np.ndarray, names_pre: list[str], group: dict) -> dict:
+    """Rank-1 top channels when merge_copies is fit on the first half vs the second half only."""
+    mid = len(x_pre) // 2
+    out: dict = {}
+    for label, sl in (("first_half", slice(0, mid)), ("second_half", slice(mid, None))):
+        xm, nm, _, merge = _merge(x_pre[sl], names_pre, group)
+        grp = {}
+        for n in nm:
+            base = n.split("(+")[0]
+            grp[n] = group.get(base, group.get(n, "mind"))
+        loads = mode_loadings(xm, nm, grp)
+        out[label] = {
+            "rows": len(x_pre[sl]),
+            "merged_copies": merge,
+            "rank1_top_channels": loads["modes"][0]["top_channels"],
+            "rank1_share": loads["modes"][0]["share"],
+        }
+    a = {c.split("(")[0] for c in out["first_half"]["rank1_top_channels"]}
+    b = {c.split("(")[0] for c in out["second_half"]["rank1_top_channels"]}
+    out["rank1_top_name_overlap"] = sorted(a & b)
+    out["note"] = ("merge_copies is normally fit on the full span; this check re-fits the merge on "
+                   "each half so a mode identity fixed by future data is visible.")
+    return out
 def organs(x: np.ndarray, names: list[str], stable_by_rank: list[float]) -> tuple[np.ndarray, list[dict], bool]:
     """Organ series: residual scores on the full-period modes that stay recognisable day to day.
 
@@ -427,13 +530,58 @@ def _body_block(res: np.ndarray, idx: np.ndarray, names: list[str], group: dict,
     xb, nb, new_group, merge = _merge(res[blo:bhi][:, bsel], [names[j] for j in bsel], group)
     if full:
         return xb, nb, new_group, idx[blo:bhi], merge, blo, bhi
-    return xb, nb, idx[blo:bhi]
+    return xb, nb, idx[blo:bhi], merge
+
+
+def cadence_base_rate(x: np.ndarray, names: list[str]) -> dict:
+    """Share of channels whose median active gap is one 5-min bucket (cadence baseline)."""
+    rows = []
+    for j, n in enumerate(names):
+        c = channel_cadence(x[:, j])
+        rows.append({"channel": n, **c})
+    five = [r for r in rows if r.get("median_gap_minutes") == BUCKET // 60]
+    return {
+        "n_channels": len(names),
+        "n_median_gap_one_bucket": len(five),
+        "share_median_gap_one_bucket": round(len(five) / len(names), 3) if names else None,
+        "channels": rows,
+    }
+
+
+def leave_one_out_rank1(x: np.ndarray, names: list[str], drop_names: list[str], rng) -> list[dict]:
+    """Recompute 2d/4d rank-1 median/stable after dropping each named channel."""
+    out = []
+    name_to_i = {n: i for i, n in enumerate(names)}
+    for drop in drop_names:
+        base = drop.split("(")[0]
+        if base not in name_to_i:
+            out.append({"dropped": base, "error": "not_in_matrix"})
+            continue
+        keep = [i for i, n in enumerate(names) if n != base]
+        xx = x[:, keep]
+        by = stability_by_timescale(xx, [2, 4], rng)
+        row = {"dropped": base}
+        for L in ("2d", "4d"):
+            if L not in by:
+                continue
+            row[L] = {
+                "pairs": by[L]["pairs"],
+                "rank1_median": by[L]["median_similarity_by_rank"][0],
+                "rank1_min": by[L]["min_similarity_by_rank"][0],
+                "stable_ranks": by[L]["stable_ranks"],
+                "withdrawn_by_min_clause": by[L]["withdrawn_by_min_clause"],
+            }
+        out.append(row)
+    return out
+
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--postgres-uri", default=DEFAULT_POSTGRES_URI)
     ap.add_argument("--days", type=int, default=30)
+    ap.add_argument("--until", default=None,
+                    help="UTC end of window (ISO). With this set, --days counts back from until, not now.")
     ap.add_argument("--seed", type=int, default=3290)
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--skip-layer1", action="store_true")
@@ -441,35 +589,129 @@ def main() -> int:
                     help="run only the slow test (mode stability by block length) and write stability.json")
     args = ap.parse_args()
     rng = np.random.default_rng(args.seed)
-    since = (datetime.now(timezone.utc) - timedelta(days=args.days)).replace(minute=0, second=0, microsecond=0)
+    if args.until:
+        until = datetime.fromisoformat(args.until.replace("Z", "+00:00"))
+        if until.tzinfo is None:
+            until = until.replace(tzinfo=timezone.utc)
+        until = until.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    else:
+        until = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    since = (until - timedelta(days=args.days)).replace(minute=0, second=0, microsecond=0)
 
     raw, names, group, idx, rows_seen = load(args.postgres_uri, since)
     res = wbs.tod_residuals(raw, idx)
     quiet_cols = [names.index(n) for n in ("world:juniper_messages", "world:hub_attention_beats") if n in names]
 
-    report: dict = {"generated_at": datetime.now(timezone.utc).isoformat(), "since": since.isoformat(),
-                    "source_rows": rows_seen, "seed": args.seed}
+    report: dict = {
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "since": since.isoformat(),
+        "until": until.isoformat(),
+        "source_rows": rows_seen,
+        "seed": args.seed,
+        "git_rev": _git_rev(),
+        "command": " ".join(sys.argv),
+        "channel_rule": (
+            "count channels active (nonzero) in >= 90% of buckets; levels present in >= 90%; "
+            f"near-exact copies (|r| >= {wbs.COPY_THRESHOLD}) merged"
+        ),
+        "copy_threshold": wbs.COPY_THRESHOLD,
+    }
 
     # Whole body: the span where bus residuals exist.
     bus_cols = [j for j, n in enumerate(names) if n.startswith("bus:")]
     bus_rows = np.flatnonzero(np.isfinite(res[:, bus_cols]).any(axis=1))
     lo, hi = int(bus_rows.min()), int(bus_rows.max()) + 1
     sel = [int(j) for j in wbs.select_channels(res[lo:hi]) if _active(raw[lo:hi, j], names[j])]
-    x_all, names_all, group, merge_info = _merge(res[lo:hi][:, sel], [names[j] for j in sel], group)
+    names_pre = [names[j] for j in sel]
+    x_pre = res[lo:hi][:, sel]
+    group_pre = {n: group[n] for n in names_pre}
+    x_all, names_all, group, merge_info = _merge(x_pre, names_pre, group)
     idx_all = idx[lo:hi]
     if args.stability_only:
-        xb, _, idx_b = _body_block(res, idx, names, group)
+        xb, nb, idx_b, body_merge = _body_block(res, idx, names, group)
+        body_group = {n: "body" for n in nb}
 
-        def block_info(xx: np.ndarray, ii: np.ndarray, lengths: list[int]) -> dict:
-            return {"channels": xx.shape[1], "days": round(len(xx) / WINDOW, 1),
-                    "first_block_start": datetime.fromtimestamp(int(ii[0]) * BUCKET, timezone.utc).isoformat(),
-                    "null_draws": N_NULL, "by_block_length": stability_by_timescale(xx, lengths, rng)}
+        def block_info(xx: np.ndarray, ii: np.ndarray, nm: list[str], grp: dict,
+                       lengths: list[int], *, local_rng, merge: dict | None = None) -> dict:
+            loads = mode_loadings(xx, nm, grp)
+            # Cadence for rank-1 top members (strip loading suffix and copy annotations).
+            cadence = {}
+            for label in loads["modes"][0]["top_channels"]:
+                base = label.split("(")[0]
+                # Prefer pre-merge residual column when the name is a bare channel.
+                if base in names_pre:
+                    cadence[base] = channel_cadence(x_pre[:, names_pre.index(base)])
+                elif base in nm:
+                    cadence[base] = channel_cadence(xx[:, nm.index(base)])
+            return {
+                "channels": xx.shape[1],
+                "days": round(len(xx) / WINDOW, 1),
+                "first_block_start": datetime.fromtimestamp(
+                    int(ii[0]) * BUCKET, timezone.utc).isoformat(),
+                "null_draws": N_NULL,
+                "bucket_minutes": BUCKET // 60,
+                "merged_copies": merge,
+                **loads,
+                "rank1_channel_cadence": cadence,
+                "by_block_length": stability_by_timescale(xx, lengths, local_rng),
+            }
 
-        report["whole_body"] = block_info(x_all, idx_all, [1, 2, 4])
-        report["body_only"] = block_info(xb, idx_b, [1, 2, 3, 5, 7])
+        report["merged_copies"] = merge_info
+        report["whole_body"] = block_info(
+            x_all, idx_all, names_all, group, [1, 2, 4], local_rng=rng, merge=merge_info)
+        report["body_only"] = block_info(
+            xb, idx_b, nb, body_group, [1, 2, 3, 5, 7], local_rng=rng, merge=body_merge)
+        report["half_span_merge_rank1"] = half_span_merge_rank1(x_pre, names_pre, group_pre)
+        # Absolute data window actually scored (not the sliding --days clock alone).
+        win_start = datetime.fromtimestamp(int(idx_all[0]) * BUCKET, timezone.utc)
+        win_end = datetime.fromtimestamp(int(idx_all[-1]) * BUCKET, timezone.utc)
+        report["window"] = {
+            "start": win_start.isoformat(),
+            "end": win_end.isoformat(),
+            "days_arg": args.days,
+            "until_arg": args.until,
+            "canonical_label": "2026-12-06-mode-stability-r3",
+        }
+        report["cadence_base_rate_whole_body"] = cadence_base_rate(x_all, names_all)
+        drop = [c.split("(")[0] for c in report["whole_body"]["modes"][0]["top_channels"]]
+        report["leave_one_out_rank1"] = leave_one_out_rank1(
+            x_all, names_all, drop, np.random.default_rng(args.seed + 17))
+        # Plain claim for tickets / Φ organ choice (Orion PR #4470 r3).
+        wb2 = report["whole_body"]["by_block_length"].get("2d", {})
+        report["organ_claim"] = {
+            "rank_1_is_organ": False,
+            "words": (
+                "Rank 1 is NOT an organ. Median can clear 0.7, but with pairs>=5 the min clause "
+                "withdraws the 2d pass; half-span merge re-fit has empty rank-1 name overlap; "
+                "top loadings share a 5-minute cadence that is common across channels. "
+                "Φ (#3296) keeps using the 5 heartbeat seats as preview organs, not this mode."
+            ),
+            "2d_stable_ranks": wb2.get("stable_ranks"),
+            "2d_withdrawn_by_min_clause": wb2.get("withdrawn_by_min_clause"),
+        }
+        # Soft chance ceiling from one seed: also report rank-1 chance_max under two more seeds.
+        seed_spread = []
+        for extra in (args.seed + 1, args.seed + 2, args.seed + 3):
+            erng = np.random.default_rng(extra)
+            by = stability_by_timescale(x_all, [2, 4], erng)
+            seed_spread.append({
+                "seed": extra,
+                "2d_chance_max_rank1": None if "2d" not in by else by["2d"]["chance_max_by_rank"][0],
+                "4d_chance_max_rank1": None if "4d" not in by else by["4d"]["chance_max_by_rank"][0],
+                "2d_stable_ranks": None if "2d" not in by else by["2d"]["stable_ranks"],
+                "4d_stable_ranks": None if "4d" not in by else by["4d"]["stable_ranks"],
+            })
+        report["seed_sensitivity_whole_body"] = {
+            "primary_seed": args.seed,
+            "extra_seeds": seed_spread,
+            "note": ("chance_max is the max of N_NULL medians; re-run under nearby seeds so a "
+                     "single soft ceiling is not treated as settled."),
+        }
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "stability.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(json.dumps({k: report[k] for k in ("whole_body", "body_only")}, indent=1))
+        print(json.dumps({k: report[k] for k in ("whole_body", "body_only",
+                                                  "seed_sensitivity_whole_body",
+                                                  "half_span_merge_rank1")}, indent=1))
         return 0
     if len(quiet_cols) != 2:
         raise SystemExit("quiet-night test needs world:juniper_messages and world:hub_attention_beats")

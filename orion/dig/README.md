@@ -63,6 +63,8 @@ in `~/.orion/post_pull_rebuild.log`). Check it: `git -C /mnt/orion-fcc/repo log 
 | `consult [<id>]` | Read-only (`orion/dig/consults.py`, 2026-11-25). One consult (Orion + Claude -> Juniper) by the id its Hub card shows as `ref consult <id>` (12 hex): where it came from, the question, its status and ending, Juniper's answer (yes / no / no because ...), the brief she saw, and every turn (trimmed in the printout, whole in the file). No id: the newest 10. Consults are never written to chat history, so this is how a chat turn reads the one Juniper names. Needs `scripts/sql/2026-11-25_grant_orion_readonly_consult.sql`; without it the read names the missing GRANT. |
 | `gpt` / `gpt find [--oldest] <words>` / `gpt conv <id>` | Read-only (`orion/dig/gpt.py`, 2026-11-25). Juniper's ChatGPT archive: 930 conversations, 2023-03-29 to 2026-11-22, loaded by `scripts/import_chatgpt_export.py` into `chat_gpt_conversation` / `chat_gpt_message`. Juniper asked for it so Orion can read their own archaeology and how she worked with another model. No args: counts per year, models, the first and newest conversations. `find`: conversations where every word appears somewhere (title or any message; no messages needed for a title match), newest 20, or oldest 20 with `--oldest` ("when did this first come up"), each with a snippet around the hit. Words are 2-40 plain characters, at most 6; anything else is refused before SQL. `conv <id>` (or its first 8+ characters): every message in order, trimmed in the printout, whole in the file. Every printout starts with the source label `gpt_archive`: a primary source, and the assistant there is ChatGPT, not Orion. Needs `scripts/sql/2026-11-25_grant_orion_readonly_chatgpt.sql` (applied 2026-11-25); without it the read names the missing GRANT. |
 | `take-ons [<days>]` | Read-only. Each take-on (an `intention.carry` durable run, last `<days>` days, default 7, max 90) with its carry turn's attempts, tool calls and sub-agent calls (the Agent/Task tool) by `subagent_type` (`orion/dig/take_ons.py`, #3639). The carry turn writes no `motor_hop` rows, so this reads the turn's own `claude` transcript: Hub resumes the step with `resume_key=<run_id>:intention_carry:<concern_id>`, and `orion/harness/session_resume.py` `session_id_for` names the file (every generation up to 8). A take-on whose transcript is not on this machine prints UNREAD, never 0: run it from a turn's Bash (the governor holds the transcripts). The carry prompt's last line offers the sub-agents (`orion/prime/intention.py` `CARRY_SUBAGENT_HINT`). |
+| `project open "<title>" --why "<why>"` | A lasting project sandbox: creates `$ORION_DIG_HOME/projects/<project_id>/`, runs `git init`, publishes one `orion_project` row on the bus (sql-writer mirror). Refuses unless the wall is up (no Docker socket here and `DOCKER_HOST=tcp://orion-athena-docker-door:2375`) and when 3 projects are already active. Kill switch `ORION_DIG_PROJECT_ENABLED`. |
+| `project list`, `project close <id>` | List reads `orion_project` through ReadOnlyPsql (`scripts/sql/2026-12-05_grant_orion_readonly_orion_project.sql`). Close marks the row `closed` and publishes the update. |
 | `notes [append <text>]` | Shared notes for one `--dig`, so episode hops or turns can read each other. |
 
 **Honesty rules in the output:**
@@ -78,7 +80,13 @@ in `~/.orion/post_pull_rebuild.log`). Check it: `git -C /mnt/orion-fcc/repo log 
 - `ORION_DIG_NOW_ROOT=/mnt/scripts/Orion-Sapienform` (deployed main, mounted read-only)
 
 `body` with no date needs `FALKORDB_URI` (in `services/orion-harness-governor/.env_example`), and
-reads Postgres as `orion_readonly` through `docker exec orion-athena-sql-db psql` (no env needed).
+reads Postgres as `orion_readonly` over TCP with `ORION_MESH_EDGE_PG_DSN` (set in the governor; the Docker
+door refuses every exec into sql-db since 2026-12-03). On the host, with no DSN, it uses
+`docker exec orion-athena-sql-db psql`.
+
+`record [--day D] [--turn CORR] [--refused] [--steps]` reads the Docker door's record from
+`/mnt/orion-record` (read-only; `ORION_RECORD_DIR` overrides). Line 1 says `wall=on` or `wall=off`
+(a Docker socket in the container means docker calls can skip the door, so the record is partial).
 
 Live check, 2026-10-27, in orion-athena-harness-governor:
 

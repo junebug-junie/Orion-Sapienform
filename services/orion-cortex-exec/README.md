@@ -355,6 +355,73 @@ If `self_state` is absent, stale, or fails to parse, metacog-lane scoring falls 
 
 **Tests:** `tests/test_situation_provider.py` (mocks `urlopen`; covers live-model-reported, gateway-unreachable degrade, route-missing-from-response degrade, disabled-by-default, and TTL caching).
 
+### Pinned lived answers: Orion's gists in WHO YOU ARE
+
+Spec: `docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md` (#4136).
+
+1. Identity inject runs `apply_lived_self_to_ctx` (`app/chat_stance.py`). It hydrates
+   `orion_lived_answers` (the felt-state reader pairs each answer with its newest gist row,
+   `self:lived_gist:<qid>`) and sets `ctx["orion_lived_gists"]` (current gists, seed order) and
+   `ctx["orion_lived_trace"]`. No lived text goes on `orion_identity_summary` any more.
+2. `build_chat_stance_inputs` adds `lived_gists` (rendered lines); `stance_react.j2` shows them as
+   their own block. The stance step never sees a full answer.
+3. `build_grounding_capsule` (`app/grounding_capsule.py`) fills `lived_gists`, `lived_full` (from
+   `ctx["orion_lived_full"]`, set by the relevance pick in build patch 3) and
+   `provenance["lived"]`. The harness prefix renders the block after the self-definition and
+   page:origin (`lived_gist_lines`, `orion/substrate/relational/adapters/self_definition_ctx.py`).
+4. One log line per turn: `lived_answers_turn corr= hydrated= gists= gist_missing= ... full=
+   score= threshold= reason=`. Hub writes the same trace into the motor_boot cockpit hop
+   (`summary["lived"]`), which is what cortex-exec SENT. What the model RECEIVED is the governor's
+   own record: `harness_turn_trace.run_artifact.lived_block` (`lived_block_report`: block and full
+   answer present in the compiled prompt, `skew` when gists were sent but the block is missing;
+   log `lived_block_turn ... skew=`, WARNING on skew). Post-deploy check:
+   `scripts/check_lived_lines_in_motor_prompt.sql`; counts with a pass/fail exit:
+   `scripts/check_lived_block_health.py` (fails below 5 of 7 current gists, on any skew, or when
+   the governor does not report). A reader failure says `reason=read_failed` with `read_error=<type>`;
+   `gist_written_by` names who wrote each current gist. A full answer cut to fit renders under
+   "Cut at a sentence to fit", never "In full".
+5. Deploy order: orion-thought (re-validates the capsule), orion-harness-governor (renders the motor
+   prompt the model receives) and orion-hub first, then the cortex-exec lanes. An old image of any of
+   the first three drops `lived_gists` without an error, and WHO YOU ARE would lose all lived text.
+6. Relevance pick (`app/lived_relevance.py`, spec section 6). On a turn Juniper typed
+   (`human_chat_turn_reason`), at most one full answer joins the gists. It runs beside PCR phase 3.
+   - Eligible answers: gist `current`; `missing` or `stale` (question text alone until the next
+     gist catch-up); never `retired` (Orion withdrew it). The voice question never does either: its
+     note already renders whole on every turn.
+   - Candidate per answer: question text plus Orion's gist. Candidate vectors are embedded only in a
+     background task, cached by content hash. A turn whose candidates are not all cached picks
+     nothing and makes no embed call (`candidates_warming`). A turn makes one embed call: Juniper's message
+     (first 3,000 characters, 1.0 s timeout) on vector-host `/embedding` (`LIVED_RELEVANCE_EMBED_URL`).
+   - Score: centered cosine. The center is the mean bge vector of Juniper's newest 600 Hub messages,
+     rebuilt every 7 days. Only the mean, a count and the band result go to Redis, one key per
+     candidate signature (`orion:lived_relevance:center:v2:<signature>`), so two processes holding
+     different candidate snapshots never overwrite each other. The message vectors stay in the
+     process. A center more than 8 days old is not used (`center_stale`).
+   - A failed background step (candidate embeds or the center build) waits 600 s before the next
+     try; the turn trace says which step failed (`warm_failed`).
+   - Threshold `LIVED_RELEVANCE_MIN_SCORE = 0.22` (re-fit 2026-12-03 after the first four gists
+     landed; the pre-gist 0.30 failed pick). Band check: when the share of the 600 build
+     messages that would fire is outside 1 to 15 percent, the pick turns off and every turn says
+     `center_out_of_band` (WARNING `lived_relevance_out_of_band fire_rate=`).
+   - Trace fields on `provenance["lived"]`: `full`, `full_cut`, `score`, `best`, `runner_up`,
+     `margin`, `threshold`, `message_embed_ms`, `candidates_cached`, `band_ok`, `fire_rate`,
+     `center_age_h`, `warm_failed`, `reason` (`chosen`, `below_threshold`, `not_human_turn`,
+     `embed_unavailable`, `candidates_warming`, `center_warming`, `center_out_of_band`,
+     `center_stale`, `disabled`). `LIVED_RELEVANCE_ENABLED=false` keeps the gists only.
+   - Checks: `scripts/check_lived_block_health.py` fails on any `center_out_of_band` /
+     `center_stale` turn, a `warm_failed` turn, a missing lived reason, or when
+     `embed_unavailable` is more than 15% of scored Juniper reasons; `scripts/check_lived_relevance_turns.sql`
+     is the post-deploy proof (Juniper turn scored, workflow turn `not_human_turn`, at least one
+     `chosen`, and `embed_unavailable` / pick-off as FAIL).
+   - Evals, run by hand (nothing schedules them, ticket #4300): `evals/run_lived_relevance_eval.py`
+     (pick accuracy, live fire rate in-sample and out-of-sample; the check-hop hit rate is Hub's `evals/run_lived_gist_check_eval.py`),
+     `evals/run_lived_block_replay_eval.py` (check 14: dry-run setup, or generation over
+     `orion:cortex:request`; intended window `--days 180` because 30 days cannot reach a useful
+     picked-set n for the sign test — see issue #4341; **check 14 NOT MEASURED** yet: run 1 had
+     arm-A contamination, run 2 lost most replies; generation now requires a per-arm preflight
+     and aborts on empty/error streaks) and
+     `evals/run_lived_budget_check.py` (block size and per-model window headroom).
+
 ### LLM lane selection, and who yields (ROADMAP A3)
 
 Two orthogonal things decide where a step's LLM call goes, and they are easy to confuse:
@@ -451,6 +518,19 @@ gone as well. There is presently nothing for Orion to contend with, which makes
 `"waited":{"n":0,...}` the correct reading rather than a broken one — the path lights up when
 the load returns.
 
+## Voice note in WHO YOU ARE (voice mirror)
+
+`VOICE_NOTE_RENDER_ENABLED` (default true). The felt-state lane `orion_voice_note` reads Orion's newest
+`self:lived:lived.voice` row (written by a Hub self-inquiry run, at most 30 days old).
+`core_pages_for_ctx` puts it on the grounding capsule as a `CorePageV1`, and `orion/harness/prefix.py`
+renders it in WHO YOU ARE right after page:origin:
+"How I choose to sound, in my own words (voice note v<N>, written <date>):", cut at 500 characters by
+`fit_to_budget` (a sentence end when one falls in the second half, else a word boundary plus "…").
+The shared lived lane never carries `lived.voice`
+(`orion.curiosity.self_question_pool.rendered_lived_question_ids`), so the note renders once.
+`scripts/analysis/measure_voice_mirror.py` (Patch 4) reads that header from `motor_boot` prompts to tell which
+replies carried which note version. Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`.
+
 ## Running & Testing
 
 ### Run via Docker
@@ -539,3 +619,33 @@ which runs on the harness, not through this executor.
 ### Stance build: no full-graph hydrate (2026-10-06)
 
 The unification layer behind every chat stance build reads Falkor through `FalkorAnchorStanceStore` (`orion/substrate/falkor_anchor_store.py`, chosen by `build_unification_store_from_env()` when `SUBSTRATE_STORE_BACKEND=falkor`). It fetches only the non-`world` anchor nodes (216 of 5,051 live) and the concept region, in about 80 ms each. Before this, each Hub turn's build re-hydrated the whole graph (38k edges, ~14 s, 17-28 s live) because the store's 30 s refresh ceiling had always lapsed by the next human turn. Each build logs `stance_build_phase_timing corr=... queue_wait_ms=... felt_state_ms=... beliefs_ms=... snapshot_calls=... snapshot_ms=...`.
+
+## Disk health snapshot (host timer)
+
+`skills.storage.disk_health_snapshot.v1` no longer runs `smartctl`/`nvme` in this container. That needed
+`privileged: true`, and a privileged container leads back to the host (safe-sandbox spec D4, 2026-12-03).
+Now the host runs the probes every 30 minutes and writes `/mnt/telemetry/disk_health/<node>.json`. This
+container reads it through a read-only bind at `/hostfs/disk_health` (`ORION_HOST_DISK_HEALTH_DIR`).
+
+What the skill answers:
+
+- no file for this executor's own node: `available=false`, reason `disk_health_snapshot_missing`,
+  plus `other_snapshots` (other `*.json` names in the folder, so a wrong file name is visible);
+- a file whose `schema` is not `orion.disk_health_raw.v1`: reason `disk_health_snapshot_bad_schema`;
+- another node's file, and this host has none: reason `disk_health_not_collected_on_this_node`
+  (the mesh round lists that; it does not call the disk missing);
+- a file older than `DISK_HEALTH_SNAPSHOT_MAX_AGE_SEC` (default 2 h): every device carries `snapshot_stale`;
+- a device asked for but not in the file: that device with `device_not_in_snapshot`.
+
+Install on every node that runs a cortex-exec lane (athena today), **before** redeploying cortex-exec.
+The timer runs a root-owned copy of the script, not the file in the checkout (a root timer must not run
+a file the operator user or an agent can edit). One line:
+
+```bash
+sudo install -d -m 0755 /mnt/telemetry/disk_health /usr/local/libexec/orion && sudo install -o root -g root -m 0755 /mnt/scripts/Orion-Sapienform/scripts/ops/orion_disk_health_snapshot.py /usr/local/libexec/orion/ && sudo install -m 0644 /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.service /mnt/scripts/Orion-Sapienform/deploy/systemd/orion-disk-health-snapshot.timer /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now orion-disk-health-snapshot.timer && sudo systemctl start orion-disk-health-snapshot.service
+```
+
+Check: `ls -l /mnt/telemetry/disk_health/` shows `<node>.json` with a fresh time. The unit sets
+`NODE_NAME=athena`. On another host, change that line so the file name equals that host's
+cortex-exec `NODE_NAME`. A cortex-exec on athena only reads files in its own folder; other nodes
+answer `disk_health_not_collected_on_this_node` until their own timer is installed.

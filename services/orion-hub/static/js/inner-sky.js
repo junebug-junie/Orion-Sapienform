@@ -171,7 +171,13 @@ function feedAdd(html, cls, ref, title) {
   feedList.prepend(li); while (feedList.children.length > 40) feedList.lastChild.remove();
 }
 function feedEvent(e) { feedAdd(`<span class="dot" style="background:${colorOf(e.organ)}"></span><time>${hhmm(e.t)}</time><span><span class="organ">${esc(nice(e.organ))}</span>${esc(e.label)}</span>`, e.severity ? `sev-${e.severity === 'red' ? 'red' : 'amber'}` : '', e.ref, e.label); }
-function feedCite(c) { feedAdd(`<span class="dot" style="background:var(--gold)"></span><time>${hhmm(c.t)}</time><span class="what"><b>${esc(nice(c.by))}</b> used a ${esc(nice(c.from))} experience${c.label ? `: ${esc(c.label.slice(0, 90))}` : ''}</span>`, 'bind', c.ref, `${nice(c.by)} used a ${nice(c.from)} experience`); }
+function feedCite(c) {
+  // Any non-model via (seed/arc/future CODE_CITE_MARKS) reads as code linking, never as the organ's own use.
+  const codeVia = c.via && c.via !== 'model';
+  const what = codeVia ? esc(core.citeText(c)) : `<b>${esc(nice(c.by))}</b> used a ${esc(nice(c.from))} experience${c.label ? `: ${esc(c.label.slice(0, 90))}` : ''}`;
+  const title = codeVia ? core.citeText({ ...c, label: '' }) : `${nice(c.by)} used a ${nice(c.from)} experience`;
+  feedAdd(`<span class="dot" style="background:var(--gold)"></span><time>${hhmm(c.t)}</time><span class="what">${what}</span>`, 'bind', c.ref, title);
+}
 const feedPick = (ev) => { const li = ev.target.closest('li[data-ref]'); if (li) openCard(li.dataset.ref, li.dataset.title); };
 feedList.addEventListener('click', feedPick);
 feedList.addEventListener('keydown', (ev) => { if (ev.key === 'Enter' || ev.key === ' ') { ev.preventDefault(); feedPick(ev); } });

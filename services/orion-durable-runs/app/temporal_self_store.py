@@ -25,6 +25,7 @@ from orion.schemas.temporal_self import (
     TemporalSelfEventV1,
     TemporalSelfFrameV1,
     TemporalSelfStateV1,
+    sql_model_cite,
 )
 from orion.temporal_self.arcs import AVAILABLE_AT_KINDS
 from orion.integration.coverage import RATE_CITES_MADE_SQL, RATE_KINDS_SQL, RATE_USES_SQL
@@ -389,12 +390,23 @@ _HUNGER_OUTCOME = ("(e.source_kind = ANY(%(outcome_kinds)s)"
 _HUNGER_OWN_THOUGHT = ("(e.source_kind = 'action_outcome'"
                        " AND coalesce(e.payload_json->>'dispatch_kind', '') = 'act:infer'"
                        " AND coalesce(e.payload_json->>'target_id', '') = 'prime')")
+# orion.prime.hunger.is_held_output_used_act: an output_used act's outcome is held out until Patch 3's citing-organ gate,
+# and so is an act row that names no signal (fails closed; Orion's review of #4263, round 3, question 4).
+_HUNGER_HELD_OUTPUT_USED = ("(e.source_kind = 'action_outcome'"
+                            " AND (coalesce(e.payload_json->>'signal_id', '') = 'output_used'"
+                            " OR (coalesce(e.payload_json->>'dispatch_kind', '') LIKE 'act:%%'"
+                            " AND coalesce(e.payload_json->>'signal_id', '') = '')))")
 HUNGER_SURPRISES_SQL = f"""
 SELECT e.event_id, e.source_kind, e.occurred_at, e.label, e.verdict, e.payload_json, e.surprise_nats
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats >= %(bar)s
   AND e.source_kind <> ALL(%(own)s) AND {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT}
-  AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id)
+  AND NOT {_HUNGER_HELD_OUTPUT_USED}
+  -- Code-expanded cites do not count as attending to this surprise (headline + Prime hunger refuse all
+  -- CODE_CITE_MARKS, #4186): a stance arc cite ('...|arc:<id>', #4097) and a reverie seed cite ('...|seed:<ref>',
+  -- #4090). output_used accepts arc cites and still refuses seed (#4120); that is a different consumer.
+  AND NOT EXISTS (SELECT 1 FROM experience_use u WHERE u.event_id = e.event_id
+                  AND {sql_model_cite("u.citing_ref")})
 ORDER BY e.surprise_nats DESC, e.occurred_at DESC
 LIMIT %(scan)s
 """
@@ -403,7 +415,9 @@ LIMIT %(scan)s
 # rows dropped by NOT _HUNGER_OWN_THOUGHT; before it they are KL rows inside the first count).
 HUNGER_SKIPPED_SQL = f"""
 SELECT count(*) FILTER (WHERE NOT {_HUNGER_OUTCOME}) AS not_surprisal,
-  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND {_HUNGER_OWN_THOUGHT}) AS own_thought
+  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND {_HUNGER_OWN_THOUGHT}) AS own_thought,
+  count(*) FILTER (WHERE {_HUNGER_OUTCOME} AND NOT {_HUNGER_OWN_THOUGHT} AND {_HUNGER_HELD_OUTPUT_USED})
+    AS output_used
 FROM temporal_self_event e
 WHERE e.occurred_at > %(lo)s AND e.occurred_at <= %(as_of)s AND e.surprise_nats IS NOT NULL
   AND e.source_kind <> ALL(%(own)s)
@@ -436,6 +450,25 @@ SHOWN_FOR_UPDATE_SQL = SHOWN_BY_ID_SQL + " FOR UPDATE"
 USED_FOR_SHOWN_SQL = "SELECT event_id FROM experience_use WHERE shown_id = %(s)s"
 # Closing a read (#3498): the first close stamps it; a later close of the same row keeps the first time.
 CLOSE_SHOWN_SQL = "UPDATE experience_shown SET closed_at = COALESCE(closed_at, %(at)s) WHERE shown_id = %(s)s"
+# Integration patch 7d (POST /temporal-self/arcs/use): the arcs' evidence refs, and the experiences behind them
+# (exact match on source_table || ':' || source_ref; split at the first ':' so the pair compares column by column).
+ARC_EVIDENCE_SQL = """
+SELECT arc_id, CASE WHEN jsonb_typeof(arc_json->'evidence_refs') = 'array'
+                    THEN arc_json->'evidence_refs' ELSE '[]'::jsonb END AS evidence_refs
+FROM temporal_self_arc WHERE arc_id = ANY(%(ids)s)
+"""
+EVENTS_BY_REF_SQL = """
+SELECT e.event_id, e.source_table || ':' || e.source_ref AS ref, e.occurred_at
+FROM temporal_self_event e
+JOIN unnest(%(tables)s::text[], %(refs)s::text[]) AS k(t, r) ON e.source_table = k.t AND e.source_ref = k.r
+"""
+# The arc read's shown row: written closed and never moving a cursor; a retry of the same decision (same shown_id)
+# keeps the first row.
+INSERT_ARC_SHOWN_SQL = """
+INSERT INTO experience_shown (shown_id, reader_organ, reader_run_ref, event_ids, since, shown_at, advances_cursor)
+VALUES (%(shown_id)s, %(reader_organ)s, %(reader_run_ref)s, %(event_ids)s, %(shown_at)s, %(shown_at)s, false)
+ON CONFLICT (shown_id) DO NOTHING
+"""
 INSERT_USE_SQL = """
 INSERT INTO experience_use (use_id, event_id, citing_organ, citing_ref, shown_id, cited_at)
 VALUES (%(use_id)s, %(event_id)s, %(citing_organ)s, %(citing_ref)s, %(shown_id)s, %(cited_at)s)
@@ -516,7 +549,7 @@ class ExperienceStore:
                             outcome_kinds: Iterable[str], juniper_lo: datetime
                             ) -> tuple[list[dict], dict[str, int], list[dict], Optional[str]]:
         """(qualifying surprise rows by s, largest first, at most HUNGER_SCAN_LIMIT; skip counts
-        {not_surprisal, own_thought}; Juniper's messages oldest first; the last message's chat_turn event id).
+        {not_surprisal, own_thought, output_used}; Juniper's messages oldest first; the last message's chat_turn event id).
         Read only."""
         async with self._pool.connection() as conn:
             async with conn.transaction():
@@ -526,7 +559,8 @@ class ExperienceStore:
                         "outcome_kinds": sorted(outcome_kinds), "scan": HUNGER_SCAN_LIMIT}
                 surprises = await (await conn.execute(HUNGER_SURPRISES_SQL, args)).fetchall()
                 sk = await (await conn.execute(HUNGER_SKIPPED_SQL, args)).fetchone()
-                skipped = {"not_surprisal": int(sk["not_surprisal"] or 0), "own_thought": int(sk["own_thought"] or 0)}
+                skipped = {"not_surprisal": int(sk["not_surprisal"] or 0), "own_thought": int(sk["own_thought"] or 0),
+                           "output_used": int(sk["output_used"] or 0)}
                 msgs = await (await conn.execute(HUNGER_JUNIPER_SQL, {"lo": juniper_lo})).fetchall()
                 event_id = None
                 if msgs:
@@ -561,6 +595,50 @@ class ExperienceStore:
                     if rows:
                         await cur.executemany(INSERT_USE_SQL, rows)
                     await cur.execute(CLOSE_SHOWN_SQL, {"s": shown_id, "at": closed_at or datetime.now(timezone.utc)})
+        return result
+
+    async def arc_evidence(self, arc_ids: Iterable[str]) -> tuple[dict[str, list[str]], dict[str, tuple[str, datetime]]]:
+        """(arc_id -> its evidence_refs, for the arcs that exist; "<table>:<ref>" -> (event_id, occurred_at) for every
+        experience one of those refs names exactly). Read only."""
+        ids = sorted({str(a) for a in arc_ids if str(a).strip()})
+        if not ids:
+            return {}, {}
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                await conn.execute("SET TRANSACTION READ ONLY")
+                await conn.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                arcs = {str(r["arc_id"]): [str(x) for x in (r["evidence_refs"] or [])]
+                        for r in await (await conn.execute(ARC_EVIDENCE_SQL, {"ids": ids})).fetchall()}
+                pairs = sorted({tuple(ref.split(":", 1)) for refs in arcs.values() for ref in refs
+                                if ":" in ref and ref.split(":", 1)[0] and ref.split(":", 1)[1]})
+                events: dict[str, tuple[str, datetime]] = {}
+                if pairs:
+                    rows = await (await conn.execute(EVENTS_BY_REF_SQL, {
+                        "tables": [p[0] for p in pairs], "refs": [p[1] for p in pairs]})).fetchall()
+                    events = {str(r["ref"]): (str(r["event_id"]), r["occurred_at"]) for r in rows}
+        return arcs, events
+
+    async def record_arc_use(self, *, shown_id: str, reader_organ: str, reader_run_ref: str, event_ids: list[str],
+                             shown_at: datetime, decide: Callable[[dict, list[str]], Any]) -> Any:
+        """One transaction: write the arc read's shown row (closed at once, never moving a cursor; kept as first
+        written on a retry), lock it, let ``decide(shown, already_used)`` (orion.temporal_self.now.record_arc_use)
+        choose against the STORED row, insert its uses (idempotent per (shown_id, event_id)), and close the row."""
+        async with self._pool.connection() as conn:
+            async with conn.transaction():
+                async with conn.cursor() as cur:
+                    await cur.execute(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'")
+                    await cur.execute(INSERT_ARC_SHOWN_SQL, {
+                        "shown_id": shown_id, "reader_organ": reader_organ, "reader_run_ref": reader_run_ref,
+                        "event_ids": event_ids, "shown_at": shown_at})
+                    await cur.execute(SHOWN_FOR_UPDATE_SQL, {"s": shown_id})
+                    shown = await cur.fetchone()
+                    await cur.execute(USED_FOR_SHOWN_SQL, {"s": shown_id})
+                    already = [r["event_id"] for r in await cur.fetchall()]
+                    result = decide(dict(shown), already)
+                    rows = [u.model_dump() for u in result.uses]
+                    if rows:
+                        await cur.executemany(INSERT_USE_SQL, rows)
+                    await cur.execute(CLOSE_SHOWN_SQL, {"s": shown_id, "at": shown_at})
         return result
 
     async def rate_inputs(self, lo: datetime, hi: datetime) -> tuple[dict[str, int], list[tuple[str, str, str]], dict[str, int]]:

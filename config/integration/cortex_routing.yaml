@@ -1,0 +1,146 @@
+# Cortex routing registry: every file that asks a model for text WITHOUT going through cortex.
+#
+# Checked by scripts/check_cortex_routing.py (CI: orion-static-gates). The script's docstring has the rules.
+# Audit that produced this file: docs/reports/2026-12-01-cortex-routing-audit.md.
+#
+# Why cortex: a call through cortex-orch / cortex-exec is a traced verb. It lands on the bus as a verb
+# request and result, a cortex result, cortex-exec grammar atoms and an rpc_health hop. A direct call to
+# orion-llm-gateway still gets the gateway's own token row (llm_call_usage, with correlation id) and its
+# window counts, but nothing says which verb asked or what came back.
+#
+# zones:  path prefixes that ARE the rail or serve it. Not scanned. "prefix: reason", or
+#         "prefix: {reason, ref, decided_by, decided_on}". A zone new since the merge base (a new or wider
+#         prefix) needs the mapping form, like a decided entry, and is printed for review.
+# bypass: one entry per file. rails: bus_gateway | http_model | claude. status: decided | unreviewed.
+#   decided     a reviewed choice to stay off cortex. reason: why. ref: where it was decided, "#N" (an issue
+#               or PR; Juniper alone merges, so a merged PR is her decision) or a repo file that names this
+#               entry's path. decided_by: who. decided_on: when (YYYY-MM-DD).
+#   unreviewed  found by the 2026-12-01 audit; nobody has decided. Move it to cortex, or have Juniper
+#               mark it decided. New entries cannot be unreviewed (the gate fails).
+# Deleting an entry because the file moved to cortex is the ratchet working. Do it.
+
+zones:
+  services/orion-cortex-exec: "cortex-exec is the rail. It is the sanctioned caller of orion-llm-gateway; each call is a traced verb step."
+  services/orion-llm-gateway: "the gateway serves model calls (bus intake, /v1 passthroughs, backends). It is the far end of the rail."
+  services/orion-llamacpp-host: "a model server and its probes; it serves the inference paths the gate looks for."
+  services/orion-llamacpp-neural-host: "a model server; it serves /v1/chat/completions."
+  services/orion-llama-cola-host: "a model server; it serves /v1/chat/completions."
+  services/orion-vllm-host: "a model server; its middleware reads request paths."
+
+bypass:
+  # --- decided: Claude Code (FCC) for chat. Each ref is the PR Juniper merged that shipped the file.
+  # She restated it in a 2026-12-01 session (not recorded in the repo): unified chat through the harness
+  # governor and FCC is a decision, not drift.
+  orion/harness/fcc_motor.py:
+    rails: [claude]
+    status: decided
+    reason: "Unified chat turns run Claude Code (FCC) under the harness governor. #817 shipped the unified turn from docs/superpowers/specs/2026-07-05-orion-unified-turn-design.md, whose section 2 decides 'fcc is the universal motor' and puts only stance_react, harness_finalize_reflect and orion_voice_finalize on cortex. The gateway still records each call with the turn's correlation id."
+    ref: "#817"
+    decided_by: juniper
+    decided_on: "2026-07-05"
+  orion/harness/fcc_warm_pool.py:
+    rails: [claude]
+    status: decided
+    reason: "Warm Claude Code processes for the same FCC chat turns (#2514). Same decision as fcc_motor.py."
+    ref: "#2514"
+    decided_by: juniper
+    decided_on: "2026-10-06"
+
+  # --- decided: runs the claude CLI but asks no model for text
+  orion/dev_universe/live.py:
+    rails: [claude]
+    status: decided
+    reason: "Runs 'claude agents --json', which lists the running Claude Code sessions (id, pid, cwd) for the Claude universe map. It sends no prompt and makes no model call, so there is nothing to route through cortex. The gate matches any argv whose command word is claude."
+    ref: "#4192"
+    decided_by: "keepup stand-in for session 0ec53823 (Juniper's merge of #4192 is the decision)"
+    decided_on: "2026-12-02"
+
+  # --- unreviewed: Claude outside FCC chat
+  services/orion-room-companion/app/claude_session.py:
+    rails: [claude]
+    status: unreviewed
+    reason: "The social-room Claude companion runs 'claude -p' and speaks as itself, not as Orion. Audit recommends decided (it is not Orion's cognition); needs Juniper's yes."
+
+  # --- unreviewed: inside cortex-orch, but skipping cortex-exec
+  services/orion-cortex-orch/app/decision_router.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Auto-depth router: a 5 s classifier that picks a verb before any verb runs. Off by default (AUTO_ROUTER_LLM_ENABLED=false)."
+  services/orion-cortex-orch/app/memory_extractor.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Memory annotation call made from inside cortex-orch, outside any verb, so no verb trace."
+
+  # --- unreviewed: services calling orion-llm-gateway on the bus themselves
+  orion/memory/crystallization/concept_relation.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Concept-relation resolver for memory crystallization."
+  services/orion-agent-council/app/llm_client.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Agent council's own gateway client."
+  services/orion-dream/app/llm.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Dream cycle REM recombination: one short background-lane call per replay pair (channels.yaml, 2026-09-25)."
+  services/orion-durable-runs/app/core_page_fold.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Nightly core memory page fold. Runs inside a durable run, which carries its own GPU pool hold."
+  services/orion-durable-runs/app/runner.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "memory.episode_distill calls the gateway under the run's GPU pool hold (channels.yaml, 2026-10-02)."
+  services/orion-graph-compression/app/summarizer.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Region summaries. Broken: it sends kind chat.request.v1, which the gateway refuses, and compression_artifacts is empty live (2026-12-01). #4139."
+  services/orion-graphiti-adapter/scripts/graphiti_trial_clients.py:
+    rails: [http_model]
+    status: unreviewed
+    reason: "Graphiti engine trial (operator script): OpenAI client on the gateway passthrough with a pool hold. Not live cognition."
+  services/orion-hub/scripts/concept_relation_classifier.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Typed concept-relation edge classifier in the Hub."
+  services/orion-hub/scripts/curiosity_finding_register.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Labels each finished curiosity turn's finding and novelty."
+  services/orion-hub/scripts/retro_planner.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Retro game tactical choice."
+  services/orion-hub/scripts/retro_watch.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Orion watches the game screen while a person plays."
+  services/orion-juniper-affective-state/app/vision_backend.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "VL read of Juniper's affect from clip frames (channels.yaml, 2026-08-26)."
+  services/orion-memory-consolidation/app/classify.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Memory consolidation classifier."
+  services/orion-mind/app/llm_client.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "orion-mind's model calls. Mind runs are started by cortex-orch (mind_runtime.py), but the calls inside skip cortex-exec."
+  services/orion-recall/app/lived_rewrite.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Lived-memory query rewrite: one quick_turn call per chat turn (#3534). Latency-sensitive."
+  services/orion-topic-foundry/app/services/llm_client.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Topic foundry's own gateway client."
+  services/orion-vision-council/app/foveal_probe.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Manually triggered foveal caption probe."
+  services/orion-vision-council/app/main.py:
+    rails: [bus_gateway]
+    status: unreviewed
+    reason: "Vision council's raw model call (_call_llm_raw)."

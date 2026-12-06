@@ -37,8 +37,9 @@ from typing import Any, Literal, Optional
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 from orion.grammar.acts import build_act
+from orion.grammar.output_used_families import act_signal_for
 from orion.prime.acts import ACTOR
-from orion.prime.intention_sources import turn_promise
+from orion.prime.intention_sources import project_step, turn_promise
 from orion.prime.state import PrimeConcernV1, PrimeStateV1, close_concern, note_change
 from orion.schemas.grammar import ActV1
 from orion.schemas.intention import IntentionRoute, IntentionSource
@@ -46,6 +47,7 @@ from orion.schemas.intention import IntentionRoute, IntentionSource
 # prefix of a concern's event_ref -> its adapter. One line per source.
 ADAPTERS: dict[str, ModuleType] = {
     turn_promise.PREFIX: turn_promise,
+    project_step.PREFIX: project_step,  # Swing B slice 2: notes_only step in the project folder
 }
 
 INTENTIONS_KEY = "orion:prime:intentions"
@@ -237,8 +239,9 @@ def parse_not_before(raw: Any, now: datetime, horizon: Optional[datetime]) -> tu
 
 
 def make_act(concern_id: str, *, source: str, horizon_sec: float) -> ActV1:
-    return build_act(actor=ACTOR, verb="make", key=f"{OBJECT_PREFIX}{concern_id}", signal_id="artifact_produced",
-                     horizon_sec=float(horizon_sec), basis=MAKE_BASIS, object_ref=f"{OBJECT_PREFIX}{concern_id}",
+    return build_act(actor=ACTOR, verb="make", key=f"{OBJECT_PREFIX}{concern_id}",
+    **act_signal_for("make", ACTOR, horizon_sec=float(horizon_sec), basis=MAKE_BASIS),
+                     object_ref=f"{OBJECT_PREFIX}{concern_id}",
                      test_before=f"intention_source:{source}")
 
 

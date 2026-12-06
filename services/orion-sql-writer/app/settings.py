@@ -76,6 +76,11 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "physiology.state.v1": "PhysiologyStateSQL",
     # Body economy Patch C1: one row per shadow bid decision (durable-runs POST /physiology/bid).
     "physiology.want.decision.v1": "WantLedgerSQL",
+    # Docker door record mirror (safe-sandbox A2) + live host_reach census (D3).
+    "docker.door.call.v1": "OrionDockerCallSQL",
+    "harness.run.step.v1": "OrionTurnStepSQL",
+    "host.reach.census.v1": "OrionHostReachCensusSQL",
+    "orion.project.v1": "OrionProjectSQL",
     # Per-call token ledger (2026-10-29): one row per LLM call (llm-gateway, harness relay).
     "llm.call.usage.v1": "LlmCallUsageSQL",
     # Claude's tools in Hub chat (Patch 1b): one row per phase of each tool call (governor broker).
@@ -83,7 +88,6 @@ DEFAULT_ROUTE_MAP: dict[str, str] = {
     "transport_baseline.hourly.v1": "TransportBaselineHourlySQL",
     "self_signal.hour.v1": "SelfSignalHourSQL",
     "self_signal.outcome_association.v1": "SelfSignalOutcomeAssociationSQL",
-    "field_channel_anomaly.score.v1": "FieldChannelAnomalyScoreSQL",
     "chat_stance.belief.write.v1": "ChatStanceBeliefLogSQL",
     "self_concept.history.write.v1": "SelfConceptHistorySQL",
     "personality.naming.v1": "DispositionNamingSQL",
@@ -238,7 +242,6 @@ class Settings(BaseSettings):
             "orion:equilibrium:transport_baseline:hourly",
             "orion:equilibrium:self_signal:hour",
             "orion:equilibrium:self_signal:outcome_association",
-            "orion:field_channel:anomaly_score",
             "orion:chat_stance:belief:write",
             "orion:self_concept:history:write",
             "orion:personality:naming",
@@ -963,6 +966,10 @@ class Settings(BaseSettings):
     # Act downstream use (app/act_downstream_use.py, body economy weight source (a)): per act,
     # was its output cited by a later decision within 72 h. 0 disables (no rows, no weights).
     act_downstream_use_interval_sec: float = Field(900.0, alias="ACT_DOWNSTREAM_USE_INTERVAL_SEC")
+    # Goal episode verdicts (act consequence bets Patch 2, #3953; app/field_goal_verdict.py): once every act that
+    # served a goal episode settled, write completed / failed / void and the target's failure discount on the
+    # field_goal_episode row. 0 disables (no verdicts; the goal producer then reads no discount).
+    field_goal_verdict_interval_sec: float = Field(60.0, alias="FIELD_GOAL_VERDICT_INTERVAL_SEC")
     # Rung 3 (thinking architecture, "bind the winner to action"): stamp an act's workspace_ref with
     # the world-first winner it answers (orion/grammar/act_ledger.py ACT_ANSWERS_WORKSPACE_REFS) and,
     # at close, write Orion's own non-final `acted` verdict on that loop (attention_loop_outcome,
@@ -1126,6 +1133,16 @@ class Settings(BaseSettings):
         # without the channel want_ledger stays empty while /physiology/bid looks healthy).
         if "orion:physiology:want:decision" not in channels:
             channels.append("orion:physiology:want:decision")
+        # Docker door record mirror + turn steps (safe-sandbox A2). SQL_WRITER_SUBSCRIBE_CHANNELS
+        # replaces rather than merges, so force-append for a stale operator .env.
+        if "orion:record:docker_call" not in channels:
+            channels.append("orion:record:docker_call")
+        if "orion:harness:run:step" not in channels:
+            channels.append("orion:harness:run:step")
+        if "orion:record:host_reach_census" not in channels:
+            channels.append("orion:record:host_reach_census")
+        if "orion:dig:project" not in channels:
+            channels.append("orion:dig:project")
         # Same guarantee, same reason (llm.call.usage.v1 is a code-default route; without the
         # channel llm_call_usage stays empty while the gateway publishes).
         if "orion:llm:call:usage" not in channels:
@@ -1151,11 +1168,6 @@ class Settings(BaseSettings):
         ):
             if self_signal_channel not in channels:
                 channels.append(self_signal_channel)
-        # Same guarantee, same reason (field_channel_anomaly.score.v1 is a
-        # code-default route; the full score distribution is the calibration
-        # data for the telemetry_anomaly trigger threshold).
-        if "orion:field_channel:anomaly_score" not in channels:
-            channels.append("orion:field_channel:anomaly_score")
         # Same guarantee, same reason: walkway camera routes are code
         # defaults with no feature toggle.
         for walkway_channel in ("orion:vision:crops:sql-write", "orion:vision:unresolved:sql-write"):

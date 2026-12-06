@@ -151,7 +151,7 @@ DurableRunStatusV1 = Literal[
 
 
 # Additive optional keys an older `forbid` reader would reject even as null.
-_OPTIONAL_ADDITIVE_KEYS = ("retrieval_query", "focus", "require_lookup")
+_OPTIONAL_ADDITIVE_KEYS = ("retrieval_query", "focus", "require_lookup", "workdir")
 
 
 def _omit_none_keys(data: Any, keys: tuple[str, ...]) -> Any:
@@ -381,6 +381,11 @@ class CuriosityTurnRequestV1(BaseModel):
     # Hub's default (lookup required). Omitted on the wire when None; only consult.orion_turn sends it,
     # and only Hub (deployed first) submits that workflow.
     require_lookup: bool | None = None
+    # Additive: the carry brief's project folder. Hub copies it onto HarnessRunRequestV1.workspace.
+    # Omitted on the wire when None. ADDITIVE ON A `forbid` MODEL: Hub must accept it before a runner
+    # sends it; the runner sends it only when the brief carries it. Deploy the governor before Hub
+    # sends workspace (an older governor ignores that key and stays on HARNESS_FCC_WORKSPACE).
+    workdir: str | None = Field(default=None, max_length=500)
 
     @model_serializer(mode="wrap")
     def _omit_unset_retrieval_query(self, handler):

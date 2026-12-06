@@ -227,12 +227,29 @@ def emit_pre_motor_hops(
     return frames
 
 
+def motor_boot_lived_summary(thought: Any) -> dict[str, Any]:
+    """``summary["lived"]`` for the motor_boot hop: the capsule's ``provenance["lived"]`` (spec
+    docs/superpowers/specs/2026-12-02-lived-answers-gist-and-relevance-design.md, section 7), or
+    ``{"carrier": "none"}`` when the turn has no grounding capsule. A capsule from a cortex-exec that
+    predates the trace reads ``{"carrier": "capsule", "reason": "trace_absent"}``."""
+    capsule = getattr(thought, "grounding_capsule", None)
+    if capsule is None:
+        return {"carrier": "none"}
+    provenance = getattr(capsule, "provenance", None)
+    lived = provenance.get("lived") if isinstance(provenance, dict) else None
+    if not isinstance(lived, dict):
+        return {"carrier": "capsule", "reason": "trace_absent"}
+    return {**lived, "carrier": "capsule"}
+
+
 def emit_motor_boot_hop(
     correlation_id: str,
     *,
     prompt: str,
     producer: str = "orion-hub",
     assembled_by: str = "hub_pre_dispatch",
+    voice_note: str | None = None,
+    lived: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Record the motor prompt Soft HUD should show before/with harness dispatch.
 
@@ -241,6 +258,9 @@ def emit_motor_boot_hop(
     relay for the boot bead. Governor may still publish a marker step; Hub
     drain skips a duplicate motor_boot once this hop already exists for the
     turn (see ``emit_motor_hop_from_claude_step``).
+
+    ``lived`` (``motor_boot_lived_summary(thought)``) goes into ``summary["lived"]``; None writes
+    ``{"carrier": "none"}``.
     """
     text = prompt if isinstance(prompt, str) else ""
     hop = hop_from_motor_boot(
@@ -248,11 +268,21 @@ def emit_motor_boot_hop(
         seq=next_seq(correlation_id),
         prompt=text,
         producer=producer,
+        lived=lived if isinstance(lived, dict) else {"carrier": "none"},
     )
+    extra: dict[str, Any] = {"assembled_by": assembled_by}
+    if voice_note:
+        # Voice mirror: v<N> | absent | stale:<days>d | off, from the grounding capsule, so a
+        # missing or stale note is visible on the turn, never silent.
+        extra["voice_note"] = voice_note
+        # Where the status came from: the grounding capsule Hub received, NOT the prompt the
+        # governor compiled. A stale governor image could drop the note while this still says
+        # v<N> (Orion, PR #4346 r2 Q3). The governor-side record is issue #4376.
+        extra["voice_note_source"] = "hub_capsule"
     hop = hop.model_copy(
         update={
-            "summary": {**hop.summary, "assembled_by": assembled_by},
-            "raw": {**hop.raw, "assembled_by": assembled_by},
+            "summary": {**hop.summary, **extra},
+            "raw": {**hop.raw, **extra},
         }
     )
     return _hop_frame(correlation_id, hop)

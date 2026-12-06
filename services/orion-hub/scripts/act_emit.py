@@ -125,14 +125,13 @@ async def publish_outreach_act(
 
 def _read_act(seed: Any):
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor="hub.world_pulse_read",
         verb="look",
         key=str(getattr(seed, "seed_id", "")),
-        signal_id="artifact_produced",
-        horizon_sec=READ_HORIZON_SEC,
-        basis=READ_BASIS,
+        **act_signal_for("look", "hub.world_pulse_read", horizon_sec=READ_HORIZON_SEC, basis=READ_BASIS),
         object_ref=str(getattr(seed, "url", "") or "")[:500] or None,
         test_before=f"read_seed:{getattr(seed, 'seed_id', '')}",
     )
@@ -211,14 +210,13 @@ COPLAY_ACTOR = "hub.retro_coplay"
 
 def _coplay_act(key: str, retro_session_id: str | None):
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor=COPLAY_ACTOR,
         verb="play",
         key=str(key),
-        signal_id="artifact_produced",
-        horizon_sec=COPLAY_HORIZON_SEC,
-        basis=COPLAY_BASIS,
+        **act_signal_for("play", COPLAY_ACTOR, horizon_sec=COPLAY_HORIZON_SEC, basis=COPLAY_BASIS),
         object_ref=(f"retro_session:{retro_session_id}" if retro_session_id else None),
         test_before=f"retro_play_sessions:{key}",
     )
@@ -289,14 +287,13 @@ def play_object_ref(act_id: str) -> str:
 def _play_act(dispatch_id: str, session_id: str | None):
     """``dispatch_id`` is the play act's id (a self-start id since 2026-11-05; the name is historic)."""
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
         actor="hub.retro_leisure",
         verb="play",
         key=str(dispatch_id),
-        signal_id="artifact_produced",
-        horizon_sec=PLAY_HORIZON_SEC,
-        basis=PLAY_BASIS,
+        **act_signal_for("play", "hub.retro_leisure", horizon_sec=PLAY_HORIZON_SEC, basis=PLAY_BASIS),
         object_ref=(f"retro_session:{session_id}" if session_id else None),
         test_before=play_object_ref(str(dispatch_id)),
     )
@@ -358,10 +355,11 @@ LOOK_ACTOR = "hub.retro_watch"
 
 def _look_act(want_id: str, sitting_id: str):
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
 
     return build_act(
-        actor=LOOK_ACTOR, verb="look", key=str(want_id), signal_id="artifact_produced",
-        horizon_sec=LOOK_HORIZON_SEC, basis=LOOK_BASIS,
+        actor=LOOK_ACTOR, verb="look", key=str(want_id),
+        **act_signal_for("look", LOOK_ACTOR, horizon_sec=LOOK_HORIZON_SEC, basis=LOOK_BASIS),
         object_ref=f"retro_sitting:{sitting_id}", test_before=f"retro_watch_look:{want_id}",
     )
 
@@ -383,14 +381,15 @@ async def publish_look_opened(bus: Any, *, want_id: str, sitting_id: str) -> boo
         return False
 
 
-async def publish_look_closed(bus: Any, *, want_id: str, sitting_id: str, produced: bool, note: str = "") -> bool:
+async def publish_look_closed(bus: Any, *, want_id: str, sitting_id: str, produced: bool, note: str = "",
+                              ran: bool | None = None) -> bool:
     if bus is None or not _enabled():
         return False
     try:
         from orion.grammar.acts import act_closed_event
         from orion.grammar.publish import publish_grammar_event
 
-        event = act_closed_event(_look_act(want_id, sitting_id), produced=produced, note=note[:500],
+        event = act_closed_event(_look_act(want_id, sitting_id), produced=produced, note=note[:500], ran=ran,
                                  source_service="orion-hub", source_component="retro_watch.act",
                                  correlation_id=str(want_id))
         await publish_grammar_event(bus, event, source_name="orion-hub", correlation_id=UUID(str(want_id)))
@@ -422,13 +421,18 @@ LINE_ENGAGE_BASIS = (
 
 def _line_act(line_id: str, sitting_id: str, *, juniper: bool = False):
     from orion.grammar.acts import build_act
+    from orion.grammar.output_used_families import act_signal_for
     from orion.grammar.line_engagement import LINE_ENGAGE_HORIZON_SEC
 
+    # A line said to Juniper bets on her (juniper_replied); otherwise the act-open helper decides. This actor is
+    # never listed in config/grammar/output_used_families.yaml: its guest / Juniper split in orion/self_monitor
+    # is keyed on signal (SIGNAL_FACULTY_NAMES, RECEIPT_SPLITS).
+    expect = (
+        {"signal_id": "juniper_replied", "horizon_sec": LINE_ENGAGE_HORIZON_SEC, "basis": LINE_ENGAGE_BASIS}
+        if juniper else act_signal_for("say", LINE_ACTOR, horizon_sec=LINE_HORIZON_SEC, basis=LINE_BASIS)
+    )
     return build_act(
-        actor=LINE_ACTOR, verb="say", key=str(line_id),
-        signal_id="juniper_replied" if juniper else "artifact_produced",
-        horizon_sec=LINE_ENGAGE_HORIZON_SEC if juniper else LINE_HORIZON_SEC,
-        basis=LINE_ENGAGE_BASIS if juniper else LINE_BASIS,
+        actor=LINE_ACTOR, verb="say", key=str(line_id), **expect,
         object_ref=f"retro_sitting:{sitting_id}", test_before=f"retro_line:{line_id}",
     )
 

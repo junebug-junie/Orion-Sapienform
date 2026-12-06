@@ -499,6 +499,11 @@ class BiometricsCollector:
         if cpu_watts is not None:
             out["cpu_package_watts"] = cpu_watts
             out["cpu_package_watts_by_domain"] = packages
+            out["cpu_power_scope"] = "host_rapl"
+        else:
+            # Same job as network.scope="container": a blocked /sys must not look like 0 W.
+            # The watts key stays absent. This marker says the reading was not taken.
+            out["cpu_power_scope"] = "absent"
         return out
 
     # ------------------------------------------------------- per-container CPU (cgroup v2)

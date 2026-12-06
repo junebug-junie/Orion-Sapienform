@@ -595,6 +595,48 @@ def test_the_durable_finish_event_mirrors_a_lived_answer() -> None:
     assert mirrored[0][1].payload["content"] == answer.text
 
 
+class _VoiceReader(_DefinitionReader):
+    """The run's lived.voice node carries Orion's habit choice."""
+
+    def query(self, cypher: str):
+        rows = super().query(cypher)
+        if re.search(r"\(a:LivedAnswer\) WHERE a\.run_id = ", cypher):
+            for row in rows:
+                if isinstance(row, dict) and "question_id" in row:
+                    row["habit_contrast_not"] = "stop"
+        return rows
+
+
+def test_durable_finish_of_a_voice_note_takes_habits_from_the_graph_node() -> None:
+    """A durable-runs build older than the voice mirror sends a lived_answer detail with no habit_*
+    keys. Hub must not mirror that as no_choice while the node says stop (review of Patch 2)."""
+    bus = _FakeBus()
+    loop = _self_loop(
+        bus,
+        reader=_VoiceReader(write_definition=False, write_lived_answer=True, lived_question_id="lived.voice"),
+        conn=_GrantConn(),
+        kickoff_via_cortex=True,
+    )
+    old_detail = LivedAnswer(RUN, "lived.voice", "lived", "Plain and warm.", ["journal_entries:1"])
+    _deliver(
+        loop,
+        _finish_event(
+            RUN,
+            {
+                "line": "self_inquiry",
+                "self_question_family": "lived",
+                "lived_answer": lived_answer_to_detail(old_detail),
+                "reach_out": False,
+            },
+        ),
+    )
+    mirrored = _mirrors(bus)
+    assert len(mirrored) == 1
+    refs = mirrored[0][1].payload["evidence_refs"]
+    assert "voice_habit:contrast_not=stop" in refs
+    assert "voice_habit:contrast_not=no_choice" not in refs
+
+
 def test_self_inquiry_finish_without_family_still_mirrors_graph_lived_answer() -> None:
     """Live 2026-09-19: durable finish had line=self_inquiry, self_definition=null,
     and no lived_answer/family keys -- Hub wrongly took the anatomy path."""

@@ -14,7 +14,8 @@
   ``dream_day`` row in ONE transaction. First run to persist a day wins; a later run writes nothing and gets the
   stored row back.
 
-This module is the dream organ's ``reads_now`` in config/integration/organs.yaml.
+This module is the dream organ's ``reads_now`` in config/integration/organs.yaml. ``read_now`` and ``record_cites`` are
+also dream.carry's read and close (app/dream_carry_graph.py, #3972).
 """
 
 from __future__ import annotations
@@ -132,13 +133,40 @@ def concerns_from_state(raw: Any, now: datetime) -> tuple[list[DreamDayConcernV1
         for c in state.concerns], "ok"
 
 
-async def read_now(run_id: str, *, base_url: str = SELF_URL) -> TemporalNowV1:
-    """Orion's now for the dream organ: no ``since``, so it reads from the dream organ's own cursor. The read moves
-    that cursor only once the persist node closes it (``record_cites``, possibly with no cites; #3498)."""
+async def read_now(run_id: str, *, base_url: str = SELF_URL, run_ref: Optional[str] = None,
+                   since: Optional[datetime] = None) -> TemporalNowV1:
+    """Orion's now for the dream organ. The day dream passes no ``since``, so it reads from the dream organ's own
+    cursor; the read moves that cursor only once the run closes it (``record_cites``, possibly with no cites; #3498).
+    A dream.carry run (#3972) passes ``run_ref=dream_carry:<run_id>`` and an explicit ``since``: an inspection read
+    the server never lets move the cursor (``advances_cursor=false``), so several carries a day never shrink the day
+    dream's window. Its cites still validate and its close still sets ``closed_at``."""
+    params = {"organ": ORGAN, "run_ref": run_ref or f"dream_day:{run_id}"}
+    if since is not None:
+        params["since"] = since.astimezone(timezone.utc).isoformat()
     async with httpx.AsyncClient(timeout=HTTP_TIMEOUT_SEC) as client:
-        resp = await client.get(f"{base_url}{NOW_ROUTE}", params={"organ": ORGAN, "run_ref": f"dream_day:{run_id}"})
+        resp = await client.get(f"{base_url}{NOW_ROUTE}", params=params)
         resp.raise_for_status()
         return TemporalNowV1.model_validate(resp.json())
+
+
+# Any CLOSED read by the dream organ: a carry's or the day dream's (#3972; Orion's review of #4092, round 2). A read
+# left open (its model never answered) does not count: those experiences were never seen, so they are offered again.
+# Nor does a read that showed nothing (round 3).
+LAST_DREAM_READ_SQL = """
+SELECT max(shown_at) AS at FROM experience_shown
+ WHERE reader_organ = %(o)s AND closed_at IS NOT NULL
+   AND (reader_run_ref LIKE 'dream!_day:%%' ESCAPE '!' OR reader_run_ref LIKE 'dream!_carry:%%' ESCAPE '!')
+   AND cardinality(event_ids) > 0
+"""
+
+
+async def last_dream_read(pool: Any) -> Optional[datetime]:
+    """The newest CLOSED dream-organ read's cut-off (a carry or the day dream): the next carry reads from here, so a
+    carry is not shown what the last carry or the morning's day dream already saw. None when there is none."""
+    async with pool.connection() as conn:
+        row = await (await conn.execute(LAST_DREAM_READ_SQL, {"o": ORGAN})).fetchone()
+    at = (row or {}).get("at") if isinstance(row, dict) else (row[0] if row else None)
+    return at if at is None or at.tzinfo else at.replace(tzinfo=timezone.utc)
 
 
 async def record_cites(shown_id: str, cites: list[str], citing_ref: str, *, base_url: str = SELF_URL) -> dict[str, Any]:

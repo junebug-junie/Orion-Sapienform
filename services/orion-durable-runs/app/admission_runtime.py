@@ -41,7 +41,8 @@ from app.reading_resonance_store import persist_resonance
 from app.journal_compose_graph import build_journal_compose_graph, finish_detail as journal_compose_finish_detail
 from app.harness_smoke_graph import (
     build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, consult_turn_finish_detail,
-    intention_carry_finish_detail, build_session_roundup_graph, session_roundup_finish_detail,
+    intention_carry_finish_detail, intention_carry_view, build_session_roundup_graph,
+    session_roundup_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
@@ -76,8 +77,8 @@ from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
 from app.graph import failed_turn_meta, finish_detail, recorded_turn_correlation_id, turn_correlation_id, urgent_detail
 from app.pool_hold import (
-    HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute, is_hold_ref, is_pool_trouble,
-    hold_placement, ref_dict, refusal_is_terminal,
+    BACKGROUND_MAX_HOLD, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
+    is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal,
 )
 from app.run_acts import RunActEmitter
 from app.run_bids import HOLD_EVENT, RELEASE_EVENT, RunBidder
@@ -176,11 +177,14 @@ PREEMPT_POLL_SEC = 1.0
 PREEMPT_REQUEUE_MARGIN_SEC = 3.0
 # Background drivers at once. Urgent drivers are outside it, capped at urgent_max_concurrent.
 MAX_CONCURRENT_DRIVERS = 4
-# "system" runs (memory.episode_distill, 2026-10-02) are also outside it, capped here: a system run
-# must not wait behind four background turns before it even asks the pool, where it then ranks
-# above background. One at a time: the producers are the distiller (~1-2 episodes/day) and the day letter
-# (one turn/day, up to 3 attempts; it waits for its hold without holding this slot).
-MAX_CONCURRENT_SYSTEM_DRIVERS = 1
+# "system" runs are also outside the background cap, capped here: a system run must not wait behind
+# four background turns before it even asks the pool, where it then ranks above background.
+# Was 1 (2026-10-02): only the distiller (~1-2/day) and the day letter. Session round-ups then moved
+# to system (2026-11-30) and Hub runs up to HUB_SESSION_ROUNDUP_MAX_CONCURRENT=3 at once; with the
+# cap at 1, parallel rounds sat in waiting_resource with no pool lease while chat/agent-gpu2 sat
+# free (live 2026-12-06). Cap matches that Hub default so concurrent round-ups can ask the pool and
+# spread across agent / agent-gpu2 / lent chat. Distill and the day letter share the same slots.
+MAX_CONCURRENT_SYSTEM_DRIVERS = 3
 # Which pool refusals fail the run is decided in one place: ``pool_hold.refusal_is_terminal``.
 # Any other unavailable (dead-lettered after expiries during a durable-runs outage, an abort) is
 # the hold's own history, not the run's: end it and ask again under a new request id. A refusal
@@ -338,6 +342,7 @@ class AdmissionRuntime:
                                                DREAM_CARRY_DEFAULT_CHILD_WINDOW_SEC)),
                 child_retry_gap_sec=float(getattr(settings, "dream_carry_child_retry_gap_sec",
                                                   DREAM_CARRY_DEFAULT_CHILD_RETRY_GAP_SEC)),
+                **self._carry_now_deps(),
             ), admission_deps, runner._checkpointer),
         }
         # Back-compat alias used by older tests that reach for `.graph`.
@@ -449,6 +454,30 @@ class AdmissionRuntime:
             if getattr(self.settings, "dream_day_grounding_gate_enabled", True) else None,
         )
 
+    def _carry_now_deps(self) -> dict:
+        """dream.carry reads Orion's now (#3972): the same read/close the day dream uses (app/dream_day_store.py),
+        stored under reader_run_ref ``dream_carry:<run_id>``. DREAM_CARRY_NOW_ENABLED=false: neither."""
+        if not getattr(self.settings, "dream_carry_now_enabled", True):
+            return {}
+        from app import dream_day_store as store
+        from app.dream_carry_graph import NOW_LOOKBACK, now_run_ref
+
+        async def read_now(run_id: str):
+            # An explicit since= read: it never moves the dream organ's cursor, which dream.day reads from. since is
+            # the later of 24 h ago and the dream organ's newest closed read (a carry's or the day dream's), so a carry
+            # does not repeat what the last dream reader already saw.
+            since = self.now() - NOW_LOOKBACK
+            try:
+                last = await store.last_dream_read(self.pool)
+            except Exception:  # noqa: BLE001 -- no previous read known: the 24 h window
+                last = None
+            if last is not None and last > since:
+                since = last
+            return await store.read_now(run_id, run_ref=now_run_ref(run_id), since=since)
+
+        return {"read_now": read_now,
+                "close_now": lambda shown_id, cites, ref: store.record_cites(shown_id, cites, ref)}
+
     def _dream_day_judge(self, runner):
         """The grounding gate's model call: the local route the run holds (DREAM_DAY_ROUTE), tool-free, JSON only,
         temperature 0, on the run's own hold. No outside model judges (or writes) Orion's memory."""
@@ -510,7 +539,10 @@ class AdmissionRuntime:
         rows = rows_from_validation(result, now=datetime.now(timezone.utc), episode_id=episode_id)
         plan = await plan_for_new_rows(rows, corpus, ask, dense=index_dense(cfg) if cfg.enabled else None,
                                        max_checks=int(s.memory_supersede_max_checks), excluded=excluded,
-                                       apply_gate=gate)
+                                       apply_gate=gate,
+                                       # Apply-only switch (#4101/#4147): off = propose and hold, never apply.
+                                       apply_switch=(bool(getattr(s, "memory_supersede_apply", False)),
+                                                     "MEMORY_SUPERSEDE_APPLY"))
         logger.info("episode_supersede_planned episode_id=%s links=%s held=%s asked=%s check_errors=%s dense=%s "
                     "apply=%s refused_because=%s", episode_id, len(plan["links"]), len(plan["held_links"]),
                     plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
@@ -876,6 +908,9 @@ class AdmissionRuntime:
         # an operator control or a worker shutdown stops the turn from outside; the attempt's own time
         # budget running out is the turn being too slow, so it gets its own reason and stays a failure.
         stop_reason = "durable_attempt_stopped"
+        # H6 (#4491): a mid-node ``background_max_hold`` recall must release inside clawback, not
+        # burn the full grace until ``recall_grace_exceeded`` (live 2026-12-06 sitting abort).
+        recalled_max_hold = False
         try:
             # Timeout starts only after the hold is confirmed. Each heartbeat re-reads the operator
             # control row and asks the pool whether the hold is still ours at this generation.
@@ -897,6 +932,10 @@ class AdmissionRuntime:
                         raise RuntimeError(f"run_control:{row['control']}")
                     beat = await self._beat(lease, state.get("admission"))
                     if beat is not None:
+                        if beat.status == "recall" and beat.reason == BACKGROUND_MAX_HOLD:
+                            stop_reason = "durable_hold_recalled_max_hold"
+                            recalled_max_hold = True
+                            break
                         wait = min(PREEMPT_POLL_SEC, steady) \
                             if beat.status == "recall" and beat.reason == URGENT_PREEMPT \
                             else steady
@@ -913,6 +952,18 @@ class AdmissionRuntime:
                 await self._cancel_harness(state, stop_reason)
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
+        if recalled_max_hold:
+            # Always release inside clawback. If the turn finished in the same wait window as the
+            # recall beat (urgent preempt keeps working for this race), keep that result.
+            await self._end_hold(state, lease["lease_id"], lease, "recalled")
+            if work.done() and not work.cancelled():
+                try:
+                    return await self._settled(work, lease, state.get("admission"))
+                except TimeoutError as exc:
+                    if deadline and self.now() >= datetime.fromisoformat(deadline):
+                        raise WorkflowDeadline("workflow_deadline") from exc
+                    raise
+            raise HoldRecalled("gpu_hold_recalled_max_hold")
         # Outside the turn's time budget: a slow preempt check must not replace the work's own error.
         try:
             return await self._settled(work, lease, state.get("admission"))
@@ -1749,6 +1800,13 @@ class AdmissionRuntime:
         history = await self.store.history(run_id)
         first_grant = await self.store.first_event_at(run_id, "run.resource_granted")
         wait_end = first_grant or (row["updated_at"] if row.get("terminal") else self.now())
+        carry_view = None
+        if workflow == INTENTION_CARRY_WORKFLOW:
+            brief = values.get("brief") if isinstance(values.get("brief"), dict) else None
+            if not brief:
+                req = row.get("request") if isinstance(row.get("request"), dict) else {}
+                brief = req.get("brief") if isinstance(req.get("brief"), dict) else {}
+            carry_view = intention_carry_view(brief)
         return {"run_id": run_id, "thread_id": run_id, "workflow_kind": workflow,
                 "status": row.get("terminal") or row.get("control") or values.get("status", "waiting_resource"),
                 "requested_resource": row["request"]["admission"]["resource"], "lease": lease, "hold": hold,
@@ -1774,6 +1832,7 @@ class AdmissionRuntime:
                     "attempt": int(values.get("attempt") or 0), "retry_at": values.get("retry_at"),
                     "harness_turn_meta": values.get("harness_turn_meta")}
                    if workflow in HARNESS_STEP_WORKFLOWS or workflow in HARNESS_MULTI_STEP_WORKFLOWS else {}),
+                **({"carry": carry_view} if carry_view is not None else {}),
                 **({"pr_field_note": {"pr_number": (values.get("brief") or {}).get("pr_number"),
                                       "outcome": values.get("outcome"), "note_id": values.get("note_id")}}
                    if workflow == PR_FIELD_NOTE_WORKFLOW else {}),

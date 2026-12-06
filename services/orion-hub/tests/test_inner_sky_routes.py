@@ -52,6 +52,26 @@ def test_a_cite_names_both_organs_and_falls_back_to_the_id_prefix_when_the_event
     assert (out["from"], out["kind"], out["label"]) == ("body", "gpu_wait", "")
 
 
+def test_a_code_written_seed_cite_is_marked_via_seed():
+    """#4090 review round 2: citing_ref "<run>|seed:<ref>" is a cite code wrote, not the citing organ's own."""
+    row = {"event_id": "memory_episode:m1", "citing_organ": "reverie", "cited_at": T, "source_kind": "memory_episode",
+           "citing_ref": "reverie_question:q1|seed:episode_memory:m1", "label": None, "verdict": None,
+           "payload_json": {}}
+    out = isr.shape_cite(row, ORGAN_OF)
+    assert out["via"] == "seed" and out["seed_ref"] == "episode_memory:m1" and out["arc_ref"] is None
+    plain = isr.shape_cite({**row, "citing_ref": "reverie_question:q1"}, ORGAN_OF)
+    assert plain["via"] == "model" and plain["seed_ref"] is None and plain["arc_ref"] is None
+
+
+def test_a_code_written_arc_cite_is_marked_via_arc():
+    """#4241: citing_ref "<run>|arc:<id>" is a cite code wrote, not the citing organ's own."""
+    row = {"event_id": "memory_episode:m2", "citing_organ": "chat", "cited_at": T, "source_kind": "memory_episode",
+           "citing_ref": "thought_decision:c1|arc:aaaaaaaaaaaaaaaa", "label": None, "verdict": None,
+           "payload_json": {}}
+    out = isr.shape_cite(row, ORGAN_OF)
+    assert out["via"] == "arc" and out["arc_ref"] == "aaaaaaaaaaaaaaaa" and out["seed_ref"] is None
+
+
 def _client(monkeypatch, rows, cites) -> TestClient:
     calls: dict[str, Any] = {}
 
@@ -221,10 +241,26 @@ def test_cites_carry_a_stable_id_for_dedupe_and_the_cursor_never_moves_back(monk
     # a guard that did not fire, a gate doing its job, a choice not to act: never trouble
     ("not_crossed", None), ("claim_upheld=true", None), ("granted", None), ("decayed_unattended", None), (None, None),
     ("produced", None), ("chose", None), ("declined_all", None),
+    # goal_episode: an outcome of wanting, never coloured as trouble (Orion r3 on #4106)
+    ("completed", None), ("failed", None), ("void", None),
 ])
 def test_severity_comes_only_from_the_rows_own_verdict(verdict, severity):
     assert isv.severity_of(verdict) == severity
     assert isv.verdict_is_classified(verdict)
+
+
+def test_a_goal_failure_is_neutral_in_shadow_and_amber_once_its_discount_is_live():
+    # Orion r4 on #4106, Q3: the colour reads the row's discount_shadow, so the flip paints "failed" without a new PR.
+    assert isv.severity_of("failed", {"discount_shadow": True}) is None
+    assert isv.severity_of("failed", {}) is None and isv.severity_of("failed") is None
+    assert isv.severity_of("failed", {"discount_shadow": False}) == "amber"
+    assert isv.rule_of("failed", {"discount_shadow": False}) == ("amber", "failed (discount live)")
+    assert isv.severity_of("completed", {"discount_shadow": False}) is None
+    row = {"event_id": "goal_episode:e1", "occurred_at": datetime(2026, 12, 2, tzinfo=timezone.utc),
+           "source_kind": "goal_episode", "label": "I wanted world:chat: failed", "verdict": "failed",
+           "payload_json": {"discount_shadow": False}}
+    assert isr.shape_event(row, ORGAN_OF)["severity"] == "amber"
+    assert isr.shape_event(dict(row, payload_json={"discount_shadow": True}), ORGAN_OF)["severity"] is None
 
 
 def test_an_unknown_verdict_is_neutral_and_reported_not_guessed():

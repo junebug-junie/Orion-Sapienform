@@ -91,6 +91,19 @@ class DurableRunsClient:
             raise DurableUnavailable(f"http_{resp.status_code}")
         return resp.json()
 
+    async def boot(self) -> dict[str, Any] | None:
+        """durable-runs' process boot from /health (``boot``: boot_id, started_at), or None when it has none
+        (an older build). Raises DurableUnavailable when durable-runs cannot be reached."""
+        try:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=min(self.timeout_sec, 5.0)) as client:
+                resp = await client.get("/health")
+        except httpx.HTTPError as exc:
+            raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        if resp.status_code >= 400:
+            raise DurableUnavailable(f"http_{resp.status_code}")
+        boot = (resp.json() or {}).get("boot")
+        return boot if isinstance(boot, dict) else None
+
     async def submit(self, request_json: dict[str, Any]) -> tuple[int, str]:
         try:
             async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout_sec) as client:
@@ -98,6 +111,20 @@ class DurableRunsClient:
         except httpx.HTTPError as exc:
             raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc
         return resp.status_code, resp.text[:DETAIL_MAX_CHARS]
+
+    async def cancel(self, run_id: str) -> bool:
+        """Ask durable-runs to cancel a run (POST /runs/<id>/cancel). True: accepted. False: no such run.
+        Raises DurableUnavailable when durable-runs cannot be reached or refuses."""
+        try:
+            async with httpx.AsyncClient(base_url=self.base_url, timeout=self.timeout_sec) as client:
+                resp = await client.post(f"/runs/{run_id}/cancel")
+        except httpx.HTTPError as exc:
+            raise DurableUnavailable(f"{type(exc).__name__}: {exc}") from exc
+        if resp.status_code == 404:
+            return False
+        if resp.status_code >= 400:
+            raise DurableUnavailable(f"http_{resp.status_code}")
+        return True
 
 
 def _clip(text: Any) -> str:

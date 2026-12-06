@@ -53,6 +53,7 @@ import numpy as np
 from app.causal import CausalError, draw_arm_sequence, max_off_run
 from app.experiment_runner import ACTIVE_KEY, LOCK_KEY, LUA_REFRESH, LUA_RELEASE, RUNNER_SOURCE, TOWN_HOLD_SCHEDULE_KEY
 from app.family_c import EVENT_KIND, LANE_TARGETS
+from orion.physiology.scale import TOWN_HOLD_STOP_PRIORITIES as TIER01_PRIORITIES
 
 logger = logging.getLogger("orion-prediction.town_hold")
 
@@ -65,7 +66,6 @@ SCHEDULE_KEY = TOWN_HOLD_SCHEDULE_KEY
 PRIMARY_TARGET = "circe.gpu3_watts"
 LANE_PRIMARY = "lane.fast.tier1_hold_s"
 CABINET_SERIES = "athena.cabinet_temp_c"
-TIER01_PRIORITIES = ("urgent", "interactive", "perception", "system")
 ESTIMATOR_RUN = "family_c_pooled_run"
 READING_MAX_AGE = timedelta(minutes=10)
 

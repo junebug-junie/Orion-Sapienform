@@ -209,10 +209,14 @@ def test_a_run_refused_before_any_grant_still_releases_its_reservation():
     asyncio.run(with_database(scenario))
 
 
-def test_pr_field_note_is_tier_one_with_a_day_to_wait():
-    """Juniper's decision 1 (2026-11-04): critical upkeep, a ~24 h deferrable window, the agent lanes."""
+def test_pr_field_note_is_tier_two_with_a_day_to_wait():
+    """One-scale default (issue #4414, 2026-12-04): own-time / background, ~24 h window, agent lanes.
+
+    Was tier 1 (Juniper 2026-11-04) until the one-scale allowlist cleared; the seat was already
+    background, so the market tier now matches.
+    """
     fam = FAMS.get("durable.pr_field_note")
-    assert fam is not None and fam.tier == 1 and fam.deferrable_window_s == 86400
+    assert fam is not None and fam.tier == 2 and fam.deferrable_window_s == 86400
     assert set(fam.lanes) == {"agent", "agent-gpu2"} and fam.receptors == ()
 
 

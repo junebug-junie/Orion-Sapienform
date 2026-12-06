@@ -29,7 +29,6 @@ from orion.schemas.grammar import GrammarEventV1
 from orion.schemas.harness_finalize import HarnessPostTurnClosureV1
 from orion.schemas.reduction_receipt import ReductionReceiptV1
 from orion.schemas.telemetry.cabinet_ambient_spike import CabinetAmbientSpikeV1
-from orion.schemas.telemetry.field_channel_anomaly_score import FieldChannelAnomalyScoreV1
 from orion.schemas.world_model import WorldModelTaskRequestPayload
 from orion.structural_mass.git_delta import GitChurnDelta
 from orion.vision.stream_ids import safe_camera_name
@@ -132,7 +131,7 @@ from .reducer_health import (
     record_tick,
 )
 from .settings import Settings, get_settings
-from .store import BiometricsSubstrateStore
+from .store import AlarmReadMisuse, BiometricsSubstrateStore
 from .world_model_features import (
     WorldModelFeatureDims,
     assemble_world_model_trajectory_step,
@@ -601,12 +600,6 @@ class BiometricsSubstrateWorker:
         # mapped to one involuntary intent per dynamics tick. Default-off.
         self._latest_drive_state: DriveStateV1 | None = None
         self._latest_drive_state_at: datetime | None = None
-        # FieldChannelAnomalyScoreV1 cached off the bus for the brain-frame
-        # field_anomaly dimension -- mood-arc encoder reconstruction error over
-        # live field-channel pressures, independent of the honesty_metrics
-        # (active-inference) and spotlight (coalition_stability) signals.
-        self._latest_field_anomaly: FieldChannelAnomalyScoreV1 | None = None
-        self._latest_field_anomaly_at: datetime | None = None
         self._brain_frame_seq: int = 0
         # AST/HOT self-model tick's in-process trend buffer (docs/superpowers/
         # specs/2026-07-29-ast-hot-reducer-live-ticking-design.md). Private,
@@ -757,18 +750,6 @@ class BiometricsSubstrateWorker:
                 asyncio.create_task(
                     self._perception_ingest_loop(),
                     name="substrate-embodiment-perception-ingest",
-                )
-            )
-        # Field-channel anomaly listener: caches the latest mood-arc encoder
-        # reconstruction-error reading for the brain-frame field_anomaly
-        # dimension. Read-only display signal, no feature flag beyond bus
-        # availability -- rides on the same s.brain_frame_enabled gate that
-        # already governs whether anything consumes the cached value.
-        if self._bus is not None:
-            self._tasks.append(
-                asyncio.create_task(
-                    self._field_channel_anomaly_listener_loop(),
-                    name="substrate-field-channel-anomaly-listener",
                 )
             )
         # Cabinet ambient spike cognition consumer: grammar trace + node
@@ -2190,7 +2171,7 @@ class BiometricsSubstrateWorker:
         every other tick with a known reading writes a calm 0.0, so the node has the history
         world-first needs to call a 1.0 unusual. An unknown or stale regulation reading writes
         nothing. Each event is also recorded in substrate_node_signal_history directly (PE retire
-        Patch 2; read back through the read-both union with the old PE rows), so a restart
+        Patch 2; read back from that table), so a restart
         rebuilds the budget from it and never re-fires an onset. Fail-open.
         """
         if not self._settings.enable_strain_attention:
@@ -2234,9 +2215,9 @@ class BiometricsSubstrateWorker:
                 local_midnight = now.astimezone(tz).replace(hour=0, minute=0, second=0, microsecond=0)
                 since = min(local_midnight, reading.since, now - timedelta(hours=1))
                 since = max(since, now - WINDOW_7D)
-                # Read-both (PE retire Patch 2): the signal table plus the old PE rows still
-                # inside the 7-day prune, so a restart never forgets an event already spent.
-                times = self._store.fetch_signal_event_times_read_both(
+                # The signal table (PE retire Patch 2; signal-only since #3831), so a restart
+                # never forgets an event already spent.
+                times = self._store.fetch_alarm_event_times(
                     node_id=STRAIN_NODE_ID, since=since
                 )
                 self._strain_news_state = seed_state(times, reading, now, tz)
@@ -2252,7 +2233,7 @@ class BiometricsSubstrateWorker:
                 # value unusual. Until then an event would be spent where attention cannot see
                 # it: build the calm history first, step the news later. Re-counted every
                 # _STRAIN_WARM_RECHECK (cheap while warming, and history can shrink).
-                n = self._store.count_signal_history_read_both(
+                n = self._store.count_alarm_signal_history(
                     node_id=STRAIN_NODE_ID, since=now - WINDOW_7D
                 )
                 self._strain_warm_checked_at = now
@@ -2307,11 +2288,20 @@ class BiometricsSubstrateWorker:
                 wrote,
             )
             self._strain_failed_at = None
-        except Exception:
+        except AlarmReadMisuse as exc:
+            # A code bug (wrong node for the alarm-only SQL), not a flapping DB: its own key, at
+            # ERROR on every retry, so it never reads as a transient outage. Strain news stays
+            # dark (no seed, no event stepped -- an onset is never re-fired) until the code is fixed.
+            logger.error("substrate_strain_news_misconfigured error=%s", exc)
+            self._strain_failed_at = now
+        except Exception as exc:
             if self._strain_failed_at is None:
                 logger.exception("substrate_strain_news_tick_failed")
             else:
-                logger.warning("substrate_strain_news_tick_failed again; backing off")
+                logger.warning(
+                    "substrate_strain_news_tick_failed again; backing off error=%s: %s",
+                    type(exc).__name__, exc,
+                )
             self._strain_failed_at = now
 
     async def _strain_attention_tick_loop(self) -> None:
@@ -3452,38 +3442,6 @@ class BiometricsSubstrateWorker:
         self._latest_drive_state = drive
         self._latest_drive_state_at = datetime.now(timezone.utc)
 
-    async def _field_channel_anomaly_listener_loop(self) -> None:
-        """Subscribe to the field-channel anomaly-score channel and cache the
-        latest FieldChannelAnomalyScoreV1.
-
-        Mirrors _drive_state_listener_loop. Producer: orion-field-digester's
-        mood-arc reconstruction-error scorer (app/anomaly_scorer.py), an
-        independent third signal alongside honesty_metrics (active-inference
-        prediction error) and spotlight.coalition_stability (GWT-dispatch
-        lane) -- different model, different inputs (field-channel pressures,
-        not domain prediction-error or attention-coalition tracking).
-        """
-        await run_subscription(
-            self._bus,
-            self._settings.field_channel_anomaly_score_channel,
-            self._cache_field_channel_anomaly_message,
-            stop_event=self._stop,
-            name="substrate_field_channel_anomaly_listener",
-        )
-
-    def _cache_field_channel_anomaly_message(self, raw_msg: dict[str, Any]) -> None:
-        decoded = self._bus.codec.decode(raw_msg.get("data"))
-        if not decoded.ok:
-            logger.warning("substrate_field_channel_anomaly_decode_failed: %s", decoded.error)
-            return
-        try:
-            score = FieldChannelAnomalyScoreV1.model_validate(decoded.envelope.payload or {})
-        except ValueError as exc:
-            logger.error("substrate_field_channel_anomaly_invalid err=%s", exc)
-            return
-        self._latest_field_anomaly = score
-        self._latest_field_anomaly_at = datetime.now(timezone.utc)
-
     async def _cabinet_ambient_spike_listener_loop(self) -> None:
         """Subscribe to sustained cabinet ambient audio spikes for cognition."""
         await run_subscription(
@@ -3553,7 +3511,7 @@ class BiometricsSubstrateWorker:
         each real event (docs/superpowers/specs/2026-07-30-codebase-mass-
         signal-design.md, "Producer + consumer patch design").
 
-        Mirrors `_field_channel_anomaly_listener_loop`'s subscribe shape, but
+        Mirrors `_drive_state_listener_loop`'s subscribe shape, but
         does real work per message rather than caching a value: reads the
         persisted `CodebaseMassBaseline` (own dedicated table, see
         `store.get_latest_codebase_mass_baseline()`'s own docstring for why
@@ -4798,7 +4756,6 @@ class BiometricsSubstrateWorker:
                 lane_health=self._brain_frame_lane_health(),
                 attention=attention,
                 attention_payload=attention_self_model,
-                field_anomaly=self._latest_field_anomaly,
                 settings=s,
                 now=now,
                 tick_seq=self._brain_frame_seq,

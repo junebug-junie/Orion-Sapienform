@@ -312,3 +312,40 @@ def test_a_refused_metacog_draft_marks_the_reply_degraded(monkeypatch, reply, ex
     result, reason = asyncio.run(_run())
     assert result.status == "success"
     assert reason == expected
+
+
+def test_a_refused_metacog_draft_names_the_refusal_in_what_is_kept(monkeypatch):
+    """Orion's review of #4265, Q2: background-lane drafts can now be shed. A refused draft
+    falls back to the canned template; its kept entry must say the gateway refused it, not
+    "json_parse_failed" (what an empty refusal reply used to be filed as)."""
+    executor_module = _load_executor_module()
+
+    class FakeLLMClient:
+        def __init__(self, bus):
+            self.bus = bus
+
+        async def chat(self, **kwargs):
+            return _RefusedReply()
+
+    monkeypatch.setattr(executor_module, "LLMGatewayClient", FakeLLMClient)
+    step = ExecutionStep(
+        verb_name="log_orion_metacognition",
+        step_name="draft_entry",
+        order=0,
+        services=["MetacogDraftService"],
+        prompt_template=_load_template("log_orion_metacognition_draft.j2"),
+    )
+    ctx = _draft_ctx()
+    asyncio.run(
+        executor_module.call_step_services(
+            bus=object(),
+            source=ServiceRef(name="test", node="test", version="1.0"),
+            step=step,
+            ctx=ctx,
+            correlation_id="corr-refused-reason",
+        )
+    )
+    telemetry = ctx["collapse_entry"]["state_snapshot"]["telemetry"]
+    assert telemetry["metacog_draft_mode"] == "fallback"
+    assert telemetry["metacog_draft_fallback_reason"] == "gateway:gpu_pool_unavailable:deadline"
+    assert telemetry["metacog_what_changed_summary_source"] == "fallback_generated"

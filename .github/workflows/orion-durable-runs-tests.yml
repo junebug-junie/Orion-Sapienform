@@ -3,6 +3,8 @@ name: orion-durable-runs tests
 on:
   pull_request:
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
       - "orion/durable_runs/**"   # turn_identity.py: the turn id rule app/graph.py stamps
@@ -60,6 +62,8 @@ on:
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_office_session_v1.sql"
+      - "services/orion-sql-db/manual_migration_field_goal_episode_v1.sql"   # goal_episode source (Patch 2, #3953)
+      - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
       - "orion/self_monitor/**"
@@ -134,6 +138,8 @@ on:
   push:
     branches: [main]
     paths:
+      - "orion/grammar/output_used_families.py"   # act-open helper (#3953 Patch 1b)
+      - "config/grammar/**"
       - "services/orion-gpu-pool/app/**"
       - "orion/gpu_pool/**"
       - "orion/durable_runs/**"   # turn_identity.py: the turn id rule app/graph.py stamps
@@ -240,6 +246,8 @@ on:
       - "services/orion-sql-db/manual_migration_vision_motion_story_strip_v2.sql"
       - "services/orion-sql-db/manual_migration_vision_handoff_v1.sql"
       - "services/orion-sql-db/manual_migration_vision_office_session_v1.sql"
+      - "services/orion-sql-db/manual_migration_field_goal_episode_v1.sql"   # goal_episode source (Patch 2, #3953)
+      - "services/orion-sql-db/manual_migration_field_goal_episode_verdict_v1.sql"
       - "orion/vision/motion_story_gate.py"
       - "orion/temporal_self/**"
       - "orion/self_monitor/**"
@@ -294,6 +302,16 @@ jobs:
         env:
           PYTHONPATH: ${{ github.workspace }}
         run: python -m pytest -q -p no:cacheprovider orion/dig/tests/test_dream_day_cmd.py
+      - name: Dream carry, orion-dream's half (text hops, Orion's now #3972) + its evals
+        env:
+          PYTHONPATH: ${{ github.workspace }}
+        run: |
+          python -m pytest -q -p no:cacheprovider \
+            services/orion-dream/tests/test_dream_carry.py \
+            services/orion-dream/tests/test_dream_carry_now.py \
+            services/orion-dream/tests/test_dream_cycle_act.py \
+            services/orion-dream/evals/test_dream_carry_eval.py \
+            services/orion-dream/evals/test_dream_carry_now_eval.py
       - name: Curiosity compaction — sleep scheduling, real Postgres recovery, chronology replay
         env:
           PYTHONPATH: ${{ github.workspace }}

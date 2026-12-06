@@ -31,6 +31,7 @@ from fastapi import APIRouter, HTTPException, Query
 
 from orion.graph.falkor_client import RedisGraphQueryClient
 from orion.integration.organs import load_organs
+from orion.schemas.temporal_self import split_citing_ref
 from orion.temporal_self.now import now_label
 
 from app.settings import settings
@@ -96,7 +97,7 @@ def shape_event(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str
         "label": now_label(kind, row.get("label"), row.get("verdict"), _payload(row.get("payload_json"))),
         "salience": row.get("salience"),
         "verdict": row.get("verdict"),
-        "severity": severity_of(row.get("verdict")),
+        "severity": severity_of(row.get("verdict"), _payload(row.get("payload_json"))),
         "ref": f"experience:{row['event_id']}",
         "corr": row.get("correlation_id") or None,
     }
@@ -105,6 +106,7 @@ def shape_event(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str
 def shape_cite(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str, Any]:
     """One ``experience_use`` row: organ ``by`` used an experience that belongs to organ ``from``."""
     event_id = str(row["event_id"])
+    _run_ref, mark, via_ref = split_citing_ref(str(row.get("citing_ref") or ""))
     kind = str(row.get("source_kind") or event_id.split(":", 1)[0])
     label = (
         now_label(kind, row.get("label"), row.get("verdict"), _payload(row.get("payload_json")))
@@ -120,6 +122,10 @@ def shape_cite(row: Mapping[str, Any], organ_of: Mapping[str, str]) -> dict[str,
         "from": organ_of.get(kind, UNREGISTERED),
         "kind": kind,
         "label": label,
+        # "seed" / "arc": code wrote this cite (#4090 / #4097), not the citing organ's model (#4241).
+        "via": mark or "model",
+        "seed_ref": via_ref if mark == "seed" else None,
+        "arc_ref": via_ref if mark == "arc" else None,
     }
 
 
@@ -151,7 +157,8 @@ def _fetch_cite_rows(since: float, limit: int) -> list[dict[str, Any]]:
         raise HTTPException(503, "postgres_uri_not_configured")
     sql = text(
         """
-        SELECT u.use_id, u.event_id, u.citing_organ, u.cited_at, e.source_kind, e.label, e.verdict, e.payload_json
+        SELECT u.use_id, u.event_id, u.citing_organ, u.citing_ref, u.cited_at, e.source_kind, e.label, e.verdict,
+               e.payload_json
         FROM experience_use u
         LEFT JOIN temporal_self_event e ON e.event_id = u.event_id
         WHERE u.cited_at > to_timestamp(:since) - make_interval(secs => :overlap)

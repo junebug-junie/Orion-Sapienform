@@ -25,7 +25,9 @@ def rows():
                  ["cannot_do_now", "What can't you do?"], ["who_matters", "Who matters?"]]
     cur = {r: _brief_row(r) for r, _, _ in extract.CURIOSITY_RUNS}
     ss = {r: _brief_row(r, line="self_sense_eval", questions=questions,
-                        lived_answers=[{"question_id": "lived.what_are_you", "content": f"lived {r}"}])
+                        lived_answers=[{"question_id": "lived.what_are_you", "content": f"lived {r}",
+                                        "gist": f"gist {r}", "gist_state": "current",
+                                        "created_at": "2026-11-29T09:00:00+00:00"}])
           for r, _ in extract.SELF_SENSE_SNAPSHOTS}
     rd = {r: _reading_row(r) for r, _, _, _ in extract.READING_RUNS}
     return cur, ss, rd
@@ -52,7 +54,10 @@ def test_stance_prompt_uses_production_template_and_lived_answers(rows):
     ss = next(t for t in tasks if t.task_id == "self_sense-s1-what_are_you")
     assert "internal stance reactor" in ss.stance_prompt
     assert '"What are you?"' in ss.stance_prompt          # user_message | tojson
-    assert "In my own words (lived / what_are_you): lived" in ss.stance_prompt
+    # The snapshot's gist renders as its own block (the shared renderer); the full answer does not.
+    assert "- what_are_you (2026-11-29): gist" in ss.stance_prompt
+    assert "What I found when I asked myself" in ss.stance_prompt
+    assert '"lived ' not in ss.stance_prompt and "(lived /" not in ss.stance_prompt
     orion_lines, _ = extract.fallback_identity()
     assert orion_lines[0] in ss.stance_prompt
 
@@ -64,9 +69,13 @@ def test_missing_source_row_raises(rows):
         extract.build_tasks(cur, ss, rd)
 
 
-def test_lived_answer_lines_cap():
-    lines = extract.lived_answer_lines([{"question_id": "lived.q", "content": "x" * 2000}])
-    assert len(lines) == 1 and len(lines[0]) <= 800 and lines[0].endswith("…")
+def test_lived_gist_lines_from_answers_never_render_an_answer_without_a_gist():
+    """A stored brief from before gists existed renders no lived block, as production would:
+    code never makes a gist out of an answer."""
+    assert extract.lived_gist_lines_from_answers([{"question_id": "lived.q", "content": "word " * 2000}]) == []
+    lines = extract.lived_gist_lines_from_answers([{"question_id": "lived.q", "content": "word " * 2000,
+                                       "gist": "A short version I wrote myself.", "gist_state": "current"}])
+    assert lines[1:] == ["- q: A short version I wrote myself."]
 
 
 def test_committed_fixture_loads_and_matches_design():

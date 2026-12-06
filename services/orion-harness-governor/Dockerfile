@@ -20,7 +20,7 @@ ENV IS_SANDBOX=1
 
 WORKDIR /app
 
-# MCP toolchain: docker CLI (GitHub MCP), node/npx (Firecrawl MCP), git.
+# Toolchain: docker CLI (Orion's docker calls, through the Docker door: DOCKER_HOST in compose), node/npx (Firecrawl MCP), git.
 #
 # `postgresql-client` and `redis-tools` are for ORION, not for this service's
 # own code: a curiosity turn is a `claude -p` subprocess in this image, and the

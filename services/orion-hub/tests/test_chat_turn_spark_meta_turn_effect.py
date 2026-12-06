@@ -62,7 +62,7 @@ def test_chat_turn_spark_meta_preserves_turn_effect_for_quick_trace_verb():
 def test_chat_turn_envelope_carries_response_identity():
     """Regression guard for the response_identity plumbing (chat_history_log's
     additive response-side identity column): every real call site
-    (websocket_handler.py's normal + agent_claude lanes, api_routes.py's HTTP
+    (websocket_handler.py's normal lane, api_routes.py's HTTP
     lane) is expected to pass this through from whatever model/fcc_model_label
     value it already has. This is the schema-level guarantee that value
     survives the envelope; the call-site wiring itself is covered by manual

@@ -18,7 +18,7 @@ produce. The rest of the wiring (the `will_tts` gate, the `client_state`
 skip, the log line) mirrors the classic lane's own established, unit-tested-
 only-by-shape convention -- this repo has no full WebSocket TestClient
 harness for `websocket_handler.py` (see
-test_websocket_agent_claude_routing.py's own docstring for why), so those
+test_websocket_handler_routing.py's own docstring for why), so those
 pieces are covered the same way that file already covers the import guard:
 asserting the real source's control-flow shape, not a reimplementation of
 it.

@@ -121,6 +121,11 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
         "the POST /temporal-self/now/use body on orion-durable-runs (Orion's now, integration patch 1); its "
         "callers (Prime, reveries, curiosity) are integration patch 3 and send plain JSON over HTTP",
     ),
+    "orion.schemas.temporal_self:ArcCitesV1": (
+        None,
+        "the POST /temporal-self/arcs/use body on orion-durable-runs (integration patch 7d); its one caller, the "
+        "orion-thought chat stance (app/temporal_self_cue.py post_arc_use), sends plain JSON over HTTP",
+    ),
     "orion.schemas.prediction:ActionBetCountsV1": (
         "orion-prediction",
         "app/action_bets.py backoff() builds the per-level counts at quote/place time and stores them on "
@@ -198,8 +203,6 @@ DECLARED_WRITERS: dict[str, tuple[Optional[str], str]] = {
     "orion/schemas/actions/daily.py": (None, "LLM output parsed by orion-actions"),
     "orion/schemas/world_pulse_read.py": (None, "LLM output and the hub's own DB round trip"),
     "orion/schemas/consult.py": (None, "Claude's consult reply (LLM output) the hub parses, and the hub's own DB round trip"),
-    "orion/schemas/telemetry/mood_arc.py": (None, "manifest file written by the offline fit script"),
-    "orion/schemas/telemetry/phi_encoder.py": (None, "manifest file written by the offline fit script"),
     "orion/schemas/evidence_index.py": (
         None,
         "channels.yaml producer is '*' (external ingesters); no service in services/ publishes these kinds",

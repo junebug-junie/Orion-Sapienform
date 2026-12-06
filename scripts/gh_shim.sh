@@ -1,5 +1,5 @@
 #!/bin/sh
-# orion-gh-shim: 6
+# orion-gh-shim: 8
 # (Bump the number above on every change. `scripts/install_gh_shim.sh --check` compares the installed copy
 # with the repo copy byte for byte and prints both marker lines.)
 #
@@ -31,12 +31,20 @@
 # graphql query also needs the token. Reads warn and run as Juniper.
 # To write as Juniper on purpose: ORION_GH_AS_USER=1 gh ...
 #
+# Read-only turns: with ORION_GH_READ_ONLY=1 (set by orion/harness/fcc_motor.py for session round-up turns,
+# #4141) anything not known to be a read exits 3, whatever token is set. The Bash hook
+# (orion/fcc/mesh_edge_hook.py --gh-read-only) reads only the command text, so a gh call it cannot see (a script
+# Orion wrote, `G=gh; $G pr comment`) is caught here instead (Orion, #4141 r2 Q4). One more layer, not a seal: a
+# turn can still call gh.real by a path built at run time, drop the switch (`env -u ORION_GH_READ_ONLY`), or send raw
+# HTTP with the token. The guarded risk is an accidental duplicate write on a resend, not a turn that means to write.
+#
 # Host-only env keys (read on the host or in the shell that runs gh; NOT service .env keys, so they are
 # not in any .env_example and the env-sync checks do not cover them; all optional):
 #   ORION_GH_AS_USER=1      run as Juniper's login (off switch)
+#   ORION_GH_READ_ONLY=1    refuse every gh call that is not a known read (set per turn by Orion's harness)
 #   ORION_GH_BOT_PYTHON     interpreter tried first for the token script
 #   ORION_GH_BOT_SCRIPT     token script path (default ~/.orion/github-app/github_app_bot.py)
-#   ORION_REAL_GH           real gh binary (default ~/.local/bin/gh.real)
+#   ORION_REAL_GH           real gh binary (default ~/.local/bin/gh.real, else gh.real beside this shim)
 #   ORION_GITHUB_APP_REPO   repo to mint for (default: -R, else the git origin remote)
 #   ORION_GITHUB_APP_REPOS  allowlist of repos that get a bot token (default in code: this repo, intended)
 #   ORION_PR_SEND_MAX_AGE_S (hooks, not the shim) how young a PR seen in output must be to be sent
@@ -45,9 +53,17 @@
 # python3 on PATH, then /usr/bin/python3 and /usr/local/bin/python3. It moves to the next one only when
 # a Python cannot run the script or lacks PyJWT (exit 3, 126, 127).
 REAL="${ORION_REAL_GH:-$HOME/.local/bin/gh.real}"
+if [ -z "$ORION_REAL_GH" ] && ! { [ -f "$REAL" ] && [ -x "$REAL" ]; } && [ -f "$(dirname "$0")/gh.real" ] \
+    && [ -x "$(dirname "$0")/gh.real" ]; then
+  # Orion's containers (Hub, harness-governor) bind-mount this shim as /usr/local/bin/gh and the host's real
+  # binary beside it as /usr/local/bin/gh.real; their HOME (/root) has no ~/.local/bin (issue #4113).
+  REAL="$(dirname "$0")/gh.real"
+fi
 BOT_SCRIPT="${ORION_GH_BOT_SCRIPT:-$HOME/.orion/github-app/github_app_bot.py}"
-if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then
-  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""
+BOT=""
+if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] && [ -z "$GITHUB_TOKEN" ]; then BOT=1; fi
+if [ -n "$BOT" ] || [ "$ORION_GH_READ_ONLY" = "1" ]; then
+  SUB=""; VERB=""; REPO=""; METHOD=""; FIELDS=""; PREV=""; HELP=""; UNKNOWN=""
   for a in "$@"; do
     if [ -n "$PREV" ]; then
       case "$PREV" in -R|--repo) REPO="$a" ;; -X|--method) METHOD="$a" ;; esac
@@ -74,7 +90,7 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
             pr|issue|api|repo|release|run|workflow|label|gist|search|browse|status|cache|variable|secret|project|\
             auth|config|extension|alias|ssh-key|gpg-key|codespace|org|ruleset|attestation|completion|help|\
             version|agent-task|preview|copilot) SUB="$a" ;;
-            *) ;;   # not a gh command: a stray flag's value; keep looking
+            *) UNKNOWN=1 ;;   # not a gh command: a stray flag's value (or an extension or alias); keep looking
           esac
         elif [ -z "$VERB" ]; then VERB="$a"; fi ;;
     esac
@@ -96,7 +112,14 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
         *) WRITE=1 ;;
       esac ;;
   esac
-  case "$SUB" in
+  # Read-only: a call whose subcommand is not a gh command (an installed extension, a user alias) is not known to be
+  # a read either.
+  if [ "$ORION_GH_READ_ONLY" = "1" ] && [ -z "$SUB" ] && [ -n "$UNKNOWN" ]; then WRITE=1; fi
+  if [ "$ORION_GH_READ_ONLY" = "1" ] && [ -n "$WRITE" ]; then
+    echo "gh shim: REFUSED \"gh $SUB ${VERB:-(fields)}\": this turn is read-only on GitHub (ORION_GH_READ_ONLY=1). Hub posts your answer; put what you want to say in your reply." >&2
+    exit 3
+  fi
+  [ -n "$BOT" ] && case "$SUB" in
     project|secret|auth|config|extension|alias|ssh-key|gpg-key|completion|version|help|"") ;;
     *)
       if [ -n "$REPO" ] && [ -z "$ORION_GITHUB_APP_REPO" ]; then ORION_GITHUB_APP_REPO="$REPO"; export ORION_GITHUB_APP_REPO; fi
@@ -126,5 +149,9 @@ if [ "$CLAUDECODE" = "1" ] && [ -z "$ORION_GH_AS_USER" ] && [ -z "$GH_TOKEN" ] &
         echo "gh shim: WARNING could not get a bot token ($WHY); this read runs as Juniper's login. Fix: python3 $BOT_SCRIPT token" >&2
       fi ;;
   esac
+fi
+if ! { [ -f "$REAL" ] && [ -x "$REAL" ]; }; then
+  echo "gh shim: no real gh binary at $REAL (nor $(dirname "$0")/gh.real). Install it: scripts/install_gh_shim.sh, or set ORION_REAL_GH." >&2
+  exit 127
 fi
 exec "$REAL" "$@"

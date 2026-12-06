@@ -50,12 +50,14 @@ from orion.harness.grammar_publish import publish_harness_step_grammar
 from orion.harness.cut_short import TEXT_TOOL_CALL_CODE, TurnFindings, build_cut_short_draft, is_cut_short_code
 from orion.harness.last_tool_fetch_cache import publish_last_tool_fetch, read_last_tool_fetch
 from orion.harness.attachment_staging import describe_for_prompt
+from orion.substrate.relational.adapters.self_definition_ctx import lived_block_report
 from orion.harness.prefix import compile_harness_prefix, harness_motor_instruction
 from orion.harness.reading_receipts import (
     ReadingReceiptTracker,
     enforce_reading_receipt_grounding,
 )
 from orion.harness.repair import map_repair_pressure_contract
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG
 from orion.harness.step_stream import publish_harness_run_step
 from orion.harness.stop_reason import turn_stop_reason
 from orion.harness.task_anchor import build_focus_anchor, build_task_anchor, compose_task_anchor
@@ -154,6 +156,7 @@ class HarnessMotorResult:
     # point at the same route. None when discovery never fired (e.g. a
     # fast-fail before any assistant turn).
     fcc_served_model: str | None = None
+    lived_block: dict[str, Any] | None = None
     reading_receipts: list[ReadingRecommendationOutcomeV1] = field(default_factory=list)
     # Fetch tool calls that returned usable source content (tool-trace evidence,
     # see SourceFetchEvidenceV1). Empty on every path that never ran the motor.
@@ -213,8 +216,34 @@ def is_chat_reply_request(request: Any) -> bool:
     return str(getattr(request, "utterance_origin", None) or "").strip().lower() == "juniper"
 
 
+def is_gh_read_only_request(request: Any) -> bool:
+    """True for a session round-up turn (workflow "session_roundup:<roundup_id>").
+
+    Those turns may not write to GitHub: durable-runs may re-send one (#4127), so a write could
+    land twice, and Hub posts the round-up answer itself (session_roundup_loop._apply).
+    """
+    workflow = str(getattr(request, "workflow", None) or "").strip()
+    return workflow == SESSION_ROUNDUP_TAG or workflow.startswith(SESSION_ROUNDUP_TAG + ":")
+
+
 def _draft_hash(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:24]
+
+
+def resolve_fcc_workspace(override: str | None) -> str | None:
+    """FCC cwd when a turn names one. None keeps ``HARNESS_FCC_WORKSPACE``.
+
+    A set path must resolve under the projects root. Anything else raises
+    ``ProjectError`` (symlink escape and ``..`` included).
+    """
+    if not override:
+        return None
+    from pathlib import Path
+
+    from orion.dig.project import assert_workdir_under_root, projects_root
+
+    assert_workdir_under_root(Path(override), projects_root())
+    return override
 
 
 def build_harness_prompt(
@@ -298,23 +327,30 @@ async def default_fcc_runner(
     chat_reply: bool = False,
     resume_key: str | None = None,
     task_anchor: str | None = None,
+    gh_read_only: bool = False,
+    workspace: str | None = None,
     **_: Any,
 ) -> AsyncIterator[dict[str, Any]]:
     env_path = expand_env_path(os.environ.get("HARNESS_FCC_ENV_PATH", "~/.fcc/.env"))
     env = load_fcc_env(env_path)
     token = resolve_auth_token(env, override=os.environ.get("HARNESS_FCC_AUTH_TOKEN", ""))
+    # A project-step turn names its folder. Anything outside the projects root is refused
+    # before claude starts. Unset keeps today's HARNESS_FCC_WORKSPACE (or the process cwd).
+    chosen = resolve_fcc_workspace(workspace)
+    fcc_workspace = chosen if chosen is not None else os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd())
     async for event in run_fcc_turn(
         chat_reply=chat_reply,
         gpu_lease=gpu_lease,
         pool_state=pool_state,
         resume_key=resume_key,
         task_anchor=task_anchor,
+        gh_read_only=gh_read_only,
         reading_binding=reading_binding,
         reading_only=reading_only,
         prompt=prompt,
         correlation_id=correlation_id,
         fcc_model_label=fcc_model_label,
-        workspace=os.environ.get("HARNESS_FCC_WORKSPACE", os.getcwd()),
+        workspace=fcc_workspace,
         fcc_server_url=os.environ.get(
             "HARNESS_FCC_SERVER_URL",
             os.environ.get("ANTHROPIC_BASE_URL", "http://127.0.0.1:8080"),
@@ -519,12 +555,14 @@ class HarnessRunner:
         )
         outside_content = working_notes.OutsideContent()
 
+        # Refuse a project folder outside the projects root before the prompt or the motor.
+        fcc_workspace = resolve_fcc_workspace(getattr(request, "workspace", None))
         prompt = build_harness_prompt(
             thought=thought,
             user_message=request.user_message,
             repair_overlay=overlay,
             answer_contract=request.answer_contract,
-            workspace=os.environ.get("HARNESS_FCC_WORKSPACE"),
+            workspace=fcc_workspace if fcc_workspace is not None else os.environ.get("HARNESS_FCC_WORKSPACE"),
             prior_tool_fetch_names=prior_tool_fetch_names,
             attachments=list(getattr(request, "attachments", None) or []),
             serving_placement=serving_placement,
@@ -535,6 +573,19 @@ class HarnessRunner:
             working_notes_block=working_notes_block,
             prime_block=getattr(request, "prime_block", None),
         )
+
+        lived_block: dict[str, Any] | None = None
+        try:
+            lived_block = lived_block_report(thought.grounding_capsule, prompt)
+            log_lived = logger.warning if lived_block["skew"] else logger.info
+            log_lived(
+                "lived_block_turn corr=%s sent_gists=%s capsule_gists=%s block=%s sent_full=%s full=%s skew=%s",
+                request.correlation_id, lived_block["sent_gists"], lived_block["capsule_gists"],
+                str(lived_block["block_in_prompt"]).lower(), str(lived_block["sent_full"]).lower(),
+                str(lived_block["full_in_prompt"]).lower(), str(lived_block["skew"]).lower(),
+            )
+        except Exception:  # noqa: BLE001 -- a report is never worth a failed turn
+            logger.warning("lived_block_report_failed corr=%s", request.correlation_id, exc_info=True)
 
         try:
             await publish_harness_run_step(
@@ -608,6 +659,8 @@ class HarnessRunner:
             # Only a reading turn's fetched text is retained (Hub's reading pipeline);
             # chat/outreach/curiosity turns never ship page text over the bus.
             retain_text=bool(getattr(request, "reading_only", False)),
+            # Epic 0b dig/self_model emission: HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED
+            # (default off). Flip on after prediction's outside_web_fetch.v1 is live.
         )
         turn_findings = TurnFindings()
         cut_short_reason: str | None = None
@@ -633,6 +686,10 @@ class HarnessRunner:
                 # Only a Juniper-originated Hub chat reply. Passed only when true so
                 # custom fcc_runner callables that predate it keep working.
                 **({"chat_reply": True} if is_chat_reply_request(request) else {}),
+                # Round-up turns are read-only on GitHub. Passed only when true, as above.
+                **({"gh_read_only": True} if is_gh_read_only_request(request) else {}),
+                # Project-step cwd. Passed only when set, so older custom runners keep working.
+                **({"workspace": fcc_workspace} if fcc_workspace else {}),
                 prompt=prompt,
                 correlation_id=request.correlation_id,
                 fcc_model_label=request.fcc_model_label,
@@ -691,11 +748,16 @@ class HarnessRunner:
                     if not progress_frame:
                         collector.record_step_completed(order=step_count)
                     try:
+                        # Stamp summary the door/sql mirrors already look for (A2).
+                        step_for_record = dict(step) if isinstance(step, dict) else {"raw": step}
+                        step_for_record.setdefault("summary", summary)
+                        if tool_name and "type" not in step_for_record:
+                            step_for_record["type"] = tool_name
                         await publish_harness_run_step(
                             self.bus,
                             correlation_id=request.correlation_id,
                             step_index=step_count - 1,
-                            step=step,
+                            step=step_for_record,
                             channel=self.step_channel,
                         )
                     except Exception:
@@ -947,6 +1009,7 @@ class HarnessRunner:
                 context_gathering_step_count=context_gathering_step_count,
                 execution_step_count=execution_step_count,
                 fcc_served_model=fcc_served_model,
+                lived_block=lived_block,
                 serving_role=serving_role,
                 fcc_route=fcc_route,
                 fcc_backend=fcc_backend,
@@ -1015,6 +1078,7 @@ class HarnessRunner:
             context_gathering_step_count=context_gathering_step_count,
             execution_step_count=execution_step_count,
             fcc_served_model=fcc_served_model,
+            lived_block=lived_block,
             serving_role=serving_role,
             fcc_route=fcc_route,
             fcc_backend=fcc_backend,

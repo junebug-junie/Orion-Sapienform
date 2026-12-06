@@ -228,6 +228,12 @@ picture), so the last picture's caption is the dream's last word. Design:
   blank hop. Refusals and timeouts retry until the deadline; a hop whose replies
   are unparseable 3 times (or whose handler crashes 3 times) answers `terminal`, so
   a model that keeps answering badly cannot burn the whole 4 h window.
+- **Orion's now (#3972).** Hop 0's request may carry `now`: the experiences of
+  Orion's other organs that durable-runs read from `GET /temporal-self/now?organ=dream`
+  at the run's start. The opening prompt lists them with `[experience:<id>]` tags and
+  asks for an optional `cites` list. The hop's result carries `now_cites`, kept to
+  ids it was shown. Tags are stripped from every passage and image prompt. Without
+  a now the prompt is the old one.
 - **Finish.** One `dream.result.v1` on `CHANNEL_DREAM_LOG`, so the carry lands in
   `dreams` like any other dream: `mode=carry`, `narrative` = the passages with each
   caption between them as `[picture] <caption>`, one `fragments` entry per hop

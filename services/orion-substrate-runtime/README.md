@@ -529,8 +529,7 @@ When `SUBSTRATE_SIGNAL_HISTORY_ENABLED=true` (Patch 1; the flag was removed in P
    new table (same node_id, observed_at, value). Strain's direct event row is copied too.
 2. The new table is pruned with the PE table, at `SUBSTRATE_PE_HISTORY_RETENTION_HOURS`.
 3. The PE-table writes do not change. Nothing reads the new table yet, so Orion's behavior does
-   not change. Read-both helpers (`orion/substrate/signal_history.py`,
-   `store.fetch_signal_history_read_both` and friends) are ready for the reader switch.
+   not change. (Patch 1 also added read-both helpers; #3831 removed them.)
 
 The write fails open: without the migration it logs `substrate_signal_history_write_failed`.
 `scripts/backfill_signal_history_from_pe.py` copies the last 7 days of the five nodes from the
@@ -550,9 +549,10 @@ The cabinet, strain and street alarms are no longer prediction errors anywhere:
 2. **Readers.** Every history reader (this service's seed, attention-runtime, equilibrium,
    thought's self-readings, the Hub node-history dig tool) reads
    `orion.prediction.signal_history_sql.HISTORY_WITH_MOVED_SOURCE_SQL`: PE rows for every other
-   node, and a per-node read rule for the moved ones (`HISTORY_READ_MODE_BY_NODE_ID`; the alarms
-   are `read_both` until their old PE rows age out, around 2026-12-01; no DELETE). The strain
-   restart seed reads `fetch_signal_event_times_read_both` / `count_signal_history_read_both`.
+   node, and a per-node read rule for the moved ones (`HISTORY_READ_MODE_BY_NODE_ID`). The alarms
+   first read the signal table plus their old PE rows; once those aged out (0 rows, 2026-12-02),
+   #3831 made them `signal_only`: every alarm row, no scale filter (alarm rows are scale `v1`).
+   The strain restart seed reads `fetch_alarm_event_times` / `count_alarm_signal_history`.
 3. **Meaning.** The glossary files the three under `channel: alarm`; world-first attention and
    self-readings look each node up under its own channel, so all three still compete as triggers.
 4. **Fence.** `scripts/check_pe_alarm_readers.py` fails CI on any producer that writes
@@ -1717,7 +1717,7 @@ each individually live-verified against real running data before being wired in 
 | `lane` | reducer health | freshness + backlog composite | **Pinned regardless of `max()`/`min()`** — a dead reducer lane (`chat_grammar`, 70h+ stale) is either masked (`max`) or becomes a permanent floor (`min`) |
 | `self_state` | Postgres `substrate_self_state` | 13-dim projection read | **Dead.** Zero producer since the 2026-07-22 SelfStateV1 burn (confirmed in `orion-consolidation-runtime/app/store.py`) — this dimension never emits a region. **Removed from the brain-frame contract 2026-10-07.** |
 | `honesty_metrics` | Active Inference | `prediction_error_confidence`, no transform beyond clamp+threshold | **Real, live.** 0.7929–0.9935 over a real 2-minute window |
-| `field_anomaly` | mood-arc encoder (orion-field-digester) | `recon_loss`, calibrated against live-observed range | **Real, live.** Confirmed a genuine anomalous→calm state transition (~0.012 → 0.00012, both real ticks) |
+| `field_anomaly` | mood-arc encoder (orion-field-digester) | `recon_loss` | **Retired 2026-12-02** (#4310): v4 flagged 100% of windows every day; listener, region and schema value removed |
 
 **`honesty_metrics` / `prediction_error_confidence`:** computed live in `_brain_frame_tick()`
 by calling `orion.substrate.attention_self_model.reduce_attention_self_model()` — a pure
@@ -1737,17 +1737,13 @@ whether `predicted_shift` (this same tick's own "what's about to change" claim) 
 (is the system's overall predictive state calm) but would be misleading if read as "how much to
 trust the current predicted_shift claim."
 
-**`field_anomaly` / mood-arc encoder:** `_field_channel_anomaly_listener_loop()` subscribes to
-`orion:field_channel:anomaly_score` (producer: `orion-field-digester`'s
-`app/anomaly_scorer.py`, a real trained sequence autoencoder — `orion/mood_arc/fit_encoder.py`
-— run against live field-channel pressures) and caches the latest `FieldChannelAnomalyScoreV1`.
-`recon_loss` has no natural [0,1] range and a ratio against the encoder's own
-threshold/`recon_error_p95` saturates near-immediately (live-checked: threshold=0.000895,
-`recon_error_p95≈0.0003`, while a real 2-minute window of `recon_loss` read
-4–15x the threshold on every tick) — `_FIELD_ANOMALY_RECON_LOSS_FLOOR`/`_CEILING` in
-`brain_frame_producer.py` are disclosed, live-observed calibration constants instead
-(floor just above the encoder's real threshold, ceiling with headroom above the observed max),
-not an invented squashing formula.
+**`field_anomaly` / mood-arc encoder -- retired 2026-12-02 (#4310):** the listener on
+`orion:field_channel:anomaly_score`, the cached score, `FIELD_CHANNEL_ANOMALY_SCORE_CHANNEL`,
+`_field_anomaly_regions()` and the `"field_anomaly"` value of `BrainRegionV1.dimension` were all
+removed with their producer, orion-field-digester's anomaly scorer, after its v4 encoder marked
+100% of windows anomalous every day. Frames already in `substrate_brain_frame_log` may still
+carry a `field_anomaly` region; they are read back as plain dicts and the Hub rail no longer
+selects that dimension.
 
 **Dropped candidates, all live-checked before being rejected:** `self_state` (dead producer),
 `node_kind`/`lane` region aggregates via both `max()` and `min()` (ceiling/floor-pinned against

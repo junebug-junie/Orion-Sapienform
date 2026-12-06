@@ -105,6 +105,99 @@ def test_list_datasets_malformed_response_raises(monkeypatch: pytest.MonkeyPatch
         tfc.list_datasets(FAKE_BASE_URL)
 
 
+def test_list_active_runs_merges_queued_and_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Uses the live wrapped shape (``items``), not the client's assumption."""
+    from scripts import topic_foundry_client as tfc
+
+    calls: list[dict] = []
+
+    def fake_get(url, params=None, timeout=None):
+        calls.append(dict(params or {}))
+        status = (params or {}).get("status")
+        # Captured live 2026-12-04: GET /runs?format=wrapped&status=... returns RunListPage.
+        if status == "queued":
+            return _FakeResponse(
+                200, {"items": [{"run_id": "q1", "status": "queued"}], "limit": 50, "offset": 0, "total": 1}
+            )
+        if status == "running":
+            return _FakeResponse(
+                200,
+                {
+                    "items": [{"run_id": "r1", "status": "running", "stage": "training"}],
+                    "limit": 50,
+                    "offset": 0,
+                    "total": 1,
+                },
+            )
+        raise AssertionError(f"unexpected status={status}")
+
+    monkeypatch.setattr(tfc.requests, "get", fake_get)
+    rows = tfc.list_active_runs(FAKE_BASE_URL)
+    assert [r["run_id"] for r in rows] == ["q1", "r1"]
+    assert [c.get("status") for c in calls] == ["queued", "running"]
+    assert all(c.get("format") == "wrapped" for c in calls)
+
+
+def test_list_runs_malformed_response_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A shape miss must not look like an idle host (Orion PR #4420 R2)."""
+    from scripts import topic_foundry_client as tfc
+
+    monkeypatch.setattr(
+        tfc.requests, "get", lambda *a, **k: _FakeResponse(200, {"not_items": []})
+    )
+    with pytest.raises(tfc.TopicFoundryClientError, match="unexpected_shape"):
+        tfc.list_runs(FAKE_BASE_URL, status="queued")
+
+
+def test_list_runs_rejects_unwrapped_runs_key_when_wrapped_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Census always asks for wrapped; accepting ``runs`` would re-hide busy hosts."""
+    from scripts import topic_foundry_client as tfc
+
+    monkeypatch.setattr(
+        tfc.requests,
+        "get",
+        lambda *a, **k: _FakeResponse(200, {"runs": [{"run_id": "busy", "status": "queued"}]}),
+    )
+    with pytest.raises(tfc.TopicFoundryClientError, match="unexpected_shape"):
+        tfc.list_runs(FAKE_BASE_URL, status="queued")
+
+
+def test_list_runs_wrong_key_does_not_look_idle(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: reading ``runs`` on a wrapped ``items`` page returned []."""
+    from scripts import topic_foundry_client as tfc
+
+    monkeypatch.setattr(
+        tfc.requests,
+        "get",
+        lambda *a, **k: _FakeResponse(
+            200,
+            {"items": [{"run_id": "busy", "status": "queued"}], "limit": 5, "offset": 0, "total": 1},
+        ),
+    )
+    rows, total = tfc.list_runs(FAKE_BASE_URL, status="queued")
+    assert rows == [{"run_id": "busy", "status": "queued"}]
+    assert total == 1
+
+
+def test_list_runs_raises_on_short_page_when_total_says_more(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import topic_foundry_client as tfc
+
+    monkeypatch.setattr(
+        tfc.requests,
+        "get",
+        lambda *a, **k: _FakeResponse(
+            200,
+            {"items": [{"run_id": "only"}], "limit": 50, "offset": 0, "total": 3},
+        ),
+    )
+    with pytest.raises(tfc.TopicFoundryClientError, match="truncated"):
+        tfc.list_runs(FAKE_BASE_URL, status="queued", limit=50)
+
+
 def test_list_models_returns_items(monkeypatch: pytest.MonkeyPatch) -> None:
     from scripts import topic_foundry_client as tfc
 
@@ -553,6 +646,123 @@ def test_trigger_topic_foundry_training_run_client_error_degrades(monkeypatch: p
     result = car.trigger_topic_foundry_training_run()
     assert result["triggered"] is False
     assert result["reason"] == "train_trigger_failed"
+
+
+def test_trigger_training_run_409_vector_host_busy_raises_mill_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import topic_foundry_client as tfc
+
+    def fake_post(url, json=None, timeout=None):
+        return _FakeResponse(
+            409,
+            {
+                "detail": {
+                    "reason": "vector_host_busy",
+                    "holding_run_id": FAKE_RUN_ID,
+                    "status": "running",
+                    "stage": "training",
+                }
+            },
+        )
+
+    monkeypatch.setattr(tfc.requests, "post", fake_post)
+    with pytest.raises(tfc.TopicFoundryMillBusyError) as exc:
+        tfc.trigger_training_run(
+            FAKE_BASE_URL,
+            model_id=FAKE_MODEL_ID,
+            dataset_id=FAKE_DATASET_ID,
+            start_at="2026-01-01T00:00:00+00:00",
+            end_at="2026-01-31T00:00:00+00:00",
+        )
+    assert exc.value.detail["holding_run_id"] == FAKE_RUN_ID
+
+
+def test_trigger_topic_foundry_training_run_preserves_vector_host_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from scripts import concept_atlas_routes as car
+    from scripts.topic_foundry_client import TopicFoundryMillBusyError
+
+    monkeypatch.setattr(car.settings, "TOPIC_FOUNDRY_BASE_URL", FAKE_BASE_URL)
+    monkeypatch.setattr(
+        car,
+        "_ensure_topic_foundry_dataset_and_model",
+        lambda base_url, **kwargs: (FAKE_DATASET_ID, FAKE_MODEL_ID),
+    )
+
+    def fake_trigger_training_run(base_url, *, model_id, dataset_id, start_at, end_at, timeout=None):
+        raise TopicFoundryMillBusyError(
+            {
+                "reason": "vector_host_busy",
+                "holding_run_id": FAKE_RUN_ID,
+                "status": "running",
+                "stage": "training",
+            }
+        )
+
+    monkeypatch.setattr(car, "trigger_training_run", fake_trigger_training_run)
+    result = car.trigger_topic_foundry_training_run()
+    assert result["triggered"] is False
+    assert result["reason"] == "vector_host_busy"
+    assert result["holding_run_id"] == FAKE_RUN_ID
+
+
+def test_main_aitown_path_arms_catchup_on_trigger_vector_host_busy() -> None:
+    """A mill-busy 409 after the gate said go must still arm the 15-minute catch-up.
+
+    The attempt counter must increment (same as the census skip path). Assigning
+    ``= 1`` after zeroing on gate-ok pinned recurring 409s at attempt 1 so the
+    86400s fallback after ``AITOWN_CATCHUP_MAX_ATTEMPTS`` never fired.
+    """
+    from pathlib import Path
+
+    source = Path(__file__).resolve().parents[1].joinpath("scripts/main.py").read_text()
+    body = source.split("_run_substrate_topic_foundry_scheduler")[1].split("async def ")[0]
+    aitown = body.split("if not aitown_train_ok:", 1)[1]
+    # Gate-ok arm is marked by this comment; must not zero before the trigger returns.
+    assert "Do not zero catch-up until the trigger" in aitown
+    gate_ok_arm = aitown.split("Do not zero catch-up until the trigger", 1)[1].split(
+        "trigger_topic_foundry_aitown_training_run", 1
+    )[0]
+    assert "aitown_catchup_attempt = 0" not in gate_ok_arm
+    success_side = aitown.split("trigger_topic_foundry_aitown_training_run", 1)[1].split(
+        "trigger_topic_foundry_aitown_enrichment", 1
+    )[0]
+    assert "vector_host_busy" in success_side or "_TF_AITOWN_CATCHUP_REASONS" in success_side
+    assert "aitown_catchup_pending = True" in success_side
+    assert "aitown_catchup_attempt += 1" in success_side
+    assert "aitown_catchup_attempt = 1" not in success_side
+
+
+def test_next_wait_falls_back_after_max_catchup_attempts_from_repeated_busy() -> None:
+    """Two consecutive busy outcomes must raise attempt; at max, wait is 86400s."""
+    from scripts.topic_foundry_scheduler_policy import (
+        AITOWN_CATCHUP_DELAY_SEC,
+        AITOWN_CATCHUP_MAX_ATTEMPTS,
+        next_wait_seconds,
+    )
+
+    attempt = 0
+    for _ in range(2):
+        # Mirror main.py trigger-path arming: pending True, attempt += 1.
+        attempt += 1
+        wait = next_wait_seconds(
+            startup_pending=False,
+            interval_sec=86400.0,
+            aitown_catchup_pending=True,
+            aitown_catchup_attempt=attempt,
+        )
+        assert wait == AITOWN_CATCHUP_DELAY_SEC
+    assert attempt == 2
+
+    wait_at_bound = next_wait_seconds(
+        startup_pending=False,
+        interval_sec=86400.0,
+        aitown_catchup_pending=True,
+        aitown_catchup_attempt=AITOWN_CATCHUP_MAX_ATTEMPTS,
+    )
+    assert wait_at_bound == 86400.0
 
 
 # --- topic_foundry_client.py: trigger_enrichment_for_run, added 2026-07-28 --

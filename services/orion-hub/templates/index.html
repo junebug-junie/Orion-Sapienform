@@ -168,13 +168,6 @@
             role="button"
           >Field Channels</a>
           <a
-            id="moodArcStatusTabButton"
-            href="#mood-arc-status"
-            data-hash-target="#mood-arc-status"
-            class="px-3 py-1.5 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700"
-            role="button"
-          >Mood Arc Status</a>
-          <a
             id="orionEnergyTabButton"
             href="#orion-energy"
             data-hash-target="#orion-energy"
@@ -248,6 +241,13 @@
             role="button"
           >GPU pool</a>
           <a
+            id="hostReachTabButton"
+            href="#host-reach"
+            data-hash-target="#host-reach"
+            class="px-3 py-1.5 text-xs font-semibold rounded-full bg-gray-800 text-gray-200 border border-gray-700 hover:bg-gray-700"
+            role="button"
+          >Host reach</a>
+          <a
             id="temporalSelfTabButton"
             href="#temporal-self"
             data-hash-target="#temporal-self"
@@ -315,6 +315,23 @@
           <span id="peopleStatus" class="text-[11px] text-gray-400">Loading…</span>
         </summary>
         <div id="peopleList" class="mt-2 space-y-2 max-h-[32rem] overflow-y-auto pr-1"></div>
+      </details>
+      <!-- Orion's memory pages (issue #3588): every version of page:juniper, page:origin,
+           page:lately and page:anchor from GET /api/memory-pages (scripts/memory_page_routes.py),
+           with a diff to the previous version or the fixed anchor, each sentence's cites, and the
+           flattening guard's flags (#3553). Wired by static/js/memory-pages.js. -->
+      <details id="memoryPagesCard" class="w-full bg-gray-900 rounded-2xl shadow-lg p-5 space-y-2">
+        <summary class="flex items-center justify-between cursor-pointer">
+          <h2 class="text-xl font-bold text-white inline">Orion's memory pages</h2>
+          <span id="memoryPagesStatus" class="text-[11px] text-gray-400">Loading…</span>
+        </summary>
+        <div id="memoryPagesTabs" class="mt-2 flex flex-wrap gap-2"></div>
+        <div id="memoryPagesVetoes" class="mt-1 space-y-1"></div>
+        <p id="memoryPagesScope" class="text-[11px] text-gray-500">A veto applies to the page it is set on. Orion's self-definition (the "who you are" part of Orion's prompt) is not one of these pages: it has no veto yet, so nothing here changes it (issue #4145).</p>
+        <div class="mt-2 flex flex-col md:flex-row gap-4">
+          <div id="memoryPagesVersions" class="md:w-64 max-h-[32rem] overflow-y-auto pr-1"></div>
+          <div id="memoryPagesDetail" class="flex-1 max-h-[40rem] overflow-y-auto pr-1"></div>
+        </div>
       </details>
       <div class="w-full flex flex-col md:flex-row gap-6 items-stretch">
       
@@ -1357,6 +1374,24 @@
         </div>
         <div class="rounded-xl border border-gray-800 bg-gray-950/40 overflow-hidden flex-1 min-h-[40rem]">
           <iframe id="gpuPoolPanelFrame" src="/gpu-pool" class="w-full h-full border-0 min-h-[48rem]" loading="lazy" title="GPU pool"></iframe>
+        </div>
+      </section>
+
+      <section id="host-reach" data-panel="host-reach" class="hidden w-full bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col gap-4 min-h-[56rem]">
+        <div class="flex items-center justify-between gap-3">
+          <div>
+            <h2 class="text-xl font-bold text-white">Host reach</h2>
+            <p class="text-xs text-gray-400 max-w-xl">
+              Hourly census of running containers that can reach the host, compared to the decided registry. Red on drift, a failed census, or a run older than two hours.
+            </p>
+          </div>
+          <div class="flex items-center gap-2 flex-shrink-0">
+            <button id="hostReachPanelRefresh" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700" type="button">Refresh</button>
+            <a id="hostReachPanelStandaloneLink" href="/host-reach" class="text-xs bg-gray-800 hover:bg-gray-700 text-gray-200 rounded-lg px-3 py-1 border border-gray-700">Open standalone</a>
+          </div>
+        </div>
+        <div class="rounded-xl border border-gray-800 bg-gray-950/40 overflow-hidden flex-1 min-h-[40rem]">
+          <iframe id="hostReachPanelFrame" src="/host-reach" class="w-full h-full border-0 min-h-[48rem]" loading="lazy" title="Host reach"></iframe>
         </div>
       </section>
 
@@ -3053,24 +3088,6 @@
             class="w-full h-full border-0 min-h-[52rem]"
             loading="lazy"
             title="Body Economy"
-          ></iframe>
-        </div>
-      </section>
-
-      <section id="mood-arc-status" data-panel="mood-arc-status" class="hidden w-full bg-gray-900 rounded-2xl shadow-lg p-5 flex flex-col gap-4 min-h-[56rem]">
-        <div class="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
-          <div>
-            <h2 class="text-xl font-bold text-white">Mood Arc Status</h2>
-            <p class="text-xs text-gray-400 mt-0.5">Which mood-arc encoder is live on the field-anomaly consumer, live-enrichment coverage, and phi-v2's current (unbuilt) state.</p>
-          </div>
-        </div>
-        <div class="rounded-xl border border-gray-800 bg-gray-950/40 overflow-hidden flex-1 min-h-[40rem]">
-          <iframe
-            id="moodArcStatusFrame"
-            src="/static/mood-arc-status.html?v={{HUB_UI_ASSET_VERSION}}"
-            class="w-full h-full border-0 min-h-[40rem]"
-            loading="lazy"
-            title="Mood Arc Status"
           ></iframe>
         </div>
       </section>
@@ -4914,6 +4931,7 @@
   <script src="/static/js/hub-clock.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/session-threads.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/people.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/memory-pages.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/thought-process.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="https://cdnjs.cloudflare.com/ajax/libs/cytoscape/3.28.1/cytoscape.min.js" crossorigin="anonymous" referrerpolicy="no-referrer"></script>
   <script src="/static/js/organ-signals-graph-ui.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
@@ -4942,6 +4960,7 @@
   <script src="/static/js/self_observability.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/hub_surface_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/gpu_pool_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
+  <script src="/static/js/host_reach_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/temporal_self_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/retro-tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>
   <script src="/static/js/personality_tab.js?v={{HUB_UI_ASSET_VERSION}}" defer></script>

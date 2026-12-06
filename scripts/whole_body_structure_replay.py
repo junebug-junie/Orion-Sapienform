@@ -289,12 +289,38 @@ def stability_by_timescale(x: np.ndarray, lengths_days: list[int], rng) -> dict:
         if st is None:
             continue
         r3 = lambda a: None if a is None else [round(float(v), 3) for v in a]  # noqa: E731
-        out[f"{L}d"] = {"pairs": st.pairs, "median_similarity_by_rank": r3(st.median_by_rank),
-                        "chance_median_by_rank": r3(st.chance_median_by_rank),
-                        "chance_max_by_rank": r3(st.chance_max_by_rank), "stable_ranks": st.stable_ranks,
-                        "null_min_gap_buckets": st.null_min_gap}
+        gap = st.null_min_gap
+        out[f"{L}d"] = {
+            "pairs": st.pairs,
+            "median_similarity_by_rank": r3(st.median_by_rank),
+            "min_similarity_by_rank": r3(st.min_by_rank),
+            "pair_similarity_by_rank": [
+                [round(float(v), 3) for v in row] for row in st.pair_similarity_by_rank
+            ],
+            "chance_median_by_rank": r3(st.chance_median_by_rank),
+            "chance_max_by_rank": r3(st.chance_max_by_rank),
+            "stable_ranks": st.stable_ranks,
+            # One row = one 5-minute bucket (BUCKET=300s). Dataclass field is rows; JSON says so.
+            "null_min_gap_buckets": gap,
+            "null_min_gap_minutes": None if gap is None else int(gap) * (BUCKET // 60),
+            "bucket_minutes": BUCKET // 60,
+        }
     return out
 
+
+def mode_loadings(x: np.ndarray, names: list[str], group: dict) -> dict:
+    """Full-span PCA loadings so a stability run can name what rank 1 is made of."""
+    shares, vecs = wbs.top_modes(wbs.correlation(x), TOP_MODES)
+    return {
+        "channels": names,
+        "channels_by_group": {g: sum(1 for n in names if group.get(n) == g)
+                              for g in ("body", "mind", "world")},
+        "modes": [
+            {"rank": i + 1, "share": round(float(shares[i]), 4),
+             "top_channels": mode_names(vecs[:, i], names)}
+            for i in range(TOP_MODES)
+        ],
+    }
 
 def organs(x: np.ndarray, names: list[str], stable_by_rank: list[float]) -> tuple[np.ndarray, list[dict], bool]:
     """Organ series: residual scores on the full-period modes that stay recognisable day to day.
@@ -458,18 +484,48 @@ def main() -> int:
     x_all, names_all, group, merge_info = _merge(res[lo:hi][:, sel], [names[j] for j in sel], group)
     idx_all = idx[lo:hi]
     if args.stability_only:
-        xb, _, idx_b = _body_block(res, idx, names, group)
+        xb, nb, idx_b = _body_block(res, idx, names, group)
+        body_group = {n: "body" for n in nb}
 
-        def block_info(xx: np.ndarray, ii: np.ndarray, lengths: list[int]) -> dict:
-            return {"channels": xx.shape[1], "days": round(len(xx) / WINDOW, 1),
-                    "first_block_start": datetime.fromtimestamp(int(ii[0]) * BUCKET, timezone.utc).isoformat(),
-                    "null_draws": N_NULL, "by_block_length": stability_by_timescale(xx, lengths, rng)}
+        def block_info(xx: np.ndarray, ii: np.ndarray, nm: list[str], grp: dict,
+                       lengths: list[int], *, local_rng) -> dict:
+            return {
+                "channels": xx.shape[1],
+                "days": round(len(xx) / WINDOW, 1),
+                "first_block_start": datetime.fromtimestamp(
+                    int(ii[0]) * BUCKET, timezone.utc).isoformat(),
+                "null_draws": N_NULL,
+                "bucket_minutes": BUCKET // 60,
+                **mode_loadings(xx, nm, grp),
+                "by_block_length": stability_by_timescale(xx, lengths, local_rng),
+            }
 
-        report["whole_body"] = block_info(x_all, idx_all, [1, 2, 4])
-        report["body_only"] = block_info(xb, idx_b, [1, 2, 3, 5, 7])
+        report["whole_body"] = block_info(
+            x_all, idx_all, names_all, group, [1, 2, 4], local_rng=rng)
+        report["body_only"] = block_info(
+            xb, idx_b, nb, body_group, [1, 2, 3, 5, 7], local_rng=rng)
+        # Soft chance ceiling from one seed: also report rank-1 chance_max under two more seeds.
+        seed_spread = []
+        for extra in (args.seed + 1, args.seed + 2, args.seed + 3):
+            erng = np.random.default_rng(extra)
+            by = stability_by_timescale(x_all, [2, 4], erng)
+            seed_spread.append({
+                "seed": extra,
+                "2d_chance_max_rank1": None if "2d" not in by else by["2d"]["chance_max_by_rank"][0],
+                "4d_chance_max_rank1": None if "4d" not in by else by["4d"]["chance_max_by_rank"][0],
+                "2d_stable_ranks": None if "2d" not in by else by["2d"]["stable_ranks"],
+                "4d_stable_ranks": None if "4d" not in by else by["4d"]["stable_ranks"],
+            })
+        report["seed_sensitivity_whole_body"] = {
+            "primary_seed": args.seed,
+            "extra_seeds": seed_spread,
+            "note": ("chance_max is the max of N_NULL medians; re-run under nearby seeds so a "
+                     "single soft ceiling is not treated as settled."),
+        }
         args.out.mkdir(parents=True, exist_ok=True)
         (args.out / "stability.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(json.dumps({k: report[k] for k in ("whole_body", "body_only")}, indent=1))
+        print(json.dumps({k: report[k] for k in ("whole_body", "body_only",
+                                                  "seed_sensitivity_whole_body")}, indent=1))
         return 0
     if len(quiet_cols) != 2:
         raise SystemExit("quiet-night test needs world:juniper_messages and world:hub_attention_beats")

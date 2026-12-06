@@ -58,6 +58,14 @@ None; docs only.
 No restart required.
 ```
 
+## Orion review follow-up (round 1)
+
+- Emit per-pair similarities + min per rank in `stability.json`.
+- Emit full-span mode loadings / channels_by_group on `--stability-only`.
+- Label bucket=5 min and null gap in minutes.
+- Re-run chance floor under seeds 3291–3293; rank-1 stable holds.
+- Answered on session thread `5f2805c34924`.
+
 ## Risks / concerns
 
 - **Severity:** low. **Concern:** run was ~2 days early vs the ticket's ~12-08 target. **Mitigation:** 4-day blocks already have 3 pairs (ticket asked for 5+); re-run again if ranks 2+ matter.

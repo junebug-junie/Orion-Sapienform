@@ -314,9 +314,15 @@ class BlockStability:
 
     pairs: int
     median_by_rank: np.ndarray
+    pair_similarity_by_rank: np.ndarray  # shape (pairs, k); each back-to-back match
     chance_median_by_rank: np.ndarray | None  # None: no room for a shifted copy this long
     chance_max_by_rank: np.ndarray | None
-    null_min_gap: int | None  # closest two channels in any shifted copy, in rows
+    null_min_gap: int | None  # closest two channels in any shifted copy, in rows (5-min buckets)
+
+    @property
+    def min_by_rank(self) -> np.ndarray:
+        """Weakest pair match per rank (same axis as median_by_rank)."""
+        return self.pair_similarity_by_rank.min(axis=0)
 
     @property
     def stable_ranks(self) -> list[int] | None:
@@ -345,7 +351,7 @@ def block_stability(x: np.ndarray, block: int, k: int, *, rng: np.random.Generat
     sims = np.array([match_modes(vecs[i - 1], vecs[i]) for i in range(1, len(vecs))])
     pairs = len(sims)
     if len(x) - block < x.shape[1]:  # no room for shifted copies this long
-        return BlockStability(pairs, np.median(sims, axis=0), None, None, None)
+        return BlockStability(pairs, np.median(sims, axis=0), sims, None, None, None)
     gaps, null = [], []
     for _ in range(n_null):
         draw = []
@@ -358,4 +364,6 @@ def block_stability(x: np.ndarray, block: int, k: int, *, rng: np.random.Generat
             draw.append(match_modes(*copies))
         null.append(np.median(draw, axis=0))
     null = np.array(null)
-    return BlockStability(pairs, np.median(sims, axis=0), np.median(null, axis=0), null.max(axis=0), min(gaps))
+    return BlockStability(
+        pairs, np.median(sims, axis=0), sims, np.median(null, axis=0), null.max(axis=0), min(gaps),
+    )

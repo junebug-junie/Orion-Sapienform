@@ -198,6 +198,8 @@ def test_block_stability_finds_fixed_modes_above_chance():
     assert st.pairs == 5
     assert st.stable_ranks == [1, 2]
     assert np.all(st.median_by_rank > st.chance_max_by_rank)
+    assert st.pair_similarity_by_rank.shape == (5, 2)
+    assert np.allclose(st.min_by_rank, st.pair_similarity_by_rank.min(axis=0))
 
 
 def test_block_stability_refuses_modes_that_change_every_block():

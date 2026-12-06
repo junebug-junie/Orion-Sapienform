@@ -117,6 +117,51 @@ def test_corrected_spot_check_clears() -> None:
     assert cleared_habit_names(_good_record(labels=labels)) == ("contrast_not",)
 
 
+def test_apply_spot_overlay_clears_pending_when_list_matches() -> None:
+    pending = _good_record(labels={
+        "spot_check_status": "pending",
+        "spot_list_sha256": None,
+        "blind_attestation": {"blind": True, "transcript_sha256": "b" * 64},
+    })
+    assert cleared_habit_names(pending) == ()
+    list_sha = "c" * 64
+    merged = vh.apply_spot_overlay(
+        pending,
+        {"habit": "contrast_not", "verdict": "agreed", "list_sha256": list_sha, "by": "juniper"},
+        current_list_sha256=list_sha,
+    )
+    assert cleared_habit_names(merged) == ("contrast_not",)
+    assert merged["habits"]["contrast_not"]["labels"]["spot_list_sha256"] == list_sha
+
+
+def test_apply_spot_overlay_ignores_stale_list() -> None:
+    pending = _good_record(labels={
+        "spot_check_status": "pending",
+        "blind_attestation": {"blind": True, "transcript_sha256": "b" * 64},
+    })
+    merged = vh.apply_spot_overlay(
+        pending,
+        {"habit": "contrast_not", "verdict": "agreed", "list_sha256": "d" * 64},
+        current_list_sha256="e" * 64,
+    )
+    assert cleared_habit_names(merged) == ()
+    assert (merged["habits"]["contrast_not"]["labels"] or {}).get("spot_check_status") == "pending"
+
+
+def test_apply_spot_overlay_does_not_bypass_blindness() -> None:
+    pending = _good_record(labels={
+        "spot_check_status": "pending",
+        "blind_attestation": {"blind": False, "transcript_sha256": "b" * 64},
+    })
+    list_sha = "f" * 64
+    merged = vh.apply_spot_overlay(
+        pending,
+        {"habit": "contrast_not", "verdict": "agreed", "list_sha256": list_sha},
+        current_list_sha256=list_sha,
+    )
+    assert cleared_habit_names(merged) == ()
+
+
 def test_committed_record_does_not_clear_while_juniper_has_not_checked() -> None:
     """Today: the spot check is pending, so Orion is shown no rate (Orion, #4319 Q6)."""
     rec = (load_quality().get("habits") or {}).get("contrast_not") or {}

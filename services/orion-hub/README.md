@@ -422,7 +422,10 @@ Design: `docs/superpowers/specs/2026-11-15-session-threads-design.md`.
   priority, act family `durable.session_roundup`) holding the threads that fit its prompt
   (`HUB_SESSION_ROUNDUP_PROMPT_MAX_CHARS`), first fit: the oldest thread is always taken, then every later thread
   that still fits (2026-12-01, #3666; one big diff no longer blocks the small replies behind it). The bucket's first round has run id
-  `session-roundup-<utc bucket start>`, its k-th `session-roundup-<utc bucket start>-r<k>`. Each round holds one
+  `session-roundup-<utc bucket start>`, its k-th `session-roundup-<utc bucket start>-r<k>`. Durable-runs must
+  drive those system runs in parallel too (`MAX_CONCURRENT_SYSTEM_DRIVERS=3` in orion-durable-runs); with that
+  cap at 1, Hub's concurrent submits sat accepted and never asked the pool while free agent-gpu2 / lent chat
+  seats sat idle (2026-12-06). Each round holds one
   agent GPU seat: circe gpu1 or gpu2, hecate or circe gpu0 only while Juniper has lent them, never gpu3 (pinned by
   `tests/test_session_roundup_gpu_seats.py`). A round past the free seats waits in the GPU pool's queue. Every
   round in flight is polled on its own, so a slow or failed round never holds up another. No held thread means no

@@ -242,7 +242,12 @@ def test_a_code_written_reverie_seed_cite_is_not_a_use(session):
 
 
 def test_an_arc_spread_cite_is_a_use(session):
-    """#4120: a stance arc cite grades the act used (seed still does not; painting/dream/retro can grade without chat)."""
+    """#4120: a stance arc cite grades the act used when the experience shares the act's correlation_id.
+
+    Live painting/dream/retro experiences still write correlation_id=NULL (issue #4317), so this path is
+    UNVERIFIED live until those producers stamp it. The fixture sets correlation_id on purpose to pin the
+    cite-rule half of the join; it does not prove the producers do.
+    """
     t0 = datetime.now(timezone.utc) - timedelta(minutes=10)
     act = _open(session, "arc", at=t0, corr="c-arc")
     _producer_close(session, act, produced=True, at=t0 + timedelta(seconds=30), corr="c-arc")

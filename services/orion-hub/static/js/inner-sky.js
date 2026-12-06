@@ -172,8 +172,8 @@ function feedAdd(html, cls, ref, title) {
 }
 function feedEvent(e) { feedAdd(`<span class="dot" style="background:${colorOf(e.organ)}"></span><time>${hhmm(e.t)}</time><span><span class="organ">${esc(nice(e.organ))}</span>${esc(e.label)}</span>`, e.severity ? `sev-${e.severity === 'red' ? 'red' : 'amber'}` : '', e.ref, e.label); }
 function feedCite(c) {
-  // A seed/arc cite (code-written, #4090 / #4241) reads as code linking the experience, never as the organ's own use.
-  const codeVia = c.via === 'seed' || c.via === 'arc';
+  // Any non-model via (seed/arc/future CODE_CITE_MARKS) reads as code linking, never as the organ's own use.
+  const codeVia = c.via && c.via !== 'model';
   const what = codeVia ? esc(core.citeText(c)) : `<b>${esc(nice(c.by))}</b> used a ${esc(nice(c.from))} experience${c.label ? `: ${esc(c.label.slice(0, 90))}` : ''}`;
   const title = codeVia ? core.citeText({ ...c, label: '' }) : `${nice(c.by)} used a ${nice(c.from)} experience`;
   feedAdd(`<span class="dot" style="background:var(--gold)"></span><time>${hhmm(c.t)}</time><span class="what">${what}</span>`, 'bind', c.ref, title);

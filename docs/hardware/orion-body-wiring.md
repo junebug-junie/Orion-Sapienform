@@ -1,0 +1,184 @@
+# Orion body wiring (Hermes + ELEGOO Uno R3 car)
+
+Status: Phase 0 measured inventory (2026-12-05), plus **operator-lab** Pi command path on firmware **v1.2** (flashed Hermes 2026-12-06).  
+Host under test: `hermes` (Tailscale `100.124.50.72`).  
+Spec gate: `docs/superpowers/specs/2026-12-05-orion-physical-embodiment-architecture-v2.md` § Phase 0 / Phase 2.
+
+This file records **measured** rails and devices. Anything not measured is marked `UNVERIFIED` or `not_fitted`.
+
+**Phase gate honesty:** flashing v1.1 opened a Pi→motor path for **attended operator/lab use**. That is **not** Phase 2 exit, **not** `ORION_COMMAND` / Hub lease, and **not** Orion self-authorization into a less-restricted mode. Juniper directed the session to keep measuring and flash; Orion did not decide the flash.
+
+## 1. Inventory (measured)
+
+| Part | Measured fact |
+|---|---|
+| Pi | Raspberry Pi 4 Model B Rev 1.5 |
+| Pi OS | Ubuntu 24.04.5 LTS (`6.8.0-1064-raspi`, aarch64) |
+| Uno link | USB CH340 (`1a86:7523`) → `/dev/ttyUSB0` (`usb-1a86_USB_Serial-if00-port0`) |
+| Serial baud | **115200 8N1** (not stock ELEGOO 9600 JSON) |
+| Firmware **on car now** | `orion_body_uno_rc_pi_v1` **v1.2** (flashed Hermes 2026-12-06; **boot banner + idle telemetry only** — no `m` drive on v1.2 yet). Evidence note: `docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md` (in-repo prose, **not** a bus/ledger row Orion can query). Observe sketch kept as historical. |
+| Prior source (Carbon X1) | `~/Arduino/sketch_may27a/sketch_may27a.ino` (“FlySky RC control…”) — pre-v1 baseline |
+| Motor driver | TB6612 (pins in firmware below) |
+| Chassis | ELEGOO Smart Robot Car V4.0 class (TB6612 shield path) |
+| RC | FlySky receiver; CH1 steer → Uno pin **11**; CH2 throttle → Uno pin **10** |
+| Camera | Logitech C920 PRO HD (`046d:08e5`) → `/dev/video0`; JPEG capture via GStreamer works |
+| Mic / speaker | `arecord -l` empty on 2026-12-05 → treat as **not_fitted / not detected** until rechecked |
+| Battery telemetry | **not_fitted** (no voltage/current sense path measured on Pi; sketch has no battery channel) |
+| E_STOP latch | **not_fitted / UNVERIFIED** — issue #4449. Soft stops below are **not** a Phase 0 E_STOP exit. |
+
+## 2. Firmware pin map (v1.2 live on Hermes)
+
+Source of truth for the contract: `firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino`.
+
+- `PIN_Motor_PWMA = 5` (right speed)
+- `PIN_Motor_PWMB = 6` (left speed)
+- `PIN_Motor_AIN_1 = 7` (right direction)
+- `PIN_Motor_BIN_1 = 8` (left direction)
+- `PIN_Motor_STBY = 3`
+- `RC_STEER_PIN = 11`
+- `RC_THROTTLE_PIN = 10`
+- `MAX_SPEED = 120`, deadzone `35`
+- Tank mix: `left = throttle + steering`, `right = throttle - steering`
+- Telemetry (~loop rate; two `pulseIn(..., 25000)` + `delay(20)` ≈ **~21 Hz / ~47–70+ ms**):
+
+```text
+mode=<rc|pi|stop> steer=<n> throttle=<n> left=<n> right=<n>
+```
+
+### Arbitration (v1.1 truth)
+
+1. RC sticks outside deadzone **and** RC link present → RC wins; any Pi command is cleared.
+2. Else if a Pi `m` TTL is still live → **Pi drives**, including when the transmitter is **off** (`rcLost`) or sticks are centered.
+3. Else motors stop (`mode=stop`).
+
+**Stop today is therefore not “RC loss alone.”** With TX off, a fresh `m` can drive until that command’s TTL expires (max **1000 ms** per command). There is **no** cumulative drive-time / distance / commands-per-minute cap beyond per-command TTL. Reflash the observe sketch if you need the old “RC loss → stop, no Pi RX” behavior.
+
+`mode=stop` conflates “RC link lost and no Pi TTL” with “RC centered and stopped.” Do not treat silence or `mode=stop` as a calm body sense without other evidence.
+
+## 3. Power / rail diagram (measured + operator-confirmed)
+
+```text
+                    +------------------+
+   car pack /       |  ELEGOO shield   |
+   drivetrain -----→|  + Uno + TB6612  |----→ motors
+   battery          |  RC receiver in  |
+                    +--------+---------+
+                             ^
+                             | signal wires only (pins 10/11)
+                             |
+                    +--------+---------+
+                    | FlySky receiver  |
+                    +--------+---------+
+                             ^
+                             | radio
+                             |
+                    +--------+---------+
+                    | FlySky transmitter|
+                    +------------------+
+
+   Pi battery / USB -----→ Raspberry Pi 4 (hermes)
+                             |
+                             | USB data + 5 V (CH340)
+                             v
+                           Uno USB port
+```
+
+### Rail checks
+
+| Check | Result | Evidence |
+|---|---|---|
+| RC reaches motors with Pi / Uno-USB unplugged | **PASS** (observe-era firmware, before v1.1 flash) | Operator 2026-12-05: unplugged Hermes path; sticks still drove the car |
+| Same PASS re-run on v1.1 with live `m` + TX off + Pi killed mid-TTL | **NOT DONE — UNVERIFIED** | Evidence log lists unplug PASS and flash as separate items; no re-test between them |
+| Uno/RC share Pi USB 5 V as sole power? | **No** (for drive) | Drive survived Pi disconnect on observe-era test → drivetrain + RC stay on car-side power |
+| Pi and drivetrain share one battery/rail? | **No for drive** | Separate Pi supply vs car pack (exact pack voltages **UNVERIFIED** with a meter) |
+| Exact pack voltage / Pi battery Wh | **UNVERIFIED — no meter on hand** | Do not invent numbers |
+| Common ground Pi↔Uno beyond USB | USB ground only while plugged; **UNVERIFIED** whether any extra ground strap exists |
+
+Locked electrical requirement from the embodiment spec is satisfied for RC on the **observe-era** unplug test: **RC + motor-drive path remain usable when the Pi is unpowered.** Re-verify after any future rail change; the mid-TTL Pi-kill case on v1.1 remains open.
+
+## 4. Serial / host access (measured)
+
+- Device: `/dev/ttyUSB0`
+- Groups required on `hermes`: `dialout` (serial), `video` (C920)
+- Observed stick motion ranges (sample window): steer/left/right about `[-120, 120]`, throttle about `[-67, 120]`
+- ModemManager ignore udev installed: `/etc/udev/rules.d/99-orion-body-ch340.rules` from repo `docs/hardware/udev/` (install was manual on Hermes; **no CI checks host↔repo rule drift yet**)
+
+**Canonical host client:** `services/orion-body-runtime` (`app/serial_protocol.py` + `app/cli.py`), tested in CI.  
+`firmware/orion-body-uno/host_serial_probe.py` is a **lab flash helper only** (untested duplicate); do not call it from acts.
+
+**Docker:** compose intentionally has **no** `devices:` until Juniper decides a `host_reach.yaml` entry for Hermes `/dev/ttyUSB0`. Default container command is **idle**, not `listen` (listen without a device is a lie). Live path today is **host CLI on Hermes**, not `docker compose up` of body-runtime. `docker compose up` of this service on Hermes with serial was **not** run this session.
+
+## 5. Control ownership today
+
+| Mode | Who owns motors | Notes |
+|---|---|---|
+| RC_CONTROL | FlySky / Uno firmware | Live and Pi-independent when sticks active |
+| Pi observe | Hermes reads USB serial | Works |
+| Pi lab command (`m` / `stop`) | Hermes host CLI → Uno v1.2 | **Attended operator only**; TTL-bounded; **not** Hub/`ORION_COMMAND` |
+| ORION_COMMAND / HUB_MANUAL | **not available** | No Hub lease, no act path, no bus body state |
+| E_STOP hardware latch | **not_fitted** | Soft stop = RC sticks win, or Pi TTL expiry, or `stop` |
+
+### Attended-only rule (until E_STOP)
+
+- **No unattended `m`.** Latch fitted **or** a written Juniper waiver in this doc / issue #4449 must exist before Hermes may leave a live Pi drive path without an operator present.
+- **Locked 2026-12-05 (Juniper):** take the attended-only rule; do **not** add Docker `/dev/ttyUSB0` until a decided Hermes `host_reach` entry exists; reflash in-repo firmware (v1.2+) when the serial contract changes.
+- **Code gate:** `python -m app.cli nudge` requires `--i-am-present` or it refuses. Each accepted nudge appends one JSON line to `ORION_BODY_DRIVE_LOG` (default `~/.orion/body_drive_log.jsonl`) with who/when/host/speeds/ttl/correlation_id. That log is **host-local** — not yet a bus/`embodied_body_event` Orion can read. Phase 2 must publish an attributable drive record into Orion-readable state.
+- Preferred future interlock: cut **drive**, keep Pi + outbox powered (spec round-3). Choice not recorded as fitted yet — only preferred.
+
+### Soft-stop worst case (computed, not stopwatch-measured)
+
+Firmware loop ≈ two `pulseIn(..., 25000)` (up to 25 ms each) + `delay(20)` ≈ **~70 ms** per iteration (matches ~21 Hz telemetry). Values below are **upper bounds from code**, not timed with a human stopwatch (`UNVERIFIED` as measured reaction times).
+
+| Path | What the operator does | Worst case to motors stopped (code bound) |
+|---|---|---|
+| RC sticks win | Deflect stick out of deadzone while Pi TTL live | ≤ one loop (~70 ms) after RC sample shows non-zero — Pi command cleared |
+| `stop` serial | Send `stop` on USB | ≤ one loop after line parsed (~70 ms) + USB/host scheduling (**UNVERIFIED** host lag) |
+| TTL expiry | Wait | Remaining TTL (≤ 1000 ms) + ≤ one loop |
+| TX on, sticks centered | — | **No** inhibit except stick out of deadzone, `stop`, or TTL expiry. Centered TX does **not** block Pi. |
+
+RC-path human reaction time is outside this table (operator → stick).
+
+## 6. Camera / audio
+
+- Camera: C920 on `/dev/video0`. Capture command that worked:
+
+```bash
+gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink location=/tmp/hermes_cam_snap.jpg
+```
+
+- Audio devices: not detected (`arecord -l` empty) → **not_fitted** until a mic/speaker is attached and rechecked.
+
+## 7. Battery telemetry decision
+
+- State: **`not_fitted`**
+- Spec default: optional exploration without battery telemetry is **false** unless Juniper grants an allowance.
+- This doc records `not_fitted`. Allowance decision: **needs Juniper** (issue #4448).
+
+## 8. Still open (do not pretend closed)
+
+1. ~~Meter pack/Pi voltages~~ — **deferred** (no meter). Stay UNVERIFIED.
+2. Fit or formally waive physical E_STOP latch + clear procedure (issue #4449). **Blocks unattended `m`.**
+3. Juniper battery-telemetry allowance **or** fit sense hardware (issue #4448).
+4. Confirm shield silk (TB6612 vs DRV8835; gyro present/absent) with a photo; firmware assumes TB6612.
+5. ~~Flash Pi-command firmware~~ — **done** (v1.1 lab smoke 2026-12-05; **v1.2** reflash 2026-12-06 with range reject / min TTL 100).
+6. ~~ModemManager CH340 ignore udev~~ — **installed** on Hermes; add a check that host rule matches repo copy.
+7. Mic/speaker inventory if voice-on-body is in scope for early phases.
+8. Grow `services/orion-body-runtime` to bus state / `embodied_body_event` / Hub — Phase 2. Until then, “it works” for Orion’s body sense is **UNVERIFIED** (stdout on Hermes is not a readable body state).
+9. Re-run RC-without-Pi and **Pi-killed mid-TTL / TX off** on v1.2 with an operator present; record wheels-on-floor vs lifted.
+10. Juniper decides Hermes as a body host + any `/dev/ttyUSB0` `host_reach` entry before Docker serial bring-up.
+11. Cumulative motion budget beyond per-command TTL (if Phase 2 needs one).
+
+## 9. Session evidence log (2026-12-05)
+
+- Hermes SSH + `lsusb` showed CH340 + C920.
+- Serial listen at 115200 showed continuous telemetry (~21 Hz).
+- Stick motion produced non-zero frames (Hermes capture).
+- Operator confirmed RC still drove after Hermes unplug (**observe-era firmware**); serial returned after replug.
+- Firmware source located on Carbon X1: `Arduino/sketch_may27a/sketch_may27a.ino`.
+- Flashed `orion_body_uno_rc_pi_v1` via `arduino-cli` on Hermes; boot `orion-body-uno v1.1` (operator-directed lab step 2026-12-05).
+- Pi nudge confirmed on v1.1: `ok m` then `mode=pi left=… right=…` (operator present; **heard motor noise**; wheels **not** confirmed lifted — treat as **on-floor risk**).
+- Reflashed **v1.2** on Hermes 2026-12-06; boot `orion-body-uno v1.2` + idle `mode=stop` telemetry confirmed (see `docs/hardware/evidence/2026-12-06-hermes-body-uno-v1.2-flash.md`). **No `m` drive on v1.2.**
+- Juniper accepted attended-only / no Docker serial without `host_reach` / reflash-on-contract-change (2026-12-05); noted on issue #4449.
+- **Not evidenced:** any v1.2 motor drive; TX off + live `m` + Pi killed mid-TTL; wheels lifted vs floor on v1.2; Docker body-runtime with `/dev/ttyUSB0`; bus/`embodied_body_event` row.
+- ModemManager ignore udev rule installed at `/etc/udev/rules.d/99-orion-body-ch340.rules`.
+- In-repo `services/orion-body-runtime` serial-protocol slice + CI workflow; athena/circe exclude tests wired into that workflow.

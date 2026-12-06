@@ -208,6 +208,17 @@ def _resolve_cite(ref: SkyRef, ctx: _Ctx) -> SkyDossierV1:
                         status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
                         trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
                                                   fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)
+    if mark is not None:
+        # Future CODE_CITE_MARKS kinds: still code-written, never the organ's model (Orion PR #4456 Q8).
+        facts.append(SkyFactV1(name="cite written by",
+                               value=f"code, via {mark} {via_ref or ''} (not {organ}'s model)".strip(),
+                               source=f"{src}.citing_ref"))
+        return _dossier(ref, ctx, title=f"Code linked an experience to {organ}'s work (via {mark})", at=at,
+                        plain=f"Code, not {organ}'s model, linked the experience {event_id} to {citing} at {clock(at)} "
+                              f"via {mark} {via_ref or '(unnamed)'}.".strip(),
+                        status=SkyStatusV1(severity="normal", rule="a citation has no verdict"), facts=facts,
+                        trail=trail, row=SkyRowV1(table=src, key=f"use_id={ref.id}",
+                                                  fields={k: clip_value(v) for k, v in u.items()}), gaps=gaps)
     return _dossier(ref, ctx, title=f"{organ.capitalize()} used an experience", at=at,
                     plain=f"{organ.capitalize()} cited the experience {event_id} at {clock(at)}, while working on "
                           f"{citing or 'an unnamed piece of work'}.",

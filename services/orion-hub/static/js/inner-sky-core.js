@@ -164,8 +164,9 @@
   function citeText(c) {
     var nice = function (s) { return String(s).replace(/_/g, ' '); };
     var label = c.label ? ': ' + String(c.label).slice(0, 90) : '';
-    if (c.via === 'seed') return 'code linked a ' + nice(c.from) + ' experience to ' + nice(c.by) + "'s work (via seed)" + label;
-    if (c.via === 'arc') return 'code linked a ' + nice(c.from) + ' experience to ' + nice(c.by) + "'s work (via arc)" + label;
+    if (c.via && c.via !== 'model') {
+      return 'code linked a ' + nice(c.from) + ' experience to ' + nice(c.by) + "'s work (via " + c.via + ")" + label;
+    }
     return nice(c.by) + ' used a ' + nice(c.from) + ' experience' + label;
   }
 

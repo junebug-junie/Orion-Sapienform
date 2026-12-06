@@ -307,6 +307,10 @@ def build(day: date, rows: Mapping[str, list[Mapping[str, Any]]], registry: Orga
             # Stance arc-spread cite (#4097 / #4241): listed on its own via-arc line, not as a model cite.
             arced_by_organ.setdefault(citing, []).append((r, via_ref or ""))
             continue
+        if mark is not None:
+            # Any other CODE_CITE_MARKS kind: never count as the organ's model cite (Orion PR #4456 Q8).
+            arced_by_organ.setdefault(citing, []).append((r, f"{mark}:{via_ref or ''}"))
+            continue
         cited_by_organ.setdefault(citing, []).append(r)
         owner = registry.organ_of.get(str(r["source_kind"]))
         if owner and owner != citing:

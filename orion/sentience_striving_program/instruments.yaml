@@ -190,41 +190,44 @@ instruments:
     unlock: >-
       Makes O3's blind-rater test a real discrimination test. The AST/HOT
       reducer above could only be rated against a straw man (its own output
-      vs noise); with substrate attention, reverie, curiosity, and the cortex
-      chat turn all projecting the same four facts -- what won, why, how
-      confident, what next -- the question becomes "which of these is
-      deliberating, drifting, reacting?", with real alternatives. Shipped
-      2026-09-06 as four write-only adapters and one bus channel; nothing
-      routes or gates off it. The curiosity lane's WHY is still not captured
-      (only the WHAT -- which prior was tested, from Orion's own graph
-      stamps); asking Orion to record it is a kickoff-prompt change and a
-      separate proposal.
+      vs noise); with multiple attending processes projecting the same four
+      facts -- what won, why, how confident, what next -- the question becomes
+      "which of these is deliberating, drifting, reacting?", with real
+      alternatives. Shipped 2026-09-06 as write-only adapters on one bus
+      channel; nothing routes or gates off it. Re-read 2026-12-06 against
+      live `substrate_attention_schema` rows: three processes emitted in
+      the last 7 days (`substrate_attention`, `cortex_turn`, `curiosity`).
+      `process=reverie` last row ~2026-11-24 (adapter deleted in the
+      reverie_question migration). `process=durable_run` last row
+      ~2026-09-13 — dark for ~3 months; do not read "schema present" as
+      "lane live". The curiosity lane's WHY is still not captured (only
+      the WHAT); asking Orion to record it remains a separate proposal.
+      Re-read 2026-12-06 also refreshed `producers_live.recorded` to 3
+      (distinct processes in the recent window); durable_run/reverie stay
+      dark as stated above. Old Acceptance Check 1 "all four" is historical,
+      not the current acceptance bar.
     last_reviewed: 2026-12-06
     claims:
       - id: producers_live
-        question: "How many distinct processes have emitted a row in the retained window? (Acceptance Check 1: all four, or it is a failure -- a lane that emits zero rows is reported, not omitted.)"
+        question: "How many distinct processes have emitted a row in the last 7 days? (Windowed on purpose — matches the unlock re-read. A lane that emits zero rows in-window is reported, not omitted. Retention can shrink older historical totals; do not confuse unscoped all-time counts with this claim.)"
         sql: >-
           SELECT count(DISTINCT process) FROM substrate_attention_schema
-        recorded: 5
-        recorded_at: 2026-09-07
+          WHERE created_at >= now() - interval '7 days'
+        recorded: 3
+        recorded_at: 2026-12-06
         blocks: O3
         note: >-
-          Curiosity lane FAILURE resolved: PR #2128 (durable cognition runs
-          via orion-durable-runs, kicked off from cortex) merged 05:31Z.
-          24h read (2026-09-07 05:40Z, since HUB_CURIOSITY_KICKOFF_VIA_CORTEX
-          was flipped true): substrate_attention 2718, cortex_turn 1497,
-          reverie 215, curiosity 3 (was 0), plus a new fifth lane durable_run
-          12 (the sequencing itself, one row per node transition). Two
-          distinct runs both reached finish/completed today, one of them
-          after surviving a real container restart (Acceptance Check 1 of
-          the durable-runs design, docs/superpowers/specs/2026-09-06-durable-
-          cognition-runs-from-cortex-design.md, PASSED live). This is the
-          FIRST read since the flag went live in normal (not manually
-          triggered) operation -- acceptance checks 2-6 of that design
-          (cortex sees every kickoff, cap not burned by a restart, nothing
-          else moved, kill switch still works) need a proper 24h read once a
-          full day of organic tick-driven runs has accumulated, not just
-          today's two manually-triggered test runs.
+          2026-12-06 re-read: three distinct processes in the last 7 days
+          (`substrate_attention`, `cortex_turn`, `curiosity`). Unscoped
+          all-time DISTINCT still returns 5 (includes dark/historical
+          lanes); this claim is intentionally windowed so the next read
+          does not "correct" back to 5. Retention can shrink row totals
+          (e.g. 619→611) without changing the 7-day distinct-process
+          count. `reverie` last row ~2026-11-24 (adapter deleted).
+          `durable_run` last row ~2026-09-13 — dark for ~3 months.
+          Historical 2026-09-07 read had recorded: 5 (including reverie
+          + durable_run while those lanes were live); do not treat that
+          five as current.
       - id: cortex_lane_is_constant
         question: "How many distinct reason_narrative strings has the cortex_turn lane emitted? (Acceptance Check 4, per lane: 2 means the lane is a constant, not an instrument.)"
         sql: >-
@@ -274,7 +277,15 @@ instruments:
       memory dies with the process and leaves nothing to resume. This
       instrument reads the runner's state rows: which runs resumed, from
       which node, how many were abandoned. It says nothing about what Orion
-      thought -- only whether the thinking survived.
+      thought -- only whether the thinking survived. Re-read 2026-12-06
+      (code + live rows): schemas and the durable-runs service still exist,
+      but `process=durable_run` on the attention schema surface has been
+      dark since ~2026-09-13 (619 historical rows; none in the last ~3
+      months). Treat "code present" as not equal to "lane live". SQL claims
+      (`runs_resumed` / `runs_abandoned`) stay database-backed and are
+      skipped in the static CI lane -- refresh their `recorded` values on
+      the next live read; ownership of that refresh is a follow-up, not
+      this ops PR.
     last_reviewed: 2026-12-06
     claims:
       - id: runs_resumed

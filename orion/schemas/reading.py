@@ -232,9 +232,13 @@ class SourceFetchEvidenceV1(BaseModel):
     ``kind`` separates outside web reads from internal dig / self-model reads
     (cognition-walls Epic 0b). World-pulse Stage 1 still filters by host on
     ``url``; ``turn.self.fetches_outside`` settles only ``web_fetch``. For dig
-    rows, ``url`` holds the normalized ``python -m orion.dig ...`` command; for
-    self-model rows it holds a query identity (psql via
-    ``$ORION_CURIOSITY_PG_DSN``, or an ``mcp__orion-introspect__*`` call).
+    rows, ``url`` holds the normalized ``python -m orion.dig ...`` command (first
+    dig on the Bash line; one Bash tool_use → at most one dig row). For
+    self-model rows it holds a query identity: a ``psql`` argv that itself
+    carries ``$ORION_CURIOSITY_PG_DSN``, or an allowlisted self-facing
+    ``mcp__orion-introspect__*`` tool (not ``reading_results``, which is
+    world-facing). Emission is gated by
+    ``HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED`` (default off).
 
     Nested inside HarnessRunV1, which Hub parses on every unified turn, so this
     stays default ``extra`` (ignore) on purpose: a later producer-side field

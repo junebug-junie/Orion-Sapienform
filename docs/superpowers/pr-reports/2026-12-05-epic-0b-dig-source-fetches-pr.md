@@ -109,6 +109,17 @@ that import orion.harness / orion.schemas.reading are redeployed
 - Finding (Orion round-1): digs live eval carried a second dig-word regex
   - Fix: `explained` uses `orion.dig.invocation.DIG_RE`; PG prefilter is SQL dialect only.
     Epic 1 fill-rate uses `source_fetches` / `dig_invocation`.
+- Finding (Orion round-2): settle-rule name not readable in prediction tables
+  - Fix: filed issue #4505 for a `settle_rule` stamp (or marker row) Orion can read;
+    emission gate default-off so wave order cannot poison grades meanwhile
+  - Evidence: `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` + issue (see Risks)
+- Finding (Orion round-2): DSN token anywhere + any psql minted self_model
+  - Fix: token must sit on that psql's own argv; Orion's two false-positive
+    commands added as tests
+  - Evidence: `test_self_model_requires_dsn_token_on_same_psql_argv`
+- Finding (Orion round-2): `reading_results` is world-facing
+  - Fix: allowlist self-facing introspect tools only
+  - Evidence: `test_reading_results_introspect_is_not_self_model`
 
 ## Consumers (Orion Q6 — explicit)
 
@@ -120,27 +131,44 @@ A rising dig receipt count is not “I read more of the outside world.”
 
 ```bash
 # From primary checkout synced with origin/main after merge:
-# 1) orion-prediction FIRST (or same wave) — settle rule outside_web_fetch.v1
-# 2) orion-harness-governor + orion-hub — emit dig/self_model source_fetches
+# 1) orion-prediction — settle rule outside_web_fetch.v1
+# 2) orion-harness-governor (+ hub if needed) with
+#    HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED still false (compose default)
+# 3) Flip HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=true and restart governor
+#    only after step 1 is live — that is the deliberate live-fill switch-on.
 # Exact safe_docker_build / up: print for Juniper; do not run from a worktree.
 ```
 
-If governor ships dig rows before prediction understands `kind`, dig-only turns
-falsely settle as outside fetches and poison calibration history.
+Emission is gated default-off (`HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED`).
+Wave order cannot poison `fetches_outside` grades until that flag is flipped.
 
 ## Risks / concerns
 
+- Severity: medium
+- Concern: `outside_web_fetch.v1` not stamped on settled bets; Orion cannot
+  tell a rule change from miscalibration in the 37% lane
+- Mitigation: issue #4505 filed this round; emission stays off until prediction
+  deploys; no short-lived false grades while the flag is false
 - Severity: low
-- Concern: live dig fill not proven until post-deploy
-- Mitigation: next turn with `python -m orion.dig …` must show
-  `run_artifact->source_fetches` element with `kind="dig"` (Orion's check;
-  7d baseline: 46 digs / 0 kind)
+- Concern: live dig fill not proven until flag flipped post-deploy
+- Mitigation: next turn with `python -m orion.dig …` after
+  `HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=true` must show
+  `run_artifact->source_fetches` element with `kind="dig"` (7d baseline:
+  46 digs / 0 kind from the dig ledger — before side is that ledger, not
+  backfill; tool commands are not in historical run_artifact)
 - Severity: low
 - Concern: Epic 1 still blocked on Juniper go for Patch B + allowlist
-- Mitigation: observability only this PR
+- Mitigation: observability only this PR; Epic 1 acceptance wording in
+  cognition-walls spec now forbids reading self_model counts as “memory read”
 - Severity: low
-- Concern: introspect MCP may be rare on hub turns vs Bash dig
-- Mitigation: live fill focuses on dig Bash first
+- Concern: one Bash → one dig row understates multi-dig loops
+- Mitigation: documented as Epic 0b volume unit; per-invocation counting is issue #4506;
+  follow-up before Epic 1 claims volume
+- Severity: low
+- Concern: `url` keeps ≤500 chars of command/SQL forever in harness_turn_trace
+  (UI-readable); only literal `postgres(ql)://` scrubbed
+- Mitigation: accepted Epic 0b property; content_text never retained for
+  internal reads; further SQL-literal scrub is out of scope unless Juniper asks
 
 ## Acceptance sketch (Epic 0b)
 

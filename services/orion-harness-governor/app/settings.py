@@ -148,6 +148,13 @@ class HarnessGovernorSettings(BaseSettings):
     orion_promise_ledger_enabled: bool = Field(True, alias="ORION_PROMISE_LEDGER_ENABLED")
 
     harness_fcc_mcp_enabled: bool = Field(False, alias="HARNESS_FCC_MCP_ENABLED")
+    # Epic 0b (PR #4453): emit dig/self_model into source_fetches. Default off so a
+    # governor deploy before prediction's outside_web_fetch.v1 settle cannot poison
+    # fetches_outside grades. Read at tracker construct time from the environment
+    # (orion/harness/reading_receipts.py); mirrored here for operators.
+    harness_internal_source_fetches_enabled: bool = Field(
+        False, alias="HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
+    )
     harness_aitown_enabled: bool = Field(False, alias="HARNESS_AITOWN_ENABLED")
     # Semantic self-indexing MCPs — read at spawn time from the environment in
     # orion/harness/fcc_motor; mirrored here so operators see effective flags.

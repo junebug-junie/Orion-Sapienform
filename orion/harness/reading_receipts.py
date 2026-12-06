@@ -8,10 +8,11 @@ last gate before draft/final text leaves the harness.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shlex
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Optional
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -25,6 +26,15 @@ from orion.schemas.reading import (
     SourceFetchKind,
 )
 from orion.fcc.mcp_names import CONTEXT_MODE_PLUGIN, ORION_INTROSPECT, ORION_READING, mcp_tool
+from orion.introspect.brief import (
+    CURIOSITY,
+    DREAMS,
+    NODE_HISTORY,
+    ORION_DAY,
+    POWER_ATTRIBUTION,
+    QUEUE_CURIOSITY_FOCUS,
+    RECORD_CORRECTION,
+)
 from orion.world_pulse_read.fetch_provenance import fetch_http_error_status
 from orion.world_pulse_read.tools import deterministic_reading_request_id
 from orion.world_pulse_read.urls import normalize_reading_source
@@ -34,6 +44,24 @@ _CONTEXT_FETCH_TOOL = mcp_tool(CONTEXT_MODE_PLUGIN, "ctx_fetch_and_index")
 _INTROSPECT_TOOL_PREFIX = f"mcp__{ORION_INTROSPECT}__"
 # Patch A's self-model door: the harness brief names this env var for psql.
 _SELF_MODEL_PG_DSN_TOKEN = "ORION_CURIOSITY_PG_DSN"
+# Epic 0b emission gate (Orion r2 on PR #4453). Default off so governor cannot
+# emit dig/self_model rows before prediction's outside_web_fetch.v1 settle is
+# live. Flip on deliberately after prediction deploys (same wave is fine).
+INTERNAL_SOURCE_FETCHES_ENV = "HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED"
+# Introspect tools that count as self_model. reading_results is world-facing
+# (outside reading corpus) and must not inflate a self_model census.
+_SELF_MODEL_INTROSPECT_TOOLS = frozenset({
+    CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
+    RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS,
+})
+
+
+def internal_source_fetches_enabled(environ: Optional[dict] = None) -> bool:
+    """Whether dig/self_model rows are recorded into source_fetches."""
+    env = environ if environ is not None else os.environ
+    return str(env.get(INTERNAL_SOURCE_FETCHES_ENV, "false")).strip().lower() in (
+        "1", "true", "yes", "on",
+    )
 _FETCH_TOOLS = {
     "WebFetch",
     "mcp__firecrawl__scrape",
@@ -137,48 +165,58 @@ def _scrub_query_identity(raw: str) -> str:
     return _clip_query(_DSN_LITERAL_RE.sub("postgresql://***", raw))
 
 
-def _psql_in_command_position(command: str) -> bool:
-    """True when ``psql`` is a shell command word (not quoted prose / heredoc body)."""
+def _shell_tokens(command: str) -> list[str] | None:
     text = _HEREDOC_RE.sub("\n", command).replace("\n", "\n;")
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=";&|()<>")
         lex.whitespace_split = True
         lex.commenters = "#"
-        tokens = list(lex)
+        return list(lex)
     except ValueError:
-        return False
-    for i, tok in enumerate(tokens):
-        j = i - 1
-        while j >= 0:
-            prev = tokens[j]
-            if _ASSIGN_RE.fullmatch(prev) or prev in _SHELL_WRAPPERS:
-                j -= 1
-            elif _WRAPPER_ARG_RE.fullmatch(prev) and any(
-                t in _SHELL_WRAPPERS for t in tokens[max(0, j - 4) : j]
-            ):
-                j -= 1
-            else:
-                break
-        if not (j < 0 or tokens[j] in _SHELL_OPS or set(tokens[j]) <= set(";&|()")):
-            continue
-        if _PSQL_RE.fullmatch(tok):
-            return True
-    return False
+        return None
+
+
+def _command_position(tokens: list[str], i: int) -> bool:
+    j = i - 1
+    while j >= 0:
+        prev = tokens[j]
+        if _ASSIGN_RE.fullmatch(prev) or prev in _SHELL_WRAPPERS:
+            j -= 1
+        elif _WRAPPER_ARG_RE.fullmatch(prev) and any(
+            t in _SHELL_WRAPPERS for t in tokens[max(0, j - 4) : j]
+        ):
+            j -= 1
+        else:
+            break
+    return j < 0 or tokens[j] in _SHELL_OPS or set(tokens[j]) <= set(";&|()")
 
 
 def _self_model_bash_query(command: Any) -> str | None:
     """Bash that opens the Patch A self-model Postgres door (not dig).
 
-    Requires ``psql`` in command position (shlex, heredoc-stripped) and the
-    DSN env token so ``echo $ORION_CURIOSITY_PG_DSN`` and notes that only
-    *mention* the door do not mint a self_model receipt. Dig invocations that
-    also mention the DSN stay dig (dig_invocation wins upstream).
+    Requires a ``psql`` in command position whose *own argv* carries the
+    ``ORION_CURIOSITY_PG_DSN`` token (Orion r2): ``psql -c "SELECT 1"; echo
+    "$ORION_CURIOSITY_PG_DSN"`` must not mint a receipt. Dig invocations that
+    also mention the DSN stay dig (``dig_invocation`` wins upstream). One Bash
+    tool_use yields at most one self_model row (first matching psql).
     """
     if not isinstance(command, str) or _SELF_MODEL_PG_DSN_TOKEN not in command:
         return None
-    if not _psql_in_command_position(command):
+    tokens = _shell_tokens(command)
+    if tokens is None:
         return None
-    return _scrub_query_identity(command)
+    for i, tok in enumerate(tokens):
+        if not _command_position(tokens, i) or not _PSQL_RE.fullmatch(tok):
+            continue
+        end = i + 1
+        while end < len(tokens) and not set(tokens[end]) <= set(";&|()<>"):
+            end += 1
+        if end < len(tokens) and set(tokens[end]) & set("<>") and tokens[end - 1].isdigit() and end - 1 > i:
+            end -= 1
+        argv = tokens[i:end]
+        if any(_SELF_MODEL_PG_DSN_TOKEN in part for part in argv):
+            return _scrub_query_identity(shlex.join(argv))
+    return None
 
 
 def _introspect_query(name: str, arguments: Any) -> str:
@@ -191,6 +229,10 @@ def _introspect_query(name: str, arguments: Any) -> str:
         return _clip_query(f"{name} {payload}")
     return name
 
+
+def _is_self_model_introspect(name: str) -> bool:
+    """True for allowlisted self-facing introspect tools (not reading_results)."""
+    return name in _SELF_MODEL_INTROSPECT_TOOLS
 
 def _url_identity(raw: str) -> tuple[str, str, str, str] | None:
     try:
@@ -267,9 +309,21 @@ def _usable_fetch_result(tool_name: str, body: str) -> bool:
 class ReadingReceiptTracker:
     """Collect and aggregate recommendation attempts from raw FCC steps."""
 
-    def __init__(self, binding: ReadingToolBindingV1 | None, *, retain_text: bool = False) -> None:
+    def __init__(
+        self,
+        binding: ReadingToolBindingV1 | None,
+        *,
+        retain_text: bool = False,
+        record_internal_reads: bool | None = None,
+    ) -> None:
         self.binding = binding
         self.retain_text = retain_text
+        # None → env gate (default off). Tests pass True explicitly.
+        self.record_internal_reads = (
+            internal_source_fetches_enabled()
+            if record_internal_reads is None
+            else bool(record_internal_reads)
+        )
         self._pending: dict[str, _PendingCall] = {}
         self._recommendations: dict[str, _Recommendation] = {}
         self._successful_fetch_urls: list[str] = []
@@ -323,6 +377,13 @@ class ReadingReceiptTracker:
             )
             return
         # Epic 0b: dig / self-model reads share source_fetches with web fetches.
+        # Gated by HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED (default off) so a
+        # governor deploy before prediction cannot poison fetches_outside grades.
+        # One Bash tool_use → at most one internal row (dig wins over self_model;
+        # dig_invocation returns the first dig on the line). That is the Epic 0b
+        # volume definition: "Bash call containing ≥1 dig", not per-invocation.
+        if not self.record_internal_reads:
+            return
         if name == "Bash":
             args = arguments if isinstance(arguments, dict) else {}
             command = args.get("command")
@@ -346,7 +407,7 @@ class ReadingReceiptTracker:
                     fetch_kind="self_model",
                 )
                 return
-        if name.startswith(_INTROSPECT_TOOL_PREFIX):
+        if _is_self_model_introspect(name):
             self._pending[tool_use_id] = _PendingCall(
                 "internal_read",
                 tool_use_id,

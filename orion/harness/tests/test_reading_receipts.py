@@ -526,7 +526,7 @@ def test_source_fetches_records_dig_bash_with_named_query():
     """Cognition-walls Epic 0b: dig know appears in source_fetches (not step_count alone)."""
     from orion.schemas.reading import is_outside_source_fetch
 
-    tracker = ReadingReceiptTracker(None)
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
     cmd = "python -P -m orion.dig know arturo"
     tracker.observe(_bash_use("dig-1", cmd))
     tracker.observe(
@@ -547,7 +547,7 @@ def test_source_fetches_records_dig_bash_with_named_query():
 
 
 def test_source_fetches_ignores_quoted_dig_prose_in_bash():
-    tracker = ReadingReceiptTracker(None)
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
     tracker.observe(
         _bash_use("note-1", "printf '... python -P -m orion.dig help ...'")
     )
@@ -559,7 +559,7 @@ def test_source_fetches_records_self_model_psql_and_introspect():
     from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
     from orion.schemas.reading import is_outside_source_fetch
 
-    tracker = ReadingReceiptTracker(None)
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
     psql = (
         'psql "$ORION_CURIOSITY_PG_DSN" -c '
         '"SELECT concept_id FROM self_concept_history LIMIT 3"'
@@ -597,14 +597,14 @@ def test_source_fetches_records_self_model_psql_and_introspect():
 
 def test_source_fetches_ignores_echo_of_curiosity_dsn():
     """echo $ORION_CURIOSITY_PG_DSN is not a self-model read (review finding)."""
-    tracker = ReadingReceiptTracker(None)
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
     tracker.observe(_bash_use("echo-1", 'echo "$ORION_CURIOSITY_PG_DSN"'))
     tracker.observe(_tool_result("echo-1", "postgresql://orion_readonly@…/orion"))
     assert tracker.source_fetches() == []
 
 
 def test_source_fetches_ignores_heredoc_that_only_mentions_dsn():
-    tracker = ReadingReceiptTracker(None)
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
     cmd = (
         "cat <<'EOF'\n"
         'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"\n'
@@ -616,7 +616,7 @@ def test_source_fetches_ignores_heredoc_that_only_mentions_dsn():
 
 
 def test_internal_reads_never_retain_content_text_even_when_retain_flag_on():
-    tracker = ReadingReceiptTracker(None, retain_text=True)
+    tracker = ReadingReceiptTracker(None, retain_text=True, record_internal_reads=True)
     tracker.observe(_bash_use("d-1", "python -P -m orion.dig know arturo"))
     tracker.observe(_tool_result("d-1", "know: no matches for arturo\n"))
     (fetch,) = tracker.source_fetches()
@@ -626,7 +626,7 @@ def test_internal_reads_never_retain_content_text_even_when_retain_flag_on():
 
 
 def test_self_model_url_scrubs_literal_dsn():
-    tracker = ReadingReceiptTracker(None)
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
     cmd = (
         'psql "postgresql://orion_readonly:secret@db:5432/orion" -c '
         '"SELECT 1 FROM self_concept_history"'
@@ -643,15 +643,20 @@ def test_self_model_url_scrubs_literal_dsn():
     assert "secret" not in fetch.url
     assert "postgresql://***" in fetch.url or "ORION_CURIOSITY_PG_DSN" in fetch.url
     # Bare literal DSN without the env token is not Patch A self-model.
-    dead = ReadingReceiptTracker(None)
+    dead = ReadingReceiptTracker(None, record_internal_reads=True)
     dead.observe(_bash_use("sm-lit", cmd))
     dead.observe(_tool_result("sm-lit", "ok"))
     assert dead.source_fetches() == []
 
 
 @pytest.mark.asyncio
-async def test_harness_runner_reports_dig_in_source_fetches_on_motor_result():
+async def test_harness_runner_reports_dig_in_source_fetches_on_motor_result(
+    monkeypatch,
+):
     """Path proof: ReadingReceiptTracker → HarnessMotorResult.source_fetches."""
+    from orion.harness.reading_receipts import INTERNAL_SOURCE_FETCHES_ENV
+
+    monkeypatch.setenv(INTERNAL_SOURCE_FETCHES_ENV, "true")
 
     async def dig_turn(**_: Any) -> AsyncIterator[dict[str, Any]]:
         yield {
@@ -684,3 +689,63 @@ async def test_harness_runner_reports_dig_in_source_fetches_on_motor_result():
     # Do not treat grounding_status as dig proof (spec).
     assert result.grounding_status == "grounded"
     assert result.step_count >= 1
+
+
+def test_self_model_requires_dsn_token_on_same_psql_argv():
+    """Orion r2: token anywhere in the compound command is not enough."""
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    for i, cmd in enumerate((
+        'psql -c "SELECT 1" ; echo "$ORION_CURIOSITY_PG_DSN"',
+        "psql --version; grep -r ORION_CURIOSITY_PG_DSN .env",
+    )):
+        tracker.observe(_bash_use(f"fp-{i}", cmd))
+        tracker.observe(_tool_result(f"fp-{i}", "ok\n"))
+    assert tracker.source_fetches() == []
+
+
+def test_internal_reads_off_by_default_env_gate():
+    tracker = ReadingReceiptTracker(None)  # record_internal_reads=None → env default off
+    tracker.observe(_bash_use("d-1", "python -P -m orion.dig know arturo"))
+    tracker.observe(_tool_result("d-1", "know: arturo\n"))
+    assert tracker.source_fetches() == []
+
+
+def test_reading_results_introspect_is_not_self_model():
+    from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
+
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    name = mcp_tool(ORION_INTROSPECT, "reading_results")
+    tracker.observe(
+        {
+            "type": "assistant",
+            "raw": {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "rr-1",
+                            "name": name,
+                            "input": {"query": "cabinet"},
+                        }
+                    ]
+                },
+            },
+        }
+    )
+    tracker.observe(_tool_result("rr-1", '{"ok": true, "items": []}'))
+    assert tracker.source_fetches() == []
+
+
+def test_one_bash_with_dig_and_psql_yields_one_dig_row_only():
+    """Epic 0b volume = one Bash tool_use containing ≥1 dig, not per-invocation."""
+    tracker = ReadingReceiptTracker(None, record_internal_reads=True)
+    cmd = (
+        'python -P -m orion.dig look office; '
+        'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT 1"'
+    )
+    tracker.observe(_bash_use("mix-1", cmd))
+    tracker.observe(_tool_result("mix-1", "look: …\n ?column?\n"))
+    (fetch,) = tracker.source_fetches()
+    assert fetch.kind == "dig"
+    assert "orion.dig" in fetch.url

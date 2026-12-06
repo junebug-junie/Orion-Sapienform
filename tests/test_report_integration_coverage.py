@@ -58,24 +58,28 @@ def test_reads_split_closed_with_no_cite_from_never_closed():
 
 def test_code_written_seed_cites_get_their_own_line_never_the_cites_column():
     rep = rep_mod.build_report(kind_counts={"reading_turn": 2}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
-                               registry=load_organs(), missing_tables=[], via_seed={"reverie": (4, 3)})
+                               registry=load_organs(), missing_tables=[], via_seed={"reverie": (4, 3, 2)})
     text = rep_mod.render(rep)
-    assert "via seed (code-written, not in the rate or the cites column): reverie 4 cites in 3 runs" in text
-    assert rep["via_seed"] == {"reverie": [4, 3]}
+    assert ("via seed (code-written, not in the rate or the cites column): "
+            "reverie 4 cites of 2 experiences in 3 runs") in text
+    assert rep["via_seed"] == {"reverie": [4, 3, 2]}
 
 
 def test_via_arc_is_its_own_line_so_one_arc_cite_reads_as_one_decision():
-    """Integration patch 7d: chat's arc-expanded uses are counted as uses, decisions and arcs."""
+    """Integration patch 7d / #4242: chat's arc-expanded uses count uses, decisions, arcs, and experiences."""
     rep = rep_mod.build_report(kind_counts={"reading_turn": 2}, uses=[], cites_made={"chat": 12}, reads={},
-                               lo=LO, hi=HI, registry=load_organs(), missing_tables=[], via_arc={"chat": (12, 1, 2)},
+                               lo=LO, hi=HI, registry=load_organs(), missing_tables=[],
+                               via_arc={"chat": (12, 1, 2, 5)},
                                arc_reads={"chat": (40, 39, 1)}, stance=[("chat", False, True, 37), ("chat", True, True, 3), ("chat", False, False, 5)])
-    assert rep["via_arc"] == [{"organ": "chat", "uses": 12, "decisions": 1, "arcs": 2, "arc_reads": 40,
-                               "arc_reads_no_use": 39, "arc_reads_capped": 1}]
-    assert "via arc: chat 12 uses from 1 decisions citing 2 arcs" in rep_mod.render(rep)
-    assert "40 arc reads, 39 with no use, 1 reached the 12-use cap (not now reads)" in rep_mod.render(rep)
-    assert "not that the reply used each experience" in rep_mod.render(rep)
-    assert "stance: 45 decisions shown arcs (3 cited one); 40 arc reads stored" in rep_mod.render(rep)
-    assert "BROKEN" not in rep_mod.render(rep)
+    assert rep["via_arc"] == [{"organ": "chat", "uses": 12, "decisions": 1, "arcs": 2, "experiences": 5,
+                               "arc_reads": 40, "arc_reads_no_use": 39, "arc_reads_capped": 1}]
+    text = rep_mod.render(rep)
+    assert ("via arc (code-written, not in the rate or the cites column): "
+            "chat 12 uses of 5 experiences from 1 decisions citing 2 arcs") in text
+    assert "40 arc reads, 39 with no use, 1 reached the 12-use cap (not now reads)" in text
+    assert "not that the reply used each experience" in text
+    assert "stance: 45 decisions shown arcs (3 cited one); 40 arc reads stored" in text
+    assert "BROKEN" not in text
     by = {o["organ"]: o for o in rep["organs"]}
     assert by["chat"]["now_reads"] == 0  # chat does not read the now
     plain = rep_mod.build_report(kind_counts={}, uses=[], cites_made={}, reads={}, lo=LO, hi=HI,
@@ -84,9 +88,11 @@ def test_via_arc_is_its_own_line_so_one_arc_cite_reads_as_one_decision():
 
 
 def test_via_arc_sql_counts_only_arc_cites():
-    from orion.integration.coverage import ARC_READS_SQL, NOW_READS_SQL, VIA_ARC_SQL
+    from orion.integration.coverage import ARC_READS_SQL, NOW_READS_SQL, VIA_ARC_SQL, VIA_SEED_SQL
 
     assert "position('|arc:' IN citing_ref) > 0" in VIA_ARC_SQL
+    assert "count(DISTINCT event_id) AS experiences" in VIA_ARC_SQL
+    assert "count(DISTINCT u.event_id) AS experiences" in VIA_SEED_SQL
     # the chat stance's arc reads are not now reads (they run against real Postgres in
     # services/orion-durable-runs/tests/test_arc_use_postgres.py)
     assert "COALESCE(s.reader_run_ref, '') NOT LIKE 'thought_decision:%%'" in NOW_READS_SQL

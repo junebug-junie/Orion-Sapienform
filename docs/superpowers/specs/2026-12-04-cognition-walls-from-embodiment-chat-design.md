@@ -273,11 +273,21 @@ live fill-rate; raw vs effective (or mutation flag); Postgres round-trip.
 
 **Epic 0b.** Dig / self-model tool use queryable via extended
 `source_fetches` / `reading_receipts` (or named sibling). Baseline today:
-0 dig receipts in those keys (WebFetch/firecrawl only).
+0 dig receipts in those keys (WebFetch/firecrawl only). Emission gated by
+`HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED` (default off) until prediction’s
+`outside_web_fetch.v1` settle is live. Volume unit: **one Bash tool_use
+containing ≥1 dig** → one `kind=dig` row (not per-invocation). `kind=self_model`
+means the Patch A door (`psql` argv carrying `$ORION_CURIOSITY_PG_DSN`) or an
+allowlisted self-facing introspect tool — **not** “Orion read his memory” and
+**not** world-facing `reading_results`. Command text in `url` (≤500 chars,
+literal DSNs scrubbed) is durable in `harness_turn_trace`; before/after Epic 1
+uses the separate dig ledger for the before side (no backfill of tool commands).
 
 **Epic 1.** Replay “what can’t you do right now” (and one embodiment
 self-claim): **named tool/query** visible in an extended harness artifact
 (not step_count alone). Control: pure “how are you” still does not repo-dig.
+Acceptance wording must treat a rising `self_model` count as “Patch A door /
+allowlisted introspect fired,” never as “memory was read more.”
 
 **Epic 1b.** Replay a turn that names the dog without Juniper correcting:
 reply uses **el Coco** as current name; harness or PCR shows a lived-fact

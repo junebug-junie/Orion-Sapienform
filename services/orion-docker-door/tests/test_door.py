@@ -139,6 +139,9 @@ def test_host_reach_refuses(inspect: dict, reason: str) -> None:
     {"Mounts": [{"Source": "/mnt/scripts/Orion-Sapienform", "Destination": "/app", "RW": False}]},
     {"Mounts": [{"Source": "/mnt/postgres/postgres_data", "Destination": "/var/lib/postgresql/data", "RW": True}]},
     {"Mounts": [{"Source": "/mnt/storage-lukewarm/orion", "Destination": "/data", "RW": True}]},
+    # /mnt/orion-fcc not in HOST_WRITE_PREFIXES yet (issue #4441 waits on issue #4440).
+    {"Mounts": [{"Source": "/mnt/orion-fcc", "Destination": "/mnt/orion-fcc", "RW": True}]},
+    {"Mounts": [{"Source": "/mnt/orion-fcc", "Destination": "/mnt/orion-fcc", "RW": False}]},
     {"HostConfig": {"SecurityOpt": ["no-new-privileges:true", "label=disable"]}},
     {"HostConfig": {"NetworkMode": "container:abc"}},  # checked by target_reach, not here
 ])

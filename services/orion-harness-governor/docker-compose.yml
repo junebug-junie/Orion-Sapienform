@@ -98,6 +98,8 @@ services:
       # The only Docker endpoint this container has: Orion's Docker door (services/orion-docker-door).
       # Looks and exec into organs pass; changing containers and exec into sql-db are refused and recorded.
       - DOCKER_HOST=tcp://orion-athena-docker-door:2375
+      # Swing B slice 1: `dig project` (orion/dig/project.py). false = open/close refuse.
+      - ORION_DIG_PROJECT_ENABLED=${ORION_DIG_PROJECT_ENABLED:-true}
       # Sandbox git sync now runs here (app/sandbox_sync_loop.py). 0 = off.
       - HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC=${HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC:-1800}
       # Orion's own GitHub identity (sandbox push auth reads it from env;
@@ -110,6 +112,9 @@ services:
       # lives only in the local .env, so an unset key cannot authenticate and fails closed
       # (pg_hba trusts only localhost; never add trust for the Docker network to "fix" this).
       - ORION_MESH_EDGE_PG_DSN=${ORION_MESH_EDGE_PG_DSN:-postgresql://orion_readonly@orion-athena-sql-db:5432/conjourney}
+      # Swing B dig project (safe-sandbox). Kill switch + projects root; both also in .env_example.
+      - ORION_DIG_PROJECT_ENABLED=${ORION_DIG_PROJECT_ENABLED:-true}
+      - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       - SERVICE_VERSION=${SERVICE_VERSION:-0.1.0}
       - NODE_NAME=${NODE_NAME}
       - HARNESS_GOVERNOR_PORT=${HARNESS_GOVERNOR_PORT:-7156}
@@ -147,6 +152,7 @@ services:
       - HARNESS_FCC_WORKSPACE=${HARNESS_FCC_WORKSPACE:-/mnt/orion-fcc/repo}
       - HARNESS_FCC_CLAUDE_BIN=${HARNESS_FCC_CLAUDE_BIN:-claude}
       - HARNESS_FCC_MCP_ENABLED=${HARNESS_FCC_MCP_ENABLED:-false}
+      - HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED=${HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED:-false}
       - HARNESS_FCC_SKIP_PERMISSIONS=${HARNESS_FCC_SKIP_PERMISSIONS:-true}
       - HARNESS_FCC_MAX_CONTEXT_TOKENS=${HARNESS_FCC_MAX_CONTEXT_TOKENS:-65536}
       - HARNESS_FCC_FILE_READ_MAX_TOKENS=${HARNESS_FCC_FILE_READ_MAX_TOKENS:-8192}

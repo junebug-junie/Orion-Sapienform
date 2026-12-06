@@ -581,6 +581,11 @@ NOW_MAX_HELD_REFS = 12  # refs a reader may pass as held= (Prime: 3 slots x even
 # (services/orion-thought/app/reverie.py) and every reader (output_used, Prime hunger, coverage, dig organs, the
 # sky trail, Inner Sky) use these, never the literal.
 SEED_CITE_MARK = "|seed:"
+# Stance arc-spread cites (integration patch 7d / PR #4097). Kept next to SEED so every reader shares one mark list.
+ARC_CITE_MARK = "|arc:"
+# Every mark of a code-expanded cite (one a reader's model did not name one by one). A new kind adds its mark HERE.
+# Per-consumer refuse sets (#4120): headline rate + Prime hunger refuse all; output_used refuses seed only (arc counts).
+CODE_CITE_MARKS: tuple[str, ...] = (SEED_CITE_MARK, ARC_CITE_MARK)
 
 
 def seed_citing_ref(run_ref: str, seed_ref: str) -> str:
@@ -588,21 +593,36 @@ def seed_citing_ref(run_ref: str, seed_ref: str) -> str:
     return f"{run_ref}{SEED_CITE_MARK}{seed_ref}"
 
 
-def split_citing_ref(citing_ref: str) -> tuple[str, str | None]:
-    """(the run ref, the seed ref when code wrote this cite via seed, else None)."""
-    run_ref, sep, seed = str(citing_ref or "").partition(SEED_CITE_MARK)
-    return (run_ref, seed or None) if sep else (run_ref, None)
+_CODE_CITE_KIND: dict[str, str] = {SEED_CITE_MARK: "seed", ARC_CITE_MARK: "arc"}
+
+
+def split_citing_ref(citing_ref: str) -> tuple[str, str | None, str | None]:
+    """(run_ref, mark_kind, via_ref). mark_kind is ``\"seed\"``, ``\"arc\"``, or None when the model named the cite.
+
+    Walks ``CODE_CITE_MARKS`` in order so a new mark added there is labeled as code-written too."""
+    raw = str(citing_ref or "")
+    for mark in CODE_CITE_MARKS:
+        run_ref, sep, via = raw.partition(mark)
+        if sep:
+            return run_ref, _CODE_CITE_KIND.get(mark, mark.strip("|").rstrip(":") or "code"), (via or None)
+    return raw, None, None
+
+
+def sql_refuse_code_marks(column: str, marks: tuple[str, ...] | list[str]) -> str:
+    """SQL condition: ``column`` (a citing_ref) carries none of the given code-expanded marks."""
+    if not marks:
+        raise ValueError("sql_refuse_code_marks needs at least one mark")
+    return " AND ".join(f"position('{m}' IN {column}) = 0" for m in marks)
 
 
 def sql_not_seed_cite(column: str) -> str:
     """SQL condition: the experience_use row in ``column`` (its citing_ref) is not a code-written seed cite."""
-    return f"position('{SEED_CITE_MARK}' IN {column}) = 0"
+    return sql_refuse_code_marks(column, (SEED_CITE_MARK,))
 
 
 def sql_model_cite(column: str) -> str:
-    """SQL condition: the citing_ref in ``column`` carries none of CODE_CITE_MARKS (no code-expanded cite: neither a
-    reverie seed cite nor a stance arc cite). CODE_CITE_MARKS is defined after ARC_CITE_MARK, below."""
-    return " AND ".join(f"position('{m}' IN {column}) = 0" for m in CODE_CITE_MARKS)
+    """SQL condition: the citing_ref in ``column`` carries none of CODE_CITE_MARKS (no code-expanded cite)."""
+    return sql_refuse_code_marks(column, CODE_CITE_MARKS)
 
 
 class TemporalNowItemV1(_Forbid):
@@ -696,13 +716,9 @@ class ExperienceUseResultV1(_Forbid):
 ARC_USE_MAX_EVENTS = 12  # expansion cap per decision: lost nothing on the 2026-11-16 replay week (6 lost 6 acts)
 ARC_USE_MAX_ARCS = 16  # the cue shows at most 7 arcs (60-day max); 16 is a safety bound, not a cap that bites
 # The two markers readers branch on (pinned by orion/temporal_self/tests/test_arc_use.py against every SQL that uses
-# them): an arc read's run ref starts with ARC_RUN_REF_PREFIX, and an arc use's citing_ref holds ARC_CITE_MARK.
+# them): an arc read's run ref starts with ARC_RUN_REF_PREFIX, and an arc use's citing_ref holds ARC_CITE_MARK
+# (defined with SEED_CITE_MARK / CODE_CITE_MARKS above).
 ARC_RUN_REF_PREFIX = "thought_decision:"
-ARC_CITE_MARK = "|arc:"
-# Every mark of a code-expanded cite (one a reader's model did not name one by one): reverie's seed cites (#4090) and the
-# chat stance's arc-spread cites (#4097). A new kind adds its mark HERE; sql_model_cite (Prime hunger, output_used)
-# then excludes it too. The coverage rate keeps arc cites (#4097) and leaves out seed cites; one rule for both is #4186.
-CODE_CITE_MARKS: tuple[str, ...] = (SEED_CITE_MARK, ARC_CITE_MARK)
 
 
 def _bare_arc_id(value: Any) -> str:
@@ -753,7 +769,8 @@ class ArcUseResultV1(_Forbid):
     What an arc use means, and what it does not: the stance named an arc it was shown (the citation gate checked the
     id), and the experiences behind that arc are credited. It is NOT evidence that the reply depended on each of
     those (up to 12) experiences. A reader that says "Orion used X" from an arc use overstates it: say "cited the
-    arc X sits in". Readers that need attention to one experience ignore arc uses (Prime hunger, output_used; #4120)."""
+    arc X sits in". Per-consumer refuse sets (#4120): headline rate and Prime hunger ignore arc uses; output_used
+    path (a) accepts arc and refuses seed only (live join still needs experience correlation_id; issue #4317)."""
 
     schema_version: Literal["temporal_self.arc_use.v1"] = "temporal_self.arc_use.v1"
     shown_id: str

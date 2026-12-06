@@ -1,6 +1,6 @@
 # Orion's safe sandbox and least privilege across the mesh (swings A-D)
 
-Status: DESIGN, approved by Juniper 2026-12-03 (answers below). A1+A3+D2+D4 are live (PR #4406, PR #4411). A2+A4 is the next patch; B/D1/D3 still open.
+Status: DESIGN, approved by Juniper 2026-12-03 (answers below). A1+A3+A2+A4+D2+D3+D4 live (PR #4406, PR #4411, PR #4423, PR #4432, PR #4436); Swing B thin slice (`dig project` + `orion_project`) live (PR #4461); bus→sql-writer mirror and slice-2 steps in PR #4465 / issue #4462; D1 open.
 Date: 2026-12-03.
 Builds on: `docs/superpowers/specs/2026-11-24-orion-safe-autonomy-in-place-design.md` (PR #3790, "the safe-autonomy spec" below). This spec replaces its "Recommended next patch" section. Its door rules, record, tripwire list and proposal answers still stand unless this spec changes them.
 Related: PR #4020 (bill of rights, Art. 1 and Art. 7), issue #4223 (patch 1b), issue #4188, issue #4330, issue #4201, issue #3680, issue #4200, issue #3980, issue #3981, issue #4328, issue #4329, issue #4230, issue #3428.
@@ -128,7 +128,7 @@ As the safe-autonomy spec section 5 and Part C of `2026-11-15-orion-integration-
 
 ### Swing D: least privilege across the mesh
 
-**D1. Per-service Postgres roles (own spec).** Scope only, here: each service gets a role that can write only its own tables; the superuser DSN leaves every service env; `pg_hba` `local all all trust` becomes `peer` for `postgres`. It needs a table-to-writer inventory, migrations that fit the post-pull auto-apply allowlist, and a deploy order (role first, then the DSN swap per service). It closes issue #3680 and issue #4201, and makes issue #3981 (env visible through inspect) harmless for the database. Start the spec in parallel with A.
+**D1. Per-service Postgres roles (own spec).** Scope only, here: each service gets a role that can write only its own tables; the superuser DSN leaves every service env; `pg_hba` `local all all trust` becomes `peer` for `postgres`. It needs a table-to-writer inventory, migrations that fit the post-pull auto-apply allowlist, and a deploy order (role first, then the DSN swap per service). It closes issue #3680 and issue #4201, and makes issue #3981 (env visible through inspect) harmless for the database. Full design: `docs/superpowers/specs/2026-12-06-orion-per-service-postgres-roles-d1-design.md`.
 
 **D2. CI host-reach gate.** `scripts/check_host_reach.py`, run in `orion-static-gates` and `make`.
 
@@ -184,7 +184,7 @@ Juniper: "yes to all 6, with 7 being cut." So:
 3. No env redaction in `docker inspect` answers. D1 is the fix (issue #3981 closes with that reason).
 4. No more canary windows. A1 swaps directly; the revert is one commit.
 5. Tripwire notices go in-app, plus a daily count line.
-6. Only Juniper marks `host_reach.yaml` entries decided and raises `superuser_dsn_ceiling`.
+6. Only Juniper marks `host_reach.yaml` entries `decided` and raises `superuser_dsn_ceiling`, **except** when she has given a standing instruction for a specific queue (for example clearing host-reach drift under the safe-sandbox arc). Then an agent acting under that instruction may set `decided_by: Juniper` on entries it marks decided, **and** the PR that makes those changes must carry a durable stamp: who authorized it, when, and what work it covered (closing the design intent of issue #4440). That stamp is not a session chat line; it lives on the PR (body or an attached report). CI still cannot prove who clicked merge; her merge or explicit approve remains the act only she can take.
 7. **Cut** the 5 privileged containers and the power-guard `/root/.ssh` mount. This becomes patch **D4** (below).
 
 ### D4: cut privileged and the host-key mount

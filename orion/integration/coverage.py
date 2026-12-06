@@ -8,13 +8,26 @@ Spec: docs/superpowers/specs/2026-11-15-orion-integration-and-a-life-design.md, 
 
 from __future__ import annotations
 
-from orion.schemas.temporal_self import SEED_CITE_MARK, sql_not_seed_cite
+from datetime import date
 
-# A seed cite code wrote (citing_ref "...|seed:<ref>", reverie #4090) is not a reader's use: the metric, the
-# cites-made count and the reads split leave it out and show it on its own line (VIA_SEED_SQL). Arc cites
-# (#4097, "|arc:") stay IN the rate, as #4097 decided; whether both code-expanded kinds should follow one rule is
-# #4186. (Prime hunger and output_used exclude both: orion/schemas/temporal_self.py sql_model_cite.)
-_MODEL_CITE = sql_not_seed_cite("u.citing_ref")
+from orion.schemas.temporal_self import ARC_CITE_MARK, SEED_CITE_MARK, sql_model_cite
+
+# Headline integration rate excludes code-expanded |arc:| cites (issue #4186, PR #4456). Days before this use the
+# old headline (arc counted in the rate); dig/report footnote this from the roundup day forward.
+INTEGRATION_HEADLINE_MODEL_ONLY_SINCE = date(2026, 12, 7)
+
+
+def integration_rate_footnote(*, as_of: date) -> str | None:
+    """One-line reminder when ``as_of`` is on or after the definition change (None when still the old headline)."""
+    if as_of < INTEGRATION_HEADLINE_MODEL_ONLY_SINCE:
+        return None
+    return (f"headline rate is model-named cites only since {INTEGRATION_HEADLINE_MODEL_ONLY_SINCE} (PR #4456); "
+            "via-arc / via-seed lines carry code-expanded cites")
+
+# Code-expanded cites (seed #4090, arc #4097) are not a reader's model-named use (#4186): the metric, the
+# cites-made count and the reads split leave them out and show them on their own via lines. Prime hunger uses
+# the same helper (sql_model_cite). output_used refuses seed only and accepts arc (#4120).
+_MODEL_CITE = sql_model_cite("u.citing_ref")
 
 # Experiences recorded in the window (by when they happened), per source kind.
 RATE_KINDS_SQL = """
@@ -35,21 +48,24 @@ SELECT u.citing_organ, count(*) AS n FROM experience_use u
 WHERE u.cited_at >= %(lo)s AND u.cited_at < %(hi)s AND {_MODEL_CITE} GROUP BY u.citing_organ
 """
 # Cites code wrote via a seed ref (reverie, #4090), per citing organ: shown beside the metric, never in it.
+# ``experiences`` = distinct event_ids (#4242): one experience cited twice is uses=2, experiences=1.
 VIA_SEED_SQL = f"""
 SELECT u.citing_organ, count(*) AS uses,
-  count(DISTINCT split_part(u.citing_ref, '{SEED_CITE_MARK}', 1)) AS runs
+  count(DISTINCT split_part(u.citing_ref, '{SEED_CITE_MARK}', 1)) AS runs,
+  count(DISTINCT u.event_id) AS experiences
 FROM experience_use u
 WHERE u.cited_at >= %(lo)s AND u.cited_at < %(hi)s AND position('{SEED_CITE_MARK}' IN u.citing_ref) > 0
 GROUP BY u.citing_organ
 """
 # Integration patch 7d: uses that came through an arc cite (the stance of any turn, POST /temporal-self/arcs/use; citing_ref
 # "<decision ref>|arc:<id>"). Shown as its own line so one arc cite reads as one decision, not up to 12 uses.
-VIA_ARC_SQL = """
+VIA_ARC_SQL = f"""
 SELECT citing_organ, count(*) AS uses,
-  count(DISTINCT split_part(citing_ref, '|arc:', 1)) AS decisions,
-  count(DISTINCT split_part(citing_ref, '|arc:', 2)) AS arcs
+  count(DISTINCT split_part(citing_ref, '{ARC_CITE_MARK}', 1)) AS decisions,
+  count(DISTINCT split_part(citing_ref, '{ARC_CITE_MARK}', 2)) AS arcs,
+  count(DISTINCT event_id) AS experiences
 FROM experience_use
-WHERE cited_at >= %(lo)s AND cited_at < %(hi)s AND position('|arc:' IN citing_ref) > 0
+WHERE cited_at >= %(lo)s AND cited_at < %(hi)s AND position('{ARC_CITE_MARK}' IN citing_ref) > 0
 GROUP BY citing_organ
 """
 # Stance arc reads (integration patch 7d): one closed shown row per stance decision whose shown arcs held an
@@ -93,7 +109,7 @@ GROUP BY 1, 2, 3
 # (deployed 2026-11-24) read as not closed, so the first day's reports overstate that column.
 # A read that showed nothing (zero items) has nothing to cite: it is neither "cited nothing" nor "never closed", and
 # counts only as reads_empty (#4191: dream.carry leaves an empty read open on purpose, the day dream closes its own).
-# A read whose only uses are code-written seed cites (#4090) counts as "cited nothing": its reader's model cited none.
+# A read whose only uses are code-expanded cites (#4090 seed / #4097 arc) counts as "cited nothing": its model cited none.
 NOW_READS_SQL = f"""
 SELECT s.reader_organ, count(*) AS reads,
   count(*) FILTER (WHERE s.closed_at IS NOT NULL AND COALESCE(cardinality(s.event_ids), 0) > 0

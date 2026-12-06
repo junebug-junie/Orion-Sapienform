@@ -27,8 +27,8 @@ def _view_select() -> str:
 def test_view_is_narrow_and_strips_uncited_examples():
     select = _view_select()
     assert "uncited_examples" in select  # subtracted in the CASE
-    assert "day_citations - 'uncited_examples'" in select.replace(" ", "") or \
-        "day_citations - 'uncited_examples'" in select
+    assert "day_citations - 'uncited_examples'" in select
+    assert "jsonb_typeof" in select  # scalars must not break the view (Orion r1 Q10)
     for banned in ("imperative", "tone", "disposition", "self_prediction", "stance_harness_slice",
                    "model_id", "producer", "llm_profile", "session_id", "event_id"):
         assert banned not in select, banned

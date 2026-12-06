@@ -91,6 +91,12 @@ def test_observable_unused_with_no_juniper_chat_in_window_is_void():
         juniper_chat_in_window=True,
     )
     assert used_path is not None and used_path.note == UNUSED_NOTE and not is_void_note(used_path.note)
+    # Probe unread (None): keep the old unused close — empty fixtures must not void.
+    unread = output_used_grade(
+        _ev(observable=True), horizon_at=H, now=H + timedelta(seconds=GRACE), grace_sec=GRACE,
+        juniper_chat_in_window=None,
+    )
+    assert unread is not None and unread.note == UNUSED_NOTE
 
 
 def test_unobservable_at_horizon_is_void_and_never_graded():

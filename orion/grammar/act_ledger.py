@@ -1170,30 +1170,42 @@ def _one_close(conn: Any, commit: Any, event: GrammarEventV1 | None, act: ActV1,
 
 # issue #4295: did Juniper start a chat turn in (opened_at, horizon_at]? Ingress hop clock, not
 # chat_history_log.created_at (that row lands after the reply). False → quiet void instead of unused.
+# Returns (in_window, ever_had_ingress). ever_had_ingress=False → treat as unread (empty catalog /
+# test fixture), never void-by-accident. Bound casts stay timestamptz; resolver sessions use UTC
+# (sql-writer). Probe runs in a SAVEPOINT via _isolated so a missing table cannot abort the close.
 _JUNIPER_CHAT_IN_WINDOW_SQL = text(
     f"""
-    SELECT EXISTS (
-      SELECT 1 FROM cockpit_turn_sighting
-       WHERE {JUNIPER_INGRESS_PREDICATE}
-         AND ts > CAST(:opened AS timestamptz)
-         AND ts <= CAST(:horizon AS timestamptz)
-    )
+    SELECT
+      EXISTS (
+        SELECT 1 FROM cockpit_turn_sighting
+         WHERE {JUNIPER_INGRESS_PREDICATE}
+           AND ts > CAST(:opened AS timestamptz)
+           AND ts <= CAST(:horizon AS timestamptz)
+      ) AS in_window,
+      EXISTS (
+        SELECT 1 FROM cockpit_turn_sighting
+         WHERE {JUNIPER_INGRESS_PREDICATE}
+      ) AS ever_had
     """
 )
 
 
-def _juniper_chat_in_window(conn: Any, *, opened_at: datetime | None, horizon_at: datetime) -> bool | None:
-    """True/False when the ingress table answers; None on missing table / error (leave unused path)."""
+def _juniper_chat_in_window(conn: Any, *, opened_at: datetime | None, horizon_at: datetime,
+                            act_id: str) -> bool | None:
+    """True/False when the ingress table has history; None when unread / empty / error (keep unused)."""
     if opened_at is None:
         return None
-    try:
-        return bool(conn.execute(
+
+    def _probe() -> bool | None:
+        row = conn.execute(
             _JUNIPER_CHAT_IN_WINDOW_SQL,
             {"opened": _aware(opened_at), "horizon": _aware(horizon_at)},
-        ).scalar())
-    except Exception:  # noqa: BLE001 -- table missing in unit fixtures; do not void by accident
-        logger.debug("output_used_chat_window_unread", exc_info=True)
-        return None
+        ).mappings().first()
+        if row is None or not row["ever_had"]:
+            return None
+        return bool(row["in_window"])
+
+    return _isolated(conn, "chat_window", act_id, _probe, log_prefix="output_used")
 
 
 def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -> dict[str, int]:
@@ -1236,7 +1248,8 @@ def _resolve_output_used(conn: Any, *, now: datetime, limit: int, commit: Any) -
         # Only probe chat when a quiet void could change the close (observable + no use yet).
         chat_in = None
         if evidence.first_use_at is None and evidence.observable:
-            chat_in = _juniper_chat_in_window(conn, opened_at=opened, horizon_at=due)
+            chat_in = _juniper_chat_in_window(conn, opened_at=opened, horizon_at=due,
+                                              act_id=str(row["act_id"]))
         outcome = output_used_grade(evidence, horizon_at=due, now=now, grace_sec=EXPIRY_GRACE_SEC,
                                     juniper_chat_in_window=chat_in)
         if outcome is None:

@@ -37,7 +37,9 @@ SELECT id,
        created_at,
        CASE
          WHEN day_citations IS NULL THEN NULL
-         ELSE day_citations - 'uncited_examples'
+         -- jsonb - key raises on scalars; live rows are objects (DayCitationCheckV1) or NULL.
+         WHEN jsonb_typeof(day_citations) = 'object' THEN day_citations - 'uncited_examples'
+         ELSE NULL
        END AS day_citations
   FROM public.thought_decision;
 

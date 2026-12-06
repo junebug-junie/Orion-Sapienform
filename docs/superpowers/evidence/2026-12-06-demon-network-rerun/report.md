@@ -64,23 +64,44 @@ Log-loss bits/row summed over 5 organs (lower better). Uniform guess ≈ 7.93 bi
 
 vs Nov 25 preview: network then *lost* to linear at every lag on 39 h of data.
 
-### Per-organ bits at each k (network vs linear)
+### Per-organ bits (all lags)
 
-Same fit as the replay (585 origins, lags 1/3/6/12). The +0.395 bits/row at k=1 is **not**
-a uniform win: almost all of it is **bus**. Biometrics and cortex-exec lose slightly to linear
-at k=1. Low raw `count_cv` on biometrics (0.037–0.047) does not collapse the 3-level residual
-bins (held-out level hist ≈ balanced; modal share ~0.45).
+Backed by `results.json` → `per_organ_bits` (also `per_organ_bits.json`). Same fit as the
+skill section (**585** origins, lags 1/3/6/12). Values are mean −log2 p(observed level) per
+organ; positive `net−lin` means the network beats linear on that organ.
 
-| organ | k=1 net | k=1 lin | k=1 net−lin bits | count_cv |
-|---|---|---|---|---|
-| hub | 1.548 | 1.561 | +0.013 | 1.003 |
-| biometrics | 1.390 | 1.383 | **−0.008** | 0.047 |
-| cortex-exec | 1.458 | 1.399 | **−0.060** | 1.227 |
-| bus | 1.480 | 1.907 | **+0.427** | 0.206 |
-| harness-governor | 1.442 | 1.464 | +0.022 | 1.132 |
+The +0.395 bits/row at k=1 is **not** a uniform win: almost all of it is **bus**. Biometrics
+and cortex-exec lose slightly to linear at k=1. Low raw `count_cv` on biometrics (~0.05) does
+not collapse the 3-level residual bins (k=1 biometrics `p_mode`=0.446).
+
+| organ | k=1 net−lin | k=3 | k=6 | k=12 | count_cv |
+|---|---|---|---|---|---|
+| hub | +0.013 | +0.045 | +0.017 | **−0.032** | 1.003 |
+| biometrics | **−0.008** | +0.015 | **−0.021** | **−0.025** | 0.047 |
+| cortex-exec | **−0.060** | **−0.013** | +0.004 | **−0.017** | 1.227 |
+| bus | **+0.427** | **+0.443** | **+0.458** | **+0.443** | 0.206 |
+| harness-governor | +0.022 | +0.038 | −0.003 | +0.005 | 1.132 |
 
 At k=12 the network is within +0.011 bits of persistence overall; bus still carries a large
-linear miss (+0.44), while hub/biometrics/cortex lose to linear.
+linear miss (+0.443), while hub/biometrics/cortex lose to linear (see `per_organ_bits.by_k["12"]`).
+
+## Tangling (entanglement vs mutual information)
+
+Spec acceptance asks for entanglement against MI per contiguous cut of each trained chain.
+Numbers live in `results.json` → `tangling` (not omitted from the artifact — only from the
+first report draft). Summary:
+
+| k | bond_dim | mean ent (bits) | mean MI (bits) | mean gap | weakest MI cut |
+|---|---|---|---|---|---|
+| 1 | 8 | 0.822 | 0.389 | 0.433 | hub:now (MI 0.215) |
+| 3 | 4 | 0.866 | 0.417 | 0.450 | harness-governor:now (0.236) |
+| 6 | 4 | 0.833 | 0.406 | 0.427 | harness-governor:now (0.213) |
+| 12 | 2 | 0.381 | 0.205 | 0.176 | harness-governor:now (0.097) |
+
+Entanglement stays above classical MI at every cut (gap > 0). Bond dimension falls with lag
+(D=8→2), and both ent and MI shrink at k=12 — consistent with the skill half-life dying by
+60 min. This is **not** a MIP/Φ pass; it is the chain’s internal cut census the spec asked to
+record.
 
 ## Lattice / MIP (train 895, test 436, n_null=20)
 

@@ -1,0 +1,358 @@
+{
+  "note": "Held-out per-organ log-loss bits; same fit as skill section (origins match scored_rows).",
+  "origins": 585,
+  "lags": [
+    1,
+    3,
+    6,
+    12
+  ],
+  "organs": [
+    "hub",
+    "biometrics",
+    "cortex-exec",
+    "bus",
+    "harness-governor"
+  ],
+  "count_cv": {
+    "hub": 1.004,
+    "biometrics": 0.047,
+    "cortex-exec": 1.234,
+    "bus": 0.205,
+    "harness-governor": 1.128
+  },
+  "by_k": {
+    "1": {
+      "network_sum": 7.3179,
+      "linear_sum": 7.7131,
+      "persistence_sum": 7.465,
+      "network_vs_linear_bits": 0.3953,
+      "organs": [
+        {
+          "organ": "hub",
+          "network": 1.5476,
+          "linear": 1.5606,
+          "persistence": 1.5409,
+          "clock": 1.5849,
+          "network_vs_linear_bits": 0.0131,
+          "network_vs_persistence_bits": -0.0067,
+          "p_mode": 0.337,
+          "level_hist": [
+            197,
+            192,
+            196
+          ]
+        },
+        {
+          "organ": "biometrics",
+          "network": 1.3901,
+          "linear": 1.3825,
+          "persistence": 1.4601,
+          "clock": 1.5848,
+          "network_vs_linear_bits": -0.0076,
+          "network_vs_persistence_bits": 0.0701,
+          "p_mode": 0.446,
+          "level_hist": [
+            159,
+            165,
+            261
+          ]
+        },
+        {
+          "organ": "cortex-exec",
+          "network": 1.4582,
+          "linear": 1.3986,
+          "persistence": 1.4379,
+          "clock": 1.5859,
+          "network_vs_linear_bits": -0.0595,
+          "network_vs_persistence_bits": -0.0202,
+          "p_mode": 0.414,
+          "level_hist": [
+            123,
+            242,
+            220
+          ]
+        },
+        {
+          "organ": "bus",
+          "network": 1.48,
+          "linear": 1.9072,
+          "persistence": 1.5225,
+          "clock": 1.5851,
+          "network_vs_linear_bits": 0.4272,
+          "network_vs_persistence_bits": 0.0424,
+          "p_mode": 0.378,
+          "level_hist": [
+            144,
+            221,
+            220
+          ]
+        },
+        {
+          "organ": "harness-governor",
+          "network": 1.442,
+          "linear": 1.4643,
+          "persistence": 1.5036,
+          "clock": 1.5852,
+          "network_vs_linear_bits": 0.0222,
+          "network_vs_persistence_bits": 0.0616,
+          "p_mode": 0.39,
+          "level_hist": [
+            146,
+            211,
+            228
+          ]
+        }
+      ]
+    },
+    "3": {
+      "network_sum": 7.3093,
+      "linear_sum": 7.8379,
+      "persistence_sum": 7.5454,
+      "network_vs_linear_bits": 0.5285,
+      "organs": [
+        {
+          "organ": "hub",
+          "network": 1.502,
+          "linear": 1.5472,
+          "persistence": 1.5173,
+          "clock": 1.585,
+          "network_vs_linear_bits": 0.0453,
+          "network_vs_persistence_bits": 0.0154,
+          "p_mode": 0.337,
+          "level_hist": [
+            197,
+            193,
+            195
+          ]
+        },
+        {
+          "organ": "biometrics",
+          "network": 1.4067,
+          "linear": 1.4212,
+          "persistence": 1.4761,
+          "clock": 1.5848,
+          "network_vs_linear_bits": 0.0145,
+          "network_vs_persistence_bits": 0.0693,
+          "p_mode": 0.448,
+          "level_hist": [
+            159,
+            164,
+            262
+          ]
+        },
+        {
+          "organ": "cortex-exec",
+          "network": 1.4502,
+          "linear": 1.4375,
+          "persistence": 1.4775,
+          "clock": 1.5858,
+          "network_vs_linear_bits": -0.0127,
+          "network_vs_persistence_bits": 0.0273,
+          "p_mode": 0.412,
+          "level_hist": [
+            125,
+            241,
+            219
+          ]
+        },
+        {
+          "organ": "bus",
+          "network": 1.4636,
+          "linear": 1.9067,
+          "persistence": 1.5552,
+          "clock": 1.5851,
+          "network_vs_linear_bits": 0.4431,
+          "network_vs_persistence_bits": 0.0916,
+          "p_mode": 0.378,
+          "level_hist": [
+            144,
+            221,
+            220
+          ]
+        },
+        {
+          "organ": "harness-governor",
+          "network": 1.4869,
+          "linear": 1.5252,
+          "persistence": 1.5193,
+          "clock": 1.5852,
+          "network_vs_linear_bits": 0.0383,
+          "network_vs_persistence_bits": 0.0325,
+          "p_mode": 0.388,
+          "level_hist": [
+            147,
+            211,
+            227
+          ]
+        }
+      ]
+    },
+    "6": {
+      "network_sum": 7.5588,
+      "linear_sum": 8.0141,
+      "persistence_sum": 7.7502,
+      "network_vs_linear_bits": 0.4553,
+      "organs": [
+        {
+          "organ": "hub",
+          "network": 1.5354,
+          "linear": 1.5525,
+          "persistence": 1.5459,
+          "clock": 1.585,
+          "network_vs_linear_bits": 0.0171,
+          "network_vs_persistence_bits": 0.0105,
+          "p_mode": 0.337,
+          "level_hist": [
+            197,
+            194,
+            194
+          ]
+        },
+        {
+          "organ": "biometrics",
+          "network": 1.5098,
+          "linear": 1.4891,
+          "persistence": 1.5484,
+          "clock": 1.5848,
+          "network_vs_linear_bits": -0.0208,
+          "network_vs_persistence_bits": 0.0385,
+          "p_mode": 0.448,
+          "level_hist": [
+            156,
+            167,
+            262
+          ]
+        },
+        {
+          "organ": "cortex-exec",
+          "network": 1.4938,
+          "linear": 1.4978,
+          "persistence": 1.5523,
+          "clock": 1.5858,
+          "network_vs_linear_bits": 0.004,
+          "network_vs_persistence_bits": 0.0584,
+          "p_mode": 0.41,
+          "level_hist": [
+            127,
+            240,
+            218
+          ]
+        },
+        {
+          "organ": "bus",
+          "network": 1.4854,
+          "linear": 1.9429,
+          "persistence": 1.5512,
+          "clock": 1.5851,
+          "network_vs_linear_bits": 0.4575,
+          "network_vs_persistence_bits": 0.0659,
+          "p_mode": 0.379,
+          "level_hist": [
+            143,
+            222,
+            220
+          ]
+        },
+        {
+          "organ": "harness-governor",
+          "network": 1.5342,
+          "linear": 1.5318,
+          "persistence": 1.5524,
+          "clock": 1.5851,
+          "network_vs_linear_bits": -0.0025,
+          "network_vs_persistence_bits": 0.0182,
+          "p_mode": 0.385,
+          "level_hist": [
+            149,
+            211,
+            225
+          ]
+        }
+      ]
+    },
+    "12": {
+      "network_sum": 7.8388,
+      "linear_sum": 8.2141,
+      "persistence_sum": 7.8494,
+      "network_vs_linear_bits": 0.3753,
+      "organs": [
+        {
+          "organ": "hub",
+          "network": 1.6315,
+          "linear": 1.5997,
+          "persistence": 1.5799,
+          "clock": 1.585,
+          "network_vs_linear_bits": -0.0318,
+          "network_vs_persistence_bits": -0.0516,
+          "p_mode": 0.34,
+          "level_hist": [
+            199,
+            194,
+            192
+          ]
+        },
+        {
+          "organ": "biometrics",
+          "network": 1.5578,
+          "linear": 1.5329,
+          "persistence": 1.558,
+          "clock": 1.5848,
+          "network_vs_linear_bits": -0.0249,
+          "network_vs_persistence_bits": 0.0001,
+          "p_mode": 0.45,
+          "level_hist": [
+            154,
+            168,
+            263
+          ]
+        },
+        {
+          "organ": "cortex-exec",
+          "network": 1.5601,
+          "linear": 1.5435,
+          "persistence": 1.5752,
+          "clock": 1.5858,
+          "network_vs_linear_bits": -0.0166,
+          "network_vs_persistence_bits": 0.0151,
+          "p_mode": 0.409,
+          "level_hist": [
+            125,
+            239,
+            221
+          ]
+        },
+        {
+          "organ": "bus",
+          "network": 1.5314,
+          "linear": 1.9747,
+          "persistence": 1.5661,
+          "clock": 1.5851,
+          "network_vs_linear_bits": 0.4432,
+          "network_vs_persistence_bits": 0.0346,
+          "p_mode": 0.379,
+          "level_hist": [
+            141,
+            222,
+            222
+          ]
+        },
+        {
+          "organ": "harness-governor",
+          "network": 1.5579,
+          "linear": 1.5633,
+          "persistence": 1.5702,
+          "clock": 1.5851,
+          "network_vs_linear_bits": 0.0054,
+          "network_vs_persistence_bits": 0.0123,
+          "p_mode": 0.383,
+          "level_hist": [
+            152,
+            209,
+            224
+          ]
+        }
+      ]
+    }
+  }
+}

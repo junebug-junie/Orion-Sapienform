@@ -59,6 +59,8 @@ None; docs only.
 - Finding: negative MIP and negative null. Fix: call the gate uninformative / FAIL, not a metaphysics “no integration”; 14d still required.
 - Finding: possible low-entropy artifact. Fix: per-organ table — win is almost all bus (+0.43 bits); biometrics residual bins are not collapsed.
 - Finding: holes vs scored span / 11d wording. Fix: scored 1790 is all rollup; dirty buckets outside; ~6.2d continuous inside ~11d table.
+- Finding (r2): per-organ / k=12 claims not in results.json. Fix: add `per_organ_bits` for all four lags (+ `per_organ_bits.json`).
+- Finding (r2): tangling in results but missing from report. Fix: report Tangling section summarizing `results.json.tangling`.
 
 ## Restart required
 

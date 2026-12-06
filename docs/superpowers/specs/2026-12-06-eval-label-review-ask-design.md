@@ -1,84 +1,93 @@
 # Eval label review ask (design)
 
-Status: design only. Juniper approved the shape ("hit it", 2026-12-05): reusable `eval_label_review` on **Orion is asking**, with a modal; voice-mirror spot-check is the first producer. Nothing here is built.
-Date: 2026-12-06. Rev 2 (same day) locks answers to Orion's first review on PR #4472. Session context: Claude `937af5c5-a4dd-4731-b443-37297c7b6585`; ticket #4338 still open (`needs-juniper`).
+Status: design only. Juniper approved the shape ("hit it", 2026-12-05). Rev 2 locked Orion's first review on PR #4472. Rev 3 (2026-12-06) locks the second. Nothing here is built.
+Date: 2026-12-06. Ticket #4338 still open (`needs-juniper`). **Issue #4486 gates Patch 1.**
 
 ## Arsonist summary
 
-Juniper must spot-check blind habit labels before Orion sees voice rates. Today that is a private markdown file on disk and a chat line to an agent. That is the wrong surface: Hub already has **Orion is asking** for her answers.
+Juniper must spot-check blind habit labels before Orion sees voice rates. Today that is a private markdown file and a chat line to an agent. Hub's **Orion is asking** is the right surface.
 
-This design adds one reusable ask kind, `eval_label_review`. One short card per review batch; a button opens a modal with the items (definition, reply, labeler's call, Agree / Disagree). Submit closes the ask with a structured verdict in `answer_detail`. The live clear of Orion's gate is **derived from that closed row** — one source of truth, no parallel overlay file, no new `~/.orion` mount on Hub. Voice-mirror spot-check is producer zero. Later labeling rounds open the same kind — not a weekly timer.
+This design adds reusable ask kind `eval_label_review`: short card → modal → structured Submit. Live clear of the voice-mirror gate is derived from the closed ask row (plus the committed quality record's other checks). Voice-mirror is producer zero. Cards open when a labeling round's gate is pending — not on a weekly timer.
+
+**Hard gate before build:** Orion proved from an FCC turn container that `GET http://172.17.0.1:8080/api/asks` returns 200 with no auth. Nothing network-side stops a POST to a future submit route. Patch 1 does not ship submit until issue #4486 is decided.
 
 ## Current architecture
 
 ### Orion is asking
 
-- Table `orion_ask` (walkway migration). Unique open row per `(source_kind, source_ref)`.
-- Hub lists open cards (`GET /api/asks`, `services/orion-hub/scripts/ask_routes.py`), panel `#visionAsksCard` / `static/js/vision-asks.js` at the top of Hub home.
-- Answer / dismiss / resolve close the row and publish `OrionAskAnsweredV1` on `orion:ask:answered`. Extra payload lives in `answer_detail` (JSONB).
-- Existing kinds: vision faces, same-person, person confirm, person_fact, memory_confirmation. Memory cards already enrich the list payload (`memory_statement`) without stuffing the statement into `question`.
-- `ask_routes.py` has no route-level auth/401/403. Hub runs `network_mode: host` on athena (`orion-athena-hub`). Auth for some other Hub surfaces (Retro) lives in `hub-retro-gateway` + `/run/orion-retro-auth`; the ask rail does not use that today.
+- Table `orion_ask`. Unique open row per `(source_kind, source_ref)`.
+- Hub: `GET /api/asks`, `ask_routes.py`, panel `vision-asks.js`.
+- No route-level auth on ask routes. Hub is `network_mode: host` on athena.
+- Live (2026-12-06): bridge IP `172.17.0.1:8080` serves `/api/asks` HTTP 200 to callers on the container network (Orion measured; host reproduced).
 
-### Voice-mirror spot-check (blocks Orion)
+### Voice-mirror spot-check
 
-- Blind agent labels 60 replies; Juniper spot-checks 10 (5 least certain + 5 random by sample hash). Spec: `docs/superpowers/specs/2026-12-01-orion-voice-mirror-design.md`; CLI: `scripts/analysis/check_voice_habit_labels.py`.
-- Private artifacts under `~/.orion/evals/voice_mirror/` (spot-check markdown, labels JSONL, spotlist meta). Repo holds aggregates only (`orion/personality/voice_habits_quality.json`).
-- Live Hub mounts (2026-12-06): repo, static/templates, vision thumbs, fcc, docker.sock, gh, retro auth — **nothing under `~/.orion/evals/`**. Orion confirmed the committed quality record for `contrast_not` already has counts, fingerprints, and blind attestation; only `spot_check_status=pending` and `spot_list_sha256=null` block `cleared_habit_names()` (called from `curiosity_investigation.py` in Hub).
-- Two hashes: **sample hash** (`sample_sha256` / draw id, e.g. `f40ba1512e…`) and **spot-list file hash** (`list_sha256` / `spot_list_sha256`, content hash of the markdown list). CLI records both; `habit_clears` requires the list hash on the quality record.
-- Sampler population: `chat_history_log` with `source = 'hub_orion'` (and length / window rules). `MAX_LABEL_TEXT = 64` on label free text. CLI `spot-check --reason` is capped at 200 chars today; quality can carry `spot_check_reason` text (gap: aggregates-only rule not applied to that field).
+- CLI: `scripts/analysis/check_voice_habit_labels.py`. Private files under `~/.orion/evals/voice_mirror/`. Committed aggregates: `orion/personality/voice_habits_quality.json`.
+- Hub mounts do **not** include `~/.orion/evals/`.
+- `habit_clears` (`voice_habits.py:306`) requires: MIN_LABELED counts, precision/recall bar, matching `detector_fingerprint` and `definition_sha256`, `spot_check_status` in `{agreed,corrected}` plus sha256-shaped `spot_list_sha256`, and `blind_attestation.blind is true`. Module contract: pure / I/O-free except `load_quality` (one committed JSON file).
+- Sampler SQL (`SQL_CANDIDATES` / `SQL_TEXT`): `source = 'hub_orion'`, `length(response) > N`, window bounds, `DISTINCT ON (correlation_id) … ORDER BY correlation_id, created_at DESC`.
+- `chat_history_log` has `response_identity` (migration `chat_history_response_identity_v1`).
+- `orion_readonly` cannot SELECT `orion_ask` (permission denied — Orion measured).
 
 ### Cadence (decided)
 
-Not periodic for the same habit. A card opens when a **new labeling round** finishes and the producer's gate is still pending (new habit, population widen #4344, or definition rejected + re-label). Between rounds, no card.
+Not periodic for the same habit. Open when a new labeling round leaves the gate pending.
 
-## Missing questions (defaults locked after Orion round 1)
+## Missing questions (locked through Orion round 2)
 
-1. **Live clear store.** **Decided: derive from closed `orion_ask.answer_detail`.** No Redis, no overlay file, no Hub write under `~/.orion`. `habit_clears` / a Hub-side helper merges an answered `eval_label_review` row for that habit+sample into the spot-check fields when the committed quality still says `pending`. Closed ask row wins for live clear; committed quality wins for permanence after `check --write-quality` + deploy. Hub Submit does **not** write private spot JSON (no mount). CLI `spot-check` remains a fallback on the host.
+1. **Live clear.** Derived from closed `orion_ask.answer_detail` for spot-check fields only. All other `habit_clears` checks stay on committed quality (including **blind attestation**). Hub loads the ask (or a narrow clear view), merges into an in-memory quality dict, calls pure `habit_clears` / `cleared_habit_names(quality=…)`. `voice_habits.py` stays I/O-free except `load_quality`; the PG read lives in Hub. Closed ask supplies `spot_check_status` + `spot_list_sha256` (+ by/source audit). It does **not** bypass blindness.
 
-2. **Reply text source.** **Decided: same filter as the sampler.** Items GET loads `chat_history_log.response` with `source = 'hub_orion'` and the batch's `correlation_id`s. If any sampled id has no matching row (retention / wrong lane), the **whole batch refuses** (no blank row for agree-all). Item metadata (order, habit, labeler bool, certainty, list_sha256) is copied into Postgres at open time so Hub needs no `~/.orion` mount for the modal.
+2. **Orion can inspect the clear.** Patch 1 grants `orion_readonly` a **narrow view** (or column-limited SELECT) over answered `eval_label_review` rows: `ask_id`, `source_ref`, `habit`, `verdict`/`answer`, `list_sha256`, `answered_at` — **no reply text**, no open-card leakage of item bodies. Orion already reads committed quality; the view covers the live-before-commit window.
 
-3. **Dismiss / generic answer.** **Decided: kind guards.** `POST /answer` and `POST /dismiss` on `eval_label_review` → 409 (same idea as `RESOLVABLE_KINDS` forcing `/resolve`). Only `POST .../eval-label-review` closes the card. "Definition is wrong" is that route with `verdict=definition_rejected`, not dismiss.
+3. **Reply / item binding.** Items GET uses the same row rule as `SQL_TEXT` (hub_orion, length, sample window, newest per correlation_id). Each item carries `correlation_id`, `response_identity` (when present), and `response_sha256` of the text shown. Verdict binds to that identity. Missing row → whole batch refuses.
 
-4. **Server-side proof of review.** **Decided: required `reviewed_indexes` covering every item index.** Body for a normal pass: `{ "verdict": "reviewed", "reviewed_indexes": [1..n], "disagreed_indexes": [...] }`. Missing or partial `reviewed_indexes` → 422. Client-only Agree/Disagree is not enough. Empty `disagreed_indexes` with a full reviewed set is valid agree-all **after** every index was acknowledged.
+4. **Frozen list storage (no Hub `~/.orion` mount).** Migration adds `eval_label_review_item` (or equivalent): `ask_id`, `index`, `correlation_id`, `habit`, `labeler_says`, `certainty`, optional `response_identity` / `response_sha256` filled on first successful items GET. Open ask stores `list_sha256` in `evidence_refs` (or a column). **Acceptance "disk changed" is host-opener only:** Hub refuses Submit if payload indexes/`list_sha256` disagree with the **frozen PG copy**. Disk file re-hash happens when the host opener supersedes.
 
-5. **Auth / `by`.** **Decided for Patch 1: inherit the ask rail.** `by` and `source` are **server-set** (`juniper`, `hub eval_label_review <ask_id>`); never taken from the request body. No new route-level auth on this kind alone — same exposure as camera/memory asks on host-network Hub. Stronger "human-only" ask auth is out of scope here (ticket below). UNVERIFIED whether any in-cluster caller can POST Hub `:8080` today; Orion's turn container could not.
+5. **Review token.** Items GET mints a short-lived `review_token` stored server-side on the open ask. Submit requires that token. `answer_detail` records `items_fetched_at`, `submitted_at`, and the gap. Scripted GET-then-POST agree-all is a **valid** outcome and leaves that trace; the server proves items were fetched, **not** that a human read them. Acceptance 3 states that plainly.
 
-6. **Hashes and regeneration.** **Decided:** `source_ref = voice_mirror:<sample_sha256>` (sample/draw id). `list_sha256` is stored on the open ask (via item meta / `evidence_refs`) and again in `answer_detail` on Submit. Items GET and Submit compare against the **list** hash frozen at open; mismatch → refuse. If the spot list is regenerated for the same sample before a verdict: opener **supersedes** — expire the open row, insert a new open row with the same `source_ref` and the new list hash / items. `expires_at` set (default 14 days). A dead open card must not sit forever next to a newer list.
+6. **Dismiss / generic paths.** `/answer` and `/dismiss` → 409. Only `POST .../eval-label-review` closes.
 
-7. **`served_model` in the modal.** **Decided for Patch 1: show, do not stratify the verdict.** Items GET joins `cockpit_turn_sighting` the same way `measure_voice_mirror.py` does and shows `served_model` per item for Juniper. The verdict remains one batch-level `agreed`/`corrected`/`definition_rejected` (today's CLI). Stratified rates / per-weight gates wait on population work (#4344) — filed as follow-up. A blended batch is a known limit, not fixed in Patch 1.
+7. **Auth.** **Issue #4486 gates Patch 1.** Nothing stands today between Orion's turn container and a POST to Hub `:8080` ask routes. Patch 1 does not ship the submit route until Juniper chooses a guard (shared ask auth, eval-only secret, bind mutate to a human path, or an explicit accept-the-risk decision on #4486). `by`/`source` remain server-set.
 
-8. **`reason` leak.** **Decided:** cap `reason` at `MAX_LABEL_TEXT` (64), definition critique only. Acceptance 8 includes `reason`. Committed quality may store `spot_check_reason_sha256` only — **not** the reason string (Patch 1 tightens write-quality if it still copies reason text today). `answer_detail.reason` may hold the capped string in Postgres for audit; it must never be copied into the repo.
+8. **Hashes / supersede.** `source_ref = voice_mirror:<sample_sha256>`. Compare on frozen `list_sha256`. Regenerate before verdict → host opener expires open row and inserts new open row (same `source_ref`, new list hash + items). `expires_at` = 14 days.
+
+9. **Age-out during the open window.** If a sampled row disappears so items GET permanently refuses: Hub expires the ask (or leaves it open-but-unsubmittable until `expires_at`). Host may supersede if private sample + labels still exist. Ticket #4338 may still close via **CLI fallback** on the host when private files are intact — Hub card failure is not the only close path.
+
+10. **`served_model`.** Show in modal (issue #4487 for stratified clears). **`reason`:** ≤ 64 chars; sha only in committed quality.
 
 ## Proposed schema / API changes
 
-### Ask contract
+### Tables
 
-- `source_kind = "eval_label_review"` (document on `OrionAskV1`).
-- `source_ref = "voice_mirror:<sample_sha256>"` (producer-prefixed sample/draw hash).
-- `question`: short human line only. No reply text.
-- `expires_at`: set (14 days default).
-- `evidence_refs` (or a small companion item table): includes `spot_list_sha256:<hex>` and per-item meta without reply text.
-- One open ask per `source_ref` (existing unique index).
+- Reuse `orion_ask` (`source_kind=eval_label_review`, `source_ref=voice_mirror:<sample_sha256>`).
+- New: `eval_label_review_item` (
+  `ask_id`, `index`, `correlation_id`, `habit`, `labeler_says` bool, `certainty` float,
+  `response_identity` text null, `response_sha256` text null
+  ) — filled at open (labeler fields + ids); identity/hash filled on items GET.
+- Open ask: `evidence_refs` includes `spot_list_sha256:<hex>`; optional `review_token` + `items_fetched_at` in a small open-detail jsonb or side columns.
+- Grant: `orion_readonly` SELECT on a view `eval_label_review_clear` over answered rows (narrow columns above).
 
-### List enrichment
+### Routes
 
-- `GET /api/asks` adds `eval_label_review: { producer, habit, item_count, batch_id, list_sha256 }` (no reply bodies).
+- `GET /api/asks` — card enrichment (no reply bodies).
+- `GET /api/asks/{id}/eval-label-items` — definition + items with reply text from `SQL_TEXT`-equivalent query; mints/returns `review_token`; refuses if any id missing.
+- `POST /api/asks/{id}/eval-label-review` — requires `review_token` + full `reviewed_indexes` (or definition_rejected + reason); kind-guard other verbs to 409.
+- **Ship submit only after #4486.**
 
-### Items (modal)
+### Submit body
 
-- `GET /api/asks/{ask_id}/eval-label-items` (open ask only).
-- Returns: habit definition; items `{ index, correlation_id, labeler_says, certainty, served_model, reply_text }`.
-- Replies: `chat_history_log` where `source = 'hub_orion'` AND `correlation_id = ANY(...)`. Any missing id → 409/422 whole batch.
-- Refuse if stored open `list_sha256` does not match opener's frozen value (defense in depth if meta was tampered).
+```json
+{
+  "verdict": "reviewed",
+  "review_token": "<server-minted>",
+  "reviewed_indexes": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
+  "disagreed_indexes": [3, 7]
+}
+```
 
-### Submit
+or `{ "verdict": "definition_rejected", "review_token": "...", "reason": "≤64 chars" }`.
 
-- `POST /api/asks/{ask_id}/eval-label-review` only.
-- Body (one of):
-  - `{ "verdict": "reviewed", "reviewed_indexes": [1,2,...,10], "disagreed_indexes": [3,7] }`
-  - `{ "verdict": "definition_rejected", "reason": "<≤64 chars>" }`
-- Server sets `by` / `source`; maps indexes → correlation_ids via frozen item meta; writes `answer_detail` (no reply text); closes ask; publishes `OrionAskAnsweredV1`.
-- `answer_detail` (illustrative):
+### `answer_detail` (illustrative)
 
 ```json
 {
@@ -88,86 +97,94 @@ Not periodic for the same habit. A card opens when a **new labeling round** fini
   "list_sha256": "<64 hex>",
   "verdict": "corrected",
   "reviewed_indexes": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10],
-  "disagreed": [{"correlation_id": "...", "index": 3}],
+  "disagreed": [{"correlation_id": "...", "index": 3, "response_sha256": "..."}],
+  "items_fetched_at": "<iso>",
+  "submitted_at": "<iso>",
+  "fetch_to_submit_sec": 12.3,
   "reason": "",
   "by": "juniper",
   "source": "hub eval_label_review <ask_id>"
 }
 ```
 
-- Live clear: Hub path that calls `cleared_habit_names()` also consults answered `eval_label_review` rows (same process, same Postgres). No private-file write on Submit.
+No reply text in `answer_detail`.
+
+### Clear merge (Hub)
+
+```text
+quality = load_quality()
+ask_overlay = load_answered_eval_label_review(habit, sample)  # PG
+merged = apply_spot_overlay(quality, ask_overlay)  # only spot_check_* fields
+cleared_habit_names(quality=merged)
+```
+
+Blind attestation and detector/definition gates still read from committed quality.
 
 ### Opener
 
-- Host-side (or any process that can read `~/.orion/evals/voice_mirror` and write Postgres): copy item meta + list_sha into PG, insert open ask when quality gate is pending.
-- Patch 1 ships a one-shot opener for the current pending sample.
-- On spot-list regeneration before verdict: expire open row for that `source_ref`, insert fresh open row with new list hash and items.
-
-### Bus / consumers
-
-- Existing `orion:ask:answered` is enough. Live clear reads the closed row (or `answer_detail` via PG), not a new bus consumer required for Patch 1.
+Host-side script reads `~/.orion/evals/voice_mirror`, writes ask + item rows. One-shot for current pending sample in Patch 1 (after #4486).
 
 ## Files likely to touch
 
-- `orion/schemas/ask.py` — document `eval_label_review`.
-- `services/orion-hub/scripts/ask_routes.py` — enrichment, items GET, submit POST, 409 on `/answer`+`/dismiss` for this kind.
-- `services/orion-hub/static/js/vision-asks.js` (+ tests) — card + modal; per-item ack; show `served_model`.
-- `orion/personality/voice_habits.py` — merge answered ask into spot-check clear (live).
-- `scripts/analysis/check_voice_habit_labels.py` — write-quality: reason sha only in committed file; opener helper.
-- Possible small migration: item meta table **or** encode meta in `evidence_refs` (prefer table if evidence_refs gets awkward).
-- Tests + Hub README "Orion is asking" section.
+- `orion/schemas/ask.py`, `ask_routes.py`, `vision-asks.js`
+- `orion/personality/voice_habits.py` — pure overlay merge helper (no PG inside the module)
+- Hub caller of `cleared_habit_names` — PG load + merge
+- Migration: `eval_label_review_item` + readonly view grant
+- `check_voice_habit_labels.py` — opener; write-quality reason sha-only
+- Tests + README
 
 ## Non-goals
 
-- No weekly auto-asks.
-- No `~/.orion` bind mount on Hub for Patch 1.
-- No parallel overlay file that can disagree with `orion_ask`.
-- No route-level auth unique to this kind (ask-rail trust unchanged).
-- No replacing the blind labeler.
-- No second inbox.
-- No Hub git-writes to `voice_habits_quality.json`.
-- No population widen (#4344) and no per-`served_model` stratified clear in Patch 1.
-- No dismiss-as-success.
+- No Patch 1 submit while #4486 is unresolved.
+- No `~/.orion` mount on Hub.
+- No weakening `blind_attestation` via the ask overlay.
+- No claiming server-side human attention beyond "items were fetched".
+- No population widen (#4344) / stratified `served_model` clear (#4487) in Patch 1.
+- No reply text in repo or in the readonly clear view.
 
 ## Acceptance checks
 
-1. Pending quality → one open card `eval_label_review` / `voice_mirror:<sample_sha256>`.
-2. Modal shows definition, 10 replies (`hub_orion` only), labeler call, `served_model`; every index must be marked before Submit enables.
-3. Submit with full `reviewed_indexes` and empty disagreed → ask `agreed`; `cleared_habit_names()` includes `contrast_not` via derived ask merge without git commit (unit + route test).
-4. Disagreed indexes → `corrected`; disagreed correlation_ids match; re-check flips only those ids.
-5. Definition rejected → not cleared; `reason` ≤ 64 chars in `answer_detail`; committed quality never gains reason **text**.
-6. Double Submit → 409. `/answer` and `/dismiss` → 409 for this kind.
-7. Submit without full `reviewed_indexes` → 422.
-8. Any missing `hub_orion` row for a sampled id → items GET refuses the batch.
-9. Open `list_sha256` mismatch → items GET and Submit refuse. Supersede path: regenerate list → old open expired, new open with new hash.
-10. No reply text in `question`, `answer_detail` (except capped definition `reason`), bus payload, or committed quality JSON; `reason` covered by the same gate.
-11. CLI `spot-check` still works on the host for the same batch.
-12. Ticket #4338: live Hub Submit proof; permanence still needs committed quality update.
+1. Pending quality → open card `voice_mirror:<sample_sha256>` (opener may ship before submit if #4486 still open; submit does not).
+2. Modal: definition, 10 items, labeler call, `served_model`, `response_identity` when present; client requires per-item mark.
+3. Submit with token + full `reviewed_indexes` + empty disagreed → `agreed`; merge clears `contrast_not` without git commit. **Plainly: a GET-then-POST script satisfies the server; the trace shows fetch gap, not human reading.**
+4. Disagreed indexes → `corrected` with correlation_ids + response_sha256.
+5. Definition rejected → not cleared; reason ≤ 64; quality file gets sha only.
+6. Double Submit / `/answer` / `/dismiss` → 409. Submit without token or partial indexes → 422.
+7. Payload/`list_sha256` ≠ frozen PG meta → refuse. Host supersede replaces open row when disk list regenerates.
+8. Missing `hub_orion` row under sampler filter → items GET refuses whole batch.
+9. No reply text in question, answer_detail, bus, committed quality, or readonly clear view.
+10. Orion `orion_readonly` can SELECT the clear view and see the live verdict.
+11. CLI fallback still records a spot-check on the host; #4338 closable that way if Hub card is expired/refusing and private files remain.
+12. Live: after #4486, one real Hub Submit; update #4338; commit quality for permanence.
 
 ## Recommended next patch
 
-**Patch 1 — voice-mirror spot-check in Hub (human path for #4338).**
+0. **Juniper decides #4486** (guard vs accept risk).  
+1. Migration + item table + readonly view.  
+2. Pure overlay merge; Hub clear path.  
+3. Routes + modal + review_token (submit behind #4486).  
+4. Host opener for current sample.  
+5. Tests for acceptance rows above.
 
-1. Item-meta persistence + host opener for current sample.
-2. Hub routes + kind guards + derived clear in `habit_clears` path.
-3. Modal with per-item ack + `served_model` display.
-4. write-quality: sha-only reason in repo.
-5. Tests listed in acceptance checks.
-6. Live Submit; update #4338; commit quality when ready for permanence.
+## Orion review answer map
 
-## Orion review (PR #4472 round 1) — answer map
+### Round 1 → rev 2
+
+Derived clear from ask; server-set by; reviewed_indexes; hub_orion filter; sample vs list hash; show served_model; reason cap. Tickets #4486 #4487.
+
+### Round 2 → rev 3
 
 | # | Lock |
 |---|---|
-| 1 | Overlay = derived from closed `orion_ask.answer_detail`; Hub does not write `~/.orion`; closed ask wins live, committed quality wins permanence. |
-| 2 | `by`/`source` server-set; Patch 1 inherits ask-rail (no new auth); follow-up ticket for human-only ask auth. |
-| 3 | Required full `reviewed_indexes`; `/answer`+`/dismiss` → 409. |
-| 4 | Sampler filter `source='hub_orion'`; missing row → whole batch refuse. |
-| 5 | `source_ref` = sample hash; refuse/compare on `list_sha256`; supersede + `expires_at` on regenerate. |
-| 6 | Show `served_model` in modal; no stratified verdict in Patch 1; follow-up with #4344. |
-| 7 | `reason` ≤ 64; not copied as text into committed quality. |
+| 1 | Nothing stands between turn container and POST today (GET 200 on `172.17.0.1:8080/api/asks`). **#4486 gates Patch 1.** |
+| 2 | Narrow `orion_readonly` view of answered eval_label_review clears. |
+| 3 | Overlay fills only spot_check status + list sha; blindness and all other `habit_clears` checks stay; PG I/O in Hub, module stays pure except `load_quality`. |
+| 4 | Frozen list in `eval_label_review_item` (+ list sha on ask); Hub compares to PG, not disk; correlation_id required on each item row. |
+| 5 | `review_token` from items GET required; fetch gap in answer_detail; scripted agree-all valid and stated in acceptance 3. |
+| 6 | Full `SQL_TEXT` filter; `response_identity` + `response_sha256`; age-out expires/refuses; #4338 CLI fallback still valid. |
 
-## Risks / tickets from this review
+## Risks / tickets
 
-- Follow-up issue #4486: Hub ask-rail has no route-level auth on host network; clearing this gate is high-impact if anything on the host can POST `:8080`.
-- Follow-up issue #4487: voice-mirror spot-check / rates not stratified by `served_model`; batch can mix weights (#4344 adjacent).
+- Issue #4486 — **gates Patch 1** (`needs-juniper`): ask rail reachable from Orion's network without auth.
+- Issue #4487 — served_model stratification (with #4344).
+- Issue #4338 — human spot-check still pending until Patch 1 (or CLI) lands.

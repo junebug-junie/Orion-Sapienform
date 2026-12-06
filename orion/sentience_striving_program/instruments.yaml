@@ -199,7 +199,7 @@ instruments:
       (only the WHAT -- which prior was tested, from Orion's own graph
       stamps); asking Orion to record it is a kickoff-prompt change and a
       separate proposal.
-    last_reviewed: 2026-09-06
+    last_reviewed: 2026-12-05
     claims:
       - id: producers_live
         question: "How many distinct processes have emitted a row in the retained window? (Acceptance Check 1: all four, or it is a failure -- a lane that emits zero rows is reported, not omitted.)"
@@ -275,7 +275,7 @@ instruments:
       instrument reads the runner's state rows: which runs resumed, from
       which node, how many were abandoned. It says nothing about what Orion
       thought -- only whether the thinking survived.
-    last_reviewed: 2026-09-06
+    last_reviewed: 2026-12-05
     claims:
       - id: runs_resumed
         question: "How many durable runs have resumed after a restart (a state row with resumed_from_node set) in the retained window?"

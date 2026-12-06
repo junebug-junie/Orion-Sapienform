@@ -680,7 +680,12 @@ class PrimeRuntime(MindLoopRuntime):
         except Exception as exc:  # noqa: BLE001 -- a project read never fails the tick
             logger.warning("prime_project_concerns_unread err=%s", f"{type(exc).__name__}: {str(exc)[:160]}")
             return
-        self.state, added = project_concerns.open_missing_project_concerns(self.state, rows or [], now)
+        open_refs = (
+            project_concerns.open_intention_project_refs(self.intentions, self.state)
+            if self._intentions_on() else set()
+        )
+        self.state, added = project_concerns.open_missing_project_concerns(
+            self.state, rows or [], now, open_event_refs=open_refs)
         if added:
             logger.info("prime_project_concerns_opened n=%d ids=%s", len(added), ",".join(added))
 

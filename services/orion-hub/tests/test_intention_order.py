@@ -88,10 +88,12 @@ class Outreach:
         return True
 
 
-def desk(*, row=ROW, run=None, submit_status=202, outreach=None, delivered=False, durable=None):
+def desk(*, row=ROW, run=None, submit_status=202, outreach=None, delivered=False, durable=None,
+         durable_runs_url="", now_reader=None):
     conn = Conn(row, delivered)
     d = IntentionDesk(pool_provider=lambda: Pool(conn), durable=durable or Durable(run, submit_status),
-                      outreach_provider=lambda: outreach, clock=lambda: NOW)
+                      outreach_provider=lambda: outreach, clock=lambda: NOW,
+                      durable_runs_url=durable_runs_url, now_reader=now_reader)
     d.conn = conn
     return d
 
@@ -357,3 +359,24 @@ def test_order_captures_head_before_the_project_step_is_spawned(monkeypatch, tmp
     brief = d.durable.submitted[0]["brief"]
     assert brief["head_before"] == "abc1234" and brief["workdir"] == str(folder)
     assert brief["route"] == "notes_only"
+
+
+def test_order_reads_the_projects_now_before_a_project_step(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+    seen = []
+
+    def fake_now(base_url, *, project_id, step_ref, http=None):
+        seen.append((base_url, project_id, step_ref))
+        return {"shown_id": "s1", "items": 0, "cites": [], "use_status": 200}
+
+    d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
+    d._head_reader = lambda path: None
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted"
+    assert seen == [("http://durable.test:8124", PID, intention_correlation_id(CID))]

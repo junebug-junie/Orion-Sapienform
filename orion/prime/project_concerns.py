@@ -5,15 +5,18 @@ Pure. The tick in ``services/orion-mind/app/prime_loop.py`` reads active ``orion
 function does not read the environment.
 
 A concern stays one per ``project:<id>`` while it is held or waiting, including after it is graded.
-When that concern has left both lists, the next call opens another (a new id, because the ended id is
-in the record and must not be reused). At most ``MAX_ACTIVE`` projects are considered. Seating uses
-``seat_or_wait``, so a full concern list waits instead of growing past ``MAX_CONCERNS``.
+Also blocked while an intention carry for that concern is still open (the carry turn settles the
+concern before the step row is written; without this block the next tick would open another step).
+When that concern has left both lists and no intention is open for it, the next call opens another
+(a new id, because the ended id is in the record and must not be reused). At most ``MAX_ACTIVE``
+projects are considered. Seating uses ``seat_or_wait``, so a full concern list waits instead of
+growing past ``MAX_CONCERNS``.
 """
 from __future__ import annotations
 
 import hashlib
 from datetime import datetime
-from typing import Any
+from typing import Any, Optional
 
 from orion.dig.project import MAX_ACTIVE
 from orion.prime.slots import known_ids, seat_or_wait
@@ -50,17 +53,37 @@ def concern_id_for(project_id: str, taken: set[str]) -> str:
     return hashlib.sha256(f"{ref}#overflow".encode()).hexdigest()[:16]
 
 
-def _blocking_refs(state: PrimeStateV1) -> set[str]:
-    return {c.event_ref for c in (*state.concerns, *state.waiting) if c.event_ref}
+def _blocking_refs(state: PrimeStateV1, *, open_event_refs: Optional[set[str]] = None) -> set[str]:
+    refs = {c.event_ref for c in (*state.concerns, *state.waiting) if c.event_ref}
+    if open_event_refs:
+        refs |= {r for r in open_event_refs if r}
+    return refs
+
+
+def open_intention_project_refs(intentions: Any, state: PrimeStateV1) -> set[str]:
+    """``project:<id>`` refs whose concern still has an open intention carry."""
+    open_list = getattr(intentions, "open", None) or []
+    by_id = {c.concern_id: c.event_ref for c in (*state.concerns, *state.waiting) if c.event_ref}
+    # Settled concerns leave the lists; map from the intention's own event_ref when present.
+    out: set[str] = set()
+    for op in open_list:
+        ref = str(getattr(op, "event_ref", None) or "").strip()
+        if not ref:
+            cid = str(getattr(op, "concern_id", "") or "")
+            ref = str(by_id.get(cid) or "").strip()
+        if ref.startswith(PREFIX):
+            out.add(ref)
+    return out
 
 
 def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datetime,
+                                  *, open_event_refs: Optional[set[str]] = None,
                                   ) -> tuple[PrimeStateV1, list[str]]:
     """(state, concern ids newly held or waiting).
 
     ``projects`` is active rows (dicts or objects with project_id, title, why, status). Non-active
     rows are skipped. One concern per project id. A project that already has a held or waiting
-    concern on ``project:<id>`` is skipped.
+    concern on ``project:<id>``, or an open intention for that ref, is skipped.
     """
     seen: set[str] = set()
     chosen: list[tuple[str, str, str]] = []
@@ -74,7 +97,7 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
         chosen.append((pid, str(_field(row, "title") or ""), str(_field(row, "why") or "")))
         if len(chosen) >= MAX_ACTIVE:
             break
-    blocking = _blocking_refs(state)
+    blocking = _blocking_refs(state, open_event_refs=open_event_refs)
     added: list[str] = []
     for pid, title, why in chosen:
         ref = event_ref_for(pid)
@@ -94,5 +117,6 @@ def open_missing_project_concerns(state: PrimeStateV1, projects: Any, now: datet
 
 
 __all__ = [
-    "PREFIX", "concern_id_for", "concern_text", "event_ref_for", "open_missing_project_concerns",
+    "PREFIX", "concern_id_for", "concern_text", "event_ref_for", "open_intention_project_refs",
+    "open_missing_project_concerns",
 ]

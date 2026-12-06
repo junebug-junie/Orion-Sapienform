@@ -2349,6 +2349,7 @@ intention_desk = IntentionDesk(
     pool_provider=lambda: getattr(app.state, "memory_pg_pool", None),
     durable=DurableRunsClient(settings.HUB_CURIOSITY_DURABLE_RUNS_URL),
     outreach_provider=lambda: endogenous_outreach,
+    durable_runs_url=settings.HUB_CURIOSITY_DURABLE_RUNS_URL,
 )
 app.include_router(build_intention_router(lambda: intention_desk))
 app.include_router(motion_story_router)

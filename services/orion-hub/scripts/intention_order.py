@@ -27,7 +27,9 @@ intention's correlation id in that session (``already_delivered``) closes its ac
 never sends or writes again (in-process memo; after a restart the row, or ``already_told`` for the ping, stops it).
 ``notes_only`` is delivered only when the carry brief's source is ``project_step``: Hub writes ``orion_project_step``
 (git HEAD before the order, HEAD after the run) and answers ``already_delivered`` with no chat ping. The step row
-is the proof. ``next_letter`` is still refused.
+is the proof. Before that order, Hub reads ``GET /temporal-self/now?organ=projects`` and records cites
+(``orion.dig.project_now.read_project_now``); a failed now read never refuses the order. ``next_letter`` is still
+refused.
 """
 
 from __future__ import annotations
@@ -39,8 +41,10 @@ from typing import Any, Callable, Optional
 
 from fastapi import APIRouter
 
-from orion.dig.project import ProjectError, close_project_step, git_head, resolve_before_head
+from orion.dig.project import ProjectError, close_project_step, git_head, git_head_status, resolve_before_head
+from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
+from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
     INTENTION_CARRY_TAG,
@@ -89,11 +93,14 @@ def _clip(text: Any) -> str:
 class IntentionDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], durable: Any,
                  outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None,
-                 project_store: Any = None, head_reader: Callable[[str], Optional[str]] | None = None) -> None:
+                 project_store: Any = None, head_reader: Callable[[str], Optional[str]] | None = None,
+                 durable_runs_url: str = "", now_reader: Callable[..., Any] | None = None) -> None:
         self._pool_provider = pool_provider
         self.durable = durable
         self._outreach_provider = outreach_provider
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._durable_runs_url = str(durable_runs_url or "").strip()
+        self._now_reader = now_reader or read_project_now
         self._locks: dict[str, asyncio.Lock] = {}
         # run_id -> the ``published`` answer already given (no second send or write in this process).
         self._published: dict[str, IntentionDeliverResultV1] = {}
@@ -152,6 +159,7 @@ class IntentionDesk:
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")
         head_before = self._remember_project_step(order, src)
+        self._read_project_now(order, src)
         request = build_carry_request(order, src, head_before=head_before)
         try:
             status, body = await self.durable.submit(request.model_dump(mode="json"))
@@ -184,21 +192,43 @@ class IntentionDesk:
         return IntentionDeliverResultV1(concern_id=req.concern_id, status=status, **kw)
 
     def _remember_project_step(self, order: IntentionOrderV1, src: IntentionSourceV1) -> Optional[str]:
-        """HEAD before the carry is spawned. None for every source but project_step, and when git has no commit."""
+        """HEAD before the carry is spawned. None for non-project sources, empty repos, or unread errors."""
         if src.source != "project_step" or not src.workdir:
             return None
+        head_s: Optional[str] = None
+        head_ok = False
         try:
-            head = self._head_reader(src.workdir)
-        except Exception as exc:  # noqa: BLE001 -- a missing HEAD falls back at close
+            # Prefer status so empty repos stay "known" and read failures stay unknown.
+            if self._head_reader is git_head:
+                status, head = git_head_status(src.workdir)
+                head_ok = status in ("ok", "empty")
+                head_s = (head or "").strip() or None
+            else:
+                head = self._head_reader(src.workdir)
+                head_s = (head or "").strip() or None
+                head_ok = True  # test doubles return a deliberate value (hash or None=empty)
+        except Exception as exc:  # noqa: BLE001 -- unread: close must not credit a later HEAD
             logger.warning("project_step_head_unread run=%s err=%s", order.run_id, exc)
-            head = None
-        head_s = (head or "").strip() or None
+            head_s, head_ok = None, False
         self._carry_facts[order.run_id] = {
-            "source": src.source, "workdir": src.workdir, "quote_ref": src.quote_ref, "head_before": head_s,
+            "source": src.source, "workdir": src.workdir, "quote_ref": src.quote_ref,
+            "head_before": head_s, "head_before_ok": head_ok,
         }
         while len(self._carry_facts) > 500:
             self._carry_facts.pop(next(iter(self._carry_facts)))
         return head_s
+
+    def _read_project_now(self, order: IntentionOrderV1, src: IntentionSourceV1) -> None:
+        """Organ projects reads the now before the step. Never refuses the order."""
+        if src.source != "project_step":
+            return
+        pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
+        if not pid or not self._durable_runs_url:
+            return
+        try:
+            self._now_reader(self._durable_runs_url, project_id=pid, step_ref=order.correlation_id)
+        except Exception as exc:  # noqa: BLE001 -- now is observational; the step still runs
+            logger.info("project_now_order_skipped run=%s err=%s", order.run_id, type(exc).__name__)
 
     def _projects(self) -> Any:
         if self._project_store is None:
@@ -290,9 +320,12 @@ class IntentionDesk:
                 workdir = str(facts.get("workdir") or "").strip()
                 if not workdir:
                     return self._deliver_result(req, "failed", detail="project step has no workdir")
-                before = resolve_before_head(facts.get("head_before"), store.last_artifact(pid))
+                before, before_known = resolve_before_head(
+                    facts.get("head_before"), store.last_artifact(pid),
+                    captured_ok=bool(facts.get("head_before_ok", True)))
                 after = self._head_reader(workdir)
-                existing = close_project_step(store, pid, req.correlation_id, before, after)
+                existing = close_project_step(
+                    store, pid, req.correlation_id, before, after, before_known=before_known)
         except ProjectError as exc:
             return self._deliver_result(req, "failed", detail=str(exc))
         except Exception as exc:  # noqa: BLE001 -- postgres or git down: Prime asks again

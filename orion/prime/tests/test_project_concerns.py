@@ -80,3 +80,13 @@ def test_a_project_whose_concern_already_ended_can_open_another():
     state, added = open_missing_project_concerns(ended, [_row()], NOW)
     assert added and added[0] != old_id
     assert state.concerns[0].event_ref == f"project:{PID}"
+
+
+def test_an_open_intention_for_the_project_blocks_a_new_concern():
+    """Carry settles the concern before the step row; without this block the next tick would reopen."""
+    empty = PrimeStateV1()  # concern already settled / dropped
+    blocked, added = open_missing_project_concerns(
+        empty, [_row()], NOW, open_event_refs={f"project:{PID}"})
+    assert added == [] and blocked.concerns == []
+    free, added = open_missing_project_concerns(empty, [_row()], NOW, open_event_refs=set())
+    assert added and free.concerns[0].event_ref == f"project:{PID}"

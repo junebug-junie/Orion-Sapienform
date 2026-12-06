@@ -15,7 +15,11 @@ RHYTHM_CLOCK_MEASURE_KIND = "rhythm.clock_measure.v1"
 
 
 class RhythmClockMeasureV1(BaseModel):
-    """One clock, one window: rate period, gap shape, Denver day shape, and load."""
+    """One clock, one window: rate period, gap shape, Denver day shape, and load.
+
+    ``skip_reason`` is set when this window was not measured. A later pass that
+    measures the clock writes it null.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -33,6 +37,7 @@ class RhythmClockMeasureV1(BaseModel):
     last_event_phase: Optional[float] = None
     load_holds_ge_10m: Optional[int] = Field(default=None, ge=0)
     burst: bool
+    skip_reason: Optional[str] = None
 
     @model_validator(mode="after")
     def _periods_match_r10(self) -> "RhythmClockMeasureV1":

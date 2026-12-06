@@ -25,16 +25,34 @@ def get_rhythm_store() -> PgRhythmStore:
     return PgRhythmStore(pool)
 
 
-def _measure_status(entry: ClockEntry, measure_present: bool) -> str:
+# Sentinel: a caller that omits the measure does not want a status.
+_OMIT_MEASURE = object()
+
+
+def _measure_status(entry: ClockEntry, measure: dict[str, Any] | None) -> str:
+    """How to read one stored window.
+
+    ``uninstrumented`` is the source, even when a skip row is stored.
+    ``skipped`` is a row with a reason. ``silent`` is a real query that came
+    back burst or with fewer than two ticks. ``measured`` has a period.
+    """
     source = entry.source
     if source.table == "UNVERIFIED" or source.time_column == "UNVERIFIED":
         return "uninstrumented"
-    if not measure_present:
+    if not measure:
         return "no_row"
+    if measure.get("skip_reason"):
+        return "skipped"
+    tick_count = int(measure.get("tick_count") or 0)
+    if measure.get("burst") or tick_count < 2:
+        return "silent"
     return "measured"
 
 
-def clock_payload(entry: ClockEntry, *, measure_present: bool | None = None) -> dict[str, Any]:
+def clock_payload(
+    entry: ClockEntry,
+    measure: dict[str, Any] | None | object = _OMIT_MEASURE,
+) -> dict[str, Any]:
     source = entry.source
     payload: dict[str, Any] = {
         "id": entry.id,
@@ -51,8 +69,14 @@ def clock_payload(entry: ClockEntry, *, measure_present: bool | None = None) -> 
             "temporal_source_kind": source.temporal_source_kind,
         },
     }
-    if measure_present is not None:
-        payload["measure_status"] = _measure_status(entry, measure_present)
+    if measure is _OMIT_MEASURE:
+        return payload
+    row = measure if isinstance(measure, dict) else None
+    payload["measure_status"] = _measure_status(entry, row)
+    if row is not None:
+        payload["tick_count"] = row.get("tick_count")
+        payload["burst"] = row.get("burst")
+        payload["skip_reason"] = row.get("skip_reason")
     return payload
 
 
@@ -63,7 +87,7 @@ async def list_clocks(store: PgRhythmStore = Depends(get_rhythm_store)) -> dict[
     measures = await store.latest_measures(list(registry.clocks))
     return {
         "clocks": [
-            clock_payload(entry, measure_present=measures.get(entry.id) is not None)
+            clock_payload(entry, measures.get(entry.id))
             for entry in registry.clocks.values()
         ],
         "measures": measures,
@@ -82,7 +106,8 @@ async def one_clock(
     if entry is None:
         raise HTTPException(status_code=404, detail=f"unknown clock {clock_id}")
     measures = await store.recent_measures(clock_id, limit)
+    latest = measures[0] if measures else None
     return {
-        "clock": clock_payload(entry, measure_present=bool(measures)),
+        "clock": clock_payload(entry, latest),
         "measures": measures,
     }

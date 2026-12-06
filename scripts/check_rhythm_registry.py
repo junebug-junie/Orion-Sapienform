@@ -16,8 +16,9 @@ What it detects:
    is stale too;
 4. ``load_clock_registry`` itself. A loader error is a failure. A clock whose
    ``configured_sec`` sits outside its band is a failure too, unless it is in
-   the 15 s–90 s hole on the reviewed side, or the notes already say the band
-   is the measured median and the configured period is the poll.
+   the 15 s–90 s hole on the reviewed side, the notes say the band is the live
+   census band, or the notes already say the band is the measured median and
+   the configured period is the poll.
 
 Run from the repo root:
 

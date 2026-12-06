@@ -2,9 +2,11 @@
 
 Band 0 is 0.03 s to 15 s. Band 1 is 90 s to 5 min. The open interval between
 those edges is the design hole. A configured period of 30 s or less that
-falls in the hole is band 0 (reflex). A longer hole period may stay on band 1
-when the clock notes name the hole. Band 4's floor is 20 h: 12 h is already
-band 3's ceiling, and the census names the day as 24 h.
+falls in the hole is band 0 (reflex), unless the notes say the band is the
+live census band and the 30 s figure is only the scheduler target. A longer
+hole period may stay on band 1 when the clock notes name the hole. Band 4's
+floor is 20 h: 12 h is already band 3's ceiling, and the census names the day
+as 24 h.
 """
 
 from __future__ import annotations
@@ -36,6 +38,11 @@ def _fmt(seconds: float) -> str:
     return text
 
 
+def _band_follows_census(notes_l: str) -> bool:
+    """Notes that place the band on the live census median, not the scheduler."""
+    return "configured" in notes_l and "census band" in notes_l
+
+
 def configured_band_problem(
     clock_id: str,
     band: int,
@@ -45,8 +52,9 @@ def configured_band_problem(
     """A check() message when ``configured_sec`` sits outside its band.
 
     None means the placement is inside the band, in the 15 s–90 s hole on the
-    reviewed side, or already explained as a measured median that is slower
-    than the poll. Event-driven clocks (``configured_sec`` null) are skipped.
+    reviewed side, named as the live census band, or already explained as a
+    measured median that is slower than the poll. Event-driven clocks
+    (``configured_sec`` null) are skipped.
     """
     if configured_sec is None:
         return None
@@ -59,7 +67,7 @@ def configured_band_problem(
     in_hole = HOLE_LO_SEC < configured_sec < HOLE_HI_SEC
     notes_l = notes.lower()
     if in_hole and configured_sec <= 30:
-        if band == 0:
+        if band == 0 or _band_follows_census(notes_l):
             return None
         return (
             f"clock {clock_id!r} configured_sec {configured_sec:g} is in the 15s–90s hole "

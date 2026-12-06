@@ -21,14 +21,14 @@ CENSUS_IDS = {
         "orion-hub.outreach_decision",
         "orion-mind.prime_tick",
         "orion-mind.curiosity_replica_tick",
-        "orion-substrate-runtime.attention_self_model",
-        "orion-substrate-runtime.attention_broadcast",
-        "orion-equilibrium-service.metacog_observation",
-        "orion-prediction.prediction_tick",
         "orion-substrate-runtime.substrate_dynamics",
     },
     1: {
         "orion-sql-writer.action_outcome",
+        "orion-substrate-runtime.attention_self_model",
+        "orion-substrate-runtime.attention_broadcast",
+        "orion-equilibrium-service.metacog_observation",
+        "orion-prediction.prediction_tick",
         "orion-durable-runs.physiology",
         "orion-vision-window.vision_percept",
         "orion-thought.reverie",
@@ -157,17 +157,37 @@ def test_duration_clocks_keep_bands_and_skip_false_measures(repo_root: Path):
         assert "UNVERIFIED" in clock.notes
 
 
-def test_thirty_second_clocks_are_band_zero(repo_root: Path):
+# Census medians sit in the percept band. The 30 s figure is the scheduler target.
+CENSUS_BAND_CLOCKS = {
+    "orion-substrate-runtime.attention_self_model",
+    "orion-substrate-runtime.attention_broadcast",
+    "orion-equilibrium-service.metacog_observation",
+    "orion-prediction.prediction_tick",
+}
+
+
+def test_thirty_second_clocks_are_band_zero_unless_the_census_band(repo_root: Path):
     reg = load_clock_registry(repo_root)
-    found = 0
+    hole = 0
+    census = 0
     for clock in reg.clocks.values():
-        if clock.configured_sec is None or clock.configured_sec > 30:
+        if clock.configured_sec is None or not (15 < clock.configured_sec <= 30):
             continue
-        if clock.configured_sec > 15:
-            assert clock.band == 0, clock.id
-            assert "hole" in clock.notes.lower()
-            found += 1
-    assert found >= 5
+        notes = clock.notes.lower()
+        if clock.id in CENSUS_BAND_CLOCKS:
+            assert clock.band == 1, clock.id
+            assert clock.configured_sec == 30
+            assert "census band" in notes
+            assert "scheduler" in notes
+            assert "configured" in notes
+            assert "live" in notes
+            census += 1
+            continue
+        assert clock.band == 0, clock.id
+        assert "hole" in notes
+        hole += 1
+    assert census == 4
+    assert hole >= 3
 
 
 def test_goal_verdict_stays_band_one_and_names_the_hole(repo_root: Path):

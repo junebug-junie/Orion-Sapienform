@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS rhythm_clock_measure (
     last_event_phase      double precision,
     load_holds_ge_10m     integer,
     burst                 boolean NOT NULL,
+    -- Null after a successful measure. Set when the pass skipped the clock
+    -- (unverified_source, missing_table, measure_failed, upsert_failed).
+    skip_reason           text,
     PRIMARY KEY (clock_id, window_end),
     CONSTRAINT rhythm_clock_measure_window CHECK (window_end >= window_start),
     CONSTRAINT rhythm_clock_measure_counts CHECK (

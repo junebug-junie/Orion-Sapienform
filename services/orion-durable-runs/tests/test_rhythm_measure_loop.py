@@ -65,6 +65,7 @@ class FakeConn:
         self.gpu_error = gpu_error
         self.by_table = by_table
         self.fail_insert_clocks = set(fail_insert_clocks or ())
+        self._insert_failed: set[str] = set()
         self.calls: list[tuple[str, object]] = []
         self.inserts: list[dict] = []
 
@@ -77,7 +78,8 @@ class FakeConn:
             return _Cursor(self.gpu_rows or [{"n": 0}])
         if "INSERT INTO rhythm_clock_measure" in text:
             clock_id = (params or {}).get("clock_id")
-            if clock_id in self.fail_insert_clocks:
+            if clock_id in self.fail_insert_clocks and clock_id not in self._insert_failed:
+                self._insert_failed.add(clock_id)
                 raise RuntimeError(f"insert failed for {clock_id}")
             self.inserts.append(dict(params))
             return _Cursor([])
@@ -109,12 +111,24 @@ def test_missing_gpu_table_stores_null_load_and_skips_unverified():
     assert result.written == 1
     assert "orion-heartbeat.tick" in result.skipped
     assert result.skipped_reasons["orion-heartbeat.tick"] == "unverified_source"
-    assert len(conn.inserts) == 1
-    row = conn.inserts[0]
-    assert row["clock_id"] == "orion-mind.prime_tick"
+    assert len(conn.inserts) == 2
+    row = next(item for item in conn.inserts if item["clock_id"] == "orion-mind.prime_tick")
+    skip = next(item for item in conn.inserts if item["clock_id"] == "orion-heartbeat.tick")
     assert row["load_holds_ge_10m"] is None
     assert row["burst"] is False
     assert row["tick_count"] == 2
+    assert row["skip_reason"] is None
+    assert skip["skip_reason"] == "unverified_source"
+    assert skip["tick_count"] == 0
+    assert skip["burst"] is True
+    assert skip["rate_period_sec"] is None
+    assert skip["median_tick_gap_sec"] is None
+    assert skip["spread"] is None
+    assert skip["last_event_phase"] is None
+    assert skip["load_holds_ge_10m"] is None
+    assert skip["window_end"] == row["window_end"]
+    insert_sql = next(sql for sql, _params in conn.calls if "INSERT INTO rhythm_clock_measure" in sql)
+    assert "skip_reason" in insert_sql
     day = denver_window_end(NOW)
     assert row["window_start"] == day - timedelta(days=WINDOW_DAYS)
     assert row["window_end"] == day
@@ -174,8 +188,15 @@ def test_bad_timestamps_on_one_clock_do_not_block_later_clocks(caplog):
     assert result.written == 1
     assert result.skipped == ("orion-equilibrium-service.metacog_tick",)
     assert result.skipped_reasons == {"orion-equilibrium-service.metacog_tick": "measure_failed"}
-    assert [row["clock_id"] for row in conn.inserts] == ["orion-mind.prime_tick"]
-    assert conn.inserts[0]["tick_count"] == 2
+    assert [row["clock_id"] for row in conn.inserts] == [
+        "orion-equilibrium-service.metacog_tick",
+        "orion-mind.prime_tick",
+    ]
+    assert conn.inserts[0]["skip_reason"] == "measure_failed"
+    assert conn.inserts[0]["tick_count"] == 0
+    assert conn.inserts[0]["burst"] is True
+    assert conn.inserts[1]["tick_count"] == 2
+    assert conn.inserts[1]["skip_reason"] is None
     assert "clock_id=orion-equilibrium-service.metacog_tick" in caplog.text
     assert "measure_failed" in caplog.text
 
@@ -211,7 +232,11 @@ def test_failed_upsert_on_one_clock_does_not_stop_later_clocks(caplog):
     assert result.written == 1
     assert result.skipped == (first.id,)
     assert result.skipped_reasons == {first.id: "upsert_failed"}
-    assert [row["clock_id"] for row in conn.inserts] == [second.id]
+    assert [row["clock_id"] for row in conn.inserts] == [first.id, second.id]
+    assert conn.inserts[0]["skip_reason"] == "upsert_failed"
+    assert conn.inserts[0]["tick_count"] == 0
+    assert conn.inserts[0]["burst"] is True
+    assert conn.inserts[1]["skip_reason"] is None
     assert f"clock_id={first.id}" in caplog.text
     assert "upsert_failed" in caplog.text
     assert "measure_failed" not in caplog.text
@@ -273,6 +298,8 @@ def test_median_gap_above_band_ceiling_logs_alarm_when_rate_does_not(caplog):
     assert result.written == 1
     assert row["rate_period_sec"] <= ceiling
     assert row["median_tick_gap_sec"] > ceiling
+    assert result.band_alarms == ("orion-mind.prime_tick",)
+    assert result.source_mismatches == ()
     assert "rhythm_band_alarm clock_id=orion-mind.prime_tick" in caplog.text
     assert "band=3" in caplog.text
     assert "median_tick_gap_sec=" in caplog.text
@@ -303,6 +330,8 @@ def test_median_gap_inside_band_does_not_alarm(caplog):
     row = conn.inserts[0]
     assert result.written == 1
     assert result.skipped == ()
+    assert result.band_alarms == ()
+    assert result.source_mismatches == ()
     assert row["rate_period_sec"] > BAND_MAX_SEC[3]
     assert BAND_MIN_SEC[3] <= row["median_tick_gap_sec"] <= BAND_MAX_SEC[3]
     assert "rhythm_band_alarm" not in caplog.text
@@ -363,11 +392,13 @@ def test_read_latest_returns_null_for_a_clock_with_no_row():
         "last_event_phase": measure.last_event_phase,
         "load_holds_ge_10m": None,
         "burst": False,
+        "skip_reason": None,
     }
 
     class Conn:
         async def execute(self, sql, params=None):
             assert "DISTINCT ON (clock_id)" in str(sql)
+            assert "skip_reason" in str(sql)
             assert params["clock_ids"] == ["orion-mind.prime_tick", "orion-heartbeat.tick"]
             return _Cursor([row])
 
@@ -375,6 +406,7 @@ def test_read_latest_returns_null_for_a_clock_with_no_row():
     assert found["orion-heartbeat.tick"] is None
     assert found["orion-mind.prime_tick"]["rate_period_sec"] == 100.0
     assert found["orion-mind.prime_tick"]["load_holds_ge_10m"] is None
+    assert found["orion-mind.prime_tick"]["skip_reason"] is None
 
 
 def test_real_registry_sources_are_safe_to_query():
@@ -473,11 +505,13 @@ def test_median_below_band_floor_logs_alarm(caplog):
     clock = _band_clock("orion-mind.prime_tick", 3, configured_sec=300.0)
     registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
     conn = FakeConn(by_table={"temporal_self_event": ticks})
-    asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
 
     gap = conn.inserts[0]["median_tick_gap_sec"]
     assert gap < BAND_MIN_SEC[3]
     assert gap <= 10 * 300.0
+    assert result.band_alarms == ("orion-mind.prime_tick",)
+    assert result.source_mismatches == ()
     assert "rhythm_band_alarm clock_id=orion-mind.prime_tick" in caplog.text
     assert "rhythm_source_mismatch" not in caplog.text
 
@@ -499,9 +533,11 @@ def test_gap_far_above_configured_period_is_source_mismatch(caplog):
     clock = _band_clock("orion-mind.prime_tick", 3, configured_sec=90.0)
     registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
     conn = FakeConn(by_table={"temporal_self_event": ticks})
-    asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
 
     assert conn.inserts[0]["median_tick_gap_sec"] > 10 * 90.0
+    assert result.source_mismatches == ("orion-mind.prime_tick",)
+    assert result.band_alarms == ()
     assert "rhythm_source_mismatch clock_id=orion-mind.prime_tick" in caplog.text
     assert "configured_sec=90" in caplog.text
     assert "rhythm_band_alarm" not in caplog.text
@@ -527,6 +563,8 @@ def test_event_driven_clock_skips_band_alarm(caplog):
     result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
 
     assert result.written == 1
+    assert result.band_alarms == ()
+    assert result.source_mismatches == ()
     assert "rhythm_band_alarm" not in caplog.text
     assert "rhythm_source_mismatch" not in caplog.text
 
@@ -588,11 +626,62 @@ def test_health_records_skip_reasons():
                 raise UndefinedTable("relation memory_page_fold_guard does not exist")
             return await FakeConn.execute(self, sql, params)
 
-    loop = RhythmMeasureLoop(Pool(Conn()), now=lambda: NOW)
+    conn = Conn()
+    loop = RhythmMeasureLoop(Pool(conn), now=lambda: NOW)
     asyncio.run(loop.tick())
 
-    reasons = loop.health()["last"]["skipped_reasons"]
+    last = loop.health()["last"]
+    reasons = last["skipped_reasons"]
     assert reasons["orion-heartbeat.tick"] == "unverified_source"
     assert reasons["orion-mind.prime_tick"] == "unverified_source"
     assert reasons["orion-durable-runs.core_page_fold"] == "missing_table"
-    assert loop.health()["last"]["written"] > 0
+    assert last["written"] > 0
+    assert last["band_alarms"] == []
+    assert last["source_mismatches"] == []
+    heartbeat = next(row for row in conn.inserts if row["clock_id"] == "orion-heartbeat.tick")
+    assert heartbeat["skip_reason"] == "unverified_source"
+    assert heartbeat["tick_count"] == 0
+    assert heartbeat["burst"] is True
+    folded = next(row for row in conn.inserts if row["clock_id"] == "orion-durable-runs.core_page_fold")
+    assert folded["skip_reason"] == "missing_table"
+    assert folded["tick_count"] == 0
+    assert folded["burst"] is True
+
+
+def test_later_pass_clears_skip_reason():
+    import asyncio
+
+    from psycopg.errors import UndefinedTable
+
+    from orion.rhythm.registry import ClockRegistry
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    clock = _band_clock("orion-mind.prime_tick", 3, configured_sec=90.0)
+    registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
+
+    class Conn(FakeConn):
+        def __init__(self):
+            super().__init__()
+            self.missing = True
+
+        async def execute(self, sql, params=None):
+            text = str(sql)
+            if self.missing and "temporal_self_event" in text and "INSERT" not in text:
+                raise UndefinedTable("relation temporal_self_event does not exist")
+            return await FakeConn.execute(self, sql, params)
+
+    conn = Conn()
+    first = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+    assert first.skipped_reasons[clock.id] == "missing_table"
+    assert conn.inserts[-1]["skip_reason"] == "missing_table"
+    assert conn.inserts[-1]["tick_count"] == 0
+    assert conn.inserts[-1]["burst"] is True
+
+    conn.missing = False
+    second = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+    assert second.written == 1
+    assert clock.id not in second.skipped_reasons
+    assert conn.inserts[-1]["skip_reason"] is None
+    assert conn.inserts[-1]["tick_count"] >= 2
+    assert conn.inserts[-1]["burst"] is False

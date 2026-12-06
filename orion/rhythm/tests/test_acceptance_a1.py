@@ -32,14 +32,14 @@ CENSUS_IDS = {
         "orion-hub.outreach_decision",
         "orion-mind.prime_tick",
         "orion-mind.curiosity_replica_tick",
-        "orion-substrate-runtime.attention_self_model",
-        "orion-substrate-runtime.attention_broadcast",
-        "orion-equilibrium-service.metacog_observation",
-        "orion-prediction.prediction_tick",
         "orion-substrate-runtime.substrate_dynamics",
     },
     1: {
         "orion-sql-writer.action_outcome",
+        "orion-substrate-runtime.attention_self_model",
+        "orion-substrate-runtime.attention_broadcast",
+        "orion-equilibrium-service.metacog_observation",
+        "orion-prediction.prediction_tick",
         "orion-durable-runs.physiology",
         "orion-vision-window.vision_percept",
         "orion-thought.reverie",
@@ -178,6 +178,23 @@ def test_six_slow_loops_name_configured_versus_live(repo_root: Path):
         assert "live" in notes, clock_id
         for needle in needles:
             assert needle in notes, f"{clock_id} notes missing {needle!r}"
+
+    moved = {
+        "orion-substrate-runtime.attention_self_model": "105",
+        "orion-substrate-runtime.attention_broadcast": "199",
+        "orion-equilibrium-service.metacog_observation": "210",
+        "orion-prediction.prediction_tick": "255",
+    }
+    for clock_id, median in moved.items():
+        clock = reg.clocks[clock_id]
+        assert clock.band == 1
+        assert clock.configured_sec == 30
+        notes = clock.notes.lower()
+        assert "census band" in notes
+        assert "scheduler" in notes
+        assert "configured" in notes
+        assert "live" in notes
+        assert median in notes
 
     digester = reg.clocks["orion-field-digester.receipt_poll"]
     notes = digester.notes.lower()

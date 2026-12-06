@@ -71,6 +71,23 @@ def test_thirty_second_clock_on_band_one_fails():
     assert any("orion-test.fast" in err and "band 0" in err for err in errs)
 
 
+def test_thirty_second_clock_on_band_one_passes_when_notes_name_the_census_band():
+    inp = gather()
+    planted = replace(
+        inp,
+        placements=inp.placements + (
+            Placement(
+                "orion-test.slow_poll",
+                1,
+                30.0,
+                "Configured 30 s is the scheduler target. The band is the live census band.",
+            ),
+        ),
+    )
+    errs = check(planted)
+    assert not any("orion-test.slow_poll" in err for err in errs)
+
+
 def test_configured_period_outside_band_without_a_note_fails():
     inp = gather()
     planted = replace(

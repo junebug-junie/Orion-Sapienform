@@ -118,8 +118,12 @@ def test_list_clocks_includes_configured_sec_and_measured_rate(client, monkeypat
     assert clocks["orion-mind.prime_tick"]["organ"] == "prime"
     assert clocks["orion-mind.prime_tick"]["band"] == 3
     assert clocks["orion-mind.prime_tick"]["measure_status"] == "measured"
+    assert clocks["orion-mind.prime_tick"]["tick_count"] == 4
+    assert clocks["orion-mind.prime_tick"]["burst"] is False
+    assert clocks["orion-mind.prime_tick"]["skip_reason"] is None
     assert clocks["orion-mind.day_letter"]["configured_sec"] is None
     assert clocks["orion-mind.day_letter"]["measure_status"] == "no_row"
+    assert "tick_count" not in clocks["orion-mind.day_letter"]
     assert clocks["orion-heartbeat.tick"]["measure_status"] == "uninstrumented"
     assert body["measures"]["orion-mind.prime_tick"]["rate_period_sec"] == 88.0
     assert body["measures"]["orion-mind.prime_tick"]["load_holds_ge_10m"] == 5
@@ -146,6 +150,8 @@ def test_one_clock_returns_recent_measures_default_14(client, monkeypatch):
     assert body["clock"]["configured_sec"] == 90.0
     assert body["clock"]["configured_from"] == "const:test"
     assert body["clock"]["measure_status"] == "measured"
+    assert body["clock"]["tick_count"] == 4
+    assert body["clock"]["burst"] is False
     assert [row["rate_period_sec"] for row in body["measures"]] == [70.0, 71.0, 72.0]
     assert store.recent_calls == [("orion-mind.prime_tick", 14)]
 
@@ -179,3 +185,64 @@ def test_one_clock_honors_limit_and_404s_unknown(client, monkeypatch):
     missing = http.get("/rhythm/clocks/no.such_clock")
     assert missing.status_code == 404
     assert http.get("/rhythm/clocks/orion-mind.prime_tick?limit=0").status_code == 422
+
+
+def _quiet(clock_id: str, *, tick_count: int = 0, skip_reason: str | None = None) -> dict:
+    from orion.schemas.rhythm import RhythmClockMeasureV1
+
+    start = NOW - timedelta(days=14)
+    shares = [0.0] * 24
+    active = 0.0
+    if tick_count:
+        shares[4] = 1.0
+        active = 1 / 24
+    return RhythmClockMeasureV1(
+        clock_id=clock_id,
+        window_start=start,
+        window_end=NOW,
+        window_length_sec=(NOW - start).total_seconds(),
+        tick_count=tick_count,
+        rate_period_sec=None,
+        median_tick_gap_sec=None,
+        spread=None,
+        active_day_share=active,
+        hourly_tick_shares=shares,
+        last_event_phase=None,
+        load_holds_ge_10m=None,
+        burst=True,
+        skip_reason=skip_reason,
+    ).model_dump(mode="json")
+
+
+def test_silent_burst_and_skipped_reason_are_distinct(client, monkeypatch):
+    main, http, get_rhythm_store = client
+    store = FakeStore(
+        latest={
+            "orion-mind.prime_tick": _quiet("orion-mind.prime_tick", skip_reason="missing_table"),
+            "orion-mind.day_letter": _quiet("orion-mind.day_letter"),
+        }
+    )
+    monkeypatch.setattr("app.rhythm_routes.load_clock_registry", _registry)
+    main.app.dependency_overrides[get_rhythm_store] = lambda: store
+
+    clocks = {row["id"]: row for row in http.get("/rhythm/clocks").json()["clocks"]}
+
+    skipped = clocks["orion-mind.prime_tick"]
+    assert skipped["measure_status"] == "skipped"
+    assert skipped["skip_reason"] == "missing_table"
+    assert skipped["tick_count"] == 0
+    assert skipped["burst"] is True
+    silent = clocks["orion-mind.day_letter"]
+    assert silent["measure_status"] == "silent"
+    assert silent["tick_count"] == 0
+    assert silent["burst"] is True
+    assert silent["skip_reason"] is None
+    assert clocks["orion-heartbeat.tick"]["measure_status"] == "uninstrumented"
+    assert "tick_count" not in clocks["orion-heartbeat.tick"]
+
+    bursty = FakeStore(recent=[_quiet("orion-mind.day_letter", tick_count=3)])
+    main.app.dependency_overrides[get_rhythm_store] = lambda: bursty
+    one = http.get("/rhythm/clocks/orion-mind.day_letter").json()["clock"]
+    assert one["measure_status"] == "silent"
+    assert one["tick_count"] == 3
+    assert one["burst"] is True

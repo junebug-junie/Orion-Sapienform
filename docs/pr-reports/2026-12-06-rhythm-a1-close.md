@@ -56,7 +56,7 @@ No bus channel. No A2 graph.
 - Renamed keys: none
 - `.env_example` updated: yes, default 30. `RHYTHM_MEASURE_ENABLED` stays false.
 - local `.env` synced with `python scripts/sync_local_env_from_example.py`: `--all-keys orion-durable-runs` added `RHYTHM_MEASURE_RETENTION_DAYS=30` on the primary checkout. It left the live `RHYTHM_MEASURE_ENABLED=true` alone.
-- skipped keys requiring operator action: none for this change. `--check` is re-run after the commit so the PR gate sees a clean HEAD.
+- skipped keys requiring operator action: none for this change. `--check` recorded ok for this HEAD.
 
 ## Tests run
 

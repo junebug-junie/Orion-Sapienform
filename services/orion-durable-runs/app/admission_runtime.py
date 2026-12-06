@@ -34,7 +34,6 @@ from app.admitted_graph import (
     GONE, GRANTED, REFUSED, WAITING, AdmissionDeps, HoldPreempted, HoldRecalled, RunControlPending,
     WorkflowDeadline, build_admitted_graph,
 )
-from orion.gpu_pool.scheduler import BACKGROUND_MAX_HOLD
 from app.compactor_digest_graph import build_compactor_digest_graph, finish_detail as compactor_digest_finish_detail
 from app.reading_resonance_graph import build_reading_resonance_graph, finish_detail as resonance_finish_detail
 from orion.schemas.reading_resonance import READING_RESONANCE_WORKFLOW, ReadingResonanceRunBriefV1
@@ -77,8 +76,8 @@ from orion.schemas.journal_compose_run import JOURNAL_COMPOSE_WORKFLOW
 from app.admitted_self_sense_graph import build_admitted_self_sense_graph
 from app.graph import failed_turn_meta, finish_detail, recorded_turn_correlation_id, turn_correlation_id, urgent_detail
 from app.pool_hold import (
-    HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute, is_hold_ref, is_pool_trouble,
-    hold_placement, ref_dict, refusal_is_terminal,
+    BACKGROUND_MAX_HOLD, HELD, URGENT_PREEMPT, WAITING as POOL_WAITING, PoolHolds, UnknownRoute,
+    is_hold_ref, is_pool_trouble, hold_placement, ref_dict, refusal_is_terminal,
 )
 from app.run_acts import RunActEmitter
 from app.run_bids import HOLD_EVENT, RELEASE_EVENT, RunBidder
@@ -953,7 +952,16 @@ class AdmissionRuntime:
                 work.cancel()
                 await asyncio.gather(work, return_exceptions=True)
         if recalled_max_hold:
+            # Always release inside clawback. If the turn finished in the same wait window as the
+            # recall beat (urgent preempt keeps working for this race), keep that result.
             await self._end_hold(state, lease["lease_id"], lease, "recalled")
+            if work.done() and not work.cancelled():
+                try:
+                    return await self._settled(work, lease, state.get("admission"))
+                except TimeoutError as exc:
+                    if deadline and self.now() >= datetime.fromisoformat(deadline):
+                        raise WorkflowDeadline("workflow_deadline") from exc
+                    raise
             raise HoldRecalled("gpu_hold_recalled_max_hold")
         # Outside the turn's time budget: a slow preempt check must not replace the work's own error.
         try:

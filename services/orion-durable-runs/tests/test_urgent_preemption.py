@@ -523,7 +523,7 @@ def test_an_other_recall_keeps_the_normal_heartbeat(monkeypatch):
 def test_mid_node_background_max_hold_cancels_and_releases_inside_clawback(monkeypatch):
     """Issue #4491: H6 mid-node must not burn hold_clawback_grace until recall_grace_exceeded."""
     import app.admission_runtime as runtime_module
-    from orion.gpu_pool.scheduler import BACKGROUND_MAX_HOLD
+    from orion.schemas.gpu_pool import BACKGROUND_MAX_HOLD
     monkeypatch.setattr(runtime_module, "PREEMPT_POLL_SEC", 0.01)
 
     async def scenario():
@@ -544,6 +544,26 @@ def test_mid_node_background_max_hold_cancels_and_releases_inside_clawback(monke
         assert cancelled == [True]
         assert holds.released == ["recalled"]
         assert rt.runner._publish.await_args.args[2].reason == "durable_hold_recalled_max_hold"
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("reason", ["draining_background", "owner_waiting"])
+def test_common_recalls_still_finish_the_turn_mid_node(reason, monkeypatch):
+    """Orion r1: H6 branch must not swallow the common mid-node recall reasons."""
+    import app.admission_runtime as runtime_module
+    monkeypatch.setattr(runtime_module, "PREEMPT_POLL_SEC", 0.001)
+
+    async def scenario():
+        holds = Holds([_reply("granted"), _reply("recall", reason=reason)])
+        rt = bare_runtime(holds)
+        rt.settings.lease_heartbeat_sec = 0.05
+
+        async def node(state):
+            await asyncio.sleep(0.12)
+            return "done"
+
+        assert await asyncio.wait_for(rt.execute(_held_state("curiosity.investigate"), node), 5) == "done"
+        assert holds.released == []
     asyncio.run(scenario())
 
 

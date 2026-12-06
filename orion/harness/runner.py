@@ -636,6 +636,8 @@ class HarnessRunner:
             # Only a reading turn's fetched text is retained (Hub's reading pipeline);
             # chat/outreach/curiosity turns never ship page text over the bus.
             retain_text=bool(getattr(request, "reading_only", False)),
+            # Epic 0b dig/self_model emission: HARNESS_INTERNAL_SOURCE_FETCHES_ENABLED
+            # (default off). Flip on after prediction's outside_web_fetch.v1 is live.
         )
         turn_findings = TurnFindings()
         cut_short_reason: str | None = None

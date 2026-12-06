@@ -184,6 +184,22 @@ clocks:
       Census action outcomes, measured median 132 s. The act resolver poll is
       configured at 60 s. An outcome is written when an act closes.
 
+  orion-sql-writer.field_goal_verdict:
+    organ: field_goals
+    band: 1
+    configured_sec: 60
+    configured_from: FIELD_GOAL_VERDICT_INTERVAL_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      temporal_source_kind: goal_episode
+      filter_sql: "source_kind = 'goal_episode'"
+    notes: >
+      Field-goal verdict loop, configured 60 s. A row is one closed goal
+      episode, not one poll. Configured 60 s sits in the hole between band 0
+      and band 1. Band 1 matches the act-resolver poll, which has the same
+      shape. Live median is UNVERIFIED.
+
   orion-durable-runs.physiology:
     organ: body
     band: 1
@@ -370,6 +386,49 @@ clocks:
       Census curiosity run, measured median 41 to 59 min. The investigation
       tick is configured at 300 s.
 
+  orion-durable-runs.personality_tick:
+    organ: personality
+    band: 2
+    configured_sec: 600
+    configured_from: PERSONALITY_TICK_SEC
+    source:
+      table: temporal_self_event
+      time_column: occurred_at
+      temporal_source_kind: personality_choice
+      filter_sql: "source_kind = 'personality_choice'"
+    notes: >
+      Personality fold loop, configured 600 s. The 14-day half-life is
+      orion-durable-runs.personality_half_life, which reads the same
+      personality_choice rows. A tick with no new choice still fades and
+      writes no experience row, so the measured gap is the choice rate.
+
+  orion-durable-runs.situation:
+    organ: metacognition
+    band: 2
+    configured_sec: 900
+    configured_from: SITUATION_TICK_SEC
+    source:
+      table: UNVERIFIED
+      time_column: UNVERIFIED
+    notes: >
+      Situation graph tick, configured 900 s, so end dates come due when
+      nobody is talking. A quiet step writes no row. A step that changes
+      the situation publishes workflow situation.update. The row table is
+      UNVERIFIED.
+
+  orion-durable-runs.self_monitor:
+    organ: metacognition
+    band: 2
+    configured_sec: 3600
+    configured_from: SELF_MONITOR_INTERVAL_SEC
+    source:
+      table: substrate_self_monitor_history
+      time_column: computed_at
+    notes: >
+      Self-monitor evaluation, configured once an hour. One history row per
+      evaluation. A faculty status change is a separate event and is not
+      written on every tick.
+
   # --- band 3: episode, 1.5 to 12 h ---
 
   orion-thought.reverie_question:
@@ -553,7 +612,7 @@ clocks:
     notes: >
       Census personality half-life, 14 days. The constant is
       PersonalityParams.half_life_days in orion/personality/graph.py. The
-      fold loop PERSONALITY_TICK_SEC=600 is not this clock.
+      fold loop is orion-durable-runs.personality_tick.
 
   orion-thought.thread_lapse:
     organ: reverie
@@ -594,9 +653,10 @@ clocks:
       Census appetite window, 30 days. WINDOW in orion/physiology/appetite.py
       is timedelta(days=30). Appetite reads act closes. It is not its own tick.
 
-# Non-cognitive heartbeats and hardware or retention polls. A mind loop is a
-# clock above, not an entry here. Task 2's gate will still require every
-# remaining period env key to be a clock or an exemption.
+# Period keys and TemporalSourceKinds that are not mind clocks.
+# scripts/check_rhythm_registry.py fails when one of these is missing from
+# both the clocks above and this map, and when a key here names a period or
+# a kind that is gone.
 exemptions:
   ORION_HEARTBEAT_INTERVAL_SEC: "sql-writer process liveness, not the orion-heartbeat mind tick"
   CIRCE_QWEN_HEARTBEAT_INTERVAL_SEC: "vision-host model process liveness"
@@ -638,3 +698,122 @@ exemptions:
   COCREATION_SIGNALS_AFFECTIVE_STATE_POLL_INTERVAL_SEC: "dev-telemetry affective poll, not a mind loop"
   COCREATION_SIGNALS_DEV_ECONOMICS_POLL_INTERVAL_SEC: "dev-telemetry economics poll, not a mind loop"
   COCREATION_SIGNALS_DOC_SEMANTIC_DRIFT_POLL_INTERVAL_SEC: "dev-telemetry doc-drift poll, not a mind loop"
+
+  # Heartbeat internals. The mind tick is orion-heartbeat.tick.
+  HEARTBEAT_H1_INTERVAL_SEC: "heartbeat debug surface freshness, not the mind tick"
+  HEARTBEAT_DECAY_INTERVAL_SEC: "heartbeat decay refresh, not the mind tick"
+  HEARTBEAT_VERDICT_SUMMARY_INTERVAL_SEC: "heartbeat verdict summary, not the mind tick"
+
+  # Hardware, pools, drains, rollups, and operator loops.
+  GPU_POOL_TICK_SEC: "gpu pool scheduler tick, not a mind loop"
+  GPU_POOL_PROBE_INTERVAL_SEC: "gpu pool probe, not a mind loop"
+  HARDWARE_WATCH_TICK_SEC: "hardware watch poll"
+  COMPRESSION_POLL_INTERVAL_SEC: "graph compression worker poll, not a mind loop"
+  SQL_WRITER_GRAMMAR_DRAIN_INTERVAL_SEC: "grammar queue drain retry, not a mind loop"
+  SQL_WRITER_WORLD_SETTLEMENT_INTERVAL_SEC: "world-action settlement scorer, not a census mind clock"
+  ORION_ENERGY_ROLLUP_INTERVAL_SEC: "energy hourly rollup, not a mind loop"
+  ORION_ENERGY_ATTRIBUTION_INTERVAL_SEC: "energy attribution rollup, not a mind loop"
+  ORION_COOLING_ACT_TICK_SEC: "cooling act tick, hardware loop"
+  LANE_DOOR_SUMMARY_INTERVAL_SEC: "lane door summary poll, not a mind loop"
+  SOCIAL_BRIDGE_CALLSYNE_POLL_INTERVAL_SEC: "social bridge poll, not a mind loop"
+  DURABLE_RUNS_ADMISSION_TICK_SEC: "durable-runs admission chassis tick, not a mind loop"
+  EQUILIBRIUM_COLLAPSE_MIRROR_INTERVAL_SEC: "collapse mirror copy, not a mind loop"
+  EXO_EXPLORATION_CRAWL_INTERVAL_SECONDS: "daily exo crawl, not a mind clock"
+  TOPIC_FOUNDRY_CHAT_CORPUS_INTERVAL_SECONDS: "topic foundry corpus rebuild, not a mind loop"
+  ACTIONS_SKILLS_INTERVAL_SECONDS: "actions skills refresh, not a mind loop"
+  GRAMMAR_POLL_INTERVAL_SEC: "substrate grammar poll, transport not a census mind clock"
+  BRAIN_FRAME_INTERVAL_SEC: "substrate brain-frame cadence, not a census mind clock"
+  SUBSTRATE_CABINET_HEAT_TICK_INTERVAL_SEC: "cabinet heat substrate tick, not a mind loop"
+  SUBSTRATE_RPC_DELIVERY_TICK_INTERVAL_SEC: "substrate RPC delivery tick, not a mind loop"
+  SUBSTRATE_WORLD_MODEL_PUBLISH_TICK_INTERVAL_SEC: "world model publish tick, not a census mind clock"
+  SUBSTRATE_AUTONOMY_INTERVAL_SEC: "hub substrate-mutation scheduler, not a census mind clock"
+  SUBSTRATE_REVIEW_SCHEDULER_INTERVAL_SEC: "substrate review scheduler, not a census mind clock"
+  SUBSTRATE_TOPIC_FOUNDRY_SCHEDULER_INTERVAL_SEC: "topic foundry scheduler, not a census mind clock"
+  HUB_SESSION_ROUNDUP_INTERVAL_SEC: "hub session roundup schedule, operator loop"
+  HUB_SESSION_ROUNDUP_TICK_SEC: "hub session roundup tick, operator loop"
+  HUB_SESSION_PR_BACKFILL_INTERVAL_SEC: "hub session PR backfill, operator loop"
+  TEMPORAL_SELF_TICK_SEC: "temporal-self thread cadence; experience clocks are the kinds it writes"
+  TEMPORAL_SELF_IMMUNE_INTERVAL_SEC: "temporal-self immune sweep, not a mind loop"
+  ACT_DOWNSTREAM_USE_INTERVAL_SEC: "downstream-use scorer, not a census mind clock"
+
+  # Indexes, retries, and retention-shaped sweeps.
+  RECALL_LIVED_MEMORY_INDEX_INTERVAL_SEC: "recall search index rebuild, not a mind loop"
+  DREAM_SEARCH_INDEX_INTERVAL_SEC: "dream search index rebuild, not the dream cycle"
+  HUB_READING_SEARCH_INDEX_INTERVAL_SEC: "reading search index rebuild, not the read tick"
+  HUB_CURIOSITY_SEARCH_INDEX_INTERVAL_SEC: "curiosity search index rebuild, not the investigation tick"
+  MEMORY_CLASSIFY_RETRY_INTERVAL_SEC: "memory classify retry, not a mind loop"
+  MEMORY_FAILED_RETRY_INTERVAL_SEC: "memory failed-run retry, not a mind loop"
+  MEMORY_EPISODE_RECONCILE_INTERVAL_SEC: "lost-close reconciler, not the consolidation clock"
+  VISION_PERMANENCE_SWEEP_INTERVAL_SEC: "vision permanence retention sweep"
+
+  # Rate limits, not clocks.
+  VISION_CROP_THUMB_MIN_INTERVAL_SEC: "vision crop thumb rate limit, not a mind loop"
+  VISION_FACE_FRAMES_MIN_INTERVAL_SEC: "vision face-frame rate limit, not a mind loop"
+  RETINA_CLIP_MIN_INTERVAL_SEC: "retina clip rate limit, not a mind loop"
+  WINDOW_PRESENCE_WRITE_MIN_INTERVAL_SEC: "window presence write rate limit, not a mind loop"
+  WINDOW_SIGHTING_MIN_INTERVAL_SEC: "window sighting rate limit, not the percept clock"
+  COUNCIL_UNRESOLVED_MIN_INTERVAL_SEC: "vision council unresolved floor, not a mind loop"
+
+  # Side polls of a clock already registered.
+  PRIME_SETTLE_INTERVAL_SEC: "settle wait after the prime tick, not its own clock"
+  CURIOSITY_REPLICA_SETTLE_INTERVAL_SEC: "settle wait after the replica tick, not its own clock"
+  ORION_PAINTING_SELF_START_TICK_SEC: "visual-chain self-start, not the painting interval"
+  ORION_VISUAL_CHAIN_WATCHDOG_CHECK_INTERVAL_SEC: "visual-chain watchdog, not the painting interval"
+  ORION_VISUAL_PAINTING_GAP_CHECK_INTERVAL_SEC: "painting gap check beside the visual chain"
+  HUB_WORLD_PULSE_READ_STAGE2_TICK_SEC: "world-pulse read stage 2, same read loop"
+  RETRO_LEISURE_SELF_START_TICK_SEC: "retro leisure self-start, not a census mind clock"
+  EMBODIMENT_TOWN_SELF_START_TICK_SEC: "town self-start, not a census mind clock"
+  EMBODIMENT_BACKGROUND_INTERVAL_SEC: "embodiment background maintenance, not a census mind clock"
+  EMBODIMENT_PERCEPTION_INTERVAL_SEC: "embodiment perception poll, not a census mind clock"
+  EMBODIMENT_TOWN_TICK_SEC: "town sim tick, not a census mind clock"
+  EQUILIBRIUM_METACOG_SELF_SIGNAL_EPISODES_POLL_INTERVAL_SEC: "metacog self-signal side poll, not the metacog tick"
+  PREDICTION_SELECT_INTERVAL_SEC: "prediction model reselect, not the prediction tick"
+  PREDICTION_BILL_FORECAST_TICK_SEC: "bill forecast side tick, not the prediction clock"
+  PREDICTION_STREET_RHYTHM_TICK_SEC: "street rhythm side tick, not the prediction clock"
+  PREDICTION_EXPERIMENT_TICK_SEC: "experiment check poll; a run starts only when an operator starts it"
+  HUB_READING_FINDING_OUTREACH_TICK_SEC: "reading finding outreach side tick, not the read clock"
+  HUB_READING_EVENT_WANTS_TICK_SEC: "reading event-wants side tick, not the read clock"
+  HUB_CURIOSITY_EVENT_WANTS_TICK_SEC: "curiosity event-wants side tick, not the investigation clock"
+  CURIOSITY_SELF_QUESTION_DOOR_TICK_SEC: "self-question door beside curiosity, not the investigation clock"
+  SELF_MONITOR_QUESTIONS_TICK_SEC: "self-monitor question door, not the hourly evaluation"
+  HUB_OFFICE_REACH_OUT_TICK_SEC: "office reach-out side tick, not a census mind clock"
+  HUB_CONSULT_TICK_SEC: "consult scheduler; a consult that speaks is a chat_turn"
+  FIELD_SIGNIFICANCE_CHECK_INTERVAL_SEC: "field significance side check, not the digester clock"
+  MEMORY_REFERENT_PROJECTOR_TICK_SEC: "referent projector side tick, not the consolidation clock"
+  MEMORY_CONFIRMATION_TICK_SEC: "memory confirmation side tick, not the consolidation clock"
+  PERSON_GRAPH_INTERVAL_SEC: "person graph refresh, not a census mind clock"
+  WALKWAY_SEEN_INTERVAL_SEC: "walkway seen refresh, not a census mind clock"
+  SUBSTRATE_STREET_ATTENTION_TICK_INTERVAL_SEC: "street attention substrate tick, not a census mind clock"
+  SUBSTRATE_STRAIN_ATTENTION_TICK_INTERVAL_SEC: "strain attention substrate tick, not a census mind clock"
+  SUBSTRATE_PERCEPTION_PREDICTION_ERROR_TICK_INTERVAL_SEC: "perception error substrate tick, not the prediction clock"
+  SUBSTRATE_EPISODIC_TICK_INTERVAL_SEC: "episodic tick, off unless enabled, not a census mind clock"
+  AFFECT_AMBIENT_INTERVAL_SEC: "ambient affect capture, not a census mind clock"
+  ASK_EVENT_WANTS_INTERVAL_SEC: "camera ask wants shadow poll, not a census mind clock"
+  VISION_INDIVIDUALS_INTERVAL_SEC: "vision individuals writer poll, not the percept clock"
+  VISION_PERSON_MODEL_INTERVAL_SEC: "vision person-model poll, not the percept clock"
+  VISION_OFFICE_SESSIONS_INTERVAL_SEC: "office session writer poll, not a census mind clock"
+  VISION_MOTION_STORY_INTERVAL_SEC: "motion story writer poll, not the percept clock"
+  VISION_ROLLUP_INTERVAL_SEC: "vision rollup poll, not the percept clock"
+  VISION_HOURLY_FRAMES_INTERVAL_SEC: "hourly frames writer poll, not the percept clock"
+  VISION_RHYTHM_INTERVAL_SEC: "vision expect-window writer, not a census mind clock"
+  VISION_HANDOFF_INTERVAL_SEC: "vision handoff writer poll, not the percept clock"
+  VISION_EXPECT_REFRESH_INTERVAL_SEC: "vision expect refresh, not the percept clock"
+
+  # Experience kinds that are events, not their own period loop.
+  temporal_kind:reverie_chain: "retired 2026-11-24; no producer; kept so history rows parse"
+  temporal_kind:expectation_verdict: "retired with room-camera expectations; no producer; kept so history rows parse"
+  temporal_kind:field_dominance_run: "metacognition dominance run; event, not its own period loop"
+  temporal_kind:attention_loop_raised: "attention loop open event; the clocks are the frame and broadcast ticks"
+  temporal_kind:attention_loop_verdict: "attention loop close event; the clocks are the frame and broadcast ticks"
+  temporal_kind:dream_hypothesis: "dream arm claim row inside the dream cycle, not its own clock"
+  temporal_kind:visual_deferral: "camera deferral event, not a period loop"
+  temporal_kind:gpu_wait: "body constraint event when a seat waits, not a period loop"
+  temporal_kind:memory_episode: "memory episode row; the consolidation clock is the window close"
+  temporal_kind:presence_transition: "room presence change, event-driven, not a period loop"
+  temporal_kind:retro_play: "finished play session, event-driven, not a period loop"
+  temporal_kind:retro_look: "play note that held, event-driven, not a period loop"
+  temporal_kind:street_event: "outside walkway or doorbell event, event-driven, not a period loop"
+  temporal_kind:faculty_status_changed: "status change inside the hourly self-monitor; the clock is the history row"
+  temporal_kind:office_session: "office visit close, event-driven, not a period loop"
+  temporal_kind:experiment_result: "one finished experiment run; the check poll is not a standing mind clock"
+  temporal_kind:intention_close: "intention close event when a make act ends, not a period loop"

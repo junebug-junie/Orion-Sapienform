@@ -12,7 +12,7 @@
 //   stop
 //   m <left> <right> <ttl_ms>     // left/right in [-MAX_SPEED, MAX_SPEED]
 // Boot line:
-//   boot orion-body-uno v1
+//   boot orion-body-uno v1.1
 
 const int RC_STEER_PIN = 11;
 const int RC_THROTTLE_PIN = 10;
@@ -168,7 +168,7 @@ void setup() {
   stopMotors();
   clearPiCommand();
 
-  Serial.println("boot orion-body-uno v1");
+  Serial.println("boot orion-body-uno v1.1");
 }
 
 void loop() {
@@ -180,12 +180,9 @@ void loop() {
   int leftSpeed = 0;
   int rightSpeed = 0;
   Mode mode = MODE_STOP;
+  bool rcLost = (steering == 9999 || throttle == 9999);
 
-  if (steering == 9999 || throttle == 9999) {
-    // RC lost: hard stop. Do not fall through to Pi.
-    clearPiCommand();
-    stopMotors();
-    mode = MODE_STOP;
+  if (rcLost) {
     steering = 0;
     throttle = 0;
   } else {
@@ -195,34 +192,34 @@ void loop() {
     if (STEERING_REVERSE) {
       steering = -steering;
     }
-
     throttle = map(throttle, -255, 255, -MAX_SPEED, MAX_SPEED);
     steering = map(steering, -255, 255, -MAX_SPEED, MAX_SPEED);
+  }
 
-    bool rcActive = (abs(steering) > 0) || (abs(throttle) > 0);
-    bool piLive = (piDeadlineMs != 0) && ((long)(millis() - piDeadlineMs) < 0);
+  bool rcActive = (!rcLost) && ((abs(steering) > 0) || (abs(throttle) > 0));
+  bool piLive = (piDeadlineMs != 0) && ((long)(millis() - piDeadlineMs) < 0);
 
-    if (!piLive && piDeadlineMs != 0) {
-      clearPiCommand();
-      piLive = false;
-    }
+  if (!piLive && piDeadlineMs != 0) {
+    clearPiCommand();
+    piLive = false;
+  }
 
-    if (rcActive) {
-      // RC wins.
-      clearPiCommand();
-      leftSpeed = constrain(throttle + steering, -MAX_SPEED, MAX_SPEED);
-      rightSpeed = constrain(throttle - steering, -MAX_SPEED, MAX_SPEED);
-      applyMotors(leftSpeed, rightSpeed);
-      mode = MODE_RC;
-    } else if (piLive) {
-      leftSpeed = piLeft;
-      rightSpeed = piRight;
-      applyMotors(leftSpeed, rightSpeed);
-      mode = MODE_PI;
-    } else {
-      stopMotors();
-      mode = MODE_STOP;
-    }
+  // RC sticks outside deadzone always win. Otherwise Pi may drive
+  // (TX off / sticks centered) until its TTL expires.
+  if (rcActive) {
+    clearPiCommand();
+    leftSpeed = constrain(throttle + steering, -MAX_SPEED, MAX_SPEED);
+    rightSpeed = constrain(throttle - steering, -MAX_SPEED, MAX_SPEED);
+    applyMotors(leftSpeed, rightSpeed);
+    mode = MODE_RC;
+  } else if (piLive) {
+    leftSpeed = piLeft;
+    rightSpeed = piRight;
+    applyMotors(leftSpeed, rightSpeed);
+    mode = MODE_PI;
+  } else {
+    stopMotors();
+    mode = MODE_STOP;
   }
 
   Serial.print("mode=");

@@ -20,10 +20,9 @@ See `docs/hardware/orion-body-wiring.md` for measured rails and host devices.
   - `stop`
   - `m <left> <right> <ttl_ms>` with left/right in `[-120, 120]`, ttl clamped to `[20, 1000]` (default 200)
 - Arbitration:
-  1. RC signal lost → stop (Pi cannot drive)
-  2. RC sticks outside deadzone → RC wins, Pi command cleared
-  3. RC centered + live Pi TTL → Pi drives
-  4. Else stop
+  1. RC sticks outside deadzone → RC wins, Pi command cleared
+  2. Else, live Pi TTL → Pi drives (TX off or sticks centered OK)
+  3. Else stop
 
 ## Host helper
 

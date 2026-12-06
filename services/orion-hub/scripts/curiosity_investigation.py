@@ -3959,14 +3959,80 @@ class CuriosityInvestigation:
         """The readout for a lived.voice run. Only habits that cleared the blind label check are
         computed (orion/personality/voice_habits_quality.json). Never raises."""
         choices = dict(previous.habits) if previous is not None else {}
+        shown = await self._cleared_habits_with_ask_overlay()
         readout = await read_voice_readout(
             self._pool_provider(),
             now=now,
-            shown_habits=cleared_habit_names(),
+            shown_habits=shown,
             choices=choices,
             arm=ARM_SELF_INQUIRY,
         )
         return replace(readout, has_note=previous is not None)
+
+    async def _cleared_habits_with_ask_overlay(self) -> tuple:
+        """Committed quality plus a matching answered eval_label_review ask (live clear).
+
+        Current freeze is the open ask's list_sha when one is open for that sample; otherwise
+        the answered row's own list. An answered L1 never overlays when an open L2 exists.
+        """
+        from orion.personality.voice_habits import apply_spot_overlay, load_quality
+        from scripts.eval_label_review import EVAL_LABEL_REVIEW_KIND, overlay_from_answer_detail
+
+        quality = load_quality()
+        try:
+            pool = self._pool_provider()
+            async with pool.acquire() as conn:
+                open_freeze = await conn.fetchrow(
+                    """
+                    SELECT s.sample_sha256, s.list_sha256
+                    FROM orion_ask a
+                    JOIN eval_label_review_state s ON s.ask_id = a.ask_id
+                    WHERE a.source_kind = $1 AND a.status = 'open'
+                      AND (a.expires_at IS NULL OR a.expires_at > now())
+                    ORDER BY a.created_at DESC
+                    LIMIT 1
+                    """,
+                    EVAL_LABEL_REVIEW_KIND,
+                )
+                row = await conn.fetchrow(
+                    """
+                    SELECT a.answer_detail, s.list_sha256, s.sample_sha256
+                    FROM orion_ask a
+                    JOIN eval_label_review_state s ON s.ask_id = a.ask_id
+                    WHERE a.source_kind = $1
+                      AND a.status = 'answered'
+                      AND a.answer = ANY($2::text[])
+                    ORDER BY a.answered_at DESC NULLS LAST
+                    LIMIT 1
+                    """,
+                    EVAL_LABEL_REVIEW_KIND,
+                    ["agreed", "corrected"],
+                )
+        except Exception as exc:  # noqa: BLE001 -- fail open to committed quality only
+            logger.warning("voice_ask_overlay_unavailable error=%s", exc)
+            return cleared_habit_names(quality)
+        if row is None:
+            return cleared_habit_names(quality)
+        detail = row["answer_detail"]
+        if isinstance(detail, str):
+            import json as _json
+            try:
+                detail = _json.loads(detail)
+            except Exception:
+                detail = None
+        overlay = overlay_from_answer_detail(detail)
+        if not overlay:
+            return cleared_habit_names(quality)
+        answered_list = str(overlay.get("list_sha256") or "")
+        if open_freeze is not None:
+            # A newer open round: only clear if the answered verdict is for that same list.
+            if str(open_freeze["list_sha256"]) != answered_list:
+                return cleared_habit_names(quality)
+            current_list = answered_list
+        else:
+            current_list = answered_list
+        merged = apply_spot_overlay(quality, overlay, current_list_sha256=current_list)
+        return cleared_habit_names(merged)
 
     async def _self_inquire(
         self, *, now: datetime, run_id: str, correlation_id: str, done_today: int

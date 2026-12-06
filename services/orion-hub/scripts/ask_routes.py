@@ -89,6 +89,7 @@ from orion.memory.episode.confirmation import (
 )
 from orion.schemas.ask import OrionAskAnsweredV1
 from orion.schemas.attention_salience import AttentionLoopOutcomeV1
+from scripts import eval_label_review as elr
 
 try:
     from asyncpg.exceptions import (
@@ -150,6 +151,10 @@ MAX_PICTURES = 4
 # ``how_you_could_tell`` fact on the person. Only cards whose answer says who it is take one.
 WHY_MAX_CHARS = 1000
 WHY_KINDS = (WHO_IS_THIS_KIND, PERSON_CONFIRM_KIND)
+# Closed only via POST /api/asks/{id}/eval-label-review (spot-check modal).
+EVAL_LABEL_REVIEW_KIND = elr.EVAL_LABEL_REVIEW_KIND
+# Kinds that /answer and /dismiss must not close.
+ANSWER_BLOCKED_KINDS = tuple(RESOLVABLE_KINDS) + (EVAL_LABEL_REVIEW_KIND,)
 
 
 # Explicit ::text casts: Postgres cannot infer $3's type from "$3 IS NULL"
@@ -440,9 +445,37 @@ async def list_asks(
             )
             asks = [_row_dict(r) for r in rows]
             await _attach_memory_statements(conn, asks)
+            await _attach_eval_label_review(conn, asks)
     except Exception as exc:
         _raise_store_http(exc)
     return {"ok": True, "status": status, "asks": asks}
+
+
+async def _attach_eval_label_review(conn: Any, asks: list[dict[str, Any]]) -> None:
+    """Card payload for eval_label_review (no reply bodies). Fail-open on missing migration."""
+    ids = [a["ask_id"] for a in asks if a.get("source_kind") == EVAL_LABEL_REVIEW_KIND]
+    if not ids:
+        return
+    try:
+        states = await conn.fetch(
+            "SELECT ask_id, producer, sample_sha256, habit, list_sha256 FROM eval_label_review_state "
+            "WHERE ask_id = ANY($1::text[])",
+            ids,
+        )
+        counts = await conn.fetch(
+            "SELECT ask_id, count(*)::int AS n FROM eval_label_review_item "
+            "WHERE ask_id = ANY($1::text[]) GROUP BY ask_id",
+            ids,
+        )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("ask_eval_label_review_lookup_failed error=%s", exc)
+        return
+    by_id = {r["ask_id"]: dict(r) for r in states}
+    n_by = {r["ask_id"]: int(r["n"]) for r in counts}
+    for a in asks:
+        st = by_id.get(a["ask_id"])
+        if st is not None:
+            a["eval_label_review"] = elr.card_enrichment(st, item_count=n_by.get(a["ask_id"], 0))
 
 
 async def _attach_memory_statements(conn: Any, asks: list[dict[str, Any]]) -> None:
@@ -551,7 +584,7 @@ async def _close_ask(
                     ask_id,
                     new_status,
                     answer,
-                    list(RESOLVABLE_KINDS),
+                    list(ANSWER_BLOCKED_KINDS),
                     list(YES_NO_KINDS),
                     list(YES_NO_ANSWERS),
                     None if detail is None else json.dumps(detail),
@@ -577,6 +610,8 @@ async def _close_ask(
         if existing["source_kind"] in RESOLVABLE_KINDS:
             # Closing these without an outcome row would orphan the memory (spec Stage 3 check 6).
             raise HTTPException(status_code=409, detail="ask_needs_resolution")
+        if existing["source_kind"] == EVAL_LABEL_REVIEW_KIND:
+            raise HTTPException(status_code=409, detail="ask_needs_eval_label_review")
         current = existing["status"]
         detail_text = f"ask_not_open:{current}"
         if current == "open":
@@ -762,6 +797,235 @@ async def resolve_ask(request: Request, ask_id: str, body: AskResolveBody) -> di
         "published": published,
         "published_outcome": published_outcome,
     }
+
+
+class EvalLabelReviewBody(BaseModel):
+    verdict: Literal["reviewed", "definition_rejected"]
+    review_token: str = Field(min_length=8, max_length=128)
+    reviewed_indexes: list[int] = Field(default_factory=list)
+    disagreed_indexes: list[int] = Field(default_factory=list)
+    reason: str = ""
+
+
+@router.get("/api/asks/{ask_id}/eval-label-items")
+async def eval_label_items(request: Request, ask_id: str) -> dict[str, Any]:
+    """Modal payload: habit definition + items with reply text. Mints review_token."""
+    pool = _pool(request)
+    try:
+        async with pool.acquire() as conn:
+            ask = await conn.fetchrow(
+                f"SELECT {_SELECT_COLUMNS} FROM orion_ask WHERE ask_id = $1",
+                ask_id,
+            )
+            if ask is None:
+                raise HTTPException(status_code=404, detail="ask_not_found")
+            if ask["source_kind"] != EVAL_LABEL_REVIEW_KIND:
+                raise HTTPException(status_code=409, detail="ask_not_eval_label_review")
+            if ask["status"] != "open" or (
+                ask["expires_at"] is not None and ask["expires_at"] <= datetime.now(timezone.utc)
+            ):
+                raise HTTPException(status_code=409, detail="ask_not_open")
+            state = await conn.fetchrow(
+                "SELECT producer, sample_sha256, habit, list_sha256, window_start, window_end, "
+                "min_reply_chars, review_token, items_fetched_at "
+                "FROM eval_label_review_state WHERE ask_id = $1",
+                ask_id,
+            )
+            if state is None:
+                raise HTTPException(status_code=503, detail="eval_label_review_state_missing")
+            items = await conn.fetch(
+                "SELECT item_index, correlation_id, habit, labeler_says, certainty, "
+                "response_identity, response_sha256 "
+                "FROM eval_label_review_item WHERE ask_id = $1 ORDER BY item_index",
+                ask_id,
+            )
+            if not items:
+                raise HTTPException(status_code=409, detail="eval_label_review_empty")
+            corr_ids = [r["correlation_id"] for r in items]
+            try:
+                texts = await conn.fetch(
+                    elr.SQL_ITEM_TEXT_WITH_MODEL,
+                    corr_ids,
+                    int(state["min_reply_chars"]),
+                    state["window_start"],
+                    state["window_end"],
+                )
+            except Exception:
+                texts = await conn.fetch(
+                    elr.SQL_ITEM_TEXT,
+                    corr_ids,
+                    int(state["min_reply_chars"]),
+                    state["window_start"],
+                    state["window_end"],
+                )
+            by_corr = {r["correlation_id"]: r for r in texts}
+            missing = [c for c in corr_ids if c not in by_corr]
+            if missing:
+                raise HTTPException(status_code=409, detail="eval_label_review_text_missing")
+            token = elr.mint_review_token()
+            fetched_at = datetime.now(timezone.utc)
+            await conn.execute(
+                "UPDATE eval_label_review_state SET review_token = $2, items_fetched_at = $3 "
+                "WHERE ask_id = $1",
+                ask_id,
+                token,
+                fetched_at,
+            )
+            out_items = []
+            for row in items:
+                text_row = by_corr[row["correlation_id"]]
+                reply = str(text_row["response"] or "")
+                sha = elr.response_sha256(reply)
+                identity = text_row.get("response_identity")
+                await conn.execute(
+                    "UPDATE eval_label_review_item SET response_identity = $3, response_sha256 = $4 "
+                    "WHERE ask_id = $1 AND item_index = $2",
+                    ask_id,
+                    int(row["item_index"]),
+                    identity,
+                    sha,
+                )
+                out_items.append({
+                    "index": int(row["item_index"]),
+                    "correlation_id": row["correlation_id"],
+                    "labeler_says": bool(row["labeler_says"]),
+                    "certainty": row["certainty"],
+                    "served_model": text_row.get("served_model"),
+                    "response_identity": identity,
+                    "reply_text": reply,
+                })
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_store_http(exc)
+    return {
+        "ok": True,
+        "ask_id": ask_id,
+        "habit": state["habit"],
+        "definition": elr.habit_definition(str(state["habit"])),
+        "list_sha256": state["list_sha256"],
+        "review_token": token,
+        "items": out_items,
+    }
+
+
+@router.post("/api/asks/{ask_id}/eval-label-review")
+async def eval_label_review_submit(
+    request: Request, ask_id: str, body: EvalLabelReviewBody
+) -> dict[str, Any]:
+    """Record Juniper's spot-check; closes the ask. Requires review_token from items GET."""
+    pool = _pool(request)
+    try:
+        async with pool.acquire() as conn:
+            async with conn.transaction():
+                ask = await conn.fetchrow(
+                    "SELECT ask_id, status, expires_at, source_kind, source_ref FROM orion_ask "
+                    "WHERE ask_id = $1 FOR UPDATE",
+                    ask_id,
+                )
+                if ask is None:
+                    raise HTTPException(status_code=404, detail="ask_not_found")
+                if ask["source_kind"] != EVAL_LABEL_REVIEW_KIND:
+                    raise HTTPException(status_code=409, detail="ask_not_eval_label_review")
+                if ask["status"] != "open" or (
+                    ask["expires_at"] is not None and ask["expires_at"] <= datetime.now(timezone.utc)
+                ):
+                    raise HTTPException(status_code=409, detail="ask_not_open")
+                state = await conn.fetchrow(
+                    "SELECT producer, sample_sha256, habit, list_sha256, review_token, items_fetched_at "
+                    "FROM eval_label_review_state WHERE ask_id = $1 FOR UPDATE",
+                    ask_id,
+                )
+                if state is None:
+                    raise HTTPException(status_code=503, detail="eval_label_review_state_missing")
+                if not state["review_token"] or state["review_token"] != body.review_token:
+                    raise HTTPException(status_code=422, detail="review_token_invalid")
+                if state["items_fetched_at"] is None:
+                    raise HTTPException(status_code=422, detail="items_never_fetched")
+                items = await conn.fetch(
+                    "SELECT item_index, correlation_id, response_sha256 "
+                    "FROM eval_label_review_item WHERE ask_id = $1 ORDER BY item_index",
+                    ask_id,
+                )
+                indexes = [int(r["item_index"]) for r in items]
+                err = elr.validate_review_body(
+                    verdict=body.verdict,
+                    reviewed_indexes=body.reviewed_indexes,
+                    disagreed_indexes=body.disagreed_indexes,
+                    reason=body.reason,
+                    item_indexes=indexes,
+                )
+                if err:
+                    raise HTTPException(status_code=422, detail=err)
+                by_index = {int(r["item_index"]): r for r in items}
+                if body.verdict == "definition_rejected":
+                    verdict = "definition_rejected"
+                    disagreed: list[dict[str, Any]] = []
+                    reason = " ".join(body.reason.split())[: elr.MAX_REASON_CHARS]
+                    reviewed = indexes
+                else:
+                    disagreed = []
+                    for i in body.disagreed_indexes:
+                        row = by_index[int(i)]
+                        disagreed.append({
+                            "correlation_id": row["correlation_id"],
+                            "index": int(i),
+                            "response_sha256": row["response_sha256"],
+                        })
+                    verdict = elr.verdict_from_review(body.disagreed_indexes)
+                    reason = ""
+                    reviewed = list(body.reviewed_indexes)
+                submitted_at = datetime.now(timezone.utc)
+                detail = elr.build_answer_detail(
+                    producer=str(state["producer"]),
+                    sample_sha256=str(state["sample_sha256"]),
+                    habit=str(state["habit"]),
+                    list_sha256=str(state["list_sha256"]),
+                    verdict=verdict,
+                    reviewed_indexes=reviewed,
+                    disagreed=disagreed,
+                    reason=reason,
+                    ask_id=ask_id,
+                    items_fetched_at=state["items_fetched_at"],
+                    submitted_at=submitted_at,
+                )
+                elr.assert_no_reply_text(detail)
+                row = await conn.fetchrow(
+                    """
+                    UPDATE orion_ask
+                    SET status = 'answered', answer = $2::text, answered_at = $3::timestamptz,
+                        answer_detail = $4::jsonb
+                    WHERE ask_id = $1 AND status = 'open'
+                      AND (expires_at IS NULL OR expires_at > now())
+                    RETURNING ask_id, status, answer, answered_at, source_kind, source_ref
+                    """,
+                    ask_id,
+                    verdict,
+                    submitted_at,
+                    json.dumps(detail),
+                )
+                if row is None:
+                    raise HTTPException(status_code=409, detail="ask_not_open")
+                await conn.execute(
+                    "UPDATE eval_label_review_state SET review_token = NULL WHERE ask_id = $1",
+                    ask_id,
+                )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        _raise_store_http(exc)
+
+    event = _event_from_row(row)
+    published = await _publish_answered(event)
+    logger.info(
+        "eval_label_review_closed ask_id=%s verdict=%s habit=%s disagreed=%d published=%s",
+        ask_id,
+        verdict,
+        state["habit"],
+        len(disagreed),
+        published,
+    )
+    return {"ok": True, "ask": event.model_dump(mode="json"), "published": published, "verdict": verdict}
 
 
 def _crop_thumb_dir() -> Path:

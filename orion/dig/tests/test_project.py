@@ -343,4 +343,4 @@ def test_cli_project_open_list_close(dig_home: Path, monkeypatch: pytest.MonkeyP
 
 
 def test_help_lists_project() -> None:
-    assert "project open" in dig.HELP and "| list |" in dig.HELP
+    assert "project open" in dig.HELP and "project list|close" in dig.HELP

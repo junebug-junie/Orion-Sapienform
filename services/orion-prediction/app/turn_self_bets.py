@@ -11,7 +11,8 @@ it. What the service owns is the settling rule and the grade.
 Six faculties per turn, one row each (bet_id ``<correlation_id>:<faculty>``):
 
     turn.self.asks_question            p      hit when the reply's last 300 characters contain "?"
-    turn.self.fetches_outside          p      hit when source_fetches is non-empty
+    turn.self.fetches_outside          p      hit when source_fetches has an outside web fetch
+                                              (kind web_fetch / missing; dig/self_model do not count)
     turn.self.steps                    range  hit when steps_lo <= step_count <= steps_hi        (bet v1)
     turn.self.reply_length             range  hit when reply_chars_lo <= len(final_text) <= reply_chars_hi (v1)
     turn.self.more_steps_than_usual    p      hit when step_count > reference                    (bet v2)
@@ -70,6 +71,7 @@ from typing import Callable, Iterable
 from orion.prediction.grading import grade, sorting_score
 from orion.harness.cut_short import CUT_SHORT_MARKER
 from orion.harness.stop_reason import is_outside_stop
+from orion.schemas.reading import is_outside_source_fetch
 
 logger = logging.getLogger("orion-prediction.turn_self_bets")
 
@@ -135,9 +137,14 @@ def observe(artifact: dict | None) -> tuple[str | None, dict]:
         return void, {"exit_code": code}
     fetches = artifact.get("source_fetches")
     steps = _num(artifact.get("step_count"))
+    if isinstance(fetches, list):
+        # Dig / self-model rows (Epic 0b) are internal reads, not outside fetches.
+        fetches_outside = any(is_outside_source_fetch(item) for item in fetches)
+    else:
+        fetches_outside = None
     return None, {
         "turn.self.asks_question": "?" in text[-QUESTION_TAIL:],
-        "turn.self.fetches_outside": bool(fetches) if isinstance(fetches, list) else None,
+        "turn.self.fetches_outside": fetches_outside,
         "turn.self.steps": steps,
         "turn.self.reply_length": float(len(text)),
     }

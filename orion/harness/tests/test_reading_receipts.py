@@ -498,3 +498,143 @@ def test_webfetch_http_error_notice_is_reported_but_not_a_source_read():
     assert fetch.content_text == notice  # Hub sees it and rejects it (read_evidence.py)
     assert [o.source_read for o in dead.outcomes()] == [False]
     assert [o.source_read for o in run("CoreWeave architecture overview. " * 8).outcomes()] == [True]
+
+
+# --- Epic 0b: dig / self-model reads land in source_fetches ------------------
+
+
+def _bash_use(tool_use_id: str, command: str) -> dict[str, Any]:
+    return {
+        "type": "assistant",
+        "raw": {
+            "type": "assistant",
+            "message": {
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": tool_use_id,
+                        "name": "Bash",
+                        "input": {"command": command},
+                    }
+                ]
+            },
+        },
+    }
+
+
+def test_source_fetches_records_dig_bash_with_named_query():
+    """Cognition-walls Epic 0b: dig know appears in source_fetches (not step_count alone)."""
+    from orion.schemas.reading import is_outside_source_fetch
+
+    tracker = ReadingReceiptTracker(None)
+    cmd = "python -P -m orion.dig know arturo"
+    tracker.observe(_bash_use("dig-1", cmd))
+    tracker.observe(
+        _tool_result(
+            "dig-1",
+            "know: arturo\n- episode_memory:bf26841e… rename Arturo Sol → el Coco\n",
+        )
+    )
+
+    (fetch,) = tracker.source_fetches()
+    assert fetch.kind == "dig"
+    assert fetch.tool_name == "Bash"
+    assert "orion.dig" in fetch.url and "know" in fetch.url and "arturo" in fetch.url
+    assert fetch.content_chars > 0
+    assert is_outside_source_fetch(fetch) is False
+    # Dig must not count as a reading recommendation source_read URL.
+    assert tracker.outcomes() == []
+
+
+def test_source_fetches_ignores_quoted_dig_prose_in_bash():
+    tracker = ReadingReceiptTracker(None)
+    tracker.observe(
+        _bash_use("note-1", "printf '... python -P -m orion.dig help ...'")
+    )
+    tracker.observe(_tool_result("note-1", "... python -P -m orion.dig help ..."))
+    assert tracker.source_fetches() == []
+
+
+def test_source_fetches_records_self_model_psql_and_introspect():
+    from orion.fcc.mcp_names import ORION_INTROSPECT, mcp_tool
+    from orion.schemas.reading import is_outside_source_fetch
+
+    tracker = ReadingReceiptTracker(None)
+    psql = (
+        'psql "$ORION_CURIOSITY_PG_DSN" -c '
+        '"SELECT concept_id FROM self_concept_history LIMIT 3"'
+    )
+    tracker.observe(_bash_use("sm-1", psql))
+    tracker.observe(_tool_result("sm-1", " concept_id\n------------\n self:definition\n"))
+
+    introspect = mcp_tool(ORION_INTROSPECT, "curiosity")
+    tracker.observe(
+        {
+            "type": "assistant",
+            "raw": {
+                "type": "assistant",
+                "message": {
+                    "content": [
+                        {
+                            "type": "tool_use",
+                            "id": "sm-2",
+                            "name": introspect,
+                            "input": {"query": "current heat"},
+                        }
+                    ]
+                },
+            },
+        }
+    )
+    tracker.observe(_tool_result("sm-2", '{"ok": true, "items": []}'))
+
+    fetches = tracker.source_fetches()
+    assert [f.kind for f in fetches] == ["self_model", "self_model"]
+    assert fetches[0].tool_name == "Bash" and "ORION_CURIOSITY_PG_DSN" in fetches[0].url
+    assert fetches[1].tool_name == introspect and "current heat" in fetches[1].url
+    assert all(is_outside_source_fetch(f) is False for f in fetches)
+
+
+def test_source_fetches_ignores_echo_of_curiosity_dsn():
+    """echo $ORION_CURIOSITY_PG_DSN is not a self-model read (review finding)."""
+    tracker = ReadingReceiptTracker(None)
+    tracker.observe(_bash_use("echo-1", 'echo "$ORION_CURIOSITY_PG_DSN"'))
+    tracker.observe(_tool_result("echo-1", "postgresql://orion_readonly@…/orion"))
+    assert tracker.source_fetches() == []
+
+
+@pytest.mark.asyncio
+async def test_harness_runner_reports_dig_in_source_fetches_on_motor_result():
+    """Path proof: ReadingReceiptTracker → HarnessMotorResult.source_fetches."""
+
+    async def dig_turn(**_: Any) -> AsyncIterator[dict[str, Any]]:
+        yield {
+            "type": "step",
+            "step": _bash_use("d-1", "python -P -m orion.dig capacities"),
+        }
+        yield {
+            "type": "step",
+            "step": _tool_result("d-1", "capacities: speech, dig, look\n"),
+        }
+        yield {
+            "type": "final",
+            "llm_response": "I can dig my capacities.",
+            "metadata": {"exit_code": 0},
+        }
+
+    request = HarnessRunRequestV1(
+        correlation_id="epic-0b-dig",
+        thought_event=make_thought(),
+        user_message="what can't you do right now",
+        permissions=ContextExecPermissionV1(),
+        answer_contract=AnswerContract(),
+    )
+    result = await HarnessRunner(AsyncMock(), fcc_runner=dig_turn).run(request)
+
+    assert len(result.source_fetches) == 1
+    fetch = result.source_fetches[0]
+    assert fetch.kind == "dig"
+    assert "capacities" in fetch.url
+    # Do not treat grounding_status as dig proof (spec).
+    assert result.grounding_status == "grounded"
+    assert result.step_count >= 1

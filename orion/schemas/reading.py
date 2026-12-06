@@ -215,8 +215,11 @@ class ReadingRecommendationOutcomeV1(BaseModel):
         return self
 
 
+SourceFetchKind = Literal["web_fetch", "dig", "self_model"]
+
+
 class SourceFetchEvidenceV1(BaseModel):
-    """One fetch tool call in an FCC turn that returned usable source content.
+    """One tool-trace read in an FCC turn that returned usable content.
 
     Derived by the harness from raw tool_use/tool_result pairs
     (orion/harness/reading_receipts.py), never from model prose: a model can
@@ -226,6 +229,13 @@ class SourceFetchEvidenceV1(BaseModel):
     model actually received (for WebFetch that is the fetch tool's own digest
     of the page, not raw HTML bytes).
 
+    ``kind`` separates outside web reads from internal dig / self-model reads
+    (cognition-walls Epic 0b). World-pulse Stage 1 still filters by host on
+    ``url``; ``turn.self.fetches_outside`` settles only ``web_fetch``. For dig
+    rows, ``url`` holds the normalized ``python -m orion.dig ...`` command; for
+    self-model rows it holds a query identity (psql via
+    ``$ORION_CURIOSITY_PG_DSN``, or an ``mcp__orion-introspect__*`` call).
+
     Nested inside HarnessRunV1, which Hub parses on every unified turn, so this
     stays default ``extra`` (ignore) on purpose: a later producer-side field
     must never make an older Hub reject the whole run.
@@ -234,6 +244,7 @@ class SourceFetchEvidenceV1(BaseModel):
     url: str = Field(min_length=1)
     tool_name: str = Field(min_length=1)
     content_chars: int = Field(ge=0)
+    kind: SourceFetchKind = "web_fetch"
     # sha256 of the exact text Hub retained for this read, a key into
     # ``reading_document_snapshot``. A Hub-captured document snapshot (source
     # text) since documents shipped; a web fetch's tool_result text (the fetch
@@ -249,12 +260,28 @@ class SourceFetchEvidenceV1(BaseModel):
 
     @model_serializer(mode="wrap")
     def _omit_unset_sha(self, handler):
-        # Web-fetch evidence stays byte-identical to what it was before documents.
+        # Web-fetch evidence stays byte-identical to what it was before documents
+        # and before Epic 0b's ``kind`` field (default omitted).
         data = handler(self)
         for key in ("content_sha256", "content_text"):
             if data.get(key) is None:
                 data.pop(key, None)
+        if data.get("kind") == "web_fetch":
+            data.pop("kind", None)
         return data
+
+
+def is_outside_source_fetch(item: SourceFetchEvidenceV1 | dict[str, Any] | Any) -> bool:
+    """True when this evidence row is an outside web fetch (not dig/self-model).
+
+    Missing ``kind`` (pre-Epic-0b rows) counts as outside. Used by
+    ``turn.self.fetches_outside`` settle so digs do not fake an outside lookup.
+    """
+    if isinstance(item, dict):
+        kind = item.get("kind")
+    else:
+        kind = getattr(item, "kind", None)
+    return kind in (None, "", "web_fetch")
 
 
 class ReadingLifecycleV1(BaseModel):

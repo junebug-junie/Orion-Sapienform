@@ -273,11 +273,11 @@ organs:
   projects:
     # Swing B thin slice (2026-12-06): dig project open|list|close, orion_project table, wall gate.
     # Intention adapter stub registers the seam; project_step TemporalSourceKind + experience emit wait
-    # until steps run as governor turns (safe-sandbox Swing B).
+    # until steps run as governor turns (safe-sandbox Swing B). Exemptions end with issue #4462 slice 2.
     intention_sources: [project_step]
-    exempt_emit: "thin Swing B slice: dig project + orion_project + wall gate only; TemporalSourceKind project_step and experience emit land when project steps run as governor turns (safe-sandbox Swing B, design 2026-12-06)"
+    exempt_emit: "thin Swing B slice: dig project + orion_project + wall gate only; TemporalSourceKind project_step and experience emit land when project steps run as governor turns (issue #4462 slice 2; design 2026-12-06)"
     reads_now: null
-    exempt_read: "thin Swing B slice: no project step turn yet that could read the now; steps as governor turns are the next patch (safe-sandbox Swing B)"
+    exempt_read: "thin Swing B slice: no project step turn yet that could read the now; ends with issue #4462 slice 2 (governor project turns)"
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:

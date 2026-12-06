@@ -110,6 +110,9 @@ services:
       # lives only in the local .env, so an unset key cannot authenticate and fails closed
       # (pg_hba trusts only localhost; never add trust for the Docker network to "fix" this).
       - ORION_MESH_EDGE_PG_DSN=${ORION_MESH_EDGE_PG_DSN:-postgresql://orion_readonly@orion-athena-sql-db:5432/conjourney}
+      # Swing B dig project (safe-sandbox). Kill switch + projects root; both also in .env_example.
+      - ORION_DIG_PROJECT_ENABLED=${ORION_DIG_PROJECT_ENABLED:-true}
+      - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       - SERVICE_VERSION=${SERVICE_VERSION:-0.1.0}
       - NODE_NAME=${NODE_NAME}
       - HARNESS_GOVERNOR_PORT=${HARNESS_GOVERNOR_PORT:-7156}

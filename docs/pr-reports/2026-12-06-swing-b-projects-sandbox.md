@@ -29,13 +29,14 @@ No `orion_project`, no `dig project`, wall already live. Dig lasting writes were
 - `docs/superpowers/specs/2026-12-06-orion-projects-sandbox-swing-b-design.md`: Swing B design
 - `docs/superpowers/specs/2026-12-06-orion-postgres-per-service-roles-d1-design.md`: D1 proposal
 - `docs/superpowers/specs/2026-12-03-orion-safe-sandbox-and-mesh-least-privilege-design.md`: status line
-- `services/orion-sql-db/manual_migration_orion_project_v1.sql`: table + grants
+- `services/orion-sql-db/manual_migration_orion_project_v1.sql`: `orion_project` DDL only (auto-apply)
+- `scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql`: hand grant SELECT+INSERT+UPDATE
 - `orion/dig/project.py`, `orion/dig/__main__.py`, `orion/dig/tests/test_project.py`
 - `orion/prime/intention_sources/project_step.py`, `orion/prime/intention.py`
-- `config/integration/organs.yaml`
-- `services/orion-docker-door/app/door.py`, `services/orion-docker-door/tests/test_door.py`
-- `config/integration/host_reach.yaml`
-- `services/orion-harness-governor/.env_example`
+- `config/integration/organs.yaml` (exemptions point at issue #4462 slice 2)
+- `services/orion-docker-door/app/door.py` (comment only: `/mnt/orion-fcc` stays out of `HOST_WRITE_PREFIXES`)
+- `services/orion-docker-door/tests/test_door.py` (writable `/mnt/orion-fcc` still passes until issue #4440)
+- `services/orion-harness-governor/.env_example` + compose env for kill switch / projects root
 - `docs/pr-reports/2026-12-06-swing-b-projects-sandbox.md`: this report
 
 ## Schema / bus / API changes
@@ -43,17 +44,17 @@ No `orion_project`, no `dig project`, wall already live. Dig lasting writes were
 - Added: table `orion_project`; dig CLI `project open|list|close`
 - Removed: none
 - Renamed: none
-- Behavior changed: `host_reach` flags writable binds under `/mnt/orion-fcc`
-- Compatibility notes: temporary `GRANT INSERT, UPDATE` on `orion_project` to `orion_readonly` until D1
+- Behavior changed: none for host_reach — issue #4441 prefix still deferred (issue #4440)
+- Compatibility notes: temporary `GRANT INSERT, UPDATE` on `orion_project` to `orion_readonly` until D1 (hand file, not migration)
 
 ## Env/config changes
 
-- Added keys: `ORION_DIG_PROJECT_ENABLED`, `ORION_PROJECTS_ROOT` (governor)
+- Added keys: `ORION_DIG_PROJECT_ENABLED`, `ORION_PROJECTS_ROOT` (governor `.env_example` + compose)
 - Removed keys: none
 - Renamed keys: none
 - `.env_example` updated: yes (orion-harness-governor)
 - local `.env` synced with `python3 scripts/sync_local_env_from_example.py --all-keys orion-harness-governor`
-- skipped keys requiring operator action: none
+- skipped keys requiring operator action: hand-apply grant SQL after merge (see Restart)
 
 ## Tests run
 
@@ -90,18 +91,34 @@ Not deployed (worktree). Live dig project open: UNVERIFIED until migrate + gover
   - Fix: cap 5500; catalog entry; plant `unregistered_step` / `unregistered.workflow`
   - Evidence: focused pytest + check_host_reach / check_integration_seam
 - Finding: issue #4441 prefix would fail host-reach CI without decided stamps
-  - Fix: deferred (issue #4440); prefix not in this PR
+  - Fix: deferred (issue #4440); prefix not in this PR; door comment + pass-list note only
   - Evidence: `HOST_WRITE_PREFIXES` unchanged vs main for `/mnt/orion-fcc`
+- Finding (Orion Q2–3): migration bundled DO/GRANT disagreed with hand grant file; DO/GRANT would be refused by auto-apply
+  - Fix: migration is DDL only; hand file grants SELECT+INSERT+UPDATE; host `docker exec` apply is Juniper's merge step
+  - Evidence: `test_migration_ddl_is_auto_apply_allowlisted`; grant script comments
+- Finding (Orion Q6): no workdir containment; close called wall_gate and discarded it
+  - Fix: `assert_workdir_under_root` on open; close status-only (no fake wall gate)
+  - Evidence: new containment + close tests
+- Finding (Orion Q1): kill switch / projects root missing from live governor env
+  - Fix: compose wires both keys (defaults match `.env_example`); land on governor rebuild after merge
+  - Evidence: `services/orion-harness-governor/docker-compose.yml`
+- Finding (Orion Q11): exemptions had no follow-up issue ref
+  - Fix: organs.yaml exemptions point at issue #4462 slice 2
+  - Evidence: `config/integration/organs.yaml` projects organ
 
 ## Restart required
 
 ```bash
 # From clean primary main after merge (Juniper / deploy path only):
-# 1. Apply migration (auto-apply or):
+# 1. DDL auto-applies via apply_post_pull_migrations.py (or by hand):
 #    docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
 #      < services/orion-sql-db/manual_migration_orion_project_v1.sql
-# 2. Rebuild/restart governor (picks ORION_DIG_PROJECT_* + dig code)
+# 2. Hand grant (not auto-applied) from the host — A1 wall blocks Orion's door path, not host docker:
+#    docker exec -i orion-athena-sql-db psql -U postgres -d conjourney \
+#      < scripts/sql/2026-12-06_grant_orion_readonly_orion_project.sql
+# 3. Rebuild/restart governor (picks ORION_DIG_PROJECT_* + dig code)
 #    via scripts/safe_docker_build.sh from primary main — not from this worktree.
+# Kill switch: set ORION_DIG_PROJECT_ENABLED=false in governor .env and restart.
 ```
 
 ## Risks / concerns
@@ -115,13 +132,18 @@ Not deployed (worktree). Live dig project open: UNVERIFIED until migrate + gover
 - Mitigation: table-scoped grant; D1 design calls out retirement.
 
 - Severity: info
-- Concern: Live open UNVERIFIED.
-- Mitigation: acceptance is the socket-present unit refusal; live proof after deploy.
+- Concern: Live open UNVERIFIED; catalog advertises the ability before proof.
+- Mitigation: issue #4478 verify-live; acceptance is unit wall refusal until then.
+
+- Severity: medium (durability)
+- Concern: no backup job found for `/mnt/orion-fcc`.
+- Mitigation: issue #4475 (needs-juniper).
 
 ## Issues opened / closed
 
-- Opened: issue #4457 (census panel should name which host)
-- Existing: issue #4441 / issue #4440 already track host-reach decide
+- Opened earlier: issue #4457 (census panel should name which host)
+- Opened this round: issue #4475 (backup), issue #4476 (prune), issue #4477 (external wall attest), issue #4478 (live catalog verify)
+- Existing: issue #4441 / issue #4440 host-reach decide; issue #4462 ends organ exemptions (slice 2)
 - Closed: none (Swing B / D1 remain open until live proof / D1 build)
 
 ## PR link

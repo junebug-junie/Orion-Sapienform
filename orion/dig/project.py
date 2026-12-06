@@ -97,12 +97,17 @@ def enabled() -> bool:
 
 
 def projects_root() -> Path:
-    return Path(os.environ.get(PROJECTS_ROOT_ENV) or DEFAULT_PROJECTS_ROOT)
+    return Path(os.environ.get(PROJECTS_ROOT_ENV) or DEFAULT_PROJECTS_ROOT).resolve()
 
 
 def wall_gate(socket_paths: Optional[Iterable[str]] = None,
               docker_host: Optional[str] = None) -> tuple[bool, str]:
-    """(ok, message). ok only when no socket here and DOCKER_HOST names the door."""
+    """(ok, message). ok only when no socket here and DOCKER_HOST names the door.
+
+    Self-attested inside this container (hardcoded socket paths + DOCKER_HOST substring).
+    That is enough for open refusal in the thin slice; an outside attest (door health) is
+    a follow-up, not this patch.
+    """
     line = record.wall_line(socket_paths)
     if line.startswith("wall=off"):
         return False, line
@@ -114,6 +119,16 @@ def wall_gate(socket_paths: Optional[Iterable[str]] = None,
             "dig project open refuses while the wall is not up."
         )
     return True, line
+
+
+def assert_workdir_under_root(workdir: Path, root: Path) -> None:
+    """Refuse a workdir that resolves outside the projects root (symlink / env escape)."""
+    try:
+        workdir.resolve().relative_to(root.resolve())
+    except ValueError as exc:
+        raise ProjectError(
+            f"refused: workdir {workdir} is not under projects root {root}"
+        ) from exc
 
 
 def new_project_id() -> str:
@@ -179,13 +194,16 @@ def open_project(
     pid = project_id or new_project_id()
     if not _ID_RE.fullmatch(pid):
         raise ProjectError(f"bad project_id {pid!r}")
-    base = root or projects_root()
-    workdir = base / pid
+    base = (root or projects_root()).resolve()
+    workdir = (base / pid).resolve()
+    assert_workdir_under_root(workdir, base)
     if workdir.exists():
         raise ProjectError(f"workdir already exists: {workdir}")
     base.mkdir(parents=True, exist_ok=True)
     workdir.mkdir(parents=False)
     try:
+        # Re-check after mkdir in case of race / mount weirdness.
+        assert_workdir_under_root(workdir, base)
         _git_init(workdir, run=git_run)
         opened = _now()
         row = ProjectRow(
@@ -211,6 +229,7 @@ def list_projects(*, store: ProjectStore,
                   docker_host: Optional[str] = None) -> tuple[list[str], dict[str, Any]]:
     if not enabled():
         raise ProjectError(f"{ENABLED_ENV} is off; dig project is disabled")
+    # Wall line is informational on list; only open refuses when the wall is down.
     _ok, wall_msg = wall_gate(socket_paths, docker_host)
     rows = store.list_rows()
     lines = [wall_msg, f"{len(rows)} projects ({sum(1 for r in rows if r.status == 'active')} active):"]
@@ -222,17 +241,20 @@ def list_projects(*, store: ProjectStore,
 def close_project(project_id: str, *, store: ProjectStore,
                   socket_paths: Optional[Iterable[str]] = None,
                   docker_host: Optional[str] = None) -> tuple[list[str], dict[str, Any]]:
+    del socket_paths, docker_host  # close does not require the wall; it only flips status.
     if not enabled():
         raise ProjectError(f"{ENABLED_ENV} is off; dig project is disabled")
-    _ok, wall_msg = wall_gate(socket_paths, docker_host)
-    # close is allowed even if wall is down: it only updates a row / status.
+    # close does not delete the folder (retention / prune is a follow-up).
     pid = project_id.strip()
     if not _ID_RE.fullmatch(pid):
         raise ProjectError(f"bad project_id {pid!r} (want proj_<12 hex>)")
     closed_at = _now()
     if not store.close(pid, closed_at):
         raise ProjectError(f"no project {pid}")
-    lines = [wall_msg, f"closed {pid} at {closed_at}", f"active={store.count_active()}/{MAX_ACTIVE}"]
+    lines = [
+        f"closed {pid} at {closed_at} (folder kept; status only)",
+        f"active={store.count_active()}/{MAX_ACTIVE}",
+    ]
     return lines, {"project_id": pid, "closed_at": closed_at, "status": "closed"}
 
 

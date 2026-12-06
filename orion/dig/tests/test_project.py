@@ -100,8 +100,40 @@ def test_list_and_close(store: project.MemoryStore, root: Path) -> None:
     assert full["projects"][0]["project_id"] == "proj_bbbbbbbbbbbb"
     lines, _ = project.close_project("proj_bbbbbbbbbbbb", store=store, socket_paths=[],
                                      docker_host=DOOR)
-    assert "closed proj_bbbbbbbbbbbb" in lines[1]
+    # close no longer wall-gates; first line is the closed status.
+    assert "closed proj_bbbbbbbbbbbb" in lines[0]
+    assert "folder kept" in lines[0]
     assert store.count_active() == 0
+
+
+def test_assert_workdir_under_root_refuses_escape(root: Path, tmp_path: Path) -> None:
+    root.mkdir(parents=True, exist_ok=True)
+    outside = tmp_path / "outside" / "proj_cccccccccccc"
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    with pytest.raises(project.ProjectError, match="not under projects root"):
+        project.assert_workdir_under_root(outside, root)
+
+
+def test_open_resolves_workdir_under_root(store: project.MemoryStore, root: Path) -> None:
+    lines, full = project.open_project(
+        "Contained", "Workdir must resolve under the projects root.",
+        store=store, root=root, socket_paths=[], docker_host=DOOR,
+        project_id="proj_dddddddddddd",
+    )
+    workdir = Path(full["project"]["workdir"])
+    assert workdir.resolve().is_relative_to(root.resolve())
+    assert "opened proj_dddddddddddd" in lines[1]
+
+
+def test_migration_ddl_is_auto_apply_allowlisted() -> None:
+    """Bundled migration must auto-apply (no GRANT / DO statements); grants are the hand file."""
+    from orion import sql_migration_drift as drift
+
+    repo = Path(__file__).resolve().parents[3]
+    text = (repo / "services/orion-sql-db/manual_migration_orion_project_v1.sql").read_text()
+    statements = [s.text.strip().upper() for s in drift.split_statements(text)]
+    assert not any(s.startswith("GRANT") or s.startswith("DO ") for s in statements)
+    assert drift.auto_apply_refusals(text, existing_tables=set()) == []
 
 
 def test_kill_switch(store: project.MemoryStore, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1790,7 +1790,11 @@ async def startup_event():
                                 exc,
                             )
                     else:
-                        aitown_catchup_attempt = 0
+                        # Gate said go. Do not zero catch-up until the trigger
+                        # outcome is known: a mill-busy 409 must count toward
+                        # AITOWN_CATCHUP_MAX_ATTEMPTS the same way a census skip
+                        # does. Zeroing here then assigning 1 pinned every 409
+                        # at attempt 1 and never hit the 86400s fallback.
                         aitown_trigger_summary = None
                         aitown_trigger_error = None
                         try:
@@ -1803,6 +1807,8 @@ async def startup_event():
                                 "substrate_topic_foundry_aitown_scheduler_trigger_error error=%s", exc
                             )
                         if aitown_trigger_error is not None:
+                            # Transport/raise path is not a catch-up reason.
+                            aitown_catchup_attempt = 0
                             try:
                                 _ledger_pending = record_aitown_train_decision(
                                     _aitown_ledger_redis(),
@@ -1834,14 +1840,15 @@ async def startup_event():
                                 aitown_trigger_summary.get("status"),
                                 aitown_trigger_summary.get("reason"),
                             )
-                            # Mill mutex 409 (PR #4455): preserve catch-up + durable reason.
+                            # Mill mutex 409 (PR #4455): same increment as census gate.
                             _trig_reason = str(aitown_trigger_summary.get("reason") or "")
-                            if (
-                                not aitown_trigger_summary.get("triggered")
-                                and _trig_reason in _TF_AITOWN_CATCHUP_REASONS
-                            ):
+                            if aitown_trigger_summary.get("triggered"):
+                                aitown_catchup_attempt = 0
+                            elif _trig_reason in _TF_AITOWN_CATCHUP_REASONS:
                                 aitown_catchup_pending = True
-                                aitown_catchup_attempt = 1
+                                aitown_catchup_attempt += 1
+                            else:
+                                aitown_catchup_attempt = 0
                             # vector_host_busy is mill semantics (same as census gate), not a
                             # transport failure — stamp reason_kind=gate + holding_run_id.
                             _ledger_reason_kind = (

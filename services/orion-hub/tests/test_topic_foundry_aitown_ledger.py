@@ -246,7 +246,10 @@ def test_main_loop_records_aitown_train_decision_on_skip_and_success() -> None:
     assert "holding_run_id" in success_side
     assert "_TF_AITOWN_CATCHUP_REASONS" in success_side
     assert "aitown_catchup_pending = True" in success_side
-    assert "aitown_catchup_attempt = 1" in success_side
+    # Orion R3 Q1: must increment like the census path, not assign 1 (which
+    # pinned recurring 409s below AITOWN_CATCHUP_MAX_ATTEMPTS forever).
+    assert "aitown_catchup_attempt += 1" in success_side
+    assert "aitown_catchup_attempt = 1" not in success_side
     assert "ledger_catchup_pending" in body
     assert "aitown_scheduler_boot_ts" in body
     ledger = (HUB_ROOT / "scripts" / "topic_foundry_aitown_ledger.py").read_text()

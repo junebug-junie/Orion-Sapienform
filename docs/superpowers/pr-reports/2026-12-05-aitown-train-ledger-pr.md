@@ -114,8 +114,9 @@ scripts/safe_docker_build.sh orion-hub up
 - Concern: the running Hub still only has logs until redeploy. After R2: raise/error paths write `last_train_decision` (`trigger_error`); mill-busy 409 is preserved as `reason=vector_host_busy` / `reason_kind=gate` with `holding_run_id`. Decision key is written before ok; a failed ok key leaves a partial write log, not a silent drop of decision.
 - Mitigation: skip, trigger, and trigger_error paths write; Redis failure cannot kill the loop; keys documented in the ledger module (issue #4467 for a broader inventory/read path).
 - Catch-up bound: 900s × 8 ≈ 2 h then 86400s — intentional. Live foundry complete-run spans (started→completed) go to ~3.6 h max, so a long mill hold can exhaust catch-up (issue filed).
-- Issues opened: issue #4466, issue #4467, issue #4468, issue #4483 (catch-up vs long mill hold)
+- Issues opened: issue #4466, issue #4467, issue #4468, issue #4483 (catch-up vs long mill hold); Orion R3 also filed a bug so PR #4455 does not reintroduce the catch-up pin
 - Issues closed: issue #4425 when this merges (`Fixes #4425`)
+- Orion R3: mill-busy path no longer zeros then assigns `aitown_catchup_attempt = 1`; it increments like the census path so `AITOWN_CATCHUP_MAX_ATTEMPTS` can fire. issue #4466 verify steps now include startup-tick reachability and `scheduler_boot_ts` read-back.
 
 ## PR link
 

@@ -1,0 +1,484 @@
+#!/usr/bin/env python3
+"""Hold NVIDIA + kernel packages on GPU hosts so unattended-upgrades cannot break the live driver.
+
+Context: on 2026-12-04 circe's unattended-upgrades upgraded the NVIDIA 580 stack and removed
+firmware while the running module was still the old version; nvidia-persistenced died and gpu2
+faulted. Ubuntu defaults leave Package-Blacklist empty and apt-mark holds empty, with
+Automatic-Reboot false — so packages change under a still-running module.
+
+This job (root, stdlib only):
+  install    write apt.conf.d blacklist drop-in, apt-mark hold matching installed packages,
+             install a 20-minute systemd timer that runs `check`
+  uninstall  remove drop-in, unhold only packages this tool held, remove units
+  status     one JSON object: holds, blacklist present, reboot_required, pkgs snippet, nvidia-smi ok
+  check      CRITICAL + exit 1 when /var/run/reboot-required is set AND the pending packages
+             look GPU/kernel related (or nvidia-smi is broken / NVRM vs userspace mismatch).
+             Never auto-reboots. Does not enable Automatic-Reboot.
+
+Runbook: docs/runbooks/2026-12-05-gpu-driver-apt-hold.md
+Usage (as root on circe), one line from athena:
+    ssh -t circe@circe sudo /mnt/scripts/Orion-Sapienform/scripts/ops/gpu_driver_apt_hold.py install
+DRY_RUN=1 prints install/uninstall commands instead of running them (used by the tests).
+
+Path overrides (tests): ORION_GPU_DRIVER_APT_HOLD_ROOT (state+etc+unit prefix under a temp tree),
+ORION_GPU_DRIVER_APT_HOLD_REBOOT_REQUIRED, ORION_GPU_DRIVER_APT_HOLD_REBOOT_PKGS,
+ORION_GPU_DRIVER_APT_HOLD_NVIDIA_VERSION, ORION_GPU_DRIVER_APT_HOLD_BLACKLIST_DST.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+# Prefixes that match Unattended-Upgrade::Package-Blacklist regexes in the drop-in template.
+# Kept as plain prefixes for apt-mark / dpkg filtering (unattended-upgrades uses Python re.search).
+HOLD_PREFIXES: tuple[str, ...] = (
+    "nvidia-",
+    "libnvidia-",
+    "linux-modules-nvidia-",
+    "linux-objects-nvidia-",
+    "linux-signatures-nvidia-",
+    "linux-image-",
+    "linux-headers-",
+    "linux-modules-",
+)
+
+# Packages listed in reboot-required.pkgs that mean a GPU/kernel reboot is needed.
+REBOOT_PKG_MARKERS: tuple[str, ...] = (
+    "nvidia-",
+    "libnvidia-",
+    "linux-modules-nvidia-",
+    "linux-objects-nvidia-",
+    "linux-signatures-nvidia-",
+    "linux-image-",
+    "linux-modules-",
+)
+
+SBIN = "/usr/local/sbin/orion-gpu-driver-apt-hold"
+UNIT_DIR = "/etc/systemd/system"
+UNITS = (
+    "orion-gpu-driver-apt-hold-check.service",
+    "orion-gpu-driver-apt-hold-check.timer",
+)
+BLACKLIST_NAME = "51orion-gpu-driver-hold"
+BLACKLIST_DST = Path("/etc/apt/apt.conf.d") / BLACKLIST_NAME
+STATE_DIR = Path("/var/lib/orion-gpu-driver-apt-hold")
+HELD_FILE = STATE_DIR / "held.txt"
+REBOOT_REQUIRED = Path("/var/run/reboot-required")
+REBOOT_PKGS = Path("/var/run/reboot-required.pkgs")
+NVIDIA_VERSION = Path("/proc/driver/nvidia/version")
+SMI_TIMEOUT_S = 30
+
+
+def _paths() -> dict[str, Path]:
+    """Resolve live paths, honoring ORION_GPU_DRIVER_APT_HOLD_* overrides for tests."""
+    root = os.environ.get("ORION_GPU_DRIVER_APT_HOLD_ROOT")
+    if root:
+        base = Path(root)
+        return {
+            "blacklist": Path(
+                os.environ.get(
+                    "ORION_GPU_DRIVER_APT_HOLD_BLACKLIST_DST",
+                    str(base / "etc" / "apt" / "apt.conf.d" / BLACKLIST_NAME),
+                )
+            ),
+            "state_dir": base / "var" / "lib" / "orion-gpu-driver-apt-hold",
+            "held_file": base / "var" / "lib" / "orion-gpu-driver-apt-hold" / "held.txt",
+            "unit_dir": base / "etc" / "systemd" / "system",
+            "sbin": base / "usr" / "local" / "sbin" / "orion-gpu-driver-apt-hold",
+            "reboot_required": Path(
+                os.environ.get(
+                    "ORION_GPU_DRIVER_APT_HOLD_REBOOT_REQUIRED",
+                    str(base / "var" / "run" / "reboot-required"),
+                )
+            ),
+            "reboot_pkgs": Path(
+                os.environ.get(
+                    "ORION_GPU_DRIVER_APT_HOLD_REBOOT_PKGS",
+                    str(base / "var" / "run" / "reboot-required.pkgs"),
+                )
+            ),
+            "nvidia_version": Path(
+                os.environ.get(
+                    "ORION_GPU_DRIVER_APT_HOLD_NVIDIA_VERSION",
+                    str(base / "proc" / "driver" / "nvidia" / "version"),
+                )
+            ),
+        }
+    return {
+        "blacklist": Path(
+            os.environ.get("ORION_GPU_DRIVER_APT_HOLD_BLACKLIST_DST", str(BLACKLIST_DST))
+        ),
+        "state_dir": STATE_DIR,
+        "held_file": HELD_FILE,
+        "unit_dir": Path(UNIT_DIR),
+        "sbin": Path(SBIN),
+        "reboot_required": Path(
+            os.environ.get("ORION_GPU_DRIVER_APT_HOLD_REBOOT_REQUIRED", str(REBOOT_REQUIRED))
+        ),
+        "reboot_pkgs": Path(
+            os.environ.get("ORION_GPU_DRIVER_APT_HOLD_REBOOT_PKGS", str(REBOOT_PKGS))
+        ),
+        "nvidia_version": Path(
+            os.environ.get("ORION_GPU_DRIVER_APT_HOLD_NVIDIA_VERSION", str(NVIDIA_VERSION))
+        ),
+    }
+
+
+def template_path() -> Path:
+    return Path(__file__).resolve().parent / BLACKLIST_NAME
+
+
+def package_matches_hold(name: str) -> bool:
+    """True when an installed package name is covered by our blacklist prefixes."""
+    return any(name.startswith(p) for p in HOLD_PREFIXES)
+
+
+def parse_blacklist_regexes(text: str) -> list[str]:
+    """Pull quoted Package-Blacklist regex strings from an apt.conf drop-in."""
+    return re.findall(r'"([^"\\]*(?:\\.[^"\\]*)*)"', text)
+
+
+def filter_hold_candidates(packages: list[str]) -> list[str]:
+    """Stable unique package names that should be apt-mark held."""
+    seen: set[str] = set()
+    out: list[str] = []
+    for name in packages:
+        name = name.strip()
+        if not name or name in seen or not package_matches_hold(name):
+            continue
+        seen.add(name)
+        out.append(name)
+    return out
+
+
+def reboot_pkgs_gpu_related(text: str) -> bool:
+    """True when reboot-required.pkgs mentions NVIDIA or kernel packages we care about."""
+    for line in text.splitlines():
+        pkg = line.strip()
+        if not pkg or pkg.startswith("#"):
+            continue
+        if any(pkg.startswith(m) for m in REBOOT_PKG_MARKERS):
+            return True
+    return False
+
+
+def parse_nvrm_version(text: str) -> str | None:
+    """Kernel module version from /proc/driver/nvidia/version (NVRM line)."""
+    for line in text.splitlines():
+        if "NVRM version:" not in line:
+            continue
+        # e.g. NVRM version: NVIDIA UNIX Open Kernel Module for x86_64  580.178.04  Release Build ...
+        m = re.search(r"\b(\d+\.\d+(?:\.\d+)?)\b", line)
+        return m.group(1) if m else None
+    return None
+
+
+def parse_smi_driver_version(text: str) -> str | None:
+    """Driver version from `nvidia-smi --query-gpu=driver_version --format=csv,noheader`."""
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.lower().startswith("driver_version"):
+            continue
+        # Multi-GPU: first column is enough; versions should match across cards.
+        ver = line.split(",")[0].strip()
+        if re.fullmatch(r"\d+\.\d+(?:\.\d+)?", ver):
+            return ver
+    return None
+
+
+def _run(cmd: list[str], *, check: bool = True, capture: bool = False) -> subprocess.CompletedProcess[str]:
+    if os.environ.get("DRY_RUN"):
+        print(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+    return subprocess.run(
+        cmd,
+        check=check,
+        capture_output=capture,
+        text=True,
+        start_new_session=True,
+    )
+
+
+def list_installed_packages() -> list[str]:
+    cp = _run(
+        ["dpkg-query", "-W", "-f", "${Package}\\n"],
+        check=False,
+        capture=True,
+    )
+    if cp.returncode != 0:
+        return []
+    return [line.strip() for line in (cp.stdout or "").splitlines() if line.strip()]
+
+
+def apt_mark_hold(packages: list[str]) -> None:
+    if not packages:
+        return
+    _run(["apt-mark", "hold", *packages])
+
+
+def apt_mark_unhold(packages: list[str]) -> None:
+    if not packages:
+        return
+    _run(["apt-mark", "unhold", *packages], check=False)
+
+
+def apt_mark_showhold() -> list[str]:
+    cp = _run(["apt-mark", "showhold"], check=False, capture=True)
+    if cp.returncode != 0:
+        return []
+    return [line.strip() for line in (cp.stdout or "").splitlines() if line.strip()]
+
+
+def read_held_file(path: Path) -> list[str]:
+    if not path.is_file():
+        return []
+    return [line.strip() for line in path.read_text().splitlines() if line.strip()]
+
+
+def write_held_file(path: Path, packages: list[str]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(f"{p}\n" for p in packages))
+
+
+def nvidia_smi_ok() -> tuple[bool, str | None]:
+    """(ok, driver_version_or_None). ok means nvidia-smi returned 0."""
+    if shutil.which("nvidia-smi") is None:
+        return False, None
+    try:
+        cp = subprocess.run(
+            ["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"],
+            capture_output=True,
+            text=True,
+            timeout=SMI_TIMEOUT_S,
+            start_new_session=True,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False, None
+    if cp.returncode != 0:
+        return False, None
+    return True, parse_smi_driver_version(cp.stdout or "")
+
+
+def nvrm_userspace_mismatch(nvidia_version_path: Path, smi_version: str | None) -> bool:
+    """True when both versions are known and differ."""
+    if not smi_version or not nvidia_version_path.is_file():
+        return False
+    try:
+        nvrm = parse_nvrm_version(nvidia_version_path.read_text(errors="replace"))
+    except OSError:
+        return False
+    if not nvrm:
+        return False
+    return nvrm != smi_version
+
+
+def check_critical_reason(paths: dict[str, Path] | None = None) -> str | None:
+    """Return a CRITICAL reason string, or None when check should pass."""
+    paths = paths or _paths()
+    if not paths["reboot_required"].exists():
+        return None
+
+    pkgs_text = ""
+    if paths["reboot_pkgs"].is_file():
+        try:
+            pkgs_text = paths["reboot_pkgs"].read_text(errors="replace")
+        except OSError:
+            pkgs_text = ""
+
+    smi_ok, smi_ver = nvidia_smi_ok()
+    mismatch = nvrm_userspace_mismatch(paths["nvidia_version"], smi_ver)
+    pkgs_hit = reboot_pkgs_gpu_related(pkgs_text)
+
+    if not (pkgs_hit or (not smi_ok) or mismatch):
+        return None
+
+    bits: list[str] = []
+    if pkgs_hit:
+        bits.append("reboot-required.pkgs lists NVIDIA/kernel packages")
+    if not smi_ok:
+        bits.append("nvidia-smi failed")
+    if mismatch:
+        bits.append("NVRM/userspace driver version mismatch")
+    return (
+        "CRITICAL: GPU host needs a planned reboot "
+        f"({'; '.join(bits)}; do NOT auto-reboot — see docs/runbooks/2026-12-05-gpu-driver-apt-hold.md)"
+    )
+
+
+def cmd_check() -> int:
+    reason = check_critical_reason()
+    if reason is None:
+        return 0
+    print(reason, flush=True)
+    print(reason, file=sys.stderr, flush=True)
+    return 1
+
+
+def cmd_status() -> int:
+    paths = _paths()
+    held = read_held_file(paths["held_file"])
+    # Prefer live apt-mark when available; fall back to our state file.
+    live = apt_mark_showhold()
+    holds = [p for p in live if package_matches_hold(p)] if live else held
+    pkgs_snippet = ""
+    if paths["reboot_pkgs"].is_file():
+        try:
+            pkgs_snippet = paths["reboot_pkgs"].read_text(errors="replace")[:500]
+        except OSError as exc:
+            pkgs_snippet = f"<unreadable: {exc}>"
+    smi_ok, _ = nvidia_smi_ok()
+    row = {
+        "holds": holds,
+        "blacklist_path_present": paths["blacklist"].is_file(),
+        "reboot_required": paths["reboot_required"].exists(),
+        "reboot_pkgs_snippet": pkgs_snippet,
+        "nvidia_smi_ok": smi_ok,
+    }
+    print(json.dumps(row), flush=True)
+    return 0
+
+
+def install() -> int:
+    paths = _paths()
+    here = Path(__file__).resolve().parent
+    template = template_path()
+    if not template.is_file():
+        print(f"missing blacklist template: {template}", file=sys.stderr)
+        return 1
+
+    # Validate template covers required patterns before writing.
+    regexes = parse_blacklist_regexes(template.read_text())
+    required = (
+        "nvidia-",
+        "libnvidia-",
+        "linux-modules-nvidia-",
+        "linux-objects-nvidia-",
+        "linux-signatures-nvidia-",
+        "linux-image-",
+        "linux-headers-",
+        "linux-modules-",
+    )
+    missing = [r for r in required if r not in regexes]
+    if missing:
+        print(f"blacklist template missing patterns: {missing}", file=sys.stderr)
+        return 1
+
+    sbin = paths["sbin"]
+    unit_dir = paths["unit_dir"]
+    blacklist = paths["blacklist"]
+
+    if os.environ.get("DRY_RUN"):
+        print(f"install -m 0755 {here / 'gpu_driver_apt_hold.py'} {sbin}")
+        print(f"install -m 0644 {template} {blacklist}")
+        for unit in UNITS:
+            print(f"install -m 0644 {here / unit} {unit_dir / unit}")
+        print("systemctl daemon-reload")
+        print("systemctl enable --now orion-gpu-driver-apt-hold-check.timer")
+        print(f"# apt-mark hold <matching packages>; write {paths['held_file']}")
+        return 0
+
+    sbin.parent.mkdir(parents=True, exist_ok=True)
+    blacklist.parent.mkdir(parents=True, exist_ok=True)
+    unit_dir.mkdir(parents=True, exist_ok=True)
+    paths["state_dir"].mkdir(parents=True, exist_ok=True)
+
+    _run(["install", "-m", "0755", str(here / "gpu_driver_apt_hold.py"), str(sbin)])
+    _run(["install", "-m", "0644", str(template), str(blacklist)])
+    for unit in UNITS:
+        _run(["install", "-m", "0644", str(here / unit), str(unit_dir / unit)])
+
+    candidates = filter_hold_candidates(list_installed_packages())
+    already = set(apt_mark_showhold())
+    to_hold = [p for p in candidates if p not in already]
+    previously_held_by_us = set(read_held_file(paths["held_file"]))
+    # Track only packages this tool held (prior state + newly held). Do not claim
+    # pre-existing apt-mark holds that happen to match our prefixes.
+    if to_hold:
+        apt_mark_hold(to_hold)
+    tracked = sorted(previously_held_by_us | set(to_hold))
+    write_held_file(paths["held_file"], tracked)
+
+    # Only touch systemd when installing to the live host paths (not a test root tree).
+    if not os.environ.get("ORION_GPU_DRIVER_APT_HOLD_ROOT"):
+        _run(["systemctl", "daemon-reload"])
+        _run(["systemctl", "enable", "--now", "orion-gpu-driver-apt-hold-check.timer"])
+        _run([str(sbin), "status"])
+    else:
+        print(json.dumps({"held": tracked, "blacklist": str(blacklist)}), flush=True)
+    return 0
+
+
+def uninstall() -> int:
+    paths = _paths()
+    failed = False
+
+    if not os.environ.get("ORION_GPU_DRIVER_APT_HOLD_ROOT") and not os.environ.get("DRY_RUN"):
+        for cmd in (
+            ["systemctl", "disable", "--now", "orion-gpu-driver-apt-hold-check.timer"],
+            ["systemctl", "stop", "orion-gpu-driver-apt-hold-check.service"],
+        ):
+            try:
+                _run(cmd, check=False)
+            except OSError as exc:
+                print(f"{' '.join(cmd)}: {exc}", file=sys.stderr)
+
+    held = read_held_file(paths["held_file"])
+    if held:
+        try:
+            apt_mark_unhold(held)
+        except (subprocess.CalledProcessError, OSError) as exc:
+            failed = True
+            print(f"apt-mark unhold failed: {exc}", file=sys.stderr)
+
+    if os.environ.get("DRY_RUN"):
+        print(f"rm -f {paths['blacklist']} {paths['sbin']} "
+              f"{' '.join(str(paths['unit_dir'] / u) for u in UNITS)}")
+        print(f"rm -f {paths['held_file']}")
+        print("systemctl daemon-reload")
+        return 0
+
+    for path in (paths["blacklist"], paths["sbin"], *(paths["unit_dir"] / u for u in UNITS)):
+        try:
+            path.unlink(missing_ok=True)
+        except OSError as exc:
+            failed = True
+            print(f"rm {path}: {exc}", file=sys.stderr)
+
+    try:
+        if paths["held_file"].is_file():
+            paths["held_file"].unlink()
+    except OSError as exc:
+        print(f"rm {paths['held_file']}: {exc}", file=sys.stderr)
+
+    if not os.environ.get("ORION_GPU_DRIVER_APT_HOLD_ROOT"):
+        try:
+            _run(["systemctl", "daemon-reload"], check=False)
+        except OSError as exc:
+            print(f"systemctl daemon-reload: {exc}", file=sys.stderr)
+
+    return 1 if failed else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = sys.argv[1:] if argv is None else argv
+    verb = argv[0] if argv else ""
+    if verb == "install":
+        return install()
+    if verb == "uninstall":
+        return uninstall()
+    if verb == "status":
+        return cmd_status()
+    if verb == "check":
+        return cmd_check()
+    print("usage: gpu_driver_apt_hold.py install|uninstall|status|check", file=sys.stderr)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

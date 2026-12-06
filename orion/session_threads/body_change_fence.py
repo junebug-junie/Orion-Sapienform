@@ -1,7 +1,7 @@
 """Pure text of a ``body_change`` fence. No body atlas, no database.
 
 Hub peels this before it decides ``NO QUESTIONS``, counts question lines, or posts a PR comment.
-``orion.body_atlas.review_briefs`` imports the same functions so the two sides cannot drift.
+The brief module imports the same functions so the two sides cannot drift.
 A fence is one closed markdown block whose info string is exactly ``body_change``.
 """
 from __future__ import annotations

@@ -240,6 +240,14 @@ jobs:
           python -m pytest orion/integration/evals -q -p no:cacheprovider
           python -m orion.integration.evals.run_now_ablation_eval --offline
 
+      # Rhythm clock registry (spec R12): every loop period in services/*/.env_example
+      # and every TemporalSourceKind is a clock in config/rhythm/clocks.yaml or an
+      # exemption with a reason. A stale exemption fails.
+      - name: Rhythm clock registry (every loop period and TemporalSourceKind registered or exempt)
+        run: |
+          python scripts/check_rhythm_registry.py
+          python -m pytest tests/test_check_rhythm_registry.py -q -p no:cacheprovider
+
       # Cortex routing gate (2026-12-01 audit, docs/reports/2026-12-01-cortex-routing-audit.md): runtime code that
       # asks a model for text goes through cortex, or is named in config/integration/cortex_routing.yaml with a
       # reason. A NEW entry must be status "decided" (compared against the merge base, fetch-depth 0 above);

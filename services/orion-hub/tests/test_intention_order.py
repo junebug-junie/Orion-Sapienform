@@ -37,6 +37,25 @@ class Conn:
         self.calls.append(("fetchval", sql, args))
         return 1 if self.delivered else None
 
+    async def fetch(self, sql, *args):
+        self.calls.append(("fetch", sql, args))
+        return list(getattr(self, "ledger_rows", None) or [])
+
+    def transaction(self):
+        conn = self
+
+        class _Tx:
+            async def __aenter__(self):
+                return conn
+
+            async def __aexit__(self, *a):
+                return False
+
+        return _Tx()
+
+    async def execute(self, sql, *args):
+        self.calls.append(("execute", sql, args))
+
 
 class Pool:
     def __init__(self, conn):
@@ -88,10 +107,12 @@ class Outreach:
         return True
 
 
-def desk(*, row=ROW, run=None, submit_status=202, outreach=None, delivered=False, durable=None):
+def desk(*, row=ROW, run=None, submit_status=202, outreach=None, delivered=False, durable=None,
+         durable_runs_url="", now_reader=None):
     conn = Conn(row, delivered)
     d = IntentionDesk(pool_provider=lambda: Pool(conn), durable=durable or Durable(run, submit_status),
-                      outreach_provider=lambda: outreach, clock=lambda: NOW)
+                      outreach_provider=lambda: outreach, clock=lambda: NOW,
+                      durable_runs_url=durable_runs_url, now_reader=now_reader)
     d.conn = conn
     return d
 
@@ -237,3 +258,346 @@ def test_the_submitted_brief_carries_the_promise_time_for_the_bid_3640():
     assert body["brief"]["promised_at"].startswith("2026-11-12T07:08:40")
     req = DurableRunRequestV1.model_validate(body)
     assert req.brief.promised_at == PROMISED.replace(tzinfo=timezone.utc)
+
+
+def test_build_carry_request_copies_the_project_workdir_and_omits_it_when_unset():
+    """A project step's folder rides the brief. A promise carry leaves the key off the wire."""
+    from pydantic import ValidationError
+
+    from orion.prime.intention_sources import turn_promise
+    from orion.schemas.intention import IntentionSourceV1
+
+    src = turn_promise.adapt(f"turn:{CORR}", ROW, why="w")
+    plain = build_carry_request(order(), src)
+    assert plain.brief.workdir is None
+    assert "workdir" not in plain.model_dump(mode="json")["brief"]
+
+    folder = "/mnt/orion-fcc/projects/proj_abc"
+    project = IntentionSourceV1(
+        source="project_step", horizon_at=src.horizon_at, prompt="take the next step",
+        route="notes_only", workdir=folder,
+    )
+    carried = build_carry_request(order(), project)
+    assert carried.brief.workdir == folder
+    assert carried.model_dump(mode="json")["brief"]["workdir"] == folder
+    try:
+        IntentionSourceV1(
+            source="project_step", horizon_at=src.horizon_at, prompt="take the next step",
+            route="notes_only", workdir="x" * 501,
+        )
+    except ValidationError:
+        pass
+    else:
+        raise AssertionError("workdir longer than 500 must be refused")
+    dumped = plain.model_dump(mode="json")["brief"]
+    assert "head_before" not in dumped and "head_before_ok" not in dumped
+    marked = build_carry_request(order(), project, head_before="abc1234", head_before_ok=False)
+    marked_brief = marked.model_dump(mode="json")["brief"]
+    assert marked_brief["head_before"] == "abc1234" and marked_brief["head_before_ok"] is False
+    lived = build_carry_request(order(), project, lived={"lived": ["I committed the map"]})
+    assert "Already lived (projects now):" in lived.brief.prompt
+    assert "I committed the map" in lived.brief.prompt
+    assert lived.brief.lived_source == "now_cites"
+    assert lived.model_dump(mode="json")["brief"]["lived_source"] == "now_cites"
+    empty = build_carry_request(order(), project, lived={"lived": []})
+    assert "Already lived (projects now): none." in empty.brief.prompt
+    assert empty.brief.lived_source is None
+    assert "lived_source" not in empty.model_dump(mode="json")["brief"]
+    ledger = build_carry_request(order(), project, lived={
+        "lived": [], "cites": [],
+        "ledger": {"lines": ["Ridge — map the ridge; produced 1"], "unread": False},
+    })
+    assert ledger.brief.lived_source == "ledger"
+    cited = build_carry_request(order(), project, lived={
+        "cites": ["project_step:step_old"], "lived": ["Ridge: commit abc"],
+    })
+    assert cited.brief.lived_source == "now_cites"
+
+
+PID = "proj_aaaaaaaaaaaa"
+FOLDER = f"/mnt/orion-fcc/projects/{PID}"
+
+
+def _project_store():
+    from orion.dig.project import MemoryStore, ProjectRow
+
+    store = MemoryStore()
+    store.insert(ProjectRow(
+        project_id=PID, title="Ridge", why="map the ridge well", status="active",
+        workdir=FOLDER, opened_at="2026-12-01T00:00:00+00:00"))
+    return store
+
+
+def _notes_req():
+    return IntentionDeliverV1(
+        concern_id=CID, run_id=intention_run_id(CID), correlation_id=CORR, route="notes_only")
+
+
+def _carry(**kw):
+    facts = {
+        "source": "project_step", "route": "notes_only", "workdir": FOLDER,
+        "quote_ref": f"orion_project:{PID}", "head_before": "aaa1111", "head_before_ok": True,
+        "concern_id": CID,
+    }
+    facts.update(kw)
+    return {"status": "completed", "carry": facts}
+
+
+def test_notes_only_project_step_closes_from_heads_and_does_not_ping():
+    store = _project_store()
+    calls = []
+    out = Outreach()
+    d = desk(run=_carry(), outreach=out)
+    d._project_store = store
+    d._head_reader = lambda path: calls.append(path) or "bbb2222"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "already_delivered" and res.stored and res.pinged is False and res.step_produced is True
+    assert "no chat ping" in (res.detail or "")
+    assert store.steps[0].artifact == "bbb2222" and store.steps[0].produced == 1
+    assert store.steps[0].correlation_id == CORR
+    assert store.steps[0].workdir == FOLDER
+    assert calls == [FOLDER] and out.offers == [] and out.recorded == []
+    res2 = asyncio.run(d.deliver(_notes_req()))
+    assert res2.stored and res2.step_produced is True and len(store.steps) == 1 and calls == [FOLDER]
+
+
+def test_notes_only_with_no_captured_head_uses_the_last_artifact():
+    store = _project_store()
+    from orion.dig.project import close_project_step
+
+    close_project_step(store, PID, "older", "aaa1111", "ccc3333")
+    out = Outreach()
+    d = desk(run=_carry(head_before=None), outreach=out)
+    d._project_store = store
+    d._head_reader = lambda path: "ccc3333"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is False and res.pinged is False
+    assert store.steps[-1].note == "no lasting trace"
+    assert out.offers == []
+
+
+def test_notes_only_without_a_project_step_source_is_still_refused():
+    out = Outreach()
+    d = desk(run={"status": "completed", "carry": {"source": "turn_promise"}}, outreach=out)
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "refused" and "project_step" in (res.detail or "")
+    assert out.offers == []
+    nxt = IntentionDeliverV1(
+        concern_id=CID, run_id=intention_run_id(CID), correlation_id=CORR, route="next_letter")
+    assert asyncio.run(d.deliver(nxt)).status == "refused"
+
+
+def test_order_captures_head_before_the_project_step_is_spawned(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+    d = desk(row=row)
+    d._head_reader = lambda path: "abc1234"
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted" and res.route == "notes_only" and res.source == "project_step"
+    brief = d.durable.submitted[0]["brief"]
+    assert brief["head_before"] == "abc1234" and brief["workdir"] == str(folder)
+    assert brief["head_before_ok"] is True
+    assert brief["route"] == "notes_only"
+    assert "Already lived (projects now): could not be read." in brief["prompt"]
+
+
+def test_order_marks_an_unreadable_before_head(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    monkeypatch.setattr("scripts.intention_order.git_head_status", lambda workdir: ("error", None))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+    d = desk(row=row)
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted"
+    brief = d.durable.submitted[0]["brief"]
+    assert "head_before" not in brief and brief["head_before_ok"] is False
+
+
+def test_notes_only_unread_before_head_is_not_credited():
+    store = _project_store()
+    d = desk(run=_carry(head_before=None, head_before_ok=False))
+    d._project_store = store
+    d._head_reader = lambda path: "fff9999"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is False
+    assert store.steps[-1].note == "before head unread"
+
+
+def test_order_reads_the_projects_now_before_a_project_step(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+    seen = []
+
+    def fake_now(base_url, *, project_id, step_ref, http=None):
+        seen.append((base_url, project_id, step_ref))
+        return {"shown_id": "s1", "items": 0, "cites": [], "use_status": 200}
+
+    d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
+    d._head_reader = lambda path: None
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted"
+    assert seen == [("http://durable.test:8124", PID, intention_correlation_id(CID))]
+    prompt = d.durable.submitted[0]["brief"]["prompt"]
+    assert "Already lived (projects now): none." in prompt
+    assert "Already lived (project ledger):" not in prompt
+    assert any(call[0] == "fetch" and "orion_project_step" in call[1] for call in d.conn.calls)
+
+
+def test_order_appends_the_step_ledger_when_the_now_cites_nothing(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+
+    def fake_now(base_url, *, project_id, step_ref, http=None):
+        return {"shown_id": "s1", "items": 2, "cites": [], "lived": [], "use_status": 200}
+
+    d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
+    d.conn.ledger_rows = [{
+        "title": "Ridge", "why": "map the ridge", "produced": 1,
+        "artifact": "abc1234", "note": "left a map",
+    }]
+    d._head_reader = lambda path: None
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted"
+    prompt = d.durable.submitted[0]["brief"]["prompt"]
+    assert "Already lived (projects now): none." in prompt
+    assert "Already lived (project ledger):" in prompt
+    assert "Ridge — map the ridge" in prompt and "produced 1" in prompt
+    assert "artifact abc1234" in prompt and "left a map" in prompt
+    assert d.durable.submitted[0]["brief"]["lived_source"] == "ledger"
+
+
+def test_order_skips_the_ledger_when_the_now_already_cited_the_project(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "true")
+    monkeypatch.setenv("ORION_PROJECTS_ROOT", str(tmp_path))
+    folder = tmp_path / PID
+    folder.mkdir()
+    opened = datetime(2026, 11, 12, tzinfo=timezone.utc)
+    row = {"project_id": PID, "title": "Ridge", "why": "map the ridge", "status": "active",
+           "workdir": str(folder), "opened_at": opened, "closed_at": None, "last_step_corr": None}
+
+    def fake_now(base_url, *, project_id, step_ref, http=None):
+        return {"shown_id": "s1", "items": 1, "cites": ["project_step:step_old"],
+                "lived": ["Ridge: commit abc"], "use_status": 200}
+
+    d = desk(row=row, durable_runs_url="http://durable.test:8124", now_reader=fake_now)
+    d._head_reader = lambda path: None
+    res = asyncio.run(d.order(order(event_ref=f"project:{PID}")))
+    assert res.status == "submitted"
+    prompt = d.durable.submitted[0]["brief"]["prompt"]
+    assert "Ridge: commit abc" in prompt
+    assert "Already lived (project ledger):" not in prompt
+    assert d.durable.submitted[0]["brief"]["lived_source"] == "now_cites"
+    assert not any(call[0] == "fetch" for call in d.conn.calls)
+
+
+def test_notes_only_missing_head_before_ok_is_unknown():
+    """A project step brief that omits head_before_ok must not be treated as a good capture."""
+    store = _project_store()
+    run = _carry()
+    run["carry"].pop("head_before_ok")
+    d = desk(run=run)
+    d._project_store = store
+    d._head_reader = lambda path: "fff9999"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.stored and res.step_produced is False
+    assert store.steps[-1].note == "before head unread"
+
+
+def test_notes_only_git_error_after_head_does_not_write_no_trace(monkeypatch):
+    monkeypatch.setattr("scripts.intention_order.git_head_status", lambda workdir: ("error", None))
+    store = _project_store()
+    d = desk(run=_carry())
+    d._project_store = store
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "unavailable"
+    assert "unread" in (res.detail or "")
+    assert "no lasting trace" not in (res.detail or "")
+    assert store.steps == []
+
+
+def test_notes_only_close_uses_the_hub_pool_not_a_mesh_dsn():
+    """Live close writes through the adapter's asyncpg pool. It does not open PsqlStore."""
+    class _Unique(Exception):
+        sqlstate = "23505"
+
+    class StepConn:
+        def __init__(self):
+            self.executed = []
+            self.by_corr = None
+            self.corr_reads = 0
+
+        def transaction(self):
+            conn = self
+
+            class _Tx:
+                async def __aenter__(self_):
+                    return conn
+
+                async def __aexit__(self_, *a):
+                    return False
+
+            return _Tx()
+
+        async def fetchval(self, sql, *args):
+            return 1
+
+        async def fetchrow(self, sql, *args):
+            if "correlation_id" in sql:
+                self.corr_reads += 1
+                if self.by_corr is None or self.corr_reads == 1:
+                    return None
+                return self.by_corr
+            return None
+
+        async def execute(self, sql, *args):
+            self.executed.append(sql)
+            if "INSERT INTO orion_project_step" in sql:
+                if getattr(self, "raise_unique", False):
+                    raise _Unique("duplicate key value violates unique constraint")
+                self.by_corr = {
+                    "step_id": args[0], "project_id": args[1], "correlation_id": args[2],
+                    "produced": args[3], "artifact": args[4], "note": args[5],
+                    "closed_at": args[6], "workdir": args[7],
+                }
+
+    conn = StepConn()
+    d = IntentionDesk(
+        pool_provider=lambda: Pool(conn), durable=Durable(run=_carry()),
+        outreach_provider=lambda: Outreach(), clock=lambda: NOW)
+    d._head_reader = lambda path: "bbb2222"
+    res = asyncio.run(d.deliver(_notes_req()))
+    assert res.status == "already_delivered" and res.step_produced is True
+    assert any("INSERT INTO orion_project_step" in sql for sql in conn.executed)
+    assert any("last_step_corr" in sql for sql in conn.executed)
+
+    conn.raise_unique = True
+    conn.by_corr = {
+        "step_id": "step_old", "project_id": PID, "correlation_id": CORR,
+        "produced": 1, "artifact": "bbb2222", "note": None,
+        "closed_at": "2026-12-06T00:00:00+00:00", "workdir": FOLDER,
+    }
+    # First correlation read in the desk misses (race); the insert then hits the unique index
+    # and the follow-up read returns the row that won.
+    conn.corr_reads = 0
+    conn.by_corr_reads_return_existing_after = 1
+    res2 = asyncio.run(d.deliver(_notes_req()))
+    assert res2.status == "already_delivered" and res2.step_produced is True

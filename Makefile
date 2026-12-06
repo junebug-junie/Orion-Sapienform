@@ -1,4 +1,4 @@
-.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch causal-geometry-channel-census
+.PHONY: env-check check-body-economy-contract check-verb-physiology check-async-routes-not-blocking check-chat-route-poachers check-cortex-routing check-host-reach check-metric-generic-consumers check-metric-unwritten test test-hub test-actions bootstrap-test-envs check-inner-state-registry check-metric-lineage check-metric-lineage-cache-refresh check-metric-lineage-gate check-definition-drift check-single-consumer-channels check-activation-saturation concept-relation-digest check-concept-relation-digest-liveness check-env-compose-parity check-journal-dispatch-registry check-daily-schedule-collisions check-substrate-projection-schema-drift check-service-hostname-refs check-scripts-dir-no-stdlib-shadow bus-core-health-watchdog worktree-status worktree-status-summary worktree-status-stale prune-merged-worktrees check-sql-migrations-applied check-sql-migrations-applied-quiet check-system-health-producers postgres-headroom postgres-headroom-watch substrate-ladder-check substrate-ladder-watch check-rhythm-registry causal-geometry-channel-census
 
 SERVICE ?=
 ARGS ?=
@@ -100,6 +100,13 @@ check-chat-route-poachers:
 check-cortex-routing:
 	@python3 scripts/check_cortex_routing.py
 	@$(or $(PYTEST_PYTHON),python3) -m pytest tests/test_check_cortex_routing.py -q -p no:cacheprovider
+
+# Every loop period in services/*/.env_example and every TemporalSourceKind is a clock
+# in config/rhythm/clocks.yaml or an exemption with a reason (spec R12).
+# METRIC_PYTHON: the gate imports the clock loader, and system python3 has no pydantic.
+check-rhythm-registry:
+	@$(METRIC_PYTHON) scripts/check_rhythm_registry.py
+	@$(or $(PYTEST_PYTHON),$(METRIC_PYTHON)) -m pytest tests/test_check_rhythm_registry.py -q -p no:cacheprovider
 
 # Every compose service that reaches the host (socket, privileged, host network, devices, host path,
 # writable code bind) has an entry in config/integration/host_reach.yaml. Runs the Docker door's own

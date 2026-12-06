@@ -150,6 +150,9 @@ TemporalSourceKind = Literal[
     # ADDITIVE on TemporalNowItemV1 (forbid): deploy the now's readers (orion-thought, orion-hub, orion-mind,
     # orion-prediction) before orion-durable-runs writes the first goal_episode event.
     "goal_episode",
+    # Swing B slice 2: one closed project step (orion_project_step). Verdict is produced when the
+    # step left a commit, not_produced when it did not. Experience only (no arc folds it).
+    "project_step",
 ]
 
 ArcKind = Literal[

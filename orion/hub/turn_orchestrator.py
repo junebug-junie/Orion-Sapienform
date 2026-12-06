@@ -1191,6 +1191,7 @@ async def _execute_unified_turn_body(
     client_meta: dict[str, Any] | None = None,
     urgent: bool = False,
     retrieval_query: str | None = None,
+    workspace: str | None = None,
     draft_preview: bool = False,
     stance_view_message: str | None = None,
 ) -> list[dict[str, Any]]:
@@ -1838,6 +1839,8 @@ async def _execute_unified_turn_body(
         draft_preview=bool(draft_preview),
         open_promises=list(promise_view.open_promises) if promise_view is not None else [],
         pending_offers=promise_view.offer_quotes if promise_view is not None else [],
+        # Only the curiosity path sets this (a project-step workdir). A chat payload cannot.
+        workspace=workspace,
     )
     harness_bus = harness_rpc_bus or bus
     if harness_step_relay is not None and harness_step_queue is not None:

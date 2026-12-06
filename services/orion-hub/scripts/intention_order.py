@@ -25,19 +25,42 @@ Delivery (route ``chat_thread``). Hub reads the completed run's reply (``GET /ru
 Either way the answer is ``published``, not proof: Prime asks again, and only a ``chat_history_log`` row with this
 intention's correlation id in that session (``already_delivered``) closes its act 1. A repeat call after a publish
 never sends or writes again (in-process memo; after a restart the row, or ``already_told`` for the ping, stops it).
-Other routes (``next_letter``, ``notes_only``) are refused until their delivery ships.
+``notes_only`` is delivered only when the carry brief's source is ``project_step``: Hub writes ``orion_project_step``
+on the same asyncpg pool the adapter used to fetch the project (``memory_pg_pool`` / ``RECALL_PG_DSN``), from git
+HEAD before the order and HEAD after the run, and answers ``already_delivered`` with no chat ping. The step row is
+the proof. A missing ``head_before_ok`` is an unread before-HEAD, not a successful capture. An after-HEAD git error
+does not close the step as "no lasting trace". Before that order, Hub reads ``GET /temporal-self/now?organ=projects``
+and records the use. The now often cites nothing for this project (the organ's own steps are filtered, and only
+``project_step`` emits ``project:<id>``). When that cite list is empty, Hub appends the last 1–3
+``orion_project_step`` rows as "Already lived (project ledger):". A failed now read never refuses the order.
+``next_letter`` is still refused.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from datetime import datetime, timedelta, timezone
-from typing import Any, Callable, Optional
+from pathlib import Path
+from typing import Any, Callable, Mapping, Optional
 
 from fastapi import APIRouter
 
+from orion.dig.project import (
+    PROJECTS_ROOT_ENV,
+    AsyncpgProjectStore,
+    ProjectError,
+    close_project_step,
+    git_head,
+    git_head_status,
+    projects_root,
+    resolve_before_head,
+    step_close_from_heads,
+)
+from orion.dig.project_now import read_project_now
 from orion.prime.intention import MIN_RUN_ROOM_SEC, adapter_for, carry_prompt
+from orion.prime.intention_sources import project_step as project_step_adapter
 from orion.schemas.intention import (
     INTENTION_CARRY_STEP_KEY,
     INTENTION_CARRY_TAG,
@@ -62,22 +85,167 @@ FAILED_RUN = frozenset({"failed", "cancelled", "abandoned"})
 # Outreach reasons that refuse the reply's CONTENT (endogenous_outreach.offer_message): never written into the
 # thread. Every other reason (quiet hours, the cap, recent chat, the economy, strain ...) only means "not now".
 CONTENT_REFUSALS = frozenset({"orion_passed", "named_ungrounded_signal", "empty_generation", "no_why_juniper"})
+_QUOTE_PREFIX = "orion_project:"
+# Last closed steps for one project, when the now cited nothing about it. Title and why come from
+# orion_project; produced, artifact, and note come from the step row.
+# ORDER BY closed_at DESC LIMIT 3: the newest step is always first. salience is null and
+# is not a rank, so anything older than the third row is left out. That is the ledger fallback.
+_LEDGER_SQL = """
+SELECT p.title, p.why, s.produced, s.artifact, s.note
+FROM orion_project_step s
+JOIN orion_project p ON p.project_id = s.project_id
+WHERE s.project_id = $1
+ORDER BY s.closed_at DESC
+LIMIT 3
+"""
+
+
+def _project_id_from_quote(quote_ref: Any) -> str:
+    ref = str(quote_ref or "")
+    return ref[len(_QUOTE_PREFIX):].strip() if ref.startswith(_QUOTE_PREFIX) else ""
+
+
+def _merge_carry(remembered: Optional[dict[str, Any]], live: Any) -> dict[str, Any]:
+    facts = dict(remembered or {})
+    if isinstance(live, dict):
+        for key, value in live.items():
+            if value not in (None, ""):
+                facts[key] = value
+    return facts
 
 
 def _clip(text: Any) -> str:
     return str(text or "")[:DETAIL_MAX_CHARS]
 
 
+def captured_before_ok(facts: Mapping[str, Any]) -> bool:
+    """Whether the before-HEAD on a project step was actually read.
+
+    A missing ``head_before_ok`` is unknown. It must not default to a successful capture:
+    that would credit a later HEAD to a step whose start was never seen.
+    """
+    if "head_before_ok" not in facts:
+        return False
+    return bool(facts.get("head_before_ok"))
+
+
+def _ledger_line(row: Any) -> str:
+    if not isinstance(row, Mapping):
+        return ""
+    title = " ".join(str(row.get("title") or "").split()) or "project"
+    why = " ".join(str(row.get("why") or "").split())
+    head = f"{title} — {why}" if why else title
+    try:
+        produced = int(row.get("produced") or 0)
+    except (TypeError, ValueError):
+        produced = 0
+    artifact = " ".join(str(row.get("artifact") or "").split())
+    note = " ".join(str(row.get("note") or "").split())
+    bits = [head, f"produced {produced}"]
+    if artifact:
+        bits.append(f"artifact {artifact}")
+    if note:
+        bits.append(note)
+    return "; ".join(bits)
+
+
+def lived_source_name(summary: Optional[dict]) -> Optional[str]:
+    """``now_cites`` when the now cited this project, ``ledger`` when the prompt used the
+    step table instead, or None (``none``) when neither was handed. None is omitted on the brief.
+    """
+    if not isinstance(summary, dict):
+        return None
+    cites = [c for c in (summary.get("cites") or []) if str(c).strip()]
+    if cites:
+        return "now_cites"
+    ledger = summary.get("ledger")
+    if isinstance(ledger, dict) and not ledger.get("unread"):
+        lines = [x for x in (ledger.get("lines") or []) if str(x).strip()]
+        if lines:
+            return "ledger"
+    lived = [x for x in (summary.get("lived") or []) if str(x).strip()]
+    if lived:
+        return "now_cites"
+    return None
+
+
+def already_lived_block(summary: Optional[dict]) -> str:
+    """Lines for the carry prompt from a projects-now read, plus the step ledger when cites were empty."""
+    if not isinstance(summary, dict):
+        return ""
+    lines: list[str] = []
+    for raw in summary.get("lived") or []:
+        text = " ".join(str(raw).split())
+        if text:
+            lines.append(text[:180])
+    if summary.get("unread") and not lines:
+        now_part = "\n\nAlready lived (projects now): could not be read."
+    elif not lines:
+        now_part = "\n\nAlready lived (projects now): none."
+    else:
+        body = "\n".join(f"- {line}" for line in lines[:3])
+        now_part = f"\n\nAlready lived (projects now):\n{body}"
+    ledger = summary.get("ledger")
+    if not isinstance(ledger, dict):
+        return now_part
+    if ledger.get("unread"):
+        return now_part + "\n\nAlready lived (project ledger): could not be read."
+    ledger_lines: list[str] = []
+    for raw in ledger.get("lines") or []:
+        text = " ".join(str(raw).split())
+        if text:
+            ledger_lines.append(text[:180])
+    if not ledger_lines:
+        return now_part
+    body = "\n".join(f"- {line}" for line in ledger_lines[:3])
+    return now_part + f"\n\nAlready lived (project ledger):\n{body}"
+
+
+def warn_projects_root_mismatch() -> None:
+    """Log when Hub's ORION_PROJECTS_ROOT is not the path the step adapter checks."""
+    raw = (os.environ.get(PROJECTS_ROOT_ENV) or "").strip()
+    used = projects_root()
+    if not raw:
+        logger.warning(
+            "ORION_PROJECTS_ROOT is unset in this process; the project step adapter uses %s",
+            used,
+        )
+        return
+    try:
+        got = Path(raw).resolve()
+    except OSError:
+        logger.warning(
+            "projects_root_mismatch env %s=%r is not a path; adapter uses %s",
+            PROJECTS_ROOT_ENV, raw, used,
+        )
+        return
+    if got != used:
+        logger.warning(
+            "projects_root_mismatch env %s=%s adapter projects_root=%s",
+            PROJECTS_ROOT_ENV, raw, used,
+        )
+
+
 class IntentionDesk:
     def __init__(self, *, pool_provider: Callable[[], Any], durable: Any,
-                 outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None) -> None:
+                 outreach_provider: Callable[[], Any], clock: Callable[[], datetime] | None = None,
+                 project_store: Any = None, head_reader: Callable[[str], Optional[str]] | None = None,
+                 durable_runs_url: str = "", now_reader: Callable[..., Any] | None = None) -> None:
         self._pool_provider = pool_provider
         self.durable = durable
         self._outreach_provider = outreach_provider
         self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._durable_runs_url = str(durable_runs_url or "").strip()
+        self._now_reader = now_reader or read_project_now
         self._locks: dict[str, asyncio.Lock] = {}
         # run_id -> the ``published`` answer already given (no second send or write in this process).
         self._published: dict[str, IntentionDeliverResultV1] = {}
+        # run_id -> project_step facts captured at order (source, workdir, quote_ref, head_before).
+        # The durable copy is the carry brief, returned on GET /runs as ``carry``. This map covers the
+        # same process if that view is missing.
+        self._carry_facts: dict[str, dict[str, Any]] = {}
+        self._project_store = project_store
+        self._head_reader = head_reader or git_head
 
     def _lock_for(self, concern_id: str) -> asyncio.Lock:
         lock = self._locks.get(concern_id)
@@ -126,7 +294,20 @@ class IntentionDesk:
         if self._clock() >= src.horizon_at - timedelta(seconds=MIN_RUN_ROOM_SEC):
             return self._result(order, "refused", src=src,
                                 detail=f"the concern's horizon ({src.horizon_at.isoformat()}) leaves no room for a run")
-        request = build_carry_request(order, src)
+        head_before, head_ok = self._remember_project_step(order, src)
+        lived = self._read_project_now(order, src)
+        if src.source == "project_step":
+            warn_projects_root_mismatch()
+            cites = lived.get("cites") if isinstance(lived, dict) else None
+            if not cites:
+                # The now call above still ran (integration gate). Its cite list is empty because this
+                # organ's own steps are not shown back, and almost nothing else emits project:<id>.
+                pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
+                ledger = await self._project_ledger(pid)
+                base = lived if isinstance(lived, dict) else {"lived": [], "unread": True}
+                lived = {**base, "ledger": ledger}
+        request = build_carry_request(
+            order, src, head_before=head_before, head_before_ok=head_ok, lived=lived)
         try:
             status, body = await self.durable.submit(request.model_dump(mode="json"))
         except DurableUnavailable as exc:
@@ -157,7 +338,130 @@ class IntentionDesk:
             kw["detail"] = _clip(kw["detail"])
         return IntentionDeliverResultV1(concern_id=req.concern_id, status=status, **kw)
 
+    def _remember_project_step(self, order: IntentionOrderV1,
+                               src: IntentionSourceV1) -> tuple[Optional[str], Optional[bool]]:
+        """(HEAD, read_ok) before the carry is spawned.
+
+        Non-project sources return (None, None) so the brief omits both keys. An empty repo is
+        (None, True). A failed read is (None, False).
+        """
+        if src.source != "project_step" or not src.workdir:
+            return None, None
+        head_s: Optional[str] = None
+        head_ok = False
+        try:
+            # Prefer status so empty repos stay "known" and read failures stay unknown.
+            if self._head_reader is git_head:
+                status, head = git_head_status(src.workdir)
+                head_ok = status in ("ok", "empty")
+                head_s = (head or "").strip() or None
+            else:
+                head = self._head_reader(src.workdir)
+                head_s = (head or "").strip() or None
+                head_ok = True  # test doubles return a deliberate value (hash or None=empty)
+        except Exception as exc:  # noqa: BLE001 -- unread: close must not credit a later HEAD
+            logger.warning("project_step_head_unread run=%s err=%s", order.run_id, exc)
+            head_s, head_ok = None, False
+        self._carry_facts[order.run_id] = {
+            "source": src.source, "workdir": src.workdir, "quote_ref": src.quote_ref,
+            "head_before": head_s, "head_before_ok": head_ok,
+        }
+        while len(self._carry_facts) > 500:
+            self._carry_facts.pop(next(iter(self._carry_facts)))
+        return head_s, head_ok
+
+    def _read_project_now(self, order: IntentionOrderV1, src: IntentionSourceV1) -> Optional[dict]:
+        """Organ projects reads the now before the step. Never refuses the order.
+
+        Returns None when this order is not a project step (the prompt is unchanged).
+        Returns a summary dict otherwise, with ``unread`` set when the now could not be read.
+        """
+        if src.source != "project_step":
+            return None
+        pid = _project_id_from_quote(src.quote_ref) or project_step_adapter.project_id(order.event_ref)
+        if not pid or not self._durable_runs_url:
+            return {"lived": [], "unread": True}
+        try:
+            summary = self._now_reader(
+                self._durable_runs_url, project_id=pid, step_ref=order.correlation_id)
+        except Exception as exc:  # noqa: BLE001 -- now is observational; the step still runs
+            logger.info("project_now_order_skipped run=%s err=%s", order.run_id, type(exc).__name__)
+            return {"lived": [], "unread": True}
+        if not isinstance(summary, dict):
+            return {"lived": [], "unread": True}
+        return summary
+
+    def _pool_store(self) -> AsyncpgProjectStore:
+        pool = self._pool_provider()
+        if pool is None:
+            raise ProjectError("postgres_pool_unavailable")
+        return AsyncpgProjectStore(pool)
+
+    async def _existing_step(self, correlation_id: str) -> Any:
+        if self._project_store is not None:
+            return self._project_store.step_by_correlation(correlation_id)
+        return await self._pool_store().step_by_correlation(correlation_id)
+
+    async def _last_artifact(self, project_id: str) -> Optional[str]:
+        if self._project_store is not None:
+            return self._project_store.last_artifact(project_id)
+        return await self._pool_store().last_artifact(project_id)
+
+    def _after_head(self, workdir: str) -> tuple[str, Optional[str]]:
+        """(status, head) after the carry. status is ok, empty, or error.
+
+        The live reader is ``git_head_status``. A test double that returns a hash is ok;
+        a double that returns None is an empty repo. An exception is an unread error.
+        """
+        if self._head_reader is git_head:
+            return git_head_status(workdir)
+        try:
+            head = self._head_reader(workdir)
+        except Exception as exc:  # noqa: BLE001 -- unread: do not close as "no lasting trace"
+            logger.warning("project_step_after_head_unread err=%s", exc)
+            return "error", None
+        head_s = (str(head).strip() if head else "") or None
+        if not head_s:
+            return "empty", None
+        return "ok", head_s
+
+    async def _record_closed_step(self, project_id: str, correlation_id: str,
+                                  before: Optional[str], after: Optional[str], *,
+                                  before_known: bool, workdir: str) -> Any:
+        if self._project_store is not None:
+            return close_project_step(
+                self._project_store, project_id, correlation_id, before, after,
+                before_known=before_known, workdir=workdir)
+        produced, artifact, note = step_close_from_heads(before, after, before_known=before_known)
+        return await self._pool_store().record_step(
+            project_id, correlation_id, produced, artifact, note, workdir=workdir)
+
+    async def _project_ledger(self, project_id: str) -> dict[str, Any]:
+        """Last 1–3 closed steps for the prompt. Never refuses the order."""
+        pid = (project_id or "").strip()
+        if not pid:
+            return {"lines": [], "unread": True}
+        pool = self._pool_provider()
+        if pool is None:
+            return {"lines": [], "unread": True}
+        try:
+            async with pool.acquire() as conn:
+                rows = await conn.fetch(_LEDGER_SQL, pid)
+        except Exception as exc:  # noqa: BLE001 -- the step still runs; the prompt says the ledger was unread
+            logger.info("project_ledger_unread project=%s err=%s", pid, type(exc).__name__)
+            return {"lines": [], "unread": True}
+        lines: list[str] = []
+        for row in rows or []:
+            text = _ledger_line(row)
+            if text:
+                lines.append(text)
+            if len(lines) >= 3:
+                break
+        return {"lines": lines, "unread": False}
+
     async def _deliver_locked(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        if req.route == "notes_only":
+            return await self._deliver_notes_only(req)
         if req.route != "chat_thread" or not req.route_target:
             return self._deliver_result(req, "refused", detail=f"route {req.route} is not delivered by Hub yet")
         try:
@@ -211,6 +515,58 @@ class IntentionDesk:
         return self._remember(req, self._deliver_result(req, "published", pinged=False, ping_reason=reason,
                                                         reply_chars=len(text)))
 
+    async def _deliver_notes_only(self, req: IntentionDeliverV1) -> IntentionDeliverResultV1:
+        """project_step only: the step row is the delivery. No outreach, no chat history."""
+        try:
+            run = await self.durable.get_run(req.run_id)
+        except DurableUnavailable as exc:
+            return self._deliver_result(req, "unavailable", detail=f"durable_runs: {exc}")
+        if run is None:
+            return self._deliver_result(req, "failed", detail=f"run {req.run_id} not found")
+        status = str(run.get("status") or "")
+        if status in FAILED_RUN:
+            return self._deliver_result(req, "failed", detail=f"the run ended {status}: {run.get('error') or '-'}")
+        if status != "completed":
+            return self._deliver_result(req, "not_ready", detail=f"run {status or 'unknown'}")
+        facts = _merge_carry(self._carry_facts.get(req.run_id), run.get("carry"))
+        if facts.get("source") != "project_step":
+            return self._deliver_result(
+                req, "refused",
+                detail=f"route notes_only is delivered only for project_step (source {facts.get('source')!r})")
+        pid = _project_id_from_quote(facts.get("quote_ref"))
+        if not pid:
+            return self._deliver_result(req, "failed", detail="project step brief has no project id")
+        workdir = str(facts.get("workdir") or "").strip()
+        try:
+            existing = await self._existing_step(req.correlation_id)
+            if existing is None:
+                if not workdir:
+                    return self._deliver_result(req, "failed", detail="project step has no workdir")
+                status, after = self._after_head(workdir)
+                if status == "error":
+                    return self._deliver_result(
+                        req, "unavailable",
+                        detail="after HEAD unread (git error); step not closed")
+                before, before_known = resolve_before_head(
+                    facts.get("head_before"), await self._last_artifact(pid),
+                    captured_ok=captured_before_ok(facts))
+                existing = await self._record_closed_step(
+                    pid, req.correlation_id, before, after, before_known=before_known,
+                    workdir=workdir)
+        except ProjectError as exc:
+            if str(exc) == "postgres_pool_unavailable":
+                return self._deliver_result(req, "unavailable", detail=str(exc))
+            return self._deliver_result(req, "failed", detail=str(exc))
+        except Exception as exc:  # noqa: BLE001 -- postgres or git down: Prime asks again
+            return self._deliver_result(req, "unavailable", detail=f"step close: {type(exc).__name__}: {exc}")
+        produced = int(existing.produced) == 1
+        if produced:
+            detail = f"project step closed produced=1 artifact={existing.artifact}; no chat ping"
+        else:
+            detail = "project step closed produced=0 (no lasting trace); no chat ping"
+        return self._deliver_result(req, "already_delivered", stored=True, pinged=False, step_produced=produced,
+                                    detail=detail)
+
     def _remember(self, req: IntentionDeliverV1, result: IntentionDeliverResultV1) -> IntentionDeliverResultV1:
         self._published[req.run_id] = result
         while len(self._published) > 500:
@@ -239,17 +595,31 @@ class IntentionDesk:
             await outreach.economy_done(door=DOOR, key=req.concern_id, sent=sent)
 
 
-def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1) -> Any:
+def build_carry_request(order: IntentionOrderV1, src: IntentionSourceV1, *,
+                        head_before: Optional[str] = None,
+                        head_before_ok: Optional[bool] = None,
+                        lived: Optional[dict] = None) -> Any:
     from orion.schemas.durable_run import DurableRunRequestV1
     from orion.schemas.resource_admission import ResourceRequirementV1
 
+    lived_name = lived_source_name(lived) if src.source == "project_step" else None
+    if src.source == "project_step":
+        logger.info(
+            "project_step_lived_source run=%s lived_source=%s",
+            order.run_id, lived_name or "none",
+        )
     return DurableRunRequestV1(
         run_id=order.run_id, workflow=INTENTION_CARRY_WORKFLOW, correlation_id=order.correlation_id,
         brief=IntentionCarryBriefV1(
             intention="intention.carry", concern_id=order.concern_id, source=src.source,
-            prime_act_id=order.prime_act_id, prompt=carry_prompt(order.concern_id, src.prompt), route=src.route,
+            prime_act_id=order.prime_act_id,
+            prompt=carry_prompt(order.concern_id, f"{src.prompt}{already_lived_block(lived)}"),
+            route=src.route,
             route_target=src.route_target, quote_ref=src.quote_ref, horizon_at=src.horizon_at,
-            retrieval_query=src.retrieval_query, timeout_sec=order.timeout_sec, promised_at=src.promised_at),
+            retrieval_query=src.retrieval_query, timeout_sec=order.timeout_sec, promised_at=src.promised_at,
+            workdir=src.workdir, head_before=(head_before or "").strip() or None,
+            head_before_ok=head_before_ok if src.source == "project_step" else None,
+            lived_source=lived_name),
         # The concern's horizon is the run's deadline: the binding family's window ``latest`` (hold end = it - 1800 s).
         admission=ResourceRequirementV1(preferred_lane="agent", resource="llm.route.agent", priority="background",
                                         deadline_at=src.horizon_at),
@@ -279,4 +649,8 @@ def build_intention_router(desk_provider: Callable[[], Optional[IntentionDesk]])
     return router
 
 
-__all__ = ["DELIVERED_SQL", "DOOR", "IntentionDesk", "build_carry_request", "build_intention_router"]
+__all__ = [
+    "DELIVERED_SQL", "DOOR", "IntentionDesk", "already_lived_block", "build_carry_request",
+    "lived_source_name",
+    "build_intention_router", "captured_before_ok", "warn_projects_root_mismatch",
+]

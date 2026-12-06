@@ -1,6 +1,6 @@
 # Orion's safe sandbox and least privilege across the mesh (swings A-D)
 
-Status: DESIGN, approved by Juniper 2026-12-03 (answers below). A1+A3+A2+A4+D2+D3+D4 live (PR #4406, PR #4411, PR #4423, PR #4432, PR #4436); Swing B thin slice (`dig project` + `orion_project`) live (PR #4461); bus→sql-writer mirror and slice-2 steps in PR #4465 / issue #4462; D1 open.
+Status: DESIGN, approved by Juniper 2026-12-03 (answers below). A1+A3+A2+A4+D2+D3+D4 live (PR #4406, PR #4411, PR #4423, PR #4432, PR #4436); Swing B thin slice (`dig project` + `orion_project`) live (PR #4461); bus→sql-writer mirror and slice-2 steps in PR #4465 / issue #4462; Swing C and D1 open.
 Date: 2026-12-03.
 Builds on: `docs/superpowers/specs/2026-11-24-orion-safe-autonomy-in-place-design.md` (PR #3790, "the safe-autonomy spec" below). This spec replaces its "Recommended next patch" section. Its door rules, record, tripwire list and proposal answers still stand unless this spec changes them.
 Related: PR #4020 (bill of rights, Art. 1 and Art. 7), issue #4223 (patch 1b), issue #4188, issue #4330, issue #4201, issue #3680, issue #4200, issue #3980, issue #3981, issue #4328, issue #4329, issue #4230, issue #3428.

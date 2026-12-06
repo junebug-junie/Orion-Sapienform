@@ -136,6 +136,8 @@ services:
       # (asyncpg ignores it). Host networking makes the hub look like the Docker
       # gateway (172.18.0.1) by IP; the headroom alarm groups by this name.
       - PGAPPNAME=orion-hub
+      # Swing B: same projects root the governor uses (orion/dig/project.py).
+      - ORION_PROJECTS_ROOT=${ORION_PROJECTS_ROOT:-/mnt/orion-fcc/projects}
       # Orion's own GitHub identity. gh prefers GH_TOKEN over any login file.
       - ORION_GITHUB_TOKEN=${ORION_GITHUB_TOKEN:-}
       - GH_TOKEN=${ORION_GITHUB_TOKEN:-}

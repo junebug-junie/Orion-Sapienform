@@ -54,3 +54,53 @@ def test_row_builder() -> None:
     assert row["project_id"].startswith("proj_") and row["status"] == "active"
     assert row["opened_corr"] == "turn-1"
     assert OrionProjectSQL.__tablename__ == "orion_project"
+    assert "active_slot" in {c.name for c in OrionProjectSQL.__table__.columns}
+
+
+class _Result:
+    def __init__(self, rows):
+        self._rows = rows
+
+    def fetchone(self):
+        return self._rows[0] if self._rows else None
+
+    def fetchall(self):
+        return list(self._rows)
+
+
+class _Sess:
+    def __init__(self, script):
+        self.script = list(script)
+        self.calls = []
+
+    def execute(self, stmt, params=None):
+        self.calls.append(str(stmt))
+        rows = self.script.pop(0) if self.script else []
+        return _Result(rows)
+
+
+def test_prepare_assigns_a_free_slot_and_clears_on_close():
+    from orion.dig.project import ACTIVE_SLOT_LOCK as DIG_LOCK
+    from app.models.orion_project import ACTIVE_SLOT_LOCK, ProjectSlotFull, prepare_project_write
+
+    assert ACTIVE_SLOT_LOCK == DIG_LOCK
+    closed = prepare_project_write(_Sess([]), {"status": "closed", "project_id": "proj_a"})
+    assert closed["active_slot"] is None
+
+    # Script order: lock, existing row, used slots, active count.
+    fresh = _Sess([[], [], [], [(0,)]])
+    row = prepare_project_write(fresh, {"status": "active", "project_id": "proj_new"})
+    assert row["active_slot"] == 1
+    assert any("pg_advisory_xact_lock" in sql for sql in fresh.calls)
+
+    kept = _Sess([[], [("active", 2)]])
+    again = prepare_project_write(kept, {"status": "active", "project_id": "proj_old"})
+    assert again["active_slot"] == 2
+
+    full = _Sess([[], [], [(1,), (2,), (3,)], [(3,)]])
+    try:
+        prepare_project_write(full, {"status": "active", "project_id": "proj_fourth"})
+    except ProjectSlotFull:
+        pass
+    else:
+        raise AssertionError("a fourth active project must be refused")

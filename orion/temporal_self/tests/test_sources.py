@@ -105,6 +105,31 @@ def test_dream_hypothesis_and_episode_copy_no_prose():
     assert h.related_refs == ["c"]
 
 
+def test_painting_dream_retro_stamp_act_correlation_id():
+    """issue #4317: experiences carry the same correlation_id as their acts (path (a) join)."""
+    from orion.dream.correlation import cycle_correlation_id
+    from orion.temporal_self.sources import RETRO_LOOK_HOLDS
+
+    paint = S.visual_run({"chain_id": "ch1", "created_at": T, "theme_key": "sky",
+                          "attempt_started_at": T, "act_correlation_id": "paint-act-1"})
+    assert paint is not None and paint.correlation_id == "paint-act-1"
+
+    cycle = S.dream_cycle({"cycle_id": "dc-1", "status": "completed", "started_at": T,
+                           "ended_at": T.replace(hour=16), "trigger": "pressure"})
+    assert cycle is not None and cycle.correlation_id == cycle_correlation_id("dc-1")
+
+    hyp = S.dream_hypothesis({"hypothesis_id": "h1", "cycle_id": "dc-1", "created_at": T})
+    assert hyp is not None and hyp.correlation_id == cycle_correlation_id("dc-1")
+
+    day = S.dream_day({"day": "2026-12-04", "created_at": T, "run_id": "dream-day-2026-12-04",
+                       "produced": True, "memory_ids": [], "act_correlation_id": "day-act-1"})
+    assert day is not None and day.correlation_id == "day-act-1"
+
+    look = S.retro_look({"look_id": "look-act-1", "sitting_id": "sit1", "note": "a torch",
+                         "verdict": RETRO_LOOK_HOLDS, "outcome": "stored", "settled_at": T})
+    assert look is not None and look.correlation_id == "look-act-1"
+
+
 def test_action_outcome_verdict_words():
     assert S.action_outcome({"id": 1, "observed_at": T, "claim_upheld": None,
                              "dispatch_kind": "act:make"}).verdict == "claim_upheld=null"
@@ -222,6 +247,44 @@ def test_schemas_resolve_through_the_registry():
                  "ArcAttentionSummaryV1", "ArcBodySummaryV1"):
         assert resolve(name).__module__ == "orion.schemas.temporal_self"
     assert resolve("TemporalSelfFrameV1") is TemporalSelfFrameV1
+
+
+def test_project_step_is_produced_or_not_from_the_step_row():
+    """Swing B slice 2: the produced column is the verdict. A missing close time or step id emits nothing."""
+    from orion.integration.organs import load_organs
+
+    row = {"step_id": "step_abc", "project_id": "proj_aaaaaaaaaaaa", "correlation_id": "corr-1",
+           "produced": 1, "artifact": "bbb222ccc333", "note": None, "closed_at": T}
+    e = S.project_step(row)
+    assert e.source_kind == "project_step" and e.event_id == "project_step:step_abc"
+    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref is None
+    assert e.occurred_at == T and e.label == "commit bbb222ccc333"
+    assert e.related_refs == ["project:proj_aaaaaaaaaaaa", "correlation:corr-1", "commit:bbb222ccc333"]
+    assert e.payload["produced"] == 1 and e.payload["artifact"] == "bbb222ccc333"
+    assert "workdir" not in e.payload
+    folder = "/mnt/orion-fcc/projects/proj_aaaaaaaaaaaa"
+    with_dir = S.project_step({**row, "workdir": folder})
+    assert with_dir.payload["workdir"] == folder
+    quiet = S.project_step({**row, "produced": 0, "artifact": None, "note": "no lasting trace"})
+    assert quiet.verdict == "not_produced" and quiet.label == "no lasting trace"
+    assert quiet.payload["produced"] == 0 and quiet.payload["artifact"] is None
+    assert "commit:" not in " ".join(quiet.related_refs)
+    noted = S.project_step({**row, "note": "left the folder one commit ahead"})
+    assert noted.label == "left the folder one commit ahead" and noted.verdict == "produced"
+    named = S.project_step({
+        **row, "project_title": "Ridge map", "project_why": "the next ridge is unmapped",
+    })
+    assert named.label == "Ridge map (the next ridge is unmapped): commit bbb222ccc333"
+    assert named.label != "commit bbb222ccc333"
+    chronicle = (Path(__file__).resolve().parents[3]
+                 / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    assert "p.title AS project_title" in chronicle and "p.why AS project_why" in chronicle
+    assert S.project_step({**row, "closed_at": None}) is None
+    assert S.project_step({**row, "step_id": ""}) is None
+    assert "project_step" in S.EXPERIENCE_ONLY_KINDS and "orion_project_step" in S.EXPERIENCE_ONLY_TABLES
+    organs = load_organs()
+    assert organs.organ_of["project_step"] == "projects"
+    assert "project_step" not in organs.magnitude_rule
 
 
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():

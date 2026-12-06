@@ -36,7 +36,7 @@ from sqlalchemy import text
 
 from orion.grammar.promise_acts import VOID_NOTE_PREFIX
 from orion.schemas.grammar import ActOutcomeV1
-from orion.schemas.temporal_self import sql_not_seed_cite
+from orion.schemas.temporal_self import ARC_CITE_MARK, sql_not_seed_cite
 
 OUTPUT_USED_SIGNAL = "output_used"
 
@@ -45,10 +45,18 @@ OUTPUT_USED_SIGNAL = "output_used"
 # so it must say what was recorded. Live 11-19..12-02 every credited use was the downstream path, mostly the day-letter
 # stance's citations (site thought_decision.day_citations), not another organ citing the act's experience.
 USED_NOTE = "used: another organ cited this act's experience"
+# issue #4490: when the winning experience_use cite was arc-spread (|arc:), say so — one stance can credit
+# many experiences, and Orion needs to see that in the outcome note.
+USED_ARC_NOTE = "used: another organ cited this act's experience via arc-spread"
 USED_DOWNSTREAM_NOTE = "used: a later record cited this act's output"
 UNUSED_NOTE = "unused: output was observable, no other organ used it before horizon"
 UNOBSERVABLE_NOTE = f"{VOID_NOTE_PREFIX}unobservable no link path to see a use (censored, not graded)"
 NO_OUTPUT_NOTE = "no_output: producer reported nothing made"
+
+# use_path values returned by DUE_OUTPUT_USED_SQL / stored on UseEvidence
+USE_PATH_EXPERIENCE = "experience"
+USE_PATH_EXPERIENCE_ARC = "experience_arc"
+USE_PATH_DOWNSTREAM = "downstream"
 
 
 @dataclass(frozen=True)
@@ -98,7 +106,15 @@ class UseEvidence:
     first_use_at: Optional[datetime]
     use_site: Optional[str]
     observable: bool
-    use_path: Optional[str] = None  # "experience" (another organ's experience_use) or "downstream" (act_downstream_use)
+    use_path: Optional[str] = None  # experience | experience_arc | downstream
+
+
+def _used_stem(use_path: Optional[str]) -> str:
+    if use_path == USE_PATH_DOWNSTREAM:
+        return USED_DOWNSTREAM_NOTE
+    if use_path == USE_PATH_EXPERIENCE_ARC:
+        return USED_ARC_NOTE
+    return USED_NOTE
 
 
 def output_used_grade(evidence: UseEvidence, *, horizon_at: datetime, now: datetime,
@@ -106,7 +122,7 @@ def output_used_grade(evidence: UseEvidence, *, horizon_at: datetime, now: datet
     """The close for an open ``output_used`` act, or None while it should stay open."""
     if evidence.first_use_at is not None and evidence.first_use_at <= horizon_at:
         site = f" ({evidence.use_site})" if evidence.use_site else ""
-        stem = USED_DOWNSTREAM_NOTE if evidence.use_path == "downstream" else USED_NOTE
+        stem = _used_stem(evidence.use_path)
         return ActOutcomeV1(value=1.0, observed_at=evidence.first_use_at, source="resolver",
                             note=f"{stem}{site}")
     if (now - horizon_at).total_seconds() < grace_sec:
@@ -153,7 +169,12 @@ DUE_OUTPUT_USED_SQL = text(
       FROM due a
       LEFT JOIN LATERAL (
             SELECT x.t AS first_use_at, x.site AS use_site, x.path AS use_path FROM (
-                SELECT eu.cited_at AS t, eu.citing_organ AS site, 'experience' AS path
+                SELECT eu.cited_at AS t,
+                       CASE WHEN position('{arc_mark}' IN COALESCE(eu.citing_ref, '')) > 0
+                            THEN eu.citing_organ || '; arc:' || split_part(eu.citing_ref, '{arc_mark}', 2)
+                            ELSE eu.citing_organ END AS site,
+                       CASE WHEN position('{arc_mark}' IN COALESCE(eu.citing_ref, '')) > 0
+                            THEN 'experience_arc' ELSE 'experience' END AS path
                   FROM temporal_self_event e
                   JOIN kinds k ON k.kind = e.source_kind AND k.actor = a.actor
                   JOIN experience_use eu ON eu.event_id = e.event_id
@@ -162,6 +183,7 @@ DUE_OUTPUT_USED_SQL = text(
                    -- A reverie seed cite (#4090, '...|seed:<ref>') was written by code, not a model: not a use.
                    -- An arc-spread cite (#4097 / #4120, '...|arc:<id>') DOES count: the stance named the arc that
                    -- holds this act's experience, so painting/dream/retro bets can grade used without Juniper chat.
+                   -- Path label experience_arc (#4490) makes that visible on the outcome note; site carries arc id.
                    AND __NOT_SEED_CITE__
                    AND eu.citing_organ IS DISTINCT FROM (SELECT o.organ FROM org o WHERE o.actor = a.actor LIMIT 1)
                 UNION ALL
@@ -175,4 +197,5 @@ DUE_OUTPUT_USED_SQL = text(
      ORDER BY a.start_at
      LIMIT :limit
     """.replace("__NOT_SEED_CITE__", sql_not_seed_cite("COALESCE(eu.citing_ref, '')"))
+      .replace("{arc_mark}", ARC_CITE_MARK)
 )

@@ -834,14 +834,36 @@ def structured_value(raw: str) -> list | dict | None:
     return val if isinstance(val, (list, dict)) else None
 
 
+SHAPE_HELD = "the whole value (its shape changes)"
+
+
+def _dump_like(value: list | dict, like_raw: str) -> str:
+    """Compact JSON with the same outer shell quotes as like_raw."""
+    quote = like_raw.strip()[:1] if like_raw.strip()[:1] in ("'", '"') else ""
+    return f"{quote}{json.dumps(value, separators=(',', ':'), ensure_ascii=False)}{quote}"
+
+
 def hold_main_entries(new_raw: str, live_raw: str | None, main_raw: str) -> tuple[str, list[str]]:
     """(value to write, entries held). An entry is held when origin/main's template lists it and the new
     value does not, whether or not the live value has it (a missing or unreadable live value must not be
-    written short either). Returns live_raw itself when the live value already holds exactly the new
-    entries plus the held ones, so nothing is rewritten just to reorder (list order is ignored here)."""
+    written short either). Returns live_raw itself when the live value already covers the new entries
+    and the held ones, so nothing is rewritten and host-only entries survive (list order is ignored).
+    A change of shape (list or object to anything else) holds the whole value until it is on main."""
     new, main = structured_value(new_raw), structured_value(main_raw)
-    if new is None or main is None or type(new) is not type(main):
+    if main is None:
         return new_raw, []
+    if type(new) is not type(main):
+        live = structured_value(live_raw) if live_raw is not None else None
+        # Already moved to the new value or new shape (applied earlier): never put main's old value back.
+        if live_raw == new_raw or (new is not None and type(live) is type(new)):
+            return new_raw, []
+        if type(live) is not type(main):
+            return main_raw, [SHAPE_HELD]
+        if isinstance(main, list):
+            full: list | dict = live + [m for m in main if m not in live]
+        else:
+            full = {**main, **live}
+        return (live_raw if full == live else _dump_like(full, live_raw)), [SHAPE_HELD]
     held = [m for m in main if m not in new]
     if not held:
         return new_raw, []
@@ -850,15 +872,13 @@ def hold_main_entries(new_raw: str, live_raw: str | None, main_raw: str) -> tupl
         live = None
     if isinstance(new, list):
         merged: list | dict = new + held
-        satisfied = live is not None and all(m in live for m in merged) and all(m in merged for m in live)
+        satisfied = live is not None and all(m in live for m in merged)
     else:
         merged = {**new, **{k: (live if live is not None and k in live else main)[k] for k in held}}
-        satisfied = merged == live
+        satisfied = live is not None and all(k in live and live[k] == v for k, v in merged.items())
     if satisfied:
         return live_raw, [str(m) for m in held]
-    quote = new_raw.strip()[:1] if new_raw.strip()[:1] in ("'", '"') else ""
-    body = json.dumps(merged, separators=(",", ":"), ensure_ascii=False)
-    return f"{quote}{body}{quote}", [str(m) for m in held]
+    return _dump_like(merged, new_raw), [str(m) for m in held]
 
 
 def plan_file(
@@ -1329,7 +1349,8 @@ def held_line(service: str, key: str, held: list[str]) -> str:
         shown = f"{len(held)} entr(ies)"
     else:
         shown = ", ".join(held[:8]) + (f" (+{len(held) - 8} more)" if len(held) > 8 else "")
-    return (f"{service}: {key} keeps {shown} (origin/main still lists them). After the merge, from main: "
+    return (f"{service}: {key} keeps {shown}, (origin/main still needs them; live values are kept where they fit). "
+            "After the merge, from main: "
             f"{SCRIPT} --force-keys {key} --allow-untouched {service} (replaces the whole value; "
             "keep any host-only entries by hand)")
 
@@ -1651,13 +1672,12 @@ def main(argv: list[str] | None = None) -> int:
         return run_check(names, template_root, env_root, all_keys=args.all_keys,
                          default_scope=not args.services and not args.all_keys, backup_dir=backup_dir)
 
-    if force_keys:
-        # Fetch before planning: held entries come from origin/main, and the stale-branch guard's own
-        # fetch runs only after the plan is built. A failed fetch leaves the cached ref.
-        try:
-            _git(template_root, "fetch", "--quiet", "origin", "main", timeout=FETCH_TIMEOUT_S)
-        except (subprocess.SubprocessError, OSError):
-            pass
+    # Fetch before planning: held entries come from origin/main (also for keys a plain sync adds), and
+    # the stale-branch guard's own fetch runs only after the plan. A failed fetch leaves the cached ref.
+    try:
+        _git(template_root, "fetch", "--quiet", "origin", "main", timeout=FETCH_TIMEOUT_S)
+    except (subprocess.SubprocessError, OSError):
+        pass
 
     def plan_one(name: str) -> SyncResult:
         try:

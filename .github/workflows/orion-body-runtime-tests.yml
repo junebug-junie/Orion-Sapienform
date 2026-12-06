@@ -9,6 +9,7 @@ on:
       - "mesh-utilities/common/exclude_services.txt"
       - "mesh-utilities/common/include_services_circe.txt"
       - "tests/scripts/test_rebuild_affected_services.py"
+      - "config/integration/host_reach.yaml"
       - ".github/workflows/orion-body-runtime-tests.yml"
   push:
     branches: [main]
@@ -19,6 +20,7 @@ on:
       - "mesh-utilities/common/exclude_services.txt"
       - "mesh-utilities/common/include_services_circe.txt"
       - "tests/scripts/test_rebuild_affected_services.py"
+      - "config/integration/host_reach.yaml"
       - ".github/workflows/orion-body-runtime-tests.yml"
 
 jobs:
@@ -42,14 +44,19 @@ jobs:
           python -m pytest -q \
             tests/scripts/test_rebuild_affected_services.py::test_athena_pull_never_rebuilds_body_runtime \
             tests/scripts/test_rebuild_affected_services.py::test_circe_pull_never_rebuilds_body_runtime
-      - name: Compose config (no devices; idle command)
+      - name: Compose config (devices + listen; Dockerfile idle)
         working-directory: services/orion-body-runtime
         run: |
           docker compose -f docker-compose.yml config >/tmp/body-compose.yml
-          ! grep -E '^[[:space:]]*devices:' /tmp/body-compose.yml
-          grep -F 'orion-body-runtime idle' /tmp/body-compose.yml
-      - name: Firmware tree present
+          grep -E '^[[:space:]]*devices:' /tmp/body-compose.yml
+          grep -F '/dev/ttyUSB0' /tmp/body-compose.yml
+          grep -F 'app.cli' /tmp/body-compose.yml
+          grep -F 'listen' /tmp/body-compose.yml
+      - name: Firmware tree present + host_reach decided
         run: |
           test -f firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino
           test -f docs/hardware/orion-body-wiring.md
           ! grep -E 'listen --seconds' services/orion-body-runtime/Dockerfile
+          grep -F 'orion-body-runtime idle' services/orion-body-runtime/Dockerfile
+          pip install -q PyYAML
+          python3 -c "import yaml; from pathlib import Path; e=yaml.safe_load(Path('config/integration/host_reach.yaml').read_text())['services']['services/orion-body-runtime/docker-compose.yml:orion-body-runtime']['devices:/dev/ttyUSB0']; assert e['status']=='decided' and e['ref']=='#4485', e; print('host_reach body-runtime decided ok')"

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import fcntl
 import json
 import os
 import select
@@ -22,12 +23,38 @@ BAUD_MAP = {
 }
 
 DEFAULT_DRIVE_LOG = os.path.expanduser("~/.orion/body_drive_log.jsonl")
+# Decided host_reach device (issue #4485). Compose mounts this path literally.
+DECIDED_SERIAL_PORT = "/dev/ttyUSB0"
+
+
+def require_decided_port(path: str) -> None:
+    if path != DECIDED_SERIAL_PORT:
+        raise SystemExit(
+            f"refusing port {path}: decided host_reach device is {DECIDED_SERIAL_PORT} "
+            "(issue #4485). Change compose devices + a new decided entry to use another path."
+        )
 
 
 def open_port(path: str, baud: int) -> int:
+    """Open serial for exclusive use (TIOCEXCL). Second opener fails loudly.
+
+    Container listen and host CLI must not share the port: stop the compose
+    service before host `nudge`, then start it again.
+    """
     if baud not in BAUD_MAP:
         raise SystemExit(f"unsupported baud {baud}")
-    fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    except FileNotFoundError as exc:
+        raise SystemExit(f"serial missing: {path}: {exc}") from exc
+    try:
+        fcntl.ioctl(fd, termios.TIOCEXCL)
+    except OSError as exc:
+        os.close(fd)
+        raise SystemExit(
+            f"serial busy (exclusive lock): {path}: {exc}. "
+            "Stop orion-body-runtime before host CLI nudge/listen."
+        ) from exc
     attrs = termios.tcgetattr(fd)
     attrs[0] = 0
     attrs[1] = 0
@@ -41,11 +68,11 @@ def open_port(path: str, baud: int) -> int:
     return fd
 
 
-def read_seconds(fd: int, seconds: float) -> list[str]:
-    deadline = time.time() + seconds
+def iter_lines(fd: int, seconds: float):
+    """Yield serial lines as they arrive. seconds <= 0 means until killed."""
+    deadline = None if seconds <= 0 else time.time() + seconds
     buf = b""
-    lines: list[str] = []
-    while time.time() < deadline:
+    while deadline is None or time.time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.05)
         if not ready:
             continue
@@ -60,8 +87,11 @@ def read_seconds(fd: int, seconds: float) -> list[str]:
             raw, buf = buf.split(b"\n", 1)
             line = raw.decode("utf-8", errors="replace").strip()
             if line:
-                lines.append(line)
-    return lines
+                yield line
+
+
+def read_seconds(fd: int, seconds: float) -> list[str]:
+    return list(iter_lines(fd, seconds))
 
 
 def append_drive_log(record: dict) -> Path:
@@ -73,12 +103,19 @@ def append_drive_log(record: dict) -> Path:
 
 
 def cmd_listen(args: argparse.Namespace) -> int:
+    require_decided_port(args.port)
     fd = open_port(args.port, args.baud)
+    # Print only after open succeeds so journal "opened" means the port is held.
+    print(
+        f"body-runtime listen opened port={args.port} decided={DECIDED_SERIAL_PORT} "
+        f"host={os.uname().nodename}",
+        flush=True,
+    )
     try:
         termios.tcflush(fd, termios.TCIOFLUSH)
-        for line in read_seconds(fd, args.seconds):
+        for line in iter_lines(fd, args.seconds):
             parsed = parse_line(line)
-            print(f"{line}  # {parsed!r}")
+            print(f"{line}  # {parsed!r}", flush=True)
     finally:
         os.close(fd)
     return 0
@@ -91,6 +128,7 @@ def cmd_nudge(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    require_decided_port(args.port)
     try:
         payload = format_motor(args.left, args.right, args.ttl_ms)
     except ValueError as exc:
@@ -117,11 +155,11 @@ def cmd_nudge(args: argparse.Namespace) -> int:
     try:
         termios.tcflush(fd, termios.TCIOFLUSH)
         os.write(fd, payload)
-        for line in read_seconds(fd, max(0.5, args.ttl_ms / 1000.0 + 0.3)):
-            print(line)
+        for line in iter_lines(fd, max(0.5, args.ttl_ms / 1000.0 + 0.3)):
+            print(line, flush=True)
         os.write(fd, format_stop())
-        for line in read_seconds(fd, 0.4):
-            print(line)
+        for line in iter_lines(fd, 0.4):
+            print(line, flush=True)
     finally:
         os.close(fd)
     return 0
@@ -134,7 +172,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_listen = sub.add_parser("listen")
-    p_listen.add_argument("--seconds", type=float, default=3.0)
+    p_listen.add_argument(
+        "--seconds",
+        type=float,
+        default=3.0,
+        help="How long to read. <=0 means until killed (compose long-lived listen).",
+    )
 
     p_nudge = sub.add_parser("nudge")
     p_nudge.add_argument("--left", type=int, default=40)

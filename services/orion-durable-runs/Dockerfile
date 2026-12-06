@@ -38,6 +38,10 @@ COPY config/physiology/rest_body.yaml /app/config/physiology/rest_body.yaml
 # Orion's now (integration patch 1): the organ registry (which organ each experience belongs to, and
 # each kind's salience magnitude) read by orion/temporal_self/now.py for /temporal-self/now and salience.
 COPY config/integration/organs.yaml /app/config/integration/organs.yaml
+# Rhythm Layer A1: the clock registry. GET /rhythm/clocks and the measure loop
+# load config/rhythm/clocks.yaml beside gpu_pool.yaml. Without this COPY the
+# live container has no /app/config/rhythm and the registry fails to load.
+COPY config/rhythm /app/config/rhythm
 COPY services/orion-durable-runs /app
 
 CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8121"]

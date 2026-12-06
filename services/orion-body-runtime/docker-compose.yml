@@ -19,8 +19,7 @@ services:
       ORION_BODY_SERIAL_PORT: ${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}
       ORION_BODY_SERIAL_BAUD: ${ORION_BODY_SERIAL_BAUD:-115200}
       ORION_BUS_URL: ${ORION_BUS_URL:-}
-    devices:
-      - "${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}:${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}"
-    group_add:
-      - dialout
+    # No devices: here yet. Live bring-up on Hermes uses the host CLI with dialout
+    # (host_reach would need a Juniper-decided entry for /dev/ttyUSB0). When Docker
+    # on Hermes needs the CH340, add devices + a decided host_reach.yaml entry.
     command: ["python", "-m", "app.cli", "listen", "--seconds", "3600"]

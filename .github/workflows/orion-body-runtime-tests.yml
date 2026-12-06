@@ -27,6 +27,8 @@ jobs:
         run: pip install -r services/orion-body-runtime/requirements.txt
       - name: Protocol unit tests
         working-directory: services/orion-body-runtime
+        env:
+          PYTHONPATH: .
         run: pytest tests -q
       - name: Firmware tree present
         run: |

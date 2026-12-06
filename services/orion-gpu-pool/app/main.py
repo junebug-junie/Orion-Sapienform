@@ -476,6 +476,7 @@ async def health() -> dict[str, Any]:
             background_max_hold_sec=d.background_max_hold_sec,
             system_max_hold_sec=d.system_max_hold_sec,
             armed=runtime.short_system_cap_armed,
+            floor_sec=float(d.hold_clawback_grace_sec),
         )
     return {"ok": runtime is not None, "service": _settings.service_name, "mode": _settings.mode,
             "config_digest": runtime.cfg.digest if runtime else None,

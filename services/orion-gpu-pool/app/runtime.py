@@ -36,11 +36,12 @@ from orion.gpu_pool.config import PoolConfig, launch_digest
 from orion.gpu_pool.discovery import Probe, resolve_roles
 from orion.gpu_pool.lease_graph import FINAL, InvalidTransition, initial_state, transition
 from orion.gpu_pool.scheduler import (
+    BACKGROUND_MAX_HOLD,
     Abort, Backlog, CardLive, DeadLetter, Expire, Grant, LeaseView, Recall, Requeue, RoleLive,
     Reordered, Serialized, Shed, SwapBlocked, SwapLoad, SwapUnload, Unavailable, hold_cap, queue_position, schedule,
 )
 from orion.gpu_pool.value_order import ValueOrderConfig, is_operator_class
-from orion.gpu_pool.short_system_cap import refuse_system_hold
+from orion.gpu_pool.short_system_cap import below_system_hold_floor, refuse_system_hold
 from orion.gpu_pool.orion_shed import (
     SHED_DECISION_REASON as ORION_SHED_DECISION_REASON, MemoryOrionShedLedger, OrionShedCaps,
     OrionShedController, OrionShedLedger,
@@ -179,11 +180,13 @@ class PoolRuntime:
             raise ValueError(f"GPU_POOL_MODE must be one of {POOL_MODES}, got {mode!r}")
 
         self.cfg, self.profiles, self.store, self.graph, self.bus = cfg, profiles, store, graph, bus
-        # Orion r2 on PR #4454: when system_max_hold_sec is below the floor, refuse new system
-        # holds unless this arm flag is set (then only verify-live: smoke holders). See
+        # Orion r2/r3 on PR #4454: when system_max_hold_sec is below the floor (follows
+        # hold_clawback_grace_sec), refuse new system holds unless this arm flag is set (then
+        # verify-live: smoke + durable-run recovery holders recalled by H6 this window). See
         # orion/gpu_pool/short_system_cap.py. Default off — a forgotten short cap without arming
         # blocks every new system hold instead of silently recalling sittings.
         self.short_system_cap_armed = bool(short_system_cap_armed)
+        self._short_cap_recovery_holders: set[str] = set()
         # #3920: every pool event is also XADDed to the durable stream (GPU_POOL_EVENT_STREAM) through
         # this sink. Pub/sub alone lost the events published while sql-writer restarted. None: off.
         self.event_stream = event_stream
@@ -455,22 +458,47 @@ class PoolRuntime:
             if req.replay_payload is not None and \
                     len(json.dumps(req.replay_payload)) > self.replay_payload_max_bytes:
                 return GpuLeaseReplyV1(status="unavailable", reason="replay_payload_too_large")
-            # Short system-cap window (PR #4454 r2): admit-time refuse so a sitting that starts
+            # Short system-cap window (PR #4454 r2/r3): admit-time refuse so a sitting that starts
             # *inside* the window cannot land. Idempotent re-asks above still return the live row.
-            if (req.priority or "system") == "system" and (
-                    why := refuse_system_hold(
-                        system_max_hold_sec=self.cfg.defaults.system_max_hold_sec,
-                        armed=self.short_system_cap_armed,
-                        holder=req.holder,
-                        kind=req.kind,
-                    )):
-                logger.warning(
-                    "gpu_pool_short_system_cap_refuse holder=%s class=%s kind=%s reason=%s "
-                    "system_max_hold_sec=%s armed=%s",
-                    req.holder, req.work_class, req.kind, why,
-                    self.cfg.defaults.system_max_hold_sec, self.short_system_cap_armed,
+            # Recovery carve-out: durable-runs holders H6-recalled this armed window may re-acquire
+            # (fresh request_id after abort); new sittings stay refused. Refuse also emits a ledger
+            # event (unavailable, no lease row) so Orion can join gpu_pool_events.
+            if (req.priority or "system") == "system":
+                floor = float(self.cfg.defaults.hold_clawback_grace_sec)
+                if not below_system_hold_floor(
+                        self.cfg.defaults.system_max_hold_sec, floor_sec=floor):
+                    self._short_cap_recovery_holders.clear()
+                why = refuse_system_hold(
+                    system_max_hold_sec=self.cfg.defaults.system_max_hold_sec,
+                    armed=self.short_system_cap_armed,
+                    holder=req.holder,
+                    kind=req.kind,
+                    floor_sec=floor,
+                    recovery=bool(req.holder and req.holder in self._short_cap_recovery_holders),
                 )
-                return GpuLeaseReplyV1(status="unavailable", reason=why)
+                if why:
+                    logger.warning(
+                        "gpu_pool_short_system_cap_refuse holder=%s class=%s kind=%s reason=%s "
+                        "system_max_hold_sec=%s armed=%s",
+                        req.holder, req.work_class, req.kind, why,
+                        self.cfg.defaults.system_max_hold_sec, self.short_system_cap_armed,
+                    )
+                    await self._emit(GpuPoolEventV1(
+                        event="unavailable",
+                        lease_id=None,
+                        holder=req.holder,
+                        work_class=req.work_class,
+                        priority="system",
+                        reason=why,
+                        detail={
+                            "kind": req.kind,
+                            "request_id": request_id,
+                            "armed": self.short_system_cap_armed,
+                            "system_max_hold_sec": self.cfg.defaults.system_max_hold_sec,
+                            "floor_sec": floor,
+                        },
+                    ))
+                    return GpuLeaseReplyV1(status="unavailable", reason=why)
             lease_id = uuid.uuid4().hex
             now = self.now()
             request = {**req.model_dump(mode="json", exclude={"verb", "lease_id", "outcome", "detail"}),
@@ -1746,6 +1774,17 @@ class PoolRuntime:
                 names.append(outcome)
         for name in names:
             await self._emit_row(name, row, prior=prior, reason=row.get("reason") or event.get("reason"))
+        # Armed short-cap window (PR #4454 r3): remember durable holders H6-recalled so they can
+        # re-acquire after abort (fresh request_id) instead of parking for the whole window.
+        recall_reason = row.get("reason") or event.get("reason")
+        if ("recalled" in names and recall_reason == BACKGROUND_MAX_HOLD
+                and row.get("priority") == "system"
+                and below_system_hold_floor(
+                    self.cfg.defaults.system_max_hold_sec,
+                    floor_sec=float(self.cfg.defaults.hold_clawback_grace_sec))
+                and self.short_system_cap_armed
+                and row.get("holder")):
+            self._short_cap_recovery_holders.add(row["holder"])
         # Perception load (body-economy A0): once per transition -- one transition can emit two names
         # (expired+released) -- and only when the lease actually leaves a slot it held. granted_at is
         # never cleared, so a retry_wait lease being released must not count its old grant again.

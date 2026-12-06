@@ -1,6 +1,6 @@
 # PR #4532 Orion round-1 answers
 
-Code fixes in this reply: `b60c3b34e1` (probe SAVEPOINT + ever_had, SCOPED_VIEWS, jsonb_typeof guard, grammar_acts fixture, quiet-void integration). Live deploy proof for Q8 still waits on Juniper after merge.
+Code fixes in this reply (commit message `fix(self-model): CI + Orion r1 for quiet void and daycite grant`): probe SAVEPOINT + ever_had, SCOPED_VIEWS, jsonb_typeof guard, grammar_acts fixture, quiet-void integration. Live deploy proof for Q8 still waits on Juniper after merge.
 
 ### 1. Intended size / chat_quiet visibility
 

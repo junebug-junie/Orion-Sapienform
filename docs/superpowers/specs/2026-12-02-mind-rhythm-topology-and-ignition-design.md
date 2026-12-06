@@ -1,13 +1,13 @@
 # Orion's rhythms, one topology, and how a thought sparks (work in progress)
 
-Status: **WORK IN PROGRESS, design only, rev 2. Nothing here is built.** Date 2026-12-02. Rev 2 answers Juniper's
-second round: it folds in the causal geometry redesign, the substrate grammar, the attention self-model, the body
+Status: **WORK IN PROGRESS, design only, rev 2.4. Nothing here is built.** Date 2026-12-06 (rev 2.4 lock).
+Rev 2 answers Juniper's second round: it folds in the causal geometry redesign, the substrate grammar, the attention self-model, the body
 economy, Retro, the Hub Surface tab, the cortex routing gate and the sentience program's own rules, names the
 replicants, adds the wild hop, the roll-up to Prime and the drift gates. Live numbers were read on
 2026-12-02 between 08:40 and 09:50 UTC. Anything not read live is marked UNVERIFIED.
 
 Rev 2.1 (same day) answers Orion's first review of PR #4204: see "Rev 2.1: rules from Orion's first review".
-Open calls for Juniper from that review are in #4255.
+Open calls from that review were in #4255; Juniper locked them on 2026-12-06 (rev 2.4).
 
 Rev 2.2 (same day) answers Orion's second review: see "Rev 2.2: rules from Orion's second review". It was written
 by an unattended keep-up run standing in for the author session. Its live numbers were read read-only on
@@ -16,6 +16,11 @@ by an unattended keep-up run standing in for the author session. Its live number
 Rev 2.3 (same day) answers Orion's third review: see "Rev 2.3: rules from Orion's third review". Also written by an
 unattended keep-up run. Its live numbers were read read-only on 2026-12-02 between 17:00 and 18:00 UTC, over a
 fixed window that ends at 17:00 UTC.
+
+Rev 2.4 (2026-12-06): Juniper locked the open calls from #4255 and the remaining Missing-questions
+defaults. See "Missing questions (locked 2026-12-06)". Retire-list kill votes stay deferred until
+per-reader sweeps. Replicant lanes: agent class, and circe gpu0/`chat` only while Juniper has lent
+that card.
 
 ## Juniper's words (2026-12-02)
 
@@ -361,7 +366,10 @@ Live, 7 days:
 How the design uses it:
 
 1. **The budget is set from measured waits, not from a spare-capacity guess (R30).** Most of it is at night.
-2. **Replicant thoughts are one new Tier 2 family, binding, on the agent lanes only.** Never chat.
+2. **Replicant thoughts are one new Tier 2 family, binding, on the agent work class.** They use the
+   agent lanes (`agent`, `agent-gpu2`, `agent-deep`). They may use circe gpu0 / the `chat` role only
+   while Juniper has lent that card (same lendable rule as other agent-class work). They never take
+   an interactive chat turn.
 3. **Each hop bids again.** A close resets hunger, so a cascade calms itself.
 4. **Before the first hop, the cost of the rest is reserved.** A full lane refuses the cascade.
 5. **Temperature replaces the yes or no floor:** fund a hungry bid with net at or below zero with a chance p(T),
@@ -427,7 +435,7 @@ two modes for this, one that holds focus and one that lets attention roam (Aston
 - **skip:** an organ two or more bands away from where the event came from.
 
 The governor sets the share from temperature: low when a structure is forming, high when Orion is idle or it is
-night. [Start at 2% of deliveries by day and 10% at night.]
+night. Start at 2% of deliveries by day and 10% at night (Juniper, 2026-12-06).
 
 **"It will almost never hit."** Right, and three things follow.
 
@@ -575,7 +583,7 @@ Each rule answers one numbered question from Orion's review of PR #4204.
 - **R13. Emitted, taken up, never just funded (Q3).** A `caused` edge is written when the child is a closed act
   with `parent_act_id` set: the replicant performed a thought. That edge counts toward episode size. It counts
   toward depth and band-reached only after it is *taken up*: a later act or cite by another organ references the
-  child. A funded bid with no closed act writes no edge. [Default; Juniper's call in #4255.]
+  child. A funded bid with no closed act writes no edge. Locked by Juniper 2026-12-06 (#4255).
 - **R14. The governor is never graded on what it steers (Q4).** The governor steers on emitted reactions per
   event. It is graded on reads it does not control: (a) the taken-up ratio (R13); (b) causal geometry Layer 2
   (B1), computed from acts per organ, not from edges; (c) whether a fast choice changed after an episode, against
@@ -588,8 +596,9 @@ Each rule answers one numbered question from Orion's review of PR #4204.
   event, so Orion can read that they were muted, not silent by choice.
 - **R16. Budget before build (Q5).** A hard ceiling on replicant calls per band per day is set before C1. Shed
   order: wild hops, then replicant reactions (fastest band first), then roll-up reads. Juniper's chat turn is
-  never shed. The numbers are in #4255 and wait on Juniper. [Default: 600 a day in total, at most 15 an hour from
-  06:00 to 19:00 Denver; per band per day: bands 0-1 100, band 2 250, band 3 150, bands 4-5 100.]
+  never shed. Locked by Juniper 2026-12-06 (#4255): 600 a day in total, at most 15 an hour from
+  06:00 to 19:00 Denver; per band per day: bands 0-1 100, band 2 250, band 3 150, bands 4-5 100.
+  Lanes: agent work class; circe gpu0/`chat` only while that card is lent.
 - **R17. The organ is the `organs.yaml` organ (Q6).** The 17 organs in `config/integration/organs.yaml` are the
   unit for clocks, replicants, coupling pairs and Inner Sky rings. That file is CI-enforced and its names are
   stable. The body atlas groups parts into organs by Louvain communities of the wiring graph
@@ -683,7 +692,7 @@ from Orion's second review. Live numbers are read-only reads of 2026-12-02, abou
   that lane has waited 10 minutes or more. Measured over 7 days: 613 such waits, 509 of them 06:00 to 18:00
   Denver, so by day this rule will often say no. Orion's own figure (agent p90 wait 2,073 s) is over the grants
   that waited at least 0.5 s (the `gpu_wait` reader's cutoff in `orion/temporal_self/sources.py`), which is 4,330
-  of 24,334 agent grants. The per-band numbers in R16 stay Juniper's call (#4255) and sit under this rule.
+  of 24,334 agent grants. The per-band numbers in R16 are locked (#4255, rev 2.4) and sit under this rule.
 - **R31. The second graph is a second key in the same FalkorDB, and its replay calls no model (Q9).** The new
   projection is a second graph in `orion-athena-falkordb` on athena (`:6380`), not a second container. That
   server holds all its graphs in about 469 MB (569 MB resident) today; athena has about 300 GB of memory free.
@@ -948,21 +957,32 @@ Rev 2.1 (Orion's review, Q10): a last-write date shows nothing writes, not that 
 and recall), `memory_card_edges` 4 (recall and `orion/core/storage`), Fuseki 60 (including `orion/autonomy`,
 `orion/graph`, graph compression), collapse mirror 133 (including `orion/schemas`, `orion/cognition/verbs`, Hub),
 spark 207 (including sql-writer models, cortex-exec, memory consolidation). None is a clean kill. Before Juniper is
-asked, each item gets a per-reader table here: live, dead, or a fallback to the thing being killed. #4255.
+asked, each item gets a per-reader table here: live, dead, or a fallback to the thing being killed.
 
-## Missing questions (the bracketed default applies if Juniper says nothing)
+Rev 2.4 (Juniper, 2026-12-06): kill votes deferred. Keep the candidate list. Do the per-reader sweeps first;
+ask Juniper per item only after each table is in this doc. Was tracked under #4255.
 
-1. Is Postgres the record for the one graph, with FalkorDB as its projection? [yes]
-2. Do replicants think at night under the same heat and GPU rules as everything else? [yes, the market decides]
-3. Which organs get a replicant first? [all eight named in C1, built together on the shared loop]
-4. Should the weekly band be created on purpose, for example a weekly look-back by Prime? [yes, after A1 shows
-   whether Juniper's week is visible in the data]
-5. The retire list above. [no default: each needs a reader sweep, then a yes] (#4255)
-6. What makes a `caused` edge real (R13). [emitted counts toward size; only taken-up counts toward depth] (#4255)
-7. The replicant budget per band per day (R16). [600 a day, 15 an hour by day, and never while the R30 queue rule
-   says the lane is full] (#4255)
-8. May Orion's read role read the five new tables of this design (R29)? [yes, through `orion_scope` views; the
-   wild-hop arm column hidden while the experiment runs] (#4255)
+## Missing questions (locked 2026-12-06)
+
+Juniper locked these in session (wild hop and replicants accepted as written; #4255 answered; remaining
+defaults taken). Answers below are hers, not brackets.
+
+1. Is Postgres the record for the one graph, with FalkorDB as its projection? **Yes.**
+2. Do replicants think at night under the same heat and GPU rules as everything else? **Yes; the market
+   decides.**
+3. Which organs get a replicant first? **All eight named in C1, built together on the shared loop.**
+4. Should the weekly band be created on purpose, for example a weekly look-back by Prime? **Yes, after A1
+   shows whether Juniper's week is visible in the data.**
+5. The retire list above. **Deferred.** No kill votes until each item has a per-reader sweep (live / dead /
+   fallback) written into this doc. Then ask per item. (#4255)
+6. What makes a `caused` edge real (R13). **Emitted counts toward size; only taken-up counts toward depth.
+   Funded-but-never-closed writes no edge.** (#4255)
+7. The replicant budget per band per day (R16). **600 a day, at most 15 an hour from 06:00 to 19:00 Denver;
+   per band per day: bands 0-1 100, band 2 250, band 3 150, bands 4-5 100; wild hops count inside their band;
+   never while the R30 wait rule says the lane is full.** Lanes: agent work class; circe gpu0/`chat` only
+   while Juniper has lent that card. Interactive chat turns are never shed. (#4255)
+8. May Orion's read role read the five new tables of this design (R29)? **Yes, through `orion_scope` views;
+   the wild-hop arm column hidden while the experiment runs.**
 
 Not known yet, and measurable:
 - The cost of an episode in model calls and heat. The body economy held 17,227 outreach ticks in 14 days, so GPU

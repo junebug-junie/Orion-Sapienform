@@ -105,6 +105,31 @@ def test_dream_hypothesis_and_episode_copy_no_prose():
     assert h.related_refs == ["c"]
 
 
+def test_painting_dream_retro_stamp_act_correlation_id():
+    """issue #4317: experiences carry the same correlation_id as their acts (path (a) join)."""
+    from orion.dream.correlation import cycle_correlation_id
+    from orion.temporal_self.sources import RETRO_LOOK_HOLDS
+
+    paint = S.visual_run({"chain_id": "ch1", "created_at": T, "theme_key": "sky",
+                          "attempt_started_at": T, "act_correlation_id": "paint-act-1"})
+    assert paint is not None and paint.correlation_id == "paint-act-1"
+
+    cycle = S.dream_cycle({"cycle_id": "dc-1", "status": "completed", "started_at": T,
+                           "ended_at": T.replace(hour=16), "trigger": "pressure"})
+    assert cycle is not None and cycle.correlation_id == cycle_correlation_id("dc-1")
+
+    hyp = S.dream_hypothesis({"hypothesis_id": "h1", "cycle_id": "dc-1", "created_at": T})
+    assert hyp is not None and hyp.correlation_id == cycle_correlation_id("dc-1")
+
+    day = S.dream_day({"day": "2026-12-04", "created_at": T, "run_id": "dream-day-2026-12-04",
+                       "produced": True, "memory_ids": [], "act_correlation_id": "day-act-1"})
+    assert day is not None and day.correlation_id == "day-act-1"
+
+    look = S.retro_look({"look_id": "look-act-1", "sitting_id": "sit1", "note": "a torch",
+                         "verdict": RETRO_LOOK_HOLDS, "outcome": "stored", "settled_at": T})
+    assert look is not None and look.correlation_id == "look-act-1"
+
+
 def test_action_outcome_verdict_words():
     assert S.action_outcome({"id": 1, "observed_at": T, "claim_upheld": None,
                              "dispatch_kind": "act:make"}).verdict == "claim_upheld=null"

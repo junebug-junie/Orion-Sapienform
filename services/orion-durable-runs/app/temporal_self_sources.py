@@ -95,9 +95,10 @@ WHERE o.completed_at >= %(lo)s AND o.completed_at < %(hi)s
 """, slack=timedelta(days=1)),
     SourceQuery("visual_run", """
 SELECT c.chain_id, c.created_at, c.theme_key, c.terminal_reason, a.started_at AS attempt_started_at,
-  a.result_json->'detail'->>'state' AS thermal_state
+  a.result_json->'detail'->>'state' AS thermal_state,
+  a.stage_json->>'act_correlation_id' AS act_correlation_id
 FROM reverie_visual_chain c LEFT JOIN LATERAL (
-  SELECT started_at, result_json FROM reverie_visual_attempt a
+  SELECT started_at, result_json, stage_json FROM reverie_visual_attempt a
   WHERE a.result_json->>'chain_id' = c.chain_id ORDER BY started_at DESC LIMIT 1) a ON true
 WHERE c.created_at >= %(lo)s AND c.created_at < %(hi)s
 """, slack=timedelta(days=1)),
@@ -337,9 +338,18 @@ WHERE claim_kind = 'experimental_effect' AND details->>'estimator' = 'family_c_p
 """, optional_table="prediction_effect_estimate"),
     # One night's day dream (day-dream spec Patch 2): one dream_day row a Denver day, available at created_at.
     SourceQuery("dream_day", """
-SELECT day, run_id, produced, note, memories_written, memory_ids, kept, dropped, new, items_dropped, refs_dropped,
-  day_text, created_at
-FROM dream_day WHERE created_at >= %(lo)s AND created_at < %(hi)s
+SELECT d.day, d.run_id, d.produced, d.note, d.memories_written, d.memory_ids, d.kept, d.dropped, d.new,
+  d.items_dropped, d.refs_dropped, d.day_text, d.created_at,
+  a.act_correlation_id
+FROM dream_day d
+LEFT JOIN LATERAL (
+  -- One act per run_id: retries/backfills can share object_ref; first open wins (deterministic).
+  SELECT correlation_id AS act_correlation_id FROM grammar_acts
+  WHERE actor = 'dream.cycle' AND object_ref = 'durable_run:' || d.run_id
+  ORDER BY created_at ASC NULLS LAST, act_id ASC
+  LIMIT 1
+) a ON true
+WHERE d.created_at >= %(lo)s AND d.created_at < %(hi)s
 """, optional_table="dream_day"),
     # A Prime thought: a closed prime/infer act, available at closed_at. Most close in seconds; one
     # closed 2.3 days late (live, to 11-15), so opened_at is widened by three days.

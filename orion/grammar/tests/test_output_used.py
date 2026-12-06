@@ -36,6 +36,27 @@ def test_the_used_note_names_the_path_that_credited_the_use():
     assert by_organ.note.split(":")[0] == later.note.split(":")[0] == "used"
 
 
+def test_arc_spread_experience_use_names_arc_in_the_note():
+    """issue #4490: path (a) via |arc: must not look like a model-named organ cite.
+    Orion PR #4516 r1 Q6: site carries the arc id so the note is inspectable."""
+    import orion.grammar.output_used as ou
+
+    at = H - timedelta(hours=1)
+    out = output_used_grade(
+        _ev(first=at, site="stance; arc:abcd1234", path=ou.USE_PATH_EXPERIENCE_ARC),
+        horizon_at=H, now=H, grace_sec=GRACE,
+    )
+    assert out is not None
+    assert out.note == f"{ou.USED_ARC_NOTE} (stance; arc:abcd1234)"
+    assert "via arc-spread" in out.note
+    assert "arc:abcd1234" in out.note
+    assert out.note.startswith("used:")
+    assert ou.USED_ARC_NOTE != ou.USED_NOTE
+    assert "experience_arc" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "|arc:" in ou.DUE_OUTPUT_USED_SQL.text
+    assert "split_part" in ou.DUE_OUTPUT_USED_SQL.text
+
+
 def test_use_before_horizon_closes_used_at_first_use_even_before_horizon():
     used_at = H - timedelta(hours=20)
     out = output_used_grade(_ev(first=used_at), horizon_at=H, now=H - timedelta(hours=19), grace_sec=GRACE)

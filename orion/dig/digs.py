@@ -37,11 +37,8 @@ from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional
 
-from orion.dig.invocation import DIG_RE, dig_invocation, is_dig_command
+from orion.dig.invocation import DIG_RE, dig_invocation, is_dig_command  # noqa: F401 — DIG_RE re-export
 from orion.dig.organs import ZONE, day_bounds
-
-# Re-export DIG_RE for callers that imported digs.DIG_RE (eval comments / scripts).
-__all_dig_invocation_exports__ = ("DIG_RE", "dig_invocation", "is_dig_command")
 
 # The run's own correlation id in its motor prompt (orion/harness/prefix.py: "Strain refs: ...";
 # orion/thought/coalition.py anchors a stance to `hub:turn:<correlation_id>`).

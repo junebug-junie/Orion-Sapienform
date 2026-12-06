@@ -77,7 +77,7 @@ receipts in those keys (WebFetch/firecrawl only).
 pytest orion/harness/tests/test_reading_receipts.py \
        services/orion-prediction/tests/test_turn_self_bets.py \
        orion/dig/tests/test_digs.py -q
-→ 145 passed
+→ 146 passed
 ```
 
 ## Evals run

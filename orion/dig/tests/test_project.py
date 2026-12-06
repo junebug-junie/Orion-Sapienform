@@ -168,3 +168,82 @@ def test_cli_open_writes_file(store: project.MemoryStore, root: Path, tmp_path: 
 
 def test_help_lists_project() -> None:
     assert "project open" in dig.HELP
+
+
+class _FakeCursor:
+    def __init__(self, fetchone_rows: list, fetchall_rows: list | None = None) -> None:
+        self._fetchone_rows = list(fetchone_rows)
+        self._fetchall_rows = list(fetchall_rows or [])
+        self.rowcount = 1
+        self.executed: list[tuple] = []
+
+    def __enter__(self) -> "_FakeCursor":
+        return self
+
+    def __exit__(self, *args: object) -> None:
+        return None
+
+    def execute(self, sql: str, params: object = None) -> None:
+        self.executed.append((sql, params))
+
+    def fetchone(self):
+        return self._fetchone_rows.pop(0) if self._fetchone_rows else None
+
+    def fetchall(self):
+        return list(self._fetchall_rows)
+
+
+class _FakeConn:
+    """Tracks commit/rollback/close; proves PsqlStore closes the socket."""
+
+    def __init__(self, cursor: _FakeCursor) -> None:
+        self._cursor = cursor
+        self.commits = 0
+        self.rollbacks = 0
+        self.closed = False
+
+    def cursor(self) -> _FakeCursor:
+        return self._cursor
+
+    def commit(self) -> None:
+        self.commits += 1
+
+    def rollback(self) -> None:
+        self.rollbacks += 1
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_psql_store_closes_connection_on_count_and_insert() -> None:
+    """Wall/cap tests use MemoryStore; this covers the live write path's close."""
+    cur = _FakeCursor(fetchone_rows=[(1,)])
+    conn = _FakeConn(cur)
+    store = project.PsqlStore(dsn="postgresql://unused", runner=lambda: conn)
+    assert store.count_active() == 1
+    assert conn.commits == 1
+    assert conn.closed is True
+
+    cur2 = _FakeCursor(fetchone_rows=[])
+    conn2 = _FakeConn(cur2)
+    store2 = project.PsqlStore(dsn="postgresql://unused", runner=lambda: conn2)
+    row = project.ProjectRow(
+        project_id="proj_eeeeeeeeeeee", title="T", why="Because lasting work needs a home.",
+        status="active", workdir="/tmp/x", opened_at="2026-12-06T00:00:00+00:00",
+    )
+    store2.insert(row)
+    assert conn2.commits == 1
+    assert conn2.closed is True
+
+
+def test_psql_store_closes_connection_on_query_error() -> None:
+    class BoomCursor(_FakeCursor):
+        def execute(self, sql: str, params: object = None) -> None:
+            raise RuntimeError("db down")
+
+    conn = _FakeConn(BoomCursor(fetchone_rows=[]))
+    store = project.PsqlStore(dsn="postgresql://unused", runner=lambda: conn)
+    with pytest.raises(RuntimeError, match="db down"):
+        store.count_active()
+    assert conn.closed is True
+    assert conn.rollbacks == 1

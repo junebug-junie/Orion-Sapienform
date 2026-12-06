@@ -301,24 +301,47 @@ class PsqlStore:
             raise ProjectError("psycopg2 is not available in this environment") from exc
         return psycopg2.connect(self.dsn)
 
+    def _run(self, fn: Callable[[Any], Any]) -> Any:
+        """Open a connection, run ``fn(conn)``, commit on success, always close.
+
+        psycopg2's ``with conn`` only ends the transaction; it does not close the socket.
+        """
+        conn = self._connect()
+        try:
+            out = fn(conn)
+            conn.commit()
+            return out
+        except Exception:
+            try:
+                conn.rollback()
+            except Exception:
+                pass
+            raise
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
     def count_active(self) -> int:
-        with self._connect() as conn:
+        def _do(conn: Any) -> int:
             with conn.cursor() as cur:
                 cur.execute(_COUNT_SQL)
                 row = cur.fetchone()
                 return int(row[0] if row else 0)
+        return self._run(_do)
 
     def insert(self, row: ProjectRow) -> None:
-        with self._connect() as conn:
+        def _do(conn: Any) -> None:
             with conn.cursor() as cur:
                 cur.execute(
                     _INSERT_SQL,
                     (row.project_id, row.title, row.why, row.status, row.workdir, row.opened_at),
                 )
-            conn.commit()
+        self._run(_do)
 
     def list_rows(self) -> list[ProjectRow]:
-        with self._connect() as conn:
+        def _do(conn: Any) -> list[ProjectRow]:
             with conn.cursor() as cur:
                 cur.execute(_LIST_SQL)
                 out: list[ProjectRow] = []
@@ -332,19 +355,18 @@ class PsqlStore:
                         last_step_corr=str(r[7]) if r[7] is not None else None,
                     ))
                 return out
+        return self._run(_do)
 
     def close(self, project_id: str, closed_at: str) -> bool:
-        with self._connect() as conn:
+        def _do(conn: Any) -> bool:
             with conn.cursor() as cur:
                 cur.execute(_CLOSE_SQL, (closed_at, project_id))
                 n = cur.rowcount
                 if n == 0:
                     cur.execute("SELECT 1 FROM orion_project WHERE project_id = %s", (project_id,))
-                    exists = cur.fetchone() is not None
-                    conn.commit()
-                    return exists
-            conn.commit()
+                    return cur.fetchone() is not None
             return True
+        return self._run(_do)
 
 
 def default_store() -> ProjectStore:

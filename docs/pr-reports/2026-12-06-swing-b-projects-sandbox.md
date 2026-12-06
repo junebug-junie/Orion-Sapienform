@@ -9,7 +9,12 @@
 
 ## Outcome moved
 
-Orion can open a project folder behind the wall in code and tests. Live open after deploy remains UNVERIFIED. issue #4441 still open (path not policed until decide).
+Orion can open a project folder behind the wall in code and tests. Live open after deploy remains UNVERIFIED (`orion_project` absent until migrate+grant+governor rebuild; issue #4478). issue #4441 still open (path not policed until decide).
+
+## Decisions locked (Orion review)
+
+- **Max-3 active is Python-only in this PR.** Accepted thin-slice behavior. Store-level enforcement (trigger / slot table — a partial unique index cannot express ≤3 active) is deferred until before any unattended opener (issue #4462 slice 2 / prime `project_step` that opens projects). Concurrent `dig project open` can beat the count-then-insert window; known and owned. Migration carries no cap — only `idx_orion_project_status`.
+- **Live write path:** wall/cap/happy-path unit tests use `MemoryStore`. `PsqlStore` is covered by connection close/commit tests with a fake runner; real Postgres open remains UNVERIFIED until issue #4478.
 
 ## Current architecture
 
@@ -105,6 +110,9 @@ Not deployed (worktree). Live dig project open: UNVERIFIED until migrate + gover
 - Finding (Orion Q11): exemptions had no follow-up issue ref
   - Fix: organs.yaml exemptions point at issue #4462 slice 2
   - Evidence: `config/integration/organs.yaml` projects organ
+- Finding (Orion NO QUESTIONS note): max-3 decision lived only in chat; `PsqlStore` used `with conn` (commits, never closes); cap/wall tests only hit MemoryStore
+  - Fix: decision locked in this PR report; `_run` always closes; fake-runner close/commit tests
+  - Evidence: “Decisions locked”; `test_psql_store_closes_connection_*`
 
 ## Restart required
 
@@ -132,8 +140,12 @@ Not deployed (worktree). Live dig project open: UNVERIFIED until migrate + gover
 - Mitigation: table-scoped grant; D1 design calls out retirement.
 
 - Severity: info
-- Concern: Live open UNVERIFIED; catalog advertises the ability before proof.
+- Concern: Live open UNVERIFIED; catalog advertises the ability before proof. Cap/wall tests are MemoryStore-only; PsqlStore close path is unit-tested with a fake runner, not live Postgres.
 - Mitigation: issue #4478 verify-live; acceptance is unit wall refusal until then.
+
+- Severity: low
+- Concern: max-3 is Python count-then-insert with no DB constraint (race window).
+- Mitigation: decision locked above; store enforcement before unattended openers (issue #4462).
 
 - Severity: medium (durability)
 - Concern: no backup job found for `/mnt/orion-fcc`.

@@ -89,14 +89,24 @@ Not run (no compose/env change). Deploy only when Juniper says so, from clean pr
 ## Restart required
 
 ```bash
-# After merge, from clean primary main only when Juniper says deploy:
-# rebuild durable-runs (chronicle SourceQuery + adapters via image),
-# sql-writer (output_used resolver), and any image that vendors orion.temporal_self / orion.grammar.
+# After merge, from clean primary main only when Juniper says deploy.
+# Named images (Orion PR #4516 r2 Q4) — not "any of 92 containers":
+scripts/safe_docker_build.sh orion-durable-runs up   # SourceQuery supply + chronicle adapters
+scripts/safe_docker_build.sh orion-sql-writer up     # output_used resolver (USED_ARC_NOTE / experience_arc)
+# orion package (temporal_self / grammar / dream.correlation) is vendored into those images;
+# dream service already uses cycle_correlation_id via orion.dream.correlation after rebuild if its
+# image vendors orion — rebuild orion-dream if that image does not share the durable-runs layer.
 ```
+
+Post-deploy evidence (both, not SQL alone):
+1. `scripts/pr4516_stamp_census.sh` (with_corr > 0 for new events; prints per-image StartedAt + min(occurred_at))
+2. morning-after SQL with that same durable-runs StartedAt
+3. `orion/grammar/evals/output_used_rollout_gate` as the half-redeploy / family-switch check (already fails an actor that opens `artifact_produced` after its first `output_used`, or opens none in 24h)
 
 ## Risks
 
 - Live path (a) stays UNVERIFIED until morning-after SQL returns ≥1 row after deploy.
 - `memory_episode` still unstamped (issue #4514).
-- dream_day join depends on `grammar_acts.object_ref = 'durable_run:' || run_id`; verified live for recent days.
-- Issues opened: issue #4514. Issues closed by this PR: issue #4317, issue #4508, issue #4490 (after merge). Do not treat closed issue #4120 as path-(a) live proof until morning-after paste.
+- dream_day join is day-row → act by exact `run_id`; failed/retry acts with no day row already close via producer (failed / no lasting trace) and do not need path (a).
+- ~3 dream.cycle closes may flip void:unobservable → unused (issue #4521 closed as too small for a marker; note only).
+- Issues opened: issue #4514. Issues closed by this PR: issue #4317, issue #4508, issue #4490 (after merge). issue #4521 closed not-planned. Do not treat closed issue #4120 as path-(a) live proof until morning-after paste.

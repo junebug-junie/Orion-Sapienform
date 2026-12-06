@@ -6,18 +6,21 @@
 -- unrelated row carries |arc: on the same correlation_id. This query matches orion/grammar/output_used.py
 -- path (a): USED_NOTE / USED_ARC_NOTE stem, own-organ experience kind, different citing organ, not seed.
 --
--- Usage (set deploy_at to the observed hub+durable-runs+sql-writer rebuild time, UTC — NOT merge time):
---   psql "$ORION_LIVE_DSN" -v deploy_at="'2026-12-06 09:47:18+00'" -f scripts/sql/pr4456_output_used_arc_path_morning_after.sql
+-- Usage: do NOT hardcode an old rebuild. After THIS PR (#4516) deploys, take deploy_at from
+-- docker inspect of the stamp producer (prefer scripts/pr4516_stamp_census.sh):
+--   scripts/pr4516_stamp_census.sh
+--   # or by hand:
+--   psql "$ORION_LIVE_DSN" -v deploy_at="'<durable-runs StartedAt>'" -f scripts/sql/pr4456_output_used_arc_path_morning_after.sql
 --
 -- After issues #4317 + #4490 deploy: expect ≥1 row with USED_ARC_NOTE stem
 -- ("used: another organ cited this act's experience via arc-spread"). Path (b) arc noise never
 -- matches that stem (or the pre-#4490 USED_NOTE stem).
 --
--- Interpreting 0 rows (Orion PR #4516 r1 Q3): NOT proof the adapter is broken.
+-- Interpreting 0 rows (Orion PR #4516 r1 Q3 / r2 Q3): NOT proof the adapter is broken.
 -- Chronicle ON CONFLICT never backfills correlation_id on already-stored events. 0 rows means
--- "no post-deploy act closed on path (a) via |arc: yet" — wait for new stamped experiences to be
--- cited, or run the companion stamp census below. Adapter broken only if census shows 0 stamped
--- rows among events that occurred after deploy_at.
+-- "no post-deploy act closed on path (a) via |arc: yet". Adapter broken only if
+-- scripts/pr4516_stamp_census.sh shows with_corr=0 for kinds that already have occurred_at
+-- after durable-runs StartedAt (and min_occurred_at is printed so the window is checkable).
 
 WITH org AS (
     SELECT * FROM unnest(

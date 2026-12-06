@@ -309,6 +309,26 @@ def test_painting_dream_retro_adapters_stamp_correlation_id():
     assert not missing, f"adapters omit correlation_id kwarg (issue #4317/#4508): {missing}"
 
 
+def test_visual_run_and_dream_day_source_queries_supply_act_correlation_id():
+    """Orion PR #4516 r2 Q1: the adapter keyword gate is not enough — the SQL must keep selecting the
+    supply. Renaming stage_json.act_correlation_id or dropping the dream_day LATERAL must turn red."""
+    text = (REPO / "services/orion-durable-runs/app/temporal_self_sources.py").read_text(encoding="utf-8")
+    # Pull each SourceQuery("kind", """...""") body without importing the service module.
+    import re
+    bodies = {m.group(1): m.group(2) for m in re.finditer(
+        r'SourceQuery\(\s*"([^"]+)"\s*,\s*"""(.*?)"""', text, flags=re.S)}
+    visual = bodies["visual_run"]
+    assert "act_correlation_id" in visual
+    assert "stage_json->>'act_correlation_id'" in visual.replace(" ", "").replace("\n", "") or \
+        "stage_json->>'act_correlation_id'" in visual
+    assert "->>'act_correlation_id'" in visual
+    day = bodies["dream_day"]
+    assert "act_correlation_id" in day
+    assert "grammar_acts" in day
+    assert "durable_run:" in day
+    assert "LATERAL" in day.upper()
+
+
 def test_every_listed_actor_has_an_experience_that_exists_before_its_act_closes():
     """The resolver credits a use only when another organ cites an experience of the act's own organ
     (orion/grammar/output_used.py). An output_used act stays open until then, so an organ whose experiences are

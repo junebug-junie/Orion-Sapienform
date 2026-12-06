@@ -168,6 +168,55 @@ vague. Locked answers:
     GitHub file list as write time (Hub requests that list / helper result when
     building the round-up prompt) so the two maps cannot disagree.
 
+### Decisions after Orion round 3 (PR #4446)
+
+25. **Migration is Patch 1.** Decision 20 stands; the Patch 3 “SQL migration”
+    line was a leftover. Patch 1 carries the `body_change_review_event` DDL
+    (and the Hub upsert shape test). Patch 1 does **not** land a live upsert
+    against a missing table. Patch 3 only adds the temporal kind / adapter /
+    organs.yaml / producer emit — no second migration for the same table.
+26. **Organ mismatch → hard code-only (no surviving impact words).** On
+    `fence_organs_rejected`, force `impact=null`, clear fenced organ claims,
+    set the flag, and log. Letter/sky use the empty-shell / code-record rule
+    (check 8): this line must **not** appear under “Reviews of changes to my
+    body” as Orion’s words. Decision 24’s “keep impact text when labels
+    allow” is **withdrawn** for the organ-mismatch path.
+27. **`atlas_gap` is narrow.** An `atlas_gap` map entry only validates organ
+    claims that refer to **that entry’s** paths / that new-part group. It does
+    **not** waive organ names for other groups in the same brief. Fixture
+    (Patch 1 truth eval): PR adds `services/something-new/` **and** touches
+    `services/orion-hub/`; fence names an organ belonging to neither → must
+    fail (`fence_organs_rejected`).
+28. **Prompt preview mechanism + head pin.** Hub does not import
+    `orion.body_atlas`. Patch 1 extends the durable-runs HTTP client Hub
+    already uses (`submit` / `get_run` / `cancel`) with a **sync** preview
+    call (e.g. `body_map_preview(pr_number)`). Durable-runs fetches the full
+    GitHub file list + head SHA, runs the shared pure mapper, returns organ
+    ids / map entries / `mapped_head_sha`. Hub stores that snapshot on the
+    **pending SQL row** when building the round-up prompt. Fence `organs:`
+    are judged against that **prompt-time** map (not a later write-time map).
+    The brief also records `mapped_head_sha` (prompt) and write-time map for
+    letter/sky. If commits land between prompt and answer, organ claims still
+    pass/fail against what Orion was shown. If the preview call fails, the
+    prompt ships with **no organ id list** and instructs `organs: NONE`;
+    `NONE` is accepted; inventing ids → `fence_organs_rejected`.
+29. **Reminiscence `rb:` is Patch 3.** Patch 3 file list includes
+    `services/orion-durable-runs/app/reminiscence_graph.py` (and ledger /
+    resolve as needed) so `KIND_LABELS` / ref-shape accept `rb:`. Patch 2’s
+    field-note packet section alone does **not** satisfy reminiscence; Patch 3
+    check 5’s brief-specific read-back may use packet **or** letter **or**
+    `rb:` cite — at least one must ship in Patch 3 (packet may already exist
+    from Patch 2).
+30. **No `supersedes` in V1.** Decision 9’s rewrite/`supersedes` path is
+    deferred. V1 schema has no `supersedes` field. Identity is `turn_id` +
+    idempotent no-op (decision 21). A real rewrite path can return in a later
+    patch with a producer and a test; until then the field stays out.
+31. **Check 5 merge bar is cite, not `/now` ranking.** Low-volume
+    `body_change_review` sharing memory’s two `/now` seats is not reliable
+    proof. Patch 3 acceptance requires brief-specific read-back (packet /
+    letter / `rb:` / sky). A non-memory `/now` smoke may exist as optional
+    fixture evidence; it is **not** the merge bar.
+
 ---
 
 ## Arsonist summary
@@ -341,22 +390,22 @@ New file format next to field notes (not a bus schema):
 | `brief_id` (`rb:<pr>:<hash10>`), `pr_number`, `thread_id`, `turn_id`, `round_index` | code | dedup, cites |
 | `written_at`, `correlation_id`, `roundup_id` | code | cost / letter day |
 | `body_map` | code on durable-runs/dig (same mapper as field notes; **full** PR file list from GitHub at write time) | organs, letter, sky |
-| `flags` | code + fence | `tooling_only`, `no_body_impact`, `docs_only`, `design_only`, `atlas_gap`, `unverifiable`, `empty_shell_risk`, `no_questions` |
+| `flags` | code + fence | `tooling_only`, `no_body_impact`, `docs_only`, `design_only`, `atlas_gap`, `unverifiable`, `empty_shell_risk`, `no_questions`, `fence_organs_rejected` |
 | `impact` | Orion (fenced block) or null | letter, field-note packet, reminiscence cite |
 | `live_checks` | Orion fence list or `[]` | field-note packet; dig/sky; later attention follow-up |
 | `claims` | Orion; code checks labels | source-truth eval |
-| `supersedes` | code on rewrite | ledger rule |
+| `mapped_head_sha` | code at prompt + write | fence judged on prompt-time map |
 
 Labels for claims (reuse field-note spirit): `pr_diff`, `review_answer`,
 `reflection`. Write checks: personal-terms denylist; every non-null `impact`
 sentence labeled; `pr_diff` refs must be files from this PR’s **full** file
-list; organ ids claimed as touched must appear in `body_map` **or** the path
-must be marked `atlas_gap` / new part (same organ-name discipline as field
-notes, plus the pre-merge gap rule).
+list; organ ids claimed as touched must appear in `body_map` **or** match the
+**narrow** `atlas_gap` group for that claim (decision 27). Organ mismatch
+forces `impact=null` (decision 26).
 
 Dedup: one live brief per `turn_id`. `round_index` is informational
-(`question_rounds_used` after that successful turn). A later rewrite of the
-same turn sets `supersedes`.
+(`question_rounds_used` after that successful turn). V1 has no rewrite /
+`supersedes` (decision 30).
 
 Partition test: extend `tests/test_organ_names_partition.py` — dig + body_atlas
 readers; **one new** durable-runs writer exception (sibling of
@@ -377,11 +426,12 @@ content — not a new keyword detector on free text:
 > - `live_checks:` semicolon-separated list, or `NONE`
 
 For the round-up prompt, Hub may print a **SQL-backed summary** of open
-briefs for held PRs (not a dig read). The body map shown to Orion for picking
-`organs:` is produced on the durable-runs/dig path when the brief is written;
-if the prompt needs a preview map, Hub passes the PR number and durable-runs
-(or a pure helper fed a file list) returns ids — Hub still does not mount dig.
-Unknown organ ids in the fence are rejected at write time.
+briefs for held PRs (not a dig read). The organ id list shown for `organs:`
+comes from durable-runs’ sync `body_map_preview(pr_number)` (decision 28),
+stored on the pending SQL row with `mapped_head_sha`. Hub still does not
+import `orion.body_atlas` or mount dig for writes. Fence organs are judged
+against that prompt-time snapshot; unknown / mismatched ids → hard code-only
+brief (decision 26).
 
 ### 3. Temporal source: `body_change_review`
 
@@ -476,36 +526,44 @@ Kill any one without deleting history.
 
 **Patch 1 — brief ledger + extract (no temporal yet)**
 
+- SQL migration for `body_change_review_event` (pending + mirror) + Hub upsert
+  shape test (same Postgres as durable-runs; DDL before any live upsert)
 - `orion/body_atlas/review_briefs.py` (new), tests, partition test (second
   durable-runs writer exception)
-- `orion/body_atlas/field_notes.py` (shared body_map helper if not already)
+- `orion/body_atlas/field_notes.py` — shared mapper + narrow `atlas_gap` flag
 - `orion/dig/__main__.py` — `review-brief` / `review-briefs` commands
 - `orion/session_threads/core.py` — fence instructions + parse helpers (pure)
 - `services/orion-hub/scripts/session_roundup_loop.py` — peel fence before
-  no_questions / PR comment; after a **parsed** answer: SQL upsert +
-  `_durable.submit()` for the brief workflow (not a GitHub poll)
-- `services/orion-durable-runs/app/pr_review_brief_*.py` — dig write path (real
-  `body_map` via dig/`now_root()`, not empty poll `bmap=[]`), lock, idempotent
-  append; SQL completion fields on same Postgres as Hub
+  no_questions / PR comment; call durable `body_map_preview`; after a
+  **parsed** answer: SQL upsert + `_durable.submit()` for the brief workflow
+  (not a GitHub poll)
+- `services/orion-durable-runs/app/pr_review_brief_*.py` — sync preview
+  endpoint + dig write path (real `body_map` via dig/`now_root()`, not empty
+  poll `bmap=[]`), lock, idempotent append; SQL completion fields
 - durable-runs + Hub settings / `.env_example`
-- Eval: `orion/body_atlas/evals/run_review_brief_truth_eval.py` (incl. atlas_gap
-  new-service fixture; unparsed writes nothing)
+- Eval: `orion/body_atlas/evals/run_review_brief_truth_eval.py` (atlas_gap
+  new-service fixture; narrow atlas_gap + hub touch → foreign organ fails;
+  organ mismatch → `impact` null; unparsed writes nothing; double write →
+  one live brief)
 
 **Patch 2 — field-note join**
 
-- `orion/body_atlas/field_notes.py` packet section
+- `orion/dig/__main__.py` `_field_note_packet` — “earlier review” section
+  (helpers may live in `orion/body_atlas/review_briefs.py`)
 - `services/orion-durable-runs/app/pr_field_note_graph.py` (prompt only if
   packet print is enough)
 - Field-note truth eval cases for “prior brief visible”
 
-**Patch 3 — temporal + organs.yaml**
+**Patch 3 — temporal + organs.yaml + reminiscence `rb:`**
 
 - `orion/schemas/temporal_self.py` — new kind
 - `orion/temporal_self/sources.py` — adapter
-- SQL migration / sql-writer shape test for mirror table
 - `config/integration/organs.yaml` — **memory** `temporal_sources`
 - Producer emit next to brief append
-- `scripts/check_integration_seam.py` green
+- `services/orion-durable-runs/app/reminiscence_graph.py` (+ resolve /
+  ledger as needed) — `rb:` in `KIND_LABELS` / ref-shape
+- `scripts/check_integration_seam.py` green **and** brief-specific read-back
+  (packet / letter / `rb:` / sky) or written exemption (decision 17 / 31)
 
 **Patch 4 — day letter**
 
@@ -561,10 +619,12 @@ Kill any one without deleting history.
    comment has no `body_change` fence text.
 4. **Field note:** `_field_note_packet` contains the “earlier review” section;
    receipt still required; note run still passes lookup gate.
-5. **Temporal (patch 3):** organ ownership is **memory**; a non-memory reader’s
-   now **or** letter/dig/sky cite shows `body_change_review` after emit;
-   `check_integration_seam.py` passes **and** brief-specific read-back or a
-   written exemption exists (seam green by inheritance alone fails this check).
+5. **Temporal (patch 3):** organ ownership is **memory**; brief-specific
+   read-back (field-note packet / letter / reminiscence `rb:` / sky) shows
+   `body_change_review` after emit; `check_integration_seam.py` passes **and**
+   that read-back or a written exemption exists (seam green by inheritance
+   alone fails this check). Non-memory `/now` ranking is optional smoke only
+   (decision 31), not the merge bar.
 6. **Letter (patch 4):** gather for a day with two body-touching briefs and
    one tooling-only code record includes the two and skips the tooling-only
    record when impact is null.
@@ -585,13 +645,14 @@ Kill any one without deleting history.
 
 ## Recommended next patch
 
-**Patch 1 only:** dig ledger + durable-runs writer + Hub SQL pending after a
-parsed answer + dig CLI + truth eval (incl. atlas_gap and unparsed→no write).
+**Patch 1 only:** SQL migration + dig ledger + durable-runs writer + preview
+endpoint + Hub SQL pending after a parsed answer + dig CLI + truth eval
+(incl. narrow atlas_gap, organ-mismatch→null impact, unparsed→no write).
 No temporal, letter, sky, or attention.
 
-Missing-question defaults and Orion round-1 decisions above are locked. Open
-one tracking issue for the epic and one `follow-up` for attention-after-metric
-gate when implementation starts.
+Missing-question defaults and Orion rounds 1–3 decisions above are locked.
+Open one tracking issue for the epic and one `follow-up` for
+attention-after-metric gate when implementation starts.
 
 ---
 

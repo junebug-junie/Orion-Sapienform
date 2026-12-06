@@ -6,13 +6,17 @@ checkpointer pool, once the service is enabled. The loop calls
 (24 hours). There is no env key: the period is the design's one-day recompute.
 
 ``run_rhythm_measure_once(conn, registry=None, *, now=None)`` is one pass. The
-connection uses dict rows, as the pool does. A missing ``gpu_pool_events``
-table stores ``load_holds_ge_10m`` null and still writes the clock rows. A
-clock whose source table is ``UNVERIFIED``, or whose table is not in this
-database, is skipped: a zero-tick row would claim the loop did not run. A
-clock that raises (bad timestamps, a query error) is logged and skipped.
-Later clocks in the same pass still run. The checkpointer pool is
-autocommit, so one failed statement does not poison the connection.
+window ends at 00:00:00 UTC on the day of ``now`` (or of the call, when
+``now`` is omitted). A later restart the same UTC day writes the same
+``window_end``, so ``ON CONFLICT (clock_id, window_end)`` replaces that
+day's row. The connection uses dict rows, as the pool does. A missing
+``gpu_pool_events`` table stores ``load_holds_ge_10m`` null and still writes
+the clock rows. A clock whose source table is ``UNVERIFIED``, or whose table
+is not in this database, is skipped: a zero-tick row would claim the loop
+did not run. A clock that raises (bad timestamps, a query error, a failed
+insert) is logged and skipped. Later clocks in the same pass still run. The
+checkpointer pool is autocommit, so one failed statement does not poison
+the connection.
 
 Load is the R33 stored-load count: agent-card holds whose wait was 10 minutes
 or more and whose terminal event fell inside the window. The class list is
@@ -44,7 +48,8 @@ WINDOW_DAYS = 14
 MEASURE_INTERVAL_SEC = 86400.0
 LOAD_WAIT_SEC = 600
 # Census ceilings from the 2026-12-02 rhythm design. Band 4 is the day (24 h).
-# A non-burst rate above its ceiling is a log line only. The stored row stays.
+# Those bands were read from median gaps. A non-burst median tick gap above
+# its ceiling is a log line only. The stored row stays.
 BAND_MAX_SEC = {
     0: 15.0,
     1: 5 * 60.0,
@@ -220,16 +225,16 @@ async def _measure_clock(
 
 
 def _band_alarm(entry: ClockEntry, measure: RhythmClockMeasureV1) -> None:
-    if measure.burst or measure.rate_period_sec is None:
+    if measure.burst or measure.median_tick_gap_sec is None:
         return
     ceiling = BAND_MAX_SEC.get(entry.band)
-    if ceiling is None or measure.rate_period_sec <= ceiling:
+    if ceiling is None or measure.median_tick_gap_sec <= ceiling:
         return
     logger.warning(
-        "rhythm_band_alarm clock_id=%s band=%s rate_period_sec=%s band_max_sec=%s",
+        "rhythm_band_alarm clock_id=%s band=%s median_tick_gap_sec=%s band_max_sec=%s",
         entry.id,
         entry.band,
-        measure.rate_period_sec,
+        measure.median_tick_gap_sec,
         ceiling,
     )
 
@@ -240,11 +245,16 @@ async def run_rhythm_measure_once(
     *,
     now: datetime | None = None,
 ) -> MeasurePass:
-    """Measure every registry clock over the trailing 14 days and upsert one row each."""
+    """Measure every registry clock over the 14 days ending at UTC midnight.
+
+    ``window_end`` is 00:00:00 UTC on the day that contains ``now``. Two passes
+    on that UTC day share the instant, so a restart updates the same row.
+    """
     registry = registry if registry is not None else load_clock_registry()
-    end = now if now is not None else datetime.now(timezone.utc)
-    if end.tzinfo is None or end.tzinfo.utcoffset(end) is None:
+    instant = now if now is not None else datetime.now(timezone.utc)
+    if instant.tzinfo is None or instant.tzinfo.utcoffset(instant) is None:
         raise ValueError("now must be timezone-aware")
+    end = instant.astimezone(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
     start = end - timedelta(days=WINDOW_DAYS)
     load = await _load_holds(conn, start, end)
     written = 0
@@ -256,6 +266,8 @@ async def run_rhythm_measure_once(
             continue
         try:
             measure = await _measure_clock(conn, entry, start, end, load)
+            await upsert_measure(conn, measure)
+            _band_alarm(entry, measure)
         except Exception as exc:
             skipped.append(entry.id)
             if _missing_table(exc):
@@ -270,9 +282,7 @@ async def run_rhythm_measure_once(
                     entry.id,
                 )
             continue
-        await upsert_measure(conn, measure)
         written += 1
-        _band_alarm(entry, measure)
     logger.info(
         "rhythm_measure_pass written=%s skipped=%s load_holds_ge_10m=%s",
         written,

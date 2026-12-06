@@ -58,10 +58,20 @@ def _registry():
             notes="test clock",
         )
 
+    unverified = ClockEntry(
+        id="orion-heartbeat.tick",
+        organ="body",
+        band=0,
+        configured_sec=10.0,
+        configured_from="HEARTBEAT_INTERVAL_SEC",
+        source=MeasureSource(table="UNVERIFIED", time_column="UNVERIFIED"),
+        notes="UNVERIFIED table",
+    )
     return ClockRegistry(
         clocks={
             "orion-mind.prime_tick": entry("orion-mind.prime_tick", 90.0),
             "orion-mind.day_letter": entry("orion-mind.day_letter", None),
+            "orion-heartbeat.tick": unverified,
         },
         exemptions={},
     )
@@ -107,10 +117,14 @@ def test_list_clocks_includes_configured_sec_and_measured_rate(client, monkeypat
     assert clocks["orion-mind.prime_tick"]["configured_sec"] == 90.0
     assert clocks["orion-mind.prime_tick"]["organ"] == "prime"
     assert clocks["orion-mind.prime_tick"]["band"] == 3
+    assert clocks["orion-mind.prime_tick"]["measure_status"] == "measured"
     assert clocks["orion-mind.day_letter"]["configured_sec"] is None
+    assert clocks["orion-mind.day_letter"]["measure_status"] == "no_row"
+    assert clocks["orion-heartbeat.tick"]["measure_status"] == "uninstrumented"
     assert body["measures"]["orion-mind.prime_tick"]["rate_period_sec"] == 88.0
     assert body["measures"]["orion-mind.prime_tick"]["load_holds_ge_10m"] == 5
     assert body["measures"]["orion-mind.day_letter"] is None
+    assert body["measures"]["orion-heartbeat.tick"] is None
 
 
 def test_list_503_when_the_store_is_not_open(client, monkeypatch):
@@ -131,8 +145,24 @@ def test_one_clock_returns_recent_measures_default_14(client, monkeypatch):
 
     assert body["clock"]["configured_sec"] == 90.0
     assert body["clock"]["configured_from"] == "const:test"
+    assert body["clock"]["measure_status"] == "measured"
     assert [row["rate_period_sec"] for row in body["measures"]] == [70.0, 71.0, 72.0]
     assert store.recent_calls == [("orion-mind.prime_tick", 14)]
+
+
+def test_one_clock_names_a_missing_row_and_an_unverified_source(client, monkeypatch):
+    main, http, get_rhythm_store = client
+    store = FakeStore(recent=[])
+    monkeypatch.setattr("app.rhythm_routes.load_clock_registry", _registry)
+    main.app.dependency_overrides[get_rhythm_store] = lambda: store
+
+    empty = http.get("/rhythm/clocks/orion-mind.day_letter").json()
+    assert empty["clock"]["measure_status"] == "no_row"
+    assert empty["measures"] == []
+
+    blind = http.get("/rhythm/clocks/orion-heartbeat.tick").json()
+    assert blind["clock"]["measure_status"] == "uninstrumented"
+    assert blind["measures"] == []
 
 
 def test_one_clock_honors_limit_and_404s_unknown(client, monkeypatch):

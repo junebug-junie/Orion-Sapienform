@@ -60,10 +60,11 @@ class _Cursor:
 
 
 class FakeConn:
-    def __init__(self, *, gpu_rows=None, gpu_error=None, by_table=None):
+    def __init__(self, *, gpu_rows=None, gpu_error=None, by_table=None, fail_insert_clocks=None):
         self.gpu_rows = gpu_rows
         self.gpu_error = gpu_error
         self.by_table = by_table
+        self.fail_insert_clocks = set(fail_insert_clocks or ())
         self.calls: list[tuple[str, object]] = []
         self.inserts: list[dict] = []
 
@@ -75,6 +76,9 @@ class FakeConn:
                 raise self.gpu_error
             return _Cursor(self.gpu_rows or [{"n": 0}])
         if "INSERT INTO rhythm_clock_measure" in text:
+            clock_id = (params or {}).get("clock_id")
+            if clock_id in self.fail_insert_clocks:
+                raise RuntimeError(f"insert failed for {clock_id}")
             self.inserts.append(dict(params))
             return _Cursor([])
         if self.by_table is not None:
@@ -109,14 +113,15 @@ def test_missing_gpu_table_stores_null_load_and_skips_unverified():
     assert row["load_holds_ge_10m"] is None
     assert row["burst"] is False
     assert row["tick_count"] == 2
-    assert row["window_start"] == NOW - timedelta(days=WINDOW_DAYS)
-    assert row["window_end"] == NOW
+    day = NOW.replace(hour=0, minute=0, second=0, microsecond=0)
+    assert row["window_start"] == day - timedelta(days=WINDOW_DAYS)
+    assert row["window_end"] == day
     assert row["rate_period_sec"] == pytest.approx(WINDOW_DAYS * 86400 / 2)
     source_sql, source_params = next(call for call in conn.calls if "temporal_self_event" in call[0])
     assert "source_kind = 'prime_thought'" in source_sql
     assert "source_ref" in source_sql
-    assert source_params["window_start"] == NOW - timedelta(days=WINDOW_DAYS)
-    assert source_params["window_end"] == NOW
+    assert source_params["window_start"] == day - timedelta(days=WINDOW_DAYS)
+    assert source_params["window_end"] == day
     assert all("UNVERIFIED" not in sql for sql, _params in conn.calls)
 
 
@@ -172,43 +177,117 @@ def test_bad_timestamps_on_one_clock_do_not_block_later_clocks(caplog):
     assert "measure_failed" in caplog.text
 
 
-def test_rate_above_band_ceiling_logs_alarm(caplog):
-    import asyncio
-    import logging
+def _band_clock(clock_id: str, band: int):
+    from orion.rhythm.registry import ClockEntry, MeasureSource
 
-    from app.rhythm_measure_loop import run_rhythm_measure_once
-
-    caplog.set_level(logging.WARNING)
-    conn = FakeConn()
-    result = asyncio.run(run_rhythm_measure_once(conn, _registry(), now=NOW))
-
-    assert result.written == 1
-    assert "rhythm_band_alarm clock_id=orion-mind.prime_tick" in caplog.text
-    assert "band=3" in caplog.text
-
-
-def test_rate_inside_band_ceiling_does_not_alarm(caplog):
-    import asyncio
-    import logging
-
-    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
-
-    from app.rhythm_measure_loop import run_rhythm_measure_once
-
-    caplog.set_level(logging.WARNING)
-    slow = ClockEntry(
-        id="orion-mind.appetite_window",
+    return ClockEntry(
+        id=clock_id,
         organ="prime",
-        band=5,
-        configured_sec=2592000.0,
+        band=band,
+        configured_sec=90.0,
         configured_from="const:test",
         source=MeasureSource(table="temporal_self_event", time_column="occurred_at"),
     )
-    registry = ClockRegistry(clocks={slow.id: slow}, exemptions={})
-    result = asyncio.run(run_rhythm_measure_once(FakeConn(), registry, now=NOW))
+
+
+def test_failed_upsert_on_one_clock_does_not_stop_later_clocks(caplog):
+    import asyncio
+    import logging
+
+    from orion.rhythm.registry import ClockRegistry
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    caplog.set_level(logging.ERROR)
+    first = _band_clock("orion-mind.prime_tick", 3)
+    second = _band_clock("orion-mind.day_letter", 4)
+    registry = ClockRegistry(clocks={first.id: first, second.id: second}, exemptions={})
+    conn = FakeConn(fail_insert_clocks={first.id})
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
 
     assert result.written == 1
+    assert result.skipped == (first.id,)
+    assert [row["clock_id"] for row in conn.inserts] == [second.id]
+    assert f"clock_id={first.id}" in caplog.text
+    assert "measure_failed" in caplog.text
+
+
+def test_same_utc_day_shares_one_window_end():
+    import asyncio
+
+    from app.rhythm_measure_loop import WINDOW_DAYS, run_rhythm_measure_once
+
+    morning = datetime(2026, 12, 5, 0, 0, 1, tzinfo=UTC)
+    evening = datetime(2026, 12, 5, 23, 59, 59, tzinfo=UTC)
+    midnight = datetime(2026, 12, 5, tzinfo=UTC)
+    early = asyncio.run(run_rhythm_measure_once(FakeConn(), _registry(), now=morning))
+    late = asyncio.run(run_rhythm_measure_once(FakeConn(), _registry(), now=evening))
+    nxt = asyncio.run(
+        run_rhythm_measure_once(
+            FakeConn(),
+            _registry(),
+            now=datetime(2026, 12, 6, 0, 30, tzinfo=UTC),
+        )
+    )
+
+    assert early.window_end == late.window_end == midnight
+    assert early.window_start == late.window_start == midnight - timedelta(days=WINDOW_DAYS)
+    assert nxt.window_end == datetime(2026, 12, 6, tzinfo=UTC)
+
+
+def test_median_gap_above_band_ceiling_logs_alarm_when_rate_does_not(caplog):
+    import asyncio
+    import logging
+
+    from orion.rhythm.registry import ClockRegistry
+
+    from app.rhythm_measure_loop import BAND_MAX_SEC, WINDOW_DAYS, run_rhythm_measure_once
+
+    caplog.set_level(logging.WARNING)
+    end = NOW.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=WINDOW_DAYS)
+    step = ((end - timedelta(seconds=1)) - start) / 27
+    ticks = [{"occurred_at": start + step * i} for i in range(28)]
+    clock = _band_clock("orion-mind.prime_tick", 3)
+    registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
+    conn = FakeConn(by_table={"temporal_self_event": ticks})
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+
+    row = conn.inserts[0]
+    ceiling = BAND_MAX_SEC[3]
+    assert result.written == 1
+    assert row["rate_period_sec"] <= ceiling
+    assert row["median_tick_gap_sec"] > ceiling
+    assert "rhythm_band_alarm clock_id=orion-mind.prime_tick" in caplog.text
+    assert "band=3" in caplog.text
+    assert "median_tick_gap_sec=" in caplog.text
+    assert "rate_period_sec=" not in caplog.text
+
+
+def test_median_gap_inside_band_ceiling_does_not_alarm(caplog):
+    import asyncio
+    import logging
+
+    from orion.rhythm.registry import ClockRegistry
+
+    from app.rhythm_measure_loop import BAND_MAX_SEC, run_rhythm_measure_once
+
+    caplog.set_level(logging.WARNING)
+    end = NOW.replace(hour=0, minute=0, second=0, microsecond=0)
+    ticks = [
+        {"occurred_at": end - timedelta(hours=2)},
+        {"occurred_at": end - timedelta(hours=1)},
+    ]
+    clock = _band_clock("orion-mind.prime_tick", 3)
+    registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
+    conn = FakeConn(by_table={"temporal_self_event": ticks})
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+
+    row = conn.inserts[0]
+    assert result.written == 1
     assert result.skipped == ()
+    assert row["rate_period_sec"] > BAND_MAX_SEC[3]
+    assert row["median_tick_gap_sec"] <= BAND_MAX_SEC[3]
     assert "rhythm_band_alarm" not in caplog.text
 
 

@@ -25,9 +25,18 @@ def get_rhythm_store() -> PgRhythmStore:
     return PgRhythmStore(pool)
 
 
-def clock_payload(entry: ClockEntry) -> dict[str, Any]:
+def _measure_status(entry: ClockEntry, measure_present: bool) -> str:
     source = entry.source
-    return {
+    if source.table == "UNVERIFIED" or source.time_column == "UNVERIFIED":
+        return "uninstrumented"
+    if not measure_present:
+        return "no_row"
+    return "measured"
+
+
+def clock_payload(entry: ClockEntry, *, measure_present: bool | None = None) -> dict[str, Any]:
+    source = entry.source
+    payload: dict[str, Any] = {
         "id": entry.id,
         "organ": entry.organ,
         "band": entry.band,
@@ -42,6 +51,9 @@ def clock_payload(entry: ClockEntry) -> dict[str, Any]:
             "temporal_source_kind": source.temporal_source_kind,
         },
     }
+    if measure_present is not None:
+        payload["measure_status"] = _measure_status(entry, measure_present)
+    return payload
 
 
 @router.get("/rhythm/clocks")
@@ -50,7 +62,10 @@ async def list_clocks(store: PgRhythmStore = Depends(get_rhythm_store)) -> dict[
     registry = load_clock_registry()
     measures = await store.latest_measures(list(registry.clocks))
     return {
-        "clocks": [clock_payload(entry) for entry in registry.clocks.values()],
+        "clocks": [
+            clock_payload(entry, measure_present=measures.get(entry.id) is not None)
+            for entry in registry.clocks.values()
+        ],
         "measures": measures,
     }
 
@@ -66,7 +81,8 @@ async def one_clock(
     entry = registry.clocks.get(clock_id)
     if entry is None:
         raise HTTPException(status_code=404, detail=f"unknown clock {clock_id}")
+    measures = await store.recent_measures(clock_id, limit)
     return {
-        "clock": clock_payload(entry),
-        "measures": await store.recent_measures(clock_id, limit),
+        "clock": clock_payload(entry, measure_present=bool(measures)),
+        "measures": measures,
     }

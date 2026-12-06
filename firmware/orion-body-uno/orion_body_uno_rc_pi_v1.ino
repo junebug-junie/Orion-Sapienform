@@ -1,9 +1,10 @@
-// Orion body Uno firmware v1 — FlySky RC + optional Pi serial commands.
+// Orion body Uno firmware v1.2 — FlySky RC + optional Pi serial commands.
 // ELEGOO Smart Robot Car V4.0 / TB6612.
 //
-// RC always wins when sticks are outside deadzone or RC signal is lost.
-// Pi may drive only while RC signal is valid AND sticks are centered.
-// Pi commands expire (watchdog). No command / expiry -> motors stop in Pi mode.
+// RC sticks outside deadzone win and clear any Pi command.
+// Else a live Pi TTL may drive (including TX off / sticks centered).
+// Out-of-range m speeds or TTL → "err m range" (no silent clamp).
+// Pi commands expire (watchdog). No command / expiry → stop.
 //
 // Serial: 115200 8N1
 // Telemetry (always):
@@ -11,8 +12,9 @@
 // Commands (newline-terminated):
 //   stop
 //   m <left> <right> <ttl_ms>     // left/right in [-MAX_SPEED, MAX_SPEED]
+//                                 // ttl in [100, MAX_PI_TTL_MS]
 // Boot line:
-//   boot orion-body-uno v1.1
+//   boot orion-body-uno v1.2
 
 const int RC_STEER_PIN = 11;
 const int RC_THROTTLE_PIN = 10;
@@ -111,14 +113,16 @@ void handleLine(const String &line) {
     if (matched < 3) {
       ttl = (long)DEFAULT_PI_TTL_MS;
     }
-    if (ttl < 20) {
-      ttl = 20;
+    // Reject out-of-range instead of silent clamp (model/act callers must not
+    // get full speed from a typo). MIN TTL matches ~loop period floor (100 ms).
+    if (ttl < 100 || ttl > (long)MAX_PI_TTL_MS) {
+      Serial.println("err m range");
+      return;
     }
-    if (ttl > (long)MAX_PI_TTL_MS) {
-      ttl = (long)MAX_PI_TTL_MS;
+    if (left < -MAX_SPEED || left > MAX_SPEED || right < -MAX_SPEED || right > MAX_SPEED) {
+      Serial.println("err m range");
+      return;
     }
-    left = constrain(left, -MAX_SPEED, MAX_SPEED);
-    right = constrain(right, -MAX_SPEED, MAX_SPEED);
     piLeft = left;
     piRight = right;
     piDeadlineMs = millis() + (unsigned long)ttl;
@@ -168,7 +172,7 @@ void setup() {
   stopMotors();
   clearPiCommand();
 
-  Serial.println("boot orion-body-uno v1.1");
+  Serial.println("boot orion-body-uno v1.2");
 }
 
 void loop() {

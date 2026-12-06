@@ -22,4 +22,10 @@ services:
     # No devices: here yet. Live bring-up on Hermes uses the host CLI with dialout
     # (host_reach would need a Juniper-decided entry for /dev/ttyUSB0). When Docker
     # on Hermes needs the CH340, add devices + a decided host_reach.yaml entry.
-    command: ["python", "-m", "app.cli", "listen", "--seconds", "3600"]
+    # Idle on purpose: listen without a mounted tty is a lie CI would not catch.
+    command:
+      [
+        "python",
+        "-c",
+        "import time; print('orion-body-runtime idle: no serial device mounted; use Hermes host CLI'); time.sleep(86400)",
+      ]

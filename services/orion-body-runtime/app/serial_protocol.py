@@ -19,7 +19,8 @@ OK_M_RE = re.compile(r"^ok m (?P<left>-?\d+) (?P<right>-?\d+) (?P<ttl>\d+)\s*$")
 MAX_SPEED = 120
 DEFAULT_TTL_MS = 200
 MAX_TTL_MS = 1000
-MIN_TTL_MS = 20
+# Firmware loop is two pulseIn(25ms) + delay(20) ≈ 70ms+; 20ms TTL can expire unread.
+MIN_TTL_MS = 100
 
 
 @dataclass(frozen=True)
@@ -78,11 +79,12 @@ def format_stop() -> bytes:
 
 
 def format_motor(left: int, right: int, ttl_ms: int = DEFAULT_TTL_MS) -> bytes:
-    left_i = max(-MAX_SPEED, min(MAX_SPEED, int(left)))
-    right_i = max(-MAX_SPEED, min(MAX_SPEED, int(right)))
+    """Build an `m` line. Out-of-range speed or TTL raises ValueError (no silent clamp)."""
+    left_i = int(left)
+    right_i = int(right)
     ttl_i = int(ttl_ms)
-    if ttl_i < MIN_TTL_MS:
-        ttl_i = MIN_TTL_MS
-    if ttl_i > MAX_TTL_MS:
-        ttl_i = MAX_TTL_MS
+    if left_i < -MAX_SPEED or left_i > MAX_SPEED or right_i < -MAX_SPEED or right_i > MAX_SPEED:
+        raise ValueError(f"motor speed out of range [{-MAX_SPEED}, {MAX_SPEED}]: {left_i} {right_i}")
+    if ttl_i < MIN_TTL_MS or ttl_i > MAX_TTL_MS:
+        raise ValueError(f"ttl_ms out of range [{MIN_TTL_MS}, {MAX_TTL_MS}]: {ttl_i}")
     return f"m {left_i} {right_i} {ttl_i}\n".encode("ascii")

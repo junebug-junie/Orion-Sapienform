@@ -6,6 +6,9 @@ on:
       - "services/orion-body-runtime/**"
       - "firmware/orion-body-uno/**"
       - "docs/hardware/**"
+      - "mesh-utilities/common/exclude_services.txt"
+      - "mesh-utilities/common/include_services_circe.txt"
+      - "tests/scripts/test_rebuild_affected_services.py"
       - ".github/workflows/orion-body-runtime-tests.yml"
   push:
     branches: [main]
@@ -13,6 +16,9 @@ on:
       - "services/orion-body-runtime/**"
       - "firmware/orion-body-uno/**"
       - "docs/hardware/**"
+      - "mesh-utilities/common/exclude_services.txt"
+      - "mesh-utilities/common/include_services_circe.txt"
+      - "tests/scripts/test_rebuild_affected_services.py"
       - ".github/workflows/orion-body-runtime-tests.yml"
 
 jobs:
@@ -30,6 +36,12 @@ jobs:
         env:
           PYTHONPATH: .
         run: pytest tests -q
+      - name: Athena/Circe never auto-rebuild body-runtime
+        run: |
+          pip install PyYAML
+          python -m pytest -q \
+            tests/scripts/test_rebuild_affected_services.py::test_athena_pull_never_rebuilds_body_runtime \
+            tests/scripts/test_rebuild_affected_services.py::test_circe_pull_never_rebuilds_body_runtime
       - name: Firmware tree present
         run: |
           test -f firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino

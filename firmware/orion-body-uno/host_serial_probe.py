@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Host-side serial helper for orion-body-uno v1 (Hermes).
+"""Lab flash helper only — NOT the canonical client.
+
+Prefer services/orion-body-runtime (app.cli + serial_protocol, CI-tested).
+This script is untested duplicate logic for Hermes smoke after a flash.
 
 Examples:
   python3 host_serial_probe.py listen

@@ -8,31 +8,34 @@ See `docs/hardware/orion-body-wiring.md` for measured rails and host devices.
 
 | File | Role |
 |---|---|
-| `orion_body_uno_rc_observe.ino` | Phase 0 snapshot of what was live on 2026-12-05 (RC only; telemetry out; no Pi RX) |
-| `orion_body_uno_rc_pi_v1.ino` | Next flash candidate: RC priority + Pi `m`/`stop` commands + watchdog TTL |
+| `orion_body_uno_rc_observe.ino` | Historical Phase 0 snapshot (RC only; telemetry out; no Pi RX) |
+| `orion_body_uno_rc_pi_v1.ino` | **Live target:** RC priority + Pi `m`/`stop` + TTL watchdog (boot `v1.2`) |
 
-## Serial contract (v1)
+## Serial contract (v1.2)
 
 - Baud: **115200 8N1**
-- Boot: `boot orion-body-uno v1`
-- Telemetry each ~20 ms: `mode=<rc|pi|stop> steer=.. throttle=.. left=.. right=..`
+- Boot: `boot orion-body-uno v1.2`
+- Telemetry each loop (~21 Hz): `mode=<rc|pi|stop> steer=.. throttle=.. left=.. right=..`
 - Commands (newline-terminated):
   - `stop`
-  - `m <left> <right> <ttl_ms>` with left/right in `[-120, 120]`, ttl clamped to `[20, 1000]` (default 200)
+  - `m <left> <right> <ttl_ms>` with left/right in `[-120, 120]`, ttl in `[100, 1000]` (default 200)
+  - Out of range → `err m range` (no silent clamp)
 - Arbitration:
   1. RC sticks outside deadzone → RC wins, Pi command cleared
   2. Else, live Pi TTL → Pi drives (TX off or sticks centered OK)
   3. Else stop
 
-## Host helper
+## Host clients
 
-On Hermes (after v1 is flashed):
+**Canonical (tested):** `services/orion-body-runtime` (`python -m app.cli` on Hermes).
+
+**Lab helper only (untested duplicate):** `host_serial_probe.py` — flash/smoke aid; do not use from acts.
 
 ```bash
-python3 firmware/orion-body-uno/host_serial_probe.py listen
-python3 firmware/orion-body-uno/host_serial_probe.py nudge --left 40 --right 40 --ttl 200
+# Canonical
+cd services/orion-body-runtime && PYTHONPATH=. python -m app.cli nudge --left 40 --right 40 --ttl-ms 200
 ```
 
 ## Flash note
 
-v1 is **not** auto-flashed. Flash from Arduino IDE / `arduino-cli` when Juniper is ready, then re-run the host probe. Keep wheels clear or expect floor motion on `nudge`.
+Not auto-flashed. Flash with `arduino-cli` / IDE when Juniper directs. After protocol changes (e.g. v1.1 → v1.2), reflash Hermes before relying on `err m range`. **Attended only** until E_STOP (issue #4449). Keep clear of wheels or expect floor motion on `nudge`.

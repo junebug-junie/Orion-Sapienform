@@ -71,10 +71,15 @@ def cmd_listen(args: argparse.Namespace) -> int:
 
 
 def cmd_nudge(args: argparse.Namespace) -> int:
+    try:
+        payload = format_motor(args.left, args.right, args.ttl_ms)
+    except ValueError as exc:
+        print(f"err m range: {exc}", file=sys.stderr)
+        return 2
     fd = open_port(args.port, args.baud)
     try:
         termios.tcflush(fd, termios.TCIOFLUSH)
-        os.write(fd, format_motor(args.left, args.right, args.ttl_ms))
+        os.write(fd, payload)
         for line in read_seconds(fd, max(0.5, args.ttl_ms / 1000.0 + 0.3)):
             print(line)
         os.write(fd, format_stop())

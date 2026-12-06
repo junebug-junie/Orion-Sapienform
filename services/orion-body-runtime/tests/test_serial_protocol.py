@@ -14,8 +14,8 @@ def test_parse_telemetry():
 
 
 def test_parse_boot():
-    b = parse_line("boot orion-body-uno v1.1")
-    assert b == BootBanner(version="v1.1")
+    b = parse_line("boot orion-body-uno v1.2")
+    assert b == BootBanner(version="v1.2")
 
 
 def test_parse_ok_m_and_stop():
@@ -23,10 +23,19 @@ def test_parse_ok_m_and_stop():
     assert parse_line("ok stop") == "ok_stop"
 
 
-def test_format_motor_clamps():
-    assert format_motor(999, -999, 5) == b"m 120 -120 20\n"
-    assert format_motor(10, 10, 5000) == b"m 10 10 1000\n"
+def test_format_motor_ok_and_rejects_range():
+    assert format_motor(10, -10, 200) == b"m 10 -10 200\n"
     assert format_stop() == b"stop\n"
+    try:
+        format_motor(999, 0, 200)
+        raise AssertionError("expected ValueError for speed")
+    except ValueError as exc:
+        assert "out of range" in str(exc)
+    try:
+        format_motor(0, 0, 20)
+        raise AssertionError("expected ValueError for ttl")
+    except ValueError as exc:
+        assert "ttl_ms" in str(exc)
 
 
 def test_unknown_passthrough_err():

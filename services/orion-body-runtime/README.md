@@ -6,7 +6,9 @@ This first slice is **serial protocol only**: parse Uno telemetry, format `m`/`s
 
 **Do not deploy on athena or circe.** Athena post-pull rebuild and bring-up read `mesh-utilities/common/exclude_services.txt` (lists this service). Circe uses `include_services_circe.txt` and does not list it.
 
-Live host today: Hermes (`/dev/ttyUSB0`, firmware `orion-body-uno` v1.1). Wiring: `docs/hardware/orion-body-wiring.md`.
+Live host today: Hermes (`/dev/ttyUSB0`, firmware `orion-body-uno` — reflash to **v1.2** for `err m range` / min TTL 100). Wiring: `docs/hardware/orion-body-wiring.md`.
+
+Compose defaults to an **idle** command with no `devices:` until a decided `host_reach` entry exists. Live serial path is the host CLI.
 
 ## Local CLI (on Hermes)
 

@@ -23,6 +23,16 @@ BAUD_MAP = {
 }
 
 DEFAULT_DRIVE_LOG = os.path.expanduser("~/.orion/body_drive_log.jsonl")
+# Decided host_reach device (issue #4485). Compose mounts this path literally.
+DECIDED_SERIAL_PORT = "/dev/ttyUSB0"
+
+
+def require_decided_port(path: str) -> None:
+    if path != DECIDED_SERIAL_PORT:
+        raise SystemExit(
+            f"refusing port {path}: decided host_reach device is {DECIDED_SERIAL_PORT} "
+            "(issue #4485). Change compose devices + a new decided entry to use another path."
+        )
 
 
 def open_port(path: str, baud: int) -> int:
@@ -56,10 +66,11 @@ def open_port(path: str, baud: int) -> int:
 
 
 def read_seconds(fd: int, seconds: float) -> list[str]:
-    deadline = time.time() + seconds
+    # seconds <= 0 means run until killed (compose long-lived listen).
+    deadline = None if seconds <= 0 else time.time() + seconds
     buf = b""
     lines: list[str] = []
-    while time.time() < deadline:
+    while deadline is None or time.time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.05)
         if not ready:
             continue
@@ -87,6 +98,12 @@ def append_drive_log(record: dict) -> Path:
 
 
 def cmd_listen(args: argparse.Namespace) -> int:
+    require_decided_port(args.port)
+    print(
+        f"body-runtime listen start port={args.port} decided={DECIDED_SERIAL_PORT} "
+        f"host={os.uname().nodename}",
+        flush=True,
+    )
     fd = open_port(args.port, args.baud)
     try:
         termios.tcflush(fd, termios.TCIOFLUSH)
@@ -105,6 +122,7 @@ def cmd_nudge(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    require_decided_port(args.port)
     try:
         payload = format_motor(args.left, args.right, args.ttl_ms)
     except ValueError as exc:
@@ -148,7 +166,12 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
 
     p_listen = sub.add_parser("listen")
-    p_listen.add_argument("--seconds", type=float, default=3.0)
+    p_listen.add_argument(
+        "--seconds",
+        type=float,
+        default=3.0,
+        help="How long to read. <=0 means until killed (compose long-lived listen).",
+    )
 
     p_nudge = sub.add_parser("nudge")
     p_nudge.add_argument("--left", type=int, default=40)

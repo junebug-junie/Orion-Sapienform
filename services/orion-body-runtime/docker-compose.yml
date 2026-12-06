@@ -18,16 +18,17 @@ services:
         required: false
     environment:
       SERVICE_NAME: ${SERVICE_NAME:-orion-body-runtime}
-      ORION_BODY_SERIAL_PORT: ${ORION_BODY_SERIAL_PORT:-/dev/ttyUSB0}
-      ORION_BODY_SERIAL_BAUD: ${ORION_BODY_SERIAL_BAUD:-115200}
+      # Literal — must match devices: and decided host_reach (#4485). Not ${...}.
+      ORION_BODY_SERIAL_PORT: /dev/ttyUSB0
+      ORION_BODY_SERIAL_BAUD: "115200"
       ORION_BUS_URL: ${ORION_BUS_URL:-}
     # Hermes CH340 → Uno. Decided host_reach: issue #4485 (Juniper 2026-12-06).
     # Literal path (not env): gate + mount stay devices:/dev/ttyUSB0. A different
     # host path needs a new decided host_reach entry — do not override via .env.
     devices:
       - /dev/ttyUSB0:/dev/ttyUSB0
-    # Real listen. Bare Dockerfile stays idle so `docker run` without devices is not a lie.
-    # --seconds 3600: process exits hourly; restart: unless-stopped brings it back (intentional).
+    # Long-lived listen (--seconds 0). Bare Dockerfile stays idle.
+    # cli also refuses any resolved port other than /dev/ttyUSB0.
     command:
       [
         "python",
@@ -35,5 +36,5 @@ services:
         "app.cli",
         "listen",
         "--seconds",
-        "3600",
+        "0",
       ]

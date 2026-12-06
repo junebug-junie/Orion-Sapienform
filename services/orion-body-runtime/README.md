@@ -8,17 +8,20 @@ This first slice is **serial protocol only**: parse Uno telemetry, format `m`/`s
 
 Live host today: Hermes (`/dev/ttyUSB0`, firmware `orion-body-uno` — reflash to **v1.2** for `err m range` / min TTL 100). Wiring: `docs/hardware/orion-body-wiring.md`.
 
-Compose mounts `/dev/ttyUSB0` (`devices:`, literal) and runs `app.cli listen --seconds 3600`. Decided `host_reach` entry: issue #4485 (Juniper 2026-12-06). **Hermes only** — do not `up` on athena/circe. Nothing in compose refuses another hostname yet (follow-up).
+Compose mounts `/dev/ttyUSB0` (`devices:`, literal) and runs `app.cli listen --seconds 0` (until killed). Decided `host_reach` entry: issue #4485 (Juniper 2026-12-06). **Hermes only** — do not `up` on athena/circe. Nothing in compose refuses another hostname yet (follow-up).
 
 Dockerfile stays **idle** so a bare `docker run` without devices is not a fake listener.
 
-**Single owner of the serial port.** `open_port` takes `TIOCEXCL`. Container listen and host CLI must not run at the same time. For attended `nudge` while compose is deployed:
+**Single owner of the serial port.** `open_port` takes `TIOCEXCL`. `listen`/`nudge` refuse any port other than decided `/dev/ttyUSB0`. Compose listen is long-lived (`--seconds 0`).
+
+One operator command while compose is deployed:
 
 ```bash
-docker compose -f services/orion-body-runtime/docker-compose.yml stop orion-body-runtime
-python3 -m app.cli nudge --port /dev/ttyUSB0 --left 40 --right 40 --ttl-ms 200 --i-am-present
-docker compose -f services/orion-body-runtime/docker-compose.yml start orion-body-runtime
+cd services/orion-body-runtime
+./attended_nudge.sh --left 40 --right 40 --ttl-ms 200 --i-am-present
 ```
+
+(That script stops the service, runs nudge, starts it again.)
 
 ## Local CLI (on Hermes; container stopped)
 

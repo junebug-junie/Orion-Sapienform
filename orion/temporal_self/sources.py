@@ -1302,6 +1302,73 @@ def goal_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | N
     )
 
 
+def _project_step_label(title: Any, why: Any, core: str) -> str:
+    """Title and a short why in front of the step's own words, so the label is not only a commit hash."""
+    title_s = " ".join(str(title or "").split())
+    why_s = " ".join(str(why or "").split())
+    if len(why_s) > 80:
+        why_s = why_s[:77] + "..."
+    if title_s and why_s:
+        prefix = f"{title_s} ({why_s})"
+    else:
+        prefix = title_s or why_s
+    if prefix and core:
+        return clip(f"{prefix}: {core}")
+    return clip(prefix or core)
+
+
+def project_step(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
+    """One closed project step (Swing B slice 2): an ``orion_project_step`` row. Time: closed_at, when the
+    step was written. Verdict: produced (the ``produced`` column is 1, a commit hash in ``artifact``) |
+    not_produced. Label: the project title and a short why, then the row's own note, else the commit,
+    else plain words. related_refs: the project, the carry correlation, and the commit. No magnitude:
+    salience NULL."""
+    if row.get("closed_at") is None or not row.get("step_id"):
+        return None
+    produced = row.get("produced") in (1, True)
+    note = clip(row.get("note") or "")
+    artifact = " ".join(str(row.get("artifact") or "").split())
+    project_id = " ".join(str(row.get("project_id") or "").split())
+    correlation_id = " ".join(str(row.get("correlation_id") or "").split())
+    if note:
+        core = note
+    elif produced and artifact:
+        core = f"commit {artifact}"
+    elif produced:
+        core = "step produced"
+    else:
+        core = "no lasting trace"
+    title = row.get("project_title")
+    if title is None:
+        title = row.get("title")
+    why = row.get("project_why")
+    if why is None:
+        why = row.get("why")
+    label = _project_step_label(title, why, core)
+    refs: list[str] = []
+    if project_id:
+        refs.append(f"project:{project_id}")
+    if correlation_id:
+        refs.append(f"correlation:{correlation_id}")
+    if produced and artifact:
+        refs.append(f"commit:{artifact}")
+    workdir = " ".join(str(row.get("workdir") or "").split())
+    payload: dict[str, Any] = {
+        "project_id": project_id or None, "correlation_id": correlation_id or None,
+        "produced": 1 if produced else 0,
+        "artifact": (artifact or None) if produced else None,
+    }
+    if workdir:
+        payload["workdir"] = workdir
+    return _event(
+        kind="project_step", table="orion_project_step", ref=row.get("step_id"),
+        at=row.get("closed_at"), tz_name=tz_name, subject_ref=None,
+        correlation_id=correlation_id or None, related_refs=refs[:8],
+        label=label, verdict="produced" if produced else "not_produced",
+        payload=payload,
+    )
+
+
 ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "chat_turn": chat_turn,
     "curiosity_run": curiosity_run,
@@ -1337,6 +1404,7 @@ ADAPTERS: dict[str, Callable[[Row, str], TemporalSelfEventV1 | None]] = {
     "day_letter": day_letter,
     "personality_choice": personality_choice,
     "goal_episode": goal_episode,
+    "project_step": project_step,
 }
 
 
@@ -1349,10 +1417,10 @@ RETIRED_KINDS = frozenset({"reverie_chain", "expectation_verdict"})
 # A row of these tables is never arc evidence (orion-sql-writer act_downstream_use ARC_SOURCE_TABLES).
 EXPERIENCE_ONLY_KINDS = frozenset({"reading_turn", "prediction_surprise", "prime_thought", "experiment_result",
                                    "dream_day", "reverie_question", "intention_close", "day_letter",
-                                   "personality_choice", "goal_episode"})
+                                   "personality_choice", "goal_episode", "project_step"})
 EXPERIENCE_ONLY_TABLES = frozenset({"grammar_acts", "prediction_exceedance", "prediction_effect_estimate",
                                     "dream_day", "reverie_question", "orion_day_letter", "personality_evidence",
-                                    "field_goal_episode"})
+                                    "field_goal_episode", "orion_project_step"})
 
 
 def adapt(kind: str, rows: Iterable[Row], tz_name: str = DEFAULT_TZ) -> list[TemporalSelfEventV1]:

@@ -271,13 +271,17 @@ organs:
     temporal_sources: [goal_episode]
     reads_now: services/orion-attention-runtime/app/goal_now.py
   projects:
-    # Swing B thin slice (2026-12-06): dig project open|list|close, orion_project table, wall gate.
-    # Intention adapter stub registers the seam; project_step TemporalSourceKind + experience emit wait
-    # until steps run as governor turns (safe-sandbox Swing B). Exemptions end with issue #4462 slice 2.
+    # Swing B slice 2 (2026-12-06): one closed orion_project_step is one experience. Verdict produced when
+    # the step left a commit (produced column 1), not_produced when HEAD did not move. No magnitude: salience
+    # NULL. Before a step, Hub reads GET /temporal-self/now?organ=projects and closes that read with
+    # POST /temporal-self/now/use (orion/dig/project_now.py). The now hides this organ's own events, and
+    # only project_step emits project:<id>, so that cite list is often empty. When it is, Hub appends the
+    # last 1–3 orion_project_step rows for this project as "Already lived (project ledger):" (title, why,
+    # produced, artifact, note). The now read does not choose the step and it does not set produced.
+    # Produced still comes from git HEAD.
     intention_sources: [project_step]
-    exempt_emit: "thin Swing B slice: dig project + orion_project + wall gate only; TemporalSourceKind project_step and experience emit land when project steps run as governor turns (issue #4462 slice 2; design 2026-12-06)"
-    reads_now: null
-    exempt_read: "thin Swing B slice: no project step turn yet that could read the now; ends with issue #4462 slice 2 (governor project turns)"
+    temporal_sources: [project_step]
+    reads_now: orion/dig/project_now.py
 
 # Producers that are no organ's experience. Each needs a reason a reviewer can check.
 exempt_families:
@@ -293,4 +297,4 @@ exempt_channels:
   "orion:record:docker_call": "audit, not experience: Docker door call mirror for Postgres queries (safe-sandbox A2); host JSONL is the copy of record; dig record and tripwires read the files"
   "orion:record:door_fault": "audit, not experience: door write-fault counter signal while record appends fail (issue #4328 / safe-sandbox A2)"
   "orion:record:host_reach_census": "audit, not experience: hourly live host_reach census from the door (safe-sandbox D3); Hub panel + orion_host_reach_census; host census-*.jsonl is the copy of record"
-  "orion:dig:project": "temporary until Swing B slice 2 (issue #4462): open/close lifecycle rows for dig project folders; experience-shaped (title/why) but TemporalSourceKind.project_step + organ projects are not wired yet. Expires when that organ lands — do not treat as permanent telemetry"
+  "orion:dig:project": "lifecycle mirror of dig project open/close (orion_project via sql-writer). Experience is the closed step (orion_project_step, organ projects), not this channel."

@@ -76,6 +76,9 @@ class SourceQuery:
     # that column is missing the query reads it as NULL (a KL row to every reader), so a database without the
     # migration costs only the field, never the whole chronicle window (Orion's review of #4086, question 8).
     surprise_kind_from: str | None = None
+    # (table, column) that may be absent. While missing, the SELECT reads it as NULL so one
+    # late column cannot fail the chronicle window. Same idea as surprise_kind_from.
+    optional_column: tuple[str, str] | None = None
 
 
 # %(lo)s / %(hi)s are the superset bounds (already widened by ``slack``); timestamptz params.
@@ -409,6 +412,23 @@ SELECT episode_id, field_target_id, first_artifact_id, first_ts, last_ts, verdic
   failure_discount_after, verdict_detail_json, verdict_rule
 FROM field_goal_episode WHERE verdict_at >= %(lo)s AND verdict_at < %(hi)s
 """, optional_table="field_goal_episode"),
+    # Swing B slice 2: one closed project step, available at closed_at (written once, never moved, so the
+    # window is exact). optional_table: manual_migration_orion_project_v2.sql may not be applied yet; a missing
+    # table skips this kind and must not fail the chronicle window.
+    # workdir: manual_migration_orion_project_v3.sql (REQUIRED-BY includes orion-durable-runs, so a
+    # deploy of this service applies v3). optional_column still reads workdir as NULL when the
+    # column is missing, so a database with the step table and without v3 does not fail the window.
+    # v4 is the correlation unique index (REQUIRED-BY orion-hub). This SELECT does not use it.
+    # project_title / project_why: the experience label names the project, not only the commit hash.
+    # orion_project is the v1 table. If it is missing, skip this kind rather than fail the window.
+    SourceQuery("project_step", """
+SELECT s.step_id, s.project_id, s.correlation_id, s.produced, s.artifact, s.note, s.closed_at, s.workdir,
+  p.title AS project_title, p.why AS project_why
+FROM orion_project_step s
+LEFT JOIN orion_project p ON p.project_id = s.project_id
+WHERE s.closed_at >= %(lo)s AND s.closed_at < %(hi)s
+""", optional_table="orion_project_step", also_requires=("orion_project",),
+                optional_column=("orion_project_step", "workdir")),
 )
 
 TABLE_EXISTS_SQL = "SELECT to_regclass(%(t)s) IS NOT NULL AS present"
@@ -422,6 +442,12 @@ _SURPRISE_KIND_COL = re.compile(r"(?<![\w.])(?:a\.)?surprise_kind\b")
 def without_surprise_kind(sql: str) -> str:
     """The query with its surprise_kind column read as NULL (the table has no such column yet)."""
     return _SURPRISE_KIND_COL.sub("NULL::text AS surprise_kind", sql)
+
+
+def without_optional_column(sql: str, column: str) -> str:
+    """Read ``column`` (or ``alias.column``) as NULL. The table does not have it yet."""
+    pat = re.compile(rf"(?<![\w])(?:[A-Za-z_][\w]*\.)?{re.escape(column)}\b")
+    return pat.sub(f"NULL::text AS {column}", sql)
 
 # One visit (sources.py "one visit", rule 1): the handoff loop's own same-passage links for these
 # stories (the statuses the Hub story card shows as "came from the door camera ..."). ``ambiguous``
@@ -500,6 +526,8 @@ class SourceReader:
         self._exclude = frozenset(exclude_kinds)
         self._has_surprise_kind: set[str] = set()  # tables seen WITH the column (a present column stays present)
         self._warned_surprise_kind: set[str] = set()
+        self._has_optional_column: set[tuple[str, str]] = set()
+        self._warned_optional_column: set[tuple[str, str]] = set()
 
     async def _surprise_kind_sql(self, conn: Any, q: SourceQuery) -> str:
         table = q.surprise_kind_from
@@ -515,6 +543,22 @@ class SourceReader:
                            "(apply services/orion-sql-db/manual_migration_act_surprise_kind_v1.sql)",
                            table, q.kind)
         return without_surprise_kind(q.sql)
+
+    async def _optional_column_sql(self, conn: Any, q: SourceQuery, sql: str) -> str:
+        spec = q.optional_column
+        if spec is None or spec in self._has_optional_column:
+            return sql
+        table, column = spec
+        present = await _fetch(conn, COLUMN_EXISTS_SQL, {"t": table, "c": column})
+        if present and present[0]["present"]:
+            self._has_optional_column.add(spec)
+            return sql
+        if spec not in self._warned_optional_column:
+            self._warned_optional_column.add(spec)
+            logger.warning(
+                "temporal_self_source_column_missing table=%s column=%s kind=%s: read as NULL",
+                table, column, q.kind)
+        return without_optional_column(sql, column)
 
     async def read(
         self, lo: datetime, hi: datetime, *, ticks: bool = True, kinds: Optional[Iterable[str]] = None,
@@ -537,7 +581,9 @@ class SourceReader:
                     if needed and not await _tables_present(conn, needed):
                         continue
                     qlo = lo - q.slack
-                    rows = await _fetch(conn, await self._surprise_kind_sql(conn, q), {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
+                    sql = await self._surprise_kind_sql(conn, q)
+                    sql = await self._optional_column_sql(conn, q, sql)
+                    rows = await _fetch(conn, sql, {"lo": qlo, "hi": hi, "in_flight": list(VISUAL_IN_FLIGHT),
                                                       "lo_key": _text_key(qlo - timedelta(days=1)),
                                                       "room_streams": sorted(ROOM_STREAMS),
                                                       "story_kinds": sorted(STREET_STORY_KINDS)})

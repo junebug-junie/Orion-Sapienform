@@ -41,7 +41,8 @@ from app.reading_resonance_store import persist_resonance
 from app.journal_compose_graph import build_journal_compose_graph, finish_detail as journal_compose_finish_detail
 from app.harness_smoke_graph import (
     build_consult_turn_graph, build_harness_smoke_graph, build_intention_carry_graph, consult_turn_finish_detail,
-    intention_carry_finish_detail, build_session_roundup_graph, session_roundup_finish_detail,
+    intention_carry_finish_detail, intention_carry_view, build_session_roundup_graph,
+    session_roundup_finish_detail,
     finish_detail as harness_smoke_finish_detail,
 )
 from app.harness_step import harness_step_correlation_id
@@ -1799,6 +1800,13 @@ class AdmissionRuntime:
         history = await self.store.history(run_id)
         first_grant = await self.store.first_event_at(run_id, "run.resource_granted")
         wait_end = first_grant or (row["updated_at"] if row.get("terminal") else self.now())
+        carry_view = None
+        if workflow == INTENTION_CARRY_WORKFLOW:
+            brief = values.get("brief") if isinstance(values.get("brief"), dict) else None
+            if not brief:
+                req = row.get("request") if isinstance(row.get("request"), dict) else {}
+                brief = req.get("brief") if isinstance(req.get("brief"), dict) else {}
+            carry_view = intention_carry_view(brief)
         return {"run_id": run_id, "thread_id": run_id, "workflow_kind": workflow,
                 "status": row.get("terminal") or row.get("control") or values.get("status", "waiting_resource"),
                 "requested_resource": row["request"]["admission"]["resource"], "lease": lease, "hold": hold,
@@ -1824,6 +1832,7 @@ class AdmissionRuntime:
                     "attempt": int(values.get("attempt") or 0), "retry_at": values.get("retry_at"),
                     "harness_turn_meta": values.get("harness_turn_meta")}
                    if workflow in HARNESS_STEP_WORKFLOWS or workflow in HARNESS_MULTI_STEP_WORKFLOWS else {}),
+                **({"carry": carry_view} if carry_view is not None else {}),
                 **({"pr_field_note": {"pr_number": (values.get("brief") or {}).get("pr_number"),
                                       "outcome": values.get("outcome"), "note_id": values.get("note_id")}}
                    if workflow == PR_FIELD_NOTE_WORKFLOW else {}),

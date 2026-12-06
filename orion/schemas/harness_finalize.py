@@ -470,6 +470,12 @@ class HarnessRunRequestV1(BaseModel):
     # Offers Orion made in the previous reply of this session (quotes), so the judge can say
     # whether this message accepts one. An offer opens no promise until it is accepted.
     pending_offers: list[str] = Field(default_factory=list, max_length=PROMISE_ITEMS_MAX)
+    # Project-step carry (Swing B slice 2): FCC cwd for this turn. None keeps HARNESS_FCC_WORKSPACE.
+    # ADDITIVE: this model ignores unknown keys, so an older governor drops the field and stays on
+    # the env workspace. Deploy the governor before Hub sends a path, or the step runs in the shared
+    # sandbox instead of the project folder. Only paths under /mnt/orion-fcc/projects/ are accepted
+    # (orion.dig.project.assert_workdir_under_root in default_fcc_runner); anything else raises.
+    workspace: str | None = Field(default=None, max_length=500)
 
 
 class HarnessRunCancelV1(BaseModel):

@@ -249,6 +249,44 @@ def test_schemas_resolve_through_the_registry():
     assert resolve("TemporalSelfFrameV1") is TemporalSelfFrameV1
 
 
+def test_project_step_is_produced_or_not_from_the_step_row():
+    """Swing B slice 2: the produced column is the verdict. A missing close time or step id emits nothing."""
+    from orion.integration.organs import load_organs
+
+    row = {"step_id": "step_abc", "project_id": "proj_aaaaaaaaaaaa", "correlation_id": "corr-1",
+           "produced": 1, "artifact": "bbb222ccc333", "note": None, "closed_at": T}
+    e = S.project_step(row)
+    assert e.source_kind == "project_step" and e.event_id == "project_step:step_abc"
+    assert e.source_table == "orion_project_step" and e.verdict == "produced" and e.subject_ref is None
+    assert e.occurred_at == T and e.label == "commit bbb222ccc333"
+    assert e.related_refs == ["project:proj_aaaaaaaaaaaa", "correlation:corr-1", "commit:bbb222ccc333"]
+    assert e.payload["produced"] == 1 and e.payload["artifact"] == "bbb222ccc333"
+    assert "workdir" not in e.payload
+    folder = "/mnt/orion-fcc/projects/proj_aaaaaaaaaaaa"
+    with_dir = S.project_step({**row, "workdir": folder})
+    assert with_dir.payload["workdir"] == folder
+    quiet = S.project_step({**row, "produced": 0, "artifact": None, "note": "no lasting trace"})
+    assert quiet.verdict == "not_produced" and quiet.label == "no lasting trace"
+    assert quiet.payload["produced"] == 0 and quiet.payload["artifact"] is None
+    assert "commit:" not in " ".join(quiet.related_refs)
+    noted = S.project_step({**row, "note": "left the folder one commit ahead"})
+    assert noted.label == "left the folder one commit ahead" and noted.verdict == "produced"
+    named = S.project_step({
+        **row, "project_title": "Ridge map", "project_why": "the next ridge is unmapped",
+    })
+    assert named.label == "Ridge map (the next ridge is unmapped): commit bbb222ccc333"
+    assert named.label != "commit bbb222ccc333"
+    chronicle = (Path(__file__).resolve().parents[3]
+                 / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    assert "p.title AS project_title" in chronicle and "p.why AS project_why" in chronicle
+    assert S.project_step({**row, "closed_at": None}) is None
+    assert S.project_step({**row, "step_id": ""}) is None
+    assert "project_step" in S.EXPERIENCE_ONLY_KINDS and "orion_project_step" in S.EXPERIENCE_ONLY_TABLES
+    organs = load_organs()
+    assert organs.organ_of["project_step"] == "projects"
+    assert "project_step" not in organs.magnitude_rule
+
+
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():
     from typing import get_args
 

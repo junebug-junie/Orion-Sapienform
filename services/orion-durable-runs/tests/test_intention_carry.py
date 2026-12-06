@@ -162,12 +162,42 @@ def test_the_carry_turn_runs_in_the_intention_session_writing_allowed_and_cites_
         [req] = world.turns
         assert req.session_id == INTENTION_SESSION_ID and req.require_lookup is False
         assert req.source_tag == f"{INTENTION_CARRY_TAG}:{CID}" and req.retrieval_query == "a lazy browse"
+        assert req.workdir is None and "workdir" not in req.model_dump()
         assert req.prompt.startswith(f"prime_concern:{CID}\n")
         # #3354: Hub's turn limit is the brief's budget less the reply grace (the FCC motor's limit derives from it).
         assert req.timeout_sec == pytest.approx(INTENTION_TURN_TIMEOUT_SEC - TURN_REPLY_GRACE_SEC) == 3570
         assert result["steps"][INTENTION_CARRY_STEP_KEY]["text"] == "I browsed the PRs. Two stand out."
         detail = intention_carry_finish_detail(result)
         assert detail["line"] == "intention_carry" and detail["concern_id"] == CID and detail["route"] == "chat_thread"
+    asyncio.run(scenario())
+
+
+def test_the_carry_turn_forwards_the_project_workdir():
+    pytest.importorskip("langgraph")
+    from langgraph.checkpoint.memory import InMemorySaver
+
+    from app.admitted_graph import AdmissionDeps
+    from app.harness_smoke_graph import build_intention_carry_graph
+    from tests.test_harness_smoke_graph import World
+
+    folder = "/mnt/orion-fcc/projects/proj_abc"
+    run_id = intention_run_id(CID)
+    cfg = {"configurable": {"thread_id": run_id}}
+    initial = {"run_id": run_id, "correlation_id": "c-1", "workflow": INTENTION_CARRY_WORKFLOW, "attempt": 0,
+               "admission": {"resource": "llm.route.agent"}, "brief": _brief(workdir=folder)}
+
+    async def scenario():
+        world, saver = World(replies=["The step is written."]), InMemorySaver()
+        world.grant()
+        graph = build_intention_carry_graph(
+            world.turn, AdmissionDeps(world.register, world.lease, world.execute, world.release, world.event,
+                                      now=lambda: world.now, max_attempts=world.max_attempts,
+                                      retry_base_seconds=10.0), saver)
+        result = await asyncio.wait_for(graph.ainvoke(initial, cfg), 2)
+        assert result["status"] == "completed"
+        [req] = world.turns
+        assert req.workdir == folder
+        assert req.model_dump()["workdir"] == folder
     asyncio.run(scenario())
 
 
@@ -181,3 +211,18 @@ def test_admission_runtime_registers_the_carry_run():
     detail = runtime._finish_detail_for(INTENTION_CARRY_WORKFLOW, {
         "brief": _brief(), "steps": {INTENTION_CARRY_STEP_KEY: {"text": "ok", "turn_correlation_id": "t-1"}}})
     assert detail["line"] == "intention_carry" and detail["turn_correlation_id"] == "t-1"
+
+
+def test_the_carry_view_keeps_the_step_facts_and_drops_the_prompt():
+    from app.harness_smoke_graph import intention_carry_view
+
+    view = intention_carry_view({
+        "source": "project_step", "route": "notes_only", "prompt": "a long task",
+        "workdir": "/mnt/orion-fcc/projects/proj_aaaaaaaaaaaa", "head_before": "abc1234",
+        "head_before_ok": False,
+        "quote_ref": "orion_project:proj_aaaaaaaaaaaa", "concern_id": CID,
+    })
+    assert "prompt" not in view
+    assert view["head_before"] == "abc1234" and view["source"] == "project_step"
+    assert view["head_before_ok"] is False
+    assert intention_carry_view(None) == {}

@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-06T09:04:00.682778+00:00",
+  "generated_at": "2026-12-06T09:04:55.040790+00:00",
   "since": "2026-11-06T09:00:00+00:00",
   "until": "2026-12-06T09:00:00+00:00",
   "source_rows": {
-    "orion_biometrics_summary": 82488,
+    "orion_biometrics_summary": 82490,
     "bus_traffic_rollup_5m": 6636,
     "attention_salience_trace": 12983,
     "grammar_acts": 7310,
@@ -11,12 +11,12 @@
     "curiosity_run_outcomes": 380,
     "chat_message(user)": 204,
     "vision_events": 39149,
-    "hub_attention_minute": 2476,
-    "home_cooling_sample": 511184
+    "hub_attention_minute": 2477,
+    "home_cooling_sample": 511195
   },
   "seed": 3290,
-  "git_rev": "8774fbc0c5834a7be61f94d4b1bc451daeaf05be",
-  "command": "scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r3 --seed 3290 --until 2026-12-06T09:00:00+00:00",
+  "git_rev": "9261b0c4d804f59a3da65e47b76c510c92215516",
+  "command": "scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r3b --seed 3290 --until 2026-12-06T09:00:00+00:00",
   "channel_rule": "count channels active (nonzero) in >= 90% of buckets; levels present in >= 90%; near-exact copies (|r| >= 0.95) merged",
   "copy_threshold": 0.95,
   "merged_copies": {

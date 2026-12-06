@@ -6,7 +6,7 @@ Canonical: `2026-12-06-mode-stability-r3`
 - `window.start`=2026-11-16T04:00:00+00:00
 - `window.end`=2026-12-06T08:55:00+00:00
 - `--until`=2026-12-06T09:00:00+00:00 `--days`=30 `--seed`=3290
-- `git_rev`=8774fbc0c5834a7be61f94d4b1bc451daeaf05be
+- `git_rev`=9261b0c4d804f59a3da65e47b76c510c92215516
 - `command`=scripts/whole_body_structure_replay.py --stability-only --out /tmp/mode-stability-r3 --seed 3290 --until 2026-12-06T09:00:00+00:00
 
 ## Headline (min clause applied)

@@ -1,249 +1,170 @@
-"""`dig project` (safe-sandbox Swing B): wall gate, open/list/close, max 3 active."""
+"""`dig project` (safe-sandbox Swing B slice 1): Orion's project folders behind the wall."""
 from __future__ import annotations
 
+import json
 import socket
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from orion.dig import __main__ as dig
-from orion.dig import project
+from orion.dig import project as pr
+from orion.schemas.orion_project import OrionProjectV1
+
+DOOR_HOST = "tcp://orion-athena-docker-door:2375"
+NOW = datetime(2026, 12, 5, 12, 0, tzinfo=timezone.utc)
 
 
-DOOR = "tcp://orion-athena-docker-door:2375"
+class FakePsql:
+    def __init__(self, rows: list[dict] | None = None) -> None:
+        self.rows = rows or []
+        self.queries: list[str] = []
+
+    def run(self, sql: str, flags: list[str]) -> tuple[str, int]:
+        self.queries.append(sql)
+        if "count(*)" in sql.lower():
+            n = sum(1 for r in self.rows if r.get("status") == "active")
+            return f"n\n{n}\n", 0
+        if "WHERE project_id" in sql:
+            pid = sql.split("'", 2)[1]
+            hit = [r for r in self.rows if r.get("project_id") == pid]
+            rows = hit
+        else:
+            rows = list(self.rows)
+        lines = ["project_id,title,why,status,workdir,opened_at,closed_at,last_step_corr"]
+        for row in rows:
+            lines.append(",".join(f'"{row.get(c) or ""}"' for c in (
+                "project_id", "title", "why", "status", "workdir", "opened_at", "closed_at", "last_step_corr")))
+        return "\n".join(lines) + "\n", 0
 
 
 @pytest.fixture
-def store() -> project.MemoryStore:
-    return project.MemoryStore()
+def dig_home(tmp_path: Path) -> Path:
+    return tmp_path / "home"
 
 
-@pytest.fixture
-def root(tmp_path: Path) -> Path:
-    return tmp_path / "projects"
+def _wall_ok(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOCKER_HOST", DOOR_HOST)
+    monkeypatch.setattr(pr, "SOCKET_PATHS", ("/no/such/docker.sock",))
 
 
-def test_wall_gate_refuses_when_socket_present(tmp_path: Path) -> None:
+def test_wall_refuses_when_a_socket_exists(tmp_path: Path) -> None:
     sock_path = tmp_path / "docker.sock"
     s = socket.socket(socket.AF_UNIX)
     s.bind(str(sock_path))
     try:
-        ok, msg = project.wall_gate([str(sock_path)], DOOR)
-        assert ok is False
-        assert msg.startswith("wall=off")
+        assert not pr.wall_up([str(sock_path)], DOOR_HOST)
     finally:
         s.close()
 
 
-def test_open_refuses_when_socket_present(store: project.MemoryStore, root: Path,
-                                         tmp_path: Path) -> None:
-    sock_path = tmp_path / "docker.sock"
-    s = socket.socket(socket.AF_UNIX)
-    s.bind(str(sock_path))
-    try:
-        with pytest.raises(project.ProjectError, match="refused"):
-            project.open_project(
-                "Sky trail map", "I want a lasting map of hops I take.",
-                store=store, root=root, socket_paths=[str(sock_path)], docker_host=DOOR,
-            )
-    finally:
-        s.close()
-    assert store.count_active() == 0
-    assert not any(root.iterdir()) if root.exists() else True
+def test_wall_refuses_wrong_docker_host() -> None:
+    assert not pr.wall_up([], "tcp://redis:2375")
 
 
-def test_open_refuses_when_docker_host_misses_door(store: project.MemoryStore, root: Path) -> None:
-    with pytest.raises(project.ProjectError, match="DOCKER_HOST"):
-        project.open_project(
-            "Sky trail map", "I want a lasting map of hops I take.",
-            store=store, root=root, socket_paths=[], docker_host="tcp://127.0.0.1:2375",
-        )
+def test_wall_is_up_with_door_host_and_no_socket() -> None:
+    assert pr.wall_up([], DOOR_HOST)
 
 
-def test_open_happy_path(store: project.MemoryStore, root: Path) -> None:
-    lines, full = project.open_project(
-        "Sky trail map", "I want a lasting map of hops I take.",
-        store=store, root=root, socket_paths=[], docker_host=DOOR,
-        project_id="proj_aaaaaaaaaaaa",
-    )
-    assert lines[0].startswith("wall=on")
-    assert "opened proj_aaaaaaaaaaaa" in lines[1]
-    assert store.count_active() == 1
-    workdir = Path(full["project"]["workdir"])
-    assert workdir.is_dir()
-    assert (workdir / ".git").exists()
+def test_open_refuses_when_disabled(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    monkeypatch.setenv("ORION_DIG_PROJECT_ENABLED", "false")
+    with pytest.raises(pr.ProjectError, match="disabled"):
+        pr.cmd_open("My title", "because", FakePsql(), dig_home, publish=lambda _e: None, now=NOW)
 
 
-def test_max_three_active_refused(store: project.MemoryStore, root: Path) -> None:
-    for i, pid in enumerate(("proj_111111111111", "proj_222222222222", "proj_333333333333")):
-        project.open_project(
-            f"Project {i}", f"Because this is a lasting aim number {i}.",
-            store=store, root=root, socket_paths=[], docker_host=DOOR, project_id=pid,
-        )
-    with pytest.raises(project.ProjectError, match="already 3 active"):
-        project.open_project(
-            "Fourth", "This one should not open while three are active.",
-            store=store, root=root, socket_paths=[], docker_host=DOOR,
-            project_id="proj_444444444444",
-        )
-    assert store.count_active() == 3
+def test_open_refuses_when_wall_down(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DOCKER_HOST", "tcp://wrong:2375")
+    with pytest.raises(pr.ProjectError, match="wall"):
+        pr.cmd_open("My title", "because", FakePsql(), dig_home, publish=lambda _e: None, now=NOW)
 
 
-def test_list_and_close(store: project.MemoryStore, root: Path) -> None:
-    project.open_project(
-        "One", "A short lasting why for the first project.",
-        store=store, root=root, socket_paths=[], docker_host=DOOR,
-        project_id="proj_bbbbbbbbbbbb",
-    )
-    lines, full = project.list_projects(store=store, socket_paths=[], docker_host=DOOR)
-    assert "1 projects (1 active)" in lines[1]
-    assert full["projects"][0]["project_id"] == "proj_bbbbbbbbbbbb"
-    lines, _ = project.close_project("proj_bbbbbbbbbbbb", store=store, socket_paths=[],
-                                     docker_host=DOOR)
-    # close no longer wall-gates; first line is the closed status.
-    assert "closed proj_bbbbbbbbbbbb" in lines[0]
-    assert "folder kept" in lines[0]
-    assert store.count_active() == 0
+def test_open_refuses_a_fourth_active_project(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    active = [{"project_id": f"p{i}", "status": "active"} for i in range(3)]
+    with pytest.raises(pr.ProjectError, match="3 active"):
+        pr.cmd_open("Fourth", "why", FakePsql(active), dig_home, publish=lambda _e: None, now=NOW)
 
 
-def test_assert_workdir_under_root_refuses_escape(root: Path, tmp_path: Path) -> None:
-    root.mkdir(parents=True, exist_ok=True)
-    outside = tmp_path / "outside" / "proj_cccccccccccc"
-    outside.parent.mkdir(parents=True, exist_ok=True)
-    with pytest.raises(project.ProjectError, match="not under projects root"):
-        project.assert_workdir_under_root(outside, root)
+def test_open_creates_workdir_git_init_and_publishes(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    sent: list[OrionProjectV1] = []
+
+    def capture(ev: OrionProjectV1) -> None:
+        sent.append(ev)
+
+    lines, body = pr.cmd_open('Sandbox "one"', "ship slice 1", FakePsql(), dig_home, publish=capture, now=NOW)
+    assert sent and sent[0].status == "active" and sent[0].why == "ship slice 1"
+    workdir = Path(sent[0].workdir)
+    assert workdir.is_dir() and (workdir / ".git").is_dir()
+    assert workdir.resolve().is_relative_to((dig_home / "projects").resolve())
+    assert "opened" in lines[0].lower() and body["project_id"] == sent[0].project_id
 
 
-def test_open_resolves_workdir_under_root(store: project.MemoryStore, root: Path) -> None:
-    lines, full = project.open_project(
-        "Contained", "Workdir must resolve under the projects root.",
-        store=store, root=root, socket_paths=[], docker_host=DOOR,
-        project_id="proj_dddddddddddd",
-    )
-    workdir = Path(full["project"]["workdir"])
-    assert workdir.resolve().is_relative_to(root.resolve())
-    assert "opened proj_dddddddddddd" in lines[1]
+def test_open_removes_workdir_when_publish_fails(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+
+    def boom(_ev: OrionProjectV1) -> None:
+        raise RuntimeError("bus down")
+
+    with pytest.raises(RuntimeError, match="bus down"):
+        pr.cmd_open("Broken", "why", FakePsql(), dig_home, publish=boom, now=NOW)
+    assert not (dig_home / "projects").exists() or not any((dig_home / "projects").iterdir())
 
 
-def test_migration_ddl_is_auto_apply_allowlisted() -> None:
-    """Bundled migration must auto-apply (no GRANT / DO statements); grants are the hand file."""
-    from orion import sql_migration_drift as drift
-
-    repo = Path(__file__).resolve().parents[3]
-    text = (repo / "services/orion-sql-db/manual_migration_orion_project_v1.sql").read_text()
-    statements = [s.text.strip().upper() for s in drift.split_statements(text)]
-    assert not any(s.startswith("GRANT") or s.startswith("DO ") for s in statements)
-    assert drift.auto_apply_refusals(text, existing_tables=set()) == []
-
-
-def test_kill_switch(store: project.MemoryStore, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(project.ENABLED_ENV, "off")
-    with pytest.raises(project.ProjectError, match="disabled"):
-        project.open_project(
-            "Nope", "Should not open when the kill switch is off.",
-            store=store, root=root, socket_paths=[], docker_host=DOOR,
-        )
-
-
-def test_parse_open_args() -> None:
-    assert project.parse_open_args(["Title", "--why", "Because I care about this."]) == (
-        "Title", "Because I care about this.",
-    )
-    with pytest.raises(project.ProjectError):
-        project.parse_open_args(["Title"])
+def test_list_and_close_round_trip(dig_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _wall_ok(monkeypatch)
+    row = {
+        "project_id": "proj_abc123def456",
+        "title": "T",
+        "why": "w",
+        "status": "active",
+        "workdir": str(dig_home / "projects" / "proj_abc123"),
+        "opened_at": NOW.isoformat(),
+        "closed_at": "",
+        "last_step_corr": "",
+    }
+    store = FakePsql([row])
+    sent: list[OrionProjectV1] = []
+    lines, _ = pr.cmd_list(store)
+    assert "proj_abc123def456" in lines[1]
+    close_lines, closed = pr.cmd_close("proj_abc123def456", store, publish=sent.append, now=NOW)
+    assert sent[0].status == "closed" and sent[0].closed_at is not None
+    assert "closed" in close_lines[0].lower()
+    assert closed["status"] == "closed"
+    assert "proj_abc123def456" in close_lines[0]
 
 
-def test_cli_open_writes_file(store: project.MemoryStore, root: Path, tmp_path: Path,
-                              monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("ORION_DIG_HOME", str(tmp_path / "home"))
-    text = dig.cmd_project(
-        ["open", "Sky trail", "--why", "I want a lasting map of hops."],
-        dig.Out("test-dig"),
-        store=store, root=root, socket_paths=[], docker_host=DOOR,
-    )
-    assert "opened proj_" in text
-    assert store.count_active() == 1
-    assert "full: " in text
+def test_cli_project_open_list_close(dig_home: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    _wall_ok(monkeypatch)
+    monkeypatch.setenv("ORION_DIG_HOME", str(dig_home))
+    store: list[dict] = []
+    published: list[OrionProjectV1] = []
+
+    def capture(ev: OrionProjectV1) -> None:
+        published.append(ev)
+        payload = ev.model_dump(mode="json")
+        for i, row in enumerate(store):
+            if row.get("project_id") == ev.project_id:
+                store[i] = payload
+                return
+        store.append(payload)
+
+    monkeypatch.setattr(pr, "_publish_bus", capture)
+    monkeypatch.setattr("orion.dig.__main__._project_psql", lambda: FakePsql(store))
+
+    assert dig.main(["project", "open", "Alpha", "--why", "try it"]) == 0
+    pid = published[-1].project_id
+    out = capsys.readouterr().out
+    assert "opened" in out.lower()
+    capsys.readouterr()
+    assert dig.main(["project", "list"]) == 0
+    assert pid in capsys.readouterr().out
+    capsys.readouterr()
+    assert dig.main(["project", "close", pid]) == 0
+    assert capsys.readouterr().out.lower().startswith("closed")
 
 
 def test_help_lists_project() -> None:
-    assert "project open" in dig.HELP
-
-
-class _FakeCursor:
-    def __init__(self, fetchone_rows: list, fetchall_rows: list | None = None) -> None:
-        self._fetchone_rows = list(fetchone_rows)
-        self._fetchall_rows = list(fetchall_rows or [])
-        self.rowcount = 1
-        self.executed: list[tuple] = []
-
-    def __enter__(self) -> "_FakeCursor":
-        return self
-
-    def __exit__(self, *args: object) -> None:
-        return None
-
-    def execute(self, sql: str, params: object = None) -> None:
-        self.executed.append((sql, params))
-
-    def fetchone(self):
-        return self._fetchone_rows.pop(0) if self._fetchone_rows else None
-
-    def fetchall(self):
-        return list(self._fetchall_rows)
-
-
-class _FakeConn:
-    """Tracks commit/rollback/close; proves PsqlStore closes the socket."""
-
-    def __init__(self, cursor: _FakeCursor) -> None:
-        self._cursor = cursor
-        self.commits = 0
-        self.rollbacks = 0
-        self.closed = False
-
-    def cursor(self) -> _FakeCursor:
-        return self._cursor
-
-    def commit(self) -> None:
-        self.commits += 1
-
-    def rollback(self) -> None:
-        self.rollbacks += 1
-
-    def close(self) -> None:
-        self.closed = True
-
-
-def test_psql_store_closes_connection_on_count_and_insert() -> None:
-    """Wall/cap tests use MemoryStore; this covers the live write path's close."""
-    cur = _FakeCursor(fetchone_rows=[(1,)])
-    conn = _FakeConn(cur)
-    store = project.PsqlStore(dsn="postgresql://unused", runner=lambda: conn)
-    assert store.count_active() == 1
-    assert conn.commits == 1
-    assert conn.closed is True
-
-    cur2 = _FakeCursor(fetchone_rows=[])
-    conn2 = _FakeConn(cur2)
-    store2 = project.PsqlStore(dsn="postgresql://unused", runner=lambda: conn2)
-    row = project.ProjectRow(
-        project_id="proj_eeeeeeeeeeee", title="T", why="Because lasting work needs a home.",
-        status="active", workdir="/tmp/x", opened_at="2026-12-06T00:00:00+00:00",
-    )
-    store2.insert(row)
-    assert conn2.commits == 1
-    assert conn2.closed is True
-
-
-def test_psql_store_closes_connection_on_query_error() -> None:
-    class BoomCursor(_FakeCursor):
-        def execute(self, sql: str, params: object = None) -> None:
-            raise RuntimeError("db down")
-
-    conn = _FakeConn(BoomCursor(fetchone_rows=[]))
-    store = project.PsqlStore(dsn="postgresql://unused", runner=lambda: conn)
-    with pytest.raises(RuntimeError, match="db down"):
-        store.count_active()
-    assert conn.closed is True
-    assert conn.rollbacks == 1
+    assert "project open" in dig.HELP and "| list |" in dig.HELP

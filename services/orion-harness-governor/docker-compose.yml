@@ -98,6 +98,8 @@ services:
       # The only Docker endpoint this container has: Orion's Docker door (services/orion-docker-door).
       # Looks and exec into organs pass; changing containers and exec into sql-db are refused and recorded.
       - DOCKER_HOST=tcp://orion-athena-docker-door:2375
+      # Swing B slice 1: `dig project` (orion/dig/project.py). false = open/close refuse.
+      - ORION_DIG_PROJECT_ENABLED=${ORION_DIG_PROJECT_ENABLED:-true}
       # Sandbox git sync now runs here (app/sandbox_sync_loop.py). 0 = off.
       - HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC=${HARNESS_FCC_SANDBOX_SYNC_INTERVAL_SEC:-1800}
       # Orion's own GitHub identity (sandbox push auth reads it from env;

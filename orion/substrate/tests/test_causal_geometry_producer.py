@@ -74,11 +74,11 @@ def _run(
         def _boom_fetch(*args, **kwargs):
             raise RuntimeError("postgres unreachable")
 
-        monkeypatch.setattr(producer_module, "fetch_channels", _boom_fetch)
+        monkeypatch.setattr(producer_module, "fetch_surprise_channels", _boom_fetch)
     else:
         monkeypatch.setattr(
             producer_module,
-            "fetch_channels",
+            "fetch_surprise_channels",
             lambda *a, **k: (channels if channels is not None else _divergent_channels(), {}),
         )
     monkeypatch.setattr(
@@ -155,17 +155,18 @@ def test_proposal_stage_failure_degrades_without_raising(monkeypatch) -> None:
     assert result["snapshot_id"] is not None
 
 
-def test_insufficient_data_snapshot_yields_zero_candidates_not_an_error(monkeypatch) -> None:
-    # Independent random series -> no significant edges -> insufficient_data.
+def test_unrelated_channels_yield_zero_candidates_not_an_error(monkeypatch) -> None:
+    # Independent series that do not alias the designed cap->cap channel_map.
+    # V2 publishes them as observed_leads (no BH gate) but they are not proposal
+    # candidates.
     rng = np.random.default_rng(99)
     channels = {
-        "cap:transport": _points_for(rng.normal(size=200)),
-        "cap:orchestration": _points_for(rng.normal(size=200)),
+        "body:cpu": _points_for(rng.normal(size=200)),
+        "mind:turns": _points_for(rng.normal(size=200)),
     }
     result, _store, _mock = _run(monkeypatch, channels=channels)
 
     assert result["ok"] is True
-    assert result["insufficient_data"] is True
     assert result["candidates_found"] == 0
     assert result["proposals_created"] == 0
 
@@ -217,6 +218,7 @@ def test_successful_cycle_publishes_the_built_snapshot(monkeypatch) -> None:
     call_kwargs = mock_publish.call_args.kwargs
     assert call_kwargs["bus_url"] == "redis://unused/0"
     assert call_kwargs["snapshot"].snapshot_id == result["snapshot_id"]
+    assert call_kwargs["snapshot"].schema_version == "causal.geometry.snapshot.v2"
 
 
 def test_summary_dict_reports_snapshot_published_true_on_success(monkeypatch) -> None:

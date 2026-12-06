@@ -4,7 +4,7 @@ import ast
 from datetime import datetime, timezone
 from pathlib import Path
 
-from orion.schemas.causal_geometry import CausalGeometryDivergenceEntryV1, CausalGeometrySnapshotV1
+from orion.schemas.causal_geometry import CausalGeometryDivergenceEntryV1, CausalGeometrySnapshotV2
 from orion.schemas.field_state import FieldEdgeV1
 from orion.substrate.mutation_contracts import CONTRACTS
 from orion.substrate.mutation_scoring import ClassSpecificScorer
@@ -17,9 +17,9 @@ from orion.substrate.field_topology_plasticity import (
 )
 
 
-def _snapshot(divergence: list[CausalGeometryDivergenceEntryV1]) -> CausalGeometrySnapshotV1:
+def _snapshot(divergence: list[CausalGeometryDivergenceEntryV1]) -> CausalGeometrySnapshotV2:
     now = datetime.now(timezone.utc)
-    return CausalGeometrySnapshotV1(
+    return CausalGeometrySnapshotV2(
         snapshot_id="snap-1",
         generated_at=now,
         window_start=now,

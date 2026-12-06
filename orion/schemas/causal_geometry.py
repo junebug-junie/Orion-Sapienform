@@ -6,6 +6,12 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 
+CAUSAL_GEOMETRY_SNAPSHOT_KIND_V1 = "causal.geometry.snapshot.v1"
+CAUSAL_GEOMETRY_SNAPSHOT_KIND_V2 = "causal.geometry.snapshot.v2"
+CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD = "observed_lead"
+CAUSAL_GEOMETRY_CLAIM_EXPERIMENTAL_EFFECT = "experimental_effect"
+
+
 class CausalGeometryEdgeV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -17,6 +23,26 @@ class CausalGeometryEdgeV1(BaseModel):
     n_samples: int = Field(ge=0)
     window_start: datetime
     window_end: datetime
+
+
+class CausalGeometryEdgeV2(BaseModel):
+    """Layer 1 lead row. `significance` is P(real) = 1 - time-shift p, not a p-value.
+
+    Spec: docs/superpowers/specs/2026-11-11-causal-geometry-redesign.md Layer 1.
+    A row stays `observed_lead` until Layer 3 upgrades it to `experimental_effect`.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str
+    target_id: str
+    lag_sec: int
+    strength: float = Field(ge=-1.0, le=1.0)
+    significance: float = Field(ge=0.0, le=1.0)  # P(real)
+    n_samples: int = Field(ge=0)
+    window_start: datetime
+    window_end: datetime
+    claim_kind: Literal["observed_lead", "experimental_effect"] = CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD
 
 
 class CausalGeometryDivergenceEntryV1(BaseModel):
@@ -33,12 +59,34 @@ class CausalGeometryDivergenceEntryV1(BaseModel):
 class CausalGeometrySnapshotV1(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    schema_version: Literal["causal.geometry.snapshot.v1"] = "causal.geometry.snapshot.v1"
+    schema_version: Literal["causal.geometry.snapshot.v1"] = CAUSAL_GEOMETRY_SNAPSHOT_KIND_V1
     snapshot_id: str
     generated_at: datetime
     window_start: datetime
     window_end: datetime
     edges: list[CausalGeometryEdgeV1] = Field(default_factory=list)
+    designed_topology_version: str | None = None
+    divergence: list[CausalGeometryDivergenceEntryV1] = Field(default_factory=list)
+    insufficient_data: bool = False
+    notes: list[str] = Field(default_factory=list)
+
+
+class CausalGeometrySnapshotV2(BaseModel):
+    """Layer 1 snapshot: top leads by P(real), no BH alpha gate.
+
+    Same Postgres columns as V1 (`CAUSAL_GEOMETRY_SNAPSHOT_SQL_COLUMNS`). Extra edge
+    fields (`claim_kind`) live inside the `edges` jsonb. sql-writer keeps the V1 kind
+    routed for rollback; the live producer publishes this kind.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_version: Literal["causal.geometry.snapshot.v2"] = CAUSAL_GEOMETRY_SNAPSHOT_KIND_V2
+    snapshot_id: str
+    generated_at: datetime
+    window_start: datetime
+    window_end: datetime
+    edges: list[CausalGeometryEdgeV2] = Field(default_factory=list)
     designed_topology_version: str | None = None
     divergence: list[CausalGeometryDivergenceEntryV1] = Field(default_factory=list)
     insufficient_data: bool = False

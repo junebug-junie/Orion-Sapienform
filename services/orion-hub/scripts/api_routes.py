@@ -4182,7 +4182,7 @@ def _causal_geometry_row_to_dict(row: Any) -> Dict[str, Any]:
 
 
 async def _causal_geometry_snapshot_payload() -> Dict[str, Any]:
-    """Latest CausalGeometrySnapshotV1 read live from Postgres, or a gracefully-degraded stub.
+    """Latest CausalGeometrySnapshotV2 (or leftover V1 jsonb) read live from Postgres, or a gracefully-degraded stub.
 
     Reads from the `causal_geometry_snapshots` table that orion-field-digester persists into
     (one row per measurement cycle). This must never 500; on any failure it reports
@@ -6769,7 +6769,7 @@ def api_substrate_review_runtime_smoke_check(request: SubstrateReviewSmokeCheckR
 
 @router.get("/api/causal-geometry/snapshot")
 async def api_causal_geometry_snapshot() -> Dict[str, Any]:
-    """Latest CausalGeometrySnapshotV1. Degrades gracefully (never 500) if no live source exists."""
+    """Latest CausalGeometrySnapshotV2 (V1 jsonb still readable). Degrades gracefully (never 500) if no live source exists."""
     return await _causal_geometry_snapshot_payload()
 
 

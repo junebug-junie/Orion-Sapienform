@@ -1,6 +1,6 @@
 """Causal Geometry v1, Rung 2B: co-activation stats -> field-topology weight-patch proposals.
 
-Turns a `CausalGeometrySnapshotV1` (Phase A / Rung 2A observed-vs-designed divergence
+Turns a `CausalGeometrySnapshotV2` (Layer 1 leads; V1 still accepted) observed-vs-designed divergence
 report) into `MutationProposalV1` rows for the `field_topology_weight_patch` mutation
 class (`orion/substrate/mutation_contracts.py`), scoped to capability<->capability
 ("cap->cap") field-lattice edges only (`FieldEdgeV1.edge_type == "capability_capability"`,
@@ -19,7 +19,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from orion.core.schemas.substrate_mutation import MutationPatchV1, MutationProposalV1
-from orion.schemas.causal_geometry import CausalGeometryDivergenceEntryV1, CausalGeometrySnapshotV1
+from orion.schemas.causal_geometry import (
+    CausalGeometryDivergenceEntryV1,
+    CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
+)
+
+CausalGeometrySnapshot = CausalGeometrySnapshotV1 | CausalGeometrySnapshotV2
 from orion.schemas.field_state import FieldEdgeV1
 from orion.substrate.mutation_contracts import CONTRACTS
 
@@ -75,7 +81,7 @@ def _base_target_id(target_id: str) -> str:
 
 
 def find_cap_cap_divergence_candidates(
-    snapshot: CausalGeometrySnapshotV1,
+    snapshot: CausalGeometrySnapshot,
     *,
     field_edges: list[FieldEdgeV1],
     min_meaningful_delta: float = MIN_MEANINGFUL_DELTA,
@@ -133,7 +139,7 @@ def _candidate_from_entry(
     )
 
 
-def _proposal_for_candidate(candidate: FieldTopologyDivergenceCandidate, *, snapshot: CausalGeometrySnapshotV1) -> MutationProposalV1:
+def _proposal_for_candidate(candidate: FieldTopologyDivergenceCandidate, *, snapshot: CausalGeometrySnapshot) -> MutationProposalV1:
     contract = CONTRACTS[MUTATION_CLASS]
     patch = MutationPatchV1(
         mutation_class=MUTATION_CLASS,
@@ -173,7 +179,7 @@ def _proposal_for_candidate(candidate: FieldTopologyDivergenceCandidate, *, snap
 
 
 def propose_field_topology_patches(
-    snapshot: CausalGeometrySnapshotV1,
+    snapshot: CausalGeometrySnapshot,
     *,
     field_edges: list[FieldEdgeV1],
     min_meaningful_delta: float = MIN_MEANINGFUL_DELTA,

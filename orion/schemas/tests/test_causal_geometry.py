@@ -1,11 +1,16 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
 
 from orion.schemas.causal_geometry import (
     CausalGeometryDivergenceEntryV1,
     CausalGeometryEdgeV1,
+    CausalGeometryEdgeV2,
     CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
 )
 from orion.schemas.field_state import FieldEdgeV1
 from orion.schemas.registry import _REGISTRY, SCHEMA_REGISTRY, resolve
@@ -62,6 +67,42 @@ def test_causal_geometry_snapshot_registered() -> None:
     assert SCHEMA_REGISTRY["CausalGeometrySnapshotV1"].model is CausalGeometrySnapshotV1
 
 
+def test_causal_geometry_snapshot_v2_round_trip_and_defaults() -> None:
+    now = datetime(2026, 12, 6, tzinfo=timezone.utc)
+    snapshot = CausalGeometrySnapshotV2(
+        snapshot_id="snap-v2",
+        generated_at=now,
+        window_start=now,
+        window_end=now,
+        edges=[
+            CausalGeometryEdgeV2(
+                source_id="body:cpu",
+                target_id="mind:turns",
+                lag_sec=300,
+                strength=0.42,
+                significance=0.91,
+                n_samples=120,
+                window_start=now,
+                window_end=now,
+            )
+        ],
+        notes=["seed"],
+    )
+    dumped = snapshot.model_dump(mode="json")
+    restored = CausalGeometrySnapshotV2.model_validate(dumped)
+    assert restored == snapshot
+    assert restored.schema_version == "causal.geometry.snapshot.v2"
+    assert restored.edges[0].claim_kind == "observed_lead"
+    assert restored.edges[0].significance == 0.91
+
+
+def test_causal_geometry_snapshot_v2_registered() -> None:
+    assert "CausalGeometrySnapshotV2" in _REGISTRY
+    assert resolve("CausalGeometrySnapshotV2") is CausalGeometrySnapshotV2
+    assert SCHEMA_REGISTRY["CausalGeometrySnapshotV2"].kind == "causal.geometry.snapshot.v2"
+    assert SCHEMA_REGISTRY["CausalGeometrySnapshotV2"].model is CausalGeometrySnapshotV2
+
+
 def test_field_edge_v1_defaults_without_provenance_fields() -> None:
     edge = FieldEdgeV1(
         source_id="node:atlas",
@@ -95,3 +136,14 @@ def test_field_topology_weight_patch_contract_registered() -> None:
     assert contract.auto_promote_default is False
     assert set(contract.bounds.keys()) == set(contract.allowed_fields)
     assert contract.allowed_fields == ("edge_weight_delta",)
+
+
+def test_causal_geometry_v2_channel_cataloged() -> None:
+    raw = yaml.safe_load(
+        (Path(__file__).resolve().parents[3] / "orion" / "bus" / "channels.yaml").read_text()
+    )
+    entry = {c["name"]: c for c in raw["channels"]}["orion:causal_geometry:snapshot"]
+    assert entry["schema_id"] == "CausalGeometrySnapshotV2"
+    assert entry["message_kind"] == "causal.geometry.snapshot.v2"
+    assert entry["producer_services"] == ["orion-field-digester"]
+    assert entry["consumer_services"] == ["orion-sql-writer"]

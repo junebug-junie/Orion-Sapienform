@@ -24,15 +24,18 @@ import math
 import uuid
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 
 import numpy as np
 import yaml
 
 from orion.schemas.causal_geometry import (
+    CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD,
     CausalGeometryDivergenceEntryV1,
     CausalGeometryEdgeV1,
+    CausalGeometryEdgeV2,
     CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
 )
 
 _REPO_ROOT = str(Path(__file__).resolve().parents[2])
@@ -53,6 +56,12 @@ DEFAULT_N_SURROGATES = 2000
 DEFAULT_ALPHA = 0.05
 DEFAULT_BIOMETRICS_NODE = "athena"
 DEFAULT_SEED = 1337
+# Layer 1 V2 published list: no BH alpha gate; keep the top N by P(real).
+DEFAULT_TOP_EDGES = 50
+FORECAST_MISS_UNVERIFIED_NOTE = (
+    "UNVERIFIED forecast-miss path: Layer 1 uses 14-day time-of-day surprise residuals "
+    "only; scored prediction_forecast misses are not wired (no thin series_id hook)."
+)
 
 DEFAULT_POSTGRES_URI = "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
 
@@ -539,6 +548,7 @@ def compute_pairwise_results(
     lag_grid_seconds: Tuple[int, ...] = LAG_GRID_SECONDS,
     bucket_seconds: int = BUCKET_SECONDS,
     seed: int = DEFAULT_SEED,
+    apply_fdr: bool = True,
 ) -> List[PairResult]:
     """Compute lagged cross-correlation + surrogate significance for every
     unordered pair of channels.
@@ -594,7 +604,8 @@ def compute_pairwise_results(
             result.p_value = p_value
             results.append(result)
 
-    _apply_fdr_correction(results, alpha=alpha)
+    if apply_fdr:
+        _apply_fdr_correction(results, alpha=alpha)
     return results
 
 
@@ -659,6 +670,44 @@ def build_edges(
     return edges
 
 
+def p_real_from_pvalue(p_value: float) -> float:
+    """P(real) = 1 - time-shift p, clipped to [0, 1]."""
+    return max(0.0, min(1.0, 1.0 - float(p_value)))
+
+
+def build_edges_v2(
+    pair_results: List[PairResult],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    top_n: int = DEFAULT_TOP_EDGES,
+) -> List[CausalGeometryEdgeV2]:
+    """Publish the top `top_n` scored pairs by P(real). No BH alpha gate.
+
+    Pairs without a winner or p-value are skipped. Sort is P(real) descending,
+    then |r| descending. Every published row is `observed_lead`.
+    """
+    scored = [r for r in pair_results if r.winner is not None and r.p_value is not None]
+    scored.sort(key=lambda r: (-p_real_from_pvalue(r.p_value), -abs(r.winner.r)))
+    edges: List[CausalGeometryEdgeV2] = []
+    for result in scored[:top_n]:
+        w = result.winner
+        edges.append(
+            CausalGeometryEdgeV2(
+                source_id=w.source_id,
+                target_id=w.target_id,
+                lag_sec=w.lag_sec,
+                strength=max(-1.0, min(1.0, w.r)),
+                significance=p_real_from_pvalue(result.p_value),
+                n_samples=w.n,
+                window_start=window_start,
+                window_end=window_end,
+                claim_kind=CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD,
+            )
+        )
+    return edges
+
+
 # --- designed topology loading + divergence ---------------------------------
 
 
@@ -686,7 +735,9 @@ def build_capability_channel_index(topology: Dict[str, Any]) -> Dict[str, List[D
     return index
 
 
-def _best_strength_for_channel(channel_id: str, edges: List[CausalGeometryEdgeV1]) -> Optional[float]:
+def _best_strength_for_channel(
+    channel_id: str, edges: Sequence[Union[CausalGeometryEdgeV1, CausalGeometryEdgeV2]]
+) -> Optional[float]:
     best: Optional[float] = None
     for edge in edges:
         if edge.source_id == channel_id or edge.target_id == channel_id:
@@ -696,7 +747,7 @@ def _best_strength_for_channel(channel_id: str, edges: List[CausalGeometryEdgeV1
 
 
 def build_divergence(
-    edges: List[CausalGeometryEdgeV1],
+    edges: Sequence[Union[CausalGeometryEdgeV1, CausalGeometryEdgeV2]],
     pair_results: List[PairResult],
     topology: Dict[str, Any],
     *,
@@ -867,6 +918,85 @@ def build_snapshot(
             )
 
     snapshot = CausalGeometrySnapshotV1(
+        snapshot_id=str(uuid.uuid4()),
+        generated_at=datetime.now(timezone.utc),
+        window_start=window_start,
+        window_end=window_end,
+        edges=edges,
+        designed_topology_version=topology.get("schema_version"),
+        divergence=divergence,
+        insufficient_data=insufficient_data,
+        notes=notes,
+    )
+    return snapshot, pair_results
+
+
+def build_snapshot_v2(
+    channels: ChannelSeries,
+    topology: Dict[str, Any],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    bucket_seconds: int = BUCKET_SECONDS,
+    lag_grid_seconds: Tuple[int, ...] = LAG_GRID_SECONDS,
+    min_samples: int = DEFAULT_MIN_SAMPLES,
+    n_surrogates: int = DEFAULT_N_SURROGATES,
+    seed: int = DEFAULT_SEED,
+    table_row_counts: Optional[Dict[str, int]] = None,
+    top_n: int = DEFAULT_TOP_EDGES,
+) -> Tuple[CausalGeometrySnapshotV2, List[PairResult]]:
+    """Layer 1 V2: correlate surprises, no BH gate, top `top_n` by P(real)."""
+    channel_buckets = {
+        channel_id: bucketize(points, bucket_seconds) for channel_id, points in channels.items()
+    }
+
+    pair_results = compute_pairwise_results(
+        channel_buckets,
+        min_samples=min_samples,
+        n_surrogates=n_surrogates,
+        lag_grid_seconds=lag_grid_seconds,
+        bucket_seconds=bucket_seconds,
+        seed=seed,
+        apply_fdr=False,
+    )
+    edges = build_edges_v2(
+        pair_results, window_start=window_start, window_end=window_end, top_n=top_n
+    )
+    divergence = build_divergence(edges, pair_results, topology, min_samples=min_samples)
+
+    notes: List[str] = [FORECAST_MISS_UNVERIFIED_NOTE]
+    if table_row_counts:
+        for table_name, row_count in table_row_counts.items():
+            if row_count == 0:
+                notes.append(
+                    f"source table {table_name!r} returned 0 rows in the requested window -- "
+                    "every channel it would have contributed is absent from this snapshot, "
+                    "not silently zero-valued."
+                )
+    n_pairs_tested = len(pair_results)
+    n_insufficient = sum(1 for r in pair_results if r.n_lag0 < min_samples)
+    n_pairs_with_data = n_pairs_tested - n_insufficient
+    n_scored = sum(1 for r in pair_results if r.winner is not None and r.p_value is not None)
+    notes.append(
+        f"{len(channels)} channels, {n_pairs_tested} channel pairs considered, "
+        f"{n_insufficient} below --min-samples={min_samples}, "
+        f"{n_scored} scored, {len(edges)} published (top {top_n} by P(real); no BH alpha gate)."
+    )
+    insufficient_data = n_scored == 0
+    if insufficient_data:
+        if n_pairs_with_data == 0:
+            notes.append(
+                "No channel pair had enough co-sampled data to test at all -- widen "
+                "the window, lower min_samples, or check that the source tables "
+                "actually have rows in the requested window."
+            )
+        else:
+            notes.append(
+                f"{n_pairs_with_data} pair(s) had enough overlap but none produced a "
+                "scored lead (constant series or no eligible direction)."
+            )
+
+    snapshot = CausalGeometrySnapshotV2(
         snapshot_id=str(uuid.uuid4()),
         generated_at=datetime.now(timezone.utc),
         window_start=window_start,

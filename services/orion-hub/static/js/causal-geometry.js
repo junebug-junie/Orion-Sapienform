@@ -78,16 +78,19 @@
       return;
     }
 
-    // Mirror scripts/causal_geometry_report.py's human report: strongest edges first
-    // by absolute strength, so a weak-negative and weak-positive edge don't get buried
-    // below a mid-magnitude one.
-    const sorted = [...edges].sort((a, b) => Math.abs(Number(b?.strength) || 0) - Math.abs(Number(a?.strength) || 0));
+    // V2: sort by P(real) (stored in significance), then |strength|. V1 rows have
+    // no claim_kind; P(real) column still shows the stored significance field.
+    const sorted = [...edges].sort((a, b) => {
+      const pDelta = (Number(b?.significance) || 0) - (Number(a?.significance) || 0);
+      if (pDelta !== 0) return pDelta;
+      return Math.abs(Number(b?.strength) || 0) - Math.abs(Number(a?.strength) || 0);
+    });
 
-    const { table, tbody } = buildTable(['source_id', 'target_id', 'lag_sec', 'strength', 'significance', 'n_samples']);
+    const { table, tbody } = buildTable(['source_id', 'target_id', 'lag_sec', 'strength', 'P(real)', 'claim_kind', 'n_samples']);
     for (const edge of sorted) {
       appendRow(
         tbody,
-        [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.n_samples],
+        [edge?.source_id, edge?.target_id, edge?.lag_sec, edge?.strength, edge?.significance, edge?.claim_kind, edge?.n_samples],
         'border-b border-gray-800 text-gray-300',
       );
     }
@@ -166,7 +169,7 @@
     if (data.insufficient_data) {
       const banner = document.createElement('div');
       banner.className = 'text-xs text-amber-400 border border-amber-900/60 bg-amber-950/30 rounded px-2 py-1 mb-2';
-      banner.textContent = 'insufficient_data: true — this cycle measured real data but nothing cleared the significance bar.';
+      banner.textContent = 'insufficient_data: true — this cycle measured real data but no pair could be scored.';
       target.appendChild(banner);
     }
 

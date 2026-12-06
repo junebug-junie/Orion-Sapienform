@@ -23,15 +23,15 @@ from typing import Any, Dict, List
 
 from orion.schemas.field_state import FieldEdgeV1
 from orion.substrate.causal_geometry_bus_publish import publish_snapshot
+from orion.substrate.causal_geometry_channels import fetch_surprise_channels
 from orion.substrate.causal_geometry_engine import (
-    DEFAULT_ALPHA,
     DEFAULT_BIOMETRICS_NODE,
     DEFAULT_MIN_SAMPLES,
     DEFAULT_N_SURROGATES,
     DEFAULT_SEED,
+    DEFAULT_TOP_EDGES,
     DEFAULT_WINDOW_HOURS,
-    build_snapshot,
-    fetch_channels,
+    build_snapshot_v2,
     load_field_topology,
 )
 from orion.substrate.field_topology_learned_store import FieldTopologyLearnedWeightsStore
@@ -80,9 +80,9 @@ def run_causal_geometry_production_cycle(
     window_hours: float = DEFAULT_WINDOW_HOURS,
     min_samples: int = DEFAULT_MIN_SAMPLES,
     n_surrogates: int = DEFAULT_N_SURROGATES,
-    alpha: float = DEFAULT_ALPHA,
     biometrics_node: str = DEFAULT_BIOMETRICS_NODE,
     seed: int = DEFAULT_SEED,
+    top_n: int = DEFAULT_TOP_EDGES,
     min_meaningful_delta: float = MIN_MEANINGFUL_DELTA,
     now: datetime | None = None,
 ) -> Dict[str, Any]:
@@ -106,20 +106,20 @@ def run_causal_geometry_production_cycle(
     window_start = moment - timedelta(hours=window_hours)
 
     try:
-        channels, table_row_counts = fetch_channels(
-            postgres_uri, window_start, biometrics_node=biometrics_node
+        channels, table_row_counts = fetch_surprise_channels(
+            postgres_uri, window_start, moment, biometrics_node=biometrics_node
         )
         topology = load_field_topology(topology_path)
-        snapshot, _pair_results = build_snapshot(
+        snapshot, _pair_results = build_snapshot_v2(
             channels,
             topology,
             window_start=window_start,
             window_end=moment,
             min_samples=min_samples,
             n_surrogates=n_surrogates,
-            alpha=alpha,
             seed=seed,
             table_row_counts=table_row_counts,
+            top_n=top_n,
         )
     except Exception as exc:
         logger.warning("causal_geometry_production_cycle_measurement_failed: %s", exc, exc_info=True)

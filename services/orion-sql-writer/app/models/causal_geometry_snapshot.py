@@ -43,7 +43,8 @@ class CausalGeometrySnapshotSQL(Base):
     the schema-validated payload's `model_dump()` keys map directly onto these columns.
 
     Produced by orion-field-digester (`orion/substrate/causal_geometry_producer.py`) on
-    channel `orion:causal_geometry:snapshot`, kind `causal.geometry.snapshot.v1`. Read by
+    channel `orion:causal_geometry:snapshot`, kind `causal.geometry.snapshot.v2`
+    (V1 kind still routed here for rollback). Read by
     orion-hub's `/api/causal-geometry/{snapshot,history}` endpoints. `snapshot_id` is the
     primary key; rows are immutable (fresh id per cycle), so this model is in the worker's
     `INSERT_ONLY_MODELS` fast path -- a re-delivered event hits the duplicate-key catch and

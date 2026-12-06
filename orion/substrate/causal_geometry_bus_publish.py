@@ -6,8 +6,9 @@ this repo's event bus entirely. That was a deliberate but wrong call -- the bus
 is the "nervous system" this repo uses to track load/failures across
 services, and bypassing it for a new write path is a real regression in
 observability, not a stylistic choice. Corrected: this module publishes the
-snapshot on `orion:causal_geometry:snapshot` (kind `causal.geometry.snapshot.v1`,
-see `orion/bus/channels.yaml`); `orion-sql-writer` consumes it and writes
+snapshot on `orion:causal_geometry:snapshot` (kind `causal.geometry.snapshot.v2`,
+see `orion/bus/channels.yaml`); V1 kind is still accepted by sql-writer for rollback.
+`orion-sql-writer` consumes it and writes
 `causal_geometry_snapshots` via its standard `MODEL_MAP`/`DEFAULT_ROUTE_MAP`
 routing (`app/models/causal_geometry_snapshot.py`), matching how every other
 typed event in this repo reaches Postgres.
@@ -24,18 +25,23 @@ import logging
 
 from orion.core.bus.async_service import OrionBusAsync
 from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
-from orion.schemas.causal_geometry import CausalGeometrySnapshotV1
+from orion.schemas.causal_geometry import (
+    CAUSAL_GEOMETRY_SNAPSHOT_KIND_V2,
+    CausalGeometrySnapshotV1,
+    CausalGeometrySnapshotV2,
+)
 
 logger = logging.getLogger(__name__)
 
 CAUSAL_GEOMETRY_SNAPSHOT_CHANNEL = "orion:causal_geometry:snapshot"
-CAUSAL_GEOMETRY_SNAPSHOT_KIND = "causal.geometry.snapshot.v1"
+CAUSAL_GEOMETRY_SNAPSHOT_KIND = CAUSAL_GEOMETRY_SNAPSHOT_KIND_V2
+CAUSAL_GEOMETRY_SNAPSHOT_KIND_V1 = "causal.geometry.snapshot.v1"
 
 
 async def _publish_async(
     *,
     bus_url: str,
-    snapshot: CausalGeometrySnapshotV1,
+    snapshot: CausalGeometrySnapshotV1 | CausalGeometrySnapshotV2,
     service_name: str,
     service_version: str,
     node_name: str,
@@ -44,7 +50,7 @@ async def _publish_async(
     await bus.connect()
     try:
         envelope = BaseEnvelope(
-            kind=CAUSAL_GEOMETRY_SNAPSHOT_KIND,
+            kind=getattr(snapshot, "schema_version", CAUSAL_GEOMETRY_SNAPSHOT_KIND),
             source=ServiceRef(name=service_name, version=service_version, node=node_name),
             payload=snapshot.model_dump(mode="json"),
         )
@@ -57,12 +63,12 @@ def publish_snapshot(
     *,
     bus_url: str,
     bus_enabled: bool,
-    snapshot: CausalGeometrySnapshotV1,
+    snapshot: CausalGeometrySnapshotV1 | CausalGeometrySnapshotV2,
     service_name: str = "orion-field-digester",
     service_version: str = "0.1.0",
     node_name: str = "athena",
 ) -> dict[str, object]:
-    """Publish one `CausalGeometrySnapshotV1` to the bus.
+    """Publish one snapshot (V2 live, V1 still accepted for rollback) to the bus.
 
     Never raises -- mirrors the "every new adapter degrades gracefully, never
     raises" pattern used throughout this feature. Returns `{"ok": True,

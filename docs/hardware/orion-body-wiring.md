@@ -129,9 +129,10 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 2. Fit or formally waive physical E_STOP latch + clear procedure (issue #4449).
 3. Juniper battery-telemetry allowance **or** fit sense hardware (issue #4448). Without a meter, sensing hardware or an explicit allowance is required before battery-gated autonomy claims.
 4. Confirm shield silk (TB6612 vs DRV8835; gyro present/absent) with a photo; firmware assumes TB6612.
-5. Flash/test `firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino` (serial command path + RC priority + watchdog) when ready — **not flashed yet** as of this doc.
-6. Apply ModemManager ignore udev rule on Hermes (repo copy under `docs/hardware/udev/`; needs `sudo` on the Pi).
+5. ~~Flash v1 Pi-command firmware~~ — **done** on Hermes (`boot orion-body-uno v1.1`; Pi nudge `mode=pi` observed).
+6. ~~ModemManager CH340 ignore udev~~ — **installed** on Hermes; keep rule file in sync if tightened.
 7. Mic/speaker inventory if voice-on-body is in scope for early phases.
+8. Grow `services/orion-body-runtime` beyond serial protocol (bus state, outbox, Hub) — Phase 2 remainder.
 
 ## 9. Session evidence log (2026-12-05)
 
@@ -140,3 +141,7 @@ gst-launch-1.0 -e v4l2src device=/dev/video0 num-buffers=1 ! jpegenc ! filesink 
 - Stick motion produced non-zero frames (Hermes capture).
 - Operator confirmed RC still drove after Hermes unplug; serial returned after replug.
 - Firmware source located on Carbon X1: `Arduino/sketch_may27a/sketch_may27a.ino`.
+- Flashed `orion_body_uno_rc_pi_v1` via `arduino-cli` on Hermes; boot `orion-body-uno v1.1`.
+- Pi nudge confirmed: `ok m` then `mode=pi left=… right=…` (operator heard motor noise).
+- ModemManager ignore udev rule installed at `/etc/udev/rules.d/99-orion-body-ch340.rules` (re-apply after rule tighten if needed).
+- Started in-repo `services/orion-body-runtime` serial-protocol slice + CI workflow.

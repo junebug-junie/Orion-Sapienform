@@ -1,0 +1,2 @@
+# stdlib-only for the serial protocol slice; pytest for CI.
+pytest==8.3.4

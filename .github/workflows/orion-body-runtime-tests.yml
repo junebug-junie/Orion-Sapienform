@@ -1,0 +1,34 @@
+name: orion-body-runtime-tests
+
+on:
+  pull_request:
+    paths:
+      - "services/orion-body-runtime/**"
+      - "firmware/orion-body-uno/**"
+      - "docs/hardware/**"
+      - ".github/workflows/orion-body-runtime-tests.yml"
+  push:
+    branches: [main]
+    paths:
+      - "services/orion-body-runtime/**"
+      - "firmware/orion-body-uno/**"
+      - "docs/hardware/**"
+      - ".github/workflows/orion-body-runtime-tests.yml"
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install pytest
+        run: pip install -r services/orion-body-runtime/requirements.txt
+      - name: Protocol unit tests
+        working-directory: services/orion-body-runtime
+        run: pytest tests -q
+      - name: Firmware tree present
+        run: |
+          test -f firmware/orion-body-uno/orion_body_uno_rc_pi_v1.ino
+          test -f docs/hardware/orion-body-wiring.md

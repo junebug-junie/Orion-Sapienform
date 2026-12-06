@@ -43,7 +43,16 @@ class CausalGeometryEdgeV2(BaseModel):
     window_start: datetime
     window_end: datetime
     claim_kind: Literal["observed_lead", "experimental_effect"] = CAUSAL_GEOMETRY_CLAIM_OBSERVED_LEAD
-    bh_q: float | None = Field(default=None, ge=0.0, le=1.0)  # matrix-wide BH q; None if unscored
+    bh_q: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description=(
+            "Benjamini-Hochberg q over pairs actually scored this run. Partial when the "
+            "deadline truncated the matrix (snapshot notes then include bh_q_partial=true). "
+            "None if this pair was never scored."
+        ),
+    )
 
 
 class CausalGeometryDivergenceEntryV1(BaseModel):

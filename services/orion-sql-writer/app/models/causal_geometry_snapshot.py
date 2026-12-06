@@ -62,3 +62,31 @@ class CausalGeometrySnapshotSQL(Base):
     edges = Column(_JSONSafeList, nullable=False)
     divergence = Column(_JSONSafeList, nullable=False)
     notes = Column(_JSONB, nullable=False)
+
+
+# Daily V2 producer plus leftover V1 rows. Keep the last N by generated_at.
+# Home is sql-writer (it owns inserts). 60 ≈ two months of daily snapshots.
+SNAPSHOT_RETENTION_KEEP = 60
+
+
+def prune_old_snapshots(session, *, keep: int = SNAPSHOT_RETENTION_KEEP) -> int:
+    """Delete snapshots older than the newest `keep` rows. Returns deleted count."""
+    if keep < 1:
+        return 0
+    keepers = (
+        session.query(CausalGeometrySnapshotSQL.snapshot_id)
+        .order_by(
+            CausalGeometrySnapshotSQL.generated_at.desc(),
+            CausalGeometrySnapshotSQL.snapshot_id.desc(),
+        )
+        .limit(keep)
+        .all()
+    )
+    keep_ids = {row[0] for row in keepers}
+    if not keep_ids:
+        return 0
+    return (
+        session.query(CausalGeometrySnapshotSQL)
+        .filter(~CausalGeometrySnapshotSQL.snapshot_id.in_(keep_ids))
+        .delete(synchronize_session=False)
+    )

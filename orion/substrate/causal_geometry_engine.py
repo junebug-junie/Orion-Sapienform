@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import time
 import uuid
 from datetime import datetime, timezone
@@ -66,6 +67,9 @@ FORECAST_MISS_UNVERIFIED_NOTE = (
     "UNVERIFIED forecast-miss path: Layer 1 uses 14-day time-of-day surprise residuals "
     "only; scored prediction_forecast misses are not wired (no thin series_id hook)."
 )
+# Copy-merge names a survivor `name(+N copies)` (whole_body_structure.merge_named_copies).
+COPY_MERGE_SUFFIX_RE = re.compile(r"\(\+\d+ copies\)\s*$")
+MAX_UNTESTED_CHANNELS_NAMED = 24
 
 DEFAULT_POSTGRES_URI = "postgresql://postgres:postgres@127.0.0.1:55432/conjourney"
 
@@ -779,6 +783,75 @@ def build_capability_channel_index(topology: Dict[str, Any]) -> Dict[str, List[D
     return index
 
 
+def observed_channel_join_key(channel_id: str) -> str:
+    """Suffix after the first ':' used to join an observed channel to a lattice capability.
+
+    Strips copy-merge decoration (`name(+N copies)`) first. Live Layer 1 names are
+    `body:cpu`, `bus:orion:...`, `mind:turns`, `world:...` — none of those suffixes
+    equal a capability name in `config/field/orion_field_topology.v1.yaml`
+    (`pressure`, `reliability_pressure`, ...). There is no alias map in this repo,
+    so a live V2 snapshot is expected to produce `plasticity_join_matches=0`.
+    """
+    stripped = COPY_MERGE_SUFFIX_RE.sub("", channel_id).rstrip()
+    return stripped.split(":", 1)[1] if ":" in stripped else stripped
+
+
+def untested_channels_for_truncated_matrix(
+    channel_ids: Sequence[str],
+    pair_results: Sequence["PairResult"],
+) -> List[str]:
+    """Channels that still have at least one pair the deadline never reached."""
+    ids = list(channel_ids)
+    planned = len(ids) * (len(ids) - 1) // 2
+    if planned <= len(pair_results):
+        return []
+    seen = {
+        (min(result.channel_a, result.channel_b), max(result.channel_a, result.channel_b))
+        for result in pair_results
+    }
+    leftover: set[str] = set()
+    for i, a in enumerate(ids):
+        for b in ids[i + 1 :]:
+            if (a, b) not in seen:
+                leftover.add(a)
+                leftover.add(b)
+    return sorted(leftover)
+
+
+def plasticity_join_note(divergence: Sequence[CausalGeometryDivergenceEntryV1]) -> str:
+    n_both = sum(1 for entry in divergence if entry.status == "both")
+    n_designed = sum(1 for entry in divergence if entry.status == "designed_only")
+    return (
+        f"plasticity_join_matches={n_both} (status=both). designed_only={n_designed}. "
+        "Layer 1 live names are body:/bus:/mind:/world: (copy-merge may add `(+N copies)`); "
+        "lattice capability names are pressure, reliability_pressure, execution_pressure, "
+        "reasoning_pressure, catalog_drift_pressure. No body/attention→capability alias map "
+        "exists, so a live V2 snapshot is expected to stay at plasticity_join_matches=0 and "
+        "the weight-patch queue stays empty until that map is designed."
+    )
+
+
+def drop_notes_from_counts(table_row_counts: Dict[str, int]) -> List[str]:
+    missing_parts: List[str] = []
+    constant_parts: List[str] = []
+    for key, val in sorted(table_row_counts.items()):
+        if key.startswith("meta:dropped_missing:"):
+            missing_parts.append(f"{key.rsplit(':', 1)[-1]}={val}")
+        elif key.startswith("meta:dropped_constant:"):
+            constant_parts.append(f"{key.rsplit(':', 1)[-1]}={val}")
+    notes: List[str] = []
+    if missing_parts:
+        notes.append(
+            "channels dropped for missingness/presence (<90% finite buckets): "
+            + ", ".join(missing_parts)
+        )
+    if constant_parts:
+        notes.append(
+            "channels dropped as constant after residualizing: " + ", ".join(constant_parts)
+        )
+    return notes
+
+
 def _best_strength_for_channel(
     channel_id: str, edges: Sequence[Union[CausalGeometryEdgeV1, CausalGeometryEdgeV2]]
 ) -> Optional[float]:
@@ -801,14 +874,21 @@ def build_divergence(
 
     See `scripts/causal_geometry_report.py`'s module docstring's "Designed-vs-
     observed divergence" section for the full matching rule. Summary: an
-    observed channel's suffix (after the first ':') is checked against every
-    capability channel name used in the YAML's edge channel_maps; an exact
-    string match is treated as a plausible alias. Divergence entries for YAML
-    edges get `#<capability_channel>` appended to target_id to disambiguate the
-    case where two different capability channels point at the same
-    (source_id, target_id) YAML edge -- callers matching against the physical
-    lattice edge (e.g. `orion/substrate/field_topology_plasticity.py`) must
-    strip that suffix before joining.
+    observed channel's join key (`observed_channel_join_key`: suffix after the
+    first ':', with `(+N copies)` stripped) is checked against every capability
+    channel name used in the YAML's edge channel_maps; an exact string match is
+    treated as a plausible alias.
+
+    Live Layer 1 V2 names (`body:cpu`, `bus:orion:...`, `mind:turns`, ...) do
+    not equal those capability names, and this repo has no alias map, so a live
+    snapshot lands every designed edge as `designed_only` and
+    `plasticity_join_matches=0`. Fixture topologies that name observed channels
+    after capability channels still join. Divergence entries for YAML edges get
+    `#<capability_channel>` appended to target_id to disambiguate the case where
+    two different capability channels point at the same (source_id, target_id)
+    YAML edge -- callers matching against the physical lattice edge (e.g.
+    `orion/substrate/field_topology_plasticity.py`) must strip that suffix
+    before joining.
     """
     cap_index = build_capability_channel_index(topology)
     entries: List[CausalGeometryDivergenceEntryV1] = []
@@ -816,7 +896,7 @@ def build_divergence(
 
     observed_channel_ids = {edge.source_id for edge in edges} | {edge.target_id for edge in edges}
     for channel_id in sorted(observed_channel_ids):
-        suffix = channel_id.split(":", 1)[1] if ":" in channel_id else channel_id
+        suffix = observed_channel_join_key(channel_id)
         if suffix not in cap_index:
             continue
         observed_strength = _best_strength_for_channel(channel_id, edges)
@@ -858,9 +938,7 @@ def build_divergence(
     # Significant observed edges whose endpoints don't alias to any capability
     # channel at all.
     aliased_channel_ids = {
-        cid
-        for cid in observed_channel_ids
-        if (cid.split(":", 1)[1] if ":" in cid else cid) in cap_index
+        cid for cid in observed_channel_ids if observed_channel_join_key(cid) in cap_index
     }
     for edge in edges:
         if edge.source_id in aliased_channel_ids or edge.target_id in aliased_channel_ids:
@@ -1022,6 +1100,7 @@ def build_snapshot_v2(
                 f"copy-merge (|r|>=0.95): {before} channels -> {after} after merging "
                 f"{copy_groups if copy_groups is not None else 0} near-exact copy groups."
             )
+        notes.extend(drop_notes_from_counts(table_row_counts))
         for table_name, row_count in table_row_counts.items():
             if table_name.startswith("meta:"):
                 continue
@@ -1041,6 +1120,7 @@ def build_snapshot_v2(
         f"{n_insufficient} below --min-samples={min_samples}, "
         f"{n_scored} scored, {len(edges)} published (top {top_n} by P(real); no BH alpha gate)."
     )
+    notes.append(plasticity_join_note(divergence))
     expected_false = n_scored * alpha
     published_bh_pass = sum(1 for edge in edges if edge.bh_q is not None and edge.bh_q <= alpha)
     published_q = [edge.bh_q for edge in edges if edge.bh_q is not None]
@@ -1054,8 +1134,18 @@ def build_snapshot_v2(
         f"strongest published BH q={strongest_txt}, weakest published BH q={weakest_txt}."
     )
     if planned_pairs > n_pairs_tested:
+        untested = untested_channels_for_truncated_matrix(list(channels.keys()), pair_results)
+        named = untested[:MAX_UNTESTED_CHANNELS_NAMED]
+        extra = len(untested) - len(named)
+        extra_txt = f" (+{extra} more)" if extra else ""
+        named_txt = ", ".join(named) if named else "(none)"
         notes.append(
-            f"pairwise scoring stopped at deadline after {n_pairs_tested}/{planned_pairs} pairs."
+            f"pairwise scoring stopped at deadline after {n_pairs_tested}/{planned_pairs} pairs; "
+            f"untested_channels={len(untested)}{extra_txt}: {named_txt}"
+        )
+        notes.append(
+            "bh_q_partial=true (Benjamini-Hochberg q uses the truncated scored family, "
+            "not the full planned matrix). Treat published bh_q as partial."
         )
     insufficient_data = n_scored == 0
     if insufficient_data:

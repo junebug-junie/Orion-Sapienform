@@ -73,20 +73,23 @@ Live producer still published `CausalGeometrySnapshotV1`: 19 body+attention chan
   tests/test_causal_geometry_report.py
 # 51 passed (pre-review)
 # After Orion review round 1: 71 passed (substrate/schema/grant + whole-body + producer notes)
+# After Orion review round 2: 67 passed on the schema/substrate/report/grant set above
+# (whole-body not re-run; merge/join tests added under channels + v2_publish)
 
 # from services/orion-sql-writer
 pytest -q tests/test_causal_geometry_snapshot_sql_shape.py tests/test_route_map_completeness.py
-# 15 passed
+# 16 passed (was 15; prune keep-last-N)
 
 # from services/orion-hub
 pytest -q tests/test_causal_geometry_page.py tests/test_causal_geometry_api.py
 # 35 passed
 
-# from services/orion-field-digester
-pytest -q tests/test_worker_causal_geometry_producer.py
-# 4 passed (was 3)
+# from services/orion-field-digester (repo root)
+pytest -q services/orion-field-digester/tests/test_worker_causal_geometry_producer.py \
+  services/orion-field-digester/tests/test_heartbeat_chassis.py
+# 8 passed (was 4 worker-only)
 
-# tests/test_orion_readonly_causal_geometry_grant_sql.py included in the 71 above
+# tests/test_orion_readonly_causal_geometry_grant_sql.py included in the 67 above
 
 python3 scripts/sync_local_env_from_example.py --check
 # exit 0
@@ -140,6 +143,30 @@ Not run. Contract + unit tests only. Deploy is from primary main after merge.
   - Fix: `MAX_PROPOSALS_PER_CYCLE = 5`, largest |delta| kept; pending-duplicate skip unchanged. HITL still required: `field_topology_weight_patch.auto_promote_default=False`; producer never imports `mutation_apply` and never calls `store.adopt()`. Expected live proposals-per-cycle is 0 or 1 (the designed lattice has one `capability_capability` edge).
   - Evidence: `test_per_cycle_cap_keeps_largest_deltas`, `test_field_topology_weight_patch_contract_registered`, `test_module_never_imports_patch_applier`
 
+- Finding (Orion round 2 Q1): weight-patch join is dead on live names. `build_divergence` matches observed suffix against lattice capability names (`pressure`, `reliability_pressure`, …). V1/V2 publish `body:cpu`, `bus:orion:…`, `mind:turns` — never those names — so every designed edge is `designed_only` and proposals stay 0. The mapping exists only in test fixtures. No body/attention→capability alias map lives in the repo.
+  - Fix: snapshot notes now carry `plasticity_join_matches=N` and say the live queue stays empty until an alias map is designed. Join key still exact-match (no invented alias). PR-report risk that claimed more `both` divergence is corrected below.
+  - Evidence: `test_live_layer1_names_do_not_match_lattice_capability_channels`
+
+- Finding (Orion round 2 Q2): copy-merge names survivors `name(+N copies)`, which would break the same join the moment it started working.
+  - Fix: `observed_channel_join_key` strips `(+N copies)` before matching. Test merges then builds divergence.
+  - Evidence: `test_copy_merge_name_still_joins_capability_channel`, `test_fetch_merge_then_divergence_joins_stripped_copy_suffix`
+
+- Finding (Orion round 2 Q3): deadline is alphabetical; BH q on a truncated matrix uses the scored family as `m`.
+  - Fix: notes list/count untested channels when the deadline stops early, and add `bh_q_partial=true`. `CausalGeometryEdgeV2.bh_q` field description says the q is partial on a truncated run.
+  - Evidence: `test_truncated_matrix_notes_name_untested_channels_and_mark_bh_q_partial`
+
+- Finding (Orion round 2 Q4): timeout only in the pairwise loop; loader has no statement_timeout; `wait_for` abandons the thread; notes only flagged zero-row sources.
+  - Fix: loader sets `statement_timeout = 120000` ms per query. `asyncio.to_thread` still cannot cancel; timeout now calls `invalidate_in_flight_measurement()` so a late cycle skips publish, and the log line says the orphan cannot be cancelled. Notes report channels dropped for missingness/constancy per source prefix.
+  - Evidence: `test_loader_sets_statement_timeout`, `test_invalidated_generation_skips_publish`, `test_drop_notes_from_counts_names_sources`, `test_fetch_surprise_channels_uses_tod_and_drops_constant`
+
+- Finding (Orion round 2 Q5): no prune; ~320 rows stacking.
+  - Fix: sql-writer keeps the last 60 snapshots (`SNAPSHOT_RETENTION_KEEP`) after each insert. Home is sql-writer because it owns the table.
+  - Evidence: `test_prune_old_snapshots_keeps_newest_n`. Live prune is UNVERIFIED until sql-writer is redeployed.
+
+- Finding (Orion round 2 Q6): grant SQL not applied; alarm is log+Hub banner; no post-deploy fetch census.
+  - Fix: grant still needs Juniper to apply (cannot claim done). Heartbeat `details.causal_geometry` now carries last-cycle ok/stage/error; status stays `ok` so this is inspectable, not a Juniper page. Post-deploy: `make causal-geometry-channel-census`.
+  - Evidence: grant file + `test_orion_readonly_causal_geometry_grant_sql.py`; `test_heartbeat_details_report_last_cycle`; `scripts/causal_geometry_channel_census.py`
+
 ## Restart required
 
 After merge and deploy from primary `main`:
@@ -150,7 +177,16 @@ After merge and deploy from primary `main`:
 # (print-only here; do not sudo from a worktree)
 ```
 
-sql-writer must pick up the V2 route. field-digester must pick up the V2 producer. Hub is static JS.
+sql-writer must pick up the V2 route and the 60-row prune. field-digester must pick up the V2 producer, statement_timeout, and heartbeat details. Hub is static JS.
+
+Grant SQL is still operator-only. Juniper has to apply it; this PR cannot claim that step done:
+
+```bash
+docker exec -i orion-athena-sql-db psql -U postgres -d conjourney -v ON_ERROR_STOP=1 \
+  < scripts/sql/2026-12-06_grant_orion_readonly_causal_geometry.sql
+```
+
+Expect four `t`s from the verify SELECT in that file. Post-deploy census (live Postgres): `make causal-geometry-channel-census`.
 
 ## Risks / concerns
 
@@ -163,12 +199,12 @@ sql-writer must pick up the V2 route. field-digester must pick up the V2 produce
 - Mitigation: snapshot notes state TOD-only; Patch 4+ can add the hook if a series_id map appears.
 
 - Severity: low
-- Concern: without BH, the proposer may see more `both` divergence on published leads, including weak ones in a small channel set.
-- Mitigation: `MIN_MEANINGFUL_DELTA` still applies; issue #3291 already has a 30-day proposer revisit.
+- Concern: Patch 3 does not create more `both` divergence. Live Layer 1 names never alias lattice capability channels, so `plasticity_join_matches=0` and the weight-patch queue stays empty until an alias map is designed. Without BH the published lead list is larger; that list does not join to the lattice.
+- Mitigation: snapshot notes carry `plasticity_join_matches`; HITL still required if a map is added later.
 
 - Severity: low
 - Concern: leftover V1 rows store a p-value in the same `significance` field V2 uses for P(real).
-- Mitigation: Hub now labels those rows `legacy p-value` and sorts them by p ascending. There is no prune for `causal_geometry_snapshots`.
+- Mitigation: Hub now labels those rows `legacy p-value` and sorts them by p ascending. sql-writer now keeps the last 60 snapshots; live prune is UNVERIFIED until deploy.
 
 - Severity: low
 - Concern: `orion_readonly` still cannot SELECT the V2 artifact until the new grant SQL is applied by hand.

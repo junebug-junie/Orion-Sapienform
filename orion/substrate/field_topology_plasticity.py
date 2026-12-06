@@ -38,9 +38,11 @@ CAP_CAP_EDGE_TYPE = "capability_capability"
 # deltas nobody should act on. Named constant per CLAUDE.md's "no magic numbers" rule.
 MIN_MEANINGFUL_DELTA = 0.02
 
-# V2 publishes a full top-50, so more `both` divergence rows can appear than under
-# BH. Cap HITL enqueue per cycle (pending-duplicate skip still applies). The live
-# lattice has one capability_capability edge, so expected live count is 0 or 1.
+# Cap HITL enqueue per cycle (pending-duplicate skip still applies). Live Layer 1
+# names do not alias lattice capability channels (see
+# `causal_geometry_engine.observed_channel_join_key`), so expected live count is 0
+# until an alias map exists — not "0 or 1". The designed lattice has one
+# capability_capability edge; this cap is only a queue bound.
 MAX_PROPOSALS_PER_CYCLE = 5
 
 

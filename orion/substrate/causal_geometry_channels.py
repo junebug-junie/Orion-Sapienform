@@ -22,11 +22,17 @@ from orion.substrate.causal_geometry_engine import (
     DEFAULT_BIOMETRICS_NODE,
 )
 from orion.substrate.whole_body_structure import (
+    MIN_PRESENCE,
     PROFILE_DAYS,
     merge_named_copies,
     select_channels,
     tod_residuals,
 )
+
+# Per-query cap on the wide loader. Ten queries over ~21 days; pairwise scoring
+# has its own 30-minute deadline. This does not cancel an abandoned
+# `asyncio.to_thread` worker — it only stops a single stuck SQL statement.
+LOADER_STATEMENT_TIMEOUT_MS = 120_000
 
 # Loader SQL the live path actually runs. Tests pin these strings so a column
 # rename cannot silently degrade to `causal_geometry_production_cycle_measurement_failed`.
@@ -103,6 +109,7 @@ def load(
     bus_ok: set[int] = set()
     try:
         cur = conn.cursor()
+        cur.execute(f"SET statement_timeout = {int(LOADER_STATEMENT_TIMEOUT_MS)}")
 
         cur.execute(SQL_BIOMETRICS, (biometrics_node, since))
         rows = cur.fetchall()
@@ -230,6 +237,17 @@ def fetch_surprise_channels(
     window_idx = idx[mask]
     if window_x.size == 0:
         return {}, counts
+    present = np.isfinite(window_x).mean(axis=0) >= MIN_PRESENCE
+    with np.errstate(invalid="ignore"):
+        sd = np.nanstd(window_x, axis=0)
+    for j, name in enumerate(names):
+        src = name.split(":", 1)[0] if ":" in name else "other"
+        if not bool(present[j]):
+            key = f"meta:dropped_missing:{src}"
+            counts[key] = counts.get(key, 0) + 1
+        elif not (float(sd[j]) > 0):
+            key = f"meta:dropped_constant:{src}"
+            counts[key] = counts.get(key, 0) + 1
     keep = select_channels(window_x)
     if keep.size == 0:
         return {}, counts

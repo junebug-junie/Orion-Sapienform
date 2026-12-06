@@ -230,3 +230,29 @@ def test_insert_only_redelivery_keeps_one_row_and_first_write_wins() -> None:
         assert rows[0].insufficient_data is False
     finally:
         sess.close()
+
+
+def test_prune_old_snapshots_keeps_newest_n() -> None:
+    from datetime import timedelta
+
+    from app.models.causal_geometry_snapshot import prune_old_snapshots
+
+    engine = create_engine("sqlite://")
+    CausalGeometrySnapshotSQL.__table__.create(bind=engine)
+    Session = sessionmaker(bind=engine)
+    sess = Session()
+    try:
+        for i in range(5):
+            snap = _snapshot(
+                snapshot_id=f"snap-{i}",
+                generated_at=BASE_TS + timedelta(days=i),
+            )
+            sess.add(CausalGeometrySnapshotSQL(**_row_dict(snap)))
+        sess.commit()
+        deleted = prune_old_snapshots(sess, keep=2)
+        sess.commit()
+        assert deleted == 3
+        remaining = {row.snapshot_id for row in sess.query(CausalGeometrySnapshotSQL).all()}
+        assert remaining == {"snap-3", "snap-4"}
+    finally:
+        sess.close()

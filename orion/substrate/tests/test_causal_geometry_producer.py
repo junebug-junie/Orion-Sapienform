@@ -218,6 +218,30 @@ def test_published_snapshot_notes_carry_false_lead_count(monkeypatch) -> None:
     assert any("BH q" in note for note in notes)
 
 
+def test_invalidated_generation_skips_publish(monkeypatch) -> None:
+    mock_publish = MagicMock(return_value={"ok": True, "error": None})
+
+    def _fetch(*args, **kwargs):
+        producer_module.invalidate_in_flight_measurement()
+        return _divergent_channels(), {}
+
+    monkeypatch.setattr(producer_module, "fetch_surprise_channels", _fetch)
+    monkeypatch.setattr(producer_module, "load_field_topology", lambda *a, **k: _fixture_topology())
+    monkeypatch.setattr(producer_module, "publish_snapshot", mock_publish)
+    result = producer_module.run_causal_geometry_production_cycle(
+        postgres_uri="postgresql://unused/unused",
+        topology_path="/unused/path.yaml",
+        field_edges=_field_edges(),
+        store=FieldTopologyLearnedWeightsStore(),
+        bus_url="redis://unused/0",
+        now=BASE_TS + timedelta(seconds=250 * BUCKET_SECONDS),
+    )
+    assert result["ok"] is False
+    assert result["stage"] == "timeout_abandoned"
+    assert result["snapshot_published"] is False
+    mock_publish.assert_not_called()
+
+
 def test_successful_cycle_publishes_the_built_snapshot(monkeypatch) -> None:
     mock_publish = MagicMock(return_value={"ok": True, "error": None})
     result, _store, mock_publish = _run(monkeypatch, publish_snapshot_mock=mock_publish)

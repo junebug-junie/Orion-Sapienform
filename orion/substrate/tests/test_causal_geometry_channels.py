@@ -46,8 +46,15 @@ def test_fetch_surprise_channels_uses_tod_and_drops_constant(monkeypatch) -> Non
     assert "body:const" not in channels
     assert "body:cpu" in channels
     assert "mind:turns" in channels
+    assert counts.get("meta:dropped_constant:body") == 1
     # Lookback is 14 days before the window, matching PROFILE_DAYS.
     assert PROFILE_DAYS == 14
+
+
+def test_loader_sets_statement_timeout() -> None:
+    source = Path(cgch.__file__).read_text(encoding="utf-8")
+    assert "SET statement_timeout" in source
+    assert cgch.LOADER_STATEMENT_TIMEOUT_MS == 120_000
 
 
 def test_loader_sql_pins_the_queries_that_run_live() -> None:
@@ -98,3 +105,58 @@ def test_fetch_surprise_channels_merges_near_exact_copies(monkeypatch) -> None:
     assert "bus:reply" not in channels
     assert any("copies" in name for name in channels)
     assert "mind:turns" in channels
+
+
+def test_fetch_merge_then_divergence_joins_stripped_copy_suffix(monkeypatch) -> None:
+    from orion.schemas.causal_geometry import CausalGeometryEdgeV2
+    from orion.substrate.causal_geometry_engine import build_divergence
+
+    day = BUCKETS_PER_DAY
+    n = 20 * day
+    idx = np.arange(1_700_000 * day, 1_700_000 * day + n)
+    rng = np.random.default_rng(2)
+    surprise = rng.normal(size=n)
+    names = ["body:pressure", "body:pressure_dup", "mind:turns"]
+    x = np.column_stack(
+        [
+            surprise,
+            surprise + 1e-4 * rng.normal(size=n),
+            rng.normal(size=n),
+        ]
+    )
+    groups = {name: ("body" if name.startswith("body:") else "mind") for name in names}
+
+    def fake_load(uri, since, **kwargs):
+        return x, names, groups, idx, {"orion_biometrics_summary": n}
+
+    monkeypatch.setattr(cgch, "load", fake_load)
+    window_end = datetime.fromtimestamp(int(idx[-1] + 1) * 300, tz=timezone.utc)
+    window_start = window_end - timedelta(days=7)
+    channels, counts = cgch.fetch_surprise_channels("postgresql://unused", window_start, window_end)
+    assert counts["meta:copy_groups_merged"] >= 1
+    merged_name = next(name for name in channels if "copies" in name)
+    assert merged_name.startswith("body:pressure")
+    edge = CausalGeometryEdgeV2(
+        source_id=merged_name,
+        target_id="mind:turns",
+        lag_sec=0,
+        strength=0.5,
+        significance=0.9,
+        n_samples=80,
+        window_start=window_start,
+        window_end=window_end,
+    )
+    topology = {
+        "edges": [
+            {
+                "source_id": "capability:transport",
+                "target_id": "capability:orchestration",
+                "weight": 0.2,
+                "channel_map": {"cpu_pressure": "pressure"},
+            }
+        ]
+    }
+    divergence = build_divergence([edge], [], topology)
+    both = [entry for entry in divergence if entry.status == "both"]
+    assert len(both) == 1
+    assert both[0].target_id.endswith("#pressure")

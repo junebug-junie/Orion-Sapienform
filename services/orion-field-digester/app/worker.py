@@ -29,6 +29,7 @@ from app.tensor.reconcile import reconcile_field_state_with_lattice
 from app.tensor.update_rules import run_digestion_tick
 from orion.substrate.causal_geometry_producer import (
     MEASUREMENT_TIMEOUT_SECONDS,
+    invalidate_in_flight_measurement,
     run_causal_geometry_production_cycle,
 )
 
@@ -64,6 +65,7 @@ class FieldDigesterWorker:
         self._lattice = load_lattice(Path(self._settings.lattice_path))
         self._health_monitor = HealthMonitor(self._store, self._settings)
         self._stop = asyncio.Event()
+        self._causal_geometry_last_cycle: dict[str, Any] | None = None
 
     async def start(self) -> None:
         asyncio.create_task(self._poll_loop(), name="field-digester-poll")
@@ -72,6 +74,25 @@ class FieldDigesterWorker:
         asyncio.create_task(
             self._causal_geometry_producer_loop(), name="field-digester-causal-geometry-producer"
         )
+
+    def causal_geometry_heartbeat_details(self) -> dict[str, Any]:
+        """Fold last producer cycle into SystemHealthV1.details. Does not change status.
+
+        A failed cycle still leaves the heartbeat `ok` (digestion ticks continue).
+        Juniper is not paged from this key unless a consumer of details is added.
+        """
+        last = getattr(self, "_causal_geometry_last_cycle", None)
+        if not last:
+            return {"causal_geometry": {"last_cycle": None}}
+        return {
+            "causal_geometry": {
+                "ok": bool(last.get("ok")),
+                "stage": last.get("stage"),
+                "error": last.get("error"),
+                "elapsed_seconds": last.get("elapsed_seconds"),
+                "snapshot_published": last.get("snapshot_published"),
+            }
+        }
 
     async def stop(self) -> None:
         self._stop.set()
@@ -141,6 +162,7 @@ class FieldDigesterWorker:
             node_name=self._settings.node_name,
             window_hours=self._settings.field_plasticity_producer_window_hours,
         )
+        self._causal_geometry_last_cycle = result
         if result["ok"]:
             logger.info(
                 "causal_geometry_production_cycle_completed snapshot_id=%s "
@@ -170,9 +192,22 @@ class FieldDigesterWorker:
                     timeout=float(MEASUREMENT_TIMEOUT_SECONDS) + 60.0,
                 )
             except asyncio.TimeoutError:
+                timeout_sec = float(MEASUREMENT_TIMEOUT_SECONDS) + 60.0
+                invalidate_in_flight_measurement()
+                self._causal_geometry_last_cycle = {
+                    "ok": False,
+                    "stage": "timeout",
+                    "error": (
+                        f"wait_for exceeded {timeout_sec}s; orphan to_thread may still "
+                        "hold connections (asyncio.to_thread cannot cancel)"
+                    ),
+                    "snapshot_published": False,
+                    "elapsed_seconds": timeout_sec,
+                }
                 logger.warning(
-                    "causal_geometry_production_cycle_timeout timeout_sec=%s",
-                    float(MEASUREMENT_TIMEOUT_SECONDS) + 60.0,
+                    "causal_geometry_production_cycle_timeout timeout_sec=%s "
+                    "orphan_thread_cannot_be_cancelled=true",
+                    timeout_sec,
                 )
             except Exception:
                 logger.exception("field_digester_causal_geometry_producer_tick_failed")

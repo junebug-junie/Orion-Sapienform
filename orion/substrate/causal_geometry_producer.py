@@ -68,8 +68,22 @@ DEDUP_SCAN_LIMIT = 1000
 
 # Wall-clock cap for one measurement pass. The digester interval is 24h, so a
 # multi-minute N^2 surrogate sweep is fine; a hang is not. Inner pairwise loop
-# checks this deadline; the worker also wait_for's the thread slightly above it.
+# checks this deadline; loader queries set statement_timeout; the worker also
+# wait_for's the thread slightly above it. `asyncio.to_thread` cannot cancel the
+# orphan — `invalidate_in_flight_measurement()` makes a late cycle skip publish.
 MEASUREMENT_TIMEOUT_SECONDS = 30 * 60
+
+_MEASUREMENT_GENERATION = 0
+
+
+def invalidate_in_flight_measurement() -> None:
+    """Bump the generation so an abandoned to_thread cycle skips publish."""
+    global _MEASUREMENT_GENERATION
+    _MEASUREMENT_GENERATION += 1
+
+
+def current_measurement_generation() -> int:
+    return _MEASUREMENT_GENERATION
 
 
 def run_causal_geometry_production_cycle(
@@ -112,6 +126,7 @@ def run_causal_geometry_production_cycle(
     window_start = moment - timedelta(hours=window_hours)
     started = time.monotonic()
     deadline = started + float(MEASUREMENT_TIMEOUT_SECONDS)
+    generation = current_measurement_generation()
 
     try:
         channels, table_row_counts = fetch_surprise_channels(
@@ -138,6 +153,24 @@ def run_causal_geometry_production_cycle(
             "error": str(exc),
             "snapshot_id": None,
             "insufficient_data": None,
+            "candidates_found": 0,
+            "proposals_created": 0,
+            "proposals_skipped_pending_duplicate": 0,
+            "snapshot_published": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+        }
+
+    if generation != current_measurement_generation():
+        logger.warning(
+            "causal_geometry_production_cycle_abandoned_after_timeout snapshot_id=%s",
+            snapshot.snapshot_id,
+        )
+        return {
+            "ok": False,
+            "stage": "timeout_abandoned",
+            "error": "measurement generation invalidated; orphan to_thread skipped publish",
+            "snapshot_id": snapshot.snapshot_id,
+            "insufficient_data": snapshot.insufficient_data,
             "candidates_found": 0,
             "proposals_created": 0,
             "proposals_skipped_pending_duplicate": 0,

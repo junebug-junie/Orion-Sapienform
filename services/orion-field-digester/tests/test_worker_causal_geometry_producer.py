@@ -94,5 +94,24 @@ def test_producer_loop_has_timeout_guard() -> None:
     source = Path(worker_module.__file__).read_text(encoding="utf-8")
     assert "MEASUREMENT_TIMEOUT_SECONDS" in source
     assert "causal_geometry_production_cycle_timeout" in source
+    assert "invalidate_in_flight_measurement" in source
+    assert "orphan_thread_cannot_be_cancelled" in source
     assert MEASUREMENT_TIMEOUT_SECONDS == 30 * 60
     assert worker_module.MEASUREMENT_TIMEOUT_SECONDS == MEASUREMENT_TIMEOUT_SECONDS
+
+
+def test_heartbeat_details_report_last_cycle(monkeypatch) -> None:
+    worker = _make_worker(monkeypatch, producer_enabled="true")
+    assert worker.causal_geometry_heartbeat_details() == {
+        "causal_geometry": {"last_cycle": None}
+    }
+    worker._causal_geometry_last_cycle = {
+        "ok": False,
+        "stage": "timeout",
+        "error": "wait_for exceeded",
+        "snapshot_published": False,
+        "elapsed_seconds": 1860,
+    }
+    details = worker.causal_geometry_heartbeat_details()
+    assert details["causal_geometry"]["ok"] is False
+    assert details["causal_geometry"]["stage"] == "timeout"

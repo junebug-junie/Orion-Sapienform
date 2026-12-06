@@ -27,7 +27,7 @@ from datetime import datetime
 from typing import Literal, Optional
 from uuid import NAMESPACE_URL, uuid5
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_serializer
 
 INTENTION_CARRY_WORKFLOW = "intention.carry"
 # The want family (config/physiology/families.yaml, tier 1) and act-ledger actor of the run's own act.
@@ -47,9 +47,9 @@ INTENTION_DELIVER_PATH = "/api/intention/deliver"
 INTENTION_TURN_TIMEOUT_SEC = 3600.0
 CONCERN_ID_PATTERN = r"^[0-9a-f]{16}$"
 
-# One value per adapter. ``letter_thread`` is declared now so the second adapter is one file plus one map entry
-# (acceptance check S-1.9), with no schema change.
-IntentionSource = Literal["turn_promise", "letter_thread"]
+# One value per adapter. ``letter_thread`` is declared so the letter adapter is one file plus one map entry
+# (acceptance check S-1.9). ``project_step`` is the Swing B project-folder carry (slice 2).
+IntentionSource = Literal["turn_promise", "letter_thread", "project_step"]
 IntentionRoute = Literal["chat_thread", "next_letter", "notes_only"]
 
 
@@ -83,6 +83,9 @@ class IntentionSourceV1(_Model):
     # When Orion made the promise (turn_promise: the harness_turn_trace row's created_at). The carry run's want
     # opens here: its body-economy rank is the promise's age (#3640). None: the run's own request time.
     promised_at: Optional[AwareDatetime] = None
+    # Project folder for a ``project_step`` carry. None for every other source. The governor accepts only a
+    # path under ``/mnt/orion-fcc/projects/`` (``orion.dig.project.assert_workdir_under_root``).
+    workdir: Optional[str] = Field(default=None, max_length=500)
 
 
 class IntentionOrderV1(_Model):
@@ -138,6 +141,18 @@ class IntentionCarryBriefV1(_Model):
     # additive on an extra=forbid model -- deploy orion-durable-runs before orion-hub (an older durable-runs answers
     # 422, which Hub reports as ``unavailable`` and Prime re-sends).
     promised_at: Optional[AwareDatetime] = None
+    # IntentionSourceV1.workdir. Omitted from every dump when unset, so a turn_promise / letter_thread order
+    # stays byte-compatible with an older orion-durable-runs (extra=forbid would 422 on a null key). A set
+    # path is additive: deploy orion-durable-runs before orion-hub sends one. The governor must be deployed
+    # before Hub copies it onto HarnessRunRequestV1.workspace (an older governor ignores that key).
+    workdir: Optional[str] = Field(default=None, max_length=500)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_workdir(self, handler):
+        data = handler(self)
+        if isinstance(data, dict) and data.get("workdir") is None:
+            data.pop("workdir", None)
+        return data
 
 
 class IntentionDeliverV1(_Model):

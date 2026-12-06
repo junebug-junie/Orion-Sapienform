@@ -47,7 +47,7 @@ from orion.schemas.intention import IntentionRoute, IntentionSource
 # prefix of a concern's event_ref -> its adapter. One line per source.
 ADAPTERS: dict[str, ModuleType] = {
     turn_promise.PREFIX: turn_promise,
-    project_step.PREFIX: project_step,  # Swing B stub; adapt refuses until step turns land
+    project_step.PREFIX: project_step,  # Swing B slice 2: notes_only step in the project folder
 }
 
 INTENTIONS_KEY = "orion:prime:intentions"

@@ -35,7 +35,7 @@ This replaces the dead concept pile: thousands of stored concept ids that never 
 - Store: `self_concept_history` with `concept_id` prefix `page:`. **50** rows across the four ids.
 - Writer: nightly `core_page_fold` in `services/orion-durable-runs/app/core_page_fold.py`, shared fold/check/guard in `orion/memory/pages/`.
 - Guard tables live: `memory_page_fold_attempt`, `memory_page_fold_tick`, `memory_page_fold_guard`, `memory_page_veto`, `memory_page_review`. Active vetoes: **0**. Reviews: **0**.
-- Chat path: grounding capsule loads core pages into RELATIONSHIP / WHO YOU ARE (verified this turn: juniper / origin / lately versions in prompt). Curiosity, Prime, and dream surfaces still **UNVERIFIED** for page hydration.
+- Chat path: grounding capsule loads core pages into RELATIONSHIP / WHO YOU ARE (verified this turn: juniper / origin / lately versions in prompt). Curiosity, Prime, and dream surfaces still **UNVERIFIED** for page hydration. Owner before birth apply: the Patch 2.0 implementer verifies or writes the UNVERIFIED list into the 2.0 PR report (acceptance check 11); Juniper is the reviewer of that call.
 
 ### What Phase 2 needs and does not have
 
@@ -173,7 +173,7 @@ Decisions for Juniper (plain English, one recommendation each):
 ### APIs / commands
 
 - `python -P -m orion.dig page <slug>` — print one page. **Reads archived pages too.** On a successful open of an archived page, set `memory_page_status` back to `active` and stamp `restored_at`. Always insert `memory_page_read` with `source_kind='dig.page'`.
-- `python -P -m orion.dig pages` — one-line **title index** of **active** pages (core + concept); archived hidden unless `--include-archived`. Optionally log `dig.pages` (does **not** count for survival).
+- `python -P -m orion.dig pages` — one-line **title index** of **active** pages (core + concept); archived hidden unless `--include-archived`. Logs **one** `memory_page_read` row per invocation with `source_kind='dig.pages'` and `concept_id` null (list action, not a per-page open). Does **not** count for survival. Per-page opens stay `dig.page` only.
 - **Prompt title index (parent spec):** Patch **2.0** also ships the one-line title index into the chat prompt path so Orion does not have to invent `dig pages` to learn a page exists. Archive (2.2) must not ship before this visibility path.
 - Birth dry-run / apply: selection function inside `core_page_fold` (issue #3689), env `MEMORY_PAGE_BIRTH_APPLY` default **false** until the first dry-run report is reviewed (same spirit as `MEMORY_SUPERSEDE_APPLY`; do not turn apply on without Juniper). Do **not** flip `MEMORY_SUPERSEDE_APPLY` in this work; that waits on issue #4147 / Juniper (issue #4151 related).
 - Archive cron: deterministic SQL/Python daily pass; no LLM; no GPU lease. Survival window starts at **30 days** as a provisional constant; re-measure from actual `dig.page` open rates after ≥2 weeks of ledger data and adjust in a follow-up — do not pretend 30 was chosen from open-rate evidence we do not have yet.
@@ -258,7 +258,7 @@ Live (after apply is on, ids/counts only in public notes):
 8. Curiosity Concepts with ≥2 links rises from the prior baseline once reuse is fixed (parent check 7; re-measure on `orion_worldview`, live count today **119** Concepts).
 9. `dig know` hits (`concept_id IS NOT NULL`) and `dig page` each show nonzero lookup counts; miss rows stay visible but do not count as hits; any source at zero hits after a fair trial goes on the retirement list.
 10. Wiki-link birth (optional channel): after fold emits links, ≥1 missing slug with ≥3 distinct source pages births a page — or the channel stays off with a written reason if links remain zero.
-11. Mesh hydration: chat prompt path verified for core pages; curiosity / Prime / dream either verified or listed UNVERIFIED with an owner before birth apply turns on.
+11. Mesh hydration: chat prompt path verified for core pages; curiosity / Prime / dream either verified or listed UNVERIFIED in the Patch 2.0 PR report (implementer owns the check; Juniper reviews) before birth apply turns on.
 
 ## Recommended next patch
 
@@ -301,6 +301,12 @@ orion_worldview Concept nodes: 119
 fold_tick 14d (decision): folded 11, llm_failed 6, rejected 4, attempts_spent 4
 active vetoes / reviews: 0 / 0
 ```
+
+## Orion review answers (PR #4538 round 2)
+
+1. Check 11 owner → Patch 2.0 implementer verifies or lists UNVERIFIED in the 2.0 PR report; Juniper reviews.
+2. Denylist editor → Juniper / coding session on her ask only; Orion session must not edit the birth gate.
+3. `dig pages` → one `memory_page_read` row per invocation (`concept_id` null); not one row per listed page.
 
 ## Orion review answers (PR #4538 round 1)
 

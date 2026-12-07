@@ -98,7 +98,12 @@ class EvalTransportAbort(RuntimeError):
 # Lived block reaches motor prompts only after PR #4138 (2026-12-02T19:34:31Z).
 LIVED_BLOCK_SINCE_DEFAULT = "2026-12-02T19:34:31+00:00"
 PREFLIGHT_RETRIES = 4
-PREFLIGHT_BACKOFF_SEC = (5.0, 15.0, 45.0, 90.0)
+# Keep total sleep under hold_lease_ttl_sec (90s): heartbeat dies if the event loop
+# is blocked, and even with await sleep the grant expires without a beat (Orion PR #4525 R2 Q1).
+PREFLIGHT_BACKOFF_SEC = (5.0, 10.0, 15.0, 20.0)
+PREFLIGHT_MAX_BACKOFF_TOTAL_SEC = 50.0
+ARM_RETRIES = 3
+ARM_BACKOFF_SEC = (5.0, 10.0, 15.0)
 
 
 def strip_old_lived_lines(prompt: str) -> tuple[str, int]:
@@ -573,25 +578,26 @@ async def _preflight_chat_quick(bus: Any, prepared: Sequence[dict[str, Any]], *,
     return {"ok": True, "arms": results, "gate": "each_arm_kind_ok", "transport": "chat_quick"}
 
 
-def _preflight_motor(lane: Any, prepared: Sequence[dict[str, Any]], *, timeout_sec: float,
-                     max_tokens: int) -> dict[str, Any]:
+async def _preflight_motor(lane: Any, prepared: Sequence[dict[str, Any]], *, timeout_sec: float,
+                           max_tokens: int) -> dict[str, Any]:
     """One leased-chat probe per arm class; each must return kind=ok.
 
-    Retries retriable pool 503 / pool_unreach with backoff (operator_chat waits behind
-    chat; a single flap must not refuse the run — Orion PR #4525 round 1, Q2).
+    Retries retriable pool 503 / pool_unreach with backoff. Runs off the caller's event
+    loop (``asyncio.to_thread`` + ``await asyncio.sleep``) so the lease heartbeat task
+    keeps beating (Orion PR #4525 round 2, Q1). Backoff is capped under hold TTL.
     """
-    import time
-
     from orion.evals.leased_llm import LaneRecalled
 
     results: dict[str, Any] = {}
     for name, prompt in _preflight_probe_arms(prepared):
         out: ReplyOutcome | None = None
         attempts = 0
+        slept = 0.0
         while True:
             attempts += 1
             try:
-                out = send_motor_completion(
+                out = await asyncio.to_thread(
+                    send_motor_completion,
                     lane, prompt, PREFLIGHT_USER, timeout_sec=timeout_sec, max_tokens=max_tokens,
                 )
             except LaneRecalled as exc:
@@ -599,13 +605,19 @@ def _preflight_motor(lane: Any, prepared: Sequence[dict[str, Any]], *, timeout_s
             if out.kind == "ok" or not _retriable_pool_error(out) or attempts > PREFLIGHT_RETRIES:
                 break
             wait = PREFLIGHT_BACKOFF_SEC[min(attempts - 1, len(PREFLIGHT_BACKOFF_SEC) - 1)]
+            if slept + wait > PREFLIGHT_MAX_BACKOFF_TOTAL_SEC:
+                print(f"[lived-replay] preflight arm={name} stop_retry slept={slept:.0f}s "
+                      f"(cap={PREFLIGHT_MAX_BACKOFF_TOTAL_SEC}s) detail={out.detail}",
+                      file=sys.stderr, flush=True)
+                break
             print(f"[lived-replay] preflight arm={name} retry={attempts} wait_sec={wait} "
                   f"detail={out.detail}", file=sys.stderr, flush=True)
-            time.sleep(wait)
+            await asyncio.sleep(wait)
+            slept += wait
         assert out is not None
         results[name] = {
             "kind": out.kind, "reply_chars": len(out.text), "detail": out.detail,
-            "attempts": attempts, "finish_reason": out.finish_reason,
+            "attempts": attempts, "finish_reason": out.finish_reason, "backoff_slept_sec": slept,
         }
         print(f"[lived-replay] preflight arm={name} kind={out.kind} chars={len(out.text)} "
               f"attempts={attempts} detail={out.detail or '-'}", file=sys.stderr, flush=True)
@@ -618,6 +630,7 @@ def _preflight_motor(lane: Any, prepared: Sequence[dict[str, Any]], *, timeout_s
         "ok": True, "arms": results, "gate": "each_arm_kind_ok", "transport": "motor",
         "lane": getattr(lane, "summary", lambda: {})(),
         "retries": PREFLIGHT_RETRIES,
+        "backoff_cap_sec": PREFLIGHT_MAX_BACKOFF_TOTAL_SEC,
     }
 
 
@@ -669,7 +682,11 @@ async def generate(args) -> dict[str, Any]:
     empty = 0
     reply_errors = 0
     send_errors = 0
-    counters = {"embed_failed": 0, "replies_truncated": 0, "echo_hits_c": 0, "echo_n_c": 0}
+    counters: dict[str, int] = {
+        "embed_failed": 0, "replies_truncated": 0,
+        "echo_hits_c": 0, "echo_n_c": 0, "echo_hits_d": 0, "echo_n_d": 0,
+        "use_diffs_dropped_trunc": 0, "force_diffs_dropped_trunc": 0,
+    }
     empty_streak = 0
     error_streak = 0
     aborted_reason: str | None = None
@@ -696,19 +713,32 @@ async def generate(args) -> dict[str, Any]:
     async def _one_arm_motor(lane: Any, name: str, prompt: str, message: str, seed: int | None,
                              corr: str) -> ReplyOutcome:
         from orion.evals.leased_llm import LaneRecalled
-        _ = (name, corr)
-        try:
-            return await asyncio.to_thread(
-                send_motor_completion, lane, prompt, message,
-                timeout_sec=args.timeout_sec, max_tokens=max_tokens, seed=seed,
-            )
-        except LaneRecalled as exc:
-            raise EvalTransportAbort(f"recalled mid-run: {exc}") from exc
+        _ = corr
+        attempts = 0
+        out: ReplyOutcome | None = None
+        while True:
+            attempts += 1
+            try:
+                out = await asyncio.to_thread(
+                    send_motor_completion, lane, prompt, message,
+                    timeout_sec=args.timeout_sec, max_tokens=max_tokens, seed=seed,
+                )
+            except LaneRecalled as exc:
+                raise EvalTransportAbort(f"recalled mid-run: {exc}") from exc
+            if out.kind == "ok" or not _retriable_pool_error(out) or attempts > ARM_RETRIES:
+                break
+            wait = ARM_BACKOFF_SEC[min(attempts - 1, len(ARM_BACKOFF_SEC) - 1)]
+            print(f"[lived-replay] arm={name} retry={attempts} wait_sec={wait} "
+                  f"detail={out.detail}", file=sys.stderr, flush=True)
+            await asyncio.sleep(wait)
+        assert out is not None
+        return out
 
     async def _run_loop(send_one) -> None:
         nonlocal sent, empty, reply_errors, send_errors, empty_streak, error_streak, aborted_reason
         for ti, turn in enumerate(data["prepared"], start=1):
             replies: dict[str, str] = {}
+            finish_by_arm: dict[str, str] = {}
             # Seed both no-block draws when isolating seed drift (Orion PR #4525 Q5).
             # Whether the chat worker honors seed is UNVERIFIED live.
             arm_plan = [("A_none", turn["arms"]["A_none"], 1),
@@ -746,9 +776,11 @@ async def generate(args) -> dict[str, Any]:
                     error_streak = 0
                 sent += 1
                 replies[name] = outcome.text
+                finish_by_arm[name] = outcome.finish_reason or ""
                 reply_lens[name].append(len(outcome.text))
                 if outcome.finish_reason in ("length", "max_tokens"):
                     counters["replies_truncated"] += 1
+                    counters[f"trunc_{name}"] = counters.get(f"trunc_{name}", 0) + 1
                 print(
                     f"[lived-replay] arm={name} kind={outcome.kind} reply_chars={len(outcome.text)} "
                     f"sent={sent} finish={outcome.finish_reason or '-'} detail={outcome.detail or '-'}",
@@ -778,12 +810,19 @@ async def generate(args) -> dict[str, Any]:
                           file=sys.stderr, flush=True)
                     return None
 
+            def _truncated(*arms: str) -> bool:
+                return any(finish_by_arm.get(a) in ("length", "max_tokens") for a in arms)
+
             if turn["picked"] and turn.get("full_text"):
                 full_text = turn["full_text"] or ""
                 if replies.get("C_gists_full"):
                     counters["echo_n_c"] += 1
                     if echo_span_hit(replies["C_gists_full"], full_text):
                         counters["echo_hits_c"] += 1
+                if replies.get("D_force_fact"):
+                    counters["echo_n_d"] += 1
+                    if echo_span_hit(replies["D_force_fact"], full_text):
+                        counters["echo_hits_d"] += 1
                 va = await _vec(replies.get("A_none", ""))
                 vc = await _vec(replies.get("C_gists_full", ""))
                 vd = await _vec(replies.get("D_force_fact", ""))
@@ -791,14 +830,19 @@ async def generate(args) -> dict[str, Any]:
                 if va is not None and vf is not None:
                     sim_a = centered_similarity(va, vf, mean)
                     use_sim_a.append(sim_a)
-                    if vc is not None:
+                    # Drop length-truncated pairs from use/force diffs (Orion PR #4525 R2 Q7).
+                    if vc is not None and not _truncated("A_none", "C_gists_full"):
                         sim_c = centered_similarity(vc, vf, mean)
                         use_sim_c.append(sim_c)
                         use_diffs.append(sim_c - sim_a)
-                    if vd is not None:
+                    elif vc is not None:
+                        counters["use_diffs_dropped_trunc"] += 1
+                    if vd is not None and not _truncated("A_none", "D_force_fact"):
                         sim_d = centered_similarity(vd, vf, mean)
                         use_sim_d.append(sim_d)
                         force_diffs.append(sim_d - sim_a)
+                    elif vd is not None:
+                        counters["force_diffs_dropped_trunc"] += 1
             if out_dir:
                 (out_dir / "progress.jsonl").open("a").write(json.dumps({
                     "correlation_id": turn["correlation_id"],
@@ -832,15 +876,25 @@ async def generate(args) -> dict[str, Any]:
                 ) as lane:
                     lane_summary = lane.summary()
                     print(f"[lived-replay] leased lane={lane_summary}", file=sys.stderr, flush=True)
-                    if not getattr(args, "skip_preflight", False):
-                        preflight = _preflight_motor(
-                            lane, data["prepared"], timeout_sec=args.timeout_sec, max_tokens=max_tokens,
-                        )
+                    try:
+                        if not getattr(args, "skip_preflight", False):
+                            preflight = await _preflight_motor(
+                                lane, data["prepared"],
+                                timeout_sec=args.timeout_sec, max_tokens=max_tokens,
+                            )
 
-                    async def _send(name, prompt, message, seed, corr):
-                        return await _one_arm_motor(lane, name, prompt, message, seed, corr)
+                        async def _send(name, prompt, message, seed, corr):
+                            return await _one_arm_motor(lane, name, prompt, message, seed, corr)
 
-                    await _run_loop(_send)
+                        await _run_loop(_send)
+                    except EvalTransportAbort:
+                        # Close the hold (cancel → released). Default upstream_error becomes
+                        # release_failed → retry_wait and can sit ahead of the next attempt
+                        # (Orion PR #4525 round 2, Q2).
+                        if getattr(lane, "lease", None) is not None and lane.lease.release_outcome is None:
+                            lane.lease.release_outcome = "cancelled"
+                            lane.lease.release_detail = "eval_transport_abort"
+                        raise
             except LaneUnavailable as exc:
                 aborted_reason = f"lane_unavailable: {exc}"
                 print(f"[lived-replay] ABORT {aborted_reason}", file=sys.stderr, flush=True)
@@ -873,13 +927,13 @@ async def generate(args) -> dict[str, Any]:
         force_status = "inconclusive_guardrail_conflict"
         force_pass: bool | None = None
     else:
-        # Positive-only control: no wrong-fact arm yet (Orion PR #4525 Q6).
+        # Positive-only control is not a decision gate (Orion PR #4525 R2 Q8).
         force_status = "scored_positive_only_no_wrong_fact_control"
-        force_pass = bool(
-            force_med is not None and force_med > 0 and force_p is not None and force_p < 0.05
-        )
+        force_pass = None
     echo_n = counters["echo_n_c"]
     echo_hits = counters["echo_hits_c"]
+    echo_n_d = counters["echo_n_d"]
+    echo_hits_d = counters["echo_hits_d"]
     measured = (
         aborted_reason is None
         and empty == 0
@@ -928,9 +982,25 @@ async def generate(args) -> dict[str, Any]:
         "send_errors": send_errors,
         "embed_failed": embed_failed,
         "replies_truncated": counters["replies_truncated"],
+        "replies_truncated_per_arm": {
+            k[len("trunc_"):]: v for k, v in counters.items() if k.startswith("trunc_")
+        },
+        "use_diffs_dropped_trunc": counters["use_diffs_dropped_trunc"],
+        "force_diffs_dropped_trunc": counters["force_diffs_dropped_trunc"],
         "echo_span_hit_rate_arm_c": (round(echo_hits / echo_n, 4) if echo_n else None),
         "echo_span_hits_arm_c": echo_hits,
         "echo_span_n_arm_c": echo_n,
+        "echo_span_hit_rate_arm_d": (round(echo_hits_d / echo_n_d, 4) if echo_n_d else None),
+        "echo_span_hits_arm_d": echo_hits_d,
+        "echo_span_n_arm_d": echo_n_d,
+        "max_tokens_note": (
+            f"eval sets max_tokens={DEFAULT_MOTOR_MAX_TOKENS}; Strata chat-defaults.json "
+            "has no max_tokens (sampling only). Live Hub ceiling UNVERIFIED."
+        ),
+        "model_attribution_note": (
+            "sighting_model/profile on motor_boot are null live; use llm_call_usage "
+            "(route/model/served_by/holder/correlation_id) for per-call attribution"
+        ),
         "seed_policy": "A/B/C/D seed=1; A2 seed=2; worker honor UNVERIFIED",
         "sampling_policy": "omit temperature/top_*; chat worker Strata defaults apply",
         "reply_verb": ("leased_chat" if transport == "motor" else REPLY_VERB),

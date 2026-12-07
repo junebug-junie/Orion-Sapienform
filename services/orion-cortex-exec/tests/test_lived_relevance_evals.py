@@ -147,6 +147,8 @@ def test_classify_chat_completion_and_motor_send_uses_system_user() -> None:
 
 def test_preflight_retries_pool_unreach_then_ok() -> None:
     """A single 503 pool_unreach must not refuse the run (Orion PR #4525 Q2)."""
+    import asyncio
+
     calls = {"n": 0}
 
     class _Lane:
@@ -168,14 +170,92 @@ def test_preflight_retries_pool_unreach_then_ok() -> None:
     }]
     # Shrink backoff for the unit test.
     old = replay.PREFLIGHT_BACKOFF_SEC
+    old_cap = replay.PREFLIGHT_MAX_BACKOFF_TOTAL_SEC
     replay.PREFLIGHT_BACKOFF_SEC = (0.0, 0.0, 0.0, 0.0)
+    replay.PREFLIGHT_MAX_BACKOFF_TOTAL_SEC = 999.0
     try:
-        out = replay._preflight_motor(_Lane(), prepared, timeout_sec=1.0, max_tokens=16)
+        out = asyncio.run(replay._preflight_motor(_Lane(), prepared, timeout_sec=1.0, max_tokens=16))
     finally:
         replay.PREFLIGHT_BACKOFF_SEC = old
+        replay.PREFLIGHT_MAX_BACKOFF_TOTAL_SEC = old_cap
     assert out["ok"] is True
     assert out["arms"]["A_none"]["attempts"] == 3
     assert calls["n"] >= 3
+
+
+def test_preflight_motor_awaits_sleep_not_blocking() -> None:
+    """Preflight must be awaitable so the lease heartbeat keeps the event loop (R2 Q1)."""
+    import asyncio
+    import inspect
+
+    assert inspect.iscoroutinefunction(replay._preflight_motor)
+
+    calls = {"n": 0}
+
+    class _Lane:
+        def chat(self, body, timeout_sec=0):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                from orion.evals.leased_llm import LaneCallError
+                raise LaneCallError("http 503 pool_unreach", 503, None)
+            return {"choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}]}
+
+        def summary(self):
+            return {"lane": "chat"}
+
+    prepared = [{"picked": True, "arms": {
+        "A_none": "A", "B_gists": "B", "C_gists_full": "C",
+    }}]
+    old = replay.PREFLIGHT_BACKOFF_SEC
+    replay.PREFLIGHT_BACKOFF_SEC = (0.01, 0.01, 0.01, 0.01)
+    try:
+        out = asyncio.run(replay._preflight_motor(_Lane(), prepared, timeout_sec=1.0, max_tokens=8))
+    finally:
+        replay.PREFLIGHT_BACKOFF_SEC = old
+    assert out["ok"] is True
+    assert out["arms"]["A_none"]["attempts"] == 2
+
+
+def test_one_arm_motor_retries_mid_run_503() -> None:
+    """Mid-run pool_unreach must retry, not permanently NOT_MEASURED (R2 Q4).
+
+    Mirrors generate()'s ``_one_arm_motor`` retry loop (nested inside generate, so
+    recreated here against the same helpers).
+    """
+    import asyncio
+
+    calls = {"n": 0}
+
+    class _Lane:
+        def chat(self, body, timeout_sec=0):
+            calls["n"] += 1
+            if calls["n"] < 2:
+                from orion.evals.leased_llm import LaneCallError
+                raise LaneCallError("http 503 pool_unreach", 503, None)
+            return {"choices": [{"message": {"content": "ok-mid"}, "finish_reason": "stop"}]}
+
+    async def _one_arm_motor(lane, prompt, message):
+        from orion.evals.leased_llm import LaneRecalled
+        attempts = 0
+        out = None
+        while True:
+            attempts += 1
+            try:
+                out = await asyncio.to_thread(
+                    replay.send_motor_completion, lane, prompt, message,
+                    timeout_sec=1.0, max_tokens=8,
+                )
+            except LaneRecalled as exc:
+                raise replay.EvalTransportAbort(str(exc)) from exc
+            if out.kind == "ok" or not replay._retriable_pool_error(out) or attempts > replay.ARM_RETRIES:
+                break
+            await asyncio.sleep(0)
+        return out, attempts
+
+    outcome, attempts = asyncio.run(_one_arm_motor(_Lane(), "sys", "user"))
+    assert outcome.kind == "ok" and outcome.text == "ok-mid"
+    assert attempts == 2
+    assert calls["n"] == 2
 
 
 def test_echo_span_hit_detects_verbatim_leading_answer() -> None:

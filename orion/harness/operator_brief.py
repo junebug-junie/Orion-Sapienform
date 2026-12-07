@@ -113,9 +113,12 @@ HARNESS_SELF_REPORT_TOOL_DISCIPLINE = """\
 Relational turn about your own capabilities, continuity, behavior, or self-record.
 Before you answer that claim, check self_concept_history and self_sense_eval_log
 via psql and $ORION_CURIOSITY_PG_DSN, or an allowlisted introspect tool.
-The command is: psql "$ORION_CURIOSITY_PG_DSN" -At -c 'SELECT ...'
-That variable is the orion_readonly role and can only SELECT. If Postgres denies
-a table, say the role cannot read it. Do not invent another reason.
+The command is: psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c 'SELECT ...'
+Use -c or --command for the SQL (same thing). Keep the query small; the 5s
+timeout is on the argv. That variable is the orion_readonly role and can only
+SELECT. If Postgres denies a table, say the role cannot read it. Do not invent
+another reason. Do not call record_correction or queue_curiosity_focus on this
+turn — those writes are closed here.
 Dig and episode_memory are not on this door. If the allowed tables do not cover
 the claim, say that this turn's door does not open that record. Do not dress a
 closed dig as "I have no record".

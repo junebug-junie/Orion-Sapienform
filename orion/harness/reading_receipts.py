@@ -54,7 +54,7 @@ _SELF_MODEL_INTROSPECT_TOOLS = frozenset({
     CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
     RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS,
 })
-# Public name for the Epic 1 allowlist. Same set; do not copy it.
+# Epic 0b receipt census (includes write tools). Do not shrink this for Epic 1.
 SELF_MODEL_INTROSPECT_TOOLS = _SELF_MODEL_INTROSPECT_TOOLS
 
 
@@ -152,6 +152,8 @@ _ALLOWED_PSQL_FLAGS = frozenset({
     "-A", "--no-align",
     "-q", "--quiet",
     "--csv",
+    # Stall bound on a live chat turn (Orion PR #4533 r3). Exact token only.
+    "--set=statement_timeout=5s",
 })
 _QUERY_FLAGS = frozenset({"-c", "--command"})
 _CONN_LONG = frozenset({"--host", "--port", "--dbname", "--username"})
@@ -159,9 +161,21 @@ _CONN_SHORT = frozenset({"-h", "-H", "-p", "-d", "-U"})
 # Short flags that may be bundled: -At, -XAtq. -c may sit at the end (-Atc).
 _ALLOWED_SHORT_LETTERS = frozenset("XtAq")
 _SQL_LEAD = re.compile(r"(?is)\A(?:select|with)\b")
+# Keyword gate, not a full SQL parser. orion_readonly still enforces real
+# writes. These refuse the forms Orion showed still ALLOWing on r3.
 _SQL_BLOCKED = re.compile(
-    r"(?i)\b(?:pg_sleep|pg_cancel_backend|pg_terminate_backend|set_config)\b"
+    r"(?i)\b(?:"
+    r"pg_sleep|pg_cancel_backend|pg_terminate_backend|set_config|"
+    r"pg_read_file|pg_read_binary_file|pg_ls_dir|lo_import|lo_export|"
+    r"delete|insert|update|truncate|into"
+    r")\b"
 )
+# Epic 0b receipt set (includes write tools). Self-report spawn uses the
+# read-only subset below so a scoped turn cannot mint a correction or focus.
+_SELF_REPORT_INTROSPECT_TOOLS = frozenset({
+    CURIOSITY, DREAMS, ORION_DAY, NODE_HISTORY, POWER_ATTRIBUTION,
+})
+SELF_REPORT_INTROSPECT_TOOLS = _SELF_REPORT_INTROSPECT_TOOLS
 
 
 def _clip_query(raw: str) -> str:
@@ -393,6 +407,17 @@ def _psql_argv_ok(argv: list[str]) -> bool:
             if saw_dsn:
                 return False
             saw_dsn = True
+            i += 1
+            continue
+        # ``--command=SELECT 1`` is the same contract as ``-c`` / ``--command``
+        # plus the next argv (Orion PR #4533 r3).
+        if tok.startswith("--command="):
+            query = tok.split("=", 1)[1]
+            if not query.strip() or not _sql_is_readonly(query):
+                return False
+            if "`" in query or "$(" in query or "${" in query:
+                return False
+            saw_query = True
             i += 1
             continue
         kind = _psql_flag_kind(tok)

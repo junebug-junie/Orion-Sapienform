@@ -27,7 +27,7 @@ if str(_REPO) not in sys.path:
     sys.path.insert(0, str(_REPO))
 
 from orion.harness.reading_receipts import (  # noqa: E402
-    SELF_MODEL_INTROSPECT_TOOLS,
+    SELF_REPORT_INTROSPECT_TOOLS,
     self_model_bash_only,
 )
 
@@ -44,9 +44,11 @@ def self_report_allowed_tools() -> List[str]:
     """``--allowedTools`` for a self-report turn, in a stable order.
 
     Bash is hook-narrowed. ToolSearch is how Claude Code loads a deferred
-    introspect tool. The introspect names are Epic 0b's set, not a copy.
+    introspect tool. Introspect names are the read-only subset — not
+    ``record_correction`` / ``queue_curiosity_focus`` (Orion PR #4533 r3).
+    Epic 0b receipts still classify those write tools on non-scoped turns.
     """
-    return [*_SELF_REPORT_BARE_TOOLS, *sorted(SELF_MODEL_INTROSPECT_TOOLS)]
+    return [*_SELF_REPORT_BARE_TOOLS, *sorted(SELF_REPORT_INTROSPECT_TOOLS)]
 
 
 def apply_self_report_tool_scope(argv: List[str], mcp_config_path: Path) -> None:

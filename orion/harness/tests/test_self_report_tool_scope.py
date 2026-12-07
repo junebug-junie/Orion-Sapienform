@@ -33,7 +33,11 @@ from orion.harness.operator_brief import (
     harness_motor_instruction,
     is_self_report_stance,
 )
-from orion.harness.reading_receipts import SELF_MODEL_INTROSPECT_TOOLS, self_model_bash_only
+from orion.harness.reading_receipts import (
+    SELF_REPORT_INTROSPECT_TOOLS,
+    self_model_bash_only,
+)
+from orion.introspect.brief import QUEUE_CURIOSITY_FOCUS, RECORD_CORRECTION
 from orion.harness.runner import (
     HarnessRunner,
     is_gh_read_only_request,
@@ -109,9 +113,11 @@ def test_relational_self_report_uses_the_third_discipline() -> None:
     assert "do NOT use GitHub" not in instruction
     assert "self_concept_history" in instruction
     assert "self_sense_eval_log" in instruction
-    assert 'psql "$ORION_CURIOSITY_PG_DSN" -At -c \'SELECT ...\'' in instruction
+    assert "--set=statement_timeout=5s" in instruction
+    assert 'psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c \'SELECT ...\'' in instruction
     assert "$ORION_CURIOSITY_PG_DSN" in instruction
     assert "orion_readonly" in instruction
+    assert "record_correction" in instruction
     assert "episode_memory" in instruction
     assert "does not open that record" in instruction
     assert "I have no record" in instruction
@@ -148,9 +154,12 @@ def test_self_report_argv_allowlist_omits_firecrawl(tmp_path: Path) -> None:
     assert allowed == self_report_allowed_tools()
     assert "Bash" in allowed
     assert "ToolSearch" in allowed
-    for name in SELF_MODEL_INTROSPECT_TOOLS:
+    for name in SELF_REPORT_INTROSPECT_TOOLS:
         assert name in allowed
-    for denied in ("firecrawl", "gitnexus", "github", "WebFetch", "Edit", "Write", "Agent"):
+    for denied in (
+        "firecrawl", "gitnexus", "github", "WebFetch", "Edit", "Write", "Agent",
+        RECORD_CORRECTION, QUEUE_CURIOSITY_FOCUS,
+    ):
         assert all(denied not in token for token in allowed)
     hooks = _settings_hooks(scoped)
     assert any("self_report_tool_hook.py" in entry["hooks"][0]["command"] for entry in hooks)
@@ -224,7 +233,7 @@ def test_hook_main_fails_closed_on_unreadable_stdin(monkeypatch: pytest.MonkeyPa
 
 
 _CANON = (
-    'psql "$ORION_CURIOSITY_PG_DSN" -At -c '
+    'psql "$ORION_CURIOSITY_PG_DSN" -At --set=statement_timeout=5s -c '
     "'SELECT 1 FROM self_concept_history LIMIT 1'"
 )
 
@@ -240,6 +249,8 @@ _CANON = (
     'psql "$ORION_CURIOSITY_PG_DSN" -c "select 1 from self_concept_history limit 1"',
     'psql "$ORION_CURIOSITY_PG_DSN" -c "WITH s AS (SELECT 1) SELECT * FROM s"',
     'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT \';\' FROM self_concept_history LIMIT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" --command="SELECT 1 FROM self_concept_history LIMIT 1"',
+    'psql "$ORION_CURIOSITY_PG_DSN" --command "SELECT 1 FROM self_concept_history LIMIT 1"',
 ])
 def test_hook_allows_the_canonical_psql_and_readonly_sql(command: str) -> None:
     assert self_model_bash_only(command) is True
@@ -258,6 +269,11 @@ def test_hook_allows_the_canonical_psql_and_readonly_sql(command: str) -> None:
     'psql "$ORION_CURIOSITY_PG_DSN" -c "SELECT set_config(\'a\', \'b\', false)"',
     'psql "$ORION_CURIOSITY_PG_DSN" -c "UPDATE self_concept_history SET note = \'x\'"',
     'psql "$ORION_CURIOSITY_PG_DSN" \\y',
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c "WITH d AS (DELETE FROM self_concept_history RETURNING *) SELECT count(*) FROM d"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c "WITH d AS (INSERT INTO self_concept_history DEFAULT VALUES RETURNING *) SELECT 1 FROM d"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT 1 INTO tmp_x"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT pg_read_file(\'/etc/passwd\')"',
+    'psql "$ORION_CURIOSITY_PG_DSN" -At -c "SELECT lo_import(\'/etc/passwd\')"',
 ])
 def test_hook_refuses_writes_multi_statement_and_session_control(command: str) -> None:
     assert self_model_bash_only(command) is False

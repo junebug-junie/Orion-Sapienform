@@ -1010,3 +1010,86 @@ def test_shape_hold_never_reverts_an_applied_value_or_leaves_it_short() -> None:
     assert h('{"a":"A"}', '{"a":"A"}', '["a"]') == ('{"a":"A"}', [])
     assert h("a,b", "a,b", '["a","b"]') == ("a,b", [])
     assert h('{"a":"A"}', '["a"]', '["a","b"]') == ('["a","b"]', [sync_mod.SHAPE_HELD])
+
+
+# --- issue #3979: JSON route-map entry drift must be named, not silent -------------
+
+_ROUTE_KIND = "memory.field_goals.proposed.v1"
+_ROUTE_EXAMPLE = (
+    f'SQL_WRITER_ROUTE_MAP_JSON={{"{_ROUTE_KIND}":"FieldGoalEpisodeSQL","other.kind.v1":"OtherSQL"}}\n'
+)
+_ROUTE_STALE = (
+    f'SQL_WRITER_ROUTE_MAP_JSON='
+    f'{{"{_ROUTE_KIND}":"FieldGoalProvenanceLogSQL","other.kind.v1":"OtherSQL","host.only.v1":"HostSQL"}}\n'
+)
+
+
+def test_sql_writer_route_map_json_is_in_default_sync_contract() -> None:
+    """Default sync must compare the route map; otherwise a stale kind is invisible."""
+    assert should_sync_key("SQL_WRITER_ROUTE_MAP_JSON", all_keys=False) is True
+    assert "SQL_WRITER_ROUTE_MAP_JSON" in sync_mod.SYNC_EXACT
+
+
+def test_json_object_entry_diffs_names_mismatched_kinds() -> None:
+    diffs = sync_mod.json_object_entry_diffs(
+        '{"memory.field_goals.proposed.v1":"FieldGoalEpisodeSQL","other.kind.v1":"OtherSQL"}',
+        '{"memory.field_goals.proposed.v1":"FieldGoalProvenanceLogSQL","other.kind.v1":"OtherSQL","host.only.v1":"HostSQL"}',
+    )
+    assert diffs == [
+        ("memory.field_goals.proposed.v1", "FieldGoalEpisodeSQL", "FieldGoalProvenanceLogSQL")
+    ]
+    assert sync_mod.json_object_entry_diffs(
+        '{"a":"A"}', '{"a":"A","host":"H"}'
+    ) == []
+    assert sync_mod.json_object_entry_diffs('["a"]', '["a"]') is None
+
+
+def test_plan_file_reports_route_map_kind_drift_not_host_extras(tmp_path: Path) -> None:
+    svc = tmp_path / "orion-sql-writer"
+    svc.mkdir()
+    (svc / ".env_example").write_text(_ROUTE_EXAMPLE, encoding="utf-8")
+    (svc / ".env").write_text(_ROUTE_STALE, encoding="utf-8")
+    res = sync_mod.plan_file(svc / ".env", svc / ".env_example", all_keys=False)
+    assert any(_ROUTE_KIND in d for d in res.diverged)
+    assert any("FieldGoalProvenanceLogSQL" in d for d in res.diverged)
+    assert any("FieldGoalEpisodeSQL" in d for d in res.diverged)
+    assert res.entry_diverged == [f"orion-sql-writer: SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]"]
+    assert not any("host.only" in d for d in res.diverged)
+    assert not any("other.kind" in d for d in res.diverged)
+
+
+def test_check_fails_naming_stale_route_map_kind(tmp_path, monkeypatch, capsys):
+    """Acceptance for #3979: change one route in .env_example; --check names that kind."""
+    old = (
+        f'SQL_WRITER_ROUTE_MAP_JSON='
+        f'{{"{_ROUTE_KIND}":"FieldGoalProvenanceLogSQL","other.kind.v1":"OtherSQL"}}\n'
+    )
+    up, work = _repo(tmp_path, {"orion-sql-writer": old})
+    (work / "services" / "orion-sql-writer" / ".env_example").write_text(_ROUTE_EXAMPLE, encoding="utf-8")
+    _g(work, "commit", "-qam", "retarget field goal route")
+    live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 1, out
+    assert f"SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]" in out
+    assert "host.only" not in out
+
+
+def test_check_passes_when_only_host_extra_route_entries_differ(tmp_path, monkeypatch, capsys):
+    """Host-only live route entries must not fail --check when template kinds match."""
+    _, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE.replace(
+        "FieldGoalProvenanceLogSQL", "FieldGoalEpisodeSQL"
+    )})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 0, out
+    assert "FAIL JSON object entry" not in out
+
+
+def test_check_fails_untouched_in_scope_route_map_entry_drift(tmp_path, monkeypatch, capsys):
+    """After merge, default-scope --check must still fail a stale in-scope route kind."""
+    _, work = _repo(tmp_path, {"orion-sql-writer": _ROUTE_EXAMPLE})
+    live = _live(tmp_path, {"orion-sql-writer": _ROUTE_STALE})
+    code, out = _run(monkeypatch, capsys, work, live, tmp_path, "--check", "orion-sql-writer")
+    assert code == 1, out
+    assert "FAIL JSON object entry differs from .env_example:" in out
+    assert f"SQL_WRITER_ROUTE_MAP_JSON[{_ROUTE_KIND}]" in out

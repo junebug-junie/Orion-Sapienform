@@ -30,8 +30,14 @@ What a run does:
 - `--check` writes nothing and prints no values. It exits 1 when a key this
   branch added or changed in any .env_example (since the merge-base with
   origin/main) is missing from or differs in the live .env, or when an in-scope
-  key is missing. Other divergence is a count, not a failure. Exit 2 means the
-  check could not run fully.
+  key is missing, or when an in-scope JSON object entry (e.g. a route-map kind)
+  differs from the template (issue #3979). Whole-key divergence on keys this
+  branch did not touch is a count, not a failure. Exit 2 means the check could
+  not run fully.
+- For JSON object values (route maps and other `*_JSON` dicts), comparison is
+  per entry: a template kind that is missing from or differs in the live value
+  is reported on its own line naming that kind. Host-only live entries are not
+  a diverge.
 
 NEVER_SYNC_KEYS keys are excluded from sync entirely, including --force-keys.
 """
@@ -643,6 +649,10 @@ SYNC_EXACT = frozenset(
         "WORLD_PULSE_MAX_ITEM_AGE_DAYS",
         "WORLD_PULSE_STUCK_SOURCE_DIGESTS",
         "WORLD_PULSE_SOURCE_HEALTH_DB_URL",
+        # sql-writer bus kind -> SQL model map (issue #3979). No SQL_WRITER_ prefix
+        # is synced; without this exact key the default run never compared routes and
+        # a stale FieldGoalProvenanceLogSQL entry survived after #3940.
+        "SQL_WRITER_ROUTE_MAP_JSON",
     }
 )
 
@@ -766,6 +776,12 @@ class SyncResult:
         force=True is passed).
     diverged: keys that exist locally with a value different from
         .env_example and were left untouched. Informational, not an error.
+        For JSON objects, each mismatched template entry is its own line
+        (``svc: KEY[kind] local=... example=...``); host-only live entries
+        do not count as diverge.
+    entry_diverged: short ``svc: KEY[kind]`` labels for JSON object entry
+        mismatches. ``--check`` fails on these even when the branch did not
+        touch the key (issue #3979).
     skipped: "skip <service>: no .env" style notes (not writes).
     refused: --force-keys requests that were refused (never-sync key, key not
         in the template, empty/placeholder over a live value). Any refusal
@@ -778,6 +794,7 @@ class SyncResult:
 
     updated: list[str] = field(default_factory=list)
     diverged: list[str] = field(default_factory=list)
+    entry_diverged: list[str] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
     refused: list[str] = field(default_factory=list)
     overwritten: list[str] = field(default_factory=list)
@@ -832,6 +849,34 @@ def structured_value(raw: str) -> list | dict | None:
     except (ValueError, TypeError):
         return None
     return val if isinstance(val, (list, dict)) else None
+
+
+def _json_entry_display(value: object) -> str:
+    """Compact JSON for one map entry value (for diverge report lines)."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def json_object_entry_diffs(
+    example_raw: str, live_raw: str
+) -> list[tuple[str, object, object | None]] | None:
+    """Per-entry diffs for JSON object env values (issue #3979).
+
+    Returns None when either side is not a JSON object. Otherwise returns
+    ``(entry_key, example_value, live_value_or_None)`` for every template entry
+    that is missing from live or whose value differs. An empty list means every
+    template entry matches; live may still hold host-only extras.
+    """
+    example = structured_value(example_raw)
+    live = structured_value(live_raw)
+    if not isinstance(example, dict) or not isinstance(live, dict):
+        return None
+    diffs: list[tuple[str, object, object | None]] = []
+    for key, want in example.items():
+        if key not in live:
+            diffs.append((str(key), want, None))
+        elif live[key] != want:
+            diffs.append((str(key), want, live[key]))
+    return diffs
 
 
 SHAPE_HELD = "the whole value (its shape changes)"
@@ -971,10 +1016,32 @@ def plan_file(
                 res.overwritten.append(key)
             out_lines.append(f"{key}={want}\n")
         else:
-            res.diverged.append(
-                f"{name}: {key} local={display_value(key, old)} example={display_value(key, want)}"
-            )
-            out_lines.append(keep)
+            entry_diffs = json_object_entry_diffs(want, old)
+            if entry_diffs is not None:
+                if not entry_diffs:
+                    # Template object entries match; live may only differ by
+                    # host-only extras or JSON formatting — leave it alone.
+                    out_lines.append(keep)
+                else:
+                    for kind, want_v, live_v in entry_diffs:
+                        label = f"{name}: {key}[{kind}]"
+                        res.entry_diverged.append(label)
+                        if live_v is None:
+                            res.diverged.append(
+                                f"{label} missing locally; "
+                                f"example={display_value(key, _json_entry_display(want_v))}"
+                            )
+                        else:
+                            res.diverged.append(
+                                f"{label} local={display_value(key, _json_entry_display(live_v))} "
+                                f"example={display_value(key, _json_entry_display(want_v))}"
+                            )
+                    out_lines.append(keep)
+            else:
+                res.diverged.append(
+                    f"{name}: {key} local={display_value(key, old)} example={display_value(key, want)}"
+                )
+                out_lines.append(keep)
 
     missing = [k for k in {**desired, **forced} if k not in seen]
     if missing:
@@ -1292,6 +1359,7 @@ class CheckReport:
     branch_not_compared: list[str] = field(default_factory=list)
     branch_held: list[str] = field(default_factory=list)
     scope_missing: list[str] = field(default_factory=list)
+    entry_differs: list[str] = field(default_factory=list)
     untouched_diverged: int = 0
     cannot_check: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
@@ -1299,7 +1367,9 @@ class CheckReport:
 
     @property
     def failed(self) -> bool:
-        return bool(self.branch_missing or self.branch_differs or self.scope_missing)
+        return bool(
+            self.branch_missing or self.branch_differs or self.scope_missing or self.entry_differs
+        )
 
 
 def check_branch_keys(
@@ -1336,6 +1406,23 @@ def check_branch_keys(
             if key not in live:
                 report.branch_missing.append(f"{svc}: {key}")
             elif live[key] != example.get(key):
+                entry_diffs = json_object_entry_diffs(example.get(key, ""), live[key])
+                if entry_diffs is not None:
+                    for kind, _want, live_v in entry_diffs:
+                        if live_v is None:
+                            report.branch_differs.append(f"{svc}: {key}[{kind}] missing")
+                        else:
+                            report.branch_differs.append(f"{svc}: {key}[{kind}]")
+                    if entry_diffs:
+                        continue
+                    # Template entries match; string differs from host extras /
+                    # formatting / an unmerged removal still listed on main.
+                    value, held = hold_main_entries(
+                        example.get(key, ""), live[key], on_main.get(key, "")
+                    )
+                    if held and value == live[key]:
+                        report.branch_held.append(held_line(svc, key, held))
+                    continue
                 value, held = hold_main_entries(example.get(key, ""), live[key], on_main.get(key, ""))
                 if held and value == live[key]:
                     report.branch_held.append(held_line(svc, key, held))
@@ -1374,8 +1461,19 @@ def check_scope(
             m = re.match(rf"^{re.escape(name)}: \+([A-Za-z_][A-Za-z0-9_]*)=", line)
             if m and (name, m.group(1)) not in touched:
                 report.scope_missing.append(f"{name}: {m.group(1)}")
+        # JSON object entry mismatches fail even when the branch did not touch
+        # the key (route-map silent drift, issue #3979). Whole-key diverge on
+        # untouched keys stays a count. Branch-touched keys already name the
+        # kind under branch_differs — do not double-list them here.
+        for label in res.entry_diverged:
+            m = re.match(rf"^{re.escape(name)}: ([A-Za-z_][A-Za-z0-9_]*)\[", label)
+            if m and (name, m.group(1)) in touched:
+                continue
+            report.entry_differs.append(label)
         for line in res.diverged:
             key = line.split(" ", 2)[1]
+            if "[" in key:
+                continue  # already counted via entry_diverged / branch_differs
             if (name, key) not in touched:
                 report.untouched_diverged += 1
 
@@ -1561,6 +1659,7 @@ def _run_check(names: list[str], template_root: Path, env_root: Path, *, all_key
     _print_lines("FAIL branch key missing from the live .env:", report.branch_missing)
     _print_lines("FAIL branch key differs in the live .env:", report.branch_differs)
     _print_lines("FAIL in-scope key missing from the live .env:", report.scope_missing)
+    _print_lines("FAIL JSON object entry differs from .env_example:", report.entry_differs)
     _print_lines("Held until merge (not a failure):", report.branch_held)
     _print_lines("Not compared (never-sync or host placeholder):", report.branch_not_compared)
     _print_lines("Could not check:", report.cannot_check + report.errors)
@@ -1570,7 +1669,10 @@ def _run_check(names: list[str], template_root: Path, env_root: Path, *, all_key
             "(not a failure; run without --check to list them)."
         )
     if report.failed:
-        svcs = sorted({x.split(":", 1)[0] for x in report.branch_missing + report.branch_differs + report.scope_missing})
+        fail_lines = (
+            report.branch_missing + report.branch_differs + report.scope_missing + report.entry_differs
+        )
+        svcs = sorted({x.split(":", 1)[0] for x in fail_lines})
         print(
             f"Fix: {SCRIPT} --force-keys <KEY,...> <service> (adds a missing key, replaces a differing one),"
             f" for: {', '.join(svcs)}"

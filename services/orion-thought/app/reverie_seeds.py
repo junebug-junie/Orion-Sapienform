@@ -480,7 +480,7 @@ def rehearse_seeds(
 
 # --- body change (Patch 2) -------------------------------------------------------------------------
 # Commits in Orion's own sandbox that touch orion/ or services/. Refs = commit SHA + changed paths.
-# Reverie does NOT read the body atlas (tests/test_organ_names_partition.py).
+# Reverie uses commit SHA + paths only; it never opens the body self-ledgers.
 
 BODY_CHANGE_PATH_PREFIXES = ("orion/", "services/")
 BODY_CHANGE_LOOKBACK_DAYS = 3

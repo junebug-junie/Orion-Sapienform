@@ -155,6 +155,14 @@ class Settings(BaseSettings):
         validation_alias=AliasChoices("HEARTBEAT_INTERVAL_SEC"),
     )
 
+    # Mill mutex: holders older than this many seconds do not block the next
+    # train (issue #4479). Live train spans peaked ~3.6 h; 4 h is the bound.
+    # No live-process reaper: recovering a still-embedding BackgroundTasks
+    # train would mark it failed while the worker is alive.
+    topic_foundry_mill_holder_max_age_sec: int = Field(
+        14400,
+        validation_alias=AliasChoices("TOPIC_FOUNDRY_MILL_HOLDER_MAX_AGE_SEC"),
+    )
     topic_foundry_drift_daemon: bool = Field(
         False,
         validation_alias=AliasChoices("TOPIC_FOUNDRY_DRIFT_DAEMON"),

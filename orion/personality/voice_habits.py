@@ -352,6 +352,54 @@ def cleared_habit_names(quality: Mapping[str, Any] | None = None) -> tuple[str, 
     return tuple(name for name in HABIT_NAMES if habit_clears(name, habits.get(name)))
 
 
+def apply_spot_overlay(
+    quality: Mapping[str, Any] | None,
+    overlay: Mapping[str, Any] | None,
+    *,
+    current_list_sha256: str | None = None,
+) -> dict[str, Any]:
+    """Merge a Hub eval_label_review verdict into a quality dict (pure).
+
+    ``overlay`` keys: ``habit``, ``verdict`` (``agreed``|``corrected``|``definition_rejected``),
+    ``list_sha256``. Only those spot-check fields are written. Blind attestation and detector
+    gates stay on the committed record. If ``current_list_sha256`` is set and does not equal
+    the overlay's list sha, the overlay is ignored (stale L1 cannot clear live L2).
+    """
+    base: dict[str, Any] = json.loads(json.dumps(quality or {}))
+    if not isinstance(overlay, Mapping):
+        return base
+    habit = overlay.get("habit")
+    verdict = overlay.get("verdict")
+    list_sha = overlay.get("list_sha256")
+    if not isinstance(habit, str) or habit not in HABITS_BY_NAME:
+        return base
+    if verdict not in SPOT_CHECK_CLEARS and verdict != "definition_rejected":
+        return base
+    if not _is_sha256(list_sha):
+        return base
+    if current_list_sha256 is not None and list_sha != current_list_sha256:
+        return base
+    habits = base.setdefault("habits", {})
+    if not isinstance(habits, dict):
+        return base
+    rec = habits.get(habit)
+    if not isinstance(rec, dict):
+        return base
+    labels = dict(rec.get("labels") or {}) if isinstance(rec.get("labels"), Mapping) else {}
+    labels["spot_check_status"] = verdict
+    labels["spot_list_sha256"] = list_sha
+    if overlay.get("by") is not None:
+        labels["spot_check_by"] = str(overlay.get("by") or "")[:60] or None
+    if overlay.get("source") is not None:
+        labels["spot_check_source"] = str(overlay.get("source") or "")[:200] or None
+    rec = dict(rec)
+    rec["labels"] = labels
+    habits = dict(habits)
+    habits[habit] = rec
+    base["habits"] = habits
+    return base
+
+
 __all__ = [
     "HABITS",
     "HABIT_NAMES",
@@ -360,12 +408,14 @@ __all__ = [
     "MIN_PRECISION",
     "MIN_RECALL",
     "MIN_REPLY_CHARS",
+    "SPOT_CHECK_CLEARS",
     "VOICE_SOURCE",
     "in_population",
     "Confusion",
     "HabitSpec",
     "VoiceHabits",
     "VoiceRates",
+    "apply_spot_overlay",
     "cleared_habit_names",
     "confusion",
     "definition_sha",

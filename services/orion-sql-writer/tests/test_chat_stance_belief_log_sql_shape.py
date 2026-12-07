@@ -153,3 +153,20 @@ def test_chat_stance_belief_log_v1_carries_raw_classifier_fields() -> None:
     assert row.raw_interaction_regime == "instrumental"
     assert row.raw_task_mode == "direct_response"
     assert row.classification_mutated is True
+
+
+def test_chat_stance_belief_log_v1_carries_needs_self_model_check() -> None:
+    payload = _make_payload(
+        anchor_summary=None,
+        degraded_producers=[],
+        lineage_summary=None,
+        shift_kind=None,
+        interaction_regime="relational",
+        task_mode="identity_dialogue",
+        needs_self_model_check=True,
+    )
+    data = payload.model_dump(mode="json")
+    mapper = inspect(ChatStanceBeliefLogSQL)
+    assert "needs_self_model_check" in {attr.key for attr in mapper.attrs}
+    row = ChatStanceBeliefLogSQL(**data)
+    assert row.needs_self_model_check is True

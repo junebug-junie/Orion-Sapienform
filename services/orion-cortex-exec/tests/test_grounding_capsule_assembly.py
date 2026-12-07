@@ -104,6 +104,17 @@ def test_stance_slice_brief_from_step_text_extracts_mode_and_frame() -> None:
     assert brief["task_mode"] == "reflective_dialogue"
     assert brief["conversation_frame"] == "reflective"
     assert brief["interaction_regime"] == "relational"
+    assert brief["needs_self_model_check"] is False
+
+
+def test_stance_slice_brief_from_step_text_keeps_self_model_flag() -> None:
+    text = (
+        '{"stance_harness_slice":{"task_mode":"identity_dialogue",'
+        '"conversation_frame":"identity_emergence","interaction_regime":"relational",'
+        '"needs_self_model_check":true,"answer_strategy":"check"}}'
+    )
+    brief = stance_slice_brief_from_step_text(text)
+    assert brief["needs_self_model_check"] is True
 
 
 def test_stance_slice_brief_from_step_text_tolerates_garbage() -> None:

@@ -98,6 +98,15 @@ def test_body_map_of_a_huge_pr_is_grouped_not_per_file():
     assert len(bmap) == 1 and bmap[0].files == 120 and not bmap[0].part_live
 
 
+def test_new_service_dir_sets_atlas_gap():
+    # atlas with no part for something-new (pre-merge main has no row for it)
+    entries = fn.body_map(["services/something-new/app/main.py"], atlas=None, importers={})
+    assert len(entries) == 1
+    assert entries[0].prefix == "services/something-new/"
+    assert entries[0].atlas_gap is True
+    assert entries[0].part_live is False
+
+
 def test_docs_excerpt_states_every_cut():
     long = "\n".join(f"line {i}" for i in range(100))
     text, read, cuts = fn.excerpt_docs([("docs/superpowers/a.md", long), ("docs/superpowers/b.md", None),

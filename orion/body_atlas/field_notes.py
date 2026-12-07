@@ -73,6 +73,7 @@ class BodyMapEntryV1(BaseModel):
     organ_name: str | None = None
     importers: list[str] = Field(default_factory=list)  # shared code: services that import it
     widely_shared: bool = False
+    atlas_gap: bool = False  # service group: part not live, or no organ id
 
 
 class DocReadV1(BaseModel):
@@ -263,8 +264,9 @@ def body_map(paths: list[str], atlas: BodyAtlasV1 | None, importers: dict[str, l
         if kind == "service":
             pid = f"part:{key}"
             oid, oname = organ.get(pid, (None, None))
+            gap = (pid not in live) or (not oid)
             out.append(BodyMapEntryV1(prefix=f"services/{key}/", files=n, part_id=pid, part_live=pid in live,
-                                      organ_id=oid, organ_name=oname))
+                                      organ_id=oid, organ_name=oname, atlas_gap=gap))
             continue
         users = importers.get(key, [])
         prefix = f"orion/{key}/"

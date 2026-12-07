@@ -31,6 +31,26 @@ class StanceHarnessSliceV1(BaseModel):
     response_hazards: list[str] = Field(default_factory=list)
     answer_strategy: str
     companion_closing_move: str | None = None
+    # Orthogonal to task_mode. True when this turn asks Orion to check their
+    # own capabilities, continuity, behavior, or self-record. False keeps
+    # today's toolset (presence, play, household facts).
+    # Design: docs/superpowers/specs/2026-12-06-epic-1-self-report-tool-allowlist-design.md
+    needs_self_model_check: bool = False
+
+
+def coerce_needs_self_model_check(value: object) -> bool:
+    """JSON true/false for ``needs_self_model_check``. Anything else is false.
+
+    Stance models sometimes emit the string ``"true"`` or ``1``. This is the
+    one coerce both producers share. It does not look at the user message.
+    """
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    if isinstance(value, (int, float)):
+        return value == 1
+    return False
 
 
 SELF_PREDICTION_COVERAGE = 0.8

@@ -147,7 +147,7 @@ def test_printout_caps_keep_the_file_path():
 
 def dig_help_cap() -> int:
     """The one cap on `dig help` length; test_capacities_cmd.py reads it from here."""
-    return 5500
+    return 5750
 
 
 def test_help_fits_and_teaches_the_source_labels(capsys):
@@ -163,6 +163,7 @@ def test_help_fits_and_teaches_the_source_labels(capsys):
     # 4600 -> 4800 (2026-11-25): `gpt` added one line + the gpt_archive label (Juniper's ChatGPT archive; main was at 4580);
     # 4800 -> 5000 (2026-12-03): `record` added two (the Docker door's record, safe-sandbox spec A3; main was at 4795);
     # 5000 -> 5500 (2026-12-06): `project` added two (safe-sandbox Swing B; main was at 5260);
+    # 5500 -> 5750 (2026-12-06): `review-brief` / `review-briefs` added two (code-review body-change Patch 1, on top of project);
     # help loads on demand only, so this guards growth, not every-turn context
     assert code == 0 and len(out) <= dig_help_cap()
     for label in ("code_then", "pr_text", "lived_record", "now", "reflection"):

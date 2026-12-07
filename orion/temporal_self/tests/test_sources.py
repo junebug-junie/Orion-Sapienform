@@ -129,6 +129,13 @@ def test_painting_dream_retro_stamp_act_correlation_id():
                          "verdict": RETRO_LOOK_HOLDS, "outcome": "stored", "settled_at": T})
     assert look is not None and look.correlation_id == "look-act-1"
 
+    dream_mem = S.memory_episode({"memory_id": "dm1", "episode_id": "ep-d", "occurred_at": T,
+                                  "purpose": "happened", "act_correlation_id": "day-act-1"})
+    assert dream_mem is not None and dream_mem.correlation_id == "day-act-1"
+    chat_mem = S.memory_episode({"memory_id": "cm1", "episode_id": "ep-c", "occurred_at": T,
+                                 "purpose": "happened"})
+    assert chat_mem is not None and chat_mem.correlation_id is None
+
 
 def test_action_outcome_verdict_words():
     assert S.action_outcome({"id": 1, "observed_at": T, "claim_upheld": None,

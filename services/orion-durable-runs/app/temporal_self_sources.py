@@ -194,9 +194,20 @@ WHERE created_at >= %(lo)s AND created_at < %(hi)s
   AND jsonb_typeof(entities::jsonb) = 'array' AND jsonb_array_length(entities::jsonb) > 0
 """),
     # Read by write time (idx_episode_memory_created): available at created_at, so no slack.
+    # Dream-channel rows share the dream.cycle run act (object_ref durable_run:<run_id>), same join as
+    # dream_day (issue #4514). Chat distill is upkeep with no grammar act — act_correlation_id stays NULL.
     SourceQuery("memory_episode", """
-SELECT memory_id::text AS memory_id, episode_id, purpose, occurred_at, created_at
-FROM episode_memory WHERE created_at >= %(lo)s AND created_at < %(hi)s AND occurred_at IS NOT NULL
+SELECT m.memory_id::text AS memory_id, m.episode_id, m.purpose, m.occurred_at, m.created_at,
+  a.act_correlation_id
+FROM episode_memory m
+LEFT JOIN LATERAL (
+  SELECT correlation_id AS act_correlation_id FROM grammar_acts
+  WHERE m.channel = 'dream' AND m.run_id IS NOT NULL
+    AND actor = 'dream.cycle' AND object_ref = 'durable_run:' || m.run_id
+  ORDER BY created_at ASC NULLS LAST, act_id ASC
+  LIMIT 1
+) a ON true
+WHERE m.created_at >= %(lo)s AND m.created_at < %(hi)s AND m.occurred_at IS NOT NULL
 """),
     # Seam S1. The label column is selected only where identity was confirmed; the adapter
     # enforces the same rule again.

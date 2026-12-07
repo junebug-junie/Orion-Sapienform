@@ -41,7 +41,7 @@
      await rememberConversation(
        ctx,
        args.worldId,
-@@ -56,6 +84,51 @@
+@@ -56,6 +84,50 @@
      messageUuid: v.string(),
    },
    handler: async (ctx, args) => {

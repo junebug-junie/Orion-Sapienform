@@ -10,7 +10,7 @@
 
 ## Outcome moved
 
-Phase 1 thin contracts exist and are CI-checked. Phase 0 hardware exit is prepared for Juniper decisions but not closed (no latch fitted, no signed allowance, voltages still UNVERIFIED).
+Phase 1 thin contracts exist and are CI-checked. Phase 0 decisions applied 2026-12-06: E_STOP Option A decided (latch still not_fitted — issue #4449 open); battery Option B allowance in force (issue #4448 closable). Voltages still UNVERIFIED.
 
 ## Current architecture
 

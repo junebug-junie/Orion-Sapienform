@@ -19,6 +19,9 @@ def test_battery_and_estop_are_not_fitted() -> None:
     assert by_role["battery_telemetry"].evidence == "not_fitted"
     assert by_role["e_stop"].evidence == "not_fitted"
     assert "voltage" not in by_role["battery_telemetry"].facts
+    assert by_role["battery_telemetry"].facts["allowance"] == "option_b_in_force_2026-12-06"
+    assert by_role["e_stop"].facts["design"].startswith("option_a_")
+    assert by_role["e_stop"].facts["fitted"] == "false"
 
 
 def test_pi_and_runtime_are_declared() -> None:

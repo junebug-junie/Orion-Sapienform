@@ -67,6 +67,11 @@ EPISODE_DISTILL_MIN_ATTEMPTS = 4
 from orion.memory.episode.supersede import CHECK_MAX_TOKENS as SUPERSEDE_CHECK_MAX_TOKENS  # noqa: E402
 SUPERSEDE_CHECK_TIMEOUT_SEC = 120.0
 SUPERSEDE_NODE_BUDGET_SEC = 300.0
+# Cooperative deadline fires this far before the hard net so an in-flight vote can finish and
+# plan_for_new_rows can return a partial (Orion PR #4553 r3).
+SUPERSEDE_COOPERATIVE_MARGIN_SEC = SUPERSEDE_CHECK_TIMEOUT_SEC + 5.0
+# Admission sits above the inner hard net so TimeoutError lands inside plan_for_new_rows.
+SUPERSEDE_ADMISSION_GRACE_SEC = 15.0
 SUPERSEDE_CHECK_PURPOSE = "memory_supersede_check"
 
 
@@ -199,8 +204,9 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
                                     purpose=SUPERSEDE_CHECK_PURPOSE, temperature=float(temperature))
             return str(answer.get("text") or "")
 
-        # Cooperative wall-clock stop inside plan_for_new_rows; hard timeout stays as a safety net.
-        deadline = time.monotonic() + SUPERSEDE_NODE_BUDGET_SEC
+        # Three clocks (Orion PR #4553 r3): cooperative < hard net < admission.
+        coop = max(0.0, SUPERSEDE_NODE_BUDGET_SEC - SUPERSEDE_COOPERATIVE_MARGIN_SEC)
+        deadline = time.monotonic() + coop
         async with asyncio.timeout(SUPERSEDE_NODE_BUDGET_SEC):
             return {"supersede": await link(validated(state), ask, episode_id=brief.episode_id,
                                             deadline_mono=deadline)}
@@ -247,8 +253,10 @@ def build_episode_distill_graph(load: LoadFn, call_llm: CallLlmFn, persist: Pers
         from orion.memory.episode.supersede import skipped_supersede_plan
 
         try:
-            return await admission.execute({**dict(state), "node_timeout_sec": SUPERSEDE_NODE_BUDGET_SEC},
-                                           check_operation)
+            return await admission.execute(
+                {**dict(state),
+                 "node_timeout_sec": SUPERSEDE_NODE_BUDGET_SEC + SUPERSEDE_ADMISSION_GRACE_SEC},
+                check_operation)
         except RunControlPending:
             raise
         except Exception as exc:  # noqa: BLE001 -- timeout, lost/recalled hold, model or index fault

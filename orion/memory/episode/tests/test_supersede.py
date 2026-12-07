@@ -230,7 +230,12 @@ def test_budget_caps_model_calls():
 
 def test_skipped_supersede_plan_is_never_quiet():
     plan = s.skipped_supersede_plan("TimeoutError")
-    assert plan == {"links": [], "held_links": [], "asked": 0, "check_errors": 0, "error": "TimeoutError"}
+    assert plan == {"links": [], "held_links": [], "asked": 0, "check_errors": 0, "ask_ms": 0,
+                    "error": "TimeoutError"}
+    with_partial = s.skipped_supersede_plan("TimeoutError", asked=2, ask_ms=45000,
+                                            held_links=[{"old_id": "o1", "new_id": "n1"}])
+    assert with_partial["asked"] == 2 and with_partial["ask_ms"] == 45000
+    assert with_partial["held_links"] == [{"old_id": "o1", "new_id": "n1"}]
 
 
 def test_deadline_stops_new_asks_and_keeps_decided_links(monkeypatch):
@@ -259,6 +264,27 @@ def test_deadline_stops_new_asks_and_keeps_decided_links(monkeypatch):
         dense=_dense({f"o{i}": 0.7 for i in range(3)}), apply_gate=OPEN, deadline_mono=1500.0))
     assert len(seen2) == 3 and partial["asked"] == 1 and partial["budget_left"] == 0
     assert len(partial["links"]) == 1 and partial["apply"] == "on"
+
+
+def test_hard_timeout_returns_partial_with_asked_and_ask_ms():
+    """PR #4553 r3: asyncio.timeout mid-ask keeps decided links + asked/ask_ms (not quiet zeros)."""
+    olds = [row(f"o{i}", f"Biscuit fact {i}.", refs=("pet:biscuit",)) for i in range(3)]
+    ask, seen = answers(*COR3, COMPAT, COMPAT, COMPAT)
+
+    async def boom_after_first_pair(prompt, *, temperature=0.0):
+        # Raise on the *next* candidate's first ask, after the first pair's 3 votes landed.
+        if len(seen) >= 3:
+            raise TimeoutError
+        return await ask(prompt, temperature=temperature)
+
+    partial = asyncio.run(s.plan_for_new_rows(
+        [NEW], corpus(*olds), boom_after_first_pair, max_checks=36,
+        dense=_dense({f"o{i}": 0.7 for i in range(3)}), apply_gate=OPEN))
+    assert partial["error"] == "TimeoutError" and partial["asked"] == 1
+    assert partial["ask_ms"] >= 0 and partial["budget_left"] == 0
+    assert partial["apply"] == "refused" and len(partial["held_links"]) == 1
+    assert partial["links"] == []
+    assert "node_error:TimeoutError" in partial["refused_because"]
 
 
 def _dense(scores):

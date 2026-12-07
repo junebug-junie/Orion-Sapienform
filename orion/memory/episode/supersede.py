@@ -570,6 +570,9 @@ async def classify_pair(old: MemoryRow, new: MemoryRow, ask: "AskFn", *, votes: 
             budget[0] -= 1
         try:
             vote = parse_vote(await ask(prompt, temperature=temperature))
+        except TimeoutError:
+            # Hard node net / cooperative partial: must reach plan_for_new_rows (Orion PR #4553 r3).
+            raise
         except Exception as exc:  # noqa: BLE001
             vote = Vote(None, None, 0.0, error=f"call_failed:{type(exc).__name__}")
         got.append(vote)
@@ -658,6 +661,15 @@ def check_failed(v: Classification) -> bool:
     return v.error is not None
 
 
+class _HardTimeout(Exception):
+    """Hard ``asyncio.timeout`` mid-ask: carries already-decided links/records to plan_for_new_rows."""
+
+    def __init__(self, links: list[Link], records: list[CheckRecord]):
+        super().__init__("TimeoutError")
+        self.links = links
+        self.records = records
+
+
 async def check_pairs(new: MemoryRow, cands: Sequence[Candidate], ask: AskFn, *,
                       budget: Optional[list[int]] = None,
                       votes: int = VOTES,
@@ -682,7 +694,13 @@ async def check_pairs(new: MemoryRow, cands: Sequence[Candidate], ask: AskFn, *,
             if budget is not None:
                 budget[0] = 0
             break
-        verdict = await classify_pair(c.old, new, ask, votes=votes, budget=budget)
+        try:
+            verdict = await classify_pair(c.old, new, ask, votes=votes, budget=budget)
+        except TimeoutError as exc:
+            # Keep decided pairs; plan_for_new_rows marks error=TimeoutError (Orion PR #4553 r3).
+            if budget is not None:
+                budget[0] = 0
+            raise _HardTimeout(links, records) from exc
         rec = CheckRecord(c.old.memory_id, new.memory_id, verdict, c)
         records.append(rec)
         if check_failed(verdict):
@@ -884,12 +902,16 @@ REFUSED_APPLY_SWITCH = "apply_switch_off"        # the operator's apply-only swi
                                                  # MEMORY_SUPERSEDE_APPLY; Juniper's yes on #4147 turns it on)
 
 
-def skipped_supersede_plan(error: str) -> dict[str, Any]:
+def skipped_supersede_plan(error: str, *, asked: int = 0, ask_ms: int = 0,
+                           links: Optional[Sequence[Mapping[str, Any]]] = None,
+                           held_links: Optional[Sequence[Mapping[str, Any]]] = None) -> dict[str, Any]:
     """Node-level skip when the check never finished (timeout, lost hold, model/index fault).
 
     Both dream.day and episode_distill must use this shape so an audit row cannot look like a quiet
-    successful look that merely omitted ``asked`` (Orion PR #4553)."""
-    return {"links": [], "held_links": [], "asked": 0, "check_errors": 0, "error": str(error)}
+    successful look that merely omitted ``asked`` (Orion PR #4553). Prefer ``plan_for_new_rows``'s
+    TimeoutError partial (asked/ask_ms preserved) over this helper when any work already ran."""
+    return {"links": list(links or []), "held_links": list(held_links or []),
+            "asked": int(asked), "check_errors": 0, "ask_ms": int(ask_ms), "error": str(error)}
 
 
 async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: AskFn, *,
@@ -907,6 +929,11 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
     no more pairs are asked and already-decided links are kept (``budget_left`` forced to 0). Model
     call wall time lands in ``ask_ms`` next to ``dense_ms``.
 
+    A hard ``TimeoutError`` (outer ``asyncio.timeout`` cancelling an in-flight ask) is caught here
+    and returned as a **partial** plan: already-decided links stay in ``held_links``, ``asked`` /
+    ``ask_ms`` are kept, and ``error`` is set so the audit row cannot look like a check that never
+    ran (Orion PR #4553 r3).
+
     Never acts degraded (issue #3659): without a working meaning index there is no word-only
     fallback. When the index is off or fails, no more pairs are asked and nothing is applied.
     When any model answer fails or does not parse, nothing is applied. When ``apply_gate`` is
@@ -922,6 +949,7 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
     asked = refused = 0
     dense_ms = dense_calls = ask_ms = 0
     reasons: list[str] = []
+    timed_out = False
 
     def past_deadline() -> bool:
         return deadline_mono is not None and time.monotonic() >= deadline_mono
@@ -934,34 +962,49 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
         finally:
             ask_ms += int((time.monotonic() - started) * 1000)
 
-    if dense is None:
-        reasons.append(REFUSED_DENSE_OFF)
-    else:
-        for new in new_rows:
-            if budget[0] <= 0 or past_deadline():
-                if past_deadline():
-                    budget[0] = 0
-                break  # no calls left / wall clock spent: keep what was already decided
-            started = time.monotonic()
-            try:
-                scores = await dense(new.statement)
-            except Exception as exc:  # noqa: BLE001 -- no fallback: a degraded search never acts
-                scores, why = None, f"{REFUSED_DENSE_UNAVAILABLE}:{type(exc).__name__}"
-            else:
-                why = REFUSED_DENSE_UNAVAILABLE
-            finally:
-                dense_ms += int((time.monotonic() - started) * 1000)
-                dense_calls += 1
-            if scores is None:
-                reasons.append(why)
-                break
-            found, records = await check_pairs(
-                new, candidates_for(new, corpus, dense=scores, excluded=excluded),
-                timed_ask, budget=budget, deadline_mono=deadline_mono)
-            asked += len(records)
-            refused += sum(1 for r in records if check_failed(r.verdict))
-            decisions.extend(r.audit() for r in records)
-            links.extend(found)
+    try:
+        if dense is None:
+            reasons.append(REFUSED_DENSE_OFF)
+        else:
+            for new in new_rows:
+                if budget[0] <= 0 or past_deadline():
+                    if past_deadline():
+                        budget[0] = 0
+                    break  # no calls left / wall clock spent: keep what was already decided
+                started = time.monotonic()
+                try:
+                    scores = await dense(new.statement)
+                except TimeoutError:
+                    raise  # outer catch returns partial (Orion PR #4553 r3)
+                except Exception as exc:  # noqa: BLE001 -- no fallback: a degraded search never acts
+                    scores, why = None, f"{REFUSED_DENSE_UNAVAILABLE}:{type(exc).__name__}"
+                else:
+                    why = REFUSED_DENSE_UNAVAILABLE
+                finally:
+                    dense_ms += int((time.monotonic() - started) * 1000)
+                    dense_calls += 1
+                if scores is None:
+                    reasons.append(why)
+                    break
+                try:
+                    found, records = await check_pairs(
+                        new, candidates_for(new, corpus, dense=scores, excluded=excluded),
+                        timed_ask, budget=budget, deadline_mono=deadline_mono)
+                except _HardTimeout as exc:
+                    # Mid-candidate hard timeout: keep already-decided pairs from this row.
+                    asked += len(exc.records)
+                    refused += sum(1 for r in exc.records if check_failed(r.verdict))
+                    decisions.extend(r.audit() for r in exc.records)
+                    links.extend(exc.links)
+                    raise TimeoutError from exc
+                asked += len(records)
+                refused += sum(1 for r in records if check_failed(r.verdict))
+                decisions.extend(r.audit() for r in records)
+                links.extend(found)
+    except TimeoutError:
+        # Outer hard net cancelled an in-flight ask: keep the partial, do not apply (PR #4553 r3).
+        timed_out = True
+        budget[0] = 0
     if refused:
         reasons.append(REFUSED_CHECK_ERRORS)
     gate_open, gate_why = apply_gate
@@ -970,19 +1013,26 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
     switch_on, switch_name = apply_switch
     if not switch_on:
         reasons.append(f"{REFUSED_APPLY_SWITCH}:{switch_name}" if switch_name else REFUSED_APPLY_SWITCH)
+    if timed_out:
+        reasons.append("node_error:TimeoutError")
     planned = [l.as_dict() for l in dedupe_links(links)]
     dense_state = "off" if dense is None else (
         "unavailable" if any(r.startswith(REFUSED_DENSE_UNAVAILABLE) for r in reasons) else "on")
-    return {"links": [] if reasons else planned, "held_links": planned if reasons else [],
-            "apply": "refused" if reasons else "on", "refused_because": reasons,
-            "asked": asked, "check_errors": refused, "dense": dense_state, "budget_left": budget[0],
-            "check_version": CHECK_VERSION, "decisions": decisions, "started_at": plan_started_at,
-            # The meaning-index lookups: how many, total wall time, and how many retries fired
-            # (index_dense exposes its retry count; a failed retry shows as refused_because dense_unavailable).
-            "dense_calls": dense_calls, "dense_ms": dense_ms, "ask_ms": ask_ms,
-            "dense_retries": int(getattr(dense, "retries", lambda: 0)()) if dense is not None else 0,
-            # Why each asked pair did not link, counted (the numbered-item rule shows as its own reason).
-            "abstained": dict(Counter(d["abstain"] for d in decisions if d.get("abstain") and not d.get("linked")))}
+    out: dict[str, Any] = {
+        "links": [] if reasons else planned, "held_links": planned if reasons else [],
+        "apply": "refused" if reasons else "on", "refused_because": reasons,
+        "asked": asked, "check_errors": refused, "dense": dense_state, "budget_left": budget[0],
+        "check_version": CHECK_VERSION, "decisions": decisions, "started_at": plan_started_at,
+        # The meaning-index lookups: how many, total wall time, and how many retries fired
+        # (index_dense exposes its retry count; a failed retry shows as refused_because dense_unavailable).
+        "dense_calls": dense_calls, "dense_ms": dense_ms, "ask_ms": ask_ms,
+        "dense_retries": int(getattr(dense, "retries", lambda: 0)()) if dense is not None else 0,
+        # Why each asked pair did not link, counted (the numbered-item rule shows as its own reason).
+        "abstained": dict(Counter(d["abstain"] for d in decisions if d.get("abstain") and not d.get("linked"))),
+    }
+    if timed_out:
+        out["error"] = "TimeoutError"
+    return out
 
 
 RECORD_RUN_SQL = """
@@ -1030,6 +1080,9 @@ async def record_run(conn: Any, *, run_id: str, source: str, plan: Mapping[str, 
         counts["outcomes"] = dict(outcomes)
     if plan.get("error"):
         counts["error"] = str(plan["error"])
+    if plan.get("prep_id_mismatch"):
+        # supersede_node vs persist dream_day_prepare disagreed on memory ids (Orion PR #4553 r3).
+        counts["prep_id_mismatch"] = True
     if started_at is None and plan.get("started_at"):
         # The distill path passes no start: the plan carries when its checks began (Orion, #4101:
         # every distill row had started_at NULL, so a window query on it read zero runs).

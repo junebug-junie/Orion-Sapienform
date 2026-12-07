@@ -166,7 +166,7 @@ def test_a_failing_supersede_check_links_nothing_and_never_fails_the_run():
         assert result["status"] == "completed" and len(d.calls) == 1
         assert "supersede_links" not in d.persisted[0]
         assert result["supersede"] == {"links": [], "held_links": [], "asked": 0, "check_errors": 0,
-                                       "error": "RuntimeError"}
+                                       "ask_ms": 0, "error": "RuntimeError"}
 
     asyncio.run(run())
 

@@ -98,6 +98,12 @@ GROUNDING_CALL_TIMEOUT_SEC = 60.0
 GROUNDING_MARGIN_SEC = 15.0
 SUPERSEDE_CHECK_TIMEOUT_SEC = 120.0
 SUPERSEDE_NODE_BUDGET_SEC = 300.0
+# Cooperative deadline fires this far before the hard net so an in-flight vote can finish and
+# plan_for_new_rows can return a partial (Orion PR #4553 r3). One vote ≤ SUPERSEDE_CHECK_TIMEOUT_SEC.
+SUPERSEDE_COOPERATIVE_MARGIN_SEC = SUPERSEDE_CHECK_TIMEOUT_SEC + 5.0
+# Admission's clock sits above the inner hard net so TimeoutError lands inside plan_for_new_rows
+# (partial kept) instead of cancelling the whole node task (zeros via skipped_supersede_plan).
+SUPERSEDE_ADMISSION_GRACE_SEC = 15.0
 SUPERSEDE_CHECK_PURPOSE = "memory_supersede_check"
 
 
@@ -139,6 +145,8 @@ class DreamDayState(TypedDict, total=False):
     now_closed: bool                  # the now read was closed (POST /temporal-self/now/use, #3498)
     cites: dict[str, Any] | None
     supersede: dict[str, Any] | None  # issue #4152; absent when MEMORY_SUPERSEDE_ENABLED=false
+    # Memory ids the supersede check planned against (same dream_day_validation persist reuses).
+    supersede_checked_ids: list[str] | None
 
 
 LinkFn = Callable[..., Awaitable[dict[str, Any]]]
@@ -378,8 +386,13 @@ def row_fields(state: dict[str, Any], brief: DreamDayBriefV1, check, now: dateti
     }
 
 
-async def dream_day_validation(state: dict[str, Any], deps: DreamDayDeps) -> ValidationResult:
-    """The memories this run would write: same preparation as ``persist`` before the DB write."""
+async def dream_day_prepare(state: dict[str, Any], deps: DreamDayDeps
+                            ) -> tuple[Any, ValidationResult, dict[str, Any]]:
+    """One preparation path for supersede_node and persist: resolve → check → ground → build.
+
+    Still invoked twice per run today (supersede then persist); each call re-reads ``resolve_refs``
+    and ``known_referents``. ``checked_memory_ids`` on the plan makes a disagree visible as
+    ``prep_id_mismatch`` instead of a silent link drop (Orion PR #4553 r3)."""
     brief = DreamDayBriefV1.model_validate(state["brief"])
     material = DreamDayMaterialV1.model_validate(state["material"])
     answer = DreamDayAnswerV1.model_validate(state["answer"])
@@ -388,9 +401,18 @@ async def dream_day_validation(state: dict[str, Any], deps: DreamDayDeps) -> Val
     check = check_answer(ParsedAnswer(answer, int(state.get("answer_malformed") or 0)), resolved,
                          [c.concern_id for c in material.concerns])
     gate_on = bool(state.get("grounding_enabled")) or deps.judge is not None
+    verdicts = None
     if gate_on:
-        check, _ = apply_grounding(check, state.get("grounding"))
-    return build_memories(check, resolved, brief.day, known_referents=await deps.known_referents())
+        check, verdicts = apply_grounding(check, state.get("grounding"))
+    grounding = grounding_summary(verdicts, enabled=gate_on)
+    result = build_memories(check, resolved, brief.day, known_referents=await deps.known_referents())
+    return check, result, grounding
+
+
+async def dream_day_validation(state: dict[str, Any], deps: DreamDayDeps) -> ValidationResult:
+    """The memories this run would write: same preparation as ``persist`` before the DB write."""
+    _check, result, _grounding = await dream_day_prepare(state, deps)
+    return result
 
 
 def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
@@ -568,15 +590,23 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
                 return str(answer.get("text") or "")
 
             validated = await dream_day_validation(dict(state), deps)
-            # Cooperative wall-clock stop inside plan_for_new_rows; hard timeout stays as a safety net.
-            deadline = time.monotonic() + SUPERSEDE_NODE_BUDGET_SEC
+            # Three clocks (Orion PR #4553 r3): cooperative < hard net < admission.
+            # 1) cooperative deadline: stop starting new pairs; keep decided links (no error).
+            # 2) hard asyncio.timeout: cancels an in-flight ask; plan_for_new_rows returns partial.
+            # 3) admission node_timeout: last resort if (2) somehow does not settle; skipped zeros.
+            coop = max(0.0, SUPERSEDE_NODE_BUDGET_SEC - SUPERSEDE_COOPERATIVE_MARGIN_SEC)
+            deadline = time.monotonic() + coop
             async with asyncio.timeout(SUPERSEDE_NODE_BUDGET_SEC):
-                return {"supersede": await link(validated, ask, episode_id=episode_id,
-                                                deadline_mono=deadline)}
+                plan = await link(validated, ask, episode_id=episode_id, deadline_mono=deadline)
+            checked_ids = [m.memory_id for m in validated.memories]
+            plan = {**plan, "checked_memory_ids": checked_ids}
+            return {"supersede": plan, "supersede_checked_ids": checked_ids}
 
         try:
-            return await admission.execute({**dict(state), "node_timeout_sec": SUPERSEDE_NODE_BUDGET_SEC},
-                                           check_operation)
+            return await admission.execute(
+                {**dict(state),
+                 "node_timeout_sec": SUPERSEDE_NODE_BUDGET_SEC + SUPERSEDE_ADMISSION_GRACE_SEC},
+                check_operation)
         except RunControlPending:
             raise
         except Exception as exc:  # noqa: BLE001 -- timeout, lost hold, model or index fault
@@ -597,23 +627,20 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
         update: dict[str, Any] = {}
         if not state.get("persisted"):
             try:
-                answer = DreamDayAnswerV1.model_validate(state["answer"])
-                resolved = await deps.resolve_refs(answer_refs(answer))
-                resolved.update(totals_resolved(brief.day, state.get("read_totals"), full=False))
-                check = check_answer(ParsedAnswer(answer, int(state.get("answer_malformed") or 0)), resolved,
-                                     [c.concern_id for c in material.concerns])
+                # Same dream_day_prepare supersede_node used (Orion PR #4553 r3).
+                check, result, grounding = await dream_day_prepare(state, deps)
                 checked = len(check.memories)
-                gate_on = bool(state.get("grounding_enabled")) or deps.judge is not None
-                verdicts = None
-                if gate_on:
-                    # Only a memory judged supported is written; a run checkpointed with no verdicts writes none.
-                    check, verdicts = apply_grounding(check, state.get("grounding"))
-                grounding = grounding_summary(verdicts, enabled=gate_on)
-                result = build_memories(check, resolved, brief.day, known_referents=await deps.known_referents())
                 from orion.memory.episode.supersede import links_to_apply
 
-                plan = state.get("supersede")
+                plan = dict(state.get("supersede") or {}) if state.get("supersede") is not None else None
                 links = links_to_apply(plan)
+                persist_ids = [m.memory_id for m in result.memories]
+                checked_ids = list((plan or {}).get("checked_memory_ids")
+                                   or state.get("supersede_checked_ids") or [])
+                if plan is not None and checked_ids and checked_ids != persist_ids:
+                    # Two preparations disagreed: do not apply links planned against other ids.
+                    plan = {**plan, "prep_id_mismatch": True, "persist_memory_ids": persist_ids}
+                    links = []
                 persist_kw: dict[str, Any] = {}
                 if plan is not None:
                     persist_kw = {"supersede_plan": plan, **({"supersede_links": links} if links else {})}
@@ -638,6 +665,8 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
                         "retry_node": "persist", "retry_at": backoff(attempts["persist"])}
             ours = stored["outcome"] == "written"
             memory_refs = [ev.source_id for m in result.memories for ev in m.evidence]
+            answer = DreamDayAnswerV1.model_validate(state["answer"])
+            gate_on = bool(state.get("grounding_enabled")) or deps.judge is not None
             update = {
                 "persisted": True, "persist_outcome": stored["outcome"],
                 "existing_run_id": None if ours else stored.get("run_id"),

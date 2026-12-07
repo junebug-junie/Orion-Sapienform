@@ -495,6 +495,35 @@ def test_supersede_check_runs_on_the_hold_and_its_plan_reaches_persist():
         plan = world.stored["persist_kw"]["supersede_plan"]
         assert plan is not None and plan["apply"] == "refused"
         assert result.get("supersede") is not None
+        # PR #4553 r3: plan carries the ids supersede checked; persist saw the same set.
+        assert plan.get("checked_memory_ids") == world.supersede_checks[0]["memory_ids"]
+        assert plan.get("checked_memory_ids") == world.stored["memory_ids"]
+        assert not plan.get("prep_id_mismatch")
+    asyncio.run(scenario())
+
+
+def test_dream_day_prepare_twice_yields_identical_memory_ids():
+    """PR #4553 r3: same inputs → same ids across the two prepare calls in one run."""
+    from app.dream_day_graph import dream_day_prepare
+
+    async def scenario():
+        world = World()
+        deps = DreamDayDeps(run_turn=world.turn, gather=world.gather, read_receipt=world.read_receipt,
+                            resolve_refs=world.resolve, known_referents=world.referents, persist=world.persist,
+                            record_cites=world.record_cites)
+        state = {
+            "brief": DreamDayBriefV1(dream_day="dream.day", day=DAY, timeout_sec=900,
+                                     llm_route="memory_distill").model_dump(mode="json"),
+            "material": material().model_dump(mode="json"),
+            "answer": parse_answer(answer_json()).answer.model_dump(mode="json"),
+            "answer_malformed": 0,
+            "grounding_enabled": False,
+            "read_totals": None,
+        }
+        _c1, r1, _g1 = await dream_day_prepare(state, deps)
+        _c2, r2, _g2 = await dream_day_prepare(state, deps)
+        assert [m.memory_id for m in r1.memories] == [m.memory_id for m in r2.memories]
+        assert len(r1.memories) == 1
     asyncio.run(scenario())
 
 

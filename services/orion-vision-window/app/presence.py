@@ -402,6 +402,10 @@ class PresenceRegistry:
         out, self._pending = self._pending, []
         return out
 
+    def tracker(self, stream_id: str) -> PresenceTracker:
+        """The live tracker for ``stream_id`` (creates on first use)."""
+        return self._tracker(stream_id)
+
     def current_snapshot(self, stream_id: str) -> Optional[dict[str, Any]]:
         """The tracker's most recent observe() result for this stream,
         regardless of record()'s write-rate-limit gate. None if record()

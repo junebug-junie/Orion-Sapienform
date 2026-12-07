@@ -42,6 +42,7 @@ _ENGINE_URL: str | None = None
 # slow database must degrade to "no percept" rather than delay a reply.
 _QUERY_STATEMENT_TIMEOUT_MS = 1500
 _CONNECT_TIMEOUT_SEC = 3
+DEFAULT_NAMED_SCENE_MAX_AGE_SEC = 1800.0
 
 
 def _dsn() -> str:
@@ -93,6 +94,52 @@ def vision_events_legacy_cutoff() -> datetime:
     return ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
 
 
+def named_scene_max_age_sec() -> float:
+    raw = (os.getenv("ORION_NAMED_SCENE_MAX_AGE_SEC") or "").strip()
+    if not raw:
+        return DEFAULT_NAMED_SCENE_MAX_AGE_SEC
+    try:
+        return max(0.0, float(raw))
+    except ValueError:
+        logger.warning("bad ORION_NAMED_SCENE_MAX_AGE_SEC=%r; using default", raw)
+        return DEFAULT_NAMED_SCENE_MAX_AGE_SEC
+
+
+def format_named_scene_age_wording(
+    narrative: str,
+    *,
+    observed_at: datetime,
+    now: datetime,
+    max_age_sec: float,
+) -> str:
+    """Past vs now wording for named_scene rows (issue #4537 patch 4)."""
+    if observed_at.tzinfo is None:
+        observed_at = observed_at.replace(tzinfo=timezone.utc)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=timezone.utc)
+    age = max(0.0, (now - observed_at).total_seconds())
+    text = str(narrative or "").strip()
+    if age <= max_age_sec:
+        mins = int(age // 60)
+        if mins <= 0:
+            return f"just now: {text}"
+        return f"{mins} min ago: {text}"
+    clock = observed_at.astimezone(now.tzinfo).strftime("%H:%M")
+    return f"Earlier, at {clock}: {text}"
+
+
+def _named_scene_stmt():
+    from sqlalchemy import DateTime, Text
+
+    return text(
+        "SELECT narrative, created_at FROM vision_events "
+        "WHERE event_type = 'named_scene' AND narrative IS NOT NULL AND narrative <> '' "
+        "AND stream_id IN :stream_ids "
+        "AND COALESCE((entities->>'grounded')::boolean, false) "
+        "ORDER BY created_at DESC LIMIT 1"
+    ).columns(narrative=Text, created_at=DateTime(timezone=True))
+
+
 def _room_percept_stmt():
     """Newest narrated row from a ROOM camera.
 
@@ -139,12 +186,28 @@ def fetch_latest_percept(
     engine = _get_engine()
     if engine is None:
         return None
+    now = datetime.now(timezone.utc)
     try:
         with engine.connect() as conn:
             # A sentinel keeps the expanding IN valid when no stream is
             # configured: legacy rows only, never "every camera".
             ids = [str(s) for s in stream_ids if str(s).strip()] or ["\x00none"]
             cutoff = legacy_cutoff or vision_events_legacy_cutoff()
+            scene_row = conn.execute(
+                _named_scene_stmt().bindparams(bindparam("stream_ids", expanding=True)),
+                {"stream_ids": ids},
+            ).first()
+            if scene_row is not None:
+                observed_at = scene_row[1]
+                if observed_at is not None and observed_at.tzinfo is None:
+                    observed_at = observed_at.replace(tzinfo=timezone.utc)
+                summary = format_named_scene_age_wording(
+                    str(scene_row[0]),
+                    observed_at=observed_at or now,
+                    now=now,
+                    max_age_sec=named_scene_max_age_sec(),
+                )
+                return {"scene_summary": summary, "observed_at": observed_at, "named_scene": True}
             row = conn.execute(
                 _room_percept_stmt(), {"stream_ids": ids, "legacy_cutoff": cutoff}
             ).first()

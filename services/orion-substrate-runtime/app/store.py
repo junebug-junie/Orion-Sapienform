@@ -895,6 +895,45 @@ class BiometricsSubstrateStore:
             created_at = created_at.replace(tzinfo=timezone.utc)
         return (str(row[0]), created_at, str(row[2] or ""))
 
+    def fetch_hub_browse_inputs(self) -> tuple[datetime | None, str | None, str | None]:
+        """Hub browse freshness from substrate_hub_presence.presence_json.
+
+        Returns ``(last_browse_at, browse_path, absent_reason)``. ``last_browse_at`` is
+        reconstructed from ``last_browse_age_sec`` when the row is fresh; ``None`` browse with no
+        absent reason means simply not browsing recently."""
+        with self._engine.connect() as conn:
+            row = conn.execute(
+                text(
+                    """
+                    SELECT presence_json, updated_at FROM substrate_hub_presence
+                    WHERE presence_id = 'hub' ORDER BY updated_at DESC LIMIT 1
+                    """
+                )
+            ).fetchone()
+        if not row:
+            return None, None, "hub presence row missing"
+        payload = row[0] if isinstance(row[0], dict) else {}
+        if not isinstance(payload, dict):
+            try:
+                import json
+
+                payload = json.loads(row[0] or "{}")
+            except Exception:  # noqa: BLE001
+                return None, None, "hub presence json unreadable"
+        updated_at = row[1]
+        if updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=timezone.utc)
+        age = payload.get("last_browse_age_sec")
+        path = str(payload.get("browse_path") or "").strip() or None
+        if age is None:
+            return None, path, None
+        try:
+            age_f = float(age)
+        except (TypeError, ValueError):
+            return None, path, None
+        last_browse_at = updated_at - timedelta(seconds=age_f)
+        return last_browse_at, path, None
+
     def fetch_play_inputs(self, *, now: datetime):
         """world:play (game company patch 4): (sittings or None, the open sitting's watch or None, absent
         reason or None). orion.attention.play_read.read_play_inputs, shared with the other contest."""

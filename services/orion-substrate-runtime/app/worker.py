@@ -809,6 +809,17 @@ class BiometricsSubstrateWorker:
                     self._street_attention_tick_loop(), name="substrate-street-attention-tick"
                 )
             )
+        if self._bus is not None and s.room_attention_enabled:
+            self._tasks.append(
+                asyncio.create_task(
+                    self._room_events_listener_loop(), name="substrate-room-events-listener"
+                )
+            )
+            self._tasks.append(
+                asyncio.create_task(
+                    self._room_attention_tick_loop(), name="substrate-room-attention-tick"
+                )
+            )
         if s.enable_cabinet_heat_attention:
             self._tasks.append(
                 asyncio.create_task(
@@ -2122,6 +2133,167 @@ class BiometricsSubstrateWorker:
                 await asyncio.to_thread(self._street_attention_tick)
             except Exception:
                 logger.exception("substrate_street_attention_tick_loop_failed")
+            await asyncio.sleep(interval)
+
+    # ------------------------------------------------------------------
+    # Room arrival -> node:substrate.room_arrival (orion/substrate/room_attention.py)
+    # ------------------------------------------------------------------
+
+    _ROOM_LISTENER_NAME = "substrate_room_events_listener"
+
+    def _room_state(self):
+        state = getattr(self, "_room", None)
+        if state is None:
+            from orion.substrate.room_attention import RoomAttentionState
+
+            state = RoomAttentionState()
+            self._room = state
+        return state
+
+    def room_attention_status(self) -> dict[str, Any]:
+        s = self._settings
+        status = self._room_state().status(time.time())
+        status["enabled"] = bool(s.room_attention_enabled)
+        return status
+
+    def _room_camera_stream_ids(self) -> frozenset[str]:
+        return _parse_stream_ids(
+            getattr(self._settings, "room_attention_stream_ids", None),
+            ("cam0",),
+        )
+
+    async def _room_events_listener_loop(self) -> None:
+        await run_subscription(
+            self._bus,
+            self._settings.room_events_channel,
+            self._handle_room_event_message,
+            stop_event=self._stop,
+            name=self._ROOM_LISTENER_NAME,
+        )
+
+    async def _handle_room_event_message(self, raw_msg: dict[str, Any]) -> None:
+        decoded = self._bus.codec.decode(raw_msg.get("data"))
+        if not decoded.ok:
+            self._room_state().bump("invalid_total")
+            logger.warning("substrate_room_event_decode_failed: %s", decoded.error)
+            return
+        await asyncio.to_thread(self._process_room_event, decoded.envelope.payload or {})
+
+    def _process_room_event(self, payload: Any, *, now: datetime | None = None) -> None:
+        from orion.schemas.vision import RoomArrivalEventV1
+        from orion.schemas.attention_candidate import ROOM_ARRIVAL_NODE_ID
+
+        state = self._room_state()
+        try:
+            event = RoomArrivalEventV1.model_validate(payload)
+        except ValueError as exc:
+            state.bump("invalid_total")
+            logger.error("substrate_room_event_invalid err=%s", exc)
+            return
+        now = now or datetime.now(timezone.utc)
+        accepted = state.accept(event, now_epoch=now.timestamp())
+        logger.info(
+            "substrate_room_event stream=%s event_id=%s accepted=%s correlation_id=%s",
+            event.stream_id,
+            event.event_id,
+            accepted,
+            event.correlation_id,
+        )
+        if accepted:
+            self._write_room_node(now=now, node_id=ROOM_ARRIVAL_NODE_ID)
+
+    def _write_room_node(self, *, now: datetime, node_id: str) -> None:
+        state = self._room_state()
+        value, live = state.held_reading(now.timestamp())
+        last_corr = live[-1].correlation_id if live else None
+        self._write_signal_node(
+            node_id=node_id,
+            value=value,
+            now=now,
+            reducer_key="room_attention",
+            contributing_id=last_corr,
+            evidence_event_ids=[f"room_arrival:{h.event_id}" for h in live],
+        )
+        state.last_written_value = value
+        state.bump("node_writes_total")
+
+    def _room_attention_tick(self, *, now: datetime | None = None) -> None:
+        from orion.core.bus.resilience import subscription_health
+        from orion.schemas.attention_candidate import ROOM_ARRIVAL_NODE_ID
+
+        s = self._settings
+        try:
+            now = now or datetime.now(timezone.utc)
+            now_epoch = now.timestamp()
+            state = self._room_state()
+            value, live = state.held_reading(now_epoch)
+            listener = next(
+                (
+                    row
+                    for row in subscription_health(now_epoch)["listeners"]
+                    if row.get("name") == self._ROOM_LISTENER_NAME
+                ),
+                None,
+            )
+            reason = None
+            if listener is None or not listener.get("subscribed"):
+                reason = "room listener not subscribed"
+            elif not state.room_visible(
+                sorted(self._room_camera_stream_ids()),
+                now_epoch,
+                float(s.room_camera_up_max_age_sec),
+            ):
+                reason = (
+                    "no room camera frame in the last %.0fs"
+                    % float(s.room_camera_up_max_age_sec)
+                )
+            if reason is not None and not live and state.last_written_value > 0.0:
+                logger.info("substrate_room_attention_hold_closed reason=%r", reason)
+            elif reason is not None and not live:
+                state.bump("ticks_unmeasured_total")
+                logger.info("substrate_room_attention_tick_unmeasured reason=%r", reason)
+                return
+            self._write_room_node(now=now, node_id=ROOM_ARRIVAL_NODE_ID)
+            logger.info(
+                "substrate_room_attention_tick_completed value=%.3f held=%d",
+                value,
+                len(live),
+            )
+        except Exception:
+            logger.exception("substrate_room_attention_tick_failed")
+
+    async def _room_attention_tick_loop(self) -> None:
+        interval = float(self._settings.room_attention_tick_interval_sec)
+        while not self._stop.is_set():
+            try:
+                await asyncio.to_thread(self._room_attention_tick)
+            except Exception:
+                logger.exception("substrate_room_attention_tick_loop_failed")
+            await asyncio.sleep(interval)
+
+    async def _maybe_trigger_room_arrival_look(self) -> None:
+        from orion.substrate.room_arrival_look_trigger import maybe_publish_room_arrival_look
+
+        s = self._settings
+        state = self._room_state()
+        _value, live = state.held_reading(datetime.now(timezone.utc).timestamp())
+        stream = next(iter(self._room_camera_stream_ids()), "cam0")
+        try:
+            published = await maybe_publish_room_arrival_look(
+                self._bus,
+                channel=s.room_look_request_channel,
+                service_name=s.service_name,
+                service_version=s.service_version,
+                held_event_ids=[h.event_id for h in live],
+                look_requested=state.look_requested_event_ids,
+                stream_id=stream,
+                mark_look_requested=state.mark_look_requested,
+            )
+            if published:
+                logger.info("substrate_room_arrival_look_requested event_id=%s", published)
+        except Exception:
+            logger.exception("substrate_room_arrival_look_publish_failed")
+
     # Strain news (docs/superpowers/specs/2026-10-20-strain-loop-design.md Part 2). Per-process
     # state; rebuilt from the node's own persisted event rows on the first known reading.
     _strain_news_state: Any = None
@@ -2382,6 +2554,12 @@ class BiometricsSubstrateWorker:
                 safe_camera_name(frame_inputs.get("camera_id"), frame_inputs.get("stream_id")), seen_at
             )
             street.frame_seen(frame_inputs.get("stream_id"), seen_at)
+            if getattr(self._settings, "room_attention_enabled", False):
+                room = self._room_state()
+                room.frame_seen(
+                    safe_camera_name(frame_inputs.get("camera_id"), frame_inputs.get("stream_id")), seen_at
+                )
+                room.frame_seen(frame_inputs.get("stream_id"), seen_at)
         except Exception:  # noqa: BLE001 -- never costs the perception score
             logger.debug("substrate_street_frame_seen_failed", exc_info=True)
         outputs = payload.get("outputs")
@@ -3806,6 +3984,16 @@ class BiometricsSubstrateWorker:
                         "substrate_street_attention_won loop=%s",
                         projection.selected_open_loop_id,
                     )
+                from orion.schemas.attention_candidate import ROOM_ARRIVAL_NODE_ID
+
+                if ROOM_ARRIVAL_NODE_ID in attended:
+                    self._room_state().bump("attention_wins_total")
+                    logger.info(
+                        "substrate_room_attention_won loop=%s",
+                        projection.selected_open_loop_id,
+                    )
+                    if bool(getattr(s, "room_arrival_look_enabled", True)) and self._bus is not None:
+                        asyncio.create_task(self._maybe_trigger_room_arrival_look())
             except Exception:  # noqa: BLE001 -- a counter must not cost the broadcast
                 logger.debug("substrate_street_win_count_failed", exc_info=True)
             self._store.save_attention_broadcast(projection)
@@ -3871,6 +4059,8 @@ class BiometricsSubstrateWorker:
             logger.warning("substrate_world_first_chat_latest_read_failed err=%s", type(exc).__name__)
             latest = None
         candidates = [chat_candidate(turns, now=now, latest_turn=latest)]
+        if bool(getattr(self._settings, "attention_world_hub_enabled", True)):
+            candidates.append(self._world_hub_candidate(now))
         if bool(getattr(self._settings, "attention_world_play_enabled", False)):
             candidates.append(self._world_play_candidate(now))
         if not bool(getattr(self._settings, "attention_world_reading_enabled", False)):
@@ -3900,6 +4090,21 @@ class BiometricsSubstrateWorker:
     # at most every 30 s (the field of play moves on minutes; a note goes stale after 180 s).
     _WORLD_PLAY_CACHE_SEC = 30.0
     _WORLD_PLAY_LOG_TAG = "substrate"
+
+    def _world_hub_candidate(self, now: datetime) -> Any:
+        from orion.attention.world_first import hub_candidate
+
+        try:
+            last_browse_at, browse_path, absent = self._store.fetch_hub_browse_inputs()
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("substrate_world_first_hub_read_failed err=%s", type(exc).__name__)
+            last_browse_at, browse_path, absent = None, None, f"hub browse unreadable ({type(exc).__name__})"
+        return hub_candidate(
+            last_browse_at,
+            now=now,
+            browse_path=browse_path,
+            absent_reason=absent,
+        )
 
     def _world_play_candidate(self, now: datetime) -> Any:
         from orion.attention.world_first import open_play_sitting, play_candidate

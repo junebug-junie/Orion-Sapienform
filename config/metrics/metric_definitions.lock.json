@@ -1,11 +1,12 @@
 {
   "_comment": "Definition lock for scripts/check_definition_drift.py. Generated, never hand-edited. Regenerate with --update; the resulting diff IS the definition-change alert. Unlike the *_baseline.json ratchets this tracks current truth in both directions -- a definition change is an event, not a defect.",
-  "metric_count": 745,
+  "metric_count": 747,
   "_last_change": {
-    "change_count": 1,
-    "high_severity_count": 1,
+    "change_count": 2,
+    "high_severity_count": 0,
     "changes": [
-      "high   semantics_changed metric://bus_channel/orion-field-digester/orion:causal_geometry:snapshot (schema_id: CausalGeometrySnapshotV1 -> CausalGeometrySnapshotV2)"
+      "medium added metric://bus_channel/orion-vision-window/orion:vision:room:events",
+      "medium added metric://field_channel/orion-substrate-runtime/node:substrate.room_arrival.alarm"
     ]
   },
   "definitions": {
@@ -3957,6 +3958,17 @@
       "notes": "kind=event stability=experimental",
       "registry_source": "orion/bus/channels.yaml"
     },
+    "metric://bus_channel/orion-vision-window/orion:vision:room:events": {
+      "schema_id": "RoomArrivalEventV1",
+      "all_producers": [
+        "orion-vision-window"
+      ],
+      "declared_consumers": [
+        "orion-substrate-runtime"
+      ],
+      "notes": "kind=event stability=experimental",
+      "registry_source": "orion/bus/channels.yaml"
+    },
     "metric://bus_channel/orion-vision-window/orion:vision:test:*": {
       "schema_id": "VisionWindowResultPayload",
       "all_producers": [
@@ -4855,6 +4867,22 @@
       "declared_consumers": [
         "orion.attention.world_first:judge_candidate",
         "orion.substrate.endogenous_curiosity:_prediction_error_candidates"
+      ],
+      "notes": "category=self_monitoring level=node",
+      "registry_source": "config/field/field_channel_glossary.v1.yaml"
+    },
+    "metric://field_channel/orion-substrate-runtime/node:substrate.room_arrival.alarm": {
+      "meaning": "ALARM (room arrival; issue #4537): someone walked into the room and stayed long enough (debounced in orion-vision-window). Value is event_fade while held (~300 s), else 0.0. Room camera world, not the walkway street.",
+      "value_kind": "trigger",
+      "rest": "0.0 = the room listener is up, cam0 delivered a frame recently, and no debounced arrival is held.",
+      "rest_range": [
+        0.0,
+        0.0
+      ],
+      "sparsity": "designed_sparse",
+      "absent_means": "written every tick while measurable; the tick writes nothing when the room listener is not subscribed or cam0 delivered no frame within SUBSTRATE_ROOM_CAMERA_UP_MAX_AGE_SEC, so attention reads the node absent.",
+      "declared_consumers": [
+        "orion.substrate.attention_broadcast:world_first_signals"
       ],
       "notes": "category=self_monitoring level=node",
       "registry_source": "config/field/field_channel_glossary.v1.yaml"

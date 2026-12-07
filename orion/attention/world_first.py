@@ -1141,6 +1141,70 @@ def chat_latest_message_evidence(
     }
 
 
+HUB_BROWSE_FRESH_SEC = 120.0
+HUB_BROWSING_LABEL = "Juniper is browsing the Hub"
+HUB_NOT_BROWSING_LABEL = "Hub tab quiet"
+
+
+def hub_candidate(
+    last_browse_at: datetime | None,
+    *,
+    now: datetime,
+    browse_path: str | None = None,
+    absent_reason: str | None = None,
+) -> AttentionCandidateV1:
+    """Hub UI activity (page visible / browse ping), separate from chat turns."""
+    from orion.schemas.attention_candidate import WORLD_HUB_SOURCE_ID
+
+    now = _aware(now)
+    if absent_reason:
+        mag = _missing_magnitude()
+        return AttentionCandidateV1(
+            candidate_id=f"attention-candidate:{WORLD_HUB_SOURCE_ID}",
+            source_id=WORLD_HUB_SOURCE_ID,
+            source_kind="external",
+            label=HUB_NOT_BROWSING_LABEL,
+            unusualness=mag,
+            rank_percentile=None,
+            observed_at=None,
+            absent=True,
+            absent_reason=absent_reason,
+            value_kind="count",
+            polarity=None,
+            evidence_refs=[WORLD_HUB_SOURCE_ID, "substrate_hub_presence"],
+            evidence={"browse_path": browse_path} if browse_path else None,
+        )
+    fresh = False
+    observed = None
+    if last_browse_at is not None:
+        observed = _aware(last_browse_at)
+        fresh = observed > now - timedelta(seconds=HUB_BROWSE_FRESH_SEC)
+    value = 1.0 if fresh else 0.0
+    mag = compute_prediction_error_magnitude(
+        value=value,
+        observed_at=observed or now,
+        history=[],
+        now=now,
+        min_readings=1,
+    )
+    evidence = {"browse_path": browse_path} if browse_path and fresh else None
+    return AttentionCandidateV1(
+        candidate_id=f"attention-candidate:{WORLD_HUB_SOURCE_ID}",
+        source_id=WORLD_HUB_SOURCE_ID,
+        source_kind="external",
+        label=HUB_BROWSING_LABEL if fresh else HUB_NOT_BROWSING_LABEL,
+        unusualness=mag,
+        rank_percentile=1.0 if fresh else 0.0,
+        observed_at=observed,
+        absent=False,
+        absent_reason=None,
+        value_kind="count",
+        polarity=None,
+        evidence_refs=[WORLD_HUB_SOURCE_ID, "substrate_hub_presence"],
+        evidence=evidence,
+    )
+
+
 def chat_candidate(
     turn_times: Sequence[datetime] | None,
     *,

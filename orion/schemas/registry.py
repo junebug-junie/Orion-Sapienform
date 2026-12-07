@@ -575,6 +575,9 @@ from orion.schemas.vision import (
     VisionArtifactPayload,
     VisionSceneInventoryV1,
     StreetEventV1,
+    RoomArrivalEventV1,
+    RoomArrivalLookRequestV1,
+    NamedSceneEntitiesV1,
     VisionCropV1,
     VisionCropObservationV1,
     PerceptExpectationV1,
@@ -1057,6 +1060,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "VisionEdgeActivityPayload": VisionEdgeActivityPayload,
     "VisionSceneInventoryV1": VisionSceneInventoryV1,
     "StreetEventV1": StreetEventV1,
+    "RoomArrivalEventV1": RoomArrivalEventV1,
+    "RoomArrivalLookRequestV1": RoomArrivalLookRequestV1,
+    "NamedSceneEntitiesV1": NamedSceneEntitiesV1,
     "VisionCropV1": VisionCropV1,
     "VisionCropObservationV1": VisionCropObservationV1,
     "PerceptExpectationV1": PerceptExpectationV1,
@@ -1944,6 +1950,18 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
     "StreetEventV1": SchemaRegistration(
         model=StreetEventV1,
         kind="vision.street.event.v1",
+    ),
+    "RoomArrivalEventV1": SchemaRegistration(
+        model=RoomArrivalEventV1,
+        kind="vision.room.arrival.v1",
+    ),
+    "RoomArrivalLookRequestV1": SchemaRegistration(
+        model=RoomArrivalLookRequestV1,
+        kind="vision.room.look.request.v1",
+    ),
+    "NamedSceneEntitiesV1": SchemaRegistration(
+        model=NamedSceneEntitiesV1,
+        kind="vision.named_scene.entities.v1",
     ),
     # Walkway camera (docs/superpowers/specs/2026-09-22-walkway-camera-busy-
     # world-design.md). PerceptExpectationV1/VisionCropV1 are persisted/nested

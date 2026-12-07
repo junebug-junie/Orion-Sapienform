@@ -41,6 +41,8 @@ from .caption_gate import CaptionGate
 from .fixtures import FixtureTracker
 from .recovery_store import RecoveryStore
 from .presence import PresenceRegistry, write_snapshot_to_postgres, write_transitions_to_postgres
+from .room_arrival_coordinator import RoomArrivalCoordinator
+from .room_arrival_events import build_room_arrival_bundle_item
 from .scene_belief import SceneBeliefRegistry
 from .settings import Settings
 
@@ -192,6 +194,7 @@ class WindowService:
             unknown_after_sec=settings.STALE_AFTER_MS / 1000.0,
             keepalive_sec=settings.VISION_PRESENCE_KEEPALIVE_SEC,
         )
+        self._room_arrival = RoomArrivalCoordinator.from_settings(settings)
         # Background presence writes, tracked so they cannot be GC'd mid-flight
         # (asyncio.create_task holds only a weak reference -- same reasoning
         # as orion-vision-host's liveness alert task).
@@ -211,6 +214,8 @@ class WindowService:
         self._m_caption_gate_rejected: Dict[str, int] = {}
         self._m_caption_events_published = 0
         self._m_caption_events_failed = 0
+        self._m_room_arrival_published = 0
+        self._m_room_arrival_failed = 0
 
     def _recovery_url(self) -> str:
         return (settings.VISION_WINDOW_RECOVERY_REDIS_URL or settings.ORION_BUS_URL).strip()
@@ -489,6 +494,62 @@ class WindowService:
                 self._flush_presence_transitions()
             await asyncio.sleep(0.25)
 
+    async def _maybe_publish_room_arrival(
+        self,
+        stream_id: str,
+        *,
+        identity_hint: Optional[Dict[str, Any]],
+        now: float,
+        correlation_id: UUID,
+        causality_chain: List[Any],
+    ) -> None:
+        if not settings.VISION_ROOM_ARRIVAL_EVENTS_ENABLED:
+            return
+        snapshot = self._presence_registry.current_snapshot(stream_id)
+        if snapshot is None:
+            return
+        tracker = self._presence_registry.tracker(stream_id)
+        try:
+            event, narrative, verdict = self._room_arrival.maybe_fire(
+                stream_id,
+                snapshot,
+                tracker,
+                now=now,
+                identity_hint=identity_hint,
+                correlation_id=str(correlation_id),
+            )
+            if event is None:
+                if verdict.reason not in ("ok",):
+                    logger.debug(
+                        f"[WINDOW] room_arrival_gate stream={stream_id} reason={verdict.reason}"
+                    )
+                return
+            env_room = BaseEnvelope(
+                kind="vision.room.arrival",
+                source=_source_ref(),
+                correlation_id=correlation_id,
+                causality_chain=[*causality_chain],
+                payload=event.model_dump(mode="json"),
+            )
+            await self.bus.publish(settings.CHANNEL_ROOM_ARRIVAL_EVENTS_PUB, env_room)
+            item = build_room_arrival_bundle_item(event, narrative=narrative or "someone came into the room")
+            env_ve = BaseEnvelope(
+                kind="vision.event.bundle",
+                source=_source_ref(),
+                correlation_id=correlation_id,
+                causality_chain=[*causality_chain],
+                payload=VisionEventPayload(events=[item]).model_dump(mode="json"),
+            )
+            await self.bus.publish(settings.CHANNEL_CAPTION_EVENTS_PUB, env_ve)
+            self._m_room_arrival_published += 1
+            logger.info(
+                f"[WINDOW] room_arrival_published stream={stream_id} event_id={event.event_id} "
+                f"channel={settings.CHANNEL_ROOM_ARRIVAL_EVENTS_PUB} reason={verdict.reason}"
+            )
+        except Exception as exc:  # noqa: BLE001
+            self._m_room_arrival_failed += 1
+            logger.warning(f"[WINDOW] room_arrival_publish_failed stream={stream_id} err={exc}")
+
     async def _publish_caption_events(
         self,
         accepted: List[Dict[str, Any]],
@@ -686,6 +747,14 @@ class WindowService:
                 self._m_recovery_fail += 1
 
         cid = _corr_uuid(correlation_id)
+        if settings.WINDOW_BELIEF_ENABLED and looked and settings.WINDOW_PRESENCE_ENABLED:
+            await self._maybe_publish_room_arrival(
+                stream_id,
+                identity_hint=identity_hint,
+                now=window_end,
+                correlation_id=cid,
+                causality_chain=causality_chain,
+            )
         envelope = BaseEnvelope(
             kind="vision.window",
             source=_source_ref(),

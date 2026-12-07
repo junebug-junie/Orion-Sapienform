@@ -384,10 +384,14 @@ def vision_percept(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 |
 def memory_episode(row: Row, tz_name: str = DEFAULT_TZ) -> TemporalSelfEventV1 | None:
     """episode_memory. Time: occurred_at, the moment the memory is about. Available at created_at
     (``payload.available_at``): the row is distilled hours later, and the reducer folds it then (#3400).
-    episode_id and purpose only; statement is prose."""
+    episode_id and purpose only; statement is prose.
+
+    ``correlation_id`` is the parent ``dream.cycle`` act when ``channel='dream'`` and SourceQuery joined
+    ``grammar_acts`` on ``durable_run:<run_id>`` (issue #4514). Chat distill has no act — stays NULL."""
     return _event(
         kind="memory_episode", table="episode_memory", ref=row.get("memory_id"),
         at=row.get("occurred_at"), tz_name=tz_name, related_refs=[str(row.get("episode_id"))],
+        correlation_id=row.get("act_correlation_id") or None,
         payload={"purpose": row.get("purpose"), **_available_payload(row.get("created_at"))},
     )
 

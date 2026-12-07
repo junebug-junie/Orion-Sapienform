@@ -126,6 +126,8 @@ def test_act_sources_read_surprise_kind_as_null_when_the_column_is_missing():
         async with pool.connection() as conn:
             await conn.execute("ALTER TABLE substrate_action_outcomes DROP COLUMN IF EXISTS surprise_kind")
             # grammar_acts as it was before the migration (only the columns the reads use).
+            # Drop the fixture copy first: fdb.create_schema now includes grammar_acts (issue #4514 stamp).
+            await conn.execute("DROP TABLE IF EXISTS grammar_acts")
             await conn.execute(
                 "CREATE TABLE grammar_acts (act_id varchar PRIMARY KEY, trace_id varchar, actor varchar NOT NULL,"
                 " verb varchar NOT NULL, object_ref text, correlation_id varchar, opened_at timestamptz,"

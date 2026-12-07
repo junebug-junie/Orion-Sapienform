@@ -128,10 +128,15 @@ re-dumps the full text. The overnight hop prompt follows that material.
 Gap rows key by `gap_id`. Capacities emits each id at most once; the only multi-row family is
 `gap:s2-inside-organ:<bare>` (one id per matchmaker inside a multi-part organ). Digit-only text
 churn is ignored only for `gap:s3-unseen` (silent-service census count); other counts are the claim.
-The snapshot also stores `live_parts`, `wires_read`, and `broadcast_keys` so a thinner read can be
-named next to a "closed" line. The printed header names how many days old the baseline atlas clock
-is. There is no `gap:` ref kind: on an unchanged night cite the dig result file (or another live
-`[now]` / `[pr_text]` ref); dig-file recheck is existence only.
+The snapshot also stores `live_parts`, `wires_read`, `broadcast_keys`, and `rules_version` so a
+thinner read or a gap-rule bump can be named next to a "closed" line (`RULES_VERSION` must bump when
+gap ids or wording rules change). The printed header names how many days old the baseline atlas
+clock is. There is **no max-age clamp** that forces a fresh baseline: live cadence over 30 days was
+28 completed / 4 failed `reminiscence.episode` runs (~1 night in 7 misses), so a soft rule instead
+cues `dig capacities gaps` when the baseline is ≥7 days old. There is no `gap:` ref kind: on an
+unchanged night cite the dig result file (or another live `[now]` / `[pr_text]` ref); dig-file
+recheck is existence only. Live `reminiscence_gaps.jsonl` did not exist before this feature — the
+first live snapshot already carries per-part s2 ids.
 
 - **Cross-read:** every `dig reminisce` read prints the hops already written that day. A hop is
   revised with `reminisce rewrite <hop> ...`. The old line stays, and the new one names it in

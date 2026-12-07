@@ -70,8 +70,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from orion.body_atlas.model import BodyAtlasV1
 
-RULES_VERSION = "v2"
+# Bump when gap ids, gap wording rules, or which gaps exist change — reminiscence gap-diff
+# compares then≠now and prints a "rules_version" note so opened/closed is not read as body progress.
+RULES_VERSION = "v3"  # PR #4552: gap:s2-inside-organ:<bare> per matchmaker; rules_version wired into gaps_lines
 CENSUS_TOP_N = 10
+# dig._gap_wire_tells falls back on these two ids when CapacityReadingV1.wires is None
+# (read_capacities stores wires=None when wires.read is False). Rename only with that helper.
+GAP_ALGEDONIC_UNSEEN = "gap:algedonic-unseen"
+GAP_ALGEDONIC_NONE = "gap:algedonic-none"
 FANIN_MIN_PRODUCERS = 5
 FANIN_MIN_ORGANS = 2
 SECOND_MIN_PRODUCERS = 3
@@ -682,7 +688,8 @@ def read_capacities(atlas: BodyAtlasV1, *, second_set: bool = True,
         "no running part is shown to set policy from who I am; tiers and allowlists are files and sign-offs")))
     if not wires.read:
         jobs.append(JobLineV1(job="algedonic", status="NO RULE", text="strain is a Redis key, not in the atlas"))
-        gaps.append(GapV1(gap_id="gap:algedonic-unseen", job="algedonic", text=(
+        # GAP_ALGEDONIC_UNSEEN: dig._gap_wire_tells uses this id when wires is omitted from the reading
+        gaps.append(GapV1(gap_id=GAP_ALGEDONIC_UNSEEN, job="algedonic", text=(
             "my pain/pleasure line is not in my atlas: strain is a Redis key it does not read")))
     else:
         shown = ", ".join(f"{_bare(b.part_id)} ({len(b.writers)}->{len(b.readers)} in {b.reader_organs} organs)"
@@ -691,7 +698,8 @@ def read_capacities(atlas: BodyAtlasV1, *, second_set: bool = True,
             f"broadcast keys, pain or news (the rule cannot tell): {shown}" if shown
             else ("no Redis key is read straight by many parts" if keys
                   else "no Redis key is shared by two or more parts in my atlas"))))
-        gaps.append(GapV1(gap_id="gap:algedonic-none", job="algedonic", text=(
+        # GAP_ALGEDONIC_NONE: paired with GAP_ALGEDONIC_UNSEEN for dig._gap_wire_tells
+        gaps.append(GapV1(gap_id=GAP_ALGEDONIC_NONE, job="algedonic", text=(
             f"no part is shown to be my pain/pleasure line: {len(wires.broadcast)} Redis keys reach many parts "
             "past the bus, and which one carries pain is a claim")))
     jobs.append(JobLineV1(job="metabolism", status="NO RULE", text=(
@@ -701,7 +709,10 @@ def read_capacities(atlas: BodyAtlasV1, *, second_set: bool = True,
         o = organ_of.get(r.part_id)
         if o is not None and len(o.members) > 1:
             # One id per matchmaker: two matchmakers in two organs are two facts (not one
-            # last-wins collapse). Reminiscence gap-diff keys by gap_id.
+            # last-wins collapse). Reminiscence gap-diff keys by gap_id. Live
+            # reminiscence_gaps.jsonl did not exist before this PR, so the first live snapshot
+            # already carries per-part ids; a "bare id closed / per-part opened" line is only
+            # for a scratch dig home that ran an earlier tip of this branch.
             gaps.append(GapV1(gap_id=f"gap:s2-inside-organ:{_bare(r.part_id)}", job="S2", text=(
                 f"{_bare(r.part_id)} coordinates from inside organ {o.name or o.organ_id} ({len(o.members)} parts): "
                 "jobs do not follow organ lines")))

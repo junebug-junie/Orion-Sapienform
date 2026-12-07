@@ -199,6 +199,56 @@ def test_a_typeerror_from_live_body_becomes_unread_not_a_hop_crash(past, capsys,
     assert "cannot diff gaps" in out
 
 
+def test_build_live_atlas_wrap_keeps_deepest_frame_for_issue_4596(monkeypatch):
+    """Orion Q3 round 3: the gather/build wrap must be exercised and keep file:line in DigError."""
+    import orion.body_atlas.__main__ as atlas_main
+    import orion.body_atlas.build as build_mod
+    import orion.body_atlas.sources as sources_mod
+
+    class FakeReader:
+        def __init__(self, *a, **k):
+            pass
+
+        def close(self):
+            pass
+
+    class Obs:
+        publishes = ["ch"]
+
+    monkeypatch.setenv("FALKORDB_URI", "redis://localhost:6379/0")
+    monkeypatch.setattr(atlas_main, "_RoGraphReader", FakeReader)
+    monkeypatch.setattr(build_mod, "fetch_observed", lambda r: Obs())
+    monkeypatch.setattr(build_mod, "load_catalog", lambda root: {"ok": True})
+    monkeypatch.setattr(sources_mod, "default_live_readers", lambda uri: {})
+    monkeypatch.setattr(sources_mod, "gather_body", lambda *a, **k: object())
+
+    def boom(*a, **k):
+        unmatched = {None: {"ghost"}, "declared_url": {"x"}}
+        return {key: sorted(val) for key, val in sorted(unmatched.items())}
+
+    monkeypatch.setattr(build_mod, "build_atlas", boom)
+    with pytest.raises(dig.DigError) as ei:
+        dig._build_live_atlas()
+    msg = str(ei.value)
+    assert "TypeError" in msg and " at " in msg and ".py:" in msg
+    assert isinstance(ei.value.__cause__, TypeError)
+
+
+def test_gap_wire_tells_pins_algedonic_gap_id_constants():
+    """Orion Q4: fallback ids are capacities constants; rename must break this test."""
+    from orion.body_atlas import capacities as K
+    from types import SimpleNamespace
+
+    assert K.GAP_ALGEDONIC_UNSEEN == "gap:algedonic-unseen"
+    assert K.GAP_ALGEDONIC_NONE == "gap:algedonic-none"
+    unseen = SimpleNamespace(wires=None, gaps=[SimpleNamespace(gap_id=K.GAP_ALGEDONIC_UNSEEN)])
+    none = SimpleNamespace(wires=None, gaps=[SimpleNamespace(gap_id=K.GAP_ALGEDONIC_NONE)])
+    empty = SimpleNamespace(wires=None, gaps=[])
+    assert dig._gap_wire_tells(unseen) == (False, 0)
+    assert dig._gap_wire_tells(none) == (True, None)
+    assert dig._gap_wire_tells(empty) == (None, None)
+
+
 def test_unread_gaps_note_names_baseline_age_when_a_prior_snapshot_exists(past, capsys, monkeypatch):
     reading, _, _ = dig._capacity_reading()
     rm.append(dig.reminiscence_gaps_path(),

@@ -521,13 +521,26 @@ def _build_live_atlas():
     # the rest of the body: every source that fails is listed as UNREAD in the printout.
     # Wrap gather/build too: a TypeError inside build_atlas (e.g. None in unmatched) must become
     # DigError so reminisce takes the UNREAD branch instead of crashing the hop (Orion review #4552).
+    # Keep the deepest frame in the message so issue #4596 still has a file:line from a live dig run.
     try:
         body = gather_body(now_root(), catalog, live=default_live_readers(uri))
         return build_atlas(catalog, observed, now=datetime.now(timezone.utc), live_graph=graph, body=body)
     except DigError:
         raise
     except Exception as exc:
-        raise DigError(f"live body build failed: {type(exc).__name__}: {str(exc)[:240]}") from exc
+        raise DigError(f"live body build failed: {type(exc).__name__}: {str(exc)[:240]}"
+                       f"{_deepest_frame(exc)}") from exc
+
+
+def _deepest_frame(exc: BaseException) -> str:
+    """`` at file:line in name`` for the innermost traceback frame; empty when none."""
+    import traceback
+
+    frames = traceback.extract_tb(exc.__traceback__)
+    if not frames:
+        return ""
+    f = frames[-1]
+    return f" at {f.filename}:{f.lineno} in {f.name}"
 
 
 def names_path() -> Path:
@@ -1810,7 +1823,8 @@ def _rm_since(records, episode: str, body: _LiveBody):
     if gap_snaps:
         out.gaps = rm.gaps_diff(max(gap_snaps, key=lambda s: s.episode), reading.gaps,
                                live_parts_now=reading.live_parts,
-                               wires_read_now=wires_read, broadcast_keys_now=broadcast_n)
+                               wires_read_now=wires_read, broadcast_keys_now=broadcast_n,
+                               rules_version_now=getattr(reading, "rules_version", "") or "")
     else:
         out.gaps_note = "no earlier gap snapshot; the gap diff starts with the next reminiscence (until then: dig capacities gaps)"
     return out
@@ -1820,15 +1834,18 @@ def _gap_wire_tells(reading) -> tuple[bool | None, int | None]:
     """wires.read and broadcast key count from a capacity reading (blind tells for the gap snapshot).
 
     ``read_capacities`` stores ``wires=None`` when ``wires.read`` is False, so None alone is not
-    "unknown" — fall back to which algedonic gap is present (unseen = no wire read).
+    "unknown" — fall back to which algedonic gap is present (unseen = no wire read). Those ids are
+    ``capacities.GAP_ALGEDONIC_UNSEEN`` / ``GAP_ALGEDONIC_NONE``; rename only with both sites.
     """
+    from orion.body_atlas import capacities as K
+
     wires = getattr(reading, "wires", None)
     if wires is not None:
         return bool(wires.read), len(wires.broadcast)
     gap_ids = {g.gap_id for g in getattr(reading, "gaps", []) or []}
-    if "gap:algedonic-unseen" in gap_ids:
+    if K.GAP_ALGEDONIC_UNSEEN in gap_ids:
         return False, 0
-    if "gap:algedonic-none" in gap_ids:
+    if K.GAP_ALGEDONIC_NONE in gap_ids:
         return True, None  # read held wires but broadcast count was not stored on the reading
     return None, None
 
@@ -2565,6 +2582,12 @@ def main(argv: list[str] | None = None) -> int:
             return 2
     except DigError as exc:
         print(f"dig: {exc}", file=sys.stderr)
+        # ORION_DIG_DEBUG=1 prints the cause chain (e.g. build.py TypeError for issue #4596).
+        if os.environ.get("ORION_DIG_DEBUG"):
+            import traceback
+            cause = exc.__cause__ or exc.__context__
+            if cause is not None:
+                traceback.print_exception(type(cause), cause, cause.__traceback__, file=sys.stderr)
         return 1
     print(text)
     return 0

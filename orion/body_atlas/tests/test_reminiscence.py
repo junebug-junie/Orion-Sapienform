@@ -455,15 +455,30 @@ def test_gaps_lines_warns_when_live_parts_or_wires_shrank_and_names_baseline_age
                       live_parts_then=200, live_parts_now=50,
                       wires_read_then=True, wires_read_now=False,
                       broadcast_keys_then=4, broadcast_keys_now=1,
+                      rules_version_then="v2", rules_version_now="v3",
                       removed=["gap:s2-none (S2): no part keeps the workers from fighting"])
     lines = "\n".join(rm.gaps_lines(d, now=datetime(2026, 12, 6, 3, tzinfo=timezone.utc)))
     assert "live_parts then 200 now 50" in lines and "thinner atlas read" in lines
     assert "wires.read then True now False" in lines
     assert "broadcast_keys then 4 now 1" in lines
+    assert "rules_version then v2 now v3" in lines and "gap-rule change" in lines
     assert "atlas then 2026-12-01T03:00Z" in lines and "baseline 5 days old" in lines
     same = rm.GapsDiffV1(since_episode="2026-12-05", since_atlas="2026-12-05T12:00:00+00:00", count_now=2)
     unchanged = "\n".join(rm.gaps_lines(same, now=datetime(2026, 12, 6, tzinfo=timezone.utc)))
     assert "unchanged" in unchanged and "dig result file" in unchanged and "baseline <1 day old" in unchanged
+    stale = rm.GapsDiffV1(since_episode="2026-11-20", since_atlas="2026-11-20T03:00:00+00:00", count_now=2)
+    stale_lines = "\n".join(rm.gaps_lines(stale, now=datetime(2026, 12, 6, 3, tzinfo=timezone.utc)))
+    assert f"baseline ≥{rm.GAP_BASELINE_STALE_DAYS} days old" in stale_lines and "dig capacities gaps" in stale_lines
+
+
+def test_gaps_diff_carries_rules_version_then_and_now():
+    old = rm.snapshot_gaps([rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="policy unread")],
+                           "2026-12-01", rules_version="v2")
+    d = rm.gaps_diff(old, [rm.GapSnapV1(gap_id="gap:s5-unread", job="S5", text="policy unread")],
+                     rules_version_now="v3")
+    assert d.added == d.removed == d.changed == []
+    assert d.rules_version_then == "v2" and d.rules_version_now == "v3"
+    assert "rules_version then v2 now v3" in "\n".join(rm.gaps_lines(d))
 
 
 def test_since_window_starts_at_the_last_episode_or_seven_days():

@@ -89,6 +89,10 @@ GAP_TEXT_SHOWN = 120  # one gap line in the since-block printout (added/removed 
 # nightly without the claim changing. Other gaps (s2-inside-organ part count, s3* candidate count,
 # algedonic broadcast count) treat the number as the claim itself.
 _DIGIT_NOISE_GAP_IDS = frozenset({"gap:s3-unseen"})
+# Soft cue (not a hard clamp): when the baseline atlas clock is this old, also point at
+# `dig capacities gaps`. Live cadence ~1 night in 7 fails (28 completed / 4 failed over 30 days,
+# substrate_durable_run_state reminiscence.episode, Orion review #4552 round 3).
+GAP_BASELINE_STALE_DAYS = 7
 
 
 class ReminiscenceError(ValueError):
@@ -185,9 +189,10 @@ class GapsSnapshotV1(BaseModel):
     """The code-written capacities gaps as they were at an episode's first hop.
 
     ``gaps`` is unique by ``gap_id`` (last text wins as a safety net). Capacities emits each id at
-    most once today: the only former repeater was ``gap:s2-inside-organ``, now one id per matchmaker
-    (``gap:s2-inside-organ:<bare>``). ``live_parts``, ``wires_read``, ``broadcast_keys``, and
-    ``rules_version`` let a later diff tell "gap left the list" from "the read got thinner".
+    most once: matchmakers use ``gap:s2-inside-organ:<bare>``. ``live_parts``, ``wires_read``,
+    ``broadcast_keys``, and ``rules_version`` let a later diff tell "gap left the list" from "the
+    read got thinner" or "the gap rules changed". Live ``reminiscence_gaps.jsonl`` is new with this
+    feature — no production snapshot ever held the old bare ``gap:s2-inside-organ`` id.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -222,6 +227,8 @@ class GapsDiffV1(BaseModel):
     wires_read_now: bool | None = None
     broadcast_keys_then: int | None = None
     broadcast_keys_now: int | None = None
+    rules_version_then: str = ""
+    rules_version_now: str = ""
     added: list[str] = Field(default_factory=list)  # "gap_id (job): text"
     removed: list[str] = Field(default_factory=list)
     changed: list[str] = Field(default_factory=list)  # "gap_id: was …; now …"
@@ -858,15 +865,17 @@ def _gap_half_cut(text: str) -> str:
 
 def gaps_diff(old: GapsSnapshotV1, gaps, *, live_parts_now: int | None = None,
               wires_read_now: bool | None = None,
-              broadcast_keys_now: int | None = None) -> GapsDiffV1:
+              broadcast_keys_now: int | None = None,
+              rules_version_now: str = "") -> GapsDiffV1:
     """Live gaps against an earlier snapshot. An unchanged list returns empty added/removed/changed
     (callers must not dump the full list again — that was the nightly ``where_im_going`` repeat).
 
     Text compare uses ``_gap_stable_text`` (digit noise only for silent-census ids). ``count_now`` is
-    the unique-id count after dedupe.
+    the unique-id count after dedupe. ``rules_version`` then≠now is carried for ``gaps_lines``.
     """
     new = snapshot_gaps(gaps, "now", atlas_as_of="", live_parts=live_parts_now,
-                        wires_read=wires_read_now, broadcast_keys=broadcast_keys_now)
+                        wires_read=wires_read_now, broadcast_keys=broadcast_keys_now,
+                        rules_version=rules_version_now)
     old_by = {g.gap_id: g for g in _dedupe_gaps(old.gaps)}
     new_by = {g.gap_id: g for g in new.gaps}
     added = [_gap_line(new_by[i]) for i in sorted(set(new_by) - set(old_by))]
@@ -886,18 +895,26 @@ def gaps_diff(old: GapsSnapshotV1, gaps, *, live_parts_now: int | None = None,
                       live_parts_then=old.live_parts, live_parts_now=new.live_parts,
                       wires_read_then=old.wires_read, wires_read_now=new.wires_read,
                       broadcast_keys_then=old.broadcast_keys, broadcast_keys_now=new.broadcast_keys,
+                      rules_version_then=old.rules_version or "",
+                      rules_version_now=new.rules_version or "",
                       added=added, removed=removed, changed=changed)
+
+
+def _baseline_age_days(since_atlas: str, *, now: datetime | None = None) -> int | None:
+    if not since_atlas:
+        return None
+    try:
+        then = utc(since_atlas)
+    except ValueError:
+        return None
+    return max(0, ((now or datetime.now(timezone.utc)) - then).days)
 
 
 def _baseline_age_phrase(since_atlas: str, *, now: datetime | None = None) -> str:
     """How old the baseline atlas clock is, for the printed gap header / UNREAD note."""
-    if not since_atlas:
+    days = _baseline_age_days(since_atlas, now=now)
+    if days is None:
         return ""
-    try:
-        then = utc(since_atlas)
-    except ValueError:
-        return ""
-    days = max(0, ((now or datetime.now(timezone.utc)) - then).days)
     if days == 0:
         return "baseline <1 day old"
     return f"baseline {days} day{'s' if days != 1 else ''} old"
@@ -907,13 +924,20 @@ def gaps_lines(d: GapsDiffV1, *, now: datetime | None = None) -> list[str]:
     atlas = f", atlas then {(d.since_atlas or '')[:16]}Z" if d.since_atlas else ""
     age = _baseline_age_phrase(d.since_atlas, now=now)
     age_bit = f"; {age}" if age else ""
+    age_days = _baseline_age_days(d.since_atlas, now=now)
+    stale_cue = (age_days is not None and age_days >= GAP_BASELINE_STALE_DAYS)
     if not d.added and not d.removed and not d.changed:
-        return [f"  gaps since {d.since_episode}{atlas}{age_bit}: unchanged ({d.count_now} still open; do not "
-                "re-list them — say what that sameness means against the week you are visiting; cite the "
-                "dig result file under [now] or [pr_text], not a gap: ref)"]
-    lines = [f"  gaps since {d.since_episode}{atlas}{age_bit}: +{len(d.added)} opened, -{len(d.removed)} closed "
-             f"(left the code-written list — confirm cover, job filled, or thinner read; not proof "
-             f"the job is done), {len(d.changed)} changed wording ({d.count_now} open now)"]
+        lines = [f"  gaps since {d.since_episode}{atlas}{age_bit}: unchanged ({d.count_now} still open; do not "
+                 "re-list them — say what that sameness means against the week you are visiting; cite the "
+                 "dig result file under [now] or [pr_text], not a gap: ref)"]
+    else:
+        lines = [f"  gaps since {d.since_episode}{atlas}{age_bit}: +{len(d.added)} opened, -{len(d.removed)} closed "
+                 f"(left the code-written list — confirm cover, job filled, or thinner read; not proof "
+                 f"the job is done), {len(d.changed)} changed wording ({d.count_now} open now)"]
+    if (d.rules_version_then and d.rules_version_now
+            and d.rules_version_then != d.rules_version_now):
+        lines.append(f"    note: rules_version then {d.rules_version_then} now {d.rules_version_now} — "
+                     "opened/closed may be a gap-rule change, not my body")
     if (d.live_parts_then is not None and d.live_parts_now is not None
             and d.live_parts_now < d.live_parts_then):
         lines.append(f"    note: live_parts then {d.live_parts_then} now {d.live_parts_now} — a "
@@ -926,15 +950,19 @@ def gaps_lines(d: GapsDiffV1, *, now: datetime | None = None) -> list[str]:
             and d.broadcast_keys_now < d.broadcast_keys_then):
         lines.append(f"    note: broadcast_keys then {d.broadcast_keys_then} now {d.broadcast_keys_now} — "
                      "an algedonic flip may be a thinner flow read")
-    for row in d.added[:4]:
-        lines.append(f"    opened: {row[:300]}")
-    for row in d.removed[:4]:
-        lines.append(f"    closed: {row[:300]}")
-    for row in d.changed[:4]:
-        lines.append(f"    changed: {row[:300]}")
-    more = (max(0, len(d.added) - 4) + max(0, len(d.removed) - 4) + max(0, len(d.changed) - 4))
-    if more > 0:
-        lines.append(f"    +{more} more in the full result file")
+    if stale_cue:
+        lines.append(f"    note: baseline ≥{GAP_BASELINE_STALE_DAYS} days old — also read: dig capacities gaps "
+                     "(no max-age clamp; ~1 night in 7 misses a snapshot)")
+    if d.added or d.removed or d.changed:
+        for row in d.added[:4]:
+            lines.append(f"    opened: {row[:300]}")
+        for row in d.removed[:4]:
+            lines.append(f"    closed: {row[:300]}")
+        for row in d.changed[:4]:
+            lines.append(f"    changed: {row[:300]}")
+        more = (max(0, len(d.added) - 4) + max(0, len(d.removed) - 4) + max(0, len(d.changed) - 4))
+        if more > 0:
+            lines.append(f"    +{more} more in the full result file")
     return lines
 
 

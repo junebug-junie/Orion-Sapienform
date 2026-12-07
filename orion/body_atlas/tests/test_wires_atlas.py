@@ -183,7 +183,7 @@ def test_a_confirmed_or_checked_algedonic_part_covers_the_algedonic_gap():
 
 def test_printout_with_wires_still_fits():
     text = "\n".join(K.render(K.read_capacities(_built(_wire()))))
-    assert "past the bus: " in text and "rules v2" in text
+    assert "past the bus: " in text and f"rules {K.RULES_VERSION}" in text
     assert len(text.splitlines()) <= 39 and len(text) <= 3900
 
 

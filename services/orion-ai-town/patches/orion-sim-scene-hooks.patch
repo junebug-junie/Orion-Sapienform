@@ -41,7 +41,7 @@
      await rememberConversation(
        ctx,
        args.worldId,
-@@ -56,6 +84,41 @@
+@@ -56,6 +84,51 @@
      messageUuid: v.string(),
    },
    handler: async (ctx, args) => {
@@ -79,6 +79,15 @@
 +      }
 +    } catch (err) {
 +      console.warn('town scene writer failed; falling back to line chat', err);
++      try {
++        await ctx.runMutation(internal.sim.scenes.recordHookFallback, {
++          worldId: args.worldId,
++          conversationId: args.conversationId,
++          reason: err instanceof Error ? err.message : String(err),
++        });
++      } catch (countErr) {
++        console.warn('town scene fallback counter failed', countErr);
++      }
 +    }
      let completionFn;
      switch (args.type) {

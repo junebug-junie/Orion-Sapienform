@@ -11,9 +11,9 @@ Design: `docs/superpowers/specs/2026-10-14-aitown-living-world-design.md` §4 an
 
 ## Outcome moved
 
-- **A2 (no ghosts), passed on the unit path.** Across 100 generated scene validations, every ghost name (`Maggie` / `blacksmith`) is rejected before apply.
+- **A2 (no ghosts), partial on the unit path.** Capitalized ghost names (`Maggie`) are rejected 100/100 before apply. Lowercase role nouns (`blacksmith` / `baker`) still slip 100/100 — measured baseline for issue #4571's structural extractor. Live count after resume: `simScenes` rejected rows whose `error` mentions `unknown named entity`, plus any lowercase slips caught once #4571 lands.
 - **A3 (no echo), passed on helpers.** Partner-echo checks match the live-turn threshold; the c:578946-style near-copy is flagged; short answers after a question are allowed.
-- **A4 (things happen), unit halves passed.** A deceive scene spreads a false belief without changing the fact. A quest-step repair sets `generator.fixed` and the tick marks the quest succeeded. Every non-breeze purpose offered at least one affordable legal result in the fixture world.
+- **A4 (things happen), unit halves passed (NPC↔NPC for beliefs).** A deceive scene spreads a false belief without changing the fact — visitors cannot hold beliefs, so the false-belief half is NPC↔NPC only. A quest-step repair sets `generator.fixed` (and clears `workshop.broken`) and the tick marks the quest succeeded. Live A4 quest half needs a Juniper inject of one open generator quest after wipe (no card/template seeds a quest today). Every non-breeze purpose offered at least one affordable legal result in the fixture world.
 - **A5 (scene writer quality), stub lane passed.** 30 fixed setups: JSON validity 100%, check pass rate 100% on the deterministic stub writer. Live lane comparison needs `SIM_SCENE_EVAL_LIVE=1` (leased GPU hold via `orion.evals.leased_llm`) and is **UNVERIFIED** here.
 
 ## Current architecture
@@ -93,6 +93,18 @@ Live circe Convex push / 24h town run: UNVERIFIED (operator resume + world wipe 
 
 ## Review findings fixed
 
+- Finding: Orion R2 — live picker `catch` stored empty results with `error: null`
+  - Fix: `resolveLive` passes `pickerError` into `commitLive`; row.error becomes `picker: …`
+  - Evidence: `pickerError` asserted in `test_overlay_ships_scenes_module`
+- Finding: Orion R2 — scene-hook catch could fail open with no readable count
+  - Fix: `recordHookFallback` mutation + patch catch writes `hook_fallback:` on simScenes
+  - Evidence: patch/test assert `recordHookFallback`
+- Finding: Orion R2 — `generator.fixed` vs `workshop.broken` dual truth
+  - Fix: breakdown/repair/repair_generator keep both in sync; tick repair skips when fact already true
+  - Evidence: `test_generator_fact_and_workshop_flag_sync`
+- Finding: Orion R2 — breeze trust bonding only patched `${a}|${b}`
+  - Fix: `resolveScene` bonds both directions that exist
+  - Evidence: `trust_up_reverse` in A4 belief fixture
 - Finding: self-review before open — schema shape test broke when `source` became optional on `simEffect`
   - Fix: assert optional `source` in schema text; keep non-belief stored shapes as `{op,target,value}`
   - Evidence: `test_stored_shapes_match_the_simevents_validator` passes
@@ -108,6 +120,17 @@ Live circe Convex push / 24h town run: UNVERIFIED (operator resume + world wipe 
 scripts/safe_docker_build.sh orion-ai-town up
 # 2. World wipe + resume (town is stoppedByDeveloper). See README "Fresh game / reset"
 #    and testing:resume. Do not run these without Juniper's OK.
+# 3. Bootstrap Orion body, then verify the live player row:
+#    - name is exactly "Orion"
+#    - human/tokenIdentifier is set (join_player defaults token to name; re-join
+#      of the same token throws "already in this game" — no name-based dedupe)
+#    python services/orion-embodiment/scripts/bootstrap_orion_agent.py --write
+# 4. Juniper injects one open generator quest (A4 dialogue path). Operator or
+#    Juniper via `npx convex run sim/events:inject` with a quest event whose
+#    participants include the workshop hand (cam_lin) + one other resident.
+# 5. After a soak: Juniper (or operator) censuses simScenes by status
+#    (resolved / stale / abandoned / rejected) and rows whose error starts with
+#    `picker:` or `hook_fallback:` — lands in the #4572 verify-live comment.
 # Convex env (optional): npx convex env set SIM_SCENE_LLM_MODEL quick_background
 ```
 
@@ -119,7 +142,7 @@ scripts/safe_docker_build.sh orion-ai-town up
 - Severity: low
 - Concern: stale worktree `Orion-Sapienform-aitown-living-world-implementation` is 5090 commits behind and still lists hub paths — collision risk if someone resumes it.
 - Mitigation: prefer this PR's branch; prune or park the stale worktree after merge.
-- Issues filed: none in this PR (no deferred defect beyond UNVERIFIED live checks).
+- Issues filed / linked: #4571 (A2 lowercase extractor), #4572 (status census after resume), #4573 (live audit). R2 added no new issue — quest inject and Orion name/human checks are resume steps above.
 
 ## PR link
 

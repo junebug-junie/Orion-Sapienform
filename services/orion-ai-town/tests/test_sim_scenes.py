@@ -88,6 +88,8 @@ def test_a4_false_belief_spreads(report):
     assert b["after_fact"] is False
     assert b["after_belief"] is True
     assert b["after_source"] == "nico_sable"
+    assert b["trust_up"] is True
+    assert b["trust_up_reverse"] is True
 
 
 def test_a4_quest_repair_resolves(report):
@@ -110,7 +112,21 @@ def test_live_result_validation(report):
     assert "0..2" in report["live"]["too_many"]
 
 
+def test_generator_fact_and_workshop_flag_sync(report):
+    g = report["generator_sync"]
+    assert g["fixed"] is True
+    assert g["broken_cleared"] is True
+
+
+def test_repeated_meetings_same_pair(report):
+    r = report["repeated_meetings"]
+    assert r["count"] == 2
+    assert r["same_pair"] is True
+    assert r["distinct_conversation_ids"] is True
+
+
 def test_purpose_choice_replays(report):
+
     assert report["purpose_replay"] is True
 
 
@@ -127,6 +143,7 @@ def test_scene_hooks_patch_registered():
     assert "townRememberLive" in patch
     assert "simIndex" in patch
     assert "applyPosted" in patch
+    assert "recordHookFallback" in patch
 
 
 def test_overlay_ships_scenes_module():
@@ -136,5 +153,27 @@ def test_overlay_ships_scenes_module():
     assert "export const write" in scenes
     assert "export const resolveLive" in scenes
     assert "breezeFallback" in scenes
+    assert "recordHookFallback" in scenes
+    assert "pickerError" in scenes
     schema = (_SIM / "schema.ts").read_text(encoding="utf-8")
     assert "simScenes:" in schema
+
+def test_message_uuid_index_matches_upstream():
+    """Orion R2 Q2: duplicate-message guard must use upstream's real index."""
+    upstream = _SERVICE / "upstream" / "convex" / "schema.ts"
+    if not upstream.is_file():
+        pytest.skip("upstream checkout absent")
+    schema = upstream.read_text(encoding="utf-8")
+    assert ".index('messageUuid', ['conversationId', 'messageUuid'])" in schema
+    patch = _PATCH.read_text(encoding="utf-8")
+    assert "withIndex('messageUuid'" in patch
+    assert "q.eq('conversationId'" in patch and "eq('messageUuid'" in patch
+
+
+def test_begin_documents_fresh_conversation_ids():
+    scenes = (_SIM / "scenes.ts").read_text(encoding="utf-8")
+    assert "allocId('conversations')" in scenes or "fresh conversation id" in scenes
+    upstream_conv = _SERVICE / "upstream" / "convex" / "aiTown" / "conversation.ts"
+    if upstream_conv.is_file():
+        assert "allocId('conversations')" in upstream_conv.read_text(encoding="utf-8")
+

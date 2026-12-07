@@ -590,19 +590,29 @@ export const TEMPLATES: readonly Template[] = [
   },
   {
     kind: 'breakdown', per_hour: 1 / 16,
-    build: (s) => has(s.places, 'workshop') && s.places.workshop.flags.broken !== true
-      ? { title: 'The workshop generator breaks down.', place: 'workshop',
-        effects: [{ op: 'place_flag', target: 'workshop.broken', value: true }] }
-      : null,
+    // Keep place flag + generator.fixed fact in sync (scenes/quests read the fact).
+    build: (s) => {
+      if (!has(s.places, 'workshop') || s.places.workshop.flags.broken === true) return null;
+      const effects: Effect[] = [{ op: 'place_flag', target: 'workshop.broken', value: true }];
+      if (has(s.facts, 'generator.fixed')) {
+        effects.push({ op: 'fact_set', target: 'generator.fixed', value: false });
+      }
+      return { title: 'The workshop generator breaks down.', place: 'workshop', effects };
+    },
   },
   {
     kind: 'repair', per_hour: 1 / 3,
     build: (s) => {
       if (!has(s.places, 'workshop') || s.places.workshop.flags.broken !== true) return null;
       if ((s.stock['workshop.parts'] ?? 0) < 2) return null;
+      // Skip the silent tick repair when dialogue already fixed the fact.
+      if (has(s.facts, 'generator.fixed') && s.facts['generator.fixed'] === true) return null;
       const effects: Effect[] = [
         { op: 'stock_delta', target: 'workshop.parts', value: -2 },
         { op: 'place_flag', target: 'workshop.broken', value: false }];
+      if (has(s.facts, 'generator.fixed')) {
+        effects.push({ op: 'fact_set', target: 'generator.fixed', value: true });
+      }
       const fixer = placeOwner(s, 'workshop');
       if (fixer) effects.push({ op: 'need_delta', target: `${fixer}.purpose`, value: -0.2 });
       return { title: 'The workshop generator is fixed with two parts.', place: 'workshop', effects };
@@ -895,6 +905,7 @@ export function legalResults(s: State, participants: string[], purpose: Purpose)
       add('repair_generator', `${fn} repairs the generator using three parts`, [
         { op: 'stock_delta', target: `${fixer}.parts`, value: -3 },
         { op: 'fact_set', target: 'generator.fixed', value: true },
+        { op: 'place_flag', target: 'workshop.broken', value: false },
       ]);
     }
   }
@@ -1001,9 +1012,13 @@ export function resolveScene(
       applyEffect(next, { op: 'need_delta', target: `${id}.social`, value: BREEZE_SOCIAL_DELTA });
     }
   }
+  // Bond both directions that exist so live argument order cannot skip a side.
   const [a, b] = participants;
   if (has(next.trust, `${a}|${b}`)) {
     applyEffect(next, { op: 'trust_delta', target: `${a}|${b}`, value: BREEZE_TRUST_DELTA });
+  }
+  if (has(next.trust, `${b}|${a}`)) {
+    applyEffect(next, { op: 'trust_delta', target: `${b}|${a}`, value: BREEZE_TRUST_DELTA });
   }
   syncMoney(next);
   next.version += 1;

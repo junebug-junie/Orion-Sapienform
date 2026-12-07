@@ -102,10 +102,11 @@ HERMES_DECLARED_PARTS: tuple[DeclaredPhysicalPartFactV1, ...] = (
         atlas_kind="process",
         role="battery_telemetry",
         evidence="not_fitted",
+        # Authority for allowance status is issue #4448 + wiring doc §7, not this fact.
         facts={
             "issue": "#4448",
-            "allowance": "option_b_in_force_2026-12-06",
-            "exploration_without_telemetry": "false",
+            "authority": "docs/hardware/orion-body-wiring.md#7",
+            "exploration_without_telemetry_default": "false",
         },
     ),
     DeclaredPhysicalPartFactV1(
@@ -113,10 +114,11 @@ HERMES_DECLARED_PARTS: tuple[DeclaredPhysicalPartFactV1, ...] = (
         atlas_kind="process",
         role="e_stop",
         evidence="not_fitted",
+        # Authority for design choice is issue #4449 + wiring doc §5, not this fact.
         facts={
             "issue": "#4449",
-            "design": "option_a_stby_drive_cut_decided_2026-12-06",
-            "cut": "drive_stby_pi_powered",
+            "authority": "docs/hardware/orion-body-wiring.md#5",
+            "candidate_cut": "drive_stby_pi_powered",
             "fitted": "false",
         },
     ),

@@ -20,6 +20,10 @@ class ControlInputs:
     Silence is fail-closed for Orion motion: all-false defaults resolve to
     SAFE_IDLE / owner none, and ``orion_may_issue_command`` is False until a
     live ``orion_command_live`` (or autonomous) fact is set.
+
+    ``e_stop_latched`` is only for a fitted hardware latch sense (or an
+    electrical override that the runtime can read). Soft ``stop``, RC center,
+    and TTL expiry must **not** set it — those stay SAFE_IDLE / RC_CONTROL.
     """
 
     e_stop_latched: bool = False

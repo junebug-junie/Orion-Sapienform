@@ -165,6 +165,32 @@ def test_observed_leaf_requires_observed_at() -> None:
     assert ok.observed_at == _now()
 
 
+def test_stale_and_unreachable_require_observed_at() -> None:
+    for avail in ("stale", "unreachable"):
+        with pytest.raises(ValidationError):
+            PhysicalBodyLeafV1(availability=avail, source="test")  # type: ignore[arg-type]
+        ok = PhysicalBodyLeafV1(
+            availability=avail, source="test", observed_at=_now()  # type: ignore[arg-type]
+        )
+        assert ok.observed_at == _now()
+
+
+def test_estop_mode_forbidden_when_latch_not_fitted() -> None:
+    with pytest.raises(ValidationError):
+        PhysicalBodyStateV1(
+            event_id="evt-1",
+            observed_at=_now(),
+            control_mode="E_STOP",
+            command_owner="hardware_estop",
+            pi=_leaf("observed", source="hermes"),
+            uno=_leaf("observed", source="serial"),
+            serial=_leaf("observed", source="ttyUSB0"),
+            motor_driver=_leaf("observed", source="telemetry"),
+            battery=_leaf("not_fitted", source="wiring_doc"),
+            e_stop=_leaf("not_fitted", source="wiring_doc"),
+        )
+
+
 def test_precedence_table_order_is_the_resolve_order() -> None:
     from orion.embodiment.physical_body_control import _PRECEDENCE
 

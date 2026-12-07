@@ -83,10 +83,14 @@ class PhysicalBodyLeafV1(BaseModel):
     value: Optional[Any] = None
 
     @model_validator(mode="after")
-    def _observed_requires_timestamp(self) -> PhysicalBodyLeafV1:
-        # "observed" without when is unenforceable for later staleness rules.
-        if self.availability == "observed" and self.observed_at is None:
-            raise ValueError("availability=observed requires observed_at")
+    def _freshness_requires_timestamp(self) -> PhysicalBodyLeafV1:
+        # observed/stale/unreachable need a last-seen time for any later
+        # staleness rule. expected_offline / not_fitted / unknown / inhibited
+        # may legitimately lack one.
+        if self.availability in ("observed", "stale", "unreachable") and self.observed_at is None:
+            raise ValueError(
+                f"availability={self.availability} requires observed_at"
+            )
         return self
 
 
@@ -123,6 +127,24 @@ class PhysicalBodyStateV1(BaseModel):
         if not v.strip():
             raise ValueError("must be non-empty")
         return v
+
+    @model_validator(mode="after")
+    def _estop_mode_requires_fitted_interlock(self) -> PhysicalBodyStateV1:
+        # Soft stop / TTL must not masquerade as hardware E_STOP. A not_fitted
+        # latch cannot claim mode=E_STOP or owner=hardware_estop.
+        if self.control_mode == "E_STOP" or self.command_owner == "hardware_estop":
+            if self.e_stop.availability == "not_fitted":
+                raise ValueError(
+                    "control_mode=E_STOP / owner=hardware_estop forbidden while "
+                    "e_stop.availability=not_fitted (no interlock fitted)"
+                )
+            if self.e_stop.availability not in ("observed", "inhibited"):
+                raise ValueError(
+                    "E_STOP claim requires e_stop.availability in "
+                    "{observed, inhibited}; not_fitted/unknown/stale/unreachable "
+                    "are not an engaged latch"
+                )
+        return self
 
 
 class PhysicalBodyActionRequestV1(BaseModel):

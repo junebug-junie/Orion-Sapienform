@@ -77,6 +77,13 @@ TERMINAL_TRAIN_STATUSES = frozenset({"complete", "failed"})
 # mill_hold = ephemeral drift embed hold (topic-foundry drift.py).
 VECTOR_HOST_BUSY_STAGES = frozenset({"", "training", "mill_hold"})
 
+# Must stay in lockstep with topic-foundry TOPIC_FOUNDRY_MILL_HOLDER_MAX_AGE_SEC
+# (default 14400). Hub census has no age query param; without this, an aged
+# mill_hold / training row can starve AI Town forever while foundry already
+# ignores it (Orion R3 on PR #4527). Raising the foundry env key requires
+# raising this constant (and AITOWN_CATCHUP_MAX_ATTEMPTS) in the same change.
+MILL_HOLDER_MAX_AGE_SEC = 14400
+
 
 def next_wait_seconds(
     *,
@@ -131,14 +138,41 @@ def should_retry_startup_tick(summary: Optional[Mapping[str, Any]], attempt: int
     return str(summary.get("reason") or "") in RETRYABLE_TRIGGER_REASONS
 
 
-def run_holds_vector_host(run: Mapping[str, Any]) -> bool:
+def _run_age_sec(run: Mapping[str, Any]) -> float | None:
+    """Seconds since coalesce(started_at, created_at), or None if unparseable."""
+    from datetime import datetime, timezone
+
+    raw = run.get("started_at") or run.get("created_at")
+    if raw is None:
+        return None
+    if isinstance(raw, datetime):
+        stamp = raw
+    else:
+        text = str(raw).strip()
+        if not text:
+            return None
+        try:
+            stamp = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=timezone.utc)
+    return (datetime.now(timezone.utc) - stamp.astimezone(timezone.utc)).total_seconds()
+
+
+def run_holds_vector_host(
+    run: Mapping[str, Any], *, max_age_sec: int = MILL_HOLDER_MAX_AGE_SEC
+) -> bool:
     """True when this topic-foundry run is (or will be) embedding/clustering.
 
-    ``queued`` always counts. ``running`` counts only when stage is missing or
-    ``training`` -- enrichment sets ``running``/``enriching`` with no embeds.
-    Unknown status fail closed (treat as holding): better a deferred AI Town
-    train than a silent parallel mill.
+    ``queued`` always counts (when young enough). ``running`` counts only when
+    stage is missing, ``training``, or ``mill_hold`` -- enrichment sets
+    ``running``/``enriching`` with no embeds. Rows older than ``max_age_sec``
+    do not hold (match foundry mill age bound). Unknown status fail closed.
     """
+    age = _run_age_sec(run)
+    if age is not None and age > float(max_age_sec):
+        return False
     status = str(run.get("status") or "").strip().lower()
     if not status:
         return True

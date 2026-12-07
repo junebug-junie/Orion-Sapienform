@@ -2,7 +2,7 @@
 
 - Age-bound the vector-host mill holder query (4 h): stranded rows stop blocking `POST /runs/train` without a live-process reaper that could kill an embedding train (issue #4479).
 - Drift checks take an ephemeral mill hold and release it in `finally`; busy mill maps to HTTP 409 (issue #4480).
-- AI Town catch-up budget widened to 16×900 s (~4 h) so a long mill hold does not drop the day (issue #4483).
+- AI Town catch-up budget widened to 18 attempts (last short wait 4.25 h) so a long mill hold does not drop the day (issue #4483).
 - Refused trains write durable `topic_foundry_events` kind `mill.busy` (issue #4517).
 - Hub ships `redis_durable_keys.yaml` for the no-TTL AI Town ledger keys (issue #4467) and the bus-core cutover runbook documents how those keys behave on standby restore (issue #4468).
 - Issue #4426 (old verify-live for PR #4420) is superseded by the shipped mill mutex + this follow-up bundle; close with a comment on merge.
@@ -31,7 +31,7 @@ PR #4455 already serializes foundry trains with an advisory lock + holder row an
 - `services/orion-topic-foundry/app/main.py`: comment that live reaper is deliberately absent
 - `services/orion-topic-foundry/app/services/run_recovery.py`: startup-only recovery (no aged live reaper)
 - `services/orion-topic-foundry/tests/test_mill_mutex.py` / `test_run_recovery.py`: age filter, mill.busy, drift hold release
-- `services/orion-hub/scripts/topic_foundry_scheduler_policy.py`: `AITOWN_CATCHUP_MAX_ATTEMPTS = 16`
+- `services/orion-hub/scripts/topic_foundry_scheduler_policy.py`: `AITOWN_CATCHUP_MAX_ATTEMPTS = 18`; Hub mill age matches foundry (`MILL_HOLDER_MAX_AGE_SEC`)
 - `services/orion-hub/redis_durable_keys.yaml` + inventory test
 - `services/orion-bus/docs/2026-07-16-bus-core-standby-cutover-runbook.md`: Hub no-TTL keys
 - `docs/superpowers/pr-reports/2026-12-06-mill-mutex-arc-followups-pr.md`: this report

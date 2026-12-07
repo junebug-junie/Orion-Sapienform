@@ -469,6 +469,61 @@ def append(path: Path, rec: BodyChangeReviewBriefV1) -> BodyChangeReviewBriefV1:
             fcntl.flock(fh, fcntl.LOCK_UN)
 
 
+# --- field-note packet section (design section 4) -----------------------------------------------
+
+EARLIER_REVIEW_TITLE = "Your earlier review of this change"
+_EARLIER_IMPACT_CHARS = 160
+
+
+def earlier_review_section(records: list[BodyChangeReviewBriefV1], pr_number: int) -> dict:
+    """Live briefs for one PR, oldest first. The first line for a turn is the live one.
+
+    The field-note packet prints this. A brief for another PR is not included.
+    """
+    rows = [rec for rec in live(records).values() if rec.pr_number == pr_number]
+    rows.sort(key=lambda rec: (rec.written_at, rec.round_index, rec.brief_id))
+    return {
+        "title": EARLIER_REVIEW_TITLE,
+        "pr_number": pr_number,
+        "briefs": [
+            {
+                "brief_id": rec.brief_id,
+                "impact": rec.impact,
+                "flags": rec.flags.model_dump(),
+                "live_checks": list(rec.live_checks),
+            }
+            for rec in rows
+        ],
+    }
+
+
+def _earlier_impact_print(impact: str | None) -> str:
+    if not impact or not str(impact).strip():
+        return "code record"
+    line = " ".join(str(impact).split())
+    if len(line) <= _EARLIER_IMPACT_CHARS:
+        return line
+    return line[: _EARLIER_IMPACT_CHARS - 3].rstrip() + "..."
+
+
+def earlier_review_lines(section: dict) -> list[str]:
+    """The printout of :func:`earlier_review_section`. The packet file keeps the full impact."""
+    lines = [section["title"]]
+    briefs = section.get("briefs") or []
+    if not briefs:
+        lines.append(f"no earlier review brief for #{section['pr_number']}")
+        return lines
+    for brief in briefs:
+        on = [name for name, value in (brief.get("flags") or {}).items() if value]
+        flags = ", ".join(on) if on else "none"
+        checks = brief.get("live_checks") or []
+        check_text = "; ".join(checks) if checks else "none"
+        lines.append(f"{brief['brief_id']}  impact: {_earlier_impact_print(brief.get('impact'))}")
+        lines.append(f"  flags: {flags}")
+        lines.append(f"  live_checks: {check_text}")
+    return lines
+
+
 @contextmanager
 def ledger_lock(path: Path):
     """Hold this while a writer loads and appends. The lock file is ``.pr_review_briefs.lock``."""

@@ -1235,9 +1235,13 @@ def _field_note_packet(number: int, *, with_docs: bool = True) -> dict:
     n_changed = int(pr.get("changedFiles") or len(files))
     if n_changed > len(files):
         cuts.insert(0, f"file list: first {len(files)} of {n_changed} files (GitHub's cap); the map covers those only")
+    from orion.body_atlas import review_briefs as rb
+
+    review_records, review_skipped = rb.load(review_briefs_path())
     return {"pr": pr, "sha": sha, "files": files, "flags": flags, "atlas": atlas, "atlas_error": atlas_error,
             "body_map": bmap, "not_body": fn.not_body(files), "docs_text": docs_text, "read": read, "cuts": cuts,
-            "full_docs": full_docs}
+            "full_docs": full_docs, "earlier_review": rb.earlier_review_section(review_records, number),
+            "review_skipped": review_skipped}
 
 
 def _map_lines(bmap) -> list[str]:
@@ -1284,7 +1288,8 @@ def cmd_field_note(number: int, out: Out) -> str:
         "pr": pr, "merge_sha": pk["sha"], "flags": flags.model_dump(),
         "body_map": [e.model_dump() for e in pk["body_map"]], "not_body": pk["not_body"],
         "read": [r.model_dump() for r in pk["read"]], "cuts": pk["cuts"], "docs_file": str(docs_path or ""),
-        "atlas_built_at": pk["atlas"].as_of if pk["atlas"] is not None else None, "atlas_error": pk["atlas_error"]})
+        "atlas_built_at": pk["atlas"].as_of if pk["atlas"] is not None else None, "atlas_error": pk["atlas_error"],
+        "earlier_review": pk["earlier_review"]})
     flag_words = [w for w, on in (("docs only", flags.docs_only), ("dependency-only", flags.deps_only),
                                   ("huge: say in the note what you could not read", flags.huge)) if on]
     if flags.revert_of:
@@ -1320,8 +1325,15 @@ def cmd_field_note(number: int, out: Out) -> str:
     if body:
         lines.append("PR text (the builders' words, a secondary source; the whole body is in the file):")
         lines += ["  " + ln[:200] for ln in body]
-    # what to do next goes in the tail, so a long map or body can never cut it (review, 2026-11-04)
-    return capped(lines, tail="\n".join([*_field_note_action(number, flags, pr, mine), f"full packet: {path}"]))
+    # The earlier review and the write line stay in the tail, so a long map or body cannot cut them.
+    from orion.body_atlas import review_briefs as rb
+
+    review_lines = rb.earlier_review_lines(pk["earlier_review"])
+    if pk["review_skipped"]:
+        review_lines.append(
+            f"review-briefs ledger: {pk['review_skipped']} unreadable line(s) skipped in {review_briefs_path()}")
+    return capped(lines, tail="\n".join([
+        *review_lines, *_field_note_action(number, flags, pr, mine), f"full packet: {path}"]))
 
 
 MAX_MAP_LINES = 12

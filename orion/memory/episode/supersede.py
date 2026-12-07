@@ -969,7 +969,13 @@ async def record_run(conn: Any, *, run_id: str, source: str, plan: Mapping[str, 
     counts = {k: plan.get(k) for k in ("asked", "check_errors", "budget_left") if k in plan}
     counts["links"] = len(plan.get("links") or [])
     counts["held_links"] = len(plan.get("held_links") or [])
-    counts["applied"] = len(applied)
+    # applied_out may carry a trailing {skipped_not_mine: N} marker from persist (not a link write).
+    link_writes = [a for a in applied if isinstance(a, Mapping) and a.get("old_id")]
+    skipped = next((int(a["skipped_not_mine"]) for a in applied
+                    if isinstance(a, Mapping) and "skipped_not_mine" in a), 0)
+    counts["applied"] = len(link_writes)
+    if skipped:
+        counts["skipped_not_mine"] = skipped
     for k in ("dense_calls", "dense_ms", "dense_retries"):
         if k in plan:
             counts[k] = plan[k]
@@ -1000,7 +1006,7 @@ async def record_run(conn: Any, *, run_id: str, source: str, plan: Mapping[str, 
         run_id, source, episode_id, str(plan.get("check_version") or CHECK_VERSION), started_at,
         finished_at or datetime.now(timezone.utc), plan.get("dense"), plan.get("apply") or "refused",
         list(plan.get("refused_because") or ([f"node_error:{plan['error']}"] if plan.get("error") else [])),
-        Jsonb(counts), Jsonb(list(plan.get("decisions") or [])), Jsonb(list(applied))))
+        Jsonb(counts), Jsonb(list(plan.get("decisions") or [])), Jsonb(list(link_writes))))
 
 
 def links_to_apply(plan: Optional[Mapping[str, Any]]) -> list[dict[str, Any]]:

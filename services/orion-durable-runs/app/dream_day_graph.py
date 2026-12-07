@@ -575,7 +575,9 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
             raise
         except Exception as exc:  # noqa: BLE001 -- timeout, lost hold, model or index fault
             logger.warning("dream_day_supersede_check_skipped run=%s error=%s", state.get("run_id"), type(exc).__name__)
-            return {"supersede": {"links": [], "error": type(exc).__name__}}
+            # asked=0 so the audit row cannot look like a quiet "looked, found nothing" (Orion PR #4553 r1).
+            return {"supersede": {"links": [], "held_links": [], "asked": 0, "check_errors": 0,
+                                  "error": type(exc).__name__}}
 
     async def persist(state: DreamDayState) -> dict:
         state = dict(state)

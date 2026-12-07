@@ -211,9 +211,11 @@ async def _apply_supersede_links(conn: Any, episode_id: str, result: ValidationR
 
     mine = {m.memory_id for m in result.memories}
     applied = 0
+    skipped_not_mine = 0
     for d in links:
         link = Link.from_dict(d)
         if link.new_id not in mine:
+            skipped_not_mine += 1
             continue
         written = await apply_link(conn, link, actor=actor, now=now, episode_id=episode_id)
         if written:
@@ -221,6 +223,9 @@ async def _apply_supersede_links(conn: Any, episode_id: str, result: ValidationR
             if applied_out is not None:
                 applied_out.append({"old_id": link.old_id, "new_id": link.new_id, "relation": written["relation"],
                                     "invalid_at": written["invalid_at"], "path": written["path"]})
+    if skipped_not_mine and applied_out is not None:
+        # Visible on the audit row via record_run counts (Orion PR #4553 r1 Q6).
+        applied_out.append({"skipped_not_mine": skipped_not_mine})
     return applied
 
 

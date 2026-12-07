@@ -541,12 +541,15 @@ def filter_body_commits_by_author_lookback(
     """Keep commits whose author_date (YYYY-MM-DD) is within ``days`` of ``today``.
 
     Pure. Used instead of ``git --since`` because sandbox reset rewrites committer dates (Patch 0).
-    ``today`` defaults to the host's calendar date (ISO).
+    ``today`` is an ISO date string (defaults to the host calendar date) so tests need no clock freeze.
     """
     from datetime import date, timedelta
 
-    end = today or date.today().isoformat()
-    cutoff = (date.fromisoformat(end) - timedelta(days=max(int(days), 0))).isoformat()
+    try:
+        end = date.fromisoformat(today or date.today().isoformat())
+    except ValueError:
+        return []
+    cutoff = (end - timedelta(days=max(int(days), 0))).isoformat()
     return [c for c in commits if c.author_date >= cutoff]
 
 

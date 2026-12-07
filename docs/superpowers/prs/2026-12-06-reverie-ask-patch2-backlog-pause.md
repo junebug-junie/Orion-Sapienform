@@ -1,0 +1,103 @@
+## Summary
+
+- Patch 2 closes the “reveries that ask” seed set: **rehearse** (open thread with Juniper) goes to the focus slot; **body_change** and **contradiction** mint into the self-question pool.
+- Backlog pause: when ≥ `ORION_REVERIE_WAITING_BACKLOG_MAX` (default 3) questions are already `waiting`, the quiet gate skips minting (no model call). Waiting re-offers still run.
+- Acceptance sample for issue #3984 written and commented; issue left open for Juniper’s lame/not verdict.
+- Design doc Recommended next patch updated; inquiry ledger #3442 noted as out of scope for this close-out.
+
+## Outcome moved
+
+Reverie can now start from all six approved seed kinds, not only absence / lost_bet / far_memory. Curiosity is not hammered with new questions while a waiting backlog is already full.
+
+## Current architecture
+
+Patch 1+3 live: quiet gate, three world seeds → focus, waiting queue, dig outcomes. Patch 2 seeds were never built. No backlog pause existed, so minting continued even when several questions were already waiting for the one focus slot.
+
+## Architecture touched
+
+- Service: `orion-thought` (reverie worker, seed builders, store readers, settings)
+- Shared: `orion/schemas/reverie.py` seed kinds; `orion/reverie/questions.py` display words
+- Self-question mint: existing `INSERT_HELD_SQL` door path (same as self-monitor)
+- Env: `services/orion-thought/.env_example` (+ local sync)
+
+## Files changed
+
+- `orion/schemas/reverie.py`: add rehearse / body_change / contradiction; FOCUS vs SELF_QUESTION kind sets
+- `services/orion-thought/app/reverie_seeds.py`: backlog gate input; three Patch 2 pure seed builders; git log parser
+- `services/orion-thought/app/reverie.py`: readers, self-question route, waiting_count into gate
+- `services/orion-thought/app/store.py`: waiting_count on gate rows; loaders; mint helper; body git reader
+- `services/orion-thought/app/settings.py` + `.env_example`: backlog + Patch 2 flags (ship ON)
+- `orion/reverie/questions.py`: seed/route words for day letter / Hub
+- `services/orion-thought/tests/test_reverie_questions.py`: gate + seed + parse tests
+- `docs/superpowers/specs/2026-11-18-reverie-questions-design.md`: status / next patch
+- `docs/superpowers/2026-12-06-reverie-ask-acceptance-sample.md`: #3984 sample
+
+## Schema / bus / API changes
+
+- Added: `ReverieSeedKind` values `rehearse`, `body_change`, `contradiction`; `FOCUS_SEED_KINDS` / `SELF_QUESTION_SEED_KINDS`
+- Removed: none
+- Renamed: none
+- Behavior changed: accepted body_change/contradiction questions route to `self_question:<id>` (door held); quiet gate can shut with `backlog_waiting`
+- Compatibility notes: DB has no CHECK on `seed_kind`; additive. No bus channel change.
+
+## Env/config changes
+
+- Added keys: `ORION_REVERIE_WAITING_BACKLOG_MAX`, `ORION_REVERIE_SANDBOX_REPO`, `ORION_REVERIE_REHEARSE_ENABLED`, `ORION_REVERIE_BODY_CHANGE_ENABLED`, `ORION_REVERIE_CONTRADICTION_ENABLED`
+- Removed keys: none
+- Renamed keys: none
+- `.env_example` updated: yes
+- local `.env` synced with `python scripts/sync_local_env_from_example.py --all-keys orion-thought`: yes
+- skipped keys requiring operator action: none
+
+## Tests run
+
+```text
+PYTHONPATH=services/orion-thought:. .venv/bin/python -m pytest \
+  services/orion-thought/tests/test_reverie_questions.py \
+  services/orion-thought/tests/test_reverie_threads.py -q
+→ 95 passed
+```
+
+## Evals run
+
+```text
+No new eval harness for Patch 2. Existing reverie question check / cite-replay evals unchanged.
+```
+
+## Docker/build/smoke checks
+
+```text
+Live smoke (host): body_change git parser against /mnt/orion-fcc/repo → SHAs + orion|/services paths.
+Postgres seed loaders for rehearse/contradiction need container DNS (orion-athena-sql-db); verified earlier via docker exec for #3984 sample.
+No deploy from this PR.
+```
+
+## Review findings fixed
+
+- Finding: (filled after subagent review)
+  - Fix:
+  - Evidence:
+
+## Restart required
+
+```bash
+# After merge, from clean primary main synced with origin/main:
+scripts/safe_docker_build.sh orion-thought up
+# No new SQL grants in this PR.
+```
+
+## Risks / concerns
+
+- Severity: low
+- Concern: contradiction seed needs a non-empty track-record cue; if the cue is empty, that kind silently has no material.
+- Mitigation: kill switch `ORION_REVERIE_CONTRADICTION_ENABLED`; other kinds still rotate.
+- Severity: low
+- Concern: body_change can see many sandbox commits/day; picker takes one least-recent kind’s first unspent SHA.
+- Mitigation: spent_refs + 14-day lapse; optional lookback days already 3.
+- Issues opened: none this close-out (cite gaps #4089/#4115 already open; inquiry ledger #3442 separate epic).
+- Issues left open for Juniper: #3984 (acceptance verdict).
+- Issues closed: none (do not close #3984).
+
+## PR link
+
+(filled after `gh pr create --draft`)

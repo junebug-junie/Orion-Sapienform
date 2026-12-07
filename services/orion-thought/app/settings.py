@@ -118,6 +118,15 @@ class ThoughtSettings(BaseSettings):
     )
     # Local time for the absence seed's window words ("between 07:00 and 08:00").
     reverie_timezone: str = Field("America/Denver", alias="ORION_REVERIE_TIMEZONE")
+    # When this many accepted questions are already offer_status=waiting, the quiet gate skips minting
+    # (no model call) so curiosity can catch up. Waiting re-offers still run. 0 = pause off.
+    reverie_waiting_backlog_max: int = Field(3, ge=0, alias="ORION_REVERIE_WAITING_BACKLOG_MAX")
+    # Patch 2 body_change: Orion's own sandbox git checkout (SHA + paths only; never the body atlas).
+    reverie_sandbox_repo: str = Field("/mnt/orion-fcc/repo", alias="ORION_REVERIE_SANDBOX_REPO")
+    # Patch 2 seed kill switches (ship ON). false drops that kind from the picker.
+    reverie_rehearse_enabled: bool = Field(True, alias="ORION_REVERIE_REHEARSE_ENABLED")
+    reverie_body_change_enabled: bool = Field(True, alias="ORION_REVERIE_BODY_CHANGE_ENABLED")
+    reverie_contradiction_enabled: bool = Field(True, alias="ORION_REVERIE_CONTRADICTION_ENABLED")
     regulation_reader_max_age_sec: float = Field(
         360.0, gt=0.0, alias="ORION_REGULATION_READER_MAX_AGE_SEC"
     )

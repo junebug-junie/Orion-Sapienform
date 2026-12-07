@@ -5,9 +5,14 @@ Design: docs/superpowers/specs/2026-11-17-nightly-day-dream-design.md, Patch 2 (
 parsed, ref-checked and stored in the dream_day row, NOT handed to Prime). Contract: orion/schemas/dream_day.py.
 The night tick (app/dream_day_poll.py) and POST /dream-day/run submit these runs.
 
-    gather -> resource_request -> resource_wait -> dream -> persist -> finish
+    gather -> resource_request -> resource_wait -> dream -> supersede_check -> persist -> finish
                                                    dream (failed attempt) -> retry_wait -> resource_request
                                                    persist (retry) -> retry_wait -> persist
+
+* ``supersede_check`` (when MEMORY_SUPERSEDE_ENABLED; issue #4152) runs after ``dream`` on the same
+  hold, like ``memory.episode_distill``. Its plan is checkpointed in ``supersede``. Any failure
+  there links nothing and never fails the run. ``persist`` records one ``memory_supersede_run`` row;
+  it applies links only when the plan says ``apply == \"on\"`` (MEMORY_SUPERSEDE_APPLY stays off live).
 
 * ``gather`` (code, no hold, once per run: checkpointed): the day's dream_cycle rows (hypotheses, pair answers),
   Prime's held concerns (read-only, ``orion:prime:state``), and ``GET /temporal-self/now?organ=dream`` -- the
@@ -23,8 +28,9 @@ The night tick (app/dream_day_poll.py) and POST /dream-day/run submit these runs
   (DREAM_DAY_GROUNDING_GATE_ENABLED): the answer's refs are resolved to their records' text and the same local
   route is asked, once per memory, with its own short prompt (orion/memory/dream_day.py ``grounding_prompt``): is
   every specific claim shown by these records? A strict JSON verdict per memory; a failed call or an unparseable
-  verdict is ``unjudged``. The answer, the receipt and the verdicts are checkpointed with the step record; the
-  hold is released as soon as they are: ``persist`` needs no GPU.
+  verdict is ``unjudged``. The answer, the receipt and the verdicts are checkpointed with the step record; when
+  MEMORY_SUPERSEDE_ENABLED the hold stays up through ``supersede_check``, then ``persist`` releases it before the
+  DB write (no GPU for persist).
 * ``persist`` (code): every ref resolves or its item is dropped and counted; with the gate on, only a memory
   judged ``supported`` goes on (unsupported and unjudged are counted and kept, with their claims, in the row's
   ``grounding`` column, never written); at most 5 memories go through
@@ -47,6 +53,9 @@ import logging
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional, TypedDict
+
+from orion.memory.episode.supersede import CHECK_MAX_TOKENS as SUPERSEDE_CHECK_MAX_TOKENS
+from orion.schemas.gpu_pool import GpuLeaseRefV1
 
 from app.admitted_graph import (
     AdmissionDeps, HoldLost, HoldRecalled, RunControlPending, WorkflowDeadline, failed_attempt, replay_if_requeued,
@@ -86,6 +95,9 @@ CITES_MAX_ATTEMPTS = 3
 GROUNDING_RESERVE_SEC = 180.0
 GROUNDING_CALL_TIMEOUT_SEC = 60.0
 GROUNDING_MARGIN_SEC = 15.0
+SUPERSEDE_CHECK_TIMEOUT_SEC = 120.0
+SUPERSEDE_NODE_BUDGET_SEC = 300.0
+SUPERSEDE_CHECK_PURPOSE = "memory_supersede_check"
 
 
 class DreamDayState(TypedDict, total=False):
@@ -125,6 +137,12 @@ class DreamDayState(TypedDict, total=False):
     pending_cites: list[str]          # experience refs to record once the row exists (cleared when sent)
     now_closed: bool                  # the now read was closed (POST /temporal-self/now/use, #3498)
     cites: dict[str, Any] | None
+    supersede: dict[str, Any] | None  # issue #4152; absent when MEMORY_SUPERSEDE_ENABLED=false
+
+
+LinkFn = Callable[..., Awaitable[dict[str, Any]]]
+"""(ValidationResult, ask, *, episode_id) -> plan_for_new_rows dict; ``ask`` uses the run's hold."""
+CallLlmFn = Callable[..., Awaitable[dict[str, Any]]]
 
 
 @dataclass
@@ -140,9 +158,8 @@ class DreamDayDeps:
     resolve_refs: Callable[[list[str]], Awaitable[dict[str, str]]]
     # () -> referent keys already in use (the validator's "names Juniper never said" check).
     known_referents: Callable[[], Awaitable[list[str]]]
-    # (row fields, ValidationResult, model_route) -> {"outcome", "run_id", "memories_written", "memory_ids",
-    # "produced", "note"} of the STORED day (this run's, or an earlier run's).
-    persist: Callable[[dict[str, Any], ValidationResult, str], Awaitable[dict[str, Any]]]
+    # (row fields, ValidationResult, model_route, **persist_kw) -> stored-day outcome dict.
+    persist: Callable[..., Awaitable[dict[str, Any]]]
     # (shown_id, cites, citing_ref) -> the use endpoint's result (ExperienceUseResultV1 json).
     record_cites: Callable[[str, list[str], str], Awaitable[dict[str, Any]]]
     # The grounding gate's model call: (prompt, held state, timeout_sec) -> {"text", "finish_reason"} on the run's
@@ -360,6 +377,21 @@ def row_fields(state: dict[str, Any], brief: DreamDayBriefV1, check, now: dateti
     }
 
 
+async def dream_day_validation(state: dict[str, Any], deps: DreamDayDeps) -> ValidationResult:
+    """The memories this run would write: same preparation as ``persist`` before the DB write."""
+    brief = DreamDayBriefV1.model_validate(state["brief"])
+    material = DreamDayMaterialV1.model_validate(state["material"])
+    answer = DreamDayAnswerV1.model_validate(state["answer"])
+    resolved = await deps.resolve_refs(answer_refs(answer))
+    resolved.update(totals_resolved(brief.day, state.get("read_totals"), full=False))
+    check = check_answer(ParsedAnswer(answer, int(state.get("answer_malformed") or 0)), resolved,
+                         [c.concern_id for c in material.concerns])
+    gate_on = bool(state.get("grounding_enabled")) or deps.judge is not None
+    if gate_on:
+        check, _ = apply_grounding(check, state.get("grounding"))
+    return build_memories(check, resolved, brief.day, known_referents=await deps.known_referents())
+
+
 def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     """Small, bounded facts for the terminal state event: counts and ids, never the memories' words."""
     brief = state.get("brief") or {}
@@ -386,7 +418,8 @@ def finish_detail(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpointer: Any):
+def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpointer: Any,
+                          call_llm: CallLlmFn | None = None, link: LinkFn | None = None):
     from langgraph.graph import END, START, StateGraph
 
     resource_request, resource_wait, after_wait = resource_nodes(admission)
@@ -510,14 +543,46 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
                   "grounding": result.get("grounding"), "grounding_enabled": deps.judge is not None,
                   "harness_turn_meta": turn_meta, "status": "running", "attempt": 0, "retry_at": None,
                   "retry_node": None, "last_error": None}
-        try:   # the answer is checkpointed with this update: persist needs no GPU
-            update.update(await admission.release({**state, **update}, "completed"))
-        except Exception:  # noqa: BLE001 -- finish releases again; the pool's TTL is the backstop
-            logger.warning("dream_day_hold_release_failed run=%s", state.get("run_id"), exc_info=True)
         return update
+
+    async def supersede_node(state: DreamDayState) -> dict:
+        if link is None or state.get("supersede") is not None or call_llm is None:
+            return {}
+        brief = DreamDayBriefV1.model_validate(state["brief"])
+        episode_id = f"dream_day:{brief.day.isoformat()}"
+
+        async def check_operation(held: dict[str, Any]) -> dict[str, Any]:
+            lease = held["lease"]
+            ref = GpuLeaseRefV1.model_validate({k: lease[k] for k in ("lease_id", "generation", "role", "holder")})
+            check_brief = brief.model_copy(update={
+                "max_tokens": SUPERSEDE_CHECK_MAX_TOKENS,
+                "timeout_sec": min(float(brief.timeout_sec), SUPERSEDE_CHECK_TIMEOUT_SEC)})
+
+            async def ask(prompt: str, *, temperature: float = 0.0) -> str:
+                answer = await call_llm(prompt, brief=check_brief, run_id=state["run_id"],
+                                        correlation_id=state["correlation_id"], gpu_lease=ref,
+                                        purpose=SUPERSEDE_CHECK_PURPOSE, temperature=float(temperature))
+                return str(answer.get("text") or "")
+
+            validated = await dream_day_validation(dict(state), deps)
+            async with asyncio.timeout(SUPERSEDE_NODE_BUDGET_SEC):
+                return {"supersede": await link(validated, ask, episode_id=episode_id)}
+
+        try:
+            return await admission.execute({**dict(state), "node_timeout_sec": SUPERSEDE_NODE_BUDGET_SEC},
+                                           check_operation)
+        except RunControlPending:
+            raise
+        except Exception as exc:  # noqa: BLE001 -- timeout, lost hold, model or index fault
+            logger.warning("dream_day_supersede_check_skipped run=%s error=%s", state.get("run_id"), type(exc).__name__)
+            return {"supersede": {"links": [], "error": type(exc).__name__}}
 
     async def persist(state: DreamDayState) -> dict:
         state = dict(state)
+        released: dict[str, Any] = {}
+        if state.get("lease") is not None or state.get("hold") is not None:
+            released = await admission.release(state, "completed")
+            state.update(released)
         now = admission.now()
         attempts = dict(state.get("tail_attempts") or {})
         brief = DreamDayBriefV1.model_validate(state["brief"])
@@ -538,7 +603,15 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
                     check, verdicts = apply_grounding(check, state.get("grounding"))
                 grounding = grounding_summary(verdicts, enabled=gate_on)
                 result = build_memories(check, resolved, brief.day, known_referents=await deps.known_referents())
-                stored = await deps.persist(row_fields(state, brief, check, now, grounding), result, brief.llm_route)
+                from orion.memory.episode.supersede import links_to_apply
+
+                plan = state.get("supersede")
+                links = links_to_apply(plan)
+                persist_kw: dict[str, Any] = {}
+                if plan is not None:
+                    persist_kw = {"supersede_plan": plan, **({"supersede_links": links} if links else {})}
+                stored = await deps.persist(row_fields(state, brief, check, now, grounding), result, brief.llm_route,
+                                            **persist_kw)
             except RunControlPending:
                 raise
             except Exception as exc:  # noqa: BLE001 -- no row yet: back off and retry, then fail
@@ -595,38 +668,50 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
                 update["cites"] = {"sent": len(cites), "error": f"{type(exc).__name__}: {exc}"[:200]}
         elif not material.now_shown_id:
             update["cites"] = {"sent": 0, "reason": "no_shown_now"}
-        return {**update, "pending_cites": [], "status": "running", "tail_attempts": attempts, "retry_node": None,
-                "last_error": None}
+        return {**released, **update, "pending_cites": [], "status": "running", "tail_attempts": attempts,
+                "retry_node": None, "last_error": None}
 
     async def finish(state: DreamDayState) -> dict:
-        released = await admission.release(dict(state), "completed")
-        return {**released, "status": "completed"}
+        if state.get("lease") is not None or state.get("hold") is not None:
+            released = await admission.release(dict(state), "completed")
+            return {**released, "status": "completed"}
+        return {"status": "completed"}
 
     async def failed(state: DreamDayState) -> dict:
         released = await admission.release(dict(state), "failed")
         return {**released, "status": "failed"}
 
     def after_dream(state) -> str:
-        return {"waiting_resource": "resource_request", "retrying": "retry_wait",
-                "failed": "failed"}.get(state.get("status"), "persist")
+        status = state.get("status")
+        if status in ("waiting_resource", "retrying", "failed"):
+            return {"waiting_resource": "resource_request", "retrying": "retry_wait", "failed": "failed"}[status]
+        return "supersede_check" if link is not None else "persist"
 
     def after_grant(state) -> str:
         decision = after_wait(state)
         if decision != "granted":
             return decision
-        return "persist" if state.get("answer") is not None else "dream"
+        if state.get("answer") is not None:
+            if link is not None and state.get("supersede") is None:
+                return "supersede_check"
+            return "persist"
+        return "dream"
 
     g = StateGraph(DreamDayState)
     for name, node in {"gather": gather, "resource_request": resource_request, "resource_wait": resource_wait,
-                       "dream": dream, "persist": persist, "retry_wait": retry_wait, "finish": finish,
-                       "failed": failed}.items():
+                       "dream": dream, "supersede_check": supersede_node, "persist": persist, "retry_wait": retry_wait,
+                       "finish": finish, "failed": failed}.items():
         g.add_node(name, node)
     g.add_edge(START, "gather")
     g.add_edge("gather", "resource_request")
     g.add_conditional_edges("resource_request", lambda s: "failed" if s.get("status") == "failed" else "resource_wait")
     g.add_conditional_edges("resource_wait", after_grant,
-                            {"dream": "dream", "persist": "persist", "request": "resource_request", "failed": "failed"})
-    g.add_conditional_edges("dream", after_dream)
+                            {"dream": "dream", "persist": "persist", "supersede_check": "supersede_check",
+                             "request": "resource_request", "failed": "failed"})
+    g.add_conditional_edges("dream", after_dream,
+                            {"resource_request": "resource_request", "retry_wait": "retry_wait", "failed": "failed",
+                             "supersede_check": "supersede_check", "persist": "persist"})
+    g.add_edge("supersede_check", "persist")
     g.add_conditional_edges("persist", lambda s: {"retrying": "retry_wait", "failed": "failed"}.get(s.get("status"), "finish"))
     g.add_conditional_edges("retry_wait", lambda s: "persist" if s.get("retry_node") == "persist" else "resource_request",
                             {"persist": "persist", "resource_request": "resource_request"})

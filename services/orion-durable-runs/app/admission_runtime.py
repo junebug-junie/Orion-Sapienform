@@ -318,8 +318,11 @@ class AdmissionRuntime:
                 # Integration patch 7b: the memory organ reads Orion's now in the where_i_am_now hop.
                 now=ReminiscenceNow(enabled=bool(getattr(settings, "reminiscence_now_enabled", True)))),
             # The day dream Patch 2: one turn that reads the closed Denver day; code keeps what it remembers.
-            DREAM_DAY_WORKFLOW: build_dream_day_graph(self._dream_day_deps(runner), admission_deps,
-                                                      runner._checkpointer),
+            DREAM_DAY_WORKFLOW: build_dream_day_graph(
+                self._dream_day_deps(runner), admission_deps, runner._checkpointer,
+                call_llm=lambda prompt, **kw: runner._call_memory_distill_llm(prompt, **kw),
+                link=(lambda result, ask, **kw: self._plan_supersede(result, ask, **kw))
+                if getattr(settings, "memory_supersede_enabled", False) else None),
             # Bound lazily (like reading's run_turn): resolved on the runner at call time.
             ORION_DAY_WORKFLOW: build_orion_day_graph(OrionDayDeps(
                 run_turn=lambda request: runner._run_turn(request),

@@ -8,6 +8,7 @@ publishes nothing and spends no attempt; the manual trigger (force) folds at any
 from __future__ import annotations
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
@@ -221,6 +222,26 @@ def test_rejected_page_is_never_published_and_attempts_are_capped():
     assert h.tick().decision == "rejected"
     assert h.tick().decision == "attempts_spent"
     assert len(h.calls) == 2 and h.published == []
+
+
+def test_refused_fold_health_and_logs_hold_error_kinds_not_page_sentences():
+    """Issue #4146: cite-check errors quote page text; /health and logs must not."""
+    h = Harness(answer="Juniper uses she/her [S1]. She lives in Boston. She is great [S99].")
+    result = h.tick()
+    assert result.decision == "rejected"
+    assert any("Boston" in e for e in result.errors)                          # full errors on the object
+    health = h.folder.health()
+    assert health is not None
+    blob = json.dumps(health)
+    assert "Boston" not in blob
+    assert "errors" not in health
+    assert "uncited" in health["error_kinds"]
+    assert health["error_counts"]["uncited"] >= 1
+    assert "errors" not in health["check"]
+    sanitized = result.as_dict(with_text=False)
+    assert "Boston" not in json.dumps(sanitized)
+    dry = result.as_dict(with_text=True)
+    assert any("Boston" in e for e in dry["errors"])
 
 
 def test_llm_failure_counts_an_attempt_and_publishes_nothing():

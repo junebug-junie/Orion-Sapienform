@@ -51,7 +51,8 @@ from orion.memory.pages.guard import (
 from orion.memory.pages.guard_sql import (
     ATTEMPT_INSERT_SQL, ATTEMPTS_TODAY_SQL, VETO_REFUSED_TODAY_SQL, GUARD_UPSERT_SQL, TICK_UPSERT_SQL, VETO_TABLE_MISSING,
     VETO_VALVE_SQL, HISTORY_SQL, PROMPT_QUOTES_SQL, RECORD_SQL, REVIEWED_BEFORE_SQL, REVIEWED_SQL, LAST_ATTEMPT_BEFORE_SQL,
-    VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_kinds, guard_row, history_params, ids_by_kind, prompt_quotes_from_rows,
+    HER_WORDS_UNREADABLE, VETO_NEWEST_SQL, VETO_SQL, episode_ids, error_counts, error_kinds, guard_row,
+    history_params, ids_by_kind, prompt_quotes_from_rows,
     records_from_rows, versions_from_rows, vetoes_from_rows, with_prompt_quotes,
 )
 
@@ -123,6 +124,18 @@ class FoldResult:
         if not with_text:
             out.pop("page_text", None)
             out.pop("stored_text", None)
+            errors = list(out.pop("errors", None) or ())
+            out["error_kinds"] = error_kinds(errors, her_words_unreadable=bool(self.her_words_error))
+            out["error_counts"] = error_counts(errors)
+            if self.her_words_error and HER_WORDS_UNREADABLE not in out["error_counts"]:
+                out["error_counts"] = dict(out["error_counts"], **{HER_WORDS_UNREADABLE: 1})
+            check = out.get("check")
+            if isinstance(check, dict):
+                check = dict(check)
+                check.pop("errors", None)
+                check["error_kinds"] = error_kinds(errors)
+                check["error_counts"] = error_counts(errors)
+                out["check"] = check
         return out
 
 

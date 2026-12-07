@@ -11,7 +11,8 @@ from orion.memory.pages.guard import (
     veto_retry_note,
 )
 from orion.memory.pages.guard_sql import (
-    episode_ids, error_kinds, guard_row, ids_by_kind, prompt_quotes_from_rows, records_from_rows, with_prompt_quotes,
+    episode_ids, error_counts, error_kinds, guard_row, ids_by_kind, prompt_quotes_from_rows, records_from_rows,
+    with_prompt_quotes,
 )
 
 T0 = datetime(2026, 11, 15, 8, 0, tzinfo=timezone.utc)
@@ -452,6 +453,9 @@ def test_attempt_error_kinds_tell_a_number_refusal_from_a_pin_refusal():
     assert error_kinds(["unbacked_number: 42 in: She has 42 plants."]) == ["unbacked_number"]
     assert error_kinds(["dropped_pinned_quote: 1 of 1"]) == ["dropped_pinned_quote"]
     assert error_kinds([], her_words_unreadable=True) == ["her_words_unreadable"]
+    assert error_counts(["uncited: one sentence.", "uncited: another.", "unresolvable_cite: S9"]) == {
+        "uncited": 2, "unresolvable_cite": 1,
+    }
 
 
 def test_a_review_after_the_previous_fold_marks_the_anchor_as_moved():

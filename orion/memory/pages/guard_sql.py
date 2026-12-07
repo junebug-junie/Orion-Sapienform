@@ -166,10 +166,21 @@ HER_WORDS_UNREADABLE = "her_words_unreadable"
 def error_kinds(errors: Iterable[str], *, her_words_unreadable: bool = False) -> list[str]:
     """Check errors -> their kinds only ("uncited: <sentence>" -> "uncited"): errors can quote page
     text, and the attempt row must hold none. ``her_words_unreadable`` adds HER_WORDS_UNREADABLE."""
-    kinds = {str(e).split(":", 1)[0].strip() for e in errors if str(e).strip()}
+    kinds = set(error_counts(errors))
     if her_words_unreadable:
         kinds.add(HER_WORDS_UNREADABLE)
     return sorted(kinds)
+
+
+def error_counts(errors: Iterable[str]) -> dict[str, int]:
+    """Check errors -> how many of each kind (text before the first ':'). Values can quote page text;
+    counts do not."""
+    out: dict[str, int] = {}
+    for err in errors:
+        kind = str(err).split(":", 1)[0].strip()
+        if kind:
+            out[kind] = out.get(kind, 0) + 1
+    return dict(sorted(out.items()))
 
 
 def versions_from_rows(rows: Iterable[Mapping[str, Any]]) -> list[PageVersion]:

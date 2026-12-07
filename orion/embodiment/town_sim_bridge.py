@@ -13,6 +13,7 @@ from uuid import uuid4
 from orion.core.bus.bus_schemas import BaseEnvelope
 from orion.core.bus.resilience import publish_with_reconnect, run_subscription
 from orion.embodiment import aitown_client
+from orion.embodiment import town_mirror
 from orion.schemas.town_sim import (
     TownSimEventRequestV1,
     TownSimEventResultV1,
@@ -26,6 +27,7 @@ log = logging.getLogger(__name__)
 REQUEST = "orion:town:sim:event:request"
 RESULT = "orion:town:sim:event:result"
 STORED = "orion:town:sim:stored"
+DIGEST = "orion:world_pulse:digest:item"
 
 KINDS = {
     "town.sim.scene.resolved.v1": ("orion:town:sim:scene:resolved", TownSimSceneResolvedV1),
@@ -63,8 +65,14 @@ class TownSimBridge:
                     self.bus, STORED, self.stored, stop_event=self.worker._stop, name="town-sim-stored",
                 )
             ),
+            asyncio.create_task(
+                run_subscription(
+                    self.bus, DIGEST, self.digest, stop_event=self.worker._stop, name="town-sim-digest",
+                )
+            ),
             asyncio.create_task(self.poll()),
             asyncio.create_task(self.proposal_loop()),
+            asyncio.create_task(self.weather_loop()),
         ]
 
     async def stop(self) -> None:
@@ -296,5 +304,94 @@ class TownSimBridge:
                 log.warning("town simulation bridge unavailable", exc_info=True)
             try:
                 await asyncio.wait_for(self.worker._stop.wait(), timeout=5)
+            except asyncio.TimeoutError:
+                pass
+
+    async def _publish_mirror(self, request) -> None:
+        """Publish a mirror request as embodiment so inject accepts source=mirror."""
+        env = BaseEnvelope(
+            kind="town.sim.event.request.v1",
+            source=self.worker._service_ref(),
+            correlation_id=request.correlation_id,
+            payload=request.model_dump(mode="json"),
+        )
+        await publish_with_reconnect(self.bus, REQUEST, env, log_label="town_mirror")
+
+    async def digest(self, raw: dict) -> None:
+        decoded = self.bus.codec.decode(raw.get("data"))
+        if not decoded.ok:
+            return
+        env = decoded.envelope
+        if env.kind != "world.pulse.digest.item.v1":
+            return
+        payload = env.payload if isinstance(env.payload, dict) else {}
+        world_id = self.worker._world_id or "default"
+        request = town_mirror.digest_request(payload, world_id)
+        if request is None:
+            return
+        if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
+            log.info("mirror daily cap reached; dropping digest %s", request.source_ref.id if request.source_ref else "")
+            return
+        # Retain digest provenance before inject.
+        await asyncio.to_thread(
+            aitown_client.convex_mutation,
+            "sim/mirror:retainSnapshot",
+            {
+                "snapshotId": request.correlation_id,
+                "kind": "digest",
+                "providerUrl": None,
+                "region": None,
+                "observedAt": None,
+                "fields": {"item_id": request.source_ref.id if request.source_ref else "", "category": payload.get("category")},
+                "sourceRefId": request.source_ref.id if request.source_ref else "",
+            },
+        )
+        await self._publish_mirror(request)
+
+    async def weather_once(self) -> None:
+        url = str(getattr(self.settings, "town_weather_provider_url", "") or "").strip()
+        region = str(getattr(self.settings, "town_weather_region", "") or "").strip()
+        if not url or not region:
+            return
+        if self._count("mirror") >= int(getattr(self.settings, "town_mirror_per_day", 3)):
+            return
+        import urllib.request
+        try:
+            with urllib.request.urlopen(url, timeout=10) as resp:
+                body = json.loads(resp.read().decode("utf-8"))
+        except Exception:
+            log.info("town weather fetch failed", exc_info=True)
+            return
+        if not isinstance(body, dict):
+            return
+        world_id = self.worker._world_id or "default"
+        built = town_mirror.weather_request(body, world_id, url, region)
+        if built is None:
+            return
+        request, snapshot = built
+        await asyncio.to_thread(
+            aitown_client.convex_mutation,
+            "sim/mirror:retainSnapshot",
+            {
+                "snapshotId": snapshot["snapshot_id"],
+                "kind": "weather",
+                "providerUrl": snapshot.get("provider_url"),
+                "region": snapshot.get("region"),
+                "observedAt": snapshot.get("observed_at"),
+                "fields": {k: snapshot[k] for k in ("condition", "observed_at", "region", "provider") if k in snapshot},
+                "sourceRefId": snapshot["snapshot_id"],
+            },
+        )
+        await self._publish_mirror(request)
+
+    async def weather_loop(self) -> None:
+        while not self.worker._stop.is_set():
+            try:
+                if self.worker._world_id:
+                    await self.weather_once()
+            except Exception:
+                log.warning("town weather loop error", exc_info=True)
+            try:
+                await asyncio.wait_for(self.worker._stop.wait(), timeout=900)
             except asyncio.TimeoutError:
                 pass

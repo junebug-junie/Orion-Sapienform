@@ -62,7 +62,7 @@ export const simTables = {
     error: v.union(v.string(), v.null()),
   })
     .index('conversation', ['worldId', 'conversationId'])
-    .index('status', ['worldId', 'status']),,
+    .index('status', ['worldId', 'status']),
   simPredictions: defineTable({
     worldId: v.id('worlds'),
     targetId: v.string(),
@@ -82,4 +82,18 @@ export const simTables = {
   })
     .index('pending', ['worldId', 'acknowledged'])
     .index('eventId', ['worldId', 'eventId']),
+  // Weather/digest provenance for mirror events (design §5). Never private context.
+  simMirrorSnapshots: defineTable({
+    worldId: v.id('worlds'),
+    snapshotId: v.string(),
+    kind: v.union(v.literal('weather'), v.literal('digest')),
+    providerUrl: v.union(v.string(), v.null()),
+    region: v.union(v.string(), v.null()),
+    observedAt: v.union(v.string(), v.null()),
+    acquiredAt: v.string(),
+    fields: v.any(),
+    sourceRefId: v.string(),
+  })
+    .index('snapshot', ['worldId', 'snapshotId'])
+    .index('sourceRef', ['worldId', 'kind', 'sourceRefId']),
 };

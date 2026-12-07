@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import re
 import secrets
@@ -16,6 +17,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Iterable, Mapping, Optional, Protocol
 from uuid import uuid4
+
+logger = logging.getLogger(__name__)
 
 from orion.dig.record import SOCKET_PATHS, _is_socket
 from orion.schemas.orion_project import ORION_PROJECT_CHANNEL, ORION_PROJECT_KIND, OrionProjectV1
@@ -535,13 +538,25 @@ def _require_aware(value: Any, *, field: str = "closed_at") -> datetime:
 
 
 def _closed_at_from_db(value: Any) -> Optional[datetime]:
+    """Read path: keep the row usable. Naive values get UTC with a warning (exports strip offsets).
+
+    The write path still uses ``_require_aware`` and refuses naive — that is where a wrong hour
+    would be persisted as confident truth.
+    """
     if value is None:
         return None
     if isinstance(value, datetime):
-        return _require_aware(value)
+        if value.tzinfo is None:
+            logger.warning(
+                "project_step_closed_at_naive_coerced_utc value=%r", value.isoformat())
+            return value.replace(tzinfo=timezone.utc)
+        return value
     text = str(value).strip().replace("Z", "+00:00")
     parsed = datetime.fromisoformat(text)
-    return _require_aware(parsed)
+    if parsed.tzinfo is None:
+        logger.warning("project_step_closed_at_naive_coerced_utc value=%r", text)
+        return parsed.replace(tzinfo=timezone.utc)
+    return parsed
 
 
 def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:

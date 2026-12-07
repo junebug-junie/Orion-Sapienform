@@ -208,6 +208,16 @@ organs:
     # (at most two per sitting), not scores.
     families: [hub.retro_coplay, hub.retro_leisure, aitown.session, hub.retro_watch, orion.watch_choice,
                hub.retro_commentary, hub.retro_sitting]
+    # Living-world town sim bus (PR #4560 / design 2026-10-14): embodiment bridge + sql-writer wall.
+    # Not temporal-self kinds yet — town content stays behind the aitown memory wall; prediction scores
+    # may later feed calibration. Naming the channels here satisfies the integration gate until a
+    # TemporalSourceKind exists.
+    channels:
+      - "orion:town:sim:event:request"
+      - "orion:town:sim:event:result"
+      - "orion:town:sim:scene:resolved"
+      - "orion:town:sim:prediction:scored"
+      - "orion:town:sim:stored"
     # The line turn reads GET /temporal-self/now?organ=play, puts up to 3 items in its game block and records its
     # cites with POST /temporal-self/now/use (closes the play part of #3457).
     reads_now: services/orion-hub/scripts/retro_commentary.py

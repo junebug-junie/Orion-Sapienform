@@ -97,6 +97,9 @@ No deploy from this PR.
   - Fix: containment ≥ 0.85 near-duplicate guard; semantic disagreement still follow-up #4600.
 - Finding (Orion round 2): body_change lookback used host/`date.today()` (UTC in the container) vs Denver author dates; silent `-n` truncation.
   - Fix: `today_iso_in_tz(ORION_REVERIE_TIMEZONE)` + `reverie_body_change_log_truncated` warning.
+- Finding (Orion round 3): focus backlog pause still nulled *all* continuations (`thread = None if focus_paused`), so a body_change/contradiction thread could not continue while 3 focus rows waited.
+  - Fix: skip continuation only when `seed_kind in FOCUS_SEED_KINDS`; pool-kind threads keep going.
+  - Evidence: `test_waiting_backlog_still_continues_pool_kind_thread`, `test_waiting_backlog_halts_focus_kind_continuation`.
 
 ## Restart required
 
@@ -115,9 +118,10 @@ scripts/safe_docker_build.sh orion-thought up
 - Concern: body_change can see many sandbox commits/day; picker takes one least-recent kind’s first unspent SHA.
 - Mitigation: spent_refs + 14-day lapse; optional lookback days already 3.
 - Issues opened from Orion round 1: #4586 (compose git+sandbox bind), #4587 (pool age/cap), #4588 (anatomy share intent, needs-juniper), #4589 (verify-live after deploy).
-- Issues opened from Orion round 2: #4600 (contradiction disagreement check), #4598 (rehearse vs owed-intent, needs-juniper), #4599 (postgres mint/waiting integration test).
-- Issues left open for Juniper: #3984 (acceptance verdict), #4588, #4598.
-- Issues closed: none (do not close #3984).
+- Issues opened from Orion round 2: #4600 (contradiction disagreement check), #4598 (rehearse vs owed-intent, needs-juniper), #4599 (postgres mint/waiting integration test), #4601 (dup of #4598, closed), #4602 (verify-live grants, closed).
+- Issues opened from Orion round 3: #4604 (contradiction opposition bar), #4605 (thought runs as postgres superuser, needs-juniper).
+- Issues left open for Juniper: #3984 (acceptance verdict), #4588, #4598, #4605.
+- Issues closed: #4601 (dup of #4598), #4602 (live SELECT proof; role is postgres).
 
 ## PR link
 

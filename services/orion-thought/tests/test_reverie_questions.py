@@ -516,6 +516,88 @@ def test_waiting_backlog_still_mints_pool_kinds(clean_state, monkeypatch):
     assert q is not None and q.seed_kind == "body_change" and f.asked == 1
 
 
+def test_waiting_backlog_still_continues_pool_kind_thread(clean_state, monkeypatch):
+    """Focus waiting jam must not halt a body_change/contradiction continuation (pool route)."""
+    import dataclasses
+
+    from app.reverie_threads import ThreadContinuation
+
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"
+    answer = {"question": "Did the next dig change what I attend to?", "why": "follow the dig",
+              "refs": [body_ref], "cites": ["experience:e1"], "none_reason": None}
+    f = Fake(answer=answer)
+    f.waiting_count = 3
+    cont = ThreadContinuation(
+        thread_id="pool-T", thread_key=f"body_change:{body_ref}", seed_kind="body_change",
+        seed_refs=(body_ref,), seed_material="sandbox commit touched the quiet gate",
+        earlier_question="Did this change what I attend to?", dig_found="the dig left a trail",
+        still_open="does the next path still matter?", dug_question_id="q-prev", dug_at=NOW,
+    )
+
+    async def thread_rows():
+        return [], {}
+
+    async def empty(spent):
+        return []
+
+    async def fake_self_route(question):
+        return "self_question:anatomy.reverie.body_change.x", "minted"
+
+    async def read_threads_stub(deps):
+        book = clean_state.ThreadBook(continuation=cont)
+        return book
+
+    monkeypatch.setattr(clean_state, "read_threads", read_threads_stub)
+    monkeypatch.setattr(clean_state, "route_to_self_question", fake_self_route)
+    deps = dataclasses.replace(
+        f.deps(), threads_enabled=True, thread_rows=thread_rows,
+        seed_readers={
+            "absence": empty, "lost_bet": empty, "far_memory": empty,
+            "rehearse": empty, "body_change": empty, "contradiction": empty,
+        },
+    )
+    q = asyncio.run(clean_state.run_reverie_once(deps))
+    assert q is not None and q.seed_kind == "body_change" and q.thread_id == "pool-T" and f.asked == 1
+
+
+def test_waiting_backlog_halts_focus_kind_continuation(clean_state, monkeypatch):
+    """Focus waiting jam must still skip a lost_bet (focus) continuation."""
+    import dataclasses
+
+    from app.reverie_threads import ThreadContinuation
+
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    f = Fake()
+    f.waiting_count = 3
+    cont = ThreadContinuation(
+        thread_id="focus-T", thread_key="lost_bet:x", seed_kind="lost_bet",
+        seed_refs=(REF,), seed_material="a bet I keep losing",
+        earlier_question="Which fetches did I bet on and skip?", dig_found="missed again",
+        still_open="is the next fetch the same miss?", dug_question_id="q-prev", dug_at=NOW,
+    )
+
+    async def thread_rows():
+        return [], {}
+
+    async def empty(spent):
+        return []
+
+    async def read_threads_stub(deps):
+        return clean_state.ThreadBook(continuation=cont)
+
+    monkeypatch.setattr(clean_state, "read_threads", read_threads_stub)
+    deps = dataclasses.replace(
+        f.deps(), threads_enabled=True, thread_rows=thread_rows,
+        seed_readers={
+            "absence": empty, "lost_bet": empty, "far_memory": empty,
+            "rehearse": empty, "body_change": empty, "contradiction": empty,
+        },
+    )
+    assert asyncio.run(clean_state.run_reverie_once(deps)) is None and f.asked == 0
+    assert clean_state.REVERIE_SKIP_COUNTS.get("backlog_waiting", 0) >= 1
+
+
 def test_body_change_poll_routes_to_self_question_not_focus(clean_state, monkeypatch):
     """Poll choke point: accepted body_change mints self_question:* and never calls deps.route."""
     body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"

@@ -833,7 +833,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         return None
 
     # Focus backlog pause: waiting rows are focus-bound only. When the slot is jammed, skip focus
-    # seeds/threads but still let pool kinds (body_change, contradiction) mint.
+    # seeds/threads but still let pool kinds (body_change, contradiction) mint and continue.
     max_waiting = int(settings.reverie_waiting_backlog_max)
     waiting_count = int(rows.get("waiting_count") or 0)
     focus_paused = max_waiting > 0 and waiting_count >= max_waiting
@@ -842,7 +842,10 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         pool_readers = {k: r for k, r in deps.seed_readers.items() if k in SELF_QUESTION_SEED_KINDS}
         pick_deps = replace(deps, seed_readers=pool_readers)
 
-    thread = None if focus_paused else book.continuation
+    # Continuations carry seed_kind: only focus-kind threads yield to the backlog pause.
+    thread = book.continuation
+    if focus_paused and thread is not None and thread.seed_kind in FOCUS_SEED_KINDS:
+        thread = None
     seed: ReverieSeedV1 | None = None
     if thread is not None:
         # At most every other stretch (review of #3997): when the last stretch went to a thread, this one

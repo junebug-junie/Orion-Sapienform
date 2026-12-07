@@ -294,6 +294,102 @@ def test_project_step_is_produced_or_not_from_the_step_row():
     assert "project_step" not in organs.magnitude_rule
 
 
+def test_rhythm_measure_is_one_census_per_window():
+    from datetime import datetime, timezone
+
+    at = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 2,
+        "measured_count": 2,
+        "burst_count": 1,
+        "skipped_count": 0,
+        "load_holds_ge_10m": 4,
+        "clocks": [
+            {
+                "clock_id": "orion-mind.prime_tick",
+                "last_event_phase": 0.2,
+                "rate_period_sec": 90,
+                "hourly_tick_shares": [0.0] * 24,
+                "tick_count": 40,
+            },
+            {"id": "orion-hub.chat_turn", "last_event_phase": None, "burst": True},
+        ],
+    })
+    assert event is not None
+    assert event.source_kind == "rhythm_measure"
+    assert event.source_table == "rhythm_clock_measure"
+    assert event.event_id == "rhythm_measure:20261206T070000Z"
+    assert event.occurred_at == at
+    assert "2 measured" in event.label
+    assert "1 with a phase" in event.label
+    assert event.payload["regular_count"] == 1
+    assert event.payload["load_holds_ge_10m"] == 4
+    clock = event.payload["clocks"][0]
+    assert clock["id"] == "orion-mind.prime_tick"
+    assert set(clock) == {
+        "id", "rate_period_sec", "median_tick_gap_sec", "spread",
+        "last_event_phase", "burst", "skip_reason",
+    }
+    assert "hourly_tick_shares" not in clock
+    assert "tick_count" not in clock
+    assert S.rhythm_measure({"window_end": None}) is None
+    empty = S.rhythm_measure({
+        "window_end": at, "clock_count": 19, "measured_count": 0,
+        "burst_count": 0, "skipped_count": 19, "clocks": [],
+    })
+    assert empty is None
+    assert S.rhythm_measure({**event.payload, "window_end": at, "measured_count": "nope"}) is None
+    from orion.integration.organs import load_organs
+
+    organs = load_organs()
+    assert organs.organ_of["rhythm_measure"] == "rhythm"
+    assert "rhythm_measure" not in organs.magnitude_rule
+    chronicle = (Path(__file__).resolve().parents[3]
+                 / "services/orion-durable-runs/app/temporal_self_sources.py").read_text()
+    assert 'SourceQuery("rhythm_measure"' in chronicle
+    assert 'optional_table="rhythm_clock_measure"' in chronicle
+    assert "burst AND skip_reason IS NULL" in chronicle
+    assert "HAVING count(*) FILTER (WHERE skip_reason IS NULL) > 0" in chronicle
+    assert "'id', clock_id" in chronicle
+    assert "median_tick_gap_sec" in chronicle
+    snippet = chronicle.split('SourceQuery("rhythm_measure"')[1].split("SourceQuery")[0]
+    assert "hourly_tick_shares" not in snippet
+    assert "GROUP BY window_end" in snippet
+    assert "source_first_tick_at" in snippet
+    assert "source_coverage_sec" in snippet
+    assert "phase_carried_from" in snippet
+
+
+def test_rhythm_census_names_a_carried_phase_and_keeps_the_span():
+    from datetime import datetime, timedelta, timezone
+
+    at = datetime(2026, 12, 6, 7, 0, tzinfo=timezone.utc)
+    origin = at - timedelta(days=1)
+    event = S.rhythm_measure({
+        "window_end": at,
+        "clock_count": 1,
+        "measured_count": 1,
+        "burst_count": 0,
+        "skipped_count": 0,
+        "clocks": [{
+            "id": "orion-mind.prime_tick",
+            "last_event_phase": 0.2,
+            "phase_carried_from": origin.isoformat(),
+            "source_first_tick_at": (at - timedelta(days=10)).isoformat(),
+            "source_coverage_sec": 864000.0,
+        }],
+    })
+    assert event is not None
+    assert event.event_id == "rhythm_measure:20261206T070000Z"
+    assert "1 carried" in event.label
+    clock = event.payload["clocks"][0]
+    assert clock["phase_carried"] is True
+    assert clock["phase_carry_age_days"] == 1
+    assert clock["source_coverage_sec"] == 864000.0
+    assert "source_first_tick_at" in clock
+
+
 def test_every_source_kind_has_an_adapter_and_no_dead_kind_is_declared():
     from typing import get_args
 

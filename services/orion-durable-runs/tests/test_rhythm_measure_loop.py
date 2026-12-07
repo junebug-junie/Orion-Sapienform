@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -14,6 +15,38 @@ sys.path[:0] = [str(REPO_ROOT), str(SERVICE_ROOT)]
 
 UTC = timezone.utc
 NOW = datetime(2026, 12, 5, 17, 0, tzinfo=UTC)
+
+
+def _aggregate_source(text: str, rows: list, params: dict) -> dict:
+    """The one row Postgres would return. The fake never hands raw rows to the loop."""
+    from orion.rhythm.measure import aggregate_fields, collapse_to_ticks
+
+    time_match = re.search(r"SELECT (\w+) AS t,", text)
+    key_match = re.search(r"NULLIF\(btrim\((\w+)::text\), ''\)", text)
+    time_col = time_match.group(1) if time_match else None
+    tick_key = key_match.group(1) if key_match else None
+    times = []
+    keys: list[str | None] = []
+    for row in rows:
+        if isinstance(row, dict):
+            if time_col and time_col in row:
+                stamp = row[time_col]
+            else:
+                stamp = next(value for key, value in row.items() if key != tick_key)
+            key = row.get(tick_key) if tick_key else None
+        else:
+            stamp = row[0]
+            key = row[1] if tick_key and len(row) > 1 else None
+        times.append(stamp)
+        keys.append(None if key is None else str(key))
+    ticks = collapse_to_ticks(times, keys if tick_key else None)
+    start = params.get("window_start")
+    end = params.get("window_end")
+    if start is not None and end is not None:
+        ticks = [tick for tick in ticks if start <= tick < end]
+    fields = aggregate_fields(ticks)
+    fields["raw_rows"] = len(rows)
+    return fields
 
 
 def _registry():
@@ -59,12 +92,27 @@ class _Cursor:
         return self._rows[0] if self._rows else None
 
 
+class _UndefinedColumn(Exception):
+    sqlstate = "42703"
+
+
 class FakeConn:
-    def __init__(self, *, gpu_rows=None, gpu_error=None, by_table=None, fail_insert_clocks=None):
+    def __init__(
+        self,
+        *,
+        gpu_rows=None,
+        gpu_error=None,
+        by_table=None,
+        fail_insert_clocks=None,
+        missing_optional_columns=False,
+        previous_row=None,
+    ):
         self.gpu_rows = gpu_rows
         self.gpu_error = gpu_error
         self.by_table = by_table
         self.fail_insert_clocks = set(fail_insert_clocks or ())
+        self.missing_optional_columns = missing_optional_columns
+        self.previous_row = previous_row
         self._insert_failed: set[str] = set()
         self.calls: list[tuple[str, object]] = []
         self.inserts: list[dict] = []
@@ -72,28 +120,45 @@ class FakeConn:
     async def execute(self, sql, params=None):
         text = str(sql)
         self.calls.append((text, params))
+        stripped = text.lstrip()
+        if stripped.startswith("SET ") or stripped.startswith("RESET "):
+            return _Cursor([])
+        if "DELETE FROM rhythm_clock_measure" in text:
+            return _Cursor([])
         if "gpu_pool_events" in text:
             if self.gpu_error is not None:
                 raise self.gpu_error
             return _Cursor(self.gpu_rows or [{"n": 0}])
         if "INSERT INTO rhythm_clock_measure" in text:
+            if self.missing_optional_columns and "source_first_tick_at" in text:
+                raise _UndefinedColumn('column "source_first_tick_at" of relation does not exist')
             clock_id = (params or {}).get("clock_id")
             if clock_id in self.fail_insert_clocks and clock_id not in self._insert_failed:
                 self._insert_failed.add(clock_id)
                 raise RuntimeError(f"insert failed for {clock_id}")
             self.inserts.append(dict(params))
             return _Cursor([])
+        if "phase_carried_from" in text and "last_event_phase" in text:
+            if self.missing_optional_columns:
+                raise _UndefinedColumn('column "phase_carried_from" of relation does not exist')
+            return _Cursor([self.previous_row] if self.previous_row else [])
+        if "percentile_cont" in text:
+            return _Cursor([_aggregate_source(text, self._source_rows(text), params or {})])
+        if self.by_table is not None:
+            return _Cursor([])
+        return _Cursor([])
+
+    def _source_rows(self, text: str):
         if self.by_table is not None:
             for table, rows in self.by_table.items():
                 if f"FROM {table} " in text or text.rstrip().endswith(f"FROM {table}"):
-                    return _Cursor(rows)
-            return _Cursor([])
-        ticks = [
+                    return rows
+            return []
+        return [
             {"occurred_at": NOW - timedelta(days=2), "source_ref": "a"},
             {"occurred_at": NOW - timedelta(days=1), "source_ref": "b"},
             {"occurred_at": NOW - timedelta(days=1), "source_ref": "b"},
         ]
-        return _Cursor(ticks)
 
 
 def test_missing_gpu_table_stores_null_load_and_skips_unverified():
@@ -199,6 +264,64 @@ def test_bad_timestamps_on_one_clock_do_not_block_later_clocks(caplog):
     assert conn.inserts[1]["skip_reason"] is None
     assert "clock_id=orion-equilibrium-service.metacog_tick" in caplog.text
     assert "measure_failed" in caplog.text
+
+
+def test_statement_timeout_skip_is_distinct(caplog):
+    """A cancelled statement is statement_timeout, not unverified or measure_failed."""
+    import asyncio
+    import logging
+
+    from psycopg.errors import QueryCanceled
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    timed_out = ClockEntry(
+        id="orion-vision-window.scene_inventory",
+        organ="vision",
+        band=0,
+        configured_sec=4.0,
+        configured_from="const:test",
+        source=MeasureSource(table="vision_scene_inventory", time_column="observed_at"),
+    )
+    good = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=90.0,
+        configured_from="const:test",
+        source=MeasureSource(
+            table="temporal_self_event",
+            time_column="occurred_at",
+            tick_key="source_ref",
+        ),
+    )
+    registry = ClockRegistry(clocks={timed_out.id: timed_out, good.id: good}, exemptions={})
+
+    class Conn(FakeConn):
+        async def execute(self, sql, params=None):
+            if "vision_scene_inventory" in str(sql) and "INSERT" not in str(sql):
+                raise QueryCanceled("canceling statement due to statement timeout")
+            return await FakeConn.execute(self, sql, params)
+
+    caplog.set_level(logging.WARNING)
+    conn = Conn(
+        by_table={
+            "temporal_self_event": [
+                {"occurred_at": NOW - timedelta(days=2), "source_ref": "a"},
+                {"occurred_at": NOW - timedelta(days=1), "source_ref": "b"},
+            ],
+        }
+    )
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW))
+    assert result.written == 1
+    assert result.skipped_reasons[timed_out.id] == "statement_timeout"
+    assert timed_out.id in result.skipped
+    assert conn.inserts[0]["skip_reason"] == "statement_timeout"
+    assert "statement_timeout" in caplog.text
+    assert "unverified_source" not in result.skipped_reasons.get(timed_out.id, "")
+    assert result.skipped_reasons.get(good.id) is None
 
 
 def _band_clock(clock_id: str, band: int, *, configured_sec: float | None = 90.0):
@@ -421,6 +544,11 @@ def test_real_registry_sources_are_safe_to_query():
         sql = _source_sql(entry.source)
         assert entry.source.table in sql
         assert entry.source.time_column in sql
+        assert "GROUP BY COALESCE" in sql
+        assert "percentile_cont" in sql
+        assert "AS raw_rows" in sql
+        if entry.source.table == "temporal_self_event":
+            assert entry.source.tick_key in sql
         measurable += 1
     assert measurable > 0
 
@@ -443,8 +571,68 @@ def test_measure_interval_is_one_day_and_lifespan_starts_it():
     compose = (SERVICE_ROOT / "docker-compose.yml").read_text(encoding="utf-8")
     dockerfile = (SERVICE_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "RHYTHM_MEASURE_ENABLED=false" in example
+    assert "RHYTHM_MEASURE_RETENTION_DAYS=30" in example
     assert "RHYTHM_MEASURE_ENABLED=${RHYTHM_MEASURE_ENABLED:-false}" in compose
+    assert "RHYTHM_MEASURE_RETENTION_DAYS=${RHYTHM_MEASURE_RETENTION_DAYS:-30}" in compose
+    retention = Settings.model_fields["rhythm_measure_retention_days"]
+    assert retention.default == 30
+    assert retention.alias == "RHYTHM_MEASURE_RETENTION_DAYS"
     assert "COPY config/rhythm /app/config/rhythm" in dockerfile
+    emit = Settings.model_fields["rhythm_census_emit_enabled"]
+    assert emit.default is False
+    assert emit.alias == "RHYTHM_CENSUS_EMIT_ENABLED"
+    assert "RHYTHM_CENSUS_EMIT_ENABLED=false" in example
+    assert "RHYTHM_CENSUS_EMIT_ENABLED=${RHYTHM_CENSUS_EMIT_ENABLED:-false}" in compose
+    chronicle = inspect.getsource(main._build_chronicle)
+    assert '("rhythm_measure", s.rhythm_census_emit_enabled)' in chronicle
+
+
+def test_census_emit_off_does_not_read_rhythm_measure():
+    """Flag off excludes the kind, so the chronicle never inserts that event."""
+    import asyncio
+    from app.temporal_self_sources import SourceReader
+
+    class Conn:
+        def __init__(self) -> None:
+            self.sql: list[str] = []
+
+        def transaction(self):
+            return self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args: object) -> bool:
+            return False
+
+        async def execute(self, sql, params=None):
+            self.sql.append(str(sql))
+            if "to_regclass" in str(sql):
+                return _Cursor([{"present": True}])
+            return _Cursor([])
+
+    class Pool:
+        def __init__(self) -> None:
+            self.conn = Conn()
+
+        def connection(self):
+            return self.conn
+
+    lo = NOW - timedelta(hours=1)
+    off = Pool()
+    ticks, events = asyncio.run(
+        SourceReader(off, "America/Denver", exclude_kinds=("rhythm_measure",)).read(
+            lo, NOW, ticks=False, kinds=["rhythm_measure"],
+        )
+    )
+    assert ticks == [] and events == []
+    assert not any("rhythm_clock_measure" in sql for sql in off.conn.sql)
+
+    on = Pool()
+    asyncio.run(
+        SourceReader(on, "America/Denver").read(lo, NOW, ticks=False, kinds=["rhythm_measure"])
+    )
+    assert any("rhythm_clock_measure" in sql for sql in on.conn.sql)
 
 
 def test_clock_routes_ignore_the_measure_kill_switch():
@@ -685,3 +873,191 @@ def test_later_pass_clears_skip_reason():
     assert conn.inserts[-1]["skip_reason"] is None
     assert conn.inserts[-1]["tick_count"] >= 2
     assert conn.inserts[-1]["burst"] is False
+
+
+def test_same_correlation_id_at_two_times_is_one_tick():
+    import asyncio
+
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    from app.rhythm_measure_loop import denver_window_end, run_rhythm_measure_once
+
+    end = denver_window_end(NOW)
+    clock = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=90.0,
+        configured_from="const:test",
+        source=MeasureSource(
+            table="temporal_self_event",
+            time_column="occurred_at",
+            tick_key="correlation_id",
+            temporal_source_kind="prime_thought",
+            filter_sql="source_kind = 'prime_thought'",
+        ),
+    )
+    registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
+    conn = FakeConn(
+        by_table={
+            "temporal_self_event": [
+                {"occurred_at": end - timedelta(hours=5), "correlation_id": "turn-1"},
+                {"occurred_at": end - timedelta(hours=4), "correlation_id": "turn-1"},
+                {"occurred_at": end - timedelta(hours=1), "correlation_id": "turn-2"},
+            ]
+        }
+    )
+    result = asyncio.run(run_rhythm_measure_once(conn, registry, now=NOW, retention_days=0))
+    row = conn.inserts[0]
+    assert result.written == 1
+    assert row["tick_count"] == 2
+    assert result.peak_rows == 3
+    assert result.elapsed_sec >= 0
+    source_sql = next(sql for sql, _params in conn.calls if "percentile_cont" in sql)
+    assert "GROUP BY COALESCE" in source_sql
+    assert "correlation_id" in source_sql
+
+
+def test_retention_deletes_windows_older_than_the_setting():
+    import asyncio
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    kept = FakeConn()
+    asyncio.run(run_rhythm_measure_once(kept, _registry(), now=NOW, retention_days=0))
+    assert not any("DELETE FROM rhythm_clock_measure" in sql for sql, _params in kept.calls)
+
+    pruned = FakeConn()
+    asyncio.run(run_rhythm_measure_once(pruned, _registry(), now=NOW, retention_days=30))
+    delete = next(params for sql, params in pruned.calls if "DELETE FROM rhythm_clock_measure" in sql)
+    assert delete["cutoff"] == NOW - timedelta(days=30)
+    kinds = [
+        "insert" if "INSERT INTO rhythm_clock_measure" in sql
+        else "delete" if "DELETE FROM rhythm_clock_measure" in sql
+        else ""
+        for sql, _params in pruned.calls
+    ]
+    kinds = [kind for kind in kinds if kind]
+    assert "insert" in kinds and kinds[-1] == "delete"
+    assert kinds.index("delete") > kinds.index("insert")
+
+
+def test_each_statement_checks_out_its_own_pool_connection():
+    import asyncio
+
+    from orion.rhythm.registry import ClockRegistry
+
+    class Pool:
+        def __init__(self, conn):
+            self.conn = conn
+            self.depth = 0
+            self.max_depth = 0
+            self.checkouts = 0
+
+        def connection(self):
+            pool = self
+
+            class _CM:
+                async def __aenter__(self):
+                    pool.depth += 1
+                    pool.max_depth = max(pool.max_depth, pool.depth)
+                    pool.checkouts += 1
+                    return pool.conn
+
+                async def __aexit__(self, *_args):
+                    pool.depth -= 1
+                    return False
+
+            return _CM()
+
+    clock = _band_clock("orion-mind.prime_tick", 3)
+    registry = ClockRegistry(clocks={clock.id: clock}, exemptions={})
+    conn = FakeConn(by_table={"temporal_self_event": [
+        {"occurred_at": NOW - timedelta(hours=3)},
+        {"occurred_at": NOW - timedelta(hours=1)},
+    ]})
+    pool = Pool(conn)
+
+    async def _run():
+        # The loop loads the real registry unless we pass one. Call the pass directly.
+        from app.rhythm_measure_loop import run_rhythm_measure_once
+
+        return await run_rhythm_measure_once(
+            registry=registry, checkout=pool.connection, now=NOW, retention_days=30,
+        )
+
+    result = asyncio.run(_run())
+    assert result.written == 1
+    assert pool.max_depth == 1
+    assert pool.checkouts >= 4
+    assert pool.depth == 0
+
+
+def test_missing_v2_columns_are_omitted_and_the_pass_still_writes():
+    """A database without the v2 columns does not fail the pass."""
+    import asyncio
+
+    from app.rhythm_measure_loop import run_rhythm_measure_once
+
+    conn = FakeConn(missing_optional_columns=True)
+    result = asyncio.run(run_rhythm_measure_once(conn, _registry(), now=NOW))
+    assert result.written == 1
+    assert "upsert_failed" not in result.skipped_reasons.values()
+    inserts = [sql for sql, _params in conn.calls if "INSERT INTO rhythm_clock_measure" in sql]
+    assert inserts
+    assert any("source_first_tick_at" not in sql for sql in inserts)
+    assert conn.inserts
+
+
+def test_phase_carry_keeps_yesterday_and_drops_an_older_origin():
+    import asyncio
+
+    from app.rhythm_measure_loop import denver_window_end, previous_denver_window_end, run_rhythm_measure_once
+    from orion.rhythm.registry import ClockEntry, ClockRegistry, MeasureSource
+
+    end = denver_window_end(NOW)
+    prev = previous_denver_window_end(end)
+    ticks = [
+        {"occurred_at": end - timedelta(seconds=1001)},
+        {"occurred_at": end - timedelta(seconds=881)},
+        {"occurred_at": end - timedelta(seconds=761)},
+        {"occurred_at": end - timedelta(seconds=1)},
+    ]
+    entry = ClockEntry(
+        id="orion-mind.prime_tick",
+        organ="prime",
+        band=3,
+        configured_sec=90.0,
+        configured_from="const:test",
+        source=MeasureSource(table="temporal_self_event", time_column="occurred_at"),
+    )
+    registry = ClockRegistry(clocks={entry.id: entry}, exemptions={})
+
+    fresh = FakeConn(
+        by_table={"temporal_self_event": ticks},
+        previous_row={"last_event_phase": 0.42, "phase_carried_from": None},
+    )
+    kept = asyncio.run(run_rhythm_measure_once(fresh, registry, now=NOW))
+    assert kept.written == 1
+    stored = [row for row in fresh.inserts if row.get("skip_reason") is None][-1]
+    assert stored["last_event_phase"] == pytest.approx(0.42)
+    assert stored["phase_carried_from"] == prev
+
+    stale = FakeConn(
+        by_table={"temporal_self_event": ticks},
+        previous_row={"last_event_phase": 0.42, "phase_carried_from": end - timedelta(days=5)},
+    )
+    dropped = asyncio.run(run_rhythm_measure_once(stale, registry, now=NOW))
+    assert dropped.written == 1
+    stored_stale = [row for row in stale.inserts if row.get("skip_reason") is None][-1]
+    assert stored_stale["last_event_phase"] is None
+    assert stored_stale["phase_carried_from"] is None
+
+
+def test_blank_unquoted_column_keeps_the_json_key():
+    from app.temporal_self_sources import blank_unquoted_column
+
+    sql = "json_build_object('source_coverage_sec', source_coverage_sec)"
+    assert blank_unquoted_column(sql, "source_coverage_sec") == (
+        "json_build_object('source_coverage_sec', NULL)"
+    )

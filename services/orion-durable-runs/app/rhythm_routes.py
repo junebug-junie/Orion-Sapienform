@@ -80,12 +80,23 @@ def clock_payload(
     return payload
 
 
+def census_emit_enabled() -> bool:
+    """Whether the chronicle may insert ``rhythm_measure``. Read from settings.
+
+    Orion cannot see the host ``.env``. This flag is the surface they can GET.
+    """
+    from app.settings import get_settings
+
+    return bool(get_settings().rhythm_census_emit_enabled)
+
+
 @router.get("/rhythm/clocks")
 async def list_clocks(store: PgRhythmStore = Depends(get_rhythm_store)) -> dict[str, Any]:
     """Every registry clock, and its latest measure (null when none is stored)."""
     registry = load_clock_registry()
     measures = await store.latest_measures(list(registry.clocks))
     return {
+        "census_emit_enabled": census_emit_enabled(),
         "clocks": [
             clock_payload(entry, measures.get(entry.id))
             for entry in registry.clocks.values()

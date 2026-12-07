@@ -125,6 +125,14 @@ def _source(clock_id: str, body: Any) -> MeasureSource:
     filter_sql = body.get("filter_sql")
     if tick_key is not None and not isinstance(tick_key, str):
         raise ValueError(f"clocks.yaml: {clock_id} tick_key must be a string or null")
+    if table == "temporal_self_event":
+        # One correlation_id (or source_ref) is one tick even when it is stamped
+        # more than once (#4501). A missing key inflates the tick count.
+        if tick_key not in {"correlation_id", "source_ref"}:
+            raise ValueError(
+                f"clocks.yaml: {clock_id} temporal_self_event tick_key must be "
+                "correlation_id or source_ref"
+            )
     if filter_sql is not None and not isinstance(filter_sql, str):
         raise ValueError(f"clocks.yaml: {clock_id} filter_sql must be a string or null")
     return MeasureSource(

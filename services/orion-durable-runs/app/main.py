@@ -607,7 +607,8 @@ def _build_chronicle():
                                             ("retro_look", s.temporal_self_retro_look_enabled),
                                             ("street_event", s.temporal_self_street_episodes_enabled),
                                             ("office_session", s.temporal_self_office_sessions_enabled),
-                                            ("faculty_status_changed", s.self_monitor_enabled)) if not on)),
+                                            ("faculty_status_changed", s.self_monitor_enabled),
+                                            ("rhythm_measure", s.rhythm_census_emit_enabled)) if not on)),
                       cfg=cfg, now=lambda: datetime.now(timezone.utc), salience=_salience_book())
 
 
@@ -690,7 +691,10 @@ async def lifespan(app: FastAPI):
         if _settings.rhythm_measure_enabled:
             from app.rhythm_measure_loop import RhythmMeasureLoop
 
-            rhythm_measure = RhythmMeasureLoop(pool=_checkpointer_cm)
+            rhythm_measure = RhythmMeasureLoop(
+                pool=_checkpointer_cm,
+                retention_days=_settings.rhythm_measure_retention_days,
+            )
             _rhythm_measure_task = asyncio.create_task(
                 rhythm_measure.run_forever(_stop), name="rhythm-measure")
         else:

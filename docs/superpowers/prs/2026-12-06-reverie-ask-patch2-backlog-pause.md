@@ -55,7 +55,7 @@ Patch 1+3 live: quiet gate, three world seeds → focus, waiting queue, dig outc
 PYTHONPATH=services/orion-thought:. .venv/bin/python -m pytest \
   services/orion-thought/tests/test_reverie_questions.py \
   services/orion-thought/tests/test_reverie_threads.py -q
-→ 95 passed
+→ 98 passed
 ```
 
 ## Evals run
@@ -74,9 +74,12 @@ No deploy from this PR.
 
 ## Review findings fixed
 
-- Finding: (filled after subagent review)
-  - Fix:
-  - Evidence:
+- Finding: body_change lookback used `git --since` (committer date); sandbox reset rewrites those.
+  - Fix: capped `git log -n 200` + pure `filter_body_commits_by_author_lookback` on `%ad`.
+  - Evidence: `test_body_change_lookback_filters_by_author_date_not_committer_since`
+- Finding: no poll-level tests for backlog pause or self-question routing.
+  - Fix: `test_waiting_backlog_pauses_mint_with_no_model_call`, `test_body_change_poll_routes_to_self_question_not_focus`
+  - Evidence: both in `test_reverie_questions.py`; 98 passed
 
 ## Restart required
 

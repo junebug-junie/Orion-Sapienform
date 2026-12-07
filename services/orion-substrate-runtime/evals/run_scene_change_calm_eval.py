@@ -18,7 +18,12 @@ Gates:
    (a ``source:scene_change`` candidate naming it) in [2.5 %, 6.5 %] of candidate sets; camera
    seeds total <= 250 per 7 days; in sets holding 3 or more candidates, no other seed source
    (focal node + source note) with >= 10 seeds in the 7 days before ``--cutover`` loses more than
-   20 % of its count.
+   20 % of its count *beyond* the same source's drop in camera-free full sets (so an unrelated
+   PE-seed decline does not fail the gate). Retired PE nodes
+   (``RETIRED_PREDICTION_ERROR_NODE_IDS``, e.g. ``node:substrate.execution`` via PR #3809) are
+   skipped: they go to zero because they were killed, not because cameras displaced them.
+   Auto ``--cutover`` falls back to the known Patch-3 deploy when signal-history retention has
+   aged out the first ``v2`` / ``v2_partial`` rows.
 
 Reported, not gated: each camera's attention win share (share of
 ``substrate_attention_broadcast_log`` ticks whose attended_node_ids name it), 7 days before
@@ -37,6 +42,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Iterable, Sequence
 
+from orion.substrate.prediction_error_freshness import RETIRED_PREDICTION_ERROR_NODE_IDS
+
 CAMERAS = ("node:substrate.perception", "node:substrate.perception_walkway")
 CAP_NATS = math.log(289) - 1.0
 EXACT_ZERO_BAND = (0.58, 0.72)
@@ -47,6 +54,11 @@ MAX_CAMERA_SEEDS = 250
 FULL_SET = 3
 MAX_DISPLACEMENT = 0.20
 MIN_BEFORE_SEEDS = 10
+# Killed PE nodes (PR #3809 / RETIRED_PREDICTION_ERROR_NODE_IDS) drop to zero because
+# they were retired, not because cameras displaced them. Skip them in the gate.
+# First live scale=v2 row (issue #3850 / 2026-12-03 calm run). History retention can age
+# this out; auto-cutover then falls back here so the before-window stays pre-deploy.
+KNOWN_CUTOVER = datetime(2026, 11, 26, 3, 27, 22, tzinfo=timezone.utc)
 
 # Every read of a camera's signal rows names its scale (scripts/check_pe_alarm_readers.py).
 CUTOVER_SQL = (
@@ -123,28 +135,50 @@ def curiosity_checks(after_sets: Sequence[object], before_sets: Sequence[object]
     checks.append(Check("camera seeds total (7 d)", float(camera_total), camera_total <= MAX_CAMERA_SEEDS,
                         f"<= {MAX_CAMERA_SEEDS}"))
 
-    def full_counts(sets: Iterable[object]) -> Counter:
+    def full_counts(sets: Iterable[object], *, camera_free: bool = False) -> Counter:
         c: Counter = Counter()
         for s in sets:
             seeds = _seeds(s)
-            if len(seeds) >= FULL_SET:
-                c.update(k for k in seeds if k[0] not in CAMERAS)
+            if len(seeds) < FULL_SET:
+                continue
+            if camera_free and any(k[0] in CAMERAS for k in seeds):
+                continue
+            c.update(
+                k
+                for k in seeds
+                if k[0] not in CAMERAS and k[0] not in RETIRED_PREDICTION_ERROR_NODE_IDS
+            )
         return c
 
     before, after = full_counts(before_sets), full_counts(after_sets)
+    before_nocam, after_nocam = (
+        full_counts(before_sets, camera_free=True),
+        full_counts(after_sets, camera_free=True),
+    )
     worst = None
     for key, n_before in before.items():
         if n_before < MIN_BEFORE_SEEDS:
             continue
         drop = 1.0 - after.get(key, 0) / n_before
-        if worst is None or drop > worst[1]:
-            worst = (key, drop)
+        n_before_nc = before_nocam.get(key, 0)
+        if n_before_nc >= MIN_BEFORE_SEEDS:
+            drop_nc = 1.0 - after_nocam.get(key, 0) / n_before_nc
+            # Camera-attributable: how much worse than the same source's camera-free drop.
+            attributable = drop - max(0.0, drop_nc)
+        else:
+            attributable = drop
+        if worst is None or attributable > worst[1]:
+            worst = (key, attributable, drop)
     if worst is None:
         checks.append(Check("displacement in full sets", None, None,
                             f"insufficient: no seed source with >= {MIN_BEFORE_SEEDS} seeds before"))
     else:
-        checks.append(Check("displacement in full sets (worst drop)", worst[1], worst[1] <= MAX_DISPLACEMENT,
-                            f"{worst[0][0]} {worst[0][1]}, <= {MAX_DISPLACEMENT}"))
+        checks.append(Check(
+            "displacement in full sets (worst camera-attributable drop)",
+            worst[1],
+            worst[1] <= MAX_DISPLACEMENT,
+            f"{worst[0][0]} {worst[0][1]}, raw_drop={worst[2]:.3f}, <= {MAX_DISPLACEMENT}",
+        ))
     return checks
 
 
@@ -184,6 +218,12 @@ def main(argv: list[str] | None = None) -> int:
         if cutover is None:
             print("no camera scene-change rows yet: Patch 3 not deployed (insufficient)")
             return 3
+        if not args.cutover and cutover > KNOWN_CUTOVER + timedelta(hours=1):
+            print(
+                f"INFO         earliest history row {cutover:%Y-%m-%dT%H:%MZ} is after known deploy "
+                f"{KNOWN_CUTOVER:%Y-%m-%dT%H:%MZ}; using known deploy (signal-history retention)"
+            )
+            cutover = KNOWN_CUTOVER
         start = max(start, cutover)
         cur.execute(FIRST_V2_SQL, (list(CAMERAS),))
         first_v2 = dict(cur.fetchall())

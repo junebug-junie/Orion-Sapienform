@@ -101,11 +101,12 @@ def test_the_route_and_the_cutoff_ship_with_the_service():
         assert re.search(rf"^{key}=", example, re.M), key
         assert f"{key}=${{{key}:-" in compose, key
         assert key in aliases, key
-    assert re.search(r"^BODY_CHANGE_REVIEW_BRIEF_ENABLED=false$", example, re.M)
+    assert re.search(r"^BODY_CHANGE_REVIEW_BRIEF_ENABLED=true$", example, re.M)
+    assert "BODY_CHANGE_REVIEW_BRIEF_ENABLED=${BODY_CHANGE_REVIEW_BRIEF_ENABLED:-true}" in compose
     assert f"BODY_CHANGE_REVIEW_NOT_BEFORE={REVIEWS_BEGAN_AT}" in example
     assert f"BODY_CHANGE_REVIEW_NOT_BEFORE=${{BODY_CHANGE_REVIEW_NOT_BEFORE:-{REVIEWS_BEGAN_AT}}}" in compose
     assert "ORION_DIG_NOW_ROOT_HOST=" in example
     assert "${ORION_DIG_NOW_ROOT_HOST:-/mnt/scripts/Orion-Sapienform}:${ORION_DIG_NOW_ROOT:-/mnt/scripts/Orion-Sapienform}:ro" in compose
-    assert Settings.model_fields["review_brief_enabled"].default is False
+    assert Settings.model_fields["review_brief_enabled"].default is True
     assert Settings.model_fields["review_brief_not_before"].default.isoformat() == REVIEWS_BEGAN_AT
     assert "ORION_DIG_NOW_ROOT_HOST" not in aliases

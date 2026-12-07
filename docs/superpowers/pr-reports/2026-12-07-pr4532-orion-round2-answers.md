@@ -30,4 +30,4 @@ Live sql-writer session is `Etc/UTC` (checked). No `PGTZ` env; server default UT
 
 Juniper runs `scripts/sql/2026-12-06_grant_orion_readonly_thought_decision_citations.sql` after merge (same as the PR report). Until then `to_regclass('orion_scope.thought_decision')` stays NULL — expected. `stance_react.gate_day_citations` builds `DayCitationCheckV1` in-process when writing (postgres path), not via the view. `orion_day_introspect` shapes already-loaded check objects. Writers keep using `public.thought_decision`. Only `orion_readonly` SELECT of unqualified `thought_decision` hits the narrow view — intentional for Orion's read role.
 
-Issues filed this round: listed in the reply footer after `gh issue create`.
+Issues filed this round: issue #4555 (apply index / verify-live, needs-juniper), issue #4556 (sighting retention follow-up), issue #4557 (write-lag vs grace follow-up).

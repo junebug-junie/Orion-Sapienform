@@ -430,6 +430,7 @@ async def _llm_call(bus: OrionBusAsync, *, prompt: str) -> str:
             "max_tokens": settings.current_turn_signal_probe_max_tokens,
             "temperature": settings.current_turn_signal_probe_temperature,
             "purpose": "current_turn_signal_probe",
+            "verb": "current_turn_signal_probe",
             "skip_spark_candidate_publish": True,
             "chat_template_kwargs": {"enable_thinking": False},
             # Tell the gateway how long this caller actually waits. Without it

@@ -2196,6 +2196,19 @@ def _should_request_chat_reply_logprobs(step: Any, gateway_options: Dict[str, An
     return bool(getattr(settings, "cortex_chat_return_logprobs", False))
 
 
+def gateway_call_verb(*, verb_name: Optional[str], step_name: Optional[str] = None) -> str:
+    """Name written to ``options.verb``.
+
+    The gateway copies that field into ``llm_call_usage.verb`` and stores a blank as null.
+    A side call that omits it shows up as an unnamed row on whatever route it landed on.
+    The verb name wins. The step name is the fallback when a hop has no verb.
+    """
+    verb = str(verb_name or "").strip()
+    if verb:
+        return verb[:128]
+    return str(step_name or "").strip()[:128]
+
+
 def _default_llm_route_for_step(*, verb_name: Optional[str], step_name: Optional[str], mode: Optional[str]) -> Optional[str]:
     """The verb-based `llm_route` default, used only when no caller override
     (`_resolve_llm_route_override`) was supplied.
@@ -2472,7 +2485,12 @@ async def _journal_pageindex_select_with_llm(
                 LLMMessage(role="user", content=_journal_pageindex_llm_prompt(kind, query_text, payload_items)),
             ],
             raw_user_text=query_text,
-            options={"temperature": 0.0, "max_tokens": 250, **_pj_lane},
+            options={
+                "temperature": 0.0,
+                "max_tokens": 250,
+                **_pj_lane,
+                "verb": gateway_call_verb(verb_name="journal_pageindex", step_name=f"llm_select_{kind}"),
+            },
         )
         resp = await llm.chat(
             source=source,
@@ -3465,6 +3483,8 @@ async def call_step_services(
                     "response_format": {"type": "json_object"},
                     "stream": False,
                     **_md_lane,
+                    # This hop is the verb's only model call. Lane metadata must not cover the name.
+                    "verb": gateway_call_verb(verb_name=step.verb_name, step_name=step.step_name),
                 }
 
                 llm_res: Any = None
@@ -4477,8 +4497,8 @@ async def call_step_services(
                     if ctx.get("return_json") is not None
                     else None,
                     "gateway_read_timeout_sec": gateway_read_timeout_sec,
-                    "verb": step.verb_name,
                     **lane_opts,
+                    "verb": gateway_call_verb(verb_name=step.verb_name, step_name=step.step_name),
                 }
                 for _fwd_key in (
                     "gpu_lease",

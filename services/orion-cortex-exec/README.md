@@ -17,6 +17,25 @@ Four containers run in production, distinguished by `EXEC_LANE`: `legacy` (base,
 
 `legacy` previously also matched that set, meaning both `legacy` and `chat` independently ran every chat-lane verb request in full -- confirmed live, real duplicate LLM gateway calls, fixed 2026-07-13. `legacy` still serves its own real, distinct direct-RPC traffic (e.g. `orion-thought`'s `stance_react`) on its bare `CHANNEL_EXEC_REQUEST` channel -- that's unrelated and unaffected by this fix. See `docs/superpowers/pr-reports/2026-07-13-chat-lane-duplicate-exec-fix-pr.md`.
 
+### LLM gateway usage verbs (`llm_call_usage.verb`)
+
+`orion-llm-gateway` records every bus RPC in `llm_call_usage` (`services/orion-llm-gateway/app/call_usage_emit.py`). For cortex-exec rows, `holder=cortex-exec` and `verb` comes from `ChatRequestPayload.options.verb`.
+
+- Verb-step hops (`LLMGatewayService`, `MetacogDraftService`): `gateway_call_verb()` in `app/executor.py` (verb name; step name when the hop has no verb).
+- Repair-pressure probes: `repair_pressure_probe` (`app/pre_turn_appraisal.py`).
+- Current-turn signal read: `current_turn_signal_probe` (`app/current_turn_llm_signals.py`).
+- Journal page-index LLM select: `journal_pageindex` (`_journal_pageindex_select_with_llm`).
+
+Post-deploy check (issue #4163) — after seven days the window should be nearly empty:
+
+```sql
+select route, count(*) from llm_call_usage
+where recorded_at > now() - interval '7 days'
+  and holder = 'cortex-exec'
+  and coalesce(verb, '') = ''
+group by 1;
+```
+
 ### Pre-turn appraisal RPC (repair pressure v2)
 
 Second Rabbit listener (`app/pre_turn_appraisal.py`) serves Hub pre-turn appraisal requests. Paradigms are resolved from `orion/substrate/appraisal/paradigms/registry.py` (`PARADIGM_REGISTRY`); today `repair_pressure` runs logprob YES/NO probes via LLM Gateway and returns a `TurnAppraisalBundleV1`.
@@ -38,6 +57,8 @@ Second Rabbit listener (`app/pre_turn_appraisal.py`) serves Hub pre-turn apprais
 | `REPAIR_PRESSURE_PROBE_ROUTE` | `quick_turn` | LLM Gateway route for logprob probes. `quick_turn` is the fast class at interactive pool priority, so the heat reflex never sheds it (on `quick` it was shed on 19/19 turns 2026-10-20..21). The probe's envelope carries the turn's correlation id, so its pool lease joins to the turn. |
 | `CHANNEL_PRE_TURN_APPRAISAL_REQUEST` | `orion:cortex:pre_turn_appraisal:request` | Request channel. |
 | `CHANNEL_PRE_TURN_APPRAISAL_RESULT_PREFIX` | `orion:cortex:pre_turn_appraisal:result` | Reply channel prefix. |
+
+Every repair-pressure probe also sets `options.verb=repair_pressure_probe` so `llm_call_usage` can attribute the hop (issue #4163).
 
 **Fail-closed notes**
 

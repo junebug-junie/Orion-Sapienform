@@ -85,20 +85,16 @@ def test_three_lane_refusals_give_up_the_stretch():
     assert gate(lane_refusals_this_stretch=3).reason == "lane_refused_stretch"
 
 
-def test_gate_pauses_minting_when_waiting_backlog_is_full():
-    """Backlog pause: ≥ max_waiting accepted questions still waiting -> no model call (backlog_waiting)."""
+def test_quiet_gate_ignores_waiting_count():
+    """Backlog pause is seed-scoped in the worker; the pure gate stays open on a full waiting list."""
     s = seeds()
     base = dict(now=NOW, arousal_level="idle", last_winner_at=NOW - timedelta(minutes=20),
                 latest_tick_at=NOW - timedelta(seconds=20), rows_since_stretch=0, rows_last_24h=0,
                 waiting_count=3)
-    shut = s.quiet_gate(s.QuietGateInputs(**base), min_calm_sec=600, max_per_day=8, max_waiting=3)
-    assert not shut.open and shut.reason == "backlog_waiting"
-    open_ = s.quiet_gate(s.QuietGateInputs(**{**base, "waiting_count": 2}),
-                         min_calm_sec=600, max_per_day=8, max_waiting=3)
-    assert open_.open
-    # 0 = pause off even with a full waiting list
-    off = s.quiet_gate(s.QuietGateInputs(**base), min_calm_sec=600, max_per_day=8, max_waiting=0)
-    assert off.open
+    open_full = s.quiet_gate(s.QuietGateInputs(**base), min_calm_sec=600, max_per_day=8, max_waiting=3)
+    assert open_full.open
+    open_zero = s.quiet_gate(s.QuietGateInputs(**base), min_calm_sec=600, max_per_day=8, max_waiting=0)
+    assert open_zero.open
 
 
 def test_no_winner_in_a_day_starts_the_stretch_at_the_lookback_edge():
@@ -475,15 +471,49 @@ def test_engaged_arousal_writes_nothing(clean_state):
     assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and f.asked == 0
 
 
-def test_waiting_backlog_pauses_mint_with_no_model_call(clean_state, monkeypatch):
-    """Poll choke point: waiting_count ≥ ORION_REVERIE_WAITING_BACKLOG_MAX -> asked stays 0."""
+def test_waiting_backlog_pauses_focus_mint_with_no_model_call(clean_state, monkeypatch):
+    """Poll choke: focus waiting ≥ max pauses focus seeds (Fake has only lost_bet) -> asked stays 0."""
     monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
     f = Fake()
     f.waiting_count = 3
     assert asyncio.run(clean_state.run_reverie_once(f.deps())) is None and f.asked == 0
+    assert clean_state.REVERIE_SKIP_COUNTS.get("backlog_waiting", 0) >= 1
     f.waiting_count = 2
     q = asyncio.run(clean_state.run_reverie_once(f.deps()))
     assert q is not None and f.asked == 1
+
+
+def test_waiting_backlog_still_mints_pool_kinds(clean_state, monkeypatch):
+    """Focus waiting jam must not kill body_change / contradiction (they never use the slot)."""
+    monkeypatch.setattr(clean_state.settings, "reverie_waiting_backlog_max", 3)
+    body_ref = "commit:abcdef1234567890abcdef1234567890abcdef12"
+    answer = {"question": "Did this change what I attend to?", "why": "code moved",
+              "refs": [body_ref], "cites": ["experience:e1"], "none_reason": None}
+    f = Fake(answer=answer)
+    f.waiting_count = 3
+    deps = f.deps()
+    s = seeds()
+
+    async def bodies(spent):
+        return s.body_change_seeds(
+            [s.BodyCommit(body_ref.split(":", 1)[1], "2026-12-06", "fix gate", ("orion/foo.py",))],
+            spent_refs=spent,
+        )
+
+    async def empty(spent):
+        return []
+
+    deps.seed_readers = {
+        "absence": empty, "lost_bet": empty, "far_memory": empty,
+        "rehearse": empty, "body_change": bodies, "contradiction": empty,
+    }
+
+    async def fake_self_route(question):
+        return "self_question:anatomy.reverie.body_change.x", "minted"
+
+    monkeypatch.setattr(clean_state, "route_to_self_question", fake_self_route)
+    q = asyncio.run(clean_state.run_reverie_once(deps))
+    assert q is not None and q.seed_kind == "body_change" and f.asked == 1
 
 
 def test_body_change_poll_routes_to_self_question_not_focus(clean_state, monkeypatch):
@@ -722,6 +752,13 @@ def test_contradiction_seed_needs_definition_and_track_record():
     same = "I am careful and I keep my promises to Juniper every day."
     assert s.contradiction_seeds(
         {"entry_id": "e2", "version": 2, "content": same}, same, spent_refs=set()
+    ) == []
+    # Short cue wholly inside a long definition (Jaccard ~0.18) still counts as restatement.
+    long_def = " ".join(f"word{i}" for i in range(171))
+    short_cue = " ".join(f"word{i}" for i in range(30))
+    assert s.is_near_duplicate(long_def, short_cue)
+    assert s.contradiction_seeds(
+        {"entry_id": "e3", "version": 3, "content": long_def}, short_cue, spent_refs=set()
     ) == []
 
 

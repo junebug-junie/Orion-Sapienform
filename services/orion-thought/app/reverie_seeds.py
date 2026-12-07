@@ -10,9 +10,10 @@ tested form of Patch 0's measurement (``scripts/analysis/reverie_patch0_measure.
   no winner for ``min_calm_sec``. A stretch is the time since the last broadcast tick with a winner; its
   allowance is spent only when a ``reverie_question`` row is written for it (a question or a
   none_reason). A lane refusal writes no row, so the next poll tries again; after ``max_lane_refusals``
-  refusals the stretch is given up (``lane_refused_stretch``). When ``waiting_count`` is at or above
-  ``max_waiting`` (default 3), minting is paused (``backlog_waiting``) so curiosity can catch up; the
-  waiting re-offer path still runs and does not call the model.
+  refusals the stretch is given up (``lane_refused_stretch``). Focus-bound backlog pause lives in the
+  worker (not this pure gate): when focus-kind ``waiting_count`` is at or above ``max_waiting``, only
+  focus-bound seeds pause (``backlog_waiting``); pool-bound kinds (body_change, contradiction) still
+  mint. The waiting re-offer path still runs first and does not call the model.
 * **Seeds.** absence, lost bet, far memory (Patch 1); rehearse (open thread with Juniper), body change
   (sandbox commits touching orion/ or services/, SHA + paths only), contradiction (self-definition
   beside the track record) (Patch 2). A ref a reverie used in the last
@@ -97,9 +98,11 @@ def quiet_gate(
 ) -> QuietGateDecision:
     """Whether a reverie may start now, and why not. Pure; the order of checks is the order of cost.
 
-    ``max_waiting``: when > 0 and ``waiting_count >= max_waiting``, minting is paused
-    (``backlog_waiting``). 0 turns the backlog pause off.
+    ``max_waiting`` is accepted for call-site compatibility but is **not** checked here. Focus-bound
+    backlog pause runs in the worker after the seed is known (pool kinds must not be blocked by a
+    jammed focus slot). Pass ``max_waiting=0`` at the worker if you want the pause fully off.
     """
+    del max_waiting  # focus-scoped in the worker; kept on the signature so call sites stay stable
     start = stretch_start_for(i.now, i.last_winner_at, i.oldest_tick_at)
     calm = max(0.0, (i.now - start).total_seconds())
 
@@ -122,8 +125,6 @@ def quiet_gate(
         return shut("stretch_spent")
     if i.lane_refusals_this_stretch >= max_lane_refusals:
         return shut("lane_refused_stretch")
-    if max_waiting > 0 and i.waiting_count >= max_waiting:
-        return shut("backlog_waiting")
     return QuietGateDecision(True, GATE_OPEN, start, calm)
 
 
@@ -535,13 +536,23 @@ def parse_body_change_git_log(text: str) -> list[BodyCommit]:
     return commits
 
 
+def today_iso_in_tz(tz_name: str) -> str:
+    """Calendar date in ``tz_name`` (e.g. America/Denver). Falls back to UTC on a bad zone name."""
+    try:
+        return datetime.now(ZoneInfo(tz_name)).date().isoformat()
+    except Exception:  # noqa: BLE001 -- bad tz must not kill the seed reader
+        return datetime.now(timezone.utc).date().isoformat()
+
+
 def filter_body_commits_by_author_lookback(
     commits: Iterable[BodyCommit], *, days: int, today: str | None = None,
 ) -> list[BodyCommit]:
     """Keep commits whose author_date (YYYY-MM-DD) is within ``days`` of ``today``.
 
     Pure. Used instead of ``git --since`` because sandbox reset rewrites committer dates (Patch 0).
-    ``today`` is an ISO date string (defaults to the host calendar date) so tests need no clock freeze.
+    ``today`` is an ISO date string. Callers should pass ``today_iso_in_tz(ORION_REVERIE_TIMEZONE)`` so
+    the cutoff matches author-local dates; bare ``date.today()`` follows the host/UTC clock and can
+    slide ±1 day near midnight Denver.
     """
     from datetime import date, timedelta
 
@@ -633,6 +644,9 @@ _WORD = re.compile(r"[a-z0-9']+")
 # with the chain; calibrated live 2026-10-16 on 2,963 consecutive reverie pairs: word-set Jaccard p50
 # 0.36, p90 0.53). 0.6 only catches near-restatements. No word lists.
 NEAR_DUPLICATE_JACCARD = 0.6
+# When one voice is much shorter, Jaccard against a long definition almost never hits 0.6 (a 30-word
+# cue wholly inside a 171-word definition scores ~0.18). Containment catches that restatement shape.
+NEAR_DUPLICATE_CONTAINMENT = 0.85
 
 
 def is_near_duplicate(text: str, other: str, *, threshold: float = NEAR_DUPLICATE_JACCARD) -> bool:
@@ -640,7 +654,11 @@ def is_near_duplicate(text: str, other: str, *, threshold: float = NEAR_DUPLICAT
     b = set(_WORD.findall((other or "").lower()))
     if not a or not b:
         return False
-    return len(a & b) / len(a | b) >= threshold
+    inter = len(a & b)
+    if inter / len(a | b) >= threshold:
+        return True
+    smaller = a if len(a) <= len(b) else b
+    return inter / len(smaller) >= NEAR_DUPLICATE_CONTAINMENT
 
 
 def thread_id_for(thread_key: str, recent: Mapping[str, str]) -> str | None:

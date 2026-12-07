@@ -8,8 +8,9 @@ One poll (every ORION_REVERIE_INTERVAL_SEC):
 
 1. **Quiet gate** (``reverie_seeds.quiet_gate``, pure): arousal ``idle`` AND no attention winner for
    ORION_REVERIE_QUIET_MIN_CALM_SEC, one reverie per quiet stretch, ORION_REVERIE_MAX_PER_DAY a day.
-   When ``offer_status=waiting`` count is at or above ORION_REVERIE_WAITING_BACKLOG_MAX, minting pauses
-   (``backlog_waiting``; no model call). Waiting re-offers still run first.
+   When focus-kind ``offer_status=waiting`` count is at or above ORION_REVERIE_WAITING_BACKLOG_MAX,
+   only focus-bound seeds pause (``backlog_waiting``; no model call). Pool-bound kinds still mint.
+   Waiting re-offers still run first.
 2. **Seed** (pure builders over read rows): least recently used kind with material among absence,
    lost bet, far memory, rehearse, body change, contradiction. No material -> no reverie.
 3. **Question**: one ``reverie_question`` call on the agent lane (curiosity's lane). The model sees the
@@ -544,7 +545,11 @@ def self_question_id_for(question: ReverieQuestionV1) -> str:
 
 
 async def route_to_self_question(question: ReverieQuestionV1) -> tuple[str, str]:
-    """Mint into curiosity_self_questions (held at the door). Returns (routed_to, note). Never raises."""
+    """Mint into curiosity_self_questions (held at the door). Returns (routed_to, note). Never raises.
+
+    ``minted`` -> ``self_question:<id>`` and the caller may stamp ``offer_status=sent``.
+    ``already`` / ``failed`` -> ``none`` so a duplicate does not re-stamp sent or the day letter.
+    """
     from . import store
 
     qid = self_question_id_for(question)
@@ -552,9 +557,11 @@ async def route_to_self_question(question: ReverieQuestionV1) -> tuple[str, str]
     text = (question.question or "").strip()
     if not text:
         return "none", "self_question: empty text"
-    ok = await asyncio.to_thread(store.mint_reverie_self_question, qid, text, family)
-    if ok:
+    outcome = await asyncio.to_thread(store.mint_reverie_self_question, qid, text, family)
+    if outcome == "minted":
         return f"self_question:{qid}", "minted"
+    if outcome == "already":
+        return "none", f"self_question: already ({qid})"
     return "none", "self_question: mint failed"
 
 
@@ -767,8 +774,14 @@ async def reoffer_waiting(deps: ReverieDeps) -> ReverieQuestionV1 | None:
     return question.model_copy(update={"routed_to": routed_to, "route_note": note})
 
 
-async def _pick_new_seed(deps: ReverieDeps, key: str) -> tuple[ReverieSeedV1, str] | None:
-    """The picker's seed (least recently used kind with material) and its thread_id, or None (logged)."""
+async def _pick_new_seed(
+    deps: ReverieDeps, key: str, *, remember_empty: bool = True,
+) -> tuple[ReverieSeedV1, str] | None:
+    """The picker's seed (least recently used kind with material) and its thread_id, or None (logged).
+
+    ``remember_empty=False`` when the reader set is artificially narrowed (focus backlog pause): an
+    empty pool must not poison the stretch as ``no_material`` for when focus unpauses.
+    """
     if _STRETCH_NO_MATERIAL.get(key):
         _count_skip("no_material_this_stretch")
         return None
@@ -779,8 +792,9 @@ async def _pick_new_seed(deps: ReverieDeps, key: str) -> tuple[ReverieSeedV1, st
         return None
     seed = await pick_seed_lazily(state.get("last_used") or {}, deps.seed_readers, set(state.get("spent_refs") or ()))
     if seed is None:
-        _remember(_STRETCH_NO_MATERIAL, key, True)
-        _count_skip("no_material")
+        if remember_empty:
+            _remember(_STRETCH_NO_MATERIAL, key, True)
+            _count_skip("no_material")
         return None
     thread_id = (state.get("threads") or {}).get(seed.thread_key) or str(uuid4())
     return seed.model_copy(update={"thread_id": thread_id}), thread_id
@@ -810,14 +824,25 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
                              rows_last_24h=int(rows.get("rows_last_24h") or 0),
                              waiting_count=int(rows.get("waiting_count") or 0))
     gate = dict(min_calm_sec=settings.reverie_quiet_min_calm_sec, max_per_day=settings.reverie_max_per_day,
-                max_waiting=int(settings.reverie_waiting_backlog_max))
+                max_waiting=0)  # focus backlog is seed-scoped below, not a whole-mint kill switch
     probe = quiet_gate(inputs, **gate)
     key = probe.stretch_start.isoformat() if probe.stretch_start else "-"
     decision = quiet_gate(replace(inputs, lane_refusals_this_stretch=_STRETCH_REFUSALS.get(key, 0)), **gate)
     if not decision.open:
         _count_skip(decision.reason, calm_sec=int(decision.calm_sec), arousal=level or "unknown")
         return None
-    thread = book.continuation
+
+    # Focus backlog pause: waiting rows are focus-bound only. When the slot is jammed, skip focus
+    # seeds/threads but still let pool kinds (body_change, contradiction) mint.
+    max_waiting = int(settings.reverie_waiting_backlog_max)
+    waiting_count = int(rows.get("waiting_count") or 0)
+    focus_paused = max_waiting > 0 and waiting_count >= max_waiting
+    pick_deps = deps
+    if focus_paused:
+        pool_readers = {k: r for k, r in deps.seed_readers.items() if k in SELF_QUESTION_SEED_KINDS}
+        pick_deps = replace(deps, seed_readers=pool_readers)
+
+    thread = None if focus_paused else book.continuation
     seed: ReverieSeedV1 | None = None
     if thread is not None:
         # At most every other stretch (review of #3997): when the last stretch went to a thread, this one
@@ -828,7 +853,7 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
             logger.warning("reverie_last_continuation_unreadable err=%s", type(exc).__name__)
             alternate = True
         if alternate:
-            picked = await _pick_new_seed(deps, key)
+            picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused)
             if picked is not None:
                 logger.info("reverie_thread_deferred thread=%s reason=alternate", thread.thread_id)
                 thread = None
@@ -847,8 +872,10 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         thread_id = thread.thread_id
         logger.info("reverie_thread_continue thread=%s after_q=%s", thread_id, thread.dug_question_id)
     elif seed is None:
-        picked = await _pick_new_seed(deps, key)
+        picked = await _pick_new_seed(pick_deps, key, remember_empty=not focus_paused)
         if picked is None:
+            if focus_paused:
+                _count_skip("backlog_waiting", waiting=waiting_count)
             return None
         seed, thread_id = picked
 
@@ -888,8 +915,9 @@ async def _run(deps: ReverieDeps) -> ReverieQuestionV1 | None:
         if question.seed_kind in SELF_QUESTION_SEED_KINDS:
             # Patch 2: body_change / contradiction go to the self-question pool, not the focus slot.
             # Pool mints skip ORION_REVERIE_FOCUS_MAX_PER_DAY; the only mint bound is MAX_PER_DAY.
+            # Stamp sent only on a fresh mint — duplicates must not rewrite offer_status.
             routed_to, note = await route_to_self_question(question)
-            if routed_to.startswith("self_question:"):
+            if routed_to.startswith("self_question:") and note == "minted":
                 offer_status = OFFER_SENT
         elif question.seed_kind in FOCUS_SEED_KINDS:
             cap = int(settings.reverie_focus_max_per_day)

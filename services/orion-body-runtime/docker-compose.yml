@@ -22,11 +22,17 @@ services:
       ORION_BODY_SERIAL_PORT: /dev/ttyUSB0
       ORION_BODY_SERIAL_BAUD: "115200"
       ORION_BUS_URL: ${ORION_BUS_URL:-}
+      ORION_BODY_PUBLISH: "1"
+      ORION_BODY_OUTBOX: /var/lib/orion-body-runtime/outbox.jsonl
+      ORION_BODY_DEDUPE: /var/lib/orion-body-runtime/dedupe.json
+      ORION_BODY_STATE_MIRROR: /var/lib/orion-body-runtime/state.json
     # Hermes CH340 → Uno. Decided host_reach: issue #4485 (Juniper 2026-12-06).
     # Literal path (not env): gate + mount stay devices:/dev/ttyUSB0. A different
     # host path needs a new decided host_reach entry — do not override via .env.
     devices:
       - /dev/ttyUSB0:/dev/ttyUSB0
+    volumes:
+      - body-runtime-state:/var/lib/orion-body-runtime
     # Long-lived listen (--seconds 0). Bare Dockerfile stays idle.
     # cli also refuses any resolved port other than /dev/ttyUSB0.
     command:
@@ -38,3 +44,6 @@ services:
         "--seconds",
         "0",
       ]
+
+volumes:
+  body-runtime-state:

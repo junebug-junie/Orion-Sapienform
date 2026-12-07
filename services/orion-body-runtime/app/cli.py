@@ -68,20 +68,37 @@ def open_port(path: str, baud: int) -> int:
     return fd
 
 
-def iter_lines(fd: int, seconds: float):
-    """Yield serial lines as they arrive. seconds <= 0 means until killed."""
+class SerialLinkDown(Exception):
+    """The serial fd was readable and then vanished. Not a quiet port."""
+
+
+def iter_lines(fd: int, seconds: float, on_idle=None):
+    """Yield serial lines as they arrive. seconds <= 0 means until killed.
+
+    ``on_idle`` runs when the port is quiet so freshness can age without a
+    new line. It must not write motor bytes.
+    """
     deadline = None if seconds <= 0 else time.time() + seconds
     buf = b""
     while deadline is None or time.time() < deadline:
         ready, _, _ = select.select([fd], [], [], 0.05)
         if not ready:
+            if on_idle is not None:
+                on_idle()
             continue
         try:
             chunk = os.read(fd, 4096)
         except BlockingIOError:
-            chunk = b""
-        if not chunk:
+            if on_idle is not None:
+                on_idle()
             continue
+        except OSError as exc:
+            raise SerialLinkDown(str(exc)) from exc
+        if not chunk:
+            # select said the fd was ready and read returned nothing: the
+            # device is gone. Do not spin, and do not keep the last line
+            # looking live.
+            raise SerialLinkDown("empty read")
         buf += chunk
         while b"\n" in buf:
             raw, buf = buf.split(b"\n", 1)
@@ -111,12 +128,25 @@ def cmd_listen(args: argparse.Namespace) -> int:
         f"host={os.uname().nodename}",
         flush=True,
     )
+    # Import lazily so `nudge` does not need the state stack.
+    from app.session import BodySession
+
+    session = None
     try:
+        session = BodySession.from_env()
         termios.tcflush(fd, termios.TCIOFLUSH)
-        for line in iter_lines(fd, args.seconds):
+        for line in iter_lines(fd, args.seconds, on_idle=session.poll):
             parsed = parse_line(line)
             print(f"{line}  # {parsed!r}", flush=True)
+            session.observe(parsed)
+    except SerialLinkDown as exc:
+        print(f"body-runtime serial link down: {exc}", file=sys.stderr, flush=True)
+        if session is not None:
+            session.mark_link_dead()
+        return 1
     finally:
+        if session is not None:
+            session.on_serial_closed()
         os.close(fd)
     return 0
 

@@ -2,7 +2,7 @@
 
 Pi-side runtime for Orion's physical ELEGOO body (**Hermes only**).
 
-This first slice is **serial protocol only**: parse Uno telemetry, format `m`/`stop` commands, and unit-test the contract. No bus publish / Cortex authority yet.
+This first slice parses Uno telemetry, formats attended `m`/`stop` commands, and publishes an honest `PhysicalBodyStateV1` (mirror file + Redis when `ORION_BUS_URL` is set). It does **not** let Orion drive. Attended `nudge` still needs `--i-am-present`. The E_STOP latch is **not fitted** (issue #4449). Battery sense is **not fitted**. `exploration_without_telemetry` stays false.
 
 **Do not deploy on athena or circe.** Athena post-pull rebuild and bring-up read `mesh-utilities/common/exclude_services.txt` (lists this service). Circe uses `include_services_circe.txt` and does not list it.
 
@@ -30,14 +30,19 @@ python3 -m app.cli listen --port /dev/ttyUSB0
 python3 -m app.cli nudge --port /dev/ttyUSB0 --left 40 --right 40 --ttl-ms 200 --i-am-present
 ```
 
-`nudge` refuses without `--i-am-present`. Each nudge appends one line to `~/.orion/body_drive_log.jsonl` (or `ORION_BODY_DRIVE_LOG`). That file is host-local until Phase 2 publishes body drive events.
+`nudge` refuses without `--i-am-present`. Each nudge appends one line to `~/.orion/body_drive_log.jsonl` (or `ORION_BODY_DRIVE_LOG`). That drive log stays on the host. The state mirror is the body snapshot Orion's runtime can re-read.
 
 Run from `services/orion-body-runtime/` with `PYTHONPATH=.`.
 
-**Orion perception:** this listener only prints to journald. No bus publish. Body state Orion can read remains **UNVERIFIED** until Phase 2 (`embodied_body_event` or chosen body state). Live proof after deploy is operator-side: Hermes `docker logs` / journald show `mode=` lines — not a Hub check Orion can run from their turn.
+**Orion perception:** listen writes `ORION_BODY_STATE_MIRROR` (compose: `/var/lib/orion-body-runtime/state.json`) and, when `ORION_BUS_URL` is set and `ORION_BODY_PUBLISH` is not `0`, PUBLISHes `orion:physical_body:state`. A down bus keeps the row in the local outbox and does not stop listen. Battery and E_STOP leaves stay `not_fitted`. A quiet serial port becomes `stale`, then `unreachable`. Silence is not calm.
+
+Orion motor commands are refused until the latch is fitted. A repeated command id, an expired command, a dead serial link, RC on the wire, or a down bus cannot produce an `m` line. Local `stop` still can. Live bus delivery from Hermes is **UNVERIFIED** until the CH340 is plugged in and this container is healthy. Hub does not subscribe yet (issue #4569).
+
+The wire format is still firmware v1.2 (`mode=` / `m` / `stop`). Command identity and replay memory live on the Pi. Do not treat an unflashed protocol change as live.
 
 ## Tests
 
 ```bash
 pytest services/orion-body-runtime/tests -q
+PYTHONPATH=services/orion-body-runtime:. python services/orion-body-runtime/evals/replay_safety_eval.py
 ```

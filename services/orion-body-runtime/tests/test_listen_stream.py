@@ -58,9 +58,10 @@ def test_cmd_listen_prints_opened_then_stream(monkeypatch, capsys):
     def fake_open_port(path: str, baud: int) -> int:
         return 42
 
-    def fake_iter(fd: int, seconds: float):
+    def fake_iter(fd: int, seconds: float, on_idle=None):
         assert fd == 42
         assert seconds == 0
+        assert on_idle is not None
         yield from lines
 
     monkeypatch.setattr(cli, "open_port", fake_open_port)
@@ -74,6 +75,17 @@ def test_cmd_listen_prints_opened_then_stream(monkeypatch, capsys):
     assert "body-runtime listen opened port=/dev/ttyUSB0" in out
     assert "mode=stop left=0 right=0" in out
     assert out.index("opened") < out.index("mode=stop")
+
+
+def test_empty_read_raises_link_down(monkeypatch):
+    monkeypatch.setattr(cli.select, "select", lambda *a, **k: ([0], [], []))
+    monkeypatch.setattr(cli.os, "read", lambda fd, n: b"")
+    try:
+        next(cli.iter_lines(0, seconds=1))
+    except cli.SerialLinkDown as exc:
+        assert "empty read" in str(exc)
+    else:
+        raise AssertionError("empty serial read must not look like a quiet port")
 
 
 def test_cmd_listen_missing_port_no_opened_line(monkeypatch, capsys):

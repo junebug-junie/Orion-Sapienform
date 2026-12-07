@@ -10,6 +10,12 @@ on:
       - "mesh-utilities/common/include_services_circe.txt"
       - "tests/scripts/test_rebuild_affected_services.py"
       - "config/integration/host_reach.yaml"
+      - "config/integration/organs.yaml"
+      - "orion/bus/channels.yaml"
+      - "orion/schemas/physical_body.py"
+      - "orion/embodiment/physical_body_control.py"
+      - "orion/body_atlas/physical_body_declared.py"
+      - "tests/test_physical_body_bus_catalog.py"
       - ".github/workflows/orion-body-runtime-tests.yml"
   push:
     branches: [main]
@@ -21,6 +27,12 @@ on:
       - "mesh-utilities/common/include_services_circe.txt"
       - "tests/scripts/test_rebuild_affected_services.py"
       - "config/integration/host_reach.yaml"
+      - "config/integration/organs.yaml"
+      - "orion/bus/channels.yaml"
+      - "orion/schemas/physical_body.py"
+      - "orion/embodiment/physical_body_control.py"
+      - "orion/body_atlas/physical_body_declared.py"
+      - "tests/test_physical_body_bus_catalog.py"
       - ".github/workflows/orion-body-runtime-tests.yml"
 
 jobs:
@@ -33,11 +45,20 @@ jobs:
           python-version: "3.12"
       - name: Install pytest
         run: pip install -r services/orion-body-runtime/requirements.txt
-      - name: Protocol unit tests
+      - name: Protocol, safety, and state tests
         working-directory: services/orion-body-runtime
         env:
-          PYTHONPATH: .
+          PYTHONPATH: .:${{ github.workspace }}
         run: pytest tests -q
+      - name: Replay safety eval (no hardware, no bus)
+        working-directory: services/orion-body-runtime
+        env:
+          PYTHONPATH: .:${{ github.workspace }}
+        run: python evals/replay_safety_eval.py
+      - name: State channel names a consumer once the runtime publishes
+        run: |
+          pip install -q PyYAML
+          python -m pytest -q tests/test_physical_body_bus_catalog.py
       - name: Athena/Circe never auto-rebuild body-runtime
         run: |
           pip install PyYAML

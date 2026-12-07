@@ -1,2 +1,3 @@
-# stdlib-only for the serial protocol slice; pytest for CI.
+# pydantic validates PhysicalBodyStateV1 on the Pi image. pytest is for CI.
+pydantic>=2.9.2,<3
 pytest==8.3.4

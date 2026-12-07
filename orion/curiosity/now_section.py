@@ -13,8 +13,8 @@ from __future__ import annotations
 import re
 from typing import Any, Iterable, Optional
 
-from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1
-from orion.temporal_self.now import EXPERIENCE_PREFIX, coerce_temporal_now
+from orion.schemas.temporal_self import NOW_MAX_CITES, TemporalNowV1, coerce_temporal_now
+from orion.temporal_self.now import EXPERIENCE_PREFIX
 
 # A cite as Orion writes it in the turn text. Event ids carry colons, dots and dashes
 # (``office_session:cam0-tr-0``), so everything up to the closing bracket is the id. Angle brackets never

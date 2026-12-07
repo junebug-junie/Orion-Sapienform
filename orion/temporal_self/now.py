@@ -30,8 +30,6 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Callable, Iterable, Mapping, Optional, Sequence, get_args
 
-from pydantic import ValidationError
-
 from orion.curiosity.value import ARM_SELF_INQUIRY
 from orion.physiology.event_wants import MIN_SOURCE_HISTORY, SOURCE_HISTORY, source_salience
 from orion.schemas.temporal_self import (
@@ -52,6 +50,7 @@ from orion.schemas.temporal_self import (
     TemporalNowItemV1,
     TemporalNowV1,
     TemporalSourceKind,
+    coerce_temporal_now,  # re-export; definition lives in schemas (thin readers)
 )
 
 logger = logging.getLogger(__name__)
@@ -288,42 +287,6 @@ def _act_surprise_unit(p: Mapping[str, Any]) -> str:
     else:
         basis = ""
     return f"; surprise = -ln chance{basis}"
-
-
-def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
-    """Parse a now. Drop an item this build cannot parse. Keep the rest.
-
-    One unknown ``source_kind``, or one item that fails ``TemporalNowItemV1``,
-    used to make ``model_validate`` throw and blank the whole now. Those items
-    are dropped. A body that is still not a now returns None.
-    """
-    if isinstance(raw, TemporalNowV1):
-        return raw
-    if not isinstance(raw, Mapping):
-        return None
-    try:
-        return TemporalNowV1.model_validate(raw)
-    except ValidationError:
-        pass
-    body = {key: value for key, value in raw.items() if key in TemporalNowV1.model_fields}
-    items = body.get("items")
-    kept: list[TemporalNowItemV1] = []
-    dropped = 0
-    if isinstance(items, list):
-        for item in items:
-            try:
-                kept.append(TemporalNowItemV1.model_validate(item))
-            except ValidationError:
-                dropped += 1
-        body["items"] = kept
-    elif items is not None:
-        return None
-    if dropped:
-        logger.info("temporal_now_item_dropped n=%s kept=%s", dropped, len(kept))
-    try:
-        return TemporalNowV1.model_validate(body)
-    except ValidationError:
-        return None
 
 
 def now_label(source_kind: str, label: Optional[str], verdict: Optional[str], payload: Mapping[str, Any]) -> str:

@@ -24,8 +24,13 @@ from typing import Any, Iterable, Optional, Sequence
 
 import httpx
 
-from orion.schemas.temporal_self import NOW_MAX_CITES, NOW_MAX_HELD_REFS, TemporalNowV1, TemporalSelfStanceCueV1
-from orion.temporal_self.now import coerce_temporal_now
+from orion.schemas.temporal_self import (
+    NOW_MAX_CITES,
+    NOW_MAX_HELD_REFS,
+    TemporalNowV1,
+    TemporalSelfStanceCueV1,
+    coerce_temporal_now,
+)
 from orion.temporal_self.stance_cue import project_stance_cue
 
 from .settings import settings

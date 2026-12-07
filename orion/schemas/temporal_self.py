@@ -59,11 +59,14 @@ orion-durable-runs.
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime, timezone
-from typing import Any, Literal
+from typing import Any, Literal, Mapping, Optional
 
 from pydantic import (AwareDatetime, BaseModel, ConfigDict, Field, GetJsonSchemaHandler, SerializerFunctionWrapHandler,
-                      field_validator, model_serializer, model_validator)
+                      ValidationError, field_validator, model_serializer, model_validator)
+
+_logger = logging.getLogger(__name__)
 
 TEMPORAL_SELF_REDUCER_VERSION = "temporal_self.reducer.v1"
 
@@ -680,6 +683,45 @@ class TemporalNowV1(_Forbid):
     dropped_by_organ_cap: int = 0
     dropped_by_total_cap: int = 0
     unregistered_kinds: list[str] = Field(default_factory=list)  # kinds no organ claims (never shown)
+
+
+def coerce_temporal_now(raw: Any) -> Optional[TemporalNowV1]:
+    """Parse a now. Drop an item this build cannot parse. Keep the rest.
+
+    One unknown ``source_kind``, or one item that fails ``TemporalNowItemV1``,
+    used to make ``model_validate`` throw and blank the whole now. Those items
+    are dropped. A body that is still not a now returns None.
+
+    Lives here (schemas), not in ``orion.temporal_self.now``, so HTTP readers
+    like orion-thought's held-now path stay clear of curiosity/physiology imports.
+    """
+    if isinstance(raw, TemporalNowV1):
+        return raw
+    if not isinstance(raw, Mapping):
+        return None
+    try:
+        return TemporalNowV1.model_validate(raw)
+    except ValidationError:
+        pass
+    body = {key: value for key, value in raw.items() if key in TemporalNowV1.model_fields}
+    items = body.get("items")
+    kept: list[TemporalNowItemV1] = []
+    dropped = 0
+    if isinstance(items, list):
+        for item in items:
+            try:
+                kept.append(TemporalNowItemV1.model_validate(item))
+            except ValidationError:
+                dropped += 1
+        body["items"] = kept
+    elif items is not None:
+        return None
+    if dropped:
+        _logger.info("temporal_now_item_dropped n=%s kept=%s", dropped, len(kept))
+    try:
+        return TemporalNowV1.model_validate(body)
+    except ValidationError:
+        return None
 
 
 class ExperienceCitesV1(_Forbid):

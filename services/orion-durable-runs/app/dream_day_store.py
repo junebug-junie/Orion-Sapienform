@@ -38,7 +38,7 @@ from orion.schemas.dream_day import (
     DreamDayV1,
 )
 from orion.schemas.temporal_self import TemporalNowV1
-from orion.temporal_self.now import coerce_temporal_now
+from orion.schemas.temporal_self import coerce_temporal_now
 
 logger = logging.getLogger("orion-durable-runs.dream_day")
 

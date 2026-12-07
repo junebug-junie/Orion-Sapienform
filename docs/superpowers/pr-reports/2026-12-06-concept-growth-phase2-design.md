@@ -67,9 +67,9 @@ None (design-only; no deploy).
 
 ## Review findings fixed
 
-- Finding: n/a pre-PR (Orion reviews after draft open).
-  - Fix:
-  - Evidence:
+- Finding: Orion PR #4538 round 1 — census counted hub grounding hops as Juniper turns; ≥3 bar at median; archive/restore and dig.know ledger gaps; survival kind and proof row unspecified.
+  - Fix: design doc tightened to Juniper-spoke (`chat_history_log` ∩ cockpit), dry-run ladder, `dig.page`-only survival, archived restore, null concept_id on know-miss, fold-input ≥2 active sources, GRANT+SELECT proof in Patch 2.0.
+  - Evidence: `docs/superpowers/specs/2026-12-06-core-memory-concept-growth-phase2-design.md` (Orion review answers section); session thread `9dc69cb146a2`.
 
 ## Restart required
 

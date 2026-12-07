@@ -129,12 +129,19 @@ class FoldResult:
             out["error_counts"] = error_counts(errors)
             if self.her_words_error and HER_WORDS_UNREADABLE not in out["error_counts"]:
                 out["error_counts"] = dict(out["error_counts"], **{HER_WORDS_UNREADABLE: 1})
+            # Exception reprs can echo a choked-on value; keep the type name only (Orion PR #4540 r1).
+            for key in ("error", "guard_error", "attempt_error", "her_words_error"):
+                val = out.get(key)
+                if val:
+                    out[key] = str(val).split(":", 1)[0].strip()
             check = out.get("check")
             if isinstance(check, dict):
                 check = dict(check)
-                check.pop("errors", None)
-                check["error_kinds"] = error_kinds(errors)
-                check["error_counts"] = error_counts(errors)
+                # Nested check uses its own errors, never the outer list (veto/pin reassign outer after
+                # check.as_dict() with ok=True — Orion PR #4540 r1 Q4).
+                check_errors = list(check.pop("errors", None) or ())
+                check["error_kinds"] = error_kinds(check_errors)
+                check["error_counts"] = error_counts(check_errors)
                 out["check"] = check
         return out
 

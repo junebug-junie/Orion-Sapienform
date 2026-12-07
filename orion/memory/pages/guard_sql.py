@@ -163,6 +163,21 @@ ATTEMPTS_TODAY_SQL = (
 HER_WORDS_UNREADABLE = "her_words_unreadable"
 
 
+def _error_kind(err: str) -> str:
+    """One check error -> its kind token. Kind-first strings ("uncited: <sentence>") use the text
+    before the first colon. Bare tokens ("empty", "leftover_think") stay. A colon-free string with
+    a space is treated as malformed so a future non-kind-first producer cannot leak a sentence into
+    kinds/counts (Orion PR #4540 r1)."""
+    s = str(err).strip()
+    if not s:
+        return ""
+    if ":" in s:
+        return s.split(":", 1)[0].strip()
+    if " " in s:
+        return "malformed_error"
+    return s
+
+
 def error_kinds(errors: Iterable[str], *, her_words_unreadable: bool = False) -> list[str]:
     """Check errors -> their kinds only ("uncited: <sentence>" -> "uncited"): errors can quote page
     text, and the attempt row must hold none. ``her_words_unreadable`` adds HER_WORDS_UNREADABLE."""
@@ -173,11 +188,10 @@ def error_kinds(errors: Iterable[str], *, her_words_unreadable: bool = False) ->
 
 
 def error_counts(errors: Iterable[str]) -> dict[str, int]:
-    """Check errors -> how many of each kind (text before the first ':'). Values can quote page text;
-    counts do not."""
+    """Check errors -> how many of each kind. Values can quote page text; counts do not."""
     out: dict[str, int] = {}
     for err in errors:
-        kind = str(err).split(":", 1)[0].strip()
+        kind = _error_kind(err)
         if kind:
             out[kind] = out.get(kind, 0) + 1
     return dict(sorted(out.items()))

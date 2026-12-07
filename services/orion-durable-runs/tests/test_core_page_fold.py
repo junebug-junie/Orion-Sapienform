@@ -15,7 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.core_page_fold import SELF_CONCEPT_CHANNEL, SELF_CONCEPT_KIND, CorePageFolder, in_window
+from app.core_page_fold import SELF_CONCEPT_CHANNEL, SELF_CONCEPT_KIND, CorePageFolder, FoldResult, in_window
 from orion.memory.pages.juniper import PAGE_JUNIPER, PRODUCED_BY
 
 # 2026-11-15 01:30 Denver (MST = UTC-7): inside the default 01-03 window.
@@ -242,6 +242,28 @@ def test_refused_fold_health_and_logs_hold_error_kinds_not_page_sentences():
     assert "Boston" not in json.dumps(sanitized)
     dry = result.as_dict(with_text=True)
     assert any("Boston" in e for e in dry["errors"])
+
+
+def test_sanitized_fold_strips_exception_reprs_and_keeps_check_kinds_separate():
+    """Orion PR #4540 r1: exception fields and nested check must not re-derive from outer errors."""
+    result = FoldResult(
+        concept_id="page:juniper", decision="rejected",
+        errors=["vetoed_claim_returned: 1"],
+        check={"ok": True, "errors": [], "word_count": 10},
+        attempt_error="IntegrityError: duplicate key value with Boston",
+        her_words_error="TimeoutError: reading quotes timed out",
+        guard_error="RuntimeError: boom",
+        error="ValueError: bad",
+    )
+    out = result.as_dict(with_text=False)
+    assert out["attempt_error"] == "IntegrityError"
+    assert out["her_words_error"] == "TimeoutError"
+    assert out["guard_error"] == "RuntimeError"
+    assert out["error"] == "ValueError"
+    assert "Boston" not in json.dumps(out)
+    assert out["error_kinds"] == ["vetoed_claim_returned"]
+    assert out["check"]["error_kinds"] == []          # check's own errors, not outer
+    assert out["check"]["ok"] is True
 
 
 def test_llm_failure_counts_an_attempt_and_publishes_nothing():

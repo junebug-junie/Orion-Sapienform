@@ -456,6 +456,9 @@ def test_attempt_error_kinds_tell_a_number_refusal_from_a_pin_refusal():
     assert error_counts(["uncited: one sentence.", "uncited: another.", "unresolvable_cite: S9"]) == {
         "uncited": 2, "unresolvable_cite": 1,
     }
+    # Colon-free bare kinds stay; a colon-free sentence must not become a kind token.
+    assert error_kinds(["empty", "leftover_think"]) == ["empty", "leftover_think"]
+    assert error_kinds(["She lives in Boston without a kind prefix"]) == ["malformed_error"]
 
 
 def test_a_review_after_the_previous_fold_marks_the_anchor_as_moved():

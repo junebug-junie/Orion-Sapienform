@@ -98,6 +98,10 @@ async def lifespan(app: FastAPI):
         settings.service_version,
         settings.port,
     )
+    logger.info(
+        "harness_internal_source_fetches_enabled=%s",
+        str(settings.harness_internal_source_fetches_enabled).lower(),
+    )
     app.state.bus_stop_event = asyncio.Event()
     # Two independent dispatch loops, same code, one per compute lane -- see
     # bus_listener.run_bus_worker's docstring. A long agent-lane turn

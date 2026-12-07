@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 import statistics
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -107,12 +108,99 @@ def test_hourly_shares_and_active_day_share_use_denver_hours():
     assert denver_hours == {0, 12}
 
 
-def test_last_event_phase_is_fraction_of_the_rate_period():
-    start, end = _window(100)
-    result = measure_ticks(_at(10, 40), start, end)
+def test_last_event_phase_uses_the_median_gap_not_the_mean_rate():
+    from orion.rhythm.measure import PHASE_EPOCH, phase_of_last
+
+    # 7 s past midnight, so the window start is not on the same grid as the
+    # Unix epoch. One gap is 120 s (above PHASE_MIN_GAP_SEC). The mean rate
+    # is the 400 s window over two ticks (200 s). Phase uses the median gap.
+    start = START + timedelta(seconds=7)
+    end = start + timedelta(seconds=400)
+    last = start + timedelta(seconds=160)
+    result = measure_ticks([start + timedelta(seconds=40), last], start, end)
     assert result.spread == pytest.approx(0.0)
-    assert result.rate_period_sec == pytest.approx(50.0)
-    assert result.last_event_phase == pytest.approx(0.8)
+    assert result.rate_period_sec == pytest.approx(200.0)
+    assert result.median_tick_gap_sec == pytest.approx(120.0)
+    assert result.last_event_phase == pytest.approx(phase_of_last(last, 120.0))
+    assert result.last_event_phase != pytest.approx(phase_of_last(last, result.rate_period_sec))
+    sliding = ((last - start).total_seconds() % 120.0) / 120.0
+    assert PHASE_EPOCH == datetime(1970, 1, 1, tzinfo=UTC)
+    assert result.last_event_phase != pytest.approx(sliding)
+
+
+def test_phase_matches_across_adjacent_denver_days():
+    """A regular clock keeps its phase when the window slides one Denver day.
+
+    The period divides the 14-day window, so the measured rate is that period
+    on both days. It does not divide a day, so a phase counted from the
+    sliding window start moves. A phase counted from the Unix epoch does not.
+    """
+    period = 10080.0
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    end_a = datetime(2026, 12, 6, tzinfo=DENVER).astimezone(UTC)
+    end_b = datetime(2026, 12, 7, tzinfo=DENVER).astimezone(UTC)
+
+    def ticks_for(end: datetime) -> list[datetime]:
+        start = end - timedelta(days=14)
+        first = int((start - epoch).total_seconds() // period) + 1
+        last = int((end - epoch).total_seconds() // period)
+        return [epoch + timedelta(seconds=n * period) for n in range(first, last + 1)]
+
+    def sliding(result, ticks: list[datetime], end: datetime) -> float:
+        start = end - timedelta(days=14)
+        inside = [tick for tick in ticks if start <= tick < end]
+        rate = result.rate_period_sec
+        assert rate is not None
+        elapsed = (inside[-1] - start).total_seconds()
+        return (elapsed % rate) / rate
+
+    ticks_a = ticks_for(end_a)
+    ticks_b = ticks_for(end_b)
+    day_a = measure_ticks(ticks_a, end_a - timedelta(days=14), end_a)
+    day_b = measure_ticks(ticks_b, end_b - timedelta(days=14), end_b)
+    assert day_a.burst is False and day_b.burst is False
+    assert day_a.rate_period_sec == pytest.approx(period)
+    assert day_b.rate_period_sec == pytest.approx(period)
+    assert day_a.last_event_phase == pytest.approx(day_b.last_event_phase)
+    assert sliding(day_a, ticks_a, end_a) != pytest.approx(sliding(day_b, ticks_b, end_b))
+
+
+def test_dropped_tick_keeps_phase_when_the_median_gap_stays():
+    """One missed tick changes the mean rate. The median gap, and the phase, stay.
+
+    The series is one tick every ``period`` seconds from the Unix epoch, so
+    every tick sits at phase 0 when the period is that gap. Dropping an
+    interior tick doubles one gap. The median of the rest is still ``period``.
+    Day-over-day phase stays the phase of the full series.
+    """
+    from orion.rhythm.measure import phase_of_last
+
+    period = 10080.0
+    epoch = datetime(1970, 1, 1, tzinfo=UTC)
+    end_a = datetime(2026, 12, 6, tzinfo=DENVER).astimezone(UTC)
+    end_b = datetime(2026, 12, 7, tzinfo=DENVER).astimezone(UTC)
+
+    def ticks_for(end: datetime) -> list[datetime]:
+        start = end - timedelta(days=14)
+        first = int((start - epoch).total_seconds() // period) + 1
+        last = int((end - epoch).total_seconds() // period)
+        return [epoch + timedelta(seconds=n * period) for n in range(first, last + 1)]
+
+    full_a = ticks_for(end_a)
+    full_b = ticks_for(end_b)
+    dropped_b = full_b[:10] + full_b[11:]
+    day_a = measure_ticks(full_a, end_a - timedelta(days=14), end_a)
+    day_b = measure_ticks(full_b, end_b - timedelta(days=14), end_b)
+    day_miss = measure_ticks(dropped_b, end_b - timedelta(days=14), end_b)
+    assert day_a.median_tick_gap_sec == pytest.approx(period)
+    assert day_miss.median_tick_gap_sec == pytest.approx(period)
+    assert day_miss.rate_period_sec != pytest.approx(day_b.rate_period_sec)
+    assert day_miss.spread is not None and day_miss.spread < 1
+    assert day_miss.last_event_phase == pytest.approx(day_a.last_event_phase)
+    assert day_miss.last_event_phase == pytest.approx(day_b.last_event_phase)
+    assert day_miss.rate_period_sec is not None
+    rate_phase = phase_of_last(dropped_b[-1], day_miss.rate_period_sec)
+    assert day_miss.last_event_phase != pytest.approx(rate_phase)
 
 
 def test_last_event_phase_is_null_when_spread_is_at_least_one():
@@ -122,6 +210,96 @@ def test_last_event_phase_is_null_when_spread_is_at_least_one():
     assert result.burst is False
     assert result.spread is not None and result.spread >= 1
     assert result.last_event_phase is None
+
+
+def test_last_event_phase_is_null_when_spread_is_near_one():
+    """Spread just under 1.0 used to flip phase day to day at the old gate."""
+    from orion.rhythm.measure import PHASE_SPREAD_MAX
+
+    start, end = _window(2000)
+    # Gaps 120, 120, 760 → population CV ~0.905, above PHASE_SPREAD_MAX and below 1.
+    result = measure_ticks(_at(0, 120, 240, 1000), start, end)
+    assert result.burst is False
+    assert result.spread is not None
+    assert PHASE_SPREAD_MAX <= result.spread < 1
+    assert result.last_event_phase is None
+
+
+def test_last_event_phase_is_null_when_median_gap_is_under_30s():
+    from orion.rhythm.measure import PHASE_MIN_GAP_SEC
+
+    start, end = _window(200)
+    # Steady 4 s gaps: usable CV, unusable period (scene_inventory-like).
+    # attention_frames (~2 s) is the same shape. 30 s is the floor.
+    result = measure_ticks(_at(0, 4, 8, 12, 16, 20), start, end)
+    assert result.burst is False
+    assert result.spread is not None and result.spread < 1
+    assert result.median_tick_gap_sec == pytest.approx(4.0)
+    assert result.median_tick_gap_sec < PHASE_MIN_GAP_SEC
+    assert result.last_event_phase is None
+
+
+def test_phase_min_gap_is_30_and_the_check_sql_matches_it():
+    """The SQL floor is the Python constant. 30 s, not 60 s."""
+    from orion.rhythm.measure import PHASE_MIN_GAP_SEC
+    from orion.sql_migration_drift import auto_apply_refusals
+
+    assert PHASE_MIN_GAP_SEC == 30.0
+    root = Path(__file__).resolve().parents[3]
+    v1 = (root / "services/orion-sql-db/manual_migration_rhythm_clock_measure_v1.sql").read_text()
+    v2 = (root / "services/orion-sql-db/manual_migration_rhythm_clock_measure_v2.sql").read_text()
+    hand = (root / "scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql").read_text()
+    vision = (
+        root / "services/orion-sql-db/manual_migration_vision_scene_inventory_observed_at_idx.sql"
+    ).read_text()
+    def code(text: str) -> str:
+        return "\n".join(line.split("--", 1)[0] for line in text.splitlines())
+
+    floor = str(int(PHASE_MIN_GAP_SEC))
+    for sql in (code(v1), code(hand)):
+        assert f">= {floor}" in sql
+        assert f"< {floor}" in sql
+    names = ("rhythm_clock_measure_regular_phase", "rhythm_clock_measure_coverage")
+    for name in names:
+        assert f"DROP CONSTRAINT IF EXISTS {name}" in code(hand)
+        assert f"ADD CONSTRAINT {name} CHECK" in code(hand)
+    assert "VALIDATE" not in code(hand).upper()
+    assert "DROP CONSTRAINT" not in code(v2)
+    assert "services/orion-sql-db" not in str(
+        root / "scripts/sql/2026-12-07_rhythm_clock_measure_phase_check.sql"
+    ).replace(str(root) + "/", "")
+    assert auto_apply_refusals(v2, {"rhythm_clock_measure"}) == []
+    assert auto_apply_refusals(vision, {"vision_scene_inventory"}) == []
+    assert "manual_migration_rhythm_clock_measure_v2.sql" < (
+        "manual_migration_vision_scene_inventory_observed_at_idx.sql"
+    )
+
+
+def test_carry_stops_after_two_denver_days():
+    from orion.rhythm.measure import PHASE_CARRY_MAX_DAYS, carry_origin_allowed
+
+    end = datetime(2026, 12, 6, 7, 0, tzinfo=UTC)
+    assert PHASE_CARRY_MAX_DAYS == 2
+    assert carry_origin_allowed(end - timedelta(days=1), end)
+    assert carry_origin_allowed(end - timedelta(days=2), end)
+    assert not carry_origin_allowed(end - timedelta(days=3), end)
+    assert not carry_origin_allowed(end, end)
+
+
+def test_spread_band_keeps_yesterdays_phase():
+    """0.9 <= spread < 1 keeps yesterday, and stores null when there is none."""
+    from orion.rhythm.measure import aggregate_fields, measure_from_aggregate
+
+    start, end = _window(2000)
+    ticks = _at(0, 120, 240, 1000)
+    fields = aggregate_fields(ticks)
+    bare = measure_from_aggregate(fields, start, end)
+    assert bare.spread is not None and 0.9 <= bare.spread < 1
+    assert bare.last_event_phase is None
+    kept = measure_from_aggregate(fields, start, end, previous_phase=0.42)
+    assert kept.last_event_phase == pytest.approx(0.42)
+    dropped = measure_ticks(ticks, start, end, previous_phase=0.42)
+    assert dropped.last_event_phase == pytest.approx(0.42)
 
 
 def test_collapse_merges_same_time_or_same_tick_key():
@@ -146,8 +324,8 @@ def test_zero_ticks_have_an_empty_daily_shape():
 def test_measure_model_round_trip_and_burst_contract():
     from orion.schemas.rhythm import RhythmClockMeasureV1
 
-    start, end = _window(90)
-    result = measure_ticks(_at(0, 30, 60), start, end)
+    start, end = _window(360)
+    result = measure_ticks(_at(0, 120, 240), start, end)
     row = RhythmClockMeasureV1(
         clock_id="orion-mind.prime_tick",
         window_start=result.window_start,
@@ -192,6 +370,76 @@ def test_measure_model_round_trip_and_burst_contract():
     zero_period["rate_period_sec"] = 0.0
     with pytest.raises(ValidationError):
         RhythmClockMeasureV1.model_validate(zero_period)
+
+
+def _sql_group_ticks(times: list[datetime], keys: list[str | None]) -> list[datetime]:
+    """The measure SQL: group by tick key, then one row per distinct time.
+
+    This does not join two keys that share only a non-minimal timestamp.
+    ``collapse_to_ticks`` still does that rarer join.
+    """
+
+    buckets: dict[str, list[datetime]] = {}
+    for stamp, key in zip(times, keys):
+        buckets.setdefault(key if key else stamp.isoformat(), []).append(stamp)
+    return sorted({min(group) for group in buckets.values()})
+
+
+def _same_measure(left, right) -> None:
+    assert left.tick_count == right.tick_count
+    assert left.burst is right.burst
+    assert left.window_length_sec == pytest.approx(right.window_length_sec)
+    assert left.active_day_share == pytest.approx(right.active_day_share)
+    assert left.hourly_tick_shares == pytest.approx(right.hourly_tick_shares)
+    for name in (
+        "rate_period_sec",
+        "median_tick_gap_sec",
+        "spread",
+        "last_event_phase",
+        "source_coverage_sec",
+    ):
+        got = getattr(left, name)
+        want = getattr(right, name)
+        if want is None:
+            assert got is None
+        else:
+            assert got == pytest.approx(want)
+    assert left.source_first_tick_at == right.source_first_tick_at
+
+
+def test_aggregate_matches_measure_ticks_without_the_cross_key_join():
+    """Ticks that do not need the rarer union-find join match the SQL aggregate."""
+    from orion.rhythm.measure import aggregate_fields, measure_from_aggregate
+
+    start, end = _window(200)
+    times = _at(0, 20, 40, 70)
+    keys = ["a", "a", "b", "c"]
+    sql_ticks = _sql_group_ticks(times, keys)
+    assert collapse_to_ticks(times, keys) == sql_ticks
+    direct = measure_ticks(sql_ticks, start, end)
+    via = measure_from_aggregate(aggregate_fields(sql_ticks), start, end)
+    _same_measure(via, direct)
+
+
+def test_cross_key_same_timestamp_join_is_not_what_sql_groups():
+    """Two keys that meet only at a non-minimal timestamp stay two SQL ticks."""
+    t1 = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
+    t2 = datetime(2026, 1, 1, 0, 1, tzinfo=UTC)
+    t3 = datetime(2026, 1, 1, 0, 2, tzinfo=UTC)
+    times = [t1, t2, t2, t3]
+    keys = ["a", "a", "b", "b"]
+    assert collapse_to_ticks(times, keys) == [t1]
+    assert _sql_group_ticks(times, keys) == [t1, t2]
+
+
+def test_sql_aggregate_matches_measure_ticks():
+    from orion.rhythm.measure import aggregate_fields, measure_from_aggregate
+
+    start, end = _window(100)
+    ticks = _at(0, 10, 30, 70)
+    direct = measure_ticks(ticks, start, end)
+    via = measure_from_aggregate(aggregate_fields(ticks), start, end)
+    _same_measure(via, direct)
 
 
 def test_iso_text_timestamps_are_measured():

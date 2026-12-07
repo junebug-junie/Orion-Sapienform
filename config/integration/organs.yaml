@@ -169,7 +169,12 @@ organs:
     temporal_sources: [memory_episode, consolidation_window_close]
     families: [memory.consolidation, durable.reminiscence, actions.journal, durable.journal_compose, compactor.digest,
                topic_foundry.run, concept_induction, durable.pr_field_note]
-    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note]
+    workflows: [memory.episode_distill, journal.compose, reminiscence.episode, compactor.digest, pr.field_note, pr.review_brief]
+    # pr.review_brief (code-review body-change Patch 1, 2026-12-05): memory owns the workflow. Durable-runs
+    # writes the dig ledger and the SQL mirror (body_change_review_event). Temporal source body_change_review
+    # lands in Patch 3; Patch 1 does not emit it. Dig and SQL are the Patch 1 surfaces. Not an exempt_workflows
+    # entry: the seam forbids a workflow that is both owned and exempt. Memory already emits other kinds, so
+    # exempt_emit is not available either (an organ cannot both emit and be exempt).
     # Integration patch 7b (#3429): reminiscence.episode's where_i_am_now hop (the one hop about the present) is
     # shown GET /temporal-self/now?organ=memory and posts the reply's [experience:<id>] tags to
     # /temporal-self/now/use. Episode distill, journal compose and field notes do not read: their evidence is a
@@ -282,6 +287,13 @@ organs:
     intention_sources: [project_step]
     temporal_sources: [project_step]
     reads_now: orion/dig/project_now.py
+  rhythm:
+    # Layer A1 close (#4503): one experience per daily measure pass, so the now shows that the
+    # clocks were counted and what rate, spread, and phase each one had. No magnitude: salience
+    # NULL. The pass is a census reducer. It does not choose from other organs' experiences.
+    temporal_sources: [rhythm_measure]
+    reads_now: null
+    exempt_read: "the daily pass counts clock rows; it does not choose from other organs' experiences, so a cite would be fake. Measure rows already exist (46 clocks as of 2026-12-06); the wait is now-reader rebuilds that know TemporalSourceKind.rhythm_measure (#4503, Orion r2 on PR #4528)"
   physical_body:
     # Hermes car / orion-body-runtime (embodiment architecture v2 §16 / §21 Phase 1).
     # Distinct from organ `body` (cabinet reflex: body_binding, gpu_wait, arousal_transition).

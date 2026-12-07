@@ -861,6 +861,7 @@ from orion.schemas.intention import (
     IntentionSourceV1,
 )
 from orion.schemas.pr_field_note_run import PrFieldNoteBriefV1
+from orion.schemas.pr_review_brief_run import PrReviewBriefRunBriefV1
 from orion.schemas.reminiscence_run import ReminiscenceRunBriefV1
 from orion.schemas.dream_day import DreamDayAnswerV1, DreamDayBriefV1, DreamDayV1
 from orion.schemas.reverie_visual_run import ReverieVisualStepRequestV1, ReverieVisualStepResultV1
@@ -1126,6 +1127,9 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "IntentionDeliverResultV1": IntentionDeliverResultV1,
     "IntentionSourceV1": IntentionSourceV1,
     "PrFieldNoteBriefV1": PrFieldNoteBriefV1,
+    # Code-review body-change briefs (orion/schemas/pr_review_brief_run.py): the run brief nested in
+    # DurableRunRequestV1. Hub submits it; durable-runs writes the dig line.
+    "PrReviewBriefRunBriefV1": PrReviewBriefRunBriefV1,
     "ReminiscenceRunBriefV1": ReminiscenceRunBriefV1,
     "DreamDayBriefV1": DreamDayBriefV1,
     "DreamDayAnswerV1": DreamDayAnswerV1,

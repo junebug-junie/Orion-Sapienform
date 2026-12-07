@@ -190,7 +190,9 @@ def run_act_family(state: dict[str, Any]) -> RunActFamily | None:
       (cabinet AC, GPU heat), a reflex rather than a want;
     * every other workflow: reading.turn and reverie.visual already have acts in Hub and thought,
       dream.carry belongs to the dream producer, and memory.episode_distill, curiosity.compaction
-      and compactor.digest are upkeep, not wants (design Organ 3b Tier 1). orion_day.letter opens
+      and compactor.digest are upkeep, not wants (design Organ 3b Tier 1). pr.review_brief is
+      code-only upkeep too: Hub already stored the fence, and this run only writes the dig line.
+      It opens no act and bids nothing. orion_day.letter opens
       no run act here: Prime opens and closes its ``make`` act itself (actor prime; living Prime
       #3224 Part 3). temporal_self / physiology / personality / situation are timer threads, not durable runs.
     """

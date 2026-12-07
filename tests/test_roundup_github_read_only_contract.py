@@ -5,8 +5,10 @@ answer itself (services/orion-hub/scripts/session_roundup_loop.py _apply). The t
 gh pr diff, gh api GET).
 
 How it is held, layer by layer. Each test below pins one layer; if a refactor drops a layer, this file fails:
-1. Marking: a turn whose workflow is "session_roundup" or "session_roundup:<id>" is a round-up turn
-   (orion/harness/runner.py is_gh_read_only_request), and the runner passes gh_read_only=True down.
+1. Marking: a turn whose workflow is "session_roundup", "session_roundup:<id>", or the durable
+   name "session_roundup.orion_turn" is a round-up turn (orion/harness/runner.py is_gh_read_only_request),
+   and the runner passes gh_read_only=True down. The live harness label is the source tag
+   "session_roundup:<roundup_id>" (a re-send uses the same tag; a parallel round is "...-rN").
 2. Bash hook: the turn's PreToolUse hook runs with --gh-read-only (orion/harness/fcc_motor.py
    repeat_failure_breaker_argv -> orion/fcc/mesh_edge_hook.py) and refuses every gh call outside a read allowlist,
    git push, and any write to GitHub's API, also when its own check raises.
@@ -38,13 +40,17 @@ sys.path.insert(0, str(ROOT))
 from orion.fcc import mesh_edge_hook as hook  # noqa: E402
 from orion.harness import fcc_motor  # noqa: E402
 from orion.harness.runner import is_gh_read_only_request  # noqa: E402
-from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG  # noqa: E402
+from orion.schemas.session_roundup_run import SESSION_ROUNDUP_TAG, SESSION_ROUNDUP_WORKFLOW  # noqa: E402
 
 
 def test_layer1_roundup_workflows_are_marked_read_only():
+    # Live source tag, parallel slot, bare tag, and the durable workflow name.
     assert is_gh_read_only_request(SimpleNamespace(workflow=f"{SESSION_ROUNDUP_TAG}:session-roundup-20261202T1000"))
+    assert is_gh_read_only_request(SimpleNamespace(workflow=f"{SESSION_ROUNDUP_TAG}:session-roundup-20261202T1000-r2"))
     assert is_gh_read_only_request(SimpleNamespace(workflow=SESSION_ROUNDUP_TAG))
+    assert is_gh_read_only_request(SimpleNamespace(workflow=SESSION_ROUNDUP_WORKFLOW))
     assert not is_gh_read_only_request(SimpleNamespace(workflow="chat"))
+    assert not is_gh_read_only_request(SimpleNamespace(workflow="consult_orion_turn:t1"))
 
 
 def test_layer2_the_bash_hook_is_installed_read_only_and_refuses_writes():

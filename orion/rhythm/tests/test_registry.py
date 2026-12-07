@@ -255,3 +255,104 @@ exemptions: {}
     )
     with pytest.raises(ValueError, match="not_an_organ"):
         load_clock_registry(tmp_path)
+
+
+def test_temporal_self_event_filters_never_read_arm(repo_root: Path):
+    """orion_scope is the audit path. The pass still measures public as postgres."""
+    reg = load_clock_registry(repo_root)
+    tse = [clock for clock in reg.clocks.values() if clock.source.table == "temporal_self_event"]
+    assert len(tse) == 19
+    for clock in tse:
+        sql = clock.source.filter_sql or ""
+        assert "arm" not in sql.lower()
+        assert "payload_json" not in sql
+        assert clock.source.filter_sql
+    header = (repo_root / "config/rhythm/clocks.yaml").read_text().split("clocks:", 1)[0]
+    assert "orion_scope.temporal_self_event" in header
+    assert "public.temporal_self_event" in header
+    loop = (
+        repo_root / "services/orion-durable-runs/app/rhythm_measure_loop.py"
+    ).read_text()
+    assert "orion_scope.temporal_self_event" in loop
+    assert "public.temporal_self_event" in loop
+    imports = [
+        line for line in loop.splitlines()
+        if line.startswith("import ") or line.startswith("from ")
+    ]
+    assert all("union_find" not in line for line in imports)
+
+
+def test_temporal_self_event_clocks_name_a_tick_key(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    seen = 0
+    for clock in reg.clocks.values():
+        if clock.source.table != "temporal_self_event":
+            continue
+        seen += 1
+        assert clock.source.tick_key in {"correlation_id", "source_ref"}
+    assert seen > 0
+    assert reg.exemptions["temporal_kind:rhythm_measure"]
+
+
+# Live correlation_id is null on these kinds (Orion r2, 18 of 19). prime_thought
+# is the one that collapses. The key stays on the clock. Producers still have
+# to stamp it.
+_PENDING_TICK_KEY_KINDS = frozenset({
+    "attention_row",
+    "action_outcome",
+    "goal_episode",
+    "body_binding",
+    "vision_percept",
+    "metacog_observation",
+    "prediction_surprise",
+    "chat_turn",
+    "reading_turn",
+    "arousal_transition",
+    "curiosity_run",
+    "personality_choice",
+    "reverie_question",
+    "visual_run",
+    "consolidation_window_close",
+    "dream_cycle",
+    "day_letter",
+    "dream_day",
+})
+
+
+def test_tick_key_is_pending_until_producers_stamp_correlation_id(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    pending: set[str] = set()
+    stamped: set[str] = set()
+    for clock in reg.clocks.values():
+        if clock.source.table != "temporal_self_event":
+            continue
+        kind = clock.source.temporal_source_kind
+        assert kind
+        if "tick_key_status: pending_producer" in clock.notes:
+            pending.add(kind)
+        elif "tick_key_status: stamped" in clock.notes:
+            stamped.add(kind)
+        else:
+            raise AssertionError(f"{clock.id} has no tick_key_status note")
+    assert pending == _PENDING_TICK_KEY_KINDS
+    assert stamped == {"prime_thought"}
+
+
+def test_readonly_grant_covers_measurable_sources(repo_root: Path):
+    reg = load_clock_registry(repo_root)
+    grant = (
+        repo_root / "scripts/sql/2026-12-06_grant_orion_readonly_rhythm_sources.sql"
+    ).read_text()
+    tables = {c.source.table for c in reg.clocks.values() if c.source.table != "UNVERIFIED"}
+    tables.add("gpu_pool_events")
+    # public.temporal_self_event stays revoked. Orion audits the arm-free view.
+    tables.discard("temporal_self_event")
+    for table in sorted(tables):
+        assert f"GRANT SELECT ON public.{table} TO orion_readonly;" in grant
+    assert "GRANT SELECT ON public.temporal_self_event" not in grant
+    assert "orion_scope.temporal_self_event" in grant
+    migration = (
+        repo_root / "services/orion-sql-db/manual_migration_rhythm_clock_measure_v1.sql"
+    ).read_text()
+    assert "RHYTHM_MEASURE_RETENTION_DAYS" in migration
+    assert "2026-12-06_grant_orion_readonly_rhythm_sources.sql" in migration

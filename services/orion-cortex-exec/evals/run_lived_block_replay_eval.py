@@ -532,11 +532,13 @@ async def _load_arms(args) -> dict[str, Any]:
 
 async def dry_run(args) -> dict[str, Any]:
     data = await _load_arms(args)
-    sizes: dict[str, list[int]] = {"A_none": [], "B_gists": [], "C_gists_full": []}
+    sizes: dict[str, list[int]] = {
+        "A_none": [], "B_gists": [], "C_gists_full": [], "D_force_fact": [],
+    }
     built = 0
     for turn in data["prepared"]:
         for name, prompt in turn["arms"].items():
-            sizes[name].append(len(prompt))
+            sizes.setdefault(name, []).append(len(prompt))
             build_request(prompt, turn["message"], corr=f"{turn['correlation_id']}:{name}")
             built += 1
     return {

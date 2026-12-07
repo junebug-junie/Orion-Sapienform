@@ -514,11 +514,12 @@ class AdmissionRuntime:
 
         return await persist_episode(self.pool, **kwargs, referent_policy=self._referent_policy())
 
-    async def _plan_supersede(self, result, ask, *, episode_id=None) -> dict:
+    async def _plan_supersede(self, result, ask, *, episode_id=None, deadline_mono=None) -> dict:
         """Issue #3587: which older live memories this episode's memories correct (checked, not applied).
         Issue #3659: never acts degraded. No meaning index, an index failure, a failed model answer,
         or no passing precision eval for this check version: the plan proposes, holds its links, and
-        logs why; the persist step applies nothing."""
+        logs why; the persist step applies nothing. ``deadline_mono`` (PR #4553 r2) stops new asks
+        when the node's wall-clock budget is spent and keeps already-decided links."""
         from datetime import datetime, timezone
 
         from orion.introspect.semantic_index import SearchConfig
@@ -545,11 +546,12 @@ class AdmissionRuntime:
                                        apply_gate=gate,
                                        # Apply-only switch (#4101/#4147): off = propose and hold, never apply.
                                        apply_switch=(bool(getattr(s, "memory_supersede_apply", False)),
-                                                     "MEMORY_SUPERSEDE_APPLY"))
+                                                     "MEMORY_SUPERSEDE_APPLY"),
+                                       deadline_mono=deadline_mono)
         logger.info("episode_supersede_planned episode_id=%s links=%s held=%s asked=%s check_errors=%s dense=%s "
-                    "apply=%s refused_because=%s", episode_id, len(plan["links"]), len(plan["held_links"]),
-                    plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
-                    ",".join(plan["refused_because"]) or "-")
+                    "apply=%s refused_because=%s ask_ms=%s", episode_id, len(plan["links"]),
+                    len(plan["held_links"]), plan["asked"], plan["check_errors"], plan["dense"], plan["apply"],
+                    ",".join(plan["refused_because"]) or "-", plan.get("ask_ms"))
         return plan
 
     def _referent_policy(self):

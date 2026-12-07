@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 from typing import Any, Awaitable, Callable, Optional, TypedDict
@@ -548,6 +549,8 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
     async def supersede_node(state: DreamDayState) -> dict:
         if link is None or state.get("supersede") is not None or call_llm is None:
             return {}
+        from orion.memory.episode.supersede import skipped_supersede_plan
+
         brief = DreamDayBriefV1.model_validate(state["brief"])
         episode_id = f"dream_day:{brief.day.isoformat()}"
 
@@ -565,8 +568,11 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
                 return str(answer.get("text") or "")
 
             validated = await dream_day_validation(dict(state), deps)
+            # Cooperative wall-clock stop inside plan_for_new_rows; hard timeout stays as a safety net.
+            deadline = time.monotonic() + SUPERSEDE_NODE_BUDGET_SEC
             async with asyncio.timeout(SUPERSEDE_NODE_BUDGET_SEC):
-                return {"supersede": await link(validated, ask, episode_id=episode_id)}
+                return {"supersede": await link(validated, ask, episode_id=episode_id,
+                                                deadline_mono=deadline)}
 
         try:
             return await admission.execute({**dict(state), "node_timeout_sec": SUPERSEDE_NODE_BUDGET_SEC},
@@ -575,15 +581,14 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
             raise
         except Exception as exc:  # noqa: BLE001 -- timeout, lost hold, model or index fault
             logger.warning("dream_day_supersede_check_skipped run=%s error=%s", state.get("run_id"), type(exc).__name__)
-            # asked=0 so the audit row cannot look like a quiet "looked, found nothing" (Orion PR #4553 r1).
-            return {"supersede": {"links": [], "held_links": [], "asked": 0, "check_errors": 0,
-                                  "error": type(exc).__name__}}
+            return {"supersede": skipped_supersede_plan(type(exc).__name__)}
 
     async def persist(state: DreamDayState) -> dict:
         state = dict(state)
         released: dict[str, Any] = {}
         if state.get("lease") is not None or state.get("hold") is not None:
-            released = await admission.release(state, "completed")
+            # Neutral reason: GPU work is done; persist outcome is not known yet (Orion PR #4553 r2).
+            released = await admission.release(state, "persist")
             state.update(released)
         now = admission.now()
         attempts = dict(state.get("tail_attempts") or {})
@@ -627,8 +632,9 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
                             await deps.record_cites(material.now_shown_id, [], f"dream_day:{brief.day.isoformat()}")
                         except Exception:  # noqa: BLE001 -- the run fails on persist, never on this close
                             logger.warning("dream_day_now_close_failed day=%s", brief.day.isoformat(), exc_info=True)
-                    return {"status": "failed", "tail_attempts": attempts, "last_error": error}
-                return {"status": "retrying", "tail_attempts": attempts, "last_error": error,
+                    # Include released so lease/hold clear in graph state (Orion PR #4553 r2).
+                    return {**released, "status": "failed", "tail_attempts": attempts, "last_error": error}
+                return {**released, "status": "retrying", "tail_attempts": attempts, "last_error": error,
                         "retry_node": "persist", "retry_at": backoff(attempts["persist"])}
             ours = stored["outcome"] == "written"
             memory_refs = [ev.source_id for m in result.memories for ev in m.evidence]
@@ -680,8 +686,11 @@ def build_dream_day_graph(deps: DreamDayDeps, admission: AdmissionDeps, checkpoi
         return {"status": "completed"}
 
     async def failed(state: DreamDayState) -> dict:
-        released = await admission.release(dict(state), "failed")
-        return {**released, "status": "failed"}
+        # Guard like finish: persist may already have released (Orion PR #4553 r2).
+        if state.get("lease") is not None or state.get("hold") is not None:
+            released = await admission.release(dict(state), "failed")
+            return {**released, "status": "failed"}
+        return {"status": "failed"}
 
     def after_dream(state) -> str:
         status = state.get("status")

@@ -76,7 +76,7 @@ class Distiller:
                 "model": "qwen-27b", "latency_ms": 4200}
 
     async def persist(self, **kw):
-        assert self.world.releases[-1] == "completed"            # hold let go before the write
+        assert self.world.releases[-1] == "persist"            # hold let go before the write
         self.persisted.append(kw)
         r = kw["result"]
         return {"memories": len(r.memories), "rejections": len(r.rejections), "questions": len(r.questions),
@@ -109,7 +109,7 @@ class CheckingDistiller(Distiller):
 
 
 def test_supersede_check_runs_on_the_hold_and_its_links_reach_persist():
-    async def link(result, ask, *, episode_id):
+    async def link(result, ask, *, episode_id, **_kw):
         assert episode_id == "ep-1"
         assert [m.statement for m in result.memories] == ["Juniper flew to Austin and returns Wednesday."]
         assert await ask("CHECK: does B correct A?") == "yes"
@@ -138,7 +138,7 @@ def test_supersede_check_runs_on_the_hold_and_its_links_reach_persist():
 
 def test_a_plan_that_does_not_say_apply_on_reaches_persist_with_no_links():
     """Issue #3659: a degraded plan (or one checkpointed before the rule) applies nothing."""
-    async def link(result, ask, *, episode_id):
+    async def link(result, ask, *, episode_id, **_kw):
         mine = result.memories[0].memory_id
         return {"links": [{"old_id": "old-1", "new_id": mine, "reason": "r"}], "asked": 1, "dense": "unavailable"}
 
@@ -165,7 +165,8 @@ def test_a_failing_supersede_check_links_nothing_and_never_fails_the_run():
         result = await graph(world, saver, d, link=link).ainvoke(Command(resume={}), CFG)
         assert result["status"] == "completed" and len(d.calls) == 1
         assert "supersede_links" not in d.persisted[0]
-        assert result["supersede"] == {"links": [], "error": "RuntimeError"}
+        assert result["supersede"] == {"links": [], "held_links": [], "asked": 0, "check_errors": 0,
+                                       "error": "RuntimeError"}
 
     asyncio.run(run())
 

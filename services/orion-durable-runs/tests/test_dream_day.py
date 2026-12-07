@@ -405,7 +405,7 @@ class World:
         self.llm_checks.append((prompt, kw))
         return {"text": "yes", "finish_reason": "stop"}
 
-    async def _link(self, result, ask, *, episode_id):
+    async def _link(self, result, ask, *, episode_id, **_kw):
         self.supersede_checks.append({"episode_id": episode_id, "memory_ids": [m.memory_id for m in result.memories]})
         if self.supersede_link is not None:
             return await self.supersede_link(result, ask, episode_id=episode_id)
@@ -466,7 +466,7 @@ def test_a_night_reads_the_day_writes_memories_and_records_cites():
         assert result["status"] == "completed" and result["produced"] is True
         assert len(world.turns) == 1 and world.turns[0].require_lookup is False
         assert world.turns[0].source_tag == "dream_day" and world.turns[0].gpu_lease is not None
-        assert world.releases == ["completed"]        # released once at persist, after the answer checkpoint
+        assert world.releases == ["persist"]        # released once at persist entry (GPU done; DB outcome unknown)
         assert world.stored["route"] == "memory_distill"
         fields = world.stored["fields"]
         assert fields["day"] == DAY and fields["day_refs"] == [CYCLE] and fields["now_shown_id"] == "shown-1"
@@ -491,7 +491,7 @@ def test_supersede_check_runs_on_the_hold_and_its_plan_reaches_persist():
         assert result["status"] == "completed" and world.supersede_checks
         assert world.supersede_checks[0]["episode_id"] == f"dream_day:{DAY.isoformat()}"
         assert len(world.supersede_checks[0]["memory_ids"]) == 1
-        assert world.releases == ["completed"]
+        assert world.releases == ["persist"]
         plan = world.stored["persist_kw"]["supersede_plan"]
         assert plan is not None and plan["apply"] == "refused"
         assert result.get("supersede") is not None
@@ -593,6 +593,8 @@ def test_a_run_whose_persist_gives_up_still_closes_the_now_read():
             result = await after_backoff(world, saver)
         assert result["status"] == "failed" and world.stored is None
         assert world.cites == [("shown-1", [], "dream_day:2026-11-17")]
+        # Persist released once as "persist"; failed must not release again (Orion PR #4553 r2).
+        assert world.releases == ["persist"]
     asyncio.run(scenario())
 
 
@@ -754,7 +756,7 @@ def test_the_gate_refuses_an_over_claim_and_writes_the_supported_one():
         assert result["status"] == "completed" and result["produced"] is True
         # The judge ran inside the hold, on the run's lease, once per memory, before the hold was released.
         assert len(world.judged) == 2 and all(h["lease"]["lease_id"] == "h" for _, h, _ in world.judged)
-        assert world.releases == ["completed"]
+        assert world.releases == ["persist"]
         from app.dream_day_graph import GROUNDING_CALL_TIMEOUT_SEC
         assert all(0 < t <= GROUNDING_CALL_TIMEOUT_SEC for _, _, t in world.judged)
         stored = world.stored

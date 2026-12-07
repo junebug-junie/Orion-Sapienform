@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import os
 import uuid
 from datetime import datetime, timezone
 from typing import Any, Optional
@@ -24,8 +25,27 @@ EPISODE_MEMORY_SCHEDULED_WRITERS: tuple[tuple[str, str], ...] = (
     ("memory.episode_distill", "persist_episode"),
     ("dream.day", "persist_dream_memories"),
 )
+# Actor -> why this scheduled writer may omit supersede_plan while MEMORY_SUPERSEDE_ENABLED.
+# Empty today; persist reads it (Orion PR #4553 r2). Confirmation and one-shot scripts are not
+# scheduled writers and are outside EPISODE_MEMORY_SCHEDULED_WRITERS.
 WRITER_SUPERSEDE_EXEMPT: dict[str, str] = {}
 logger = logging.getLogger(__name__)
+
+
+def _supersede_enabled() -> bool:
+    return os.environ.get("MEMORY_SUPERSEDE_ENABLED", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _plan_or_missing(plan: Optional[dict[str, Any]], *, actor: str) -> Optional[dict[str, Any]]:
+    """When supersede is on, a scheduled writer with no plan gets a counted missing_plan skip row."""
+    if plan is not None:
+        return plan
+    if actor in WRITER_SUPERSEDE_EXEMPT or not _supersede_enabled():
+        return None
+    from orion.memory.episode.supersede import skipped_supersede_plan
+
+    logger.warning("episode_memory_writer_missing_supersede_plan actor=%s", actor)
+    return skipped_supersede_plan("missing_plan")
 
 _INSERT_MEMORY = """
 INSERT INTO episode_memory (
@@ -113,9 +133,9 @@ async def persist_episode(
                 )
             applied: list[dict[str, Any]] = []
             superseded = await _apply_supersede_links(conn, episode_id, result, now, supersede_links, applied)
-            if supersede_plan is not None:
-                await _record_supersede_run(conn, episode_id, run_id, now, supersede_plan, applied,
-                                            source="distill")
+            plan = _plan_or_missing(supersede_plan, actor=ACTOR)
+            if plan is not None:
+                await _record_supersede_run(conn, episode_id, run_id, now, plan, applied, source="distill")
             referents = await _persist_referents(conn, episode_id, result, now, referent_policy)
             await conn.execute(
                 _INSERT_RUN,
@@ -195,8 +215,9 @@ async def persist_dream_memories(conn: Any, *, episode_id: str, run_id: str, res
         )
     applied: list[dict[str, Any]] = []
     await _apply_supersede_links(conn, episode_id, result, now, supersede_links, applied, actor=DREAM_ACTOR)
-    if supersede_plan is not None:
-        await _record_supersede_run(conn, episode_id, run_id, now, supersede_plan, applied, source="dream_day")
+    plan = _plan_or_missing(supersede_plan, actor=DREAM_ACTOR)
+    if plan is not None:
+        await _record_supersede_run(conn, episode_id, run_id, now, plan, applied, source="dream_day")
     return len(ids) - before
 
 

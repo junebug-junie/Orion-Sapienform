@@ -660,9 +660,12 @@ def check_failed(v: Classification) -> bool:
 
 async def check_pairs(new: MemoryRow, cands: Sequence[Candidate], ask: AskFn, *,
                       budget: Optional[list[int]] = None,
-                      votes: int = VOTES) -> tuple[list[Link], list[CheckRecord]]:
+                      votes: int = VOTES,
+                      deadline_mono: Optional[float] = None) -> tuple[list[Link], list[CheckRecord]]:
     """Classify each candidate. ``budget`` is a one-item mutable counter of model calls left
     (shared across rows). A failed call or malformed answer stops asking (the plan is then held).
+    ``deadline_mono`` stops before the next candidate when the node's wall clock is spent
+    (keeps already-decided links; PR #4553 r2).
 
     Links: every candidate with a unanimous, confident update/correction. Juniper's explicit words
     (``new.juniper_quoted``) outrank abstention: when no candidate passes the strict rule and exactly
@@ -674,6 +677,10 @@ async def check_pairs(new: MemoryRow, cands: Sequence[Candidate], ask: AskFn, *,
     juniper: list[tuple[Candidate, Classification]] = []
     for c in cands:
         if budget is not None and budget[0] <= 0:
+            break
+        if deadline_mono is not None and time.monotonic() >= deadline_mono:
+            if budget is not None:
+                budget[0] = 0
             break
         verdict = await classify_pair(c.old, new, ask, votes=votes, budget=budget)
         rec = CheckRecord(c.old.memory_id, new.memory_id, verdict, c)
@@ -877,15 +884,28 @@ REFUSED_APPLY_SWITCH = "apply_switch_off"        # the operator's apply-only swi
                                                  # MEMORY_SUPERSEDE_APPLY; Juniper's yes on #4147 turns it on)
 
 
+def skipped_supersede_plan(error: str) -> dict[str, Any]:
+    """Node-level skip when the check never finished (timeout, lost hold, model/index fault).
+
+    Both dream.day and episode_distill must use this shape so an audit row cannot look like a quiet
+    successful look that merely omitted ``asked`` (Orion PR #4553)."""
+    return {"links": [], "held_links": [], "asked": 0, "check_errors": 0, "error": str(error)}
+
+
 async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: AskFn, *,
                             dense: Optional[DenseFn] = None, max_checks: int = 12,
                             excluded: frozenset[tuple[str, str]] = frozenset(),
                             apply_gate: tuple[bool, str] = (False, "eval_gate_not_checked"),
-                            apply_switch: tuple[bool, str] = (True, "")) -> dict[str, Any]:
+                            apply_switch: tuple[bool, str] = (True, ""),
+                            deadline_mono: Optional[float] = None) -> dict[str, Any]:
     """The distiller's step: candidates and classifications for this episode's new rows. Returns a
     checkpointable dict: ``links`` (to apply in the persist transaction), counts, why apply was
     refused (if it was), and ``decisions`` (every asked pair's ids, legs and votes, no text: the run
     manifest, #3660). ``max_checks`` caps MODEL CALLS (each pair takes 1 to ``VOTES`` calls).
+
+    ``deadline_mono`` is an optional ``time.monotonic()`` wall-clock stop (PR #4553 r2): when reached,
+    no more pairs are asked and already-decided links are kept (``budget_left`` forced to 0). Model
+    call wall time lands in ``ask_ms`` next to ``dense_ms``.
 
     Never acts degraded (issue #3659): without a working meaning index there is no word-only
     fallback. When the index is off or fails, no more pairs are asked and nothing is applied.
@@ -900,14 +920,28 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
     links: list[Link] = []
     decisions: list[dict[str, Any]] = []
     asked = refused = 0
-    dense_ms = dense_calls = 0
+    dense_ms = dense_calls = ask_ms = 0
     reasons: list[str] = []
+
+    def past_deadline() -> bool:
+        return deadline_mono is not None and time.monotonic() >= deadline_mono
+
+    async def timed_ask(prompt: str, *, temperature: float = 0.0) -> str:
+        nonlocal ask_ms
+        started = time.monotonic()
+        try:
+            return await ask(prompt, temperature=temperature)
+        finally:
+            ask_ms += int((time.monotonic() - started) * 1000)
+
     if dense is None:
         reasons.append(REFUSED_DENSE_OFF)
     else:
         for new in new_rows:
-            if budget[0] <= 0:
-                break  # no calls left: an index fault on a row never asked must not hold proven links
+            if budget[0] <= 0 or past_deadline():
+                if past_deadline():
+                    budget[0] = 0
+                break  # no calls left / wall clock spent: keep what was already decided
             started = time.monotonic()
             try:
                 scores = await dense(new.statement)
@@ -921,8 +955,9 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
             if scores is None:
                 reasons.append(why)
                 break
-            found, records = await check_pairs(new, candidates_for(new, corpus, dense=scores, excluded=excluded),
-                                               ask, budget=budget)
+            found, records = await check_pairs(
+                new, candidates_for(new, corpus, dense=scores, excluded=excluded),
+                timed_ask, budget=budget, deadline_mono=deadline_mono)
             asked += len(records)
             refused += sum(1 for r in records if check_failed(r.verdict))
             decisions.extend(r.audit() for r in records)
@@ -944,7 +979,7 @@ async def plan_for_new_rows(new_rows: Sequence[MemoryRow], corpus: Corpus, ask: 
             "check_version": CHECK_VERSION, "decisions": decisions, "started_at": plan_started_at,
             # The meaning-index lookups: how many, total wall time, and how many retries fired
             # (index_dense exposes its retry count; a failed retry shows as refused_because dense_unavailable).
-            "dense_calls": dense_calls, "dense_ms": dense_ms,
+            "dense_calls": dense_calls, "dense_ms": dense_ms, "ask_ms": ask_ms,
             "dense_retries": int(getattr(dense, "retries", lambda: 0)()) if dense is not None else 0,
             # Why each asked pair did not link, counted (the numbered-item rule shows as its own reason).
             "abstained": dict(Counter(d["abstain"] for d in decisions if d.get("abstain") and not d.get("linked")))}
@@ -976,7 +1011,7 @@ async def record_run(conn: Any, *, run_id: str, source: str, plan: Mapping[str, 
     counts["applied"] = len(link_writes)
     if skipped:
         counts["skipped_not_mine"] = skipped
-    for k in ("dense_calls", "dense_ms", "dense_retries"):
+    for k in ("dense_calls", "dense_ms", "dense_retries", "ask_ms"):
         if k in plan:
             counts[k] = plan[k]
     # Every path (nightly distill, pass dry-run, pass apply with per-pair decisions) gets the same

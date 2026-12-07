@@ -22,3 +22,18 @@ def test_dream_day_and_distill_wire_supersede_in_durable_runs():
     assert "supersede_check" in dream_graph and "supersede_plan" in dream_graph
     assert "supersede_check" in distill_graph
     assert admission.count("_plan_supersede") >= 2
+    assert "skipped_supersede_plan" in dream_graph and "skipped_supersede_plan" in distill_graph
+
+
+def test_missing_plan_records_skip_when_supersede_enabled(monkeypatch):
+    monkeypatch.setenv("MEMORY_SUPERSEDE_ENABLED", "true")
+    plan = store._plan_or_missing(None, actor=store.DREAM_ACTOR)
+    assert plan is not None and plan["error"] == "missing_plan" and plan["asked"] == 0
+    monkeypatch.setenv("MEMORY_SUPERSEDE_ENABLED", "false")
+    assert store._plan_or_missing(None, actor=store.DREAM_ACTOR) is None
+    monkeypatch.setenv("MEMORY_SUPERSEDE_ENABLED", "true")
+    monkeypatch.setitem(store.WRITER_SUPERSEDE_EXEMPT, store.DREAM_ACTOR, "test")
+    try:
+        assert store._plan_or_missing(None, actor=store.DREAM_ACTOR) is None
+    finally:
+        store.WRITER_SUPERSEDE_EXEMPT.pop(store.DREAM_ACTOR, None)

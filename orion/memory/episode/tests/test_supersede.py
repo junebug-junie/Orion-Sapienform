@@ -225,6 +225,40 @@ def test_budget_caps_model_calls():
     assert len(seen) == 4 and plan["budget_left"] == 0
     assert len(plan["links"]) == 1 and plan["apply"] == "on" and s.links_to_apply(plan) == plan["links"]
     assert len(plan["decisions"]) == 2 and plan["decisions"][0]["linked"]
+    assert plan["ask_ms"] >= 0
+
+
+def test_skipped_supersede_plan_is_never_quiet():
+    plan = s.skipped_supersede_plan("TimeoutError")
+    assert plan == {"links": [], "held_links": [], "asked": 0, "check_errors": 0, "error": "TimeoutError"}
+
+
+def test_deadline_stops_new_asks_and_keeps_decided_links(monkeypatch):
+    """PR #4553 r2: wall-clock stop next to call budget; partial plan kept."""
+    olds = [row(f"o{i}", f"Biscuit fact {i}.", refs=("pet:biscuit",)) for i in range(3)]
+    ask, seen = answers(*COR3, COMPAT, COMPAT, COMPAT)
+    # Already past: no model calls.
+    empty = asyncio.run(s.plan_for_new_rows(
+        [NEW], corpus(*olds), ask, max_checks=36, dense=_dense({f"o{i}": 0.7 for i in range(3)}),
+        apply_gate=OPEN, deadline_mono=0.0))
+    assert empty["asked"] == 0 and empty["budget_left"] == 0 and seen == []
+
+    # Advance the clock past the deadline after the first linked pair (3 COR votes).
+    clock = {"t": 1000.0}
+    monkeypatch.setattr(s.time, "monotonic", lambda: clock["t"])
+    ask2, seen2 = answers(*COR3, COMPAT, COMPAT, COMPAT)
+
+    async def bumping_ask(prompt, *, temperature=0.0):
+        out = await ask2(prompt, temperature=temperature)
+        if len(seen2) >= 3:
+            clock["t"] = 2000.0  # past deadline_mono=1500 before the next candidate
+        return out
+
+    partial = asyncio.run(s.plan_for_new_rows(
+        [NEW], corpus(*olds), bumping_ask, max_checks=36,
+        dense=_dense({f"o{i}": 0.7 for i in range(3)}), apply_gate=OPEN, deadline_mono=1500.0))
+    assert len(seen2) == 3 and partial["asked"] == 1 and partial["budget_left"] == 0
+    assert len(partial["links"]) == 1 and partial["apply"] == "on"
 
 
 def _dense(scores):

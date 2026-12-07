@@ -300,3 +300,39 @@ def cortex_exec_failure_detail(result: dict[str, Any]) -> str | None:
         return f"cortex exec status={status or 'unknown'} with empty final_text"
 
     return None
+
+
+def gateway_chat_fields_from_cortex_payload(raw: dict[str, Any]) -> dict[str, Any]:
+    """The gateway chat block inside a CortexClientResult dict.
+
+    Logprobs and pool refusals live on ``steps[].result["LLMGatewayService"]``,
+    not on ``final_text``. The last gateway block wins when a plan has more
+    than one model step. ``content`` falls back to ``final_text`` when the
+    step recorded text only there.
+    """
+    content = ""
+    gateway_raw: dict[str, Any] = {}
+    if not isinstance(raw, dict):
+        return {"content": "", "raw": {}}
+    steps = raw.get("steps") or raw.get("step_results") or []
+    if isinstance(steps, list):
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            result = step.get("result")
+            if not isinstance(result, dict):
+                continue
+            block = result.get("LLMGatewayService")
+            if not isinstance(block, dict):
+                continue
+            piece = block.get("content")
+            if not isinstance(piece, str) or not piece:
+                piece = block.get("text") if isinstance(block.get("text"), str) else ""
+            content = piece or ""
+            block_raw = block.get("raw")
+            gateway_raw = block_raw if isinstance(block_raw, dict) else {}
+    if not content:
+        final = raw.get("final_text")
+        if isinstance(final, str):
+            content = final
+    return {"content": content, "raw": gateway_raw}

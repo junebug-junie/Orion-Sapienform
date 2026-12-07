@@ -1799,6 +1799,78 @@ def _build_hop_messages(
     return normalized
 
 
+def _caller_messages_verbatim(ctx: Dict[str, Any]) -> bool:
+    """Caller already built the model messages. Do not wrap them in the verb template.
+
+    Background callers that moved onto cortex (topic foundry, memory classify) need
+    the same system/user turns they used to send the gateway. The hop template would
+    replace the system turn and append a guardrail.
+    """
+    if bool(ctx.get("caller_messages_verbatim")):
+        return True
+    options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+    return bool(options.get("caller_messages_verbatim"))
+
+
+def _verbatim_caller_messages(ctx_messages: Any) -> List[Dict[str, Any]]:
+    """Caller messages as the gateway will see them: no template, no guardrail."""
+    normalized: List[Dict[str, Any]] = []
+    raw_msgs = ctx_messages or []
+    if isinstance(raw_msgs, list):
+        for m in raw_msgs:
+            if isinstance(m, dict):
+                normalized.append(_json_sanitize(m))
+            elif isinstance(m, LLMMessage):
+                normalized.append(_json_sanitize(m.model_dump(mode="json")))
+            elif hasattr(m, "model_dump"):
+                try:
+                    normalized.append(_json_sanitize(m.model_dump(mode="json")))
+                except Exception:
+                    pass
+    has_user = any(
+        isinstance(msg, dict) and msg.get("role") == "user" and str(msg.get("content") or "").strip()
+        for msg in normalized
+    )
+    if not has_user:
+        raise ValueError("caller_messages_verbatim hop has no user message")
+    return normalized
+
+
+def _gateway_read_timeout_sec(ctx: Dict[str, Any], effective_timeout: float) -> float:
+    """How long the gateway may keep generating.
+
+    A caller that names ``gateway_read_timeout_sec`` (its own RPC wait) wins.
+    Otherwise the hop uses the step timeout, floored at 45s so a short step
+    cannot ask the gateway to stop before a normal completion. The floor is
+    what let a direct caller that gave up at 8s leave the gateway generating
+    for minutes; those callers now pass their own timeout.
+    """
+    raw = ctx.get("gateway_read_timeout_sec")
+    if raw is None:
+        options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
+        raw = options.get("gateway_read_timeout_sec")
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool) and float(raw) > 0:
+        return float(raw)
+    return max(45.0, min(float(effective_timeout) - 5.0, 900.0))
+
+
+# Gateway option keys a caller may set on the cortex request. Copied only when
+# present, so a verb that does not name them is unchanged.
+_CALLER_GATEWAY_OPTION_KEYS = (
+    "gpu_lease",
+    "structured_output_schema",
+    "structured_output_schema_name",
+    "structured_output_method",
+    "structured_output_thinking_policy",
+    "chat_template_kwargs",
+    "return_logprobs",
+    "logprobs_top_k",
+    "logprob_summary_only",
+    "skip_spark_candidate_publish",
+    "purpose",
+)
+
+
 def _append_memory_digest(prompt: str, memory_digest: str) -> str:
     digest = (memory_digest or "").strip()
     if not digest:
@@ -4296,9 +4368,12 @@ async def call_step_services(
                         bool(memory_digest),
                         len(memory_digest),
                     )
-                messages_payload = _build_hop_messages(
-                    prompt=prompt, ctx_messages=ctx.get("messages"), json_output=_wants_json_output(ctx),
-                )
+                if _caller_messages_verbatim(ctx):
+                    messages_payload = _verbatim_caller_messages(ctx.get("messages"))
+                else:
+                    messages_payload = _build_hop_messages(
+                        prompt=prompt, ctx_messages=ctx.get("messages"), json_output=_wants_json_output(ctx),
+                    )
                 memory_has_marker = bool(memory_digest) and memory_digest in prompt
                 raw_query = (ctx.get("raw_user_text") or _last_user_message(ctx) or "").strip()
                 query_terms = []
@@ -4464,7 +4539,7 @@ async def call_step_services(
                     len(prompt or ""),
                 )
 
-                gateway_read_timeout_sec = max(45.0, min(float(effective_timeout) - 5.0, 900.0))
+                gateway_read_timeout_sec = _gateway_read_timeout_sec(ctx, float(effective_timeout))
                 ctx_options = ctx.get("options") if isinstance(ctx.get("options"), dict) else {}
                 gateway_options: Dict[str, Any] = {
                     "temperature": float(ctx.get("temperature", 0.7)),
@@ -4480,14 +4555,7 @@ async def call_step_services(
                     "verb": step.verb_name,
                     **lane_opts,
                 }
-                for _fwd_key in (
-                    "gpu_lease",
-                    "structured_output_schema",
-                    "structured_output_schema_name",
-                    "structured_output_method",
-                    "structured_output_thinking_policy",
-                    "chat_template_kwargs",
-                ):
+                for _fwd_key in _CALLER_GATEWAY_OPTION_KEYS:
                     if _fwd_key in ctx_options and ctx_options[_fwd_key] is not None:
                         gateway_options[_fwd_key] = ctx_options[_fwd_key]
                     elif _fwd_key in ctx and ctx.get(_fwd_key) is not None:
@@ -4934,6 +5002,11 @@ BRAIN_REPLY_CONTEXT_SKIP_VERBS = frozenset(
         "memory_graph_suggest",
         "harness_finalize_reflect",
         "orion_response_repair",
+        # Background callers that moved onto cortex. Their prompts are the
+        # caller's own messages (caller_messages_verbatim); identity injection
+        # would change the classify logprobs and the topic JSON.
+        "memory_turn_classify",
+        "topic_foundry_extract",
     }
 )
 

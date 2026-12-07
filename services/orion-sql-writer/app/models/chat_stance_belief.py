@@ -29,6 +29,8 @@ class ChatStanceBeliefLogSQL(Base):
     raw_interaction_regime = Column(String, nullable=True)
     raw_task_mode = Column(String, nullable=True)
     classification_mutated = Column(Boolean, nullable=True)
+    # Epic 1. Null on belief rows. Boot ALTER is NEEDS_SELF_MODEL_CHECK_COLUMN_DDL.
+    needs_self_model_check = Column(Boolean, nullable=True)
 
     __table_args__ = (
         Index("idx_chat_stance_belief_log_created_at", "created_at"),
@@ -46,4 +48,11 @@ CLASSIFICATION_MUTATION_COLUMNS_DDL = (
     "ADD COLUMN IF NOT EXISTS raw_task_mode TEXT;",
     "ALTER TABLE IF EXISTS chat_stance_belief_log "
     "ADD COLUMN IF NOT EXISTS classification_mutated BOOLEAN;",
+)
+
+# Epic 1. Same boot-DDL hazard as the mutation columns: a missing column
+# fails every chat_stance_belief_log insert, not only classification rows.
+NEEDS_SELF_MODEL_CHECK_COLUMN_DDL = (
+    "ALTER TABLE IF EXISTS chat_stance_belief_log "
+    "ADD COLUMN IF NOT EXISTS needs_self_model_check BOOLEAN;",
 )

@@ -9,7 +9,13 @@ from uuid import uuid4
 
 from orion.thought.json_extract import extract_first_json_object_text
 from orion.schemas.pre_turn_appraisal import TurnAppraisalBundleV1
-from orion.schemas.thought import StanceHarnessSliceV1, StanceReactRequestV1, ThoughtEventV1, HubAssociationBundleV1
+from orion.schemas.thought import (
+    HubAssociationBundleV1,
+    StanceHarnessSliceV1,
+    StanceReactRequestV1,
+    ThoughtEventV1,
+    coerce_needs_self_model_check,
+)
 from orion.thought.coalition import (
     align_evidence_refs_to_coalition,
     coalition_ids_from_association,
@@ -188,6 +194,7 @@ def normalize_stance_react_raw(raw: dict[str, Any]) -> dict[str, Any]:
     sl["answer_strategy"] = _coerce_required_str(sl.get("answer_strategy"), default="direct")
     sl["interaction_regime"] = _coerce_optional_str(sl.get("interaction_regime"))
     sl["companion_closing_move"] = _coerce_optional_str(sl.get("companion_closing_move"))
+    sl["needs_self_model_check"] = coerce_needs_self_model_check(sl.get("needs_self_model_check"))
     sl["response_priorities"] = _coerce_str_list(sl.get("response_priorities"))
     sl["response_hazards"] = _coerce_str_list(sl.get("response_hazards"))
     data["stance_harness_slice"] = sl

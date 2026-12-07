@@ -44,12 +44,19 @@ def _clean(value: Any) -> str | None:
 
 
 class _HarnessSliceBrief:
-    """Regime and mode from a stance_react slice. publish_chat_stance_classification
-    only reads these two attributes; the full ChatStanceBrief is not on this path."""
+    """Regime, mode, and the self-model flag from a stance_react slice.
+
+    publish_chat_stance_classification reads these attributes. The full
+    ChatStanceBrief is not on this path."""
 
     def __init__(self, data: Dict[str, Any]) -> None:
+        from orion.schemas.thought import coerce_needs_self_model_check
+
         self.interaction_regime = _clean(data.get("interaction_regime"))
         self.task_mode = _clean(data.get("task_mode"))
+        self.needs_self_model_check = coerce_needs_self_model_check(
+            data.get("needs_self_model_check")
+        )
 
 
 def stance_slice_brief_from_step_text(text: str) -> Dict[str, Any]:
@@ -81,10 +88,13 @@ def stance_slice_brief_from_step_text(text: str) -> Dict[str, Any]:
     sl = parsed.get("stance_harness_slice")
     if not isinstance(sl, dict):
         return {}
+    from orion.schemas.thought import coerce_needs_self_model_check
+
     return {
         "task_mode": str(sl.get("task_mode") or "").strip(),
         "conversation_frame": str(sl.get("conversation_frame") or "").strip(),
         "interaction_regime": str(sl.get("interaction_regime") or "").strip(),
+        "needs_self_model_check": coerce_needs_self_model_check(sl.get("needs_self_model_check")),
     }
 
 

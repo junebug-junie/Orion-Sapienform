@@ -1,0 +1,194 @@
+"""Gate: town sim bridge caps, source forgery, outbox ack (living-world A7/A8)."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import pytest
+
+from orion.core.bus.bus_schemas import BaseEnvelope, ServiceRef
+from orion.core.bus.codec import OrionCodec
+from orion.embodiment.town_sim_bridge import TownSimBridge
+from orion.schemas.town_sim import TownSimEventRequestV1
+
+
+def _request(**kwargs):
+    base = dict(
+        correlation_id="req-1",
+        world_id="world",
+        source=kwargs.pop("source", "juniper"),
+        kind="delivery",
+        title="Parts arrived",
+        effects=[{"op": "stock_delta", "target": "workshop.parts", "value": 3}],
+        requested_by="operator",
+    )
+    base.update(kwargs)
+    return TownSimEventRequestV1(**base)
+
+
+def _bridge(**settings):
+    defaults = dict(
+        town_orion_events_per_day=5,
+        town_mirror_per_day=3,
+        town_orion_open_quests_max=2,
+        town_orion_propose_enabled=False,
+        town_sim_enabled=True,
+    )
+    defaults.update(settings)
+    worker = SimpleNamespace(
+        _world_id="world",
+        _bus=SimpleNamespace(codec=OrionCodec()),
+        _settings=SimpleNamespace(**defaults),
+        _service_ref=lambda: ServiceRef(name="orion-embodiment"),
+        _stop=__import__("asyncio").Event(),
+    )
+    return TownSimBridge(worker)
+
+
+@pytest.mark.asyncio
+async def test_source_forgery_refused_before_convex(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls = []
+    monkeypatch.setattr(aitown_client, "convex_mutation", lambda *a, **k: calls.append(a))
+    with pytest.raises(ValueError, match="producer/source"):
+        await _bridge().inject(_request(source="juniper"), "orion-cortex-exec")
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_a7_orion_sixth_event_refused(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls = []
+
+    def mutation(path, args):
+        calls.append((path, args))
+        return {"accepted": True, "eventId": f"e{len(calls)}"}
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    b = _bridge()
+    for i in range(5):
+        await b.inject(
+            _request(source="orion", correlation_id=f"c{i}", title=f"e{i}"),
+            "orion-cortex-exec",
+        )
+    with pytest.raises(ValueError, match="orion daily event cap"):
+        await b.inject(_request(source="orion", correlation_id="c6", title="sixth"), "orion-cortex-exec")
+    assert len(calls) == 5
+    assert all(c[0] == "sim/events:inject" for c in calls)
+    assert calls[0][1]["event"]["source"] == "orion"
+
+
+@pytest.mark.asyncio
+async def test_a7_juniper_inject_accepted(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    calls = []
+
+    def mutation(path, args):
+        calls.append((path, args))
+        return {"accepted": True, "eventId": "j1"}
+
+    monkeypatch.setattr(aitown_client, "convex_mutation", mutation)
+    result = await _bridge().inject(_request(source="juniper"), "orion-hub")
+    assert result["accepted"] is True
+    assert calls[0][1]["event"]["source"] == "juniper"
+
+
+@pytest.mark.asyncio
+async def test_publish_does_not_ack_storage(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    b = _bridge()
+    b._emit = AsyncMock()
+    calls = []
+    payload = dict(
+        id="world:scene",
+        world_id="world",
+        scene_id="scene",
+        participants=["a", "b"],
+        purpose="breeze",
+        legal_results=[],
+        chosen_results=[],
+        effects_applied=[],
+        seed=1,
+        status="resolved",
+        transcript=[],
+    )
+
+    def query(path, args):
+        if path.endswith("pendingOutbox"):
+            return [{"_id": "outbox", "kind": "town.sim.scene.resolved.v1", "payload": payload}]
+        return []
+
+    monkeypatch.setattr(aitown_client, "convex_query", query)
+    monkeypatch.setattr(aitown_client, "convex_mutation", lambda path, args: calls.append(path))
+    await b.poll_once()
+    assert b._emit.await_count == 1
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_untrusted_ack_cannot_retire_outbox(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    b = _bridge()
+    calls = []
+    monkeypatch.setattr(aitown_client, "convex_mutation", lambda *args, **k: calls.append(args))
+    env = BaseEnvelope(
+        kind="town.sim.stored.v1",
+        source=ServiceRef(name="orion-hub"),
+        payload={
+            "world_id": "world",
+            "event_id": "scene",
+            "record_kind": "town.sim.scene.resolved.v1",
+        },
+    )
+    await b.stored({"data": b.bus.codec.encode(env)})
+    assert not calls
+
+
+@pytest.mark.asyncio
+async def test_sql_writer_ack_retires_outbox(monkeypatch):
+    from orion.embodiment import aitown_client
+
+    b = _bridge()
+    calls = []
+    monkeypatch.setattr(aitown_client, "convex_mutation", lambda *args, **k: calls.append(args))
+    env = BaseEnvelope(
+        kind="town.sim.stored.v1",
+        source=ServiceRef(name="orion-sql-writer"),
+        payload={
+            "world_id": "world",
+            "event_id": "scene-1",
+            "record_kind": "town.sim.scene.resolved.v1",
+        },
+    )
+    await b.stored({"data": b.bus.codec.encode(env)})
+    assert calls == [
+        ("sim/predict:acknowledge", {"eventId": "scene-1", "kind": "town.sim.scene.resolved.v1"})
+    ]
+
+
+def test_mirror_requires_provenance_and_quest_requires_goal():
+    with pytest.raises(ValueError):
+        _request(source="mirror")
+    with pytest.raises(ValueError):
+        TownSimEventRequestV1.model_validate({**_request().model_dump(), "kind": "quest"})
+
+
+def test_a8_wall_channels_are_not_chat_or_memory():
+    """Structural A8: town sim bus kinds never share chat/crystallization rails."""
+    from pathlib import Path
+
+    channels = Path("orion/bus/channels.yaml").read_text()
+    assert "orion:town:sim:scene:resolved" in channels
+    assert "orion:town:sim:prediction:scored" in channels
+    # Town sim traffic must not land on social/chat turn channels.
+    block = channels[channels.index("orion:town:sim:event:request") : channels.index("orion:town:sim:stored") + 200]
+    assert "orion:chat:social:turn" not in block
+    assert "memory_crystallizations" not in block
+    migration = Path("services/orion-sql-db/manual_migration_town_sim_v1.sql").read_text()
+    assert "orion_readonly must not SELECT" in migration
+    assert not any(line.strip().upper().startswith("GRANT ") for line in migration.splitlines())

@@ -80,6 +80,14 @@ class Settings(BaseSettings):
     # producers are enabled at once. 0 = off (no debounce).
     move_cooldown_sec: float = Field(0.0, alias="EMBODIMENT_MOVE_COOLDOWN_SEC")
 
+    # Living-world sim bridge (design §7). Off until operator enables after deploy.
+    town_sim_enabled: bool = Field(False, alias="EMBODIMENT_TOWN_SIM_ENABLED")
+    town_orion_events_per_day: int = Field(5, ge=0, alias="EMBODIMENT_TOWN_ORION_EVENTS_PER_DAY")
+    town_orion_open_quests_max: int = Field(2, ge=0, alias="EMBODIMENT_TOWN_ORION_OPEN_QUESTS_MAX")
+    town_mirror_per_day: int = Field(3, ge=0, alias="EMBODIMENT_TOWN_MIRROR_PER_DAY")
+    town_orion_propose_enabled: bool = Field(True, alias="EMBODIMENT_TOWN_ORION_PROPOSE_ENABLED")
+    town_weather_provider_url: str = Field("", alias="EMBODIMENT_TOWN_WEATHER_PROVIDER_URL")
+    town_weather_region: str = Field("", alias="EMBODIMENT_TOWN_WEATHER_REGION")
     speech_enabled: bool = Field(False, alias="EMBODIMENT_SPEECH_ENABLED")
     speech_lane: str = Field("quick", alias="EMBODIMENT_SPEECH_LANE")
     # The actual LLM gateway route override for _request_utterance_quick (the

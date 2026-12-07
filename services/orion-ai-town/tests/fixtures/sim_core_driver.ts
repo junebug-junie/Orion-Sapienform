@@ -111,15 +111,19 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
   };
 }
 
-// Sources: sim and juniper only in PR 2.
+// Sources: sim + juniper + orion + mirror (PR 4); only inject forbids sim.
 {
   const ok = applyEvent(s0, juniper({ effects: [{ op: 'fact_set', target: 'diner.open_late', value: true }] }));
+  const orionOk = applyEvent(s0, { source: 'orion', kind: 'note', title: 'orion note', effects: [{ op: 'fact_set', target: 'orion.note', value: true }] });
+  const mirrorOk = applyEvent(s0, { source: 'mirror', kind: 'note', title: 'mirror note', effects: [{ op: 'fact_set', target: 'mirror.note', value: true }] });
   out.sources = {
     juniper_status: ok.event.status,
     juniper_source: ok.event.source,
     juniper_fact: ok.state.facts['diner.open_late'],
-    orion: err(() => applyEvent(s0, { source: 'orion', kind: 'note', title: 'x' })),
-    mirror: err(() => applyEvent(s0, { source: 'mirror', kind: 'note', title: 'x' })),
+    orion_status: orionOk.event.status,
+    orion_source: orionOk.event.source,
+    mirror_status: mirrorOk.event.status,
+    mirror_source: mirrorOk.event.source,
     missing: err(() => applyEvent(s0, { kind: 'note', title: 'x' } as any)),
   };
 }
@@ -277,9 +281,13 @@ const juniper = (rest: object) => ({ source: 'juniper', kind: 'note', title: 'Ju
   };
 }
 
-// Only Juniper's events can be injected; the tick alone makes sim events.
-out.inject = { juniper: err(() => checkInjectSource('juniper')), sim: err(() => checkInjectSource('sim')),
-  orion: err(() => checkInjectSource('orion')) };
+// Inject allows juniper/orion/mirror; only the tick makes sim events. Caps live in embodiment.
+out.inject = {
+  juniper: err(() => checkInjectSource('juniper')),
+  orion: err(() => checkInjectSource('orion')),
+  mirror: err(() => checkInjectSource('mirror')),
+  sim: err(() => checkInjectSource('sim')),
+};
 
 // Schedules are hours 0..23, so work_end is always reached and the wage pays.
 {

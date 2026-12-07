@@ -926,6 +926,13 @@ from orion.schemas.embodiment import (
     WorldPerceptionV1,
 )
 
+from orion.schemas.town_sim import (
+    TownSimEventRequestV1,
+    TownSimEventResultV1,
+    TownSimPredictionScoreV1,
+    TownSimSceneResolvedV1,
+    TownSimStoredV1,
+)
 _REGISTRY: Dict[str, Type[BaseModel]] = {
     "GenericPayloadV1": GenericPayloadV1,
     "CoreEventV1": CoreEventV1,
@@ -1779,6 +1786,11 @@ _REGISTRY: Dict[str, Type[BaseModel]] = {
     "CockpitHopV1": CockpitHopV1,
     "HarnessRunV1": HarnessRunV1,
     "EmbodimentIntentV1": EmbodimentIntentV1,
+    "TownSimEventRequestV1": TownSimEventRequestV1,
+    "TownSimEventResultV1": TownSimEventResultV1,
+    "TownSimSceneResolvedV1": TownSimSceneResolvedV1,
+    "TownSimPredictionScoreV1": TownSimPredictionScoreV1,
+    "TownSimStoredV1": TownSimStoredV1,
     "EmbodimentOutcomeV1": EmbodimentOutcomeV1,
     "WorldPerceptionV1": WorldPerceptionV1,
     "OrionTownPersonaV1": OrionTownPersonaV1,
@@ -2099,6 +2111,11 @@ SCHEMA_REGISTRY: Dict[str, SchemaRegistration] = {
         model=ActionOutcomeEmitV1,
         kind="action.outcome.emit.v1",
     ),
+    "TownSimEventRequestV1": SchemaRegistration(model=TownSimEventRequestV1, kind="town.sim.event.request.v1"),
+    "TownSimEventResultV1": SchemaRegistration(model=TownSimEventResultV1, kind="town.sim.event.result.v1"),
+    "TownSimSceneResolvedV1": SchemaRegistration(model=TownSimSceneResolvedV1, kind="town.sim.scene.resolved.v1"),
+    "TownSimPredictionScoreV1": SchemaRegistration(model=TownSimPredictionScoreV1, kind="town.sim.prediction.scored.v1"),
+    "TownSimStoredV1": SchemaRegistration(model=TownSimStoredV1, kind="town.sim.stored.v1"),
     "EmbodimentIntentV1": SchemaRegistration(
         model=EmbodimentIntentV1, kind="embodiment.intent.v1"
     ),

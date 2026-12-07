@@ -10,6 +10,8 @@ import logging
 logger = logging.getLogger("sql-writer.settings")
 
 DEFAULT_ROUTE_MAP: dict[str, str] = {
+    "town.sim.scene.resolved.v1": "TownSimSceneSQL",
+    "town.sim.prediction.scored.v1": "TownSimPredictionSQL",
     "collapse.mirror": "CollapseMirror",
     "collapse.mirror.entry.v2": "CollapseMirror",
     "metacog.entry.v1": "MetacogEntry",
@@ -279,10 +281,13 @@ class Settings(BaseSettings):
             "orion:heartbeat:seat:rollup",
             "orion:memory:goals:proposed",
             "orion:substrate:dev_economics_ledger",
-            "orion:substrate:doc_semantic_drift","orion:substrate:juniper_affective_state",
+            "orion:substrate:doc_semantic_drift",
+            "orion:substrate:juniper_affective_state",
             "orion:affectgpt:assessment",
             "orion:vision:crops:sql-write",
             "orion:vision:unresolved:sql-write",
+            "orion:town:sim:scene:resolved",
+            "orion:town:sim:prediction:scored",
         ],
         alias="SQL_WRITER_SUBSCRIBE_CHANNELS"
     )

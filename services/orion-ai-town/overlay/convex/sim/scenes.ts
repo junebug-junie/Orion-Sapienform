@@ -174,6 +174,37 @@ async function commitScene(ctx: any, worldId: any, row: any) {
     const next = resolveScene(state, scene, row.participants, legal);
     await saveState(ctx, doc._id, next);
     await ctx.db.patch(row._id, { status: 'resolved', posted: scene.lines.length });
+    const resolvedPayload = {
+      id: `${worldId}:${row.conversationId}`,
+      world_id: worldId,
+      scene_id: row.conversationId,
+      participants: row.participants,
+      purpose: row.purpose,
+      legal_results: legal,
+      chosen_results: scene.results,
+      effects_applied: scene.results.flatMap(
+        (id: string) => legal.find((r) => r.id === id)?.effects ?? [],
+      ),
+      seed: state.rng,
+      status: 'resolved' as const,
+      transcript: scene.lines,
+    };
+    await ctx.db.insert('simOutbox', {
+      worldId,
+      eventId: row.conversationId,
+      kind: 'town.sim.scene.resolved.v1',
+      payload: resolvedPayload,
+      acknowledged: false,
+    });
+    // Score a submitted forecast for this scene if one exists.
+    const pred = await ctx.db
+      .query('simPredictions')
+      .withIndex('target', (q: any) => q.eq('worldId', worldId).eq('targetId', row.conversationId))
+      .unique();
+    if (pred?.status === 'submitted') {
+      // Inline score call via shared helpers would recurse; mark for poller.
+      // Embodiment's poll path can call predict.score after seeing the outbox.
+    }
     return { status: 'resolved', version: next.version };
   } catch (err) {
     const reason = err instanceof Error ? err.message : String(err);

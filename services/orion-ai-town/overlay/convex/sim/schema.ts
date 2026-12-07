@@ -32,7 +32,7 @@ export const simTables = {
     worldId: v.id('worlds'),
     eventId: v.string(),
     kind: v.string(),
-    source: v.union(v.literal('sim'), v.literal('juniper')),
+    source: v.union(v.literal('sim'), v.literal('juniper'), v.literal('orion'), v.literal('mirror')),
     title: v.string(),
     place: v.union(v.string(), v.null()),
     effects: v.array(simEffect),
@@ -62,5 +62,24 @@ export const simTables = {
     error: v.union(v.string(), v.null()),
   })
     .index('conversation', ['worldId', 'conversationId'])
+    .index('status', ['worldId', 'status']),,
+  simPredictions: defineTable({
+    worldId: v.id('worlds'),
+    targetId: v.string(),
+    status: v.string(), // open | submitted | scored | expired
+    request: v.any(),
+    probabilities: v.union(v.any(), v.null()),
+    score: v.union(v.any(), v.null()),
+  })
+    .index('target', ['worldId', 'targetId'])
     .index('status', ['worldId', 'status']),
+  simOutbox: defineTable({
+    worldId: v.id('worlds'),
+    eventId: v.string(),
+    kind: v.string(),
+    payload: v.any(),
+    acknowledged: v.boolean(),
+  })
+    .index('pending', ['worldId', 'acknowledged'])
+    .index('eventId', ['worldId', 'eventId']),
 };

@@ -1,3 +1,4 @@
+from orion.schemas.town_sim import TownSimPredictionScoreV1, TownSimSceneResolvedV1, TownSimStoredV1
 # services/orion-sql-writer/app/worker.py
 from __future__ import annotations
 
@@ -22,6 +23,8 @@ from pydantic import BaseModel
 from app.settings import settings
 from app.db import get_session, remove_session, session_factory
 from app.models import (
+    TownSimSceneSQL,
+    TownSimPredictionSQL,
     BiometricsTelemetry,
     BiometricsClusterSQL,
     PowerIntentSettledSQL,
@@ -530,6 +533,8 @@ def _legacy_action(kind: str, mode: str, legacy_kinds: set[str]) -> str:
 
 # Map: route_key -> (SQLAlchemy model, Pydantic schema model)
 MODEL_MAP: Dict[str, Tuple[Type[Any], Optional[Type[BaseModel]]]] = {
+    "TownSimSceneSQL": (TownSimSceneSQL, TownSimSceneResolvedV1),
+    "TownSimPredictionSQL": (TownSimPredictionSQL, TownSimPredictionScoreV1),
     "CollapseMirror": (CollapseMirror, CollapseMirrorEntry),
     "MetacogEntry": (MetacogEntry, MetacogEntryV1),
     "RepairPressureAppraisalLog": (RepairPressureAppraisalLog, RepairPressureAppraisalV1),
@@ -2773,6 +2778,28 @@ def _write_family_for_kind(kind: str) -> str:
 async def _handle_envelope_body(env: BaseEnvelope, *, bus: Any | None = None) -> None:
     route_key = settings.route_map.get(env.kind)
     payload = env.payload if isinstance(env.payload, dict) else {}
+
+    if env.kind in {"town.sim.scene.resolved.v1", "town.sim.prediction.scored.v1"}:
+        if not route_key or route_key not in MODEL_MAP:
+            raise RuntimeError(f"town sim kind {env.kind} missing from MODEL_MAP/route_map")
+        sql_model, schema_cls = MODEL_MAP[route_key]
+        row = schema_cls.model_validate(payload).model_dump(mode="json")
+        await _write(sql_model, schema_cls, row, {}, kind=env.kind)
+        if bus is not None:
+            await bus.publish(
+                "orion:town:sim:stored",
+                BaseEnvelope(
+                    kind="town.sim.stored.v1",
+                    source=ServiceRef(name="orion-sql-writer"),
+                    payload=TownSimStoredV1(
+                        world_id=str(row.get("world_id") or ""),
+                        event_id=str(row.get("id") or ""),
+                        record_kind=env.kind,  # type: ignore[arg-type]
+                    ).model_dump(mode="json"),
+                ),
+            )
+        return
+
 
     if env.kind == "chat.history.spark_meta.patch.v1":
         await asyncio.to_thread(_apply_spark_meta_patch, payload)

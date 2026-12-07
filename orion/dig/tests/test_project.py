@@ -743,7 +743,9 @@ def test_asyncpg_store_writes_on_the_pool_and_treats_a_unique_violation_as_the_r
     assert any("INSERT INTO orion_project_step" in sql for sql in conn.executed)
     assert isinstance(conn.existing["closed_at"], datetime)
     assert conn.existing["closed_at"].tzinfo is not None
-    assert isinstance(step.closed_at, str)
+    assert isinstance(step.closed_at, datetime)
+    assert step.closed_at.tzinfo is not None
+    assert conn.existing["closed_at"] is step.closed_at
     again = asyncio.run(store.record_step(
         "proj_111111111111", "corr-9", 0, note="no lasting trace"))
     assert again.step_id == step.step_id and again.produced == 1

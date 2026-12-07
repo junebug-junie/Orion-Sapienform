@@ -437,7 +437,9 @@ class StepRow:
     produced: int
     artifact: Optional[str] = None
     note: Optional[str] = None
-    closed_at: Optional[str] = None
+    # Aware UTC. asyncpg (and every future writer) binds this as timestamptz — keep datetime here
+    # so call sites cannot reintroduce ISO-string binds.
+    closed_at: Optional[datetime] = None
     workdir: Optional[str] = None
 
 
@@ -519,6 +521,29 @@ def _now() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+def _now_dt() -> datetime:
+    return datetime.now(timezone.utc).replace(microsecond=0)
+
+
+def _require_aware(value: Any, *, field: str = "closed_at") -> datetime:
+    """Refuse naive datetimes — guessing UTC hides a 7h off-by-tz (Orion PR #4526 Q4)."""
+    if not isinstance(value, datetime):
+        raise ProjectError(f"{field} must be datetime, got {type(value).__name__}")
+    if value.tzinfo is None:
+        raise ProjectError(f"{field} must be timezone-aware (refusing naive)")
+    return value
+
+
+def _closed_at_from_db(value: Any) -> Optional[datetime]:
+    if value is None:
+        return None
+    if isinstance(value, datetime):
+        return _require_aware(value)
+    text = str(value).strip().replace("Z", "+00:00")
+    parsed = datetime.fromisoformat(text)
+    return _require_aware(parsed)
+
+
 def _assign_slot(active_n: int, used: set[Optional[int]]) -> int:
     """Lowest free slot in 1..3, or refuse when the cap or the slots are full."""
     free = [s for s in ACTIVE_SLOTS if s not in used]
@@ -551,7 +576,7 @@ def _new_step_row(project_id: str, correlation_id: str, produced: int,
         produced=produced,
         artifact=artifact_s if produced == 1 else None,
         note=note_s,
-        closed_at=_now(),
+        closed_at=_now_dt(),
         workdir=folder,
     )
 
@@ -864,11 +889,6 @@ _PROJECT_EXISTS_SQL = "SELECT 1 FROM orion_project WHERE project_id = %s"
 
 
 def _step_from_tuple(r: Any) -> StepRow:
-    closed = r[6]
-    if hasattr(closed, "isoformat"):
-        closed_at = closed.isoformat()
-    else:
-        closed_at = str(closed) if closed is not None else None
     workdir = None
     if len(r) > 7 and r[7] is not None:
         workdir = str(r[7])
@@ -876,7 +896,7 @@ def _step_from_tuple(r: Any) -> StepRow:
         step_id=str(r[0]), project_id=str(r[1]), correlation_id=str(r[2]), produced=int(r[3]),
         artifact=str(r[4]) if r[4] is not None else None,
         note=str(r[5]) if r[5] is not None else None,
-        closed_at=closed_at,
+        closed_at=_closed_at_from_db(r[6]),
         workdir=workdir,
     )
 
@@ -1051,11 +1071,6 @@ class PsqlStore:
 
 def _step_from_row(row: Any) -> StepRow:
     if isinstance(row, Mapping):
-        closed = row.get("closed_at")
-        if hasattr(closed, "isoformat"):
-            closed_at = closed.isoformat()
-        else:
-            closed_at = str(closed) if closed is not None else None
         workdir = row.get("workdir")
         artifact = row.get("artifact")
         note = row.get("note")
@@ -1066,19 +1081,10 @@ def _step_from_row(row: Any) -> StepRow:
             produced=int(row.get("produced") or 0),
             artifact=str(artifact) if artifact is not None else None,
             note=str(note) if note is not None else None,
-            closed_at=closed_at,
+            closed_at=_closed_at_from_db(row.get("closed_at")),
             workdir=str(workdir) if workdir is not None else None,
         )
     return _step_from_tuple(row)
-
-
-def _as_asyncpg_timestamptz(value: Any) -> datetime:
-    """asyncpg binds timestamptz as datetime; an ISO string is rejected even with ``::timestamptz``."""
-    if isinstance(value, datetime):
-        return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
-    text = str(value).strip().replace("Z", "+00:00")
-    parsed = datetime.fromisoformat(text)
-    return parsed if parsed.tzinfo is not None else parsed.replace(tzinfo=timezone.utc)
 
 
 _INSERT_STEP_ASYNC = (
@@ -1139,7 +1145,7 @@ class AsyncpgProjectStore:
                         _INSERT_STEP_ASYNC,
                         step.step_id, step.project_id, step.correlation_id, step.produced,
                         step.artifact, step.note,
-                        _as_asyncpg_timestamptz(step.closed_at), step.workdir,
+                        _require_aware(step.closed_at), step.workdir,
                     )
                     await conn.execute(_LAST_STEP_ASYNC, correlation_id, project_id)
             return step

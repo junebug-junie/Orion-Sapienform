@@ -4,9 +4,9 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from app.pr_review_brief_ledger import REVIEWS_BEGAN_AT
 from app.pr_review_brief_preview import files_and_head, preview_pr
 from app.settings import Settings
-from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
 
 ROOT = Path(__file__).resolve().parents[1]
 

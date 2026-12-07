@@ -636,6 +636,13 @@ def test_a_message_that_arrives_while_orion_is_reading_waits_for_the_next_round(
     run(mode, monkeypatch, scenario)
 
 
+# Two 2200-character spec threads, one left held. 9300 fit both only on the fake store's
+# short ids ("t1"). Postgres ids are 12 characters, and the body_change format line is in
+# every prompt, so selection at 9300 kept one thread (taken=1 due=3). 10500 fits two.
+# Three fit near 12000, so the third stays held. Same number for both stores.
+_TWO_THREAD_PACK_CHARS = 10500
+
+
 @pytest.mark.parametrize("mode", BOTH)
 def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplog):
     one_round(monkeypatch)
@@ -648,7 +655,7 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
         with caplog.at_level("INFO", logger="orion-hub.session_threads"):
             tick = await w.loop.tick()
         assert w.durable.submits[0]["thread_ids"] == ids[:2] and tick["left_held"] == [ids[2]]
-        assert len(w.durable.submits[0]["prompt"]) <= 9300
+        assert len(w.durable.submits[0]["prompt"]) <= _TWO_THREAD_PACK_CHARS
         assert any("session_roundup_left_held" in r.message and ids[2] in r.message for r in caplog.records)
         # Arrivals vs taken, and how long the oldest left thread has waited (Orion, PR #4134 r3 Q5).
         held_line = next(r.message for r in caplog.records if "session_roundup_left_held" in r.message)
@@ -664,7 +671,7 @@ def test_threads_that_do_not_fit_stay_held_oldest_first(mode, monkeypatch, caplo
 
     # One round at a time: the third thread waits for a later round (with more rounds it gets its own, see
     # test_parallel_rounds_take_disjoint_threads_and_respect_the_cap).
-    run(mode, monkeypatch, scenario, prompt_max_chars=9300, max_concurrent=1)
+    run(mode, monkeypatch, scenario, prompt_max_chars=_TWO_THREAD_PACK_CHARS, max_concurrent=1)
 
 
 # --- review findings (2026-11-15) ----------------------------------------------------------------

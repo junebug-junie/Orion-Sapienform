@@ -20,6 +20,10 @@ from typing import Any, Callable
 
 from orion.body_atlas import review_briefs as rb
 
+# The graph and the preview test read this instant from here. They do not import
+# the ledger module. The value stays the atlas constant, so the three cannot drift.
+REVIEWS_BEGAN_AT = rb.REVIEWS_BEGAN_AT
+
 
 class ReviewBriefWriteError(ValueError):
     """The brief was refused. The message is the check that failed, not the brief."""

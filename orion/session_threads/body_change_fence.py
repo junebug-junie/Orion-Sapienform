@@ -140,8 +140,9 @@ def body_change_answer_format_line(no_questions: str = "NO QUESTIONS") -> str:
     The top-level format block is what Orion follows literally, including on ``NO QUESTIONS``.
     The example is one path. A tag splits on whitespace, so the word ``and`` becomes a file.
     """
-    # Kept short on purpose. This line is in every round-up prompt, and the 9300-character
-    # budget test still has to fit two spec threads. A longer lesson drops the second thread.
+    # Kept short on purpose. This line is in every round-up prompt. The packing test
+    # uses a 10500-character budget so two spec threads still fit and the third stays
+    # held. A longer lesson drops the second thread.
     return (
         f"- One `body_change` fence on a diff, even `{no_questions}`. "
         "`[pr_diff services/orion-hub/app/loop.py] changed.` "

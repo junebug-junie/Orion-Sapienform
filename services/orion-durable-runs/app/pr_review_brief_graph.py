@@ -81,7 +81,7 @@ def review_cutoff(configured: Any) -> datetime:
     The writer uses this. The constant is not read on its own. An earlier env
     does not backfill a review from before the constant. A later env wins.
     """
-    from orion.body_atlas.review_briefs import REVIEWS_BEGAN_AT
+    from app.pr_review_brief_ledger import REVIEWS_BEGAN_AT
 
     floor = _aware(REVIEWS_BEGAN_AT)
     when = _aware(configured)

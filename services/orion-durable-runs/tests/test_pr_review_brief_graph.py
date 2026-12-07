@@ -6,6 +6,7 @@ map is stored beside it. A second run of the same turn does not append a second 
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timezone
 
 import pytest
@@ -243,9 +244,21 @@ def test_a_skip_does_not_mark_the_row_failed(tmp_path):
     assert admission2.reasons == ["completed"]
 
 
-def test_stored_prompt_files_skip_github_and_a_bad_ref_is_still_written(tmp_path):
-    from orion.body_atlas import review_briefs as rb
+def _stored_lines(path):
+    """One dict per ledger line. This test does not import the ledger module."""
+    rows = []
+    skipped = 0
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if not line.strip():
+            continue
+        try:
+            rows.append(json.loads(line))
+        except json.JSONDecodeError:
+            skipped += 1
+    return rows, skipped
 
+
+def test_stored_prompt_files_skip_github_and_a_bad_ref_is_still_written(tmp_path):
     row = _row(
         prompt_files=["services/hub/app/main.py"],
         fence_json={
@@ -257,16 +270,14 @@ def test_stored_prompt_files_skip_github_and_a_bad_ref_is_still_written(tmp_path
     result, admission = _run(tmp_path, deps)
     assert fetched["n"] == 0
     assert result["outcome"] == "written" and result["created"] is True
-    records, skipped = rb.load(deps.ledger.path)
+    records, skipped = _stored_lines(deps.ledger.path)
     assert skipped == 0 and len(records) == 1
-    assert records[0].impact is None and records[0].flags.claims_refused
-    assert records[0].files == ["services/hub/app/main.py"]
+    assert records[0]["impact"] is None and records[0]["flags"]["claims_refused"]
+    assert records[0]["files"] == ["services/hub/app/main.py"]
     assert admission.reasons == ["completed"]
 
 
 def test_an_empty_stored_file_list_fetches_and_keeps_a_real_cite(tmp_path):
-    from orion.body_atlas import review_briefs as rb
-
     row = _row(
         prompt_files=[],
         atlas_unavailable=True,
@@ -279,11 +290,11 @@ def test_an_empty_stored_file_list_fetches_and_keeps_a_real_cite(tmp_path):
     result, admission = _run(tmp_path, deps)
     assert fetched["n"] == 1
     assert result["outcome"] == "written" and result["created"] is True
-    records, skipped = rb.load(deps.ledger.path)
+    records, skipped = _stored_lines(deps.ledger.path)
     assert skipped == 0 and len(records) == 1
-    assert records[0].flags.claims_refused is False and records[0].impact is not None
-    assert "services/hub/app/main.py" in records[0].files
-    assert records[0].flags.atlas_unavailable is False
+    assert records[0]["flags"]["claims_refused"] is False and records[0]["impact"] is not None
+    assert "services/hub/app/main.py" in records[0]["files"]
+    assert records[0]["flags"]["atlas_unavailable"] is False
     assert admission.reasons == ["completed"]
 
 
